@@ -1,7 +1,7 @@
 //! VEH-11: what a vehicle is said to be able to do, against what it does when it is driven.
 #![allow(dead_code)]
 
-#[path = "handling/rig.rs"]
+#[path = "../src/manoeuvre/rig.rs"]
 mod rig;
 
 use euc_vehicles::{

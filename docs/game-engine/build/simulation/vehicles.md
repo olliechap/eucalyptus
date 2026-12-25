@@ -18,8 +18,9 @@ three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
-done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done) and
-vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`). A
+done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done),
+vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), and predicted paths,
+capabilities and the `vehicles_*` tools (VEH-11, review). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1299,16 +1300,82 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-09 | todo |
+| P4 | M | VEH-09 | review |
 
-**Scope.** `capabilities` and `predict_path` for AI drivers (within 1 m over 2 s), `vehicles.*` tools
-including `run_manoeuvre`; the panel itself is a world-editor WP.
+**Scope.** `capabilities` and `predict_path` for AI drivers (within 1 m over 2 s), and the `vehicles_*` tools with
+`run_manoeuvre`; the panel itself is a world-editor WP. Ruling: `reviews/veh11-ruling.md`.
 
-`capabilities` takes `DamageEffects`, not the summary, so that it knows a bent lock and a burst tyre's grip, and the
-`vehicles.damage` tool calls `damage_vehicle` (`reviews/veh12-ruling.md`).
+**How it works.**
 
-`predict_path` predicts relative to the dynamic body the vehicle stands on, if there is one (`Wheels::stood_on`;
-`reviews/veh16-ruling.md`, F).
+1. **`predict_path`** (`src/planner.rs`) runs `step_vehicle` at Reduced on a free rigid body that is integrated as physics
+   does it, the gyroscopic term and the way gravity is shared among substeps included. It gives a pose for each input and
+   allocates nothing when `out` has room. Collisions, other vehicles and what the chassis scrapes are not predicted.
+2. **One tick or two.** `ctx.dt` is one tick or two. A two-tick input is one step only where the simulation would pair
+   ticks too (`pairs`), off dynamic ground, and while no tyre slides (skid under 0.9); otherwise it is two steps, with the
+   gear asked for in the first.
+3. **On what moves.** The body that more than half of the grounded wheels stand on carries the vehicle, by the rule that
+   `carrier_motion` has: a dynamic one no lighter than the vehicle, or a kinematic one. It is taken to go on with its
+   speed, and with its turn about gravity but not its tilt; the vehicle is stepped in its frame. The path is good for as
+   long as the vehicle stays on that body and the body goes on as it did.
+4. **`predict_vehicle`** does this for a vehicle in a world, by its `VehicleRules` if it has some. A Reduced one between
+   the two ticks of a step is first given the half that waits. It is false for a vehicle that no step moves: Kinematic,
+   followed, held or without a body.
+5. **`capabilities(model, damage, grip)`** (`src/capabilities.rs`) settles the loads of the wheels against the
+   acceleration they allow, with the tyres' load sensitivity, the differentials, the brakes' share and the air.
+   `max_lateral_g` is at a speed at which the air does not count. `min_turn_radius_m` is `None` for a vehicle that cannot
+   turn to both sides.
+6. **Tools** (`src/agent_surface.rs`, feature `tools`): the module spec's table. A manoeuvre (`src/manoeuvre`) drives with
+   the bot and the ground of the handling tests, which include the same file.
+
+A caller spreads its predictions over ticks: one of two seconds is some 25 Full steps' worth.
+
+**Tests.** `tests/planner.rs` (18, one of them the whole battery, ignored), `tests/capabilities.rs` (8),
+`tests/wheels_alloc.rs`, four in `src/manoeuvre`, and `euc_engine_mcp/tests/vehicles.rs` (12), which goes through sessions.
+
+The error of a path after 2 s against the Full simulation, for 280 cases: car and cart, on slabs, rolling ground, ice,
+strips of ice and road, and a loose slab, at 0, 10, 20 and 35 m/s, with 7 changes of input.
+
+| What | In one-tick steps | In two-tick steps | Bound |
+|---|---|---|---|
+| The median case | 6 mm, 0.01 degrees | 8 mm, 0.01 degrees | 1 m |
+| Furthest: the car lock to lock on strips of ice, 72 km/h | 0.53 m, 2.9 degrees | 0.53 m, 3.0 degrees | 1 m |
+| Next: the car at full throttle on strips of ice, 126 km/h | 0.42 m | 0.43 m | 1 m |
+| Most turned: the cart lock to lock on strips of ice, 72 km/h | 0.15 m, 11.7 degrees | the same | reported |
+| Damaged: burst tyre, bent steering, dead engine | 0.11 m | 0.65 m | 1 m |
+| A Reduced car, from either tick of its step | 0.04 m | the same | 1 m |
+| On a truck, a turning truck, a lift, a turntable, dynamic or kinematic (assists off) | 0.15 m | the same | 0.2 m |
+| On a raft that rocks | 1.03 m, 6.5 degrees | the same | reported |
+| On a truck that brakes, which no prediction knows | 5.98 m | the same | reported |
+| Tumbling through the air | 16 mm, 3 degrees | the same | 0.1 m, 5 degrees |
+
+| What | Measured | Bound |
+|---|---|---|
+| `capabilities` against driving: car, car on ice, cart, worn engine with bent steering, burst tyre | 6.2 % off at most | 10 % |
+| The same: acceleration with a burst rear tyre, where the stability assist closes the throttle | **20.9 % too much** (2 % without the assists) | 10 % |
+| 2 s in 60 steps of two ticks | **237 µs** | 40 µs; 80 hard |
+| 2 s in 120 steps of one tick | 462 µs | reported |
+| `capabilities` | 21 µs | reported |
+| Allocations of a path with room in `out` | 0 | 0 |
+
+Times are from a shared cloud machine with 4 virtual processors.
+
+**Differences from the plan the ruling approved.**
+- A two-tick step is also split where a tyre slides. With it the two misses the ruling names are gone.
+- `vehicles_run_manoeuvre` takes a `session`, to name a model that `vehicles_tune` changed, and a `radius_m`.
+- `vehicles_spawn` takes `heading_deg` in place of a rotation.
+- A patch of `vehicles_tune` also changes elements of a list by their number. By the letter of a JSON merge patch one tyre
+  could only be changed by sending every axle.
+- **A session's snapshot now holds its physics** (`euc_engine_mcp/src/sessions.rs`). It held components alone, and no
+  component gives a body its speed back, so any session with physics went on differently after `session_restore`. The
+  ruling asks that a restore while an input is held repeats to the last bit.
+
+Still open:
+- The time is over the hard limit, as an open miss for VER-20. A Reduced step takes 3.7 µs here, against its own row's 2.
+- The assists on kinematic ground: VEH-20.
+- A snapshot does not hold the models, so a restore does not undo `vehicles_tune`; its `inverse` does.
+- Two-wheelers cannot be driven through a manoeuvre before VEH-10.
+
+**Done when.** The conditions of `reviews/veh11-ruling.md`.
 
 **Spec.** Task slicing steps 12 and 13.
 
@@ -1708,6 +1775,28 @@ all four alike; ordinary driving over VEH-06's rolling ground and seams takes no
 **Done when.** The tests above, before the P5 gate.
 
 **Spec.** What to build, 13.
+
+### VEH-20 Assists on kinematic ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VEH-16 | todo |
+
+**Scope.** Found by VEH-11. On a dynamic body the driver assists go by the vehicle's speed over that body (VEH-16). On a
+kinematic one, such as a scripted lift, ferry, train or turntable, they go by its speed over the world, so on a turntable
+or a turning truck the steering and stability assists see a slide that is none, and a car that drives across ends up to
+3.1 m from where its wheels point after 2 s. With the assists off it is within 0.09 m. A kinematic body that carries the
+vehicle, by `is_carrier`, is read as a dynamic one is.
+
+A server and the client that predicts a vehicle must change together, and a networked driver has every moving body as a
+kinematic one (VEH-17): its corrections on a truck's bed and a lift are measured again.
+
+**Tests.** `the_assists_do_not_know_a_kinematic_deck` in `tests/planner.rs` fails once this is right, and becomes part of
+`on_what_moves`; a parked car on a turntable and on a lift; VEH-06's and VEH-17's suites unchanged on ground that stands.
+
+**Done when.** The tests above.
+
+**Spec.** Assists; wheels on bodies that move.
 
 ## Module rules for implementers
 

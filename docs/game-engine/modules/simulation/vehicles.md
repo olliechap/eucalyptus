@@ -46,6 +46,8 @@
 
 **Done (networked vehicles, VEH-17, done).** `NetVehiclePlugin` in `euc_gameplay_net`; this crate has no edge to netcode and offers it `ExternalVehicle` (somebody else steps or places the vehicle), `VehicleStepper` (the step for one tick, as `vehicles.simulate` takes it) and `agreement_hash`. The driver predicts at Full, the server corrects, the others see it move with its wheels, engine and lights. On a clean link of 100 ms round trip a driver is never corrected. A client gets 25 KB/s with 32 cars about and a budget of 24, and 35 KB/s without one, over the 32 KB/s hard limit. A window of 15 ticks with pawn and vehicle takes 0.64 ms. A crash between two players is put right by up to 1.5 m a round trip later. A chassis rounded on every tick for a second drifts 62 mm, over the 50 mm target; its owner gets it exact, and from one rounded state it drifts 13 mm.
 
+**Done (AI interface and tools, VEH-11, review).** `predict_path` and `predict_vehicle` say where a vehicle goes with a list of inputs, by the Reduced step on a free body, without a write to the world. Over two seconds and 280 cases it is at most 0.53 m and 11.7 degrees off what the Full simulation does, and 6 mm in the median; a vehicle on something that moves is predicted relative to it, as long as that keeps its motion. `capabilities` works out top speed, acceleration, braking, cornering and the tightest circle from the description, the damage and the grip, within 10 % of driving it but for one named case. The `vehicles_*` tools spawn, drive, read, damage and tune vehicles in a headless session, and drive a description through six standard manoeuvres. Two seconds of path in steps of two ticks take 237 µs, over the 80 µs limit.
+
 **Still to do.** Parked vehicles that sleep (VEH-18) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
@@ -76,7 +78,7 @@ Targets that drive the design:
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
 - Fidelity LOD: full, reduced (raycast wheels, simplified drivetrain) and kinematic-on-rails (traffic far away / off-screen).
-- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (braking distance, max lateral g, turn radius) that gameplay and population read for planners.
+- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (top speed, acceleration, braking, max lateral g, turn radius) that gameplay and population read for planners.
 - Network: `VehicleNetState` compression, deterministic re-simulation hook, remote smoothing hints.
 - Telemetry outputs: RPM, load, gear, wheel slip, skid intensity, surface types, impact events, for audio/VFX/UI/haptics.
 - Enter/exit seats, seat anchor points, camera rig hints (exposed as data; camera logic lives in gameplay).
@@ -410,13 +412,21 @@ pub fn spawn_vehicle(commands: &mut Commands, desc: AssetRef<VehicleDesc>, at: W
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleCapabilities {
     pub max_speed_mps: f32, pub max_accel_mps2: f32, pub max_decel_mps2: f32,
-    pub max_lateral_g: f32, pub min_turn_radius_m: f32,
+    pub max_lateral_g: f32, pub min_turn_radius_m: Option<f32>,
 }
-pub fn capabilities(desc: &VehicleDesc, damage: &DamageEffects) -> VehicleCapabilities;
+/// On ground of this grip, 1 for a dry road.
+pub fn capabilities(model: &VehicleModel, damage: &DamageEffects, grip: f32) -> VehicleCapabilities;
+/// Of a vehicle in a world, as damaged as it is and on what it stands on.
+pub fn vehicle_capabilities(world: &World, vehicle: Entity) -> Option<VehicleCapabilities>;
 
 /// Cheap open-loop forward simulation for AI planners (Reduced model, no world writes).
-pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, from: &Wheels,
-                    inputs: &[VehicleInput], out: &mut Vec<(WorldPos, Quat)>);
+/// A pose for each input, each held for `ctx.dt`: one tick or two.
+pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, physics: &PhysicsWorldDesc,
+                    chassis: &ChassisKinematics, wheels: &Wheels,
+                    inputs: &[VehicleInput], out: &mut Vec<WorldTransform>);
+/// The same for a vehicle in a world. False for one that no step moves.
+pub fn predict_vehicle(world: &World, vehicle: Entity, inputs: &[VehicleInput], ticks: u32,
+                       out: &mut Vec<WorldTransform>) -> bool;
 
 /// Path for Kinematic fidelity, supplied by population/traffic.
 /// `extend` and `drop_passed` move the window of points without moving the vehicle.
@@ -487,7 +497,7 @@ pub enum VehicleError {
 | [world-partition](../world/world-partition.md) | — | Vehicle velocity, which gameplay copies into `StreamingSource` for predictive look-ahead (no crate edge) |
 | [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `VehicleTelemetry` and `VehicleEvent`s, read in `Extract` by a gameplay bridge (no crate edge) |
 | [input](../gameplay/input.md) | — | Haptics hints in telemetry (slip, kerb rumble); gameplay maps them to `HapticsCommand` |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vehicles.*` commands |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vehicles_*` tools |
 | [verification](../ai-tooling/verification.md) | `GoldenStore`, `PlaytestBot` | Feel goldens, skid-pad and lap scenes, determinism scenes |
 
 **Interface requests**
@@ -514,7 +524,7 @@ Reference machine: console baseline (README §2.1). Benches in `euc_vehicles/ben
 | Re-simulation: 1 player vehicle × 16 ticks (client reconciliation) | ≤ 0.2 ms | 0.4 ms | `bench_vehicle_resim` |
 | Boat with 64 buoyancy points | ≤ 12 µs | 20 µs | `bench_boat` |
 | Helicopter / fixed-wing step | ≤ 8 µs | 15 µs | `bench_aircraft` |
-| `predict_path`, 60 steps, Reduced | ≤ 40 µs | 80 µs | `bench_predict_path` |
+| `predict_path`, 60 steps, Reduced | ≤ 40 µs | 80 µs | `bench_predict_path`. **237 µs on a shared cloud machine (VEH-11), over the limit**: 60 Reduced steps at their own row's budget are already 120 to 180 µs. An open miss for VER-20 |
 | LOD promotion Kinematic → Full (incl. body from pool) | ≤ 20 µs | 50 µs | `bench_promote` |
 | `VehicleNetState` size before delta compression | ≤ 32 B (car) | 48 B | serialisation test |
 | Misprediction after quantised round-trip, 1 s of driving | < 5 cm | 10 cm | `net_roundtrip_drift` test |
@@ -633,21 +643,27 @@ trailers at scale.
 
 ## Agent surface
 
-Registered under `vehicles.`; mutating commands need `world.write`, and `vehicles.run_manoeuvre` needs `session.manage`.
+`VehiclesSurface`, behind this crate's `tools` feature, works on headless sessions; `euc_engine_mcp` registers it. The
+tools that change a session need `world.write`, and `vehicles_run_manoeuvre` needs `session.manage`. Except for that one,
+every tool takes the session it works on, and what only reads leaves the session's state hash as it was.
 
-| Command | Input | Output | Side effects |
+| Tool | Input beside `session` | Output | Side effects |
 |---|---|---|---|
-| `vehicles.list` | `{world, near?: WorldPos, radius?: f32}` | `[{entity, desc, fidelity, speed_mps, occupants}]` | None |
-| `vehicles.spawn` | `{world, desc: AssetId, at, rot, fidelity?}` | `{entity}` | Spawns vehicle |
-| `vehicles.set_input` | `{world, entity, input: VehicleInput, ticks}` | `{ok}` | Overrides input for N ticks (bots, tests) |
-| `vehicles.telemetry` | `{world, entity, ticks?: n}` | `[VehicleTelemetry]` per tick | None |
-| `vehicles.run_manoeuvre` | `{desc, manoeuvre: "skidpad" or "brake_100_0" or "slalom" or ..., world?: "headless"}` | `{metrics, trajectory, golden_diff}` | Runs headless session |
-| `vehicles.tune` | `{world, entity, patch}` | `{ok}` | Applies tuning patch (undoable in editor) |
-| `vehicles.capabilities` | `{world, entity}` | `VehicleCapabilities` | None |
-| `vehicles.predict_path` | `{world, entity, inputs: [VehicleInput]}` | `[{pos, rot}]` | None |
-| `vehicles.set_fidelity` | `{world, entity, fidelity}` | `{ok}` | Forces LOD |
-| `vehicles.damage` | `{world, entity, component, amount}` | `{health}` | Applies damage |
-| `vehicles.invariants` | — | Invariants above | None |
+| `vehicles_list` | `near?`, `radius?` | the vehicles: entity, model, class, fidelity, place, speed, ticks an input is still held | None |
+| `vehicles_spawn` | `desc`, `at`, `heading_deg?`, `speed_mps?`, `fidelity?` | entity, model id, `ride_height_m` | Spawns a vehicle; adds physics and vehicles to a session without them |
+| `vehicles_set_input` | `entity`, `input`, `ticks` (3,600 at most) | `ticks` | Holds the input over what else writes it, then a neutral one for a tick. The held input is a component, so snapshots have it |
+| `vehicles_telemetry` | `entity`, `ticks?` (600 at most), `wheels?` | `VehicleTelemetry` now, and of the last ticks | Records the last 600 ticks of the 8 vehicles named last, outside of the session's state |
+| `vehicles_capabilities` | `entity` | `VehicleCapabilities` | None |
+| `vehicles_predict_path` | `entity`, `inputs` (600 at most), `ticks_per_input?` (1 or 2) | a pose after each input | None |
+| `vehicles_set_fidelity` | `entity`, `fidelity` | whether a `VehicleLod` was taken off | Sets the fidelity, which then no longer goes by distance |
+| `vehicles_damage` | `entity`, `component` (its name), `amount`, `at?` | health left, phase | `damage_vehicle` |
+| `vehicles_tune` | `entity`, `patch` | how many vehicles took it, whether damage was reset, the `inverse` patch | Changes the model, so every vehicle of it. A JSON merge patch that also reaches into lists by number; a field that is not there or an invalid description is refused and changes nothing. A loaded collider stays |
+| `vehicles_run_manoeuvre` | `desc`, `manoeuvre` (`launch`, `brake_100_0`, `skidpad`, `step_steer`, `slalom`, `circle`), `grip?`, `speed_kmh?`, `radius_m?`, `compare_to?`, `session?` | `metrics`, `rolled_over`, `trajectory` (200 points at most), and with `compare_to` the `difference` of each metric | None: a world of its own, with the driver and ground of the handling tests |
+| `vehicles_invariants` | — | the invariants above | None |
+
+A `desc` is an example's name, the asset id of a model that the session has loaded, or a description in RON (64 KiB at
+most). There is no `golden_diff`: no feel golden has been approved, so a manoeuvre is compared with another description's
+(`reviews/veh11-ruling.md`). An editor's undo of a patch is its `inverse`.
 
 ## Evolution path
 
@@ -658,7 +674,7 @@ Registered under `vehicles.`; mutating commands need `world.write`, and `vehicle
 | v3 | P7 | Fixed-wing aircraft at 500 km/h, 800 active vehicles, learned residual handling models for Reduced fidelity (small MLPs trained on Full-model data), trailers and towing at scale, terrain deformation coupling, GPU-batched Kinematic traffic, cross-shard vehicle handoff (`ShardHandoff` with passengers) | — (10-year target) |
 
 10-year notes: agents will generate vehicles from a description ("1970s muscle car, rear-wheel
-drive, loose in the wet"). The `VehicleDesc` schema plus `vehicles.run_manoeuvre` let an agent
+drive, loose in the wet"). The `VehicleDesc` schema plus `vehicles_run_manoeuvre` let an agent
 iterate tuning to plausibility targets headlessly; humans approve feel.
 
 ## Risks and open questions

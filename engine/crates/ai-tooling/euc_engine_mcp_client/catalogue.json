@@ -12181,7 +12181,7 @@
           },
           "name": "session_restore",
           "permission": "session.manage",
-          "summary": "Puts the session back to a snapshot: entities, components and tick.",
+          "summary": "Puts the session back to a snapshot: entities, components, physics and tick.",
           "title": "Restore a snapshot",
           "version": 1
         },
@@ -12378,7 +12378,7 @@
             "type": "object"
           },
           "permission": "session.manage",
-          "summary": "Saves the session's state in memory and returns a snapshot id for session_restore.",
+          "summary": "Saves the session's state in memory, its physics included, and returns a snapshot id for session_restore.",
           "title": "Snapshot a session",
           "version": 1
         },
@@ -16401,6 +16401,746 @@
           "permission": "world.read",
           "summary": "The label or text, in the current locale, of every node matching a selector.",
           "title": "Read text",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "vehicles",
+      "summary": "Each headless session's vehicles: spawn, drive, tune and damage them, read their telemetry, predict their path, and run standard manoeuvres on a description.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "session": "s1"
+              },
+              "title": "For a driver's plan"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_capabilities",
+          "permission": "world.read",
+          "summary": "Top speed, greatest acceleration, braking and cornering, and tightest circle of a vehicle, as damaged as it is and on the ground it stands on. Worked out from its description, within about a tenth of what it does.",
+          "title": "What a vehicle can do",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "amount": 40.0,
+                "component": "engine",
+                "entity": "0v1",
+                "session": "s1"
+              },
+              "title": "A hit to the engine"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "maximum": 1000000000.0,
+                "minimum": 0,
+                "type": "number"
+              },
+              "at": {
+                "items": {
+                  "maximum": 1000000.0,
+                  "minimum": -1000000.0,
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "component": {
+                "type": "string"
+              },
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity",
+              "component",
+              "amount"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_damage",
+          "permission": "world.write",
+          "summary": "Takes `amount` of health off one component of a vehicle, by the name its description gives it, and says how much is left. `at` is where it is struck: damaged steering pulls to that side.",
+          "title": "Damage a vehicle",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "Before a change to the module"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "vehicles_invariants",
+          "permission": "world.read",
+          "summary": "What holds of the vehicles module whatever is changed in it.",
+          "title": "Read the module's invariants",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "session": "s1"
+              },
+              "title": "Every vehicle"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "near": {
+                "items": {
+                  "maximum": 1000000.0,
+                  "minimum": -1000000.0,
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "radius": {
+                "maximum": 1000000.0,
+                "minimum": 0,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_list",
+          "permission": "world.read",
+          "summary": "The session's vehicles in entity order: model, class, fidelity, place, speed in m/s, and for how many ticks more an input is held on each. With `near` and `radius`, those within so many metres.",
+          "title": "List vehicles",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "inputs": [
+                  {
+                    "brake": 1.0
+                  }
+                ],
+                "session": "s1",
+                "ticks_per_input": 2
+              },
+              "title": "Two ticks of full brake"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "inputs": {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "What the driver does. What is left out is not touched. `steer` is positive to the right; `gear_request` is None, Up, Down or {\"Set\": n}, and counts in the first tick only.",
+                  "properties": {
+                    "assists_override": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "abs": {
+                          "type": "boolean"
+                        },
+                        "countersteer": {
+                          "type": "boolean"
+                        },
+                        "esc": {
+                          "type": "boolean"
+                        },
+                        "steering": {
+                          "type": "boolean"
+                        },
+                        "tcs": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "brake": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "clutch": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "collective": {
+                      "maximum": 1,
+                      "minimum": -1,
+                      "type": "number"
+                    },
+                    "gear_request": {},
+                    "handbrake": {
+                      "type": "boolean"
+                    },
+                    "pitch": {
+                      "maximum": 1,
+                      "minimum": -1,
+                      "type": "number"
+                    },
+                    "roll": {
+                      "maximum": 1,
+                      "minimum": -1,
+                      "type": "number"
+                    },
+                    "steer": {
+                      "maximum": 1,
+                      "minimum": -1,
+                      "type": "number"
+                    },
+                    "throttle": {
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "yaw": {
+                      "maximum": 1,
+                      "minimum": -1,
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "maxItems": 600,
+                "minItems": 1,
+                "type": "array"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks_per_input": {
+                "maximum": 2,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session",
+              "entity",
+              "inputs"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_predict_path",
+          "permission": "world.read",
+          "summary": "Where a vehicle would be after each of these inputs, with nothing in the session changed. Within about a metre after two seconds. Collisions and other vehicles are not predicted.",
+          "title": "Predict a vehicle's path",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "desc": "car",
+                "grip": 0.7,
+                "manoeuvre": "brake_100_0"
+              },
+              "title": "How the example car stops in the wet"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "compare_to": {
+                "description": "What to compare it with. An example (boat, car, gravity_cart, motorbike), the asset id of a model the session has loaded, or a whole description in RON.",
+                "maxLength": 65536,
+                "minLength": 1,
+                "type": "string"
+              },
+              "desc": {
+                "description": "What to drive. An example (boat, car, gravity_cart, motorbike), the asset id of a model the session has loaded, or a whole description in RON.",
+                "maxLength": 65536,
+                "minLength": 1,
+                "type": "string"
+              },
+              "grip": {
+                "description": "The ground's; 1 is a dry road.",
+                "maximum": 2,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "manoeuvre": {
+                "enum": [
+                  "launch",
+                  "brake_100_0",
+                  "skidpad",
+                  "step_steer",
+                  "slalom",
+                  "circle"
+                ]
+              },
+              "radius_m": {
+                "description": "Of skidpad and circle.",
+                "maximum": 200,
+                "minimum": 4,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "speed_kmh": {
+                "description": "Of brake_100_0, step_steer and slalom.",
+                "maximum": 200,
+                "minimum": 5,
+                "type": "number"
+              }
+            },
+            "required": [
+              "desc",
+              "manoeuvre"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_run_manoeuvre",
+          "output": {
+            "properties": {
+              "compared": {
+                "type": "object"
+              },
+              "difference": {
+                "type": "object"
+              },
+              "manoeuvre": {
+                "type": "string"
+              },
+              "metrics": {
+                "type": "object"
+              },
+              "rolled_over": {
+                "type": "boolean"
+              },
+              "trajectory": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "manoeuvre",
+              "metrics",
+              "rolled_over",
+              "trajectory"
+            ],
+            "type": "object"
+          },
+          "permission": "session.manage",
+          "summary": "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A metric is null where it never came about. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
+          "title": "Run a manoeuvre",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "fidelity": "reduced",
+                "session": "s1"
+              },
+              "title": "The cheaper step"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "fidelity": {
+                "enum": [
+                  "full",
+                  "reduced",
+                  "kinematic"
+                ]
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity",
+              "fidelity"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_set_fidelity",
+          "permission": "world.write",
+          "summary": "Runs a vehicle at full or reduced fidelity, or kinematic: without a body. One whose fidelity went by its distance no longer does, and the answer says so.",
+          "title": "Set a vehicle's fidelity",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "input": {
+                  "steer": 0.1,
+                  "throttle": 0.5
+                },
+                "session": "s1",
+                "ticks": 60
+              },
+              "title": "Half throttle and a little to the right for a second"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "input": {
+                "additionalProperties": false,
+                "description": "What the driver does. What is left out is not touched. `steer` is positive to the right; `gear_request` is None, Up, Down or {\"Set\": n}, and counts in the first tick only.",
+                "properties": {
+                  "assists_override": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "abs": {
+                        "type": "boolean"
+                      },
+                      "countersteer": {
+                        "type": "boolean"
+                      },
+                      "esc": {
+                        "type": "boolean"
+                      },
+                      "steering": {
+                        "type": "boolean"
+                      },
+                      "tcs": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "brake": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "clutch": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "collective": {
+                    "maximum": 1,
+                    "minimum": -1,
+                    "type": "number"
+                  },
+                  "gear_request": {},
+                  "handbrake": {
+                    "type": "boolean"
+                  },
+                  "pitch": {
+                    "maximum": 1,
+                    "minimum": -1,
+                    "type": "number"
+                  },
+                  "roll": {
+                    "maximum": 1,
+                    "minimum": -1,
+                    "type": "number"
+                  },
+                  "steer": {
+                    "maximum": 1,
+                    "minimum": -1,
+                    "type": "number"
+                  },
+                  "throttle": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "yaw": {
+                    "maximum": 1,
+                    "minimum": -1,
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session",
+              "entity",
+              "input",
+              "ticks"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_set_input",
+          "permission": "world.write",
+          "summary": "Holds an input on a vehicle for the next `ticks` ticks, over what else writes its input, and then a neutral one for a tick. Another call replaces it. Step the session to drive; from here on the ticks are recorded for vehicles_telemetry.",
+          "title": "Drive a vehicle",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "at": [
+                  0.0,
+                  0.6,
+                  0.0
+                ],
+                "desc": "car",
+                "session": "s1",
+                "speed_mps": 20.0
+              },
+              "title": "The example car at 20 m/s"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "at": {
+                "items": {
+                  "maximum": 1000000.0,
+                  "minimum": -1000000.0,
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "desc": {
+                "description": "What to spawn. An example (boat, car, gravity_cart, motorbike), the asset id of a model the session has loaded, or a whole description in RON.",
+                "maxLength": 65536,
+                "minLength": 1,
+                "type": "string"
+              },
+              "fidelity": {
+                "enum": [
+                  "full",
+                  "reduced",
+                  "kinematic"
+                ]
+              },
+              "heading_deg": {
+                "description": "How far it is turned to the right of -Z.",
+                "maximum": 360,
+                "minimum": -360,
+                "type": "number"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "speed_mps": {
+                "maximum": 150,
+                "minimum": -150,
+                "type": "number"
+              }
+            },
+            "required": [
+              "session",
+              "desc",
+              "at"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_spawn",
+          "output": {
+            "properties": {
+              "desc": {
+                "type": "string"
+              },
+              "entity": {
+                "type": "string"
+              },
+              "ride_height_m": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "entity",
+              "desc",
+              "ride_height_m"
+            ],
+            "type": "object"
+          },
+          "permission": "world.write",
+          "summary": "Spawns a vehicle, with physics and vehicles where the session has none yet. `at` is where the origin of its chassis is: on its wheels at rest it stands `ride_height_m`, which the answer gives, over level ground. It needs ground: physics_spawn_test_body makes some. The vehicle has its body, wheels and health after the next tick.",
+          "title": "Spawn a vehicle",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "session": "s1",
+                "ticks": 60
+              },
+              "title": "Now and the last second"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              },
+              "ticks": {
+                "maximum": 600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "wheels": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "session",
+              "entity"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_telemetry",
+          "permission": "world.read",
+          "summary": "What a vehicle does `now`: speed, engine, gear, damage and each wheel's load, slip and contact. With `ticks`, also the last so many ticks, oldest first, without wheels unless `wheels` is true. Ticks are recorded from the first vehicles_set_input or vehicles_telemetry that names the vehicle, at most 600, for the 8 vehicles named last; restoring a snapshot does not take them back.",
+          "title": "Read a vehicle's telemetry",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "entity": "0v1",
+                "patch": {
+                  "chassis": {
+                    "mass_kg": 1200.0
+                  }
+                },
+                "session": "s1"
+              },
+              "title": "A lighter chassis"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "entity": {
+                "description": "A vehicle such as `3v1`, from vehicles_list.",
+                "type": "string"
+              },
+              "patch": {
+                "type": "object"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "entity",
+              "patch"
+            ],
+            "type": "object"
+          },
+          "name": "vehicles_tune",
+          "output": {
+            "properties": {
+              "damage_reset": {
+                "type": "boolean"
+              },
+              "desc": {
+                "type": "string"
+              },
+              "inverse": {
+                "type": "object"
+              },
+              "vehicles": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "desc",
+              "vehicles",
+              "damage_reset",
+              "inverse"
+            ],
+            "type": "object"
+          },
+          "permission": "world.write",
+          "summary": "Changes the description of a vehicle's model with a JSON merge patch that may also reach into a list by number, as in {\"axles\": {\"0\": {\"brake_torque_nm\": 2000}}}. Every vehicle of the model takes it on the next tick, and `vehicles` says how many. A patch that leaves the description invalid changes nothing. `inverse` is the patch that undoes it; snapshots do not hold models. `damage_reset` says that the damage components changed, which makes the vehicles whole.",
+          "title": "Tune a vehicle's model",
           "version": 1
         }
       ]

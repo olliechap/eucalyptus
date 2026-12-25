@@ -103,6 +103,7 @@ pub use euc_terrain_cook::TerrainSurface;
 pub use euc_tilemap::TilemapSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
+pub use euc_vehicles::VehiclesSurface;
 pub use euc_vfx::VfxSurface;
 pub use euc_voxel_bake::VoxelSurface;
 pub use euc_weather::EnvSurface;
@@ -326,6 +327,7 @@ fn with_surfaces_at(
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
     registry.register(AnimSurface::new(sessions.clone()))?;
+    registry.register(VehiclesSurface::new(sessions.clone()))?;
     // `light_bake` (LGT-35) bakes the project's cooked worlds through its cook cache.
     registry.register(
         LightSurface::new(sessions.clone()).with_baker(std::sync::Arc::new(

@@ -37,6 +37,12 @@
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
+// The manoeuvres' driver is a file that the handling tests share, and names the crate as they do.
+#[cfg(feature = "tools")]
+extern crate self as euc_vehicles;
+
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod assists;
 mod capabilities;
 mod damage;
@@ -48,6 +54,12 @@ mod follow;
 mod ground;
 mod input;
 mod lod;
+#[cfg(feature = "tools")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a tool's test drives, never on a game's tick: their hands use the platform's maths"
+)]
+mod manoeuvre;
 mod model;
 mod net;
 mod path;
@@ -65,6 +77,8 @@ mod wheels;
 
 pub mod examples;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::VehiclesSurface;
 pub use capabilities::{capabilities, vehicle_capabilities, VehicleCapabilities};
 pub use damage::{
     damage_vehicle, DamageComponentId, DamageEffects, DamagePhase, DamageSummary, StruckSide,
