@@ -54,10 +54,14 @@ struct Held {
 }
 
 /// The points a pair was held by last tick, in the order of their names.
-#[derive(Default)]
 pub(crate) struct Last(Vec<Held>);
 
 impl Last {
+    /// With room for what a pair of convex shapes has.
+    pub fn new() -> Last {
+        Last(Vec::with_capacity(4))
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }

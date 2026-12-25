@@ -4,7 +4,12 @@
 //! far they overlap), the direction from one to the other, and up to four points that hold them
 //! apart, each with an id that stays the same while the same parts touch. [`contacts`] does the same for
 //! triangle meshes, height fields and compounds, part by part (`narrow/midphase.rs`, PHYS-09b).
-//! Nothing in the step, the queries or the mover uses them yet: PHYS-09c puts the step on them.
+//! The step takes its contacts from them in a world with in-house detection (`detect.rs`, PHYS-09c),
+//! which only tests turn on yet. The queries and the mover do not use them.
+//!
+//! **From tick to tick.** [`contacts`] takes the patches it gave last tick. The way out of last tick is
+//! tried first and kept unless another is shorter by more than the search's tolerance, and points that
+//! held the pair stay unless others hold it better by more than a little.
 //!
 //! **Cores.** A shape is a sharp core with a radius round it: a ball is a point, a capsule a segment.
 //! Cores that are apart have one closest pair, and their radii come off afterwards, so a rounded
@@ -107,7 +112,7 @@ impl Scratch {
             polytope: epa::Polytope::new(),
             facing: [Facing::new(), Facing::new()],
             points: Vec::with_capacity(Self::MAX_POINTS),
-            last: Last::default(),
+            last: Last::new(),
             composite: midphase::Memory::default(),
         }
     }

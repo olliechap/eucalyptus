@@ -1682,7 +1682,7 @@ person for, delegated. The design passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | doing |
+| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | review |
 
 **Scope.** The step's contacts come from PHYS-09a and PHYS-09b, per region, with persistent
 manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its
@@ -1729,6 +1729,77 @@ point ids on 1e-8 m of jitter. Matching by position must carry their impulses th
 them so.
 
 **Also.** Count what `Scratch::unproven` counts in the step's diagnostics.
+
+**Built.** `src/detect.rs` is the backend's query dispatcher for a world whose description sets
+`in_house_detection`: hidden from the docs, off by default and no setting. With the `test-faults` feature,
+`EUC_PHYSICS_DETECTION=in-house` turns it on for a whole test run. The backend keeps its broad phase, pairs,
+solver and events; sensors and its own sweeps still go to parry. Its contact clustering is off in such a
+world, as the kernel's patches are already one for each flat.
+- **Shapes.** `Shapes` holds the kernel's form of each hull, mesh, height field and compound, made when a
+  collider is attached, shared by content hash and by a grid's regions, and dropped when no collider has it.
+  Cooked hulls, loose or in a static batch, keep their stored triangles. What the kernel refuses is refused then.
+- **From tick to tick.** The backend's contact pair holds the pose it was last asked at and the patches found
+  there, so a full snapshot has them. A pair that has not moved is not worked out again. Otherwise last
+  tick's way out is tried first and its points are preferred.
+- **Impulses** go to the point of the same name, else to the nearest one left within 1 cm on either body whose
+  normal is within 26 degrees.
+- **Meshes.** `Mesh::from_content` leaves a closed mesh wound outwards one-sided and gives every other piece
+  its backs. A mesh or height field on a dynamic body is refused, pointing to compounds, unless it is a sensor.
+- **Kernel changes.** The overlap search tries every edge of a hull's outline along a cylinder's axis, and prisms
+  of 21 to 127 sides are held to 1e-6 m. A triangle that finds the least push but no point to push at is kept in
+  hand and used when nothing else pushes, which closes the 8 cm limit. `is_cleared` and `gather_patches` sort
+  instead of comparing all with all. Among points as deep as each other, to 5e-7 m, the outermost is
+  taken first: on equal boxes the crossing of two edges that lie along each other was as deep as a corner and
+  wandered. Both golden hashes changed with these and were recorded again, the same in debug and release.
+- `PhysicsStats::unproven_pushes` counts the overlap searches that ended before their proof.
+
+**Measured** (4-core cloud VM, release; reported before PHYS-10, as ruled).
+
+| Bench | Backend's detection | In-house |
+|---|---|---|
+| `bench_city_step`, 2,500 awake, 900 asleep | 8.5 to 9.7 ms | 16.9 to 17.2 ms |
+| `bench_nested_step`, 20 round bodies in cylinders, cold | 0.59 ms | 0.90 ms |
+| the same, warm | 0.42 ms | 0.76 ms |
+
+Neither detection meets the city row on this VM. Detection is about 58% of the in-house step there and the
+solver about 20%. The nested bar, at most 2 ms a warm step, is met. Ending the overlap search at 1e-6 m
+instead of 1e-9 m took the kernel's nested step from 1.29 ms to 1.11 ms, and 1e-9 m is kept.
+
+A wide flat box, in µs, against PHYS-09b's table. Warm and cold differ by under 8%:
+
+| On half-metre cells | 2 m | 5 m | 10 m | 15 m |
+|---|---|---|---|---|
+| level height field | 36 | 171 | 628 | 1,399 |
+| rough height field | 33 | 168 | 726 | 2,253 |
+| level mesh | 39 | 176 | 636 | 1,445 |
+| rough mesh | 37 | 180 | 771 | 2,332 |
+| flush boxes | 89 | 471 | 1,815 | 4,009 |
+
+Level ground grows as the area does. Rough ground grows faster, 2.9 to 3.1 times for 2.25 times the area.
+
+**The suites on in-house detection.** 22 test programs of this crate and all of `euc_vehicles` were run on both. On
+the backend's all pass. On the in-house, all pass but five tests, which expect the backend's own numbers:
+- `no_grid_world_is_unchanged` holds the backend's exact hashes.
+- `seam_crossing_at_200_kmh` is 1.03e-4 m off at 256 m regions against a bar of 1e-4 m.
+- `a_fast_box_passes_over_every_seam` and `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` first show
+  the harm PHYS-57 mends, and in-house detection does not do it.
+- `pieces_fly_over_a_region_edge` has a thin stack of four asleep by 300 ticks. Over 40 such stacks the mean time
+  to sleep is 210 ticks against 190, and level for three other stacks.
+
+PHYS-11, which turns the switch, settles each.
+
+**Limits.**
+- 9 of 117,709 random overlaps of a body with a closed mesh have no push: the body's middle is outside, and
+  the one triangle it is in front of is clear of the body.
+- One-sided by the content's own choice is not built: it needs a field in the cooked format, and no content
+  asks for it.
+- A mesh ring round a post keeps PHYS-09b's limit, and seams between colliders are PHYS-09d's.
+
+**Tests.** `src/detect/tests.rs`: impulses over a rim at 1e-3 rad, equal boxes under 1e-8 m of jitter, no second
+look at a pair at rest, sharing, a refused hull. `src/narrow/tests/warm.rs`: warm against cold over 48,000
+contacts (3.6e-7 m at most) and nested round pairs, a rocking plate, two-sided sheets. `tests/detection.rs`:
+full restores bit for bit into the same and other worlds with and without a grid, a heap of every shape,
+sheets from both sides, refusals. `tests/detection_alloc.rs`: a warm step allocates no more than on the backend.
 
 **Spec.** Task slicing step 11.
 
