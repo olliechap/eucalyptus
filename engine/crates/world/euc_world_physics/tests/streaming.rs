@@ -8,7 +8,9 @@ use euc_asset_db::AssetId;
 use euc_ecs::{EntityGuid, World, WorldDesc};
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_physics::{PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RayHit, RegionId, SimJobs};
+use euc_physics::{
+    PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RayHit, RegionGrid, RegionId, SimJobs,
+};
 use euc_physics_cook::{cook_trimesh, CookBudgets, MeshInput};
 use euc_world::{
     payload_kind_hash, Activation, CellId, CellState, CellStreamer, DataLayerId, DataLayerKind,
@@ -26,8 +28,7 @@ use euc_world_physics::{
 
 const NIGHT: DataLayerId = DataLayerId(1);
 const MISSION: DataLayerId = DataLayerId(2);
-/// The widest region of whole 128 m cells.
-const WIDEST: f64 = 128.0 * 22.0;
+const WIDEST: f64 = RegionGrid::MAX_SIZE_M;
 const WORLD: AssetId = AssetId(0xE0);
 
 /// 128 m leaves, 524 km across, so 150 km out is inside.
@@ -464,10 +465,10 @@ fn every_leaf_cell_lies_in_one_region() {
             Err(WorldPhysicsError::RegionNotWholeCells { .. })
         ));
     }
-    assert_eq!(
-        grid_for(&grid(), 8_064.0),
-        Err(WorldPhysicsError::RegionTooWide(8_064.0))
-    );
+    assert!(matches!(
+        grid_for(&grid(), WIDEST + 128.0),
+        Err(WorldPhysicsError::Physics(_))
+    ));
     assert_eq!(grid_for(&grid(), WIDEST).unwrap().size_m, WIDEST);
 }
 
@@ -503,21 +504,6 @@ fn every_corner_of_the_widest_region_has_its_floor() {
     }
     let streamed = rig.world.resource::<StreamedColliders>().unwrap();
     assert_eq!((rig.batches(), streamed.refused()), (4, 0));
-}
-
-#[test]
-fn regions_too_wide_for_streamed_colliders_fail_the_cell() {
-    let c = cell(0, 0);
-    let mut rig = Rig::new(&[cube(1, c, 0.0, None)], &[], 0);
-    // A physics world whose regions did not come from `grid_for`.
-    let mut desc = PhysicsWorldDesc::default();
-    desc.region_size_m = 8_064.0;
-    desc.regions = Some(desc.grid_at(wp(0.0, 0.0, 0.0)).unwrap());
-    rig.world.insert_resource(PhysicsWorld::new(desc).unwrap());
-    rig.want(c, true);
-    rig.run(20);
-    let failure = rig.streamer.failure(c).expect("it failed");
-    assert!(failure.contains("8064 m are too wide"), "{failure}");
 }
 
 #[test]

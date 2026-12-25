@@ -8,8 +8,8 @@
 //!
 //! Each batch is measured from its region's origin. Physics copies a batch that reaches over an
 //! edge into the regions there, and takes a batch only within `WorldPos::MAX_LOCAL_RANGE` of each
-//! region's origin, so regions are at most [`MAX_REGION_M`] wide: the origins of two that meet
-//! at a corner are then within that range of each other.
+//! region's origin; `RegionGrid::MAX_SIZE_M` keeps the origins of two that meet at a corner within
+//! that range of each other.
 
 use std::collections::BTreeMap;
 
@@ -17,23 +17,12 @@ use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{RegionGrid, RegionId};
 use euc_physics_format::{read_header, PartShape, StaticBatchData, StaticBatchPart};
 
-/// The widest region streamed colliders go into: `WorldPos::MAX_LOCAL_RANGE` over the square root
-/// of two, in whole metres.
-pub const MAX_REGION_M: f64 = 2_896.0;
-
 /// `data` as one batch per region of `regions` that its parts' middles are in, ascending by
 /// region.
 pub(crate) fn by_region(
     data: StaticBatchData,
     regions: &RegionGrid,
 ) -> Result<Vec<StaticBatchData>, String> {
-    if regions.size_m > MAX_REGION_M {
-        return Err(format!(
-            "physics regions of {} m are too wide for streamed colliders; the most is \
-             {MAX_REGION_M} m",
-            regions.size_m
-        ));
-    }
     let centres = data
         .shapes
         .iter()

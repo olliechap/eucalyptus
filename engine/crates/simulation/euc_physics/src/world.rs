@@ -193,7 +193,7 @@ impl PhysicsWorldDesc {
             self.sim_workers = v.clamp(0.0, 64.0) as u32;
         }
         if let Some(v) = num("physics.region_size_m") {
-            self.region_size_m = v.round().clamp(256.0, 8064.0);
+            self.region_size_m = v.round().clamp(256.0, RegionGrid::MAX_SIZE_M);
         }
         if let Some(v) = num("physics.rewind_max_colliders") {
             self.rewind_max_colliders = v.clamp(256.0, 16384.0) as u32;

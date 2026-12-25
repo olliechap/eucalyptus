@@ -42,9 +42,14 @@ pub struct RegionGrid {
 }
 
 impl RegionGrid {
+    /// The widest region: 22 cells of 128 m. The origins of two regions that meet at a corner
+    /// are then 3,982 m apart, inside [`WorldPos::MAX_LOCAL_RANGE`], so what is near one
+    /// region's corner can be placed in the frame of any region there, and a body can be
+    /// anywhere in its region's core and margin up to 3,460 m above or below the origin.
+    pub const MAX_SIZE_M: f64 = 2816.0;
+
     /// Refuses a non-finite anchor, a size that is not a positive whole number of metres, and a
-    /// size whose half plus [`SEAM_MARGIN_M`] passes [`WorldPos::MAX_LOCAL_RANGE`] (so the
-    /// largest is 8,064 m).
+    /// size over [`RegionGrid::MAX_SIZE_M`].
     pub fn new(anchor: WorldPos, size_m: f64) -> Result<RegionGrid, PhysicsError> {
         finite_pos("region grid anchor", anchor)?;
         if !(size_m.is_finite() && size_m >= 1.0 && size_m.fract() == 0.0) {
@@ -52,12 +57,11 @@ impl RegionGrid {
                 "region size {size_m} m is not a positive whole number of metres"
             )));
         }
-        let reach = size_m / 2.0 + SEAM_MARGIN_M;
-        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
-        if reach > limit {
+        if size_m > Self::MAX_SIZE_M {
             return Err(PhysicsError::InvalidDesc(format!(
-                "region size {size_m} m: half of it plus the {SEAM_MARGIN_M} m seam margin is \
-                 {reach} m, past the {limit} m a local frame reaches"
+                "region size {size_m} m is over the most, {} m: bodies and static colliders in \
+                 its corners would be out of a local frame's range",
+                Self::MAX_SIZE_M
             )));
         }
         Ok(RegionGrid { anchor, size_m })
