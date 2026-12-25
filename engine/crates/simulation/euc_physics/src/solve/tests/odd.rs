@@ -190,15 +190,11 @@ fn very_heavy_bodies_stay_finite() {
     }
 }
 
-/// What is round rolls on at its speed, level or a little askew, and does not sink. Over about 400 radians a second a
-/// cylinder steers off its line, at the same speed.
+/// What is round rolls on at its speed, on its line, and does not sink.
 #[test]
 fn round_bodies_roll() {
     for radius in [0.5, 0.1, 0.02] {
         for speed in [2.0, 5.0, 10.0, 30.0] {
-            if speed / radius > 301.0 {
-                continue;
-            }
             for form in [
                 Form::Ball(radius),
                 Form::Cylinder(radius * 2.0, radius),
@@ -225,14 +221,49 @@ fn round_bodies_roll() {
                     w.step();
                     sunk = sunk.max(radius - w.bodies[c].centre.y);
                 }
-                let end = w.bodies[c].linear.x;
+                let end = w.bodies[c].linear;
                 println!(
-                    "{name} {radius} m at {speed} m/s: {end}, sunk {:.3} mm",
+                    "{name} {radius} m at {speed} m/s: {} and {:.4} across, sunk {:.3} mm",
+                    end.x,
+                    end.z,
                     sunk * 1e3
                 );
-                assert!((end - speed).abs() < speed * 1e-3 && sunk < 1e-4);
+                assert!((end.x - speed).abs() < speed * 1e-3);
+                assert!(end.z.abs() < speed * 1e-3 && sunk < 1e-4);
             }
         }
+    }
+}
+
+/// A ball that lands spinning leaves rolling, at 2/7 of its rim's speed, wherever in a tick it lands.
+#[test]
+fn spinning_balls_land_rolling() {
+    let (radius, spin) = (0.1, 100.0);
+    let rolling = radius * spin * 2.0 / 7.0;
+    for ahead in [0.15, 0.2, 0.5] {
+        let mut worst = 0.0f32;
+        for i in 0..40u8 {
+            let mut w = World::new();
+            w.ground(
+                vec3(0.0, -0.5, 0.0),
+                vec3(500.0, 0.5, 500.0),
+                Quat::IDENTITY,
+            );
+            w.friction = 2.0;
+            w.ahead = ahead;
+            // It lands at about 8 m/s.
+            let height = 3.2 + f32::from(i) * 0.004;
+            let c = w.round(vec3(0.0, radius + height, 0.0), Form::Ball(radius));
+            w.bodies[c].angular = vec3(0.0, 0.0, -spin);
+            for _ in 0..75 {
+                w.step();
+            }
+            let b = &w.bodies[c];
+            assert!(b.centre.y < radius + 0.01, "it has not landed: {b:?}");
+            worst = worst.max((b.linear.x / rolling - 1.0).abs());
+        }
+        println!("contacts {ahead} m ahead: at most {:.4}% off", worst * 1e2);
+        assert!(worst < 1e-3);
     }
 }
 

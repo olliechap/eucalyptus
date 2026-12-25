@@ -4,9 +4,10 @@ Delegated review under the owner's standing instruction, by `claude-opus-5-6`, r
 
 | Commit | Ruling |
 |---|---|
-| `3f40b55cc` (read as `a20e0ba1`), PHYS-10 split into five packages | **Approved**. Edits S1 and S2 are in; S3 lacks one line (change 8) |
+| `3f40b55cc` (read as `a20e0ba1`), PHYS-10 split into five packages | **Approved**. Edits S1, S2 and S3 are in |
 | `6bc730476` (read as `8d57f647`), PHYS-10a: solver kernel | Not approved alone; changes 1 to 6 were asked for |
-| `ac5a44e20`, PHYS-10a: the review's changes | **Approved once changes 7 and 8 are in** ([second look](#second-look)). Changes 1 to 5 are met, and 6 but for what 8 names |
+| `ac5a44e20`, PHYS-10a: the review's changes | Not approved alone; changes 7 and 8 were asked for ([second look](#second-look)) |
+| `0c6e71293`, PHYS-10a: round bodies roll | **Approved once change 9 is in** ([third look](#third-look)). Changes 7 and 8 are met but for what 9 names |
 
 Nothing calls the kernel, so none of the faults reaches a game today.
 
@@ -234,3 +235,58 @@ gain under 0.1% in a tick and sink under 5 mm. Capsules were not tried here: add
   server: refuse one over 1e30 kg, and let no velocity that is not finite reach the kernel.
 
 The experiments were taken out of the tree. `xtask ci` was not run.
+
+## Third look
+
+Same day, by the same reviewer, at `0c6e71293`. **The departure is not needed: the cause of the steering was found, and with it mended half
+the gap is taken in everywhere.** Merge once change 9 is in. No fourth look is needed if its tests pass and the golden hash stays `711f4e69...`.
+
+### The departure
+
+It was right that `place` is halfway between the surfaces and that the core arms of change 7 as written were off by half the gap; that was this
+review's mistake. Taking the half in only where the gap is open is safe behind no caller, but it hides the cause and is not said
+honestly enough: the code comment gives the off-axis point as what keeps a cylinder on its line, and neither it nor "As built" says that this was found by trial with the cause unknown.
+
+**Why cylinders steer.** The twist row holds the turning about the normal at zero. A cylinder whose one end is pressed in deeper lies with its axis
+tilted by a small angle, so the spin about its axis has a part along the normal, which the row takes away. What is left is no longer about the axis,
+and the axis swings round at the spin times the tilt. The swing presses the deeper end harder, which feeds the tilt. With the half taken in everywhere:
+
+| Cylinder, r 0.1 m | Ends pressed in | Spin times tilt | Seen |
+|---|---|---|---|
+| 300 rad/s | 0.22 mm and none | 0.17 rad/s | 0.155 rad/s |
+| 100 rad/s, last second | 1.7 mm and none | 0.43 rad/s | 0.42 rad/s |
+
+The off-axis point only kept the overlap, and so the tilt, small. At 500 rad/s the tilt was back and so was the steering.
+
+**A second fault, in the same lines.** The friction's middle does not take the gap in at all, and the levers of a tick's first substep are taken from `place`, not from the surface. A
+ball of 0.1 m that lands at about 8 m/s spinning at 100 rad/s, friction 2, must leave rolling at 2/7 of its rim's speed. It left between 18% too slow and 5% too fast.
+
+### Changes 7 and 8
+
+8 is met. 7 is met but for two things in `round_bodies_roll`: it leaves out 0.02 m at 10 and 30 m/s, and it looks at the speed along the line only, so
+steering of up to 2.5 degrees passes. Both go into change 9.
+
+### Required before merge
+
+**9. Take the gap in everywhere, and twist about what is square to the line of contact.** In `contact.rs`, for round bodies only; with `round` 0 no bit changes:
+- the core arms take in `round + gap / 2` whatever the gap's sign, for the points and for the middle, whose gap is weighted as its place is;
+- in `Row::new` the levers of `push` and `across` are the core arms with `round` added back, as in `turn`, not `place`;
+- where a patch has two points and a body in it is round, `about` is not `n` but `n - line * line.dot(n)` made a unit, `line` being the unit direction between that body's two core points, as they are turned now. In `Row::new` and in `turn`;
+- the comment on `half`, the test's comment and the "As built" sentence on 400 rad/s go. "As built" says the above in two lines, and the list of tests says 1,500 rad/s, not 300.
+
+Tests: `round_bodies_roll` without its limit on speed, and with the speed across the line under 0.1% too; and a new one, the ball above dropped from 40 heights 4 mm apart with contacts found
+0.15, 0.2 and 0.5 m ahead, which ends within 0.1% of 2/7.
+
+Tried here: all of the kernel's tests pass with the golden hash as it was. Balls, cylinders and capsules keep their speed to 0.01% and their line to under 0.1% up to 1,500 rad/s, and sink 0.06 mm at most. All 120
+landings are within 0.1%.
+
+### For PHYS-10b's gates
+
+- The two tests above on the new step, with contacts and `round` from the real shapes, not the tests' `Form::round`, and with the round body as the first of the pair and as the second.
+- A cylinder that tips from its rim on to its side and back, and one rolling with a tilt about the angle at which `round` goes from the radius to 0 (0.01 in the tests): no gain over 0.1% in a tick and no jump in height over 1 mm.
+- Balls and cylinders rolling over the seams of tiles and of a mesh, and on each other: these were not tried here.
+- A thin disc on its edge (r 0.1 m, 4 cm wide) at 1,000 rad/s still steered 1 to 2 degrees in 5 s, in a trial with only part of change 9. State what it does; it does not block.
+
+The experiments were taken out of the tree. `xtask ci` was not run.
+
+*Implementer's note:* change 9 is in as tried, with both tests. All 23 kernel tests pass and the golden hash is unchanged.

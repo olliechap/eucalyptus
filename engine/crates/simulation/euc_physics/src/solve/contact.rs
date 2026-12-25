@@ -181,6 +181,27 @@ fn under([a, b]: [Vec3; 2], n: Vec3, round: [f32; 2]) -> [Vec3; 2] {
     [a - n * round[0], b + n * round[1]]
 }
 
+/// The way back: from the points that turn with the bodies to where they touch.
+fn over(arms: [Vec3; 2], n: Vec3, round: [f32; 2]) -> [Vec3; 2] {
+    under(arms, n, round.map(|r| -r))
+}
+
+/// How far the points that turn with the bodies are from halfway between surfaces `gap` apart.
+fn deep(round: [f32; 2], gap: f32) -> [f32; 2] {
+    round.map(|r| if r > 0.0 { r + gap * 0.5 } else { 0.0 })
+}
+
+/// What a patch's twist is about: the normal, or for a round body that lies on a line of two points, what of the
+/// normal is square to that line.
+fn upright(n: Vec3, points: &[Normal], arms: impl Fn(&Normal) -> [Vec3; 2]) -> Vec3 {
+    let [a, b] = points else { return n };
+    let Some(i) = a.round.iter().position(|r| *r > 0.0) else {
+        return n;
+    };
+    let line = (arms(b)[i] - arms(a)[i]).normalize_or_zero();
+    (n - line * line.dot(n)).normalize_or_zero()
+}
+
 /// The length of `v`, which may be too long to square.
 fn length(v: [f32; 2]) -> f32 {
     let most = v[0].abs().max(v[1].abs());
@@ -207,16 +228,11 @@ impl Row {
         let points = &m.points[..m.count];
         let pressed: f32 = points.iter().map(|p| p.impulse).sum();
         let nearest = points.iter().map(|p| p.gap).fold(f32::INFINITY, f32::min);
-        let (mut middle, mut whole) = (Vec3::ZERO, 0.0);
+        let (mut middle, mut gap, mut whole) = (Vec3::ZERO, 0.0, 0.0);
         let mut normals = [Normal::default(); 4];
         for (p, to) in points.iter().zip(&mut normals) {
-            let arms = from(p.place);
-            let push = Push::new(moving, arms, n);
-            // `place` is halfway across a gap. Halfway into an overlap is left as it is: a point that far off its axis
-            // keeps a fast cylinder on its line.
-            let half = p.gap.max(0.0) * 0.5;
-            let deep = p.round.map(|r| if r > 0.0 { r + half } else { 0.0 });
-            let arms = under(arms, n, deep);
+            let arms = under(from(p.place), n, deep(p.round, p.gap));
+            let push = Push::new(moving, over(arms, n, p.round), n);
             *to = Normal {
                 push,
                 mass: inverse(push.from(&push, &light)),
@@ -234,6 +250,7 @@ impl Row {
                 false => f32::from(u8::from(p.gap <= nearest + NEAR)),
             };
             middle += (p.place - points[0].place) * share;
+            gap += p.gap * share;
             whole += share;
         }
         let middle = points[0].place + middle * inverse(whole);
@@ -241,9 +258,11 @@ impl Row {
         for (p, reach) in points.iter().zip(&mut reach) {
             *reach = (p.place - middle).length();
         }
-        let across = across(n).map(|t| Push::new(moving, from(middle), t));
+        let round = points[0].round;
+        let middle = under(from(middle), n, deep(round, gap * inverse(whole)));
+        let across = across(n).map(|t| Push::new(moving, over(middle, n, round), t));
         let (drag_mass, loose) = drag_mass(&across, &light);
-        let about = Push::twist(moving, [n; 2]);
+        let about = Push::twist(moving, [upright(n, &normals[..m.count], |p| p.arms); 2]);
         Row {
             manifold: i,
             bodies: index,
@@ -256,8 +275,8 @@ impl Row {
             drag_mass,
             loose,
             drag: across.map(|t| m.drag.dot(t.along)),
-            middle: under(from(middle), n, points[0].round),
-            round: points[0].round,
+            middle,
+            round,
             across,
             twist_mass: inverse(about.from(&about, &light)),
             about,
@@ -272,7 +291,7 @@ impl Row {
         let arms = |arms: [Vec3; 2], round: [f32; 2]| {
             let [a, b] = arms;
             let arms = [turned(moving[0].turn, a), turned(moving[1].turn, b)];
-            under(arms, n, round.map(|r| -r))
+            over(arms, n, round)
         };
         for p in &mut self.points[..self.count] {
             p.push = Push::new(moving, arms(p.arms, p.round), n);
@@ -281,7 +300,13 @@ impl Row {
         let middle = arms(self.middle, self.round);
         self.across = self.across.map(|p| Push::new(moving, middle, p.along));
         (self.drag_mass, self.loose) = drag_mass(&self.across, &self.light);
-        self.about = Push::twist(moving, [n; 2]);
+        let up = upright(n, &self.points[..self.count], |p| {
+            [
+                turned(moving[0].turn, p.arms[0]),
+                turned(moving[1].turn, p.arms[1]),
+            ]
+        });
+        self.about = Push::twist(moving, [up; 2]);
         self.twist_mass = inverse(self.about.from(&self.about, &self.light));
     }
 

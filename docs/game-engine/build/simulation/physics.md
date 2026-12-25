@@ -2042,8 +2042,8 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
 - a spinning top and a long body turning about its middle axis: energy kept to 1% in 10 s, and never gained up to
   10,000 rad/s;
 - bodies held to a plane rub as others do;
-- balls, cylinders on their side and capsules roll 5 s at their speed to 0.1% and sink under 0.1 mm, up to 300 rad/s; balls
-  thrown spinning gain nothing;
+- balls, cylinders on their side and capsules roll 5 s at their speed and on their line to 0.1% and sink under 0.1 mm, up to 1,500 rad/s;
+  balls that land spinning leave rolling at 2/7 of their rim's speed to 0.1%; balls thrown spinning gain nothing;
 - bits: the same twice, and a golden hash; nothing allocated once the scratch is made.
 
 **As built.** What differs from the plan, and why:
@@ -2061,7 +2061,9 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
   the sticks spinning at 100 rad/s gained energy as they hit.
 - *Round bodies say how round they are.* A ball's contact stays under its centre as it turns, where a corner goes round with its
   body. `Point::round` is the radius for a ball, a capsule and a cylinder on its side, and 0 for the rest. Without it a ball
-  at 10 m/s slowed to 2 in 5 s. From about 400 rad/s a cylinder on its side still steers off its line, at the same speed.
+  at 10 m/s slowed to 2 in 5 s. A cylinder with one end pressed in
+  deeper lies tilted, so part of its spin is about the normal. Its twist is held about what of the normal is square to its
+  line of contact, or that part would be taken away and it would steer.
 - *A free body's energy is set right after each substep*, as Newton's steps do not find the way of one that turns by radians
   at once.
 - *A hard knock goes over its patch's points again*, four times at most, or a box that met a wall head on at 30 m/s left it
