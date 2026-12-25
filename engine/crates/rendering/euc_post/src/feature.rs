@@ -23,7 +23,7 @@ use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc,
     InsertionPoint, PassBuilder, PassContext, PassKind, PrepareContext, QualityTier, RenderError,
     RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
+    ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
@@ -1338,6 +1338,8 @@ impl RenderFeature for PostFeature {
                 uniform,
                 uniform,
                 UNFILTERED,
+                UNFILTERED,
+                UNFILTERED,
             ],
         )?;
         let bloom_layout = layout(
@@ -2081,6 +2083,7 @@ impl RenderFeature for PostFeature {
             // then no lock pair is made (POST-17).
             let lock_history = taa_keeps_lock(stack, [w, h], [ow, oh])
                 .then(|| graph.history_texture(view.id, TAA_LOCK, hist_desc(TAA_LOCK_FORMAT)));
+            let keeps_lock = lock_history.is_some();
             let taa_pipe = match (lock_history.is_some(), compact) {
                 (true, true) => gpu.taa,
                 (true, false) => gpu.taa_full,
@@ -2100,6 +2103,10 @@ impl RenderFeature for PostFeature {
                         read(pass, GBUFFER_MOTION),
                     ];
                     let reactive = read(pass, REACTIVE_MASK);
+                    // What tells a thin feature of a surface from one of the light on it. Read
+                    // only where a lock is kept, as each lives on until this pass.
+                    let surface = keeps_lock
+                        .then(|| [GBUFFER_ALBEDO, GBUFFER_EMISSIVE].map(|name| read(pass, name)));
                     let previous = pass.read_texture(history.previous, TextureRead::Sampled);
                     let previous_depth =
                         pass.read_texture(depth_history.previous, TextureRead::Sampled);
@@ -2118,7 +2125,7 @@ impl RenderFeature for PostFeature {
                         pass.read_texture(lock.previous, TextureRead::Sampled)
                     });
                     Box::new(move |ctx| {
-                        let mut resources: Vec<BindingResource> = Vec::with_capacity(11);
+                        let mut resources: Vec<BindingResource> = Vec::with_capacity(13);
                         for input in inputs {
                             let Some(r) = texture(ctx, input) else { return };
                             resources.push(r);
@@ -2145,12 +2152,18 @@ impl RenderFeature for PostFeature {
                             _ => (BindingResource::Texture(dummy), false),
                         };
                         let reactive = texture(ctx, reactive);
+                        let surface = match surface.map(|s| s.map(|name| texture(ctx, name))) {
+                            Some([Some(albedo), Some(emissive)]) => Some([albedo, emissive]),
+                            _ => None,
+                        };
                         // Bit 1: last frame's lock, packed in the aux history, counts. Bit 2: the
-                        // colour history is compact, so TAA rounds its writes (POST-23).
+                        // colour history is compact, so TAA rounds its writes (POST-23). Bit 3: the base
+                        // colour and emitted light are bound (POST-38).
                         let words: Vec<u8> = [
                             u32::from(valid)
                                 | (u32::from(lock_valid) << 1)
-                                | (u32::from(compact) << 2),
+                                | (u32::from(compact) << 2)
+                                | (u32::from(surface.is_some()) << 3),
                             u32::from(reset),
                             u32::from(reactive.is_some()),
                         ]
@@ -2168,6 +2181,8 @@ impl RenderFeature for PostFeature {
                             BindingResource::buffer(env.flags),
                             prev_lock,
                         ]);
+                        let none = [(); 2].map(|()| BindingResource::Texture(dummy));
+                        resources.extend(surface.unwrap_or(none));
                         let slot = {
                             let name = ctx.pass_name().to_string();
                             t.begin(ctx.encoder, &name)

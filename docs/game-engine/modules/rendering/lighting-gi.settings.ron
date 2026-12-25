@@ -688,7 +688,7 @@
             // The spec caps contact rays at 0.5 m and gives no default; 0.3 m is the chosen default.
             key: "r.shadow.contact_length_m",
             name: "Contact shadow length",
-            help: "How far each contact shadow ray reaches towards its light.",
+            help: "How far each contact shadow ray reaches towards its light, at most. It stops sooner where the shadow map is fine enough to show what lies further.",
             section: "Shadows",
             kind: Float(min: 0.05, max: 0.5),
             default: 0.3,

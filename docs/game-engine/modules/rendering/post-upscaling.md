@@ -89,6 +89,8 @@
 
 **Built (a look the settings cannot undo, POST-37, review).** `PostHandle::force_upscaler(Option<&str>)` and `PostHandle::force_color_limit(Option<ColorLimit>)` win over the stack's upscaler and colour limit until cleared, as `force_render_scale` does over the scale. A client applies the player's settings after the game starts, which put back what a game had set through `PostHandle::update`. `PostHandle::stack` still gives the player's choice; `PostHandle::view_stack` gives what was drawn. With nothing forced nothing changes. Test: `a_forced_look_outlives_the_players_settings`.
 
+**Built (no trail of dots behind a moving shadow, POST-38, review).** The thin-feature lock was set by any pixel that stood out from its neighbours, so the ragged edge of a moving shadow set it too. A lock ends when the surface's motion changes, and the ground under a shadow does not move, so each dot stayed for up to eight frames and the shadow left a trail of them. A lock is now set only where the surface itself stands out: from both neighbours on an axis in depth (a wire), or in base colour or emitted light (a painted or glowing line). TAA reads `gbuffer.albedo` and `gbuffer.emissive` for that, only where it keeps a lock; a view without them locks as before. Beside a walking shoe's shadow, what stands out by more than 6 sRGB codes falls from 462 and 369 to 158 and 157 at full scale, and from 692 and 674 to 309 and 334 at 0.67. With no lock at all it is 158 and 160 at full scale, so what is left is not the lock's. The test leaves out the feet, whose own thin parts can still set a lock, and its ground is plain: ground whose base colour varies by over 10% from pixel to pixel can still lock under a moving shadow. The sky locks as before, as no shadow falls on its stars. Thin wires, and lines painted on a wall, score what they did to four digits. Tests: `euc_client`'s `a_moving_shadow_leaves_no_trail_of_dots`, `taa_keeps_thin_painted_lines`.
+
 ## Purpose and scope
 
 `euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:
@@ -185,7 +187,8 @@ flowchart LR
 6. Thin-feature locks with motion-divergence release: a pixel where a thin feature was seen keeps
    its history unclipped (a lock), and the lock records the motion it was set with and ends when
    the pixel's motion diverges from it by more than 0.5 output px, so a moving thin object leaves
-   no trail (`reviews/post03-taau-quality.md`; POST-03).
+   no trail (`reviews/post03-taau-quality.md`; POST-03). Only a feature of the surface sets one (its
+   depth, base colour or emitted light), not one of the light on it (POST-38).
 
 ### Dynamic resolution
 

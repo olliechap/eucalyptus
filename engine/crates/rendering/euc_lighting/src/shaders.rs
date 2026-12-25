@@ -2046,6 +2046,33 @@ fn sun_shadow(p: vec3<f32>, n: vec3<f32>, l: vec3<f32>, view_depth: f32, phi: f3
     return mix(s, 1.0, fade);
 }
 
+// The raster slope bias of a shadow map, in texels (euc_renderer's SHADOW_SLOPE_BIAS).
+const SHADOW_SLOPE_TEXELS: f32 = 2.0;
+const REACH_UNLIMITED: f32 = 1e6;
+
+// How far along a ray toward the light, in metres, a shadow map with texels of `texel` metres may
+// miss a caster: it moves its receivers off the surface by `bias` texels (normal, constant) and
+// misses more by its own slope bias and blur, and a low light crosses that height slowly.
+fn shadow_reach(texel: f32, bias: vec2<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    return texel * (bias.x + bias.y + SHADOW_SLOPE_TEXELS + lighting.shadow.w) / max(dot(n, l), 0.05);
+}
+
+// The sun's [`shadow_reach`] at view distance `view_depth`; without end where no cascade is.
+fn sun_reach(n: vec3<f32>, l: vec3<f32>, view_depth: f32) -> f32 {
+    let index = cascade_index(view_depth);
+    if ((lighting.counts.w & FLAG_SUN_SHADOW) == 0u || index >= lighting.counts.z) {
+        return REACH_UNLIMITED;
+    }
+    return shadow_reach(lighting.cascades[index].params.x, lighting.sun_bias.xy, n, l);
+}
+
+// A local light's [`shadow_reach`] at `dist` metres from it. Every face of a point light has the
+// same texel and bias. For a light with a shadow map.
+fn local_reach(slot: u32, dist: f32, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let params = layers[shadow_slots[slot] - 1u].params;
+    return shadow_reach(params.x * dist, params.yz, n, l);
+}
+
 fn cube_face(v: vec3<f32>) -> u32 {
     let a = abs(v);
     if (a.x >= a.y && a.x >= a.z) {
@@ -2437,7 +2464,10 @@ fn contact_edge(origin: vec3<f32>, stride: vec3<f32>, off: f32, on: f32, near: f
 // pixel steps at the same places (no jitter), and only a stretch of a step or more, which no
 // ray can step over, darkens: by its length, measured to its ends so the steps draw no bands
 // (LGT-62).
-fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, pixel: vec2<f32>) -> f32 {
+// A stretch counts in full if it starts within `reach` metres along the ray, less past that, and
+// not at all from twice that: beyond what the shadow map misses the map knows better, as what lies
+// behind a surface on the screen is a guess (LGT-64).
+fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32>, max_len: f32, reach: f32, pixel: vec2<f32>) -> f32 {
     let d = -pv.z;
     let near = max(u_view.params.x, 1e-3);
     let origin = pv + nv * max(CONTACT_NORMAL_OFFSET_M, CONTACT_NORMAL_OFFSET_SCALE * d);
@@ -2454,6 +2484,8 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
     let start = vec2<i32>(pixel);
     let stride = lv * (max_len / f32(steps));
     let thickness = clamp(CONTACT_THICKNESS_STEPS * max_len / f32(steps), CONTACT_THICKNESS_MIN_M, CONTACT_THICKNESS_MAX_M);
+    // The reach, in steps.
+    let reach_t = reach * f32(steps) / max_len;
     var dark = 0.0;
     // The stretch the march is in: its first and last samples behind a surface, and the clear
     // sample before it.
@@ -2477,7 +2509,7 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
             }
             last = t;
             // Long enough already, wherever its ends are.
-            if (last - first >= 1.0 + CONTACT_RAMP) {
+            if (last - first >= 1.0 + CONTACT_RAMP && first <= reach_t) {
                 return 0.0;
             }
             continue;
@@ -2489,9 +2521,11 @@ fn contact_shadow(pv: vec3<f32>, nv: vec3<f32>, plane: ScreenPlane, lv: vec3<f32
             if (k < steps || contact_hit(origin + stride * t, near, start, plane, thickness) <= 0.0) {
                 to_t = contact_edge(origin, stride, t, last, near, start, plane, thickness);
             }
-            dark = max(dark, clamp((to_t - from_t - 1.0) / CONTACT_RAMP, 0.0, 1.0));
+            let near_enough = clamp(2.0 - from_t / reach_t, 0.0, 1.0);
+            dark = max(dark, near_enough * clamp((to_t - from_t - 1.0) / CONTACT_RAMP, 0.0, 1.0));
         }
-        if (hit < 0.0 || dark >= 1.0) {
+        // Nor can a stretch that starts past here count.
+        if (hit < 0.0 || dark >= 1.0 || t >= 2.0 * reach_t) {
             break;
         }
         clear = t;
@@ -2618,7 +2652,9 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                 plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
                 plane_ready = true;
             }
-            sun_contact = contact_shadow(pv, n_view, plane, dir_to_view(l), lighting.sun_bias.z, pos.xy);
+            // The mask holds the baked casters' shadows, which no cascade does, at a coarse size.
+            let reach = select(sun_reach(n, l, d), REACH_UNLIMITED, any(lm_lights == vec4<u32>(LIGHTMAP_SUN)));
+            sun_contact = contact_shadow(pv, n_view, plane, dir_to_view(l), lighting.sun_bias.z, reach, pos.xy);
             shadow = min(shadow, sun_contact);
         }
         if (i == 0u) {
@@ -2666,7 +2702,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                     plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
                     plane_ready = true;
                 }
-                shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l_c), len, pos.xy));
+                shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l_c), len, local_reach(slot, dist_c, n, l_c), pos.xy));
             }
             if (shadow <= 0.0) {
                 continue;
@@ -2711,7 +2747,8 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
                 plane = screen_plane(pv, geometric_normal(depth_tex, pos.xy, pv, n_view));
                 plane_ready = true;
             }
-            shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l), len, pos.xy));
+            let reach = select(local_reach(slot, dist, n, l), REACH_UNLIMITED, any(lm_lights == vec4<u32>(slot + 1u)));
+            shadow = min(shadow, contact_shadow(pv, n_view, plane, dir_to_view(l), len, reach, pos.xy));
         }
         direct = direct + model_cos(model, model_param, nm.w, n, v, l, base, roughness, metallic) * light.color.rgb * (attenuation * shadow);
     }
