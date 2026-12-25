@@ -11,6 +11,7 @@ mod bulk_grid;
 mod drives;
 mod grid;
 mod seams;
+mod step;
 
 pub use bulk::BodyParts;
 pub(crate) use drives::JointDrive;
@@ -111,6 +112,9 @@ pub struct PhysicsWorldDesc {
     /// no setting: `physics.backend` says what a game may choose.
     #[doc(hidden)]
     pub in_house_detection: bool,
+    /// Takes the whole step in-house (PHYS-10b), where [`PhysicsWorldDesc::in_house_detection`] is on too. The backend then only finds which colliders are near each other. Off, and no setting, as that is.
+    #[doc(hidden)]
+    pub in_house_step: bool,
 }
 
 impl Default for PhysicsWorldDesc {
@@ -138,6 +142,10 @@ impl Default for PhysicsWorldDesc {
             in_house_detection: crate::faults::in_house_detection(),
             #[cfg(not(feature = "test-faults"))]
             in_house_detection: false,
+            #[cfg(feature = "test-faults")]
+            in_house_step: crate::faults::in_house_step(),
+            #[cfg(not(feature = "test-faults"))]
+            in_house_step: false,
         }
     }
 }
@@ -254,6 +262,11 @@ impl PhysicsWorldDesc {
             }
         }
         Ok(())
+    }
+
+    /// Whether the whole step is taken in-house.
+    fn steps_in_house(&self) -> bool {
+        self.in_house_step && self.in_house_detection
     }
 
     /// Seconds per tick.
@@ -444,6 +457,8 @@ struct State {
     seam: seams::RegionSeam,
     /// The kernel's forms of the colliders' shapes, with in-house detection on (PHYS-09c).
     shapes: Option<Arc<Shapes>>,
+    /// The pairs and their contacts, with the step in-house (PHYS-10b).
+    own: Option<step::Own>,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -690,6 +705,8 @@ pub struct PhysicsWorld {
     /// Finds the contacts, with in-house detection on (PHYS-09c). The narrow phase holds it too.
     detector: Option<Arc<Detector>>,
     pipeline: rp::PhysicsPipeline,
+    /// Working memory of the in-house step, outside [`State`] as it keeps nothing between steps.
+    stepper: step::Stepper,
     published: Mutex<Published>,
     events: Vec<CollisionEvent>,
     geometry_changes: Vec<GeometryChanged>,
@@ -1100,6 +1117,9 @@ fn local_from(origin: WorldPos, name: &str, p: WorldPos) -> Result<Vec3, Physics
     Ok(p.relative_to(origin))
 }
 
+/// The most a body may weigh, in kilograms: a push on two such stays finite in an `f32`.
+const MAX_MASS: f32 = 1e30;
+
 /// Everything a body's description can be refused for in a world whose origin is `origin`, with
 /// nothing changed. Gives the body's pose from there.
 fn check_body(desc: &BodyDesc, origin: WorldPos) -> Result<Pose, PhysicsError> {
@@ -1124,6 +1144,11 @@ fn check_body(desc: &BodyDesc, origin: WorldPos) -> Result<Pose, PhysicsError> {
     {
         if !(mass.is_finite() && mass > 0.0) {
             return Err(PhysicsError::InvalidValue(format!("mass is {mass}")));
+        }
+        if mass > MAX_MASS {
+            return Err(PhysicsError::InvalidValue(format!(
+                "mass {mass} is over {MAX_MASS}"
+            )));
         }
         finite_vec("center_of_mass", center_of_mass)?;
         finite_vec("inertia", inertia)?;
@@ -1194,8 +1219,10 @@ impl PhysicsWorld {
                 bulk: bulk::BulkState::default(),
                 seam: seams::RegionSeam::default(),
                 shapes,
+                own: desc.steps_in_house().then(step::Own::default),
             },
             detector,
+            stepper: step::Stepper::default(),
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
             }),
@@ -2195,6 +2222,11 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_create_joint(desc));
         }
+        if self.desc.steps_in_house() {
+            return Err(PhysicsError::InvalidDesc(
+                "the in-house step has no joints yet".into(),
+            ));
+        }
         self.joinable(desc.body_a)?;
         let body_b = match desc.body_b {
             Some(b) => {
@@ -2585,7 +2617,7 @@ impl PhysicsWorld {
         }
     }
 
-    /// Runs the backend for one tick, advances the tick and records kinematic moves.
+    /// Takes one tick, advances the tick and records kinematic moves.
     fn advance(&mut self, dt: f32) -> Collector {
         self.state.params.dt = dt;
         let kinematic: Vec<(BodyHandle, Vector, Quat)> = self
@@ -2598,6 +2630,36 @@ impl PhysicsWorld {
                 Some((*h, rb.translation(), mquat(*rb.rotation())))
             })
             .collect();
+        let collector = if self.desc.steps_in_house() {
+            self.advance_in_house(dt)
+        } else {
+            self.advance_backend(dt)
+        };
+        let st = &mut self.state;
+        st.tick += 1;
+        st.moves.clear();
+        for (h, from, from_rotation) in kinematic {
+            let Some(rb) = st.bodies.get(raw_body(h)) else {
+                continue;
+            };
+            let (to, to_rotation) = (rb.translation(), mquat(*rb.rotation()));
+            if to == from && to_rotation == from_rotation {
+                continue;
+            }
+            st.moves.insert(
+                h,
+                BodyMove::new(
+                    self.desc.origin.offset(m3(from)),
+                    from_rotation,
+                    self.desc.origin.offset(m3(to)),
+                    to_rotation,
+                ),
+            );
+        }
+        collector
+    }
+
+    fn advance_backend(&mut self, dt: f32) -> Collector {
         let collector = Collector::default();
         let hooks = Hooks {
             matrix: &self.desc.matrix,
@@ -2633,26 +2695,6 @@ impl PhysicsWorld {
             &hooks,
             &collector,
         );
-        st.tick += 1;
-        st.moves.clear();
-        for (h, from, from_rotation) in kinematic {
-            let Some(rb) = st.bodies.get(raw_body(h)) else {
-                continue;
-            };
-            let (to, to_rotation) = (rb.translation(), mquat(*rb.rotation()));
-            if to == from && to_rotation == from_rotation {
-                continue;
-            }
-            st.moves.insert(
-                h,
-                BodyMove::new(
-                    self.desc.origin.offset(m3(from)),
-                    from_rotation,
-                    self.desc.origin.offset(m3(to)),
-                    to_rotation,
-                ),
-            );
-        }
         collector
     }
 
@@ -2887,14 +2929,9 @@ impl PhysicsWorld {
             }
         };
         for c in rb.colliders() {
-            for pair in st.narrow_phase.contact_pairs_with(*c) {
-                let other = if pair.collider1 == *c {
-                    pair.collider2
-                } else {
-                    pair.collider1
-                };
+            st.each_contact_pair(*c, |other, _| {
                 consider(st.colliders.get(other).and_then(|o| o.parent()), s);
-            }
+            });
         }
         for (b1, b2, _, _) in st.impulse_joints.attached_joints(raw) {
             consider(Some(if b1 == raw { b2 } else { b1 }), s);
@@ -2927,6 +2964,10 @@ impl PhysicsWorld {
                 }
             }
         }
+        // What may meet a kinematic body is not what may meet a dynamic one.
+        if let Some(own) = &mut st.own {
+            own.look_again(s.types.iter().map(|(c, _)| *c));
+        }
     }
 
     /// Puts every proxy back as it was before the tick.
@@ -2945,6 +2986,9 @@ impl PhysicsWorld {
                 collider.set_active_collision_types(*own);
             }
         }
+        if let Some(own) = &mut st.own {
+            own.look_again(s.types.iter().map(|(c, _)| *c));
+        }
         // A proxy that was asleep is in rapier's awake island now and wakes on the next step;
         // its resting contacts are not new impacts.
         for p in s.proxies.bodies.iter().filter(|p| p.sleeping) {
@@ -2952,15 +2996,13 @@ impl PhysicsWorld {
                 continue;
             };
             for c in rb.colliders() {
-                for pair in st.narrow_phase.contact_pairs_with(*c) {
-                    if pair.has_any_active_contact() {
-                        let (a, b) = (
-                            collider_handle(pair.collider1),
-                            collider_handle(pair.collider2),
-                        );
-                        st.impact_pairs.insert((a.min(b), a.max(b)));
-                    }
-                }
+                let a = collider_handle(*c);
+                let mut resting = Vec::new();
+                st.each_contact_pair(*c, |other, is_touching| {
+                    let b = collider_handle(other);
+                    resting.extend(is_touching.then_some((a.min(b), a.max(b))));
+                });
+                st.impact_pairs.extend(resting);
             }
         }
         // Same bodies, same kinds: this cannot be refused.
@@ -3325,6 +3367,9 @@ impl PhysicsWorld {
         if self.detector.is_some() {
             h.u64(3);
         }
+        if self.desc.steps_in_house() {
+            h.u64(4);
+        }
         h.finish()
     }
 
@@ -3608,6 +3653,9 @@ impl PhysicsWorld {
                     rb.set_angvel(v3(s.angvel), false);
                 }
                 rb.activation_mut().time_since_can_sleep = s.time_since_can_sleep;
+                if let Some(own) = &mut st.own {
+                    own.restored(raw_body(s.handle), rb);
+                }
             }
         }
         Ok(())
@@ -3684,23 +3732,10 @@ impl PhysicsWorld {
         if view.contacts {
             for h in st.collider_meta.keys() {
                 let raw = raw_collider(*h);
-                let Some(c1) = st.colliders.get(raw) else {
-                    continue;
-                };
-                for pair in st.narrow_phase.contact_pairs_with(raw) {
-                    // Each pair once, from its first collider.
-                    if pair.collider1 != raw || !pair.has_any_active_contact() {
-                        continue;
-                    }
-                    for manifold in pair.manifolds() {
-                        let normal = m3(manifold.data.normal);
-                        for point in &manifold.points {
-                            let at = m3(c1.position().transform_point(point.local_p1));
-                            draw.line(at, at + normal * CONTACT_NORMAL_LENGTH);
-                            counts.contacts += 1;
-                        }
-                    }
-                }
+                st.each_contact_point(raw, |at, normal| {
+                    draw.line(at, at + normal * CONTACT_NORMAL_LENGTH);
+                    counts.contacts += 1;
+                });
             }
         }
         counts

@@ -957,21 +957,16 @@ impl Grid {
             let Some(c) = st.colliders.get(*own) else {
                 continue;
             };
-            for pair in st.narrow_phase.contact_pairs_with(*own) {
-                let other = if pair.collider1 == *own {
-                    pair.collider2
-                } else {
-                    pair.collider1
-                };
+            st.each_contact_pair(*own, |other, _| {
                 let Some(o) = st.colliders.get(other) else {
-                    continue;
+                    return;
                 };
                 if (any_layer || matrix.collides(layer(c), layer(o)))
                     && let Some(parent) = o.parent()
                 {
                     consider(parent, true);
                 }
-            }
+            });
         }
     }
 
@@ -1484,12 +1479,7 @@ impl Grid {
                     .and_then(|g| g.colliders.iter().find(|(_, e)| *e == other))
                     .map(|(c, _)| *c)
             };
-            let np = &w.state.narrow_phase;
-            c2.is_some_and(|c2| {
-                np.contact_pair(c1, c2)
-                    .is_some_and(|p| p.has_any_active_contact())
-                    || np.intersection_pair(c1, c2) == Some(true)
-            })
+            c2.is_some_and(|c2| w.state.is_touching(c1, c2))
         };
         in_region(a, b, pair.1) || in_region(b, a, pair.0)
     }

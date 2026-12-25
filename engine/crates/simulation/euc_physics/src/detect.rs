@@ -46,17 +46,21 @@ use crate::cooked::CookedShapeRef;
 use crate::narrow::{
     contacts, Compound, FeatureId, Field, Hull, Mesh, Patch, Piece, Placement, Scratch, Shape,
 };
+use crate::solve::Round;
 use crate::types::PhysicsError;
 
 /// How far a point may have moved on the body it moved less on and still be last tick's point under
 /// another name, in metres.
 const CARRY: f32 = 0.01;
+/// The cosine of the least that a cylinder's axis leans from the normal when it rolls on its rim. Less, and it
+/// stands on its face.
+const ON_ITS_FACE: f32 = 0.95;
 /// The least cosine between two patches' normals for a point of one to be a point of the other.
 const SAME_SIDE: f32 = 0.9;
 
 /// A collider's shape as the kernel has it. Cheap to clone.
 #[derive(Clone)]
-enum Form {
+pub(crate) enum Form {
     Piece(Piece),
     Mesh(Arc<Mesh>),
     Field(Arc<Field>),
@@ -64,6 +68,27 @@ enum Form {
 }
 
 impl Form {
+    /// What is round of its part `part` where it touches along the unit `normal`, both in its own frame.
+    pub fn round(&self, part: u32, normal: Vec3) -> Round {
+        let (piece, up) = match self {
+            Form::Piece(piece) => (piece, Vec3::Y),
+            Form::Compound(c) => match c.piece(part) {
+                Some(found) => found,
+                None => return Round::default(),
+            },
+            Form::Mesh(_) | Form::Field(_) => return Round::default(),
+        };
+        let (radius, axis) = match piece {
+            Piece::Sphere { radius } | Piece::Capsule { radius, .. } => (*radius, Vec3::ZERO),
+            Piece::Cylinder { radius, .. } => (*radius, up),
+            Piece::Box { .. } | Piece::Hull(_) => return Round::default(),
+        };
+        if axis.dot(normal).abs() > ON_ITS_FACE {
+            return Round::default();
+        }
+        Round { radius, axis }
+    }
+
     fn shape(&self) -> Shape<'_> {
         match self {
             Form::Piece(piece) => Shape::Convex(piece.convex()),
@@ -431,6 +456,11 @@ fn hash_size(hasher: &mut blake3::Hasher, piece: &Piece) {
     hash_floats(hasher, size);
 }
 
+const HERE: Placement = Placement {
+    position: Vec3::ZERO,
+    rotation: Quat::IDENTITY,
+};
+
 fn placed(at: &Pose) -> Placement {
     Placement {
         position: m3(at.translation),
@@ -503,6 +533,29 @@ impl Detector {
         &self.shapes
     }
 
+    pub fn form(&self, shape: &dyn Backend) -> Option<Form> {
+        self.shapes.form(shape)
+    }
+
+    /// Where two shapes touch, the second at `pos12` from the first and all in the first's frame. `patches` are
+    /// last tick's in and this one's out.
+    pub fn find(&self, forms: &[Form; 2], pos12: &Pose, prediction: f32, patches: &mut Vec<Patch>) {
+        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let [a, b] = [0, 1].map(|s| forms[s].shape());
+        let there = placed(pos12);
+        let found = contacts(
+            &a,
+            &HERE,
+            &b,
+            &there,
+            prediction,
+            patches,
+            &mut work.scratch,
+        );
+        patches.clear();
+        patches.extend_from_slice(found);
+    }
+
     /// The overlaps parted since the world was made whose push may not have been the least there was.
     pub fn unproven(&self) -> u64 {
         let work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
@@ -538,14 +591,10 @@ impl Pair {
                 });
             }
         }
-        let here = Placement {
-            position: Vec3::ZERO,
-            rotation: Quat::IDENTITY,
-        };
         let [a, b] = [0, 1].map(|s| self.forms[s].shape());
         let there = placed(pos12);
         let scratch = &mut work.scratch;
-        let patches = contacts(&a, &here, &b, &there, prediction, &self.patches, scratch);
+        let patches = contacts(&a, &HERE, &b, &there, prediction, &self.patches, scratch);
         manifolds.truncate(patches.len());
         for (i, patch) in patches.iter().enumerate() {
             let parts = patch.points()[0].parts;

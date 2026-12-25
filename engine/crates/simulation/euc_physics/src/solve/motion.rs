@@ -24,6 +24,9 @@ pub(crate) struct Body {
     /// What pushes and turns it besides gravity and contacts, in newtons and newton metres.
     pub force: Vec3,
     pub torque: Vec3,
+    /// What speeds it up besides all of these, in metres and radians per second squared.
+    pub push: Vec3,
+    pub spin: Vec3,
     pub gravity_scale: f32,
     /// How fast it slows by itself, as a share of its speed a second.
     pub linear_damping: f32,
@@ -42,6 +45,8 @@ impl Default for Body {
             turns: Vec3::ONE,
             force: Vec3::ZERO,
             torque: Vec3::ZERO,
+            push: Vec3::ZERO,
+            spin: Vec3::ZERO,
             gravity_scale: 1.0,
             linear_damping: 0.0,
             angular_damping: 0.0,
@@ -126,7 +131,8 @@ impl Motion {
         );
         speed.linear +=
             (each(gravity * body.gravity_scale, free) + each(body.force, body.inverse_mass)) * h;
-        speed.angular += self.inverse_inertia.times(body.torque) * h;
+        speed.linear += body.push * h;
+        speed.angular += (self.inverse_inertia.times(body.torque) + body.spin) * h;
         speed.linear *= 1.0 / (1.0 + h * body.linear_damping);
         speed.angular *= 1.0 / (1.0 + h * body.angular_damping);
     }

@@ -1,0 +1,850 @@
+//! PHYS-10b: worlds whose whole step is in-house. The solver's own cases are in `src/solve/tests`; here they go through
+//! a world, with contacts from real shapes, sleep, wakes, events and snapshots.
+
+use euc_ecs::Entity;
+use euc_kernel::JobSystem;
+use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
+use euc_physics::*;
+
+const DT: f64 = 1.0 / 60.0;
+const QUARTER: f32 = std::f32::consts::FRAC_PI_2;
+
+fn at(x: f32, y: f32, z: f32) -> WorldPos {
+    WorldPos(DVec3::new(x.into(), y.into(), z.into()))
+}
+
+fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn between(rng: &mut Rng, low: f32, high: f32) -> f32 {
+    low + (high - low) * rng.f32()
+}
+
+fn direction(rng: &mut Rng) -> Vec3 {
+    let mut b = || between(rng, -1.0, 1.0);
+    let v = vec3(b(), b(), b());
+    if v.length() > 0.01 {
+        v.normalize_or_zero()
+    } else {
+        Vec3::Y
+    }
+}
+
+fn desc() -> PhysicsWorldDesc {
+    PhysicsWorldDesc {
+        deterministic: true,
+        in_house_detection: true,
+        in_house_step: true,
+        ..PhysicsWorldDesc::default()
+    }
+}
+
+fn world() -> PhysicsWorld {
+    PhysicsWorld::new(desc()).unwrap()
+}
+
+/// Undamped, for the energy and speed that a test expects.
+fn add(w: &mut PhysicsWorld, body: &BodyDesc, shape: ShapeRef) -> BodyHandle {
+    let body = BodyDesc {
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        ..body.clone()
+    };
+    let b = w.create_body(&body).unwrap();
+    w.attach_collider(b, &ColliderDesc::new(shape)).unwrap();
+    b
+}
+
+fn cube(half: f32) -> ShapeRef {
+    ShapeRef::cuboid(vec3(half, half, half))
+}
+
+fn floor(w: &mut PhysicsWorld) -> BodyHandle {
+    let slab = ShapeRef::cuboid(vec3(500.0, 0.5, 500.0));
+    add(w, &BodyDesc::fixed(at(0.0, -0.5, 0.0)), slab)
+}
+
+fn place(w: &PhysicsWorld, b: BodyHandle) -> Vec3 {
+    w.body_pose(b).unwrap().0.relative_to(WorldPos::ORIGIN)
+}
+
+fn run(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) {
+    (0..ticks).for_each(|_| w.step(jobs, DT));
+}
+
+fn asleep(w: &PhysicsWorld, bodies: &[BodyHandle]) -> usize {
+    let is_asleep = |b: &&BodyHandle| w.is_sleeping(**b) == Some(true);
+    bodies.iter().filter(is_asleep).count()
+}
+
+fn explicit(mass: f32, inertia: Vec3) -> MassProps {
+    MassProps::Explicit {
+        mass,
+        center_of_mass: Vec3::ZERO,
+        inertia,
+    }
+}
+
+/// The energy of a body of known mass and inertia.
+fn energy(w: &PhysicsWorld, b: BodyHandle, mass: f32, inertia: Vec3) -> f64 {
+    let (_, turned) = w.body_pose(b).unwrap();
+    let (v, spin) = w.body_velocity(b).unwrap();
+    let own = turned.inverse().rotate(spin);
+    let spin = own.x * own.x * inertia.x + own.y * own.y * inertia.y + own.z * own.z * inertia.z;
+    let fall = 9.81 * mass * place(w, b).y;
+    f64::from(0.5 * (mass * v.dot(v) + spin) + fall)
+}
+
+/// Asleep at 10 s, and where they were then at 30.
+#[test]
+fn askew_towers_sleep() {
+    let jobs = JobSystem::new(0);
+    let mut rng = Rng::stream(77, StreamId(0));
+    let mut most = 0.0f32;
+    for _ in 0..if cfg!(debug_assertions) { 2 } else { 12 } {
+        let mut w = world();
+        floor(&mut w);
+        let boxes: Vec<_> = (0..20)
+            .map(|i| {
+                let mut off = || between(&mut rng, -0.002, 0.002);
+                let p = at(off(), 0.5 + i as f32, off());
+                add(&mut w, &BodyDesc::dynamic(p), cube(0.5))
+            })
+            .collect();
+        let from: Vec<_> = boxes.iter().map(|b| place(&w, *b)).collect();
+        run(&mut w, &jobs, 600);
+        assert_eq!(asleep(&w, &boxes), 20);
+        let there: Vec<_> = boxes.iter().map(|b| place(&w, *b)).collect();
+        for (a, b) in from.iter().zip(&there) {
+            most = most.max((a.x - b.x).hypot(a.z - b.z));
+        }
+        run(&mut w, &jobs, 1_200);
+        assert_eq!(asleep(&w, &boxes), 20);
+        assert!(boxes.iter().zip(&there).all(|(b, p)| place(&w, *b) == *p));
+    }
+    println!("lean {:.2} mm", most * 1e3);
+    assert!(most < 0.01, "{most}");
+}
+
+/// A stack knocked down upon every tick, and one under a box of a hundred times the mass.
+#[test]
+fn stacks_stand_under_loads() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    floor(&mut w);
+    let mut boxes: Vec<_> = (0..6)
+        .map(|i| {
+            let p = at((i / 3) as f32 * 5.0, 0.5 + (i % 3) as f32, 0.0);
+            add(&mut w, &BodyDesc::dynamic(p), cube(0.5))
+        })
+        .collect();
+    let mass = w.mass(boxes[0]).unwrap();
+    let load = BodyDesc {
+        mass: explicit(mass * 100.0, Vec3::ONE * (mass * 100.0 / 6.0)),
+        ..BodyDesc::dynamic(at(5.0, 3.5, 0.0))
+    };
+    boxes.push(add(&mut w, &load, cube(0.5)));
+    for _ in 0..600 {
+        let p = w.body_pose(boxes[2]).unwrap().0;
+        let push = vec3(0.0, -30.0 * 9.81 * mass * DT as f32, 0.0);
+        w.apply_impulse(boxes[2], push, p).unwrap();
+        w.step(&jobs, DT);
+    }
+    let sunk = |b: BodyHandle, y: f32| (place(&w, b).y - y).abs();
+    let (pressed, loaded) = (sunk(boxes[2], 2.5), sunk(boxes[6], 3.5));
+    println!(
+        "pressed in by {:.2} mm, loaded by {:.2}",
+        pressed * 1e3,
+        loaded * 1e3
+    );
+    assert!(pressed < 0.05 && loaded < 0.02);
+    for b in &boxes {
+        let p = place(&w, *b);
+        assert!(p.z.abs() < 0.01, "{p:?}");
+        assert!(p.x.abs().min((p.x - 5.0).abs()) < 0.01, "{p:?}");
+    }
+    assert_eq!(asleep(&w, &boxes[3..]), 4);
+}
+
+/// Sticks and slats thrown spinning on the floor: no tick gives them energy.
+#[test]
+fn spinning_bodies_gain_nothing_when_they_hit() {
+    let jobs = JobSystem::new(0);
+    let mut rng = Rng::stream(11, StreamId(0));
+    for spin in [20.0, 50.0, 100.0] {
+        let mut most = 0.0f64;
+        for _ in 0..if cfg!(debug_assertions) { 20 } else { 200 } {
+            let mut w = world();
+            floor(&mut w);
+            let mut b = |a: f32, c: f32| between(&mut rng, a, c);
+            let half = vec3(b(0.02, 0.1), b(0.02, 0.3), b(0.3, 1.0));
+            let mass = 8_000.0 * half.x * half.y * half.z;
+            let two = |a: f32, b: f32| mass / 3.0 * (a * a + b * b);
+            let inertia = vec3(
+                two(half.y, half.z),
+                two(half.x, half.z),
+                two(half.x, half.y),
+            );
+            let (speed, angle) = (b(-5.0, 5.0), b(0.0, 3.0));
+            let thrown = BodyDesc {
+                linear_velocity: vec3(speed, -2.0, 0.0),
+                angular_velocity: direction(&mut rng) * spin,
+                rotation: Quat::from_axis_angle(direction(&mut rng), angle),
+                mass: explicit(mass, inertia),
+                ..BodyDesc::dynamic(at(0.0, 1.5, 0.0))
+            };
+            let c = add(&mut w, &thrown, ShapeRef::cuboid(half));
+            let first = energy(&w, c, mass, inertia);
+            let mut last = first;
+            for _ in 0..240 {
+                w.step(&jobs, DT);
+                let now = energy(&w, c, mass, inertia);
+                most = most.max((now - last) / first);
+                last = now;
+            }
+        }
+        println!("{spin} rad/s: gained at most {most:.2e} in a tick");
+        assert!(most < 0.01);
+    }
+}
+
+/// Bodies of two bricks each, as rubble is.
+#[test]
+fn stacks_of_bricks_sleep() {
+    let jobs = JobSystem::new(0);
+    let mut rng = Rng::stream(5, StreamId(0));
+    let mut w = world();
+    floor(&mut w);
+    let mut bodies = Vec::new();
+    for i in 0..if cfg!(debug_assertions) { 20 } else { 200 } {
+        let (x, z) = ((i % 15) as f32 * 3.0, (i / 15) as f32 * 3.0);
+        let mut y = 0.0;
+        for _ in 0..4 {
+            let mut b = |a: f32, c: f32| between(&mut rng, a, c);
+            let half = vec3(b(0.1, 0.3), b(0.05, 0.15), b(0.1, 0.3));
+            let off = b(-0.02, 0.02);
+            let p = at(x + off, y + half.y + 0.001, z + off);
+            let body = w.create_body(&BodyDesc::dynamic(p)).unwrap();
+            for side in [-half.x, half.x] {
+                let mut c = ColliderDesc::new(ShapeRef::cuboid(half));
+                c.local.translation = vec3(side, 0.0, 0.0);
+                w.attach_collider(body, &c).unwrap();
+            }
+            bodies.push(body);
+            y += 2.0 * half.y + 0.001;
+        }
+    }
+    run(&mut w, &jobs, 600);
+    assert_eq!(asleep(&w, &bodies), bodies.len());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Round {
+    Ball,
+    Cylinder,
+    Capsule,
+}
+
+impl Round {
+    fn shape(self, radius: f32) -> ShapeRef {
+        match self {
+            Round::Ball => ShapeRef::sphere(radius),
+            Round::Cylinder => ShapeRef::Cylinder {
+                half_height: radius * 2.0,
+                radius,
+            },
+            Round::Capsule => ShapeRef::capsule(radius * 2.0, radius),
+        }
+    }
+}
+
+/// The ground that things roll on, with its top at 0.
+#[derive(Clone, Copy, Debug)]
+enum Ground {
+    Slab,
+    /// Boxes of a metre and a half, side by side.
+    Tiles,
+    /// A mesh of cells of a metre, whose triangles meet along the way, across it and aslant.
+    Mesh,
+}
+
+fn ground(w: &mut PhysicsWorld, ground: Ground) {
+    match ground {
+        Ground::Slab => {
+            floor(w);
+        }
+        Ground::Tiles => {
+            for i in 0..24 {
+                for k in 0..4 {
+                    let p = at(i as f32 * 1.5 - 2.0, -0.5, k as f32 * 1.5 - 2.25);
+                    let tile = ShapeRef::cuboid(vec3(0.75, 0.5, 0.75));
+                    add(w, &BodyDesc::fixed(p), tile);
+                }
+            }
+        }
+        Ground::Mesh => {
+            let (long, wide) = (37u32, 7u32);
+            let vertices = (0..long * wide)
+                .map(|i| vec3((i % long) as f32 - 2.0, 0.0, (i / long) as f32 - 3.2))
+                .collect();
+            let mut indices = Vec::new();
+            for i in (0..long * (wide - 1)).filter(|i| i % long != long - 1) {
+                indices.push([i, i + long, i + 1]);
+                indices.push([i + 1, i + long, i + long + 1]);
+            }
+            let sheet = ShapeRef::TriMesh { vertices, indices };
+            add(w, &BodyDesc::fixed(at(0.0, 0.0, 0.0)), sheet);
+        }
+    }
+}
+
+/// A round body on its side that rolls along X.
+fn roll(w: &mut PhysicsWorld, form: Round, radius: f32, speed: f32) -> BodyHandle {
+    let body = BodyDesc {
+        rotation: Quat::from_axis_angle(Vec3::X, QUARTER),
+        linear_velocity: vec3(speed, 0.0, 0.0),
+        angular_velocity: vec3(0.0, 0.0, -speed / radius),
+        can_sleep: false,
+        ..BodyDesc::dynamic(at(0.0, radius, 0.0))
+    };
+    add(w, &body, form.shape(radius))
+}
+
+/// What is round rolls on at its speed, on its line, and does not sink or hop: on one slab, over the seams of tiles and of a
+/// mesh, and whichever of the pair it is.
+#[test]
+fn round_bodies_roll() {
+    let jobs = JobSystem::new(0);
+    for on in [Ground::Slab, Ground::Tiles, Ground::Mesh] {
+        for form in [Round::Ball, Round::Cylinder, Round::Capsule] {
+            for (radius, speed) in [(0.5, 10.0), (0.1, 2.0), (0.1, 10.0), (0.02, 5.0)] {
+                for is_first in [false, true] {
+                    let mut w = world();
+                    let mut b = None;
+                    if is_first {
+                        b = Some(roll(&mut w, form, radius, speed));
+                    }
+                    ground(&mut w, on);
+                    let b = b.unwrap_or_else(|| roll(&mut w, form, radius, speed));
+                    let (mut low, mut high) = (f32::MAX, f32::MIN);
+                    let ticks = (30.0 / speed * 60.0).min(180.0) as usize;
+                    for _ in 0..ticks {
+                        w.step(&jobs, DT);
+                        let y = place(&w, b).y - radius;
+                        (low, high) = (low.min(y), high.max(y));
+                    }
+                    let (v, _) = w.body_velocity(b).unwrap();
+                    println!(
+                        "{on:?} {form:?} {radius} m at {speed} m/s, first {is_first}: {:.5} and {:.5} across, {:.3} to {:.3} mm",
+                        v.x,
+                        v.z,
+                        low * 1e3,
+                        high * 1e3
+                    );
+                    assert!((v.x - speed).abs() < speed * 1e-3, "{v:?}");
+                    // Along the border of two tiles it leaves the line by itself, as with the backend.
+                    let across = if matches!(on, Ground::Tiles) {
+                        0.02
+                    } else {
+                        0.0
+                    };
+                    assert!(v.z.abs() < across + speed * 1e-3, "{v:?}");
+                    assert!(low > -1e-3 && high < 1e-3, "{low} {high}");
+                }
+            }
+        }
+    }
+}
+
+/// A ball that lands spinning leaves rolling, at 2/7 of its rim's speed, wherever in a tick it lands.
+#[test]
+fn spinning_balls_land_rolling() {
+    let jobs = JobSystem::new(0);
+    let (radius, spin) = (0.1, 100.0);
+    let rolling = radius * spin * 2.0 / 7.0;
+    let mut worst = 0.0f32;
+    for i in 0..40u8 {
+        let mut w = world();
+        let ball = |w: &mut PhysicsWorld| {
+            let body = BodyDesc {
+                angular_velocity: vec3(0.0, 0.0, -spin),
+                ..BodyDesc::dynamic(at(0.0, radius + 3.2 + f32::from(i) * 0.004, 0.0))
+            };
+            add(w, &body, ShapeRef::sphere(radius))
+        };
+        let b = if i % 2 == 0 {
+            let b = ball(&mut w);
+            floor(&mut w);
+            b
+        } else {
+            floor(&mut w);
+            ball(&mut w)
+        };
+        // The default friction is enough at the speed it lands with.
+        run(&mut w, &jobs, 75);
+        assert!(place(&w, b).y < radius + 0.01, "it has not landed");
+        let (v, _) = w.body_velocity(b).unwrap();
+        worst = worst.max((v.x / rolling - 1.0).abs());
+    }
+    println!("at most {:.4}% off", worst * 1e2);
+    assert!(worst < 1e-3);
+}
+
+/// A cylinder that tips from its rim on to its side and rocks, and ones that roll about as far from level as where
+/// they are no longer taken as on their side, gain nothing and do not jump.
+#[test]
+fn tipping_cylinders_gain_nothing() {
+    let jobs = JobSystem::new(0);
+    let (radius, half) = (0.1, 0.2);
+    let shape = ShapeRef::Cylinder {
+        half_height: half,
+        radius,
+    };
+    let mass = 10.0;
+    let across = mass * (3.0 * radius * radius + 4.0 * half * half) / 12.0;
+    let inertia = vec3(across, mass * radius * radius / 2.0, across);
+    for tilt in [0.3f32, 0.1, 0.03, 0.012, 0.01, 0.008, 0.003] {
+        for speed in [0.0, 3.0, 10.0] {
+            let mut w = world();
+            floor(&mut w);
+            let height = radius * tilt.cos() + half * tilt.sin();
+            let body = BodyDesc {
+                rotation: Quat::from_axis_angle(Vec3::X, QUARTER - tilt),
+                linear_velocity: vec3(speed, 0.0, 0.0),
+                angular_velocity: vec3(0.0, 0.0, -speed / radius),
+                mass: explicit(mass, inertia),
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(0.0, height, 0.0))
+            };
+            let b = add(&mut w, &body, shape.clone());
+            let first = energy(&w, b, mass, inertia);
+            let (mut last, mut most, mut jump, mut low) = (first, 0.0f64, 0.0f32, 0.0f32);
+            let mut before = [place(&w, b).y; 2];
+            for _ in 0..180 {
+                w.step(&jobs, DT);
+                let now = energy(&w, b, mass, inertia);
+                most = most.max((now - last) / first);
+                last = now;
+                // How far it rose beyond where it was going.
+                let y = place(&w, b).y;
+                jump = jump.max(y - before[1] - (before[1] - before[0]).max(0.0));
+                before = [before[1], y];
+                let up = w.body_pose(b).unwrap().1.rotate(Vec3::Y).y.abs();
+                low = low.min(y - half * up - radius * (1.0 - up * up).sqrt());
+            }
+            println!(
+                "tilted {tilt} at {speed} m/s: gained {most:.2e} in a tick, jumped {:.3} mm",
+                jump * 1e3
+            );
+            assert!(most < 1e-3 && low > -2e-3, "{most} {low}");
+            // A steeper one that spins is thrown up as its other end lands.
+            assert!(tilt > 0.02 || jump < 1e-3, "{jump}");
+        }
+    }
+}
+
+/// A box pushed over a stack of rollers' tops, and balls that roll on each other.
+#[test]
+fn round_bodies_roll_on_each_other() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    floor(&mut w);
+    let bed = BodyDesc::fixed(at(0.0, 0.0, 0.0));
+    let bed = add(
+        &mut w,
+        &bed,
+        ShapeRef::Cylinder {
+            half_height: 0.5,
+            radius: 1.0,
+        },
+    );
+    w.teleport_body(
+        bed,
+        at(0.0, 1.0, 0.0),
+        Quat::from_axis_angle(Vec3::X, QUARTER),
+    )
+    .unwrap();
+    // Let go near the top, a rolling ball has 10/7 of the drop as its speed's square over g.
+    for form in [Round::Ball, Round::Cylinder] {
+        let off = 0.1f32;
+        let body = BodyDesc {
+            rotation: Quat::from_axis_angle(Vec3::X, QUARTER),
+            can_sleep: false,
+            ..BodyDesc::dynamic(at(1.2 * off.sin(), 1.0 + 1.2 * off.cos(), 0.0))
+        };
+        let shape = match form {
+            Round::Ball => ShapeRef::sphere(0.2),
+            _ => ShapeRef::Cylinder {
+                half_height: 0.3,
+                radius: 0.2,
+            },
+        };
+        let b = add(&mut w, &body, shape);
+        let start = place(&w, b).y;
+        while place(&w, b).y > 1.0 + 1.2 * 0.9 {
+            w.step(&jobs, DT);
+        }
+        let (v, _) = w.body_velocity(b).unwrap();
+        let share = if matches!(form, Round::Ball) {
+            10.0 / 7.0
+        } else {
+            4.0 / 3.0
+        };
+        let theory = (share * 9.81 * (start - place(&w, b).y)).sqrt();
+        println!("{form:?}: {} m/s, {theory} by theory", v.length());
+        assert!((v.length() / theory - 1.0).abs() < 0.02);
+        w.destroy_body(b).unwrap();
+    }
+}
+
+/// States what a thin disc on its edge does at a high spin: the review of PHYS-10a saw it steer by a degree or two.
+#[test]
+fn a_disc_on_its_edge_stays_near_its_line() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let slab = ShapeRef::cuboid(vec3(2_000.0, 0.5, 2_000.0));
+    add(&mut w, &BodyDesc::fixed(at(0.0, -0.5, 0.0)), slab);
+    let (radius, speed) = (0.1, 100.0);
+    let body = BodyDesc {
+        rotation: Quat::from_axis_angle(Vec3::X, QUARTER),
+        linear_velocity: vec3(speed, 0.0, 0.0),
+        angular_velocity: vec3(0.0, 0.0, -speed / radius),
+        ..BodyDesc::dynamic(at(-300.0, radius, 0.0))
+    };
+    let b = add(
+        &mut w,
+        &body,
+        ShapeRef::Cylinder {
+            half_height: 0.02,
+            radius,
+        },
+    );
+    run(&mut w, &jobs, 300);
+    let (v, _) = w.body_velocity(b).unwrap();
+    let steered = (v.z / v.x).abs().to_degrees();
+    println!("steers {steered:.3} degrees in 5 s, {} m/s", v.length());
+    assert!(steered < 5.0 && (v.length() / speed - 1.0).abs() < 0.01);
+}
+
+/// Ten boxes in two stacks and one apart, all asleep.
+fn sleepers() -> (PhysicsWorld, JobSystem, BodyHandle, Vec<BodyHandle>) {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let ground = floor(&mut w);
+    let boxes: Vec<_> = (0..11)
+        .map(|i| {
+            let p = at((i / 5) as f32 * 4.0, 0.5 + (i % 5) as f32, 0.0);
+            let body = BodyDesc {
+                entity: Entity::from_bits(1 << 32 | (i as u64 + 2)),
+                ..BodyDesc::dynamic(p)
+            };
+            add(&mut w, &body, cube(0.5))
+        })
+        .collect();
+    run(&mut w, &jobs, 240);
+    assert_eq!(asleep(&w, &boxes), 11);
+    (w, jobs, ground, boxes)
+}
+
+#[test]
+fn only_what_touches_the_woken_wakes() {
+    let (mut w, jobs, _, boxes) = sleepers();
+    let was: Vec<_> = boxes.iter().map(|b| w.body_pose(*b)).collect();
+    w.wake_up(boxes[4]).unwrap();
+    w.step(&jobs, DT);
+    assert_eq!((asleep(&w, &boxes[..5]), asleep(&w, &boxes[5..])), (0, 6));
+    let wakes = w.events().iter();
+    let wakes = wakes.filter(|e| matches!(e, CollisionEvent::Wake { .. }));
+    assert_eq!(wakes.count(), 5);
+    // One that lies above the rest leaves, and one below.
+    run(&mut w, &jobs, 120);
+    assert_eq!(asleep(&w, &boxes), 11);
+    for (gone, left) in [(0, 1..5), (9, 5..9)] {
+        w.destroy_body(boxes[gone]).unwrap();
+        w.step(&jobs, DT);
+        assert_eq!(asleep(&w, &boxes[left.clone()]), 0, "{left:?}");
+        assert_eq!(asleep(&w, &boxes[10..]), 1);
+    }
+    assert_eq!(w.body_pose(boxes[10]), was[10]);
+}
+
+#[test]
+fn what_loses_its_ground_falls() {
+    let (mut w, jobs, ground, boxes) = sleepers();
+    let mut moved = w.clone_by_snapshot();
+    w.destroy_body(ground).unwrap();
+    moved
+        .teleport_body(ground, at(0.0, -5.5, 0.0), Quat::IDENTITY)
+        .unwrap();
+    for w in [&mut w, &mut moved] {
+        run(w, &jobs, 30);
+        assert_eq!(asleep(w, &boxes), 0);
+        assert!(boxes.iter().all(|b| place(w, *b).y < 4.0));
+    }
+}
+
+trait Copied {
+    fn clone_by_snapshot(&self) -> PhysicsWorld;
+}
+
+impl Copied for PhysicsWorld {
+    fn clone_by_snapshot(&self) -> PhysicsWorld {
+        let mut w = PhysicsWorld::new(self.desc().clone()).unwrap();
+        w.restore(&self.snapshot()).unwrap();
+        w
+    }
+}
+
+/// A platform keeps what is on it awake while it moves, carries it, and lets it sleep when it stops.
+#[test]
+fn a_platform_carries_and_lets_sleep() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let slab = ShapeRef::cuboid(vec3(3.0, 0.25, 3.0));
+    let platform = add(&mut w, &BodyDesc::kinematic(at(0.0, 0.0, 0.0)), slab);
+    let boxes: Vec<_> = (0..3)
+        .map(|i| {
+            let p = at(0.0, 0.75 + i as f32, 0.0);
+            add(&mut w, &BodyDesc::dynamic(p), cube(0.5))
+        })
+        .collect();
+    run(&mut w, &jobs, 120);
+    assert_eq!(asleep(&w, &boxes), 3);
+    for t in 1..=240 {
+        // Up to 1 m/s in half a second.
+        let t = t as f32 / 60.0;
+        let x = if t < 0.5 { t * t } else { t - 0.25 };
+        w.set_kinematic_target(platform, at(x, 0.0, 0.0), Quat::IDENTITY)
+            .unwrap();
+        w.step(&jobs, DT);
+        assert_eq!(asleep(&w, &boxes), 0);
+    }
+    for b in &boxes {
+        let off = place(&w, *b).x - 3.75;
+        assert!(off.abs() < 0.01, "{off}");
+    }
+    // It stops at once, which rocks them for a while.
+    run(&mut w, &jobs, 300);
+    assert_eq!(asleep(&w, &boxes), 3);
+}
+
+/// Told to sleep, a body goes on for that tick, and sleeps if all that it touches may.
+#[test]
+fn a_body_told_to_sleep_does() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    floor(&mut w);
+    let body = BodyDesc {
+        linear_velocity: vec3(3.0, 0.0, 0.0),
+        ..BodyDesc::dynamic(at(0.0, 5.0, 0.0))
+    };
+    let b = add(&mut w, &body, cube(0.5));
+    w.step(&jobs, DT);
+    let was = place(&w, b).x;
+    w.put_to_sleep(b).unwrap();
+    w.step(&jobs, DT);
+    let there = place(&w, b);
+    assert!(there.x > was + 0.04);
+    assert_eq!(w.body_velocity(b).unwrap().0, Vec3::ZERO);
+    run(&mut w, &jobs, 60);
+    assert_eq!((place(&w, b), w.is_sleeping(b)), (there, Some(true)));
+    w.wake_up(b).unwrap();
+    run(&mut w, &jobs, 10);
+    assert!(place(&w, b).y < there.y - 0.05);
+}
+
+/// Each touch is told of once as it begins and once as it ends, however it ends.
+#[test]
+fn touches_begin_and_end_once() {
+    let jobs = JobSystem::new(0);
+    for how in 0..3 {
+        let mut w = world();
+        let entity = |i: u64| Entity::from_bits(1 << 32 | i);
+        let fixed = BodyDesc {
+            entity: entity(1),
+            ..BodyDesc::fixed(at(0.0, -0.5, 0.0))
+        };
+        let slab = add(&mut w, &fixed, ShapeRef::cuboid(vec3(5.0, 0.5, 5.0)));
+        let zone = w.create_body(&BodyDesc::fixed(at(0.0, 0.5, 0.0))).unwrap();
+        let mut sensor = ColliderDesc::new(cube(0.3));
+        sensor.sensor = true;
+        sensor.entity = entity(2);
+        w.attach_collider(zone, &sensor).unwrap();
+        let falls = BodyDesc {
+            entity: entity(3),
+            ..BodyDesc::dynamic(at(0.0, 2.0, 0.0))
+        };
+        let b = add(&mut w, &falls, cube(0.5));
+        let mut told = [0; 5];
+        let mut run = |w: &mut PhysicsWorld, ticks: usize| {
+            for _ in 0..ticks {
+                w.step(&jobs, DT);
+                for e in w.events() {
+                    match e {
+                        CollisionEvent::ContactBegin { .. } => told[0] += 1,
+                        CollisionEvent::ContactEnd { .. } => told[1] += 1,
+                        CollisionEvent::TriggerEnter { .. } => told[2] += 1,
+                        CollisionEvent::TriggerExit { .. } => told[3] += 1,
+                        CollisionEvent::Impact { impulse, .. } => {
+                            told[4] += 1;
+                            assert!(*impulse > 0.0);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            told
+        };
+        assert_eq!(run(&mut w, 120)[..4], [1, 0, 1, 0]);
+        match how {
+            0 => w.teleport_body(b, at(0.0, 400.0, 0.0), Quat::IDENTITY),
+            1 => w.destroy_body(b),
+            _ => w.set_velocity(b, vec3(0.0, 300.0, 0.0), Vec3::ZERO),
+        }
+        .unwrap();
+        let told = run(&mut w, 30);
+        assert_eq!(told[..4], [1, 1, 1, 1], "{how}");
+        assert!(told[4] >= 1);
+        let _ = slab;
+    }
+}
+
+/// Every kind of shape in a heap, on a grid of regions and off it.
+fn heap(w: &mut PhysicsWorld) -> Vec<BodyHandle> {
+    floor(w);
+    let hull = ShapeRef::ConvexHull {
+        points: (0..9)
+            .map(|i| {
+                let (sin, cos) = (i as f32 * 2.4).sin_cos();
+                vec3(sin * 0.3, (i as f32 - 4.0) * 0.06, cos * 0.3)
+            })
+            .collect(),
+    };
+    let shapes = [
+        ShapeRef::sphere(0.25),
+        ShapeRef::capsule(0.2, 0.15),
+        ShapeRef::cuboid(vec3(0.3, 0.2, 0.25)),
+        ShapeRef::Cylinder {
+            half_height: 0.25,
+            radius: 0.2,
+        },
+        hull,
+    ];
+    (0..50)
+        .map(|i| {
+            let (x, z) = ((i % 5) as f32 * 0.7 - 1.5, (i / 5 % 3) as f32 * 0.7 - 1.0);
+            let body = BodyDesc {
+                rotation: Quat::from_axis_angle(vec3(0.6, 0.0, 0.8), 0.1 * i as f32),
+                ..BodyDesc::dynamic(at(x, 0.5 + (i / 15) as f32 * 0.7, z))
+            };
+            add(w, &body, shapes[i % 5].clone())
+        })
+        .collect()
+}
+
+fn hashes(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) -> Vec<u64> {
+    let mut one = || {
+        w.step(jobs, DT);
+        w.state_hash()
+    };
+    (0..ticks).map(|_| one()).collect()
+}
+
+/// A full snapshot has all that the step keeps: from it the same world, and another with other things in its
+/// memory, go on bit for bit.
+#[test]
+fn a_full_snapshot_goes_on_bit_for_bit() {
+    let grid = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+    for regions in [None, Some(grid)] {
+        for ticks in [40, 150] {
+            let made = || PhysicsWorld::new(PhysicsWorldDesc { regions, ..desc() }).unwrap();
+            let jobs = [0, 3].map(JobSystem::new);
+            let mut w = made();
+            heap(&mut w);
+            hashes(&mut w, &jobs[0], ticks);
+            let snapshot = w.snapshot();
+            let then = hashes(&mut w, &jobs[0], 60);
+            w.restore(&snapshot).unwrap();
+            assert_eq!(hashes(&mut w, &jobs[1], 60), then);
+            let mut other = made();
+            heap(&mut other);
+            hashes(&mut other, &jobs[0], 7);
+            other.restore(&snapshot).unwrap();
+            assert_eq!(hashes(&mut other, &jobs[0], 60), then);
+        }
+    }
+}
+
+/// Neither kind of step reads the other's snapshots.
+#[test]
+fn the_steps_do_not_share_snapshots() {
+    let mut w = world();
+    let backend = PhysicsWorldDesc {
+        in_house_step: false,
+        ..desc()
+    };
+    let other = PhysicsWorld::new(backend).unwrap();
+    assert_eq!(
+        w.restore(&other.snapshot()),
+        Err(PhysicsError::SnapshotMismatch)
+    );
+}
+
+/// A tower stands though ticks are of two lengths by turns.
+#[test]
+fn a_tower_stands_through_uneven_ticks() {
+    let jobs = JobSystem::new(0);
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: false,
+        ..desc()
+    })
+    .unwrap();
+    floor(&mut w);
+    let boxes: Vec<_> = (0..5)
+        .map(|i| {
+            let body = BodyDesc {
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(0.0, 0.5 + i as f32, 0.0))
+            };
+            add(&mut w, &body, cube(0.5))
+        })
+        .collect();
+    for t in 0..300 {
+        w.step(&jobs, if t % 2 == 0 { DT } else { 2.0 * DT });
+    }
+    for (i, b) in boxes.iter().enumerate() {
+        let off = place(&w, *b) - vec3(0.0, 0.5 + i as f32, 0.0);
+        assert!(off.length() < 0.01, "{off:?}");
+    }
+}
+
+/// What cannot be solved is refused, or leaves the rest as it was.
+#[test]
+fn what_it_cannot_do_is_refused() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    let heavy = |mass| BodyDesc {
+        mass: explicit(mass, Vec3::ONE * mass),
+        ..BodyDesc::dynamic(at(0.0, 0.5, 0.0))
+    };
+    assert!(w.create_body(&heavy(1.1e30)).is_err());
+    floor(&mut w);
+    let mut above = heavy(1e30);
+    let one = add(&mut w, &above, cube(0.5));
+    above.position = at(0.0, 1.5, 0.0);
+    let two = add(&mut w, &above, cube(0.5));
+    run(&mut w, &jobs, 120);
+    assert!(place(&w, one).y > 0.49 && place(&w, two).y > 1.48);
+    let fast = add(&mut w, &BodyDesc::dynamic(at(9.0, 5.0, 0.0)), cube(0.5));
+    let speed = vec3(f32::MAX, f32::MAX, 0.0);
+    w.set_velocity(fast, speed, speed).unwrap();
+    run(&mut w, &jobs, 10);
+    let at = place(&w, fast);
+    assert!((at.x + at.y + at.z).is_finite(), "{at:?}");
+    let joint = JointDesc::new(one, Some(two), JointKind::Fixed);
+    assert!(matches!(
+        w.create_joint(&joint),
+        Err(PhysicsError::InvalidDesc(_))
+    ));
+}

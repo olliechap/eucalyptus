@@ -26,7 +26,7 @@ mod motion;
 #[cfg(feature = "test-faults")]
 pub mod probe;
 
-pub(crate) use contact::Manifold;
+pub(crate) use contact::{Manifold, Point, Round};
 pub(crate) use motion::Body;
 
 use contact::Row;
