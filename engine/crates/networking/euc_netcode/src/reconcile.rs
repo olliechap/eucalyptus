@@ -893,6 +893,7 @@ impl PredictionClient {
             let waits = world
                 .get::<SpawnKey>(entity)
                 .is_some_and(|k| local_keys.binary_search(&k.key).is_ok());
+            let ready = self.prediction.is_ready(world, entity);
             let owned = match state.pending {
                 Some((owned, at)) => {
                     live.push(net.to_bits());
@@ -908,12 +909,16 @@ impl PredictionClient {
                 None => {
                     // A change with no notice ahead of it (a raw `Owner` write, or a notice that
                     // came with the state that applied it) on an entity already known.
-                    if state.owned != has && self.mapped.binary_search(&net.to_bits()).is_ok() {
+                    if state.owned != has
+                        && ready
+                        && self.mapped.binary_search(&net.to_bits()).is_ok()
+                    {
                         self.late += 1;
                     }
                     state.owned
                 }
             };
+            let owned = owned && ready;
             if owned && !has && waits {
                 let _ = world.insert(entity, Unspawned);
             } else if owned && held && !waits {

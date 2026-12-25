@@ -900,6 +900,15 @@ impl InterpolationClock {
 }
 
 /// Samples one interpolated type each frame, type-erased.
+/// Where a remote entity is at a tick, for NETC-42's led proxies.
+pub(crate) struct LedPose {
+    pub entity: Entity,
+    pub pose: (WorldPos, Quat),
+    /// A tick earlier, and `pose` unless that was asked for. For one that is run on no further
+    /// still a tick of its way.
+    pub before: (WorldPos, Quat),
+}
+
 pub(crate) trait Sampler: Send + Sync {
     fn run(
         &mut self,
@@ -928,13 +937,15 @@ pub(crate) trait Sampler: Send + Sync {
 
     /// Each remote entity of this type with a pose and a collider, at server tick `tick`: its
     /// buffer sampled there (between states in a re-simulated tick, run on past the newest by
-    /// at most `cap_s`), appended to `out` (NETC-42's led proxies).
+    /// at most `cap_s`), appended to `out` (NETC-42's led proxies). With `moving`, where each
+    /// was a tick earlier too.
     fn leads_at(
         &mut self,
         world: &World,
         tick: u64,
         cap_s: f32,
-        out: &mut Vec<(Entity, (WorldPos, Quat))>,
+        moving: bool,
+        out: &mut Vec<LedPose>,
     );
 
     fn options(&self) -> InterpOptions;
@@ -1266,16 +1277,26 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         world: &World,
         tick: u64,
         cap_s: f32,
-        out: &mut Vec<(Entity, (WorldPos, Quat))>,
+        moving: bool,
+        out: &mut Vec<LedPose>,
     ) {
         let lead = self.lead.get_or_insert_with(|| QueryState::new(world));
         for (e, buffer) in lead.iter(world) {
-            if let Some(pose) = buffer
-                .sample(tick as f64, cap_s)
-                .and_then(|s| s.value().pose())
-            {
-                out.push((e, pose));
+            let sample = |tick: f64| buffer.sample(tick, cap_s).and_then(|s| s.value().pose());
+            let Some(pose) = sample(tick as f64) else {
+                continue;
+            };
+            let mut before = pose;
+            if moving {
+                let cap = f64::from(cap_s) / buffer.tick_s;
+                let furthest = buffer.newest_tick().map_or(f64::MAX, |t| t as f64 + cap);
+                before = sample((tick as f64).min(furthest) - 1.0).unwrap_or(pose);
             }
+            out.push(LedPose {
+                entity: e,
+                pose,
+                before,
+            });
         }
     }
 

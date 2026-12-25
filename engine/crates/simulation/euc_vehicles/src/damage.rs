@@ -658,6 +658,9 @@ pub struct VehicleDamageNetState {
 }
 
 impl VehicleDamageNetState {
+    /// The most bytes a state takes on the wire.
+    pub const MAX_BYTES: usize = MAX_DAMAGE_COMPONENTS.div_ceil(8) + 1 + MAX_DAMAGE_COMPONENTS;
+
     pub fn pack(damage: &VehicleDamage) -> Self {
         let mut health = [255; MAX_DAMAGE_COMPONENTS];
         for (slot, byte) in health.iter_mut().zip(damage.bytes()) {

@@ -1,0 +1,434 @@
+//! VEH-17: a driver on ground that something else moves, and among other players.
+
+#[path = "common/cars.rs"]
+mod cars;
+mod common;
+
+use cars::*;
+use common::*;
+use euc_asset_db::AssetId;
+use euc_ecs::{Entity, SystemDesc, World};
+use euc_gameplay_net::{make_networked_vehicle, HAND_OVER_VEHICLES};
+use euc_math::{Quat, Vec3};
+use euc_physics::{Velocity, WorldTransform, PHYSICS_ACCESS, TRANSFORM_ACCESS};
+use euc_replication::ReplicationRegistry;
+use euc_vehicles::{
+    spawn_vehicle, ExternalVehicle, VehicleDesc, VehicleEvent, VehicleInput, VehicleModel,
+    VehicleModels, VehicleSpawn, LOD,
+};
+
+const BED: AssetId = AssetId(0x1_0000_0000_0000_0008);
+const HALF: Vec3 = Vec3::new(4.0, 0.4, 7.0);
+/// Where the bed's middle is, and its top is the floor's height above it.
+const X: f64 = 60.0;
+
+/// A flat bed, big enough to stand on.
+fn bed() -> VehicleDesc {
+    let mut desc = cars::car();
+    desc.chassis.half_extents_m = [HALF.x, HALF.y, HALF.z];
+    desc.chassis.com_offset = [0.0; 3];
+    desc
+}
+
+fn bed_stage(world: &mut World) {
+    stage(world);
+    let models = world.resource_mut::<VehicleModels>().unwrap();
+    models.insert(BED, VehicleModel::new(bed()).unwrap());
+}
+
+/// Where a bed is after some seconds: how far along, up and leaning.
+type Course = fn(f32) -> (Vec3, f32);
+
+/// Up to speed within a second and on at that.
+fn ramp(t: f32, speed: f32) -> f32 {
+    if t < 1.0 {
+        0.5 * speed * t * t
+    } else {
+        speed * (t - 0.5)
+    }
+}
+
+fn lift(t: f32) -> (Vec3, f32) {
+    (Vec3::new(0.0, ramp(t, 3.0), 0.0), 0.0)
+}
+
+fn truck(t: f32) -> (Vec3, f32) {
+    (Vec3::new(0.0, 0.0, -ramp(t / 5.0, 15.0) * 5.0), 0.0)
+}
+
+fn raft(t: f32) -> (Vec3, f32) {
+    let ease = (t / 4.0).min(1.0);
+    (
+        Vec3::new(0.0, 0.3 * ease * (1.3 * t).sin(), -ramp(t, 4.0)),
+        0.06 * ease * (0.9 * t).sin(),
+    )
+}
+
+/// The bed and a car on it. The server's game moves the bed by its place alone.
+fn carried(world: &mut World, reg: &ReplicationRegistry, course: Course) {
+    bed_stage(world);
+    let class = reg.class("vehicle").unwrap();
+    let start = at(X, f64::from(HALF.y) + 1.0, 0.0);
+    let bed = spawn_vehicle(world, &VehicleSpawn::at(BED, start)).unwrap();
+    make_networked_vehicle(world, bed, class).unwrap();
+    world.insert(bed, ExternalVehicle::Followed).unwrap();
+    spawn_car(
+        world,
+        reg,
+        start.offset(Vec3::new(0.0, HALF.y + RIDE_M as f32, 0.0)),
+        0.0,
+    );
+    let mut ticks = 0u32;
+    let pose = move |t: f32| {
+        let (moved, lean) = if t > 0.0 {
+            course(t)
+        } else {
+            (Vec3::ZERO, 0.0)
+        };
+        (start.offset(moved), lean)
+    };
+    world.add_system_before(
+        LOD,
+        SystemDesc {
+            name: "test.course",
+            reads: &[],
+            writes: &[PHYSICS_ACCESS, TRANSFORM_ACCESS],
+        },
+        move |world: &mut World| {
+            ticks += 1;
+            // The players have their pawns and the driver its car by then.
+            let t = ticks as f32 / 60.0 - 7.0;
+            let ((now, lean), (next, lean_next)) = (pose(t), pose(t + 1.0 / 60.0));
+            let place = WorldTransform {
+                position: now,
+                rotation: Quat::from_axis_angle(Vec3::Z, lean),
+            };
+            let speed = Velocity {
+                linear: next.relative_to(now) * 60.0,
+                angular: Vec3::Z * ((lean_next - lean) * 60.0),
+            };
+            world.insert(bed, place).unwrap();
+            world.insert(bed, speed).unwrap();
+        },
+    );
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[
+            euc_gameplay::WARPED_STARTS,
+            euc_gameplay_net::PUBLISH_RIGS,
+            HAND_OVER_VEHICLES,
+            "test.course",
+            LOD,
+        ],
+    );
+}
+
+/// The most a braked car on a moving bed is off, seen by its driver: at first, and once the bed
+/// goes evenly.
+fn on_a_bed(
+    what: &str,
+    server: fn(&mut World, &ReplicationRegistry, &[Entity]),
+) -> Vec<(u64, f32)> {
+    let setup = Setup {
+        server,
+        client: bed_stage,
+        ..driving(|_, _| &["slot_0", "slot_2"])
+    };
+    let mut scene = Scene::with(1, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let car = vehicles(&mut scene.server_world.lock().unwrap())[1];
+    own(&scene, 0, car);
+    leave_pawn(&scene, 0);
+    let mut log = Log::default();
+    run(&mut scene, &mut log, car, 60);
+    log.corrections.clear();
+    let from = server_tick(&scene);
+    assert!(from < 7 * 60, "{from}");
+    run(&mut scene, &mut log, car, 720);
+    let (metres, degrees) = log.apart(from);
+    let went = log.server.last_key_value().unwrap().1.position();
+    let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
+    println!(
+        "{what}: {} corrections of {most} m at most in 12 s, {metres} m and {degrees} degrees \
+         apart at most, to {went:?}",
+        log.corrections.len(),
+    );
+    let apart = now_apart(&mut scene, &mut log, 0, car);
+    println!("{apart:?}");
+    assert_eq!(stats(&scene, 0).started, 1);
+    assert!((went.0.x - X).abs() < 1.0, "it fell off: {went:?}");
+    log.corrections
+}
+
+#[test]
+fn a_lift_at_3_m_s_carries_a_driver() {
+    let corrections = on_a_bed("lift", |world, reg, _| carried(world, reg, lift));
+    assert!(corrections.iter().all(|c| c.1 < 0.05));
+}
+
+#[test]
+fn a_bed_carries_a_driver() {
+    let corrections = on_a_bed("bed", |world, reg, _| carried(world, reg, truck));
+    assert!(corrections.iter().all(|c| c.1 < 0.1));
+}
+
+#[test]
+fn a_raft_carries_a_driver() {
+    let corrections = on_a_bed("raft", |world, reg, _| carried(world, reg, raft));
+    assert!(corrections.iter().all(|c| c.1 < 0.1));
+}
+
+const TRUCK: AssetId = AssetId(0x1_0000_0000_0000_0009);
+
+/// Nine tonnes on tyres to match, its hull a flat bed.
+fn heavy() -> VehicleDesc {
+    let mut desc = cars::car();
+    desc.chassis.mass_kg = 9000.0;
+    desc.chassis.inertia = [30_000.0, 32_000.0, 8_000.0];
+    desc.chassis.half_extents_m = [1.6, 0.6, 4.5];
+    for axle in &mut desc.axles {
+        axle.position[2] *= 2.5;
+        axle.half_track_m = 1.4;
+        axle.brake_torque_nm *= 7.0;
+        axle.anti_roll_n_per_m *= 7.0;
+        let wheel = &mut axle.wheel;
+        wheel.suspension.spring_n_per_m *= 7.0;
+        wheel.suspension.bump_damping *= 7.0;
+        wheel.suspension.rebound_damping *= 7.0;
+        wheel.suspension.bump_stop_n_per_m *= 7.0;
+        wheel.tyre.nominal_load_n *= 7.0;
+        wheel.tyre.longitudinal_stiffness *= 7.0;
+        wheel.tyre.cornering_stiffness *= 7.0;
+    }
+    desc
+}
+
+/// A truck that the server simulates and that gives way under the car: its driver's client has
+/// neither its springs nor what the car does to it.
+#[test]
+fn a_truck_carries_a_driver() {
+    let setup = Setup {
+        server: |world, reg, _| {
+            truck_stage(world);
+            let start = at(X, RIDE_M, 200.0);
+            let mut spawn = VehicleSpawn::at(TRUCK, start);
+            spawn.velocity.linear.z = -10.0;
+            let truck = spawn_vehicle(world, &spawn).unwrap();
+            make_networked_vehicle(world, truck, reg.class("vehicle").unwrap()).unwrap();
+            spawn_car(
+                world,
+                reg,
+                start.offset(Vec3::new(0.0, 0.6 + RIDE_M as f32, 0.0)),
+                10.0,
+            );
+        },
+        client: truck_stage,
+        ..driving(|_, _| &["slot_0", "slot_2"])
+    };
+    let mut scene = Scene::with(1, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let car = vehicles(&mut scene.server_world.lock().unwrap())[1];
+    own(&scene, 0, car);
+    leave_pawn(&scene, 0);
+    let mut log = Log::default();
+    run(&mut scene, &mut log, car, 60);
+    log.corrections.clear();
+    let from = server_tick(&scene);
+    // It speeds up, bends and brakes.
+    let truck = vehicles(&mut scene.server_world.lock().unwrap())[0];
+    for (seconds, throttle, steer, brake) in
+        [(4, 0.6, 0.0, 0.0), (3, 0.2, 0.05, 0.0), (3, 0.0, 0.0, 0.3)]
+    {
+        let input = VehicleInput {
+            throttle,
+            steer,
+            brake,
+            ..VehicleInput::default()
+        };
+        scene
+            .server_world
+            .lock()
+            .unwrap()
+            .insert(truck, input)
+            .unwrap();
+        run(&mut scene, &mut log, car, seconds * 60);
+    }
+    report("truck", &log, from);
+    let apart = now_apart(&mut scene, &mut log, 0, car);
+    println!("{apart:?}");
+    let height = log.server.last_key_value().unwrap().1.y - 100.0;
+    assert!(height > 1.0, "it fell off: {height}");
+    assert!(log.corrections.iter().all(|c| c.1 < 0.1));
+}
+
+fn truck_stage(world: &mut World) {
+    stage(world);
+    let models = world.resource_mut::<VehicleModels>().unwrap();
+    models.insert(TRUCK, VehicleModel::new(heavy()).unwrap());
+}
+
+fn report(what: &str, log: &Log, from: u64) {
+    let (metres, degrees) = log.apart(from);
+    let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
+    println!(
+        "{what}: {} corrections of {most} m at most, {metres} m and {degrees} degrees apart at \
+         most: {:?}",
+        log.corrections.len(),
+        log.corrections
+            .iter()
+            .filter(|c| c.1 > 0.05)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Two drivers who meet: what each has to put right, and that both are where the server has them
+/// half a second after they last touched.
+fn collide(
+    what: &str,
+    server: fn(&mut World, &ReplicationRegistry, &[Entity]),
+    script: fn(usize, u64) -> &'static [&'static str],
+    frames: u64,
+    most_m: f32,
+) {
+    let setup = Setup {
+        server,
+        ..driving(script)
+    };
+    let mut scene = Scene::with(2, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let cars = vehicles(&mut scene.server_world.lock().unwrap());
+    let mut logs = [Log::default(), Log::default()];
+    for (i, car) in cars.iter().enumerate() {
+        own(&scene, i, *car);
+        leave_pawn(&scene, i);
+    }
+    let mut struck = Vec::new();
+    for frame in 0..frames {
+        logs[0].frame(&mut scene, 0, cars[0]);
+        logs[1].look(&scene, 1, cars[1]);
+        let w = scene.server_world.lock().unwrap();
+        for event in w.events::<VehicleEvent>() {
+            if let VehicleEvent::Impact {
+                vehicle, impulse, ..
+            } = event
+                && *vehicle == cars[0]
+            {
+                struck.push((frame, *impulse));
+            }
+        }
+    }
+    let last = struck.last().expect("they never met").0;
+    println!(
+        "{what}: struck {:?} ... at {last}",
+        &struck[..struck.len().min(4)]
+    );
+    for (i, log) in logs.iter().enumerate() {
+        report(&format!("  driver {i}"), log, 0);
+        assert!(log.corrections.iter().all(|c| c.1 < most_m), "{what} {i}");
+    }
+    assert!(last + 30 < frames, "still touching at {last}");
+    for (i, log) in logs.iter().enumerate() {
+        let from = *log.server.keys().next().unwrap() + last + 36;
+        let (metres, degrees) = log.apart(from);
+        println!("  driver {i} after it: {metres} m, {degrees} degrees");
+        assert!(metres < 0.05 && degrees < 0.5, "{what} {i}");
+    }
+}
+
+#[test]
+fn two_racers_who_touch_agree_again() {
+    collide(
+        "side by side",
+        |world, reg, _| {
+            stage(world);
+            for x in [30.0, 34.0] {
+                spawn_car(world, reg, at(x, RIDE_M, 0.0), 0.0);
+            }
+        },
+        |i, t| match (i, t) {
+            // And away: where the other will be is a guess, and scraping along a centimetre apart
+            // may be a touch to one of them.
+            (0, 200..220) => &["slot_1", "aim"],
+            (0, 240..) | (1, 330..) => &["slot_2"],
+            (0, 120..135) => &["slot_1", "reload"],
+            _ => &["slot_1"],
+        },
+        560,
+        0.5,
+    );
+}
+
+/// One leans on the other for a while at 15 m/s and more. Another's car that stood still in the
+/// client's steps would hold up the car that brushes against it, by 0.27 m here.
+#[test]
+fn a_racer_who_leans_on_another_is_not_stopped() {
+    collide(
+        "leaning",
+        |world, reg, _| {
+            stage(world);
+            for x in [30.0, 32.6] {
+                spawn_car(world, reg, at(x, RIDE_M, 0.0), 15.0);
+            }
+        },
+        |i, t| match (i, t) {
+            (0, 60..90 | 110..125) => &["slot_1", "reload"],
+            (0, 200..230) => &["slot_1", "aim"],
+            (0, 240..) | (1, 330..) => &["slot_2"],
+            _ => &["slot_1"],
+        },
+        500,
+        0.2,
+    );
+}
+
+#[test]
+fn a_driver_struck_from_behind_agrees_again() {
+    collide(
+        "from behind",
+        |world, reg, _| {
+            stage(world);
+            spawn_car(world, reg, at(30.0, RIDE_M, 0.0), 0.0);
+            spawn_car(world, reg, at(30.3, RIDE_M, 30.0), 0.0);
+        },
+        |i, t| match (i, t) {
+            (0, _) => &[],
+            (_, 0..230) => &["slot_1"],
+            _ => &["slot_2"],
+        },
+        560,
+        2.0,
+    );
+}
+
+/// One close behind the other at 20 m/s and more: the one ahead is, by the newest that its follower
+/// has heard of it, where the follower is. That is no touch.
+#[test]
+fn a_driver_close_behind_another_is_not_held_up() {
+    let setup = Setup {
+        server: |world, reg, _| {
+            stage(world);
+            for z in [200.0, 206.0] {
+                spawn_car(world, reg, at(30.0, RIDE_M, z), 0.0);
+            }
+        },
+        ..driving(|_, _| &["slot_1"])
+    };
+    let mut scene = Scene::with(2, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let cars = vehicles(&mut scene.server_world.lock().unwrap());
+    let mut logs = [Log::default(), Log::default()];
+    for (i, car) in cars.iter().enumerate() {
+        own(&scene, i, *car);
+        leave_pawn(&scene, i);
+    }
+    for _ in 0..420 {
+        logs[0].frame(&mut scene, 0, cars[0]);
+        logs[1].look(&scene, 1, cars[1]);
+    }
+    for (i, log) in logs.iter().enumerate() {
+        report(&format!("in line, {i}"), log, 0);
+        let end = log.server.last_key_value().unwrap().1;
+        assert!(end.linear().z < -20.0, "{end:?}");
+        assert!(log.corrections.iter().all(|c| c.1 < 0.05));
+    }
+}

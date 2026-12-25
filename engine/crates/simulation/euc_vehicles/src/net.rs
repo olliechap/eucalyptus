@@ -61,6 +61,11 @@ const LANDING_LOADS: f32 = 6.0;
 const STANDING_LOADS: f32 = 2.0;
 const STANDARD_GRAVITY: f32 = 9.81;
 
+/// How near two engines are, as a share of the redline, and two rims, for
+/// [`VehicleNetState::is_near`].
+const NEAR_ENGINE: f32 = 0.02;
+const NEAR_RIM_MPS: f32 = 0.5;
+
 /// How [`NetShift::asked`] numbers a request; 0 is none, and the gears follow from reverse.
 const ASKED_UP: u8 = 1;
 const ASKED_DOWN: u8 = 2;
@@ -210,6 +215,26 @@ impl VehicleNetState {
         let bits = 1 + COUNT_BITS + train + YAW_BITS + 1 + 2;
         (bits as usize + MAX_WHEELS * wheel as usize).div_ceil(8)
     };
+
+    /// Whether a prediction that came to `self` where the other side came to `other` may go on: the
+    /// gear and a shift are the same, and the engine and each rim turn nearly as fast. How the
+    /// tyres are bent, and what the wheels stand on, show in the chassis soon enough.
+    pub fn is_near(&self, other: &Self) -> bool {
+        let shifts = |s: &Self| s.shift.map(|shift| shift.asked);
+        let near = |a: i16, b: i16, most: f32| (f32::from(a) - f32::from(b)).abs() <= most;
+        let engine = NEAR_ENGINE / ENGINE_ROOM * top(ENGINE_BITS) as f32;
+        let rim = NEAR_RIM_MPS / FASTEST_RIM_MPS * top(RIM_BITS) as f32;
+        self.count == other.count
+            && self.started == other.started
+            && self.gear == other.gear
+            && shifts(self) == shifts(other)
+            && near(self.engine, other.engine, engine)
+            && self
+                .wheels
+                .iter()
+                .zip(&other.wheels)
+                .all(|(a, b)| near(a.rim, b.rim, rim))
+    }
 
     /// `wheels` after a step of `dt` seconds, with the chassis as physics left it that tick.
     pub fn pack(

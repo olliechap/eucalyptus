@@ -26,6 +26,10 @@
 //! A [`VehicleNetState`] is all of a vehicle that its next step reads, beside its body, in a few
 //! dozen bytes: what a server sends a client that simulates the vehicle itself.
 //!
+//! A vehicle that something else moves, as a client's that follows its server, says so with an
+//! [`ExternalVehicle`]; a [`VehicleStepper`] steps the ones a client predicts, and [`show_vehicle`]
+//! gives the telemetry of the ones it only sees.
+//!
 //! What strikes a vehicle damages the parts its description names ([`VehicleDamage`]), and the step
 //! feels it ([`DamageEffects`]): an engine that pulls less, steering that pulls to one side, a tyre
 //! that bursts, a wheel that comes off.
@@ -38,6 +42,7 @@ mod damage;
 mod desc;
 mod drivetrain;
 mod error;
+mod external;
 mod follow;
 mod ground;
 mod input;
@@ -72,6 +77,10 @@ pub use desc::{
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
+pub use external::{
+    agreement_hash, rolling_wheels, show_vehicle, CarriedGround, ExternalVehicle, ShownWheel,
+    VehicleRules, VehicleShown, VehicleStepper,
+};
 pub use ground::{push_vehicles, MovingGround, Pushed};
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};

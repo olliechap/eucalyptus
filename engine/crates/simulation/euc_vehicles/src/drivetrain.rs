@@ -17,6 +17,11 @@ use crate::desc::{sample_curve, DiffKind, DiffLocation, GearboxDesc, MAX_WHEELS}
 use crate::{GearRequest, VehicleDesc, VehicleInput};
 
 const RAD_S_PER_RPM: f32 = std::f32::consts::PI / 30.0;
+
+/// Radians per second as revolutions per minute.
+pub(crate) fn rpm(rad_s: f32) -> f32 {
+    rad_s / RAD_S_PER_RPM
+}
 /// What a clutch carries when the description leaves it open, as a share of the engine's peak
 /// torque: enough that it slips only while it takes up.
 const DEFAULT_CLUTCH: f32 = 1.5;
@@ -52,7 +57,7 @@ pub struct Drivetrain {
 
 impl Drivetrain {
     pub fn engine_rpm(&self) -> f32 {
-        self.engine_rad_s / RAD_S_PER_RPM
+        rpm(self.engine_rad_s)
     }
 }
 

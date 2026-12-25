@@ -279,6 +279,10 @@ impl Stance {
             com,
         }
     }
+
+    pub fn ride(&self) -> Ride {
+        self.ride
+    }
 }
 
 /// The `vehicles.follow` system.

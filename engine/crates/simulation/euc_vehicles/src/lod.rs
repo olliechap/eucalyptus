@@ -14,8 +14,8 @@ use crate::follow::{eased, place_on, Follow};
 use crate::plugin::{KeptCollider, KeptWheels, Pairing};
 use crate::ride::{mounts, settled};
 use crate::{
-    ChassisKinematics, DamageEffects, Fidelity, KinematicPath, Vehicle, VehicleInput, VehicleModel,
-    VehicleModels, VehicleSettings, Wheels, MAX_WHEELS,
+    ChassisKinematics, DamageEffects, ExternalVehicle, Fidelity, KinematicPath, Vehicle,
+    VehicleInput, VehicleModel, VehicleModels, VehicleSettings, Wheels, MAX_WHEELS,
 };
 
 /// How far above its suspension's top a wheel looks for ground from, and how far below.
@@ -198,7 +198,9 @@ impl LodSystem {
             if let Some(wheels) = world.get::<Wheels>(entity) {
                 self.carrying.extend(wheels.bodies());
             }
-            if world.get::<VehicleLod>(entity).is_none() {
+            if world.get::<VehicleLod>(entity).is_none()
+                || world.get::<ExternalVehicle>(entity).is_some()
+            {
                 match vehicle.fidelity {
                     Fidelity::Full => stats.full += 1,
                     Fidelity::Reduced => stats.reduced += 1,

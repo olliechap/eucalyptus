@@ -16,8 +16,8 @@ use euc_physics::{BodyHandle, BodyMotion, PhysicsWorld, WorldTransform};
 use serde::{Deserialize, Serialize};
 
 use crate::model::vec3;
-use crate::wheels::array;
-use crate::{ChassisForces, WheelState, Wheels, MAX_WHEELS};
+use crate::wheels::{array, finite};
+use crate::{CarriedGround, ChassisForces, WheelState, Wheels, MAX_WHEELS};
 
 /// On how many dynamic bodies one vehicle's wheels can stand and remember it. A wheel on one more
 /// is every tick as if it had just come onto it.
@@ -35,6 +35,8 @@ pub struct MovingGround<'a> {
     physics: &'a PhysicsWorld,
     /// How many wheels stood on each body after the last tick, in body order.
     stood: &'a [(BodyHandle, u32)],
+    /// What something else moves, by body. With any of it, no body is pushed.
+    carried: Option<&'a [CarriedGround]>,
 }
 
 impl<'a> MovingGround<'a> {
@@ -45,10 +47,36 @@ impl<'a> MovingGround<'a> {
     /// ([`PhysicsWorld::step_subset`]) leaves the others where they are, and must not have them
     /// pushed.
     pub fn new(physics: &'a PhysicsWorld, stood: &'a [(BodyHandle, u32)]) -> Self {
-        Self { physics, stood }
+        Self {
+            physics,
+            stood,
+            carried: None,
+        }
+    }
+
+    /// For a physics world whose bodies something else moves: `carried`, in body order, says how
+    /// those move that do. A wheel rolls on them as on a lift, and nothing is pushed.
+    pub fn carried(physics: &'a PhysicsWorld, carried: &'a [CarriedGround]) -> Self {
+        Self {
+            physics,
+            stood: &[],
+            carried: Some(carried),
+        }
+    }
+
+    /// How fast a body that something else moves goes at `point`.
+    pub(crate) fn carries(&self, body: BodyHandle, point: WorldPos) -> Option<Vec3> {
+        let carried = self.carried?;
+        let at = carried.binary_search_by_key(&body, |c| c.body).ok()?;
+        let ground = &carried[at];
+        let velocity = ground.linear + ground.angular.cross(point.relative_to(ground.centre));
+        finite(velocity).then_some(velocity)
     }
 
     pub(crate) fn motion(&self, body: BodyHandle) -> Option<BodyMotion> {
+        if self.carried.is_some() {
+            return None;
+        }
         self.physics.body_motion(body)
     }
 

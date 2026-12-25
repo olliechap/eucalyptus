@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,7 +18,8 @@ three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
-done), damage that changes how it drives (VEH-12, done) and wheels on bodies that move (VEH-16, done). A
+done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done) and
+vehicles that players drive over the network (VEH-17, review; in `euc_gameplay_net`). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1144,8 +1145,7 @@ Choices and differences from the module spec:
 - **The size target is missed** on every surface but 0. No field was narrowed for it.
 
 Still open:
-- No networked session has run with vehicles. VEH-17 builds it, and measures the drift again with the
-  chassis itself rounded.
+- With the chassis itself rounded too, a second from one rounded state drifts 13 mm (VEH-17).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh08-ruling.md`, 5. The pre-merge check
 passed in parts, not in one run: the affected tests at `87dd6de3` with one failure (two benches that did not take the bench
@@ -1411,7 +1411,7 @@ Still open:
   against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
 - Kerbs and hard landings do not damage wheels: VEH-19.
 - Rotor and hull have health and no effect until their models exist.
-- No networked session has run with damage: VEH-17.
+- A burst over the network, while the driver's client runs its ticks again, is VEH-17's test.
 
 **Spec.** What to build, 13; Task slicing, 11.
 
@@ -1543,7 +1543,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-08 | todo |
+| P4 | L | VEH-08, VEH-09, VEH-12, VEH-16 | review |
 
 **Scope.** Filed by `reviews/veh08-ruling.md`, 3. Players drive vehicles in a session: the owner predicts, the
 server corrects, the others see it move. Before the P4 gate.
@@ -1574,7 +1574,86 @@ degrees after 1 s. A drive through the real reconciliation loop with `NetConditi
 8-client soak at 30 Hz against replication's P4 row (24 KB/s target, 32 KB/s hard, a client), and two players in
 a race.
 
-**Done when.** The tests above, before the P4 gate.
+**Done when.** The tests above, before the P4 gate, and the conditions of `reviews/veh17-ruling.md`.
+
+**How it works.** `NetVehiclePlugin` in `euc_gameplay_net` (`src/vehicle.rs`, `src/vehicle_mirror.rs`), over
+`euc_vehicles`' `ExternalVehicle` and `VehicleStepper` (`src/external.rs`).
+
+1. **What is sent.** `NetVehicle`, the chassis: exact to its owner, 2 mm steps and 204 bits to the others.
+   `NetVehicleWheels`, `VehicleNetState`'s bytes, to the owner alone. `NetVehicleDamage` to everybody.
+   `NetVehicleModel`, the model and `agreement_hash`: the description, the collider and the surfaces' grip.
+   `NetVehicleRules`: tyre model, substeps, assists and wetness, which go to the stepper and never into the client's
+   own settings.
+2. **The server** steps an owned vehicle in `vehicles.simulate` with all others, from its own exact state.
+   `hand_over_vehicles` makes it Full and takes its `VehicleLod` away while a player or the host has it, and lets go
+   of the pedals when nobody does.
+3. **The driver's client** steps it in `gameplay_net.vehicles`, inside prediction's loop. The exact wheels of the last
+   32 ticks are kept beside netcode's history, so a tick that nobody corrected repeats bit for bit; a corrected one goes
+   on from the mirror. Who takes over a vehicle starts from where it is led to, with wheels that roll.
+4. **What others see** (scope 5). Steer, engine speed, gear, throttle, brake, skid and slip are sent, at most 15 times
+   a second (`NetVehicleShown`, 57 bits for a car). Compression, spin and what each wheel stands on are worked out from
+   the pose. So `VehicleTelemetry` reads the same for one's own vehicle and another's.
+5. **Impacts and bursts** reach the game from a tick's first run alone. A client's vehicles take no damage; a burst is
+   heard once, when the server's damage arrives.
+6. **Another car** is kinematic to the driver and as heavy as the world. While the client predicts, it is where it will be
+   at that tick and *moves* as it does then (`Prediction::lead_contacts`, new in `euc_netcode`). Pawns still stop at the
+   client's vehicle, and proxies still stop at the client's pawn as NETC-42 has them.
+7. **Moving ground** (scope 7) is kinematic to the driver, and seen by the wheels a tick earlier than the physics step
+   sees it, as on the server (`Prediction::lead_proxies_before`).
+8. **Disagreement.** A client without the model waits (`Prediction::predict_while`); with another model, or bytes that say
+   nothing, it counts that once and sees its own vehicle as others do. Its pawn is predicted all the same.
+9. A vehicle that is owned by a client without a pawn gives that client its view for interest management.
+
+**Tests.** In `euc_gameplay_net`: `tests/vehicle.rs` (10 and a benchmark), `vehicle_hands.rs` (15), `vehicle_world.rs`
+(8), `vehicle_soak.rs` (1), `vehicle_alloc.rs`, and four in `src/vehicle_mirror.rs`. In `euc_vehicles`:
+`tests/external.rs` (10).
+
+| What | Measured | Bound |
+|---|---|---|
+| A drive at 100 ms round trip, nothing lost | no correction; 3.6 mm apart at most | none |
+| The same with 2 % of packets lost, 10 s | one correction, of 2 mm | 5 cm |
+| A second from a state rounded once, chassis and all, driven hard | 13 mm, 0.05 degrees | 5 cm, 0.5 degrees |
+| A second rounded on every tick, as nobody's is | **62 mm, 0.70 degrees** | 5 cm and 0.5 degrees; 10 cm hard |
+| Taken over parked, rolling at 20 m/s, Reduced on either tick, at 0 and 100 ms | at most 0.21 m corrected; agrees within half a second | agrees within half a second |
+| A crash into a wall, its ticks simulated again 68 times | heard once; the same to the last bit | once |
+| A lift at 3 m/s | 15 corrections in 12 s, 39 mm at most, all while it gathers speed or slows | reported |
+| A bed at 3 m/s²; a raft; the bed of a truck that is simulated | 26 mm; 33 mm; 33 mm at most | reported |
+| Two racers who touch, side by side | 0.28 m at most; agree again half a second later | reported; 5 cm after |
+| One who leans on another at 15 m/s | 0.16 m at most | reported |
+| Struck from behind at 14 m/s | 1.53 m for the one struck, 1.55 m for the one who strikes; agree again half a second later | reported; 5 cm after |
+| Soak: 8 drivers among 32 cars, 60 s, 80 ms round trip, 1 % lost, a budget of 24 KB/s | 25.0 KB/s on the wire for the client with the most; the oldest state of a car 18 ticks | 32 KB/s; not starved |
+| The same with a budget of 64 KB/s, which it does not fill | **35.4 KB/s**, 37.4 in the worst second | 24 KB/s target, 32 hard |
+| Corrections in the soak, whose drivers run into each other | 52 to 390 a minute a driver; three in the minute above 25 cm, 0.31 m the largest | reported |
+| A window of 15 ticks with a pawn and a vehicle | 0.64 ms | 0.8 ms; 1.5 hard |
+| Allocations on a tick, on the server, predicted and simulated again | 0 | 0 |
+
+Times are from a shared cloud machine with 4 virtual processors.
+
+**Differences from the ruling.**
+- **Another car is not stopped at the driver's own** (R5 asked that stops combine pawns and vehicles). It was built that
+  way first, and swept against how the two move. In the soak that gave 46 corrections of more than 25 cm in a minute,
+  up to 2.16 m, some with no crash on the server: a proxy was put where it should be in every tick, but stood still in
+  the step, so a brush at 16 m/s stopped the car dead. Now contact settles it, and the exception for what a vehicle
+  stands on is no longer needed.
+- **The driver's seated pawn stops nothing** (R5's exception for the driver), and neither does any pawn in a networked
+  vehicle.
+- **The hand-written codecs are on types inside the mirrors.** Replication refuses one on a mirror itself.
+- **`NetVehicleShown` is held to 15 Hz by the server's writes**, staggered, and not by `max_hz`: that holds back all of
+  the entity's components.
+- The view of a client without a pawn is the driver's seat camera.
+
+Still open:
+- **Without a budget a client gets more than the hard limit.** A game with 32 cars near a player sets
+  `repl.budget_kbps_avg` to 24. The ruling's cheaper rotation (35 bits for 48) would save about 1.5 KB/s and was not
+  needed for that.
+- A crash with another car is put right by up to 1.5 m a round trip later: each driver's client takes the other car
+  for one that nothing moves.
+- Two cars that lean on each other are corrected on nearly every tick, by about 1 cm.
+- After a stall of 50 ticks netcode snaps some 145 ticks later, for pawns too.
+- `euc_gameplay` and `euc_vehicles` in one world without this plugin have no fixed order between their systems, and a
+  deterministic world refuses that.
+- `NetVehicle`'s positions are 23 bits wide, as a pawn's are, so that a change of up to 6 bits is sent as such.
+- Anti-cheat has no envelope for vehicles, and entering, seats and exits are gameplay's (GAME).
 
 **Spec.** Networking; Definition of done, the re-simulation line.
 

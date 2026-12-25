@@ -1886,6 +1886,7 @@ dependencies = [
  "euc_animation",
  "euc_anticheat",
  "euc_anticheat_integrity",
+ "euc_asset_db",
  "euc_audio_types",
  "euc_behavior",
  "euc_ecs",
@@ -1902,6 +1903,7 @@ dependencies = [
  "euc_reflect",
  "euc_replication",
  "euc_transport",
+ "euc_vehicles",
  "euc_verify_harness",
  "tracing",
 ]

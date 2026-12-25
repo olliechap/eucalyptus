@@ -303,30 +303,30 @@ impl ChassisForces {
 }
 
 /// Where a wheel touches.
-struct Contact {
+pub(crate) struct Contact {
     body: BodyHandle,
-    compression_m: f32,
+    pub compression_m: f32,
     /// From the chassis' origin, in world axes, in the wheel's middle plane.
-    point: Vec3,
+    pub point: Vec3,
     normal: Vec3,
     /// How fast the ground itself moves there.
     ground: Vec3,
-    surface: SurfaceType,
+    pub surface: SurfaceType,
 }
 
 /// One wheel's place on the chassis this tick, in world axes from the chassis' origin.
-struct Wheel<'a> {
-    axle: &'a AxleDesc,
+pub(crate) struct Wheel<'a> {
+    pub axle: &'a AxleDesc,
     /// What it rolls on: the tyre, or the rim of one that burst.
-    radius_m: f32,
+    pub radius_m: f32,
     /// Where the suspension meets the chassis.
-    mount: Vec3,
-    up: Vec3,
+    pub mount: Vec3,
+    pub up: Vec3,
     /// Along the axle, to the right.
-    across: Vec3,
+    pub across: Vec3,
 }
 
-fn finite(v: Vec3) -> bool {
+pub(crate) fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 
@@ -341,7 +341,7 @@ pub(crate) fn array(v: Vec3) -> [f32; 3] {
 /// difference out. The hub is put where a disc would stand, which on flat ground at any tilt is
 /// where the ray puts it. And a touch further to the side than the tyre is wide is not the
 /// tyre's, so there the ray decides.
-fn contact(
+pub(crate) fn contact(
     ctx: &VehicleStepContext<'_>,
     fidelity: Fidelity,
     chassis: &ChassisKinematics,
@@ -356,6 +356,9 @@ fn contact(
         None => ctx.filter,
     };
     let ground = |body: BodyHandle, point: WorldPos| {
+        if let Some(velocity) = ctx.ground.and_then(|g| g.carries(body, point)) {
+            return velocity;
+        }
         ctx.query.body_move(body).map_or(Vec3::ZERO, |moved| {
             moved.carry(point).relative_to(point) * (1.0 / ctx.tick_dt)
         })

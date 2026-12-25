@@ -659,6 +659,11 @@ pub struct Prediction {
     pub(crate) led: Vec<&'static str>,
     pub(crate) lead: crate::lead::ProxyLead,
     pub(crate) lead_stops: Option<crate::LeadStops>,
+    pub(crate) lead_contacts: Option<crate::LeadContacts>,
+    /// Of `led`, those led to the end of the tick before (VEH-17).
+    pub(crate) led_last: Vec<&'static str>,
+    /// What an owned entity must meet for a client to predict it (VEH-17).
+    pub(crate) ready: Vec<fn(&World, Entity) -> bool>,
 }
 
 /// How one predicted component of a matched spawn compares (NETC-16).
@@ -1028,8 +1033,17 @@ impl Prediction {
         for (name, system) in &mut self.before_physics {
             let led = self.led.contains(name);
             if led {
-                self.lead
-                    .forward(world, &mut self.samplers, self.lead_stops, cx.tick, false);
+                // A system that reads the ground as the last step left it has it a tick back.
+                let tick = cx
+                    .tick
+                    .saturating_sub(u64::from(self.led_last.contains(name)));
+                let lead = crate::lead::Lead {
+                    stops: self.lead_stops,
+                    contacts: self.lead_contacts,
+                    tick,
+                    stepped: false,
+                };
+                self.lead.forward(world, &mut self.samplers, lead);
             }
             system(world, cx);
             if led {
@@ -1040,8 +1054,13 @@ impl Prediction {
 
     /// Poses the remote proxies at `tick` for the predicted physics step (NETC-42).
     pub(crate) fn lead_forward(&mut self, world: &mut World, tick: u64) {
-        self.lead
-            .forward(world, &mut self.samplers, self.lead_stops, tick, true);
+        let lead = crate::lead::Lead {
+            stops: self.lead_stops,
+            contacts: self.lead_contacts,
+            tick,
+            stepped: true,
+        };
+        self.lead.forward(world, &mut self.samplers, lead);
     }
 
     /// Puts the led proxies back.
@@ -1069,6 +1088,41 @@ impl Prediction {
     pub fn lead_stops_at(&mut self, stops: crate::LeadStops) -> &mut Self {
         self.lead_stops = Some(stops);
         self
+    }
+
+    /// [`Self::lead_proxies_for`] with the proxies at the end of the tick before the one being
+    /// predicted (VEH-17), where a server's own systems find the bodies as they work out what the
+    /// coming physics step is to do: a vehicle's wheels on a lift. The step itself is led to its
+    /// own tick all the same.
+    pub fn lead_proxies_before(&mut self, name: &'static str) -> &mut Self {
+        self.lead_proxies_for(name);
+        if !self.led_last.contains(&name) {
+            self.led_last.push(name);
+        }
+        self
+    }
+
+    /// Leaves it to the physics step what happens between one of the client's own bodies that
+    /// [`Self::lead_stops_at`] names and a led proxy (VEH-17), while `contacts(world, own, proxy)`:
+    /// between two cars, or a car and the raft it stands on. The proxy is not stopped there, and
+    /// moves through the step as it goes on its way. Setting it again replaces it.
+    pub fn lead_contacts(&mut self, contacts: crate::LeadContacts) -> &mut Self {
+        self.lead_contacts = Some(contacts);
+        self
+    }
+
+    /// Has a client predict an entity it owns only while `ready(world, entity)` (VEH-17). Until
+    /// then the entity is as one of another player: the world holds its newest server state. For
+    /// what a client cannot simulate yet, or at all: a vehicle whose model is not loaded, or is
+    /// not the server's. Each call adds a condition; all must hold.
+    pub fn predict_while(&mut self, ready: fn(&World, Entity) -> bool) -> &mut Self {
+        self.ready.push(ready);
+        self
+    }
+
+    /// Whether every [`Self::predict_while`] condition holds.
+    pub(crate) fn is_ready(&self, world: &World, entity: Entity) -> bool {
+        self.ready.iter().all(|ready| ready(world, entity))
     }
 
     /// What leading remote proxies has done (NETC-42).

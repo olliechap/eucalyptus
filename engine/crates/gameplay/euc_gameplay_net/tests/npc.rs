@@ -270,6 +270,8 @@ fn scene(client: fn(&mut World)) -> Scene {
             anim_server_only: false,
             anim_predict: None,
             before_anim_predict: None,
+            vehicles: false,
+            host_script: None,
             before_predict: None,
         },
     )

@@ -112,6 +112,11 @@ impl SurfaceGripTable {
         Self::new(list.other, list.surfaces)
     }
 
+    /// All that is in it, for a hash.
+    pub(crate) fn document(&self) -> (&SurfaceGrip, &[SurfaceGrip]) {
+        (&self.other, &self.rows)
+    }
+
     pub fn get(&self, surface: SurfaceType) -> &SurfaceGrip {
         let id = u32::from(surface.0);
         match self.rows.binary_search_by_key(&id, |row| row.surface) {

@@ -11,8 +11,10 @@ use euc_physics::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::drivetrain::rpm;
 use crate::{
-    DamageComponentId, DamageSummary, Vehicle, VehicleInput, WheelState, Wheels, MAX_WHEELS,
+    ChassisKinematics, DamageComponentId, DamageSummary, Vehicle, VehicleInput, VehicleModel,
+    VehicleShown, WheelState, Wheels, MAX_WHEELS,
 };
 
 /// One wheel, for sound, smoke, dust and rumble.
@@ -89,6 +91,30 @@ impl VehicleTelemetry {
     /// Its wheels, axle by axle, left before right.
     pub fn wheels(&self) -> &[WheelTelemetry] {
         &self.wheels[..usize::from(self.count).min(MAX_WHEELS)]
+    }
+
+    /// All of a vehicle that somebody else simulates but its wheels, which are as many as it has
+    /// and in the air.
+    pub(crate) fn shown(
+        model: &VehicleModel,
+        chassis: &ChassisKinematics,
+        shown: &VehicleShown,
+    ) -> Self {
+        let redline = model.driveline().redline_and_clutch();
+        let speed = -chassis.linear.dot(chassis.rotation.rotate(Vec3::Z));
+        Self {
+            speed_mps: if speed.is_finite() { speed } else { 0.0 },
+            engine_rpm: shown.engine * redline.map_or(0.0, |(redline, _)| rpm(redline)),
+            engine_load: shown.throttle,
+            gear: shown.gear,
+            throttle: shown.throttle,
+            count: model.desc().wheel_count() as u8,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn wheels_mut(&mut self) -> &mut [WheelTelemetry; MAX_WHEELS] {
+        &mut self.wheels
     }
 
     fn of(world: &World, vehicle: Entity) -> Self {

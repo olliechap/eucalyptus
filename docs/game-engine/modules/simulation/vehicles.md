@@ -44,7 +44,9 @@
 
 **Done (wheels on dynamic bodies, VEH-16, done).** A wheel feels how a dynamic body moves where it touches and pushes on it as hard as the body pushes back, so a car rides on a truck's bed, stands on a raft at the depth its weight gives it, and tips a plank. A push is bounded by the mass of the pair, so a light body is not thrown; what holds a light body up, a road under a plank, is seen from what the last push failed to move. A car carried by a truck that drives, turns and brakes shifts 39 mm. Two misses are open. A plank of 10 kg between a car and a lift or a truck does not hold the car, which is thrown about by up to 0.24 m even while they stand still, because physics' own contacts are soft there; from 20 kg it settles (PHYS-11). And while ground gathers speed upwards the car sinks further on a light plank than without: 93 mm against 29 at 3 m/s² on 50 kg. On ground that stands still a step is bit for bit what it was.
 
-**Still to do.** Networked vehicles (VEH-17), parked vehicles that sleep (VEH-18) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
+**Done (networked vehicles, VEH-17, review).** `NetVehiclePlugin` in `euc_gameplay_net`; this crate has no edge to netcode and offers it `ExternalVehicle` (somebody else steps or places the vehicle), `VehicleStepper` (the step for one tick, as `vehicles.simulate` takes it) and `agreement_hash`. The driver predicts at Full, the server corrects, the others see it move with its wheels, engine and lights. On a clean link of 100 ms round trip a driver is never corrected. A client gets 25 KB/s with 32 cars about and a budget of 24, and 35 KB/s without one, over the 32 KB/s hard limit. A window of 15 ticks with pawn and vehicle takes 0.64 ms. A crash between two players is put right by up to 1.5 m a round trip later. A chassis rounded on every tick for a second drifts 62 mm, over the 50 mm target; its owner gets it exact, and from one rounded state it drifts 13 mm.
+
+**Still to do.** Parked vehicles that sleep (VEH-18) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
 
@@ -265,8 +267,20 @@ and calls `step_vehicle` for each re-simulated tick. Requirements this module gu
   diverge by < 5 cm after 1 s (fits the README misprediction target).
 
 Remote vehicles are interpolated, with extrapolation up to netcode's vehicle cap
-(`netcode.extrapolate_cap_ms.vehicle`, 250 ms) using velocity, angular velocity and steering angle
-for wheel visuals.
+(`netcode.extrapolate_cap_ms.vehicle`, 250 ms) using velocity and angular velocity. Steer, engine speed,
+gear, pedals, skid and slip are sent at 15 Hz; suspension, spin and what a wheel stands on are worked
+out where the vehicle is drawn.
+
+A client that drives a vehicle (VEH-17, `NetVehiclePlugin`):
+
+- **Agrees first.** It predicts only with the server's model of the vehicle, by a hash of the description,
+  the collider and the surfaces' grip. The server's tyre model, substeps, assists and wetness are sent.
+- **Is always Full**, on both sides, from the hand-over to the release.
+- **Keeps the exact wheels** of its last ticks, so a re-simulation without a correction is bit for bit; the
+  rounded state is only for the corrected tick.
+- **Meets other vehicles and moving ground as kinematic bodies** that are where they will be at the tick,
+  and move as they will. It never pushes them: what they do in answer comes from the server.
+- **Decides no damage**, and hears an impact or a burst once.
 
 ### Telemetry and events
 
@@ -453,7 +467,7 @@ pub enum VehicleError {
 - **Torque and polar curves**: `Spline` (from `euc_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).
 - **Feel goldens**: per-vehicle RON of trajectory samples for scripted manoeuvres (0–100 km/h, 100–0 braking, 80 m skid-pad, slalom, jump landing), stored in `GoldenStore`.
-- **Network**: `VehicleNetState` is 32 to 42 bytes for a car before delta compression. A mirror in `euc_gameplay_net` carries it (VEH-17); this crate has no edge to replication. `VehicleDamageNetState` carries the damage beside it: a mask as wide as the component count, a byte for each damaged component, and the phase and the side in a byte; the burn timer is not sent.
+- **Network**: `VehicleNetState` is 32 to 42 bytes for a car before delta compression. `NetVehicleWheels` in `euc_gameplay_net` carries it to the driver (VEH-17); this crate has no edge to replication. `VehicleDamageNetState` carries the damage beside it: a mask as wide as the component count, a byte for each damaged component, and the phase and the side in a byte; the burn timer is not sent.
 - **CVars owned**: `vehicles.full_lod_distance_m` (150), `vehicles.reduced_lod_distance_m` (400), `vehicles.max_full` (64 client / 80 server), `vehicles.max_reduced` (300), `vehicles.substeps` (4), `vehicles.assists_default` (mode-dependent), `vehicles.arcade_blend` (0..1 global handling blend toward assisted arcade feel), `vehicles.debug_draw`.
 
 ## Integration points
@@ -540,7 +554,7 @@ here is reference models and test data, not code.
 - [ ] Items 1–9, 13–17 and 19–20 of "What to build" and a ridden mount implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic).
 - [ ] The P4 car, motorbike and cart ride the streamed world without instability; the mount and the motorbike pass the blind feel test (≥ 4/5).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
-- [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: VEH-17).
+- [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: built in VEH-17, in review).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.
 - [ ] Agent surface registered with contract tests.
 

@@ -64,6 +64,7 @@ fn damage_layout(damage: &DamageDesc) -> u64 {
 pub struct VehicleModel {
     desc: Arc<VehicleDesc>,
     rigid: RigidBody,
+    followed: RigidBody,
     collider: Arc<Collider>,
     /// Each axle's tyres as a table of the Magic Formula, for Reduced fidelity.
     tables: Arc<[LookupTyre]>,
@@ -122,6 +123,7 @@ impl VehicleModel {
             stiffest: stiffest(&desc),
             damage_layout: damage_layout(&desc.damage),
             rigid: rigid_body(&desc.chassis),
+            followed: RigidBody::kinematic(),
             collider: Arc::new(collider),
             desc: Arc::new(desc),
         })
@@ -134,6 +136,11 @@ impl VehicleModel {
     /// The body a vehicle of this model has at every fidelity but Kinematic.
     pub fn rigid_body(&self) -> &RigidBody {
         &self.rigid
+    }
+
+    /// Its body where something else moves it ([`crate::ExternalVehicle::Followed`]).
+    pub(crate) fn followed_body(&self) -> &RigidBody {
+        &self.followed
     }
 
     /// The Magic Formula table of an axle's tyres.

@@ -191,7 +191,7 @@ impl GameplayNetPlugin {
         // The pawn step moves the client's pawn against the others where they are at the
         // predicted tick, not where its newest state left them (NETC-42). Weapons are never led.
         prediction.lead_proxies_for(PAWN_STEP);
-        prediction.lead_stops_at(own_pawn);
+        prediction.lead_stops_at(crate::vehicle::own_body);
         let slots = self.intent.slot_buttons();
         prediction.add_system(WEAPON_STEP, move |world, cx| {
             crate::weapon::step_weapons(world, cx, &slots, server);
@@ -503,7 +503,7 @@ fn probe_ground(
 /// input, then stores the result in its mirrors and caches.
 /// A predicted pawn's pose and capsule (NETC-42): a led remote pawn stops where it meets it.
 /// Pawns are moved by queries and carry no collider while predicted.
-fn own_pawn(world: &World, e: Entity) -> Option<(WorldTransform, Collider, f32)> {
+pub(crate) fn own_pawn(world: &World, e: Entity) -> Option<(WorldTransform, Collider, f32)> {
     world.get::<NetPawn>(e)?;
     let wt = *world.get::<WorldTransform>(e)?;
     let params = world.get::<MovementParams>(e)?;
