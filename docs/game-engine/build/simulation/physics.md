@@ -1682,7 +1682,7 @@ person for, delegated. The design passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | todo |
+| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | doing |
 
 **Scope.** The step's contacts come from PHYS-09a and PHYS-09b, per region, with persistent
 manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its

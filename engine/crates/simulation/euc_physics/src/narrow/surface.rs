@@ -29,6 +29,8 @@ pub(crate) struct Mesh {
     /// The triangles round each vertex: the run of `fans` from `fan_starts[i]` to the next.
     fan_starts: Vec<u32>,
     fans: Vec<u32>,
+    /// Whether each triangle has its own back among the others; empty when none was given one.
+    backed: Vec<bool>,
     tree: Tree,
     bounds: Bounds,
 }
@@ -96,7 +98,82 @@ impl Mesh {
             triangles,
             fan_starts,
             fans,
+            backed: Vec::new(),
         })
+    }
+
+    /// From content, which may be a solid or a sheet: triangles of a closed surface wound outwards are kept
+    /// as they are, and any others get a copy wound the other way, after all the given ones, unless it is
+    /// there already. So an open sheet, or a solid wound inside out, holds from both sides.
+    pub fn from_content(vertices: &[Vec3], triangles: &[[u32; 3]]) -> Result<Mesh, SurfaceError> {
+        let mesh = Mesh::new(vertices, triangles)?;
+        let solid = mesh.is_solid();
+        if solid.iter().all(|s| *s) {
+            return Ok(mesh);
+        }
+        let mut there: Vec<[u32; 3]> = mesh.triangles.iter().map(|t| from_least(*t)).collect();
+        there.sort_unstable();
+        let sheets = mesh
+            .triangles
+            .iter()
+            .zip(&solid)
+            .filter(|(_, solid)| !**solid);
+        let backs = sheets
+            .map(|(t, _)| back_of(*t))
+            .filter(|t| there.binary_search(&from_least(*t)).is_err());
+        let both: Vec<[u32; 3]> = triangles.iter().copied().chain(backs).collect();
+        let mut mesh = Mesh::new(vertices, &both)?;
+        mesh.backed = solid.iter().map(|solid| !solid).collect();
+        mesh.backed.resize(both.len(), true);
+        Ok(mesh)
+    }
+
+    /// Whether each triangle is of a closed surface wound outwards: in its piece of the mesh, joined at
+    /// corners, every edge has one triangle each way, and the volume inside is more than none.
+    fn is_solid(&self) -> Vec<bool> {
+        // The pieces, each called by one of its corners.
+        let mut piece: Vec<u32> = (0..self.vertices.len() as u32).collect();
+        fn root(piece: &mut [u32], mut i: u32) -> u32 {
+            while piece[i as usize] != i {
+                piece[i as usize] = piece[piece[i as usize] as usize];
+                i = piece[i as usize];
+            }
+            i
+        }
+        // A triangle with a corner twice over has no area, and its other two edges cancel out.
+        let has_area = |t: &&[u32; 3]| t[0] != t[1] && t[1] != t[2] && t[0] != t[2];
+        for [a, b, c] in &self.triangles {
+            let a = root(&mut piece, *a);
+            for i in [b, c] {
+                let i = root(&mut piece, *i);
+                piece[i as usize] = a;
+            }
+        }
+        let mut edges: Vec<[u32; 2]> = Vec::with_capacity(self.triangles.len() * 3);
+        for t in self.triangles.iter().filter(has_area) {
+            edges.extend((0..3).map(|k| [t[k], t[(k + 1) % 3]]));
+        }
+        edges.sort_unstable();
+        let mut closed = vec![true; self.vertices.len()];
+        for same in edges.chunk_by(|e, f| e == f) {
+            let [a, b] = same[0];
+            if same.len() > 1 || edges.binary_search(&[b, a]).is_err() {
+                closed[root(&mut piece, a) as usize] = false;
+            }
+        }
+        // Six times the volume, about a corner of the piece so a far one loses nothing.
+        let mut volume = vec![0.0; self.vertices.len()];
+        for t in &self.triangles {
+            let r = root(&mut piece, t[0]);
+            let [a, b, c] = t.map(|i| self.at(i) - self.at(r));
+            volume[r as usize] += a.dot(b.cross(c));
+        }
+        let of = |t: &[u32; 3]| root(&mut piece, t[0]) as usize;
+        self.triangles
+            .iter()
+            .map(of)
+            .map(|r| closed[r] && volume[r] > 0.0)
+            .collect()
     }
 
     fn at(&self, i: u32) -> V {
@@ -109,6 +186,17 @@ impl Mesh {
             .iter()
             .map(|t| self.triangles[*t as usize])
     }
+}
+
+/// A triangle wound the other way.
+fn back_of([a, b, c]: [u32; 3]) -> [u32; 3] {
+    [a, c, b]
+}
+
+/// The same triangle called from its least corner on.
+fn from_least(t: [u32; 3]) -> [u32; 3] {
+    let k = (0..3).min_by_key(|k| t[*k]).unwrap_or(0);
+    [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
 }
 
 /// A grid of heights, solid below: rows along Z and columns along X, centred on its own origin, each
@@ -297,8 +385,17 @@ impl Surface<'_> {
         }
     }
 
-    /// The far corner of every other triangle on the edge from corner `k` of `t` to the next. None
-    /// where the surface ends.
+    /// Whether triangle `t` is of a sheet that has each triangle both ways round, so that a shape with its
+    /// middle behind this one is the other's to push.
+    pub fn is_backed(&self, t: u32) -> bool {
+        match self {
+            Surface::Mesh(m) => m.backed.get(t as usize).copied().unwrap_or(false),
+            Surface::Field(_) => false,
+        }
+    }
+
+    /// The far corner of every other triangle on the edge from corner `k` of `t` to the next, but for its
+    /// own back. None where the surface ends.
     pub fn across(&self, t: u32, k: usize, each: &mut impl FnMut(Beside)) {
         match self {
             Surface::Mesh(m) => {
@@ -314,7 +411,7 @@ impl Surface<'_> {
                     };
                     if other == own && !itself {
                         itself = true;
-                    } else {
+                    } else if from_least(other) != from_least(back_of(own)) {
                         each(Beside::Goes(m.at(other[(j + 2) % 3])));
                     }
                 }

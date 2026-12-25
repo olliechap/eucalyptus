@@ -263,7 +263,7 @@ pub fn every_composite(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 
     let run = |a: &Shape<'_>, b: &Shape<'_>, at: &[Placement], s: &mut Scratch| {
         at.iter()
             .filter(|p| {
-                let patches = black_box(contacts(a, &here, b, p, 0.02, s));
+                let patches = black_box(contacts(a, &here, b, p, 0.02, &[], s));
                 patches.iter().any(|p| !p.points().is_empty())
             })
             .count()
@@ -286,8 +286,8 @@ pub fn every_composite(count: usize, each: &mut dyn FnMut(&str, &str, [Run<'_>; 
 pub const WIDTHS: [u8; 4] = [2, 5, 10, 15];
 
 /// Calls `each` for a flat box of each of [`WIDTHS`] lying on each ground, with the ground's name, the
-/// width and a run of one contact. A box 15 metres wide is over some 1,900 triangles.
-pub fn every_wide_body(each: &mut dyn FnMut(&str, u8, Run<'_>)) {
+/// width, whether it is warm (last tick's patches are given back) and a run of one contact. A box 15 metres wide is over some 1,900 triangles.
+pub fn every_wide_body(each: &mut dyn FnMut(&str, u8, bool, Run<'_>)) {
     let grounds = grounds();
     let here = |position| Placement {
         position,
@@ -300,9 +300,80 @@ pub fn every_wide_body(each: &mut dyn FnMut(&str, u8, Run<'_>)) {
             let half_extents = Vec3::new(half, 0.5, half);
             let slab = Shape::Convex(Convex::Box { half_extents });
             let (below, above) = (here(Vec3::ZERO), here(Vec3::new(0.13, 0.49, -0.07)));
-            each(name, width, &mut || {
-                black_box(contacts(ground, &below, &slab, &above, 0.02, &mut scratch)).len()
-            });
+            let cold = contacts(ground, &below, &slab, &above, 0.02, &[], &mut scratch).to_vec();
+            for (warm, last) in [(false, &[][..]), (true, &cold)] {
+                each(name, width, warm, &mut || {
+                    let s = &mut scratch;
+                    black_box(contacts(ground, &below, &slab, &above, 0.02, last, s)).len()
+                });
+            }
         }
     }
+}
+
+/// Twenty round bodies, each inside a cylinder and near its axis, hulls of 32 sides among them: the
+/// overlaps with almost the same way out all round. `each` gets a step number and a run of that step's
+/// twenty contacts, in which every body has moved a little since the step before.
+pub fn nested_bodies(steps: usize, each: &mut dyn FnMut(usize, Run<'_>)) -> (u64, f64) {
+    let (wide, large) = (prism(16), prism(32));
+    let outer = Convex::Cylinder {
+        half_height: 1.5,
+        radius: 1.0,
+    };
+    let inner = [
+        Convex::Hull(&wide),
+        Convex::Hull(&large),
+        Convex::Cylinder {
+            half_height: 0.5,
+            radius: 0.5,
+        },
+        Convex::Capsule {
+            half_height: 0.5,
+            radius: 0.3,
+        },
+        Convex::Hull(&large),
+    ];
+    let mut rng = Rng::stream(2, StreamId(0));
+    let mut c = || rng.f32() * 2.0 - 1.0;
+    let bodies: Vec<_> = (0..20)
+        .map(|i| {
+            let size = 0.02 * 0.1f32.powi(i / 5);
+            let from = Vec3::new(c(), c(), c()) * size;
+            // Half a metre a second, and as fast a turn.
+            let way = Vec3::new(c(), c(), c()) * 0.008;
+            let lean = Vec3::new(c(), c(), c());
+            (inner[i as usize % 5], from, way, lean, c() * 0.1)
+        })
+        .collect();
+    let mut scratch = Scratch::new();
+    // What each body touched with, in the step before and in this one.
+    let [mut last, mut now] = [(); 2].map(|()| {
+        let none = |_| Vec::<super::Patch>::with_capacity(1);
+        bodies.iter().map(none).collect::<Vec<_>>()
+    });
+    let outer = Shape::Convex(outer);
+    for step in 0..steps {
+        each(step, &mut || {
+            let t = step as f32;
+            let kept = bodies.iter().zip(last.iter().zip(&mut now));
+            let touching = kept.map(|((shape, from, way, lean, tilt), (last, now))| {
+                let at = Placement {
+                    position: *from + *way * t * 0.1,
+                    rotation: Quat::from_axis_angle(*lean, *tilt + 0.001 * t),
+                };
+                let here = Placement {
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                };
+                let (shape, s) = (Shape::Convex(*shape), &mut scratch);
+                now.clear();
+                now.extend_from_slice(contacts(&outer, &here, &shape, &at, 0.002, last, s));
+                black_box(!now.is_empty())
+            });
+            touching.filter(|is| *is).count()
+        });
+        std::mem::swap(&mut last, &mut now);
+    }
+    let unproven = scratch.unproven();
+    (unproven.count, unproven.worst)
 }

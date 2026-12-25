@@ -44,12 +44,12 @@ mod vec;
 pub(crate) use compound::{Compound, Piece};
 pub(crate) use hull::Hull;
 pub(crate) use manifold::FeatureId;
-pub(crate) use midphase::{contacts, Shape};
+pub(crate) use midphase::{contacts, Patch, Shape};
 pub(crate) use shape::Convex;
 pub(crate) use surface::{Field, Mesh};
 
 use analytic::Closest;
-use manifold::{Candidate, Facing};
+use manifold::{Candidate, Facing, Last};
 use shape::{Core, Solid};
 use vec::{Frame, V};
 
@@ -93,6 +93,8 @@ pub(crate) struct Scratch {
     polytope: epa::Polytope,
     facing: [Facing; 2],
     points: Vec<Candidate>,
+    /// How the pair touched last tick; empty to start it cold.
+    last: Last,
     composite: midphase::Memory,
 }
 
@@ -105,6 +107,7 @@ impl Scratch {
             polytope: epa::Polytope::new(),
             facing: [Facing::new(), Facing::new()],
             points: Vec::with_capacity(Self::MAX_POINTS),
+            last: Last::default(),
             composite: midphase::Memory::default(),
         }
     }
@@ -118,7 +121,21 @@ impl Scratch {
 /// Where `a` and `b` touch, with the points no more than `prediction` metres apart, or `None` when the
 /// shapes are farther apart than that. A number that is not finite, or a
 /// shape with no size ([`Solid::is_valid`]), is no contact.
+#[cfg(any(test, feature = "test-faults"))]
 pub(crate) fn contact(
+    a: &Convex<'_>,
+    at_a: &Placement,
+    b: &Convex<'_>,
+    at_b: &Placement,
+    prediction: f32,
+    scratch: &mut Scratch,
+) -> Option<Contact> {
+    scratch.last.clear();
+    touch(a, at_a, b, at_b, prediction, scratch)
+}
+
+/// [`contact`], with the points and the way out of last tick, `scratch.last`, tried first.
+fn touch(
     a: &Convex<'_>,
     at_a: &Placement,
     b: &Convex<'_>,
@@ -145,7 +162,10 @@ pub(crate) fn contact(
     }
     let radii = a.radius + b.radius;
     let within = prediction + radii;
-    let mut closest = closest(&a, &b, within, &mut scratch.polytope)?;
+    scratch.polytope.last = scratch.last.normal([0; 2]);
+    let closest = closest(&a, &b, within, &mut scratch.polytope);
+    scratch.polytope.last = None;
+    let mut closest = closest?;
     if closest.gap > within {
         return None;
     }
@@ -156,7 +176,7 @@ pub(crate) fn contact(
     if points.is_empty() && closest.pair.is_none() {
         closest.pair = last_touch(&a, &b, &closest);
     }
-    manifold::reduce(points, &closest, within);
+    manifold::reduce(points, &closest, within, a.radius, &scratch.last);
 
     let mut out = Contact {
         normal: turn_a.dir(n).f32(),
@@ -206,7 +226,7 @@ fn closest(
     let solid = |s: &Solid<'_>| matches!(s.core, Core::Box(_));
     let mut push = None;
     if axes && (solid(a) || solid(b)) {
-        push = sat::least_push(a, b);
+        push = sat::least_push(a, b, within);
         if let Some(c) = push {
             if c.gap > within {
                 return None;
@@ -219,7 +239,7 @@ fn closest(
     match gjk::distance(a, b, within) {
         gjk::Gap::Beyond => None,
         gjk::Gap::Apart(c) => Some(c),
-        gjk::Gap::Touching if axes => push.or_else(|| sat::least_push(a, b)),
+        gjk::Gap::Touching if axes => push.or_else(|| sat::least_push(a, b, within)),
         gjk::Gap::Touching => Some(epa::least_push(a, b, polytope)),
     }
 }

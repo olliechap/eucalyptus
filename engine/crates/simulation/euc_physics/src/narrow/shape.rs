@@ -24,7 +24,8 @@ pub(crate) enum Convex<'a> {
         half_height: f32,
         radius: f32,
     },
-    /// Two-sided: which side of a mesh is solid is `facing.rs`'s to say.
+    /// Two-sided: which side of a mesh is solid is `facing.rs`'s to say. No collider is one triangle.
+    #[cfg_attr(not(any(test, feature = "test-faults")), expect(dead_code))]
     Triangle([Vec3; 3]),
     Hull(&'a Hull),
 }

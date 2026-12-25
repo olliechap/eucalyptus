@@ -1,0 +1,248 @@
+//! PHYS-09c: a world whose step takes its contacts from the in-house kernel. What a pair keeps from tick to
+//! tick is tested beside it, in `src/detect/tests.rs`; here is what a game would see.
+
+use euc_kernel::JobSystem;
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::*;
+
+const DT: f64 = 1.0 / 60.0;
+
+fn at(x: f32, y: f32, z: f32) -> WorldPos {
+    WorldPos(DVec3::new(x.into(), y.into(), z.into()))
+}
+
+fn desc(in_house: bool) -> PhysicsWorldDesc {
+    PhysicsWorldDesc {
+        deterministic: true,
+        in_house_detection: in_house,
+        ..PhysicsWorldDesc::default()
+    }
+}
+
+fn add(w: &mut PhysicsWorld, body: &BodyDesc, shapes: &[(Vec3, ShapeRef)]) -> BodyHandle {
+    let b = w.create_body(body).unwrap();
+    for (place, shape) in shapes {
+        let mut c = ColliderDesc::new(shape.clone());
+        c.local.translation = *place;
+        w.attach_collider(b, &c).unwrap();
+    }
+    b
+}
+
+/// A flat sheet of `n` by `n` cells of a metre round its middle, facing up or down.
+fn sheet(n: u32, up: bool) -> ShapeRef {
+    let side = n + 1;
+    let half = n as f32 * 0.5;
+    let vertices = (0..side * side)
+        .map(|i| Vec3::new((i % side) as f32 - half, 0.0, (i / side) as f32 - half))
+        .collect();
+    let mut indices = Vec::new();
+    for i in (0..side * n).filter(|i| i % side != n) {
+        for [a, b, c] in [[i, i + side, i + 1], [i + 1, i + side, i + side + 1]] {
+            indices.push(if up { [a, b, c] } else { [a, c, b] });
+        }
+    }
+    ShapeRef::TriMesh { vertices, indices }
+}
+
+fn hull(size: f32) -> ShapeRef {
+    let ring = |y: f32| {
+        (0..7).map(move |i| {
+            let (sin, cos) = (i as f32 * 0.9).sin_cos();
+            Vec3::new(sin * size, y * size, cos * size)
+        })
+    };
+    ShapeRef::ConvexHull {
+        points: ring(-0.6).chain(ring(0.5)).collect(),
+    }
+}
+
+/// Every kind of shape, falling on a sheet, terrain and a box, near the edge of a region when there are
+/// any.
+fn heap(w: &mut PhysicsWorld) -> Vec<BodyHandle> {
+    add(
+        w,
+        &BodyDesc::fixed(at(0.0, 0.0, 0.0)),
+        &[(Vec3::ZERO, sheet(8, true))],
+    );
+    let terrain = ShapeRef::HeightField {
+        rows: 17,
+        cols: 17,
+        heights: (0..17 * 17).map(|i| 0.05 * (i % 3) as f32).collect(),
+        scale: Vec3::new(8.0, 1.0, 8.0),
+    };
+    add(
+        w,
+        &BodyDesc::fixed(at(8.0, 0.0, 0.0)),
+        &[(Vec3::ZERO, terrain)],
+    );
+    let slab = ShapeRef::cuboid(Vec3::new(20.0, 0.5, 20.0));
+    add(
+        w,
+        &BodyDesc::fixed(at(0.0, -1.5, 0.0)),
+        &[(Vec3::ZERO, slab)],
+    );
+    let ball = ShapeRef::sphere(0.25);
+    let dumb_bell = vec![
+        (Vec3::new(-0.3, 0.0, 0.0), ball.clone()),
+        (Vec3::ZERO, ShapeRef::cuboid(Vec3::new(0.3, 0.08, 0.08))),
+        (Vec3::new(0.3, 0.0, 0.0), hull(0.2)),
+    ];
+    let things = [
+        vec![(Vec3::ZERO, ball)],
+        vec![(Vec3::ZERO, ShapeRef::capsule(0.2, 0.15))],
+        vec![(Vec3::ZERO, ShapeRef::cuboid(Vec3::new(0.3, 0.2, 0.25)))],
+        vec![(
+            Vec3::ZERO,
+            ShapeRef::Cylinder {
+                half_height: 0.25,
+                radius: 0.2,
+            },
+        )],
+        vec![(Vec3::ZERO, hull(0.3))],
+        dumb_bell,
+    ];
+    (0..60)
+        .map(|i| {
+            let (x, z) = ((i % 6) as f32 * 1.9 - 1.5, (i / 6 % 3) as f32 - 1.0);
+            let mut body = BodyDesc::dynamic(at(x, 0.5 + (i / 18) as f32 * 0.7, z));
+            body.rotation = Quat::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 0.1 * i as f32);
+            add(w, &body, &things[i % 6])
+        })
+        .collect()
+}
+
+fn hashes(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) -> Vec<u64> {
+    (0..ticks)
+        .map(|_| {
+            w.step(jobs, DT);
+            w.state_hash()
+        })
+        .collect()
+}
+
+/// A full snapshot has what the pairs keep, so it goes on bit for bit in the same world, in another, and
+/// in both on a grid of regions, whatever the world has seen since.
+#[test]
+fn a_full_snapshot_goes_on_bit_for_bit() {
+    let jobs = JobSystem::new(0);
+    for regions in [
+        None,
+        Some(RegionGrid::new(at(-125.0, 0.0, 0.0), 256.0).unwrap()),
+    ] {
+        let desc = PhysicsWorldDesc {
+            regions,
+            ..desc(true)
+        };
+        let mut w = PhysicsWorld::new(desc.clone()).unwrap();
+        heap(&mut w);
+        hashes(&mut w, &jobs, 50);
+        let snapshot = w.snapshot();
+        let then = hashes(&mut w, &jobs, 60);
+        w.restore(&snapshot).unwrap();
+        assert_eq!(hashes(&mut w, &jobs, 60), then);
+        // One with shapes of its own already, one that has never seen a shape, and the first is gone.
+        let mut others = [(); 2].map(|()| PhysicsWorld::new(desc.clone()).unwrap());
+        heap(&mut others[0]);
+        hashes(&mut others[0], &jobs, 7);
+        drop(w);
+        for other in &mut others {
+            other.restore(&snapshot).unwrap();
+            assert_eq!(hashes(other, &jobs, 60), then);
+        }
+    }
+}
+
+/// The heap comes to rest on what is below it: all but a few of the round ones, which roll away.
+#[test]
+fn a_heap_of_every_shape_settles() {
+    let jobs = JobSystem::new(0);
+    let mut w = PhysicsWorld::new(desc(true)).unwrap();
+    let bodies = heap(&mut w);
+    hashes(&mut w, &jobs, 900);
+    for (i, b) in bodies.iter().enumerate() {
+        let y = w.body_pose(*b).unwrap().0 .0.y;
+        assert!(y > -0.95, "{i} at {y}");
+        let rolls = matches!(i % 6, 0 | 1 | 3);
+        assert!(rolls || w.is_sleeping(*b) == Some(true), "{i} still moves");
+    }
+}
+
+/// A sheet one triangle thick holds what lies on it and what is pressed up against it, whichever way its
+/// triangles face.
+#[test]
+fn a_sheet_holds_from_both_sides() {
+    let jobs = JobSystem::new(0);
+    for up in [true, false] {
+        for pull in [-9.81, 9.81] {
+            let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                gravity: Vec3::new(0.0, pull, 0.0),
+                ..desc(true)
+            })
+            .unwrap();
+            add(
+                &mut w,
+                &BodyDesc::fixed(at(0.0, 0.0, 0.0)),
+                &[(Vec3::ZERO, sheet(6, up))],
+            );
+            let side = -pull.signum();
+            let half = Vec3::new(0.3, 0.2, 0.3);
+            let shapes = [ShapeRef::sphere(0.2), ShapeRef::cuboid(half), hull(0.4)];
+            let bodies: Vec<_> = (0..)
+                .zip(shapes)
+                .map(|(i, shape)| {
+                    let place = at(i as f32 * 1.5 - 1.4, side * 0.6, 0.2);
+                    add(&mut w, &BodyDesc::dynamic(place), &[(Vec3::ZERO, shape)])
+                })
+                .collect();
+            hashes(&mut w, &jobs, 240);
+            for b in bodies {
+                let y = w.body_pose(b).unwrap().0 .0.y * f64::from(side);
+                assert!(
+                    (0.18..0.4).contains(&y),
+                    "up {up}, pull {pull}: {b:?} at {y}"
+                );
+            }
+        }
+    }
+}
+
+/// A mesh or a height field on a dynamic body is refused with a way out, and only with in-house detection
+/// on. On a sensor, or on a body that is not pushed, it is as it was.
+#[test]
+fn a_surface_on_a_dynamic_body_is_refused() {
+    let terrain = ShapeRef::HeightField {
+        rows: 2,
+        cols: 2,
+        heights: vec![0.0; 4],
+        scale: Vec3::ONE,
+    };
+    for shape in [sheet(1, true), terrain] {
+        for in_house in [false, true] {
+            let mut w = PhysicsWorld::new(desc(in_house)).unwrap();
+            let kinds = [BodyKind::Dynamic, BodyKind::Kinematic, BodyKind::Static];
+            for (kind, sensor) in kinds.into_iter().flat_map(|k| [(k, false), (k, true)]) {
+                let b = w
+                    .create_body(&BodyDesc::new(kind, at(0.0, 0.0, 0.0)))
+                    .unwrap();
+                let mut c = ColliderDesc::new(shape.clone());
+                c.sensor = sensor;
+                let got = w.attach_collider(b, &c);
+                if in_house && kind == BodyKind::Dynamic && !sensor {
+                    let why = got.unwrap_err().to_string();
+                    assert!(why.contains("use a compound of convex parts"), "{why}");
+                    assert!(w.colliders_of(b).is_empty());
+                } else {
+                    assert!(got.is_ok(), "{in_house} {kind:?} {sensor}: {got:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Nothing but a test turns it on, and it is no setting.
+#[test]
+fn it_is_off_by_default() {
+    let is_asked_for = std::env::var("EUC_PHYSICS_DETECTION").is_ok_and(|v| v == "in-house");
+    assert_eq!(PhysicsWorldDesc::default().in_house_detection, is_asked_for);
+}

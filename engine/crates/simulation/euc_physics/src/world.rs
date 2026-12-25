@@ -31,6 +31,7 @@ use rapier3d::prelude as rp;
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
+use crate::detect::{Detector, Dispatcher, Shapes};
 use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
 use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
@@ -105,6 +106,10 @@ pub struct PhysicsWorldDesc {
     /// The region width [`PhysicsWorldDesc::grid_at`] uses, in whole metres.
     /// `physics.region_size_m`; read only when a game asks for a grid.
     pub region_size_m: f64,
+    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. Off, and
+    /// no setting: `physics.backend` says what a game may choose.
+    #[doc(hidden)]
+    pub in_house_detection: bool,
 }
 
 impl Default for PhysicsWorldDesc {
@@ -128,6 +133,10 @@ impl Default for PhysicsWorldDesc {
             sim_workers: 0,
             regions: None,
             region_size_m: 2048.0,
+            #[cfg(feature = "test-faults")]
+            in_house_detection: crate::faults::in_house_detection(),
+            #[cfg(not(feature = "test-faults"))]
+            in_house_detection: false,
         }
     }
 }
@@ -349,6 +358,9 @@ pub struct PhysicsStats {
     pub split_groups: u32,
     /// Kinematic copies of a neighbour's bodies in the regions the last step stepped.
     pub ghosts: u32,
+    /// Overlaps parted since the world was made whose push the search did not prove the least, to
+    /// tolerance (PHYS-09c); 0 unless in-house detection is on.
+    pub unproven_pushes: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -427,6 +439,8 @@ struct State {
     bulk: bulk::BulkState,
     /// A region's part of the seams (PHYS-06e); unused without a grid.
     seam: seams::RegionSeam,
+    /// The kernel's forms of the colliders' shapes, with in-house detection on (PHYS-09c).
+    shapes: Option<Arc<Shapes>>,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -670,6 +684,8 @@ struct Published {
 pub struct PhysicsWorld {
     desc: PhysicsWorldDesc,
     state: State,
+    /// Finds the contacts, with in-house detection on (PHYS-09c). The narrow phase holds it too.
+    detector: Option<Arc<Detector>>,
     pipeline: rp::PhysicsPipeline,
     published: Mutex<Published>,
     events: Vec<CollisionEvent>,
@@ -1072,10 +1088,22 @@ fn check_body(desc: &BodyDesc, origin: WorldPos) -> Result<Pose, PhysicsError> {
 
 impl PhysicsWorld {
     pub fn new(desc: PhysicsWorldDesc) -> Result<Self, PhysicsError> {
+        let shapes = desc.in_house_detection.then(Arc::<Shapes>::default);
+        Self::with_shapes(desc, shapes)
+    }
+
+    /// A world that shares `shapes` with others, or finds its contacts with the backend for `None`.
+    fn with_shapes(
+        desc: PhysicsWorldDesc,
+        shapes: Option<Arc<Shapes>>,
+    ) -> Result<Self, PhysicsError> {
         desc.validate()?;
+        let detector = shapes.clone().map(|s| Arc::new(Detector::new(s)));
         let params = rp::IntegrationParameters {
             dt: desc.tick_dt(),
             num_solver_iterations: usize::from(desc.substeps),
+            // The kernel's patches are already one for each flat, with points that last.
+            contact_clustering: detector.is_none(),
             ..rp::IntegrationParameters::default()
         };
         Ok(Self {
@@ -1084,7 +1112,10 @@ impl PhysicsWorld {
                 params,
                 islands: rp::IslandManager::new(),
                 broad_phase: rp::BroadPhaseBvh::new(),
-                narrow_phase: rp::NarrowPhase::new(),
+                narrow_phase: match &detector {
+                    Some(d) => rp::NarrowPhase::with_query_dispatcher(Dispatcher(Arc::clone(d))),
+                    None => rp::NarrowPhase::new(),
+                },
                 bodies: rp::RigidBodySet::new(),
                 colliders: rp::ColliderSet::new(),
                 impulse_joints: rp::ImpulseJointSet::new(),
@@ -1106,7 +1137,9 @@ impl PhysicsWorld {
                 batch_epoch: 0,
                 bulk: bulk::BulkState::default(),
                 seam: seams::RegionSeam::default(),
+                shapes,
             },
+            detector,
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
             }),
@@ -1769,6 +1802,22 @@ impl PhysicsWorld {
             let why = format!("{}: {e}", whose());
             tracing::warn!("physics refused a collider: {why}");
             return Err(PhysicsError::InvalidShape(why));
+        }
+        if let Some(d) = &self.detector {
+            let moves = body
+                .and_then(|b| self.state.body_meta.get(&b))
+                .is_some_and(|m| m.kind == BodyKind::Dynamic);
+            let is_surface = shape.as_trimesh().is_some() || shape.as_heightfield().is_some();
+            if moves && is_surface && !desc.sensor {
+                return Err(PhysicsError::InvalidShape(format!(
+                    "{}: a triangle mesh or height field has no inside to be solid, so it cannot be on a dynamic body; use a compound of convex parts",
+                    whose()
+                )));
+            }
+            match &desc.shape {
+                ShapeRef::Cooked(cooked) => d.shapes().add_cooked(cooked, &shape)?,
+                _ => d.shapes().add(&shape)?,
+            }
         }
         // A cooked trimesh brings its own triangle materials when the collider gives none.
         let triangle_materials = desc
@@ -3111,7 +3160,25 @@ impl PhysicsWorld {
             h.u64(g.anchor.0.y.to_bits());
             h.u64(g.anchor.0.z.to_bits());
         }
+        // The contacts of one kind of detection mean nothing to the other.
+        if self.detector.is_some() {
+            h.u64(3);
+        }
         h.finish()
+    }
+
+    /// After a full restore: this world's own detector in place of the one of the world the snapshot was
+    /// taken from, which now knows that world's shapes too.
+    fn take_detection_back(&mut self) {
+        let (Some(d), Some(theirs)) = (&self.detector, self.state.shapes.as_mut()) else {
+            return;
+        };
+        if !Arc::ptr_eq(d.shapes(), theirs) {
+            d.shapes().absorb(theirs);
+            *theirs = Arc::clone(d.shapes());
+        }
+        let own = Dispatcher(Arc::clone(d));
+        self.state.narrow_phase.set_query_dispatcher(own);
     }
 
     /// Everything, contact cache included: restoring it resimulates bit for bit, in contact too.
@@ -3189,6 +3256,7 @@ impl PhysicsWorld {
         match (&snapshot.content, self.grid.is_some()) {
             (Content::Full(state), false) => {
                 self.state = (**state).clone();
+                self.take_detection_back();
                 self.pipeline = rp::PhysicsPipeline::new();
             }
             (Content::Bodies(states), false) => self.restore_bodies(states)?,
@@ -3505,6 +3573,7 @@ impl PhysicsWorld {
             tick: self.state.tick,
             regions: 1,
             regions_active: 1,
+            unproven_pushes: self.detector.as_ref().map_or(0, |d| d.unproven()),
             ..PhysicsStats::default()
         };
         for (h, m) in &self.state.body_meta {

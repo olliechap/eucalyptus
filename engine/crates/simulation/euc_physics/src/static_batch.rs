@@ -84,6 +84,8 @@ pub(crate) struct Prepared {
     pub tree: Arc<QueryTree>,
     pub colliders: Vec<BatchCollider>,
     pub places: Vec<PartPlace>,
+    /// The cooked hulls among the parts, each with its stored triangles, for in-house detection.
+    pub hulls: Vec<(SharedShape, Arc<[[u16; 3]]>)>,
     /// By backend collider, made when a world first takes a part out, or ahead of it by
     /// [`PreparedStaticBatch::prepare_part_removal`]. `None` for a collider that is one shape.
     cuts: OnceLock<Vec<Option<Cut>>>,
@@ -188,6 +190,9 @@ impl PreparedStaticBatch {
             crate::convert::check_caps(&*shape.0).map_err(|e| bad(format!("shape {i}: {e}")))?;
             cooked.push((c, shape));
         }
+
+        let hulls = cooked.iter().flat_map(|(c, shape)| c.hull_triangles(shape));
+        let hulls: Vec<_> = hulls.collect();
 
         // The batch origin in the entries' frame, in f64.
         let at = origin.0;
@@ -341,7 +346,8 @@ impl PreparedStaticBatch {
             + compounds.len() * std::mem::size_of::<BatchCollider>()
             + canon.shapes.iter().map(Vec::len).sum::<usize>()
             // A compound's own hierarchy, about two nodes per child.
-            + canon.parts.len() * 2 * 64;
+            + canon.parts.len() * 2 * 64
+            + hulls.iter().map(|(_, t)| std::mem::size_of_val(&**t)).sum::<usize>();
         Ok(PreparedStaticBatch(Arc::new(Prepared {
             origin,
             frame,
@@ -355,6 +361,7 @@ impl PreparedStaticBatch {
             tree: Arc::new(tree),
             colliders: compounds,
             places,
+            hulls,
             cuts: OnceLock::new(),
             memory,
         })))
