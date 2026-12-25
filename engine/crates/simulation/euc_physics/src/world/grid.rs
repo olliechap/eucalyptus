@@ -130,6 +130,8 @@ impl GridMaps {
 
 pub(super) struct Grid {
     pub(super) grid: RegionGrid,
+    /// The kernel's forms of every region's shapes, with in-house detection on (PHYS-09c).
+    shapes: Option<Arc<Shapes>>,
     pub(super) maps: GridMaps,
     pub(super) regions: BTreeMap<RegionId, PhysicsWorld>,
     /// Regions the last step stepped.
@@ -206,12 +208,13 @@ fn region_world(
     handles: &mut Arc<HandleMaps>,
     id: RegionId,
     tick: u64,
+    shapes: &Option<Arc<Shapes>>,
 ) -> PhysicsWorld {
     let mut d = desc.clone();
     d.regions = None;
     d.origin = grid.origin(id);
-    let mut world =
-        PhysicsWorld::new(d).expect("a region's description is the world's, which was valid");
+    let mut world = PhysicsWorld::with_shapes(d, shapes.clone())
+        .expect("a region's description is the world's, which was valid");
     world.state.tick = tick;
     world.region_events = Some(Box::<RawEvents>::default());
     if let Some(buf) = world.rewind.as_mut() {
@@ -227,9 +230,10 @@ fn region_world(
 }
 
 impl Grid {
-    pub(super) fn new(grid: RegionGrid) -> Self {
+    pub(super) fn new(grid: RegionGrid, shapes: Option<Arc<Shapes>>) -> Self {
         Self {
             grid,
+            shapes,
             maps: GridMaps::default(),
             regions: BTreeMap::new(),
             active: 0,
@@ -246,9 +250,10 @@ impl Grid {
         tick: u64,
     ) -> &mut PhysicsWorld {
         let (grid, handles, made) = (&self.grid, &mut self.maps.handles, &mut self.seams.made);
+        let shapes = &self.shapes;
         self.regions.entry(id).or_insert_with(|| {
             made.insert(id);
-            region_world(desc, grid, handles, id, tick)
+            region_world(desc, grid, handles, id, tick, shapes)
         })
     }
 
@@ -385,6 +390,7 @@ impl Grid {
         };
         for w in self.regions.values() {
             let r = w.stats();
+            s.unproven_pushes += r.unproven_pushes;
             s.dynamic += r.dynamic;
             s.kinematic += r.kinematic;
             s.statics += r.statics;
@@ -448,7 +454,7 @@ impl PhysicsWorld {
         if let Some(buf) = self.rewind.as_mut() {
             buf.hold_regions(grid);
         }
-        self.grid = Some(Box::new(Grid::new(grid)));
+        self.grid = Some(Box::new(Grid::new(grid, self.state.shapes.clone())));
         self
     }
 
@@ -1149,7 +1155,14 @@ impl PhysicsWorld {
         for (id, s) in &snap.regions {
             let mut w = match g.regions.remove(id) {
                 Some(w) => w,
-                None => region_world(desc_world, &grid, &mut g.maps.handles, *id, s.tick),
+                None => region_world(
+                    desc_world,
+                    &grid,
+                    &mut g.maps.handles,
+                    *id,
+                    s.tick,
+                    &g.shapes,
+                ),
             };
             w.restore(s)?;
             regions.insert(*id, w);
@@ -1159,6 +1172,7 @@ impl PhysicsWorld {
         g.active = snap.active;
         g.seams = snap.seams.clone();
         self.state = snap.state.clone();
+        self.take_detection_back();
         Ok(())
     }
 

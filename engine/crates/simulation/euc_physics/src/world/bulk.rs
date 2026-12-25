@@ -106,8 +106,8 @@ impl PhysicsWorld {
     /// inserted again is whole again too, with the same handles, so the caller swaps its parts
     /// again. The first part taken from a batch costs a one-off in the batch's parts unless
     /// [`PreparedStaticBatch::prepare_part_removal`](crate::PreparedStaticBatch::prepare_part_removal)
-    /// has done it, and wakes every body the batch's bounds hold; later ones wake only those
-    /// near the part.
+    /// has done it, and wakes every body the batch's bounds hold; later ones, and the first from a batch marked
+    /// [`destructible`](crate::PreparedStaticBatch::destructible), wake only those near the part.
     pub fn replace_static_with_compound(
         &mut self,
         collider: ColliderHandle,
@@ -124,6 +124,10 @@ impl PhysicsWorld {
         swaps: &[(ColliderHandle, &[ColliderDesc])],
     ) -> Result<Vec<Vec<ColliderHandle>>, PhysicsError> {
         all_different(swaps.iter().map(|s| s.0), ColliderHandle::to_bits)?;
+        for (collider, children) in swaps {
+            let body = self.collider_body(*collider);
+            self.refuse_surfaces(body.is_some_and(|b| self.moves_freely(b)), children)?;
+        }
         if self.grid.is_some() {
             return self.lent_for_bulk(|w| w.grid_replace_statics(swaps));
         }
@@ -207,6 +211,9 @@ impl PhysicsWorld {
             if desc.kind == BodyKind::Static {
                 return Err(refuse("detached children need a body that can move"));
             }
+            if desc.kind == BodyKind::Dynamic {
+                self.refuse_surface_children(children)?;
+            }
         }
         let dynamic = groups.iter().filter(|g| g.1.kind == BodyKind::Dynamic);
         self.room_for(dynamic.count())?;
@@ -268,6 +275,9 @@ impl PhysicsWorld {
     ) -> Result<Vec<BodyParts>, PhysicsError> {
         let dynamic = bodies.iter().filter(|b| b.0.kind == BodyKind::Dynamic);
         self.room_for(dynamic.count())?;
+        for (desc, colliders) in bodies {
+            self.refuse_surfaces(desc.kind == BodyKind::Dynamic, colliders)?;
+        }
         if self.grid.is_some() {
             return self.lent_for_bulk(|w| w.grid_create_bodies(bodies));
         }

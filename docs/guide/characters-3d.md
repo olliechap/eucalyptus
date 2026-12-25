@@ -120,6 +120,24 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 | Cheaper poses far away | Automatic, at the distances in `AnimConfig::lod`; `PhaseOnly` for a background crowd |
 | Hundreds of characters on screen | Lighter meshes by distance: [Hordes](hordes.md) |
 
+## How pawns meet
+
+Pawns are solid to each other unless their `MovementParams` say otherwise, in the `.move.ron` or by code at any
+time, on the server:
+
+| Field | Value |
+|---|---|
+| `contact_group` | 0 to 255: pawns with the same number are one group, such as a team |
+| `contact_same` | How a pawn meets its own group: 0 solid, 1 soft, 2 walk through |
+| `contact_other` | How it meets everyone else |
+
+Soft pawns walk into each other and are pushed apart gently, so no one can block a doorway. When two pawns choose
+differently the softer choice holds for both. Shots still hit pawns of every kind. Every client is sent the
+group, so never put a hidden role in it.
+
+To make pawns solid again, make them soft first, wait until `contact_clear(&world, pawn)`, then solid: solid pawns
+inside each other are pushed apart hard, which anti-cheat may put up for review.
+
 ## Not built yet
 
 - One call that loads a character file: a game writes the code above.

@@ -564,31 +564,70 @@ fn a_start_on_the_field_is_one_within_two_millimetres_at_two_kilometres() {
     }
 }
 
+/// Tiles of `n` by `n` corners over `extent` metres whose middles are `at` tiles from `middle`, on one plane
+/// of a slope: they share their borders' heights.
+fn tiles(n: u32, extent: f32, slope: f64, middle: DVec3, at: &[[f64; 2]]) -> Vec<Field> {
+    let step = f64::from(extent);
+    let tile = |&[x, z]: &[f64; 2]| {
+        let (x, z) = (x * step, z * step);
+        let mut tile = Field::new(n, n, [extent, extent], 0.0, [0.0; 3]);
+        let c = |k: u32| (f64::from(k) / f64::from(n - 1) - 0.5) * step;
+        for i in 0..n {
+            for j in 0..n {
+                tile.heights[(i * n + j) as usize] = plane(slope, c(j) + x, c(i) + z) as f32;
+            }
+        }
+        tile.middle = DVec3::new(middle.x + x, middle.y, middle.z + z);
+        tile
+    };
+    at.iter().map(tile).collect()
+}
+
+fn plane(slope: f64, x: f64, z: f64) -> f64 {
+    slope * (x + 0.6 * z)
+}
+
+/// Eight places out to 2 km.
+const PLACES: [[f64; 2]; 8] = [
+    [0.0, 0.0],
+    [100.0, 40.0],
+    [-310.7, 77.7],
+    [512.0, -512.0],
+    [1000.1, 900.3],
+    [-1234.5, 987.25],
+    [1024.0, 1536.0],
+    [-1999.9, -1777.7],
+];
+
+/// The one answer every ray query gives.
+fn one_answer(q: &SceneQuery, jobs: &JobSystem, ray: &Ray) -> Option<RayHit> {
+    let filter = QueryFilter::default();
+    let hit = q.raycast(ray, &filter);
+    let want = hit.as_ref().map(bits);
+    assert_eq!(q.raycast_exact(ray, &filter).as_ref().map(bits), want);
+    let mut all = Vec::new();
+    q.raycast_all(ray, &filter, &mut all);
+    assert_eq!(all.first().map(bits), want);
+    let mut batch = [None];
+    q.batch_raycast(jobs, std::slice::from_ref(ray), &filter, &mut batch);
+    assert_eq!(batch[0].as_ref().map(bits), want);
+    hit
+}
+
 /// Two tiles that share a border, each a collider of its own, on level ground and on slopes, at
 /// eight places out to 2 km: rays down and at a slant, at the border to the bit and within 5 mm of
-/// it. Each tile is met right up to its side, but `f32` puts the two sides of a border up to a
-/// rounding apart, and a ray at that gap slips through. Sloped tiles of 64 m at whole metres
-/// have none.
+/// it. `f32` puts the two sides of a border up to a rounding apart, and none slips through (PHYS-59).
 #[test]
 fn a_ray_at_the_border_of_two_tiles_meets_one() {
+    let jobs = JobSystem::new(0);
     let filter = QueryFilter::default();
-    let places = [
-        [0.0, 0.0],
-        [100.0, 40.0],
-        [-310.7, 77.7],
-        [512.0, -512.0],
-        [1000.1, 900.3],
-        [-1234.5, 987.25],
-        [1024.0, 1536.0],
-        [-1999.9, -1777.7],
-    ];
+    let mut slipped = 0;
     for (n, extent, whole) in [(65u32, 64.0f32, true), (65, 64.0, false), (51, 73.3, false)] {
         for slope in [0.0, 0.35] {
-            let (mut rays, mut slips) = ([0u32; 2], [0u32; 2]);
+            let (mut rays, mut old) = (0, 0);
             let mut rnd = Lcg(11);
             let step = f64::from(extent);
-            let height = |x: f64, z: f64| slope * (x + 0.6 * z);
-            for (place, across_x) in places.iter().flat_map(|p| [(p, true), (p, false)]) {
+            for (place, across_x) in PLACES.iter().flat_map(|p| [(p, true), (p, false)]) {
                 let place = place.map(|c: f64| if whole { c.round() } else { c });
                 let turn = |along: f64, over: f64| {
                     if across_x {
@@ -599,17 +638,7 @@ fn a_ray_at_the_border_of_two_tiles_meets_one() {
                 };
                 let mut w = world();
                 let middle = DVec3::new(place[0], 3.0, place[1]);
-                for k in [0.0, 1.0] {
-                    let [x, z] = turn(0.0, k * step);
-                    let mut tile = Field::new(n, n, [extent, extent], 0.0, [0.0; 3]);
-                    for i in 0..n {
-                        for j in 0..n {
-                            // Both tiles give the corners they share the same heights.
-                            let c = |k: u32| (f64::from(k) / f64::from(n - 1) - 0.5) * step;
-                            tile.heights[(i * n + j) as usize] = height(c(j) + x, c(i) + z) as f32;
-                        }
-                    }
-                    tile.middle = DVec3::new(middle.x + x, middle.y, middle.z + z);
+                for tile in tiles(n, extent, slope, middle, &[[0.0; 2], turn(0.0, 1.0)]) {
                     tile.put(&mut w);
                 }
                 let q = w.query();
@@ -617,31 +646,272 @@ fn a_ray_at_the_border_of_two_tiles_meets_one() {
                     let beside = k % 2;
                     let over = 0.5 * step + 5e-3 * f64::from(beside) * rnd.sym();
                     let [x, z] = turn(0.49 * step * rnd.sym(), over);
-                    let lean = if k % 4 < 2 { 0.0 } else { 8.0 };
-                    let aim = [x, height(x, z), z];
-                    let from = [x + lean * rnd.sym(), aim[1] + 9.0, z + lean * rnd.sym()];
+                    // Down, at a slant, and every eighth from up to 400 m away.
+                    let (lean, up) = match k % 8 {
+                        6 => (250.0, 200.0),
+                        2 | 3 | 7 => (8.0, 9.0),
+                        _ => (0.0, 9.0),
+                    };
+                    let aim = [x, plane(slope, x, z), z];
+                    let from = [x + lean * rnd.sym(), aim[1] + up, z + lean * rnd.sym()];
                     let (from, to) = (at(middle, from), at(middle, aim));
-                    let ray = Ray::new(from, to.relative_to(from), 40.0);
-                    rays[beside as usize] += 1;
-                    slips[beside as usize] += u32::from(q.raycast(&ray, &filter).is_none());
+                    let ray = Ray::new(from, to.relative_to(from), 500.0);
+                    let hit = one_answer(&q, &jobs, &ray);
+                    let Some(hit) = hit else {
+                        panic!("tiles of {extent} m, slope {slope}: {ray:?} went through");
+                    };
+                    let off = hit.position.relative_to(to).length();
+                    assert!(hit.feature == 0 && off < 3e-3, "{hit:?} is {off} m off");
+                    rays += 1;
+                    old += u32::from(before(|| q.raycast(&ray, &filter)).is_none());
                 }
             }
             println!(
-                "tiles of {extent} m, whole {whole}, slope {slope}: {} of {} slip at the border, \
-                 {} of {} within 5 mm",
-                slips[0], rays[0], slips[1], rays[1]
+                "tiles of {extent} m, whole {whole}, slope {slope}: parry misses {old} of {rays}"
             );
-            // As measured, with some room: a limit, not a goal.
-            let most = match (whole, extent > 70.0) {
-                (true, _) if slope > 0.0 => [0, 0],
-                // A level tile's box has no height, and the tree asks it in `f32`.
-                (true, _) => [50, 0],
-                (false, false) => [700, 0],
-                (false, true) => [11_000, 120],
-            };
-            assert!(slips[0] <= most[0] && slips[1] <= most[1], "{slips:?}");
+            slipped += old;
         }
     }
+    assert!(slipped > 10_000, "{slipped}");
+}
+
+/// Rays from up to 4 km away at small level tiles, whose box in the query tree has no height: the tree tests it in
+/// `f32`, whose error grows with the ray's length (PHYS-59).
+#[test]
+fn a_ray_from_far_off_meets_a_small_level_tile() {
+    let jobs = JobSystem::new(0);
+    let mut rnd = Lcg(16);
+    for (n, extent) in [(17u32, 16.0f32), (51, 73.3)] {
+        let step = f64::from(extent);
+        let mut w = world();
+        let middle = DVec3::new(0.0, 3.0, 0.0);
+        for tile in tiles(n, extent, 0.0, middle, &[[0.0; 2], [1.0, 0.0]]) {
+            tile.put(&mut w);
+        }
+        let q = w.query();
+        for far in [250.0, 1000.0, 4000.0] {
+            for k in 0..5000 {
+                let aim = [
+                    0.5 * step + 2e-3 * f64::from(k % 2) * rnd.sym(),
+                    0.0,
+                    0.49 * step * rnd.sym(),
+                ];
+                let from = [
+                    aim[0] + far * rnd.sym(),
+                    0.5 * far,
+                    aim[2] + far * rnd.sym(),
+                ];
+                let (from, to) = (at(middle, from), at(middle, aim));
+                let ray = Ray::new(from, to.relative_to(from), 8000.0);
+                assert!(
+                    one_answer(&q, &jobs, &ray).is_some(),
+                    "tiles of {extent} m, from {far} m: {ray:?} went through"
+                );
+            }
+        }
+    }
+}
+
+/// Every ray query names the same tile of two met at one travel, also after one was taken away and made again,
+/// as streaming does: its handle's slot is used again, with a later generation.
+#[test]
+fn a_tile_made_again_ties_the_same_way_for_every_query() {
+    let jobs = JobSystem::new(0);
+    let grid = RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap();
+    for regions in [None, Some(grid)] {
+        let mut w = world_with(0, regions);
+        let middle = DVec3::new(-32.0, 3.0, 40.0);
+        let pair = tiles(17, 64.0, 0.0, middle, &[[0.0; 2], [1.0, 0.0]]);
+        let body = pair[0].put(&mut w);
+        pair[1].put(&mut w);
+        w.destroy_body(body).unwrap();
+        pair[0].put(&mut w);
+        let (q, filter) = (w.query(), QueryFilter::default());
+        let (mut rnd, mut ties, mut all) = (Lcg(3), 0, Vec::new());
+        for _ in 0..500 {
+            let from = at(middle, [32.0, 9.0, 30.0 * rnd.sym()]);
+            let ray = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 20.0);
+            one_answer(&q, &jobs, &ray).expect("the ground");
+            q.raycast_all(&ray, &filter, &mut all);
+            ties += u32::from(all.len() > 1 && all[0].distance == all[1].distance);
+        }
+        assert!(ties > 400, "{ties}");
+    }
+}
+
+/// Where four tiles meet, and along the borders between them, in every kind of world: loose, on the corner of
+/// four regions, in a static batch, and in a rewound view of tiles that stand and of ones since taken away.
+#[test]
+fn every_kind_of_world_closes_the_borders() {
+    let jobs = JobSystem::new(0);
+    let filter = QueryFilter::default();
+    let (extent, slope) = (73.3f32, 0.35);
+    let step = f64::from(extent);
+    let quarters = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let check = |q: &SceneQuery, middle: DVec3, slope: f64, name: &str| {
+        let mut rnd = Lcg(59);
+        let mut slipped = 0;
+        for k in 0..3000 {
+            let (along, half) = (step * 0.9 * rnd.sym(), 0.5 * step);
+            let [x, z] = match k % 3 {
+                0 => [half, half],
+                1 => [half, half + along],
+                _ => [half + along, half],
+            };
+            let lean = if k % 2 == 0 { 0.0 } else { 8.0 };
+            let aim = [x, plane(slope, x, z), z];
+            let from = [x + lean * rnd.sym(), aim[1] + 9.0, z + lean * rnd.sym()];
+            let (from, to) = (at(middle, from), at(middle, aim));
+            let ray = Ray::new(from, to.relative_to(from), 40.0);
+            assert!(one_answer(q, &jobs, &ray).is_some(), "{name}: {ray:?}");
+            slipped += u32::from(before(|| q.raycast(&ray, &filter)).is_none());
+        }
+        slipped
+    };
+    let mut slips = [0; 5];
+    for place in PLACES {
+        let middle = DVec3::new(place[0], 3.0, place[1]);
+        let four = tiles(51, extent, slope, middle, &quarters);
+        let corner = DVec3::new(middle.x + 0.5 * step, 0.0, middle.z + 0.5 * step);
+
+        let mut w = world_with(16, None);
+        let bodies: Vec<_> = four.iter().map(|t| t.put(&mut w)).collect();
+        slips[0] += check(&w.query(), middle, slope, "loose");
+        for _ in 0..8 {
+            w.step(&jobs, 1.0 / 60.0);
+        }
+        let past = TickTime::new(w.tick() - 4, 0.5);
+        let view = w.rewind().unwrap().view_at(&w.query(), past).unwrap();
+        slips[1] += check(&view, middle, slope, "rewound");
+        for b in bodies {
+            w.destroy_body(b).unwrap();
+        }
+        w.step(&jobs, 1.0 / 60.0);
+        let view = w.rewind().unwrap().view_at(&w.query(), past).unwrap();
+        slips[2] += check(&view, middle, slope, "rewound, since taken away");
+
+        let grid = RegionGrid::new(WorldPos(corner), 256.0).unwrap();
+        let mut w = world_with(0, Some(grid));
+        for t in &four {
+            t.put(&mut w);
+        }
+        assert_eq!(w.regions().count(), 4);
+        slips[3] += check(&w.query(), middle, slope, "on the corner of four regions");
+
+        // Cooked heights are quantised, and level ones are the same in every tile.
+        let cooked =
+            euc_physics_format::CookedShape::HeightField(euc_physics_format::HeightField {
+                rows: 51,
+                cols: 51,
+                scale: [extent, 1.0, extent],
+                height_min: 0.0,
+                height_step: 0.01,
+                heights: vec![0; 51 * 51],
+                holes: None,
+                materials: None,
+            });
+        let part = |[x, z]: [f64; 2]| StaticBatchPart {
+            shape: PartShape::Cooked(0),
+            translation: [(x * step) as f32, 0.0, (z * step) as f32],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            material: 1,
+            layer: 0,
+            user_tag: 3,
+        };
+        let data = StaticBatchData {
+            origin: [middle.x, middle.y, middle.z],
+            shapes: vec![euc_physics_format::encode(&cooked, [0; 16]).unwrap()],
+            parts: quarters.map(part).to_vec(),
+        };
+        let batch = PreparedStaticBatch::prepare(&data, None).unwrap();
+        // At the origin it was made for, and moved to another.
+        for origin in [WorldPos::ORIGIN, at(middle, [300.7, 0.0, -90.1])] {
+            let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                origin,
+                ..PhysicsWorldDesc::default()
+            })
+            .unwrap();
+            w.insert_static_batch(&batch).unwrap();
+            slips[4] += check(&w.query(), middle, 0.0, "a static batch");
+        }
+    }
+    println!("parry misses {slips:?} of 24000 each, and of 48000 in batches");
+    assert!(slips.iter().all(|s| *s > 500), "{slips:?}");
+}
+
+/// Terrain ends where it ends: a ray 5 mm past the outermost edge misses, down, up or at a slant along the edge,
+/// and so does one 1 mm past at the origin. A hole's edge does not go on at all.
+#[test]
+fn a_ray_past_the_outermost_edge_misses() {
+    let jobs = JobSystem::new(0);
+    let mut rnd = Lcg(7);
+    for (place, slope) in PLACES.iter().flat_map(|p| [(p, 0.0), (p, 0.35)]) {
+        let middle = DVec3::new(place[0], 3.0, place[1]);
+        let mut w = world();
+        let extent = 73.3f32;
+        tiles(51, extent, slope, middle, &[[0.0; 2]])[0].put(&mut w);
+        let q = w.query();
+        let half = 0.5 * f64::from(extent);
+        let near = place.iter().all(|c| *c == 0.0);
+        for k in 0..2000 {
+            let past = if near && k % 2 == 0 { 1e-3 } else { 5e-3 };
+            let along = half * rnd.sym();
+            let side = if k % 4 < 2 { 1.0 } else { -1.0 };
+            let line = |along: f64, over: f64| {
+                let over = side * (half + over);
+                let [x, z] = if k % 8 < 4 {
+                    [over, along]
+                } else {
+                    [along, over]
+                };
+                [x, plane(slope, x, z), z]
+            };
+            let aim = line(along, past);
+            // Never over the field: from straight above or below, or from further out.
+            let from = line(along + 3.0 * rnd.sym(), past + 4.0 * (k % 3) as f64);
+            let up = if k % 5 == 0 { -9.0 } else { 9.0 };
+            let from = [from[0], from[1] + up, from[2]];
+            let (from, to) = (at(middle, from), at(middle, aim));
+            // To the plane of the ground and a hair more.
+            let way = to.relative_to(from);
+            let ray = Ray::new(from, way, way.length() + 1e-4);
+            assert!(
+                one_answer(&q, &jobs, &ray).is_none(),
+                "{ray:?}, {past} m past"
+            );
+        }
+    }
+}
+
+/// A shot that ricochets at a border is not stopped where it starts by either tile, where the two lie in one
+/// plane. On a ridge along the border each tile's edge stands out over the other, by up to the 4e-7 it goes on
+/// for times the slope, and a shot that near the ridge can bounce twice.
+#[test]
+fn a_ricochet_at_a_border_is_not_stopped_where_it_starts() {
+    let jobs = JobSystem::new(0);
+    let mut rnd = Lcg(13);
+    let mut shots = 0;
+    for (place, slope) in PLACES.iter().flat_map(|p| [(p, 0.0), (p, 0.35)]) {
+        let middle = DVec3::new(place[0], 3.0, place[1]);
+        let mut w = world();
+        for tile in tiles(51, 73.3, slope, middle, &[[0.0; 2], [1.0, 0.0]]) {
+            tile.put(&mut w);
+        }
+        let q = w.query();
+        for _ in 0..2000 {
+            let (x, z) = (0.5 * f64::from(73.3f32), 30.0 * rnd.sym());
+            let aim = [x, plane(slope, x, z), z];
+            let from = [x + 20.0 * rnd.sym(), aim[1] + 15.0, z + 20.0 * rnd.sym()];
+            let (from, to) = (at(middle, from), at(middle, aim));
+            let dir = to.relative_to(from).normalize_or_zero();
+            let hit = one_answer(&q, &jobs, &Ray::new(from, dir, 60.0)).unwrap();
+            let off = dir - hit.normal * (2.0 * dir.dot(hit.normal));
+            let next = one_answer(&q, &jobs, &Ray::new(hit.position, off, 5.0));
+            assert!(next.is_none(), "{hit:?} then {next:?}");
+            shots += 1;
+        }
+    }
+    assert_eq!(shots, 32_000);
 }
 
 /// `cargo test --release -p euc_physics --test height_field_rays -- --ignored --nocapture`: 500

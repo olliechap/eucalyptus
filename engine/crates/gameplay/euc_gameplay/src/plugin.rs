@@ -19,8 +19,8 @@ use euc_ecs::{Entity, SystemDesc, World};
 use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, CollisionEvent, PhysicsWorld, QueryFilter, SceneQuery, SimJobs, WorldTransform,
-    PHYSICS_ACCESS, POSE_COLLIDERS, TRANSFORM_ACCESS,
+    BodyHandle, Collider, CollisionEvent, PhysicsWorld, QueryFilter, SceneQuery, SimJobs,
+    WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, TRANSFORM_ACCESS,
 };
 
 use crate::anim;
@@ -308,14 +308,10 @@ struct Done {
 }
 
 fn run_job(query: &SceneQuery, env: &MoveEnvironment, dt: f32, job: Job) -> Done {
-    let mut filter = QueryFilter::default();
-    if let Some(body) = job.body {
-        filter = filter.exclude_body(body);
-    }
     let step = PawnStep {
         query,
         params: &job.params,
-        filter,
+        filter: job.params.pawn_filter(job.body),
         dt,
         env,
         push: job.push,
@@ -422,7 +418,11 @@ fn movement(world: &mut World) {
             d.movement.facing_yaw = crate::movement::wrap_angle(d.movement.facing_yaw + yaw);
         }
         let rotation = Quat::from_axis_angle(Vec3::UP, d.movement.facing_yaw);
-        if d.crouch_changed {
+        let contacts = d.params.contacts();
+        let meets_otherwise = world
+            .get::<Collider>(d.entity)
+            .is_some_and(|c| c.character && c.contacts != contacts);
+        if d.crouch_changed || meets_otherwise {
             let _ = world.insert(d.entity, pawn_capsule(&d.params, d.movement.crouched));
         }
         let _ = world.insert(

@@ -76,6 +76,8 @@ pub(super) struct LiveLayer {
     /// Emptied when the layer is active.
     parsed: Parsed,
     staged: bool,
+    /// Every kind said the layer's staged data is ready (PHYS-06c).
+    ready: bool,
     pub(super) activated: bool,
     deactivating: bool,
 }
@@ -545,6 +547,14 @@ impl Activation {
                 )?;
             }
             live.layers.entry(layer).or_default().parsed = parsed;
+        }
+        let state = live.layers.entry(layer).or_default();
+        if !state.ready {
+            state.ready =
+                super::kinds_ready(&mut self.kinds, &state.kinds, cell, Some(layer), world)?;
+            if !state.ready {
+                return Ok(StepProgress::Working);
+            }
         }
         let mut next = live.layers.get(&layer).map_or((0, 0), |state| state.next);
         // Out of the layer while `place_entity` borrows the cell, and back whatever happens.

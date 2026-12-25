@@ -317,7 +317,7 @@ engine/
 │   │   └── euc_diagnostics/    # + euc_diagnostics_macros
 │   ├── assets/   (euc_asset_pipeline + euc_asset_import, euc_ddc; euc_io;
 │   │              euc_asset_db + euc_asset_db_index)
-│   ├── world/    (euc_world + euc_world_cook, euc_terrain + euc_terrain_cook,
+│   ├── world/    (euc_world + euc_world_cook + euc_world_physics, euc_terrain + euc_terrain_cook,
 │   │              euc_procgen + euc_procgen_nodes_offline, euc_weather)
 │   ├── rendering/(euc_rhi, euc_rhi_wgpu, euc_rhi_vulkan, euc_rhi_d3d12, euc_rhi_metal,
 │   │              euc_renderer + euc_renderer_vt, euc_geometry + euc_geometry_build,

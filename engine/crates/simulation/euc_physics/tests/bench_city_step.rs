@@ -1,0 +1,328 @@
+//! The module spec's client step (`bench_city_step`): a city block's worth of bodies stepped with the
+//! backend's contact detection and with the in-house kernel's (PHYS-09c), and the nested round bodies whose
+//! overlaps are the kernel's dearest. Run with `--release -- --ignored --nocapture`. The two worlds'
+//! samples are interleaved, so a busy host slows both alike.
+
+use euc_kernel::JobSystem;
+use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
+use euc_physics::*;
+use euc_verify_harness::bench::{exclusive, record, sample_count};
+
+#[path = "support/humanoid.rs"]
+mod humanoid;
+
+use humanoid::{humanoid, placed};
+
+const DT: f64 = 1.0 / 60.0;
+/// Steps in one sample.
+const STEPS: usize = 4;
+
+fn at(x: f32, y: f32, z: f32) -> WorldPos {
+    WorldPos(DVec3::new(x.into(), y.into(), z.into()))
+}
+
+fn world(in_house: bool, gravity: f32) -> PhysicsWorld {
+    PhysicsWorld::new(PhysicsWorldDesc {
+        gravity: Vec3::new(0.0, gravity, 0.0),
+        deterministic: true,
+        rewind_ticks: 0,
+        in_house_detection: in_house,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap()
+}
+
+fn add(w: &mut PhysicsWorld, body: &BodyDesc, shape: ShapeRef) -> BodyHandle {
+    let b = w.create_body(body).unwrap();
+    w.attach_collider(b, &ColliderDesc::new(shape)).unwrap();
+    b
+}
+
+fn awake(p: WorldPos) -> BodyDesc {
+    BodyDesc {
+        can_sleep: false,
+        ..BodyDesc::dynamic(p)
+    }
+}
+
+/// A prism of `sides` sides lying along Y.
+fn prism(sides: usize, radius: f32, half: f32) -> ShapeRef {
+    let ring = |y: f32| {
+        (0..sides).map(move |i| {
+            let turn = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let (sin, cos) = turn.sin_cos();
+            Vec3::new(radius * sin, y, radius * cos)
+        })
+    };
+    ShapeRef::ConvexHull {
+        points: ring(-half).chain(ring(half)).collect(),
+    }
+}
+
+/// What lies about a street: crates, barrels, rubble, cans and balls, about half a metre across.
+fn thing(i: usize) -> ShapeRef {
+    let rubble = [
+        [-0.3, -0.2, -0.25],
+        [0.35, -0.2, -0.2],
+        [0.25, -0.2, 0.3],
+        [-0.3, -0.2, 0.2],
+        [-0.2, 0.2, -0.2],
+        [0.25, 0.15, -0.1],
+        [0.2, 0.2, 0.2],
+        [-0.25, 0.1, 0.15],
+        [0.0, 0.25, 0.0],
+    ];
+    match i % 6 {
+        0 | 1 => ShapeRef::cuboid(Vec3::new(0.3, 0.25, 0.3)),
+        2 => ShapeRef::Cylinder {
+            half_height: 0.3,
+            radius: 0.22,
+        },
+        3 => ShapeRef::ConvexHull {
+            points: rubble.map(|[x, y, z]| Vec3::new(x, y, z)).to_vec(),
+        },
+        4 => ShapeRef::capsule(0.2, 0.15),
+        _ => ShapeRef::Sphere { radius: 0.25 },
+    }
+}
+
+/// Streets of rough ground, 192 m each way, and a pavement of slabs in one compound in the middle.
+fn ground(w: &mut PhysicsWorld) {
+    let mut rng = Rng::stream(9, StreamId(1));
+    let side = 193usize;
+    let field = ShapeRef::HeightField {
+        rows: side as u32,
+        cols: side as u32,
+        heights: (0..side * side).map(|_| 0.02 * rng.f32()).collect(),
+        scale: Vec3::new(192.0, 1.0, 192.0),
+    };
+    add(w, &BodyDesc::fixed(at(0.0, 0.0, 0.0)), field);
+    let slab = |i: usize| {
+        let (col, row) = ((i % 16) as f32, (i / 16) as f32);
+        StaticBatchPart {
+            shape: PartShape::Cuboid([2.0, 0.1, 2.0]),
+            translation: [4.0 * col - 30.0, 0.1, 4.0 * row - 30.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            material: 0,
+            layer: 0,
+            user_tag: 0,
+        }
+    };
+    let pavement = StaticBatchData {
+        origin: [0.0; 3],
+        shapes: Vec::new(),
+        parts: (0..256).map(slab).collect(),
+    };
+    let pavement = PreparedStaticBatch::prepare(&pavement, None).unwrap();
+    w.insert_static_batch(&pavement).unwrap();
+}
+
+struct City {
+    cars: Vec<(BodyHandle, f32)>,
+    dolls: Vec<Ragdoll>,
+}
+
+/// 2,000 awake things in heaps of four, 300 stacks of three asleep, 50 ragdolls and 40 cars.
+fn city(w: &mut PhysicsWorld) -> City {
+    ground(w);
+    for i in 0..2_000 {
+        let (heap, level) = (i / 4, (i % 4) as f32);
+        let (col, row) = ((heap % 25) as f32, (heap / 25) as f32);
+        let side = if level == 0.0 { 0.0 } else { 0.1 };
+        let p = at(
+            2.4 * col - 29.0 + side,
+            0.55 + 0.6 * level,
+            2.4 * row - 24.0,
+        );
+        add(w, &awake(p), thing(i * 7 / 4));
+    }
+    for i in 0..900 {
+        let (stack, level) = (i / 3, (i % 3) as f32);
+        let (col, row) = ((stack % 30) as f32, (stack / 30) as f32);
+        let p = at(3.0 * col - 45.0, 0.28 + 0.5 * level, 3.0 * row + 45.0);
+        add(w, &BodyDesc::dynamic(p), thing(0));
+    }
+    let doll = humanoid();
+    let dolls = (0..50).map(|i| {
+        let (col, row) = (f64::from(i % 25), f64::from(i / 25));
+        let poses = placed(
+            &doll,
+            3.0 * col - 36.0,
+            0.3,
+            -45.0 - 3.0 * row,
+            0.3 * i as f32,
+        );
+        w.spawn_ragdoll(&doll, &poses, &[]).unwrap()
+    });
+    let dolls = dolls.collect();
+    let wheel = ShapeRef::Sphere { radius: 0.33 };
+    let cars = (0..40).map(|i| {
+        let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+        let p = at(
+            4.0 * (i % 20) as f32 - 40.0,
+            0.4,
+            -60.0 - 14.0 * (i / 20) as f32,
+        );
+        let car = add(w, &awake(p), ShapeRef::cuboid(Vec3::new(0.9, 0.3, 2.1)));
+        for (x, z) in [(-0.8, -1.4), (0.8, -1.4), (-0.8, 1.4), (0.8, 1.4)] {
+            let mut c = ColliderDesc::new(wheel.clone());
+            c.local.translation = Vec3::new(x, -0.05, z);
+            w.attach_collider(car, &c).unwrap();
+        }
+        (car, way)
+    });
+    City {
+        cars: cars.collect(),
+        dolls,
+    }
+}
+
+/// The cars go up and down their street at 10 m/s, and the ragdolls stay awake.
+fn drive(w: &mut PhysicsWorld, city: &City) {
+    let way = if (w.tick() / 40).is_multiple_of(2) {
+        1.0
+    } else {
+        -1.0
+    };
+    for (car, side) in &city.cars {
+        let (v, spin) = w.body_velocity(*car).unwrap();
+        let ahead = Vec3::new(0.0, v.y, 10.0 * way * side);
+        w.set_velocity(*car, ahead, spin).unwrap();
+    }
+    for b in city.dolls.iter().map(|d| d.bodies[0]) {
+        w.wake_up(b).unwrap();
+    }
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Steps two worlds in turn and gives each one's milliseconds a step.
+fn compare<S>(
+    worlds: &mut [(PhysicsWorld, S); 2],
+    drive: impl Fn(&mut PhysicsWorld, &mut S),
+) -> [Vec<f64>; 2] {
+    let jobs = JobSystem::new(0);
+    let mut ms = [const { Vec::new() }; 2];
+    for round in 0..sample_count() {
+        for k in 0..2 {
+            let k = (k + round) % 2;
+            let (w, s) = &mut worlds[k];
+            // Wall time measures the step; it never steers the simulation.
+            #[allow(clippy::disallowed_methods)]
+            let started = std::time::Instant::now();
+            for _ in 0..STEPS {
+                drive(w, s);
+                w.step(&jobs, DT);
+            }
+            // The same measurement.
+            #[allow(clippy::disallowed_methods)]
+            ms[k].push(started.elapsed().as_secs_f64() * 1000.0 / STEPS as f64);
+        }
+    }
+    ms
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_city_step() {
+    let _alone = exclusive();
+    let jobs = JobSystem::new(0);
+    let mut worlds = [false, true].map(|in_house| {
+        let mut w = world(in_house, -9.81);
+        let city = city(&mut w);
+        for _ in 0..120 {
+            drive(&mut w, &city);
+            w.step(&jobs, DT);
+        }
+        (w, city)
+    });
+    let ms = compare(&mut worlds, |w, city| drive(w, city));
+    for (k, name) in ["backend", "in_house"].iter().enumerate() {
+        let stats = worlds[k].0.stats();
+        println!(
+            "ROW city {name}: {:.3} ms a step; {} awake, {} asleep, {} unproven",
+            median(&ms[k]),
+            stats.dynamic - stats.sleeping,
+            stats.sleeping,
+            stats.unproven_pushes,
+        );
+        record(
+            &format!("euc_physics::bench_city_step_{name}"),
+            "ms",
+            &ms[k],
+        );
+    }
+}
+
+/// 20 round bodies overlapping cylinders near their axes, moved a little every step. A cold step is the
+/// first after they are put there.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_nested_step() {
+    let _alone = exclusive();
+    let jobs = JobSystem::new(0);
+    let outer = ShapeRef::Cylinder {
+        half_height: 1.0,
+        radius: 0.5,
+    };
+    let inner = |i: usize| match i % 4 {
+        0 | 1 => prism(32, 0.3, 0.6),
+        2 => ShapeRef::Cylinder {
+            half_height: 0.6,
+            radius: 0.3,
+        },
+        _ => ShapeRef::capsule(0.4, 0.25),
+    };
+    let place = |w: &mut PhysicsWorld, bodies: &[BodyHandle], rng: &mut Rng| {
+        for (i, b) in bodies.iter().enumerate() {
+            let mut near = || 0.004 * (rng.f32() - 0.5);
+            let off = Vec3::new(near(), near(), near());
+            let tilt = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), 0.05 + near());
+            let p = at(4.0 * i as f32 + off.x, off.y, off.z);
+            w.teleport_body(*b, p, tilt).unwrap();
+            w.set_velocity(*b, Vec3::ZERO, Vec3::ZERO).unwrap();
+        }
+    };
+    let build = |in_house: bool, rng: &mut Rng| {
+        let mut w = world(in_house, 0.0);
+        let bodies: Vec<_> = (0..20)
+            .map(|i| {
+                let p = at(4.0 * i as f32, 0.0, 0.0);
+                add(&mut w, &BodyDesc::fixed(p), outer.clone());
+                add(&mut w, &awake(p), inner(i))
+            })
+            .collect();
+        place(&mut w, &bodies, rng);
+        (w, bodies)
+    };
+    for (in_house, name) in [(false, "backend"), (true, "in_house")] {
+        let mut rng = Rng::stream(9, StreamId(2));
+        let (mut cold, mut warm) = (Vec::new(), Vec::new());
+        for _ in 0..sample_count().min(40) {
+            let (mut w, bodies) = build(in_house, &mut rng);
+            for step in 0..6 {
+                place(&mut w, &bodies, &mut rng);
+                #[allow(clippy::disallowed_methods)]
+                let started = std::time::Instant::now();
+                w.step(&jobs, DT);
+                #[allow(clippy::disallowed_methods)]
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                if step == 0 { &mut cold } else { &mut warm }.push(ms);
+            }
+        }
+        println!(
+            "ROW nested {name}: {:.3} ms a cold step, {:.3} a warm one",
+            median(&cold),
+            median(&warm)
+        );
+        record(
+            &format!("euc_physics::bench_nested_step_{name}"),
+            "ms",
+            &warm,
+        );
+    }
+}

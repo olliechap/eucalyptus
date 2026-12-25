@@ -37,8 +37,8 @@
   PHYS-06d, PHYS-06e, done).
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
-- **Missing:** cell streaming of static colliders (PHYS-06c),
-  cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
+- Static colliders stream with world partition's cells (PHYS-06c, review).
+- **Missing:** cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 24 keys, 20 live.
 
@@ -726,7 +726,7 @@ pub struct BodyState { /* … */ pub region: RegionId }  // translation stays re
 - `empty_regions_are_dropped` and `full_snapshot_restores_the_region_set`.
 - `snapshot.rs`: `mpsn_v1_reads_as_region_zero`, `mpsn_v2_round_trips_region_ids`.
 
-**Settings.** `physics.region_size_m`: `live: true`, `max` 8,064. No new keys.
+**Settings.** `physics.region_size_m`: `live: true`, `max` 8,064 (2,816 since PHYS-62). No new keys.
 
 **Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net`;
 `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
@@ -770,7 +770,7 @@ through the handle maps; a world without a grid takes none of the new branches.
 
 Differences from the WP:
 - **`region_size_m` field.** The setting goes live as `PhysicsWorldDesc::region_size_m` (rounded,
-  clamped to 256..=8,064) and `PhysicsWorldDesc::grid_at(anchor)`, since `regions` holds a whole
+  clamped to 256..=8,064, since PHYS-62 to 256..=2,816) and `PhysicsWorldDesc::grid_at(anchor)`, since `regions` holds a whole
   grid with its anchor, which no setting gives.
 - **Whole-metre origins.** Step 1's "origins are whole metres when the anchor is" holds for an
   even size (half of an odd size is a half metre); `RegionGrid::new` refuses only fractional
@@ -949,7 +949,7 @@ default origin never do. The full gate has not run on this branch yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-06b, WPART-30, WPART-35 | todo |
+| P4 | M | PHYS-06b, WPART-30, WPART-35 | review |
 
 **Goal.** The world cook writes each cell's static colliders as a `static_colliders` payload,
 and a `CellPayloadKind` prepares the batch in the cell's staging step (off the tick thread) and
@@ -1000,6 +1000,60 @@ check-deps` and `check-server`; `cargo run -p xtask -- ci`.
 
 **Review.** The `layers.ron` row and edge have the architect's sign-off. `euc_world` gains no
 dependency on physics. No staging work on the tick thread.
+
+**Built.** `crates/world/euc_world_physics` (new): `StaticCollidersKind`, `StreamedColliders`,
+`register_static_colliders`, `grid_for`, `align_regions` (`src/lib.rs`, `src/kind.rs`), and a cell's
+parts by region (`src/split.rs`). `euc_world_cook/src/colliders.rs` (new): `build_static_colliders`,
+`scale_cooked_shape`; the world command (`world_command.rs`) makes the payloads from the project's
+cooked colliders. `euc_world`: `CellPayloadKind::staged_ready` and `STATIC_COLLIDERS_KIND`.
+`engine/layers.ron`: the crate at L3 and the one peer edge; no other edge was needed.
+
+**Where it differs from the plan above.**
+- **`staged_ready` in `euc_world`.** Payload kinds were staged on the tick thread, so "off the tick
+  thread" needed a way for a cell to wait for a job. It is asked before the cell's entities are
+  spawned, not after: a crate that spawned first would fall until its floor arrived.
+- **The name is in `euc_world`** and re-exported, so the cook can use it without linking physics.
+- **The kind takes the world's `GridDesc`** (`StaticCollidersKind::new(grid)`) to refuse another
+  cell's payload. It reads the regions and the origin from the `PhysicsWorld`, so the two cannot
+  disagree.
+- **A batch is not in the cell's arena.** Its shapes are the backend's own reference-counted ones,
+  which an arena cannot hold; the job's allocations carry `MemTag::Physics`.
+- **"Every cell lies in exactly one region" is true of leaf cells.** A higher level's cell can be
+  larger than a region, and a leaf cell's collider can hang over the edge. Parts go by the region
+  each one's middle is in, a batch per region, each measured from its region's origin.
+- **Scale.** The batch format has none, so the cook bakes an object's scale into its shape.
+- **Interiors.** A collider in an interior goes in its host cell's payload, so it is there
+  whenever the host is. The kind takes no interior payloads.
+- **The same colliders in two layers** are refused by physics the second time, logged and counted,
+  and go in when the layer that has them leaves.
+
+**Measured against the test list.** `euc_world_physics/tests/streaming.rs`: at 150 km, a 3 × 3
+block's cells each add and take away exactly their batch; a ray hits a cell's colliders while it is
+active and not before or after; the state hash comes back to the empty world's, and with two
+workers and with none the full world's is the same. With the pool's only worker held, 50 ticks pass
+with the cell waiting, no batch and no entity; one given up then inserts nothing and loads as usual
+later. Layers, two layers with the same collider, a 4,096 m cell over four regions, a collider over
+a region's edge, the corner where four of the widest regions meet, a payload for
+another cell and one that is not a batch, and `grid_for`'s refusals. `euc_world/tests/staging.rs`:
+a kind is asked once a tick, for a cell and for a later layer, with nothing spawned until it says
+yes, and its error fails the cell. `euc_world_cook`: the same bytes whatever the order and in a
+second cook, each shape once, scaled and mirrored shapes keep their volume and their outside out.
+
+**Still open.** The tick thread copies the payload's bytes for the job, and an insert is not quite
+free of the batch's size: about 5, 30 and 200 µs for 500, 5,000 and 50,000 colliders (release, a
+cloud container, the review's measurement). A tick thread that waits on the pool can be given a
+prepare job to run meanwhile (about 3 ms for 5,000 colliders), until waits take jobs by priority
+(KERN-11d). A browser build has no workers and prepares on its one thread.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): batches measured from
+their region's origin, without which a cell in the corner of a very wide region went live with no
+floor (PHYS-62 made regions that wide impossible, after the ruling); the batch freed
+on a job; the costs above as numbers; PHYS-61 and PHYS-62 filed. The differences from the plan are
+accepted.
+Architect's sign-off (delegated, Decision Maker, 2026-12-25): `engine/layers.ron` gains
+`euc_world_physics` at L3 and the one peer edge `("euc_world_physics", "euc_world")`. `euc_world` gains
+no dependency on physics, nor physics on it. `CellPayloadKind::staged_ready`, a provided method that
+answers ready by default, is approved too.
 
 ### PHYS-06d Queries and rewind across regions
 
@@ -1117,7 +1171,7 @@ order key is measured from the grid's anchor, the one place a world position bec
 region's frame; it sets the order a batch runs in and never a result.
 
 **Still open.**
-- A move at a seam builds its merged view each time and allocates: PHYS-52.
+- A move at a seam builds its merged view each time and allocates: mended by PHYS-52.
 - Carried to VER-20 (the region rows on the reference machine) and NETC-10 (views at 150 players).
 
 **Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8,
@@ -1682,7 +1736,7 @@ person for, delegated. The design passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | todo |
+| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | review |
 
 **Scope.** The step's contacts come from PHYS-09a and PHYS-09b, per region, with persistent
 manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its
@@ -1730,6 +1784,96 @@ them so.
 
 **Also.** Count what `Scratch::unproven` counts in the step's diagnostics.
 
+**Built.** `src/detect.rs` is the backend's query dispatcher for a world whose description sets
+`in_house_detection`: hidden from the docs, off by default and no setting. With the `test-faults` feature,
+`EUC_PHYSICS_DETECTION=in-house` turns it on for a whole test run. The backend keeps its broad phase, pairs,
+solver and events; sensors and its own sweeps still go to parry. Its contact clustering is off in such a
+world, as the kernel's patches are already one for each flat.
+- **Shapes.** `Shapes` holds the kernel's form of each hull, mesh, height field and compound, made when a
+  collider is attached, shared by content hash and by a grid's regions, and dropped when no collider has it.
+  Cooked hulls, loose or in a static batch, keep their stored triangles. What the kernel refuses is refused then.
+- **From tick to tick.** The backend's contact pair holds the pose it was last asked at and the patches found
+  there, so a full snapshot has them. A pair that has not moved is not worked out again. Otherwise last
+  tick's way out is tried first and its points are preferred.
+- **Impulses** go to the point of the same name, else to the nearest one left within 1 cm on either body whose
+  normal is within 26 degrees.
+- **Meshes.** `Mesh::from_content` leaves a closed mesh wound outwards one-sided and gives every other piece
+  its backs. A mesh or height field on a dynamic or frozen body is refused, pointing to compounds, unless it is a
+  sensor: when attached, and by the calls that make, swap and detach many at once, before they change anything.
+- **Kernel changes.** The overlap search tries every edge of a hull's outline along a cylinder's axis, and prisms
+  of 21 to 127 sides are held to 1e-6 m. A triangle that finds the least push but no point to push at is kept in
+  hand and used when nothing else pushes, which closes the 8 cm limit. `is_cleared` and `gather_patches` sort
+  instead of comparing all with all. Among points as deep as each other, to 5e-7 m, the outermost is
+  taken first: on equal boxes the crossing of two edges that lie along each other was as deep as a corner and
+  wandered. Both golden hashes changed with these and were recorded again, the same in debug and release.
+- `PhysicsStats::unproven_pushes` counts the overlap searches that ended before their proof.
+
+**Measured** (4-core cloud VM, release; reported before PHYS-10, as ruled).
+
+| Bench | Backend's detection | In-house |
+|---|---|---|
+| `bench_city_step`, 2,500 awake, 900 asleep | 8.5 to 9.7 ms | 16.9 to 17.2 ms |
+| `bench_nested_step`, 20 round bodies in cylinders, cold | 0.59 ms | 0.90 ms |
+| the same, warm | 0.42 ms | 0.76 ms |
+
+Neither detection meets the city row on this VM. Detection is about 58% of the in-house step there and the
+solver about 20%. The nested bar, at most 2 ms a warm step, is met. Ending the overlap search at 1e-6 m
+instead of 1e-9 m took the kernel's nested step from 1.29 ms to 1.11 ms, and 1e-9 m is kept.
+
+A wide flat box, in µs, against PHYS-09b's table. Warm and cold differ by under 8%:
+
+| On half-metre cells | 2 m | 5 m | 10 m | 15 m |
+|---|---|---|---|---|
+| level height field | 36 | 171 | 628 | 1,399 |
+| rough height field | 33 | 168 | 726 | 2,253 |
+| level mesh | 39 | 176 | 636 | 1,445 |
+| rough mesh | 37 | 180 | 771 | 2,332 |
+| flush boxes | 89 | 471 | 1,815 | 4,009 |
+
+Level ground grows as the area does. Rough ground grows faster, 2.9 to 3.1 times for 2.25 times the area: it has
+nearly a normal for each triangle, and the contacts are sorted by normal. Accepted as an amendment of ruling 4;
+the rest is PHYS-09d's.
+
+**The suites on in-house detection.** 22 test programs of this crate and all of `euc_vehicles` were run on both. On
+the backend's all pass. On the in-house, all pass but five tests, which expect the backend's own numbers:
+- `no_grid_world_is_unchanged` holds the backend's exact hashes.
+- `seam_crossing_at_200_kmh` is 1.03e-4 m off at 256 m regions against a bar of 1e-4 m.
+- `a_fast_box_passes_over_every_seam` first shows the harm PHYS-57 mends on each of five roads, and in-house
+  detection does not do it on two. With PHYS-57 none is caught on any road, on either detection. Caught without it:
+
+  | Road | Backend | In-house |
+  |---|---|---|
+  | boxes | 1,888 | 2,120 |
+  | hulls | 2,120 | 2,120 |
+  | meshes | 1,083 | 2,120 |
+  | batches | 1,881 | 0 |
+  | fields | 1,591 | 0 |
+- `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` asks that PHYS-57 moves something at every speed.
+  Nothing goes deeper.
+- `pieces_fly_over_a_region_edge` has a thin stack of four, each of two bricks, asleep by 300 ticks. On in-house
+  detection that one still rocks after 2,400. It is the solver's: of 200 such stacks 91 are awake after 2,400 ticks
+  on the backend's detection and 96 on the in-house, and with one box a body all sleep on both.
+
+PHYS-11, which turns the switch, settles each.
+
+**Limits.**
+- 9 of 117,709 random overlaps of a body with a closed mesh have no push: the body's middle is outside, and
+  the one triangle it is in front of is clear of the body. All are over 0.2 m deep. Accepted as an amendment of
+  ruling 4, whose "always" is now all but 1 in 10,000; PHYS-11 closes or bounds them.
+- One-sided by the content's own choice is not built: it needs a field in the cooked format, and no content
+  asks for it.
+- A mesh ring round a post keeps PHYS-09b's limit, and seams between colliders are PHYS-09d's.
+
+**Tests.** `src/detect/tests.rs`: impulses over a rim at 1e-3 rad, equal boxes under 1e-8 m of jitter, no second
+look at a pair at rest, sharing, a refused hull. `src/narrow/tests/warm.rs`: warm against cold over 48,000
+contacts (3.6e-7 m at most) and nested round pairs, a rocking plate, two-sided sheets. `tests/detection.rs`:
+full restores bit for bit into the same and other worlds with and without a grid, a heap of every shape,
+sheets from both sides, refusals, two worlds restoring each other on two threads. `tests/detection_alloc.rs`: a
+warm step allocates no more than on the backend.
+
+**Reviewed.** Algorithm review, golden hashes and the points left open: `reviews/phys09c-ruling.md` (Decision Maker,
+2026-12-25), approved with five changes, all made.
+
 **Spec.** Task slicing step 11.
 
 ### PHYS-09d Seams between separate colliders
@@ -1743,6 +1887,9 @@ of one shape, and knows nothing of the collider beside it: flush boxes, two mesh
 tiles that meet at a ridge can still trip a body. The step's detection sees every collider a body is near, so
 it weighs their contacts together as PHYS-09b weighs one shape's parts. It covers static colliders in one
 batch, in two, and on either side of a region's edge. Real steps, walls and lips stay.
+
+**From PHYS-09c** (`reviews/phys09c-ruling.md`, 6). Limit the search for a contact that others clear by place as well
+as by normal, so that a wide body on rough ground costs as its area does. Measure with PHYS-09c's table of wide boxes.
 
 **Gate.** `a_floor_in_pieces_is_as_smooth_as_a_slab` with the pieces as separate colliders, across batches
 and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_felt_by_its_riser` and
@@ -1767,6 +1914,14 @@ contact whatever the world's state at restore; a version 3 reader still reads ve
 TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
 stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
 
+**From PHYS-09c** (`reviews/phys09c-ruling.md`, 8 and 9).
+- `bench_city_step` and `bench_nested_step` on both detections, on one machine, before and after the solver, with
+  detection's share; and how much of the in-house step is the backend building its solver graph again each step.
+- A gate that stacks of four bodies of two bricks each fall asleep: about half do not on rapier's solver.
+- The time and size of a full snapshot with in-house detection, whose pairs keep their patches.
+- `pieces_fly_over_a_region_edge` (`tests/destruction_bulk.rs`) with in-house detection: a piece is still awake after 300
+  ticks (found again in PHYS-56's review).
+
 **Spec.** Task slicing step 12.
 
 ### PHYS-11 Swept CCD and D6 joints
@@ -1781,6 +1936,13 @@ backend changes only when a person approves the feel (`reviews/physics-vehicles-
 
 And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,
 `tests/ground.rs`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the car within 10 mm.
+
+**From PHYS-09c** (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9).
+- The default does not change while the in-house city step is slower than the backend's on the same machine, unless
+  a person accepts the number.
+- Settle one by one the five tests that differ on in-house detection.
+- Close or bound the overlaps with a closed mesh that have no push, once sweeps keep bodies out.
+- One-sided meshes by the content's choice need a flag in the cooked format; file a package when content asks.
 
 **Spec.** Task slicing step 13.
 
@@ -3426,7 +3588,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-25 | todo |
+| P4 | M | PHYS-25 | review |
 
 **Goal.** A game chooses how its characters collide with each other, per pair. PHYS-25 PR B
 keeps today's documented policy (solid on approach, soft on overlap, statics hard): a pawn no
@@ -3448,6 +3610,47 @@ with gameplay.
 **Done when.** A plan ruling first. Then each policy in a pinch beside a wall and in the crowd
 rows, with 0 `Review` in the gameplay version, the client's prediction matching the server's,
 and `cargo run -p xtask -- ci`.
+
+**Plan ruling** (Decision Maker, 2026-12-25). The choice is per-character data, the softer of the two sides holds, and
+the default is today's. A soft push is sideways only, half the overlap from each side, capped for all neighbours
+together at 1.5 m/s. The filter does the work, so all-solid games pay one compare a pawn met. The server computes the
+push, so it is credited in full and who walked into whom is not worked out; the validator does not change. The three
+fields go with `NetMovementParams`; its schema hash moves once. **Refused:** a smaller skin between characters (soft
+gives the width back). **No setting:** it is per-pawn data, with the `gameplay.move.contact_*` cvars. Out of scope:
+lists of single pairs, push-strength params, mass, NPC avoidance.
+
+**Built.**
+
+- **`euc_physics`.** `CharacterContact` and `CharacterContacts` (`types.rs`) on `ColliderDesc`, `Collider` and the query
+  snapshot, not in the state hash. `QueryFilter::as_character(contacts, soft_push_m)`: `passes` refuses a character the
+  pair is not solid with, which covers the mover, casts, rays and overlaps. `depenetrate` applies `soft_push` once, first,
+  and asks again only if it moved.
+- **`euc_gameplay`.** `MovementParams::contact_group`, `contact_same` and `contact_other`, checked by `validate`;
+  `MovementParams::pawn_filter` replaces the filters built by hand in movement, riding and warped moves. Ground, air,
+  slide and swim moves are pushed; a tick's other moves are not. A change of params reaches the capsule on the next
+  tick. `contact_clear(world, pawn)` tells when a pawn can be made solid again; it overlooks 2 mm, since soft pawns rest
+  1 mm inside each other.
+- **Networking.** The fields are in `NetMovementParams`, so a client and a server must be the same build. A led proxy
+  (`euc_netcode` `lead.rs`) no longer stops at an own pawn it is not solid with.
+- **Limits.** While soft pawns are inside each other a client's pose can be up to two ticks of push (5 cm) from the
+  server's, less than solid pawns meeting have (6.6 cm, both head-on over a 100 ms round trip); they agree once apart. Solid pawns made so while inside each other are pushed apart by up to
+  0.39 m a tick, which can be reviewed: make them soft first.
+- **Tests.** `euc_physics` `tests/character_contacts.rs`: every pair of choices from both sides, head-on, parting, a wall,
+  a head, 30 neighbours, shots. `rows_q9_crowds` runs each choice at 16 and 150 pawns in a corner: no gap to a wall is
+  under the bar. `euc_gameplay` `tests/movement.rs`: `pawns_meet_as_their_params_say`. `euc_gameplay_net`
+  `tests/contacts.rs`: two clients crossing at a 100 ms round trip under each choice, and a change crossed by a
+  rollback, equal to the server's within 1 cm; `tests/anticheat.rs`: meeting, a wall and 16 in a corner under soft and
+  walk-through with no movement review, and half a walk of extra speed among soft pawns still caught.
+- **Cost.** All solid: the same queries a move in every `phys25_cost` scene, and `character_bench` within its noise of
+  the code before. No position or replay golden moved; the two schema hashes pinned in `delta_bits.rs` did, as ruled.
+
+Still open:
+- The camera, the shoulder probe and foot IK's rays see every pawn, so pawns that overlap may pull the camera in or lift
+  a foot. Seen in the code, not measured; for the camera and animation modules.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): on the server a changed choice did not reach the
+pawn's capsule, nor did a changed size, which was so before this WP; tests for both, for one pawn's change, for the led
+proxy and for a soft pawn right over another; and the gameplay spec.
 
 ### PHYS-40 Ragdoll spawn velocities through `det::atan2`
 
@@ -3990,13 +4193,33 @@ off-origin case, and `a_batch_prepared_for_a_far_origin_matches_loose_colliders`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-06d | todo |
+| P4 | S | PHYS-06d | review |
 
 **Scope.** Filed by `reviews/physics-vehicles-recut-ruling.md`, 1. Near a seam the character mover runs on a view merged
 from the regions its reach touches, built for each move, so it allocates and costs about 2 µs more
 than a move away from the seam (physics invariant 1). Keep the merged view for the tick or build it in
 kept buffers. `tests/region_alloc.rs` counts a mover on a seam at 0 allocations when warm, and
 `bench_region_moves` logs the new cost. Done before the P4 gate; nothing waits on it.
+
+**Built.** As above, in kept buffers (`RegionParts::with_merged`).
+
+- Each thread keeps one view. A move at a seam fills it with what its reach touches and empties it after, so it holds
+  room between moves and no shapes. Keeping the view for the tick would have needed one per place and a rule for when it
+  is out of date.
+- The view has no hierarchy (`QueryTree::flat`): each query looks at every entry. The mover asks a tree once a move for
+  what is near and works from that (PHYS-39), so building a hierarchy cost more than it saved. The mover sorts what it is
+  given by handle, so no result changes.
+- A query's `moves` is a sorted list (`BodyMoves`) in place of a map, which could not be filled again without
+  allocating.
+- **Tests.** `region_alloc` counts 30 moves along a seam, live and in a rewound view, with a walker of each region near: 0
+  allocations when warm (270 with the view thrown away after each move). A unit test holds the view of 200 places, at a
+  corner of four regions, to a tree with a hierarchy of the same entries.
+- **Cost.** `bench_region_moves`, release, a shared cloud machine, three runs of the binary before and after in turn: 1,000 moves
+  round the corner of four regions took 6.2 to 6.4 ms and take 5.4 to 5.6; the same in one region takes 4.6 to 4.8. So a
+  move at a seam costs 0.8 µs more than one away from it, where it cost 1.6. Moves elsewhere cost the same.
+
+**Review.** Approved (Decision Maker, 2026-12-25). 52,416 moves at a corner of four regions, live and rewound, were bit for
+bit those of the view as it was built before.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover; invariant 1); PHYS-06d.
 
@@ -4024,7 +4247,7 @@ the other before they are linked (`reviews/physics-vehicles-ruling-2.md`, A1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-06e | todo |
+| P5 | S | PHYS-06e | review |
 
 **Scope.** What is left of finding 12 of `reviews/phys06e-ruling.md`. The engine's handle maps
 (`HandleMaps`) are shared with the published queries, so the first body to cross in a tick copies
@@ -4032,6 +4255,22 @@ both route tables and the tables of the two regions, whose size grows with the w
 6,064 bodies all of a step's transfers, the copy included, take about 0.12 ms. Keep the routes in
 shared pages, so a crossing copies the pages it changes. `bench_seam_crossings` logs the cost, with a
 row at 20,000 bodies, and `bench_region_queries` must not get slower.
+
+**Built.** As above (`src/region.rs`, `ByHandle`).
+
+- The route tables and each region's table are in pages of 128 handles. A copy shares every page until one of the two changes
+  it, so a crossing copies the 3.5 KB pages its handles are in. The list of pages is still copied, eight bytes for each
+  128 handles, which shows in a world of 100,000 bodies (37 µs for six crossings' maps, against 11 at 6,000).
+- The static batches' map is shared whole, since a crossing changes none; it was copied batch by batch.
+- What is still copied whole is the handles retired in the rewind window. Those grow with what crossed or was destroyed in the
+  window, not with the world.
+- **Cost.** `bench_seam_crossings` has a row at 20,000 bodies (`crossings_20k`), whose queries are taken after each step.
+  All of a step's transfers, 6.5 bodies in the mean, timed on their own, release, a shared cloud machine, medians of
+  two runs in turn: at 6,064 bodies from 64 and 67 µs to 32 and 33; at 20,066 from 139 and 140 µs to 31 and 32. So it
+  is the same at 6,064 and at 20,066 bodies. A temporary timer took these; the bench prints whole steps. The row's whole step went from between 2.21 and 2.36 ms to between 2.13 and 2.19.
+- `bench_region_queries` is not slower: over 20 rows, four runs of each binary in turn, the least times are × 0.99 to 1.01.
+
+**Review.** Approved with two changes of wording, made (Decision Maker, 2026-12-25).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (world, regions and coordinates); PHYS-06e.
 
@@ -4146,7 +4385,7 @@ three findings are carried out.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-13a | todo |
+| P5 | S | PHYS-13a | review |
 
 **Scope.** Filed by `reviews/destruction-kernel-ruling.md`, B, ruling 3. The first part taken from a
 batch replaces its whole backend compound with PHYS-13a's pieces on the tick: 0.13 ms in one region and
@@ -4155,6 +4394,36 @@ target and 0.075 ms hard limit, which the first cut is held to as well. A batch 
 is prepared goes in as its pieces from the start, so its first cut costs what a later one does, and wakes
 only what is near the part. What the pieces add to the batch's insert is held to `bench_cell_insert`'s
 row, and a batch not marked stays bit for bit as it is. Before DEST-04's gate.
+
+**Built.** As above.
+
+- **API.** `PreparedStaticBatch::destructible(self) -> Self` marks a batch, on any thread, and does
+  `prepare_part_removal`'s work; `is_destructible()` tells. The mark is on the prepared batch and not in its bytes, so the
+  handles are the same and the format does not change. Peers that must agree mark the same batches.
+- A marked batch's compounds go in as their pieces, each on a fixed body of its own, in the world and in every region
+  that holds a copy. The first cut then takes the path a later one does.
+- A batch not marked takes the path it took. No golden moved.
+- **Tests** (`tests/destruction_bulk.rs`, with and without a region edge): `a_destructible_batch_comes_and_goes` is new;
+  `the_backend_loses_exactly_the_parts_taken`, `a_restore_brings_a_broken_batch_back` and
+  `a_later_break_wakes_only_what_is_near` run marked too, the last from the first cut; and
+  `any_order_of_calls_replays_and_leaves_queries_right` has three seeds more, marked.
+- **Cost.** Release, a shared cloud machine beside other tests, medians of 15:
+
+  | What | One region | On a region edge |
+  |---|---|---|
+  | A cell's first cut, prepared, not marked | 0.092 ms | 0.257 ms |
+  | A cell's first cut, marked | 0.053 ms | 0.095 ms |
+  | A later cut | 0.049 ms | 0.083 ms |
+
+  The first cut of a marked batch is inside the 0.075 ms hard limit in one region, and over it on an edge, as a later one is:
+  what is left is every cut's (PHYS-13a), judged on the reference machine. `bench_activate_chunks_40` now logs the marked
+  first cut, not the unmarked one, against a later one, the slower.
+- The insert of a marked batch of 5,000 parts takes 0.036 ms, against 0.016 ms for one not marked and the 0.2 ms row
+  (`cell_insert_destructible`).
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): the budget row and its baseline name the marked
+batch, two docs that said every insert adds one body, and `cooked_parts_can_be_taken` runs marked. The first cut on an edge
+is a recorded miss here, not a pass; the row stays judged on the reference machine.
 
 **Spec.** PHYS-13a; [physics.md](../../modules/simulation/physics.md) (Performance budgets).
 
@@ -4396,7 +4665,7 @@ Limits:
   Only slanted rays slip at level tiles at whole metres, and none at sloped ones: the likely cause is the
   query tree, which tests a box without height in `f32`. Tiles whose size and place `f32` holds exactly are the way
   to have none. The backend's ray slips there as often: 143, 633 and 8,936 on sloped tiles and 124, 620 and
-  9,678 on level ones, in the rows' order. PHYS-59 closes it.
+  9,678 on level ones, in the rows' order. PHYS-59 has closed it.
 - A ray up from less than the 2 mm at 2 km under the surface passes through it, and whether a ray down from the
   surface itself meets it is unspecified; `raycast`'s API doc says both.
 - Straight down over a short way costs 0.05 µs more than the backend's.
@@ -4410,7 +4679,7 @@ Limits:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-58 | todo |
+| P4 | S | PHYS-58 | review |
 
 **Goal.** Filed by `reviews/rays-kernel-seams-handling-ruling.md`, B. Two height fields side by side are colliders of
 their own, and `f32` can leave a gap of a rounding between them. With tiles of 73.3 m about 30 % of rays aimed at the
@@ -4439,6 +4708,47 @@ the outermost edge still misses. A ricochet at a border is not stopped where it 
 1.03 times what they were, and `xtask check-plan`, `check-deps`, `check-server` and `cargo run -p xtask -- ci` pass.
 
 **Review.** That the grown edge cannot stop a ray that passes beside the whole terrain.
+
+**Built.** As above.
+
+- **The edge** (`ball_cast/ray.rs`). `lip` is 4e-7 of the field's largest coordinate: the greatest part of its place
+  plus half its greatest extent. That is 0.05 mm at 128 m, 0.4 mm at 1 km and 0.8 mm at 2 km. The outermost
+  triangles go on past the field's outer edge that far, each in its own plane. At a corner of the field a long thin
+  cell's triangle would go on further, so a hit further out than `lip` is dropped.
+- **The query tree's box** (`entry_box`) grows by `lip` and 1 mm, in the world, in rewound views, in static batches
+  and when the origin moves. A level field's box has no height, and the tree tests it in `f32`, whose error grows with
+  the ray's length: with `lip` alone, 342 of 40,000 rays from up to 1 km away slipped past tiles of 16 m. The box only
+  picks which shapes are asked, so no hit moves. A `ColliderInfo`'s `min` and `max` are this box.
+- **Ties.** On a border two tiles can both be met, at the same travel to the bit. `raycast` then gave the first
+  region's and `raycast_all` the lower handle's; `raycast` now gives the lower handle's, as its API doc says.
+  `raycast_all` also ordered handles by slot first, where `raycast` orders by generation first, so the two named different
+  tiles once one had been taken away and made again. Both go by generation now.
+- **Tests.** The six rows have no slip, with rays from up to 250 m aside and 200 m up; so do four tiles at a corner, a
+  region's edge, a static batch and a rewound view, rays from up to 4 km away at level tiles of 16 m, and every query
+  agrees to the bit, also at a tile made again. The same rays slipped
+  through the backend's 163 to 9,592 times a row, of 64,000. A unit test walks fields with holes with and without
+  a wide `lip`: every hit is the same to the bit, except those that lie past the outer edge, and none of those is
+  further out than `lip`, or at a hole. Another finds the same as every triangle asked alone. No golden moved in `euc_physics`, `euc_vehicles`, or the movement, behaviour and
+  netcode crates.
+- **Cost.** PHYS-58's rows cost 3 to 4 % more: × 1.04, 1.03, 1.03, 1.04, 1.04 and 1.03 in the table's order (medians of
+  21 runs of the binary before and after in turn). That is over the 1.03 asked for in three rows, by at most 0.08 µs on
+  a 100 m ray and 0.01 µs on a 20 m one, and is accepted as an exception (Decision Maker). The first way, which
+  asked in every cell whether it is on the edge, cost up to × 1.11. So the field is walked as PHYS-58 walks it, and only a
+  ray that starts, or stops, off the field or at its edge looks at the edge as well.
+
+Limits:
+- A ray that passes beside the whole terrain by less than `lip` meets it. In 600,000 rays out to 3.3 km none was
+  stopped further out (Decision Maker's probe).
+- Where the border is a ridge, each tile's edge stands out over the other by up to `lip` times the slope, so a shot within
+  a lip of the ridge can bounce twice: with slopes of 1 and -1 at 2 km, 3,708 of 4,000 shots within 0.5 mm of it, against
+  156 before. With 0 and -0.5 none did. At a cliff's edge the hit can be the edge's underside, with `feature` 1.
+- A ray within about 5 degrees of steep ground can still pass between two tiles: 2 of 630,000.
+- In a world with regions the largest coordinate is from the region's origin.
+- Tiles further apart than `lip`, because a game put them so, are not closed.
+- `sweep_ball` and the solver's contacts are as they were: a ball is wider than the gap.
+
+**Review.** Approved with four changes, all made (Decision Maker, 2026-12-25): the ties, the box's 1 mm, the test against
+every triangle, and the limits above. The change of `raycast`'s tie rule is accepted as part of this package.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (scene queries); PHYS-58.
 
@@ -4572,7 +4882,7 @@ the `f32` inputs; that the `phys39` token gives main's moves.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | — | todo |
+| P5 | S | — | review |
 
 **Scope.** Found by GAME-69. With `step_height` 0.45 m, a 0.35 m radius capsule on flat ground is
 stopped by a 0.25 m step at walking and at sprinting speed, and by a 0.2 m step at walking speed;
@@ -4581,4 +4891,139 @@ centimetres, so its round foot meets the step's edge on a normal steeper than th
 the step is refused. Climb every step up to `step_height` at any speed, with the character suite's
 goldens and the mover's cost bars judged again.
 
+**Built.**
+
+- **A step's edge is told from a steep face by what is further on** (`Ctx::on_a_step`, `src/character/mover.rs`). When
+  the raised capsule comes down on something too steep, it goes on along the move until an edge there would hold the
+  round foot at the slope limit (a few centimetres, 0.09 m at most for a 0.35 m capsule moving straight at it) and is
+  lowered again. If it can walk on what it meets there, and that is no lower, the first landing is on a step's edge and
+  the climb stands. A steep slope is as steep further on, so it stays closed, and a step over `step_height` stops the
+  raised capsule.
+- **The climb takes as many ticks as the pace asks.** The character never moves further in a tick than it asked to:
+  the way further on is only looked at. On the ticks between, `MoveResult::grounded` is the step's edge with the normal
+  of the ground further on, so a pawn does not start to fall. A character that stops part of the way up is not
+  grounded, and slides back down the edge.
+- **A step may be tried from an edge** as well as from walkable ground. A character in the air is moved with
+  `step_height: 0.0`, as before.
+- **`euc_gameplay`:** a pawn's velocity is no longer clipped by the edge it climbs, which stopped it dead at any step
+  whose edge its round foot met steeply. The step is the last of `MoveResult::hits` when `stepped_up` is set.
+- **A step over `step_height` is refused at every speed.** At a run the raised round foot used to go over the edge of one
+  up to 0.13 m too high (0.58 m from 6.5 m/s). The height of what the capsule lands on is now checked, with 2 mm over, from the ground it
+  stands on or, on the edge of a tread, from that edge.
+- **Limits.** A move within 6 degrees of along the edge does not climb it; it slides along. The tick that meets the step
+  may have too little of its way left to climb with, so it can be a slow one. A ledge must be about 8 cm deep to stand
+  on; a shallower one is refused, and treads of about 0.2 m or less can still stop a runner on stairs as steep as the
+  step height allows. A wall or steep slope with ledges inside these limits is climbed at any speed, as it was at a run.
+- **Tests.** `tests/physics.rs`: `a_walker_climbs_every_step_up_to_its_step_height` (0.05 to 0.45 m at 0.3 to 15 m/s,
+  straight and at up to 57 degrees, on the ground every tick and at most one slow tick; 0.47 to 0.6 m refused) and
+  `a_walker_climbs_stairs_and_rails_but_no_steep_slope` (stairs of up to 0.45 m, 6 cm rails, slopes of 52, 60
+  and 75 degrees). `euc_gameplay`'s `a_pawn_climbs_steps_up_to_its_step_height_and_keeps_moving`: crouched, walking and
+  sprinting, each keeps at least 35 % of its speed at its slowest tick and ends within 0.35 m of where it would be on
+  the flat.
+- **Goldens.** None of the character suite's moved.
+- **Cost** (`phys25_cost`, release, a shared cloud machine). On stairs the mover's mean goes from 7.06 to about 5.9 µs, as
+  it no longer pushes at a step it cannot climb, and its p99 from 17 to 19 µs to 28 to 30 µs: a tick that climbs looks
+  twice. That p99 was 1.2 to 1.6 times the older controller's and is 1.6 to 2.7 times over the runs, past the 2 times
+  bar in most and under the 3 times valve in all. "Crowd of 16" is past 2 times in some runs too, before the change as
+  after it. No other scene moved past its noise.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): the step's height is measured from the edge a
+character stands on, which steep stairs need; two steeper stairs in the test; and the limits and cost above. The stairs
+p99 is accepted under the 3 times valve (R84(8)), with no cheaper way asked for. A step over `step_height` stays refused
+at every speed.
+
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover).
+
+### PHYS-61 Static colliders wider than a region's margin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-06c | review |
+
+**Scope.** Found by PHYS-06c's review. A static batch may reach 64 m past its region's core, so one
+collider over 128 m wide whose middle is near a region's edge failed its whole cell at load
+(`PreparedStaticBatch::prepare`), and nothing said so before the game ran. Give the cook the region
+size and have it split a triangle mesh along the region's edges, or refuse a shape it cannot split
+with the object's guid, so that no cooked cell fails for this.
+
+**Built.**
+- `build_static_colliders` takes the region size. A collider that fits its region is cooked as before,
+  byte for byte. A triangle mesh that does not is cut along the region edges (`euc_world_cook`,
+  `src/regions.rs`): every triangle over an edge is cut, a side two triangles share is cut at the
+  same points in both, and each region's part is a mesh of its own, turned already, with the
+  object's material, layer and tag and its triangles' own materials. Each part goes 5 mm past the
+  edge, in the surface's own plane: physics measures it from its own region's origin in `f32`, so
+  parts that only met could sit 0.1 mm apart and let a ray through.
+- Any other shape that does not fit is refused with its object's guid: a box or a height field over
+  128 m wide, or a compound with parts that far apart. Hulls are at most 20 m.
+- `eucalyptus-cook world hlod` reads `physics.region_size_m` from the project's `config/physics.ron`
+  (`physics_region_size_m`). A size that is not a whole number of leaf cells is refused once the world
+  has a collider, since `grid_for` would refuse it at load.
+- A cell that still fails at load names the region size there and says the world must be cooked again
+  for it. A world cooked for another size whose colliders all fit loads as usual.
+- `SEAM_MARGIN_M` and the largest region size are in `euc_physics_format`, which the cook and
+  `euc_physics` share; the cook still links no physics engine.
+- `scale_cooked_shape` refuses a scale that makes a hull or a triangle larger than physics takes,
+  which also used to fail the cell at load.
+
+**Where it differs.** The mesh's rotation is baked into a cut one, since physics measures a turned
+mesh by its turned box, which can be 1.4 times too wide. The world file has no field for the region
+size: it is the project's setting.
+
+**Tests.** `regions.rs`: turned hills of 700 × 500 m over 256 m regions keep each material's area, and
+no side but the rim and the cuts is on one triangle. `colliders.rs`: 300 m of ground on a region corner becomes four
+parts, 120 m stays whole, a 128 m box is refused by guid. `streaming.rs`: turned ground over a corner
+stops 570 rays on, beside and between the edges and holds four balls; 190,000 rays on and within 0.2 mm of the cuts all hit, with the ground at
+seven places and with a side along a cut; a rotation 0.0009 off unit length cooks as physics reads
+it; a world cooked for 2,048 m and
+loaded with 1,024 m says so. `world_command.rs`: the project's setting reaches the cook.
+
+**Still open.** A ball rolling over a cut crosses between two meshes, as it does between any two
+colliders: physics' smoothing of a mesh's inner edges does not reach across. A cut object is several colliders
+with one user tag, so code that takes "the" collider of an object gets one part of it. A world whose
+leaf cells are over 2,816 m wide cannot cook a collider. A game that streams
+colliders into a physics world with no regions has its wide meshes cut and its wide boxes refused
+all the same.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): neighbouring pieces overlap
+at a cut, since rounding from each region's origin let rays through; rotations are normalised as
+physics does, so cut ground lies where uncut ground would and what cooks also loads; `progress.md`
+updated. Refusing wide shapes that are not meshes, with or without regions, is accepted.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_physics`; `cargo run -p xtask -- ci`.
+
+### PHYS-62 Bodies in the far corners of a large region
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-06a | review |
+
+**Scope.** Found by PHYS-06c's review. `RegionGrid::new` took a size up to 8,064 m, whose half plus the
+margin is within `WorldPos::MAX_LOCAL_RANGE` (4,096 m) on each axis, but a body or a static batch is
+refused further than that from the region's origin in a straight line. So a body in a corner of a
+region over about 5.7 km was refused. A static batch is also copied into the regions it reaches, and
+measured from each one's origin, so one at a corner was refused in regions over about 2.9 km. Either
+measure the range by axis where a region's own frame is meant, or lower the largest size; the
+setting's `max` follows.
+
+**Built.** The largest size is `RegionGrid::MAX_SIZE_M`, 2,816 m, 22 leaf cells of 128 m, for
+`RegionGrid::new`, `from_settings` and the setting. The origins of regions that meet at a corner are
+then 3,982 m apart. Measuring by axis was not taken: it would keep region sizes nothing asks for, at
+which positions round by up to 0.12 mm, more than the character mover's 0.1 mm (module spec, "World, regions and
+coordinates"). A saved setting over 2,816 is clamped; code that passes a larger size gets
+`PhysicsError::InvalidDesc`. The default, 2,048 m, is unchanged, so no hash or golden moves.
+
+**Tests.** `regions.rs`: `bodies_reach_every_corner_of_the_widest_region` (made, moved to the margin,
+restored and queried in each corner, 3,400 m up and down too) and `grid_refuses_bad_sizes`.
+`static_batch.rs`: `a_batch_in_the_widest_regions_corner_goes_in`. `euc_world_physics`:
+`every_corner_of_the_widest_region_has_its_floor`.
+
+**Still open.** A batch whose own origin is far from its region's can still be out of range of a
+neighbour, and is refused with `OutOfRegion`; the world cook's batches are measured from the
+region's origin.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): lowering the largest region
+to 2,816 m is accepted over measuring by axis; the rounding figure corrected and `progress.md`
+updated.
+
+**Done when.** `cargo test -p euc_physics -p euc_world_physics`; `cargo run -p xtask -- ci`.

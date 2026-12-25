@@ -811,6 +811,7 @@
         (file: "crates/simulation/euc_physics/src/narrow/surface.rs", item: "Surface::round", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/narrow/surface.rs", item: "Surface::walk", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/narrow/tree.rs", item: "Tree::walk", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/simulation/euc_physics/src/query.rs", item: "QueryTree::refill", class: "call-only", reason: "called once during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/query.rs", item: "SceneQuery::batch_raycast_by", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/rewind.rs", item: "RewindBuffer::forget_regions_before", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/rewind.rs", item: "RewindBuffer::push", class: "pending: SCRIPT-32b", reason: "a rewind buffer that may keep the capture closure"),

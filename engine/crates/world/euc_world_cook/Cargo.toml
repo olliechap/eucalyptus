@@ -30,6 +30,9 @@ euc_asset_db = { workspace = true }
 # engine's one wrapper over meshoptimizer (WPART-08).
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_reflect = { workspace = true }
+# A cell's static colliders are physics' static batch format (PHYS-06c); a lower layer, and no
+# physics engine with it.
+euc_physics_format = { workspace = true }
 # HLOD material atlases (WPART-16) are laid out with geometry's chart layout and sampled with
 # its CPU texture sampler; a lower layer.
 euc_geometry_build = { workspace = true }

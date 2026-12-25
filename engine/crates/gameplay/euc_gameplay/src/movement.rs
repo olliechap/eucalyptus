@@ -4,12 +4,12 @@
 //! the new feet position. The movement system runs it for every pawn through the job system and
 //! writes the results back in entity order, so replays match on any worker count.
 
-use euc_ecs::Component;
+use euc_ecs::{Component, Entity, World};
 use euc_gameplay_stamina::{Stamina, StaminaParams};
 use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
     move_and_slide, serde_math, BodyHandle, CharacterShape, Collider, MoveResult, MoveSettings,
-    OverlapHit, QueryFilter, Ray, SceneQuery, ShapeRef,
+    OverlapHit, PhysicsWorld, QueryFilter, Ray, SceneQuery, ShapeRef, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -156,7 +156,7 @@ pub struct CharacterMovement {
     /// How far the last [`step_movement`] pushed the pawn out of other characters it
     /// overlapped before its own moves (the character controller's
     /// [`MoveResult::character_push`], summed over the step's moves): another pawn walked into
-    /// it. An output of the step, not state; saves leave it out. The server's motion record
+    /// it, or the two are soft to each other and met (PHYS-37). An output of the step, not state; saves leave it out. The server's motion record
     /// subtracts it, so anti-cheat judges the pawn's own motion (ACHT-11). A push out of level
     /// geometry is not in it: that is the pawn's own move. Pressed into a wall by another pawn,
     /// it is what the pawn kept of the push after the wall pushed back (ACHT-12).
@@ -366,15 +366,58 @@ pub fn pawn_capsule(params: &MovementParams, crouched: bool) -> Collider {
         },
         hit_relevant: true,
         character: true,
+        contacts: params.contacts(),
         ..Collider::new(ShapeRef::capsule(shape.half_height, shape.radius))
     }
+}
+
+/// Soft pawns stop pushing each other when they overlap by a millimetre: [`contact_clear`] overlooks twice that.
+const SOFT_REST_M: f32 = 2e-3;
+
+/// Whether no other character's capsule overlaps `pawn`'s where they stand. Before pawns that were soft to each other, or
+/// walked through each other, are made solid again (`MovementParams::contact_same` and `contact_other`), wait for this:
+/// solid pawns inside each other are pushed apart by up to 0.39 m a tick, which anti-cheat may put up for review.
+/// Every character counts, one that `pawn` will go on walking through too.
+/// Make them soft first, and they part by themselves.
+pub fn contact_clear(world: &World, pawn: Entity) -> bool {
+    let (Some(physics), Some(at)) = (
+        world.resource::<PhysicsWorld>(),
+        world.get::<WorldTransform>(pawn),
+    ) else {
+        return true;
+    };
+    let crouched = world
+        .get::<CharacterMovement>(pawn)
+        .is_some_and(|m| m.crouched);
+    let shape = world
+        .get::<MovementParams>(pawn)
+        .cloned()
+        .unwrap_or_default()
+        .shape(crouched);
+    let mut filter = QueryFilter::default();
+    if let Some(body) = physics.body_of(pawn) {
+        filter = filter.exclude_body(body);
+    }
+    let mut hits = Vec::new();
+    physics.query().overlap(
+        &ShapeRef::capsule(shape.half_height, shape.radius - SOFT_REST_M),
+        center_of(at.position, &shape),
+        Quat::IDENTITY,
+        &filter,
+        &mut hits,
+    );
+    !hits.iter().any(|hit| {
+        hit.entity
+            .and_then(|e| world.get::<Collider>(e))
+            .is_some_and(|c| c.character)
+    })
 }
 
 /// What one pawn's movement step reads besides its own state.
 pub struct PawnStep<'a> {
     pub query: &'a SceneQuery,
     pub params: &'a MovementParams,
-    /// Solids to collide with; excludes the pawn's own body.
+    /// Solids to collide with, from [`MovementParams::pawn_filter`]; excludes the pawn's own body.
     pub filter: QueryFilter,
     pub dt: f32,
     /// The world's surfaces and volumes ([`MoveEnvironment::gather`]), or
@@ -666,10 +709,25 @@ fn landed(r: &MoveResult, skin: f32) -> WorldPos {
     }
 }
 
+/// The most a pawn is pushed out of the soft pawns it is in, all of them together, m/s (PHYS-37): below crouch speed, so
+/// however many there are they cannot hold a pawn that walks.
+const SOFT_PUSH_MPS: f32 = 1.5;
+
+/// The filter of a tick's one main move, in which soft pawns push: the tick's other moves do not add to it.
+fn main_filter(s: &PawnStep) -> QueryFilter {
+    let mut filter = s.filter;
+    if let Some(own) = &mut filter.character {
+        own.soft_push_m = SOFT_PUSH_MPS * s.dt;
+    }
+    filter
+}
+
 /// Takes the part of `v` that moves into any hit surface away.
 fn clip_velocity(v: Vec3, r: &MoveResult) -> Vec3 {
     let mut v = v;
-    for hit in r.hits.iter() {
+    // A move ends with the step it climbs, whose edge did not stop the pawn.
+    let stopped_by = r.hits.len() - usize::from(r.stepped_up);
+    for hit in r.hits.iter().take(stopped_by) {
         let d = v.dot(hit.normal);
         if d < 0.0 {
             v -= hit.normal * d;
@@ -749,7 +807,7 @@ fn ground_tick(
         feet,
         m.velocity * dt + rm,
         &p.ground_settings(),
-        &s.filter,
+        &main_filter(s),
     );
     m.add_pushes(&r);
     m.velocity = flat(clip_velocity(m.velocity, &r));
@@ -867,7 +925,7 @@ fn air_move(
         feet,
         desired,
         &p.free_settings(),
-        &s.filter,
+        &main_filter(s),
     );
     m.add_pushes(&r);
     m.velocity = clip_velocity(m.velocity, &r);
@@ -947,7 +1005,7 @@ fn slide_tick(
         feet,
         m.velocity * s.dt + rm,
         &p.ground_settings(),
-        &s.filter,
+        &main_filter(s),
     );
     m.add_pushes(&r);
     m.velocity = flat(clip_velocity(m.velocity, &r));
@@ -1081,7 +1139,7 @@ fn swim_tick(
         feet,
         m.velocity * dt + rm,
         &p.free_settings(),
-        &s.filter,
+        &main_filter(s),
     );
     if !diving && let Some(up) = step_out(s, feet, flat(m.velocity * dt), &r) {
         // Further in one tick than a swimmer moves, so its motion record is stamped.

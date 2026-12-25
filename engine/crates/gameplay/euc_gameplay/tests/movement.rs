@@ -731,3 +731,140 @@ fn a_jump_from_a_moving_platform_keeps_its_velocity_and_lands_back_on_it() {
     );
     assert_eq!(h.movement().unwrap().ground_body, body);
 }
+
+/// A step across the pawn's way, from x = 1 on, at `height`, and how the pawn gets on with `intent` held for
+/// `ticks`: the furthest it got, its last height, and the slowest it went after its first ten ticks.
+fn over_a_step(height: f64, intent: MoveIntent, ticks: u32) -> (f64, f64, f32) {
+    let greybox = harness::GreyboxBuilder::new()
+        .block(wp(-40.0, -1.0, -40.0), wp(40.0, 0.0, 40.0), 0)
+        .block(wp(1.0, 0.0, -10.0), wp(40.0, height, 10.0), 0);
+    let mut h = TraversalHarness::new(
+        0,
+        MovementParams::default(),
+        &greybox,
+        RespawnRules::default(),
+        wp(-2.0, 0.03, 0.0),
+        FACE_PLUS_X,
+    )
+    .unwrap();
+    settle(&mut h);
+    let mut slowest = f32::INFINITY;
+    for tick in 0..ticks {
+        h.step(intent);
+        let m = h.movement().unwrap();
+        assert!(m.grounded, "{height} m, tick {tick}: {m:?}");
+        if tick >= 10 {
+            slowest = slowest.min(m.velocity.x);
+        }
+    }
+    (x(&h), y(&h), slowest)
+}
+
+/// PHYS-60: a pawn goes up a step of any height up to `step_height_m` at every speed it has, on the ground all the
+/// way and without being stopped by an edge.
+#[test]
+fn a_pawn_climbs_steps_up_to_its_step_height_and_keeps_moving() {
+    let crouched = MoveIntent {
+        crouch: true,
+        ..fwd()
+    };
+    let sprinting = MoveIntent {
+        sprint: true,
+        ..fwd()
+    };
+    for (intent, ticks) in [(crouched, 150), (fwd(), 90), (sprinting, 60)] {
+        let (flat, _, pace) = over_a_step(0.0, intent, ticks);
+        for height in [0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45] {
+            let (far, up, slowest) = over_a_step(height, intent, ticks);
+            assert!((up - height).abs() < 0.03, "{height} m: ended at {up} m");
+            assert!(far > flat - 0.35, "{height} m: {far} m of {flat} m");
+            assert!(
+                slowest > pace * 0.35,
+                "{height} m: {slowest} m/s of {pace} m/s"
+            );
+        }
+    }
+}
+
+/// PHYS-37: a pawn's params say how it meets other pawns. A change reaches its capsule, so both sides know of it, and
+/// `contact_clear` tells when two that were let through each other are apart again.
+#[test]
+fn pawns_meet_as_their_params_say() {
+    let floor =
+        harness::GreyboxBuilder::new().block(wp(-40.0, -1.0, -40.0), wp(40.0, 0.0, 40.0), 0);
+    let start = |params: MovementParams| {
+        let rules = RespawnRules::default();
+        let mut h =
+            TraversalHarness::new(0, params, &floor, rules, wp(-2.0, 0.03, 0.0), FACE_PLUS_X)
+                .unwrap();
+        // The other pawn never has a choice of its own: the first one's holds for both.
+        let (_, other) = spawn_player(
+            &mut h.world,
+            PlayerId(1),
+            ControllerKind::Bot,
+            MovementParams::default(),
+            wp(0.0, 0.03, 0.0),
+            FACE_PLUS_X,
+        )
+        .unwrap();
+        settle(&mut h);
+        (h, other)
+    };
+    let with = |contact| MovementParams {
+        contact_group: 3,
+        contact_other: contact,
+        ..MovementParams::default()
+    };
+
+    let (mut h, other) = start(with(0));
+    for _ in 0..60 {
+        h.step(fwd());
+    }
+    assert!(x(&h) < -0.7, "solid: {}", x(&h));
+    assert!(contact_clear(&h.world, h.pawn));
+
+    // Let through where it stands, by its params alone.
+    h.world.insert(h.pawn, with(2)).unwrap();
+    until(&mut h, fwd(), 30, |h| x(h) > -0.3);
+    let capsule = h.world.get::<euc_physics::Collider>(h.pawn).unwrap();
+    assert_eq!(capsule.contacts, with(2).contacts());
+    assert!(!contact_clear(&h.world, h.pawn) && !contact_clear(&h.world, other));
+
+    // Then soft, inside the other: they part by themselves, no faster than the soft push.
+    h.world.insert(h.pawn, with(1)).unwrap();
+    let mut last = x(&h);
+    let ticks = until(&mut h, idle(), 60, |h| contact_clear(&h.world, h.pawn));
+    assert!(ticks > 5, "{ticks} ticks");
+    for _ in 0..5 {
+        h.step(idle());
+        assert!((x(&h) - last).abs() < 0.5);
+        last = x(&h);
+    }
+
+    // Soft from the start: walked past, and the speed is the pawn's own.
+    let (mut h, _) = start(with(1));
+    for _ in 0..90 {
+        h.step(fwd());
+        assert!(h.movement().unwrap().pushed_out.length() <= 1.5 / 60.0 + 1e-6);
+    }
+    assert!(x(&h) > 2.0, "soft: {}", x(&h));
+    assert!((h.movement().unwrap().velocity.x - 4.0).abs() < 1e-4);
+}
+
+#[test]
+fn contact_choices_are_checked() {
+    for (group, same, other, good) in [
+        (255, 2, 2, true),
+        (256, 0, 0, false),
+        (0, 3, 0, false),
+        (0, 0, 3, false),
+    ] {
+        let params = MovementParams {
+            contact_group: group,
+            contact_same: same,
+            contact_other: other,
+            ..MovementParams::default()
+        };
+        assert_eq!(params.validate().is_ok(), good, "{group} {same} {other}");
+    }
+}

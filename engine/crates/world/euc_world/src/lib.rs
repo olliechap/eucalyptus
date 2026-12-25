@@ -110,7 +110,7 @@ pub use layers::{
 };
 pub use manifest::{
     payload_kind_hash, portal_shape_ok, CellRecord, ManifestLayer, PayloadRecord, WorldManifest,
-    CELL_FLAG_VERTICAL, MANIFEST_VERSION, MAX_LAYERS,
+    CELL_FLAG_VERTICAL, MANIFEST_VERSION, MAX_LAYERS, STATIC_COLLIDERS_KIND,
 };
 // Interiors and portals (WPART-15).
 pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginStats};

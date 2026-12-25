@@ -373,6 +373,9 @@ pub const TAA_WGSL: &str = r#"
 // The motion last frame's thin-feature locks were set with (Rg16Float); the lock itself is
 // packed with the history length in `history_aux` (`taa_history_alpha`, POST-23).
 @group(1) @binding(10) var lock_history: texture_2d<f32>;
+// The G-buffer's base colour and emitted light, while bit 3 of the flags is set (POST-38).
+@group(1) @binding(11) var albedo_tex: texture_2d<f32>;
+@group(1) @binding(12) var emissive_tex: texture_2d<f32>;
 
 struct TaaOut {
     // Colour, then `taa_history_alpha` of the history length and the lock (1 when set, falling
@@ -390,6 +393,9 @@ const LOCK_DECAY: f32 = 0.125;
 // A lock ends when the pixel's motion differs from the motion it was set with by more than half
 // an output pixel: the feature moved on, and a lock left behind would trail it.
 const LOCK_MAX_DIVERGENCE: f32 = 0.5;
+// How far a pixel stands out from both its neighbours, as a share of the largest of the three, to
+// be a thin feature of the surface (POST-38): in depth, base colour and emitted light.
+const SURFACE_SHARE: vec3<f32> = vec3<f32>(0.002, 0.1, 0.1);
 
 fn to_ycocg(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
@@ -520,6 +526,40 @@ fn is_ridge(p: vec2<i32>, last: vec2<i32>) -> bool {
     let t = 0.25 * max(c, 1e-6);
     return (sign(c - l) == sign(c - r) && abs(c - l) > t && abs(c - r) > t)
         || (sign(c - u) == sign(c - d) && abs(c - u) > t && abs(c - d) > t);
+}
+
+// A pixel's depth, and the luminance of its base colour and of the light it emits.
+fn surface_at(p: vec2<i32>, last: vec2<i32>) -> vec3<f32> {
+    let q = clamp(p, vec2<i32>(0), last);
+    return vec3<f32>(
+        textureLoad(depth_tex, q, 0),
+        dot(textureLoad(albedo_tex, q, 0).rgb, LUMA),
+        dot(hdr_finite(textureLoad(emissive_tex, q, 0).rgb), LUMA),
+    );
+}
+
+// Whether the surface at `c` itself stands out from both its neighbours `a` and `b` on an axis, the
+// same way: in depth (over a plane one is nearer and one farther, and at an object's edge one is
+// its own), in base colour or in emitted light.
+fn surface_ridge(a: vec3<f32>, c: vec3<f32>, b: vec3<f32>) -> bool {
+    let least = min(abs(c - a), abs(c - b));
+    return any(((c - a) * (c - b) > vec3<f32>(0.0)) & (least > SURFACE_SHARE * max(c, max(a, b))));
+}
+
+// Whether a ridge in the lit colour is a thin feature of the surface, such as a wire or a painted
+// line, and not of the light on it (POST-38). The motion vectors follow the surface, so a lock on
+// a moving shadow's ragged edge would outlast the shadow and leave a trail of dots.
+fn is_surface_feature(p: vec2<i32>, last: vec2<i32>) -> bool {
+    if ((view_flags.flags.x & 8u) == 0u) {
+        return true;
+    }
+    let c = surface_at(p, last);
+    // No shadow falls on the sky, and the G-buffer does not hold its stars.
+    if (c.x <= 0.0) {
+        return true;
+    }
+    return surface_ridge(surface_at(p - vec2<i32>(1, 0), last), c, surface_at(p + vec2<i32>(1, 0), last))
+        || surface_ridge(surface_at(p - vec2<i32>(0, 1), last), c, surface_at(p + vec2<i32>(0, 1), last));
 }
 
 // Weight of a sample `d` pixels from where it is wanted: a Gaussian close to Blackman-Harris.
@@ -716,7 +756,7 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     // frames between would clip it away. A ridge in this frame's samples locks the pixel's
     // history against clipping for a while, unless the reactive mask is set there.
     var next_lock = max(lock - LOCK_DECAY, 0.0);
-    if (reactive <= 0.0 && is_ridge(p, last)) {
+    if (reactive <= 0.0 && is_ridge(p, last) && is_surface_feature(p, last)) {
         next_lock = 1.0;
         lock_motion = motion;
     }

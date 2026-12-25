@@ -26,7 +26,8 @@ use std::collections::BTreeMap;
 use euc_ecs::{Entity, QueryState, With, World};
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_physics::{
-    BodyHandle, BodyKind, Collider, PhysicsWorld, ShapeRef, SweepShape, WorldTransform,
+    BodyHandle, BodyKind, CharacterContact, Collider, PhysicsWorld, ShapeRef, SweepShape,
+    WorldTransform,
 };
 
 use crate::interp::{delta, sweep_bound, sweep_pose, LedPose, Sampler};
@@ -267,6 +268,13 @@ impl ProxyLead {
         let mut go = dist;
         for (own, wt, own_collider, gap) in &self.own {
             if settled(*own) {
+                continue;
+            }
+            // Pawns that are not solid to each other do not stop on the server either (PHYS-37).
+            if collider.character
+                && own_collider.character
+                && collider.contacts.with(own_collider.contacts) != CharacterContact::Solid
+            {
                 continue;
             }
             let Some((_, other)) = self.shapes.get(&own.to_bits()) else {

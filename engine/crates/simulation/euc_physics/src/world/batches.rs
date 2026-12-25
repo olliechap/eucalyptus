@@ -8,7 +8,7 @@ use rapier3d::prelude as rp;
 
 use super::{combine, v3, GeometryChanged, PhysicsWorld, Published};
 use crate::query::{BatchLayer, LeafKey, QueryEntry, QueryTree};
-use crate::static_batch::{BatchCollider, PreparedStaticBatch};
+use crate::static_batch::{BatchCollider, Cut, PreparedStaticBatch};
 use crate::types::{ColliderHandle, PhysicsError, StaticBatchId};
 
 /// A batch in a world's state: what a snapshot keeps and a remove takes away.
@@ -18,13 +18,14 @@ pub(crate) struct BatchRecord {
     /// Posed for this world; `None` for a ghost, which has backend colliders only.
     pub tree: Option<Arc<QueryTree>>,
     pub body: rp::RigidBodyHandle,
-    /// The backend's handle of each of the batch's colliders.
-    pub colliders: Vec<rp::ColliderHandle>,
+    /// The backend's handle of each of the batch's colliders; `None` for a compound that went in as its
+    /// pieces (PHYS-56).
+    pub colliders: Vec<Option<rp::ColliderHandle>>,
     /// What has been taken out of it (PHYS-13a).
     pub taken: Option<Arc<Taken>>,
 }
 
-/// What a world has taken out of a batch.
+/// What a world has taken out of a batch, or could: a destructible one is in pieces from the start.
 #[derive(Clone, Default)]
 pub(crate) struct Taken {
     /// By backend compound a part has gone from: the children gone from it, a bit each, and
@@ -34,9 +35,16 @@ pub(crate) struct Taken {
     compounds: BTreeMap<u32, (Vec<u64>, Vec<Option<rp::RigidBodyHandle>>)>,
 }
 
+/// A bit for each child of a compound, none of them gone.
+fn none_gone(cut: &Cut) -> Vec<u64> {
+    vec![0; cut.piece_of.len().div_ceil(64)]
+}
+
 impl PhysicsWorld {
     /// Puts a prepared static batch into the world: one fixed backend body with the batch's
-    /// colliders and one leaf in the static query layer. The tick-thread cost does not grow
+    /// colliders and one leaf in the static query layer. A batch marked
+    /// [`destructible`](PreparedStaticBatch::destructible) adds a body for each of its pieces too, so what
+    /// follows holds for it but for those: one for about every 64 parts. The tick-thread cost does not grow
     /// with the batch's parts or with the statics already loaded, except on a world without a
     /// grid whose origin is not the one the batch was prepared for
     /// ([`PreparedStaticBatch::prepare_at`]): there the batch's query tree is moved first, in
@@ -94,20 +102,45 @@ impl PhysicsWorld {
             )));
         }
         let at = self.local("static batch origin", batch.0.origin)?;
-        let builders: Vec<rp::ColliderBuilder> = batch
-            .0
-            .colliders
-            .iter()
-            .map(|c| self.batch_collider(c, c.shape.clone()))
+        if let Some(d) = &self.detector {
+            for (hull, triangles) in &batch.0.hulls {
+                d.shapes().add_hull(hull, triangles)?;
+            }
+            for c in &batch.0.colliders {
+                d.shapes().add(&c.shape)?;
+            }
+        }
+        let cuts = if batch.is_destructible() {
+            batch.cuts()
+        } else {
+            &[]
+        };
+        let cut_of = |n: usize| cuts.get(n).and_then(Option::as_ref);
+        let own = batch.0.colliders.iter().enumerate();
+        let builders: Vec<Option<rp::ColliderBuilder>> = own
+            .map(|(n, c)| {
+                let is_whole = cut_of(n).is_none();
+                is_whole.then(|| self.batch_collider(c, c.shape.clone()))
+            })
             .collect();
         let st = &mut self.state;
-        let body = st
-            .bodies
-            .insert(rp::RigidBodyBuilder::fixed().translation(v3(at)));
+        let fixed = rp::RigidBodyBuilder::fixed().translation(v3(at));
+        let body = st.bodies.insert(fixed.clone());
         let colliders = builders
             .into_iter()
-            .map(|c| st.colliders.insert_with_parent(c, body, &mut st.bodies))
+            .map(|c| Some(st.colliders.insert_with_parent(c?, body, &mut st.bodies)))
             .collect();
+        let mut pieces = Taken::default();
+        for (n, c) in batch.0.colliders.iter().enumerate() {
+            let Some(cut) = cut_of(n) else {
+                continue;
+            };
+            let at = fixed.position;
+            let made = (cut.pieces.iter())
+                .map(|(_, shape)| Some(self.insert_piece(at, c, shape.clone())))
+                .collect();
+            pieces.compounds.insert(n as u32, (none_gone(cut), made));
+        }
         let tree = (!ghost).then(|| batch.tree_for(self.desc.origin));
         let (i, g) = self.state.batch_slots.insert(());
         let id = StaticBatchId::new(i, g);
@@ -118,7 +151,7 @@ impl PhysicsWorld {
                 tree: tree.clone(),
                 body,
                 colliders,
-                taken: None,
+                taken: (!cuts.is_empty()).then(|| Arc::new(pieces)),
             },
         );
         self.change_layer(|layer| {
@@ -197,7 +230,8 @@ impl PhysicsWorld {
     /// Takes `parts` (each still there) out of batch `id` (PHYS-13a): out of its backend
     /// colliders here, and where queries see the batch out of its query tree, into the rewind
     /// window's cover, with a geometry change for each. The first part to go from a compound
-    /// puts the compound's pieces in its place, and each later one builds its own piece again.
+    /// puts the compound's pieces in its place, unless the batch went in as pieces, and each later one builds
+    /// its own piece again.
     pub(super) fn take_batch_parts(&mut self, id: StaticBatchId, parts: &[u32]) {
         let Some(rec) = self.state.batches.get(&id).cloned() else {
             return;
@@ -206,7 +240,7 @@ impl PhysicsWorld {
         if cfg!(debug_assertions) && !batch.is_ready_to_cut() {
             tracing::warn!(
                 "physics cuts a static batch of {} parts on the tick: call \
-                 PreparedStaticBatch::prepare_part_removal while the cell is staged (body {:?})",
+                 PreparedStaticBatch::destructible while the cell is staged (body {:?})",
                 batch.parts(),
                 batch.body()
             );
@@ -220,7 +254,9 @@ impl PhysicsWorld {
         for p in parts {
             let place = batch.0.places[*p as usize];
             let Some(cut) = &batch.cuts()[place.collider as usize] else {
-                self.remove_backend_collider(rec.colliders[place.collider as usize]);
+                if let Some(c) = rec.colliders[place.collider as usize] {
+                    self.remove_backend_collider(c);
+                }
                 continue;
             };
             let children = place.first..place.first + place.count;
@@ -231,7 +267,7 @@ impl PhysicsWorld {
             let (gone, _) = taken
                 .compounds
                 .entry(place.collider)
-                .or_insert_with(|| (vec![0; cut.piece_of.len().div_ceil(64)], Vec::new()));
+                .or_insert_with(|| (none_gone(cut), Vec::new()));
             for c in children {
                 gone[c as usize / 64] |= 1 << (c % 64);
             }
@@ -246,7 +282,9 @@ impl PhysicsWorld {
                 continue;
             };
             if here.is_empty() {
-                self.remove_backend_collider(rec.colliders[n as usize]);
+                if let Some(c) = rec.colliders[n as usize] {
+                    self.remove_backend_collider(c);
+                }
                 *here = vec![None; cut.pieces.len()];
                 for (i, (_, shape)) in cut.pieces.iter().enumerate() {
                     if !pieces.contains(&(i as u32)) {
@@ -319,6 +357,11 @@ impl PhysicsWorld {
         c: &BatchCollider,
         shape: SharedShape,
     ) -> rp::RigidBodyHandle {
+        if let Some(d) = &self.detector {
+            // Some of the parts of a shape that was registered.
+            let registered = d.shapes().add(&shape);
+            debug_assert!(registered.is_ok(), "{registered:?}");
+        }
         let builder = self.batch_collider(c, shape);
         let st = &mut self.state;
         let body = st.bodies.insert(rp::RigidBodyBuilder::fixed().pose(at));

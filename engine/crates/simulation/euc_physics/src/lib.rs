@@ -28,15 +28,12 @@ mod cloth;
 mod convert;
 mod cooked;
 mod debug;
+mod detect;
 mod ecs;
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub mod faults;
 mod local_frame;
-#[cfg_attr(
-    not(any(test, feature = "test-faults")),
-    expect(dead_code, unused_imports, reason = "PHYS-09c is the caller")
-)]
 mod narrow;
 pub mod planar;
 mod query;
@@ -81,8 +78,8 @@ pub use euc_physics_format::{PartShape, StaticBatchData, StaticBatchPart};
 pub use narrow::probe as narrow_probe;
 pub use query::query_errors;
 pub use query::{
-    BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
-    RayHit, SceneQuery, SweepHit, SweepShape, NO_PART,
+    BodyMove, CharacterQuery, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile,
+    QueryFilter, Ray, RayHit, SceneQuery, SweepHit, SweepShape, NO_PART,
 };
 pub use ragdoll::{
     Ragdoll, RagdollBone, RagdollDesc, RagdollDrive, RagdollLimits, RagdollPose, MAX_RAGDOLL_BONES,
@@ -102,10 +99,10 @@ pub use tick_interp::{
     RESET_ALPHA_ORDER,
 };
 pub use types::{
-    BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,
-    CollisionMatrix, CombineMode, JointDesc, JointHandle, JointKind, LayerMask, MassProps,
-    MaterialTable, PhysicsError, PhysicsMaterial, PhysicsMaterialId, ShapeRef, StaticBatchId,
-    SurfaceType,
+    BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd, CharacterContact, CharacterContacts,
+    ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc,
+    JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterial,
+    PhysicsMaterialId, ShapeRef, StaticBatchId, SurfaceType,
 };
 pub use world::{
     BodyParts, CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld,

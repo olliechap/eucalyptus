@@ -52,9 +52,9 @@ pub(crate) fn push_along(a: &Solid<'_>, b: &Solid<'_>, n: V) -> f64 {
 }
 
 /// The least push, as a [`Closest`] with a negative gap; or, when some axis parts the cores, the one
-/// that parts them farthest, whose gap is then only a lower bound. `None` for a core this does not
-/// cover, or two shapes with no axis at all.
-pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>) -> Option<Closest> {
+/// that parts them farthest, whose gap is then only a lower bound: the first found by more than `within`,
+/// past which nobody asks. `None` for a core this does not cover, or two shapes with no axis at all.
+pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, within: f64) -> Option<Closest> {
     let (xa, xb) = (axes(a)?, axes(b)?);
     let toward = b.centre() - a.centre();
     let mut best: Option<(V, f64)> = None;
@@ -63,6 +63,13 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>) -> Option<Closest> {
         .chain(&xb.faces[..xb.face_count])
     {
         attempt(a, b, *n, toward, 0.0, &mut best);
+        if let Some((normal, push)) = best.filter(|(_, push)| -push > within) {
+            return Some(Closest {
+                normal,
+                gap: -push,
+                pair: None,
+            });
+        }
     }
     let mut edges = None;
     for (i, e) in xa.edges[..xa.edge_count].iter().enumerate() {

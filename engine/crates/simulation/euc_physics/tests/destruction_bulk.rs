@@ -81,6 +81,13 @@ fn batch(w: &PhysicsWorld, origin: WorldPos, parts: Vec<StaticBatchPart>) -> Pre
     }
 }
 
+/// Each world twice: for a batch as it is, and for one marked destructible (PHYS-56).
+fn worlds_twice() -> impl Iterator<Item = (PhysicsWorld, bool)> {
+    [false, true]
+        .into_iter()
+        .flat_map(|marked| worlds().into_iter().map(move |w| (w, marked)))
+}
+
 fn part(half: [f32; 3], translation: [f32; 3], material: u16) -> StaticBatchPart {
     StaticBatchPart {
         shape: PartShape::Cuboid(half),
@@ -199,15 +206,19 @@ fn a_part_of_a_batch_becomes_a_compound() {
 #[test]
 fn the_backend_loses_exactly_the_parts_taken() {
     let jobs = JobSystem::new(0);
-    for mut w in worlds() {
+    for (mut w, marked) in worlds_twice() {
         // 300 posts of two materials, so each backend compound is cut in pieces; the grid's
         // edge runs through them, and a ball is to land on each.
         let post = |i: u32| {
             let (x, z) = ((i % 20) as f32 - 9.5, (i / 20) as f32 - 7.0);
             part([0.3, 0.5, 0.3], [x, 2.0, z], (i % 2) as u16)
         };
-        let cell = batch(&w, at(0.0, 0.0, 0.0), (0..300).map(post).collect());
-        cell.prepare_part_removal();
+        let mut cell = batch(&w, at(0.0, 0.0, 0.0), (0..300).map(post).collect());
+        if marked {
+            cell = cell.destructible();
+        } else {
+            cell.prepare_part_removal();
+        }
         let id = w.insert_static_batch(&cell).unwrap();
         let mut rng = Rng::stream(13, StreamId(0));
         let mut left: BTreeSet<u32> = (0..300).collect();
@@ -1098,7 +1109,10 @@ fn any_order_of_calls_replays_and_leaves_queries_right() {
                 part([0.4, 0.5, 0.4], [x, 0.5, z], (i % 2) as u16)
             })
             .collect();
-        let cell = batch(w, at(0.0, 0.0, 0.0), posts);
+        let mut cell = batch(w, at(0.0, 0.0, 0.0), posts);
+        if seed >= 6 {
+            cell = cell.destructible();
+        }
         w.insert_static_batch(&cell).unwrap();
         let mut parts: BTreeSet<ColliderHandle> = (0..150).map(|i| cell.part_collider(i)).collect();
         let quarters: Vec<ColliderDesc> = (0..4)
@@ -1205,7 +1219,7 @@ fn any_order_of_calls_replays_and_leaves_queries_right() {
         turns.push(turn_bits(w));
         turns
     };
-    for seed in 0..6 {
+    for seed in 0..9 {
         let mut first = [const { Vec::new() }; 2];
         for workers in [0, 1, 3] {
             let jobs = JobSystem::new(workers);
@@ -1229,8 +1243,8 @@ fn any_order_of_calls_replays_and_leaves_queries_right() {
 #[test]
 fn a_restore_brings_a_broken_batch_back() {
     let jobs = JobSystem::new(0);
-    for mut w in worlds() {
-        let cell = batch(
+    for (mut w, marked) in worlds_twice() {
+        let mut cell = batch(
             &w,
             at(0.0, 0.0, 0.0),
             (0..100)
@@ -1243,6 +1257,9 @@ fn a_restore_brings_a_broken_batch_back() {
                 })
                 .collect(),
         );
+        if marked {
+            cell = cell.destructible();
+        }
         w.insert_static_batch(&cell).unwrap();
         w.replace_static_with_compound(cell.part_collider(44), &[])
             .unwrap();
@@ -1268,6 +1285,46 @@ fn a_restore_brings_a_broken_batch_back() {
         w.restore(&snap).unwrap();
         assert_eq!(seen(&w), there);
         assert_eq!(drop(&mut w), first);
+    }
+}
+
+/// A batch marked destructible is the same to queries, takes the same parts and leaves nothing behind when it
+/// goes, whether or not any were taken.
+#[test]
+fn a_destructible_batch_comes_and_goes() {
+    let jobs = JobSystem::new(0);
+    for mut w in worlds() {
+        let post = |i: u32| {
+            let (x, z) = ((i % 20) as f32 - 9.5, (i / 20) as f32 - 7.0);
+            part([0.3, 0.5, 0.3], [x, 2.0, z], (i % 2) as u16)
+        };
+        let plain = batch(&w, at(0.0, 0.0, 0.0), (0..300).map(post).collect());
+        let cell = plain.clone().destructible();
+        assert!(cell.is_destructible() && !plain.is_destructible());
+        assert_eq!(cell.body(), plain.body());
+        let id = w.insert_static_batch(&plain).unwrap();
+        let (there, reached) = (seen(&w), probes(&w));
+        assert!(
+            w.insert_static_batch(&cell).is_err(),
+            "they share their handles"
+        );
+        w.remove_static_batch(id).unwrap();
+        for taken in [false, true] {
+            let id = w.insert_static_batch(&cell).unwrap();
+            assert_eq!((seen(&w), probes(&w)), (there.clone(), reached.clone()));
+            if taken {
+                w.replace_static_with_compound(cell.part_collider(7), &[])
+                    .unwrap();
+            }
+            w.remove_static_batch(id).unwrap();
+            assert!(seen(&w).is_empty());
+            // Nothing is left to land on.
+            let p = post(8).translation;
+            let b = ball(&mut w, at(p[0].into(), 2.75, p[2].into()));
+            run(&mut w, &jobs, 60);
+            assert!(w.body_pose(b).unwrap().0 .0.y < 1.0);
+            w.destroy_body(b).unwrap();
+        }
     }
 }
 
@@ -1309,7 +1366,7 @@ fn cooked_parts_can_be_taken() {
         holes: None,
         materials: None,
     });
-    for mut w in worlds() {
+    for (mut w, marked) in worlds_twice() {
         let cooked = |i, x, y| StaticBatchPart {
             shape: PartShape::Cooked(i),
             ..part([0.0; 3], [x, y, 0.0], 0)
@@ -1327,10 +1384,13 @@ fn cooked_parts_can_be_taken() {
                 cooked(1, 4.0, 0.0),
             ],
         };
-        let cell = match w.region_grid() {
+        let mut cell = match w.region_grid() {
             Some(g) => PreparedStaticBatch::prepare(&data, Some(g)).unwrap(),
             None => PreparedStaticBatch::prepare_at(&data, w.origin()).unwrap(),
         };
+        if marked {
+            cell = cell.destructible();
+        }
         w.insert_static_batch(&cell).unwrap();
         w.replace_static_with_compound(cell.part_collider(1), &[])
             .unwrap();
@@ -1359,22 +1419,27 @@ fn cooked_parts_can_be_taken() {
     }
 }
 
-/// After a batch's first cut a break wakes what lies by it and nothing further off, and a world
-/// that slept steps what it woke.
+/// After a batch's first cut, or from the first in one marked destructible, a break wakes what lies by it and
+/// nothing further off, and a world that slept steps what it woke.
 #[test]
 fn a_later_break_wakes_only_what_is_near() {
     let jobs = JobSystem::new(0);
-    for mut w in worlds() {
+    for (mut w, marked) in worlds_twice() {
         let tiles = (0..400)
             .map(|i| {
                 let (x, z) = ((i % 20) as f32 - 9.5, (i / 20) as f32 - 9.5);
                 part([0.5, 0.25, 0.5], [x, 0.0, z], 0)
             })
             .collect();
-        let cell = batch(&w, at(0.0, 0.0, 0.0), tiles);
+        let mut cell = batch(&w, at(0.0, 0.0, 0.0), tiles);
+        if marked {
+            cell = cell.destructible();
+        }
         w.insert_static_batch(&cell).unwrap();
-        w.replace_static_with_compound(cell.part_collider(399), &[])
-            .unwrap();
+        if !marked {
+            w.replace_static_with_compound(cell.part_collider(399), &[])
+                .unwrap();
+        }
         let (near, far) = (
             ball(&mut w, at(-9.5, 0.46, -9.5)),
             ball(&mut w, at(8.5, 0.46, 8.5)),

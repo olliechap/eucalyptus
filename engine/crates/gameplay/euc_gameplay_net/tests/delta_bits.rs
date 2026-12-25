@@ -192,8 +192,9 @@ fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
     /// gameplay's registry, which moves it: 0x504d_5543_e78f_f7a5 before NETC-41 (at 50869615).
     /// REPL-25's schema encoding 3 and `owner_exact` mirrors moved it from 0xad25_6ae8_d2c6_3626,
     /// and GAME-69 and GAME-71 (two modes, the swim params, `thrown_left`, `NetCarried`) from
-    /// 0xd2d4_50bf_a1d5_2828.
-    const BEFORE_ANIM_26: u64 = 0x5a64_e5bf_3dfd_1e6e;
+    /// 0xd2d4_50bf_a1d5_2828, and PHYS-37 (three contact fields in `NetMovementParams`) from
+    /// 0x5a64_e5bf_3dfd_1e6e.
+    const BEFORE_ANIM_26: u64 = 0x0812_6834_c40e_2cfc;
     let (old, _) = anim_registry_hash(true);
     let (new, classes) = anim_registry_hash(false);
     println!("before {old:#018x}, after {new:#018x}");
@@ -203,9 +204,9 @@ fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
     // wire is a deliberate edit of this value.
     // NETC-41's `NetTeleport` moved it from 0xfded_86c9_d4f1_7b2b, and REPL-25 (schema
     // encoding 3, `owner_exact` mirrors) from 0x8769_c41b_95dd_b79f, and
-    // GAME-69 and GAME-71 from 0xba32_a58c_eeeb_60a9.
+    // GAME-69 and GAME-71 from 0xba32_a58c_eeeb_60a9, and PHYS-37 from 0x9c54_27ad_5b2f_f43a.
     assert_eq!(
-        new, 0x9c54_27ad_5b2f_f43a,
+        new, 0xd91b_3c55_0f24_1990,
         "the registry after ANIM-26 moved"
     );
     let mut builder = ReplicationRegistryBuilder::default();
