@@ -8,7 +8,8 @@
 //! [`EntityPayloadBuilder`] writes a cell's entity payload; [`LevelBuilder`] and
 //! [`InstanceListBuilder`] write cooked levels and the instances that place them, and
 //! [`check_instances`] checks what they expand to (WPART-11). [`build_static_meshes`] writes
-//! each cell's and data layer's `static_meshes` payload (WPART-35).
+//! each cell's and data layer's `static_meshes` payload (WPART-35), and
+//! [`build_static_colliders`] its `static_colliders` payload (PHYS-06c).
 //!
 //! Cook output is deterministic: the same objects give the same result whatever order they
 //! arrive in.
@@ -18,6 +19,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod cell_cook;
+mod colliders;
 mod entities;
 mod hlod;
 mod hlod_atlas;
@@ -34,6 +36,10 @@ pub use agent_surface::{
 };
 pub use cell_cook::{
     CellCook, CellCookError, CellEntityCooker, CELL_ENTITIES_STEP_NAME, CELL_ENTITIES_STEP_VERSION,
+};
+pub use colliders::{
+    build_static_colliders, scale_cooked_shape, static_colliders_asset_id, ColliderShape,
+    StaticColliderBuild, StaticColliderError, StaticColliderObject, StaticColliderPayload,
 };
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use hlod::{

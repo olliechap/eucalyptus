@@ -949,7 +949,7 @@ default origin never do. The full gate has not run on this branch yet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-06b, WPART-30, WPART-35 | todo |
+| P4 | M | PHYS-06b, WPART-30, WPART-35 | review |
 
 **Goal.** The world cook writes each cell's static colliders as a `static_colliders` payload,
 and a `CellPayloadKind` prepares the batch in the cell's staging step (off the tick thread) and
@@ -1000,6 +1000,46 @@ check-deps` and `check-server`; `cargo run -p xtask -- ci`.
 
 **Review.** The `layers.ron` row and edge have the architect's sign-off. `euc_world` gains no
 dependency on physics. No staging work on the tick thread.
+
+**Built.** `crates/world/euc_world_physics` (new): `StaticCollidersKind`, `StreamedColliders`,
+`register_static_colliders`, `grid_for`, `align_regions` (`src/lib.rs`, `src/kind.rs`), and a cell's
+parts by region (`src/split.rs`). `euc_world_cook/src/colliders.rs` (new): `build_static_colliders`,
+`scale_cooked_shape`; the world command (`world_command.rs`) makes the payloads from the project's
+cooked colliders. `euc_world`: `CellPayloadKind::staged_ready` and `STATIC_COLLIDERS_KIND`.
+`engine/layers.ron`: the crate at L3 and the one peer edge; no other edge was needed.
+
+**Where it differs from the plan above.**
+- **`staged_ready` in `euc_world`.** Payload kinds were staged on the tick thread, so "off the tick
+  thread" needed a way for a cell to wait for a job. It is asked before the cell's entities are
+  spawned, not after: a crate that spawned first would fall until its floor arrived.
+- **The name is in `euc_world`** and re-exported, so the cook can use it without linking physics.
+- **The kind takes the world's `GridDesc`** (`StaticCollidersKind::new(grid)`) to refuse another
+  cell's payload. It reads the regions and the origin from the `PhysicsWorld`, so the two cannot
+  disagree.
+- **A batch is not in the cell's arena.** Its shapes are the backend's own reference-counted ones,
+  which an arena cannot hold; the job's allocations carry `MemTag::Physics`.
+- **"Every cell lies in exactly one region" is true of leaf cells.** A higher level's cell can be
+  larger than a region, so its parts are split by region.
+- **Scale.** The batch format has none, so the cook bakes an object's scale into its shape.
+- **Interiors.** A collider in an interior goes in its host cell's payload, so it is there
+  whenever the host is. The kind takes no interior payloads.
+- **The same colliders in two layers** are refused by physics the second time, logged and counted,
+  and go in when the layer that has them leaves.
+
+**Measured against the test list.** `euc_world_physics/tests/streaming.rs`: at 150 km, a 3 × 3
+block's cells each add and take away exactly their batch; a ray hits a cell's colliders while it is
+active and not before or after; the state hash comes back to the empty world's, and with two
+workers and with none the full world's is the same. With the pool's only worker held, 50 ticks pass
+with the cell waiting, no batch and no entity; one given up then inserts nothing and loads as usual
+later. Layers, two layers with the same collider, a 4,096 m cell over four regions, a payload for
+another cell and one that is not a batch, and `grid_for`'s refusals. `euc_world/tests/staging.rs`:
+a kind is asked once a tick, for a cell and for a later layer, with nothing spawned until it says
+yes, and its error fails the cell. `euc_world_cook`: the same bytes whatever the order and in a
+second cook, each shape once, scaled and mirrored shapes keep their volume and their outside out.
+
+**Still open.** The tick thread still copies the payload's bytes for the job. A browser build has
+no workers and prepares on its one thread. A collider over 128 m wide near a region's edge fails its
+cell at load; the cook cannot warn, since it does not know the region size.
 
 ### PHYS-06d Queries and rewind across regions
 

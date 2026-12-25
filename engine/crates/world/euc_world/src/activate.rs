@@ -113,6 +113,21 @@ pub trait CellPayloadKind: Send + Sync + 'static {
         self.on_loaded(cell, layer, bytes, world)
     }
 
+    /// Whether what this kind staged for `cell` is ready to go live (PHYS-06c), for a kind that
+    /// hands the work of staging to a job instead of doing it on the tick thread. Asked once a
+    /// tick from the tick the cell, or a data layer switched on later (`layer`), was staged,
+    /// until it says yes: none of its entities is spawned before then, so nothing the cell
+    /// holds moves before what it stands on is there. It must not block. An error fails the
+    /// cell, or the layer on it, as one from `on_loaded` does. The default is ready at once.
+    fn staged_ready(
+        &mut self,
+        _cell: CellId,
+        _layer: Option<DataLayerId>,
+        _world: &mut World,
+    ) -> Result<bool, WorldError> {
+        Ok(true)
+    }
+
     /// [`Self::on_activate`] with the staging the cell's payloads were loaded with, to read
     /// back what [`Self::on_loaded_staged`] stored. This is what [`Activation`] calls; the
     /// default calls `on_activate`. A data layer switched on later still goes through
@@ -383,6 +398,22 @@ fn staged_bytes(kinds: &[KindBytes], kind: &str) -> u64 {
         .sum()
 }
 
+/// Whether every kind of `loaded` is ready with what it staged for `cell`, or for `layer` on it
+/// (PHYS-06c). Each is asked, so none waits a tick more for another.
+fn kinds_ready(
+    kinds: &mut [(u64, Box<dyn CellPayloadKind>)],
+    loaded: &[usize],
+    cell: CellId,
+    layer: Option<DataLayerId>,
+    world: &mut World,
+) -> Result<bool, WorldError> {
+    let mut ready = true;
+    for &index in loaded {
+        ready &= kinds[index].1.staged_ready(cell, layer, world)?;
+    }
+    Ok(ready)
+}
+
 /// Counters since the [`Activation`] was made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ActivationCounters {
@@ -423,6 +454,8 @@ struct LiveCell {
     /// without repeats.
     loaded_kinds: Vec<usize>,
     staged: bool,
+    /// Every kind said its staged data is ready ([`CellPayloadKind::staged_ready`]).
+    ready: bool,
     activated: bool,
     deactivating: bool,
     /// What each data layer spawned on this cell (WPART-10).
@@ -762,6 +795,15 @@ impl Activation {
             self.stage(cell, payloads, world)?;
             if let Some(live) = self.cells.get_mut(&cell) {
                 live.staged = true;
+            }
+        }
+        // PHYS-06c: nothing is spawned while a kind's staging job is still running.
+        if let Some(live) = self.cells.get_mut(&cell)
+            && !live.ready
+        {
+            live.ready = kinds_ready(&mut self.kinds, &live.loaded_kinds, cell, None, world)?;
+            if !live.ready {
+                return Ok(StepProgress::Working);
             }
         }
         let entities_hash = payload_kind_hash(ENTITIES_KIND);

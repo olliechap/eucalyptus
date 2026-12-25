@@ -1,0 +1,458 @@
+//! PHYS-06c: cooked static colliders on world partition's fake IO. They are in the physics
+//! world exactly while their cell is active, prepared off the tick thread, and nothing of the
+//! cell is there before them.
+
+use std::sync::mpsc::{channel, Sender};
+
+use euc_asset_db::AssetId;
+use euc_ecs::{EntityGuid, World, WorldDesc};
+use euc_kernel::{JobDesc, JobSystem, TaskPriority};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics::{PhysicsWorld, PhysicsWorldDesc, QueryFilter, Ray, RayHit, RegionId, SimJobs};
+use euc_physics_cook::{cook_trimesh, CookBudgets, MeshInput};
+use euc_world::{
+    payload_kind_hash, Activation, CellId, CellState, CellStreamer, DataLayerId, DataLayerKind,
+    GridDesc, ManifestLayer, PartitionRole, PayloadRecord, ScriptedIo, StreamConfig, WorldManifest,
+    ENTITIES_KIND,
+};
+use euc_world_cook::{
+    build_static_colliders, ColliderShape, EntityPayloadBuilder, ManifestBuilder,
+    StaticColliderObject,
+};
+use euc_world_physics::{
+    align_regions, grid_for, StaticCollidersKind, StreamedColliders, WorldPhysicsError,
+    STATIC_COLLIDERS_KIND,
+};
+
+const NIGHT: DataLayerId = DataLayerId(1);
+const MISSION: DataLayerId = DataLayerId(2);
+const WORLD: AssetId = AssetId(0xE0);
+
+/// 128 m leaves, 524 km across, so 150 km out is inside.
+fn grid() -> GridDesc {
+    GridDesc::new(128.0, 8, 12, 64.0).unwrap()
+}
+
+/// The leaf cell `dx`, `dz` cells on from the one 150 km out on both axes.
+fn cell(dx: u32, dz: u32) -> CellId {
+    let at = CellId::from_world(wp(150_000.0, 0.0, 150_000.0), 0, &grid());
+    CellId::new(0, at.x() + dx, at.y() + dz, 0).unwrap()
+}
+
+fn wp(x: f64, y: f64, z: f64) -> WorldPos {
+    WorldPos(DVec3::new(x, y, z))
+}
+
+fn centre(c: CellId) -> WorldPos {
+    c.bounds(&grid()).center()
+}
+
+/// A 2 m cube standing on the ground `x` metres east of its cell's middle.
+fn cube(guid: u64, c: CellId, x: f32, layer: Option<DataLayerId>) -> StaticColliderObject<'static> {
+    StaticColliderObject {
+        guid,
+        cell: c,
+        layer,
+        shape: ColliderShape::Cuboid(Vec3::new(1.0, 1.0, 1.0)),
+        position: centre(c).offset(Vec3::new(x, 1.0, 0.0)),
+        rotation: Quat::IDENTITY,
+        material: 0,
+        collision_layer: 0,
+        user_tag: guid as u32,
+    }
+}
+
+struct Rig {
+    streamer: CellStreamer,
+    io: ScriptedIo,
+    activation: Activation,
+    world: World,
+    tick: u64,
+}
+
+impl Rig {
+    /// A world whose cells hold `objects`, and one entity in each of `entities`.
+    fn new(objects: &[StaticColliderObject<'_>], entities: &[CellId], workers: usize) -> Rig {
+        let mut world = World::new(WorldDesc::default());
+        let mut desc = PhysicsWorldDesc::default();
+        align_regions(&mut desc, &grid()).unwrap();
+        world.insert_resource(PhysicsWorld::new(desc).unwrap());
+        world.insert_resource(SimJobs::new(workers));
+
+        let build = build_static_colliders(&grid(), WORLD, objects).unwrap();
+        let mut builder = ManifestBuilder::new(grid());
+        for id in [NIGHT, MISSION] {
+            builder.add_layer(ManifestLayer {
+                id,
+                kind: DataLayerKind::Mission,
+                priority: 0,
+                replicated: false,
+            });
+        }
+        build.add_to_manifest(&mut builder);
+        let mut io = ScriptedIo::new(2);
+        for payload in &build.payloads {
+            io.insert(payload.asset, 0, payload.bytes.clone());
+        }
+        for c in entities {
+            let mut payload = EntityPayloadBuilder::new();
+            payload.add_entity(c.to_bits());
+            let bytes = payload.finish().unwrap();
+            let asset = AssetId::derive(WORLD, &format!("entities/{c}"));
+            builder.add_payload(
+                *c,
+                PayloadRecord {
+                    kind: payload_kind_hash(ENTITIES_KIND),
+                    layer: None,
+                    asset,
+                    level: 0,
+                    stored_bytes: bytes.len() as u32,
+                    raw_bytes: bytes.len() as u32,
+                },
+            );
+            io.insert(asset, 0, bytes);
+        }
+        let manifest = WorldManifest::open(builder.finish().unwrap()).unwrap();
+        // A server streams colliders as a client does.
+        let mut activation = Activation::new(PartitionRole::Server);
+        activation
+            .register_payload_kind(Box::new(StaticCollidersKind::new(grid())))
+            .unwrap();
+        Rig {
+            streamer: CellStreamer::new(manifest, StreamConfig::default()),
+            io,
+            activation,
+            world,
+            tick: 0,
+        }
+    }
+
+    fn step(&mut self) {
+        self.tick += 1;
+        self.io.set_tick(self.tick);
+        let mut activator = self.activation.with_world(&mut self.world);
+        self.streamer
+            .update(self.tick, &mut self.io, &mut activator);
+    }
+
+    fn run(&mut self, ticks: u32) {
+        (0..ticks).for_each(|_| self.step());
+    }
+
+    fn want(&mut self, c: CellId, wanted: bool) {
+        assert!(self.streamer.set_wanted(c, wanted, None));
+    }
+
+    /// Steps until `c` is in `state`. The jobs take what time they take.
+    fn until(&mut self, c: CellId, state: CellState) {
+        for _ in 0..2_000 {
+            if self.streamer.state(c) == state {
+                return;
+            }
+            self.step();
+            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!(
+            "{c} is {:?}, not {state:?}: {:?}",
+            self.streamer.state(c),
+            self.streamer.failure(c)
+        );
+    }
+
+    fn physics(&self) -> &PhysicsWorld {
+        self.world.resource::<PhysicsWorld>().unwrap()
+    }
+
+    fn batches(&self) -> usize {
+        self.physics().static_batches()
+    }
+
+    /// What a ray straight down `x` metres east of `c`'s middle hits.
+    fn hit(&self, c: CellId, x: f32) -> Option<RayHit> {
+        let from = centre(c).offset(Vec3::new(x, 50.0, 0.0));
+        let down = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 100.0);
+        self.physics()
+            .query()
+            .raycast(&down, &QueryFilter::default())
+    }
+
+    fn tag(&self, c: CellId, x: f32) -> Option<u32> {
+        self.hit(c, x).map(|hit| {
+            assert!((hit.distance - 48.0).abs() < 1.0e-3, "{hit:?}");
+            hit.user_tag
+        })
+    }
+}
+
+/// Keeps a pool's only worker busy until told to go on.
+fn hold(jobs: &JobSystem) -> Sender<()> {
+    let (go, wait) = channel::<()>();
+    let (started, up) = channel::<()>();
+    let desc = JobDesc {
+        name: "test.hold",
+        priority: TaskPriority::High,
+        tag: euc_memory::MemTag::Untagged,
+    };
+    let _ = jobs.spawn(desc, move || {
+        started.send(()).unwrap();
+        let _ = wait.recv();
+    });
+    up.recv().unwrap();
+    go
+}
+
+#[test]
+fn a_block_of_cells_puts_its_colliders_in_and_takes_them_out() {
+    let cells: Vec<CellId> = (0..9).map(|i| cell(i % 3, i / 3)).collect();
+    let objects: Vec<_> = (0..18)
+        .map(|i| cube(i + 1, cells[i as usize / 2], (i % 2) as f32 * 20.0, None))
+        .collect();
+    let ends = [0, 2].map(|workers| {
+        let mut rig = Rig::new(&objects, &[], workers);
+        let empty = rig.physics().state_hash();
+        for (n, c) in cells.iter().enumerate() {
+            let tags = (2 * n as u32 + 1, 2 * n as u32 + 2);
+            assert_eq!(rig.tag(*c, 0.0), None);
+            rig.want(*c, true);
+            rig.until(*c, CellState::Activating);
+            assert_eq!(rig.tag(*c, 0.0), None, "not before the cell is active");
+            rig.until(*c, CellState::Active);
+            assert_eq!(
+                (rig.tag(*c, 0.0), rig.tag(*c, 20.0)),
+                (Some(tags.0), Some(tags.1))
+            );
+            assert_eq!(rig.batches(), n + 1);
+            let streamed = rig.world.resource::<StreamedColliders>().unwrap();
+            assert_eq!(streamed.batches(*c).len(), 1);
+            assert!(streamed.memory_bytes() > 0);
+        }
+        let full = rig.physics().state_hash();
+        for (n, c) in cells.iter().enumerate() {
+            rig.want(*c, false);
+            rig.until(*c, CellState::Unloaded);
+            assert_eq!(rig.tag(*c, 0.0), None);
+            assert_eq!(rig.batches(), cells.len() - n - 1);
+        }
+        let streamed = rig.world.resource::<StreamedColliders>().unwrap();
+        assert_eq!((streamed.cells().count(), streamed.refused()), (0, 0));
+        assert_eq!(streamed.memory_bytes(), 0);
+        assert_eq!(rig.physics().state_hash(), empty);
+        full
+    });
+    assert_eq!(ends[0], ends[1], "the same world with jobs and without");
+}
+
+#[test]
+fn nothing_of_the_cell_is_there_before_its_colliders() {
+    let c = cell(0, 0);
+    let mut rig = Rig::new(&[cube(1, c, 0.0, None)], &[c], 1);
+    let entity = EntityGuid(c.to_bits());
+    let jobs = rig.world.resource::<SimJobs>().unwrap().0.clone();
+    let go = hold(&jobs);
+    rig.want(c, true);
+    rig.until(c, CellState::Activating);
+    // The tick thread neither waits for the job nor does its work.
+    rig.run(50);
+    assert_eq!(rig.streamer.state(c), CellState::Activating);
+    assert_eq!((rig.batches(), rig.world.guid_entity(entity)), (0, None));
+    go.send(()).unwrap();
+    rig.until(c, CellState::Active);
+    assert_eq!(rig.batches(), 1);
+    assert!(rig.world.guid_entity(entity).is_some());
+}
+
+#[test]
+fn a_cell_given_up_while_it_prepares_inserts_nothing() {
+    let c = cell(0, 0);
+    let mut rig = Rig::new(&[cube(1, c, 0.0, None)], &[], 1);
+    let jobs = rig.world.resource::<SimJobs>().unwrap().0.clone();
+    let go = hold(&jobs);
+    rig.want(c, true);
+    rig.until(c, CellState::Activating);
+    rig.run(3);
+    rig.want(c, false);
+    rig.until(c, CellState::Unloaded);
+    go.send(()).unwrap();
+    rig.run(20);
+    assert_eq!(rig.batches(), 0);
+    assert!(
+        rig.world.resource::<StreamedColliders>().is_none(),
+        "never activated"
+    );
+    // It loads as usual the next time.
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(rig.tag(c, 0.0), Some(1));
+}
+
+#[test]
+fn a_layers_colliders_come_and_go_with_the_layer() {
+    let c = cell(0, 0);
+    // Both layers hold the same cube 40 m out: the same colliders twice.
+    let mut twin = cube(9, c, 40.0, Some(MISSION));
+    twin.user_tag = 3;
+    let objects = [cube(1, c, 0.0, None), cube(3, c, 40.0, Some(NIGHT)), twin];
+    let mut rig = Rig::new(&objects, &[], 2);
+    let at = |rig: &Rig| (rig.tag(c, 0.0), rig.tag(c, 40.0), rig.batches());
+    let settle = |rig: &mut Rig| {
+        for _ in 0..60 {
+            rig.step();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(at(&rig), (Some(1), None, 1));
+    rig.streamer.set_layer_loaded(NIGHT, true);
+    settle(&mut rig);
+    assert_eq!(at(&rig), (Some(1), Some(3), 2));
+    // Physics takes identical colliders once. They stay when the layer that brought them goes.
+    rig.streamer.set_layer_loaded(MISSION, true);
+    settle(&mut rig);
+    assert_eq!(at(&rig), (Some(1), Some(3), 2));
+    rig.streamer.set_layer_loaded(NIGHT, false);
+    settle(&mut rig);
+    assert_eq!(at(&rig), (Some(1), Some(3), 2));
+    rig.streamer.set_layer_loaded(MISSION, false);
+    settle(&mut rig);
+    assert_eq!(at(&rig), (Some(1), None, 1));
+    // A cell that loads with a layer on has it, and takes it along when it goes.
+    rig.want(c, false);
+    rig.until(c, CellState::Unloaded);
+    rig.streamer.set_layer_loaded(NIGHT, true);
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(at(&rig), (Some(1), Some(3), 2));
+    rig.want(c, false);
+    rig.until(c, CellState::Unloaded);
+    assert_eq!(at(&rig), (None, None, 0));
+}
+
+#[test]
+fn a_cell_larger_than_a_region_is_split_by_region() {
+    // A 4,096 m cell over four regions of 2,048 m, with a collider in each and one 1 m past the
+    // middle, and a cooked mesh whose vertices are far from its own origin.
+    let c = CellId::from_world(wp(150_000.0, 0.0, 150_000.0), 5, &grid());
+    let quad = [
+        [900.0, 1.0, 0.0],
+        [902.0, 1.0, 0.0],
+        [902.0, 1.0, 2.0],
+        [900.0, 1.0, 2.0],
+    ];
+    let cooked = cook_trimesh(
+        &MeshInput {
+            positions: &quad,
+            triangles: &[[0, 2, 1], [0, 3, 2]],
+            materials: None,
+        },
+        &CookBudgets::default(),
+    )
+    .unwrap();
+    let mut objects: Vec<_> = [-1.0f32, 1.0]
+        .iter()
+        .flat_map(|x| [-1.0f32, 1.0].map(|z| (*x, z)))
+        .enumerate()
+        .map(|(i, (x, z))| {
+            let mut object = cube(i as u64 + 1, c, 1_000.0 * x, None);
+            object.position.0.z += f64::from(1_000.0 * z);
+            object
+        })
+        .collect();
+    objects.push(cube(5, c, 1.0, None));
+    let mut mesh = cube(6, c, -400.0, None);
+    mesh.shape = ColliderShape::Cooked(&cooked.bytes);
+    objects.push(mesh);
+    let mut rig = Rig::new(&objects, &[], 2);
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(rig.batches(), 4);
+    let mut regions: Vec<RegionId> = Vec::new();
+    for object in &objects[..4] {
+        let from = object.position.offset(Vec3::new(0.0, 49.0, 0.0));
+        let ray = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 100.0);
+        let physics = rig.physics();
+        let hit = physics.query().raycast(&ray, &QueryFilter::default());
+        assert_eq!(hit.map(|h| h.user_tag), Some(object.user_tag));
+        regions.push(physics.region_grid().unwrap().region_of(object.position));
+    }
+    regions.dedup();
+    assert_eq!(regions.len(), 4);
+    assert_eq!(rig.tag(c, 1.5), Some(5));
+    // The mesh's triangles are 900 m east of its object, in the next region.
+    let ray = Ray::new(
+        centre(c).offset(Vec3::new(501.0, 50.0, 1.0)),
+        Vec3::new(0.0, -1.0, 0.0),
+        100.0,
+    );
+    let hit = rig.physics().query().raycast(&ray, &QueryFilter::default());
+    assert_eq!(hit.map(|h| h.user_tag), Some(6));
+    rig.want(c, false);
+    rig.until(c, CellState::Unloaded);
+    assert_eq!(rig.batches(), 0);
+}
+
+#[test]
+fn a_bad_payload_fails_its_cell_and_leaves_nothing() {
+    for workers in [0, 1] {
+        let (a, b) = (cell(0, 0), cell(1, 0));
+        let objects = [cube(1, a, 0.0, None), cube(2, b, 0.0, None)];
+        let mut rig = Rig::new(&objects, &[], workers);
+        let build = build_static_colliders(&grid(), WORLD, &objects).unwrap();
+        let of = |c| build.payload(c, None).unwrap();
+        // One cell's bytes in place of another's, then bytes that are not a batch.
+        let junk = vec![7; of(a).bytes.len()];
+        for (bytes, why) in [(of(b).bytes.clone(), "another cell"), (junk, "")] {
+            rig.io.insert(of(a).asset, 0, bytes);
+            rig.want(a, true);
+            for _ in 0..200 {
+                rig.step();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                if rig.streamer.failure(a).is_some() {
+                    break;
+                }
+            }
+            let failure = rig.streamer.failure(a).expect("it failed").to_string();
+            assert!(
+                failure.contains(STATIC_COLLIDERS_KIND) && failure.contains(why),
+                "{failure}"
+            );
+            rig.want(a, false);
+            rig.run(5);
+            assert_eq!(
+                (rig.streamer.state(a), rig.batches()),
+                (CellState::Unloaded, 0)
+            );
+        }
+        // The other cell never noticed.
+        rig.want(b, true);
+        rig.until(b, CellState::Active);
+        assert_eq!(rig.tag(b, 0.0), Some(2));
+    }
+}
+
+#[test]
+fn every_leaf_cell_lies_in_one_region() {
+    let regions = grid_for(&grid(), 2_048.0).unwrap();
+    let inside = |c: CellId| {
+        let b = c.bounds(&grid());
+        let (lo, hi) = regions.bounds(regions.region_of(b.center()));
+        b.min.0.x >= lo.0.x && b.max.0.x <= hi.0.x && b.min.0.z >= lo.0.z && b.max.0.z <= hi.0.z
+    };
+    let last = grid().cells_per_side(0) - 1;
+    for i in (0..=last).step_by(7).chain([last]) {
+        assert!(inside(CellId::new(0, i, last - i, 0).unwrap()), "{i}");
+    }
+    // Not a whole number of cells, less than one, not a number, and more than physics takes.
+    for size in [2_000.0, 64.0, 0.0, f64::NAN] {
+        assert!(matches!(
+            grid_for(&grid(), size),
+            Err(WorldPhysicsError::RegionNotWholeCells { .. })
+        ));
+    }
+    assert!(matches!(
+        grid_for(&grid(), 8_192.0),
+        Err(WorldPhysicsError::Physics(_))
+    ));
+    assert_eq!(grid_for(&grid(), 128.0 * 63.0).unwrap().size_m, 8_064.0);
+}

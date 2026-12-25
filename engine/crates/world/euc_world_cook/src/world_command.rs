@@ -47,6 +47,14 @@
 //! them while it is off. With `--out` it writes the payloads and the world manifest, which
 //! lists them beside the proxies.
 //!
+//! An object whose mesh's source has a `collision` importer setting also collides (PHYS-06c):
+//! the command writes each cell's and data layer's `static_colliders` payload
+//! ([`crate::build_static_colliders`]) from the colliders the same cook made, with the object's
+//! scale baked in. `collides: false` leaves an object out, and `physics_material`,
+//! `collision_layer` and `user_tag` (0 when left out) are what physics is told of it. The
+//! colliders of an object in an interior are its host cell's: they are there whenever the host
+//! is, not only while the interior is.
+//!
 //! A material is a content path, or `path#material/Name` for a material inside a scene (an
 //! OBJ's or a glTF's). With [`HlodSettings::atlas_px`] above 0 the command bakes each proxy's
 //! material atlas (WPART-16) from the same cook's cooked materials and textures, and writes it
@@ -69,9 +77,10 @@ use euc_world::{
 use serde::Deserialize;
 
 use crate::{
-    build_interior_static_meshes, build_static_meshes, rebuild_reasons, HlodCookRecord, HlodCooker,
-    HlodMaterialBytes, HlodRebuild, HlodSettings, HlodSource, InteriorDesc, InteriorStaticMesh,
-    ManifestBuilder, PortalDesc, StaticMeshError, StaticMeshObject,
+    build_interior_static_meshes, build_static_colliders, build_static_meshes, rebuild_reasons,
+    scale_cooked_shape, ColliderShape, HlodCookRecord, HlodCooker, HlodMaterialBytes, HlodRebuild,
+    HlodSettings, HlodSource, InteriorDesc, InteriorStaticMesh, ManifestBuilder, PortalDesc,
+    StaticColliderObject, StaticMeshError, StaticMeshObject,
 };
 
 /// Where a world's last HLOD cook record is kept, under the project.
@@ -232,6 +241,22 @@ struct ObjectFile {
     /// The renderer's instance flags for its static mesh.
     #[serde(default)]
     flags: u32,
+    /// Whether its mesh's cooked collider, if it has one, is in the world.
+    #[serde(default = "yes")]
+    collides: bool,
+    /// The physics material's id.
+    #[serde(default)]
+    physics_material: u16,
+    /// 0 to 63.
+    #[serde(default)]
+    collision_layer: u8,
+    /// What a physics query's hit on it reports as its user tag.
+    #[serde(default)]
+    user_tag: u32,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// An optional field written without `Some`, as `cell` was before it became optional.
@@ -272,6 +297,10 @@ pub struct WorldHlodReport {
     pub interiors: usize,
     pub portals: usize,
     pub interior_static_meshes: usize,
+    /// The `static_colliders` payloads written, one per cell and layer with colliders, and the
+    /// colliders in them, interiors' included (PHYS-06c).
+    pub collider_payloads: usize,
+    pub static_colliders: usize,
     /// Where the world manifest went, with `--out`.
     pub manifest: Option<PathBuf>,
 }
@@ -295,6 +324,12 @@ impl WorldHlodReport {
             out.push(format!(
                 "{} interiors, {} portals, {} interior static meshes",
                 self.interiors, self.portals, self.interior_static_meshes
+            ));
+        }
+        if self.collider_payloads > 0 {
+            out.push(format!(
+                "{} static collider payloads of {} colliders",
+                self.collider_payloads, self.static_colliders
             ));
         }
         for rebuild in &self.rebuilt {
@@ -378,6 +413,9 @@ pub fn cook_world_hlod(
     let mut sources = Vec::with_capacity(file.objects.len());
     let mut statics = Vec::with_capacity(file.objects.len());
     let mut interior_statics = Vec::new();
+    // Each collider's object, its bytes with the object's scale in them, and its cell.
+    let mut scaled: BTreeMap<ScaledCollider, Vec<u8>> = BTreeMap::new();
+    let mut colliding: Vec<(&ObjectFile, CellId, ScaledCollider)> = Vec::new();
     for (object, &(cell, interior)) in file.objects.iter().zip(&places) {
         let guid = object.guid;
         let layer = object.layer.map(DataLayerId);
@@ -423,6 +461,18 @@ pub fn cook_world_hlod(
             }
         };
         meshes.insert(mesh.id, mesh.bytes.clone());
+        if object.collides
+            && let Some(collider) = collider_of(&report.sources, &object.mesh, mesh)
+        {
+            let (x, y, z) = object.scale;
+            let key = (collider.id, [x, y, z].map(f32::to_bits));
+            if let std::collections::btree_map::Entry::Vacant(slot) = scaled.entry(key) {
+                let bytes = scale_cooked_shape(&collider.bytes, Vec3::new(x, y, z))
+                    .map_err(|e| format!("object {guid}: its collider {e}"))?;
+                slot.insert(bytes);
+            }
+            colliding.push((object, cell, key));
+        }
         let asset = |path: &str| {
             if let Some((source, sub)) = path.split_once('#') {
                 // A material inside a scene: the cook's artifact at that sub path.
@@ -499,6 +549,24 @@ pub fn cook_world_hlod(
         }
     }
     let statics = build_static_meshes(&grid, world, &statics).map_err(|e| e.to_string())?;
+    let colliders: Vec<StaticColliderObject<'_>> = colliding
+        .iter()
+        .map(|(object, cell, key)| {
+            let (x, y, z, w) = object.rotation;
+            StaticColliderObject {
+                guid: object.guid,
+                cell: *cell,
+                layer: object.layer.map(DataLayerId),
+                shape: ColliderShape::Cooked(&scaled[key]),
+                position: world_pos(object.position),
+                rotation: Quat { x, y, z, w },
+                material: object.physics_material,
+                collision_layer: object.collision_layer,
+                user_tag: object.user_tag,
+            }
+        })
+        .collect();
+    let colliders = build_static_colliders(&grid, world, &colliders).map_err(|e| e.to_string())?;
     let interior_statics =
         build_interior_static_meshes(&grid, world, &interiors, &interior_statics)
             .map_err(|e| e.to_string())?;
@@ -525,6 +593,7 @@ pub fn cook_world_hlod(
         }
         cook.build.add_to_manifest(&mut builder);
         statics.add_to_manifest(&mut builder);
+        colliders.add_to_manifest(&mut builder);
         for interior in &interiors {
             builder.add_interior(*interior);
         }
@@ -565,6 +634,10 @@ pub fn cook_world_hlod(
         for (asset, bytes) in cells.chain(rooms.map(|p| (p.asset, &p.bytes))) {
             write(&out.join(format!("{:032x}.static_meshes", asset.0)), bytes)?;
         }
+        for payload in &colliders.payloads {
+            let name = format!("{:032x}.static_colliders", payload.asset.0);
+            write(&out.join(name), &payload.bytes)?;
+        }
         let path = out.join(format!("{:032x}.manifest", world.0));
         write(&path, &bytes)?;
         manifest = Some(path);
@@ -603,8 +676,35 @@ pub fn cook_world_hlod(
             .len(),
         portals: portals.iter().map(|p| p.id).collect::<BTreeSet<_>>().len(),
         interior_static_meshes: interior_statics.payloads.iter().map(|p| p.meshes).sum(),
+        collider_payloads: colliders.payloads.len(),
+        static_colliders: colliders.payloads.iter().map(|p| p.colliders).sum(),
         manifest,
     })
+}
+
+/// A cooked collider and the bits of the scale an object gives it.
+type ScaledCollider = (AssetId, [u32; 3]);
+
+/// The collider the project's cook made for `mesh`, a mesh of the source at `path`: beside it at
+/// `collider/<name>` when the source's `collision` setting asks for one.
+fn collider_of<'a>(
+    sources: &'a [euc_asset_pipeline::SourceCook],
+    path: &str,
+    mesh: &euc_asset_pipeline::Artifact,
+) -> Option<&'a euc_asset_pipeline::Artifact> {
+    let name = mesh.sub_path.as_deref()?.strip_prefix("mesh/")?;
+    sources
+        .iter()
+        .filter(|source| source.path == path)
+        .flat_map(|source| &source.artifacts)
+        .find(|artifact| {
+            artifact.type_id == types::COLLIDER
+                && artifact
+                    .sub_path
+                    .as_deref()
+                    .and_then(|sub| sub.strip_prefix("collider/"))
+                    == Some(name)
+        })
 }
 
 /// The cell `object` goes in, and its interior when it is in one: the cell is then the
