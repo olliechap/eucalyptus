@@ -48,8 +48,8 @@ fn time(count: usize, mut body: impl FnMut()) -> Vec<f64> {
         .collect()
 }
 
+/// For a bench that holds [`exclusive`].
 fn step(bench: &str, fidelity: Fidelity) {
-    let _alone = exclusive();
     let mut drive = car();
     drive.fidelity(fidelity);
     drive.step(driven(120));
@@ -64,12 +64,14 @@ fn step(bench: &str, fidelity: Fidelity) {
 #[test]
 #[ignore = "a benchmark"]
 fn bench_car_full() {
+    let _alone = exclusive();
     step("euc_vehicles::bench_car_full", Fidelity::Full);
 }
 
 #[test]
 #[ignore = "a benchmark"]
 fn bench_car_reduced() {
+    let _alone = exclusive();
     step("euc_vehicles::bench_car_reduced", Fidelity::Reduced);
 }
 
