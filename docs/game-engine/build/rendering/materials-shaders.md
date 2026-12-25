@@ -1295,3 +1295,47 @@ allow-list.
 1. A failed compile keeps the last good pipeline; no panic, no black frame.
 2. Permutation budgets fail the cook; nobody raises a budget without a person's review.
 3. Errors name the graph node and pin, or the include and line.
+
+### MAT-25 Leaves: two sides lit alike, and light through
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | MAT-05 | review |
+
+**Goal.** From a game's feedback list, entry 4. A two-sided leaf card turned its normal over for its back, so one bush was half bright and half dark, and no leaf glowed with the sun behind it.
+
+**Built (review).**
+- `Material::keep_normal`: a two-sided surface keeps its front normal on the back, so both sides are lit
+  the same.
+- `Material::light_through` (0 to 1): how much of the light on one side shows on the other, in the
+  surface's own colour.
+- Both can be set for one use of a material on `MaterialInstance`.
+- `euc_materials::leaf_shading_model()` is the registered lighting model behind `light_through`. The client
+  registers it; a renderer set up by hand calls `LightingFeature`'s registration itself.
+- `ShadingModelDesc::lit_from_behind` keeps such a surface out of its own shadow.
+
+**Limits.** Area lights, the sky and bounced light treat a leaf as opaque. The Foliage domain is as it
+was: it bends its normals already.
+
+**Changed for everyone.** The material header's last word is now the lighting model, `mat_keeps_normal`
+reads a new flag, the view's block holds the lens shift (REND-66), and UI materials follow rounded clips
+(UI-46), so every material's shader text differs from before by those lines.
+`STANDARD_HASHES_BEFORE_VT` was set again for that reason alone.
+
+**Tests.** `a_leaf_can_be_lit_alike_from_both_sides_or_let_light_through` in `euc_materials`'
+`tests/shadow.rs`.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).
+
+### MAT-26 Leaves under lamps with area, the sky and bounced light
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | MAT-25 | todo |
+
+**Scope.** Outline; expand before starting. The light a leaf lets through from area lights, the sky and bounced
+light.
+
+**Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).

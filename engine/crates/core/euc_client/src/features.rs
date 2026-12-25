@@ -17,14 +17,14 @@ use euc_env_render::{EnvironmentFeature, EnvironmentHandle};
 use euc_lighting::{GiMethod, LightingDebug, LightingFeature, LightingHandle};
 #[cfg(feature = "world")]
 use euc_materials::{
-    standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
-    SharedRuntime,
+    leaf_shading_model, standard_material, MaterialDomain, MaterialFeature, MaterialRuntime,
+    MaterialSettings, SharedRuntime,
 };
 #[cfg(feature = "world")]
 use euc_post::{PostFeature, PostHandle};
-#[cfg(feature = "world")]
-use euc_renderer::ShadingModelDesc;
 use euc_renderer::{Canvas2d, Canvas2dFeature, PipelineKind, Renderer};
+#[cfg(feature = "world")]
+use euc_renderer::{CardFeature, Cards, ShadingModelDesc};
 use euc_ui::{UiFeature, UiFrameHandle};
 #[cfg(feature = "world")]
 use euc_vfx::{Vfx, VfxFeature};
@@ -51,12 +51,13 @@ pub fn shading_models() -> Vec<ShadingModelDesc> {
 /// The names of the features [`Features::add`] adds on the `deferred` pipeline, in the order
 /// it adds them.
 #[cfg(feature = "world")]
-pub const FEATURES: [&str; 7] = [
+pub const FEATURES: [&str; 8] = [
     CharacterFeature::NAME,
     MaterialFeature::NAME,
     LightingFeature::NAME,
     EnvironmentFeature::NAME,
     VfxFeature::NAME,
+    CardFeature::NAME,
     PostFeature::NAME,
     UiFeature::NAME,
 ];
@@ -67,12 +68,13 @@ pub const FEATURES_2D: [&str; 2] = [Canvas2dFeature::NAME, UiFeature::NAME];
 /// The names of the features [`Features::add`] adds on the `deferred` pipeline with the canvas
 /// over the world, in the order it adds them.
 #[cfg(feature = "world")]
-pub const FEATURES_WORLD_2D: [&str; 8] = [
+pub const FEATURES_WORLD_2D: [&str; 9] = [
     CharacterFeature::NAME,
     MaterialFeature::NAME,
     LightingFeature::NAME,
     EnvironmentFeature::NAME,
     VfxFeature::NAME,
+    CardFeature::NAME,
     PostFeature::NAME,
     Canvas2dFeature::NAME,
     UiFeature::NAME,
@@ -98,6 +100,9 @@ pub struct WorldFeatures {
     pub environment: EnvironmentHandle,
     /// Particles (`euc_vfx`).
     pub vfx: Vfx,
+    /// A frame's list of small textured cards, for effects the game moves itself
+    /// (`euc_renderer::cards`, REND-64).
+    pub cards: Cards,
     /// Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen
     /// (`euc_post`).
     pub post: PostHandle,
@@ -241,7 +246,7 @@ impl WorldFeatures {
                 .add_material(standard_material(domain))
                 .map_err(|e| e.to_string())?;
         }
-        for model in shading_models() {
+        for model in shading_models().into_iter().chain([leaf_shading_model()]) {
             materials
                 .register_shading_model(model)
                 .map_err(|e| e.to_string())?;
@@ -268,6 +273,9 @@ impl WorldFeatures {
         // time of the call, which here is none: it grows on a slot's first use and is kept.
         vfx.reserve_instances(VFX_SPAWNS_PER_FRAME_LIMIT);
         renderer.add_feature(Box::new(vfx_feature)).map_err(err)?;
+        let card_feature = CardFeature::new();
+        let cards = card_feature.cards();
+        renderer.add_feature(Box::new(card_feature)).map_err(err)?;
         // Auto exposure, TAA, bloom and the AgX tonemap, from the lit image to the screen.
         let post_feature = PostFeature::new();
         let post = post_feature.handle();
@@ -279,6 +287,7 @@ impl WorldFeatures {
             lighting,
             environment,
             vfx,
+            cards,
             post,
         })
     }

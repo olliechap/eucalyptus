@@ -80,6 +80,10 @@ pub struct View {
     /// by it, so geometry lands `jitter` pixels away from where it would; motion vectors stay
     /// free of it. A feature sets it each frame through [`crate::RenderFeature::jitter`].
     pub jitter: [f32; 2],
+    /// Moves the picture by these fractions of the screen, right and down, without turning the
+    /// camera (REND-66): what it looks at lands off the middle and straight lines stay straight.
+    /// Held to half a screen either way.
+    pub lens_shift: [f32; 2],
     pub target: ViewTarget,
     /// How the view fades the instances that opted in with [`crate::FLAG_NEAR_FADE`] and
     /// [`crate::FLAG_SIGHT_FADE`]. The default fades nothing.
@@ -112,6 +116,7 @@ impl View {
             alloc_width: width.max(1),
             alloc_height: height.max(1),
             jitter: [0.0; 2],
+            lens_shift: [0.0; 2],
             target: ViewTarget::Offscreen,
             fade: ViewFade::default(),
         }
@@ -137,6 +142,7 @@ impl View {
             alloc_width: size.max(1),
             alloc_height: size.max(1),
             jitter: [0.0; 2],
+            lens_shift: [0.0; 2],
             target: ViewTarget::Offscreen,
             fade: ViewFade::default(),
         }
@@ -157,6 +163,24 @@ impl View {
     pub fn with_fade(mut self, fade: ViewFade) -> Self {
         self.fade = fade;
         self
+    }
+
+    pub fn with_lens_shift(mut self, shift: [f32; 2]) -> Self {
+        self.lens_shift = shift;
+        self
+    }
+
+    /// [`Self::lens_shift`] as it moves normalised device coordinates (+y up).
+    pub fn lens_ndc(&self) -> [f32; 2] {
+        let clean = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-0.5, 0.5)
+            } else {
+                0.0
+            }
+        };
+        let [x, y] = self.lens_shift.map(clean);
+        [2.0 * x, -2.0 * y]
     }
 
     pub fn with_target(mut self, target: ViewTarget) -> Self {
@@ -199,12 +223,20 @@ impl View {
 
     /// Clip from view space.
     pub fn projection_matrix(&self) -> Mat4 {
+        let [x, y] = self.lens_ndc();
         match self.projection {
             Projection::Perspective { fov_y, near, far } => {
-                crate::math::perspective_reverse_z(fov_y, self.aspect(), near, far)
+                let mut m = crate::math::perspective_reverse_z(fov_y, self.aspect(), near, far);
+                // clip.w is -z.
+                m.cols[2].x -= x;
+                m.cols[2].y -= y;
+                m
             }
             Projection::Orthographic { height, near, far } => {
-                crate::math::orthographic_reverse_z(height, self.aspect(), near, far)
+                let mut m = crate::math::orthographic_reverse_z(height, self.aspect(), near, far);
+                m.cols[3].x += x;
+                m.cols[3].y += y;
+                m
             }
         }
     }
@@ -273,7 +305,8 @@ pub struct ViewUniforms {
     pub params: [f32; 4],
     /// `(jitter x, jitter y, pixels per metre at 1 m, 0)`.
     pub jitter: [f32; 4],
-    /// `(debug view, view id, view kind, 0)`.
+    /// `(debug view, view id, view kind, lens shift)`: [`View::lens_ndc`] as two 16-bit snorms,
+    /// `view_lens()` in WGSL.
     pub info: [u32; 4],
     /// Frustum planes from [`Mat4::frustum_planes`].
     pub planes: [[f32; 4]; 6],
@@ -339,7 +372,14 @@ impl ViewUniforms {
                 view.pixels_per_metre(1.0),
                 0.0,
             ],
-            info: [debug_view, view.id.0, kind, 0],
+            info: [
+                debug_view,
+                view.id.0,
+                kind,
+                view.lens_ndc().iter().rev().fold(0, |word, v| {
+                    word << 16 | u32::from((v * 32767.0).round() as i16 as u16)
+                }),
+            ],
             planes: view_proj.frustum_planes(),
             output: {
                 let [rx, ry] = view.render_ratio();
@@ -515,6 +555,28 @@ mod tests {
             "{}",
             px(&moved) - px(&base)
         );
+    }
+
+    #[test]
+    fn lens_shift_moves_the_picture_and_the_culling_with_it() {
+        let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 1.0, 200, 100)
+            .with_lens_shift([0.25, 0.1]);
+        let ahead = Vec3::new(0.0, 0.0, -7.0);
+        let c = view.view_proj(WorldPos::ORIGIN).clip_point(ahead);
+        // A quarter of the screen right of the middle and a tenth below it.
+        assert!((c[0] / c[3] - 0.5).abs() < 1e-6 && (c[1] / c[3] + 0.2).abs() < 1e-6);
+        // What the picture shows on its left is culled no more, and on its right sooner.
+        let tan = 0.5f32.tan() * 2.0;
+        let inside = |x: f32| {
+            view.view_proj(WorldPos::ORIGIN)
+                .frustum_planes()
+                .iter()
+                .all(|p| p[0] * x * tan - p[2] + p[3] >= 0.0)
+        };
+        assert!(inside(-1.49) && !inside(-1.51) && inside(0.49) && !inside(0.51));
+        let word = ViewUniforms::new(&view, WorldPos::ORIGIN, None, 0, 0.0, 0).info[3];
+        let half = |w: u32| f32::from(w as u16 as i16) / 32767.0;
+        assert!((half(word) - 0.5).abs() < 1e-4 && (half(word >> 16) + 0.2).abs() < 1e-4);
     }
 
     #[test]

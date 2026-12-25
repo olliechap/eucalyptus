@@ -69,6 +69,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 
 | Need | Use |
 |---|---|
+| UI gradients, polygons, round clips, pictures drawn small | `euc_ui::DrawList::gradient`, `polygon`, `push_clip`; `ImageStore::add_mipped` (guide: [UI](guide/ui.md#draw-shapes-of-your-own)) |
 | Fading what is close to a 3D camera, or between it and the player | `euc_renderer::ViewFade` on the `Camera` or `View`, with `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE` on what may fade (guide: [Camera](guide/camera.md#3d-fade-what-gets-in-the-way)) |
 | A 3D cylinder, cone, tube, ball or rounded box made in code, and many still ones drawn at once | `euc_renderer::MeshData::cylinder`, `cone`, `tube`, `rounded_box`; `MeshJoiner` (guide: [Shapes from code](guide/shapes.md)) |
 | A low-resolution pixel canvas scaled to the window | `euc_client::ClientDesc::two_d()` and the renderer's `Canvas2d` |
@@ -146,6 +147,10 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 
 | Need | Use |
 |---|---|
+| Hundreds of sparks, coins, numbers or tracers from one sheet | `euc_renderer::Cards` through `WorldFeatures::cards` (guide: [Shapes from code](guide/shapes.md#many-small-pictures-cards)) |
+| A mesh whose vertices change every frame | `GpuScene::update_mesh` (guide: [Shapes from code](guide/shapes.md#bend-a-shape-every-frame)) |
+| Leaves lit the same from both sides, or glowing with the sun behind | `Material::keep_normal`, `Material::light_through` (guide: [3D lighting](guide/lighting-3d.md#leaves-and-other-thin-things)) |
+| A character beside a menu without a turned view | `Camera::with_shift` |
 | A character that walks, sprints, crouches, slides, jumps, vaults and climbs | `euc_gameplay::spawn_player` and `MovementParams`, steered by a `ControllerInput` each tick (guide: [3D characters](guide/characters-3d.md)) |
 | Bound keys and sticks turned into what the character does | `euc_gameplay::intent_from_actions` with `IntentBindings` |
 | Mouse look that reaches the screen in one frame | `euc_input::LookLatch` in `client.input.runtime.look`; `add_turn` for stick look |
@@ -170,6 +175,8 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 
 | Need | Use |
 |---|---|
+| Sound made while the game plays, or a decoder of your own | `AudioEngine::load_live_sound`, `load_sound_source` (guide: [Audio](guide/audio.md)) |
+| Checking what a run sounds like | `--hear FILE.wav@SECONDS` |
 | Chip-tune music built in code | `euc_audio_chip::ChipSong` and `load_song` (looping media) |
 | Sound effects made on the chip at start, no files | `ChipSynth::render_frames` (a closure writes the registers each frame) and `euc_audio_chip::load_effect` |
 | Play media louder or quieter, panned left or right, at another pitch | `AudioEngine::play_media_with` with `PlayOptions` |
@@ -184,6 +191,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 
 | Need | Use |
 |---|---|
+| The letters and pictures of the player's own pad | `euc_input::InputGlyphs`, `GlyphSet::make`, `Input::pad_make()` |
 | Actions bound to keys and pads, contexts with priorities | `euc_input` actions and `ContextDef` (RON) |
 | Fire once on press | `Trigger::Pressed` |
 | Repeat while held: a menu cursor, auto-fire | `Trigger::Repeat { delay_secs, interval_secs }` (a key-repeat delay), `Trigger::Pulse` (one interval from the press) |
@@ -213,6 +221,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 
 | Need | Use |
 |---|---|
+| Achievements, cloud files, leaderboards and the overlay, on Steam or without it | `euc_platform::PlatformServices`, with `LocalStore` or `steam::SteamStore` (guide: [Stores](guide/stores.md)) |
 | The player's save, config, cache or screenshot folder on each OS | `euc_platform::known_dir(app, KnownDir::Saves)` (and `Config`, `Cache`, `Screenshots`, `Logs`) |
 | Writing a save safely against a crash mid-write | `euc_platform::write_atomic` |
 | Loading it, starting fresh if it is missing or broken, keeping the broken file | `euc_platform::load_or_quarantine` (a file that does not parse becomes `<name>.bad`) |

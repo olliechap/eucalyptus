@@ -14,6 +14,7 @@ pub mod bind_cache;
 pub mod canvas;
 pub mod captures;
 pub mod card_capture;
+pub mod cards;
 pub mod deferred;
 pub mod feature;
 pub mod forward_light;
@@ -62,6 +63,7 @@ pub use captures::{
     capture_roughness, CaptureBlock, CaptureLists, GpuCapture, CAPTURE_FLAG_FROXEL_LISTS,
     CAPTURE_FLAG_ROUGHNESS_CORRECTION, FORWARD_CAPTURES, FORWARD_CAPTURE_CUBES, MAX_VIEW_CAPTURES,
 };
+pub use cards::{Card, CardAtlas, CardAtlasId, CardFacing, CardFeature, Cards, MAX_CARD_ATLASES};
 pub use deferred::{
     any_winding, bin_cull, bin_front_face, bin_is_mirrored, bin_is_skinned, bin_is_two_sided,
     bin_of, decode_model_word, draw_stride, either_side, gbuffer_uses, model_word, BinPipelines,

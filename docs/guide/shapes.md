@@ -48,6 +48,38 @@ for part in map { part.despawn(scene); }
 - **Many copies of one mesh** are already one draw as instances. Joining pays when the meshes differ.
 - `MeshData::append` joins two meshes by hand, as for one prop made of several shapes.
 
+## Bend a shape every frame
+
+For a tongue, a whip or a stretching arm, spawn the mesh once and write new vertices over it:
+`scene.update_mesh(&device, mesh, &data)?`, with the same number of vertices and indices. Its instances stay
+where they are. Movement inside the mesh has no motion vector yet (REND-67), so a very fast one can smear.
+`Quat::from_basis(x, y, z)` turns three axes into the rotation of a piece.
+
+## Many small pictures: cards
+
+Sparks, smoke, numbers, coins and tracers are cards: flat pictures from one sheet, each with its own place,
+size, turn, cell and colour. Hand over the whole list each frame and it is drawn in one go:
+
+```rust
+// Once: a sheet of 8 by 8 pictures.
+let cards = client.features.world()?.cards.clone();
+let sheet = cards.add_atlas(CardAtlas::new(512, 512, rgba, 8, 8))?;
+// Every frame:
+let mut list = Vec::new();
+for s in &sparks {
+    let mut card = Card::new(s.position, [0.2, 0.2]);
+    card.cell = 12;
+    card.color = [4.0, 2.0, 0.5, s.fade];   // above 1 glows
+    card.additive = true;
+    list.push(card);
+}
+cards.set(sheet, &list);
+```
+
+`CardFacing` chooses how a card turns: to the camera, upright, along a direction as a tracer does, or fixed.
+`depth_test: false` draws through walls. Cards of all sheets sort together, and cast no shadow. For
+thousands of particles that move by themselves, use `euc_vfx`.
+
 ## Collision
 
 These are pictures only. Give the simulation its own simple shapes (boxes, capsules) from the same

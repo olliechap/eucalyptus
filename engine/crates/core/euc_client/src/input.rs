@@ -5,7 +5,8 @@ use euc_input::{
     PlayerSlot, TouchButtonId, TouchLayout, TouchView,
 };
 use euc_platform::{
-    now_ns, GamepadBackend, PointerKind, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY,
+    now_ns, GamepadBackend, PadMake, PointerKind, RawInput, RawInputDesc, RawInputEvent,
+    MOUSE_RAW_KEY,
 };
 use euc_reflect::settings::SettingValue;
 use euc_ui::{ui_actions, UiFrameInput, UiInputBridge};
@@ -247,6 +248,12 @@ impl Input {
             .map_or(DeviceFamily::KeyboardMouse, DeviceFamily::of_kind)
     }
 
+    /// The make of the pad the player used last, for its button names and pictures:
+    /// `PadMake::Generic` on keyboard and mouse, and for a pad that does not say.
+    pub fn pad_make(&self) -> PadMake {
+        self.runtime.devices.last_make(PLAYER)
+    }
+
     /// The label of an action's control for the device family in use, such as `Space` or `A`:
     /// the control the player reaches it with under a stick swap or a one-handed layout
     /// (INPUT-21), such as `LeftShoulder + DPadUp`.
@@ -257,7 +264,12 @@ impl Input {
             .iter()
             .find(|c| c.family() == family)
             .or_else(|| controls.first())
-            .map(|c| self.runtime.map.reached_by(PLAYER, c).label())
+            .map(|c| {
+                self.runtime
+                    .map
+                    .reached_by(PLAYER, c)
+                    .label_for(self.pad_make())
+            })
             .unwrap_or_default()
     }
 }

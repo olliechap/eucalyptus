@@ -39,6 +39,11 @@ accessibility = ["window", "dep:accesskit", "dep:accesskit_winit"]
 # in a browser. The hook itself (`speech`) needs no feature.
 speech = ["dep:windows", "dep:objc2", "dep:objc2-app-kit", "dep:objc2-avf-audio", "dep:objc2-foundation"]
 
+# Steam while the game runs (PLAT-46): `steam::SteamStore`, over the library the game ships beside
+# its executable. Nothing of Valve's is in this repository. Off by default, and
+# `xtask check-server` refuses it in a shared or server crate.
+steam = []
+
 [dependencies]
 # The screen-reader tree's wire types (UI-12, `accessibility`). MIT OR Apache-2.0.
 accesskit = { workspace = true, optional = true }
@@ -105,8 +110,8 @@ objc2-foundation = { workspace = true, optional = true, features = ["NSString"] 
 [dev-dependencies]
 euc_verify_harness = { workspace = true }
 # The unit tests reach `force_recv_buffer` (TRAN-27), and tests/crash.rs the crash handler's
-# test gate (PLAT-02).
-euc_platform = { path = ".", default-features = false, features = ["test-net", "test-crash-gate"] }
+# test gate (PLAT-02), and tests/steam.rs Steam over a fake library (PLAT-46).
+euc_platform = { path = ".", default-features = false, features = ["test-net", "test-crash-gate", "steam"] }
 # The AccessKit conversion tests feed updates into AccessKit's own tree, which rejects a
 # malformed one (UI-12).
 accesskit_consumer = { workspace = true }

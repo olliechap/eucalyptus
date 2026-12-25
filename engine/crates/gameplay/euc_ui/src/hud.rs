@@ -11,6 +11,7 @@ use std::any::Any;
 use std::collections::VecDeque;
 
 use euc_input::{Control, DeviceFamily};
+use euc_platform::PadMake;
 use euc_reflect::settings::SettingValue;
 
 use crate::draw::DrawCmd;
@@ -45,11 +46,21 @@ fn set_text(slot: &mut TextSource, value: TextSource) -> bool {
 /// binding, such as `E` or `South` ([`euc_input::glyph_label`]); [`euc_input::InputGlyphs`] adds
 /// the device's glyph image where a game supplies one.
 pub fn control_label(controls: &[Control], family: DeviceFamily) -> TextSource {
+    control_label_for(controls, family, PadMake::Generic)
+}
+
+/// [`control_label`] in the letters of the player's pad ([`euc_input::DeviceManager::last_make`]):
+/// `A`, `Cross` or `B` for the south button.
+pub fn control_label_for(controls: &[Control], family: DeviceFamily, make: PadMake) -> TextSource {
     let control = controls
         .iter()
         .find(|c| c.family() == family)
         .or_else(|| controls.first());
-    TextSource::Raw(control.map(euc_input::glyph_label).unwrap_or_default())
+    TextSource::Raw(
+        control
+            .map(|c| euc_input::glyph_label_for(c, make))
+            .unwrap_or_default(),
+    )
 }
 
 /// An interaction prompt: the bound control in a key cap, then the action's name.

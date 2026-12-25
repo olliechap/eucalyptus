@@ -375,6 +375,48 @@ impl Quat {
         }
     }
 
+    /// The rotation whose local X, Y and Z axes are `x`, `y` and `z`: the inverse of rotating
+    /// [`Vec3::X`], [`Vec3::Y`] and [`Vec3::Z`]. The axes must be unit, square to each other and
+    /// right-handed (`z = x × y`); a set that is not gives some rotation near them, and a
+    /// mirrored one has no rotation that fits. It uses square roots only, so it gives the same
+    /// bits on every platform.
+    pub fn from_basis(x: Vec3, y: Vec3, z: Vec3) -> Self {
+        let trace = x.x + y.y + z.z;
+        let (qx, qy, qz, qw);
+        if trace > 0.0 {
+            let s = (trace + 1.0).sqrt() * 2.0;
+            qw = 0.25 * s;
+            qx = (y.z - z.y) / s;
+            qy = (z.x - x.z) / s;
+            qz = (x.y - y.x) / s;
+        } else if x.x > y.y && x.x > z.z {
+            let s = (1.0 + x.x - y.y - z.z).sqrt() * 2.0;
+            qw = (y.z - z.y) / s;
+            qx = 0.25 * s;
+            qy = (y.x + x.y) / s;
+            qz = (z.x + x.z) / s;
+        } else if y.y > z.z {
+            let s = (1.0 + y.y - x.x - z.z).sqrt() * 2.0;
+            qw = (z.x - x.z) / s;
+            qx = (y.x + x.y) / s;
+            qy = 0.25 * s;
+            qz = (z.y + y.z) / s;
+        } else {
+            let s = (1.0 + z.z - x.x - y.y).sqrt() * 2.0;
+            qw = (x.y - y.x) / s;
+            qx = (z.x + x.z) / s;
+            qy = (z.y + y.z) / s;
+            qz = 0.25 * s;
+        }
+        let n = (qx * qx + qy * qy + qz * qz + qw * qw).sqrt().max(1e-12);
+        Self {
+            x: qx / n,
+            y: qy / n,
+            z: qz / n,
+            w: qw / n,
+        }
+    }
+
     pub fn rotate(self, v: Vec3) -> Vec3 {
         let qv = Vec3::new(self.x, self.y, self.z);
         let t = qv.cross(v) * 2.0;

@@ -3846,6 +3846,7 @@ impl RenderFeature for EnvironmentFeature {
                 start_m: 0.0,
                 density: 0.0,
                 sky_fade_deg: 90.0,
+                max_opacity: 1.0,
             },
             |d| d.cleaned(),
         );
@@ -3877,7 +3878,7 @@ impl RenderFeature for EnvironmentFeature {
             0.0,
             settings.fog_far_m,
             debug_view.code(),
-            0.0,
+            haze.max_depth(),
             0.0,
             g.zenith[0],
             g.zenith[1],

@@ -723,3 +723,89 @@ fn the_renderer_reports_paper_white_on_a_float_output_only() {
     })
     .unwrap();
 }
+
+/// UI-46's shapes: gradients, polygons, rounded clips (one inside another) and an image drawn
+/// far under its own size from its smaller copies.
+#[test]
+fn gradients_polygons_rounded_clips_and_mips_match_the_canvas() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut images = ImageStore::new();
+    let rgba: Vec<u8> = (0..64 * 64u32)
+        .flat_map(|i| {
+            let (x, y) = (i % 64, i / 64);
+            // One-pixel stripes: grey when averaged, one colour or the other when not.
+            [
+                if (x + y) % 2 == 0 { 255 } else { 0 },
+                (y * 4) as u8,
+                80,
+                255,
+            ]
+        })
+        .collect();
+    let stripes = images.add_mipped(64, 64, rgba).unwrap();
+    let (red, blue) = (
+        Color::rgba8(220, 40, 30, 255),
+        Color::rgba8(20, 60, 230, 160),
+    );
+    let mut list = DrawList::new();
+    list.gradient(Rect::new(4.0, 4.0, 40.0, 24.0), red, blue, (0.0, 1.0));
+    list.push(DrawCmd::Gradient {
+        rect: Rect::new(48.5, 4.25, 36.0, 24.0),
+        radius: 8.0,
+        from: blue,
+        to: red,
+        direction: (1.0, 1.0),
+    });
+    list.polygon(&[(92.0, 6.0), (122.5, 14.0), (98.0, 30.0)], red);
+    // An arrow head, which is not convex.
+    list.polygon(
+        &[(6.0, 36.0), (30.0, 46.0), (6.0, 56.0), (13.0, 46.0)],
+        Color::rgba8(255, 255, 255, 200),
+    );
+    list.push_clip(Rect::new(40.0, 34.0, 44.0, 30.0), 12.0);
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(30.0, 30.0, 80.0, 50.0),
+        color: blue,
+    });
+    list.push_clip(Rect::new(60.0, 40.0, 50.0, 40.0), 9.0);
+    list.push(DrawCmd::Rect {
+        rect: Rect::new(30.0, 30.0, 80.0, 50.0),
+        color: red,
+    });
+    list.pop_clip();
+    list.pop_clip();
+    let image = |rect| DrawCmd::Image {
+        rect,
+        image: stripes,
+        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+        tint: Color::WHITE,
+    };
+    list.push(image(Rect::new(92.0, 36.0, 10.0, 10.0)));
+    list.push(image(Rect::new(4.0, 66.0, 25.0, 25.0)));
+
+    let text = text_tree("Ag");
+    let mut canvas = Canvas::new(W, H, Color::BLACK);
+    canvas.draw(&list, text.text().atlas(), &images);
+    let frame = UiFrameHandle::new();
+    frame.submit_parts(&list, text.text().atlas(), &images);
+    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let out = target(&device, Format::Rgba8Unorm);
+    gpu.render_frame(&frame, out, Some(Color::BLACK)).unwrap();
+    let pixels = device.read_texture_rgba8(out).unwrap();
+    let (worst, over) = compare(&pixels, &canvas, 3);
+    assert_eq!(over, 0, "worst {worst}");
+
+    // The clip's corner is cut, its middle is not, and the inner clip is cut by both.
+    assert_eq!(pixel(&pixels, 41, 35), [0, 0, 0, 255]);
+    assert!(pixel(&pixels, 50, 50)[2] > 100);
+    assert!(pixel(&pixels, 72, 52)[0] > 200);
+    assert_eq!(pixel(&pixels, 82, 62), [0, 0, 0, 255]);
+    // Inside the arrow head's notch there is nothing.
+    assert_eq!(pixel(&pixels, 8, 46), [0, 0, 0, 255]);
+    // The stripes shrank to their average, not to one or the other. Half the light of 255 is 188.
+    let r = pixel(&pixels, 97, 41)[0];
+    assert!((180..=196).contains(&r), "{r}");
+    assert!(device.take_validation_errors().is_empty());
+}

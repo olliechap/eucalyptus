@@ -73,6 +73,8 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Built (a bus's speed, KERN-52, review).** `AudioEngine::set_bus_speed(bus, speed)` (0.0625 to 4, or 0 to hold them silent where they are) plays every voice on a bus, and on the buses under it, slower and lower or faster and higher, multiplied down the tree; a virtual voice keeps the same slowed time. The game client sets it on the buses a game lists in `SlowsWithGame::sound_buses`.
 
+**Built (sound a game makes itself, AUD-27, review).** `AudioEngine::load_live_sound` takes samples as the game makes them, and `load_sound_source` plays a `SoundSource`, which is where a decoder for another format goes. The cook still reads WAV only (AUD-28).
+
 ## Purpose and scope
 
 `euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an

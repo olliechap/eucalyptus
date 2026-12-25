@@ -3930,3 +3930,50 @@ included.
 **Done when.** `cargo run -p xtask -- ci`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 9: built in #1096. wgpu 31.0.1; the base ci covers the gate on llvmpipe, the CTS and the web storage targets. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+
+### RHI-49 A swapchain that stores what it is given
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-48 | review |
+
+**Goal.** From a game's feedback list, entry 13. See-through UI colours looked other than they do in a paint program, because the display's format mixes them in linear light.
+
+**Built (review).** `SwapchainDesc::plain` asks for a format without the sRGB conversion, on every
+backend that has one, so what a shader writes is what the screen gets. The client uses it for KERN-56.
+
+**Tests.** KERN-56's.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-50 Rank adapters by the graphics API asked for
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-34 | review |
+
+**Goal.** From a game's feedback list, entry 20. A game could not say which graphics API to start on.
+
+**Built (review).** `Instance::adapters_for_surface(surface, prefer)` lists every adapter that can draw to a
+window, best first: those of the API asked for, then the rest, each hardware before software. The setting
+is `rhi.api` (Automatic, Vulkan, Direct3D 12, Metal, OpenGL). It picks the API `wgpu` draws through.
+`rhi.backend` still waits for RHI-12g: it picks between the engine's own backends.
+
+**Tests.** `an_api_asked_for_goes_first_and_the_rest_stay_to_fall_back_on` in `euc_rhi`.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-51 The newer Direct3D 12 shader compiler
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | RHI-50 | todo |
+
+**Scope.** Outline, from engine feedback; expand before starting. `wgpu` 31 is left at its default: it uses
+Microsoft's newer compiler when `dxcompiler.dll` is found, beside the game's executable first, and `D3DCompile`
+otherwise. It is looked up by its bare name, so a copy elsewhere on a player's PATH is used too. So a game can ship that file today with no engine change. `wgpu` calls `D3DCompile` old, slow and
+unmaintained. Still to find out on a real Windows computer: what the newer one saves at first launch and in a
+frame, and that every engine shader compiles with it. Then decide, by a ruling, whether the packager puts
+version 1.8.2502 or later in every Windows package, with its licence notice.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).

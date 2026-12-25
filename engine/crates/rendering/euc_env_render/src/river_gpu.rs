@@ -174,6 +174,7 @@ fn fs_river(in: RiverVertex, @builtin(front_facing) front: bool) -> WaterOut {
     medium.absorption = absorption.rgb;
     medium.roughness = absorption.w;
     medium.scattering = mix(still.bodies[body].scattering.rgb, into.rgb, mouth.y);
+    medium.underside = still.bodies[body].scattering.w;
     medium.shore_m = 0.02;
     medium.sky_share = mix(still.bodies[body].place.w, into.w, mouth.y);
     medium.sky_from = still.counts.x;

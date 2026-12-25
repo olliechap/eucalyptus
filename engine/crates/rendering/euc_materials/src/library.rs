@@ -32,6 +32,8 @@ pub struct ResolvedInstance {
     /// Every static switch of the material, with the chain's values over the defaults.
     pub switches: BTreeMap<String, bool>,
     pub two_sided: bool,
+    pub keep_normal: bool,
+    pub light_through: f32,
     /// Every parameter of the material, with the chain's overrides over the defaults.
     pub values: ParameterBlock,
     /// Overrides that did not apply when resolving leniently.
@@ -71,6 +73,8 @@ pub fn resolve_chain<'a>(
         .collect();
     let mut values = ParameterBlock::defaults(&graph.parameters);
     let mut two_sided = material.two_sided;
+    let mut keep_normal = material.keep_normal;
+    let mut light_through = material.light_through;
     let mut warnings = Vec::new();
     for link in chain.iter().rev() {
         for (name, on) in &link.static_switches {
@@ -90,11 +94,15 @@ pub fn resolve_chain<'a>(
         if let Some(on) = link.two_sided {
             two_sided = on;
         }
+        keep_normal = link.keep_normal.unwrap_or(keep_normal);
+        light_through = link.light_through.unwrap_or(light_through);
     }
     Ok(ResolvedInstance {
         material: material.name.clone(),
         switches,
         two_sided,
+        keep_normal,
+        light_through,
         values,
         warnings,
     })

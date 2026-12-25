@@ -16,6 +16,8 @@ pub struct Audio {
     pub device: Option<String>,
     /// A gesture came since the last frame's end.
     gesture: bool,
+    /// What this run records of its mix ([`crate::ClientDesc::hear`]), until it is saved.
+    pub(crate) hear: Option<Hearing>,
 }
 
 impl Audio {
@@ -38,6 +40,7 @@ impl Audio {
                     engine,
                     device,
                     gesture: false,
+                    hear: None,
                 })
             }
             Err(e) => {
@@ -53,6 +56,7 @@ impl Audio {
             engine: AudioEngine::new(config).map_err(|e| e.to_string())?,
             device: None,
             gesture: false,
+            hear: None,
         })
     }
 
@@ -139,7 +143,56 @@ impl Audio {
         }
         if self.device.is_none() || self.engine.output_waiting() {
             let frames = (dt * self.engine.config().sample_rate as f32) as usize;
-            let _ = self.engine.mix(frames);
+            let mixed = self.engine.mix(frames);
+            if let Some(hear) = &mut self.hear {
+                hear.samples.extend_from_slice(&mixed);
+            }
+        }
+    }
+
+    /// Saves the recording once it is as long as was asked for.
+    pub(crate) fn save_heard(&mut self) -> Result<(), String> {
+        let channels = self.engine.channels();
+        let rate = self.engine.config().sample_rate;
+        let Some(hear) = &mut self.hear else {
+            return Ok(());
+        };
+        let want = (f64::from(hear.shot.seconds) * f64::from(rate)).round() as usize * channels;
+        if hear.samples.len() < want {
+            return Ok(());
+        }
+        hear.samples.truncate(want);
+        let wav = euc_audio::encode_wav16(&hear.samples, channels, rate);
+        let path = &hear.shot.path;
+        let saved = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(path, wav))
+            .map_err(|e| format!("--hear {}: {e}", path.display()));
+        self.hear = None;
+        saved
+    }
+}
+
+/// A recording of the first seconds a run plays (`--hear PATH@SECONDS`, KERN-57).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HearShot {
+    /// The WAV file it is saved to: 16-bit, at the engine's rate and channels.
+    pub path: std::path::PathBuf,
+    pub seconds: f32,
+}
+
+/// A [`HearShot`] being recorded.
+pub(crate) struct Hearing {
+    pub shot: HearShot,
+    samples: Vec<f32>,
+}
+
+impl Hearing {
+    pub fn new(shot: HearShot) -> Self {
+        Self {
+            shot,
+            samples: Vec::new(),
         }
     }
 }

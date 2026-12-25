@@ -552,6 +552,7 @@ fn mirrored(rig: &mut Rig, view: &View, sky: f32) -> [[f32; 3]; 2] {
     let look = WaterLook { sky, ..mirror() };
     rig.env.set_water_look(LAKE, Some(look));
     rig.env.set_ocean_look(OceanLook {
+        underside: 0.0,
         absorption_per_m: look.absorption_per_m,
         scattering_per_m: look.scattering_per_m,
         roughness: look.roughness,
@@ -1056,6 +1057,7 @@ fn a_box_on_the_far_bank_is_mirrored_in_its_place() {
             start_m: 0.0,
             density,
             sky_fade_deg: 90.0,
+            max_opacity: 1.0,
         }),
         ..FogSettings::default()
     });
@@ -1959,4 +1961,42 @@ fn lake_far_shore_golden() {
     let frame = rig.settle(&view);
     let image = tonemap(&view, &frame.hdr, 0.18 / 18.0);
     against_golden(rig.r.device(), "lake_far_shore", &image);
+}
+
+/// From under water, past the angle where the surface mirrors, it shows the water's own colour
+/// instead of black: `WaterLook::underside`.
+#[test]
+fn the_underside_of_water_has_its_own_colour() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.even_sky([3_000.0, 4_000.0, 6_000.0]);
+    let sun = Vec3::new(-0.3, -0.8, 0.5).normalize_or_zero();
+    rig.lighting
+        .set_light(1, LightDesc::directional(sun, 80_000.0));
+    // Looking a little up, well outside the window the sky shows through.
+    let view = camera(at(5.0, -2.0, 5.0), at(5.0, -1.0, 2.0));
+    let i = centre(&view);
+    assert!((0.1..0.6).contains(&pixel_dir(&view, i).y));
+    let mut seen = |underside: f32| {
+        let look = WaterLook {
+            underside,
+            ..still(WaterLook::lake())
+        };
+        rig.env.set_water_look(LAKE, Some(look));
+        rig.env.draw_water(&wide_lake(0.0), TICK, 0.0);
+        rig.settle(&view).hdr[i]
+    };
+    let [none, some, twice] = [0.0, 0.1, 0.2].map(&mut seen);
+    println!("underside 0: {none:?}, 0.1: {some:?}, 0.2: {twice:?}");
+    for c in 0..3 {
+        assert!(some[c] > none[c] + 50.0, "channel {c}");
+        let (one, two) = (some[c] - none[c], twice[c] - none[c]);
+        assert!(
+            (two / one - 2.0).abs() < 0.05,
+            "channel {c} is in proportion"
+        );
+    }
+    // The lake's scattering is greener than it is red.
+    assert!(some[1] - none[1] > some[0] - none[0]);
 }

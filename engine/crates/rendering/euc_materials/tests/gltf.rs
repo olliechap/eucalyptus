@@ -35,6 +35,7 @@ fn from_ir(asset: &str, ir: &MaterialIr) -> PbrMaterialData {
             AlphaMode::Blend => PbrAlphaMode::Blend,
         },
         double_sided: ir.double_sided,
+        ..PbrMaterialData::default()
     }
 }
 

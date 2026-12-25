@@ -76,6 +76,7 @@ pub fn skin_shading_model() -> ShadingModelDesc {
         name: "skin".into(),
         uses_metallic_slot: true,
         param_bits: SKIN_PARAM_BITS,
+        lit_from_behind: false,
         extra_gbuffer_bytes: 0,
         wgsl: SKIN_WGSL.into(),
         direct_entry: "skin_direct".into(),

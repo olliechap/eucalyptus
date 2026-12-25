@@ -841,3 +841,18 @@ below 40 there or the steps reach "resolution". A run later that day held 41.9 w
 matters only on a phone whose browser gives GPU times; measure one first.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-23 More than one pad button for an action
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | SET-06 | review |
+
+**Goal.** From a game's feedback list, entry 17. The Controls page showed one pad button for an action, so a second default could be neither seen nor changed.
+
+**Built (review).** `PlayerSettingsDesc::with_gamepad_slots(n)`, 1 to 4, and 1 unless asked. Each slot is
+rebound and saved on its own.
+
+**Tests.** `a_second_pad_button_has_a_slot_of_its_own` in `euc_settings`' `tests/controls.rs`.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md).

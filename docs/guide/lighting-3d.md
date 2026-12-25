@@ -47,6 +47,7 @@ world.post.update(|stack| stack.bloom.intensity = 0.05);
 | Need | Use |
 |---|---|
 | The sky's colours | `AnalyticSky::gradient`. It also colours the fog |
+| Fog that never hides what is far | `DistanceFog::max_opacity`: 0.8 leaves a fifth of a tower's colour, however far |
 | How bright the sky is drawn, or how much it lights the scene, on its own | `AnalyticSky::brightness`, `ambient` |
 | A sky worked out from the air, for a day that passes | `EnvironmentHandle::set_atmosphere`, with `set_sky_inputs`; `euc_weather` keeps the clock |
 | Clouds | `EnvironmentHandle::set_clouds` |
@@ -89,6 +90,17 @@ These are the player's settings, and the quality presets set them. The rows are 
 | The first frame of a screenshot is too bright or dark | `Client::shot`, which lets exposure settle first |
 | Shadows stop a little way off | `r.shadow.distance_m` |
 | You cannot tell which part is wrong | `client.features.light_debug(mode)`, which draws one part of the lighting |
+
+## Leaves and other thin things
+
+A leaf card is one flat surface seen from both sides. By default its back takes the light of its own side, so a
+bush comes out half bright and half dark. Two material values change that:
+
+- `Material::keep_normal: true` lights both sides alike.
+- `Material::light_through: 0.5` lets half of the light on one side show on the other, so leaves glow with the
+  sun behind them. Area lights, the sky and bounced light still treat a leaf as solid (MAT-26).
+
+Both can differ for one use of a material, on `MaterialInstance`.
 
 ## Not built yet
 

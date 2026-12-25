@@ -63,6 +63,11 @@ icon-only buttons, meters and meaningful images carry a screen-reader name (guid
 "Make menus readable by screen readers"), and give each screen a name, which menu narration says
 as it opens ("Read menus aloud").
 
+If the game began with `TextSource::Raw`, `xtask -- loc-lift` moves that text to the tables. Check sound with
+`--hear FILE.wav@SECONDS`, and load scenes in tests with `Content::require_scene`, which fails on a missing
+file. Achievements, cloud files and scores go through `PlatformServices` (guide page `stores.md`), never a store's
+library of your own.
+
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
 too, not with a script of your own. For a release add `--package <dir>` and, when the game has a

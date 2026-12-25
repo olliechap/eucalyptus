@@ -101,7 +101,7 @@ mod widgets;
 
 // The tree, signals, layout, styling and text are `euc_ui_core`'s; these names keep the
 // `crate::` paths the rest of the crate uses.
-use euc_ui_core::{draw, geom, loc, raster, reactive, style, text, tree};
+use euc_ui_core::{draw, geom, loc, raster, reactive, shape, style, text, tree};
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{UiSurface, UI_SCREENS};
@@ -130,8 +130,8 @@ pub use gpu::{
     INSTANCE_BYTES,
 };
 pub use hud::{
-    control_label, Compass, CompassMark, Fade, Meter, Prompt, RingMeter, Subtitle,
-    SubtitleSettings, Toast, ToastFeed,
+    control_label, control_label_for, Compass, CompassMark, Fade, Meter, Prompt, RingMeter,
+    Subtitle, SubtitleSettings, Toast, ToastFeed,
 };
 pub use keyed::KeyedRows;
 pub use loc::{

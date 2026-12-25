@@ -1,5 +1,5 @@
 //! The Controls page's binding rows: each action the game lists, with its two keyboard slots and
-//! its gamepad slot, rebound through input's listen mode.
+//! its gamepad slots (one, unless the game asks for more), rebound through input's listen mode.
 //!
 //! A rebind listens with [`ActionMap::listen_slot`] and is polled each frame. A captured control
 //! is saved in the profile at once. A control another action already uses stops as a conflict,
@@ -11,6 +11,7 @@ use euc_input::{
     ActionId, ActionMap, ConflictChoice, Control, DeviceFamily, PlayerSlot, RebindStatus,
     RebindTicket,
 };
+use euc_platform::PadMake;
 use euc_ui::{LocArg, LocKey, TextSource};
 
 use crate::{PlayerSettings, SettingsError};
@@ -19,8 +20,11 @@ use crate::{PlayerSettings, SettingsError};
 pub const BINDINGS_LOCK_KEY: &str = "input.bindings";
 /// Keyboard and mouse slots per action on the Controls page.
 pub const KEYBOARD_SLOTS: u8 = 2;
-/// Gamepad slots per action on the Controls page.
+/// Gamepad slots per action on the Controls page, unless the game asks for more
+/// ([`crate::PlayerSettingsDesc::with_gamepad_slots`]).
 pub const GAMEPAD_SLOTS: u8 = 1;
+/// The most gamepad slots a game can ask for.
+pub const MAX_GAMEPAD_SLOTS: u8 = 4;
 
 /// One slot of one action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,14 +83,14 @@ pub(crate) struct Rebinding {
     conflict: Option<Control>,
 }
 
-fn families() -> impl Iterator<Item = (DeviceFamily, u8)> {
+fn families(gamepad_slots: u8) -> impl Iterator<Item = (DeviceFamily, u8)> {
     (0..KEYBOARD_SLOTS)
         .map(|s| (DeviceFamily::KeyboardMouse, s))
-        .chain((0..GAMEPAD_SLOTS).map(|s| (DeviceFamily::Gamepad, s)))
+        .chain((0..gamepad_slots).map(|s| (DeviceFamily::Gamepad, s)))
 }
 
-fn control_text(control: &Control) -> TextSource {
-    euc_ui::control_label(std::slice::from_ref(control), control.family())
+fn control_text(control: &Control, make: PadMake) -> TextSource {
+    euc_ui::control_label_for(std::slice::from_ref(control), control.family(), make)
 }
 
 fn input_error(at: BindingSlot, map: &ActionMap, e: impl std::fmt::Display) -> SettingsError {
@@ -120,7 +124,7 @@ impl PlayerSettings {
                     .rebinding
                     .as_ref()
                     .filter(|r| r.player == player && r.at.action == action);
-                let cells = families()
+                let cells = families(self.gamepad_slots)
                     .map(|(family, slot)| {
                         let at = BindingSlot {
                             action,
@@ -131,7 +135,7 @@ impl PlayerSettings {
                         let listening = pending.is_some_and(|r| r.at == at);
                         let text = match (&control, listening) {
                             (_, true) => TextSource::key("settings.bind.listening"),
-                            (Some(c), false) => control_text(c),
+                            (Some(c), false) => control_text(c, self.pad_make),
                             (None, false) => TextSource::key("settings.bind.none"),
                         };
                         BindingCell {
@@ -145,7 +149,7 @@ impl PlayerSettings {
                 let conflict = pending.and_then(|r| r.conflict.as_ref());
                 let note = match (conflict, lock) {
                     (Some(control), _) => {
-                        let name = control_text(control);
+                        let name = control_text(control, self.pad_make);
                         let name = match name {
                             TextSource::Raw(text) => text,
                             TextSource::Loc(..) => String::new(),

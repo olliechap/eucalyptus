@@ -885,3 +885,21 @@ motion, so its looks turn the other way from when it was made.
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.
 2. Malformed input is an error, never a panic.
 3. Servers build without device code.
+
+### INPUT-25 Button letters and pictures by the pad's make
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | INPUT-08, PLAT-45 | review |
+
+**Goal.** From a game's feedback list, entry 15. A prompt could say South, not A, Cross or B, because nothing told a game who made the pad.
+
+**Built (review).** `DeviceManager::last_make(player)` and `InputGlyphs::make(player)` give the make of the
+pad a player used last, and going from one make to another is a change like going from keys to a pad.
+`glyph_label_for(control, make)` gives the letter the pad carries. A `GlyphSet` may name a `make`; a set
+that names none serves every other pad. `InputGlyphs::set_make` is for a "button pictures" option. The
+settings screen's Controls page follows the pad. `Input::pad_make()` is the client's short way.
+
+**Tests.** `a_pads_make_chooses_its_letters_and_pictures` in `euc_input`'s `tests/glyphs.rs`.
+
+**Spec.** [input.md](../../modules/gameplay/input.md).

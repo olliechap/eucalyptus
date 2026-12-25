@@ -16,19 +16,20 @@ use euc_rhi::{
     ShaderStages, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
-/// Bytes of one UI instance: seven `vec4<f32>` (the quad, its uv rect, the region inside the
-/// clip, the tint, a second colour, the kind and its parameters, the occluder).
-pub const UI_INSTANCE_BYTES: u64 = 112;
+/// Bytes of one UI instance: ten `vec4<f32>` (the quad, its uv rect, the region inside the
+/// clip, the tint, a second colour, the kind and its parameters, the occluder, two rounded clips
+/// and their radii).
+pub const UI_INSTANCE_BYTES: u64 = 160;
 
 /// A UI instance's kind (`params.x`) for a material quad. The UI's own shader never draws it.
 pub const UI_KIND_MATERIAL: f32 = 10.0;
 
-/// The UI's instance buffer: one instance a quad, seven `Float32x4` at locations 0 to 6.
+/// The UI's instance buffer: one instance a quad, ten `Float32x4` at locations 0 to 9.
 pub fn ui_instance_layout() -> VertexBufferLayout {
     VertexBufferLayout {
         stride: UI_INSTANCE_BYTES,
         step: VertexStepMode::Instance,
-        attributes: (0..7)
+        attributes: (0..10)
             .map(|i| VertexAttribute {
                 location: i,
                 format: VertexFormat::Float32x4,
@@ -135,16 +136,16 @@ mod tests {
         assert!(t.contains(&format!(
             "const UI_KIND_MATERIAL: f32 = {UI_KIND_MATERIAL:.1};"
         )));
-        // Seven vec4s at locations 0 to 6, as the layout says.
-        for location in 0..7 {
+        // Ten vec4s at locations 0 to 9, as the layout says.
+        for location in 0..10 {
             assert!(
                 t.contains(&format!("@location({location}) ")),
                 "location {location}"
             );
         }
         let layout = ui_instance_layout();
-        assert_eq!(layout.attributes.len(), 7);
-        assert_eq!(layout.stride, 7 * 16);
+        assert_eq!(layout.attributes.len(), 10);
+        assert_eq!(layout.stride, 10 * 16);
     }
 
     #[test]

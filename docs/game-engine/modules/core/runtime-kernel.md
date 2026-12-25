@@ -116,6 +116,10 @@
 
 **Built (slow motion and hit stop, KERN-52, review).** `TimeFlow` sits between real time and a `TickClock`: each frame it turns real seconds into game seconds, so slower time runs fewer whole ticks and the simulation stays deterministic. `set_speed` (0 to 4) eases to the speed the game stays at, `slow_motion(SlowMotion)` goes down, holds and comes back, and `freeze` stops the game for up to a second, with the other two waiting; the game time of an ease is its exact integral, the same at any frame rate. `App::step_frames` runs its clock through `App::time_flow` (`FrameTime::dt` stays real), and `PhaseContext::request_time` changes it from a phase callback. The game client owns one too: `Client::time_flow`, `game_dt()` for the world's clock and `ui_dt()` for the interface; `Client::time` runs on game time, and telemetry and texture streaming on real time. `Client::slows_with_game` picks whether the interface and which sound buses follow. `euc_netcode`'s client plugin holds its app's flow at real time. This is not clock sync's `nudge_time_scale` (5% at most), which still multiplies it.
 
+**Built (interface blending and `--hear`, KERN-56 and KERN-57, review).** `ClientDesc::ui_blend` mixes the interface's see-through colours in linear light or as paint programs do. `--hear FILE.wav@SECONDS` writes what a run sounds like.
+
+**Built (another adapter when the first fails, KERN-58, review).** A window's client tries the next adapter when one cannot start or is lost before it drew much, and `--backend` names the API to start on.
+
 ## Purpose and scope
 
 The kernel is the heartbeat of Eucalyptus. It owns every worker thread, turns all parallel work

@@ -90,6 +90,8 @@
 
 **Casters in lighting's maps (CHAR-21, done).** Characters cast into lighting's sun cascades and spot and point maps through geometry's `MapCasters` hook (WPART-31): `CharacterFeature::casters` returns it for `LightingFeature::with_casters`, and `euc_client` registers it. Each frame the feature publishes its casting draws (every part that is not translucent of a character with `cast_shadow` that geometry skinned this frame, with the character's posed sphere). Lighting calls the hook once a view; each draw is culled per map by that sphere and recorded in the map's depth pass. Opaque parts use `char.map_depth` and alpha-cut parts `char.map_depth_cut`, which drops the same pixels as `char.depth_cut`. Both are the renderer-shadow-view pipelines with the renderer's shadow raster bias, and they read the character's own visible list from `geo.skinned`. The hook names `geo.skinned` in `MapCasterDraws::reads`, so lighting's map passes run after `geo.skin`. A character that no view sees but that touches one of last frame's maps counts as seen, so it is skinned and casts a frame after it enters the map. With no hook, or a character that does not cast, the maps are bit-identical. The fade does not reach these shadows either. Tests: `tests/map_shadows.rs`.
 
+**Built (crowd bounds, CHAR-46, review).** `Crowds::add_mesh_with_bounds` takes the sphere the crowd's animation stays in.
+
 ## Purpose and scope
 
 Characters are the pixels players judge the engine by: skin, eyes, teeth, hair, cloth and a city

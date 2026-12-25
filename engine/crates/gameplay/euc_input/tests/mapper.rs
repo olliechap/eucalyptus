@@ -117,6 +117,7 @@ fn pad_added() -> DeviceEvent {
         rumble: true,
         motion: false,
         handheld: false,
+        make: euc_platform::PadMake::default(),
     })
 }
 
@@ -510,6 +511,7 @@ fn plugin_samples_each_frame_and_drives_rumble() {
         rumble: true,
         motion: false,
         handheld: false,
+        make: euc_platform::PadMake::default(),
     });
     let mut map = ActionMap::new(&actions());
     map.push_context(climb());

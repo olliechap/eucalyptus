@@ -1980,7 +1980,9 @@ impl UiTree {
         }
         let clip = shown.clip || node.widget.type_name() == "List";
         if clip {
-            out.push(DrawCmd::PushClip(place.rect(node.rect)));
+            // The children follow the box's rounded corners, as CSS clips them (UI-46).
+            let radius = shown.radius * self.desc.scale * place.scale;
+            out.push_clip(place.rect(node.rect), radius);
         }
         for &c in &node.children {
             self.emit(c, place, fade * shown.opacity, out);

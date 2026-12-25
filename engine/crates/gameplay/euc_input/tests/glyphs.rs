@@ -74,6 +74,7 @@ fn glyph_follows_last_device() {
         rumble: false,
         motion: false,
         handheld: false,
+        make: euc_platform::PadMake::default(),
     }));
     let mut glyphs = InputGlyphs::new();
     glyphs.set(GlyphSet::from_ron(PAD_ART).unwrap());
@@ -149,4 +150,73 @@ fn glyph_sets_need_a_licence_and_their_own_family() {
     let mixed = PAD_ART.replace("\"Pad:West\"", "\"Key:E\"");
     assert!(GlyphSet::from_ron(&mixed).is_err());
     assert!(GlyphSet::from_ron(&PAD_ART.replace("images", "imagery")).is_err());
+}
+
+/// INPUT-25: the letters and pictures are those of the pad's maker, and a pad of another make
+/// is a change even though the kind is the same.
+#[test]
+fn a_pads_make_chooses_its_letters_and_pictures() {
+    use euc_platform::PadMake;
+    let map = map();
+    let mut devices = DeviceManager::default();
+    let pads = [
+        (DeviceId::FIRST_PAD, "DualSense Wireless Controller"),
+        (DeviceId(DeviceId::FIRST_PAD.0 + 1), "Some pad"),
+    ];
+    for (id, name) in pads {
+        devices.handle(&DeviceEvent::Added(DeviceInfo {
+            id,
+            name: name.into(),
+            kind: DeviceKind::Gamepad,
+            virtual_device: false,
+            rumble: false,
+            motion: false,
+            handheld: false,
+            make: PadMake::from_name(name),
+        }));
+    }
+    let mut glyphs = InputGlyphs::new();
+    glyphs.set(GlyphSet::from_ron(PAD_ART).unwrap());
+    glyphs.set(
+        GlyphSet::from_ron(
+            r#"(name: "ps", family: Gamepad, make: "playstation", licence: "CC0-1.0",
+                images: {"Pad:West": "glyphs/ps/square.png"})"#,
+        )
+        .unwrap(),
+    );
+    let mut press = |id| {
+        let button = PadButton::South;
+        let pressed = true;
+        devices.note(&event(id, RawInputKind::PadButton { button, pressed }));
+        let told = glyphs.observe(&devices.drain_changes());
+        let shown = glyphs.glyphs(&map, P0, USE.id).remove(0);
+        (told, shown.label, shown.image.unwrap())
+    };
+    let ps = |told| (told, "Square".into(), "glyphs/ps/square.png".into());
+    assert_eq!(press(pads[0].0), ps(vec![P0]));
+    assert_eq!(press(pads[0].0), ps(vec![]));
+    assert_eq!(
+        press(pads[1].0),
+        (vec![P0], "West".into(), "glyphs/pad/west.png".into())
+    );
+
+    let south = Control::Gamepad(PadButton::South);
+    let labels = [
+        PadMake::Generic,
+        PadMake::Xbox,
+        PadMake::PlayStation,
+        PadMake::Nintendo,
+        PadMake::Steam,
+    ]
+    .map(|make| glyph_label_for(&south, make));
+    assert_eq!(labels, ["South", "A", "Cross", "B", "A"]);
+    // A set that draws a make is for pads.
+    assert!(GlyphSet::from_ron(
+        r#"(name: "k", family: KeyboardMouse, make: "xbox", licence: "CC0-1.0", images: {})"#
+    )
+    .is_err());
+    assert!(GlyphSet::from_ron(
+        r#"(name: "p", family: Gamepad, make: "atari", licence: "CC0-1.0", images: {})"#
+    )
+    .is_err());
 }

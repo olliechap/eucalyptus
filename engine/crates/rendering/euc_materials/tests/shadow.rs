@@ -11,8 +11,8 @@ use euc_lighting::{
 };
 use euc_materials::material::ALPHA_CUTOFF;
 use euc_materials::{
-    standard_material, MaterialDomain, MaterialFeature, MaterialRuntime, MaterialSettings,
-    ParameterValue, PbrAlphaMode, PbrMaterialData, SharedRuntime,
+    leaf_shading_model, standard_material, MaterialDomain, MaterialFeature, MaterialRuntime,
+    MaterialSettings, ParameterValue, PbrAlphaMode, PbrMaterialData, SharedRuntime,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
@@ -189,4 +189,89 @@ fn masked_surfaces_cast_cut_out_shadows() {
         kept_shadow < unshadowed * 0.5,
         "alpha 0.3 over cutoff 0.2 casts a shadow: {kept_shadow} of {unshadowed}"
     );
+}
+
+/// Lit luminance of one leaf 3 m up, seen from above and from below, with the sun above it.
+fn leaf_sides(keep_normal: bool, light_through: f32) -> Option<[f32; 2]> {
+    let mut s = Scene::new()?;
+    let material = {
+        let mut rt = s.runtime.lock().unwrap();
+        rt.register_shading_model(leaf_shading_model()).unwrap();
+        rt.add_material(standard_material(MaterialDomain::Masked))
+            .unwrap();
+        let data = PbrMaterialData {
+            name: "leaf".into(),
+            base_color: [0.3, 0.6, 0.2, 1.0],
+            metallic: 0.0,
+            alpha_mode: PbrAlphaMode::Mask(0.5),
+            double_sided: true,
+            keep_normal,
+            light_through,
+            ..PbrMaterialData::default()
+        };
+        rt.add_instance(s.r.scene_mut(), data.to_instance().unwrap())
+            .unwrap()
+    };
+    let card = MeshData {
+        positions: vec![
+            [-1.0, 0.0, -1.0],
+            [-1.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, -1.0],
+        ],
+        normals: vec![[0.0, 1.0, 0.0]; 4],
+        uvs: vec![[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        ..MeshData::default()
+    };
+    let device = s.r.device().clone();
+    let mesh = s.r.scene_mut().meshes_mut().upload(&device, &card).unwrap();
+    let geometry = s.r.scene_mut().meshes_mut().single(mesh).unwrap();
+    let mut desc = InstanceDesc::new(geometry, at(0.0, 3.0, 0.0));
+    desc.material = material;
+    s.r.scene_mut().spawn(desc).unwrap();
+    s.runtime.lock().unwrap().wait_idle(WAIT);
+    Some([5.0, 1.0].map(|eye| {
+        let view = View::perspective(ViewId(0), at(0.0, eye, 0.4), 0.5, SIZE, SIZE)
+            .looking_at(at(0.0, 3.0, 0.0));
+        for _ in 0..2 {
+            s.r.render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .expect("frame");
+        }
+        assert_eq!(s.lighting.shading_model_error(), None);
+        let hdr = s
+            .lighting
+            .read_capture(s.r.device(), view.id, LIT_HDR)
+            .expect("capture")
+            .to_f32()
+            .expect("float texels");
+        let c = hdr[(SIZE / 2 * SIZE + SIZE / 2) as usize];
+        luminance([c[0], c[1], c[2]])
+    }))
+}
+
+#[test]
+fn a_leaf_can_be_lit_alike_from_both_sides_or_let_light_through() {
+    let Some([top, under]) = leaf_sides(false, 0.0) else {
+        return;
+    };
+    assert!(
+        under < 0.05 * top,
+        "a plain leaf is dark below: {under} of {top}"
+    );
+    let [kept_top, kept] = leaf_sides(true, 0.0).unwrap();
+    assert!((kept_top / top - 1.0).abs() < 1e-3, "{kept_top} of {top}");
+    assert!((kept / top - 1.0).abs() < 0.05, "kept: {kept} of {top}");
+    let [half_top, half] = leaf_sides(false, 0.5).unwrap();
+    let [_, whole] = leaf_sides(false, 1.0).unwrap();
+    eprintln!("top {top}, under {under}, kept {kept}, half {half}, whole {whole}");
+    assert!((half_top / top - 1.0).abs() < 1e-3, "{half_top} of {top}");
+    assert!(
+        (whole / top - 1.0).abs() < 0.1,
+        "all through: {whole} of {top}"
+    );
+    assert!(((half - under) / (whole - under) - 0.5).abs() < 0.01);
 }

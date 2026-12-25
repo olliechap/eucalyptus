@@ -252,6 +252,8 @@ fn read_device(r: &mut Reader, version: u16) -> Result<DeviceEvent, InputError> 
                 .map_err(|_| InputError::Malformed("device name".into()))?;
             Ok(DeviceEvent::Added(DeviceInfo {
                 id,
+                // Not in the file: the name tells most makes, and only pictures follow it.
+                make: euc_platform::PadMake::from_name(&name),
                 name,
                 kind,
                 virtual_device: flags & DEVICE_VIRTUAL != 0,
@@ -566,6 +568,7 @@ mod tests {
                         rumble: true,
                         motion: false,
                         handheld: false,
+                        make: euc_platform::PadMake::default(),
                     }),
                     DeviceEvent::Removed(DeviceId(9)),
                 ],
@@ -607,6 +610,7 @@ mod tests {
                 rumble: bits & 2 != 0,
                 motion: bits & 4 != 0,
                 handheld: bits & 8 != 0,
+                make: euc_platform::PadMake::Steam,
             };
             let recording = one_device(info);
             let bytes = recording.encode();
@@ -622,6 +626,7 @@ mod tests {
             rumble: false,
             motion: false,
             handheld: false,
+            make: euc_platform::PadMake::default(),
         })
         .encode();
         let flags_at = 4 + 2 + 2 + 8 + 8 + 8 + 1 + 4 + 8 + 4 + 1 + 4 + 1;
@@ -666,6 +671,7 @@ mod tests {
                     rumble: true,
                     motion: false,
                     handheld: false,
+                    make: euc_platform::PadMake::default(),
                 }),
                 "version {version}"
             );

@@ -5,8 +5,8 @@
     settings: [
         (
             key: "rhi.backend",
-            name: "Graphics API",
-            help: "Which GPU API draws the game. Automatic picks the platform's native API once native backends exist, and wgpu until then.",
+            name: "Graphics backend",
+            help: "Which of the engine's own GPU backends draws the game; Graphics API picks the API within one. Automatic picks the platform's native API once native backends exist, and wgpu until then.",
             section: "Device",
             kind: Choice([
                 (value: "auto", name: "Automatic"),
@@ -20,6 +20,26 @@
             scope: Game,
             restart: true,
             phase: 1,
+            spec: "Data formats and schemas",
+        ),
+        (
+            key: "rhi.api",
+            name: "Graphics API",
+            help: "Which graphics API the game starts on. Automatic takes the best one the computer has. When the one chosen is missing or cannot start, the next is used and the log says so. Desktop only; a browser picks its own.",
+            section: "Device",
+            kind: Choice([
+                (value: "auto", name: "Automatic"),
+                (value: "vulkan", name: "Vulkan"),
+                (value: "d3d12", name: "Direct3D 12"),
+                (value: "metal", name: "Metal"),
+                (value: "gl", name: "OpenGL"),
+            ]),
+            default: "auto",
+            scope: Game,
+            player: Machine,
+            restart: true,
+            phase: 1,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

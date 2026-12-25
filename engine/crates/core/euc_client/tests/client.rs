@@ -855,3 +855,71 @@ fn every_headless_test_client_is_recorded() {
     }
     assert!(checked > 5, "only {checked} test files read");
 }
+
+/// A see-through panel mixes in linear light by default, and as a design tool mixes it with
+/// `UiBlend::Srgb`.
+#[test]
+fn see_through_ui_mixes_the_way_the_game_asks() {
+    use euc_client::UiBlend;
+    use euc_ui::{ReactiveCx, ScreenLayer, UiRootDesc, UiTree};
+    let middle = |ui_blend| {
+        let mut desc = desc();
+        desc.ui_blend = ui_blend;
+        let mut client = Client::headless_for_test(desc).unwrap();
+        let _scene = EmptyScene::new(&mut client).unwrap();
+        let (w, h) = client.size();
+        let mut ui = UiTree::new(UiRootDesc {
+            width: w as f32,
+            height: h as f32,
+            scale: 1.0,
+        });
+        // Black at 80% over white, each filling the screen.
+        for color in ["#ffffff", "#000000cc"] {
+            let (_, root) = ui.push_screen(ScreenLayer::Hud);
+            ui.set_style(root, "background", color);
+        }
+        client.update_ui(&mut ui, &mut ReactiveCx::new(), 0.016);
+        client.render(&EmptyScene::camera(0.0), None).unwrap();
+        let (w, h, rgba) = client.capture().unwrap();
+        i32::from(rgba[((h / 2 * w + w / 2) * 4) as usize])
+    };
+    // 0.2 of the light is 124 on screen; 0.2 of the sRGB value is 51.
+    let linear = middle(UiBlend::Linear);
+    assert!((linear - 124).abs() <= 2, "{linear}");
+    let srgb = middle(UiBlend::Srgb);
+    assert!((srgb - 51).abs() <= 2, "{srgb}");
+}
+
+/// The window hears of the box the player types in: a focused text widget's, or the game's own.
+#[test]
+fn the_text_box_follows_focus_and_the_games_own() {
+    use euc_ui::{ReactiveCx, Rect, ScreenLayer, TextField, UiRootDesc, UiTree};
+    let mut client = Client::headless_for_test(desc()).unwrap();
+    let mut ui = UiTree::new(UiRootDesc::default());
+    let mut cx = ReactiveCx::new();
+    let (screen, root) = ui.push_screen(ScreenLayer::Modal);
+    let field = ui.insert(root, TextField::new("Ada")).unwrap();
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    ui.focus(field);
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert_eq!(client.text_box(), ui.text_input_area());
+    assert!(client.text_box().is_some());
+    ui.pop_screen(screen);
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert_eq!(client.text_box(), None);
+    let own = Rect {
+        x: 10.0,
+        y: 20.0,
+        w: 200.0,
+        h: 30.0,
+    };
+    client.set_text_box(Some(own));
+    client.update_ui(&mut ui, &mut cx, 0.016);
+    assert_eq!(
+        client.text_box(),
+        Some(own),
+        "a tree without a field leaves it"
+    );
+    client.set_text_box(None);
+    assert_eq!(client.text_box(), None);
+}

@@ -13,8 +13,8 @@ use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks
 use gilrs::{Axis, Button, EventType, GamepadId, Gilrs, GilrsBuilder};
 
 use crate::input::{
-    now_ns, DeviceDesc, DeviceId, DeviceKind, HapticsCommand, PadAxis, PadButton, RawInput,
-    RawInputEvent, RawInputKind,
+    now_ns, DeviceDesc, DeviceId, DeviceKind, HapticsCommand, PadAxis, PadButton, PadMake,
+    RawInput, RawInputEvent, RawInputKind,
 };
 use crate::PlatformError;
 
@@ -88,6 +88,9 @@ impl GilrsPads {
             // gilrs has no motion sensors.
             motion: false,
             handheld: false,
+            make: pad
+                .vendor_id()
+                .map_or_else(|| PadMake::from_name(pad.name()), PadMake::from_vendor),
         });
         self.ids.insert(id, device);
         device

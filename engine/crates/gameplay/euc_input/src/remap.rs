@@ -18,7 +18,9 @@ use euc_platform::{PadAxis, PadButton, Side};
 use serde::{Deserialize, Serialize};
 
 use crate::control::{Control, ControlKey};
-use crate::glyphs::glyph_label;
+use euc_platform::PadMake;
+
+use crate::glyphs::glyph_label_for;
 use crate::InputError;
 
 /// `input.access.stick_swap` (live): whether the left and right sticks trade places.
@@ -202,9 +204,14 @@ impl ReachedBy {
 
     /// A short text label: `Right Stick`, `LeftShoulder + DPadUp`, `Hold LeftShoulder`.
     pub fn label(&self) -> String {
-        let label = glyph_label(&self.control);
+        self.label_for(PadMake::Generic)
+    }
+
+    /// [`Self::label`] in the words of a pad's make: `LB + A`.
+    pub fn label_for(&self, make: PadMake) -> String {
+        let label = glyph_label_for(&self.control, make);
         match &self.shift {
-            Some(shift) => format!("{} + {label}", glyph_label(shift)),
+            Some(shift) => format!("{} + {label}", glyph_label_for(shift, make)),
             None if self.hold => format!("Hold {label}"),
             None => label,
         }

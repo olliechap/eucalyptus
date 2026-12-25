@@ -1177,3 +1177,93 @@ fn a_slowed_virtual_voice_keeps_slow_time() {
     audio.update();
     assert!(!audio.is_playing(voice));
 }
+
+/// A game's own source: a ramp of 1/1000 a frame, `frames` long.
+struct Ramp {
+    at: u64,
+    frames: u64,
+}
+
+impl SoundSource for Ramp {
+    fn read(&mut self, out: &mut [f32]) -> usize {
+        let n = out.len().min((self.frames - self.at) as usize);
+        for s in &mut out[..n] {
+            *s = self.at as f32 / 1000.0;
+            self.at += 1;
+        }
+        n
+    }
+
+    fn seek(&mut self, frame: u64) {
+        self.at = frame.min(self.frames);
+    }
+}
+
+#[test]
+fn a_sound_source_plays_each_voice_from_its_start_loops_and_ends() {
+    let mut audio = headless();
+    let format = SourceFormat {
+        channels: 1,
+        sample_rate: 48_000,
+        frames: Some(400),
+    };
+    let id = audio
+        .load_sound_source("ramp", format, || Box::new(Ramp { at: 0, frames: 400 }))
+        .unwrap();
+    assert_eq!(audio.media_named("ramp"), Some(id));
+    let left = |mixed: Vec<f32>| mixed.iter().step_by(2).copied().collect::<Vec<f32>>();
+    let once = audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    let heard = left(audio.mix(600));
+    for (i, s) in heard.iter().enumerate() {
+        let want = if i < 400 { i as f32 / 1000.0 } else { 0.0 };
+        assert!((s - want).abs() < 1e-4, "frame {i}: {s}");
+    }
+    audio.update();
+    assert!(!audio.is_playing(once));
+    // A second voice has a source of its own, and a looping one starts over.
+    audio.play_media(id, audio.master(), 1.0, true).unwrap();
+    let heard = left(audio.mix(600));
+    assert!((heard[100] - 0.1).abs() < 1e-4 && (heard[500] - 0.1).abs() < 1e-4);
+    // What no source can be is refused.
+    let three = SourceFormat {
+        channels: 3,
+        ..format
+    };
+    assert!(audio
+        .load_sound_source("bad", three, || Box::new(Ramp { at: 0, frames: 1 }))
+        .is_err());
+}
+
+#[test]
+fn a_live_sound_plays_what_is_pushed_waits_and_ends_when_closed() {
+    let mut audio = headless();
+    let (id, live) = audio.load_live_sound("synth", 1, 48_000, 10).unwrap();
+    // 10 ms of room: 480 frames, and the rest is refused.
+    assert_eq!(live.push(&[0.5; 500]), 480);
+    assert_eq!(live.queued(), 480);
+    let voice = audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    let left = |mixed: Vec<f32>| mixed.iter().step_by(2).copied().collect::<Vec<f32>>();
+    let heard = left(audio.mix(960));
+    assert!((heard[300] - 0.5).abs() < 1e-4, "{}", heard[300]);
+    assert!(heard[700].abs() < 1e-6, "silence while it waits");
+    audio.update();
+    assert!(audio.is_playing(voice), "waiting is not the end");
+    // Pushed later, played later; a sample that is no number is silence.
+    assert_eq!(live.push(&[0.25, f32::NAN]), 2);
+    live.push(&[0.25; 300]);
+    audio.update();
+    let heard = left(audio.mix(480));
+    assert!(heard.iter().all(|s| s.is_finite()));
+    assert!(heard.iter().any(|s| (s - 0.25).abs() < 1e-4));
+    live.close();
+    assert_eq!(live.push(&[1.0; 4]), 0);
+    for _ in 0..4 {
+        audio.update();
+        audio.mix(480);
+    }
+    audio.update();
+    assert!(!audio.is_playing(voice));
+    // One too long for the audio budget is refused before it is made.
+    let long = audio.load_live_sound("long", 2, 192_000, u32::MAX);
+    assert!(matches!(long, Err(AudioError::BudgetExceeded)));
+}

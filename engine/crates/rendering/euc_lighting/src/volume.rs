@@ -120,7 +120,7 @@ impl VolumeGrid {
         let py = Self::pixel_centre(y, self.cell_px, h);
         let d = self.depth_of(config, view.orthographic, z);
         let ndc = [px / w * 2.0 - 1.0, 1.0 - py / h * 2.0];
-        let mut v = [ndc[0] / view.scale[0], ndc[1] / view.scale[1]];
+        let mut v = [0, 1].map(|i| (ndc[i] - view.lens[i]) / view.scale[i]);
         let mut width = self.cell_px * 2.0 / (w * view.scale[0]);
         if !view.orthographic {
             v = v.map(|c| c * d);
@@ -410,6 +410,7 @@ mod tests {
                 } else {
                     [1.2, 1.85]
                 },
+                lens: [0.0; 2],
                 orthographic,
                 view: euc_renderer::Mat4::IDENTITY,
             };
