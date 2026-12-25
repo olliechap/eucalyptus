@@ -534,7 +534,10 @@ fn relayed_join_steps(flood: bool) -> (u32, SocketInfo) {
     let mut server = Endpoint::bind_udp(desc, addr(0)).unwrap();
     let saddr = server.local_addr();
     let flooder = open_udp(SocketAddr::new(gateway, 0), UdpOptions::default()).unwrap();
-    let mut junk = [0x80u8; 64];
+    // `Payload` packets for no connection, which the endpoint drops without the handshake limiter:
+    // requests or responses would empty the flooder's limiter bucket, and under the limiter's
+    // random key the joiner shares that bucket in 1 bind of 256 and never joins (TRAN-51).
+    let mut junk = [0x94u8; 64];
     relay::write_relay_frame("203.0.113.7:5000".parse().unwrap(), &mut junk).unwrap();
     let io = RelayedUdp {
         inner: UdpIo::bind(SocketAddr::new(gateway, 0)).unwrap(),
@@ -566,6 +569,11 @@ fn relayed_join_steps(flood: bool) -> (u32, SocketInfo) {
         if joiner.connection(id).is_some_and(|c| c.is_connected()) {
             let peer = server.connections().next().unwrap().peer_addr();
             assert_eq!(peer, "203.0.113.8:5001".parse().unwrap());
+            assert_eq!(
+                server.counters().rate_limited_drops,
+                0,
+                "the flood reached the handshake limiter"
+            );
             return (k + 1, server.socket_info().unwrap());
         }
     }
