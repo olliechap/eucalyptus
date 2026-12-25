@@ -5,7 +5,8 @@ use euc_diagnostics::{MetricDesc, Metrics};
 use euc_ecs::{Component, Entity, QueryState, Resource, World};
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{
-    Collider, OverlapHit, PhysicsWorld, QueryFilter, Ray, SurfaceType, Velocity, WorldTransform,
+    BodyHandle, Collider, OverlapHit, PhysicsWorld, QueryFilter, Ray, SurfaceType, Velocity,
+    WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -146,6 +147,8 @@ pub(crate) struct LodSystem {
     hits: Vec<OverlapHit>,
     /// The vehicles that got bodies this tick, which no query can see yet: where, and how large.
     new: Vec<(WorldPos, f32)>,
+    /// The bodies that vehicles' wheels stand on: such a one keeps its body.
+    carrying: Vec<BodyHandle>,
 }
 
 impl LodSystem {
@@ -188,9 +191,13 @@ impl LodSystem {
             .vehicles
             .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
         self.seen.clear();
+        self.carrying.clear();
         let focus = world.resource::<VehicleFocus>();
         let models = world.resource::<VehicleModels>();
         for (entity, vehicle) in vehicles.iter(world) {
+            if let Some(wheels) = world.get::<Wheels>(entity) {
+                self.carrying.extend(wheels.bodies());
+            }
             if world.get::<VehicleLod>(entity).is_none() {
                 match vehicle.fidelity {
                     Fidelity::Full => stats.full += 1,
@@ -264,6 +271,12 @@ impl LodSystem {
         });
     }
 
+    fn carries(&self, world: &World, entity: Entity) -> bool {
+        let physics = world.resource::<PhysicsWorld>();
+        let body = physics.and_then(|physics| physics.body_of(entity));
+        body.is_some_and(|body| self.carrying.contains(&body))
+    }
+
     fn change(&mut self, world: &mut World, most: u32, stats: &mut VehicleLodStats) {
         self.new.clear();
         let mut seen = std::mem::take(&mut self.seen);
@@ -300,7 +313,10 @@ impl LodSystem {
                     stats.waiting += 1;
                 }
             } else if *wants == Fidelity::Kinematic {
-                if stats.changes < most && may_leave(world, *entity, vehicle, &lod) {
+                if stats.changes < most
+                    && !self.carries(world, *entity)
+                    && may_leave(world, *entity, vehicle, &lod)
+                {
                     vehicle.fidelity = Fidelity::Kinematic;
                     stats.changes += 1;
                 } else {
@@ -571,6 +587,10 @@ fn may_leave(world: &World, entity: Entity, vehicle: &Vehicle, lod: &VehicleLod)
             return None;
         }
         let wheels = world.get::<Wheels>(entity)?;
+        // What carries it would drive away from under it.
+        if wheels.on_moving_ground() {
+            return None;
+        }
         let lost = DamageEffects::in_world(world, entity, model).lost_wheels();
         if at.rotation.rotate(Vec3::Y).y < UPRIGHT
             || wheels.grounded() + lost < model.desc().wheel_count()

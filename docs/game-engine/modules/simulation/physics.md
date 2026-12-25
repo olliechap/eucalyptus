@@ -589,6 +589,8 @@ impl PhysicsWorld {
     pub fn attach_collider(&mut self, body: BodyHandle, desc: &ColliderDesc) -> ColliderHandle;
     pub fn create_joint(&mut self, desc: &JointDesc) -> JointHandle;
     pub fn apply_impulse(&mut self, body: BodyHandle, impulse: Vec3, at: WorldPos);
+    /// How a dynamic body that the next step moves is moving, and what a push does to it (VEH-16).
+    pub fn body_motion(&self, body: BodyHandle) -> Option<BodyMotion>;
     pub fn set_kinematic_target(&mut self, body: BodyHandle, target: WorldPos, rot: Quat);
 
     /// Streaming: insert prebuilt static colliders for a cell (BVH subtree inserted as-is).

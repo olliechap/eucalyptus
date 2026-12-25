@@ -33,7 +33,11 @@ fn driven(tick: usize) -> VehicleInput {
 
 /// The example car on rolling ground, two seconds into a drive.
 fn car() -> Drive {
-    let mut drive = Drive::new(&examples::car().unwrap(), Ground::Rolling, 15.0);
+    car_on(Ground::Rolling)
+}
+
+fn car_on(ground: Ground) -> Drive {
+    let mut drive = Drive::new(&examples::car().unwrap(), ground, 15.0);
     for tick in 0..120 {
         drive.step(driven(tick));
     }
@@ -56,7 +60,10 @@ fn time(count: usize, mut body: impl FnMut()) -> Vec<f64> {
 
 /// For a bench that holds [`exclusive`].
 fn step(bench: &str, fidelity: Fidelity) {
-    let mut drive = car();
+    step_on(car(), bench, fidelity);
+}
+
+fn step_on(mut drive: Drive, bench: &str, fidelity: Fidelity) {
     drive.fidelity(fidelity);
     drive.step(driven(120));
     let wheels = drive.wheels();
@@ -79,6 +86,25 @@ fn bench_car_full() {
 fn bench_car_reduced() {
     let _alone = exclusive();
     step("euc_vehicles::bench_car_reduced", Fidelity::Reduced);
+}
+
+/// The same with every wheel on a body that moves, against [`bench_car_level`].
+#[test]
+#[ignore = "a benchmark"]
+fn bench_car_moving_ground() {
+    let _alone = exclusive();
+    let drive = car_on(Ground::Loose);
+    assert!((0..4).all(|w| drive.wheels().stood_on(w).is_some()));
+    let bench = "euc_vehicles::bench_car_moving_ground";
+    step_on(drive, bench, Fidelity::Full);
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_car_level() {
+    let _alone = exclusive();
+    let bench = "euc_vehicles::bench_car_level";
+    step_on(car_on(Ground::Slabs), bench, Fidelity::Full);
 }
 
 /// A step with a bent steering, a worn engine and a burst tyre, against [`bench_car_full`].

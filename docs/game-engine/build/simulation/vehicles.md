@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, review); wheels on dynamic bodies (VEH-16, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,7 +18,7 @@ three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, review), fidelity by distance (VEH-09,
-review) and damage that changes how it drives (VEH-12, review). A
+review), damage that changes how it drives (VEH-12, review) and wheels on bodies that move (VEH-16, review). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -452,8 +452,8 @@ sweep first (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 4). VEH-06 mea
 
 **Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
 no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
-a wheel carries no weight. Static and kinematic ground is right. VEH-16 builds the rest, before the P4
-gate (the review's finding 2).
+a wheel carries no weight. Static and kinematic ground is right. VEH-16 built the rest (the review's
+finding 2).
 
 **The review's finding 1.** Until VEH-05 a rolling wheel's bend was held to full slide as if the wheel
 were locked, and then let go only along the wheel, so it cornered up to 4 times too hard:
@@ -500,7 +500,7 @@ Still open:
 - Closed by PHYS-57: a fast chassis caught on a seam of a tilted road, on a speculative contact with
   the end of the next slab, and fell from 37 to between 13 and 31 m/s in one tick.
   `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
-- For VEH-16: wheels on dynamic bodies.
+- Wheels on dynamic bodies: VEH-16.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
 - For VEH-18: a parked vehicle never sleeps, because its wheels push it every tick. VEH-09 takes the body from a
   distant one.
@@ -1298,6 +1298,9 @@ including `run_manoeuvre`; the panel itself is a world-editor WP.
 `capabilities` takes `DamageEffects`, not the summary, so that it knows a bent lock and a burst tyre's grip, and the
 `vehicles.damage` tool calls `damage_vehicle` (`reviews/veh12-ruling.md`).
 
+`predict_path` predicts relative to the dynamic body the vehicle stands on, if there is one (`Wheels::stood_on`;
+`reviews/veh16-ruling.md`, F).
+
 **Spec.** Task slicing steps 12 and 13.
 
 ### VEH-12 Damage states
@@ -1438,24 +1441,76 @@ articulation, tyre temperature and wear, slipstream.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-03 | todo |
+| P4 | L | VEH-09, VEH-12 | review |
 
-**Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how
-fast that body moves where it touches, and pushes on it as hard as the body pushes back: a car drives on
-a moving truck's bed and stands on a raft, and a plank tips under a wheel. Today such a body is ground
-that stands still and weighs without end.
+**Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how fast that body
+moves where it touches, and pushes on it as hard as the body pushes back: a car drives on a moving truck's bed and
+stands on a raft, and a plank tips under a wheel. Ruling: `reviews/veh16-ruling.md`.
 
-It probably needs the velocity of dynamic bodies in the physics query snapshot (`SceneQuery::body_move`
-answers for kinematic bodies alone), so that `step_vehicle` still reads nothing but its arguments; that
-is a physics change, reviewed as one. `ChassisForces` then also says which body each impulse has its
-opposite on, applied in entity order. A light body under a heavy car must not be thrown: the pair's
-mass, not the chassis' alone, bounds what a tick can move.
+**How it works** (`src/ground.rs`).
 
-**Tests.** A car carried at a steady speed on a dynamic platform does not slide; momentum of car and
-platform is kept over a launch and a stop; a light plank under a wheel gains no energy; worker counts
-and a restore repeat the ticks.
+1. **What a step reads.** `VehicleStepContext::ground`, a `MovingGround`: how each dynamic body moves and what a push
+   does to it (`PhysicsWorld::body_motion`, new and read-only), and how many wheels stood on it after the last tick.
+   `None`, or a body that the coming step does not move, is ground that stands still and weighs without end.
+2. **The pair's mass.** A push at a point is bounded by the chassis' part there joined with the body's, divided by all
+   wheels on it. It bounds the spring, the damper, the anti-roll bar and the tyre.
+3. **What holds a light body.** Physics alone knows that a road lies under a plank. The wheels keep, for up to four
+   bodies, where each was, how it moved and what all pushes gave it. Of the speed they should have given it, the part
+   that is missing a tick later was held, and as much of the last load may be there again. Pushes that cancel each
+   other say little about that and count for less; a tyre takes a tenth more of its force as held each tick.
+4. **How the ground moves** is taken from where the body went. A light body between a wheel and a road stays put while
+   the solver reports any speed up to 12 m/s for it.
+5. **The dampers** follow a change of the ground's speed only as fast as the body could answer their pushes. Without
+   that, four cars shake a raft of 200 kg by 0.1 m.
+6. **Pushes.** `push_vehicles` gives chassis and ground their impulses in entity order; `Pushed::keep` then fills the
+   memory. Both are public, for VEH-17.
+7. **Assists** go by the speed over the body that most wheels stand on.
+8. **Fidelity.** A two-tick step that meets a dynamic body is done again as one. A vehicle on such a body, and one that
+   carries another, steps every tick and keeps its body.
 
-**Done when.** The tests above, before the P4 gate.
+**Tests.** `tests/ground.rs` (18), `body_motion_foretells_a_push` in `euc_physics`, `tests/wheels_alloc.rs` on a body
+that moves, `bench_car_moving_ground` against `bench_car_level`.
+
+**Done when.** The ruling's nine criteria hold.
+
+**Built (review).** As above. Provisional on: VEH-08, VEH-09, VEH-12.
+
+| What | Measured | Bound |
+|---|---|---|
+| Four drives on ground that stands still, both tyre models, Full and Reduced, before and after | the same bits | the same |
+| A car on a bed at a steady 10 m/s; on one that gathers speed at 3 m/s² | 0.14 mm; 16 to 17 mm | ; 20 mm |
+| Parked a minute on a bed that leans 10 degrees | under 0.06 mm | 10 mm |
+| Car and bed, a launch and a stop: momentum | 0.025 N s of 16,690 | 0.1 % |
+| Car and loose plank in the air, both turning: angular momentum | 0.011 N m s of 123 | 0.1 % |
+| A free body of 10, 50 or 200 kg under the wheels, still or drifting at 3 m/s either way | no energy gained, at most 2.5 m/s given | none |
+| A car on a plank of 10, 50 or 200 kg on the road | at most 1.8 mm lower than plank and ride height | 10 mm |
+| Across one at 10 m/s | dips 24 mm on 10 kg, 1.4 mm on 50 kg more than on a fixed one | 30 mm |
+| One and four cars on rafts of 200 to 5,000 kg | within 0.01 mm of the by-hand depth, then at most 1.2 mm of movement in 5 s | 10 mm; 2 mm |
+| A car on a bridge of twelve jointed planks | moves 6 mm in 5 s | 10 mm |
+| A car on a truck that drives, turns and brakes | shifts 39 mm | 50 mm |
+| Over a ragdoll at 3, 8 and 12 m/s | no NaN, no energy gained, a limb at 6 to 16 m/s | |
+| A plank of 50 or 200 kg on a lift that gathers speed to 3 m/s | the car 0.03 mm off its height | 10 mm |
+| A Full step on ground that stands still | 8.99 and 9.12 µs; 9.01 before | at most 2 % more |
+| A Full step with four wheels on a body that moves | 7.2 µs; 5.9 to 6.0 on level ground that does not | stated |
+
+Times are from a shared cloud machine with 4 virtual processors.
+
+**Differences from the ruling.**
+- C's one function is two, `push_vehicles` and `Pushed::keep`: the wheels to fill are in the same buffer as the forces.
+  `Pushed` must be used, so the second is not forgotten.
+- The ground's motion is taken from its change of pose, not from its velocity (4 above), the dampers follow it with a lag
+  (5), and cancelling pushes and the tyres' tenth (3) are new. Each was needed for the rafts or the planks to settle.
+
+Still open:
+- **A plank of 10 kg on a body that moves misses the 10 mm.** Physics' contacts between two bodies that move are four
+  times as soft as those with fixed ground: under a car's weight alone, with no wheels, that plank sinks 27 mm into a
+  lift, against 1.6 mm into a floor. The car then rocks, by 50 to 130 mm in the runs so far. Neither 50 kg on a lift nor
+  10 kg on the road does. Compare again when the in-house solver is in (PHYS-11).
+- A Reduced wheel meets a limb with its one ray, as a step as high as the limb is thick, and pushes it out within a
+  tick: 16 m/s at most here, against 12 at Full.
+- Wheels on more than four dynamic bodies at once start anew on the fifth every tick.
+- What holds a body is not in `VehicleNetState`, and a body that prediction does not step is ground that stands still:
+  VEH-17 measures the drift.
 
 **Spec.** Tick pipeline; VEH-D1.
 
@@ -1485,6 +1540,9 @@ server corrects, the others see it move. Before the P4 gate.
 6. **Damage** (`reviews/veh12-ruling.md`, F). `VehicleDamageNetState` and `VehicleNetState` are restored for the same
    tick; test it with a tyre that bursts while a client runs its ticks again. Clients set
    `VehicleSettings::takes_damage` to false, and only the server decides damage.
+7. **Ground that moves** (`reviews/veh16-ruling.md`, F). A client that predicts a vehicle on a dynamic body lists that
+   body and what carries it in `step_subset`, passes a `MovingGround` and uses `push_vehicles`, or drives the body as
+   kinematic. What held the body is not sent. Measure the drift, on a truck's bed and on a raft.
 
 **Tests.** The drift of VEH-08 again, with the chassis itself rounded as replication sends it: 5 cm and 0.5
 degrees after 1 s. A drive through the real reconciliation loop with `NetConditioner`'s latency and loss. The
@@ -1503,7 +1561,7 @@ a race.
 
 **Scope.** Filed by `reviews/veh09-ruling.md`, E. A parked vehicle's wheels push its chassis on every tick, so its
 body never sleeps and it costs a whole step. A vehicle that stands still, without throttle and on ground that does
-not move, stops stepping and lets its body sleep, holding its wheels as they are.
+not move (`Wheels::stood_on` is none), stops stepping and lets its body sleep, holding its wheels as they are.
 
 **What is missing** is the rule that wakes it: an input, a body that touches it or leaves it, ground that moves,
 changes or is taken away under a wheel, a hit, a change of fidelity or of model, a player who takes it over. The

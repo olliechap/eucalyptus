@@ -28,7 +28,7 @@
 
 **Done (tyre models, VEH-04, done).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. The wheel step calls them (VEH-03).
 
-**Done (wheel contacts and suspension, VEH-03, done).** `step_vehicle` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced, both exact on ground of any size: PHYS-55), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 1 mm of creep in a minute on 20 degrees, on a slope 20 m or 200 m across. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. A dynamic body under a wheel still counts as fixed ground (VEH-16). `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
+**Done (wheel contacts and suspension, VEH-03, done).** `step_vehicle` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced, both exact on ground of any size: PHYS-55), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 1 mm of creep in a minute on 20 degrees, on a slope 20 m or 200 m across. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. Wheels on dynamic bodies are VEH-16's. `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
 
 **Done (drivetrain and gearbox, VEH-05, done).** Each wheel spins by its own inertia, solved implicitly in `vehicles.substeps` substeps with its tyre, its brake and the drivetrain. Engine (torque curve, engine braking, idle control, exact limiter) or electric motor, a clutch that takes up from idle, a manual or automatic gearbox with a shift time over whose first quarter the clutch opens, and open, limited slip and locked differentials on axles and between them. The engine's speed, the gear and the wheels' spin are in `Wheels`, so a step is still a pure function of its arguments. Balanced to 0.006 N m a substep; a car pulls within 0.5 % of a by-hand figure in each gear.
 
@@ -42,7 +42,9 @@
 
 **Built (damage states, VEH-12, review).** A vehicle whose description names damage components has a `VehicleDamage`: each part's health, a phase (whole, burning, exploded) and the side the steering was struck on. `DamageEffects`, a pure function of the description and the damage, is what the step feels: a worn engine pulls less and a dead one never turns by itself, bent steering turns less far and pulls to the side it was struck on, a burst tyre rolls on its rim with less grip, a lost wheel hangs in the air. An undamaged vehicle's step is bit for bit what it was. `vehicles.damage` runs after the telemetry, takes health for each impact by its impulse, the component's threshold and its distance from the point struck, and counts a burning vehicle down to its explosion. `damage_vehicle` and `repair_vehicle` are the game's calls; a repair stands the vehicle on its wheels again, or refuses. `VehicleDamageNetState` is 2 bytes for the example car while it is whole and one more for each damaged part. The looks, the blast and injury to riders are the game's. A crash wears wheels and tyres, a kerb or a hard landing does not yet (VEH-19).
 
-**Still to do.** Networked vehicles (VEH-17), parked vehicles that sleep (VEH-18), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
+**Built (wheels on dynamic bodies, VEH-16, review).** A wheel feels how a dynamic body moves where it touches and pushes on it as hard as the body pushes back, so a car rides on a truck's bed, stands on a raft at the depth its weight gives it, and tips a plank. A push is bounded by the mass of the pair, so a light body is not thrown; what holds a light body up, a road under a plank, is seen from what the last push failed to move. A car carried by a truck that drives, turns and brakes shifts 39 mm. A plank of 10 kg on a body that moves is the open miss: physics' own contact sinks by 27 mm there and the car rocks on it by up to 0.13 m. On ground that stands still a step is bit for bit what it was.
+
+**Still to do.** Networked vehicles (VEH-17), parked vehicles that sleep (VEH-18) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
 
@@ -160,6 +162,13 @@ flowchart LR
 - **Parallelism**: vehicles are independent before the physics step; the pre-step pipeline runs
   as `par_iter_mut` over vehicles in chunks of 16. Forces are written to a per-vehicle buffer and
   applied in entity order (deterministic).
+- **Ground that moves** (VEH-16): a step reads how the dynamic bodies under its wheels move through
+  `MovingGround`, a narrow view of the physics world between two of its steps, when query poses and
+  velocities belong to the same instant. All vehicles read before any pushes. `push_vehicles` then gives
+  each chassis its impulses and each body under a wheel the opposite ones, and the wheels keep what that
+  did for the next step. Vehicles on one body share what it can take, by the wheels that stood on it
+  after the last tick. A vehicle on such a body, and one that carries another, steps every tick and keeps
+  its body.
 - **Substeps**: the drivetrain and tyre integration use 4 internal substeps per 60 Hz tick
   (2 at 128 Hz) with the contact geometry frozen, because tyre relaxation and wheel spin are
   stiffer than chassis motion. Cost is dominated by the contact queries, not the substeps.
@@ -244,6 +253,9 @@ and calls `step_vehicle` for each re-simulated tick. Requirements this module gu
   (no hidden caches; the tyre relaxation state and drivetrain speeds are included).
 - `step_vehicle` is a pure function of its arguments (invariant 1 lists them). Both sides need the same
   description, settings, surface tables and tick length, and step at the same fidelity.
+- The exception is a wheel on a dynamic body (VEH-16): what held that body in the last tick is not sent
+  and starts again from nothing. A body that the coming step does not move is ground that stands still
+  and is never pushed; under `StepMode::External` every dynamic body is.
 
 > **Note (2026-11-01, PHYS-07 review).** A body-state `PhysicsSnapshot` does not keep the contact
 > cache, so a chassis restored while its body touches something resimulates within about a
@@ -584,9 +596,9 @@ trailers at scale.
 
 ### Invariants to put in every prompt
 
-1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
-2. All state needed to resume simulation is in `Wheels`, and in `VehicleNetState` within its rounding, plus chassis body state.
-3. Wheel queries read the last published physics snapshot, never the live mid-step world.
+1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, the motion of the dynamic bodies under the wheels and how many wheels stand on each, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
+2. All state needed to resume simulation is in `Wheels`, and in `VehicleNetState` within its rounding, plus chassis body state. `VehicleNetState` leaves out what held a dynamic body under a wheel.
+3. Wheel queries read the last published physics snapshot, and `MovingGround` the world between two steps, before any vehicle has pushed; never the live mid-step world.
 4. Forces are applied in entity order; no thread-order dependence.
 5. No allocation in per-tick paths.
 6. No NaN/inf leaves the module; invalid desc values are rejected at load with `VehicleError`.

@@ -293,6 +293,7 @@ impl Rig {
             substeps: self.substeps,
             assists: AssistMask::NONE,
             damage: DamageEffects::default(),
+            ground: None,
             dt: DT,
             tick_dt: DT,
         };

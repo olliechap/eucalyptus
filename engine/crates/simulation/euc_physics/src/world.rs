@@ -36,10 +36,10 @@ use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
-    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
-    ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
-    JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId, ShapeRef,
-    StaticBatchId,
+    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd,
+    ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc,
+    JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId,
+    ShapeRef, StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -1610,6 +1610,29 @@ impl PhysicsWorld {
             .bodies
             .get(raw_body(body))
             .map(|rb| rb.is_sleeping())
+    }
+
+    /// How a dynamic body moves and what it weighs, for whoever pushes it or stands on it between
+    /// two steps. `None` for a static or kinematic body, and for one that the next step holds.
+    pub fn body_motion(&self, body: BodyHandle) -> Option<BodyMotion> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_motion(b));
+        }
+        if self.meta(body).ok()?.kind != BodyKind::Dynamic || self.held.contains(&body) {
+            return None;
+        }
+        let rb = self.state.bodies.get(raw_body(body))?;
+        let props = rb.mass_properties();
+        let turns = |axis: Vec3| m3(props.effective_world_inv_inertia * v3(axis));
+        Some(BodyMotion {
+            position: self.world_pos(rb.translation()),
+            rotation: mquat(*rb.rotation()),
+            centre_of_mass: self.world_pos(props.world_com),
+            linear: m3(rb.linvel()),
+            angular: m3(rb.angvel()),
+            inverse_mass: m3(props.effective_inv_mass),
+            inverse_inertia: [turns(Vec3::X), turns(Vec3::Y), turns(Vec3::Z)],
+        })
     }
 
     pub fn mass(&self, body: BodyHandle) -> Option<f32> {

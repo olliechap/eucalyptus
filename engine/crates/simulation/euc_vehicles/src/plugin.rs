@@ -5,14 +5,16 @@ use euc_ecs::{
 };
 use euc_math::{Quat, Vec3};
 use euc_physics::{
-    BodyHandle, Collider, CollisionLayer, PhysicsWorld, QueryFilter, RigidBody, SimJobs, Velocity,
-    WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,
+    BodyHandle, Collider, CollisionLayer, PhysicsWorld, QueryFilter, RigidBody, SimJobs, StepMode,
+    Velocity, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
+    TRANSFORM_ACCESS,
 };
 use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::DamageSystem;
 use crate::follow::{Follow, FollowSystem};
+use crate::ground::{push_vehicles, MovingGround};
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
@@ -429,6 +431,7 @@ impl Half {
             out.push(
                 vec3(*impulse),
                 chassis.position.offset(turned.rotate(vec3(*at))),
+                None,
             );
         }
         Some(out)
@@ -678,6 +681,8 @@ struct SimulateSystem {
     vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
     work: Vec<Work>,
     between: Vec<Between>,
+    /// How many wheels stood on each dynamic body after the last tick, in body order.
+    stood: Vec<(BodyHandle, u32)>,
 }
 
 impl SimulateSystem {
@@ -705,22 +710,30 @@ impl SimulateSystem {
         let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
             return;
         };
-        let mut between = self.between.iter().peekable();
-        let mut give = |body: BodyHandle, forces: &ChassisForces| {
-            for (impulse, at) in forces.impulses() {
-                // The body was there when its pose was read, and the step answers only with
-                // numbers.
-                let _ = physics.apply_impulse(body, *impulse, *at);
+        // Both are in entity order, and so is what they make together.
+        let (mut work, mut between) = (
+            self.work
+                .iter()
+                .map(|w| (w.entity, w.body, &w.forces))
+                .peekable(),
+            self.between
+                .iter()
+                .map(|b| (b.entity, b.body, &b.forces))
+                .peekable(),
+        );
+        let next = std::iter::from_fn(|| {
+            let first = |b: &(Entity, BodyHandle, &ChassisForces)| {
+                let work = work.peek();
+                work.is_none_or(|work| b.0.to_bits() < work.0.to_bits())
+            };
+            let next = between.next_if(first).or_else(|| work.next());
+            next.map(|(_, body, forces)| (body, forces))
+        });
+        let pushed = push_vehicles(physics, next);
+        for work in &mut self.work {
+            if work.wheels.on_moving_ground() {
+                pushed.keep(physics, &mut work.wheels);
             }
-        };
-        for work in &self.work {
-            while let Some(b) = between.next_if(|b| b.entity.to_bits() < work.entity.to_bits()) {
-                give(b.body, &b.forces);
-            }
-            give(work.body, &work.forces);
-        }
-        for b in between {
-            give(b.body, &b.forces);
         }
     }
 
@@ -731,6 +744,7 @@ impl SimulateSystem {
         // Whatever order the vehicles were stored in.
         self.work.sort_unstable_by_key(|work| work.entity.to_bits());
         self.between.sort_unstable_by_key(|b| b.entity.to_bits());
+        self.count_stood();
         for between in &self.between {
             if let Some(pairing) = world.get_mut::<Pairing>(between.entity) {
                 pairing.waiting = None;
@@ -760,6 +774,35 @@ impl SimulateSystem {
             {
                 pairing.calm = calm;
                 pairing.waiting = None;
+            }
+        }
+    }
+
+    /// Counts the wheels on each dynamic body, and has what carries a vehicle step every tick.
+    fn count_stood(&mut self) {
+        self.stood.clear();
+        for work in &self.work {
+            let on = (0..work.wheels.states().len()).filter_map(|w| work.wheels.stood_on(w));
+            self.stood.extend(on.map(|body| (body, 1)));
+        }
+        if self.stood.is_empty() {
+            return;
+        }
+        self.stood.sort_unstable();
+        self.stood.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 += next.1;
+            }
+            same
+        });
+        for work in &mut self.work {
+            let found = self
+                .stood
+                .binary_search_by_key(&work.body, |(body, _)| *body);
+            if found.is_ok() {
+                work.calm = false;
+                work.paired = false;
             }
         }
     }
@@ -850,9 +893,12 @@ impl SimulateSystem {
         let query = physics.query();
         let desc = physics.desc();
         let tick_dt = desc.tick_dt();
+        // Something else steps some of the bodies, and leaves the others where they are.
+        let ground = (physics.step_mode() == StepMode::Full)
+            .then(|| MovingGround::new(physics, &self.stood));
         let step = |_: usize, part: &mut [Work]| {
             for work in part {
-                let ctx = VehicleStepContext {
+                let mut ctx = VehicleStepContext {
                     query: &query,
                     filter: QueryFilter::default().layers(desc.matrix.row(work.layer)),
                     materials: &desc.materials,
@@ -862,17 +908,23 @@ impl SimulateSystem {
                     substeps: settings.substeps,
                     assists: settings.assists,
                     damage: work.damage,
+                    ground,
                     dt: if work.paired { 2.0 * tick_dt } else { tick_dt },
                     tick_dt,
                 };
-                work.forces = step_vehicle(
-                    &ctx,
-                    &work.model,
-                    work.fidelity,
-                    &work.input,
-                    &work.chassis,
-                    &mut work.wheels,
-                );
+                let before = work.wheels;
+                let step = |ctx: &VehicleStepContext<'_>, wheels: &mut Wheels| {
+                    let (model, chassis) = (&work.model, &work.chassis);
+                    step_vehicle(ctx, model, work.fidelity, &work.input, chassis, wheels)
+                };
+                work.forces = step(&ctx, &mut work.wheels);
+                // Ground that gives way changes too much within two ticks.
+                if work.paired && work.wheels.on_moving_ground() {
+                    ctx.dt = tick_dt;
+                    work.wheels = before;
+                    work.forces = step(&ctx, &mut work.wheels);
+                    work.paired = false;
+                }
             }
         };
         match world.resource::<SimJobs>() {

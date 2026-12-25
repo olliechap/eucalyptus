@@ -27,8 +27,9 @@ use euc_physics::{
 use serde::{Deserialize, Serialize};
 
 use crate::assists::{self, Stability};
-use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams};
+use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams, MAX_AXLES};
 use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
+use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
 use crate::model::{vec3, VehicleModel};
 use crate::net::turned_by;
 use crate::ride;
@@ -101,6 +102,11 @@ pub struct Wheels {
     pub(crate) last: Option<WorldTransform>,
     /// How long that step was: a Reduced vehicle's steps are two ticks long.
     pub(crate) step_s: f32,
+    /// The dynamic bodies they stood on, and which wheel on which.
+    pub(crate) stood: [Option<Stood>; MAX_STOOD],
+    pub(crate) slots: Slots,
+    /// How much of each tyre's force along and across is trusted to be held there.
+    pub(crate) braced: [[f32; 2]; MAX_WHEELS],
 }
 
 impl Component for Wheels {}
@@ -114,6 +120,23 @@ impl Wheels {
     /// The engine and the gearbox after the last step.
     pub fn drivetrain(&self) -> &Drivetrain {
         &self.drivetrain
+    }
+
+    /// The dynamic body a wheel stood on in the last step.
+    pub fn stood_on(&self, wheel: usize) -> Option<BodyHandle> {
+        let slot = usize::from(*self.slots.get(wheel)?);
+        let stood = self.stood.get(slot.checked_sub(1)?)?;
+        stood.map(|stood| stood.body)
+    }
+
+    /// The dynamic bodies they stood on.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = BodyHandle> + '_ {
+        self.stood.iter().flatten().map(|stood| stood.body)
+    }
+
+    /// Whether any wheel stood on a dynamic body.
+    pub(crate) fn on_moving_ground(&self) -> bool {
+        self.stood[0].is_some()
     }
 
     pub fn grounded(&self) -> usize {
@@ -139,7 +162,7 @@ impl Wheels {
             (to.relative_to(from) - chassis.linear * since_s).length()
                 <= LARGEST_DRIFT_MPS * tick_dt
         });
-        rolls && went
+        rolls && went && !self.on_moving_ground()
     }
 
     /// Wheels that have rolled along under a chassis that moves as `chassis` does: what a vehicle
@@ -236,6 +259,9 @@ pub struct VehicleStepContext<'a> {
     pub assists: AssistMask,
     /// What the vehicle's damage does: the default for a whole one.
     pub damage: DamageEffects,
+    /// The dynamic bodies that move under a wheel and are pushed by it. `None`: each is ground that
+    /// stands still.
+    pub ground: Option<MovingGround<'a>>,
     /// How long this step is: a tick, or the two that a Reduced vehicle's step covers.
     pub dt: f32,
     /// How long a tick of physics is, over which the snapshot says how far a body moves.
@@ -247,6 +273,7 @@ pub struct VehicleStepContext<'a> {
 pub struct ChassisForces {
     count: u8,
     impulses: [(Vec3, WorldPos); MAX_WHEELS + 1],
+    grounds: [Option<BodyHandle>; MAX_WHEELS + 1],
 }
 
 impl ChassisForces {
@@ -256,6 +283,11 @@ impl ChassisForces {
         &self.impulses[..usize::from(self.count)]
     }
 
+    /// The dynamic body that each of [`Self::impulses`] has its opposite on, if there is one.
+    pub fn grounds(&self) -> &[Option<BodyHandle>] {
+        &self.grounds[..usize::from(self.count)]
+    }
+
     /// Every impulse half as large.
     pub(crate) fn halve(&mut self) {
         for (impulse, _) in &mut self.impulses[..usize::from(self.count)] {
@@ -263,14 +295,16 @@ impl ChassisForces {
         }
     }
 
-    pub(crate) fn push(&mut self, impulse: Vec3, at: WorldPos) {
+    pub(crate) fn push(&mut self, impulse: Vec3, at: WorldPos, ground: Option<BodyHandle>) {
         self.impulses[usize::from(self.count)] = (impulse, at);
+        self.grounds[usize::from(self.count)] = ground;
         self.count += 1;
     }
 }
 
 /// Where a wheel touches.
 struct Contact {
+    body: BodyHandle,
     compression_m: f32,
     /// From the chassis' origin, in world axes, in the wheel's middle plane.
     point: Vec3,
@@ -296,7 +330,7 @@ fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
 
-fn array(v: Vec3) -> [f32; 3] {
+pub(crate) fn array(v: Vec3) -> [f32; 3] {
     [v.x, v.y, v.z]
 }
 
@@ -344,6 +378,7 @@ fn contact(
             // From the hub to the ground, in the wheel's plane.
             let reach = (hit.normal - wheel.across * sideways).normalize_or_zero() * radius;
             return Some(Contact {
+                body: hit.body,
                 compression_m: rest - travel,
                 point: wheel.mount + down * travel - reach,
                 normal: hit.normal,
@@ -361,6 +396,7 @@ fn contact(
         return None;
     }
     Some(Contact {
+        body: hit.body,
         compression_m: (rest + 2.0 * radius - hit.distance).min(rest),
         point: wheel.mount + down * (hit.distance - radius),
         normal: hit.normal,
@@ -399,7 +435,8 @@ const CALM_LOADS: f32 = 2.5;
 
 /// The suspension's force: spring and damper. `corner_kg` is the mass the wheel moves. A damper
 /// can stop the wheel within a tick but never throw it back, and a spring can return what the tick
-/// could move, so that no stiffness in a description blows the step up.
+/// could move, so that no stiffness in a description blows the step up. `weight_kg` is the part of
+/// the chassis that leans on it, the same unless the ground gives way.
 ///
 /// A stiff spring that stops a fall throws the corner up again within a tick or two, before a
 /// damper that goes by the speed at the start of a tick has felt it move. Past [`FALL_LOADS`] the
@@ -409,7 +446,7 @@ fn suspension_force(
     suspension: &SuspensionDesc,
     compression_m: f32,
     closing_mps: f32,
-    corner_kg: f32,
+    (corner_kg, weight_kg): (f32, f32),
     dt: f32,
 ) -> f32 {
     let spring =
@@ -421,7 +458,7 @@ fn suspension_force(
     };
     let damper = rate * closing_mps / (1.0 + rate * dt / corner_kg);
     let force = spring + damper;
-    let held = FALL_LOADS * STANDARD_GRAVITY * corner_kg;
+    let held = FALL_LOADS * STANDARD_GRAVITY * weight_kg;
     let beyond = spring - held;
     if beyond.is_nan() || beyond <= 0.0 {
         return force.max(0.0);
@@ -448,6 +485,8 @@ struct Patch<'a> {
     dragging: bool,
     /// The mass the patch pushes, along and across.
     corner_kg: [f32; 2],
+    /// On ground that gives way, how much of the last force along and across it holds.
+    holds_n: Option<[f32; 2]>,
     dt: f32,
     tick_dt: f32,
     /// The most the tyre holds, and its stiffness along and across, at this load.
@@ -510,6 +549,7 @@ impl<'a> Patch<'a> {
             went_mps,
             dragging,
             corner_kg,
+            holds_n: None,
             dt,
             tick_dt,
             limit_n: friction_limit(params, load_n, grip),
@@ -626,7 +666,31 @@ impl<'a> Patch<'a> {
             line.rest *= within;
             line.across_n *= within;
         }
+        if self.holds_n.is_some() {
+            let along = line.slope * spin + line.rest;
+            let given = self.given([along, line.across_n], spin, bend, h);
+            if along != 0.0 {
+                line.slope *= given[0] / along;
+                line.rest *= given[0] / along;
+            }
+            line.across_n = given[1];
+        }
         line
+    }
+
+    /// What is given of a force on ground that gives way. Beyond what is held there, a push may
+    /// take away the speed that the patch slides at or was bent by, and no more: it would throw the
+    /// ground the other way.
+    fn given(&self, force: [f32; 2], spin: f32, bend: [f32; 2], h: f32) -> [f32; 2] {
+        let Some(holds) = self.holds_n else {
+            return force;
+        };
+        let slides = [spin * self.radius_m - self.along_mps, self.across_mps];
+        [0, 1].map(|k| {
+            let speed = slides[k].abs() + 0.5 * bend[k].abs() / h.max(self.tick_dt);
+            let most = self.corner_kg[k] * speed / self.dt;
+            force[k].clamp(holds[k].min(0.0) - most, holds[k].max(0.0) + most)
+        })
     }
 
     /// The force along and across from a line at the spin the wheel came to.
@@ -657,6 +721,144 @@ struct Corner<'a> {
     hold_nm: f32,
     /// The brake is on, and ABS may let it go.
     abs: bool,
+}
+
+/// How much more of a tyre's force a tick may take as held by what holds the ground. The tyres of a
+/// few cars on a raft all but cancel each other, and a jolt then looks like a hold for a tick or two.
+const BRACES: f32 = 0.1;
+
+/// What the suspension presses a wheel on the ground with.
+#[derive(Clone, Copy)]
+struct Load {
+    /// On ground that stands still.
+    full_n: f32,
+    gives: Option<Gives>,
+}
+
+/// On ground that gives way: what is held there from the last step, and what the pair's own mass
+/// allows on top.
+#[derive(Clone, Copy)]
+struct Gives {
+    held_n: f32,
+    own_n: f32,
+    kg: f32,
+}
+
+impl Load {
+    /// With the anti-roll bar's part, for a side that is pressed by `lean` more than the other.
+    fn with_bar(self, bar_n: f32, lean_m: f32, dt: f32) -> f32 {
+        let full = (self.full_n + bar_n).max(0.0);
+        let Some(gives) = self.gives else {
+            return full;
+        };
+        let most = 0.5 * gives.kg * lean_m.abs() / (dt * dt);
+        full.min(gives.held_n + (gives.own_n + bar_n.clamp(-most, most)).max(0.0))
+    }
+}
+
+/// How the dynamic body that most of a vehicle's wheels stood on moves, where the chassis' centre
+/// of mass is: a car that drives straight on a truck that turns is not sliding.
+fn carrier_motion(ctx: &VehicleStepContext<'_>, before: &Wheels, com: WorldPos) -> (Vec3, Vec3) {
+    let still = (Vec3::ZERO, Vec3::ZERO);
+    let Some(ground) = ctx.ground.as_ref().filter(|_| before.on_moving_ground()) else {
+        return still;
+    };
+    let wheels_on = |slot: usize| {
+        let slots = before.slots[..usize::from(before.count)].iter();
+        slots.filter(|s| usize::from(**s) == slot + 1).count()
+    };
+    // The first of those with as many.
+    let mut most = (0, None);
+    for (slot, stood) in before.stood.iter().enumerate() {
+        let on = wheels_on(slot);
+        if on > most.0 {
+            most = (on, *stood);
+        }
+    }
+    if 2 * most.0 <= before.grounded() {
+        return still;
+    }
+    most.1
+        .and_then(|stood| ground.motion(stood.body))
+        .map_or(still, |motion| (motion.velocity_at(com), motion.angular))
+}
+
+/// Finds which of the contacts are on dynamic bodies that move, how those move there, and keeps
+/// the bodies in `wheels` for the next step.
+fn stand_on(
+    ground: &MovingGround<'_>,
+    chassis: &ChassisKinematics,
+    before: &Wheels,
+    found: &mut [Option<Contact>],
+    under: &mut [Option<Yielding>; MAX_WHEELS],
+    wheels: &mut Wheels,
+    (dampers, dt): (&[f32; MAX_WHEELS], f32),
+) {
+    let mut kept = 0;
+    for index in 0..found.len() {
+        let Some(contact) = &mut found[index] else {
+            continue;
+        };
+        let known = (0..index).find_map(|i| under[i].filter(|u| u.body == contact.body));
+        let mut slot = 0;
+        let mut yielding = match known {
+            Some(known) => known,
+            None => {
+                let Some(motion) = ground.motion(contact.body) else {
+                    continue;
+                };
+                let had = [motion.linear, motion.angular];
+                let stood = before.stood.iter().flatten();
+                let stood = stood.copied().find(|s| s.body == contact.body);
+                let went = stood.and_then(|stood| stood.moved(&motion, before.step_s));
+                let motion = went.unwrap_or(motion);
+                if kept < MAX_STOOD {
+                    wheels.stood[kept] = Some(Stood::new(contact.body, had, &motion));
+                    kept += 1;
+                    slot = kept as u8;
+                }
+                Yielding {
+                    body: contact.body,
+                    motion,
+                    sharers: 0.0,
+                    stood: stood.filter(|_| went.is_some()),
+                    was_on: false,
+                    slot,
+                }
+            }
+        };
+        yielding.was_on = before.stood_on(index) == Some(contact.body);
+        wheels.slots[index] = yielding.slot;
+        let at = chassis.position.offset(contact.point);
+        contact.ground = yielding.motion.velocity_at(at);
+        under[index] = Some(yielding);
+    }
+    let mut slowest = [0.0f32; MAX_STOOD];
+    let own_before = |body| {
+        let wheels = 0..usize::from(before.count);
+        wheels.filter(|w| before.stood_on(*w) == Some(body)).count() as u32
+    };
+    for index in 0..found.len() {
+        let Some(body) = under[index].map(|under| under.body) else {
+            continue;
+        };
+        let now = under.iter().flatten().filter(|u| u.body == body).count() as u32;
+        let others = ground.stood_on(body).saturating_sub(own_before(body));
+        if let Some((under, contact)) = under[index].as_mut().zip(found[index].as_ref()) {
+            under.sharers = (now + others) as f32;
+            if let Some(most) = slowest.get_mut(usize::from(under.slot).wrapping_sub(1)) {
+                let at = chassis.position.offset(contact.point);
+                let yields = under.motion.yields_at(at, contact.normal) * under.sharers;
+                *most = most.max(yields * dampers[index] * dt);
+            }
+        }
+    }
+    for (stood, slowest) in wheels.stood.iter_mut().flatten().zip(slowest) {
+        let known = under.iter().flatten().find(|u| u.body == stood.body);
+        if let Some(before) = known.and_then(|known| known.stood) {
+            stood.feel(&before, 1.0 / (1.0 + slowest));
+        }
+    }
 }
 
 /// Steps every wheel of one vehicle and what drives them: contacts, suspension, anti-roll bars,
@@ -753,12 +955,16 @@ pub fn step_vehicle(
         }
     }
     let still = turn.inverse();
+    let (carried, turned) = carrier_motion(ctx, &before, chassis.position.offset(com));
     let stability = Stability::new(
         desc,
         model.turning(),
         on,
         input.steer,
-        (still.rotate(chassis.linear), still.rotate(chassis.angular)),
+        (
+            still.rotate(chassis.linear - carried),
+            still.rotate(chassis.angular - turned),
+        ),
         before.expected_rad_s,
         grips,
         &ctx.damage,
@@ -771,6 +977,9 @@ pub fn step_vehicle(
 
     let mut corners: [Corner<'_>; MAX_WHEELS] = Default::default();
     let mut spin = [0.0f32; MAX_WHEELS];
+    let mut found: [Option<Contact>; MAX_WHEELS] = Default::default();
+    let mut ways = [Vec3::ZERO; MAX_AXLES];
+    let mut dampers = [0.0f32; MAX_WHEELS];
     let mut first = 0;
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
@@ -781,8 +990,8 @@ pub fn step_vehicle(
         }
         let steer = Quat::from_axis_angle(Vec3::Y, -steer_rad);
         let across = turn.rotate(steer.rotate(Vec3::X));
-        let mut contacts: [Option<(Contact, Vec3, f32)>; 2] = [None, None];
-        for (side, slot) in contacts.iter_mut().enumerate().take(count) {
+        ways[axle_index] = across;
+        for side in 0..count {
             let sideways = match (count, side) {
                 (1, _) => 0.0,
                 (_, 0) => -axle.half_track_m,
@@ -802,7 +1011,34 @@ pub fn step_vehicle(
                 up,
                 across,
             };
-            let Some(contact) = contact(ctx, fidelity, chassis, &wheel) else {
+            let suspension = &axle.wheel.suspension;
+            dampers[first + side] = suspension.bump_damping.max(suspension.rebound_damping);
+            found[first + side] = contact(ctx, fidelity, chassis, &wheel);
+        }
+        first += count;
+    }
+    // What a wheel stands on may give way, by how many share it.
+    let mut under = [None; MAX_WHEELS];
+    if let Some(ground) = &ctx.ground {
+        stand_on(
+            ground,
+            chassis,
+            &before,
+            &mut found[..first],
+            &mut under,
+            wheels,
+            (&dampers, ctx.dt),
+        );
+    }
+
+    first = 0;
+    for (axle_index, axle) in desc.axles.iter().enumerate() {
+        let count = axle.wheel_count();
+        let across = ways[axle_index];
+        let mut contacts: [Option<(Contact, Vec3, Load)>; 2] = [None, None];
+        for (side, slot) in contacts.iter_mut().enumerate().take(count) {
+            let index = first + side;
+            let Some(contact) = found[index].take() else {
                 continue;
             };
             let speed =
@@ -810,18 +1046,37 @@ pub fn step_vehicle(
             // How fast the suspension shortens as the hub is carried over the ground's plane.
             let closing = -speed.dot(contact.normal) / contact.normal.dot(up).max(GROUND_COSINE);
             let corner_kg = moved_kg(contact.point, contact.normal).min(share_kg);
-            let load = suspension_force(
-                &axle.wheel.suspension,
-                contact.compression_m,
-                closing,
-                corner_kg,
-                ctx.dt,
-            );
+            let push = |pushed_kg, closing| {
+                let suspension = &axle.wheel.suspension;
+                let kg = (pushed_kg, corner_kg);
+                suspension_force(suspension, contact.compression_m, closing, kg, ctx.dt)
+            };
+            let mut load = Load {
+                full_n: push(corner_kg, closing),
+                gives: None,
+            };
+            if let Some(under) = &under[index] {
+                let at = chassis.position.offset(contact.point);
+                if let Some(slot) = usize::from(under.slot).checked_sub(1) {
+                    let felt = wheels.stood[slot].map(|s| s.felt_at(&under.motion, at));
+                    let late = felt.map_or(0.0, |felt| (felt - contact.ground).dot(contact.normal));
+                    let steep = contact.normal.dot(up).max(GROUND_COSINE);
+                    load.full_n = push(corner_kg, closing + late / steep);
+                }
+                let last_n = under.last_n(&before.states[index]);
+                let (ground_kg, held) = under.answers(at, contact.normal, last_n, before.step_s);
+                let kg = pair_kg(corner_kg, ground_kg);
+                load.gives = Some(Gives {
+                    held_n: held * last_n,
+                    own_n: push(kg, closing),
+                    kg,
+                });
+            }
             *slot = Some((contact, speed, load));
         }
         // The anti-roll bar lifts the side that is pressed more and drops the other.
         let squeeze =
-            |c: &Option<(Contact, Vec3, f32)>| c.as_ref().map_or(0.0, |c| c.0.compression_m);
+            |c: &Option<(Contact, Vec3, Load)>| c.as_ref().map_or(0.0, |c| c.0.compression_m);
         let lean = squeeze(&contacts[0]) - squeeze(&contacts[1]);
         let lost = (first..first + count).any(|wheel| ctx.damage.is_lost(wheel));
         let bar = if count == 2 && !lost {
@@ -855,7 +1110,7 @@ pub fn step_vehicle(
             let Some((contact, speed, load)) = slot else {
                 continue;
             };
-            let load = (load + if side == 0 { bar } else { -bar }).max(0.0);
+            let load = load.with_bar(if side == 0 { bar } else { -bar }, lean, ctx.dt);
             let n = contact.normal;
             let ahead = n.cross(across).normalize_or_zero();
             let right = ahead.cross(n);
@@ -864,7 +1119,9 @@ pub fn step_vehicle(
                 let local = turn.inverse().rotate(contact.point);
                 let from = last.position.offset(last.rotation.rotate(local));
                 let now = chassis.position.offset(contact.point);
-                now.relative_to(from) * (1.0 / since_s) - contact.ground
+                let carried = under[index].as_ref().and_then(|under| under.carried(now));
+                let ground = carried.map_or(contact.ground, |by| by * (1.0 / since_s));
+                now.relative_to(from) * (1.0 / since_s) - ground
             });
             let went = if (went - speed).length() <= LARGEST_DRIFT_MPS {
                 went
@@ -887,7 +1144,27 @@ pub fn step_vehicle(
             if new {
                 spin[index] = speed.dot(ahead) / radius;
             }
-            let patch = Patch::new(
+            let mut patch_kg = [ahead, right].map(|to| moved_kg(contact.point, to) / wheel_count);
+            let mut holds_n = None;
+            if let Some(under) = &under[index] {
+                let at = chassis.position.offset(contact.point);
+                let last = under.last_force(&before.states[index]);
+                let mut holds = [0.0; 2];
+                let braced = if under.was_on {
+                    before.braced[index]
+                } else {
+                    [0.0; 2]
+                };
+                for (k, to) in [ahead, right].into_iter().enumerate() {
+                    let (ground_kg, held) = under.answers(at, to, last[k], before.step_s);
+                    let held = held.min(braced[k] + BRACES);
+                    wheels.braced[index][k] = held;
+                    patch_kg[k] = pair_kg(patch_kg[k], ground_kg / (1.0 - held));
+                    holds[k] = held * last[k];
+                }
+                holds_n = Some(holds);
+            }
+            let mut patch = Patch::new(
                 tyre,
                 &axle.wheel.tyre,
                 radius,
@@ -897,9 +1174,10 @@ pub fn step_vehicle(
                 [went.dot(ahead), went.dot(right)],
                 before.states[index].grounded,
                 // Every wheel leans on the chassis the same way at once.
-                [ahead, right].map(|to| moved_kg(contact.point, to) / wheel_count),
+                patch_kg,
                 (ctx.dt, ctx.tick_dt),
             );
+            patch.holds_n = holds_n;
             // A tyre relaxes over a length that depends on the step's. Its slip is what holds the
             // vehicle, so the bend changes with the length.
             if since_s != ctx.dt {
@@ -930,7 +1208,9 @@ pub fn step_vehicle(
     if drivetrain.engine_rad_s.is_finite() && drivetrain.clutch_nm.is_finite() {
         wheels.drivetrain = drivetrain;
     }
-    for ((state, corner), spin) in wheels.states.iter_mut().zip(corners).zip(spin) {
+    for (index, ((state, corner), spin)) in
+        wheels.states.iter_mut().zip(corners).zip(spin).enumerate()
+    {
         if !spin.is_finite() {
             continue;
         }
@@ -966,7 +1246,8 @@ pub fn step_vehicle(
             normal: array(n),
         };
         if load > 0.0 {
-            out.push(impulse, chassis.position.offset(contact.point));
+            let ground = under[index].map(|under| under.body);
+            out.push(impulse, chassis.position.offset(contact.point), ground);
         }
     }
     let pressure = turn.rotate(vec3(desc.aero.centre_of_pressure));
@@ -983,7 +1264,7 @@ pub fn step_vehicle(
         ctx.dt,
     );
     if finite(air) && air != Vec3::ZERO {
-        out.push(air, chassis.position.offset(pressure));
+        out.push(air, chassis.position.offset(pressure), None);
     }
     out
 }
@@ -1070,6 +1351,7 @@ fn turn_wheels(
                 continue;
             }
             let force = patch.force(&lines[index], spin[index]);
+            let force = patch.given(force, spin[index], corner.bend, h);
             let bent = patch.bent(corner.bend, spin[index], h);
             for (mean, force) in corner.force.iter_mut().zip(force) {
                 *mean += force * share;

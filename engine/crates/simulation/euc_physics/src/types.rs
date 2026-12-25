@@ -678,3 +678,40 @@ impl JointDesc {
         }
     }
 }
+
+/// How a dynamic body moves between two steps, and what a push does to it
+/// ([`crate::PhysicsWorld::body_motion`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyMotion {
+    /// The body's origin.
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub centre_of_mass: WorldPos,
+    /// The velocity of the centre of mass.
+    pub linear: Vec3,
+    pub angular: Vec3,
+    /// Along each world axis: 0 where the body is locked.
+    pub inverse_mass: Vec3,
+    /// The columns of the inverse inertia about the centre of mass, in world axes.
+    pub inverse_inertia: [Vec3; 3],
+}
+
+impl BodyMotion {
+    pub fn velocity_at(&self, point: WorldPos) -> Vec3 {
+        self.linear + self.angular.cross(point.relative_to(self.centre_of_mass))
+    }
+
+    /// How much speed along `along`, a unit vector, a newton second along it at `point` gives that
+    /// point.
+    pub fn yields_at(&self, point: WorldPos, along: Vec3) -> f32 {
+        let twist = point.relative_to(self.centre_of_mass).cross(along);
+        let [x, y, z] = self.inverse_inertia;
+        let spin = x * twist.x + y * twist.y + z * twist.z;
+        let carried = Vec3::new(
+            along.x * self.inverse_mass.x,
+            along.y * self.inverse_mass.y,
+            along.z * self.inverse_mass.z,
+        );
+        along.dot(carried) + twist.dot(spin)
+    }
+}

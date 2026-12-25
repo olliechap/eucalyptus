@@ -39,6 +39,7 @@ mod desc;
 mod drivetrain;
 mod error;
 mod follow;
+mod ground;
 mod input;
 mod lod;
 mod model;
@@ -71,6 +72,7 @@ pub use desc::{
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
+pub use ground::{push_vehicles, MovingGround, Pushed};
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};

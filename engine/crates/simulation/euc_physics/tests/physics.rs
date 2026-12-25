@@ -3232,3 +3232,45 @@ fn the_pruned_ray_walk_is_the_full_walk() {
         "{at_zero} of {hits} hits are at distance 0"
     );
 }
+
+/// What `body_motion` says a push does is what the push does, at any point and along any axis.
+#[test]
+fn body_motion_foretells_a_push() {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        gravity: Vec3::ZERO,
+        ..desc()
+    })
+    .unwrap();
+    let jobs = JobSystem::new(0);
+    let half = Vec3::new(1.2, 0.3, 2.4);
+    let place = wp(40.0, 5.0, -7.0);
+    let (body, _) = add_box(&mut world, BodyKind::Dynamic, place, half, None);
+    let (fixed, _) = add_box(&mut world, BodyKind::Static, wp(0.0, 0.0, 0.0), half, None);
+    assert_eq!(world.body_motion(fixed), None);
+    world
+        .set_velocity(body, Vec3::new(1.0, -2.0, 0.5), Vec3::new(0.7, 0.2, -1.1))
+        .unwrap();
+    for (at, along) in [
+        (Vec3::new(1.0, 0.3, -2.0), Vec3::Y),
+        (Vec3::new(-0.5, -0.2, 1.5), Vec3::X),
+        (Vec3::new(0.3, 0.1, 0.4), Vec3::new(0.6, 0.0, -0.8)),
+    ] {
+        // Turned a little further each time.
+        for _ in 0..7 {
+            world.step(&jobs, 1.0 / 60.0);
+        }
+        let before = world.body_motion(body).unwrap();
+        assert_eq!(
+            Some((before.linear, before.angular)),
+            world.body_velocity(body)
+        );
+        let point = before.centre_of_mass.offset(at);
+        let yields = before.yields_at(point, along);
+        assert!(yields > 1.0 / world.mass(body).unwrap(), "{yields}");
+        world.apply_impulse(body, along * 900.0, point).unwrap();
+        let after = world.body_motion(body).unwrap();
+        let gained = (after.velocity_at(point) - before.velocity_at(point)).dot(along);
+        let off = (gained - 900.0 * yields).abs();
+        assert!(off < 1e-3 * gained.abs() + 1e-5, "{gained}, {off} off");
+    }
+}

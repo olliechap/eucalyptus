@@ -860,6 +860,7 @@ fn step_once(
         substeps: 4,
         assists: AssistMask::NONE,
         damage: DamageEffects::default(),
+        ground: None,
         dt: DT,
         tick_dt: DT,
     };
@@ -1308,6 +1309,7 @@ fn cost_on(ground: &str) {
                 substeps: 4,
                 assists,
                 damage: DamageEffects::default(),
+                ground: None,
                 dt: DT,
                 tick_dt: DT,
             };

@@ -65,6 +65,7 @@ fn carried(
         substeps: 4,
         assists: AssistMask::NONE,
         damage: DamageEffects::default(),
+        ground: None,
         dt: DT,
         tick_dt: DT,
     };
