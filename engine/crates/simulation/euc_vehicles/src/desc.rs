@@ -724,6 +724,38 @@ impl Default for AssistDesc {
     }
 }
 
+/// Two-wheelers: how the rider leans and balances.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::LeanDesc")]
+#[serde(default)]
+pub struct LeanDesc {
+    pub most_rad: f32,
+    pub rate_rad_s: f32,
+    pub most_torque_nm: f32,
+    pub counter_steer: f32,
+    pub slow_mps: f32,
+    pub fallen_rad: f32,
+    pub wheelie_rad: f32,
+    pub stoppie_rad: f32,
+    pub look_s: f32,
+}
+
+impl Default for LeanDesc {
+    fn default() -> Self {
+        Self {
+            most_rad: 0.85,
+            rate_rad_s: 5.0,
+            most_torque_nm: 1500.0,
+            counter_steer: 0.25,
+            slow_mps: 3.0,
+            fallen_rad: 1.2,
+            wheelie_rad: 0.5,
+            stoppie_rad: 0.3,
+            look_s: 0.2,
+        }
+    }
+}
+
 /// The part of a vehicle a damage component stands for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::DamagePart")]
@@ -880,6 +912,7 @@ pub struct VehicleDesc {
     pub rotor: Option<RotorDesc>,
     pub wings: Vec<WingSurfaceDesc>,
     pub assists: AssistDesc,
+    pub lean: LeanDesc,
     pub damage: DamageDesc,
     pub seats: Vec<SeatDesc>,
     pub lod: LodDesc,

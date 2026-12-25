@@ -30,6 +30,7 @@ use crate::assists::{self, Stability};
 use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams, MAX_AXLES};
 use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
 use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
+use crate::lean::Rider;
 use crate::model::{vec3, VehicleModel};
 use crate::net::turned_by;
 use crate::ride;
@@ -987,6 +988,12 @@ pub fn step_vehicle(
         chassis.position.offset(com),
         desc.chassis.mass_kg,
     );
+    let rider = if desc.class.is_two_wheeler() {
+        let motion = (chassis.linear - carried, chassis.angular - turned);
+        Rider::new(desc, &mut input, chassis, &before, motion, grips[0].min(grips[1]), ctx.dt)
+    } else {
+        Rider::default()
+    };
     let stability = Stability::new(
         desc,
         model.turning(),
@@ -1001,6 +1008,7 @@ pub fn step_vehicle(
         &ctx.damage,
         ctx.dt,
     );
+    let rider = desc.class.is_two_wheeler().then_some(rider);
     input.throttle *= stability.throttle;
     if stability.expected_rad_s.is_finite() {
         wheels.expected_rad_s = stability.expected_rad_s;
@@ -1294,6 +1302,9 @@ pub fn step_vehicle(
         (moved_kg(pressure, through.normalize_or_zero()), per_kg),
         ctx.dt,
     );
+    if let Some(rider) = &rider {
+        rider.push(chassis, &mut out, ctx.dt);
+    }
     if finite(air) && air != Vec3::ZERO {
         out.push(air, chassis.position.offset(pressure), None);
     }
