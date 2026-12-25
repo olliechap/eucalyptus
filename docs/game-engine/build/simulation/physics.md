@@ -4808,18 +4808,28 @@ goldens and the mover's cost bars judged again.
 - **`euc_gameplay`:** a pawn's velocity is no longer clipped by the edge it climbs, which stopped it dead at any step
   whose edge its round foot met steeply. The step is the last of `MoveResult::hits` when `stepped_up` is set.
 - **A step over `step_height` is refused at every speed.** At a run the raised round foot used to go over the edge of one
-  up to 0.13 m too high (0.58 m from 6.5 m/s); the height of what the capsule lands on is now checked, with 2 mm over.
+  up to 0.13 m too high (0.58 m from 6.5 m/s). The height of what the capsule lands on is now checked, with 2 mm over, from the ground it
+  stands on or, on the edge of a tread, from that edge.
 - **Limits.** A move within 6 degrees of along the edge does not climb it; it slides along. The tick that meets the step
-  may have too little of its way left to climb with, so it can be a slow one.
+  may have too little of its way left to climb with, so it can be a slow one. A ledge must be about 8 cm deep to stand
+  on; a shallower one is refused, and treads of about 0.2 m or less can still stop a runner on stairs as steep as the
+  step height allows. A wall or steep slope with ledges inside these limits is climbed at any speed, as it was at a run.
 - **Tests.** `tests/physics.rs`: `a_walker_climbs_every_step_up_to_its_step_height` (0.05 to 0.45 m at 0.3 to 15 m/s,
-  straight and at up to 57 degrees, on the ground every tick and at most one slow tick; 0.47 to 0.6 m refused) and `a_walker_climbs_stairs_and_rails_but_no_steep_slope` (stairs of up to 0.45 m, 6 cm rails, slopes of 52, 60
-  and 75 degrees). `euc_gameplay`'s `a_pawn_climbs_steps_up_to_its_step_height_without_slowing`: crouched, walking and
+  straight and at up to 57 degrees, on the ground every tick and at most one slow tick; 0.47 to 0.6 m refused) and
+  `a_walker_climbs_stairs_and_rails_but_no_steep_slope` (stairs of up to 0.45 m, 6 cm rails, slopes of 52, 60
+  and 75 degrees). `euc_gameplay`'s `a_pawn_climbs_steps_up_to_its_step_height_and_keeps_moving`: crouched, walking and
   sprinting, each keeps at least 35 % of its speed at its slowest tick and ends within 0.35 m of where it would be on
   the flat.
 - **Goldens.** None of the character suite's moved.
-- **Cost** (`phys25_cost`, release, a shared cloud machine; before and after). On stairs the mover's mean goes from 7.06 to
-  5.72 µs, as it no longer pushes at a step it cannot climb, and its p99 from 19.32 to 28.18 µs: a tick that climbs looks
-  twice. That is 2.16 times the older controller's p99, over the 2 times bar and under the 3 times valve. No other scene
-  moved past its noise.
+- **Cost** (`phys25_cost`, release, a shared cloud machine). On stairs the mover's mean goes from 7.06 to about 5.9 µs, as
+  it no longer pushes at a step it cannot climb, and its p99 from 17 to 19 µs to 28 to 30 µs: a tick that climbs looks
+  twice. That p99 was 1.2 to 1.6 times the older controller's and is 1.6 to 2.7 times over the runs, past the 2 times
+  bar in most and under the 3 times valve in all. "Crowd of 16" is past 2 times in some runs too, before the change as
+  after it. No other scene moved past its noise.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): the step's height is measured from the edge a
+character stands on, which steep stairs need; two steeper stairs in the test; and the limits and cost above. The stairs
+p99 is accepted under the 3 times valve (R84(8)), with no cheaper way asked for. A step over `step_height` stays refused
+at every speed.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover).

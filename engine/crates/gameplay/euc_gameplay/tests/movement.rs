@@ -733,7 +733,7 @@ fn a_jump_from_a_moving_platform_keeps_its_velocity_and_lands_back_on_it() {
 }
 
 /// A step across the pawn's way, from x = 1 on, at `height`, and how the pawn gets on with `intent` held for
-/// `ticks`: the furthest it got, its last height, and the slowest it went after its first second.
+/// `ticks`: the furthest it got, its last height, and the slowest it went after its first ten ticks.
 fn over_a_step(height: f64, intent: MoveIntent, ticks: u32) -> (f64, f64, f32) {
     let greybox = harness::GreyboxBuilder::new()
         .block(wp(-40.0, -1.0, -40.0), wp(40.0, 0.0, 40.0), 0)
@@ -761,9 +761,9 @@ fn over_a_step(height: f64, intent: MoveIntent, ticks: u32) -> (f64, f64, f32) {
 }
 
 /// PHYS-60: a pawn goes up a step of any height up to `step_height_m` at every speed it has, on the ground all the
-/// way and without losing its pace.
+/// way and without being stopped by an edge.
 #[test]
-fn a_pawn_climbs_steps_up_to_its_step_height_without_slowing() {
+fn a_pawn_climbs_steps_up_to_its_step_height_and_keeps_moving() {
     let crouched = MoveIntent {
         crouch: true,
         ..fwd()

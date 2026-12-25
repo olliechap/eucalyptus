@@ -151,7 +151,8 @@ pub struct MoveResult {
     pub grounded: Option<GroundInfo>,
     /// The surface hit hardest by the move was too steep to walk on.
     pub hit_steep: bool,
-    /// The move climbed a step, or part of one. Its edge is then the last of [`Self::hits`], and did not stop the move.
+    /// The move climbed a step, or part of one. Its edge is then the last of [`Self::hits`] (which holds
+    /// four, the default `max_iterations`), and did not stop the move.
     pub stepped_up: bool,
     pub hits: MoveHits,
 }

@@ -2237,10 +2237,12 @@ impl<'a> Ctx<'a> {
     /// Up, across, down, with no cast: the raise and the move across are advances, the descent
     /// the probe. The new centre when the character ends on walkable ground higher than it
     /// started, or with its round foot on the edge of a step it is part of the way up
-    /// ([`Self::on_a_step`]), and then the ground's normal further on.
+    /// ([`Self::on_a_step`]), and then the ground's normal further on. `on` is what the character stands on: the round
+    /// foot hangs below the edge of a tread it is not all the way on.
     fn step_up_mover(
         &self,
         center: Vector,
+        on: &SweepHit,
         across: Vector,
         step: f32,
     ) -> Option<(Vector, Option<Vector>)> {
@@ -2265,7 +2267,8 @@ impl<'a> Ctx<'a> {
             return None;
         }
         // At a run the raised round foot goes over the edge of a step a little too high: refused like at a walk.
-        let ground = center.dot(UP) - self.capsule.segment.b.y - self.capsule.radius - self.skin;
+        let foot = center.dot(UP) - self.capsule.segment.b.y - self.capsule.radius - self.skin;
+        let ground = foot.max(self.query.local(on.position).dot(UP));
         if stop.at.point.dot(UP) - ground > step + STEP_EPS {
             return None;
         }
@@ -2392,9 +2395,10 @@ pub(super) fn move_and_slide(
         if !walkable {
             let across = remaining - UP * remaining.dot(UP);
             // Not only from walkable ground: a slow walker is on a step's edge for some ticks.
-            if under.is_some()
+            if let Some((_, on, _)) = &under
                 && !stepped_up
-                && let Some((raised, top)) = ctx.step_up_mover(center, across, settings.step_height)
+                && let Some((raised, top)) =
+                    ctx.step_up_mover(center, on, across, settings.step_height)
             {
                 center = raised;
                 step_top = top;

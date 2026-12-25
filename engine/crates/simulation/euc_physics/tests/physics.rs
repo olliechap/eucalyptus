@@ -1432,7 +1432,14 @@ fn a_walker_climbs_stairs_and_rails_but_no_steep_slope() {
         (at.0, highest)
     };
     let speeds = [0.5, 2.0, 4.0, 6.5, 9.0];
-    for (rise, tread) in [(0.17, 0.28), (0.25, 0.3), (0.4, 0.4), (0.45, 0.6)] {
+    for (rise, tread) in [
+        (0.17, 0.28),
+        (0.25, 0.3),
+        (0.35, 0.25),
+        (0.4, 0.4),
+        (0.45, 0.3),
+        (0.45, 0.6),
+    ] {
         let mut world = character_world();
         for i in 0..6 {
             let (top, from) = (rise * f64::from(i + 1), 1.0 + tread * f64::from(i));
