@@ -596,6 +596,16 @@ fn a_wreck_sleeps() {
     }
     println!("a wreck sleeps after {ticks} ticks");
     assert_eq!(drive.chassis().position, from);
+
+    // Lost on the way, that wheel keeps the spin it had.
+    let mut drive = Drive::new(&desc, Ground::Slabs, 15.0);
+    for _ in 0..30 {
+        drive.step(VehicleInput::default());
+    }
+    drive.hurt("wheel", 1.0);
+    let ticks = park(&mut drive, held());
+    println!("one that lost it at 15 m/s sleeps after {ticks} ticks");
+    assert!(drive.wheels().states()[0].spin_rad_s.abs() < 50.0);
 }
 
 /// Restored on any tick before, in and after its sleep, everything comes to the same bits.

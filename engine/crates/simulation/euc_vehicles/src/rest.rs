@@ -169,13 +169,20 @@ pub fn velocity_on_waking(world: &World, vehicle: Entity) -> Option<Velocity> {
 
 /// Whether a vehicle has stood where its last step saw it, `before`, and nothing asks it to go. By
 /// how it moved and not by its velocity, which physics leaves at a part of a tick's fall.
-pub(crate) fn stands(chassis: &ChassisKinematics, before: &Wheels, input: &VehicleInput) -> bool {
+pub(crate) fn stands(
+    chassis: &ChassisKinematics,
+    before: &Wheels,
+    input: &VehicleInput,
+    damage: &DamageEffects,
+) -> bool {
+    // A wheel that has come off keeps the spin it had.
+    let mut wheels = before.states().iter().enumerate();
     let drivetrain = before.drivetrain();
     moved(chassis, before).is_some_and(|by| by.iter().all(|by| by.length() < STILL))
         && input.sanitised().throttle == 0.0
         && drivetrain.shift_left_s <= 0.0
         && drivetrain.asked == GearRequest::None
-        && before.states().iter().all(|w| w.spin_rad_s.abs() < TURNS)
+        && wheels.all(|(index, w)| damage.is_lost(index) || w.spin_rad_s.abs() < TURNS)
 }
 
 /// How fast it moved and turned since its last step, by where it is.

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -21,7 +21,7 @@ telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelit
 done), damage that changes how it drives (VEH-12, done; kerbs and landings, VEH-19, done), wheels on bodies that move (VEH-16, done),
 vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), predicted paths,
 capabilities and the `vehicles_*` tools (VEH-11, done), two-wheelers with a rider who leans and
-balances them (VEH-10, done), and parked vehicles that sleep (VEH-18, review). A
+balances them (VEH-10, done), and parked vehicles that sleep (VEH-18, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1783,7 +1783,7 @@ the pull request must pass on the merged tree. Every dependency is `done`.
 
 | What | Measured | Bound |
 |---|---|---|
-| A drive at 100 ms round trip, nothing lost | no correction until it stops, 6.1 mm apart at most. As it stops, each side may catch the tyres a tick apart: one correction, of 3.8 mm at most (found by VEH-18, with cars that sleep and without) | none |
+| A drive at 100 ms round trip, nothing lost | no correction until it stops, 6.1 mm apart at most. As it stops, each side may catch the tyres a tick apart: about 2 % of drives get one correction there, up to 10 mm, with cars that sleep and without (`reviews/veh18-ruling.md`) | none |
 | The same with 2 % of packets lost, 10 s | one correction, of 2 mm | 5 cm |
 | A second from a state rounded once, chassis and all, driven hard | 13 mm, 0.05 degrees | 5 cm, 0.5 degrees |
 | A second rounded on every tick, as nobody's is | **62 mm, 0.70 degrees** | 5 cm and 0.5 degrees; 10 cm hard |
@@ -1839,7 +1839,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-09 | review |
+| P5 | M | VEH-09 | done |
 
 **Scope.** Filed by `reviews/veh09-ruling.md`, E. A parked vehicle's wheels push its chassis on every tick, so its
 body never sleeps and it costs a whole step. A vehicle that stands still, without throttle and on ground that does
@@ -1912,12 +1912,16 @@ Still open:
 - Asleep, a wheel sees what is under its middle, as a Reduced one does: a kerb that is pushed against its edge wakes
   nobody unless it touches the chassis.
 - One that touches a body which stays awake asks again on every eighth tick, and goes on stepping.
-- A wheel in the air that nothing drives or brakes turns on for ever, since the step gives it no drag (VEH-05). A car
-  that rolled over at speed so stays
-  awake, until it is braked, in gear or repaired.
+- A wheel in the air that nothing drives or brakes turns on for ever, since the step gives it no drag. So the usual
+  wrecks stay awake after a roll at 20 m/s: a car on its roof unless the foot brake is held, a fallen motorbike and an
+  overturned cart whatever is pressed. They cost what they did before this package. VEH-22 gives such wheels a drag.
+- A car that lost a rear wheel never sleeps: it rocks on the other three, over and over, every 20 ticks or so.
 - The surface table is seen through the grip it gives a wheel, so a change that leaves the grip as it is wakes nobody.
 - Asleep, the `Velocity` component keeps the last 0.06 m/s, since physics does not write sleepers back.
   `PhysicsWorld::body_velocity` says zero.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh18-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** Fidelity LOD.
 
@@ -2047,6 +2051,23 @@ GAME-15), on the character controller. This would make one a `VehicleClass::Moun
 state, fidelity and computer riders with vehicles. The plan first asks whether that is still wanted.
 
 **Spec.** In scope, Mounts; evolution path v2.
+
+### VEH-22 Wheels in the air run down
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-18 | todo |
+
+**Scope.** Filed by `reviews/veh18-ruling.md`. A wheel in the air that nothing drives or brakes keeps its spin for ever, so
+a car that rolled over at speed, a fallen motorbike and an overturned cart never sleep, and are heard and seen to spin.
+A small drag on a wheel in the air. It changes the step, so the handling traces are compared again.
+
+**Tests.** A car that rolled over at 20 m/s, a fallen motorbike and an overturned cart come to rest and sleep, without a
+brake.
+
+**Done when.** The tests above, before the P5 gate.
+
+**Spec.** Fidelity LOD.
 
 ## Module rules for implementers
 

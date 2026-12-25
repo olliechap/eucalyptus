@@ -16,8 +16,8 @@ use euc_vehicles::{
     VehicleNetState, VehicleTelemetry, Wheels,
 };
 
-/// A drive that nothing disturbs is predicted as the server has it, whichever tick the driver got in
-/// on. Only as the car brakes to a stop may both catch its tyres a tick apart, and are together again
+/// A drive that nothing disturbs is predicted as the server has it, from
+/// each of 12 states that its driver starts in. Only as the car brakes to a stop may both catch its tyres a tick apart, and are together again
 /// on the next.
 #[test]
 fn a_driver_is_not_corrected_on_a_clean_link() {

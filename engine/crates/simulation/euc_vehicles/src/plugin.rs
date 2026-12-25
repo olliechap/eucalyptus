@@ -1074,12 +1074,13 @@ impl SimulateSystem {
                     .get::<VehicleInput>(entity)
                     .copied()
                     .unwrap_or_default();
+                let damage = DamageEffects::in_world(world, entity, model);
                 Some(Work {
                     entity,
                     body,
                     model: model.clone(),
                     fidelity: vehicle.fidelity,
-                    damage: DamageEffects::in_world(world, entity, model),
+                    damage,
                     layer: world.get::<Collider>(entity)?.layer,
                     input,
                     chassis,
@@ -1090,7 +1091,7 @@ impl SimulateSystem {
                     paired: paired && calm && !due,
                     calm,
                     rest,
-                    stands: stands(&chassis, &wheels, &input),
+                    stands: stands(&chassis, &wheels, &input, &damage),
                 })
             };
             let work = step();
