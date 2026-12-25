@@ -724,34 +724,76 @@ impl Default for AssistDesc {
     }
 }
 
-/// Two-wheelers: how the rider leans and balances.
+/// Two-wheelers: how the rider leans, balances and holds the vehicle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::LeanDesc")]
 #[serde(default)]
 pub struct LeanDesc {
+    /// The deepest the rider leans it.
+    #[reflect(hint(unit = "rad"))]
     pub most_rad: f32,
+    /// How fast it comes to a lean: about 3 over this is how long it takes.
+    #[reflect(hint(unit = "rad/s"))]
+    pub pace_rad_s: f32,
+    /// How much harder or softer than a lean needs the front tyre pushes across to change it.
+    #[reflect(hint(unit = "m/s²"))]
+    pub counter_mps2: f32,
+    pub follow: f32,
+    pub ease: f32,
+    pub steady_s: f32,
     pub rate_rad_s: f32,
-    pub most_torque_nm: f32,
-    pub counter_steer: f32,
+    /// The most the rider's own weight does, as a share of the vehicle's weight times the height
+    /// of its centre of mass, and the same in the air.
+    pub couple_share: f32,
+    pub air_share: f32,
+    /// Slower than this it is steered by its lock alone, and from twice this by its lean alone.
+    #[reflect(hint(unit = "m/s"))]
     pub slow_mps: f32,
-    pub fallen_rad: f32,
-    pub wheelie_rad: f32,
-    pub stoppie_rad: f32,
+    /// How much of what the ground holds the rider uses.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub grip_share: f32,
+    /// How much of the load it has standing the rider leaves on either wheel as they brake and
+    /// pull.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub keep_load: [f32; 2],
+    /// How far the nose may rise, over a bump, before the throttle is closed, and how far ahead
+    /// that is looked for.
+    #[reflect(hint(unit = "rad"))]
+    pub lift_rad: f32,
+    #[reflect(hint(unit = "s"))]
     pub look_s: f32,
+    /// The rider lets go of a vehicle that leans further than this, and of one whose rear slides
+    /// further to the side.
+    #[reflect(hint(unit = "rad"))]
+    pub fallen_rad: f32,
+    #[reflect(hint(unit = "rad"))]
+    pub slide_rad: f32,
+    /// A hit that changes the vehicle's speed by this throws the rider off.
+    #[reflect(hint(unit = "m/s"))]
+    pub thrown_mps: f32,
 }
 
 impl Default for LeanDesc {
     fn default() -> Self {
         Self {
             most_rad: 0.85,
-            rate_rad_s: 5.0,
-            most_torque_nm: 1500.0,
-            counter_steer: 0.25,
+            pace_rad_s: 6.0,
+            counter_mps2: 5.0,
+            follow: 0.3,
+            ease: 0.75,
+            
+            steady_s: 0.1,
+            rate_rad_s: 2.0,
+            couple_share: 0.8,
+            air_share: 0.1,
             slow_mps: 3.0,
+            grip_share: 0.92,
+            keep_load: [0.1, 0.25],
+            lift_rad: 0.3,
+            look_s: 0.4,
             fallen_rad: 1.2,
-            wheelie_rad: 0.5,
-            stoppie_rad: 0.3,
-            look_s: 0.2,
+            slide_rad: 0.6,
+            thrown_mps: 4.0,
         }
     }
 }

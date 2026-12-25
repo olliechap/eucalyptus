@@ -30,7 +30,7 @@ use crate::assists::{self, Stability};
 use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams, MAX_AXLES};
 use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
 use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
-use crate::lean::Rider;
+use crate::lean::{Ridden, Rider};
 use crate::model::{vec3, VehicleModel};
 use crate::net::turned_by;
 use crate::ride;
@@ -108,6 +108,9 @@ pub struct Wheels {
     pub(crate) slots: Slots,
     /// How much of each tyre's force along and across is trusted to be held there.
     pub(crate) braced: [[f32; 2]; MAX_WHEELS],
+    /// Of a two-wheeler: nobody holds it any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) fallen: bool,
 }
 
 impl Component for Wheels {}
@@ -989,11 +992,21 @@ pub fn step_vehicle(
         desc.chassis.mass_kg,
     );
     let rider = if desc.class.is_two_wheeler() {
-        let motion = (chassis.linear - carried, chassis.angular - turned);
-        Rider::new(desc, &mut input, chassis, &before, motion, grips[0].min(grips[1]), ctx.dt)
+        let ridden = Ridden {
+            desc,
+            line: model.driveline(),
+            damage: &ctx.damage,
+            on,
+            linear: chassis.linear - carried,
+            angular: chassis.angular - turned,
+            grips: [grips[0], grips[1]],
+            dt: ctx.dt,
+        };
+        Rider::new(&ridden, &mut input, chassis, &before)
     } else {
         Rider::default()
     };
+    wheels.fallen = rider.fallen;
     let stability = Stability::new(
         desc,
         model.turning(),
@@ -1008,7 +1021,6 @@ pub fn step_vehicle(
         &ctx.damage,
         ctx.dt,
     );
-    let rider = desc.class.is_two_wheeler().then_some(rider);
     input.throttle *= stability.throttle;
     if stability.expected_rad_s.is_finite() {
         wheels.expected_rad_s = stability.expected_rad_s;
@@ -1023,7 +1035,10 @@ pub fn step_vehicle(
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
         // To the right is a turn against +Y.
-        let steer_rad = stability.steer(desc, axle_index, on, input.steer);
+        let steer_rad = match rider.steer_rad.filter(|_| axle_index == 0) {
+            Some(angle) => angle,
+            None => stability.steer(desc, axle_index, on, input.steer),
+        };
         for state in &mut wheels.states[first..first + count] {
             state.steer_rad = steer_rad;
         }
@@ -1139,7 +1154,11 @@ pub fn step_vehicle(
                 }
                 false => input.brake,
             };
-            corner.hold_nm = brake * axle.brake_torque_nm * ctx.damage.brake(index);
+            let full_nm = match rider.brake_nm.filter(|_| !locked && axle_index < 2) {
+                Some(held) => held[axle_index],
+                None => brake * axle.brake_torque_nm,
+            };
+            corner.hold_nm = full_nm * ctx.damage.brake(index);
             corner.abs = on.abs && brake > 0.0 && !locked;
             spin[index] = if new {
                 -chassis.linear.dot(turn.rotate(Vec3::Z)) / radius
@@ -1302,9 +1321,7 @@ pub fn step_vehicle(
         (moved_kg(pressure, through.normalize_or_zero()), per_kg),
         ctx.dt,
     );
-    if let Some(rider) = &rider {
-        rider.push(chassis, &mut out, ctx.dt);
-    }
+    rider.push(chassis, &mut out, ctx.dt);
     if finite(air) && air != Vec3::ZERO {
         out.push(air, chassis.position.offset(pressure), None);
     }

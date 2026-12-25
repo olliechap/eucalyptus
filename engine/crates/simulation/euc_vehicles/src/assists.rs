@@ -44,6 +44,7 @@ pub(crate) fn switched_on(
         esc: desc.esc && allowed.esc,
         steering: desc.steering && allowed.steering,
         countersteer: desc.countersteer && allowed.countersteer,
+        balance: desc.balance > 0.0 && allowed.balance,
     })
 }
 
@@ -276,7 +277,7 @@ impl Turning {
 }
 
 /// The slip angle from which a tyre holds no more.
-fn most_slip_angle(tyre: &TyreParams, grip: f32) -> f32 {
+pub(crate) fn most_slip_angle(tyre: &TyreParams, grip: f32) -> f32 {
     det::atan2(
         FULL_SLIDE * tyre.peak_mu * grip * tyre.nominal_load_n,
         tyre.cornering_stiffness,

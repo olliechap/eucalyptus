@@ -64,7 +64,7 @@ impl VehicleSet {
 }
 
 /// The settings this crate reads.
-pub const SETTING_KEYS: [&str; 13] = [
+pub const SETTING_KEYS: [&str; 14] = [
     "vehicles.full_lod_distance_m",
     "vehicles.reduced_lod_distance_m",
     "vehicles.max_full",
@@ -77,6 +77,7 @@ pub const SETTING_KEYS: [&str; 13] = [
     "vehicles.assists_default.esc",
     "vehicles.assists_default.steering",
     "vehicles.assists_default.countersteer",
+    "vehicles.assists_default.balance",
     "vehicles.impact_damage_scale",
 ];
 
@@ -193,6 +194,10 @@ impl VehicleSettings {
             (
                 "vehicles.assists_default.countersteer",
                 &mut self.assists.countersteer,
+            ),
+            (
+                "vehicles.assists_default.balance",
+                &mut self.assists.balance,
             ),
         ] {
             if let Some(SettingValue::Bool(value)) = values.get(key) {
@@ -455,9 +460,11 @@ const SOFTEST_STEP: f32 = 0.6;
 /// The longest tick at which a Reduced vehicle steps every other one.
 const LONGEST_PAIRED_S: f32 = 1.0 / 59.0;
 
-/// Whether one step may cover two ticks of this length for a vehicle of this model.
+/// Whether one step may cover two ticks of this length for a vehicle of this model. One that a
+/// rider balances falls within a few of them.
 pub(crate) fn pairs(model: &VehicleModel, tick_dt: f32) -> bool {
-    tick_dt < LONGEST_PAIRED_S && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
+    !model.desc().class.is_two_wheeler()
+        && tick_dt < LONGEST_PAIRED_S && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
 }
 
 /// A vehicle's collider for its model's shape: what the game set on the one it has, or had,

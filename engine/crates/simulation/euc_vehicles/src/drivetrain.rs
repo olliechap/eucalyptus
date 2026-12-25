@@ -139,6 +139,36 @@ impl Driveline {
         Some((torque * ratio, motor.inertia * ratio * ratio))
     }
 
+    /// How much of what it gives where its clutch closes an engine that has not got there gives.
+    pub fn slipping(&self, desc: &VehicleDesc, state: &Drivetrain) -> f32 {
+        let Some(motor) = &self.motor else { return 1.0 };
+        if motor.electric || state.engine_rad_s >= motor.taken_up {
+            return 1.0;
+        }
+        let closed = Drivetrain {
+            engine_rad_s: motor.taken_up,
+            ..Drivetrain::default()
+        };
+        let most = full_torque(desc, &closed);
+        if most > 0.0 {
+            (full_torque(desc, state) / most).clamp(0.1, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// What the engine holds the gearbox's output back with in a forward gear, its throttle closed
+    /// and the output turning at `output`: 0 at its idling speed and below, and in neutral.
+    pub fn held_back(&self, desc: &VehicleDesc, gear: i8, output: f32) -> f32 {
+        let Some(motor) = &self.motor else { return 0.0 };
+        let ratio = ratio(desc.gearbox.as_ref(), gear).max(0.0);
+        let turns = output * ratio;
+        if turns <= motor.idle {
+            return 0.0;
+        }
+        motor.brake_nm * (turns / motor.redline) * ratio
+    }
+
     pub fn new(desc: &VehicleDesc) -> Self {
         let motor = desc.engine.as_ref().map(|engine| {
             let peak = engine.torque_curve.iter().fold(0.0f32, |m, p| m.max(p.y));

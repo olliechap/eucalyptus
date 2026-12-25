@@ -5,7 +5,7 @@
     chassis: (
         mass_kg: 190.0,
         inertia: (95.0, 60.0, 22.0),
-        com_offset: (0.0, 0.05, 0.0),
+        com_offset: (0.0, 0.0, 0.0),
         half_extents_m: (0.18, 0.33, 0.95),
     ),
     axles: [
@@ -73,7 +73,7 @@
         ],
         idle_rpm: 1300.0,
         redline_rpm: 11000.0,
-        inertia: 0.06,
+        inertia: 0.025,
         engine_brake_nm: 18.0,
     )),
     gearbox: Some((
