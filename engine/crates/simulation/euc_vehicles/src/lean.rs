@@ -419,12 +419,12 @@ impl Plan {
             pose.share(1) * self.across - evens,
         ];
         // The brush's slip for a share of what it holds, from none to where all of it slides. A tyre
-        // that brakes slips along too, and gives less across for each part of its slip. The rider does not chase the last of it.
+        // that brakes slips along too, and gives less across for each part of its slip.
         let slip = |k: usize| {
             let across = needs[k] / (G * carries[k] * self.grip[k]).max(1e-3);
             let along = self.slowing / (G * self.grip[k]).max(1e-3);
             let part = (across * across + along * along).sqrt().max(1e-3);
-            let slip = 1.0 - det::pow(1.0 - part.min(0.8), 1.0 / 3.0);
+            let slip = 1.0 - det::pow(1.0 - part.min(lean.slip_share), 1.0 / 3.0);
             let most = most_slip_angle(&desc.axles[k].wheel.tyre, ridden.grips[k]);
             slip * most * across / part
         };
@@ -439,7 +439,13 @@ impl Plan {
             settled + (way - settled) * lean.follow + slip(0) + lean.steady_s * (yaws - pose.yaws);
         let angle = by_lock + (by_slip - by_lock) * blend(ridden, pose);
         let most = whole_lock(ridden);
-        within(angle, -most, most) + ridden.damage.misaligned_rad()
+        let angle = within(angle, -most, most) + ridden.damage.misaligned_rad();
+        // Numbers past any vehicle's may cancel out to none.
+        if angle.is_finite() {
+            angle
+        } else {
+            0.0
+        }
     }
 
     /// What the rider's weight does about the nose: all that the tyres do not.
@@ -505,11 +511,8 @@ impl Plan {
         // A clutch that slips takes what the engine gives at its own speed.
         let nm = nm * ridden.line.slipping(desc, train);
         let turns = with[1] + wheels[0].inertia + wheels[1].inertia;
-        let may = if self.brake > 0.0 {
-            slowed[1]
-        } else {
-            0.5 * left * parts[1]
-        };
+        // A light brake never lets through less than none does.
+        let may = slowed[1].max(lean.coast_share * left * parts[1]);
         out.pull = Pull {
             full: nm / radius / (mass + turns / (radius * radius)),
             held,

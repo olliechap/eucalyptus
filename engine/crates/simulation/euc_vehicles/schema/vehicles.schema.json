@@ -720,6 +720,20 @@
           "type": "f32"
         },
         {
+          "doc": "How much of a tyre's grip the rider steers by at most: near all of it the slip grows without giving more, and is not chased. Below 1.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "slip_share",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of what the ground has left for the rear wheel the engine may hold it back with, off the throttle: a touch of throttle takes off the rest.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "coast_share",
+          "type": "f32"
+        },
+        {
           "doc": "How far the nose may rise, over a bump or under full throttle, before the throttle is closed, and how far ahead the rider sees it coming.",
           "name": "lift_rad",
           "type": "f32",

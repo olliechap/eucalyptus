@@ -60,3 +60,30 @@ Decision Maker (delegated), 2026-12-25, on the plan and its prototype. Measured 
 12. Existing car and cart traces are byte identical.
 13. Misses are reported, never loosened. The blind feel test stays open for people.
 14. Specs, schema, settings and `progress.md` change together. The Decision Maker has read the code. The affected gate passes on the final merged tree, with cargo-deny and cargo-vet.
+
+## Code review for `done`
+
+Decision Maker (delegated), 2026-12-25, on `3ce083f54..1bdd2c048`: read in full, with the release suites, the benches and
+scratch experiments. Six small fixes were required; "VEH-10 may be marked `done` without my seeing it again once fixes 1 to 6
+are in with their tests, no bound or other default changes, and the affected gate passes on the merged tree; otherwise it
+comes back to me."
+
+Conditions 2 to 12 met (12 on the implementer's trace comparison). 1, 13 and part of 3 met with the fixes. 14 waits for the
+affected gate, cargo-deny and cargo-vet on the merged tree. The blind feel test stays open for people.
+
+**The crawl form of the net state is approved at its real size:** 23 bytes, 25 in a shift, and 25 and 27 on ice, 2 bits over a
+drift. 240,000 corrupted states gave no panic, no impulse that is no number, and none that failed to round-trip.
+**The cap on the slip that the rider steers by** is accepted as physics, but it is tuning and belongs in `LeanDesc`, as
+does the engine braking that the rider lets through.
+
+Required, all in:
+1. A light brake slowed the motorbike less than none did. More brake never slows it less
+   (`a_light_brake_slows_it_too`).
+2. `LeanDesc::slip_share` (0.8, below 1) and `coast_share` (0.5) in place of two literals.
+3. The crawl's real sizes in the documents and in `a_crawl_takes_two_bits_more`; `a_crawl_of_a_car_is_refused`.
+4. Telemetry made anew for a fallen motorbike raised `RiderEjected` again (`a_fall_is_told_once`).
+5. The turns at 35 m/s left their ground. They start 100 m further back and assert that they are still on it.
+6. A two-wheeler with its rear axle first is refused (`validate_refuses_a_rider_that_cannot_ride`).
+
+Of the optional remarks: the need for 60 Hz and the ferry are recorded, a bicycle is ridden in a test, a steering angle that
+is no number becomes 0, and the tool says what leaving out `balance` does.

@@ -278,6 +278,12 @@ impl Drive {
         };
     }
 
+    /// Before the first step: so far behind the middle of its ground.
+    pub fn start_back(&mut self, metres: f32) {
+        let at = self.world.get_mut::<WorldTransform>(self.vehicle).unwrap();
+        at.position = at.position.offset(Vec3::Z * metres);
+    }
+
     /// A box that stands there.
     pub fn block(&mut self, middle: Vec3, half_extents: Vec3) {
         let place = WorldTransform::at(WorldPos::ORIGIN.offset(middle));

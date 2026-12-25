@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -21,7 +21,7 @@ telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelit
 done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done),
 vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), predicted paths,
 capabilities and the `vehicles_*` tools (VEH-11, done), and two-wheelers with a rider who leans and
-balances them (VEH-10, review). A
+balances them (VEH-10, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1292,7 +1292,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-06, ANIM-09 | review |
+| P4 | L | VEH-06, ANIM-09 | done |
 
 **Goal.** A motorbike or a bicycle is ridden: it leans into the turn it is steered for, stands while it is parked, and
 falls when it should. Mounts as vehicles are VEH-21 (`reviews/veh10-ruling.md`, A).
@@ -1304,7 +1304,8 @@ and engine inertia. `euc_gameplay_net`: `src/vehicle_mirror.rs`. No new dependen
 
 ```rust
 pub struct LeanDesc { most_rad, pace_rad_s, rate_rad_s, counter_mps2, follow, steady_s, couple_share, air_share, slow_mps,
-    spare_lock, grip_share, turn_share, keep_front, keep_rear, ease_rear, lift_rad, look_s, fallen_rad, slide_rad, thrown_mps }
+    spare_lock, grip_share, turn_share, keep_front, keep_rear, ease_rear, slip_share,
+    coast_share, lift_rad, look_s, fallen_rad, slide_rad, thrown_mps }
 // VehicleDesc::lean, AssistDesc::balance, AssistMask::balance.
 impl Wheels { pub fn has_fallen(&self) -> bool; }
 // VehicleTelemetry gains lean_rad and fallen; VehicleEvent gains RiderEjected { vehicle, velocity }.
@@ -1333,12 +1334,12 @@ pub fn stand_up_vehicle(..);  // repair_vehicle stands one up too, or refuses
    and one that has fallen keeps its body.
 9. **Net.** One bit for a fallen two-wheeler: 22 bytes, 24 in a shift; a car's bytes are as they were. Slower than 2 cm/s
    a two-wheeler's state has its motion in place of its drift, and its bends in the fine steps of one that stands
-   still, in no more bytes. A client learns of a hit's fall by correction.
+   still: 2 bits more, so 23 bytes, 25 in a shift. On a surface other than 0 each is 2 bytes more. A client learns of a hit's fall by correction.
 10. **`capabilities` and the six manoeuvres** take two-wheelers. A metric that means nothing there, as understeer, is null.
 
 **Settings.** `vehicles.assists_default.balance`, live. `NetVehicleRules` goes to 0..=63.
 
-**Tests.** `tests/lean.rs`, 19 of them; the motorbike joins the cases of `tests/net.rs`, `tests/lod.rs`,
+**Tests.** `tests/lean.rs`, 22 of them; the motorbike joins the cases of `tests/net.rs`, `tests/lod.rs`,
 `tests/planner.rs`, `tests/capabilities.rs`, `tests/wheels.rs` (the crowd at 1, 4 and 14 workers), `tests/wheels_alloc.rs` and the
 manoeuvres; `a_lossy_link_never_corrects_a_rider_far` and `a_rider_learns_of_a_fall` in `euc_gameplay_net`; benches
 `bench_motorbike_full` and `bench_motorbike_reduced`.
@@ -1365,6 +1366,7 @@ manoeuvres; `a_lossy_link_never_corrects_a_rider_far` and `a_rider_learns_of_a_f
 | `capabilities` against riding | within 8.3 % | 10 % |
 | VEH-17's loop, 100 ms there and back, 2 % lost, 10 s and 180 m with bends | one correction, 2.6 mm | reported |
 | Full step; Reduced step (Xeon at 2.3 GHz, shared, 4 virtual processors, release) | 4.6 µs; 2.1 µs | 15 µs; 3 µs |
+| A net state on road, in a shift | 22 and 24 bytes; crawling 23 and 25 | 48 |
 | Allocations in 200 steps | 0 | 0 |
 | The 151 traces of the car and the cart | byte identical | the same |
 
@@ -1374,6 +1376,7 @@ manoeuvres; `a_lossy_link_never_corrects_a_rider_far` and `a_rider_learns_of_a_f
 - **The couple reads the ground's normal** under each wheel. On 20 degrees it leaned by 2.7 degrees without.
 - **A two-wheeler that crawls has a net form of its own** (Behaviour 9). Its rider never quite rests, so its motion fell
   between the steps of the drift and of the bends, and rounded on every tick it crept 0.54 m in a minute.
+- **A description's front wheel comes first**, ahead of the rear one; one the other way round is refused.
 - The example motorbike's collider was wide enough to scrape in a turn. A loaded collider is not checked for that.
 
 Still open:
@@ -1382,7 +1385,13 @@ Still open:
 - A clutch let in from neutral on ice in a turn slides the rear out.
 - Nothing pedals a bicycle: out of scope. It rolls, leans and brakes.
 - Rider animation goes by `lean_rad` and `fallen`; the ragdoll and who sits where are gameplay's (GAME-15).
-- A curb or landing does not damage its wheels yet: VEH-19.
+- A kerb or a landing does not damage its wheels yet: VEH-19.
+- **Two-wheelers need ticks of 60 Hz.** At 30 Hz the motorbike overshot to 54 degrees of lean and fell in a braked turn at
+  10 m/s; 60 and 120 Hz are fine (Decision Maker's runs).
+- `stand_up_vehicle` leaves it at rest over the world, also on a ferry that moves.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh10-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** Task slicing step 14; Two-wheelers, boats and aircraft.
 

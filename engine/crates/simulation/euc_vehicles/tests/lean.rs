@@ -7,8 +7,8 @@ mod support;
 use euc_math::Vec3;
 use euc_physics::WorldTransform;
 use euc_vehicles::{
-    examples, repair_vehicle, stand_up_vehicle, AssistMask, Fidelity, GearRequest, VehicleDesc,
-    VehicleError, VehicleEvent, VehicleInput, VehicleTelemetry,
+    examples, repair_vehicle, stand_up_vehicle, AssistMask, Fidelity, GearRequest, VehicleClass,
+    VehicleDesc, VehicleError, VehicleEvent, VehicleInput, VehicleTelemetry,
 };
 use support::{Drive, Ground, DT};
 
@@ -74,7 +74,10 @@ impl Ride {
 
     /// Settled at a speed, in the gear for it.
     fn on(desc: &VehicleDesc, ground: Ground, fidelity: Fidelity, speed: f32) -> Self {
-        let mut drive = Drive::new(desc, ground, speed);
+        Self::from(Drive::new(desc, ground, speed), fidelity, speed)
+    }
+
+    fn from(mut drive: Drive, fidelity: Fidelity, speed: f32) -> Self {
         drive.fidelity(fidelity);
         let mut ride = Self {
             drive,
@@ -159,12 +162,12 @@ fn most(log: &[Now], of: impl Fn(&Now) -> f32) -> f32 {
     log.iter().map(|now| of(now).abs()).fold(0.0, f32::max)
 }
 
-/// The lean, in degrees, that full steer asks for at a speed on ground that grips so well: the
-/// share of the ground that a turn may use, or slowly what the lock turns.
-fn aim(desc: &VehicleDesc, speed: f32, grip: f32) -> f32 {
+/// The lean, in degrees, that full steer asks for at a speed on dry road: the share of the
+/// ground that a turn may use, or slowly what the lock turns.
+fn aim(desc: &VehicleDesc, speed: f32) -> f32 {
     let lean = &desc.lean;
     let base = desc.axles[1].position[2] - desc.axles[0].position[2];
-    let mu = grip * desc.axles[0].wheel.tyre.peak_mu;
+    let mu = desc.axles[0].wheel.tyre.peak_mu;
     let fast = ((speed - lean.slow_mps) / lean.slow_mps).clamp(0.0, 1.0);
     let lock = desc.axles[0].max_steer_rad * (1.0 - lean.spare_lock * fast);
     let most = (lean.turn_share * lean.grip_share * mu)
@@ -175,15 +178,17 @@ fn aim(desc: &VehicleDesc, speed: f32, grip: f32) -> f32 {
 
 /// Full steer to the right for two seconds, and then all the way over to the left.
 fn turn_and_flip(desc: &VehicleDesc, ground: Ground, fidelity: Fidelity, speed: f32) -> Ride {
-    let grip = if ground == Ground::Ice { 0.25 } else { 1.0 };
-    let mut ride = Ride::on(desc, ground, fidelity, speed);
+    // At 35 m/s it needs 175 of the 300 m.
+    let mut drive = Drive::new(desc, ground, speed);
+    drive.start_back(100.0);
+    let mut ride = Ride::from(drive, fidelity, speed);
     for (steer, name) in [(1.0, "turned"), (-1.0, "flipped")] {
         ride.log.clear();
         ride.steer(steer, 120);
         let settled = &ride.log[SETTLED..];
         let off = settled
             .iter()
-            .map(|now| (now.lean - steer * aim(desc, now.speed, grip)).abs())
+            .map(|now| (now.lean - steer * aim(desc, now.speed)).abs())
             .fold(0.0, f32::max);
         let (slide, deepest) = (most(settled, |n| n.slide), most(&ride.log, |n| n.lean));
         println!(
@@ -192,6 +197,8 @@ fn turn_and_flip(desc: &VehicleDesc, ground: Ground, fidelity: Fidelity, speed: 
         );
         assert!(!ride.has_fallen() && ride.ejected.is_empty());
         assert!(off < 3.0 && slide < 10.0, "{off} {slide}");
+        let place = ride.drive.chassis().position.0;
+        assert!(place.x.abs().max(place.z.abs()) < 149.0, "off its ground");
     }
     ride
 }
@@ -345,6 +352,29 @@ fn it_reaches_the_recorded_targets() {
         * share;
     println!("{across:.3} g at {lean:.1} degrees");
     assert!((lean / 45.0 - 1.0).abs() < 0.05 && (across - 1.0).abs() < 0.05);
+}
+
+/// However the engine holds it back, more brake never slows it less.
+#[test]
+fn a_light_brake_slows_it_too() {
+    for (speed, gear) in [(12.0, 1), (12.0, 3), (20.0, 2), (30.0, 5)] {
+        let mut before = 0.0;
+        for brake in [0.0, 0.01, 0.05, 0.1, 0.2, 0.5, 1.0] {
+            let mut ride = Ride::new(Ground::Slabs, Fidelity::Full, speed);
+            ride.step(VehicleInput {
+                gear_request: GearRequest::Set(gear),
+                ..VehicleInput::default()
+            });
+            ride.steer(0.0, 60);
+            ride.hold = None;
+            let from = now(&ride.drive).speed;
+            ride.go(input(0.0, brake), 60);
+            let lost = from - now(&ride.drive).speed;
+            println!("{speed} m/s, gear {gear}, brake {brake}: {lost:.2} m/s");
+            assert!(lost > before - 0.02, "{lost} after {before}");
+            before = lost;
+        }
+    }
 }
 
 fn braked_turns(ground: Ground, mut check: impl FnMut(&Ride, &str)) {
@@ -548,6 +578,52 @@ fn one_that_is_left_moving_falls_over() {
     // With somebody at it again it still lies.
     ride.steer(0.0, 60);
     assert!(ride.has_fallen() && ride.ejected.is_empty());
+}
+
+/// Telemetry that is made anew finds it lying: that is no second fall.
+#[test]
+fn a_fall_is_told_once() {
+    let mut ride = Ride::new(Ground::Slabs, Fidelity::Full, 10.0);
+    ride.hold = None;
+    ride.drive.kick(1000.0, 0.4);
+    ride.steer(0.0, 120);
+    assert!(ride.has_fallen() && ride.ejected.len() == 1);
+    let vehicle = ride.drive.vehicle;
+    let world = &mut ride.drive.world;
+    world.remove::<VehicleTelemetry>(vehicle).unwrap();
+    ride.steer(0.0, 60);
+    assert!(ride.told().fallen);
+    assert_eq!(ride.ejected.len(), 1);
+}
+
+/// Nothing pedals it, but it is ridden as a motorbike is.
+#[test]
+fn a_bicycle_rolls_leans_and_brakes() {
+    let mut desc = examples::motorbike().unwrap();
+    desc.class = VehicleClass::Bicycle;
+    (desc.engine, desc.gearbox) = (None, None);
+    desc.damage.components.clear();
+    for axle in &mut desc.axles {
+        axle.drive_share = 0.0;
+        axle.wheel.inertia *= 0.2;
+        axle.wheel.suspension.spring_n_per_m *= 0.5;
+        axle.wheel.suspension.bump_damping *= 0.5;
+        axle.wheel.suspension.rebound_damping *= 0.5;
+        axle.wheel.tyre.nominal_load_n *= 0.5;
+        axle.wheel.tyre.longitudinal_stiffness *= 0.5;
+        axle.wheel.tyre.cornering_stiffness *= 0.5;
+        axle.brake_torque_nm *= 0.5;
+    }
+    desc.chassis.mass_kg = 90.0;
+    desc.chassis.inertia = desc.chassis.inertia.map(|about| 0.45 * about);
+    let mut ride = Ride::on(&desc, Ground::Slabs, Fidelity::Full, 10.0);
+    ride.hold = None;
+    let turned = ride.steer(0.5, 90).log[89];
+    ride.steer(0.0, 90).go(input(0.0, 1.0), 180);
+    println!("{turned:?} {:?}", ride.log.last());
+    assert!(turned.lean > 15.0 && turned.yaw_rad_s > 0.2);
+    let last = ride.log.last().unwrap();
+    assert!(!ride.has_fallen() && last.speed.abs() < 0.05 && last.lean.abs() < 1.0);
 }
 
 #[test]

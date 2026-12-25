@@ -16590,6 +16590,7 @@
                   "properties": {
                     "assists_override": {
                       "additionalProperties": false,
+                      "description": "Replaces the description's switches; one left out is off. Without balance nobody holds a two-wheeler.",
                       "properties": {
                         "abs": {
                           "type": "boolean"
@@ -16857,6 +16858,7 @@
                 "properties": {
                   "assists_override": {
                     "additionalProperties": false,
+                    "description": "Replaces the description's switches; one left out is off. Without balance nobody holds a two-wheeler.",
                     "properties": {
                       "abs": {
                         "type": "boolean"

@@ -778,6 +778,14 @@ pub struct LeanDesc {
     /// How much of the brakes a turn that uses all of the ground takes away beside that.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub ease_rear: f32,
+    /// How much of a tyre's grip the rider steers by at most: near all of it the slip grows without
+    /// giving more, and is not chased. Below 1.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub slip_share: f32,
+    /// How much of what the ground has left for the rear wheel the engine may hold it back with,
+    /// off the throttle: a touch of throttle takes off the rest.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub coast_share: f32,
     /// How far the nose may rise, over a bump or under full throttle, before the throttle is
     /// closed, and how far ahead the rider sees it coming.
     #[reflect(hint(unit = "rad"))]
@@ -813,6 +821,8 @@ impl Default for LeanDesc {
             keep_front: 0.1,
             keep_rear: 0.25,
             ease_rear: 0.75,
+            slip_share: 0.8,
+            coast_share: 0.5,
             lift_rad: 0.3,
             look_s: 0.4,
             fallen_rad: 1.2,
@@ -833,6 +843,7 @@ impl LeanDesc {
             ("rate_rad_s", self.rate_rad_s),
             ("slow_mps", self.slow_mps),
             ("grip_share", self.grip_share),
+            ("slip_share", self.slip_share),
             ("lift_rad", self.lift_rad),
             ("slide_rad", self.slide_rad),
             ("thrown_mps", self.thrown_mps),
@@ -856,8 +867,16 @@ impl LeanDesc {
             ("keep_front", self.keep_front),
             ("keep_rear", self.keep_rear),
             ("ease_rear", self.ease_rear),
+            ("slip_share", self.slip_share),
+            ("coast_share", self.coast_share),
         ] {
             unit(&format!("lean.{name}"), value)?;
+        }
+        if self.slip_share >= 1.0 {
+            return invalid(format!(
+                "lean.slip_share is {}; it must be below 1",
+                self.slip_share
+            ));
         }
         if self.fallen_rad <= self.most_rad || self.fallen_rad > DEEPEST_LEAN_RAD {
             return invalid(format!(
@@ -1214,6 +1233,14 @@ impl VehicleDesc {
                 return invalid(format!(
                     "axles[{index}].half_track_m is {}; class {:?} has single wheels (0)",
                     self.axles[index].half_track_m, self.class
+                ));
+            }
+            let [front, rear] = [0, 1].map(|k| self.axles[k].position[2]);
+            if front >= rear {
+                return invalid(format!(
+                    "axles[0].position[2] is {front}; class {:?} has its front wheel first, ahead of \
+                     (below) axles[1].position[2] ({rear})",
+                    self.class
                 ));
             }
         }

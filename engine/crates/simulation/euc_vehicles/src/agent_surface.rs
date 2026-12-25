@@ -893,6 +893,7 @@ fn input_schema() -> Value {
             "yaw": signed(),
             "assists_override": {
                 "type": "object",
+                "description": "Replaces the description's switches; one left out is off. Without balance nobody holds a two-wheeler.",
                 "properties": { "abs": switch(), "tcs": switch(), "esc": switch(), "steering": switch(), "countersteer": switch(), "balance": switch() },
                 "additionalProperties": false
             }

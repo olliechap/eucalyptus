@@ -1,6 +1,7 @@
-//! Stepping wheels, their drivetrain, assists and air allocates nothing (VEH-03, VEH-05, VEH-06), at both fidelities and
-//! with either tyre model, on ground that stands still and on a body that moves (VEH-16). Its own
-//! test binary without libtest's harness, and physics without workers, so nothing else allocates while the counter runs.
+//! Stepping wheels, their drivetrain, assists and air allocates nothing (VEH-03, VEH-05, VEH-06), at
+//! both fidelities and with either tyre model, on ground that stands still and on a body that moves
+//! (VEH-16), and a rider neither (VEH-10). Its own test binary without libtest's harness, and physics
+//! without workers, so nothing else allocates while the counter runs.
 
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};

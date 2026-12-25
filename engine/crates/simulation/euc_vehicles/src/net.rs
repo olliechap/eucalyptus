@@ -52,7 +52,7 @@ const FASTEST_YAW_RAD_S: f32 = 8.0;
 const DRIFT_RANGE: f32 = 1.26 * LARGEST_DRIFT_MPS;
 /// A chassis that went and turned slower than this since the last pose, in m/s and rad/s, stands.
 const STILL: f32 = 1e-3;
-/// Slower than this, in m/s, a two-wheeler crawls: one step of the drift, or of a bend, is as much as
+/// Slower than this, in m/s, a two-wheeler crawls, in 2 bits more than a drift and its bends take: one step of the drift, or of a bend, is as much as
 /// its motion in a tick, and tyres that do not hear of that do not hold it. Its rider never quite
 /// rests, so it stands only below the least step of this.
 const CRAWL: f32 = 0.02;
@@ -704,6 +704,24 @@ mod tests {
             assert!(!bytes.is_empty() && bytes.len() <= VehicleNetState::MAX_BYTES);
             assert_eq!(VehicleNetState::from_bytes(&bytes), Ok(state));
         }
+    }
+
+    /// Only a two-wheeler crawls: for a car the same bits are no number.
+    #[test]
+    fn a_crawl_of_a_car_is_refused() {
+        let read = |count| {
+            let state = VehicleNetState {
+                count,
+                started: true,
+                motion: NetMotion::Crawl([1, 2, 3]),
+                ..VehicleNetState::default()
+            };
+            let mut bytes = Vec::new();
+            state.to_bytes(&mut bytes);
+            VehicleNetState::from_bytes(&bytes).map(|read| assert_eq!(read, state))
+        };
+        assert!(read(2).is_ok());
+        assert!(read(1).is_err() && read(4).is_err());
     }
 
     #[test]

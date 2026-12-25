@@ -624,7 +624,12 @@ impl ChassisSystem {
             }
             match change {
                 Change::Telemetry => {
-                    let _ = world.insert(entity, VehicleTelemetry::default());
+                    // A fall from before is no news.
+                    let mut new = VehicleTelemetry::default();
+                    new.fallen = world
+                        .get::<Wheels>(entity)
+                        .is_some_and(|wheels| wheels.has_fallen());
+                    let _ = world.insert(entity, new);
                     continue;
                 }
                 Change::Pair => {

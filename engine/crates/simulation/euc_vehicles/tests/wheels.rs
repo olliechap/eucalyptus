@@ -18,7 +18,7 @@ use euc_vehicles::{
 
 const CAR: AssetId = AssetId(1);
 const CART: AssetId = AssetId(2);
-const BIKE: AssetId = AssetId(3);
+const BIKE: AssetId = AssetId(4);
 const TEST: AssetId = AssetId(3);
 const DT: f32 = 1.0 / 60.0;
 const G: f32 = 9.81;

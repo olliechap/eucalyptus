@@ -288,6 +288,32 @@ fn a_net_state_is_small_and_whole() {
     }
 }
 
+/// A motorbike that moves, but by less than a step of the drift, in the finer form of that.
+#[test]
+fn a_crawl_takes_two_bits_more() {
+    let mut drive = Drive::on_slope(&examples::motorbike().unwrap(), 20.0);
+    let mut largest = [0, 0];
+    for tick in 0..240 {
+        drive.step(VehicleInput {
+            brake: 1.0,
+            handbrake: true,
+            gear_request: match tick {
+                120 => GearRequest::Set(1),
+                150 => GearRequest::Set(2),
+                _ => GearRequest::None,
+            },
+            ..VehicleInput::default()
+        });
+        let net = drive.net_state();
+        if format!("{net:?}").contains("Crawl(") {
+            let shifts = drive.wheels().drivetrain().shift_left_s > 0.0;
+            let largest = &mut largest[usize::from(shifts)];
+            *largest = size(&net).max(*largest);
+        }
+    }
+    assert_eq!(largest, [23, 25]);
+}
+
 /// Whether nobody holds it any more is the last bit of a two-wheeler's count.
 #[test]
 fn a_fallen_motorbike_is_fallen_over_the_network() {
