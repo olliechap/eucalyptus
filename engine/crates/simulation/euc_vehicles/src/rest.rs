@@ -175,7 +175,7 @@ pub(crate) fn stands(
     input: &VehicleInput,
     damage: &DamageEffects,
 ) -> bool {
-    // A wheel that has come off keeps the spin it had.
+    // A wheel that has come off runs down like one in the air, and is not waited for.
     let mut wheels = before.states().iter().enumerate();
     let drivetrain = before.drivetrain();
     moved(chassis, before).is_some_and(|by| by.iter().all(|by| by.length() < STILL))

@@ -624,7 +624,7 @@ fn a_wreck_sleeps() {
     println!("a wreck sleeps after {ticks} ticks");
     assert_eq!(drive.chassis().position, from);
 
-    // Lost on the way, that wheel keeps the spin it had.
+    // Lost on the way, that wheel runs down like one in the air, and is not waited for.
     let mut drive = Drive::new(&desc, Ground::Slabs, 15.0);
     for _ in 0..30 {
         drive.step(VehicleInput::default());

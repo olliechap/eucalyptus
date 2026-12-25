@@ -289,6 +289,7 @@ pub struct WheelDesc {
     pub rim_rolling_resistance: f32,
     /// How fast it slows by its bearings while it hangs in the air, in rad/s². On the ground that is
     /// part of the rolling resistance.
+    #[reflect(hint(unit = "rad/s²"))]
     pub runs_down_rad_s2: f32,
 }
 

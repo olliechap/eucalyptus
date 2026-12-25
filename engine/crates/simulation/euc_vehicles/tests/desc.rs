@@ -357,6 +357,9 @@ fn validate_names_the_field_it_refuses() {
             d.engine = None;
             d.gearbox = None;
         }),
+        ("axles[0].wheel.runs_down_rad_s2", |d| {
+            d.axles[0].wheel.runs_down_rad_s2 = -0.1
+        }),
         ("axles[0].wheel.radius_m", |d| {
             d.axles[0].wheel.radius_m = 0.0
         }),

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, done); wheels in the air that run down (VEH-22, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, done); wheels in the air that run down (VEH-22, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -2054,7 +2054,7 @@ state, fidelity and computer riders with vehicles. The plan first asks whether t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-18 | review |
+| P5 | S | VEH-18 | done |
 
 **Scope.** Filed by `reviews/veh18-ruling.md`. A wheel in the air that nothing drives or brakes keeps its spin for ever, so
 a car that rolled over at speed, a fallen motorbike and an overturned cart never sleep, and are heard and seen to spin.
@@ -2076,6 +2076,9 @@ brake, so it comes to a stop and stays there. On the ground nothing changes: the
 |---|---|
 | Rolled over at 20 m/s, nobody at the brake, Full and Reduced | car asleep after 14 s, motorbike 15 s, cart 31 s |
 | Handling traces | 124 of 151 files byte identical. The others have a wheel in the air, or sleep: `drop`, `bump`, `shifts` and the cart on seams. A car's drop ends 7 mm on, a speed 0.06 km/h off, and the cart's yaw rate up to 0.24 degrees/s. Every target is met as before, at most 0.003 of a unit off |
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh22-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** Fidelity LOD.
 
