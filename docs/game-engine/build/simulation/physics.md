@@ -381,7 +381,7 @@ for listed bodies; no joint breaks, no rewind slot. Tests: 19 in `tests/step_sub
 against `bench_resim_window`'s 0.8 ms) and the stress `bench_step_subset` about 6.5–6.8 ms.
 
 Still open:
-- The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10
+- The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10e
   owns solving only listed islands.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 
@@ -2037,11 +2037,13 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
 - a box on a slope holds below the friction angle and slides above it, at the acceleration theory gives, whichever way
   the slope faces;
 - restitution 0, 0.5 and 1 from 5 m, to 2% of the height; a stack that does not bounce by itself;
-- momentum and angular momentum (to 1.5%) kept between free bodies, and energy never gained, over 32 random heaps and by
+- momentum and angular momentum (to 1%) kept between free bodies, and energy never gained, over 32 random heaps and by
   sticks that hit the floor spinning;
 - a spinning top and a long body turning about its middle axis: energy kept to 1% in 10 s, and never gained up to
   10,000 rad/s;
 - bodies held to a plane rub as others do;
+- balls, cylinders on their side and capsules roll 5 s at their speed to 0.1% and sink under 0.1 mm, up to 300 rad/s; balls
+  thrown spinning gain nothing;
 - bits: the same twice, and a golden hash; nothing allocated once the scratch is made.
 
 **As built.** What differs from the plan, and why:
@@ -2057,14 +2059,17 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
   would never be warm-started and its stack would fall.
 - *Inertia turns with the body*, and the rows with it, once it has turned 0.02 radians. With the inertia of the tick's beginning a third of
   the sticks spinning at 100 rad/s gained energy as they hit.
+- *Round bodies say how round they are.* A ball's contact stays under its centre as it turns, where a corner goes round with its
+  body. `Point::round` is the radius for a ball, a capsule and a cylinder on its side, and 0 for the rest. Without it a ball
+  at 10 m/s slowed to 2 in 5 s. From about 400 rad/s a cylinder on its side still steers off its line, at the same speed.
 - *A free body's energy is set right after each substep*, as Newton's steps do not find the way of one that turns by radians
   at once.
 - *A hard knock goes over its patch's points again*, four times at most, or a box that met a wall head on at 30 m/s left it
   sideways at 1 m/s.
 - *The caller carries every impulse on.* When a patch loses a point, its push has to go to the points near it: dropped, the
   tower leans 54 mm and the heavy box sinks past its 1 cm. The tests' `World::touch` does it and PHYS-10b must.
-- *A knock has its own speed*, `knock_speed` 0.6 m/s, apart from `bounce_speed`. Over 128 heaps 0.5 to 0.75 keep the most gained
-  in a tick under 0.08% and all asleep; at 1 it was 0.33%.
+- *A knock has its own speed*, `knock_speed` 0.6 m/s, apart from `bounce_speed`. At any number from 0.2 to 1, up to one heap in
+  a hundred gains 0.1 to 0.3% of its energy in one tick.
 - *The golden hash* changed once, from `ccf99290` to `711f4e69`, for the review's changes 1 to 5.
 - *No Miri.* There is no `unsafe` in it. PHYS-10d's scalar path runs it.
 
@@ -2097,7 +2102,8 @@ is stepped as the others until PHYS-11, with the contacts found ahead of it and 
 with joints is refused until PHYS-10c. Its islands leave room for one to be solved across two regions (PHYS-53).
 From PHYS-10a's review (`reviews/phys10a-ruling.md`, "For PHYS-10b"): impulses, `drag` and `twist` scaled when a substep's length
 changes; six substeps at 60 Hz and three at 128 in this step, with `physics.substeps` the backend's until PHYS-11; velocity
-along a locked axis set to 0; the old `total` cleared on patches that are not solved. If pairs, islands and sleep do not run by the
+along a locked axis set to 0; `Point::round` filled in from the shapes, as the tests' `Form::round` does; explicit masses over
+1e30 kg refused, and no velocity that is not finite handed to the kernel; the old `total` cleared on patches that are not solved. If pairs, islands and sleep do not run by the
 middle of it, events, snapshots and regions are split off.
 
 **Gates.** The crate's suites on both steps, with each test that differs named and why, those for swept bodies too. PHYS-09d's `boxes_come_to_rest_*`.

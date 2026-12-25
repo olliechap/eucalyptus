@@ -4,8 +4,9 @@ Delegated review under the owner's standing instruction, by `claude-opus-5-6`, r
 
 | Commit | Ruling |
 |---|---|
-| `a20e0ba1`, PHYS-10 split into five packages | **Approved**, with the three edits to the plan below |
-| `8d57f647`, PHYS-10a: solver kernel | **Not approved yet.** The design is right and it beats the backend's solver on stacks, but changes 1 to 6 come first |
+| `3f40b55cc` (read as `a20e0ba1`), PHYS-10 split into five packages | **Approved**. Edits S1 and S2 are in; S3 lacks one line (change 8) |
+| `6bc730476` (read as `8d57f647`), PHYS-10a: solver kernel | Not approved alone; changes 1 to 6 were asked for |
+| `ac5a44e20`, PHYS-10a: the review's changes | **Approved once changes 7 and 8 are in** ([second look](#second-look)). Changes 1 to 5 are met, and 6 but for what 8 names |
 
 Nothing calls the kernel, so none of the faults reaches a game today.
 
@@ -151,3 +152,85 @@ Tests of 1 to 5 were handed over with this ruling, as `odd.rs` for `src/solve/te
 8. **Gates to add:** askew towers, the press, and spinning bodies that hit, through the world.
 
 The review's tests were taken out of the tree. `xtask ci` was not run.
+
+## Second look
+
+Same day, by the same reviewer, at `ac5a44e20`. **Not to be merged as it is: a ball no longer rolls (change 7).** The
+rest holds. No third look is needed if change 7 is made as below, its test passes and the golden hash stays `711f4e69...`.
+
+### The changes asked for
+
+| Change | Met | Seen here |
+|---|---|---|
+| S1, S2 | yes | |
+| S3 | but for one line | PHYS-18's stress bench still says "PHYS-10 owns" (change 8) |
+| 1, tower | yes | 24 askew towers: none awake, 3.4 mm at worst. 16 others: 2.9 mm |
+| 2, held to a plane | yes | Also right on slopes that face any way to the plane: they hold, or slide as a body that may turn does. Masses to 1e33 kg stay finite |
+| 3, press | yes | Let go after 100 times its weight, the top box rises 2.5 cm and settles |
+| 4, spinning hits | for boxes | No stick gains 1% in a tick up to 500 rad/s, and at 2,000 at most 1.7%. Round bodies got worse: change 7 |
+| 5, fast spin | yes | Energy kept to 0.05% and momentum to 0.07% at 50 to 400 rad/s |
+| 6, docs | but for two lines | Change 8 |
+
+All 20 of the kernel's tests pass. The bench takes 12.1 ms.
+
+### Required before merge
+
+**7. Round bodies do not roll.** `Row::turn` turns the arms with the body. That is right for a corner, which stays where it is on the
+body. Where a ball touches does not: the place under its centre is always the lowest. The turned arm lies behind the centre, the push there
+brakes the spin, and `look`, which turned the arms before too, takes the gap to open while the ball sinks. Rolled on a level floor
+without slipping, friction 0.5, after 5 s:
+
+| Ball | Speed | Before (`6bc730476`'s way, at six substeps) | As it is now | The backend | With the change below |
+|---|---|---|---|---|---|
+| r 0.5 m | 2 m/s | 2.00, sinks 0.8 mm | **1.51, 19 mm** | 1.86, 0.6 mm | 2.000, 0.03 mm |
+| r 0.5 m | 10 m/s | 9.96, 13 mm | **2.11, 287 mm** | 9.29, 7 mm | 10.000, 0.02 mm |
+| r 0.5 m | 30 m/s | 29.5, 50 mm | **9.8, 516 mm** | 22.0, 11 mm | 30.000, 0.01 mm |
+| r 0.1 m | 10 m/s | 9.41, 34 mm | **0.51, 167 mm** | 4.21, 7 mm | 10.000, 0.01 mm |
+| r 0.02 m | 5 m/s | 3.74, 19 mm | **0.11, 39 mm** | 0.80, 2 mm | 5.000, 0.01 mm |
+
+Cylinders on their side do the same. Balls thrown spinning at 100 rad/s go 0.6 m into the floor, and with friction 2 eight of 60 gain over 0.1%
+in a tick. The sinking of the "before" column was there at the first look, which tried boxes only and missed it.
+
+The change, tried here: a `Point` says how round each body is there, `round: [f32; 2]`, the radius about a core point that does turn
+with the body. It is the radius for a ball or a capsule, the cylinder's radius on its side, and 0 for corners, edges, faces and rims. With `n` from the first to the second:
+- `Row::new` keeps the arms of the core points, `arm_a - n * round[0]` and `arm_b + n * round[1]`, and works `apart` out from those;
+- `look` stays as it is;
+- `turn` makes a lever's arm by turning the core's and adding the radius again, `+ n * round[0]` and `- n * round[1]`. The middle of the patch the same, with its points' radius.
+
+With it the balls gain nothing over 0.04% in a tick and sink 1.9 mm at most as they land. With `round` 0 nothing changes, so the golden hash stays. Keeping the arms still
+and turning only the inertia is not enough: it gives the "before" column back.
+
+Test: balls and cylinders on their side of 0.5, 0.1 and 0.02 m, at 2 to 30 m/s for 5 s, keep their speed to 0.1% and sink under 0.1 mm; balls thrown spinning at 100 rad/s
+gain under 0.1% in a tick and sink under 5 mm. Capsules were not tried here: add one. PHYS-10b fills `round` in from the shapes, and its spec says so.
+
+**8. Three lines of the docs**, in the build spec:
+- PHYS-18's "Still open": listed islands are PHYS-10e's, not PHYS-10's (S3).
+- "Over 128 heaps 0.5 to 0.75 keep the most gained in a tick under 0.08% and all asleep; at 1 it was 0.33%" is the luck of those heaps. See the table below: say that up to one heap in a hundred gains
+  0.1 to 0.3% in one tick, at any number from 0.2 to 1.
+- "Angular momentum (to 1.5%)": the test holds it to 1%. Say 1%.
+
+### Rulings
+
+1. **`knock_speed` is not a tuned number.** 300 new heaps of 40 for each value, energy gained in one tick:
+
+   | `knock_speed` | 0.1 | 0.2 | 0.3 | 0.4 | 0.6 | 1.0 |
+   |---|---|---|---|---|---|---|
+   | Heaps over 0.1% | 0 | 1 | 1 | 0 | 2 | 2 |
+   | Most | 0.04% | 0.28% | 0.11% | 0.07% | 0.28% | 0.13% |
+   | Heaps awake | 5 | 2 | 1 | 1 | 0 | 3 |
+
+   Askew towers (2.0 mm) and the press are the same from 0.1 to 1.5. At 0 one of six towers falls and so does the pressed stack, and with no rule at all a heap gained 0.4%. So the rule is needed and its number hardly matters.
+   0.6 may stay.
+2. **`many_heaps_gain_nothing` passes by its seeds**, not by the number: 5 of 500 other heaps are over its bar at 0.6. It may stay as it is. When a later change of bits trips it, the bar becomes "at most
+   one of the 32 over 0.1%, none over 0.5%", and `knock_speed` is not moved to pass it.
+3. **`drag_mass`: accepted.** Shares keep the products in range, and with one way to slide the fallback is the exact inverse. It takes a body for held where one way is 100,000 times as hard to move as the other; no solid shape comes near that.
+4. **0.02 radians: accepted.** `end`: accepted; at speeds where Newton's steps do converge the scale is 1 but for rounding.
+5. **Golden hash `711f4e69...`: approved**, the same in debug and release. Everything in the diff that moves bits belongs to changes 1 to 5.
+
+### Not blocking
+
+- Of 1,000 other brick stacks 3 are still awake after 10 s at 6 x 2, 1 at 4 x 4, 1 at 8 x 2 and none at 6 x 3. The backend leaves about half.
+- **For PHYS-10b:** two bodies of 1e36 kg on each other overflow, and `clamp` in `rub` then panics on the NaN, in release too. A mass that `MassProps::Explicit` accepts must not stop the
+  server: refuse one over 1e30 kg, and let no velocity that is not finite reach the kernel.
+
+The experiments were taken out of the tree. `xtask ci` was not run.

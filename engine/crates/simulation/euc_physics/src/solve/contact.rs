@@ -12,6 +12,10 @@ pub(crate) struct Point {
     pub place: Vec3,
     /// How far apart they are there along the normal, negative where they overlap.
     pub gap: f32,
+    /// How far under each body's surface what touches here is a point that turns with the body: the radius of a ball or a
+    /// capsule, or of a cylinder on its side, and 0 for corners, edges, faces and rims. A ball's contact stays under
+    /// its centre as it rolls.
+    pub round: [f32; 2],
     /// How hard the bodies push on each other here, in newton seconds a substep: last tick's in and this one's out.
     pub impulse: f32,
     /// All that was pushed here this tick, in newton seconds. Out only.
@@ -104,8 +108,9 @@ struct Normal {
     total: f32,
     /// How fast the bodies came apart here, at the least, before anything held them.
     speed: f32,
-    /// From each body's centre, as the tick began.
+    /// From each body's centre to its point under the surface, as the tick began.
     arms: [Vec3; 2],
+    round: [f32; 2],
     /// The gap less what the arms make of it, so that it can be worked out from where they are.
     apart: f32,
 }
@@ -124,6 +129,7 @@ pub(super) struct Row {
     friction: f32,
     /// The middle of the patch, from each centre as the tick began.
     middle: [Vec3; 2],
+    round: [f32; 2],
     /// Friction along two directions across the normal, at the middle.
     across: [Push; 2],
     /// The inverse of how easily the bodies slide along those: its two ends and its middle.
@@ -170,6 +176,11 @@ fn drag_mass(across: &[Push; 2], light: &[Vec3; 2]) -> ([f32; 3], f32) {
     (mass.map(|m| m * loose), loose)
 }
 
+/// The ends of `arms` on two surfaces that meet along `n`, moved into the bodies by `round`.
+fn under([a, b]: [Vec3; 2], n: Vec3, round: [f32; 2]) -> [Vec3; 2] {
+    [a - n * round[0], b + n * round[1]]
+}
+
 /// The length of `v`, which may be too long to square.
 fn length(v: [f32; 2]) -> f32 {
     let most = v[0].abs().max(v[1].abs());
@@ -201,6 +212,11 @@ impl Row {
         for (p, to) in points.iter().zip(&mut normals) {
             let arms = from(p.place);
             let push = Push::new(moving, arms, n);
+            // `place` is halfway across a gap. Halfway into an overlap is left as it is: a point that far off its axis
+            // keeps a fast cylinder on its line.
+            let half = p.gap.max(0.0) * 0.5;
+            let deep = p.round.map(|r| if r > 0.0 { r + half } else { 0.0 });
+            let arms = under(arms, n, deep);
             *to = Normal {
                 push,
                 mass: inverse(push.from(&push, &light)),
@@ -209,6 +225,7 @@ impl Row {
                 gap: p.gap,
                 speed: push.speed(&speeds),
                 arms,
+                round: p.round,
                 apart: p.gap - (arms[1] - arms[0]).dot(n),
                 ..Normal::default()
             };
@@ -239,7 +256,8 @@ impl Row {
             drag_mass,
             loose,
             drag: across.map(|t| m.drag.dot(t.along)),
-            middle: from(middle),
+            middle: under(from(middle), n, points[0].round),
+            round: points[0].round,
             across,
             twist_mass: inverse(about.from(&about, &light)),
             about,
@@ -250,20 +268,20 @@ impl Row {
 
     /// Works out again what pushes do to bodies that have turned.
     fn turn(&mut self, moving: [&Motion; 2]) {
-        let arms = |arms: [Vec3; 2]| {
-            [
-                turned(moving[0].turn, arms[0]),
-                turned(moving[1].turn, arms[1]),
-            ]
+        let n = self.normal;
+        let arms = |arms: [Vec3; 2], round: [f32; 2]| {
+            let [a, b] = arms;
+            let arms = [turned(moving[0].turn, a), turned(moving[1].turn, b)];
+            under(arms, n, round.map(|r| -r))
         };
         for p in &mut self.points[..self.count] {
-            p.push = Push::new(moving, arms(p.arms), self.normal);
+            p.push = Push::new(moving, arms(p.arms, p.round), n);
             p.mass = inverse(p.push.from(&p.push, &self.light));
         }
-        let middle = arms(self.middle);
+        let middle = arms(self.middle, self.round);
         self.across = self.across.map(|p| Push::new(moving, middle, p.along));
         (self.drag_mass, self.loose) = drag_mass(&self.across, &self.light);
-        self.about = Push::twist(moving, [self.normal; 2]);
+        self.about = Push::twist(moving, [n; 2]);
         self.twist_mass = inverse(self.about.from(&self.about, &self.light));
     }
 

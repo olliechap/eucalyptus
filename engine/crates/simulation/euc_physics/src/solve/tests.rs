@@ -45,6 +45,10 @@ type Known = (Vec<Patch>, Vec<Manifold>);
 
 enum Form {
     Box(Vec3),
+    Ball(f32),
+    /// Half its height along its own Y, and its radius.
+    Cylinder(f32, f32),
+    Capsule(f32, f32),
     Bricks(Compound),
 }
 
@@ -54,7 +58,25 @@ impl Form {
             Form::Box(half) => Shape::Convex(Convex::Box {
                 half_extents: *half,
             }),
+            Form::Ball(radius) => Shape::Convex(Convex::Sphere { radius: *radius }),
+            Form::Cylinder(half_height, radius) => Shape::Convex(Convex::Cylinder {
+                half_height: *half_height,
+                radius: *radius,
+            }),
+            Form::Capsule(half_height, radius) => Shape::Convex(Convex::Capsule {
+                half_height: *half_height,
+                radius: *radius,
+            }),
             Form::Bricks(bricks) => Shape::Compound(bricks),
+        }
+    }
+
+    /// How far under its surface the point is that turns with it, where it touches along `normal`, seen from it.
+    fn round(&self, normal: Vec3) -> f32 {
+        match self {
+            Form::Ball(radius) | Form::Capsule(_, radius) => *radius,
+            Form::Cylinder(_, radius) if normal.y.abs() < 0.01 => *radius,
+            _ => 0.0,
         }
     }
 }
@@ -145,6 +167,26 @@ impl World {
         self.bodies.len() - 1
     }
 
+    /// A body of a round `form`, whose axis is its own Y.
+    fn round(&mut self, place: Vec3, form: Form) -> usize {
+        let (inertia, far) = match form {
+            Form::Ball(r) => (Vec3::ONE * (0.4 * r * r), r),
+            Form::Cylinder(h, r) | Form::Capsule(h, r) => {
+                let across = r * r * 0.25 + h * h / 3.0;
+                (vec3(across, r * r * 0.5, across), h + r)
+            }
+            _ => unreachable!("not round"),
+        };
+        self.bodies.push(Body {
+            centre: place,
+            inverse_mass: Vec3::ONE,
+            inverse_inertia: vec3(1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z),
+            ..Body::default()
+        });
+        self.shapes.push((form, far));
+        self.bodies.len() - 1
+    }
+
     fn cube(&mut self, place: Vec3, half: Vec3) -> usize {
         self.body(place, &[(Vec3::ZERO, half)], 1000.0)
     }
@@ -178,8 +220,16 @@ impl World {
 
     fn touch(&mut self, [a, b]: [usize; 2], last: Known) -> Known {
         let [at_a, at_b] = [self.at(a), self.at(b)];
-        let [p, q] = [&self.shapes[a].0, &self.shapes[b].0].map(Form::shape);
-        let found = contacts(&p, &at_a, &q, &at_b, self.ahead, &last.0, &mut self.finder);
+        let [p, q] = [a, b].map(|b| (&self.shapes[b].0, self.shapes[b].0.shape()));
+        let found = contacts(
+            &p.1,
+            &at_a,
+            &q.1,
+            &at_b,
+            self.ahead,
+            &last.0,
+            &mut self.finder,
+        );
         let patches = found.to_vec();
         let mut out = Vec::new();
         for patch in &patches {
@@ -191,7 +241,10 @@ impl World {
                 restitution: self.restitution,
                 ..Manifold::default()
             };
+            let round = [(p.0, &at_a), (q.0, &at_b)]
+                .map(|(form, at)| form.round(at.rotation.inverse().rotate(patch.normal)));
             for (to, p) in m.points.iter_mut().zip(patch.points()) {
+                to.round = round;
                 let on_a = at_a.position + at_a.rotation.rotate(p.point.on_a);
                 to.place = on_a + patch.normal * (p.point.gap * 0.5);
                 to.gap = p.point.gap;

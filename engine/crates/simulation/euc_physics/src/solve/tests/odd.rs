@@ -189,3 +189,88 @@ fn very_heavy_bodies_stay_finite() {
         );
     }
 }
+
+/// What is round rolls on at its speed, level or a little askew, and does not sink. Over about 400 radians a second a
+/// cylinder steers off its line, at the same speed.
+#[test]
+fn round_bodies_roll() {
+    for radius in [0.5, 0.1, 0.02] {
+        for speed in [2.0, 5.0, 10.0, 30.0] {
+            if speed / radius > 301.0 {
+                continue;
+            }
+            for form in [
+                Form::Ball(radius),
+                Form::Cylinder(radius * 2.0, radius),
+                Form::Capsule(radius * 2.0, radius),
+            ] {
+                let name = match form {
+                    Form::Ball(_) => "ball",
+                    Form::Cylinder(..) => "cylinder",
+                    _ => "capsule",
+                };
+                let mut w = World::new();
+                w.ground(
+                    vec3(0.0, -0.5, 0.0),
+                    vec3(500.0, 0.5, 500.0),
+                    Quat::IDENTITY,
+                );
+                let c = w.round(vec3(0.0, radius, 0.0), form);
+                let b = &mut w.bodies[c];
+                b.rotation = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+                b.linear = vec3(speed, 0.0, 0.0);
+                b.angular = vec3(0.0, 0.0, -speed / radius);
+                let mut sunk = 0.0f32;
+                for _ in 0..300 {
+                    w.step();
+                    sunk = sunk.max(radius - w.bodies[c].centre.y);
+                }
+                let end = w.bodies[c].linear.x;
+                println!(
+                    "{name} {radius} m at {speed} m/s: {end}, sunk {:.3} mm",
+                    sunk * 1e3
+                );
+                assert!((end - speed).abs() < speed * 1e-3 && sunk < 1e-4);
+            }
+        }
+    }
+}
+
+/// Balls thrown spinning neither gain energy nor go into the floor.
+#[test]
+fn spinning_balls_bounce_off() {
+    let mut rng = Rng::stream(13, StreamId(0));
+    for friction in [0.0, 0.5, 2.0] {
+        let (mut most, mut sunk) = (0.0f64, 0.0f32);
+        for _ in 0..60 {
+            let mut w = World::new();
+            w.ground(
+                vec3(0.0, -0.5, 0.0),
+                vec3(500.0, 0.5, 500.0),
+                Quat::IDENTITY,
+            );
+            w.friction = friction;
+            // They land at up to 9 cm a tick.
+            w.ahead = 0.1;
+            let mut b = |a: f32, c: f32| between(&mut rng, a, c);
+            let radius = b(0.1, 0.5);
+            let c = w.round(vec3(0.0, 1.5, 0.0), Form::Ball(radius));
+            w.bodies[c].linear = vec3(b(-5.0, 5.0), -2.0, 0.0);
+            w.bodies[c].angular = direction(&mut rng) * 100.0;
+            let first = w.energy();
+            let mut last = first;
+            for _ in 0..240 {
+                w.step();
+                let now = w.energy();
+                most = most.max((now - last) / first);
+                last = now;
+                sunk = sunk.max(radius - w.bodies[c].centre.y);
+            }
+        }
+        println!(
+            "friction {friction}: gained at most {most:.2e} in a tick, sunk {:.2} mm",
+            sunk * 1e3
+        );
+        assert!(most < 1e-3 && sunk < 5e-3);
+    }
+}
