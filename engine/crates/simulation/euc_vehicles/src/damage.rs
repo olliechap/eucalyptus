@@ -177,6 +177,10 @@ impl DamageEffects {
                 | DamagePart::FuelTank => {}
             }
         }
+        // Whatever its engine does at zero health, and if it has no health of its own.
+        if damage.phase == DamagePhase::Exploded {
+            out.engine = 0.0;
+        }
         let off = desc.damage.misalign_rad * (1.0 - out.lock);
         out.misaligned_rad = match damage.side {
             StruckSide::None => 0.0,

@@ -1750,6 +1750,8 @@ and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_
 And, from PHYS-57 (`reviews/seams-handling-ruling.md`, A2), what a fast box closer than 2 cm still catches on:
 `a_fast_box_passes_over_every_seam` (`tests/unreached.rs`) at 0, 0.5, 1 and 1.9 cm above the road and
 sliding on its belly, on all five kinds of road, tilted 0 to 20 degrees, at 20 to 80 m/s: 0 of 60 starts caught.
+And, from VEH-12 (`reviews/veh12-ruling.md`), a car that slides on one corner of its chassis over a height field:
+the ignored `a_lost_front_wheel_does_not_stop_a_car_dead` (`euc_vehicles`, `tests/damage.rs`) runs and passes.
 
 **Spec.** Task slicing step 11.
 

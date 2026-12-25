@@ -179,6 +179,96 @@ fn a_damaged_engine_pulls_less() {
     }
 }
 
+/// How fast a car that rolls out of gear slows from 20 m/s in half a second, in m/s2, with these
+/// parts hurt by this share, and what turns with it, as mass.
+fn slows(desc: &VehicleDesc, parts: &[String], share: f32, brake: f32, abs: bool) -> f32 {
+    let mut desc = desc.clone();
+    desc.gearbox.as_mut().unwrap().automatic = false;
+    desc.aero.drag_coefficient = 0.0;
+    desc.aero.lift_by_speed.clear();
+    let mut drive = Drive::new(&desc, Ground::Slabs, 20.0);
+    let mask = AssistMask {
+        abs,
+        ..AssistMask::NONE
+    };
+    assists(&mut drive, mask);
+    drive.step(throttle(0.0));
+    for part in parts {
+        drive.hurt(part, share);
+    }
+    let input = |gear_request| VehicleInput {
+        brake,
+        gear_request,
+        ..throttle(0.0)
+    };
+    drive.step(input(GearRequest::Set(0)));
+    for _ in 0..45 {
+        drive.step(input(GearRequest::None));
+    }
+    let from = drive.chassis().linear.length();
+    for _ in 0..30 {
+        drive.step(input(GearRequest::None));
+    }
+    (from - drive.chassis().linear.length()) / 0.5
+}
+
+/// Worn wheels brake by what is left of them, and burst tyres roll and hold as their rims do.
+#[test]
+fn worn_wheels_and_burst_tyres_slow_a_car_as_by_hand() {
+    let desc = car();
+    let mass = desc.chassis.mass_kg;
+    let (front, rear) = (&desc.axles[0], &desc.axles[1]);
+    let (radius, inertia) = (front.wheel.radius_m, front.wheel.inertia);
+    let rolling = front.wheel.tyre.rolling_resistance * mass * G;
+    let wheels: Vec<String> = (0..4).map(|w| format!("wheel_{w}")).collect();
+    let sides = ["front_left", "front_right", "rear_left", "rear_right"];
+    let tyres = sides.map(|side| format!("tyre_{side}"));
+
+    for lost in [0.0, 0.5, 0.9] {
+        let slowed = slows(&desc, &wheels, lost, 0.2, false);
+        // Health is felt in 256 steps.
+        let works = ((1.0 - lost) * 255.0f32).round() / 255.0;
+        let brakes = 2.0 * 0.2 * works * (front.brake_torque_nm + rear.brake_torque_nm);
+        let by_hand = (brakes / radius + rolling) / (mass + 4.0 * inertia / radius.powi(2));
+        println!("{lost} of its wheels gone, braked: {slowed} m/s2, by hand {by_hand}");
+        assert!((slowed / by_hand - 1.0).abs() < 0.02);
+    }
+
+    let rim = front.wheel.rim_radius();
+    let slowed = slows(&desc, &tyres, 1.0, 0.0, false);
+    let resists = front.wheel.rim_rolling_resistance * mass * G;
+    let by_hand = resists / (mass + 4.0 * inertia / rim.powi(2));
+    println!("on four rims: {slowed} m/s2, by hand {by_hand}");
+    assert!((slowed / by_hand - 1.0).abs() < 0.02);
+
+    // At the limit each axle holds its grip times its load, which leans forward as the car slows.
+    let holds = |grip: f32, on_rims: bool| {
+        let base = rear.position[2] - front.position[2];
+        let com = desc.chassis.com_offset;
+        let on_front = (rear.position[2] - com[2]) / base;
+        let slowed = slows(&desc, if on_rims { &tyres } else { &[] }, 1.0, 1.0, true);
+        let hub = front.wheel.suspension.rest_length_m
+            - 0.25 * mass * G / front.wheel.suspension.spring_n_per_m;
+        let height = com[1] - front.position[1] + hub + if on_rims { rim } else { radius };
+        let leans = mass * slowed * height / base;
+        let limit: f32 = [(front, on_front, leans), (rear, 1.0 - on_front, -leans)]
+            .into_iter()
+            .map(|(axle, share, leans)| {
+                let load = 0.5 * (mass * G * share + leans);
+                let tyre = &axle.wheel.tyre;
+                let factor = 1.0 - tyre.load_sensitivity * (load / tyre.nominal_load_n).log2();
+                2.0 * tyre.peak_mu * grip * factor * load
+            })
+            .sum();
+        let by_hand = limit / mass;
+        println!("grip {grip} at the limit: {slowed} m/s2, at most {by_hand}");
+        slowed / by_hand
+    };
+    let (whole, burst) = (holds(1.0, false), holds(0.4, true));
+    assert!((0.9..=1.01).contains(&whole), "{whole}");
+    assert!((0.9..=1.01).contains(&burst), "{burst}");
+}
+
 /// A dead engine does not idle, and nothing starts it again: not a shift, not a push, not a
 /// restored state, not a body it gets anew.
 #[test]
@@ -429,6 +519,28 @@ fn losing_a_wheel_gives_no_energy() {
     }
 }
 
+/// On ground of one shape with inner edges the bare corner of the chassis is caught by them: from
+/// 20 m/s it loses up to 13 in one tick and is thrown up. A plain box is caught as well.
+#[test]
+#[ignore = "PHYS-09d: a box that slides on its belly catches on inner edges"]
+fn a_lost_front_wheel_does_not_stop_a_car_dead() {
+    let mut drive = Drive::new(&car(), Ground::Rolling, 20.0);
+    for _ in 0..90 {
+        drive.step(throttle(0.0));
+    }
+    drive.hurt("wheel_0", 1.0);
+    let (mut lost, mut up) = (0.0f32, 0.0f32);
+    for _ in 0..240 {
+        let before = drive.chassis().linear.length();
+        drive.step(throttle(0.0));
+        let chassis = drive.chassis();
+        lost = lost.max(before - chassis.linear.length());
+        up = up.max(chassis.linear.y);
+    }
+    println!("{lost} m/s lost in a tick, up at {up} m/s");
+    assert!(lost < 1.0 && up < 1.0);
+}
+
 /// What its rim and a lost wheel leave of a car's height.
 #[test]
 fn a_car_stands_on_what_it_has_left() {
@@ -676,6 +788,43 @@ fn a_burning_vehicle_explodes_on_its_tick() {
     assert!(drive.chassis().linear.length() < 0.2);
 }
 
+/// What has exploded does not drive, whatever its engine does at zero health, and if its
+/// description gives the engine none.
+#[test]
+fn an_exploded_vehicle_does_not_drive() {
+    let mut runs_on = car();
+    let mut only_tank = examples::car().unwrap();
+    runs_on.damage.components[0].function_at_zero = 0.3;
+    let components = &mut only_tank.damage.components;
+    components.retain(|component| component.part == DamagePart::FuelTank);
+    for mut desc in [runs_on, only_tank] {
+        desc.damage.explode_after_s = 0.5;
+        let mut drive = Drive::new(&desc, Ground::Slabs, 0.0);
+        drive.step(throttle(0.0));
+        drive.hurt("fuel_tank", 1.0);
+        assert!(!drive.effects().engine_is_dead());
+        for _ in 0..40 {
+            drive.step(throttle(0.0));
+        }
+        assert_eq!(drive.damage().phase(), DamagePhase::Exploded);
+        assert!(drive.effects().engine_is_dead());
+        // It comes down on what it has left, and rolls no further than its engine still turned.
+        let stood = drive.chassis().position;
+        for _ in 0..300 {
+            drive.step(throttle(1.0));
+        }
+        let moved = drive.chassis().position.relative_to(stood).length();
+        let speed = drive.chassis().linear.length();
+        println!("exploded: {moved} m on, {speed} m/s");
+        assert!(moved < 0.5 && speed < 0.1);
+        let mut bytes = Vec::new();
+        VehicleDamageNetState::pack(&drive.damage()).to_bytes(&mut bytes);
+        let net = VehicleDamageNetState::from_bytes(&bytes, &drive.model).unwrap();
+        let sent = net.unpack(&drive.model).unwrap();
+        assert_eq!(DamageEffects::of(&desc, &sent), drive.effects());
+    }
+}
+
 /// Refused calls, and a world that does not decide damage.
 #[test]
 fn damage_is_refused_where_it_makes_no_sense() {
@@ -807,6 +956,15 @@ fn a_damage_net_state_is_whole() {
         let result = VehicleDamageNetState::from_bytes(&bytes, &model);
         assert_eq!(result, Err(VehicleError::NetStateMismatch), "{bytes:?}");
     }
+    // Only nothing is 0, and only everything is 255.
+    for (share, byte) in [(0.999, 1), (0.0001, 254)] {
+        let mut drive = Drive::new(&car(), Ground::Slabs, 0.0);
+        drive.step(throttle(0.0));
+        drive.hurt("engine", share);
+        let mut bytes = Vec::new();
+        VehicleDamageNetState::pack(&drive.damage()).to_bytes(&mut bytes);
+        assert_eq!(bytes.last(), Some(&byte), "{share}");
+    }
     let other = VehicleModel::new(examples::boat().unwrap()).unwrap();
     assert!(whole.unpack(&other).is_err());
 }
@@ -837,19 +995,9 @@ fn harm(drive: &mut Drive, tick: usize) {
 fn a_damaged_drive_runs_again_bit_for_bit() {
     let mut desc = car();
     desc.damage.explode_after_s = 2.0;
-    for (fidelity, workers) in [
-        (Fidelity::Full, 0),
-        (Fidelity::Reduced, 0),
-        (Fidelity::Full, 4),
-        (Fidelity::Full, 14),
-    ] {
-        let start = |workers| {
-            let mut drive = Drive::new(&desc, Ground::Rolling, 10.0);
-            drive.world.insert_resource(SimJobs::new(workers));
-            drive.fidelity(fidelity);
-            drive
-        };
-        let mut drive = start(0);
+    for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        let mut drive = Drive::new(&desc, Ground::Rolling, 10.0);
+        drive.fidelity(fidelity);
         let mut saved = Vec::new();
         for tick in 0..280 {
             if tick % 23 > 20 && tick > 23 {
@@ -864,15 +1012,6 @@ fn a_damaged_drive_runs_again_bit_for_bit() {
         }
         let hash = drive.world.state_hash().unwrap();
         assert_eq!(drive.damage().phase(), DamagePhase::Exploded);
-        if workers > 0 {
-            let mut other = start(workers);
-            for tick in 0..280 {
-                harm(&mut other, tick);
-                other.step(hard(tick));
-            }
-            assert_eq!(other.world.state_hash().unwrap(), hash, "{workers} workers");
-            continue;
-        }
         for (from, ecs, physics) in saved {
             drive.world.restore_ron(&ecs).unwrap();
             drive
@@ -891,6 +1030,52 @@ fn a_damaged_drive_runs_again_bit_for_bit() {
                 "{fidelity:?} from {from}"
             );
         }
+    }
+}
+
+/// Forty cars, a third of them Reduced, that lose something different as they drive: the same on
+/// any number of workers.
+#[test]
+fn damaged_traffic_is_the_same_on_any_number_of_workers() {
+    let run = |workers: usize| {
+        let mut world = road();
+        world.insert_resource(SimJobs::new(workers));
+        let cars: Vec<Entity> = (0..40)
+            .map(|index| {
+                let (column, row) = ((index % 8) as f32, (index / 8) as f32);
+                let place = at(-40.0 + 11.0 * column, 0.8, 120.0 - 30.0 * row);
+                let mut spawn = VehicleSpawn::at(CAR, place);
+                spawn.velocity.linear.z = -12.0;
+                if index % 3 == 0 {
+                    spawn.fidelity = Fidelity::Reduced;
+                }
+                spawn_vehicle(&mut world, &spawn).unwrap()
+            })
+            .collect();
+        for tick in 0..240 {
+            let model = world.resource::<VehicleModels>().unwrap().get(CAR);
+            let parts = model.unwrap().desc().damage.components.len();
+            for (index, car) in cars.iter().enumerate() {
+                world.insert(*car, hard(tick + 7 * index)).unwrap();
+                if tick == 20 + 3 * index {
+                    let component = DamageComponentId((index % parts) as u8);
+                    let amount = if index % 4 == 0 { 25.0 } else { 1e3 };
+                    damage_vehicle(&mut world, *car, component, amount, None).unwrap();
+                }
+            }
+            world.run_schedule();
+        }
+        let damaged = cars
+            .iter()
+            .filter(|car| !world.get::<VehicleDamage>(**car).unwrap().is_whole())
+            .count();
+        assert_eq!(damaged, 40);
+        let physics = world.resource::<PhysicsWorld>().unwrap().state_hash();
+        (world.state_hash().unwrap(), physics)
+    };
+    let alone = run(1);
+    for workers in [0, 4, 14] {
+        assert_eq!(run(workers), alone, "{workers} workers");
     }
 }
 

@@ -1337,8 +1337,8 @@ The body's deformation is DEST-11's; looks, the blast and injury are the game's.
 5. **Fidelity.** A burst tyre, a lost wheel or a dead engine takes a vehicle off its path (to Reduced, under the change
    budget) and keeps it off. Without a path a wreck that stood for a second gives its body up as any other does. A
    change of radius ends a step of two ticks.
-6. **Events.** `ComponentDamaged`, `TyreBurst`, `CaughtFire`, `Destroyed`, each once. An explosion takes all health and
-   raises `Destroyed` alone.
+6. **Events.** `ComponentDamaged`, `TyreBurst`, `CaughtFire`, `Destroyed`, each once. An explosion takes all health,
+   leaves the engine dead whatever its description says, and raises `Destroyed` alone.
 7. **On the wire.** `VehicleDamageNetState`: a mask as wide as the component count, a byte with the side and the phase,
    and a byte for each damaged component. The example car is 2 bytes whole. Unknown bits, trailing bytes and a full
    health under a set bit are refused. The burn timer is not sent.
@@ -1348,7 +1348,7 @@ so a car that hit a wall head on was damaged on one side.
 
 **Settings.** `vehicles.impact_damage_scale` (1.0, live).
 
-**Tests.** `tests/damage.rs` (21), a fuzz target for the net state, `tests/lod_alloc.rs` with damaged and burning cars
+**Tests.** `tests/damage.rs` (24, and one that waits for PHYS-09d), a fuzz target for the net state, `tests/lod_alloc.rs` with damaged and burning cars
 among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's point.
 
 **Done when.** The ruling's fifteen criteria hold.
@@ -1359,9 +1359,12 @@ among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's poin
 |---|---|---|
 | An undamaged vehicle, four drives, before and after this change | the same bits | the same |
 | Pull at health 1, 0.5 and 0.25 in gears 2 to 6 | within 0.6 % of the by-hand figure | |
-| Bent steering, half its health gone | 0.0534 rad/s of yaw, 0.0531 by hand with understeer | |
+| Braking with 0, 0.5 and 0.9 of the wheels' health gone | within 0.1 % of the by-hand figure | |
+| Coasting on four rims | 0.939 m/s², 0.926 by hand | |
+| At the ABS limit on four burst tyres of 0.4 grip | 4.03 m/s², at most 4.14 by hand; whole 9.85, at most 10.19 | |
+| Bent steering, half its health gone | 0.0534 rad/s of yaw, 0.0567 by hand; 0.0531 with the assists on | |
 | A burst front tyre, stability assist on and off | 0.0044 rad/s towards it coasting, 0.046 away from it at the ABS limit | the signs |
-| A tyre burst or a wheel lost, parked and at 30 m/s, Full and Reduced, either tick of a pair | no energy gained | none |
+| A tyre burst or a wheel lost on flat ground away from joints, parked and at 30 m/s, Full and Reduced, either tick of a pair | no energy gained | none |
 | After a repair | at most 5.9 mm off its height, 0.11 m/s upright | 2 cm, 0.3 m/s |
 | Predicted for a second with damage, and with a burst on the way | 4.6 mm, 0.027 degrees | 5 cm, 0.5 degrees |
 | Allocations on a tick without a change, damaged and burning cars among the 150 | 0 | 0 |
@@ -1380,8 +1383,16 @@ keeps its health too.
 - A repair also refuses a vehicle in the air. Without that it was put down on the ground below.
 - The room for a promoted wreck is checked where it will lie, not where it starts, and 0.1 m higher for a lost wheel:
   its chassis lies on the ground.
+- One existing test changed: in `tests/telemetry.rs` the example car now wrecks its engine when it hits the wall, so the
+  sound of the engine runs down after the crash instead of idling on.
 
 Still open:
+- **A lost front wheel at speed on terrain stops the car dead and throws it up.** The bare corner of the chassis catches
+  on the ground's inner edges, as a plain box of its size does (16.0 to 5.3 m/s in one tick): on a height field one tick
+  takes 6.6 m/s off a car at 10 m/s, 12.7 at 20 and 15.9 at 30, it goes up at up to 3.8 m/s, and the blow damages it
+  further. Joints between flat slabs do it too. A lost rear wheel and burst tyres are fine (at most 0.35 m/s in a tick).
+  Only games that give wheels health meet it. It is PHYS-09d's, whose gate has the ignored test
+  `a_lost_front_wheel_does_not_stop_a_car_dead`.
 - A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
   against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
 - Kerbs and hard landings do not damage wheels: VEH-19.

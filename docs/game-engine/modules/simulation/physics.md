@@ -727,6 +727,7 @@ pub enum CollisionEvent {
     ContactEnd { a: Entity, b: Entity },
     TriggerEnter { sensor: Entity, other: Entity },
     TriggerExit { sensor: Entity, other: Entity },
+    // `point`: the middle of the contact, by how hard each part of it pushed.
     Impact { a: Entity, b: Entity, point: WorldPos, normal: Vec3, impulse: f32,
              material_a: PhysicsMaterialId, material_b: PhysicsMaterialId },
     JointBroken { joint: Entity },

@@ -289,7 +289,7 @@
           "unit": "m"
         },
         {
-          "doc": "How much of the part's function is left at zero health: 0 none, 1 all.",
+          "doc": "How much of the part's function is left at zero health: 0 none, 1 all. At 0, a burst tyre has no grip at all.",
           "max": 1.0,
           "min": 0.0,
           "name": "function_at_zero",

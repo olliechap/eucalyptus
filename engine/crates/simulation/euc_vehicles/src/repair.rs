@@ -24,7 +24,8 @@ const LOOK_UP_M: f32 = 0.2;
 /// on as fast along the ground as it went.
 ///
 /// Refuses one that must be stood up and cannot be where it is: lying on its side, without ground
-/// under a wheel, in the air, or without room. Then nothing changes. Call it between ticks, or before
+/// under a wheel, in the air, or without room, as where its nose would tip into a wall it touches.
+/// Then nothing changes. Call it between ticks, or before
 /// [`crate::VehicleSet::PREPARE`].
 pub fn repair_vehicle(world: &mut World, vehicle: Entity) -> Result<(), VehicleError> {
     let (model, before) = known(world, vehicle)?;

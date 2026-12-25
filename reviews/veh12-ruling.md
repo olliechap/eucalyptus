@@ -87,3 +87,17 @@ VEH-12 may be marked `done` by delegated review when VEH-09 is `done` and all of
 14. The schema, examples, settings, both specs, `progress.md`, VEH-11, VEH-17 and VEH-19 are updated in the same change.
 15. `cargo run -p xtask -- ci --affected --test-jobs 4`, after `git fetch origin main`, passes on the final commit with
     cargo-deny and cargo-vet run.
+
+## Review of the code
+
+Decision Maker (delegated), 2026-12-25, on commit 5f885bbe: approved with six required changes, and `done` once they are
+in, VEH-09 is `done` and criterion 15 passes. A check of the diff is enough.
+
+| | Required | What was done |
+|---|---|---|
+| R1 | An exploded vehicle could still drive if its engine had something left at zero health or no health at all | The engine is dead once it has exploded; `an_exploded_vehicle_does_not_drive` |
+| R2 | A lost front wheel at speed on terrain catches on inner edges: physics' defect, to be recorded, filed with physics and held by an ignored test | Recorded in the build spec. PHYS-09d's gate already names a box that slides on its belly, so the test is added there and no new package is filed |
+| R3 | The by-hand figure for bent steering was wrong | 0.0567 rad/s by hand, 0.0534 measured |
+| R4 | Brake share, burst grip and rim resistance had no by-hand test | `worn_wheels_and_burst_tyres_slow_a_car_as_by_hand` |
+| R5 | The worker test ran one vehicle, which is one job | `damaged_traffic_is_the_same_on_any_number_of_workers`: 40 cars, 0, 1, 4 and 14 workers |
+| R6 | A changed test was not listed | Listed in the build spec |

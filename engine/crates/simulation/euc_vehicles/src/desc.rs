@@ -760,7 +760,8 @@ pub struct DamageComponentDesc {
     /// away. 0 for every impact in full, wherever it is.
     #[reflect(hint(unit = "m"))]
     pub reach_m: f32,
-    /// How much of the part's function is left at zero health: 0 none, 1 all.
+    /// How much of the part's function is left at zero health: 0 none, 1 all. At 0, a burst tyre has
+    /// no grip at all.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub function_at_zero: f32,
 }
