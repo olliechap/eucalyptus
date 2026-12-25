@@ -165,6 +165,13 @@ impl Wheels {
         self.stood.iter().flatten().map(|stood| stood.body)
     }
 
+    /// Stops the wheels that hang in the air, of a vehicle that no longer steps.
+    pub(crate) fn stop_in_the_air(&mut self) {
+        for wheel in self.states.iter_mut().filter(|w| !w.grounded) {
+            wheel.spin_rad_s = 0.0;
+        }
+    }
+
     /// Whether any wheel stood on a dynamic body.
     pub(crate) fn on_moving_ground(&self) -> bool {
         self.stood[0].is_some()

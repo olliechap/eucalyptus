@@ -4,15 +4,15 @@ mod support;
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, World, WorldDesc};
-use euc_math::{Vec3, WorldPos};
+use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, RigidBody, ShapeRef, SimJobs,
     WorldTransform,
 };
 use euc_vehicles::{
     examples, repair_vehicle, spawn_vehicle, DamageComponentDesc, DamagePart, Fidelity,
-    GearRequest, VehicleDesc, VehicleInput, VehicleModel, VehicleModels, VehicleRules,
-    VehicleSettings, VehicleSpawn, VehiclesPlugin,
+    GearRequest, SurfaceGripTable, VehicleDesc, VehicleInput, VehicleModel, VehicleModels,
+    VehicleRules, VehicleSettings, VehicleSpawn, VehiclesPlugin,
 };
 use support::*;
 
@@ -240,7 +240,7 @@ fn what_a_step_reads_wakes_it() {
         assert!(!after(&mut drive, input), "{input:?}");
     }
     type Change = fn(&mut Drive);
-    let changes: [(&str, Change); 11] = [
+    let changes: [(&str, Change); 12] = [
         ("fidelity", |d| d.fidelity(Fidelity::Reduced)),
         ("model", |d| {
             let mut desc = car();
@@ -252,6 +252,11 @@ fn what_a_step_reads_wakes_it() {
         ("wetness", |d| {
             let settings = d.world.resource_mut::<VehicleSettings>().unwrap();
             settings.wetness = 0.5;
+        }),
+        ("grip", |d| {
+            let grip = "(surfaces: [(surface: 0, grip: 0.7), (surface: 7, grip: 0.25)])";
+            let grip = SurfaceGripTable::from_ron(grip).unwrap();
+            d.world.insert_resource(grip);
         }),
         ("rules", |d| {
             let mut settings = *d.world.resource::<VehicleSettings>().unwrap();
@@ -406,6 +411,170 @@ fn it_stays_awake_on_a_raft() {
     for _ in 0..300 {
         assert!(!after(&mut drive, handbrake()));
     }
+    let mut drive = Drive::new(&car(), Ground::Slabs, 0.0);
+    let above = WorldPos::ORIGIN.offset(Vec3::Y * 2.25);
+    let top = spawn_vehicle(&mut drive.world, &VehicleSpawn::at(AssetId(1), above)).unwrap();
+    drive.world.insert(top, handbrake()).unwrap();
+    for tick in 0..600 {
+        assert!(!after(&mut drive, handbrake()), "{tick}");
+        let physics = drive.world.resource::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(top).unwrap();
+        assert_eq!(physics.is_sleeping(body), Some(false), "{tick}");
+        assert!(physics.body_pose(body).unwrap().0 .0.y > 1.5, "{tick}");
+    }
+}
+
+/// What changes just before it sleeps, or on that tick, has not moved it yet. It ends as when the
+/// same is done to one that sleeps.
+#[test]
+fn a_change_just_before_it_sleeps_is_not_slept_through() {
+    type Change = fn(&mut Drive);
+    let nothing: Change = |_| {};
+    let no_ground: Change = |d| {
+        let grounds = d.world.query::<(Entity, &Collider)>();
+        let all: Vec<_> = { grounds }.iter(&d.world).map(|(e, _)| e).collect();
+        for entity in all.into_iter().filter(|e| *e != d.vehicle) {
+            d.world.despawn(entity).unwrap();
+        }
+    };
+    let cases: [(&str, f32, Option<VehicleInput>, Change); 6] = [
+        ("released", 1.5, Some(VehicleInput::default()), nothing),
+        ("released", 5.0, Some(VehicleInput::default()), nothing),
+        ("released", 20.0, Some(VehicleInput::default()), nothing),
+        ("no ground", 0.0, None, no_ground),
+        ("burst tyre", 0.0, None, |d| d.hurt("tyre_front_left", 1.0)),
+        ("load off", 0.0, None, |d| {
+            let load = d.world.query::<(Entity, &RigidBody)>();
+            let mut all = { load }.iter(&d.world).map(|(e, _)| e).collect::<Vec<_>>();
+            all.retain(|e| *e != d.vehicle);
+            assert_eq!(all.len(), 1);
+            d.world.despawn(all[0]).unwrap();
+        }),
+    ];
+    for (what, degrees, input, change) in cases {
+        let start = || {
+            let mut drive = if degrees > 0.0 {
+                Drive::on_slope(&car(), degrees)
+            } else {
+                Drive::new(&car(), Ground::Slabs, 0.0)
+            };
+            if what == "load off" {
+                let half = Vec3::ONE * 0.25;
+                let body = Some(RigidBody::dynamic());
+                cube(&mut drive, Vec3::new(0.0, 1.75, 0.0), half, body);
+            }
+            drive
+        };
+        // Where it is 2 s after a change on this tick.
+        let ends = |changed: usize| {
+            let mut drive = start();
+            for _ in 0..changed {
+                drive.step(handbrake());
+            }
+            let slept = sleeps(&drive);
+            change(&mut drive);
+            for _ in 0..120 {
+                drive.step(input.unwrap_or(handbrake()));
+            }
+            (slept, drive.chassis())
+        };
+        let due = park(&mut start(), handbrake());
+        let (slept, asleep) = ends(due + 5);
+        assert!(slept);
+        for changed in due - 10..=due + 2 {
+            let (_, chassis) = ends(changed);
+            let apart = chassis.position.relative_to(asleep.position).length();
+            println!("{what} at {degrees} degrees, {changed} of {due}: {apart} m apart");
+            assert!(
+                apart < 0.02,
+                "{what}, {degrees}, {changed} of {due}: {apart}"
+            );
+        }
+    }
+}
+
+/// Two that touch sleep together, whichever stood first.
+#[test]
+fn two_that_touch_sleep_together() {
+    let mut drive = Drive::new(&car(), Ground::Slabs, 0.0);
+    for _ in 0..77 {
+        drive.step(handbrake());
+    }
+    let beside = WorldPos::ORIGIN.offset(Vec3::new(1.79, 0.85, 0.0));
+    let other = spawn_vehicle(&mut drive.world, &VehicleSpawn::at(AssetId(1), beside)).unwrap();
+    drive.world.insert(other, handbrake()).unwrap();
+    let ticks = park(&mut drive, handbrake());
+    println!("the second sleeps {ticks} ticks after it came");
+    for tick in 0..600 {
+        assert!(after(&mut drive, handbrake()), "{tick}");
+        let physics = drive.world.resource::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(other).unwrap();
+        assert_eq!(physics.is_sleeping(body), Some(true), "{tick}");
+    }
+}
+
+/// On its roof with the throttle open: once let go, it sleeps when the engine idles, and its wheels
+/// stand.
+#[test]
+fn an_overturned_car_comes_to_idle_before_it_sleeps() {
+    let mut drive = Drive::new(&car(), Ground::Slabs, 0.0);
+    let vehicle = drive.vehicle;
+    let slot = drive.world.get_mut::<WorldTransform>(vehicle).unwrap();
+    slot.rotation = Quat::from_axis_angle(Vec3::Z, 3.1);
+    slot.position = WorldPos::ORIGIN.offset(Vec3::Y);
+    for _ in 0..180 {
+        let throttle = VehicleInput {
+            throttle: 1.0,
+            ..VehicleInput::default()
+        };
+        assert!(!after(&mut drive, throttle));
+    }
+    let spin = |drive: &Drive| {
+        let wheels = drive.wheels();
+        wheels
+            .states()
+            .iter()
+            .fold(0.0f32, |most, wheel| most.max(wheel.spin_rad_s.abs()))
+    };
+    assert!(spin(&drive) > 100.0);
+    let slept = (0..3600).find(|_| after(&mut drive, VehicleInput::default()));
+    let rpm = drive.wheels().drivetrain().engine_rpm();
+    println!("it sleeps {slept:?} ticks after the throttle, at {rpm} rpm");
+    assert!(slept.is_some() && (rpm - 850.0).abs() < 10.0);
+    assert_eq!(spin(&drive), 0.0);
+}
+
+/// In a world of regions, where a region with nothing awake skips its steps.
+#[test]
+fn a_car_alone_in_its_region_sleeps() {
+    let mut drive = Drive::in_regions(&car());
+    let at = park(&mut drive, handbrake());
+    assert!(at < 120, "{at}");
+    let ecs = drive.world.snapshot_ron().unwrap();
+    let physics = drive.world.resource::<PhysicsWorld>().unwrap().snapshot();
+    let mut ends = Vec::new();
+    for _ in 0..2 {
+        for _ in 0..200 {
+            assert!(after(&mut drive, handbrake()));
+        }
+        assert!(!after(&mut drive, VehicleInput::default()));
+        park(&mut drive, handbrake());
+        ends.push(drive.world.state_hash().unwrap());
+        drive.world.restore_ron(&ecs).unwrap();
+        let world = drive.world.resource_mut::<PhysicsWorld>().unwrap();
+        world.restore(&physics).unwrap();
+    }
+    assert_eq!(ends[0], ends[1]);
+    let grounds = drive.world.query::<(Entity, &Collider)>();
+    let all: Vec<_> = { grounds }.iter(&drive.world).map(|(e, _)| e).collect();
+    for entity in all.into_iter().filter(|e| *e != drive.vehicle) {
+        drive.world.despawn(entity).unwrap();
+    }
+    let from = drive.chassis().position.0.y;
+    for _ in 0..30 {
+        assert!(!after(&mut drive, handbrake()));
+    }
+    assert!(drive.chassis().position.0.y < from - 0.5);
 }
 
 /// A car that lost a wheel lies on a corner of its chassis and crawled along on it.

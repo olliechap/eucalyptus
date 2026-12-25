@@ -19,7 +19,7 @@ use crate::ground::{push_vehicles, MovingGround};
 use crate::lean::RiderMotions;
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
-use crate::rest::{is_at_rest, stands, Held, Rest, Resting};
+use crate::rest::{is_at_rest, stands, Asked, Held, Rest, Resting};
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
 use crate::wheels::{
     step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels, LARGEST_DRIFT_MPS,
@@ -738,8 +738,11 @@ enum Sleep {
     /// Somebody else says when this one sleeps, or it carries another.
     Never,
     Awake,
-    /// It has stood still for long enough. The step answers with what it then rests on.
-    Due(Option<Held>),
+    /// It has stood still for a while. The step answers with what it stands on.
+    Looks(Option<Held>),
+    /// It has stood still for long enough, since this. The step answers with what it then rests on,
+    /// if that is the same.
+    Asks(Option<Held>),
     /// It rests, unless the step finds that something changed.
     Asleep(Held),
     /// The step found that.
@@ -831,27 +834,49 @@ impl SimulateSystem {
 
     /// Puts to sleep what has stood still for long enough, and counts the ticks of what stands.
     fn settle(&mut self, world: &mut World) {
-        for work in &self.work {
-            let had = world.get::<Rest>(work.entity).copied();
+        let Some(tick_dt) = world.resource::<PhysicsWorld>().map(|p| p.desc().tick_dt()) else {
+            return;
+        };
+        for work in &mut self.work {
+            let was = world.get::<Rest>(work.entity).copied().unwrap_or_default();
+            let ticks = if work.paired { 2 } else { 1 };
             let now = match work.rest {
-                Sleep::Asleep(_) => continue,
-                Sleep::Never => Rest::default(),
-                Sleep::Due(held) if work.stands => Rest { ticks: 0, held },
-                Sleep::Awake if work.stands => Rest {
-                    ticks: had.map_or(0, |had| had.ticks) + if work.paired { 2 } else { 1 },
-                    held: None,
+                Sleep::Asleep(_) => Rest {
+                    sleep: Asked::Sleeps,
+                    ..was
                 },
-                Sleep::Due(_) | Sleep::Awake | Sleep::Woken => Rest::default(),
+                Sleep::Never => Rest::default(),
+                Sleep::Asks(Some(held)) if work.stands => {
+                    work.wheels.stop_in_the_air();
+                    Rest {
+                        held: Some(held),
+                        sleep: Asked::Now,
+                        ..was
+                    }
+                }
+                Sleep::Looks(held @ Some(_)) if work.stands => Rest {
+                    ticks: was.ticks.saturating_add(ticks),
+                    held,
+                    sleep: Asked::Nothing,
+                },
+                Sleep::Asks(None) if work.stands => Rest::again(tick_dt),
+                // What it touches kept it awake if it did not sleep when asked: it asks again soon.
+                Sleep::Awake if work.stands && was.sleep != Asked::Sleeps => Rest {
+                    ticks: was.ticks.saturating_add(ticks),
+                    sleep: Asked::Nothing,
+                    ..was
+                },
+                _ => Rest::default(),
             };
             if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
-                if now.held.is_some() {
+                if now.sleep == Asked::Now {
                     let _ = physics.put_to_sleep(work.body);
-                } else if had.is_some_and(|had| had.held.is_some()) {
+                } else if now.sleep == Asked::Nothing && was.sleep != Asked::Nothing {
                     // It may say that it sleeps while something holds it awake.
                     let _ = physics.wake_up(work.body);
                 }
             }
-            if had.unwrap_or_default() == now {
+            if was == now {
                 continue;
             }
             match world.get_mut::<Rest>(work.entity) {
@@ -1026,10 +1051,16 @@ impl SimulateSystem {
                 }
                 let wheels = *world.get::<Wheels>(entity)?;
                 let rest = world.get::<Rest>(entity).copied().unwrap_or_default();
-                let rest = match rest.held {
+                let due = sleeps && rest.is_due(dt);
+                let rest = match (rest.sleep, rest.held) {
                     _ if !sleeps => Sleep::Never,
-                    Some(held) if is_at_rest(physics, body) => Sleep::Asleep(held),
-                    None if rest.is_due(dt) => Sleep::Due(None),
+                    (Asked::Now | Asked::Sleeps, Some(held)) if is_at_rest(physics, body) => {
+                        Sleep::Asleep(held)
+                    }
+                    (Asked::Nothing, held) if due && Rest::asks(physics.tick()) => {
+                        Sleep::Asks(held)
+                    }
+                    _ if rest.looks(dt) => Sleep::Looks(None),
                     _ => Sleep::Awake,
                 };
                 // One that is out of its turn, as after a hold, steps a tick at a time until it is.
@@ -1055,8 +1086,8 @@ impl SimulateSystem {
                     wheels,
                     rules: world.get::<VehicleRules>(entity).copied(),
                     forces: ChassisForces::default(),
-                    // The half that waits would wake it.
-                    paired: paired && calm && !matches!(rest, Sleep::Due(_)),
+                    // The half that waits would wake it, and those that are due ask together.
+                    paired: paired && calm && !due,
                     calm,
                     rest,
                     stands: stands(&chassis, &wheels, &input),
@@ -1113,6 +1144,7 @@ impl SimulateSystem {
                     input: &work.input,
                     rules,
                     chassis: &work.chassis,
+                    wheels: &work.wheels,
                 };
                 match work.rest {
                     Sleep::Asleep(held) if resting.rests(&held) => {
@@ -1123,7 +1155,10 @@ impl SimulateSystem {
                         work.rest = Sleep::Woken;
                         [work.chassis.linear, work.chassis.angular] = held.velocity();
                     }
-                    Sleep::Due(_) => work.rest = Sleep::Due(resting.hold()),
+                    Sleep::Looks(_) => work.rest = Sleep::Looks(resting.hold()),
+                    Sleep::Asks(held) => {
+                        work.rest = Sleep::Asks(held.and_then(|held| resting.still(&held)));
+                    }
                     Sleep::Never | Sleep::Awake | Sleep::Woken => {}
                 }
                 let before = work.paired.then_some(work.wheels);

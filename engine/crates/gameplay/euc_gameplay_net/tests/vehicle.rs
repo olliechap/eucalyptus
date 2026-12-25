@@ -16,33 +16,52 @@ use euc_vehicles::{
     VehicleNetState, VehicleTelemetry, Wheels,
 };
 
-/// A drive that nothing disturbs is predicted as the server has it.
+/// A drive that nothing disturbs is predicted as the server has it, whichever tick the driver got in
+/// on. Only as the car brakes to a stop may both catch its tyres a tick apart, and are together again
+/// on the next.
 #[test]
 fn a_driver_is_not_corrected_on_a_clean_link() {
-    let mut scene = Scene::with(1, clean(50.0), false, driving(drive));
-    scene.connect_and_own();
-    let car = vehicles(&mut scene.server_world.lock().unwrap())[0];
-    own(&scene, 0, car);
-    let mut log = Log::default();
-    for _ in 0..30 {
-        log.frame(&mut scene, 0, car);
+    let mut stops = 0;
+    for later in 0..12 {
+        let mut scene = Scene::with(1, clean(50.0), false, driving(drive));
+        scene.connect_and_own();
+        let car = vehicles(&mut scene.server_world.lock().unwrap())[0];
+        scene.frames(later);
+        own(&scene, 0, car);
+        let mut log = Log::default();
+        for _ in 0..30 {
+            log.frame(&mut scene, 0, car);
+        }
+        let from = server_tick(&scene);
+        log.corrections.clear();
+        for _ in 0..560 {
+            log.frame(&mut scene, 0, car);
+        }
+        let (metres, degrees) = log.apart(from);
+        let went = log.server[&server_tick(&scene)].position();
+        println!(
+            "{later} later: {metres} m, {degrees} degrees, went to {went:?}, {:?}, {:?}",
+            log.corrections,
+            stats(&scene, 0)
+        );
+        assert_eq!(stats(&scene, 0).started, 1);
+        assert!(went.0.z < -30.0, "it did not drive: {went:?}");
+        // The first tick on which it goes backwards: its tyres spring back.
+        let stop = log
+            .server
+            .range(from + 60..)
+            .find(|(_, car)| car.chassis().linear.z > 0.0)
+            .map(|(tick, _)| *tick);
+        let stop = stop.expect("it stops");
+        for (tick, size) in &log.corrections {
+            let at_the_stop = (stop..stop + 30).contains(tick);
+            assert!(at_the_stop && *size < 0.005, "{:?}", log.corrections);
+        }
+        assert!(log.corrections.len() <= 1, "{:?}", log.corrections);
+        stops += log.corrections.len();
+        assert!(metres < 0.01 && degrees < 0.1);
     }
-    let from = server_tick(&scene);
-    log.corrections.clear();
-    for _ in 0..560 {
-        log.frame(&mut scene, 0, car);
-    }
-    let (metres, degrees) = log.apart(from);
-    let went = log.server[&server_tick(&scene)].position();
-    println!(
-        "{metres} m, {degrees} degrees, went to {went:?}, {:?}, {:?}",
-        log.corrections,
-        stats(&scene, 0)
-    );
-    assert_eq!(stats(&scene, 0).started, 1);
-    assert!(went.0.z < -30.0, "it did not drive: {went:?}");
-    assert!(log.corrections.is_empty(), "{:?}", log.corrections);
-    assert!(metres < 0.05 && degrees < 0.5);
+    println!("{stops} of 12 are corrected as they stop");
 }
 
 /// Its car sleeps on the server while the driver does nothing, and drives off when asked to.

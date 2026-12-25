@@ -1193,13 +1193,17 @@ impl PhysicsWorld {
         gone
     }
 
-    /// Whether this region world has anything the step would move: an awake dynamic body or a
-    /// kinematic body, or a body that may have lost what it rests on.
+    /// Whether this region world has anything the step would move: an awake dynamic body, one that
+    /// was put to sleep and has yet to come to rest, a kinematic body, or a body that may have lost
+    /// what it rests on.
     pub(super) fn wants_step(&self) -> bool {
         self.state.seam.unsettled
             || self.state.body_meta.iter().any(|(h, m)| match m.kind {
                 BodyKind::Kinematic => true,
-                BodyKind::Dynamic => self.is_sleeping(*h) != Some(true),
+                BodyKind::Dynamic => {
+                    self.is_sleeping(*h) != Some(true)
+                        || self.body_velocity(*h) != Some((Vec3::ZERO, Vec3::ZERO))
+                }
                 BodyKind::Static => false,
             })
     }

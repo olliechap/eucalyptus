@@ -1783,7 +1783,7 @@ the pull request must pass on the merged tree. Every dependency is `done`.
 
 | What | Measured | Bound |
 |---|---|---|
-| A drive at 100 ms round trip, nothing lost | no correction; 3.6 mm apart at most | none |
+| A drive at 100 ms round trip, nothing lost | no correction until it stops, 6.1 mm apart at most. As it stops, each side may catch the tyres a tick apart: one correction, of 3.8 mm at most (found by VEH-18, with cars that sleep and without) | none |
 | The same with 2 % of packets lost, 10 s | one correction, of 2 mm | 5 cm |
 | A second from a state rounded once, chassis and all, driven hard | 13 mm, 0.05 degrees | 5 cm, 0.5 degrees |
 | A second rounded on every tick, as nobody's is | **62 mm, 0.70 degrees** | 5 cm and 0.5 degrees; 10 cm hard |
@@ -1861,33 +1861,45 @@ a restore repeats while asleep and on waking; the cost of 100 parked cars.
 **How it works.** `euc_vehicles/src/rest.rs`, a `Rest` component on each vehicle, inside `vehicles.simulate`.
 
 1. **When it sleeps.** After one second in which it moved less than 0.02 m/s and turned less than 0.02 rad/s on every
-   tick, without throttle and with every wheel on ground that stands still, or on none. Its
-   speed says nothing: physics leaves a body that its wheels hold up at a part of a tick's fall, about 0.06 m/s, for
-   ever, so stillness goes by how far it moved. `PhysicsWorld::put_to_sleep`, new in `euc_physics`, puts the body to
-   sleep whatever physics' own thresholds are.
+   tick, without throttle or a shift, with no wheel turning faster than 10 rad/s and every wheel on ground that stands
+   still, or on none. Its speed says nothing: physics leaves a body that its wheels hold up at a part of a tick's fall,
+   about 0.06 m/s, for ever, so stillness goes by how far it moved.
+   - All that point 3 compares, its speed (5 mm/s) and its engine's (10 rpm) must be as they were for the last half of
+     that second. A change that has not moved it yet would otherwise be slept through. If something differs it asks
+     again half a second later.
+   - Vehicles ask on every eighth tick, all on the same one, so that those that touch sleep together.
+   - A wheel in the air is stopped as its vehicle falls asleep: an engine that idles in gear turns one at some 7 rad/s.
+   - `PhysicsWorld::put_to_sleep`, new in `euc_physics`, puts the body to sleep whatever physics' own thresholds are.
+     A region of a grid steps until such a body is at rest, also when nothing else in it is awake.
 2. **What it costs asleep.** One ray a wheel on each tick and no wheel step.
 3. **What wakes it, on the tick it happens.** An input, a gear request, damage or a repair, another model, fidelity,
    tyre model, assist or wetness; ground under any wheel that moved by more than 1 mm, went away, came, has another
    grip or can move; and whatever wakes its body: a touch, a push, a neighbour that leaves, a teleport. `Rest` holds
-   what the last step read and compares.
+   what the last step read and compares. A player who takes it over does not wake it until they ask for something:
+   nothing is lost by that (the review's R4).
 4. **It goes on as it stood.** The speed of point 1 is given back on waking; from a standstill it would dip by 3 mm.
    `velocity_on_waking` tells it to whoever steps the vehicle from there as if it were awake: the server sends it to a
    client that drives, which never sleeps its own, and `predict_vehicle` starts from it.
 5. **What never sleeps.** One on a dynamic or moving body, one that carries another vehicle, one that somebody else
    steps, and one in a world that steps a subset of its bodies.
 
-**Tests.** `euc_vehicles/tests/rest.rs` (9 and a measurement), `tests/lod_alloc.rs`,
+**Tests.** `euc_vehicles/tests/rest.rs` (13 and a measurement), `tests/lod_alloc.rs`,
 `euc_physics/tests/physics.rs::a_body_put_to_sleep_stays_until_something_wakes_it`,
-`euc_gameplay_net/tests/vehicle.rs::a_driver_who_waits_is_not_corrected`.
+`euc_gameplay_net/tests/vehicle.rs::a_driver_who_waits_is_not_corrected`,
+`vehicle_hands.rs::a_sleeping_car_is_taken_over`.
 
 | What | Measured |
 |---|---|
-| Until it sleeps, on 0 and 20 degrees, Full and Reduced | car 83 to 116 ticks, motorbike 95 to 191, cart 65 to 76, a wreck on its hull 111 |
-| How far it moves on waking | 0.67 mm at most |
+| Until it sleeps, on 0 and 20 degrees, Full and Reduced | car 88 to 152 ticks, motorbike 112 to 224, cart 72 to 80, a wreck on its hull 111 |
+| How far it moves on waking | 0.24 mm at most |
+| A brake released on 1.5, 5 and 20 degrees, the ground gone, a burst tyre, a load taken off, on each of the ten ticks before it sleeps | ends within 3 mm of where one that slept already does |
+| A car on its roof, throttle open for 3 s | sleeps 18 s after it closes, at 850 rpm with its wheels still |
+| Two that touch, the second 1.3 s later | both asleep 163 ticks after it came |
 | 40 cars parked on 20 degrees | all asleep, not moved by a bit; six drive out, the same with 0, 1, 4 and 14 workers |
-| 100 parked cars, a tick of the whole world, awake and asleep | 784 and 273 µs without workers; 469 and 208 with 4 |
+| 100 parked cars, a tick of the whole world, awake and asleep | 640 and 240 µs without workers; 450 and 210 with 4 |
 | Allocations of `vehicles.simulate` with a sleeper | 0 |
 | A driver who parks until the car sleeps, and drives off, 50 ms each way | no correction |
+| A sleeping car that a player takes over | one correction, of 2.2 mm, as one that is awake |
 
 Times are from a shared cloud machine with 4 virtual processors.
 
@@ -1899,7 +1911,10 @@ Still open:
   sleeping car's roof lets it rise 8.8 mm, as an awake one does.
 - Asleep, a wheel sees what is under its middle, as a Reduced one does: a kerb that is pushed against its edge wakes
   nobody unless it touches the chassis.
-- One that touches a body which stays awake tries again every second and goes on stepping until then.
+- One that touches a body which stays awake asks again on every eighth tick, and goes on stepping.
+- A wheel in the air that nothing drives or brakes turns on for ever, since the step gives it no drag (VEH-05). A car
+  that rolled over at speed so stays
+  awake, until it is braked, in gear or repaired.
 - The surface table is seen through the grip it gives a wheel, so a change that leaves the grip as it is wakes nobody.
 - Asleep, the `Velocity` component keeps the last 0.06 m/s, since physics does not write sleepers back.
   `PhysicsWorld::body_velocity` says zero.

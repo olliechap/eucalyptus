@@ -16,30 +16,75 @@ use crate::model::vec3;
 use crate::ride::mounts;
 use crate::wheels::{array, contact, Wheel, Wheels};
 use crate::{
-    ChassisKinematics, DamageEffects, Fidelity, VehicleInput, VehicleModel, VehicleRules,
-    VehicleStepContext, MAX_WHEELS,
+    ChassisKinematics, DamageEffects, Fidelity, GearRequest, VehicleInput, VehicleModel,
+    VehicleRules, VehicleStepContext, MAX_WHEELS,
 };
 
 /// A vehicle that moves less than this stands: in m/s, and in rad/s.
 const STILL: f32 = 0.02;
+/// A vehicle with a wheel that turns faster does not stand, in rad/s: an engine that idles in gear
+/// turns a free one at some 7. One in the air is stopped when its vehicle rests.
+const TURNS: f32 = 10.0;
 /// How long it stands before it rests.
 const STILL_S: f32 = 1.0;
+/// For how much of that all it rests on has been as it is, at least.
+const SAME_S: f32 = 0.5;
+/// The vehicles that are due ask on the same ticks, so that those that touch can sleep together.
+const ASKS_EVERY: u64 = 8;
 /// The ground under a wheel is where it was within this.
 const MOVED_M: f32 = 1e-3;
+/// A vehicle goes on as it stood while its speed is the same within this: in m/s, and in rad/s. A
+/// load of 40 kg taken off a car's roof is more, a tick later.
+const SAME_SPEED: f32 = 5e-3;
+/// Its engine turns as it did within this, in rad/s: 10 rpm.
+const SAME_ENGINE: f32 = 1.0;
 
 /// How long a vehicle has stood still, and what it rests on once it does. The plugin gives one to
 /// each vehicle that stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Rest {
     pub ticks: u16,
+    /// As it was when it had stood for a while, and then as it was when it was put to sleep.
     pub held: Option<Held>,
+    pub sleep: Asked,
+}
+
+/// What a vehicle's body has been asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Asked {
+    #[default]
+    Nothing,
+    /// To sleep, in the last step.
+    Now,
+    /// It does.
+    Sleeps,
 }
 
 impl Component for Rest {}
 
 impl Rest {
+    /// Whether what it stands on is to be looked at, to be compared with once it is due.
+    pub fn looks(&self, tick_dt: f32) -> bool {
+        self.held.is_none() && f32::from(self.ticks) * tick_dt >= STILL_S - SAME_S
+    }
+
+    /// Whether it has stood for long enough.
     pub fn is_due(&self, tick_dt: f32) -> bool {
-        self.held.is_none() && f32::from(self.ticks) * tick_dt >= STILL_S
+        self.held.is_some() && f32::from(self.ticks) * tick_dt >= STILL_S
+    }
+
+    /// It has stood for long enough, but something changed: it looks again, and is due after as long
+    /// as that has to last.
+    pub fn again(tick_dt: f32) -> Self {
+        Self {
+            ticks: ((STILL_S - SAME_S) / tick_dt).ceil() as u16,
+            ..Self::default()
+        }
+    }
+
+    /// Whether those that are due ask on this tick.
+    pub fn asks(tick: u64) -> bool {
+        tick.is_multiple_of(ASKS_EVERY)
     }
 }
 
@@ -55,12 +100,30 @@ pub(crate) struct Held {
     /// Its velocity as it stood, linear and angular: physics leaves a body that is held up at a part
     /// of a tick's fall, and its dampers go by that.
     velocity: [[f32; 3]; 2],
+    engine_rad_s: f32,
 }
 
 impl Held {
     /// How it goes on when it wakes.
     pub fn velocity(&self) -> [Vec3; 2] {
         self.velocity.map(vec3)
+    }
+
+    /// Whether a step reads the same in both.
+    fn agrees(&self, now: &Self) -> bool {
+        let same = self.input == now.input
+            && self.fidelity == now.fidelity
+            && self.model == now.model
+            && self.damage == now.damage
+            && self.rules == now.rules;
+        let mut both = self.ground.iter().zip(&now.ground);
+        same && both.all(|(was, is)| match (was, is) {
+            (Some(was), Some(is)) => {
+                was.grip == is.grip && (was.compression_m - is.compression_m).abs() < MOVED_M
+            }
+            (None, None) => true,
+            _ => false,
+        })
     }
 }
 
@@ -80,6 +143,7 @@ pub(crate) struct Resting<'a> {
     pub input: &'a VehicleInput,
     pub rules: VehicleRules,
     pub chassis: &'a ChassisKinematics,
+    pub wheels: &'a Wheels,
 }
 
 /// Whether a body is at rest. One that was put to sleep but touches what is awake still moves.
@@ -94,7 +158,8 @@ pub(crate) fn is_at_rest(physics: &PhysicsWorld, body: BodyHandle) -> bool {
 /// It is no motion. Physics leaves a body that its wheels hold up at a part of a tick's fall, which
 /// the dampers go by; from a standstill it would dip by some 3 mm.
 pub fn velocity_on_waking(world: &World, vehicle: Entity) -> Option<Velocity> {
-    let held = world.get::<Rest>(vehicle)?.held?;
+    let rest = world.get::<Rest>(vehicle)?;
+    let held = rest.held.filter(|_| rest.sleep != Asked::Nothing)?;
     let physics = world.resource::<PhysicsWorld>()?;
     is_at_rest(physics, physics.body_of(vehicle)?).then(|| {
         let [linear, angular] = held.velocity();
@@ -105,14 +170,26 @@ pub fn velocity_on_waking(world: &World, vehicle: Entity) -> Option<Velocity> {
 /// Whether a vehicle has stood where its last step saw it, `before`, and nothing asks it to go. By
 /// how it moved and not by its velocity, which physics leaves at a part of a tick's fall.
 pub(crate) fn stands(chassis: &ChassisKinematics, before: &Wheels, input: &VehicleInput) -> bool {
-    let (Some(last), step_s) = (before.last, before.step_s) else {
-        return false;
-    };
-    let turned = chassis.rotation * last.rotation.inverse();
-    let half = Vec3::new(turned.x, turned.y, turned.z).length();
-    chassis.position.relative_to(last.position).length() < STILL * step_s
-        && 2.0 * half < STILL * step_s
+    let drivetrain = before.drivetrain();
+    moved(chassis, before).is_some_and(|by| by.iter().all(|by| by.length() < STILL))
         && input.sanitised().throttle == 0.0
+        && drivetrain.shift_left_s <= 0.0
+        && drivetrain.asked == GearRequest::None
+        && before.states().iter().all(|w| w.spin_rad_s.abs() < TURNS)
+}
+
+/// How fast it moved and turned since its last step, by where it is.
+fn moved(chassis: &ChassisKinematics, before: &Wheels) -> Option<[Vec3; 2]> {
+    let last = before.last.filter(|_| before.step_s > 0.0)?;
+    let by = chassis.position.relative_to(last.position);
+    let turned = chassis.rotation * last.rotation.inverse();
+    let turned = Vec3::new(turned.x, turned.y, turned.z) * (2.0 * turned.w.signum());
+    Some([by, turned].map(|by| by * before.step_s.recip()))
+}
+
+fn same_speed(was: [[f32; 3]; 2], is: [[f32; 3]; 2]) -> bool {
+    let mut both = was.into_iter().zip(is);
+    both.all(|(was, is)| (vec3(was) - vec3(is)).length() < SAME_SPEED)
 }
 
 impl Resting<'_> {
@@ -157,7 +234,18 @@ impl Resting<'_> {
             rules: self.rules,
             ground,
             velocity: [self.chassis.linear, self.chassis.angular].map(array),
+            engine_rad_s: self.wheels.drivetrain().engine_rad_s,
         })
+    }
+
+    /// What it would rest on here, if it has stood as it does now since `held`. What changed in the
+    /// meantime may not have moved it yet, and once it sleeps nothing would tell.
+    pub fn still(&self, held: &Held) -> Option<Held> {
+        let now = self.hold()?;
+        let same = held.agrees(&now)
+            && same_speed(held.velocity, now.velocity)
+            && (held.engine_rad_s - now.engine_rad_s).abs() < SAME_ENGINE;
+        same.then_some(now)
     }
 
     /// Whether everything is as it was when it came to rest.
@@ -167,15 +255,6 @@ impl Resting<'_> {
             && held.model == self.model.hash()
             && held.damage == self.ctx.damage
             && held.rules == self.rules;
-        same && self.hold().is_some_and(|now| {
-            let mut both = held.ground.iter().zip(&now.ground);
-            both.all(|(was, is)| match (was, is) {
-                (Some(was), Some(is)) => {
-                    was.grip == is.grip && (was.compression_m - is.compression_m).abs() < MOVED_M
-                }
-                (None, None) => true,
-                _ => false,
-            })
-        })
+        same && self.hold().is_some_and(|now| held.agrees(&now))
     }
 }

@@ -145,6 +145,23 @@ fn a_body_put_to_sleep_stays_until_something_wakes_it() {
     world.wake_up(below).unwrap();
     assert_eq!(world.is_sleeping(below), Some(false));
     assert!(world.put_to_sleep(ground.0).is_err());
+
+    // Alone in its region of a grid, which steps only for what is awake in it.
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        regions: Some(RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+        ..desc()
+    })
+    .unwrap();
+    let kind = BodyKind::Dynamic;
+    let body = add_box(&mut world, kind, wp(0.0, 5.0, 0.0), half, None).0;
+    run(&mut world, 1);
+    world.put_to_sleep(body).unwrap();
+    run(&mut world, 1);
+    assert_eq!(world.is_sleeping(body), Some(true));
+    assert_eq!(world.body_velocity(body), still);
+    assert_eq!(world.stats().regions_active, 1);
+    run(&mut world, 1);
+    assert_eq!(world.stats().regions_active, 0);
 }
 
 #[test]

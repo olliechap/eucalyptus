@@ -6,8 +6,8 @@ use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, Collider, MassProps, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin,
-    PhysicsSnapshot, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef, SimJobs,
-    SurfaceType, Velocity, WorldTransform,
+    PhysicsSnapshot, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RegionGrid, RigidBody, ShapeRef,
+    SimJobs, SurfaceType, Velocity, WorldTransform,
 };
 use euc_vehicles::{
     damage_vehicle, spawn_vehicle, step_vehicle, ChassisForces, ChassisKinematics, DamageEffects,
@@ -76,9 +76,16 @@ fn solid(
 
 impl Drive {
     fn empty(vehicle: &VehicleDesc) -> (World, VehicleModel) {
+        Self::empty_in(vehicle, None)
+    }
+
+    fn empty_in(vehicle: &VehicleDesc, regions: Option<RegionGrid>) -> (World, VehicleModel) {
         let mut world = World::new(WorldDesc::default());
         world.insert_resource(SimJobs::new(0));
-        let mut desc = PhysicsWorldDesc::default();
+        let mut desc = PhysicsWorldDesc {
+            regions,
+            ..PhysicsWorldDesc::default()
+        };
         let ice = PhysicsMaterial {
             name: "ice".to_string(),
             surface: ICE,
@@ -158,6 +165,16 @@ impl Drive {
         let mut drive = Self::spawned(world, model, Quat::IDENTITY, speed);
         drive.moving = ground == Ground::Loose;
         drive
+    }
+
+    /// At rest on a slab, in a world of regions with nothing else in its own.
+    pub fn in_regions(desc: &VehicleDesc) -> Self {
+        let regions = RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap();
+        let (mut world, model) = Self::empty_in(desc, Some(regions));
+        let shape = ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0));
+        let place = WorldTransform::at(at(0.0, -1.0, 0.0));
+        solid(&mut world, place, shape, PhysicsMaterialId(0));
+        Self::spawned(world, model, Quat::IDENTITY, 0.0)
     }
 
     /// At rest on a slope that falls ahead of it and to its side.
