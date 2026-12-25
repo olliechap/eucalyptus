@@ -78,8 +78,7 @@ impl<'a> MovingGround<'a> {
     pub(crate) fn carries(&self, body: BodyHandle, point: WorldPos) -> Option<Vec3> {
         let carried = self.carried?;
         let at = carried.binary_search_by_key(&body, |c| c.body).ok()?;
-        let ground = &carried[at];
-        let velocity = ground.linear + ground.angular.cross(point.relative_to(ground.centre));
+        let velocity = carried[at].velocity_at(point);
         finite(velocity).then_some(velocity)
     }
 

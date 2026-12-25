@@ -17,14 +17,13 @@ use euc_math::{det, Vec3, WorldPos};
 use euc_physics::{Collider, PhysicsWorld, PhysicsWorldDesc, QueryFilter, WorldTransform};
 
 use crate::model::vec3;
-use crate::net::{turn_of, turned_by};
+use crate::net::turned_by;
 use crate::plugin::{pairs, Half, Pairing};
-use crate::ride::mounts;
-use crate::wheels::{contact, finite, is_carrier, majority, Wheel};
+use crate::wheels::{beneath, carrier, finite};
 use crate::{
     step_vehicle, CarriedGround, ChassisForces, ChassisKinematics, DamageEffects, ExternalVehicle,
     Fidelity, GearRequest, MovingGround, SurfaceGripTable, Vehicle, VehicleInput, VehicleModel,
-    VehicleModels, VehicleRules, VehicleSettings, VehicleStepContext, Wheels, MAX_WHEELS,
+    VehicleModels, VehicleRules, VehicleSettings, VehicleStepContext, Wheels,
 };
 
 /// How much of a tyre's patch slides once it holds next to no more.
@@ -49,48 +48,14 @@ impl Carrier {
         gravity: Vec3,
         chassis: &ChassisKinematics,
     ) -> Option<Self> {
-        let turn = chassis.rotation;
-        let mut on = [const { None }; MAX_WHEELS];
-        for (index, (axle, mount)) in mounts(model.desc()).enumerate() {
-            if ctx.damage.is_lost(index) {
-                continue;
-            }
-            let axle = &model.desc().axles[axle];
-            let wheel = Wheel {
-                axle,
-                radius_m: ctx.damage.radius_m(index, &axle.wheel),
-                mount: turn.rotate(mount),
-                up: turn.rotate(Vec3::Y),
-                across: turn.rotate(Vec3::X),
-            };
-            on[index] = contact(ctx, Fidelity::Reduced, chassis, &wheel);
-        }
-        let grounded = on.iter().flatten().count();
-        let body = majority(on.iter().flatten().map(|c| c.body), grounded)?;
-        let (ground, dynamic) = match ctx.ground.and_then(|g| g.goes(body)) {
-            Some((ground, inverse_mass)) => {
-                if !is_carrier(inverse_mass, model.desc().chassis.mass_kg) {
-                    return None;
-                }
-                (ground, true)
-            }
-            None => {
-                let moved = ctx.query.body_move(body)?;
-                let point = on.iter().flatten().find(|c| c.body == body)?.point;
-                let centre = chassis.position.offset(point);
-                let per_s = 1.0 / ctx.tick_dt;
-                let ground = CarriedGround {
-                    body,
-                    linear: moved.carry(centre).relative_to(centre) * per_s,
-                    angular: turn_of(moved.turn) * per_s,
-                    centre,
-                };
-                (ground, false)
-            }
-        };
+        let desc = model.desc();
+        let body = beneath(ctx, desc, chassis)?;
+        let com = chassis.rotation.rotate(vec3(desc.chassis.com_offset));
+        let at = chassis.position.offset(com);
+        let (ground, dynamic) = carrier(ctx, body, at, desc.chassis.mass_kg)?;
         let up = gravity.normalize_or_zero();
         let turns = up * ground.angular.dot(up);
-        (finite(ground.linear) && finite(ground.angular)).then_some(Self {
+        Some(Self {
             ground,
             turns,
             dynamic,

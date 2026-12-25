@@ -21,8 +21,8 @@
 use euc_ecs::Component;
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery, SurfaceType,
-    WorldTransform,
+    BodyHandle, BodyMove, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery,
+    SurfaceType, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,12 +32,13 @@ use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
 use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
 use crate::lean::{Ridden, Rider};
 use crate::model::{vec3, VehicleModel};
-use crate::net::turned_by;
+use crate::net::{turn_of, turned_by};
 use crate::ride;
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
 use crate::{
-    AssistMask, DamageEffects, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS,
+    AssistMask, CarriedGround, DamageEffects, Fidelity, SurfaceGripTable, TyreModelKind,
+    VehicleDesc, VehicleInput, MAX_WHEELS,
 };
 
 /// A hit whose surface is steeper than this against the suspension (its cosine) is a wall the
@@ -106,11 +107,25 @@ pub struct Wheels {
     /// The dynamic bodies they stood on, and which wheel on which.
     pub(crate) stood: [Option<Stood>; MAX_STOOD],
     pub(crate) slots: Slots,
+    /// What most of them stood on, that may carry the vehicle along.
+    #[serde(default)]
+    pub(crate) under: Under,
     /// How much of each tyre's force along and across is trusted to be held there.
     pub(crate) braced: [[f32; 2]; MAX_WHEELS],
     /// Of a two-wheeler: nobody holds it any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) fallen: bool,
+}
+
+/// A vehicle's step looks for what carries it before it knows its contacts, so it goes by the last
+/// step's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Under {
+    /// There was no last step, or its state came over the network: the next one looks.
+    #[default]
+    Unknown,
+    Nothing,
+    On(BodyHandle),
 }
 
 impl Component for Wheels {}
@@ -384,7 +399,7 @@ pub(crate) fn contact(
             return velocity;
         }
         ctx.query.body_move(body).map_or(Vec3::ZERO, |moved| {
-            moved.carry(point).relative_to(point) * (1.0 / ctx.tick_dt)
+            brought(&moved, point) * (1.0 / ctx.tick_dt)
         })
     };
     let surface = |material: PhysicsMaterialId| ctx.materials.get(material).surface;
@@ -813,25 +828,87 @@ pub(crate) fn is_carrier(inverse_mass: Vec3, vehicle_kg: f32) -> bool {
     x.max(y).max(z) <= 1.0 / vehicle_kg
 }
 
-/// How the dynamic body that most of a vehicle's wheels stood on moves, where the chassis' centre
-/// of mass is: a car that drives straight on a truck that turns is not sliding. What weighs less than
-/// the vehicle does not carry it: a sheet on a road jumps about under its wheels.
+/// How far a kinematic body brought its place that is at `point` now. How far it will take that is
+/// another way, as the body turns, and tyres that went by it would creep.
+fn brought(moved: &BodyMove, point: WorldPos) -> Vec3 {
+    let was = moved.turn.inverse().rotate(point.relative_to(moved.to));
+    point.relative_to(moved.from.offset(was))
+}
+
+/// The body that more than half of the wheels on the ground stand on.
+pub(crate) fn beneath(
+    ctx: &VehicleStepContext<'_>,
+    desc: &VehicleDesc,
+    chassis: &ChassisKinematics,
+) -> Option<BodyHandle> {
+    let turn = chassis.rotation;
+    let mut on = [const { None }; MAX_WHEELS];
+    for (index, (axle, mount)) in ride::mounts(desc).enumerate() {
+        if ctx.damage.is_lost(index) {
+            continue;
+        }
+        let axle = &desc.axles[axle];
+        let wheel = Wheel {
+            axle,
+            radius_m: ctx.damage.radius_m(index, &axle.wheel),
+            mount: turn.rotate(mount),
+            up: turn.rotate(Vec3::Y),
+            across: turn.rotate(Vec3::X),
+        };
+        on[index] = contact(ctx, Fidelity::Reduced, chassis, &wheel).map(|c| c.body);
+    }
+    majority(on.iter().flatten().copied(), on.iter().flatten().count())
+}
+
+/// How `body` moves at `at`, if it moves and carries a vehicle of this weight, and whether it is a
+/// dynamic body. What weighs less than the vehicle does not carry it: a sheet on a road
+/// jumps about under its wheels.
+pub(crate) fn carrier(
+    ctx: &VehicleStepContext<'_>,
+    body: BodyHandle,
+    at: WorldPos,
+    vehicle_kg: f32,
+) -> Option<(CarriedGround, bool)> {
+    let (ground, dynamic) = match ctx.ground.and_then(|ground| ground.goes(body)) {
+        Some((ground, inverse_mass)) => {
+            if !is_carrier(inverse_mass, vehicle_kg) {
+                return None;
+            }
+            (ground, true)
+        }
+        None => {
+            let moved = ctx.query.body_move(body)?;
+            let per_s = 1.0 / ctx.tick_dt;
+            let ground = CarriedGround {
+                body,
+                linear: brought(&moved, at) * per_s,
+                angular: turn_of(moved.turn) * per_s,
+                centre: at,
+            };
+            (ground, false)
+        }
+    };
+    (finite(ground.linear) && finite(ground.angular)).then_some((ground, dynamic))
+}
+
+/// How what carries the vehicle moves, where the chassis' centre of mass is: a car that drives
+/// straight on a truck that turns is not sliding.
 fn carrier_motion(
     ctx: &VehicleStepContext<'_>,
+    desc: &VehicleDesc,
     before: &Wheels,
+    chassis: &ChassisKinematics,
     com: WorldPos,
-    mass_kg: f32,
 ) -> (Vec3, Vec3) {
-    let still = (Vec3::ZERO, Vec3::ZERO);
-    let Some(ground) = ctx.ground.as_ref().filter(|_| before.on_moving_ground()) else {
-        return still;
+    let body = match before.under {
+        Under::Unknown => beneath(ctx, desc, chassis),
+        Under::Nothing => None,
+        Under::On(body) => Some(body),
     };
-    let slots = before.slots[..usize::from(before.count)].iter().copied();
-    majority(slots.filter(|slot| *slot > 0), before.grounded())
-        .and_then(|slot| before.stood.get(usize::from(slot) - 1).copied()?)
-        .and_then(|stood| ground.motion(stood.body))
-        .filter(|motion| is_carrier(motion.inverse_mass, mass_kg))
-        .map_or(still, |motion| (motion.velocity_at(com), motion.angular))
+    body.and_then(|body| carrier(ctx, body, com, desc.chassis.mass_kg))
+        .map_or((Vec3::ZERO, Vec3::ZERO), |(ground, _)| {
+            (ground.velocity_at(com), ground.angular)
+        })
 }
 
 /// Finds which of the contacts are on dynamic bodies that move, how those move there, and keeps
@@ -1006,12 +1083,8 @@ pub fn step_vehicle(
         }
     }
     let still = turn.inverse();
-    let (carried, turned) = carrier_motion(
-        ctx,
-        &before,
-        chassis.position.offset(com),
-        desc.chassis.mass_kg,
-    );
+    let (carried, turned) =
+        carrier_motion(ctx, desc, &before, chassis, chassis.position.offset(com));
     let mut rider = if desc.class.is_two_wheeler() {
         let weighs = desc.chassis.mass_kg * STANDARD_GRAVITY / wheel_count;
         // From how each tyre is bent, as a vehicle that came by the network knows no more.
@@ -1120,6 +1193,8 @@ pub fn step_vehicle(
         }
         first += count;
     }
+    let bodies = found.iter().flatten().map(|contact| contact.body);
+    wheels.under = majority(bodies.clone(), bodies.count()).map_or(Under::Nothing, Under::On);
     // What a wheel stands on may give way, by how many share it.
     let mut under = [None; MAX_WHEELS];
     if let Some(ground) = &ctx.ground {

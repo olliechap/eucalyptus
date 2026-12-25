@@ -288,8 +288,8 @@ fn raft(t: f32) -> WorldTransform {
 
 /// A deck of 60 m by 60 m that goes as `motion` says, above the ground, with the car on it.
 /// By itself, or as a body of 30 t whose engine and wheels give it that speed.
-fn on_deck(motion: Motion, dynamic: bool) -> (Drive, Entity) {
-    let mut drive = Drive::new(&examples::car().unwrap(), Ground::Slabs, 0.0);
+fn on_deck(desc: &VehicleDesc, motion: Motion, dynamic: bool) -> (Drive, Entity) {
+    let mut drive = Drive::new(desc, Ground::Slabs, 0.0);
     let ride = drive.chassis().position.0.y as f32;
     let deck = drive.world.spawn();
     let half = Vec3::new(30.0, 0.5, 30.0);
@@ -352,7 +352,7 @@ fn carried(name: &str, motion: Motion, dynamic: bool, assists: bool) -> f32 {
         ("drives off", input(0.4, 0.0, 0.0, false)),
         ("drives round", input(0.3, 0.0, 0.6, false)),
     ] {
-        let (mut drive, deck) = on_deck(motion, dynamic);
+        let (mut drive, deck) = on_deck(&examples::car().unwrap(), motion, dynamic);
         if !assists {
             let settings = drive.world.resource_mut::<VehicleSettings>().unwrap();
             settings.assists = AssistMask::NONE;
@@ -384,23 +384,49 @@ const CARRIERS: [(&str, Motion); 4] = [
 #[test]
 fn on_what_moves() {
     for (name, motion) in CARRIERS {
-        // On a kinematic deck the simulation's own assists go wrong, which is not the path's fault:
-        // see the next test.
-        for (dynamic, assists) in [(true, true), (false, false)] {
+        for (dynamic, assists) in [(true, true), (false, false), (false, true)] {
             let worst = carried(name, motion, dynamic, assists);
             assert!(worst <= 0.2, "on {name}: {worst} m off");
         }
     }
 }
 
-/// On a kinematic deck a vehicle's assists take its speed over the world for its speed over the
-/// deck, so that it does not go where its wheels point. The prediction has them see the deck. This
-/// is VEH-20's to put right; the test fails once it is.
+/// What carries it stands still to who sits in it: parked for 10 s, and with its state rounded on
+/// every tick, it stays where it is on the deck. A rider who took the deck's speed for their own
+/// would lean into its turn as if they rode it.
 #[test]
-fn the_assists_do_not_know_a_kinematic_deck() {
-    let worst = CARRIERS.map(|(name, motion)| carried(name, motion, false, true));
-    println!("{worst:?}");
-    assert!(worst[1] > MOST_M && worst[3] > MOST_M, "{worst:?}");
+fn a_parked_vehicle_rides_along() {
+    let parked = input(0.0, 1.0, 0.0, true);
+    for desc in [examples::car().unwrap(), examples::motorbike().unwrap()] {
+        for (name, motion) in CARRIERS {
+            for rounded in [false, true] {
+                let (mut drive, deck) = on_deck(&desc, motion, false);
+                let mut place = Vec3::ZERO;
+                let mut most = [0.0f32; 2];
+                for tick in 0..600 {
+                    carry(&mut drive, deck, motion, false, tick);
+                    if rounded && tick > 0 {
+                        drive.round_trip();
+                    }
+                    drive.step(parked);
+                    let (on, chassis) = (motion((tick + 1) as f32 * DT), drive.chassis());
+                    let back = on.rotation.inverse();
+                    let now = back.rotate(chassis.position.relative_to(on.position));
+                    let up = back.rotate(chassis.rotation.rotate(Vec3::Y));
+                    if tick < 120 {
+                        place = now;
+                    } else {
+                        most[0] = most[0].max((now - place).length());
+                        most[1] = most[1].max(up.y.clamp(-1.0, 1.0).acos().to_degrees());
+                    }
+                }
+                println!("{} on {name}, rounded {rounded}: {most:?}", desc.name);
+                let [slid, leant] = most;
+                assert!(slid < if rounded { 0.05 } else { 0.02 } && leant < 1.5);
+                assert!(!drive.wheels().has_fallen());
+            }
+        }
+    }
 }
 
 /// What the prediction does not know: that what carries the vehicle will brake, or rock back. The
@@ -605,7 +631,7 @@ fn what_no_step_moves_has_no_path() {
 #[test]
 fn on_ground_that_is_carried() {
     for (name, motion) in CARRIERS {
-        let (mut drive, deck) = on_deck(motion, true);
+        let (mut drive, deck) = on_deck(&examples::car().unwrap(), motion, true);
         for tick in 0..30 {
             carry(&mut drive, deck, motion, true, tick);
             drive.step(input(0.3, 0.0, 0.3, false));
