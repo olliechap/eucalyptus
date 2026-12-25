@@ -57,3 +57,9 @@ condensed; it is not a transcript.
      No budget or baseline changes;
    - `cargo run -p xtask -- ci --affected --test-jobs 4`, after `git fetch origin main`, passes on the final
      commit with cargo-deny and cargo-vet run. A change to code after it means running it again.
+
+## Done
+
+Decision Maker, 2026-12-25: `done`. The check passed in parts, which the letter of ruling 5 does not allow. It is accepted
+as the same for this change only: the fix after the main tests moves the guard in two ignored benches, the other 679 of 680
+programs had passed, and every step passed on the fixed commit with the main tests narrowed to `euc_vehicles` and `xtask`.

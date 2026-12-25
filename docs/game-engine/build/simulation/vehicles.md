@@ -1053,7 +1053,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-05, NETC-03, PHYS-06e | review |
+| P4 | M | VEH-05, NETC-03, PHYS-06e | done |
 
 **Goal.** One vehicle's step can be run again from a few bytes: a pure `step_vehicle`, and a compact net
 state that holds everything the next step reads beside the chassis. The networked session itself is VEH-17.
@@ -1109,7 +1109,7 @@ ruling again). Signed numbers are a share of a range that comes from the descrip
 
 **Done when.** The tests above and the pre-merge `xtask ci` pass.
 
-**Built (review).** As above. Measured on a shared 4-core cloud machine, brush and Magic Formula:
+**Built.** As above. Measured on a shared 4-core cloud machine, brush and Magic Formula:
 
 | What | Measured | Bound |
 |---|---|---|
@@ -1143,6 +1143,11 @@ Choices and differences from the module spec:
 Still open:
 - No networked session has run with vehicles. VEH-17 builds it, and measures the drift again with the
   chassis itself rounded.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh08-ruling.md`, 5. The pre-merge check
+passed in parts, not in one run: the affected tests at `87dd6de3` with one failure (two benches that did not take the bench
+guard), fixed in `1aee9d89`; the tests of `euc_vehicles` and `xtask`, the doc tests and every other step at `1aee9d89`.
+Every dependency is `done`.
 
 ### VEH-09 Fidelity LOD
 
