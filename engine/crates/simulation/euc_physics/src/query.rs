@@ -14,7 +14,7 @@ use euc_kernel::JobSystem;
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
-use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, TraversalAction};
+use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, BvhNode, TraversalAction};
 use rapier3d::parry::query::{
     self as pq, Ray as PRay, RayCast as _, ShapeCastOptions, ShapeCastStatus,
 };
@@ -906,6 +906,9 @@ pub(crate) struct QueryTree {
     /// A plain tree less the entries taken out of it (PHYS-13a), whose hierarchy this tree
     /// shares in `bvh`; `entries` is empty.
     pruned: Option<Pruned>,
+    /// A few entries without a hierarchy, each looked at by every query: the mover's view at a seam, filled
+    /// again for each move in the room it has ([`Self::refill`], PHYS-52).
+    is_flat: bool,
 }
 
 /// The plain tree a pruned tree shows, and a bit per entry that is gone from it.
@@ -963,6 +966,43 @@ pub(crate) fn aabb_meets(a: &Aabb, b: &Aabb) -> bool {
 }
 
 impl QueryTree {
+    /// An empty flat tree.
+    pub(crate) fn flat() -> Self {
+        Self {
+            entries: Vec::new(),
+            bvh: None,
+            layered: None,
+            rewound: None,
+            masked: None,
+            pruned: None,
+            is_flat: true,
+        }
+    }
+
+    /// Puts what `fill` pushes in place of a flat tree's entries. Allocates only for more than it held before.
+    pub(crate) fn refill(&mut self, fill: impl FnOnce(&mut Vec<QueryEntry>)) {
+        debug_assert!(self.is_flat);
+        self.entries.clear();
+        fill(&mut self.entries);
+        // The stable sort would allocate.
+        self.entries.sort_unstable_by_key(|e| e.collider);
+        debug_assert!(
+            self.entries
+                .windows(2)
+                .all(|e| e[0].collider != e[1].collider),
+            "a collider is in one region, so their order is the only one"
+        );
+    }
+
+    /// A flat tree's entries; none of another's.
+    fn flat_entries(&self) -> &[QueryEntry] {
+        if self.is_flat {
+            &self.entries
+        } else {
+            &[]
+        }
+    }
+
     pub(crate) fn new(mut entries: Vec<QueryEntry>) -> Self {
         entries.sort_by_key(|e| e.collider);
         let bvh = if entries.is_empty() {
@@ -981,6 +1021,7 @@ impl QueryTree {
             rewound: None,
             masked: None,
             pruned: None,
+            is_flat: false,
         }
     }
 
@@ -1036,6 +1077,7 @@ impl QueryTree {
                 gone,
                 count,
             }),
+            is_flat: false,
         };
         if rebuild && count * 2 > base.entries.len() {
             return Self::new(pruned.live().cloned().collect());
@@ -1052,6 +1094,7 @@ impl QueryTree {
             rewound: None,
             masked: Some((base, hidden)),
             pruned: None,
+            is_flat: false,
         }
     }
 
@@ -1065,6 +1108,7 @@ impl QueryTree {
             rewound: None,
             masked: None,
             pruned: None,
+            is_flat: false,
         }
     }
 
@@ -1112,7 +1156,9 @@ impl QueryTree {
             (Some(r), _) => r.bounds(),
             (None, Some((base, _))) => base.bounds(),
             (None, None) => {
+                let flat = self.flat_entries().iter().map(|e| e.aabb);
                 let own = self.bvh.as_ref().map(|b| b.root_aabb());
+                let own = own.or(flat.reduce(|a, b| a.merged(&b)));
                 let layered = self
                     .layered
                     .as_ref()
@@ -1133,6 +1179,11 @@ impl QueryTree {
             .iter()
             .flat_map(move |bvh| bvh.intersect_aabb(aabb))
             .filter_map(move |i| self.entry(i))
+            .chain(
+                self.flat_entries()
+                    .iter()
+                    .filter(|e| aabb_meets(&e.aabb, aabb)),
+            )
     }
 
     fn own_by_ray<'a>(
@@ -1144,6 +1195,11 @@ impl QueryTree {
             .iter()
             .flat_map(move |bvh| bvh.leaves(move |node| node.cast_ray(ray, max) <= max))
             .filter_map(move |i| self.entry(i))
+            .chain(
+                self.flat_entries()
+                    .iter()
+                    .filter(move |e| BvhNode::leaf(e.aabb, 0).cast_ray(ray, max) <= max),
+            )
     }
 
     /// A plain or layered tree's entries in `aabb`: its own, then the loose statics', then each
@@ -1182,6 +1238,7 @@ impl QueryTree {
             rewound: Some(entries),
             masked: None,
             pruned: None,
+            is_flat: false,
         }
     }
 
@@ -1221,6 +1278,12 @@ impl QueryTree {
             return false;
         }
         let mut own = |t: &'a QueryTree| {
+            // Never masked: a view of the past at a seam is posed when it is merged.
+            out.extend(
+                t.flat_entries()
+                    .iter()
+                    .filter(|e| aabb_meets(&e.aabb, aabb)),
+            );
             if let Some(bvh) = &t.bvh {
                 for i in bvh.intersect_aabb(aabb) {
                     if let Some(e) = t.entry(i)
@@ -1258,7 +1321,7 @@ impl QueryTree {
     /// masked tree, whose entries only [`Self::by_ray`] and [`Self::by_aabb`] reach.
     pub(crate) fn plain_bvh(&self) -> Option<Option<&Bvh>> {
         match (&self.rewound, &self.masked, &self.layered) {
-            (None, None, None) => Some(self.bvh.as_deref()),
+            (None, None, None) if !self.is_flat => Some(self.bvh.as_deref()),
             _ => None,
         }
     }
@@ -1535,9 +1598,32 @@ impl BodyMove {
 }
 
 /// The moves of a query with none, shared by every such query.
-pub(crate) fn no_moves() -> Arc<BTreeMap<BodyHandle, BodyMove>> {
-    static NONE: LazyLock<Arc<BTreeMap<BodyHandle, BodyMove>>> = LazyLock::new(Arc::default);
+pub(crate) fn no_moves() -> Arc<BodyMoves> {
+    static NONE: LazyLock<Arc<BodyMoves>> = LazyLock::new(Arc::default);
     Arc::clone(&NONE)
+}
+
+/// The kinematic bodies that moved in a step, in handle order.
+#[derive(Default)]
+pub(crate) struct BodyMoves(Vec<(BodyHandle, BodyMove)>);
+
+impl BodyMoves {
+    pub(crate) fn new(moves: &BTreeMap<BodyHandle, BodyMove>) -> Self {
+        Self(moves.iter().map(|(b, m)| (*b, *m)).collect())
+    }
+
+    fn get(&self, body: BodyHandle) -> Option<BodyMove> {
+        let i = self.0.binary_search_by_key(&body, |m| m.0).ok()?;
+        Some(self.0[i].1)
+    }
+
+    /// Puts `moves` in place of these, in any order and with repeats. Allocates only for more than it held.
+    pub(crate) fn refill(&mut self, moves: impl Iterator<Item = (BodyHandle, BodyMove)>) {
+        self.0.clear();
+        self.0.extend(moves);
+        self.0.sort_unstable_by_key(|m| m.0);
+        self.0.dedup_by_key(|m| m.0);
+    }
 }
 
 /// A projectile's start as a Morton key of 1 m cells, for the batch order.
@@ -1600,7 +1686,7 @@ pub struct SceneQuery {
     pub(crate) statics: Arc<QueryTree>,
     pub(crate) dynamics: Arc<QueryTree>,
     /// Kinematic bodies that moved in the step this snapshot follows.
-    pub(crate) moves: Arc<BTreeMap<BodyHandle, BodyMove>>,
+    pub(crate) moves: Arc<BodyMoves>,
     pub(crate) batch_bucket: usize,
     /// A grid world's query (PHYS-06d): one part per region, each in its region's frame and
     /// with the region's own handles. The trees above are then empty, and every query runs on
@@ -1710,7 +1796,7 @@ impl SceneQuery {
         if let Some(r) = &self.regions {
             return r.body_move(body);
         }
-        self.moves.get(&body).copied()
+        self.moves.get(body)
     }
 
     pub fn collider_count(&self) -> usize {

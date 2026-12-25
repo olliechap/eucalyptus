@@ -33,7 +33,7 @@ use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::detect::{Detector, Dispatcher, Shapes};
-use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
+use crate::query::{BodyMove, BodyMoves, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
 use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
@@ -3140,7 +3140,7 @@ impl PhysicsWorld {
             tick: self.state.tick,
             statics,
             dynamics,
-            moves: Arc::new(self.state.moves.clone()),
+            moves: Arc::new(BodyMoves::new(&self.state.moves)),
             batch_bucket: self.desc.batch_ray_bucket as usize,
             regions: None,
         });

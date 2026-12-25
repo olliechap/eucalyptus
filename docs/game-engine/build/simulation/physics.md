@@ -1117,7 +1117,7 @@ order key is measured from the grid's anchor, the one place a world position bec
 region's frame; it sets the order a batch runs in and never a result.
 
 **Still open.**
-- A move at a seam builds its merged view each time and allocates: PHYS-52.
+- A move at a seam builds its merged view each time and allocates: mended by PHYS-52.
 - Carried to VER-20 (the region rows on the reference machine) and NETC-10 (views at 150 players).
 
 **Held by delegated review** (Decision Maker, 2026-12-19), `reviews/done-sweep/sweep9-ruling.md` row 8,
@@ -4091,13 +4091,30 @@ off-origin case, and `a_batch_prepared_for_a_far_origin_matches_loose_colliders`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-06d | todo |
+| P4 | S | PHYS-06d | review |
 
 **Scope.** Filed by `reviews/physics-vehicles-recut-ruling.md`, 1. Near a seam the character mover runs on a view merged
 from the regions its reach touches, built for each move, so it allocates and costs about 2 µs more
 than a move away from the seam (physics invariant 1). Keep the merged view for the tick or build it in
 kept buffers. `tests/region_alloc.rs` counts a mover on a seam at 0 allocations when warm, and
 `bench_region_moves` logs the new cost. Done before the P4 gate; nothing waits on it.
+
+**Built.** As above, in kept buffers (`RegionParts::with_merged`).
+
+- Each thread keeps one view. A move at a seam fills it with what its reach touches and empties it after, so it holds
+  room between moves and no shapes. Keeping the view for the tick would have needed one per place and a rule for when it
+  is out of date.
+- The view has no hierarchy (`QueryTree::flat`): each query looks at every entry. The mover asks a tree once a move for
+  what is near and works from that (PHYS-39), so building a hierarchy cost more than it saved. The mover sorts what it is
+  given by handle, so no result changes.
+- A query's `moves` is a sorted list (`BodyMoves`) in place of a map, which could not be filled again without
+  allocating.
+- **Tests.** `region_alloc` counts 30 moves along a seam, live and in a rewound view, with a walker of each region near: 0
+  allocations when warm (270 with the view thrown away after each move). A unit test holds the view of 200 places, at a
+  corner of four regions, to a tree with a hierarchy of the same entries.
+- **Cost.** `bench_region_moves`, release, a shared cloud machine, three runs of the binary before and after in turn: 1,000 moves
+  round the corner of four regions took 6.2 to 6.4 ms and take 5.4 to 5.6; the same in one region takes 4.6 to 4.8. So a
+  move at a seam costs 0.8 µs more than one away from it, where it cost 1.6. Moves elsewhere cost the same.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover; invariant 1); PHYS-06d.
 

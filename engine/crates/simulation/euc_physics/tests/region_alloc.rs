@@ -1,6 +1,6 @@
 //! PHYS-06d: on a world of two regions, once warm, scene queries, the character mover and
 //! queries on a rewound view allocate nothing, as they do in one region. PHYS-06b: with a
-//! static batch in each region too. Its own test binary
+//! static batch in each region too. PHYS-52: and the mover on the seam. Its own test binary
 //! without libtest's harness, so nothing else allocates while the counting allocator counts.
 
 use euc_kernel::{JobSystem, TickTime};
@@ -146,6 +146,7 @@ fn main() {
     };
     assert!(slipped > 0, "the terrain's lines are asked again");
     let (mut all, mut swept) = (Vec::new(), Vec::new());
+    let mut on_seam = 0;
     let mut run = || {
         let mut hits = 0;
         for r in &rays {
@@ -185,6 +186,22 @@ fn main() {
             hits += usize::from(m.grounded.is_some());
             feet = m.position;
         }
+        // And along the seam, on what both regions hold there, the walker included, now and in the view.
+        for q in [&*q, &view] {
+            let mut feet = c(-1.4, 0.0, -6.5);
+            for _ in 0..30 {
+                let m = move_and_slide(
+                    q,
+                    &shape,
+                    feet,
+                    Vec3::new(0.0, -0.1, 0.1),
+                    &settings,
+                    &filter,
+                );
+                on_seam += usize::from(m.grounded.is_some());
+                feet = m.position;
+            }
+        }
         hits
     };
     let warm = run();
@@ -193,6 +210,7 @@ fn main() {
     let allocated = GLOBAL.report().allocations - before;
     assert_eq!(warm, again, "the same answers");
     assert!(warm > 50, "{warm} hits");
+    assert!(on_seam > 100, "{on_seam} grounded on the seam");
     assert_eq!(allocated, 0, "warm queries on two regions allocated");
     println!("region_alloc: {again} hits from warm queries on two regions, nothing allocated");
 }
