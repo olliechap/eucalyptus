@@ -1333,6 +1333,7 @@ fn query_entry(collider: ColliderHandle, r: &ColliderRecord, pose: Pose) -> Quer
         hit_relevant: true,
         // Rewound entries answer hit checks only; no character moves against them.
         character: false,
+        contacts: crate::CharacterContacts::default(),
         part: NO_PART,
     }
 }

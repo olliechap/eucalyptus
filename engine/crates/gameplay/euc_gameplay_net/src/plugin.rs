@@ -556,10 +556,8 @@ fn step_pawns(
             let _ = world.insert(e, s);
         }
         let (params, before) = step_params(world, e, default_params, server);
-        let mut filter = QueryFilter::default();
-        if let Some(body) = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e)) {
-            filter = filter.exclude_body(body);
-        }
+        let body = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e));
+        let filter = params.pawn_filter(body);
         let mut m = load_movement(&pawn, Some(&motion), &params);
         // The meter gates the intent where `gameplay.movement` gates it offline: from the state
         // before the step, with the same call (GAME-53). `PawnInput` keeps the owner's input, as
@@ -699,9 +697,11 @@ fn step_params(
     }
 }
 
-/// Whether a pawn's capsule changes shape when its params change from `before` to `params`.
+/// Whether a pawn's capsule changes shape, or how it meets others, when its params change from `before` to `params`.
 fn reshaped(before: Option<&MovementParams>, params: &MovementParams, crouched: bool) -> bool {
-    before.is_some_and(|b| b.shape(crouched) != params.shape(crouched))
+    before.is_some_and(|b| {
+        b.shape(crouched) != params.shape(crouched) || b.contacts() != params.contacts()
+    })
 }
 
 /// Writes a pawn's gameplay components from its newest mirror: its transform at the mirror's

@@ -38,10 +38,10 @@ use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
-    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
-    ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
-    JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId, ShapeRef,
-    StaticBatchId,
+    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd,
+    CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
+    JointDesc, JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError,
+    PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -392,6 +392,7 @@ struct ColliderMeta {
     material: PhysicsMaterialId,
     hit_relevant: bool,
     character: bool,
+    contacts: CharacterContacts,
     triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
@@ -1960,6 +1961,7 @@ impl PhysicsWorld {
                 material: desc.material,
                 hit_relevant: desc.hit_relevant,
                 character: desc.character,
+                contacts: desc.contacts,
                 triangle_materials,
             },
         );
@@ -3192,6 +3194,7 @@ impl PhysicsWorld {
             triangle_materials: m.triangle_materials.clone(),
             hit_relevant: m.hit_relevant,
             character: m.character,
+            contacts: m.contacts,
             part: NO_PART,
         })
     }

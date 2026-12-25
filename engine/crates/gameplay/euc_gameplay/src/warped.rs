@@ -26,7 +26,7 @@ use euc_animation::{
 };
 use euc_ecs::{Component, Entity, Event, World};
 use euc_math::{det, Vec3, WorldPos};
-use euc_physics::{move_and_slide, serde_math, PhysicsWorld, QueryFilter, WorldTransform};
+use euc_physics::{move_and_slide, serde_math, PhysicsWorld, WorldTransform};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -455,13 +455,10 @@ pub(crate) fn warped_moves(world: &mut World) {
             // The yaw stays: `gameplay.movement` turns an `External` pawn by it.
             r.displacement = Vec3::ZERO;
         }
-        let mut filter = QueryFilter::default();
-        if let Some(body) = world
+        let body = world
             .resource::<PhysicsWorld>()
-            .and_then(|p| p.body_of(pawn))
-        {
-            filter = filter.exclude_body(body);
-        }
+            .and_then(|p| p.body_of(pawn));
+        let mut filter = params.pawn_filter(body);
         // A rider climbs onto and off its mount through the mount's own collider.
         if let WarpedMoveKind::Mount { mount } | WarpedMoveKind::Dismount { mount } = mv.kind
             && let Some(body) = world

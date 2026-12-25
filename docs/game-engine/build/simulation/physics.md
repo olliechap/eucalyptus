@@ -3529,7 +3529,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-25 | todo |
+| P4 | M | PHYS-25 | review |
 
 **Goal.** A game chooses how its characters collide with each other, per pair. PHYS-25 PR B
 keeps today's documented policy (solid on approach, soft on overlap, statics hard): a pawn no
@@ -3551,6 +3551,39 @@ with gameplay.
 **Done when.** A plan ruling first. Then each policy in a pinch beside a wall and in the crowd
 rows, with 0 `Review` in the gameplay version, the client's prediction matching the server's,
 and `cargo run -p xtask -- ci`.
+
+**Plan ruling** (Decision Maker, 2026-12-25). The choice is per-character data, the softer of the two sides holds, and
+the default is today's. A soft push is sideways only, half the overlap from each side, capped for all neighbours
+together at 1.5 m/s. The filter does the work, so all-solid games pay one compare a pawn met. The server computes the
+push, so it is credited in full and who walked into whom is not worked out; the validator does not change. The three
+fields go with `NetMovementParams`; its schema hash moves once. **Refused:** a smaller skin between characters (soft
+gives the width back). **No setting:** it is per-pawn data, with the `gameplay.move.contact_*` cvars. Out of scope:
+lists of single pairs, push-strength params, mass, NPC avoidance.
+
+**Built.**
+
+- **`euc_physics`.** `CharacterContact` and `CharacterContacts` (`types.rs`) on `ColliderDesc`, `Collider` and the query
+  snapshot, not in the state hash. `QueryFilter::as_character(contacts, soft_push_m)`: `passes` refuses a character the
+  pair is not solid with, which covers the mover, casts, rays and overlaps. `depenetrate` applies `soft_push` once, first,
+  and asks again only if it moved.
+- **`euc_gameplay`.** `MovementParams::contact_group`, `contact_same` and `contact_other`, checked by `validate`;
+  `MovementParams::pawn_filter` replaces the filters built by hand in movement, riding and warped moves. Ground, air,
+  slide and swim moves are pushed; a tick's other moves are not. A change of params reaches the capsule on the next
+  tick. `contact_clear(world, pawn)` tells when a pawn can be made solid again; it overlooks 2 mm, since soft pawns rest
+  1 mm inside each other.
+- **Networking.** The fields are in `NetMovementParams`, so a client and a server must be the same build. A led proxy
+  (`euc_netcode` `lead.rs`) no longer stops at an own pawn it is not solid with.
+- **Limits.** While soft pawns are inside each other a client's pose can be up to two ticks of push (5 cm) from the
+  server's, less than solid pawns meeting have (6.6 cm, both head-on over a 100 ms round trip); they agree once apart. Solid pawns made so while inside each other are pushed apart by up to
+  0.39 m a tick, which can be reviewed: make them soft first.
+- **Tests.** `euc_physics` `tests/character_contacts.rs`: every pair of choices from both sides, head-on, parting, a wall,
+  a head, 30 neighbours, shots. `rows_q9_crowds` runs each choice at 16 and 150 pawns in a corner: no gap to a wall is
+  under the bar. `euc_gameplay` `tests/movement.rs`: `pawns_meet_as_their_params_say`. `euc_gameplay_net`
+  `tests/contacts.rs`: two clients crossing at a 100 ms round trip under each choice, and a change crossed by a
+  rollback, equal to the server's within 1 cm; `tests/anticheat.rs`: meeting, a wall and 16 in a corner under soft and
+  walk-through with no movement review, and half a walk of extra speed among soft pawns still caught.
+- **Cost.** All solid: the same queries a move in every `phys25_cost` scene, and `character_bench` within its noise of
+  the code before. No golden or pin moved.
 
 ### PHYS-40 Ragdoll spawn velocities through `det::atan2`
 

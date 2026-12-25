@@ -82,6 +82,8 @@
 
 **Done (steps up to `step_height` at any speed, PHYS-60, review).** The mover refused any step whose edge its round foot met more steeply than the slope limit, which stopped a walker at 0.2 m with a `step_height` of 0.45 m. It now climbs every step up to `step_height` at every speed, over as many ticks as its pace asks, and is grounded all the way, if the step is deep enough to stand on (about 8 cm); a higher step is refused at every speed; steep slopes stay closed (see "A step's edge" below).
 
+**Done (how characters meet, chosen per pair, PHYS-37, review).** Two characters are solid to each other, soft (they walk into each other and are pushed apart), or walk through each other, by group. Solid is the default and unchanged. See "A choice per pair" below.
+
 **Audited (query normals used as gradients, PHYS-33, done).** Every caller of the core contact query was read for a normal used as the gap's gradient or a gap used as a bound: swept CCD and the swept queries never call it; the mover's advance, ground probe, snap and step-up read only PHYS-32's certified lines; its values-only fallback (cylinder, cone, touching cores) puts no slope in a bound; the slope limit is a classification; depenetration re-queries each push and holds with the default normal's accuracy; solver contacts and the credit rule were excluded; navigation bakes read collider triangles. No caller moved and the default mode is unchanged. The table is in the build spec under PHYS-33.
 
 **Done (dense floors' query cost, PHYS-35).** An advance detects its candidate parts nearest first by a reach bound: the distance, in `f64`, between the part's box and the box of the capsule's core segment swept along the move, less the radius and a pad of 1e-6 m plus 16 `f32` ulps of the coordinates. Once a stop is found at t, a part whose bound up to t is above the skin is left out, as a part outside the candidates' box is; the stop is still the least t, ties to the first part in collider-then-part order, and the final check sees the parts in that order. The probe's start pass skips a part whose bound at the centre is at or above its bar. On 0.25 m and 0.1 m mesh and height-field floors the mover's part-queries a pawn-tick fall from 171 and 771 to 11 to 30, and its mean is 0.16× to 0.24× the controller before it (row M about 0.6×), so both are now under R84(4)'s bar in `phys25_cost`; every move on the cost scenes ends where it did without the cull, bit for bit. `MoverCounters::reach_culled` counts the parts left out; the `test-faults` token `phys35` restores every candidate.
@@ -514,9 +516,21 @@ Counters: `probe_raises`, `raise_blocked`, `probe_under_skin`, `probe_overlap`.
 - Below 1,024 m, the rounding from the line to the f32 pose, at most √3·ulp/2 = 5.3e-5 along n, is absorbed by τ − δ = 9.9e-5. From 1,024 to 1,088 m it can reach 1.06e-4. There I1 fails, K rounds follow, and the move falls back to its start pose, counted in `fallbacks`. No pose under the level is assigned.
 - A band start's threshold is relative to its own start. The wedge test is the bar: the gap is never under min(start, level) − ρ(P) on any tick, and from the first tick at or above the level the minimum over ticks 601 to 36,000 equals the minimum over ticks 1 to 600, bit for bit.
 
-**Characters against characters (R86 and R88).** Another character's capsule is a part like any other, so the mover keeps pawns solid on approach: a pawn stops at the skin from another, as from a wall. Depenetration's push out of a character it already overlaps stays soft, and statics stay hard. That is today's documented policy. The behaviour change it declares: a pawn no longer squeezes past a pawn into a gap narrower than its width plus a skin on each side, which today's controller let it do by casting into the overlap, and the width a pawn needs to pass another grows by the skin. A start inside the band takes the non-deepening threshold (R90), so an overlapped start never locks. A per-pair policy the game chooses (solid, pass-through, soft) is PHYS-37's. A client and server built either side of PR B see corrections where pawns meet, and near walls where the mover's stops differ from the casts'; no wire, setting or handshake change.
+**Characters against characters (R86 and R88).** Another character's capsule is a part like any other, so the mover keeps pawns solid on approach: a pawn stops at the skin from another, as from a wall. Depenetration's push out of a character it already overlaps stays soft, and statics stay hard. That is today's documented policy. The behaviour change it declares: a pawn no longer squeezes past a pawn into a gap narrower than its width plus a skin on each side, which today's controller let it do by casting into the overlap, and the width a pawn needs to pass another grows by the skin. A start inside the band takes the non-deepening threshold (R90), so an overlapped start never locks. That is the policy between solid pawns, the default; a game chooses another per pair (below). A client and server built either side of PR B see corrections where pawns meet, and near walls where the mover's stops differ from the casts'; no wire, setting or handshake change.
 
 The plan and its rulings: `reviews/phys25-prb-measurement-plan-review.md`.
+
+**A choice per pair (PHYS-37).** A character's collider carries `CharacterContacts`: a group number, how it meets its own group, and how it meets everyone else. The softer of the two sides' choices holds for both, so a pair is the same from either side.
+
+| Pair | The mover, the ground probe, step-up and the game's own probes | Depenetration |
+|---|---|---|
+| Solid | stop at the other, as at a wall | out of it, as above |
+| Soft | do not see it: walked into, nobody stands on it | pushed out sideways, gently |
+| PassThrough | do not see it | none |
+
+- `QueryFilter::as_character` says whose query it is. A filter without it sees every pawn: shots, cameras and aim are not a character's own queries.
+- The soft push is half of each overlap (the other side does its half), nothing under 1 mm, all neighbours together at most `soft_push_m` a move. `euc_gameplay` gives 1.5 m/s, below crouch speed, to a tick's one main move and nothing to its others. It comes before the pushes out of walls and solid pawns, so those have the last word.
+- It is reported in `character_push` with ACHT-12's credit rule: what a wall took back is not credited. Who walked into whom is not worked out: the server computes the push and its cap bounds what two players can gain.
 
 ### Rewind for lag compensation
 
@@ -685,7 +699,7 @@ pub struct D6Desc {
 pub struct SceneQuery { /* view over published query snapshots */ }
 
 pub struct Ray { pub origin: WorldPos, pub dir: Vec3, pub max_dist: f32 }
-pub struct QueryFilter { pub layers: LayerMask, pub exclude: SmallVec<[BodyHandle; 4]>, pub sensors: bool }
+pub struct QueryFilter { pub layers: LayerMask, pub exclude: SmallVec<[BodyHandle; 4]>, pub sensors: bool, pub character: Option<CharacterQuery> }
 
 #[derive(Clone, Copy, Debug)]
 pub struct RayHit {

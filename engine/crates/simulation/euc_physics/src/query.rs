@@ -24,8 +24,8 @@ use crate::ball_cast::{cast_field_ray, cast_ray, entry_box, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
 use crate::types::{
-    BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
-    PhysicsMaterialId, ShapeRef, StaticBatchId,
+    BodyHandle, BodyKind, CharacterContact, CharacterContacts, ColliderHandle, CollisionLayer,
+    LayerMask, PhysicsError, PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 
 /// A ray in world space. `dir` need not be unit length; it is normalised.
@@ -69,6 +69,17 @@ pub struct QueryFilter {
     pub skip_rewound: bool,
     /// Only this body's colliders, when set.
     pub only: Option<BodyHandle>,
+    /// The query is a character's own ([`Self::as_character`]). `None`, the default, sees every character: a shot, a
+    /// camera and an aim query hit pawns that walk through each other.
+    pub character: Option<CharacterQuery>,
+}
+
+/// What a character's own queries know of it ([`QueryFilter::as_character`], PHYS-37).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterQuery {
+    pub contacts: CharacterContacts,
+    /// How far soft characters may push this one in one [`crate::move_and_slide`], all of them together, in metres.
+    pub soft_push_m: f32,
 }
 
 impl Default for QueryFilter {
@@ -82,6 +93,7 @@ impl Default for QueryFilter {
             any_tags: 0,
             skip_rewound: false,
             only: None,
+            character: None,
         }
     }
 }
@@ -127,7 +139,31 @@ impl QueryFilter {
         self
     }
 
+    /// The query is made by a character that meets others by `contacts` (PHYS-37): it hits only the characters that are
+    /// solid to it. A move also lets the soft ones push it, by up to `soft_push_m` for all of them together; give 0 to
+    /// every move but one when a tick makes several.
+    pub fn as_character(mut self, contacts: CharacterContacts, soft_push_m: f32) -> Self {
+        self.character = Some(CharacterQuery {
+            contacts,
+            soft_push_m,
+        });
+        self
+    }
+
+    /// How the query's character meets `e`: solid for what is not a character, or when the query is not one's.
+    pub(crate) fn contact_with(&self, e: &QueryEntry) -> CharacterContact {
+        match &self.character {
+            Some(own) if e.character => own.contacts.with(e.contacts),
+            _ => CharacterContact::Solid,
+        }
+    }
+
     pub(crate) fn passes(&self, e: &QueryEntry) -> bool {
+        self.passes_any_contact(e) && self.contact_with(e) == CharacterContact::Solid
+    }
+
+    /// [`Self::passes`] whatever the character policy says of the pair.
+    fn passes_any_contact(&self, e: &QueryEntry) -> bool {
         if !self.layers.contains(e.layer) {
             return false;
         }
@@ -853,6 +889,8 @@ fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector;
 pub(crate) enum PushSource {
     /// Another character's own collider (`ColliderDesc::character`).
     Character,
+    /// Another character's that is soft to this one (PHYS-37).
+    Soft,
     /// A kinematic body that is not a character: a door or platform the server moves.
     Mover,
     /// A static or dynamic body: level geometry, or a prop. A prop is not a mover: players
@@ -878,6 +916,7 @@ pub(crate) struct QueryEntry {
     pub hit_relevant: bool,
     /// A character's own collider (`ColliderDesc::character`).
     pub character: bool,
+    pub contacts: CharacterContacts,
     /// The part of a static batch this is (PHYS-06b), or [`NO_PART`] for a loose collider.
     pub part: u32,
 }
@@ -2602,7 +2641,7 @@ impl SceneQuery {
         out.sort_by_key(|h| h.collider);
     }
 
-    /// Penetration depth and push-out normal of `shape` against solids, deepest first, into
+    /// Penetration depth and push-out normal of `shape` against solids and soft characters, deepest first, into
     /// `out` (cleared first), so a caller that keeps the buffer allocates nothing.
     pub(crate) fn contacts_local(
         &self,
@@ -2618,17 +2657,31 @@ impl SceneQuery {
         out.clear();
         for tree in self.trees() {
             for e in tree.by_aabb(&aabb) {
-                if !filter.passes(e) {
+                if !filter.passes_any_contact(e) {
+                    continue;
+                }
+                let contact = filter.contact_with(e);
+                if contact == CharacterContact::PassThrough {
                     continue;
                 }
                 if let Some((dist, n)) = contact_pair(at, shape, e, prediction, filter) {
-                    let source = if e.character {
+                    let source = if contact == CharacterContact::Soft {
+                        PushSource::Soft
+                    } else if e.character {
                         PushSource::Character
                     } else if e.kind == BodyKind::Kinematic {
                         PushSource::Mover
                     } else {
                         PushSource::Static
                     };
+                    // Soft characters are pushed apart sideways only; two with one right over the other along X.
+                    let mut n = n;
+                    if source == PushSource::Soft {
+                        n = crate::character::flat_unit(n);
+                        if n == Vector::ZERO {
+                            n = capsule_pair::stacked_normal(query_first(filter, e.body));
+                        }
+                    }
                     out.push((dist, n, e.collider, source));
                 }
             }

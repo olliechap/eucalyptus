@@ -147,8 +147,8 @@ pub use loot::{
 };
 pub use loudness::{emit_loudness, movement_noise_radius, FootstepState, MOVING_MPS};
 pub use movement::{
-    pawn_capsule, step_movement, CharacterMovement, ExternalStep, LadderGrip, Mantle, MovementMode,
-    PawnStep, RootMotion, SetSprintMeter, SprintStamina, WallGrip,
+    contact_clear, pawn_capsule, step_movement, CharacterMovement, ExternalStep, LadderGrip,
+    Mantle, MovementMode, PawnStep, RootMotion, SetSprintMeter, SprintStamina, WallGrip,
 };
 pub use params::{MovementParams, SETTING_KEYS};
 pub use player::{

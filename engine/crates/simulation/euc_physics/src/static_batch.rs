@@ -288,6 +288,7 @@ impl PreparedStaticBatch {
                 triangle_materials,
                 hit_relevant: false,
                 character: false,
+                contacts: crate::CharacterContacts::default(),
                 part,
             });
         }

@@ -1706,7 +1706,10 @@ fn rows_q9_controller() {
                     .map(|m| min_gap(&parts, add(pd(q.local(m.position)), [0.0, ch, 0.0]), hh, r))
                     .fold(f64::INFINITY, f64::min)
                     - level;
-                if climbed != today_climbed || casts > 0 || g < -1e-6 {
+                // The controller before the mover stops at a step this high at this speed; the mover climbs it (PHYS-60).
+                let expected =
+                    today_climbed || (!ceiling && h <= f64::from(settings.step_height) + 1e-6);
+                if climbed != expected || casts > 0 || g < -1e-6 {
                     fails.push(format!("step {h} off {off} ceiling {ceiling}: climbed {climbed} (today {today_climbed}), casts {casts}, gap {g:.3e}"));
                 }
                 println!("| {h} | {off} | {ceiling} | {:.6} (today {today_end:.6}) | {climbed} (today {today_climbed}) | {casts} | {g:.3e} | {} |", end[1], r4(&st));
@@ -1787,6 +1790,19 @@ fn rows_q9_controller() {
 #[test]
 #[ignore = "a measurement"]
 fn rows_q9_crowds() {
+    for contact in [
+        crate::CharacterContact::Solid,
+        crate::CharacterContact::Soft,
+        crate::CharacterContact::PassThrough,
+    ] {
+        q9_crowds(crate::CharacterContacts::all(contact));
+    }
+}
+
+/// [`rows_q9_crowds`] with every pawn meeting the others by `contacts` (PHYS-37). Only solid pawns keep a gap.
+fn q9_crowds(contacts: crate::CharacterContacts) {
+    let solid = contacts == crate::CharacterContacts::default();
+    println!("contacts {contacts:?}");
     let _mutant = RowMutant::from_env();
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
@@ -1851,6 +1867,7 @@ fn rows_q9_crowds() {
                     let mut cd =
                         ColliderDesc::new(ShapeRef::capsule(shape.half_height, shape.radius));
                     cd.character = true;
+                    cd.contacts = contacts;
                     w.attach_collider(b, &cd).unwrap();
                     b
                 })
@@ -1865,6 +1882,7 @@ fn rows_q9_crowds() {
                     let q = w.query();
                     let mut filter = QueryFilter::default();
                     filter.exclude[0] = Some(handles[i]);
+                    filter = filter.as_character(contacts, 1.5 / 60.0);
                     let mr = crate::move_and_slide(
                         &q,
                         &shape,
@@ -1904,7 +1922,7 @@ fn rows_q9_crowds() {
             let moves = (n * ticks).max(1) as f64;
             let q_all: u64 = acc.queries;
             let fc: u64 = acc.end_checks;
-            if pmin < -1e-6 || wmin < -1e-6 {
+            if (solid && pmin < -1e-6) || wmin < -1e-6 {
                 fails.push(format!(
                     "{name} off {off}: pawn gap {pmin:.3e}, wall gap {wmin:.3e}"
                 ));
