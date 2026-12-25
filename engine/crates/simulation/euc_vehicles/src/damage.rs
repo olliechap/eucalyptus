@@ -5,7 +5,7 @@
 //! the description and of each part's health in 256 steps, which is how a server sends it, so an
 //! owner that predicts its vehicle feels exactly what the server's does.
 
-use euc_ecs::{Component, Entity, QueryState, World};
+use euc_ecs::{Component, Entity, QueryState, Resource, World};
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{CollisionEvent, PhysicsWorld, WorldTransform};
 use serde::{Deserialize, Serialize};
@@ -15,8 +15,8 @@ use crate::model::vec3;
 use crate::plugin::{KeptWheels, Pairing};
 use crate::ride::mounts;
 use crate::{
-    Vehicle, VehicleDesc, VehicleError, VehicleEvent, VehicleModel, VehicleModels, VehicleSettings,
-    VehicleTelemetry, MAX_WHEELS,
+    ChassisForces, Fidelity, Vehicle, VehicleDesc, VehicleError, VehicleEvent, VehicleModel,
+    VehicleModels, VehicleSettings, VehicleTelemetry, MAX_WHEELS,
 };
 
 /// A damage component of a model: its place in [`crate::DamageDesc::components`].
@@ -481,6 +481,43 @@ pub fn damage_vehicle(
     Ok(now.health[index] * part.max_health)
 }
 
+/// The wheels whose suspension ran into its bump stop in this tick, and how fast, in entity order.
+///
+/// Only Full vehicles have any. To a Reduced one's single ray every kerb is a step, however slowly
+/// it is driven up, and its steps may cover two ticks; a Kinematic one has no suspension.
+#[derive(Default)]
+pub(crate) struct StopBlows(Vec<StopBlow>);
+
+#[derive(Clone, Copy)]
+struct StopBlow {
+    vehicle: Entity,
+    wheel: u8,
+    mps: f32,
+}
+
+impl Resource for StopBlows {}
+
+impl StopBlows {
+    pub fn note(&mut self, vehicle: Entity, fidelity: Fidelity, forces: &ChassisForces) {
+        if fidelity != Fidelity::Full {
+            return;
+        }
+        // One that is stepped again counts as it went the last time.
+        self.0.retain(|blow| blow.vehicle != vehicle);
+        for (wheel, mps) in forces.stops_mps.iter().enumerate() {
+            if *mps > 0.0 {
+                let wheel = wheel as u8;
+                let mps = *mps;
+                self.0.push(StopBlow {
+                    vehicle,
+                    wheel,
+                    mps,
+                });
+            }
+        }
+    }
+}
+
 /// The `vehicles.damage` system.
 #[derive(Default)]
 pub(crate) struct DamageSystem {
@@ -488,6 +525,7 @@ pub(crate) struct DamageSystem {
     /// Vehicles that burn, in entity order.
     burning: Vec<Entity>,
     blows: Vec<Blow>,
+    stops: Vec<StopBlow>,
     events: Vec<VehicleEvent>,
 }
 
@@ -511,6 +549,9 @@ impl DamageSystem {
             for index in 0..self.blows.len() {
                 self.strike(world, index, settings.impact_damage_scale);
             }
+            for index in 0..self.stops.len() {
+                self.stop(world, self.stops[index], settings.impact_damage_scale);
+            }
         }
         for event in self.events.drain(..) {
             world.send_event(event);
@@ -521,6 +562,12 @@ impl DamageSystem {
     fn look(&mut self, world: &mut World, settings: &VehicleSettings) {
         self.burning.clear();
         self.blows.clear();
+        self.stops.clear();
+        if let Some(stops) = world.resource_mut::<StopBlows>() {
+            self.stops.append(&mut stops.0);
+        }
+        self.stops
+            .sort_unstable_by_key(|blow| (blow.vehicle.to_bits(), blow.wheel));
         let vehicles = self.vehicles.get_or_insert_with(|| {
             world.query::<(Entity, &'static Vehicle, &'static VehicleDamage)>()
         });
@@ -597,6 +644,34 @@ impl DamageSystem {
             self.events.push(VehicleEvent::Destroyed { vehicle });
         }
         put(world, vehicle, model.desc(), &before, now);
+    }
+
+    fn stop(&mut self, world: &mut World, blow: StopBlow, scale: f32) {
+        let Ok((model, before)) = known(world, blow.vehicle) else {
+            return;
+        };
+        let desc = model.desc();
+        let mut now = before;
+        for (index, component) in desc.damage.components.iter().enumerate() {
+            let (DamagePart::Wheel(wheel) | DamagePart::Tyre(wheel)) = component.part else {
+                continue;
+            };
+            let Some(stop) = component.bump_stop.filter(|_| wheel == blow.wheel) else {
+                continue;
+            };
+            hurt(
+                &mut now,
+                desc,
+                blow.vehicle,
+                DamageComponentId(index as u8),
+                stop.lost(blow.mps) * scale,
+                None,
+                &mut self.events,
+            );
+        }
+        if now != before {
+            put(world, blow.vehicle, desc, &before, now);
+        }
     }
 
     fn strike(&mut self, world: &mut World, index: usize, scale: f32) {

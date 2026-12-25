@@ -173,6 +173,24 @@
       "kind": "struct",
       "name": "AxleDesc"
     },
+    "euc_vehicles::BumpStopDamageDesc": {
+      "fields": [
+        {
+          "doc": "The most that does nothing.",
+          "name": "harmless_mps",
+          "type": "f32",
+          "unit": "m/s"
+        },
+        {
+          "doc": "The least that takes all of its health.",
+          "name": "ruinous_mps",
+          "type": "f32",
+          "unit": "m/s"
+        }
+      ],
+      "kind": "struct",
+      "name": "BumpStopDamageDesc"
+    },
     "euc_vehicles::BuoyancyPoint": {
       "fields": [
         {
@@ -299,6 +317,11 @@
           "min": 0.0,
           "name": "function_at_zero",
           "type": "f32"
+        },
+        {
+          "doc": "What a kerb or a hard landing does to a wheel or a tyre, where its suspension runs into the bump stop. Without it, neither does anything.",
+          "name": "bump_stop",
+          "type": "Option<BumpStopDamageDesc>"
         }
       ],
       "kind": "struct",

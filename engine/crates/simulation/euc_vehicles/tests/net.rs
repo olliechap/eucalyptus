@@ -100,12 +100,15 @@ fn without(wheels: &Wheels, path: &[&str]) -> Wheels {
     serde_json::from_value(value).unwrap()
 }
 
-/// What a net state leaves out, a step does not read; what it carries, one does.
+/// What a net state leaves out, a step does not read; what it carries, one does. How fast a
+/// suspension closed is left out of it: that says what a bump stop does to a tyre, which is the
+/// server's to know, and moves nothing.
 #[test]
 fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
-    let found: [&[&str]; 10] = [
+    let found: [&[&str]; 11] = [
         &["states", "*", "steer_rad"],
         &["states", "*", "compression_m"],
+        &["states", "*", "closing_mps"],
         &["states", "*", "load_n"],
         &["states", "*", "force_n"],
         &["states", "*", "slip"],
@@ -140,7 +143,11 @@ fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
             drive.step(hard(tick));
             let input = hard(tick + 1);
             let whole = drive.wheels();
-            let answer = |mut wheels: Wheels| (drive.step_alone(&input, &mut wheels), wheels);
+            let answer = |mut wheels: Wheels| {
+                let forces = drive.step_alone(&input, &mut wheels);
+                let moves = (forces.impulses().to_vec(), forces.grounds().to_vec());
+                (moves, without(&wheels, &["states", "*", "closing_mps"]))
+            };
             let expected = answer(whole);
             for path in found {
                 assert!(

@@ -18,7 +18,7 @@ three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
-done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done),
+done), damage that changes how it drives (VEH-12, done; kerbs and landings, VEH-19, review), wheels on bodies that move (VEH-16, done),
 vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), predicted paths,
 capabilities and the `vehicles_*` tools (VEH-11, done), and two-wheelers with a rider who leans and
 balances them (VEH-10, done). A
@@ -1385,7 +1385,7 @@ Still open:
 - A clutch let in from neutral on ice in a turn slides the rear out.
 - Nothing pedals a bicycle: out of scope. It rolls, leans and brakes.
 - Rider animation goes by `lean_rad` and `fallen`; the ragdoll and who sits where are gameplay's (GAME-15).
-- A kerb or a landing does not damage its wheels yet: VEH-19.
+- Its wheels can be damaged by kerbs and landings (VEH-19), and the example has no damage components.
 - **Two-wheelers need ticks of 60 Hz.** At 30 Hz the motorbike overshot to 54 degrees of lean and fell in a braked turn at
   10 m/s; 60 and 120 Hz are fine (Decision Maker's runs).
 - `stand_up_vehicle` leaves it at rest over the world, also on a ferry that moves (VEH-20).
@@ -1580,7 +1580,6 @@ Still open:
   `a_lost_front_wheel_does_not_stop_a_car_dead`.
 - A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
   against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
-- Kerbs and hard landings do not damage wheels: VEH-19.
 - Rotor and hull have health and no effect until their models exist.
 - A burst over the network, while the driver's client runs its ticks again, is VEH-17's test.
 
@@ -1866,17 +1865,51 @@ a restore repeats while asleep and on waking; the cost of 100 parked cars.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-12 | todo |
+| P5 | S | VEH-12 | review |
 
 **Scope.** Filed by `reviews/veh12-ruling.md`. The wheels are rays and sweeps, so physics raises no impact when one
-hits a kerb or lands hard, and only a hit on the chassis damages it. A wheel whose suspension reaches its bump stop
-fast enough takes health from its wheel and tyre, by the impulse of the stop, through the same function as an
-impact. Reduced and Kinematic vehicles are left out, or feel the same: say which.
+hits a kerb or lands hard, and only a hit on the chassis damaged it. A wheel whose suspension runs into its bump stop
+fast enough now loses health of its wheel and its tyre.
 
-**Tests.** A kerb at 15 m/s bursts the tyre that meets it and a kerb at 3 m/s does not; a flat landing from 3 m hurts
-all four alike; ordinary driving over VEH-06's rolling ground and seams takes no health; a restore repeats it.
+**How it works.**
+
+1. **The step says how fast.** `WheelState::closing_mps` is how fast a suspension was compressed over the last step. In the
+   step that takes it past `travel_m`, that is the blow: the faster of this step and the last. A kerb is climbed in one tick
+   or two, so there the two are added, as far as the ground under the wheel does not explain them. Without this the
+   same kerb at the same speed counted as anything from 4 to 9 m/s, by where the ticks fell; with it as 6.3 to 9.
+2. **`DamageComponentDesc::bump_stop`** (optional, for a wheel or a tyre) says what that does: nothing up to `harmless_mps`,
+   all of the health from `ruinous_mps`, evenly between. `vehicles.damage` takes it through the function that impacts and
+   `damage_vehicle` use, times `vehicles.impact_damage_scale`, with the same events. Without `bump_stop` nothing changes.
+   The example car's tyres have 5.5 and 6.2 m/s: about a flat drop of 2 m and one of 2.5.
+3. **Only Full vehicles.** Reduced looks with one ray, to which every kerb is a step however slowly it is driven up, and its
+   steps may cover two ticks. Kinematic has no suspension.
+4. **What does not count.** A vehicle that is put somewhere else, a first step, and the step after a state from the network,
+   which does not say how deep a wheel was in its spring.
+
+**Tests.** `tests/damage.rs`: `a_kerb_bursts_the_tyre_that_meets_it_fast`, `only_a_full_vehicle_feels_a_kerb`,
+`a_flat_landing_hurts_all_tyres_alike`, `ordinary_driving_hurts_no_wheel`, `a_blow_on_the_bump_stop_runs_again`.
+
+| What, for the example car | Measured |
+|---|---|
+| A 15 cm kerb at 15 and 25 m/s, the ticks falling in 30 ways | bursts the front tyre that meets it, every time |
+| 12 and 15 cm at 3 m/s | nothing |
+| A flat drop of 1 m, 2.1 m and 3 m | nothing; 0.38 to 0.49 left in front and 0.61 to 0.75 behind; all four burst |
+| Rolling ground at 12, 25 and 35 m/s, terrain at 30, joints at 40 | springs down to 0.16 m of 0.2, nothing |
+| The 151 handling traces | byte identical |
+
+**Differences from the scope.**
+- It goes by the speed of the blow and not by its impulse, which is that speed times the same quarter of the vehicle. The
+  impulse of a kerb that bursts a tyre is a tenth of a crash's that does, so a component's `impulse_threshold` and
+  `damage_per_impulse` could not serve both.
+- Several ticks of a landing count once: when the stop is met.
 
 **Done when.** The tests above, before the P5 gate.
+
+Still open:
+- A kerb that only just takes a suspension to its stop does so on some ticks and not on others: 12 cm at 15 m/s bursts the
+  tyre in 8 of 12 runs, and 10 cm does nothing. At 40 m/s the chassis can be thrown up before the stop is met.
+- The network's step after a rounded state cannot tell, so a server that takes a vehicle over from one misses that tick.
+- A wheel that is on its stop already takes no second blow.
 
 **Spec.** What to build, 13.
 

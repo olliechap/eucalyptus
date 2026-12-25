@@ -929,6 +929,40 @@ pub struct DamageComponentDesc {
     /// no grip at all.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub function_at_zero: f32,
+    /// What a kerb or a hard landing does to a wheel or a tyre, where its suspension runs into the
+    /// bump stop. Without it, neither does anything.
+    pub bump_stop: Option<BumpStopDamageDesc>,
+}
+
+/// What a suspension that runs into its bump stop does to its wheel or tyre: a share of
+/// `max_health` that rises evenly between two speeds. A landing on level ground closes the
+/// suspension as fast as the vehicle falls, 4.4 m/s from 1 m up.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::BumpStopDamageDesc")]
+#[serde(default)]
+pub struct BumpStopDamageDesc {
+    /// The most that does nothing.
+    #[reflect(hint(unit = "m/s"))]
+    pub harmless_mps: f32,
+    /// The least that takes all of its health.
+    #[reflect(hint(unit = "m/s"))]
+    pub ruinous_mps: f32,
+}
+
+impl Default for BumpStopDamageDesc {
+    fn default() -> Self {
+        Self {
+            harmless_mps: 5.5,
+            ruinous_mps: 6.2,
+        }
+    }
+}
+
+impl BumpStopDamageDesc {
+    /// The share of its health that a wheel loses.
+    pub(crate) fn lost(&self, mps: f32) -> f32 {
+        ((mps - self.harmless_mps) / (self.ruinous_mps - self.harmless_mps)).max(0.0)
+    }
 }
 
 impl Default for DamageComponentDesc {
@@ -942,6 +976,7 @@ impl Default for DamageComponentDesc {
             position: None,
             reach_m: 0.0,
             function_at_zero: 0.0,
+            bump_stop: None,
         }
     }
 }
@@ -1576,6 +1611,18 @@ impl VehicleDesc {
                 &format!("{at}.function_at_zero"),
                 component.function_at_zero,
             )?;
+            if let Some(stop) = &component.bump_stop {
+                if !placed {
+                    return invalid(format!("{at}.bump_stop is for a wheel or a tyre"));
+                }
+                not_negative(&format!("{at}.bump_stop.harmless_mps"), stop.harmless_mps)?;
+                positive(&format!("{at}.bump_stop.ruinous_mps"), stop.ruinous_mps)?;
+                if stop.ruinous_mps <= stop.harmless_mps {
+                    return invalid(format!(
+                        "{at}.bump_stop.ruinous_mps must be more than harmless_mps"
+                    ));
+                }
+            }
         }
         not_negative("damage.explode_after_s", self.damage.explode_after_s)?;
         not_negative("damage.misalign_rad", self.damage.misalign_rad)?;

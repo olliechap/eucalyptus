@@ -86,12 +86,12 @@ pub use damage::{
     VehicleDamage, VehicleDamageNetState,
 };
 pub use desc::{
-    sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
-    CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
-    EngineDesc, GearboxDesc, HullDesc, LeanDesc, LodDesc, MagicFormulaParams, RotorDesc, SeatDesc,
-    SeatRole, SuspensionDesc, TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc,
-    MAX_AXLES, MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
-    MAX_WING_SURFACES,
+    sample_curve, AeroDesc, AssistDesc, AxleDesc, BumpStopDamageDesc, BuoyancyPoint, ChassisDesc,
+    ControlAxis, CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind,
+    DiffLocation, EngineDesc, GearboxDesc, HullDesc, LeanDesc, LodDesc, MagicFormulaParams,
+    RotorDesc, SeatDesc, SeatRole, SuspensionDesc, TyreParams, VehicleClass, VehicleDesc,
+    WheelDesc, WingSurfaceDesc, MAX_AXLES, MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS,
+    MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS, MAX_WING_SURFACES,
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;

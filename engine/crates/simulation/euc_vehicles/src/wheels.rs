@@ -74,6 +74,9 @@ pub struct WheelState {
     pub steer_rad: f32,
     /// How far the suspension is compressed from its rest length.
     pub compression_m: f32,
+    /// How fast it was compressed since the last step.
+    #[serde(default)]
+    pub closing_mps: f32,
     /// What presses the wheel on the ground, along the ground's normal.
     pub load_n: f32,
     /// The tyre's force along the wheel and across it, in newtons: the mean over the step.
@@ -299,6 +302,8 @@ pub struct ChassisForces {
     count: u8,
     impulses: [(Vec3, WorldPos); MAX_WHEELS + 1],
     grounds: [Option<BodyHandle>; MAX_WHEELS + 1],
+    /// How fast each wheel's suspension ran into its bump stop in this step; 0 where none did.
+    pub(crate) stops_mps: [f32; MAX_WHEELS],
 }
 
 impl ChassisForces {
@@ -509,6 +514,17 @@ fn suspension_force(
     let landed = held + (beyond + stiff * closing_mps) / (1.0 + stiff * dt / corner_kg);
     let falling = (beyond / held).min(1.0);
     (force + (landed - force) * falling).max(0.0)
+}
+
+/// How fast a wheel ran into its bump stop, from how fast its suspension closed over this step and
+/// over the last, and how fast it closes over the ground it stands on now.
+///
+/// After a fall, or up a ramp, that is the faster of the two: the springs have slowed the other
+/// already. A kerb is climbed within a tick or two, and where the ticks fall must not say how hard
+/// that was. So what the ground under the wheel does not explain counts on top.
+fn blow(closing_mps: f32, last_mps: f32, falls_mps: f32) -> f32 {
+    let (more, less) = (closing_mps.max(last_mps), closing_mps.min(last_mps));
+    more + (less - falls_mps.max(0.0)).max(0.0)
 }
 
 /// One wheel's tyre on the ground for one tick: everything about it that the substeps share.
@@ -1310,11 +1326,21 @@ pub fn step_vehicle(
                 let ground = carried.map_or(contact.ground, |by| by * (1.0 / since_s));
                 now.relative_to(from) * (1.0 / since_s) - ground
             });
-            let went = if (went - speed).length() <= LARGEST_DRIFT_MPS {
-                went
-            } else {
-                speed
-            };
+            // Otherwise it was put there.
+            let drove = (went - speed).length() <= LARGEST_DRIFT_MPS;
+            let went = if drove { went } else { speed };
+            let was = &before.states[index];
+            // A state from the network says that a wheel stood, not how deep in its spring.
+            let known = !was.grounded || was.compression_m > 0.0;
+            if drove && known && !new {
+                let falls = -speed.dot(n) / n.dot(up).max(GROUND_COSINE);
+                let closing = (contact.compression_m - was.compression_m) * (1.0 / since_s);
+                wheels.states[index].closing_mps = closing;
+                let stop_m = axle.wheel.suspension.travel_m;
+                if was.compression_m <= stop_m && contact.compression_m > stop_m {
+                    out.stops_mps[index] = blow(closing, was.closing_mps, falls);
+                }
+            }
             let grip = ctx.surfaces.get(contact.surface);
             // The table is cheaper than the formula it was baked from, and dearer than the brush.
             let tyre: &dyn TyreModel = match (fidelity, ctx.tyres) {
@@ -1422,6 +1448,7 @@ pub fn step_vehicle(
             spin_rad_s: *spin,
             steer_rad: state.steer_rad,
             compression_m: contact.compression_m,
+            closing_mps: state.closing_mps,
             load_n: load,
             force_n: force,
             slip: corner.slip,

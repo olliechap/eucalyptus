@@ -12,7 +12,7 @@ use euc_physics::{
 use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
-use crate::damage::DamageSystem;
+use crate::damage::{DamageSystem, StopBlows};
 use crate::external::{CarriedGround, ExternalVehicle, VehicleRules};
 use crate::follow::{Follow, FollowSystem};
 use crate::ground::{push_vehicles, MovingGround};
@@ -234,6 +234,7 @@ impl VehiclesPlugin {
         world.insert_resource(VehicleLodStats::default());
         world.insert_resource(NewBodies::default());
         world.insert_resource(RiderMotions::default());
+        world.insert_resource(StopBlows::default());
         world.register_reflect::<Vehicle>();
         world.register_reflect::<VehicleInput>();
         world.register_reflected::<Wheels>("euc_vehicles::Wheels");
@@ -769,6 +770,11 @@ impl SimulateSystem {
         for work in &self.work {
             if let Some(wheels) = world.get_mut::<Wheels>(work.entity) {
                 *wheels = work.wheels;
+            }
+        }
+        if let Some(stops) = world.resource_mut::<StopBlows>() {
+            for work in &self.work {
+                stops.note(work.entity, work.fidelity, &work.forces);
             }
         }
         let settings = world.resource::<VehicleSettings>().copied();
