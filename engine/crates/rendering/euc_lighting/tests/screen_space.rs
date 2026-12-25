@@ -102,10 +102,10 @@ fn contact_roi(setup: &Setup) -> Rect {
 
 #[test]
 fn contact_shadows_match_the_reference() {
-    // Measured on lavapipe. Sun: full 0.0770 (contact off 0.0980), ROI 0.1235 (off 0.1655),
+    // Measured on lavapipe. Sun: full 0.0753 (contact off 0.0980), ROI 0.1200 (off 0.1655),
     // noise floor 0.0064; above the High ceiling of 0.05 because the raster path has no
-    // interreflection fill in the shadows (see the PR). Lamp: full 0.0600 (off 0.0800), ROI
-    // 0.1048 (off 0.1447), noise floor 0.0052.
+    // interreflection fill in the shadows (see the PR). Lamp: full 0.0589 (off 0.0800), ROI
+    // 0.1024 (off 0.1447), noise floor 0.0052.
     let cases = [
         ("sun", contact_sun(), 0.095_f32),
         ("lamp", contact_lamp(), 0.073_f32),
@@ -478,8 +478,10 @@ fn screen_space_effects_toggle_by_settings() {
     let on = shoot(&setup, settings).unwrap();
     let (on_lum, off_lum) = (roi_lum(&setup, &on), roi_lum(&setup, &off));
     eprintln!("lamp ROI: {on_lum} contact on, {off_lum} off");
-    // Measured 0.190 darker (0.246 at LGT-04, 0.208 at LGT-57).
-    assert!(off_lum - on_lum >= 0.189, "{on_lum} {off_lum}");
+    // Measured 0.183 darker (0.246 at LGT-04, 0.208 at LGT-57, 0.190 at LGT-62). At the
+    // reference's size the path tracer's floor is 0.161 darker than off, and this
+    // 0.197; the path tracer also has light bounced into the shadows, which this lacks.
+    assert!(off_lum - on_lum >= 0.181, "{on_lum} {off_lum}");
 
     // A light without a shadow map traces no contact rays.
     let unmapped = with(settings, &[(MAX_LOCAL_LIGHTS, SettingValue::Int(0))]);
@@ -673,12 +675,12 @@ fn raised_shoe_scene(elevation: f32, azimuth: f32, lift: f32) -> Setup {
 /// than a step: some steps landed there and their neighbours' did not, a patch of dots.
 #[test]
 fn contact_shadows_draw_no_dots_behind_a_raised_shoe() {
-    // Measured on lavapipe: 0.0, 0.0 and 16.7 added (the last is the ragged edge of a contact
-    // shadow, not dots); 30.2, 10.8 and 133.9 on LGT-57's march.
+    // Measured on lavapipe: 0.0 each (16.7 in the last before LGT-63); 30.2, 10.8 and 133.9 on
+    // LGT-57's march.
     for (elevation, azimuth, lift, bound) in [
         (14.0, 120.0, 0.14, 4.0),
         (8.0, -60.0, 0.14, 4.0),
-        (8.0, 120.0, 0.07, 22.0),
+        (8.0, 120.0, 0.07, 4.0),
     ] {
         let name = format!("sun {elevation}° up at {azimuth}°, heel {lift} m up");
         let setup = raised_shoe_scene(elevation, azimuth, lift);
@@ -686,6 +688,55 @@ fn contact_shadows_draw_no_dots_behind_a_raised_shoe() {
             return;
         };
         assert!(added <= bound, "{name}: {added}");
+    }
+}
+
+/// The raised shoe with a sole that bends at the ball and narrows at heel and toe, and the other
+/// foot flat on the ground ahead of it.
+fn bent_shoe_scene(elevation: f32, azimuth: f32, lift: f32) -> Setup {
+    const SLICES: u32 = 56;
+    let mut setup = raised_shoe_scene(elevation, azimuth, lift);
+    let leg = *setup.blocks.last().unwrap();
+    setup.blocks.truncate(1);
+    for i in 0..SLICES {
+        let along = i as f32 / (SLICES - 1) as f32;
+        let up = lift * (along - 0.25).max(0.0) / 0.75;
+        let width = 0.09 - 0.05 * (2.0 * along - 1.0).powi(4);
+        setup.blocks.push(Block {
+            centre: Vec3::new(0.0, 0.035 + up, 0.28 * along - 0.14),
+            size: Vec3::new(width, 0.06, 0.28 / SLICES as f32 + 0.0005),
+            surface: plain(),
+        });
+    }
+    setup.blocks.extend([
+        leg,
+        Block::on_ground(-0.2, -0.35, Vec3::new(0.09, 0.08, 0.28), plain()),
+        Block {
+            centre: Vec3::new(-0.2, 0.5, -0.28),
+            size: Vec3::new(0.1, 0.84, 0.1),
+            surface: plain(),
+        },
+    ]);
+    setup
+}
+
+/// LGT-63: lit ground whose rays pass about as far behind the shoe as a surface was assumed to
+/// be deep: some samples counted as behind it and their neighbours as past it, which drew dashed
+/// lines and dots.
+#[test]
+fn contact_shadows_draw_no_lines_where_light_passes_behind_a_shoe() {
+    // Measured on lavapipe: 0.0, 1.5 and 5.4 added; 28.2, 17.4 and 11.0 before.
+    for (elevation, azimuth, lift) in [
+        (6.0, -50.0, 0.05),
+        (16.0, -100.0, 0.12),
+        (10.0, -50.0, 0.05),
+    ] {
+        let name = format!("bent shoe, sun {elevation}° up at {azimuth}°, heel {lift} m up");
+        let setup = bent_shoe_scene(elevation, azimuth, lift);
+        let Some(added) = added_speckle(&name, &setup, 256) else {
+            return;
+        };
+        assert!(added <= 7.0, "{name}: {added}");
     }
 }
 

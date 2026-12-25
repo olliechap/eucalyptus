@@ -703,7 +703,7 @@
             // The spec gives no step count; chosen here.
             key: "r.shadow.contact_steps",
             name: "Contact shadow steps",
-            help: "The most depth samples along each contact shadow ray. A ray that crosses fewer pixels takes fewer.",
+            help: "The most depth samples along each contact shadow ray. A ray that crosses fewer pixels takes fewer. More steps also take surfaces to be thinner, down to 3 cm.",
             section: "Shadows",
             kind: Int(min: 4, max: 32),
             default: 12,

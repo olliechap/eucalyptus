@@ -2188,7 +2188,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ANIM-27 | todo |
+| P5 | S | ANIM-27 | review |
 
 **Goal.** Three cases where `PhaseOnly::crossfade_to` (ANIM-27) surprises a game. Filed by
 `reviews/engine-feedback-3-ruling.md`, which changes R4 of ANIM-27's own ruling
@@ -2210,6 +2210,19 @@ it has ended starts from the phase given.
 drops its warning about calling it only on a change.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds).
+
+**Built (review).** As scoped, in `PhaseOnly::crossfade_to` (`euc_animation/src/lod.rs`).
+- The clip already playing is left alone whatever the phase and time, a time that would cut included,
+  so asking every tick never freezes the body. `set_clip` restarts it.
+- At an equal share a third clip fades out of the clip played, as in ANIM-27.
+- `crossfade_cases` no longer asserts that asking for the clip playing fades out of itself.
+
+Ruling: `reviews/engine-feedback-4-ruling.md`.
+
+Still open:
+- A game that alternates between two new clips every tick restarts the fade each time.
+- When a third clip drops the clip that was fading in, last frame's clip is neither of the two left, so
+  a crowd body has no motion from its limbs for one frame.
 
 ## Module rules for implementers
 
