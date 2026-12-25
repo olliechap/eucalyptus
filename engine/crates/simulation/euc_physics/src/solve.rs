@@ -42,7 +42,7 @@ pub(crate) struct Settings {
     /// How often each substep's velocities are put right after the bodies have moved. One is not enough for
     /// bodies in several pieces: what is left of the push out of overlaps keeps a stack of them rocking.
     pub passes: u32,
-    /// How stiffly overlaps are pushed out, in hertz, and at most a quarter of the substeps a second.
+    /// How stiffly overlaps are pushed out, in hertz.
     pub stiffness: f32,
     /// How much of that push is damped away: 1 is a spring that just does not swing.
     pub damping: f32,
@@ -51,22 +51,25 @@ pub(crate) struct Settings {
     pub sag: f32,
     /// Overlaps are pushed out no faster than this, in metres per second.
     pub push_speed: f32,
-    /// What meets slower than this does not bounce, in metres per second. What meets faster is a knock, whose push
-    /// is over with it and not expected again.
+    /// What meets slower than this does not bounce, in metres per second.
     pub bounce_speed: f32,
+    /// What meets faster than this is a knock, in metres per second, whose push is over with it and not expected
+    /// again.
+    pub knock_speed: f32,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             gravity: Vec3::new(0.0, -9.81, 0.0),
-            substeps: 4,
-            passes: 4,
+            substeps: 6,
+            passes: 2,
             stiffness: 15.0,
             damping: 20.0,
             sag: 0.03,
             push_speed: 3.0,
             bounce_speed: 1.0,
+            knock_speed: 0.6,
         }
     }
 }
@@ -76,6 +79,9 @@ impl Default for Settings {
 pub(crate) struct Scratch {
     motions: Vec<Motion>,
     speeds: Vec<Speed>,
+    /// The speeds as a substep began, and with what forces and lasting contacts then brought.
+    began: Vec<Speed>,
+    brought: Vec<Speed>,
     rows: Vec<Row>,
 }
 
@@ -114,6 +120,8 @@ pub(crate) fn solve(
     let Scratch {
         motions,
         speeds,
+        began,
+        brought,
         rows,
     } = scratch;
     let h = dt / settings.substeps.max(1) as f32;
@@ -137,12 +145,14 @@ pub(crate) fn solve(
     }
     let soft = Soft::new(settings, h);
     for _ in 0..settings.substeps.max(1) {
+        began.clone_from(speeds);
         for ((body, motion), speed) in bodies.iter().zip(motions.iter()).zip(speeds.iter_mut()) {
             motion.push(speed, body, settings.gravity, h);
         }
         for row in rows.iter() {
             row.warm_start(speeds);
         }
+        brought.clone_from(speeds);
         for row in rows.iter_mut() {
             row.push_out(speeds, soft, settings.push_speed, 1.0 / h);
         }
@@ -159,7 +169,7 @@ pub(crate) fn solve(
             }
         }
         for row in rows.iter_mut() {
-            row.tally(settings.bounce_speed);
+            row.tally(settings.knock_speed, began, brought);
         }
     }
     for row in rows.iter_mut() {

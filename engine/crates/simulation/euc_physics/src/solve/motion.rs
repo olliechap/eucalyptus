@@ -93,6 +93,9 @@ pub(super) struct Motion {
     /// How far it has gone and turned since the tick began.
     pub moved: Vec3,
     pub turn: Quat,
+    /// How it had turned when its inertia was last worked out, and whether that was in this substep.
+    seen: Quat,
+    pub is_turned: bool,
     centre: Vec3,
     rotation: Quat,
 }
@@ -104,6 +107,8 @@ impl Motion {
             inverse_inertia: Sym::new(body.rotation, body.inverse_inertia, body.turns),
             moved: Vec3::ZERO,
             turn: Quat::IDENTITY,
+            seen: Quat::IDENTITY,
+            is_turned: false,
             centre: body.centre,
             rotation: body.rotation,
         }
@@ -132,6 +137,7 @@ impl Motion {
     /// By the implicit midpoint rule on Euler's equations. That keeps the energy, and as the body turns by the same
     /// middle velocity the momentum too, however fast it spins.
     pub fn go(&mut self, speed: &mut Speed, body: &Body, h: f32) {
+        self.is_turned = false;
         self.moved += speed.linear * h;
         if speed.angular == Vec3::ZERO {
             return;
@@ -151,7 +157,12 @@ impl Motion {
         self.turn = unit(turn * self.turn);
         self.rotation = unit(turn * self.rotation);
         if let Some(mid) = mid {
-            speed.angular = turned(self.rotation, mid * 2.0 - start);
+            speed.angular = turned(self.rotation, end(body, start, mid));
+        }
+        if self.turn.dot(self.seen).abs() < TURNED {
+            self.seen = self.turn;
+            self.is_turned = true;
+            self.inverse_inertia = Sym::new(self.rotation, body.inverse_inertia, body.turns);
         }
     }
 
@@ -204,8 +215,25 @@ fn middle(body: &Body, start: Vec3, h: f32) -> Option<Vec3> {
         }
         mid -= (yz * off.x + zx * off.y + xy * off.z) * (1.0 / det);
     }
-    Some(mid)
+    Some(if mid.dot(mid).is_finite() { mid } else { start })
 }
+
+/// The angular velocity after a step through `mid`, with the energy it had at the `start`: Newton's steps do not find the
+/// middle of a body that turns by many radians at once.
+fn end(body: &Body, start: Vec3, mid: Vec3) -> Vec3 {
+    let i = body.inverse_inertia;
+    let energy = |v: Vec3| v.x * v.x / i.x + v.y * v.y / i.y + v.z * v.z / i.z;
+    let end = mid * 2.0 - start;
+    let scale = (energy(start) / energy(end)).sqrt();
+    if scale.is_finite() && scale > 0.0 {
+        end * scale
+    } else {
+        start
+    }
+}
+
+/// The cosine of half the angle, 0.02 radians, by which a body turns before its inertia is worked out again.
+const TURNED: f32 = 0.99995;
 
 /// How many of Newton's steps [`middle`] takes. Two are enough for 50 radians a second.
 const NEWTON: u32 = 3;

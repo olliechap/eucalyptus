@@ -122,7 +122,9 @@ pub(super) struct Row {
     count: usize,
     restitution: f32,
     friction: f32,
-    /// Friction along two directions across the normal, at the middle of the patch.
+    /// The middle of the patch, from each centre as the tick began.
+    middle: [Vec3; 2],
+    /// Friction along two directions across the normal, at the middle.
     across: [Push; 2],
     /// The inverse of how easily the bodies slide along those: its two ends and its middle.
     drag_mass: [f32; 3],
@@ -149,6 +151,33 @@ fn inverse(x: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// The inverse of how easily two bodies slide along `across`, its two ends and its middle, and a mass no greater than
+/// either way's.
+fn drag_mass(across: &[Push; 2], light: &[Vec3; 2]) -> ([f32; 3], f32) {
+    let [a, b] = across;
+    let k = [(a, a), (a, b), (b, b)].map(|(a, b)| a.from(b, light));
+    // In shares of the whole, for the products of very heavy bodies' would be lost.
+    let loose = inverse(k[0] + k[2]);
+    let [p, q, r] = k.map(|k| k * loose);
+    let det = p * r - q * q;
+    let mass = match det > LOST {
+        true => [r / det, -q / det, p / det],
+        // They slide one way only, as bodies held to a plane do, and that way has all of it.
+        false => [p, q, r],
+    };
+    (mass.map(|m| m * loose), loose)
+}
+
+/// The length of `v`, which may be too long to square.
+fn length(v: [f32; 2]) -> f32 {
+    let most = v[0].abs().max(v[1].abs());
+    if most == 0.0 {
+        return 0.0;
+    }
+    let [x, y] = v.map(|v| v / most);
+    most * (x * x + y * y).sqrt()
 }
 
 impl Row {
@@ -196,9 +225,7 @@ impl Row {
             *reach = (p.place - middle).length();
         }
         let across = across(n).map(|t| Push::new(moving, from(middle), t));
-        let [a, b] = &across;
-        let k = [(a, a), (a, b), (b, b)].map(|(a, b)| a.from(b, &light));
-        let det = inverse(k[0] * k[2] - k[1] * k[1]);
+        let (drag_mass, loose) = drag_mass(&across, &light);
         let about = Push::twist(moving, [n; 2]);
         Row {
             manifold: i,
@@ -209,15 +236,35 @@ impl Row {
             count: m.count,
             restitution: m.restitution,
             friction: m.friction,
-            drag_mass: [k[2] * det, -k[1] * det, k[0] * det],
-            loose: inverse(k[0] + k[2]),
+            drag_mass,
+            loose,
             drag: across.map(|t| m.drag.dot(t.along)),
+            middle: from(middle),
             across,
             twist_mass: inverse(about.from(&about, &light)),
             about,
             twist: m.twist,
             reach,
         }
+    }
+
+    /// Works out again what pushes do to bodies that have turned.
+    fn turn(&mut self, moving: [&Motion; 2]) {
+        let arms = |arms: [Vec3; 2]| {
+            [
+                turned(moving[0].turn, arms[0]),
+                turned(moving[1].turn, arms[1]),
+            ]
+        };
+        for p in &mut self.points[..self.count] {
+            p.push = Push::new(moving, arms(p.arms), self.normal);
+            p.mass = inverse(p.push.from(&p.push, &self.light));
+        }
+        let middle = arms(self.middle);
+        self.across = self.across.map(|p| Push::new(moving, middle, p.along));
+        (self.drag_mass, self.loose) = drag_mass(&self.across, &self.light);
+        self.about = Push::twist(moving, [self.normal; 2]);
+        self.twist_mass = inverse(self.about.from(&self.about, &self.light));
     }
 
     pub fn warm_start(&self, speeds: &mut [Speed]) {
@@ -265,6 +312,9 @@ impl Row {
         let apart = (b.moved - a.moved).dot(n);
         // The normal as each body sees it, for the arms turn with their bodies.
         let [n_a, n_b] = [a, b].map(|m| turned(m.turn.inverse(), n));
+        if a.is_turned || b.is_turned {
+            self.turn([a, b]);
+        }
         for p in &mut self.points[..self.count] {
             p.gap = p.apart + apart + p.arms[1].dot(n_b) - p.arms[0].dot(n_a);
         }
@@ -309,10 +359,10 @@ impl Row {
         let [p, q, r] = self.drag_mass;
         let was = self.drag;
         let mut now = [was[0] - (p * u + q * v), was[1] - (q * u + r * v)];
-        if now[0] * now[0] + now[1] * now[1] > most * most {
+        if length(now) > most {
             // It slides, against the way it goes: whatever the arms make easier to move.
             now = [was[0] - self.loose * u, was[1] - self.loose * v];
-            let size = (now[0] * now[0] + now[1] * now[1]).sqrt();
+            let size = length(now);
             if size > most {
                 now = now.map(|x| x * (most / size));
             }
@@ -329,10 +379,15 @@ impl Row {
 
     /// Ends a substep: adds what the points pushed in it to the tick's. The push that stopped a point which met
     /// faster than `knock` is not expected again, or the next substep would begin by throwing the bodies apart.
-    pub fn tally(&mut self, knock: f32) {
+    ///
+    /// What forces and lasting contacts brought as the substep began is no part of a knock, however hard they press.
+    pub fn tally(&mut self, knock: f32, began: &[Speed], brought: &[Speed]) {
+        let [began, brought] = [began, brought].map(|s| self.bodies.map(|b| s[b]));
         for p in &mut self.points[..self.count] {
             (p.total, p.last) = (p.total + p.impulse, p.impulse);
-            if p.met < -knock {
+            if p.met < -knock
+                && p.met - (p.push.speed(&brought) - p.push.speed(&began)).min(0.0) < -knock
+            {
                 p.impulse = p.impulse.min(p.began);
             }
             p.began = p.impulse;
@@ -377,3 +432,6 @@ const NEAR: f32 = 1e-3;
 /// which once is enough.
 const SWEEPS: usize = 4;
 const HARD: f32 = 1.0;
+
+/// A determinant, in shares, that rounding may have made of nothing.
+const LOST: f32 = 1e-5;

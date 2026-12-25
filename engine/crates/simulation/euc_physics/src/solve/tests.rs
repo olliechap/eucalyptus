@@ -11,6 +11,7 @@ use crate::narrow::{
 };
 
 mod free;
+mod odd;
 mod rest;
 mod slopes;
 

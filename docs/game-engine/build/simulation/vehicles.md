@@ -1127,7 +1127,7 @@ ruling again). Signed numbers are a share of a range that comes from the descrip
 | A state packed and unpacked | 0.18 µs | |
 
 In bold, over a target or, for the Reduced step, the hard limit it already missed on such ground (VEH-05,
-VEH-06). None of this ran on the reference machine: VER-20 carries that. The physics share is PHYS-10's.
+VEH-06). None of this ran on the reference machine: VER-20 carries that. The physics share is PHYS-10d's.
 
 Choices and differences from the module spec:
 - **There is no `VehicleSimState`.** `Wheels` is the state, and holds the results of the last step beside it.
