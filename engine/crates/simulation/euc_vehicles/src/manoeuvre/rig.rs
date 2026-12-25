@@ -58,8 +58,9 @@ pub struct Setup {
     pub noise: f32,
     /// Which noise.
     pub seed: u64,
-    /// How far to the right there is level ground at least.
+    /// How far to the right and behind the start there is level ground at least.
     pub right_m: f32,
+    pub behind_m: f32,
     /// Whether the drive ends where the driver can do no more ([`Rig::is_over`]).
     pub gives_up: bool,
 }
@@ -74,6 +75,7 @@ impl Setup {
             noise: 0.0,
             seed: 1,
             right_m: 250.0,
+            behind_m: 150.0,
             gives_up: false,
         }
     }
@@ -271,8 +273,10 @@ impl Rig {
         if setup.ground == Ground::Seams && slope == 0.0 {
             rig.hills(length);
         } else if slope == 0.0 {
-            for z in -(length / 100.0).ceil() as i32 - 1..=1 {
-                for x in -1..=(setup.right_m / 100.0 - 0.5).ceil() as i32 {
+            // Slabs of 100 m, the first with its middle at the start.
+            let last = |far: f32| (far / 100.0 - 0.5).ceil() as i32;
+            for z in -(length / 100.0).ceil() as i32 - 1..=last(setup.behind_m) {
+                for x in -1..=last(setup.right_m) {
                     rig.ground(100.0 * x as f32, 100.0 * z as f32, [100.0, 100.0], tilt);
                 }
             }

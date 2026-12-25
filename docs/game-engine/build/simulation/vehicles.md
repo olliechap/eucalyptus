@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,7 +20,7 @@ gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH
 telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
 done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done),
 vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`), and predicted paths,
-capabilities and the `vehicles_*` tools (VEH-11, review). A
+capabilities and the `vehicles_*` tools (VEH-11, done). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
@@ -1300,7 +1300,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-09 | review |
+| P4 | M | VEH-09 | done |
 
 **Scope.** `capabilities` and `predict_path` for AI drivers (within 1 m over 2 s), and the `vehicles_*` tools with
 `run_manoeuvre`; the panel itself is a world-editor WP. Ruling: `reviews/veh11-ruling.md`.
@@ -1333,7 +1333,7 @@ Still open:
 A caller spreads its predictions over ticks: one of two seconds is some 25 Full steps' worth.
 
 **Tests.** `tests/planner.rs` (19, one of them the whole battery, ignored), `tests/capabilities.rs` (8),
-`tests/wheels_alloc.rs`, seven in `src/manoeuvre`, one in `src/agent_surface.rs`, and `euc_engine_mcp/tests/vehicles.rs`
+`tests/wheels_alloc.rs`, eight in `src/manoeuvre`, one in `src/agent_surface.rs`, and `euc_engine_mcp/tests/vehicles.rs`
 (14), which goes through sessions. Two of `src/manoeuvre` set each number of the car and the cart in turn to eight
 extremes, then step and predict, and drive with one of the eight. All 151 files of traces that the handling tests write are the same to the byte
 as before the package.

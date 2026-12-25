@@ -57,3 +57,11 @@ Confirmed by running: planner 18 of 18 with the 280 cases, capabilities 8 of 8, 
 - **D.** VEH-20 is accepted as filed (P4, S). VEH-11 may be `done` with it open; do it before a game relies on networked cars on moving decks.
 - **E.** Acceleration with a burst rear tyre, 20.9 % too high, is accepted as a named miss.
 - **F.** `done` by delegated review once 1 to 5 are in with their tests and in the build spec; the Decision Maker has read that diff; the handling gate is bit identical and `check-server` and the layer check pass; the affected gate passes on the final merged tree with cargo-deny and cargo-vet; and the time over the hard limit stays listed as an open miss for VER-20.
+
+# Second review
+
+Decision Maker (delegated), 2026-12-25, on `64f959675` against `97477dde4`. **Approved, with one required change.** Items 1 to 5 are done but for this. `within` is right: it gives what `f32::clamp` gives for valid bounds, and bounds in `validate` would have been guesses. 1,202 descriptions with one extreme number each were also stepped, Full then Reduced: no panic, every pose finite. The cart's push by ground speed past 45 degrees is accepted, and the optional items may stay open.
+
+**Required: ground behind the start on large circles.** It ended 150 m behind, but a circle reaches its radius behind, so the car's skid pad at 150 m drove off the edge and reported 0.75 g and 52 degrees of roll in place of 0.98 g and 4. Level ground at least the radius plus 50 m behind, the handling tests' ground unchanged, and a test at 150 and 200 m (0.9 g or more, under 10 degrees of roll). The 151 traces stay byte identical.
+
+**`done`:** in the commit that makes this change, without another reading, if it is confined to the ground, its test and their documentation. The merge still waits for the affected gate on the final merged tree, with cargo-deny and cargo-vet, and the time over the hard limit stays listed as an open miss for VER-20.

@@ -248,6 +248,7 @@ fn rig(vehicle: &Drivable, course: &Course, speed: f32, length: f32) -> Rig {
         grip: course.grip,
         // Round a circle, and some way off it.
         right_m: (2.0 * course.radius_m + 50.0).max(250.0),
+        behind_m: (course.radius_m + 50.0).max(150.0),
         gives_up: true,
         ..Setup::new(TyreModelKind::default(), Ground::Slabs)
     };
@@ -636,6 +637,19 @@ mod tests {
     #[test]
     fn every_manoeuvre_ends_in_time_where_tyres_hold_enough_to_tip() {
         all_end_in_time(2.0);
+    }
+
+    /// There is ground all the way round.
+    #[test]
+    fn a_large_circle_is_driven_to_the_end_of_the_grip() {
+        let vehicle = Drivable::new(examples::car().unwrap()).unwrap();
+        for radius in [150.0, 200.0] {
+            let course = Course::suited(Manoeuvre::Skidpad, 1.0, None, Some(radius), &vehicle);
+            let run = run(&vehicle, &course);
+            println!("{:?}", run.metrics);
+            assert!(metric(&run, "greatest_lateral_g") >= 0.9);
+            assert!(metric(&run, "greatest_roll_deg") < 10.0);
+        }
     }
 
     /// One that tips or turns round is let go, and does not end up at the end of the world.
