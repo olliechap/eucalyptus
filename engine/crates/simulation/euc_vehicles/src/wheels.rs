@@ -55,7 +55,8 @@ const LEAST_SLIP: f32 = 1e-6;
 const MAX_SUBSTEPS: u32 = 16;
 
 /// One wheel after a step. [`WheelState::deflection_m`] and [`WheelState::spin_rad_s`] carry over
-/// to the next, with whether it stood on the ground and on what; the rest says what the step found, for telemetry, effects and drawing the wheel.
+/// to the next, with whether it stood on the ground and on what; the rest says what the step
+/// found, for telemetry, effects and drawing the wheel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WheelState {
     /// How far the contact patch is bent against the wheel, along and across, in metres.

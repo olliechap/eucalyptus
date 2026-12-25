@@ -17,7 +17,6 @@
 
 use euc_math::{det, BitError, BitReader, BitWriter, Quat, Vec3};
 use euc_physics::{SurfaceType, WorldTransform};
-use serde::{Deserialize, Serialize};
 
 use crate::desc::AxleDesc;
 use crate::model::vec3;
@@ -53,8 +52,13 @@ const FASTEST_YAW_RAD_S: f32 = 8.0;
 const DRIFT_RANGE: f32 = 1.26 * LARGEST_DRIFT_MPS;
 /// A chassis that went and turned slower than this since the last pose, in m/s and rad/s, stands.
 const STILL: f32 = 1e-3;
-/// How much more than at its nominal load, on dry road, a tyre may hold and be bent.
+/// How much more than at its nominal load, on dry road, a tyre may hold and be bent. A bend past
+/// the range, as on ground that grips harder still, is held to it.
 const GRIP_ROOM: f32 = 1.5;
+/// How many times its nominal load a wheel carries at most, for the same range: as the vehicle
+/// lands from a drop, and while it stands still, which wants the finer steps instead.
+const LANDING_LOADS: f32 = 6.0;
+const STANDING_LOADS: f32 = 2.0;
 const STANDARD_GRAVITY: f32 = 9.81;
 
 /// How [`NetShift::asked`] numbers a request; 0 is none, and the gears follow from reverse.
@@ -63,7 +67,7 @@ const ASKED_DOWN: u8 = 2;
 const ASKED_GEAR: u8 = 3;
 
 /// A shift that is under way.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct NetShift {
     /// How much of it is left, as a share of the description's shift time; never 0.
     left: u16,
@@ -74,13 +78,13 @@ struct NetShift {
 }
 
 /// Of the centre of mass, and of the turn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct NetDrift {
     linear: [i16; 3],
     angular: [i16; 3],
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct NetWheel {
     /// The speed of its rim.
     rim: i16,
@@ -94,8 +98,9 @@ struct NetWheel {
 /// ([`crate::step_vehicle`]). The chassis is not in it: whoever sends a body's motion sends that.
 ///
 /// [`Self::to_bytes`] and [`Self::from_bytes`] are its form on the wire: at most
-/// [`Self::MAX_BYTES`], and for a car on one kind of ground 32, or 34 in a shift.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// [`Self::MAX_BYTES`]. A car takes 32 on surface 0, 34 on another and 40 with each wheel on
+/// ground of its own, and 2 more in a shift.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VehicleNetState {
     count: u8,
     /// False before a vehicle's first step: it then starts as a new one does.
@@ -130,14 +135,17 @@ fn value(rounded: i16, most: f32, bits: u32) -> f32 {
     f32::from(rounded) * most / top(bits) as f32
 }
 
-/// The most that a tyre of an axle is bent along and across.
-fn most_bend(axle: &AxleDesc, dt: f32) -> [f32; 2] {
+/// The most that a tyre of an axle is bent along and across under `loads` times its nominal load.
+fn most_bend(axle: &AxleDesc, loads: f32, dt: f32) -> [f32; 2] {
     let tyre = &axle.wheel.tyre;
     [tyre.longitudinal_stiffness, tyre.cornering_stiffness].map(|stiffness| {
         let slip = FULL_SLIDE * GRIP_ROOM * tyre.peak_mu * tyre.nominal_load_n / stiffness;
         // The step lengthens a tyre's relaxation where its patch would be too stiff a spring for
         // the tick, by the weight that the wheel carries over the mass it moves.
-        let stiff = stiffness / tyre.nominal_load_n * STANDARD_GRAVITY * 8.0 * dt * dt;
+        // The patch may push half the weight's mass, and the spring is held to half of what that
+        // stands (`Patch::new`).
+        let stiff = stiffness / tyre.nominal_load_n * loads * STANDARD_GRAVITY * 4.0;
+        let stiff = stiff * dt * dt;
         slip * tyre.relaxation_length_m.max(LEAST_RELAXATION_M).max(stiff)
     })
 }
@@ -223,7 +231,8 @@ impl VehicleNetState {
         let train = &wheels.drivetrain;
         out.engine = round(train.engine_rad_s, ranges.engine, ENGINE_BITS);
         out.gear = train.gear.clamp(-1, ranges.gears.max(0));
-        if train.shift_left_s > 0.0 {
+        // A model reloaded in mid-shift may shift in no time: its shift is over.
+        if train.shift_left_s > 0.0 && ranges.shift_s > 0.0 {
             let share = (train.shift_left_s / ranges.shift_s).clamp(0.0, 1.0);
             let whole = ((1 << SHIFT_BITS) - 1) as f32;
             out.shift = Some(NetShift {
@@ -266,10 +275,10 @@ impl VehicleNetState {
             });
         }
 
-        let bend_bits = out.bend_bits();
+        let (loads, bend_bits) = out.bend_scale();
         let mut first = 0;
         for axle in &desc.axles {
-            let most = most_bend(axle, dt);
+            let most = most_bend(axle, loads, dt);
             for index in first..first + axle.wheel_count() {
                 let state = &wheels.states[index];
                 let rim = state.spin_rad_s * axle.wheel.radius_m;
@@ -338,10 +347,10 @@ impl VehicleNetState {
 
         out.last = Some(self.last_pose(vec3(desc.chassis.com_offset), chassis, dt));
 
-        let bend_bits = self.bend_bits();
+        let (loads, bend_bits) = self.bend_scale();
         let mut first = 0;
         for axle in &desc.axles {
-            let most = most_bend(axle, dt);
+            let most = most_bend(axle, loads, dt);
             for index in first..first + axle.wheel_count() {
                 let wheel = &self.wheels[index];
                 out.states[index] = WheelState {
@@ -376,10 +385,11 @@ impl VehicleNetState {
         }
     }
 
-    fn bend_bits(&self) -> u32 {
+    /// The loads that set the bends' range, and their width.
+    fn bend_scale(&self) -> (f32, u32) {
         match self.drift {
-            Some(_) => BEND_BITS,
-            None => STILL_BEND_BITS,
+            Some(_) => (LANDING_LOADS, BEND_BITS),
+            None => (STANDING_LOADS, STILL_BEND_BITS),
         }
     }
 
@@ -400,6 +410,7 @@ impl VehicleNetState {
         let mut w = BitWriter::new(&mut buffer);
         // Every field was rounded to its width, and the buffer holds the largest state.
         let written = self.write(&mut w).map(|()| w.finish());
+        debug_assert!(written.is_ok(), "{written:?} of {self:?}");
         if let Ok(bytes) = written {
             out.extend_from_slice(&buffer[..bytes]);
         }
@@ -437,7 +448,7 @@ impl VehicleNetState {
                 w.write_bits(u64::from(ground), GROUND_BITS)?;
             }
         }
-        let bend_bits = self.bend_bits();
+        let (_, bend_bits) = self.bend_scale();
         for wheel in self.used() {
             signed(w, wheel.rim, RIM_BITS)?;
             w.write_bool(wheel.ground.is_some())?;
@@ -506,7 +517,7 @@ impl VehicleNetState {
         } else {
             None
         };
-        let bend_bits = out.bend_bits();
+        let (_, bend_bits) = out.bend_scale();
         for wheel in &mut out.wheels[..usize::from(out.count)] {
             wheel.rim = read_signed(r, RIM_BITS)?;
             if r.read_bool()? {
@@ -567,7 +578,7 @@ mod tests {
             }),
         ] {
             state.drift = drift;
-            let bend = ends(state.bend_bits());
+            let bend = ends(state.bend_scale().1);
             for (index, wheel) in state.wheels.iter_mut().enumerate() {
                 *wheel = NetWheel {
                     rim: ends(RIM_BITS)[index % 2],

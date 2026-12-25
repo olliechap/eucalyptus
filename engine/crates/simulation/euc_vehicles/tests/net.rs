@@ -239,29 +239,89 @@ fn a_parked_vehicle_does_not_creep_on_rounded_state() {
 #[test]
 fn a_net_state_is_small_and_whole() {
     let car = examples::car().unwrap();
-    let mut drive = Drive::new(&car, Ground::Rolling, 15.0);
-    assert_eq!(drive.net_state(), VehicleNetState::default());
-    assert_eq!(size(&drive.net_state()), 1, "nothing before the first step");
-    let (mut largest, mut shifting) = (0, 0);
-    for tick in 0..600 {
-        drive.step(hard(tick));
-        let net = drive.net_state();
-        let mut bytes = Vec::new();
-        net.to_bytes(&mut bytes);
-        assert_eq!(VehicleNetState::from_bytes(&bytes).unwrap(), net);
-        if drive.wheels().drivetrain().shift_left_s > 0.0 {
-            shifting = shifting.max(bytes.len());
-        } else {
-            largest = largest.max(bytes.len());
+    for ground in [Ground::Rolling, Ground::Ice, Ground::Patches] {
+        let mut drive = Drive::new(&car, ground, 15.0);
+        assert_eq!(drive.net_state(), VehicleNetState::default());
+        assert_eq!(size(&drive.net_state()), 1, "nothing before the first step");
+        let (mut largest, mut shifting) = (0, 0);
+        for tick in 0..600 {
+            drive.step(hard(tick));
+            let net = drive.net_state();
+            let mut bytes = Vec::new();
+            net.to_bytes(&mut bytes);
+            assert_eq!(VehicleNetState::from_bytes(&bytes).unwrap(), net);
+            if drive.wheels().drivetrain().shift_left_s > 0.0 {
+                shifting = shifting.max(bytes.len());
+            } else {
+                largest = largest.max(bytes.len());
+            }
+            let chassis = drive.chassis();
+            let unpacked = net.unpack(&drive.model, &chassis, DT).unwrap();
+            let again = VehicleNetState::pack(&drive.model, &chassis, DT, &unpacked);
+            assert_eq!(again, net, "tick {tick}: rounding twice is rounding once");
         }
-        let chassis = drive.chassis();
-        let unpacked = net.unpack(&drive.model, &chassis, DT).unwrap();
-        let again = VehicleNetState::pack(&drive.model, &chassis, DT, &unpacked);
-        assert_eq!(again, net, "tick {tick}: rounding twice is rounding once");
+        println!("car on {ground:?}: {largest} bytes, {shifting} in a shift");
+        let expected = match ground {
+            Ground::Ice => (34, 36),
+            Ground::Patches => (40, 42),
+            _ => (32, 34),
+        };
+        assert_eq!((largest, shifting), expected, "{ground:?}");
+        assert!(shifting <= 48, "the hard limit");
     }
-    println!("car: {largest} bytes, {shifting} in a shift");
-    assert!(shifting > 0, "it shifted");
-    assert!(largest <= 32 && shifting <= 48);
+}
+
+/// A landing bends the tyres and compresses the springs further than any driving does.
+#[test]
+fn a_landing_survives_rounding() {
+    for desc in [examples::car().unwrap(), examples::gravity_cart().unwrap()] {
+        for (tyres, height) in TyreModelKind::ALL.map(|t| [(t, 0.5), (t, 1.0)]).concat() {
+            let mut whole = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
+            let mut rounded = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
+            for drive in [&mut whole, &mut rounded] {
+                drive.tyres(tyres);
+                for tick in 0..20 {
+                    drive.step(hard(tick));
+                }
+                drive.lift(height);
+            }
+            let (mut flew, mut landed) = (false, false);
+            for tick in 20..80 {
+                whole.step(hard(tick));
+                rounded.round_trip();
+                rounded.step(hard(tick));
+                let down = whole.wheels().grounded();
+                flew |= down == 0;
+                landed |= flew && down > 0;
+            }
+            assert!(landed, "{} landed", desc.name);
+            let (metres, degrees) = whole.apart(&rounded);
+            println!(
+                "{} {tyres:?} landing from {height} m: {:.1} mm, {degrees:.3} degrees",
+                desc.name,
+                1e3 * metres
+            );
+            assert!(metres < 0.05 && degrees < 0.5, "{metres} m, {degrees}");
+        }
+    }
+}
+
+/// A model reloaded in mid-shift with a gearbox that shifts at once still reads its own state.
+#[test]
+fn a_model_reloaded_in_mid_shift_reads_its_own_state() {
+    let mut car = examples::car().unwrap();
+    let mut drive = Drive::new(&car, Ground::Slabs, 15.0);
+    let mut tick = 0;
+    while drive.wheels().drivetrain().shift_left_s <= 0.0 {
+        drive.step(hard(tick));
+        tick += 1;
+        assert!(tick < 600, "it shifts");
+    }
+    car.gearbox.as_mut().unwrap().shift_time_s = 0.0;
+    drive.reload(&car);
+    let net = drive.net_state();
+    let wheels = net.unpack(&drive.model, &drive.chassis(), DT).unwrap();
+    assert_eq!(wheels.drivetrain().shift_left_s, 0.0);
 }
 
 fn size(net: &VehicleNetState) -> usize {

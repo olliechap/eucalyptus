@@ -27,6 +27,8 @@ pub enum Ground {
     Rolling,
     /// The boxes again, of a surface that grips a quarter as well.
     Ice,
+    /// Boxes of road and of ice in strips as wide as a car's wheels are apart.
+    Patches,
 }
 
 pub struct Drive {
@@ -101,10 +103,21 @@ impl Drive {
     /// Rolling ahead at `speed` in the middle of 300 m of ground.
     pub fn new(desc: &VehicleDesc, ground: Ground, speed: f32) -> Self {
         let (mut world, model) = Self::empty(desc);
+        if ground == Ground::Patches {
+            for strip in -100..100 {
+                let place = WorldTransform::at(at(strip as f32 + 0.5, -1.0, 0.0));
+                let shape = ShapeRef::cuboid(Vec3::new(0.5, 1.0, 150.0));
+                let material = PhysicsMaterialId((strip & 1) as u16);
+                solid(&mut world, place, shape, material);
+            }
+            return Self::spawned(world, model, Quat::IDENTITY, speed);
+        }
         for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
             let middle = (100.0 * x as f32, 100.0 * z as f32);
             let (shape, y) = match ground {
-                Ground::Slabs | Ground::Ice => (ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0)), -1.0),
+                Ground::Slabs | Ground::Ice | Ground::Patches => {
+                    (ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0)), -1.0)
+                }
                 Ground::Rolling => (rolling(middle), 0.0),
             };
             let place = WorldTransform::at(at(middle.0, y, middle.1));
@@ -230,6 +243,20 @@ impl Drive {
             position: chassis.position,
             rotation: chassis.rotation,
         };
+    }
+
+    /// The vehicle lifted straight up as it goes.
+    pub fn lift(&mut self, height: f32) {
+        let mut chassis = self.chassis();
+        chassis.position = chassis.position.offset(Vec3::new(0.0, height, 0.0));
+        self.put(chassis, self.wheels());
+    }
+
+    /// Its model reloaded.
+    pub fn reload(&mut self, desc: &VehicleDesc) {
+        self.model = VehicleModel::new(desc.clone()).unwrap();
+        let models = self.world.resource_mut::<VehicleModels>().unwrap();
+        models.insert(MODEL, self.model.clone());
     }
 
     /// How far two vehicles are apart, in metres and in degrees.

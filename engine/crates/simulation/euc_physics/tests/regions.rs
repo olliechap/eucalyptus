@@ -607,3 +607,27 @@ fn teleport_moves_a_body_to_another_region() {
         "the old region emptied and went"
     );
 }
+
+/// VEH-08: a region answers which step a body is held out of, as a world without a grid does.
+#[test]
+fn a_region_says_which_step_a_body_is_held_out_of() {
+    let mut w = PhysicsWorld::new(grid_desc(2048.0)).unwrap();
+    let body = w
+        .create_body(&BodyDesc::dynamic(wp(3000.0, 10.0, 100.0)))
+        .unwrap();
+    w.attach_collider(body, &ColliderDesc::new(ShapeRef::sphere(0.2)))
+        .unwrap();
+    let jobs = JobSystem::new(0);
+    let state = |w: &PhysicsWorld| {
+        let height = w.body_pose(body).unwrap().0 .0.y;
+        (w.is_held(body), w.is_held_from_next_step(body), height)
+    };
+    assert_eq!(state(&w), (false, false, 10.0));
+    w.hold_body(body);
+    assert_eq!(state(&w), (true, true, 10.0));
+    w.step(&jobs, 1.0 / 60.0);
+    assert_eq!(state(&w), (true, false, 10.0), "left out of that step only");
+    w.step(&jobs, 1.0 / 60.0);
+    let (held, next, height) = state(&w);
+    assert!(!held && !next && height < 10.0);
+}
