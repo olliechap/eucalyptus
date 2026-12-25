@@ -1,7 +1,7 @@
 //! The wheels: where each touches the ground, what its suspension carries and what its tyre
 //! holds (vehicles spec, Tick pipeline; module decision VEH-D1).
 //!
-//! [`step_wheels`] is a pure function of the model, the input, the chassis' motion, the query
+//! [`step_vehicle`] is a pure function of the model, the input, the chassis' motion, the query
 //! snapshot and the wheels' own state (module invariant 1). It writes nothing to physics: it
 //! answers with one impulse per wheel, which `vehicles.simulate` applies in entity order.
 //!
@@ -41,11 +41,11 @@ const GROUND_COSINE: f32 = 0.2;
 const STANDSTILL_MPS: f32 = 2.0;
 /// The most that the motion since the last step may differ from the velocity and still be read as
 /// the patch's own. Past it the chassis hit something or was put elsewhere.
-const LARGEST_DRIFT_MPS: f32 = 1.0;
+pub(crate) const LARGEST_DRIFT_MPS: f32 = 1.0;
 /// A sliding wheel counts as rolling at least this fast, so that its slip is a number.
 const LEAST_ROLLING_MPS: f32 = 0.1;
 /// The shortest relaxation length used, so that a description's 0 is stiff and not endless.
-const LEAST_RELAXATION_M: f32 = 0.02;
+pub(crate) const LEAST_RELAXATION_M: f32 = 0.02;
 /// How often a substep takes its tyres' lines anew: at the speed the wheels start with, then at the
 /// speed they came to.
 const TYRE_ROUNDS: usize = 2;
@@ -55,7 +55,7 @@ const LEAST_SLIP: f32 = 1e-6;
 const MAX_SUBSTEPS: u32 = 16;
 
 /// One wheel after a step. [`WheelState::deflection_m`] and [`WheelState::spin_rad_s`] carry over
-/// to the next; the rest says what the step found, for telemetry, effects and drawing the wheel.
+/// to the next, with whether it stood on the ground and on what; the rest says what the step found, for telemetry, effects and drawing the wheel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WheelState {
     /// How far the contact patch is bent against the wheel, along and across, in metres.
@@ -87,13 +87,13 @@ pub struct WheelState {
 /// what a step carries over to the next. The plugin adds it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Wheels {
-    count: u8,
-    states: [WheelState; MAX_WHEELS],
-    drivetrain: Drivetrain,
+    pub(crate) count: u8,
+    pub(crate) states: [WheelState; MAX_WHEELS],
+    pub(crate) drivetrain: Drivetrain,
     /// The yaw rate to the left that the stability assist expects by now.
-    expected_rad_s: f32,
+    pub(crate) expected_rad_s: f32,
     /// Where the chassis stood in the last step.
-    last: Option<WorldTransform>,
+    pub(crate) last: Option<WorldTransform>,
 }
 
 impl Component for Wheels {}
@@ -129,7 +129,7 @@ pub struct ChassisKinematics {
 
 /// What a step reads beside the vehicle.
 #[derive(Clone, Copy)]
-pub struct WheelStepContext<'a> {
+pub struct VehicleStepContext<'a> {
     /// The last published snapshot (module invariant 3).
     pub query: &'a SceneQuery,
     /// What the wheels roll on: usually the layers the chassis collides with.
@@ -205,7 +205,7 @@ fn array(v: Vec3) -> [f32; 3] {
 /// where the ray puts it. And a touch further to the side than the tyre is wide is not the
 /// tyre's, so there the ray decides.
 fn contact(
-    ctx: &WheelStepContext<'_>,
+    ctx: &VehicleStepContext<'_>,
     fidelity: Fidelity,
     chassis: &ChassisKinematics,
     wheel: &Wheel<'_>,
@@ -549,8 +549,8 @@ struct Corner<'a> {
 /// continue from and receives the new one; from [`Wheels::default`], the wheels start rolling
 /// with the ground and the engine idles in neutral. A Kinematic vehicle, or a chassis whose motion
 /// is not a number, has no wheels on the ground.
-pub fn step_wheels(
-    ctx: &WheelStepContext<'_>,
+pub fn step_vehicle(
+    ctx: &VehicleStepContext<'_>,
     model: &VehicleModel,
     fidelity: Fidelity,
     input: &VehicleInput,
@@ -847,7 +847,7 @@ pub fn step_wheels(
 /// and the chassis' motion held.
 #[allow(clippy::too_many_arguments)]
 fn turn_wheels(
-    ctx: &WheelStepContext<'_>,
+    ctx: &VehicleStepContext<'_>,
     model: &VehicleModel,
     fidelity: Fidelity,
     input: &VehicleInput,

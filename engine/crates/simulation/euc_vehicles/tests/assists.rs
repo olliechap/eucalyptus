@@ -8,9 +8,9 @@ use euc_physics::{
     Velocity, WorldTransform,
 };
 use euc_vehicles::{
-    examples, spawn_vehicle, step_wheels, AssistMask, ChassisKinematics, Fidelity, GearRequest,
+    examples, spawn_vehicle, step_vehicle, AssistMask, ChassisKinematics, Fidelity, GearRequest,
     SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel, VehicleModels,
-    VehicleSettings, VehicleSpawn, VehicleTelemetry, VehiclesPlugin, WheelStepContext, Wheels,
+    VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry, VehiclesPlugin, Wheels,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -485,7 +485,7 @@ fn in_the_wind(desc: &VehicleDesc, linear: Vec3, angular: Vec3) -> Vec<(Vec3, Wo
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
     let model = VehicleModel::new(desc.clone()).unwrap();
-    let ctx = WheelStepContext {
+    let ctx = VehicleStepContext {
         query: &query,
         filter: QueryFilter::default(),
         materials: &physics.desc().materials,
@@ -504,7 +504,7 @@ fn in_the_wind(desc: &VehicleDesc, linear: Vec3, angular: Vec3) -> Vec<(Vec3, Wo
         body: None,
     };
     let mut wheels = Wheels::default();
-    step_wheels(
+    step_vehicle(
         &ctx,
         &model,
         Fidelity::Full,
@@ -614,7 +614,7 @@ fn a_step_with_the_assists_is_pure_and_finite() {
     let mut wheels = Wheels::default();
     for step in 0..5000 {
         let mut part = |size: f32| size * (2.0 * (rng.next_u32() as f32 / u32::MAX as f32) - 1.0);
-        let ctx = WheelStepContext {
+        let ctx = VehicleStepContext {
             query: &query,
             filter: QueryFilter::default(),
             materials: &physics.desc().materials,
@@ -641,8 +641,8 @@ fn a_step_with_the_assists_is_pure_and_finite() {
         };
         let fidelity = [Fidelity::Full, Fidelity::Reduced][step / 2 % 2];
         let mut again = wheels;
-        let forces = step_wheels(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
-        let same = step_wheels(&ctx, &model, fidelity, &input, &chassis, &mut again);
+        let forces = step_vehicle(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
+        let same = step_vehicle(&ctx, &model, fidelity, &input, &chassis, &mut again);
         assert_eq!(forces.impulses(), same.impulses(), "step {step}");
         assert_eq!(wheels, again, "step {step}");
         for (impulse, _) in forces.impulses() {

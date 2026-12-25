@@ -9,10 +9,10 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    examples, sample_curve, spawn_vehicle, step_wheels, AeroDesc, AssistDesc, AssistMask,
+    examples, sample_curve, spawn_vehicle, step_vehicle, AeroDesc, AssistDesc, AssistMask,
     ChassisKinematics, DiffDesc, DiffKind, DiffLocation, Drivetrain, Fidelity, GearRequest,
     SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput, VehicleModel,
-    VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelStepContext, Wheels,
+    VehicleModels, VehicleSettings, VehicleSpawn, VehicleStepContext, VehiclesPlugin, Wheels,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -283,7 +283,7 @@ impl Rig {
     fn step(&mut self, input: &VehicleInput) {
         let physics = self.world.resource::<PhysicsWorld>().unwrap();
         let query = physics.query();
-        let ctx = WheelStepContext {
+        let ctx = VehicleStepContext {
             query: &query,
             filter: QueryFilter::default(),
             materials: &physics.desc().materials,
@@ -294,7 +294,7 @@ impl Rig {
             assists: AssistMask::NONE,
             dt: DT,
         };
-        let forces = step_wheels(
+        let forces = step_vehicle(
             &ctx,
             &self.model,
             self.fidelity,

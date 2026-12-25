@@ -10,8 +10,8 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    examples, step_wheels, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable,
-    TyreModelKind, VehicleInput, VehicleModel, WheelStepContext, Wheels,
+    examples, step_vehicle, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable,
+    TyreModelKind, VehicleInput, VehicleModel, VehicleStepContext, Wheels,
 };
 
 #[global_allocator]
@@ -53,7 +53,7 @@ fn main() {
                 angular: Vec3::new(0.0, 0.2, 0.0),
                 body: None,
             };
-            let ctx = WheelStepContext {
+            let ctx = VehicleStepContext {
                 query: &query,
                 filter: QueryFilter::default(),
                 materials: &physics.desc().materials,
@@ -65,7 +65,7 @@ fn main() {
                 dt: 1.0 / 60.0,
             };
             let fidelity = [Fidelity::Full, Fidelity::Reduced][tick / 2 % 2];
-            let forces = step_wheels(&ctx, &model, fidelity, &input(tick), &chassis, &mut wheels);
+            let forces = step_vehicle(&ctx, &model, fidelity, &input(tick), &chassis, &mut wheels);
             impulses += forces.impulses().len();
         }
         impulses
