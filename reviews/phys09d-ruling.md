@@ -163,3 +163,7 @@ The change is in, in `narrow/beside.rs` only. It goes further than the trial. Si
 contact with the trial's change, in 5 shapes of 20,000. So a deep contact now takes the least push that clears it, whichever that is,
 and where that one goes for another in its turn the last of them, if it clears it too. The table's rows on fields and meshes
 at 25 cm are 0. One shape of 72,000 is left in, 1.9 mm deep. Tiles against one field: 4 of 48,000 differ. The tiles bench is at 55 ms.
+
+## Code pin row
+
+**Approved** (Decision Maker, delegated), read at the commit before this row; nothing was run. `engine/ci/code-pins/allow.ron` gains the `Detector::look_around` row, class `call-only`, between `character/rows.rs` and `local_frame/composite.rs`. The function only calls `meets`, once for each near pair, and passes it to nothing. What outlives the call, `Beside`, holds handles, engine shapes, placements and numbers. The one caller, `PhysicsWorld::advance`, passes a closure that borrows the step's hooks and compares two layers. `detect.rs`, `detect/` and `narrow/beside.rs` have no `thread_local!`, mutable static or thread. `pending_max` stays 201. No other change under `engine/ci` is approved.
