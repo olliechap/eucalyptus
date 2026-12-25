@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done); parked vehicles that sleep (VEH-18, done); wheels in the air that run down (VEH-22, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1912,9 +1912,7 @@ Still open:
 - Asleep, a wheel sees what is under its middle, as a Reduced one does: a kerb that is pushed against its edge wakes
   nobody unless it touches the chassis.
 - One that touches a body which stays awake asks again on every eighth tick, and goes on stepping.
-- A wheel in the air that nothing drives or brakes turns on for ever, since the step gives it no drag. So the usual
-  wrecks stay awake after a roll at 20 m/s: a car on its roof unless the foot brake is held, a fallen motorbike and an
-  overturned cart whatever is pressed. They cost what they did before this package. VEH-22 gives such wheels a drag.
+- Closed by VEH-22: a wheel in the air that nothing drove or braked turned on for ever, and kept its vehicle awake.
 - A car that lost a rear wheel never sleeps: it rocks on the other three, over and over, every 20 ticks or so.
 - The surface table is seen through the grip it gives a wheel, so a change that leaves the grip as it is wakes nobody.
 - Asleep, the `Velocity` component keeps the last 0.06 m/s, since physics does not write sleepers back.
@@ -2056,7 +2054,7 @@ state, fidelity and computer riders with vehicles. The plan first asks whether t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-18 | todo |
+| P5 | S | VEH-18 | review |
 
 **Scope.** Filed by `reviews/veh18-ruling.md`. A wheel in the air that nothing drives or brakes keeps its spin for ever, so
 a car that rolled over at speed, a fallen motorbike and an overturned cart never sleep, and are heard and seen to spin.
@@ -2066,6 +2064,18 @@ A small drag on a wheel in the air. It changes the step, so the handling traces 
 brake.
 
 **Done when.** The tests above, before the P5 gate.
+
+**How it works.** `WheelDesc::runs_down_rad_s2`, new, 4 rad/s² where a description leaves it out: how fast its bearings
+slow a wheel that hangs in the air. The step adds that times the wheel's inertia to what holds the wheel, beside its
+brake, so it comes to a stop and stays there. On the ground nothing changes: the rolling resistance has it.
+
+**Tests.** `tests/rest.rs::an_overturned_vehicle_sleeps_once_its_wheels_run_down`;
+`tests/drivetrain.rs::a_cart_has_wheels_and_no_engine` counts it in.
+
+| What | Measured |
+|---|---|
+| Rolled over at 20 m/s, nobody at the brake, Full and Reduced | car asleep after 14 s, motorbike 15 s, cart 31 s |
+| Handling traces | 124 of 151 files byte identical. The others have a wheel in the air, or sleep: `drop`, `bump`, `shifts` and the cart on seams. A car's drop ends 7 mm on, a speed 0.06 km/h off, and the cart's yaw rate up to 0.24 degrees/s. Every target is met as before, at most 0.003 of a unit off |
 
 **Spec.** Fidelity LOD.
 

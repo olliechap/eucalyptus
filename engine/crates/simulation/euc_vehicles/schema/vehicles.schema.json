@@ -1316,6 +1316,11 @@
           "doc": "The rolling resistance of the bare rim, in place of the tyre's.",
           "name": "rim_rolling_resistance",
           "type": "f32"
+        },
+        {
+          "doc": "How fast it slows by its bearings while it hangs in the air, in rad/s². On the ground that is part of the rolling resistance.",
+          "name": "runs_down_rad_s2",
+          "type": "f32"
         }
       ],
       "kind": "struct",

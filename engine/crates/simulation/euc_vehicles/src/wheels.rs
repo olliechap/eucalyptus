@@ -809,7 +809,7 @@ struct Corner<'a> {
     slip: [f32; 2],
     skid: f32,
     slide_mps: f32,
-    /// Moment of inertia, and the most its brake and rolling resistance hold it with.
+    /// Moment of inertia, and the most its brake and its rolling resistance or bearings hold it with.
     inertia: f32,
     hold_nm: f32,
     /// The brake is on, and ABS may let it go.
@@ -1332,6 +1332,7 @@ pub fn step_vehicle(
                 before.states[index].spin_rad_s
             };
             let Some((contact, speed, load)) = slot else {
+                corner.hold_nm += axle.wheel.runs_down_rad_s2 * axle.wheel.inertia;
                 continue;
             };
             let load = load.with_bar(if side == 0 { bar } else { -bar }, lean, ctx.dt);

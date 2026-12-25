@@ -287,6 +287,9 @@ pub struct WheelDesc {
     pub rim_radius_m: Option<f32>,
     /// The rolling resistance of the bare rim, in place of the tyre's.
     pub rim_rolling_resistance: f32,
+    /// How fast it slows by its bearings while it hangs in the air, in rad/s². On the ground that is
+    /// part of the rolling resistance.
+    pub runs_down_rad_s2: f32,
 }
 
 impl WheelDesc {
@@ -307,6 +310,7 @@ impl Default for WheelDesc {
             tyre: TyreParams::default(),
             rim_radius_m: None,
             rim_rolling_resistance: 0.1,
+            runs_down_rad_s2: 4.0,
         }
     }
 }
@@ -1309,6 +1313,10 @@ impl VehicleDesc {
             not_negative(
                 &format!("{at}.wheel.rim_rolling_resistance"),
                 wheel.rim_rolling_resistance,
+            )?;
+            not_negative(
+                &format!("{at}.wheel.runs_down_rad_s2"),
+                wheel.runs_down_rad_s2,
             )?;
 
             let suspension = &wheel.suspension;

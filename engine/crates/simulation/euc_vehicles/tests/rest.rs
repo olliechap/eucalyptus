@@ -544,6 +544,33 @@ fn an_overturned_car_comes_to_idle_before_it_sleeps() {
     assert_eq!(spin(&drive), 0.0);
 }
 
+/// Rolled over at 20 m/s, with nobody at the brake: the wheels run down, and it sleeps.
+#[test]
+fn an_overturned_vehicle_sleeps_once_its_wheels_run_down() {
+    for desc in [
+        car(),
+        examples::motorbike().unwrap(),
+        examples::gravity_cart().unwrap(),
+    ] {
+        for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+            let mut drive = Drive::new(&desc, Ground::Slabs, 20.0);
+            drive.fidelity(fidelity);
+            for _ in 0..10 {
+                drive.step(VehicleInput::default());
+            }
+            let mut chassis = drive.chassis();
+            chassis.rotation = Quat::from_axis_angle(Vec3::Z, 3.1);
+            let wheels = drive.wheels();
+            drive.put(chassis, wheels);
+            let slept = (0..3600).find(|_| after(&mut drive, VehicleInput::default()));
+            println!("{} {fidelity:?} overturned: {slept:?} ticks", desc.name);
+            assert!(slept.is_some_and(|ticks| ticks > 60), "{}", desc.name);
+            let spins = |wheel: &euc_vehicles::WheelState| wheel.spin_rad_s != 0.0;
+            assert!(!drive.wheels().states().iter().any(spins));
+        }
+    }
+}
+
 /// In a world of regions, where a region with nothing awake skips its steps.
 #[test]
 fn a_car_alone_in_its_region_sleeps() {
