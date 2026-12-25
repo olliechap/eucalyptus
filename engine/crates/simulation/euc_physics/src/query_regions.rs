@@ -16,8 +16,7 @@
 //! it, or near a seam on a view that merges the parts its reach touches into the frame of the
 //! region it stands in.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use euc_math::{Quat, Vec3, WorldPos};
@@ -27,11 +26,11 @@ use rapier3d::parry::shape::Shape;
 use crate::character::{CharacterShape, MoveResult, MoveSettings};
 use crate::convert::{pose, v3};
 use crate::query::{
-    projectile_cell, BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, QueryEntry,
-    QueryFilter, QueryTree, Ray, RayHit, SceneQuery, SweepHit, SweepOptions,
+    projectile_cell, BodyMove, BodyMoves, ColliderInfo, ColliderTriangle, OverlapHit, PointHit,
+    QueryEntry, QueryFilter, QueryTree, Ray, RayHit, SceneQuery, SweepHit, SweepOptions,
 };
 use crate::region::{HandleMaps, RegionGrid, RegionId, RegionTable};
-use crate::types::{BodyHandle, ColliderHandle};
+use crate::types::{BodyHandle, BodyKind, ColliderHandle};
 
 /// How far each part's box is grown, in metres, so the rounding of a box converted from its
 /// region's `f32` frame never clips a hit.
@@ -126,6 +125,16 @@ thread_local! {
     static RAY_HITS: RefCell<Vec<RayHit>> = const { RefCell::new(Vec::new()) };
     static OVERLAPS: RefCell<Vec<OverlapHit>> = const { RefCell::new(Vec::new()) };
     static TRIANGLES: RefCell<Vec<ColliderTriangle>> = const { RefCell::new(Vec::new()) };
+    /// The mover's view at a seam ([`RegionParts::with_merged`]), empty between moves.
+    static SEAM: Cell<Option<SceneQuery>> = const { Cell::new(None) };
+}
+
+/// What `arc` holds, to be changed in place: something new from `fresh` if it is held elsewhere too.
+fn sole<T>(arc: &mut Arc<T>, fresh: impl FnOnce() -> T) -> &mut T {
+    if Arc::get_mut(arc).is_none() {
+        *arc = Arc::new(fresh());
+    }
+    Arc::get_mut(arc).expect("nothing else holds one just made")
 }
 
 /// Runs `f` with a thread's scratch vector, taken out for the call so a query nested in `f`
@@ -291,7 +300,8 @@ impl RegionParts {
             let Some((t0, t1)) = part.clip(o, d, f64::from(ray.max_dist), 0.0) else {
                 continue;
             };
-            if f64::from(nearest) <= t0 {
+            // A tie is looked at, since the lower handle wins it.
+            if f64::from(nearest) < t0 {
                 continue;
             }
             let mut named = QueryFilter::default();
@@ -301,11 +311,16 @@ impl RegionParts {
             let sub = Ray::new(at(ray.origin, d, t0), dir, (t1 - t0) as f32);
             if let Some(mut hit) = part.query.cast_ray(&sub, f, exact) {
                 hit.distance = (t0 + f64::from(hit.distance)) as f32;
-                if hit.distance < nearest {
-                    nearest = hit.distance;
-                    hit.body = self.body(part, hit.body);
+                if hit.distance <= nearest {
                     hit.collider = self.collider(part, hit.collider);
-                    best = Some(hit);
+                    let is_better = |b: &RayHit| {
+                        (hit.distance, hit.collider.to_bits()) < (b.distance, b.collider.to_bits())
+                    };
+                    if best.as_ref().is_none_or(is_better) {
+                        nearest = hit.distance;
+                        hit.body = self.body(part, hit.body);
+                        best = Some(hit);
+                    }
                 }
             }
         }
@@ -346,7 +361,8 @@ impl RegionParts {
         out.sort_by(|a, b| {
             a.distance
                 .total_cmp(&b.distance)
-                .then(a.collider.cmp(&b.collider))
+                // As `raycast` breaks a tie, also where a handle's slot was used again.
+                .then(a.collider.to_bits().cmp(&b.collider.to_bits()))
         });
     }
 
@@ -572,54 +588,163 @@ impl RegionParts {
                 let q = SceneQuery::empty(home, 0, 1);
                 crate::character::move_and_slide(&q, shape, from, desired, settings, filter)
             }
-            (Some(_), Some(_)) => {
-                let q = self.merged(self.grid.region_of(from), lo, hi);
-                crate::character::move_and_slide(&q, shape, from, desired, settings, filter)
-            }
+            (Some(_), Some(_)) => self.with_merged(self.grid.region_of(from), lo, hi, |q| {
+                crate::character::move_and_slide(q, shape, from, desired, settings, filter)
+            }),
         }
     }
 
-    /// Every collider of the parts that meet the world box `lo..hi`, moved into the frame of
-    /// region `home` and given engine handles: a one-region query for the mover at a seam.
-    /// Region origins are whole regions apart, so each part's shift is exact in `f32` at any
+    /// Runs `f` on every collider of the parts that meet the world box `lo..hi`, moved into the frame of
+    /// region `home` and given engine handles: a one-region query for the mover at a seam, in room each thread
+    /// keeps (PHYS-52). Region origins are whole regions apart, so each part's shift is exact in `f32` at any
     /// region size a grid allows.
-    fn merged(&self, home: RegionId, lo: [f64; 3], hi: [f64; 3]) -> SceneQuery {
+    fn with_merged<R>(
+        &self,
+        home: RegionId,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        f: impl FnOnce(&SceneQuery) -> R,
+    ) -> R {
+        // Taken out for the call, so a move inside `f` gets one of its own.
+        let mut seam = SEAM
+            .take()
+            .unwrap_or_else(|| SceneQuery::empty(self.grid.origin(home), 0, 1));
         let origin = self.grid.origin(home);
-        let mut statics = Vec::new();
-        let mut dynamics = Vec::new();
-        let mut moves = BTreeMap::new();
-        let mut bucket = 1;
-        for part in self.parts.iter().filter(|part| part.meets(lo, hi)) {
-            let q = &part.query;
-            bucket = q.batch_bucket;
-            let shift = v3(q.origin().relative_to(origin));
-            let lo = WorldPos(euc_math::DVec3::new(lo[0], lo[1], lo[2]));
-            let hi = WorldPos(euc_math::DVec3::new(hi[0], hi[1], hi[2]));
-            let reach = Aabb::new(q.local(lo), q.local(hi));
-            for (k, tree) in q.trees().into_iter().enumerate() {
-                for e in tree.by_aabb(&reach) {
-                    let mut e: QueryEntry = e.clone();
-                    let inner = e.body;
+        let parts = || self.parts.iter().filter(|part| part.meets(lo, hi));
+        let [lo, hi] = [lo, hi].map(|[x, y, z]| WorldPos(euc_math::DVec3::new(x, y, z)));
+        let gather = |k: usize, out: &mut Vec<QueryEntry>| {
+            for part in parts() {
+                let q = &part.query;
+                let shift = v3(q.origin().relative_to(origin));
+                let reach = Aabb::new(q.local(lo), q.local(hi));
+                for e in q.trees()[k].by_aabb(&reach) {
+                    let mut e = e.clone();
                     e.pose.translation += shift;
                     e.aabb = Aabb::new(e.aabb.mins + shift, e.aabb.maxs + shift);
-                    e.body = self.body(part, inner);
+                    e.body = self.body(part, e.body);
                     e.collider = self.collider(part, e.collider);
-                    if let Some(mv) = q.body_move(inner) {
-                        moves.insert(e.body, mv);
-                    }
-                    if k == 0 {
-                        statics.push(e);
-                    } else {
-                        dynamics.push(e);
-                    }
+                    out.push(e);
                 }
             }
+        };
+        let [statics, dynamics] =
+            [&mut seam.statics, &mut seam.dynamics].map(|t| sole(t, QueryTree::flat));
+        statics.refill(|out| gather(0, out));
+        dynamics.refill(|out| gather(1, out));
+        let moving = dynamics.live().filter(|e| e.kind == BodyKind::Kinematic);
+        let moves = moving.filter_map(|e| Some((e.body, self.body_move(e.body)?)));
+        sole(&mut seam.moves, BodyMoves::default).refill(moves);
+        seam.origin = origin;
+        seam.tick = self.parts.first().map_or(0, |p| p.query.tick());
+        if let Some(part) = parts().next_back() {
+            seam.batch_bucket = part.query.batch_bucket;
         }
-        let mut q = SceneQuery::empty(origin, 0, bucket);
-        q.statics = Arc::new(QueryTree::new(statics));
-        q.dynamics = Arc::new(QueryTree::new(dynamics));
-        q.moves = Arc::new(moves);
-        q.tick = self.parts.first().map_or(0, |p| p.query.tick());
-        q
+        let out = f(&seam);
+        // Keeps the room, not the shapes.
+        for tree in [&mut seam.statics, &mut seam.dynamics] {
+            sole(tree, QueryTree::flat).refill(|_| {});
+        }
+        SEAM.set(Some(seam));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_kernel::JobSystem;
+    use euc_math::DVec3;
+    use rapier3d::math::Vector;
+    use rapier3d::parry::query::Ray as PRay;
+
+    use super::*;
+    use crate::types::{BodyDesc, ColliderDesc, ShapeRef};
+    use crate::world::{PhysicsWorld, PhysicsWorldDesc};
+
+    /// The view at a seam gives what a tree with a hierarchy of the same entries gives, whatever move the
+    /// room was used for before (PHYS-52).
+    #[test]
+    fn the_view_at_a_seam_is_a_tree_of_what_is_there() {
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            regions: Some(RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let mut seed = 7u64;
+        let mut rnd = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let mut moving = Vec::new();
+        for k in 0..240 {
+            let at = WorldPos(DVec3::new(9.0 * rnd(), 9.0 * rnd(), 9.0 * rnd()));
+            let kind = [BodyKind::Static, BodyKind::Kinematic, BodyKind::Dynamic][k % 3];
+            let body = w.create_body(&BodyDesc::new(kind, at)).unwrap();
+            let shape = ShapeRef::cuboid(Vec3::new(0.3, 0.2, 0.4));
+            w.attach_collider(body, &ColliderDesc::new(shape)).unwrap();
+            if kind == BodyKind::Kinematic {
+                w.set_kinematic_target(body, at.offset(Vec3::new(0.1, 0.0, 0.0)), Quat::IDENTITY)
+                    .unwrap();
+                moving.push(body);
+            }
+        }
+        w.step(&JobSystem::new(0), 1.0 / 60.0);
+        let query = w.query();
+        let regions = query.regions.as_ref().unwrap();
+        assert_eq!(regions.parts.len(), 4);
+        let names = |found: &mut dyn Iterator<Item = &QueryEntry>| {
+            let mut v: Vec<_> = found.map(|e| (e.collider, e.body)).collect();
+            v.sort();
+            v
+        };
+        let (mut most, mut moved) = (0, 0);
+        for k in 0..200 {
+            let (at, reach) = (
+                [3.0 * rnd(), 3.0 * rnd(), 3.0 * rnd()],
+                1.0 + 5.0 * rnd().abs(),
+            );
+            let (lo, hi) = (at.map(|c| c - reach), at.map(|c| c + reach));
+            let home = regions
+                .grid
+                .region_of(WorldPos(DVec3::new(at[0], at[1], at[2])));
+            regions.with_merged(home, lo, hi, |q| {
+                for (flat, dynamic) in q.trees().into_iter().zip([false, true]) {
+                    let tree = QueryTree::new(flat.live().cloned().collect());
+                    assert_eq!(flat.len(), tree.len());
+                    assert_eq!(flat.bounds(), tree.bounds(), "move {k}");
+                    let mut v =
+                        || Vector::new(5.0 * rnd() as f32, 5.0 * rnd() as f32, 5.0 * rnd() as f32);
+                    for _ in 0..8 {
+                        let (a, b) = (v(), v());
+                        let area = Aabb::new(a.min(b), a.max(b));
+                        let want = names(&mut tree.by_aabb(&area));
+                        assert_eq!(names(&mut flat.by_aabb(&area)), want);
+                        let mut near = Vec::new();
+                        assert!(flat.collect_by_aabb(&area, &mut near));
+                        assert_eq!(names(&mut near.into_iter()), want);
+                        let ray = PRay::new(a, b.normalize());
+                        assert_eq!(
+                            names(&mut flat.by_ray(&ray, 6.0)),
+                            names(&mut tree.by_ray(&ray, 6.0))
+                        );
+                    }
+                    for e in tree.live() {
+                        assert_eq!(flat.find(e.collider).unwrap().body, e.body);
+                        assert_eq!(q.body_move(e.body).is_some(), moving.contains(&e.body));
+                        assert_eq!(q.body_move(e.body), query.body_move(e.body));
+                        assert_eq!(e.kind != BodyKind::Static, dynamic);
+                        moved += usize::from(q.body_move(e.body).is_some());
+                    }
+                    most = most.max(tree.len());
+                }
+            });
+        }
+        assert!(most > 50 && moved > 200, "{most} {moved}");
+        let kept = SEAM.take().unwrap();
+        assert!(
+            kept.trees().iter().all(|t| t.len() == 0),
+            "it holds no shape between moves"
+        );
     }
 }

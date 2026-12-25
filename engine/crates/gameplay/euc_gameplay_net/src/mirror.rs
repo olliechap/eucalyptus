@@ -640,7 +640,7 @@ movement_params_mirror!(
         landing_m,
         landing_min_speed,
     ],
-    u32: [climbable_tag, ladder_tag]
+    u32: [climbable_tag, ladder_tag, contact_group, contact_same, contact_other]
 );
 
 impl Component for NetMovementParams {}

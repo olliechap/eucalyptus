@@ -1371,6 +1371,142 @@ fn character_steps_up_low_ledges_only() {
     assert!(high.0.x < 2.0 - 0.3);
 }
 
+/// PHYS-60: a walker climbs every step up to `step_height`, at any speed and slant, keeps its pace and its ground
+/// on the way up, and climbs none that is higher.
+#[test]
+fn a_walker_climbs_every_step_up_to_its_step_height() {
+    let shape = CharacterShape::default();
+    let settings = MoveSettings::default();
+    for height in [
+        0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.47, 0.5, 0.6,
+    ] {
+        let mut world = character_world();
+        add_box(
+            &mut world,
+            BodyKind::Static,
+            wp(6.0, height / 2.0, 0.0),
+            Vec3::new(5.0, height as f32 / 2.0, 8.0),
+            None,
+        );
+        let q = world.query();
+        for speed in [0.3, 1.0, 2.0, 4.0, 6.5, 9.0, 15.0] {
+            for slant in [0.0f32, 0.5, 1.0] {
+                let step = Vec3::new(slant.cos(), 0.0, slant.sin()) * (speed / 60.0);
+                let ticks = (1.6 / step.x).ceil() as usize;
+                let (mut at, mut slow) = (wp(0.0, 0.02, -2.5), 0);
+                for tick in 0..ticks {
+                    let r =
+                        move_and_slide(&q, &shape, at, step, &settings, &QueryFilter::default());
+                    if height <= 0.45 {
+                        assert!(
+                            r.grounded.is_some(),
+                            "{height} m at {speed} m/s: {tick}, {r:?}"
+                        );
+                        slow += u32::from(r.displacement.x < step.x * 0.35);
+                        assert!(r.displacement.y >= -1e-3);
+                    }
+                    at = r.position;
+                }
+                let climbed = (at.0.y - height).abs() < 0.03;
+                if height <= 0.45 {
+                    assert!(climbed, "{height} m at {speed} m/s, {slant}: {at:?}");
+                    // The tick that meets the step may have too little left of its way to climb with.
+                    assert!(
+                        slow <= 1,
+                        "{height} m at {speed} m/s, {slant}: {slow} ticks"
+                    );
+                } else {
+                    assert!(at.0.y < 0.05, "{height} m at {speed} m/s, {slant}: {at:?}");
+                }
+            }
+        }
+    }
+}
+
+/// PHYS-60: stairs are climbed to the top, a low rail is walked over, and a slope steeper than the limit is as closed
+/// as it was, at every speed.
+#[test]
+fn a_walker_climbs_stairs_and_rails_but_no_steep_slope() {
+    let shape = CharacterShape::default();
+    let settings = MoveSettings::default();
+    let go = |world: &PhysicsWorld, speed: f64, metres: f64| {
+        let (q, step) = (world.query(), Vec3::new((speed / 60.0) as f32, 0.0, 0.0));
+        let (mut at, mut highest) = (wp(0.0, 0.02, 0.0), 0.0f64);
+        for _ in 0..(metres * 60.0 / speed) as usize {
+            at = move_and_slide(&q, &shape, at, step, &settings, &QueryFilter::default()).position;
+            highest = highest.max(at.0.y);
+        }
+        (at.0, highest)
+    };
+    let speeds = [0.5, 2.0, 4.0, 6.5, 9.0];
+    for (rise, tread) in [
+        (0.17, 0.28),
+        (0.25, 0.3),
+        (0.35, 0.25),
+        (0.4, 0.4),
+        (0.45, 0.3),
+        (0.45, 0.6),
+    ] {
+        let mut world = character_world();
+        for i in 0..6 {
+            let (top, from) = (rise * f64::from(i + 1), 1.0 + tread * f64::from(i));
+            let half = Vec3::new((20.0 - from) as f32 / 2.0, top as f32 / 2.0, 2.0);
+            let at = wp((20.0 + from) / 2.0, top / 2.0, 0.0);
+            add_box(&mut world, BodyKind::Static, at, half, None);
+        }
+        for speed in speeds {
+            let (end, _) = go(&world, speed, 6.0);
+            assert!(
+                (end.y - rise * 6.0).abs() < 0.03,
+                "{rise} by {tread} at {speed} m/s: {end:?}"
+            );
+        }
+    }
+    for height in [0.1, 0.25, 0.4] {
+        let mut world = character_world();
+        let half = Vec3::new(0.03, height as f32 / 2.0, 2.0);
+        add_box(
+            &mut world,
+            BodyKind::Static,
+            wp(1.0, height / 2.0, 0.0),
+            half,
+            None,
+        );
+        for speed in speeds {
+            let (end, highest) = go(&world, speed, 3.0);
+            assert!(end.x > 1.5, "{height} m rail at {speed} m/s: {end:?}");
+            assert!(
+                highest > height,
+                "{height} m rail at {speed} m/s: {highest}"
+            );
+        }
+    }
+    for degrees in [52.0f32, 60.0, 75.0] {
+        let mut world = character_world();
+        // The long face of a thick slab, met at x = 1 on the floor.
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let slope = world
+            .create_body(&BodyDesc {
+                rotation: Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), degrees.to_radians()),
+                ..BodyDesc::fixed(wp(1.0 + f64::from(sin), -f64::from(cos), 0.0))
+            })
+            .unwrap();
+        world
+            .attach_collider(
+                slope,
+                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(5.0, 1.0, 5.0))),
+            )
+            .unwrap();
+        for speed in speeds {
+            let (end, highest) = go(&world, speed, 3.0);
+            assert!(
+                end.x < 1.1 && highest < 0.1,
+                "{degrees} degrees at {speed} m/s: {end:?}, {highest}"
+            );
+        }
+    }
+}
+
 #[test]
 fn character_snaps_to_ground_going_downhill_and_ignores_sensors() {
     let mut world = character_world();

@@ -28,19 +28,20 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::prelude as rp;
 
+use crate::ball_cast::entry_box;
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::detect::{Detector, Dispatcher, Shapes};
-use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
+use crate::query::{BodyMove, BodyMoves, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
 use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd,
-    ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc,
-    JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId,
-    ShapeRef, StaticBatchId,
+    CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
+    JointDesc, JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError,
+    PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -192,7 +193,7 @@ impl PhysicsWorldDesc {
             self.sim_workers = v.clamp(0.0, 64.0) as u32;
         }
         if let Some(v) = num("physics.region_size_m") {
-            self.region_size_m = v.round().clamp(256.0, 8064.0);
+            self.region_size_m = v.round().clamp(256.0, RegionGrid::MAX_SIZE_M);
         }
         if let Some(v) = num("physics.rewind_max_colliders") {
             self.rewind_max_colliders = v.clamp(256.0, 16384.0) as u32;
@@ -392,6 +393,7 @@ struct ColliderMeta {
     material: PhysicsMaterialId,
     hit_relevant: bool,
     character: bool,
+    contacts: CharacterContacts,
     triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
@@ -1991,6 +1993,7 @@ impl PhysicsWorld {
                 material: desc.material,
                 hit_relevant: desc.hit_relevant,
                 character: desc.character,
+                contacts: desc.contacts,
                 triangle_materials,
             },
         );
@@ -3171,7 +3174,7 @@ impl PhysicsWorld {
             tick: self.state.tick,
             statics,
             dynamics,
-            moves: Arc::new(self.state.moves.clone()),
+            moves: Arc::new(BodyMoves::new(&self.state.moves)),
             batch_bucket: self.desc.batch_ray_bucket as usize,
             regions: None,
         });
@@ -3215,7 +3218,7 @@ impl PhysicsWorld {
             entity: m.entity,
             shape: c.shared_shape().clone(),
             pose,
-            aabb: c.shape().compute_aabb(&pose),
+            aabb: entry_box(c.shape(), &pose),
             layer: m.layer,
             sensor: m.sensor,
             user_tag: m.user_tag,
@@ -3223,6 +3226,7 @@ impl PhysicsWorld {
             triangle_materials: m.triangle_materials.clone(),
             hit_relevant: m.hit_relevant,
             character: m.character,
+            contacts: m.contacts,
             part: NO_PART,
         })
     }

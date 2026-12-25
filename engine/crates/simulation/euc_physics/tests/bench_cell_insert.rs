@@ -80,7 +80,7 @@ fn cell(x: f64, z: f64, parts: u32) -> StaticBatchData {
 /// one at `prepared_at`.
 // A bench measures wall time.
 #[allow(clippy::disallowed_methods)]
-fn insert_times(origin: WorldPos, prepared_at: WorldPos) -> Vec<f64> {
+fn insert_times(origin: WorldPos, prepared_at: WorldPos, destructible: bool) -> Vec<f64> {
     let prepare = |x: f64, z: f64, parts: u32| {
         let mut data = cell(origin.0.x + x, origin.0.z + z, parts);
         data.origin[1] = origin.0.y;
@@ -99,7 +99,10 @@ fn insert_times(origin: WorldPos, prepared_at: WorldPos) -> Vec<f64> {
         );
         w.insert_static_batch(&prepare(x, z, 50)).unwrap();
     }
-    let batch = prepare(0.0, 800.0, 4_999);
+    let mut batch = prepare(0.0, 800.0, 4_999);
+    if destructible {
+        batch = batch.destructible();
+    }
     assert_eq!(batch.parts(), 5_000);
     std::hint::black_box(w.query());
     let once = |w: &mut PhysicsWorld| {
@@ -119,8 +122,24 @@ fn insert_times(origin: WorldPos, prepared_at: WorldPos) -> Vec<f64> {
 #[ignore = "a benchmark"]
 fn bench_cell_insert() {
     let _lock = exclusive();
-    let samples = insert_times(WorldPos::ORIGIN, WorldPos::ORIGIN);
+    let samples = insert_times(WorldPos::ORIGIN, WorldPos::ORIGIN, false);
     record("euc_physics::bench_cell_insert", "ms", &samples);
+}
+
+/// PHYS-56: the same insert of a batch marked destructible, which goes in as its pieces. It is held to the same
+/// row by hand, so it is printed and not logged for the perf gate.
+#[test]
+#[ignore = "a measurement"]
+fn cell_insert_destructible() {
+    let _lock = exclusive();
+    let mut samples = insert_times(WorldPos::ORIGIN, WorldPos::ORIGIN, true);
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "bench_cell_insert, destructible: median {:.4} ms, worst {:.4} ms over {} samples",
+        samples[samples.len() / 2],
+        samples[samples.len() - 1],
+        samples.len()
+    );
 }
 
 /// PHYS-51: the same insert off the default origin, with batches prepared for it and with
@@ -132,7 +151,7 @@ fn cell_insert_off_the_default_origin() {
     let _lock = exclusive();
     let origin = WorldPos(DVec3::new(1_500.5, -20.25, 2_000.125));
     for (prepared_for, prepared_at) in [("this origin", origin), ("(0, 0, 0)", WorldPos::ORIGIN)] {
-        let mut samples = insert_times(origin, prepared_at);
+        let mut samples = insert_times(origin, prepared_at, false);
         samples.sort_by(f64::total_cmp);
         println!(
             "bench_cell_insert off the origin, prepared for {prepared_for}: median {:.4} ms over \

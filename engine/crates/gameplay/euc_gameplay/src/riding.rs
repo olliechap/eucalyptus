@@ -34,8 +34,7 @@ use euc_animation::{
 use euc_ecs::{Component, Entity, Event, World};
 use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
-    move_and_slide, serde_math, Collider, PhysicsWorld, QueryFilter, RigidBody, ShapeRef,
-    WorldTransform,
+    move_and_slide, serde_math, Collider, PhysicsWorld, RigidBody, ShapeRef, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -517,10 +516,11 @@ fn overlaps(world: &World, rider: Entity, at: WorldPos) -> bool {
     };
     let query = physics.query();
     let shape = shape_of(world, rider);
-    let mut filter = QueryFilter::default();
-    if let Some(body) = physics.body_of(rider) {
-        filter = filter.exclude_body(body);
-    }
+    let filter = world
+        .get::<MovementParams>(rider)
+        .cloned()
+        .unwrap_or_default()
+        .pawn_filter(physics.body_of(rider));
     let mut hits = Vec::new();
     query.overlap(
         &ShapeRef::capsule(shape.half_height, shape.radius),
@@ -557,10 +557,7 @@ pub fn dismount_point(
     start.0.y = point.0.y.max(feet.0.y);
     // Down to the exit's own height and a body height below it.
     let drop = (start.0.y - point.0.y) as f32 + shape.height();
-    let mut filter = QueryFilter::default();
-    if let Some(body) = physics.body_of(rider) {
-        filter = filter.exclude_body(body);
-    }
+    let filter = params.pawn_filter(physics.body_of(rider));
     let r = move_and_slide(
         &query,
         &shape,

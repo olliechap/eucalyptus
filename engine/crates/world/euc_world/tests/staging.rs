@@ -489,3 +489,122 @@ fn the_report_counts_what_each_kind_stored_in_each_cell() {
     assert_eq!(after.cells.len(), 1);
     assert_eq!(after.cells[0].staged_bytes(TILES), 40);
 }
+
+/// A kind whose staging takes `ticks` polls, as a job's would, and then fails if it is told to.
+struct Slow {
+    ticks: u32,
+    fail: bool,
+    waiting: BTreeMap<(CellId, Option<DataLayerId>), u32>,
+    log: Log,
+}
+
+impl CellPayloadKind for Slow {
+    fn name(&self) -> &'static str {
+        "slow"
+    }
+
+    fn server_relevant(&self) -> bool {
+        true
+    }
+
+    fn on_loaded(
+        &mut self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        _bytes: &[u8],
+        _world: &mut World,
+    ) -> Result<(), WorldError> {
+        self.waiting.insert((cell, layer), self.ticks);
+        Ok(())
+    }
+
+    fn staged_ready(
+        &mut self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        world: &mut World,
+    ) -> Result<bool, WorldError> {
+        let left = self.waiting.get_mut(&(cell, layer)).unwrap();
+        self.log.lock().unwrap().push(format!(
+            "ready? {layer:?} left={left} alive={}",
+            world.alive_count()
+        ));
+        if *left > 0 {
+            *left -= 1;
+            return Ok(false);
+        }
+        if self.fail {
+            return Err(WorldError::Budget("the job failed".into()));
+        }
+        Ok(true)
+    }
+
+    fn on_activate(&mut self, _cell: CellId, world: &mut World) {
+        let alive = world.alive_count();
+        self.log.lock().unwrap().push(format!("live alive={alive}"));
+    }
+
+    fn on_deactivate(&mut self, _cell: CellId, _world: &mut World) {}
+
+    fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
+        self.waiting.retain(|(c, _), _| *c != cell);
+        self.log.lock().unwrap().push("unloaded".into());
+    }
+}
+
+/// PHYS-06c: a cell, and a layer switched on later, spawn nothing until every kind says what it
+/// staged is ready; the kind is asked once a tick and never again; an error fails the cell.
+#[test]
+fn nothing_is_spawned_before_every_kind_is_ready() {
+    let c = cell(4, 4);
+    let entities = |guid| {
+        let mut builder = euc_world_cook::EntityPayloadBuilder::new();
+        builder.add_entity(guid);
+        builder.finish().unwrap()
+    };
+    let payloads = [
+        (c, "slow", None, vec![1]),
+        (c, euc_world::ENTITIES_KIND, None, entities(11)),
+        (c, "slow", Some(NIGHT), vec![1]),
+        (c, euc_world::ENTITIES_KIND, Some(NIGHT), entities(12)),
+    ];
+    let rig = |fail| {
+        let mut rig = Rig::new(&payloads, CellArenaConfig::default());
+        let slow = Slow {
+            ticks: 2,
+            fail,
+            waiting: BTreeMap::new(),
+            log: Arc::clone(&rig.log),
+        };
+        rig.activation
+            .register_payload_kind(Box::new(slow))
+            .unwrap();
+        rig.streamer.set_wanted(c, true, None);
+        rig.run(12);
+        rig
+    };
+    let polls = |layer: &str, alive: usize| {
+        [2, 1, 0].map(|left| format!("ready? {layer} left={left} alive={alive}"))
+    };
+
+    let mut good = rig(false);
+    assert_eq!(good.streamer.state(c), CellState::Active);
+    let mut expected = polls("None", 0).to_vec();
+    expected.push("live alive=1".into());
+    assert_eq!(good.take_log(), expected);
+    good.streamer.set_layer_state(NIGHT, LayerState::Active);
+    good.run(12);
+    let mut expected = polls("Some(DataLayerId(1))", 1).to_vec();
+    expected.push("live alive=2".into());
+    assert_eq!(good.take_log(), expected);
+
+    let bad = rig(true);
+    assert_eq!(
+        bad.streamer.failure(c),
+        Some("streaming budget exceeded: the job failed")
+    );
+    let mut expected = polls("None", 0).to_vec();
+    expected.push("unloaded".into());
+    assert_eq!(bad.take_log(), expected);
+    assert_eq!(bad.world.alive_count(), 0);
+}

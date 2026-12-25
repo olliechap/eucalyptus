@@ -556,6 +556,57 @@ impl BodyDesc {
     }
 }
 
+/// How two characters meet in [`crate::move_and_slide`], from hardest to softest (PHYS-37).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum CharacterContact {
+    /// Each stops at the other, as at a wall, and can stand on its head.
+    #[default]
+    Solid,
+    /// They walk into each other and are pushed apart sideways, no faster than each mover's
+    /// [`crate::QueryFilter::as_character`] allows. Neither can block the other or stand on it.
+    Soft,
+    /// They walk through each other.
+    PassThrough,
+}
+
+/// How a character meets other characters: one choice for its own group and one for every other. The two sides of a
+/// pair may choose differently: **the softer choice holds for both**, so it does not matter which of them moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CharacterContacts {
+    /// Characters with the same number are of one group: a team, a squad, a horde.
+    pub group: u8,
+    /// How it meets its own group.
+    pub same: CharacterContact,
+    /// How it meets everyone else.
+    pub other: CharacterContact,
+}
+
+impl CharacterContacts {
+    /// Whatever the other character is, `contact` or softer.
+    pub fn all(contact: CharacterContact) -> Self {
+        Self {
+            group: 0,
+            same: contact,
+            other: contact,
+        }
+    }
+
+    /// How the pair meets: the same from both sides.
+    pub fn with(self, other: Self) -> CharacterContact {
+        if self.group == other.group {
+            self.same.max(other.same)
+        } else {
+            self.other.max(other.other)
+        }
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A collider to attach to a body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColliderDesc {
@@ -576,6 +627,8 @@ pub struct ColliderDesc {
     /// A character's own collider (a pawn's capsule). The character controller reports a push
     /// out of one apart from other pushes ([`crate::MoveResult::character_push`], ACHT-11).
     pub character: bool,
+    /// How this character meets others (PHYS-37). Read only with `character` set.
+    pub contacts: CharacterContacts,
     pub entity: Option<Entity>,
     /// A material per triangle of a [`ShapeRef::TriMesh`], in index order, so one level mesh
     /// can be concrete, metal and glass. Ray, sweep and triangle queries report the triangle's
@@ -595,6 +648,7 @@ impl ColliderDesc {
             hit_relevant: false,
             user_tag: 0,
             character: false,
+            contacts: CharacterContacts::default(),
             entity: None,
             triangle_materials: None,
         }

@@ -44,6 +44,12 @@ pub const MAX_COMPOUND_PARTS: usize = 256;
 pub const MIN_HEIGHTFIELD_SIDE: u32 = 2;
 pub const MAX_HEIGHTFIELD_SIDE: u32 = 4097;
 
+/// How far past its physics region's edge (x and z) a region's static batch may reach, in
+/// metres.
+pub const SEAM_MARGIN_M: f64 = 64.0;
+/// The widest physics region, in metres: 22 cells of 128 m.
+pub const MAX_REGION_SIZE_M: f64 = 2816.0;
+
 /// The largest convex hull a collider may have: half the largest side of its points' box, in
 /// its own frame, in metres. Contacts against larger hulls are not queried exactly (PHYS-24,
 /// `reviews/phys24-plan-review.md` Addendum 3, T5: a cube hull crosses 1e-5 m between 25 and

@@ -1902,3 +1902,146 @@ fn swimming_up_steps_out_of_the_water_is_clean() {
         watch.summary()
     );
 }
+
+/// `arm_server` with every pawn meeting the others by `C` (`MovementParams::contact_other`, PHYS-37).
+fn contacts_server<const C: u32>(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    contacts_lane(world);
+    arm_server(world, reg, pawns);
+    for &pawn in pawns {
+        let params = MovementParams {
+            contact_same: C,
+            contact_other: C,
+            ..world
+                .get::<MovementParams>(pawn)
+                .cloned()
+                .unwrap_or_default()
+        };
+        world.insert(pawn, params).unwrap();
+    }
+}
+
+fn contacts_client(world: &mut World) {
+    contacts_lane(world);
+    arm_client(world);
+}
+
+/// [`wall_lane`], and north of it a corner open to the south-west: walls with faces at x = 10 and z = 30.
+fn contacts_lane(world: &mut World) {
+    let wp = |x, y, z| euc_math::WorldPos(euc_math::DVec3::new(x, y, z));
+    wall_lane(world);
+    euc_gameplay::harness::GreyboxBuilder::new()
+        .block(wp(-14.0, -1.0, 19.0), wp(-3.0, 0.0, 31.0), 0)
+        .block(wp(-5.0, 0.0, 19.0), wp(-4.0, 2.5, 30.0), 0)
+        .block(wp(-14.0, 0.0, 30.0), wp(-4.0, 2.5, 31.0), 0)
+        .spawn(world);
+}
+
+/// 16 pawns in a grid south-west of the corner, all facing it.
+fn crowd_place(i: usize) -> (euc_math::WorldPos, f32) {
+    let (a, b) = ((i % 4) as f64, (i / 4) as f64);
+    let at = euc_math::DVec3::new(-6.0 - 0.85 * a, 0.0, 29.0 - 0.85 * b);
+    let north_east = euc_gameplay::harness::FACE_PLUS_X - std::f32::consts::FRAC_PI_4;
+    (euc_math::WorldPos(at), north_east)
+}
+
+fn crowd_script(_: usize, t: u64) -> &'static [&'static str] {
+    match t {
+        0..180 => &["move_forward"],
+        _ => &[],
+    }
+}
+
+fn since(now: euc_math::DVec3, before: euc_math::DVec3) -> f64 {
+    let d = [now.x - before.x, now.y - before.y, now.z - before.z];
+    d.iter().map(|c| c * c).sum::<f64>().sqrt()
+}
+
+/// The movement reviews of `n` pawns that meet by `C`, and the most the server credited one with being pushed in a
+/// tick. `gain` adds that share of a walk to pawn 0 each tick, by a raw write.
+fn contacts_run<const C: u32>(
+    n: usize,
+    place: fn(usize) -> (euc_math::WorldPos, f32),
+    script: fn(usize, u64) -> &'static [&'static str],
+    gain: f32,
+) -> (usize, f64, String) {
+    let mut scene = Scene::with(
+        n,
+        CLEAN,
+        false,
+        with_anticheat(Setup {
+            server: contacts_server::<C>,
+            client: contacts_client,
+            place: Some(place),
+            script_for: Some(script),
+            ..Setup::pawn()
+        }),
+    );
+    scene.connect_and_own();
+    let watch = Watch::attach(&mut scene);
+    let extra = gain * MovementParams::default().walk_speed / 60.0;
+    let mut pushed = 0.0f64;
+    // The record's `pushed` is a running total.
+    let mut before = vec![None; n];
+    // The crowd is pressed together within a second; the others meet within two.
+    for _ in 0..if n > 6 { 75 } else { 150 } {
+        scene.frame();
+        let mut w = scene.server_world.lock().unwrap();
+        for (k, before) in before.iter_mut().enumerate() {
+            if let Some(m) = w.get::<ServerMotion>(pawn(&scene, k)) {
+                if let Some((tick, total)) = *before
+                    && m.tick > tick
+                {
+                    let ticks = (m.tick - tick) as f64;
+                    pushed = pushed.max(since(m.pushed, total) / ticks);
+                }
+                *before = Some((m.tick, m.pushed));
+            }
+        }
+        if extra > 0.0
+            && let Some(mut net) = w.get::<NetPawn>(pawn(&scene, 0)).copied()
+        {
+            net.x += extra;
+            w.insert(pawn(&scene, 0), net).unwrap();
+        }
+    }
+    let reviews = watch.count(ViolationKind::Movement, Severity::Review);
+    (reviews, pushed, watch.summary())
+}
+
+/// PHYS-37: pawns that are soft to each other, or walk through each other, raise no movement review where solid ones
+/// raise none: meeting head-on and at an angle, along a wall, and 16 pressed into a corner. What a soft pawn is
+/// credited with is within the 1.5 m/s the server pushes it.
+#[test]
+fn soft_and_pass_through_pawns_are_clean() {
+    fn each<const C: u32>(most: f64) {
+        for (name, n, place, script) in [
+            (
+                "push",
+                6,
+                push_place as fn(usize) -> _,
+                push_script as fn(usize, u64) -> _,
+            ),
+            ("wall", 4, wall_place, wall_script),
+            ("crowd", 16, crowd_place, crowd_script),
+        ] {
+            let (reviews, pushed, summary) = contacts_run::<C>(n, place, script, 0.0);
+            assert_eq!(reviews, 0, "{name}, contacts {C}: {summary}");
+            assert!(pushed <= most, "{name}, contacts {C}: {pushed} m");
+            if most > 0.0 {
+                assert!(
+                    pushed > 1e-3,
+                    "{name}, contacts {C}: no push seen, {pushed} m"
+                );
+            }
+        }
+    }
+    each::<1>(1.5 / 60.0 + 1e-5);
+    each::<2>(0.0);
+}
+
+/// PHYS-37: a soft push explains no more than itself: half a walk on top is caught, along a wall and among soft pawns.
+#[test]
+fn speed_among_soft_pawns_is_still_caught() {
+    let (reviews, _, summary) = contacts_run::<1>(4, wall_place, wall_script, 0.5);
+    assert!(reviews > 0, "{summary}");
+}

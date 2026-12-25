@@ -17,7 +17,7 @@ use crate::types::{finite_pos, BodyHandle, ColliderHandle, PhysicsError};
 /// How far past its core a region's frame still reaches: a body that leaves its region's core
 /// by less than this stays in that region. Half a region plus the margin fits
 /// [`WorldPos::MAX_LOCAL_RANGE`], which [`RegionGrid::new`] checks.
-pub const SEAM_MARGIN_M: f64 = 64.0;
+pub const SEAM_MARGIN_M: f64 = euc_physics_format::SEAM_MARGIN_M;
 
 /// One region of a [`RegionGrid`]: its column on x and its row on z, counted from the grid's
 /// anchor. Ordered by `x`, then `z`, which is the order regions step and merge in.
@@ -42,9 +42,14 @@ pub struct RegionGrid {
 }
 
 impl RegionGrid {
+    /// The widest region: 22 cells of 128 m. The origins of two regions that meet at a corner
+    /// are then 3,982 m apart, inside [`WorldPos::MAX_LOCAL_RANGE`], so what is near one
+    /// region's corner can be placed in the frame of any region there, and a body can be
+    /// anywhere in its region's core and margin up to 3,460 m above or below the origin.
+    pub const MAX_SIZE_M: f64 = euc_physics_format::MAX_REGION_SIZE_M;
+
     /// Refuses a non-finite anchor, a size that is not a positive whole number of metres, and a
-    /// size whose half plus [`SEAM_MARGIN_M`] passes [`WorldPos::MAX_LOCAL_RANGE`] (so the
-    /// largest is 8,064 m).
+    /// size over [`RegionGrid::MAX_SIZE_M`].
     pub fn new(anchor: WorldPos, size_m: f64) -> Result<RegionGrid, PhysicsError> {
         finite_pos("region grid anchor", anchor)?;
         if !(size_m.is_finite() && size_m >= 1.0 && size_m.fract() == 0.0) {
@@ -52,12 +57,11 @@ impl RegionGrid {
                 "region size {size_m} m is not a positive whole number of metres"
             )));
         }
-        let reach = size_m / 2.0 + SEAM_MARGIN_M;
-        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
-        if reach > limit {
+        if size_m > Self::MAX_SIZE_M {
             return Err(PhysicsError::InvalidDesc(format!(
-                "region size {size_m} m: half of it plus the {SEAM_MARGIN_M} m seam margin is \
-                 {reach} m, past the {limit} m a local frame reaches"
+                "region size {size_m} m is over the most, {} m: bodies and static colliders in \
+                 its corners would be out of a local frame's range",
+                Self::MAX_SIZE_M
             )));
         }
         Ok(RegionGrid { anchor, size_m })
@@ -199,10 +203,18 @@ impl<T: Copy> Slots<T> {
     }
 }
 
+/// Slots in a page of a [`ByHandle`]: 3.5 KB of routes.
+const PAGE: usize = 128;
+
+type Page<T> = [(u32, Option<T>); PAGE];
+
 /// Values by handle, in a table indexed by the handle's index: a backend's arena and [`Slots`]
-/// both hand out small, dense indices, so a lookup is one read where a map's walks a tree.
+/// both hand out small, dense indices, so a lookup is two reads where a map's walks a tree.
+///
+/// The table is in pages that a copy shares until one of the two changes it, so a change to a table that
+/// the published queries hold too copies its page and not the table (PHYS-54).
 #[derive(Clone, Debug)]
-struct ByHandle<T>(Vec<(u32, Option<T>)>);
+struct ByHandle<T>(Vec<Arc<Page<T>>>);
 
 impl<T> Default for ByHandle<T> {
     fn default() -> Self {
@@ -214,25 +226,26 @@ impl<T: Copy> ByHandle<T> {
     /// Stores `v`, over whatever an older generation left at the index.
     fn insert(&mut self, index: u32, generation: u32, v: T) {
         let i = index as usize;
-        if self.0.len() <= i {
-            self.0.resize_with(i + 1, || (0, None));
+        while self.0.len() <= i / PAGE {
+            self.0.push(Arc::new([(0, None); PAGE]));
         }
-        self.0[i] = (generation, Some(v));
+        Arc::make_mut(&mut self.0[i / PAGE])[i % PAGE] = (generation, Some(v));
     }
 
     #[inline]
     fn get(&self, index: u32, generation: u32) -> Option<T> {
-        match self.0.get(index as usize) {
-            Some((g, v)) if *g == generation => *v,
+        let i = index as usize;
+        match self.0.get(i / PAGE)?[i % PAGE] {
+            (g, v) if g == generation => v,
             _ => None,
         }
     }
 
     fn remove(&mut self, index: u32, generation: u32) -> Option<T> {
-        match self.0.get_mut(index as usize) {
-            Some((g, v)) if *g == generation => v.take(),
-            _ => None,
-        }
+        // Nothing to take is nothing to copy a page for.
+        self.get(index, generation)?;
+        let i = index as usize;
+        Arc::make_mut(&mut self.0[i / PAGE])[i % PAGE].1.take()
     }
 }
 
@@ -256,6 +269,11 @@ impl RegionTable {
     }
 }
 
+/// Static batches' home regions by their handles' index (PHYS-06b): each batch's body
+/// generation and part count. A batch's handles are its own in every region, so they pass
+/// through the maps unchanged.
+type BatchRegions = BTreeMap<u32, Vec<(u32, u32, RegionId)>>;
+
 /// Each region's own body and collider handles against the engine's, both ways (PHYS-06d): what
 /// a grid world's scene queries and rewound views translate filters and results with. Handles
 /// removed inside the rewind window stay as `retired`, with the tick they went at, so a rewound
@@ -270,10 +288,8 @@ pub(crate) struct HandleMaps {
     /// `retired_bodies` by the engine's handle: a body that has left a region and come back has
     /// more than one handle there in the window (PHYS-06e).
     former: BTreeSet<(BodyHandle, RegionId, BodyHandle)>,
-    /// Static batches' home regions by their handles' index (PHYS-06b): each batch's body
-    /// generation and part count. A batch's handles are its own in every region, so they pass
-    /// through the maps unchanged.
-    batches: BTreeMap<u32, Vec<(u32, u32, RegionId)>>,
+    /// Shared, since a crossing changes none.
+    batches: Arc<BatchRegions>,
 }
 
 impl HandleMaps {
@@ -288,17 +304,18 @@ impl HandleMaps {
 
     /// A static batch's handles live in `region` (PHYS-06b).
     pub(crate) fn add_batch(&mut self, region: RegionId, body: BodyHandle, parts: u32) {
-        self.batches
+        Arc::make_mut(&mut self.batches)
             .entry(body.index())
             .or_default()
             .push((body.generation(), parts, region));
     }
 
     pub(crate) fn remove_batch(&mut self, body: BodyHandle) {
-        if let Some(v) = self.batches.get_mut(&body.index()) {
+        let batches = Arc::make_mut(&mut self.batches);
+        if let Some(v) = batches.get_mut(&body.index()) {
             v.retain(|(g, _, _)| *g != body.generation());
             if v.is_empty() {
-                self.batches.remove(&body.index());
+                batches.remove(&body.index());
             }
         }
     }
@@ -469,5 +486,61 @@ impl HandleMaps {
                     .filter(move |(_, (h, _))| *h == collider)
                     .map(|(k, _)| *k),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A paged table against a map, over inserts, removals and handles used again; and what a shared copy of
+    /// it holds and costs (PHYS-54).
+    #[test]
+    fn a_change_to_a_shared_table_copies_one_page() {
+        let mut table = ByHandle::<u32>::default();
+        let mut want = BTreeMap::new();
+        let mut seed = 5u64;
+        for k in 0..20_000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let (index, generation) = ((seed >> 40) as u32 % 1000, (seed >> 60) as u32 % 3);
+            if seed >> 63 == 0 {
+                table.insert(index, generation, k);
+                want.insert(index, (generation, k));
+            } else {
+                let gone = want.get(&index).filter(|w| w.0 == generation).map(|w| w.1);
+                assert_eq!(table.remove(index, generation), gone);
+                if gone.is_some() {
+                    want.remove(&index);
+                }
+            }
+        }
+        let all = |t: &ByHandle<u32>| -> Vec<_> {
+            let slots = (0..1100).flat_map(|i| (0..3).map(move |g| (i, g)));
+            slots.map(|(i, g)| t.get(i, g)).collect()
+        };
+        let before = all(&table);
+        let slots = (0..1100).flat_map(|i| (0..3).map(move |g| (i, g)));
+        for ((i, g), got) in slots.zip(&before) {
+            assert_eq!(*got, want.get(&i).filter(|w| w.0 == g).map(|w| w.1));
+        }
+
+        let published = table.clone();
+        let shared = |t: &ByHandle<u32>| {
+            let same =
+                t.0.iter()
+                    .zip(&published.0)
+                    .filter(|(a, b)| Arc::ptr_eq(a, b));
+            same.count()
+        };
+        assert_eq!(shared(&table), 8);
+        assert_eq!(table.remove(1050, 0), None);
+        assert_eq!(shared(&table), 8, "nothing was there");
+        table.insert(300, 7, 1);
+        table.insert(301, 7, 2);
+        assert_eq!(table.remove(300, 7), Some(1));
+        assert_eq!(shared(&table), 7);
+        assert_eq!(all(&published), before, "a published copy stays as it was");
     }
 }

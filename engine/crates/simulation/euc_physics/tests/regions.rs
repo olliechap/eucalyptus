@@ -228,7 +228,8 @@ fn grid_refuses_bad_sizes() {
         -2048.0,
         f64::NAN,
         f64::INFINITY,
-        8066.0,
+        2817.0,
+        8064.0,
         16_384.0,
     ] {
         assert!(
@@ -239,7 +240,7 @@ fn grid_refuses_bad_sizes() {
             "size {size}"
         );
     }
-    assert!(RegionGrid::new(WorldPos::ORIGIN, 8064.0).is_ok());
+    assert!(RegionGrid::new(WorldPos::ORIGIN, RegionGrid::MAX_SIZE_M).is_ok());
     assert!(RegionGrid::new(wp(f64::NAN, 0.0, 0.0), 2048.0).is_err());
     // A description holding a bad grid is refused too.
     let desc = PhysicsWorldDesc {
@@ -253,6 +254,47 @@ fn grid_refuses_bad_sizes() {
     // The setting's size gives a grid.
     let desc = PhysicsWorldDesc::default();
     assert_eq!(desc.grid_at(WorldPos::ORIGIN).unwrap().size_m, 2048.0);
+}
+
+/// Bodies in the corners of the widest region, out to the margin and 3,400 m up and down, are
+/// made, moved, restored and found by a query (PHYS-62).
+#[test]
+fn bodies_reach_every_corner_of_the_widest_region() {
+    let mut world = PhysicsWorld::new(grid_desc(RegionGrid::MAX_SIZE_M)).unwrap();
+    let grid = *world.region_grid().unwrap();
+    let home = grid.region_of(wp(150_000.0, 0.0, -150_000.0));
+    let origin = grid.origin(home);
+    let half = RegionGrid::MAX_SIZE_M / 2.0;
+    for (sx, sz) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+        for y in [-3_400.0, 0.0, 3_400.0] {
+            let at = |out: f64| {
+                wp(
+                    origin.0.x + sx * (half + out),
+                    origin.0.y + y,
+                    origin.0.z + sz * (half + out),
+                )
+            };
+            let desc = BodyDesc {
+                kind: BodyKind::Kinematic,
+                ..BodyDesc::dynamic(at(-1.0))
+            };
+            let body = world.create_body(&desc).unwrap();
+            world
+                .attach_collider(body, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+                .unwrap();
+            assert_eq!(world.body_region(body), Some(home));
+            world
+                .set_kinematic_target(body, at(63.0), Quat::IDENTITY)
+                .unwrap();
+            let bytes = world.snapshot();
+            world.restore(&bytes).unwrap();
+            let above = at(-1.0).offset(Vec3::new(0.0, 10.0, 0.0));
+            let ray = Ray::new(above, Vec3::new(0.0, -1.0, 0.0), 20.0);
+            let hit = world.query().raycast(&ray, &QueryFilter::default());
+            assert!((hit.unwrap().distance - 9.5).abs() < 1e-2);
+            world.destroy_body(body).unwrap();
+        }
+    }
 }
 
 fn grid_desc(size: f64) -> PhysicsWorldDesc {
