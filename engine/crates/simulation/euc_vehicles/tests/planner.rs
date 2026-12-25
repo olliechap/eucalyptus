@@ -9,8 +9,8 @@ use euc_physics::{
     Collider, MassProps, PhysicsWorld, QueryFilter, RigidBody, ShapeRef, Velocity, WorldTransform,
 };
 use euc_vehicles::{
-    examples, predict_path, predict_vehicle, AssistMask, ExternalVehicle, Fidelity, GearRequest,
-    MovingGround, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput,
+    examples, predict_path, predict_vehicle, AssistMask, CarriedGround, ExternalVehicle, Fidelity,
+    GearRequest, MovingGround, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput,
     VehicleRules, VehicleSettings, VehicleStepContext,
 };
 use support::{Drive, Ground, DT};
@@ -474,8 +474,24 @@ fn it_changes_nothing() {
     assert_eq!(hashes(&drive), before);
 }
 
+fn by_hand_inputs() -> [VehicleInput; 10] {
+    [input(0.5, 0.0, 0.1, false); 10]
+}
+
 /// The same path through the pure function, which a planner of its own may call.
-fn by_hand(drive: &Drive, change: impl Fn(&mut VehicleStepContext<'_>, &mut [Vec3; 2])) -> usize {
+fn by_hand(
+    drive: &Drive,
+    change: impl Fn(&mut VehicleStepContext<'_>, &mut [Vec3; 2]),
+) -> Vec<WorldTransform> {
+    by_hand_on(drive, None, change)
+}
+
+/// The same on ground that is said to go as `carried`, if it is.
+fn by_hand_on(
+    drive: &Drive,
+    carried: Option<&[CarriedGround]>,
+    change: impl Fn(&mut VehicleStepContext<'_>, &mut [Vec3; 2]),
+) -> Vec<WorldTransform> {
     let physics = drive.world.resource::<PhysicsWorld>().unwrap();
     let rules = VehicleRules::of(drive.world.resource::<VehicleSettings>().unwrap());
     let desc = physics.desc();
@@ -490,7 +506,10 @@ fn by_hand(drive: &Drive, change: impl Fn(&mut VehicleStepContext<'_>, &mut [Vec
         substeps: rules.substeps,
         assists: rules.assists,
         damage: drive.effects(),
-        ground: Some(MovingGround::new(physics, &[])),
+        ground: Some(match carried {
+            Some(carried) => MovingGround::carried(physics, carried),
+            None => MovingGround::new(physics, &[]),
+        }),
         dt: 2.0 * DT,
         tick_dt: DT,
     };
@@ -500,22 +519,21 @@ fn by_hand(drive: &Drive, change: impl Fn(&mut VehicleStepContext<'_>, &mut [Vec
     chassis.linear = numbers[1];
     // What was there does not stay.
     let mut out = vec![WorldTransform::at(WorldPos::ORIGIN); 3];
-    let inputs = [input(0.5, 0.0, 0.1, false); 10];
+    let inputs = by_hand_inputs();
     let (model, wheels) = (&drive.model, drive.wheels());
     let mut desc = desc.clone();
     desc.gravity = numbers[0];
     predict_path(&ctx, model, &desc, &chassis, &wheels, &inputs, &mut out);
-    if out.len() == inputs.len() {
-        assert_eq!(out, predicted(drive, &inputs, 2));
-    }
-    out.len()
+    out
 }
 
 #[test]
 fn what_it_cannot_predict_it_leaves_empty() {
     let mut drive = Drive::new(&examples::car().unwrap(), Ground::Slabs, 15.0);
     drive.step(VehicleInput::default());
-    assert_eq!(by_hand(&drive, |_, _| {}), 10);
+    let by_the_world = predicted(&drive, &by_hand_inputs(), 2);
+    assert_eq!(by_the_world.len(), 10);
+    assert_eq!(by_hand(&drive, |_, _| {}), by_the_world);
     let long: [fn(&mut VehicleStepContext<'_>); 7] = [
         |ctx| ctx.dt = 3.0 * DT,
         |ctx| ctx.dt = 1.5 * DT,
@@ -526,11 +544,11 @@ fn what_it_cannot_predict_it_leaves_empty() {
         |ctx| (ctx.dt, ctx.tick_dt) = (f32::INFINITY, f32::INFINITY),
     ];
     for change in long {
-        assert_eq!(by_hand(&drive, |ctx, _| change(ctx)), 0);
+        assert!(by_hand(&drive, |ctx, _| change(ctx)).is_empty());
     }
     for at in [0, 1] {
         for bad in [f32::NAN, f32::INFINITY] {
-            assert_eq!(by_hand(&drive, |_, numbers| numbers[at].x = bad), 0);
+            assert!(by_hand(&drive, |_, numbers| numbers[at].x = bad).is_empty());
         }
     }
     // A bad input is read as no input, and no input makes no path.
@@ -579,6 +597,33 @@ fn what_no_step_moves_has_no_path() {
         .unwrap()
         .fidelity = Fidelity::Kinematic;
     assert!(none(&drive, 1));
+}
+
+/// A game whose own code moves the bodies says how each goes, and the path is the same as over the
+/// dynamic body that does.
+#[test]
+fn on_ground_that_is_carried() {
+    for (name, motion) in CARRIERS {
+        let (mut drive, deck) = on_deck(motion, true);
+        for tick in 0..30 {
+            carry(&mut drive, deck, motion, true, tick);
+            drive.step(input(0.3, 0.0, 0.3, false));
+        }
+        let physics = drive.world.resource::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(deck).unwrap();
+        let moves = physics.body_motion(body).unwrap();
+        let carried = [CarriedGround {
+            body,
+            linear: moves.linear,
+            angular: moves.angular,
+            centre: moves.centre_of_mass,
+        }];
+        let told = by_hand_on(&drive, Some(&carried), |_, _| {});
+        assert_eq!(told, predicted(&drive, &by_hand_inputs(), 2), "{name}");
+        // It goes by what it is told: on ground that stands still the way is another.
+        let still = by_hand(&drive, |ctx, _| ctx.ground = None);
+        assert_ne!(still, told, "{name}");
+    }
 }
 
 /// Rules of its own count before the world's.

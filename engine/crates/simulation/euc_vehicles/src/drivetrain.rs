@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::desc::{sample_curve, DiffKind, DiffLocation, GearboxDesc, MAX_WHEELS};
+use crate::wheels::within;
 use crate::{GearRequest, VehicleDesc, VehicleInput};
 
 const RAD_S_PER_RPM: f32 = std::f32::consts::PI / 30.0;
@@ -398,14 +399,14 @@ fn couple(
     stiffest: f32,
     mut gap: impl FnMut(f32) -> (f32, f32),
 ) -> f32 {
-    torque = torque.clamp(least, most);
+    torque = within(torque, least, most);
     for _ in 0..STEPS {
         let (apart, slope) = gap(torque);
         let slope = if slope > 0.0 { slope } else { stiffest };
         if slope <= 0.0 {
             break;
         }
-        let next = (torque - apart / slope).clamp(least, most);
+        let next = within(torque - apart / slope, least, most);
         if next == torque {
             break;
         }
@@ -716,7 +717,7 @@ impl<'a> DriveStep<'a> {
             } else {
                 motor.idle
             };
-            let new = (self.line.output(spin) * self.ratio).clamp(low, motor.redline);
+            let new = within(self.line.output(spin) * self.ratio, low, motor.redline);
             state.engine_rad_s += (new - state.engine_rad_s) * (h / state.shift_left_s).min(1.0);
             state.shift_left_s = (state.shift_left_s - h).max(0.0);
             if state.shift_left_s <= 0.0 {

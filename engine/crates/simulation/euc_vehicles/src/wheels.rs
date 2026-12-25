@@ -326,6 +326,20 @@ pub(crate) struct Wheel<'a> {
     pub across: Vec3,
 }
 
+/// `value` from `least` to `most`, as `f32::clamp`, but without its panic for bounds that an extreme
+/// description made NaN: what comes of those is dropped where the step's results are checked to be
+/// finite.
+#[inline]
+pub(crate) fn within(mut value: f32, least: f32, most: f32) -> f32 {
+    if value < least {
+        value = least;
+    }
+    if value > most {
+        value = most;
+    }
+    value
+}
+
 pub(crate) fn finite(v: Vec3) -> bool {
     v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
 }
@@ -692,7 +706,7 @@ impl<'a> Patch<'a> {
         [0, 1].map(|k| {
             let speed = slides[k].abs() + 0.5 * bend[k].abs() / h.max(self.tick_dt);
             let most = self.corner_kg[k] * speed / self.dt;
-            force[k].clamp(holds[k].min(0.0) - most, holds[k].max(0.0) + most)
+            within(force[k], holds[k].min(0.0) - most, holds[k].max(0.0) + most)
         })
     }
 
@@ -755,7 +769,7 @@ impl Load {
             return full;
         };
         let most = 0.5 * gives.kg * lean_m.abs() / (dt * dt);
-        full.min(gives.held_n + (gives.own_n + bar_n.clamp(-most, most)).max(0.0))
+        full.min(gives.held_n + (gives.own_n + within(bar_n, -most, most)).max(0.0))
     }
 }
 

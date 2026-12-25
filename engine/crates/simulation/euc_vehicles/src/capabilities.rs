@@ -2,7 +2,8 @@
 //! feature 15).
 //!
 //! The numbers are worked out from the description by weights and forces, not driven: the simulation
-//! comes within a tenth of them (`tests/capabilities.rs`). They are of a vehicle on the level, in
+//! comes within a tenth of them (`tests/capabilities.rs`), but for how hard a vehicle pulls away on a
+//! driven wheel whose tyre has burst: up to a quarter more than it does. They are of a vehicle on the level, in
 //! still air and under standard gravity.
 
 use euc_ecs::{Entity, World};
@@ -41,7 +42,8 @@ pub struct VehicleCapabilities {
     /// whose engine is dead, and for one that has none.
     pub max_speed_mps: f32,
     /// The hardest it pulls away, which is at a low speed: by its engine or by the grip of its
-    /// driven wheels.
+    /// driven wheels. With a burst tyre on one of those it is up to a quarter too high while the
+    /// assists are on.
     pub max_accel_mps2: f32,
     /// The hardest it brakes, from a speed at which the air does not count: by its brakes or by its
     /// grip.

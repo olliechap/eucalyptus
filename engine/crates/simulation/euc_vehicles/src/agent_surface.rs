@@ -195,6 +195,8 @@ fn install(world: &mut World, tick_hz: u32) -> Result<(), ToolError> {
     if !installed(world) {
         VehiclesPlugin.install(world).map_err(failed)?;
     }
+    // From the start, for a type that is new to a world changes the hash of the same state.
+    world.register_reflected::<HeldInput>("euc_vehicles::HeldInput");
     Ok(())
 }
 
@@ -1006,7 +1008,7 @@ impl AgentSurface for VehiclesSurface {
             ToolDesc::new(
                 "vehicles_capabilities",
                 "What a vehicle can do",
-                "Top speed, greatest acceleration, braking and cornering, and tightest circle of a vehicle, as damaged as it is and on the ground it stands on. Worked out from its description, within about a tenth of what it does.",
+                "Top speed, greatest acceleration, braking and cornering, and tightest circle of a vehicle, as damaged as it is and on the ground it stands on. Worked out from its description, within about a tenth of what it does; with a burst tyre on a driven wheel, `max_accel_mps2` is up to a quarter too high.",
                 Permission::WorldRead,
             )
             .example("For a driver's plan", json!({ "session": "s1", "entity": "0v1" }))
@@ -1063,7 +1065,7 @@ impl AgentSurface for VehiclesSurface {
             ToolDesc::new(
                 "vehicles_run_manoeuvre",
                 "Run a manoeuvre",
-                "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A metric is null where it never came about. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
+                "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A drive ends early once the vehicle lies on its side, has been off the ground for a second or is 3.7 km away; a metric is null where it never came about. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
                 Permission::SessionManage,
             )
             .output(json!({ "type": "object", "properties": { "manoeuvre": { "type": "string" }, "metrics": { "type": "object" }, "rolled_over": { "type": "boolean" }, "trajectory": { "type": "array" }, "difference": { "type": "object" }, "compared": { "type": "object" } }, "required": ["manoeuvre", "metrics", "rolled_over", "trajectory"] }))
@@ -1123,5 +1125,35 @@ impl AgentSurface for VehiclesSurface {
             }
         })?;
         Ok(value.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_asset_db::AssetId;
+
+    use super::*;
+
+    /// A chassis that a game has cooked a shape for keeps it, and its layer, whatever is tuned.
+    #[test]
+    fn a_loaded_collider_outlasts_a_patch() {
+        let mut desc = examples::car().unwrap();
+        desc.chassis.collider = Some(AssetId(7));
+        let shape = euc_physics::ShapeRef::Capsule {
+            radius: 0.7,
+            half_height: 1.4,
+        };
+        let mut collider = Collider::new(shape);
+        collider.user_tag = 123;
+        let old = VehicleModel::with_collider(desc, collider.clone()).unwrap();
+        let patch = json!({ "chassis": { "half_extents_m": [1.0, 0.5, 2.0], "mass_kg": 900.0 } });
+        let (new, inverse) = tuned(&old, &patch).unwrap();
+        assert_eq!(new.desc().chassis.mass_kg, 900.0);
+        assert_eq!(new.collider(), old.collider());
+        let (back, _) = tuned(&new, &inverse).unwrap();
+        assert_eq!((back.desc(), back.collider()), (old.desc(), old.collider()));
+        for other in [json!(null), json!("00000000000000000000000000000008")] {
+            assert!(tuned(&old, &json!({ "chassis": { "collider": other } })).is_err());
+        }
     }
 }

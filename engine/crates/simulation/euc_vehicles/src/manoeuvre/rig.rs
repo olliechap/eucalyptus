@@ -17,6 +17,12 @@ use euc_vehicles::{
 pub const DT: f32 = 1.0 / 60.0;
 pub const G: f32 = 9.81;
 const MODEL: AssetId = AssetId(1);
+/// From here on a vehicle lies on its side.
+const ON_ITS_SIDE_RAD: f32 = 1.0;
+/// A vehicle with no wheel on the ground for this long has left it.
+const OFF_THE_GROUND_S: f32 = 1.0;
+/// Physics' frame around the origin reaches 4,096 m.
+const FARTHEST_M: f32 = 3700.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ground {
@@ -52,6 +58,10 @@ pub struct Setup {
     pub noise: f32,
     /// Which noise.
     pub seed: u64,
+    /// How far to the right there is level ground at least.
+    pub right_m: f32,
+    /// Whether the drive ends where the driver can do no more ([`Rig::is_over`]).
+    pub gives_up: bool,
 }
 
 impl Setup {
@@ -63,6 +73,8 @@ impl Setup {
             pace: 1.0,
             noise: 0.0,
             seed: 1,
+            right_m: 250.0,
+            gives_up: false,
         }
     }
 }
@@ -97,6 +109,12 @@ pub struct Sample {
     pub travel_m: [f32; 4],
     pub load_n: [f32; 4],
     pub side_n: [f32; 4],
+}
+
+impl Sample {
+    pub fn on_its_side(&self) -> bool {
+        self.roll.abs() > ON_ITS_SIDE_RAD || self.pitch.abs() > ON_ITS_SIDE_RAD
+    }
 }
 
 /// The mean of several drives, tick by tick, of what the vehicle's body does.
@@ -192,6 +210,8 @@ pub struct Rig {
     setup: Setup,
     bot: Bot,
     rng: Rng,
+    off_the_ground: usize,
+    over: bool,
 }
 
 fn world_pos(x: f32, y: f32, z: f32) -> WorldPos {
@@ -245,12 +265,14 @@ impl Rig {
             setup,
             bot: Bot::default(),
             rng: Rng::stream(0x7665_6836, StreamId(setup.seed)),
+            off_the_ground: 0,
+            over: false,
         };
         if setup.ground == Ground::Seams && slope == 0.0 {
             rig.hills(length);
         } else if slope == 0.0 {
             for z in -(length / 100.0).ceil() as i32 - 1..=1 {
-                for x in -1..=2 {
+                for x in -1..=(setup.right_m / 100.0 - 0.5).ceil() as i32 {
                     rig.ground(100.0 * x as f32, 100.0 * z as f32, [100.0, 100.0], tilt);
                 }
             }
@@ -382,7 +404,23 @@ impl Rig {
         self.world.run_schedule();
         let sample = self.sample(&input.sanitised(), before);
         self.samples.push(sample);
+        self.off_the_ground = if sample.grounded == 0 {
+            self.off_the_ground + 1
+        } else {
+            0
+        };
+        // Not a number is too far as well.
+        let near = |m: f32| m.abs() < FARTHEST_M;
+        self.over |= sample.on_its_side()
+            || self.off_the_ground as f32 * DT > OFF_THE_GROUND_S
+            || !(near(sample.right_m) && near(sample.ahead_m) && near(sample.height_m));
         sample
+    }
+
+    /// True once the vehicle lay on its side, left the ground or came near physics' limit, if the
+    /// setup says that the driver gives up then.
+    pub fn is_over(&self) -> bool {
+        self.setup.gives_up && self.over
     }
 
     fn velocity(&self) -> Vec3 {
@@ -468,10 +506,19 @@ impl Rig {
             let at = *self.world.get::<WorldTransform>(self.vehicle).unwrap();
             let [x, y, z] = self.desc.chassis.com_offset;
             let com = at.position.offset(at.rotation.rotate(Vec3::new(x, y, z)));
-            let push = self.velocity().normalize_or_zero() * (0.2 * self.desc.chassis.mass_kg);
+            let velocity = self.velocity();
+            // One that has turned across its way is held by how fast it goes, whichever way it
+            // points: by its nose it would seem too slow, and be pushed ever faster.
+            let off = if self.now().sideslip.abs() > std::f32::consts::FRAC_PI_4 {
+                speed - velocity.length()
+            } else {
+                off
+            };
+            let push = velocity.normalize_or_zero() * (0.2 * self.desc.chassis.mass_kg);
             let world = self.world.resource_mut::<PhysicsWorld>().unwrap();
             if let Some(body) = world.body_of(self.vehicle) {
-                world.apply_impulse(body, push * off, com).unwrap();
+                // Refused where an extreme description puts the centre of mass out of the world.
+                let _ = world.apply_impulse(body, push * off, com);
             }
             return;
         }
@@ -483,6 +530,9 @@ impl Rig {
     /// `seconds` along a line at a speed.
     pub fn cruise(&mut self, line: Line, speed: f32, seconds: f32) {
         for _ in 0..(seconds / DT) as usize {
+            if self.is_over() {
+                return;
+            }
             let mut input = VehicleInput {
                 steer: self.follow(line),
                 ..VehicleInput::default()

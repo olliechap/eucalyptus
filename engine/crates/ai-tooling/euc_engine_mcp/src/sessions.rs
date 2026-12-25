@@ -1133,14 +1133,24 @@ impl AgentSurface for SessionSurface {
                     ));
                 };
                 // First, for it may be refused, as after a change of tick rate, and then changes
-                // nothing. A snapshot from before the session had physics leaves the bodies to
-                // the entities it brings back.
-                if let Some((snapshot, now)) = physics
-                    .as_ref()
-                    .zip(session.world.resource_mut::<euc_physics::PhysicsWorld>())
-                {
-                    now.restore(snapshot)
-                        .map_err(|err| ToolError::failed(err.to_string()))?;
+                // nothing. A snapshot from before the session had physics empties it: a body that
+                // stayed would be the next one's that has its entity.
+                if let Some(now) = session.world.resource_mut::<euc_physics::PhysicsWorld>() {
+                    let refused =
+                        |err: euc_physics::PhysicsError| ToolError::failed(err.to_string());
+                    if let Some(snapshot) = &physics {
+                        now.restore(snapshot).map_err(refused)?;
+                    } else {
+                        // The tools make no other kind; a netcode client's would not step alone.
+                        if now.step_mode() != euc_physics::StepMode::Full {
+                            return Err(ToolError::failed(
+                                "the snapshot is from before the session's physics, which \
+                                 something else steps",
+                            ));
+                        }
+                        *now =
+                            euc_physics::PhysicsWorld::new(now.desc().clone()).map_err(refused)?;
+                    }
                 }
                 session
                     .world

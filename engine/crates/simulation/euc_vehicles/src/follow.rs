@@ -13,6 +13,7 @@ use crate::model::vec3;
 use crate::net::{turn_of, turned_by};
 use crate::plugin::{KeptCollider, KeptWheels};
 use crate::ride::Ride;
+use crate::wheels::within;
 use crate::{Fidelity, KinematicPath, Vehicle, VehicleModels};
 
 /// A vehicle is taken over from no further off its path than this, and no further turned from it
@@ -172,7 +173,7 @@ impl Follow {
         };
         if self.taking_up {
             let most = TAKE_UP_MPS2 * dt;
-            self.speed_mps += (wanted - self.speed_mps).clamp(-most, most);
+            self.speed_mps += within(wanted - self.speed_mps, -most, most);
             self.taking_up = self.speed_mps != wanted;
         } else {
             self.speed_mps = wanted;
@@ -237,7 +238,7 @@ fn ease(stance: &Stance, at: &WorldTransform, settle: [f32; 3], dt: f32) -> (f32
     let reach = (0.5 * (rear - front)).max(0.1);
     let by = |settle: f32, reach: f32| {
         let most = EASE_MPS * dt / reach;
-        (settle * EASE_PER_S * dt).clamp(-most, most)
+        within(settle * EASE_PER_S * dt, -most, most)
     };
     let tilt = Vec3::new(-by(settle[1], reach), 0.0, by(settle[2], reach));
     (by(settle[0], 1.0), at.rotation.rotate(tilt))

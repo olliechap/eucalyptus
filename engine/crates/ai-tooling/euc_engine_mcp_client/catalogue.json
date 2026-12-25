@@ -16439,7 +16439,7 @@
           },
           "name": "vehicles_capabilities",
           "permission": "world.read",
-          "summary": "Top speed, greatest acceleration, braking and cornering, and tightest circle of a vehicle, as damaged as it is and on the ground it stands on. Worked out from its description, within about a tenth of what it does.",
+          "summary": "Top speed, greatest acceleration, braking and cornering, and tightest circle of a vehicle, as damaged as it is and on the ground it stands on. Worked out from its description, within about a tenth of what it does; with a burst tyre on a driven wheel, `max_accel_mps2` is up to a quarter too high.",
           "title": "What a vehicle can do",
           "version": 1
         },
@@ -16779,7 +16779,7 @@
             "type": "object"
           },
           "permission": "session.manage",
-          "summary": "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A metric is null where it never came about. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
+          "summary": "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A drive ends early once the vehicle lies on its side, has been off the ground for a second or is 3.7 km away; a metric is null where it never came about. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
           "title": "Run a manoeuvre",
           "version": 1
         },

@@ -1325,12 +1325,18 @@ Still open:
    `max_lateral_g` is at a speed at which the air does not count. `min_turn_radius_m` is `None` for a vehicle that cannot
    turn to both sides.
 6. **Tools** (`src/agent_surface.rs`, feature `tools`): the module spec's table. A manoeuvre (`src/manoeuvre`) drives with
-   the bot and the ground of the handling tests, which include the same file.
+   the bot and the ground of the handling tests, which include the same file. The drive ends once the vehicle lies on its
+   side, has been off the ground for a second or is 3.7 km away, and what it had not come to is null.
+7. **Extreme descriptions.** One that validates may still overflow. The step's limits (`within`, `src/wheels.rs`) take
+   bounds that are no numbers without a panic, and the step drops what is not finite, as before.
 
 A caller spreads its predictions over ticks: one of two seconds is some 25 Full steps' worth.
 
-**Tests.** `tests/planner.rs` (18, one of them the whole battery, ignored), `tests/capabilities.rs` (8),
-`tests/wheels_alloc.rs`, four in `src/manoeuvre`, and `euc_engine_mcp/tests/vehicles.rs` (12), which goes through sessions.
+**Tests.** `tests/planner.rs` (19, one of them the whole battery, ignored), `tests/capabilities.rs` (8),
+`tests/wheels_alloc.rs`, seven in `src/manoeuvre`, one in `src/agent_surface.rs`, and `euc_engine_mcp/tests/vehicles.rs`
+(14), which goes through sessions. Two of `src/manoeuvre` set each number of the car and the cart in turn to eight
+extremes, then step and predict, and drive with one of the eight. All 151 files of traces that the handling tests write are the same to the byte
+as before the package.
 
 The error of a path after 2 s against the Full simulation, for 280 cases: car and cart, on slabs, rolling ground, ice,
 strips of ice and road, and a loose slab, at 0, 10, 20 and 35 m/s, with 7 changes of input.
@@ -1367,7 +1373,8 @@ Times are from a shared cloud machine with 4 virtual processors.
   could only be changed by sending every axle.
 - **A session's snapshot now holds its physics** (`euc_engine_mcp/src/sessions.rs`). It held components alone, and no
   component gives a body its speed back, so any session with physics went on differently after `session_restore`. The
-  ruling asks that a restore while an input is held repeats to the last bit.
+  ruling asks that a restore while an input is held repeats to the last bit. A restore to before there was physics
+  empties it.
 
 Still open:
 - The time is over the hard limit, as an open miss for VER-20. A Reduced step takes 3.7 µs here, against its own row's 2.

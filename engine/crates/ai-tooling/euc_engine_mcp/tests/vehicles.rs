@@ -1,12 +1,19 @@
 //! The `vehicles_*` surface over this server's sessions (VEH-11).
 
+use std::sync::Arc;
+
+use euc_agent_surface::session::SessionAccess;
 use euc_agent_surface::{CallContext, Grants, Permission, Registry, ToolError};
-use euc_engine_mcp::{PhysicsSurface, SessionSurface, Sessions, VehiclesSurface};
-use euc_vehicles::{examples, VehicleDesc};
+use euc_ecs::{Entity, World};
+use euc_engine_mcp::{PhysicsSurface, SessionSurface, Sessions, SharedSessions, VehiclesSurface};
+use euc_vehicles::{examples, ExternalVehicle, VehicleDesc};
 use serde_json::{json, Value};
 
 fn registry() -> Registry {
-    let sessions = Sessions::sandbox();
+    registry_of(Sessions::sandbox())
+}
+
+fn registry_of(sessions: SharedSessions) -> Registry {
     let mut registry = Registry::new(Grants::all());
     registry.register(SessionSurface(sessions.clone())).unwrap();
     registry
@@ -30,11 +37,15 @@ impl Session {
         let mut registry = registry();
         call(&mut registry, "session_open", json!({})).unwrap();
         let mut session = Self(registry);
-        session.ok(
+        session.floor();
+        session
+    }
+
+    fn floor(&mut self) {
+        self.ok(
             "physics_spawn_test_body",
             json!({ "shape": "box", "size": [200.0, 0.5, 200.0], "at": [0.0, -0.5, 0.0], "kind": "static" }),
         );
-        session
     }
 
     fn try_call(&mut self, tool: &str, mut args: Value) -> Result<Value, ToolError> {
@@ -181,7 +192,8 @@ fn tools_that_only_read_leave_the_state_as_it_was() {
 fn a_restore_while_an_input_is_held_drives_the_same_again() {
     let mut s = Session::new();
     let car = s.spawn("car", [0.0, 0.6, 0.0], 10.0);
-    s.step(20);
+    let before_any = s.step(20);
+    let first = s.ok("session_snapshot", json!({}))["snapshot"].clone();
     let input = json!({ "throttle": 0.6, "steer": 0.3, "gear_request": "Up" });
     s.ok(
         "vehicles_set_input",
@@ -196,6 +208,32 @@ fn a_restore_while_an_input_is_held_drives_the_same_again() {
     s.ok("session_restore", json!({ "snapshot": snapshot }));
     let again: Vec<String> = (0..5).map(|_| s.step(10)).collect();
     assert_eq!(straight, again);
+    // Before any was held, too.
+    let back = s.ok("session_restore", json!({ "snapshot": first }));
+    assert_eq!(back["hash"], before_any.as_str());
+}
+
+/// Before there was physics there was no body, and what is spawned again gets one of its own.
+#[test]
+fn a_restore_to_before_physics_leaves_no_body_behind() {
+    let mut registry = registry();
+    call(&mut registry, "session_open", json!({})).unwrap();
+    let mut s = Session(registry);
+    let snapshot = s.ok("session_snapshot", json!({}))["snapshot"].clone();
+    let drive = |s: &mut Session| -> Vec<String> {
+        s.floor();
+        let car = s.spawn("car", [0.0, 0.6, 0.0], 10.0);
+        s.ok(
+            "vehicles_set_input",
+            json!({ "entity": car, "input": { "throttle": 0.6, "steer": 0.3 }, "ticks": 20 }),
+        );
+        let hashes = [1, 9, 50].map(|ticks| s.step(ticks)).to_vec();
+        assert!(s.speed(&car) > 5.0);
+        hashes
+    };
+    let first = drive(&mut s);
+    s.ok("session_restore", json!({ "snapshot": snapshot }));
+    assert_eq!(drive(&mut s), first);
 }
 
 #[test]
@@ -304,6 +342,46 @@ fn a_patch_tunes_every_vehicle_of_the_model_and_its_inverse_undoes_it() {
         json!({ "entity": a, "patch": { "damage": { "components": [] } } }),
     );
     assert_eq!(out["damage_reset"], true);
+}
+
+/// What a client's vehicle does is its server's and its driver's to say.
+#[test]
+fn a_vehicle_that_something_else_moves_takes_no_input() {
+    let sessions = Sessions::sandbox();
+    let mut registry = registry_of(sessions.clone());
+    call(&mut registry, "session_open", json!({})).unwrap();
+    let mut s = Session(registry);
+    s.floor();
+    let car = s.spawn("car", [0.0, 0.6, 0.0], 0.0);
+    s.step(1);
+    let access: Arc<dyn SessionAccess> = sessions;
+    for external in [ExternalVehicle::Followed, ExternalVehicle::Stepped] {
+        access
+            .with_session("s1", |session| {
+                let world = session.get_mut::<World>().unwrap();
+                let entity = Entity::from_agent_id(&car).unwrap();
+                world.insert(entity, external).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        for (tool, args) in [
+            (
+                "vehicles_set_input",
+                json!({ "entity": car, "input": { "throttle": 1.0 }, "ticks": 10 }),
+            ),
+            (
+                "vehicles_set_fidelity",
+                json!({ "entity": car, "fidelity": "kinematic" }),
+            ),
+        ] {
+            let refused = s.err(tool, args);
+            assert!(refused.contains("a client's"), "{refused}");
+        }
+        assert_eq!(
+            s.ok("vehicles_list", json!({}))["vehicles"][0]["held_ticks"],
+            0
+        );
+    }
 }
 
 /// Every example, taken apart and put back.

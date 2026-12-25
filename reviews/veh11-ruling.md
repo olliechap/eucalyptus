@@ -37,3 +37,23 @@ Decision Maker (delegated), 2026-12-25, on the plan and prototype on `63e37d5f3`
 7. Specs, budget note, tool table, `docs/agents.md`, catalogue and `progress.md` change together.
 8. The Decision Maker has reviewed the code.
 9. `cargo run -p xtask -- ci --affected --test-jobs 4`, after `git fetch origin main`, passes on the final merged tree with cargo-deny and cargo-vet.
+
+# Code review
+
+Decision Maker (delegated), 2026-12-25, on `97477dde4` against `63e37d5f3`. **Changes required:** the planner, the capabilities and the tune inverse are sound; three defects could be reached from the tools.
+
+1. **`vehicles_run_manoeuvre` panicked on a cart that tips**, and gave metrics such as 124 g short of that. A run ends once the vehicle lies on its side, leaves the ground or nears physics' limit; what never came about is null. The handling gate's numbers stay bit identical.
+2. **Valid descriptions could panic the step** through `f32::clamp` with NaN bounds: rear `cornering_stiffness` 1e25, `peak_mu` 1e-20, `aero.centre_of_pressure[1]` 1e25. Bounds in `validate` or clamps that survive NaN, and a test that sets each number of the car and the cart to extremes.
+3. **A restore to a snapshot from before physics kept the old bodies.** Empty the physics world then, and test it.
+4. **Tests missing:** `vehicles_set_input` on an `ExternalVehicle`, `vehicles_tune` on a loaded collider, `predict_path` with `MovingGround::carried`.
+5. **Documentation:** name the burst driven tyre where the capabilities say "within a tenth"; a `vehicles` row in `euc_engine_mcp`'s tool table.
+
+Confirmed by running: planner 18 of 18 with the 280 cases, capabilities 8 of 8, tools 12 of 12, 606 patches each undone exactly, restores exact from either tick of a Reduced pair and after a change to Kinematic.
+
+## Decisions
+- **A.** Both rows for `VehiclesSurface` in the protected `engine/ci/code-pins/allow.ron`: approved, on the owner's delegation.
+- **B.** The physics in a session's snapshot stays in this package: ruled change 10 cannot hold without it.
+- **C.** The differences from the plan are accepted.
+- **D.** VEH-20 is accepted as filed (P4, S). VEH-11 may be `done` with it open; do it before a game relies on networked cars on moving decks.
+- **E.** Acceleration with a burst rear tyre, 20.9 % too high, is accepted as a named miss.
+- **F.** `done` by delegated review once 1 to 5 are in with their tests and in the build spec; the Decision Maker has read that diff; the handling gate is bit identical and `check-server` and the layer check pass; the affected gate passes on the final merged tree with cargo-deny and cargo-vet; and the time over the hard limit stays listed as an open miss for VER-20.

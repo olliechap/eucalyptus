@@ -17,8 +17,9 @@ use rig::{Ground, Line, Rig, Sample, Setup, DT, G};
 
 /// The most points of a [`Run::trajectory`].
 pub(crate) const MOST_POINTS: usize = 200;
-/// From here on a vehicle lies on its side.
-const ON_ITS_SIDE_RAD: f32 = 1.0;
+/// A vehicle whose origin stands higher over the ground than this, or as far under it, is not
+/// driven.
+const HIGHEST_M: f32 = 100.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Manoeuvre {
@@ -142,6 +143,13 @@ impl Drivable {
         if rear.position[2] <= front.position[2] {
             return refuse("its first axle is not in front of its second (axles[].position[2])");
         }
+        let height = rig::ride_height(&desc);
+        if height.is_nan() || height.abs() > HIGHEST_M {
+            return refuse(&format!(
+                "on its springs it would stand {height} m over the ground (axles[0].position[1], \
+                 axles[0].wheel.suspension, chassis.mass_kg)"
+            ));
+        }
         let can = capabilities(&model, &DamageEffects::default(), 1.0);
         Ok(Self { desc, can })
     }
@@ -182,7 +190,11 @@ fn mean(samples: &[Sample], of: impl Fn(&Sample) -> f32) -> f32 {
     samples.iter().map(of).sum::<f32>() / samples.len().max(1) as f32
 }
 
+/// The greatest, and at least 0; not finite of no samples.
 fn most(samples: &[Sample], of: impl Fn(&Sample) -> f32) -> f32 {
+    if samples.is_empty() {
+        return f32::NAN;
+    }
     samples.iter().map(of).fold(0.0, f32::max)
 }
 
@@ -198,7 +210,9 @@ fn slope(points: &[(f32, f32)]) -> f32 {
 }
 
 /// Drives a manoeuvre. The same arguments give the same run. Every loop here ends
-/// after a fixed time: a run is at most 71 s of driving, and the step steer 17 of 6 s.
+/// after a fixed time: a run is at most 71 s of driving, and the step steer 17 of 6 s. It ends
+/// before that once the vehicle lies on its side, has left the ground or comes near the end of the
+/// world, and what would have come about later is not finite then.
 /// A vehicle without an engine is pushed to hold its speed.
 pub(crate) fn run(vehicle: &Drivable, course: &Course) -> Run {
     let (rig, metrics) = match course.manoeuvre {
@@ -212,9 +226,7 @@ pub(crate) fn run(vehicle: &Drivable, course: &Course) -> Run {
     let samples = &rig.samples;
     Run {
         metrics,
-        rolled_over: samples
-            .iter()
-            .any(|s| s.roll.abs() > ON_ITS_SIDE_RAD || s.pitch.abs() > ON_ITS_SIDE_RAD),
+        rolled_over: samples.iter().any(Sample::on_its_side),
         trajectory: samples
             .iter()
             .step_by(samples.len().div_ceil(MOST_POINTS).max(1))
@@ -234,6 +246,9 @@ pub(crate) fn run(vehicle: &Drivable, course: &Course) -> Run {
 fn rig(vehicle: &Drivable, course: &Course, speed: f32, length: f32) -> Rig {
     let setup = Setup {
         grip: course.grip,
+        // Round a circle, and some way off it.
+        right_m: (2.0 * course.radius_m + 50.0).max(250.0),
+        gives_up: true,
         ..Setup::new(TyreModelKind::default(), Ground::Slabs)
     };
     Rig::new(&vehicle.desc, setup, speed, length, 0.0)
@@ -245,13 +260,14 @@ fn launch(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
     const FOR_S: f32 = 30.0;
     let mut rig = rig(vehicle, course, 0.0, 3800.0);
     for _ in 0..ticks(1.0) {
-        rig.step(VehicleInput::default());
+        if !rig.is_over() {
+            rig.step(VehicleInput::default());
+        }
     }
     let from = rig.samples.len();
     let start = rig.now().ahead_m;
     for _ in 0..ticks(FOR_S) {
-        // Physics' frame around the origin reaches 4,096 m.
-        if rig.now().ahead_m > 3700.0 {
+        if rig.is_over() {
             break;
         }
         let input = VehicleInput {
@@ -289,6 +305,9 @@ fn brake(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
     let start = rig.now();
     let from = rig.samples.len();
     for _ in 0..ticks(40.0) {
+        if rig.is_over() {
+            break;
+        }
         let input = VehicleInput {
             brake: 1.0,
             ..VehicleInput::default()
@@ -298,7 +317,7 @@ fn brake(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
         }
     }
     let (end, after) = (rig.now(), &rig.samples[from..]);
-    let stopped = end.speed < 0.1;
+    let stopped = end.speed < 0.1 && !rig.is_over();
     let or_never = |value: f32| if stopped { value } else { f32::NAN };
     let way = (end.ahead_m - start.ahead_m).hypot(end.right_m - start.right_m);
     let took = after.len() as f32 * DT;
@@ -306,7 +325,10 @@ fn brake(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
         ("from_kmh", start.speed * 3.6),
         ("stopping_m", or_never(way)),
         ("stopping_s", or_never(took)),
-        ("mean_decel_g", (start.speed - end.speed) / took / G),
+        (
+            "mean_decel_g",
+            or_never((start.speed - end.speed) / took / G),
+        ),
         (
             "greatest_way_sideways_m",
             most(after, |s| (s.right_m - start.right_m).abs()),
@@ -335,7 +357,7 @@ fn skidpad(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
     rig.cruise(line, speed, 8.0);
     let from = rig.samples.len();
     let mut left_at = f32::NAN;
-    while rig.samples.len() < from + ticks(60.0) {
+    while rig.samples.len() < from + ticks(60.0) && !rig.is_over() {
         rig.cruise(line, speed, DT * 1.5);
         speed += 0.25 * DT;
         let now = rig.now();
@@ -374,7 +396,7 @@ fn circle(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
     rig.cruise(line, speed_at(wanted), 6.0);
     let from = rig.samples.len();
     // A steady rise, slow enough that the vehicle is settled throughout.
-    while wanted < 0.5 * grip {
+    while wanted < 0.5 * grip && !rig.is_over() {
         rig.cruise(line, speed_at(wanted), DT * 1.5);
         wanted += 0.02 * grip * DT;
     }
@@ -391,12 +413,24 @@ fn circle(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
             .filter(|(g, _)| (0.1 * grip..0.4 * grip).contains(g))
             .collect()
     };
-    let (understeer, roll) = (slope(&points(|s| s.road_angle)), slope(&points(|s| s.roll)));
+    let slope_of = |of: fn(&Sample) -> f32| {
+        if rig.is_over() {
+            f32::NAN
+        } else {
+            slope(&points(of))
+        }
+    };
+    let (understeer, roll) = (slope_of(|s| s.road_angle), slope_of(|s| s.roll));
+    let steer = if rig.is_over() {
+        f32::NAN
+    } else {
+        rig.now().steer
+    };
     let metrics = vec![
         ("radius_m", radius),
         ("understeer_deg_per_g", understeer),
         ("roll_deg_per_g", roll),
-        ("steer_at_the_end", rig.now().steer),
+        ("steer_at_the_end", steer),
     ];
     (rig, metrics)
 }
@@ -408,6 +442,9 @@ fn steered(vehicle: &Drivable, course: &Course, steer: f32) -> (Rig, usize) {
     rig.cruise(Line::Straight, speed, 2.0);
     let from = rig.samples.len();
     for _ in 0..ticks(4.0) {
+        if rig.is_over() {
+            break;
+        }
         let mut input = VehicleInput {
             steer,
             ..VehicleInput::default()
@@ -421,6 +458,10 @@ fn steered(vehicle: &Drivable, course: &Course, steer: f32) -> (Rig, usize) {
 fn step_steer(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
     let wanted = 0.4 * course.grip.min(1.0);
     let settled = |rig: &Rig| {
+        // One that tips is steered too much.
+        if rig.is_over() {
+            return (f32::INFINITY, f32::INFINITY);
+        }
         let end = &rig.samples[rig.samples.len() - 30..];
         (
             mean(end, |s| s.speed * s.yaw_rate) / G,
@@ -492,7 +533,7 @@ fn slalom(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
     };
     let last = first + (CONES - 1) as f32 * spacing;
     let mut rig = rig(vehicle, course, speed, last + 3.0 * speed);
-    while rig.now().ahead_m < last && rig.samples.len() < ticks(60.0) {
+    while rig.now().ahead_m < last && rig.samples.len() < ticks(60.0) && !rig.is_over() {
         rig.cruise(line, speed, DT * 1.5);
     }
     for _ in 0..ticks(3.0) {
@@ -530,8 +571,10 @@ fn slalom(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
 
 #[cfg(test)]
 mod tests {
+    use euc_reflect::{FromReflect, Reflect, Value};
+
     use super::*;
-    use crate::examples;
+    use crate::{examples, predict_vehicle};
 
     fn drive(manoeuvre: Manoeuvre, desc: VehicleDesc, grip: f32) -> (Course, Run) {
         let vehicle = Drivable::new(desc).unwrap();
@@ -595,6 +638,148 @@ mod tests {
         all_end_in_time(2.0);
     }
 
+    /// One that tips or turns round is let go, and does not end up at the end of the world.
+    #[test]
+    fn a_vehicle_that_cannot_hold_the_course_ends_its_run() {
+        let tall = |height: f32| {
+            let mut desc = examples::gravity_cart().unwrap();
+            desc.chassis.com_offset[1] = height;
+            desc
+        };
+        let steers_behind = || {
+            let mut desc = examples::gravity_cart().unwrap();
+            desc.axles[1].max_steer_rad = desc.axles[0].max_steer_rad;
+            desc
+        };
+        let kmh = |speed: f32| Some(speed / 3.6);
+        let mut tipped = 0;
+        for (desc, manoeuvre, speed, radius) in [
+            (tall(1.2), Manoeuvre::Circle, None, None),
+            (tall(1.5), Manoeuvre::Circle, None, Some(200.0)),
+            (tall(1.0), Manoeuvre::Slalom, None, None),
+            (tall(1.5), Manoeuvre::Slalom, kmh(5.0), None),
+            (tall(1.5), Manoeuvre::Slalom, kmh(200.0), None),
+            (tall(1.5), Manoeuvre::StepSteer, None, None),
+            (tall(1.5), Manoeuvre::Skidpad, None, None),
+            (steers_behind(), Manoeuvre::Circle, None, Some(200.0)),
+            (steers_behind(), Manoeuvre::Slalom, None, None),
+            (tall(5000.0), Manoeuvre::Slalom, None, None),
+            (tall(5000.0), Manoeuvre::Brake, None, None),
+        ] {
+            let vehicle = Drivable::new(desc).unwrap();
+            let course = Course::suited(manoeuvre, 1.0, speed, radius, &vehicle);
+            let run = run(&vehicle, &course);
+            println!("{course:?} {} {:?}", run.rolled_over, run.metrics);
+            tipped += usize::from(run.rolled_over);
+            let fastest = 1.5 * course.speed_mps.max(30.0) * 3.6;
+            for point in &run.trajectory {
+                assert!(point.speed_kmh.abs() < fastest, "{course:?}: {point:?}");
+            }
+            for (name, value) in &run.metrics {
+                let most = match *name {
+                    name if name.ends_with("_g") => 5.0,
+                    name if name.ends_with("_kmh") => fastest,
+                    _ => continue,
+                };
+                assert!(!value.is_finite() || value.abs() < most, "{name}: {value}");
+            }
+        }
+        assert!(tipped >= 5, "{tipped}");
+    }
+
+    /// Replaces the number at `pick`, counted in the order of the fields; true if there was one.
+    fn poke(value: &mut Value, pick: &mut usize, to: f32) -> bool {
+        match value {
+            Value::F32(v) => {
+                if *pick == 0 {
+                    *v = to;
+                    return true;
+                }
+                *pick -= 1;
+                false
+            }
+            Value::List(items) => items.iter_mut().any(|item| poke(item, pick, to)),
+            Value::Struct { fields, .. } => fields.iter_mut().any(|(_, v)| poke(v, pick, to)),
+            Value::Enum { payload, .. } => poke(payload, pick, to),
+            _ => false,
+        }
+    }
+
+    /// Whatever one number of a description is, one that validates can be stepped, its path be
+    /// predicted and a manoeuvre be driven with it (module invariant 6).
+    fn extremes(desc: &VehicleDesc) {
+        let mut ran = 0;
+        for index in 0.. {
+            let numbers = [
+                f32::MAX,
+                1e25,
+                1e9,
+                1e-20,
+                f32::MIN_POSITIVE,
+                0.0,
+                -1e9,
+                -1e25,
+            ];
+            for (nth, to) in numbers.into_iter().enumerate() {
+                let mut value = desc.to_value();
+                if !poke(&mut value, &mut { index }, to) {
+                    assert!(index > 80 && ran > 300, "{index} {ran}");
+                    return;
+                }
+                let changed = VehicleDesc::from_value(&value).unwrap();
+                let Ok(vehicle) = Drivable::new(changed) else {
+                    continue;
+                };
+                ran += 1;
+                let course = Course {
+                    manoeuvre: Manoeuvre::Slalom,
+                    grip: 1.0,
+                    speed_mps: 15.0,
+                    radius_m: 30.0,
+                };
+                let mut rig = rig(&vehicle, &course, course.speed_mps, 100.0);
+                let input = VehicleInput {
+                    throttle: 1.0,
+                    steer: 0.5,
+                    ..VehicleInput::default()
+                };
+                let mut path = Vec::new();
+                for ticks in [1, 9] {
+                    for _ in 0..ticks {
+                        rig.step(input);
+                    }
+                    predict_vehicle(&rig.world, rig.vehicle, &[input; 8], 2, &mut path);
+                    for at in &path {
+                        assert!(at.position.0.x.is_finite(), "{index} {to}");
+                    }
+                }
+                // A drive takes longer, so one number of each field is driven, by turns braked and
+                // steered.
+                if nth != index % numbers.len() {
+                    continue;
+                }
+                let mut course = Course {
+                    speed_mps: 4.0,
+                    ..course
+                };
+                if index / numbers.len() % 2 == 0 {
+                    course.manoeuvre = Manoeuvre::Brake;
+                }
+                run(&vehicle, &course);
+            }
+        }
+    }
+
+    #[test]
+    fn a_car_of_extreme_numbers_can_be_driven() {
+        extremes(&examples::car().unwrap());
+    }
+
+    #[test]
+    fn a_cart_of_extreme_numbers_can_be_driven() {
+        extremes(&examples::gravity_cart().unwrap());
+    }
+
     #[test]
     fn what_the_driver_cannot_drive_is_refused() {
         let car = || examples::car().unwrap();
@@ -619,6 +804,9 @@ mod tests {
             refused.contains("in front") || refused.contains("invalid"),
             "{refused}"
         );
+        let mut desc = car();
+        desc.axles[0].position[1] = -5000.0;
+        assert!(why(desc).contains("over the ground"));
         let mut desc = car();
         desc.chassis.mass_kg = f32::NAN;
         assert!(why(desc).contains("mass_kg"));
