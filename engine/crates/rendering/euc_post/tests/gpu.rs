@@ -1318,7 +1318,9 @@ enum Scene {
     /// Bright wires 0.3 to 0.8 output pixels wide, upright, flat and slanted, and a checker of
     /// 1.5 pixel squares, on a dark wall. The camera stays still.
     ThinWires,
-    /// The same, with the camera panning a quarter of an output pixel each frame.
+    /// The same lines painted on the wall: next to no depth between them and it.
+    PaintedLines,
+    /// [`Scene::ThinWires`], with the camera panning a quarter of an output pixel each frame.
     Pan,
     /// A wire half an output pixel wide and a box about six wide, both moving one output pixel a
     /// frame over the wall, with the camera still: what a lock left behind would trail.
@@ -1339,23 +1341,27 @@ impl Scene {
             ];
         }
         // One output pixel is about 0.068 wide at depth 8.
+        let painted = self == Scene::PaintedLines;
+        // The wall's face is at depth 10.
+        let z_at = if painted { -10.0 } else { -8.0 };
+        let thick = |depth: f32| if painted { 0.002 } else { depth };
         let z = Vec3::new(0.0, 0.0, 1.0);
         for (i, width) in [0.02, 0.035, 0.055].into_iter().enumerate() {
             let i = i as f32;
-            let size = Vec3::new(width, 8.0, width);
-            rig.add_box(Vec3::new(-3.0 + i * 0.6, 0.0, -8.0), size, 0.9);
-            let size = Vec3::new(3.0, width, width);
-            rig.add_box(Vec3::new(1.5, -0.6 - i * 0.6, -8.0), size, 0.9);
+            let size = Vec3::new(width, 8.0, thick(width));
+            rig.add_box(Vec3::new(-3.0 + i * 0.6, 0.0, z_at), size, 0.9);
+            let size = Vec3::new(3.0, width, thick(width));
+            rig.add_box(Vec3::new(1.5, -0.6 - i * 0.6, z_at), size, 0.9);
             let slant = Quat::from_axis_angle(z, 0.35 + i * 0.3);
-            let size = Vec3::new(width, 2.5, width);
-            rig.add_rotated_box(Vec3::new(0.6 + i * 0.7, 2.0, -8.0), size, 0.9, slant);
+            let size = Vec3::new(width, 2.5, thick(width));
+            rig.add_rotated_box(Vec3::new(0.6 + i * 0.7, 2.0, z_at), size, 0.9, slant);
         }
         let cell = 0.1;
         for y in 0..12 {
             for x in 0..12 {
                 if (x + y) % 2 == 0 {
-                    let centre = Vec3::new(0.3 + x as f32 * cell, 0.1 + y as f32 * cell, -8.0);
-                    rig.add_box(centre, Vec3::new(cell, cell, 0.05), 0.7);
+                    let centre = Vec3::new(0.3 + x as f32 * cell, 0.1 + y as f32 * cell, z_at);
+                    rig.add_box(centre, Vec3::new(cell, cell, thick(0.05)), 0.7);
                 }
             }
         }
@@ -1366,7 +1372,7 @@ impl Scene {
     fn pose(self, rig: &mut Rig, movers: &[InstanceId], size: u32, frame: u32) -> View {
         let x = match self {
             Scene::Pan => f64::from(frame) * 0.017,
-            Scene::ThinWires | Scene::MovingWire => 0.0,
+            Scene::ThinWires | Scene::PaintedLines | Scene::MovingWire => 0.0,
         };
         if let [wire, cube] = *movers {
             let step = -2.0 + f64::from(frame) * 0.068;
@@ -2082,7 +2088,7 @@ fn upscalers_compared_on_the_quality_scenes() {
     for (scene, scale, c) in &rows {
         let (fsr, bilinear) = (c.fsr, c.bilinear);
         match scene {
-            Scene::ThinWires | Scene::Pan => {
+            Scene::ThinWires | Scene::PaintedLines | Scene::Pan => {
                 let bound = match (scene, *scale == 0.67) {
                     (Scene::ThinWires, true) => FSR_67_WIRES_FLIP,
                     (Scene::ThinWires, false) => FSR_50_WIRES_FLIP,
@@ -2213,6 +2219,20 @@ fn native_taa_keeps_thin_wires_stable() {
     assert!(scores.flip <= NATIVE_WIRES_FLIP, "{scores:?}");
     assert!(scores.temporal <= NATIVE_WIRES_TEMPORAL, "{scores:?}");
     assert!(spread <= NATIVE_WIRES_SPREAD, "{spread}");
+}
+
+/// POST-38: lines painted on a wall keep the thin-feature lock, though no depth tells them from it.
+#[test]
+fn taa_keeps_thin_painted_lines() {
+    // Measured on lavapipe: 0.0137 at full scale and 0.0174 at half; 0.0270 and 0.0339 where only
+    // depth marks a thin feature.
+    for (scale, frames, bound) in [(1.0, 30 + SCORED, 0.018), (0.5, 64, 0.023)] {
+        let Some((taa, plain)) = upscale_scores(Scene::PaintedLines, scale, frames) else {
+            return;
+        };
+        assert!(taa.flip <= bound, "{scale}: {taa:?}");
+        assert!(taa.flip < plain.flip, "{scale}: {taa:?} {plain:?}");
+    }
 }
 
 #[test]

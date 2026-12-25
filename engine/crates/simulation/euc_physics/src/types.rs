@@ -228,6 +228,18 @@ pub enum ShapeRef {
 }
 
 impl ShapeRef {
+    /// Whether it is a triangle mesh or a height field, cooked or not.
+    pub(crate) fn is_surface(&self) -> bool {
+        use euc_physics_format::ShapeKind;
+        match self {
+            Self::TriMesh { .. } | Self::HeightField { .. } => true,
+            Self::Cooked(cooked) => {
+                matches!(cooked.kind(), ShapeKind::TriMesh | ShapeKind::HeightField)
+            }
+            _ => false,
+        }
+    }
+
     pub fn sphere(radius: f32) -> Self {
         Self::Sphere { radius }
     }

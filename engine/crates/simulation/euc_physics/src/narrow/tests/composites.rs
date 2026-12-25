@@ -35,7 +35,7 @@ pub(super) fn touch(
     at_b: &Placement,
     prediction: f32,
 ) -> Vec<Patch> {
-    contacts(a, at_a, b, at_b, prediction, &mut Scratch::new()).to_vec()
+    contacts(a, at_a, b, at_b, prediction, &[], &mut Scratch::new()).to_vec()
 }
 
 pub(super) fn least_gap(patches: &[Patch]) -> f32 {

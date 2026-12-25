@@ -20,13 +20,13 @@ use super::analytic::Closest;
 use super::compound::Compound;
 use super::epa::Polytope;
 use super::facing::{Facet, Stance};
-use super::manifold::{self, Candidate, Facing};
+use super::manifold::{self, Candidate, Facing, Last};
 use super::sat::push_along;
 use super::shape::{Convex, Core, Solid};
 use super::surface::{Field, Mesh, Surface};
 use super::tree::Bounds;
-use super::vec::{Frame, V};
-use super::{closest, contact, held, meet, parting, Contact, ContactPoint, Placement, Scratch};
+use super::vec::{v, Frame, V};
+use super::{closest, held, meet, parting, touch, Contact, ContactPoint, Placement, Scratch};
 
 /// Any shape a collider has.
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +76,8 @@ impl Patch {
 
 /// Normals nearer than this, as unit vectors apart, are one; and so are planes, in metres.
 const SAME_WAY: f64 = 1e-4;
+/// A direction no grid of triangles is lined up with, so few points are as far along it as each other.
+const ASKEW: V = v(0.754_877_666, 1.0, 0.569_840_291);
 /// Pieces of a compound nearer than this, in metres, meet.
 const TOUCH: f64 = 1e-3;
 /// How far out of a contact a compound is searched for more of itself.
@@ -100,6 +102,19 @@ struct Found {
     kept: bool,
     /// The first contact of the patch it is in.
     leader: u32,
+    /// For the first of a patch, the first of the next one whose normal may be the same, or [`NONE`].
+    next_leader: u32,
+}
+
+/// No contact.
+const NONE: u32 = u32::MAX;
+
+/// The kept contacts of one normal, a run of [`Memory::by_way`] from the least gap to the greatest.
+#[derive(Clone, Copy, Debug)]
+struct Way {
+    normal: V,
+    first: u32,
+    count: u32,
 }
 
 /// What a composite contact works in, kept so a warm one allocates nothing.
@@ -108,10 +123,22 @@ pub(crate) struct Memory {
     near: [Vec<u32>; 3],
     found: Vec<Found>,
     order: Vec<u32>,
+    /// What [`Pass::is_cleared`] looks through: the contacts kept when it was last sorted, by normal, and
+    /// those kept since.
+    by_way: Vec<u32>,
+    kept_ways: Vec<Way>,
+    late: Vec<u32>,
+    /// The first and last leader of each stretch of normals that lie close together.
+    stretches: Vec<[u32; 2]>,
+    /// The points of the kept contacts by how far along [`ASKEW`] they are, each with its contact and its
+    /// place in the pool. Empty until two patches have one normal.
+    places: Vec<(f64, u32, u32)>,
     /// Ways out of a piece: how far each has to push, its place in the order they were tried, and it.
     ways: Vec<(f64, u32, V)>,
     corners: Vec<V>,
     pool: Vec<Candidate>,
+    /// The least push of a triangle that had no point to push at.
+    passing: Option<([u32; 2], Closest)>,
     spare: Vec<Candidate>,
     patches: Vec<Patch>,
 }
@@ -119,6 +146,10 @@ pub(crate) struct Memory {
 /// Where `a` and `b` touch, with the points no more than `prediction` metres apart: a patch for each way
 /// they push each other, in the order of the parts that first touch. Two convex shapes give [`contact`]'s
 /// answer.
+///
+/// `last` is what this gave for the pair last tick, or nothing. Parts that then touched are first tried
+/// parted the same way, and points that then held the pair keep their place unless others hold it better by
+/// more than a little, so a body that rests or rocks is held by the same points.
 ///
 /// When both are surfaces, A's triangles are the solid and B's are two-sided sheets. B is then judged by
 /// the middle of its box, as nothing says where a sheet is, so a mesh that goes round something of A's, a
@@ -129,10 +160,29 @@ pub(crate) fn contacts<'m>(
     b: &Shape<'_>,
     at_b: &Placement,
     prediction: f32,
+    last: &[Patch],
     scratch: &'m mut Scratch,
 ) -> &'m [Patch] {
+    scratch.last.clear();
+    if let Some(turn) = Frame::rotation(at_a.rotation).filter(|_| !last.is_empty()) {
+        let turn = Frame {
+            cols: turn,
+            at: V::ZERO,
+        };
+        for patch in last {
+            let Some(normal) = turn.inv_dir(V::of(patch.normal)).unit() else {
+                continue;
+            };
+            for p in patch.points() {
+                scratch
+                    .last
+                    .push(p.parts, p.point.feature, normal, V::of(p.point.on_a));
+            }
+        }
+        scratch.last.sort();
+    }
     if let (Shape::Convex(a), Shape::Convex(b)) = (a, b) {
-        let whole = contact(a, at_a, b, at_b, prediction, scratch);
+        let whole = touch(a, at_a, b, at_b, prediction, scratch);
         let patches = &mut scratch.composite.patches;
         patches.clear();
         patches.extend(whole.map(|c| Patch::of(&c)));
@@ -164,6 +214,7 @@ pub(crate) fn contacts<'m>(
         polytope: &mut scratch.polytope,
         facing: &mut scratch.facing,
         points: &mut scratch.points,
+        last: &scratch.last,
         memory: &mut scratch.composite,
     };
     pass.find();
@@ -268,6 +319,7 @@ struct Pass<'a, 'm> {
     polytope: &'m mut Polytope,
     facing: &'m mut [Facing; 2],
     points: &'m mut Vec<Candidate>,
+    last: &'m Last,
     memory: &'m mut Memory,
 }
 
@@ -278,6 +330,7 @@ impl Pass<'_, '_> {
         let [frame_a, frame_b] = self.frames;
         self.memory.found.clear();
         self.memory.pool.clear();
+        self.memory.passing = None;
         let whole_b = b.bounds(&frame_b);
         if !(whole_b.low.is_finite() && whole_b.high.is_finite()) {
             return;
@@ -298,6 +351,14 @@ impl Pass<'_, '_> {
             }
         }
         self.memory.near = [outer, inner, spare];
+        // What overlaps a surface and has its middle in front of it is always pushed.
+        if let Some((parts, least)) = self.memory.passing.take()
+            && self.memory.found.iter().all(|f| f.gap >= 0.0)
+        {
+            let part = a.solid(parts[0], &frame_a);
+            let other = b.solid(parts[1], &frame_b);
+            self.take(parts, &part, &other, least, true);
+        }
     }
 
     fn pair(&mut self, parts: [u32; 2], a: &Solid<'_>, b: &Solid<'_>) {
@@ -307,13 +368,28 @@ impl Pass<'_, '_> {
             let surface = self.shapes[s].surface()?;
             Some((s, Facet::new(surface, parts[s], self.frames[s])?))
         });
-        let Some(found) = closest(a, b, within, self.polytope) else {
+        // The middle of a sheet's own triangle says nothing about where the sheet is. That of its box is
+        // inside the post when the sheet is a ring round one, and then no overlap of the two is found.
+        let middle = side.map(|s| match self.shapes[1 - s].surface() {
+            Some(surface) => self.frames[1 - s].point(surface.bounds().centre()),
+            None => [a, b][1 - s].centre(),
+        });
+        if let (Some((_, facet)), Some(middle)) = (&facet, middle)
+            && facet.surface.is_backed(facet.index)
+            && facet.in_front(middle) < 0.0
+        {
+            return;
+        }
+        self.polytope.last = self.last.normal(parts);
+        let found = closest(a, b, within, self.polytope);
+        self.polytope.last = None;
+        let Some(found) = found else {
             return;
         };
         if found.gap > within {
             return;
         }
-        let Some((s, facet)) = facet else {
+        let (Some((s, facet)), Some(middle)) = (facet, middle) else {
             self.take(parts, a, b, found, false);
             return;
         };
@@ -324,27 +400,33 @@ impl Pass<'_, '_> {
             self.take(parts, a, b, found, false);
             return;
         }
-        // The middle of a sheet's own triangle says nothing about where the sheet is. That of its box is
-        // inside the post when the sheet is a ring round one, and then no overlap of the two is found.
-        let middle = match self.shapes[1 - s].surface() {
-            Some(surface) => self.frames[1 - s].point(surface.bounds().centre()),
-            None => [a, b][1 - s].centre(),
-        };
-        if stance == Stance::Proud {
-            if facet.is_ahead(middle, outward(found.normal)) {
-                self.take(parts, a, b, found, false);
-            }
+        if stance == Stance::Proud
+            && facet.is_ahead(middle, outward(found.normal))
+            && self.take(parts, a, b, found, false)
+        {
             return;
         }
+        // Deep in, the least push may go past the other shape's middle: then it is the least of those
+        // that do not, which there always is while the middle is in front of the triangle.
         if found.gap <= 0.0 {
             let Some(least) = facet.least_push([a, b][1 - s], middle) else {
                 return;
             };
-            let least = Closest {
+            let mut least = Closest {
                 normal: outward(least.normal),
                 ..least
             };
-            self.take(parts, a, b, least, true);
+            if !self.take(parts, a, b, least, true)
+                && self.memory.passing.is_none_or(|p| p.1.gap < least.gap)
+            {
+                // Pushed that way they pass beside each other and never touch as they part.
+                let middle = match found.pair {
+                    Some([on_a, on_b]) => (on_a + on_b) * 0.5,
+                    None => [a, b][s].centre(),
+                };
+                least.pair = Some(held(middle, least.normal, least.gap));
+                self.memory.passing = Some((parts, least));
+            }
             return;
         }
         if facet.in_front(middle) < 0.0 {
@@ -410,15 +492,17 @@ impl Pass<'_, '_> {
         // How far the whole of the other shape would have to go to be clear along the normal.
         let push = if turned { -push_along(a, b, n) } else { depth };
         let first = self.memory.pool.len() as u32;
-        self.memory
-            .pool
-            .extend(self.points.iter().map(|p| Candidate {
-                on_a: p.on_a + n * a.radius,
+        self.memory.pool.extend(self.points.iter().map(|p| {
+            let on_a = p.on_a + n * a.radius;
+            Candidate {
+                on_a,
                 on_b: p.on_b - n * b.radius,
                 gap: p.gap - radii,
                 parts,
                 feature: p.feature,
-            }));
+                held: self.last.is_held(parts, p.feature, on_a),
+            }
+        }));
         self.memory.found.push(Found {
             parts,
             normal: n,
@@ -429,6 +513,7 @@ impl Pass<'_, '_> {
             turned,
             kept: !turned,
             leader: 0,
+            next_leader: NONE,
         });
         true
     }
@@ -545,18 +630,29 @@ impl Pass<'_, '_> {
             let gap = |i: &u32| found[*i as usize].gap;
             gap(j).total_cmp(&gap(i)).then(i.cmp(j))
         });
+        if order.is_empty() {
+            self.memory.order = order;
+            return;
+        }
         if self.shapes.iter().any(|s| s.surface().is_some()) {
+            self.sort_kept();
             for i in &order {
-                self.memory.found[*i as usize].kept = !self.is_cleared(*i as usize, true);
+                if !self.is_cleared(*i as usize, true) {
+                    self.keep(*i);
+                }
             }
         } else {
             // The farthest any pair of parts must be pushed, which bounds how far a way out may go.
             let found = self.memory.found.iter();
             let deepest = found.fold(0.0, |d: f64, f| d.max(-f.gap));
             order.retain(|i| !self.take_another_way(*i as usize, 2.0 * deepest + TOUCH));
+            self.sort_kept();
             for i in &order {
-                self.memory.found[*i as usize].kept = !self.is_cleared(*i as usize, false);
+                if !self.is_cleared(*i as usize, false) {
+                    self.keep(*i);
+                }
             }
+            self.sort_kept();
             for i in 0..self.memory.found.len() {
                 if self.memory.found[i].turned && self.is_cleared(i, true) {
                     self.memory.found[i].kept = false;
@@ -566,15 +662,73 @@ impl Pass<'_, '_> {
         self.memory.order = order;
     }
 
+    /// Keeps contact `i` after all.
+    fn keep(&mut self, i: u32) {
+        self.memory.found[i as usize].kept = true;
+        self.memory.late.push(i);
+    }
+
+    /// Sorts the kept contacts by their normals, for [`Self::is_cleared`].
+    fn sort_kept(&mut self) {
+        let Memory {
+            found,
+            by_way,
+            kept_ways,
+            late,
+            ..
+        } = &mut *self.memory;
+        late.clear();
+        by_way.clear();
+        by_way.extend((0..found.len() as u32).filter(|i| found[*i as usize].kept));
+        let key = |i: &u32| {
+            let n = found[*i as usize].normal;
+            [n.x, n.y, n.z].map(f64::to_bits)
+        };
+        by_way.sort_unstable_by(|i, j| {
+            let gap = |i: &u32| found[*i as usize].gap;
+            key(i)
+                .cmp(&key(j))
+                .then(gap(i).total_cmp(&gap(j)))
+                .then(i.cmp(j))
+        });
+        kept_ways.clear();
+        let mut first = 0;
+        for run in by_way.chunk_by(|i, j| key(i) == key(j)) {
+            kept_ways.push(Way {
+                normal: found[run[0] as usize].normal,
+                first,
+                count: run.len() as u32,
+            });
+            first += run.len() as u32;
+        }
+    }
+
     /// Whether another contact's push also clears the parts of contact `i`; `farther` asks for one that
-    /// is less of a push and another way.
+    /// is less of a push and another way. Contacts with one normal differ only in how far they push, so
+    /// each normal is looked along once.
     fn is_cleared(&self, i: usize, farther: bool) -> bool {
         let f = self.memory.found[i];
         let [a, b] = [0, 1].map(|s| self.shapes[s].solid(f.parts[s], &self.frames[s]));
-        self.memory.found.iter().any(|c| {
-            c.kept
-                && (!farther || c.gap > f.gap + 1e-6 && (c.normal - f.normal).len() > SAME_WAY)
-                && push_along(&a, &b, c.normal) + a.radius + b.radius <= FLUSH - c.gap
+        let above = if farther {
+            f.gap + 1e-6
+        } else {
+            f64::NEG_INFINITY
+        };
+        let is_other = |n: V| !farther || (n - f.normal).len() > SAME_WAY;
+        // The greatest gap whose push still clears these parts.
+        let most = |n: V| FLUSH - (push_along(&a, &b, n) + a.radius + b.radius);
+        let gap = |i: &u32| self.memory.found[*i as usize].gap;
+        self.memory.kept_ways.iter().any(|w| {
+            let run = &self.memory.by_way[w.first as usize..(w.first + w.count) as usize];
+            // From the least gap that is far enough; one dropped since they were sorted clears nothing.
+            let mut enough = run[run.partition_point(|i| gap(i) <= above)..].iter();
+            is_other(w.normal)
+                && enough
+                    .find(|i| self.is_kept(**i))
+                    .is_some_and(|i| gap(i) <= most(w.normal))
+        }) || self.memory.late.iter().any(|i| {
+            let n = self.memory.found[*i as usize].normal;
+            gap(i) > above && is_other(n) && gap(i) <= most(n)
         })
     }
 
@@ -660,48 +814,102 @@ impl Pass<'_, '_> {
         })
     }
 
+    fn is_kept(&self, i: u32) -> bool {
+        self.memory.found[i as usize].kept
+    }
+
+    /// Puts contact `i` in the patch of an earlier one that lies on one flat with it, or makes it the
+    /// first of its own, and drops the points it shares with other patches. Whether any point is left.
+    /// Its `leader` is its stretch of normals until then.
+    fn join_patch(&mut self, i: u32) -> bool {
+        let mut f = self.memory.found[i as usize];
+        let stretch = f.leader as usize;
+        let is_same_way = |g: &Found| g.count > 0 && (g.normal - f.normal).len() <= SAME_WAY;
+        let found = &self.memory.found;
+        let list = |first: u32, next: fn(&Found) -> u32| {
+            let some = |k: u32| (k != NONE).then_some(k);
+            std::iter::successors(some(first), move |k| some(next(&found[*k as usize])))
+        };
+        let leaders = || list(self.memory.stretches[stretch][0], |g| g.next_leader);
+        let mut firsts = leaders().map(|k| (k, &found[k as usize]));
+        let joined = firsts.find(|(_, g)| is_same_way(g) && self.is_level(&f, g));
+        f.leader = joined.map_or(i, |(k, _)| k);
+        if leaders().any(|k| k != f.leader) {
+            self.drop_shared(i, &mut f);
+        }
+        self.memory.found[i as usize] = f;
+        if f.leader == i {
+            let [first, last] = &mut self.memory.stretches[stretch];
+            match *last {
+                NONE => *first = i,
+                k => self.memory.found[k as usize].next_leader = i,
+            }
+            *last = i;
+        }
+        f.count > 0
+    }
+
+    /// Drops the points of `f`, contact `i`, that an earlier contact of another patch with its normal
+    /// has too: an edge or corner that several triangles share is the first one's.
+    fn drop_shared(&mut self, i: u32, f: &mut Found) {
+        let Memory {
+            found,
+            pool,
+            places,
+            ..
+        } = &mut *self.memory;
+        if places.is_empty() {
+            for (k, g) in (0..).zip(found.iter()).filter(|(_, g)| g.kept) {
+                let points = g.first..g.first + g.count;
+                places.extend(points.map(|j| (pool[j as usize].on_a.dot(ASKEW), k, j)));
+            }
+            places.sort_unstable_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
+        }
+        let end = f.first + f.count;
+        let mut kept = f.first;
+        for j in f.first..end {
+            let p = pool[j as usize];
+            let along = p.on_a.dot(ASKEW);
+            let reach = ASKEW.len() * manifold::SAME_POINT;
+            let from = places.partition_point(|q| q.0 < along - reach);
+            let near = places[from..].iter().take_while(|q| q.0 <= along + reach);
+            let is_shared = near.filter(|q| q.1 < i).any(|(_, k, at)| {
+                let g = &found[*k as usize];
+                g.leader != f.leader
+                    && (g.normal - f.normal).len() <= SAME_WAY
+                    && manifold::same_point(&p, &pool[*at as usize])
+            });
+            if !is_shared {
+                pool.swap(kept as usize, j as usize);
+                kept += 1;
+            }
+        }
+        f.count = kept - f.first;
+    }
+
     /// Puts the contacts that lie on one flat together, drops points found twice, and writes the patches.
     fn gather_patches(&mut self, turn_a: &Frame) {
         let mut order = std::mem::take(&mut self.memory.order);
         order.clear();
-        for i in 0..self.memory.found.len() {
-            let mut f = self.memory.found[i];
-            if !f.kept {
-                continue;
+        order.extend((0..self.memory.found.len() as u32).filter(|i| self.is_kept(*i)));
+        // Normals as near as one way are in one stretch of them sorted by `x`.
+        let x = |i: &u32| self.memory.found[*i as usize].normal.x;
+        order.sort_unstable_by(|i, j| x(i).total_cmp(&x(j)).then(i.cmp(j)));
+        self.memory.stretches.clear();
+        self.memory.places.clear();
+        let mut before = f64::NEG_INFINITY;
+        for i in &order {
+            let f = &mut self.memory.found[*i as usize];
+            if f.normal.x - before > SAME_WAY {
+                self.memory.stretches.push([NONE; 2]);
             }
-            let earlier = &self.memory.found[..i];
-            let same_way = |g: &Found| g.count > 0 && (g.normal - f.normal).len() <= SAME_WAY;
-            f.leader = earlier
-                .iter()
-                .enumerate()
-                .find(|(k, g)| {
-                    g.kept && g.leader == *k as u32 && same_way(g) && self.is_level(&f, g)
-                })
-                .map_or(i as u32, |(k, _)| k as u32);
-            // An edge or corner that several triangles share is the first one's.
-            for g in earlier.iter().filter(|g| g.kept && same_way(g)) {
-                if g.leader == f.leader {
-                    continue;
-                }
-                let theirs = g.first as usize..(g.first + g.count) as usize;
-                let mut j = f.first as usize;
-                while j < (f.first + f.count) as usize {
-                    let pool = &mut self.memory.pool;
-                    let p = pool[j];
-                    if pool[theirs.clone()]
-                        .iter()
-                        .any(|q| manifold::same_point(&p, q))
-                    {
-                        f.count -= 1;
-                        pool.swap(j, (f.first + f.count) as usize);
-                    } else {
-                        j += 1;
-                    }
-                }
-            }
-            self.memory.found[i] = f;
-            if f.count > 0 {
-                order.push(i as u32);
+            before = f.normal.x;
+            f.leader = self.memory.stretches.len() as u32 - 1;
+        }
+        order.clear();
+        for i in 0..self.memory.found.len() as u32 {
+            if self.is_kept(i) && self.join_patch(i) {
+                order.push(i);
             }
         }
         let found = &self.memory.found;

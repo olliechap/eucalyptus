@@ -2771,3 +2771,41 @@ matching rows out of its Settings screen, since they no longer do anything.
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); POST-35, KERN-29.
 
 **Built (review).** As scoped.
+
+### POST-38 No trail of dots behind a moving shadow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | POST-14 | review |
+
+**Goal.** Filed from engine feedback by a game built on the engine: under a low sun a walking
+character's shadow has dots along its edges with TAAU, at any render scale, and none with `nearest`.
+
+**Scope.** What sets the thin-feature lock in `fs_taa`. No new setting and no new history.
+
+**Tests.** `euc_client`'s `tests/moving_shadows.rs` (`a_moving_shadow_leaves_no_trail_of_dots`: 462, 369,
+692 and 674 before, against bounds of 210 at full scale and 430 at 0.67); `taa_keeps_thin_painted_lines`
+(FLIP 0.0137 and 0.0174, against 0.0270 and 0.0339 if only depth marked a thin feature). Every wire,
+pan and memory test keeps its bound.
+
+**Done when.** `cargo test -p euc_post`; `cargo test -p euc_client --features world --test moving_shadows`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The trade: a thin feature that only light makes, such as a glint on a groove or a thin still
+shadow, no longer keeps a lock, and nor does a thin translucent line, which the G-buffer does not hold.
+They are anti-aliased as with `r.post.taa_lock_native` off. The sky, which the G-buffer does not hold
+either, locks as before.
+What the fix does not reach: a moving object's own thin parts can still set a lock, and the test leaves
+out the pixels of the feet; ground whose base colour varies by over 10% from pixel to pixel can still
+lock under a moving shadow, and the test's ground is plain. With no lock at all the test scores 158 and
+160 at full scale, the same as now, so what is left there is not the lock's.
+Cost: where a pixel is a ridge in the lit colour, 15 more texel reads. Two G-buffer targets live until
+TAA runs, and `post_gpu_memory_at_4k` keeps its bound.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAAU details); POST-14.
+
+**Built (review).** As scoped. The cause was checked by turning the lock off
+(`r.post.taa_lock_native`), which cleared the trails. Ruling: `reviews/engine-feedback-4-ruling.md`.
+
+Still open:
+- Person check: the character demo with TAAU, walking under a low sun; and the pass's cost on a real GPU.

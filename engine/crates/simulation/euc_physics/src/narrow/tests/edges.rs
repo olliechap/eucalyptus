@@ -547,6 +547,82 @@ fn what_sinks_into_the_ground_is_pushed_up() {
     }
 }
 
+/// Whatever has sunk into a closed mesh with its middle still outside has a contact that pushes it out,
+/// however deep it is, and pushed so it comes all the way out. One in 10,000 may have none: of 117,709
+/// random ones 9 had, 0.2 m deep or more, where the one triangle with the middle in front is clear of the
+/// body and only the others are in it (accepted by the Decision Maker; PHYS-11 closes or bounds it).
+#[test]
+fn a_closed_mesh_pushes_out_what_has_its_middle_outside() {
+    let mut rng = Rng::stream(46, StreamId(0));
+    let hulls = hulls(&mut rng);
+    let meshes: Vec<Mesh> = hulls.iter().map(mesh_of).collect();
+    let (mut sunk, mut missed, mut stuck) = (0, 0, 0);
+    let mut worst = 0;
+    for (kind, name) in KINDS.iter().enumerate() {
+        if *name == "triangle" {
+            continue;
+        }
+        for case in 0..count(400) {
+            let i = case % hulls.len();
+            let solid = Convex::Hull(&hulls[i]);
+            let mesh = Shape::Mesh(&meshes[i]);
+            let b = random_shape(&mut rng, kind, &hulls);
+            let here = Placement {
+                position: Vec3::ZERO,
+                rotation: Quat::from_axis_angle(direction(&mut rng), between(&mut rng, 0.0, TAU)),
+            };
+            let rotation = Quat::from_axis_angle(direction(&mut rng), between(&mut rng, 0.0, TAU));
+            // From just outside the mesh inwards to its middle.
+            let way = direction(&mut rng);
+            let middle = match b {
+                Convex::Hull(h) => rotation.rotate(h.centre.f32()),
+                _ => Vec3::ZERO,
+            };
+            let depth_of = |p: Vec3| {
+                let dot = ball(1e-4);
+                let at_p = at(p.x, p.y, p.z);
+                find(&solid, &here, &dot, &at_p, 100.0).map_or(9.0, |c| gap(&c))
+            };
+            let mut out = 0.0;
+            while depth_of(way * out) < 0.0 {
+                out += 0.01;
+            }
+            let mut place = Placement {
+                position: way * (out + between(&mut rng, 0.0, 0.3)) - middle,
+                rotation,
+            };
+            if find(&solid, &here, &b, &place, 0.0).is_none_or(|c| gap(&c) > -1e-3) {
+                continue;
+            }
+            sunk += 1;
+            let mut pushes = 0;
+            while find(&solid, &here, &b, &place, 0.0).is_some_and(|c| gap(&c) < -1e-3) {
+                let got = touch(&mesh, &here, &Shape::Convex(b), &place, 0.02);
+                let deepest = got
+                    .iter()
+                    .min_by(|p, q| least_gap(&[**p]).total_cmp(&least_gap(&[**q])));
+                let Some(p) = deepest.filter(|p| least_gap(&[**p]) < 0.0) else {
+                    missed += 1;
+                    if missed < 4 {
+                        println!("{name} on hull {i}, after {pushes}: {got:?}");
+                    }
+                    break;
+                };
+                place.position += p.normal * (1e-4 - least_gap(&[*p]));
+                pushes += 1;
+                if pushes == 40 {
+                    stuck += 1;
+                    break;
+                }
+            }
+            worst = worst.max(pushes);
+        }
+    }
+    println!("{sunk} sunk in, {missed} with nothing to push them, {stuck} not out; {worst} pushes at most");
+    assert!(sunk > 1000 && stuck == 0);
+    assert!(missed * 10_000 <= sunk, "{missed} of {sunk}");
+}
+
 type Name = ([u32; 2], [FeatureId; 2]);
 
 fn names(patches: &[Patch]) -> Vec<Name> {

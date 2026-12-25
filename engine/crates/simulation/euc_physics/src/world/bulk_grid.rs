@@ -112,7 +112,7 @@ impl Grid {
             .collect()
     }
 
-    fn collider(&self, c: ColliderHandle) -> Result<ColliderRoute, PhysicsError> {
+    pub(super) fn collider(&self, c: ColliderHandle) -> Result<ColliderRoute, PhysicsError> {
         let route = self.maps.colliders.get(c.index(), c.generation());
         route.ok_or(PhysicsError::StaleHandle(c.to_bits()))
     }
