@@ -106,8 +106,8 @@ impl PhysicsWorld {
     /// inserted again is whole again too, with the same handles, so the caller swaps its parts
     /// again. The first part taken from a batch costs a one-off in the batch's parts unless
     /// [`PreparedStaticBatch::prepare_part_removal`](crate::PreparedStaticBatch::prepare_part_removal)
-    /// has done it, and wakes every body the batch's bounds hold; later ones wake only those
-    /// near the part.
+    /// has done it, and wakes every body the batch's bounds hold; later ones, and the first from a batch marked
+    /// [`destructible`](crate::PreparedStaticBatch::destructible), wake only those near the part.
     pub fn replace_static_with_compound(
         &mut self,
         collider: ColliderHandle,

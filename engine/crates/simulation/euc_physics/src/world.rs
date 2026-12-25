@@ -28,19 +28,20 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::prelude as rp;
 
+use crate::ball_cast::entry_box;
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::detect::{Detector, Dispatcher, Shapes};
-use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
+use crate::query::{BodyMove, BodyMoves, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
 use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
-    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
-    ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
-    JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId, ShapeRef,
-    StaticBatchId,
+    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd,
+    CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
+    JointDesc, JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError,
+    PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -192,7 +193,7 @@ impl PhysicsWorldDesc {
             self.sim_workers = v.clamp(0.0, 64.0) as u32;
         }
         if let Some(v) = num("physics.region_size_m") {
-            self.region_size_m = v.round().clamp(256.0, 8064.0);
+            self.region_size_m = v.round().clamp(256.0, RegionGrid::MAX_SIZE_M);
         }
         if let Some(v) = num("physics.rewind_max_colliders") {
             self.rewind_max_colliders = v.clamp(256.0, 16384.0) as u32;
@@ -282,7 +283,8 @@ pub enum CollisionEvent {
         sensor: Entity,
         other: Entity,
     },
-    /// A pair's contact impulse rose above `impact_impulse_threshold` this step.
+    /// A pair's contact impulse rose above `impact_impulse_threshold` this step. `point` is the
+    /// middle of where they touch, by how hard each part of it pushed.
     Impact {
         a: Entity,
         b: Entity,
@@ -391,6 +393,7 @@ struct ColliderMeta {
     material: PhysicsMaterialId,
     hit_relevant: bool,
     character: bool,
+    contacts: CharacterContacts,
     triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
@@ -973,13 +976,21 @@ impl rp::EventHandler for Collector {
         total_force_magnitude: f32,
     ) {
         let (_, normal) = pair.max_impulse();
-        let point = pair
-            .find_deepest_contact()
-            .and_then(|(_, contact)| {
-                colliders
-                    .get(pair.collider1)
-                    .map(|c| c.position() * contact.local_p1)
-            })
+        // The middle of what pushed, by how hard each point did: two flat sides meet in the middle
+        // of where they touch, not at one of its corners.
+        let (mut weight, mut middle) = (0.0, Vector::ZERO);
+        for contact in pair.solver_manifolds().iter().flat_map(|m| &m.points) {
+            let pushed = contact.data.impulse.max(0.0);
+            weight += pushed;
+            middle += contact.local_p1 * pushed;
+        }
+        let local = if weight > 0.0 {
+            Some(middle / weight)
+        } else {
+            pair.find_deepest_contact().map(|(_, c)| c.local_p1)
+        };
+        let point = local
+            .and_then(|local| colliders.get(pair.collider1).map(|c| c.position() * local))
             .unwrap_or(Vector::ZERO);
         self.forces
             .lock()
@@ -1642,6 +1653,29 @@ impl PhysicsWorld {
             .map(|rb| rb.is_sleeping())
     }
 
+    /// How a dynamic body moves and what it weighs, for whoever pushes it or stands on it between
+    /// two steps. `None` for a static or kinematic body, and for one that the next step holds.
+    pub fn body_motion(&self, body: BodyHandle) -> Option<BodyMotion> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_motion(b));
+        }
+        if self.meta(body).ok()?.kind != BodyKind::Dynamic || self.held.contains(&body) {
+            return None;
+        }
+        let rb = self.state.bodies.get(raw_body(body))?;
+        let props = rb.mass_properties();
+        let turns = |axis: Vec3| m3(props.effective_world_inv_inertia * v3(axis));
+        Some(BodyMotion {
+            position: self.world_pos(rb.translation()),
+            rotation: mquat(*rb.rotation()),
+            centre_of_mass: self.world_pos(props.world_com),
+            linear: m3(rb.linvel()),
+            angular: m3(rb.angvel()),
+            inverse_mass: m3(props.effective_inv_mass),
+            inverse_inertia: [turns(Vec3::X), turns(Vec3::Y), turns(Vec3::Z)],
+        })
+    }
+
     pub fn mass(&self, body: BodyHandle) -> Option<f32> {
         if let Some(g) = self.grid.as_deref() {
             return g.body(body).and_then(|(w, b)| w.mass(b));
@@ -1959,6 +1993,7 @@ impl PhysicsWorld {
                 material: desc.material,
                 hit_relevant: desc.hit_relevant,
                 character: desc.character,
+                contacts: desc.contacts,
                 triangle_materials,
             },
         );
@@ -3139,7 +3174,7 @@ impl PhysicsWorld {
             tick: self.state.tick,
             statics,
             dynamics,
-            moves: Arc::new(self.state.moves.clone()),
+            moves: Arc::new(BodyMoves::new(&self.state.moves)),
             batch_bucket: self.desc.batch_ray_bucket as usize,
             regions: None,
         });
@@ -3183,7 +3218,7 @@ impl PhysicsWorld {
             entity: m.entity,
             shape: c.shared_shape().clone(),
             pose,
-            aabb: c.shape().compute_aabb(&pose),
+            aabb: entry_box(c.shape(), &pose),
             layer: m.layer,
             sensor: m.sensor,
             user_tag: m.user_tag,
@@ -3191,6 +3226,7 @@ impl PhysicsWorld {
             triangle_materials: m.triangle_materials.clone(),
             hit_relevant: m.hit_relevant,
             character: m.character,
+            contacts: m.contacts,
             part: NO_PART,
         })
     }

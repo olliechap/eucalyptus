@@ -1886,6 +1886,7 @@ dependencies = [
  "euc_animation",
  "euc_anticheat",
  "euc_anticheat_integrity",
+ "euc_asset_db",
  "euc_audio_types",
  "euc_behavior",
  "euc_ecs",
@@ -1902,6 +1903,7 @@ dependencies = [
  "euc_reflect",
  "euc_replication",
  "euc_transport",
+ "euc_vehicles",
  "euc_verify_harness",
  "tracing",
 ]
@@ -3018,6 +3020,7 @@ name = "euc_vehicles"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_diagnostics",
  "euc_ecs",
  "euc_math",
  "euc_memory",
@@ -3296,12 +3299,32 @@ dependencies = [
  "euc_io",
  "euc_math",
  "euc_memory",
+ "euc_physics_format",
  "euc_reflect",
  "euc_verify_harness",
  "euc_world",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "euc_world_physics"
+version = "0.1.0"
+dependencies = [
+ "euc_asset_db",
+ "euc_ecs",
+ "euc_kernel",
+ "euc_math",
+ "euc_memory",
+ "euc_physics",
+ "euc_physics_cook",
+ "euc_physics_format",
+ "euc_reflect",
+ "euc_world",
+ "euc_world_cook",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

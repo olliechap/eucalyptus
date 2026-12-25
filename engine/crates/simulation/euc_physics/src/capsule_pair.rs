@@ -53,7 +53,7 @@ pub(crate) struct PairCast {
 /// Which way two capsules whose segments meet are pushed apart: `+X` for the query when
 /// `query_first`, `-X` otherwise. Never up or down: lifting one pawn through another cannot
 /// finish within a push's budget, and reads as upward motion to anti-cheat (C4).
-fn stacked_normal(query_first: bool) -> Vector {
+pub(crate) fn stacked_normal(query_first: bool) -> Vector {
     if query_first {
         Vector::X
     } else {

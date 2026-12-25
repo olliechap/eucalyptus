@@ -5,7 +5,10 @@
 mod support;
 
 use euc_memory::CountingAllocator;
-use euc_vehicles::{examples, VehicleDesc, VehicleInput, VehicleModel, VehicleNetState};
+use euc_vehicles::{
+    examples, DamageEffects, VehicleDamage, VehicleDamageNetState, VehicleDesc, VehicleInput,
+    VehicleModel, VehicleNetState,
+};
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
 use support::{Drive, Ground, DT};
 
@@ -49,6 +52,19 @@ fn fuzz_decoders() {
             states.push(bytes);
         }
     }
+    let mut damages = Vec::new();
+    let mut drive = Drive::new(&examples::car().unwrap(), Ground::Slabs, 15.0);
+    drive.step(VehicleInput::default());
+    let parts = ["steering", "engine", "tyre_rear_left", "fuel_tank"];
+    for part in [None].into_iter().chain(parts.map(Some)) {
+        if let Some(part) = part {
+            drive.hurt(part, if part == "steering" { 0.4 } else { 1.0 });
+        }
+        let mut bytes = Vec::new();
+        VehicleDamageNetState::pack(&drive.damage()).to_bytes(&mut bytes);
+        damages.push(bytes);
+    }
+    let car = drive.model.clone();
     let chassis = Drive::new(&examples::car().unwrap(), Ground::Slabs, 0.0).chassis();
     Fuzzer::new(Some(PROBE))
         .target(Target::new("vehicle_net_state", states, move |bytes| {
@@ -68,6 +84,24 @@ fn fuzz_decoders() {
                 }
             }
         }))
+        .target(Target::new(
+            "vehicle_damage_net_state",
+            damages,
+            move |bytes| {
+                let read = |bytes: &[u8]| VehicleDamageNetState::from_bytes(bytes, &car);
+                round_trip(bytes, read, |state| {
+                    let mut out = Vec::new();
+                    state.to_bytes(&mut out);
+                    out
+                });
+                if let Ok(state) = read(bytes) {
+                    let damage: VehicleDamage = state.unpack(&car).unwrap();
+                    let effects = DamageEffects::of(car.desc(), &damage);
+                    assert!((0.0..=1.0).contains(&effects.engine()));
+                    assert!((0.0..=1.0).contains(&effects.steering()));
+                }
+            },
+        ))
         .target(Target::new("vehicle_desc", seeds, |bytes| {
             round_trip(bytes, VehicleDesc::from_binary, VehicleDesc::to_binary);
             if let Ok(desc) = VehicleDesc::from_binary(bytes) {

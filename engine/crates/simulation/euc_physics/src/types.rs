@@ -556,6 +556,57 @@ impl BodyDesc {
     }
 }
 
+/// How two characters meet in [`crate::move_and_slide`], from hardest to softest (PHYS-37).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum CharacterContact {
+    /// Each stops at the other, as at a wall, and can stand on its head.
+    #[default]
+    Solid,
+    /// They walk into each other and are pushed apart sideways, no faster than each mover's
+    /// [`crate::QueryFilter::as_character`] allows. Neither can block the other or stand on it.
+    Soft,
+    /// They walk through each other.
+    PassThrough,
+}
+
+/// How a character meets other characters: one choice for its own group and one for every other. The two sides of a
+/// pair may choose differently: **the softer choice holds for both**, so it does not matter which of them moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CharacterContacts {
+    /// Characters with the same number are of one group: a team, a squad, a horde.
+    pub group: u8,
+    /// How it meets its own group.
+    pub same: CharacterContact,
+    /// How it meets everyone else.
+    pub other: CharacterContact,
+}
+
+impl CharacterContacts {
+    /// Whatever the other character is, `contact` or softer.
+    pub fn all(contact: CharacterContact) -> Self {
+        Self {
+            group: 0,
+            same: contact,
+            other: contact,
+        }
+    }
+
+    /// How the pair meets: the same from both sides.
+    pub fn with(self, other: Self) -> CharacterContact {
+        if self.group == other.group {
+            self.same.max(other.same)
+        } else {
+            self.other.max(other.other)
+        }
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A collider to attach to a body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColliderDesc {
@@ -576,6 +627,8 @@ pub struct ColliderDesc {
     /// A character's own collider (a pawn's capsule). The character controller reports a push
     /// out of one apart from other pushes ([`crate::MoveResult::character_push`], ACHT-11).
     pub character: bool,
+    /// How this character meets others (PHYS-37). Read only with `character` set.
+    pub contacts: CharacterContacts,
     pub entity: Option<Entity>,
     /// A material per triangle of a [`ShapeRef::TriMesh`], in index order, so one level mesh
     /// can be concrete, metal and glass. Ray, sweep and triangle queries report the triangle's
@@ -595,6 +648,7 @@ impl ColliderDesc {
             hit_relevant: false,
             user_tag: 0,
             character: false,
+            contacts: CharacterContacts::default(),
             entity: None,
             triangle_materials: None,
         }
@@ -688,5 +742,42 @@ impl JointDesc {
             contacts_enabled: false,
             entity: None,
         }
+    }
+}
+
+/// How a dynamic body moves between two steps, and what a push does to it
+/// ([`crate::PhysicsWorld::body_motion`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyMotion {
+    /// The body's origin.
+    pub position: WorldPos,
+    pub rotation: Quat,
+    pub centre_of_mass: WorldPos,
+    /// The velocity of the centre of mass.
+    pub linear: Vec3,
+    pub angular: Vec3,
+    /// Along each world axis: 0 where the body is locked.
+    pub inverse_mass: Vec3,
+    /// The columns of the inverse inertia about the centre of mass, in world axes.
+    pub inverse_inertia: [Vec3; 3],
+}
+
+impl BodyMotion {
+    pub fn velocity_at(&self, point: WorldPos) -> Vec3 {
+        self.linear + self.angular.cross(point.relative_to(self.centre_of_mass))
+    }
+
+    /// How much speed along `along`, a unit vector, a newton second along it at `point` gives that
+    /// point.
+    pub fn yields_at(&self, point: WorldPos, along: Vec3) -> f32 {
+        let twist = point.relative_to(self.centre_of_mass).cross(along);
+        let [x, y, z] = self.inverse_inertia;
+        let spin = x * twist.x + y * twist.y + z * twist.z;
+        let carried = Vec3::new(
+            along.x * self.inverse_mass.x,
+            along.y * self.inverse_mass.y,
+            along.z * self.inverse_mass.z,
+        );
+        along.dot(carried) + twist.dot(spin)
     }
 }

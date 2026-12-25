@@ -768,3 +768,122 @@ fn a_bad_room_fails_the_command_with_its_name() {
         "{stderr}"
     );
 }
+
+/// Sets the `collision` importer setting of a project's mesh source, as the editor would.
+fn collision(project: &Project, path: &str, mode: &str) {
+    use euc_reflect::settings::SettingValue;
+
+    let (_, name, version) = euc_asset_pipeline::importer_for(path).unwrap();
+    let mut importer = euc_asset_db::ImporterMeta {
+        name: name.into(),
+        version,
+        ..Default::default()
+    };
+    importer
+        .settings
+        .insert("collision".into(), SettingValue::Text(mode.into()));
+    let id = euc_asset_db::AssetId::derive(euc_asset_db::AssetId(1), path);
+    euc_asset_db::MetaFile::new(id, euc_asset_db::types::SCENE, importer)
+        .write(&project.path().join(format!("content/{path}.meta")))
+        .unwrap();
+}
+
+/// PHYS-06c: the command writes each cell's and layer's `static_colliders` payload from the
+/// colliders the project's cook made, lists them in the manifest, and writes the same bytes
+/// again.
+#[test]
+fn the_world_command_writes_static_collider_payloads() {
+    use euc_physics_format::{decode_static_batch, read_header, PartShape};
+    use euc_world::{payload_kind_hash, CellId, DataLayerId, WorldManifest, STATIC_COLLIDERS_KIND};
+
+    let project = Project::new("colliders");
+    collision(&project, "props/box.obj", "hull");
+    let object = |guid: u32, mesh: &str, x: f64, more: &str| {
+        format!(
+            "(guid: {guid}, cell: (0, 512, 512, 0), mesh: \"props/{mesh}.obj\", \
+             position: ({x:?}, 0.0, 40.0){more}),\n"
+        )
+    };
+    let objects = [
+        // Two boxes of one shape, then the same box twice as wide and mirrored.
+        object(1, "box", 40.0, ""),
+        object(
+            2,
+            "box",
+            50.0,
+            ", physics_material: 7, collision_layer: 2, user_tag: 9",
+        ),
+        object(3, "box", 60.0, ", scale: (-2.0, 1.0, 1.0)"),
+        // No collider: its source asks for none, or the object does not collide.
+        object(4, "tall", 70.0, ""),
+        object(5, "box", 80.0, ", collides: false"),
+        object(6, "box", 90.0, ", layer: Some(3)"),
+        // In an interior: its host cell's.
+        "(guid: 7, interior: Some(1), mesh: \"props/box.obj\", position: (14.0, 0.0, 13.0)),\n"
+            .to_string(),
+    ];
+    let world = format!(
+        "(world: \"e0c41157\", layers: [(id: 3, kind: TimeOfDay)], \
+         interiors: [(id: 1, bounds: ((10.0, 0.0, 10.0), (18.0, 3.0, 16.0)))], \
+         portals: [(id: 1, from: 1, kind: Opening, centre: (14.0, 1.1, 10.0), \
+         normal: (0.0, 0.0, -1.0), half_extents: (0.5, 1.1))], objects: [\n{}])\n",
+        objects.concat()
+    );
+    let lines = hlod(&project, &world);
+    assert!(
+        lines.contains(&"2 static collider payloads of 5 colliders".to_string()),
+        "{lines:?}"
+    );
+    let files = outputs(&project);
+    let (_, manifest) = files
+        .iter()
+        .find(|(name, _)| name.ends_with(".manifest"))
+        .unwrap();
+    let manifest = WorldManifest::open(manifest.clone()).unwrap();
+    let cell = manifest.find(CellId::new(0, 512, 512, 0).unwrap()).unwrap();
+    let mut listed = std::collections::BTreeMap::new();
+    for payload in manifest.payloads(&cell) {
+        if payload.kind == payload_kind_hash(STATIC_COLLIDERS_KIND) {
+            let bytes = &files[&format!("{:032x}.static_colliders", payload.asset.0)];
+            assert_eq!(payload.stored_bytes as usize, bytes.len());
+            listed.insert(payload.layer, decode_static_batch(bytes).unwrap());
+        }
+    }
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[&Some(DataLayerId(3))].parts.len(), 1);
+    let base = &listed[&None];
+    let parts: Vec<_> = base
+        .parts
+        .iter()
+        .map(|p| (p.shape, p.translation[0], p.material, p.layer, p.user_tag))
+        .collect();
+    let [one, wide] = [PartShape::Cooked(0), PartShape::Cooked(1)];
+    assert_eq!(
+        parts,
+        [
+            (one, -24.0, 0, 0, 0),
+            (one, -14.0, 7, 2, 9),
+            (wide, -4.0, 0, 0, 0),
+            (one, -50.0, 0, 0, 0),
+        ]
+    );
+    let width = |i: usize| {
+        let header = read_header(&base.shapes[i]).unwrap();
+        header.aabb_max[0] - header.aabb_min[0]
+    };
+    assert_eq!((base.shapes.len(), width(0), width(1)), (2, 2.0, 4.0));
+
+    hlod(&project, &world);
+    assert_eq!(outputs(&project), files);
+
+    // The project's own physics region size is the one its colliders are cooked for: regions of
+    // 300 m do not fit 128 m cells.
+    std::fs::create_dir_all(project.path().join("config")).unwrap();
+    std::fs::write(
+        project.path().join("config/physics.ron"),
+        "{\"physics.region_size_m\": 300}",
+    )
+    .unwrap();
+    let err = cook(&project, &world).unwrap_err();
+    assert!(err.contains("physics regions of 300 m"), "{err}");
+}

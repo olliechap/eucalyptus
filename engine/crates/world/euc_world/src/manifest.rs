@@ -167,6 +167,11 @@ pub const fn payload_kind_hash(name: &str) -> u64 {
     hash
 }
 
+/// The name of the payload kind of a cell's static colliders (PHYS-06c): physics' static batch
+/// (`MPSB`), written by the world cook and put into the physics world by `euc_world_physics`.
+/// Only the name is here, for both to use; this crate knows nothing of physics.
+pub const STATIC_COLLIDERS_KIND: &str = "static_colliders";
+
 /// Whether a portal's rectangle is one the manifest takes: a finite centre, a unit normal
 /// (within 1e-3) and finite, positive half extents.
 pub fn portal_shape_ok(centre: DVec3, normal: [f32; 3], half_extents: [f32; 2]) -> bool {

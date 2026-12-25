@@ -124,7 +124,8 @@ pub struct MoveResult {
     pub displacement: Vec3,
     /// The part of [`Self::displacement`] that pushed the capsule out of another character's
     /// collider ([`crate::ColliderDesc::character`]) it overlapped at the start, before the
-    /// sweep: that character moved into this one. Not this character's own motion (ACHT-11).
+    /// sweep: that character moved into this one, or is soft to it and they moved into each other (PHYS-37; then no more
+    /// than [`crate::CharacterQuery::soft_push_m`]). Not this character's own motion (ACHT-11).
     /// When pushes out of static bodies work against it in the same depenetration (the capsule
     /// pressed into a wall by another character), it is the part the capsule kept, wall by wall:
     /// across, its slide along each wall in full and, into a wall, only what that wall did not
@@ -146,11 +147,13 @@ pub struct MoveResult {
     /// platform the server moves). A push out of a static or dynamic body is in neither: it is
     /// the character's own move, as when it stands up into a low ceiling or shoves a prop.
     pub mover_push: Vec3,
-    /// Walkable ground under the feet after the move.
+    /// Walkable ground under the feet after the move. Part of the way up a step the round foot is on the step's edge,
+    /// which is steeper than the slope limit: then this is that edge, with the normal of the ground further on.
     pub grounded: Option<GroundInfo>,
     /// The surface hit hardest by the move was too steep to walk on.
     pub hit_steep: bool,
-    /// The move climbed a step.
+    /// The move climbed a step, or part of one. Its edge is then the last of [`Self::hits`] (which holds
+    /// four, the default `max_iterations`), and did not stop the move.
     pub stepped_up: bool,
     pub hits: MoveHits,
 }
@@ -369,7 +372,7 @@ fn tilt_allowance(statics: &[StaticPush]) -> f32 {
 }
 
 /// A normal's horizontal direction, or zero when it has next to none (a floor or a ceiling).
-fn flat_unit(n: Vector) -> Vector {
+pub(crate) fn flat_unit(n: Vector) -> Vector {
     let across = Vector::new(n.x, 0.0, n.z);
     let l = across.length();
     if l < 1e-6 {
@@ -488,6 +491,29 @@ thread_local! {
         const { std::cell::Cell::new(Vec::new()) };
 }
 
+/// How far the soft characters in `contacts` push the capsule, which is `shrink` wider than the one they were found with
+/// (PHYS-37): sideways, half of each overlap (the other character does its half), nothing for one under 1 mm, and at
+/// most `most` for all of them together, so no crowd pushes harder than one.
+fn soft_push(
+    contacts: &[(f32, Vector, ColliderHandle, PushSource)],
+    shrink: f32,
+    most: f32,
+) -> Vector {
+    let mut sum = Vector::ZERO;
+    for &(dist, n, _, source) in contacts {
+        let overlap = shrink - dist;
+        if source == PushSource::Soft && overlap > 1e-3 {
+            sum += n * (overlap * 0.5);
+        }
+    }
+    let len = sum.length();
+    if len <= most {
+        sum
+    } else {
+        sum * (most.max(0.0) / len)
+    }
+}
+
 /// A ground probe: the surface below and the gap between it and the capsule.
 struct Ground {
     hit: SweepHit,
@@ -538,6 +564,9 @@ impl Ctx<'_> {
     /// of its character and mover pushes: statics are hard and characters soft, so a capsule
     /// pressed into a wall ends outside it, still overlapping the character. An open field
     /// makes no extra query.
+    ///
+    /// Characters that are soft to this one (PHYS-37) push first, once and all together ([`soft_push`]); what follows
+    /// then takes the capsule back out of walls and solid characters.
     fn depenetrate(&self, mut center: Vector) -> (Vector, Pushes) {
         let mut pushes = Pushes::default();
         let inner = Capsule::new_y(
@@ -552,15 +581,32 @@ impl Ctx<'_> {
         let mut used_all = true;
         // The contact buffer is kept on the thread, so a warm move allocates nothing (R84(1)).
         let mut contacts = CONTACTS.with(std::cell::Cell::take);
-        for _ in 0..4 {
-            self.query.contacts_local(
-                &inner,
-                &Pose::from_translation(center),
-                want,
-                &self.filter,
-                &mut contacts,
-            );
-            let Some(&(dist, n, _, source)) = contacts.iter().find(|c| c.0 < want - 1e-4) else {
+        for pass in 0..4 {
+            let find = |center, contacts: &mut _| {
+                self.query.contacts_local(
+                    &inner,
+                    &Pose::from_translation(center),
+                    want,
+                    &self.filter,
+                    contacts,
+                );
+            };
+            find(center, &mut contacts);
+            if pass == 0
+                && let Some(own) = &self.filter.character
+            {
+                let push = soft_push(&contacts, shrink, own.soft_push_m);
+                if push != Vector::ZERO {
+                    center += push;
+                    pushes.character += push;
+                    soft += push.length();
+                    find(center, &mut contacts);
+                }
+            }
+            let Some(&(dist, n, _, source)) = contacts
+                .iter()
+                .find(|c| c.3 != PushSource::Soft && c.0 < want - 1e-4)
+            else {
                 used_all = false;
                 break;
             };
@@ -576,6 +622,8 @@ impl Ctx<'_> {
                     pushes.character += n * push;
                     soft += push;
                 }
+                // Left out above.
+                PushSource::Soft => {}
                 PushSource::Mover => {
                     pushes.mover += n * push;
                     soft += push;

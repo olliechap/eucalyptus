@@ -11,8 +11,8 @@ use euc_physics::{
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
 use euc_vehicles::{
     chassis_body, examples, spawn_vehicle, step_vehicle, AeroDesc, AssistDesc, AssistMask,
-    ChassisKinematics, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind, Vehicle,
-    VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
+    ChassisKinematics, DamageEffects, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind,
+    Vehicle, VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
     VehicleSpawn, VehicleStepContext, VehiclesPlugin, WheelState, Wheels, SETTING_KEYS,
 };
 
@@ -150,6 +150,13 @@ fn input(world: &mut World, entity: Entity, set: impl FnOnce(&mut VehicleInput))
     set(world.get_mut::<VehicleInput>(entity).unwrap());
 }
 
+/// What a Reduced vehicle has to do as well as a Full one, stepping on every second tick.
+const BOTH: [Fidelity; 2] = [Fidelity::Full, Fidelity::Reduced];
+
+fn set_fidelity(world: &mut World, entity: Entity, fidelity: Fidelity) {
+    world.get_mut::<Vehicle>(entity).unwrap().fidelity = fidelity;
+}
+
 fn up(world: &World, entity: Entity) -> f32 {
     pose(world, entity).rotation.rotate(Vec3::Y).y
 }
@@ -221,7 +228,7 @@ fn park_on_slope(
     half: f32,
     degrees: f32,
     heading: f32,
-    model: AssetId,
+    (model, fidelity): (AssetId, Fidelity),
     set: fn(&mut VehicleInput),
 ) -> f32 {
     let mut world = world();
@@ -247,6 +254,7 @@ fn park_on_slope(
         turn,
         Vec3::ZERO,
     );
+    set_fidelity(&mut world, car, fidelity);
     input(&mut world, car, set);
     run(&mut world, 180);
     let before = pose(&world, car);
@@ -262,18 +270,24 @@ fn park_on_slope(
 /// The gate: under a centimetre of creep in a minute on 20 degrees, whichever way it faces.
 #[test]
 fn a_parked_car_does_not_creep_on_a_slope() {
-    for half in SLOPES {
+    for (half, fidelity) in SLOPES.map(|half| BOTH.map(|f| (half, f))).concat() {
         for heading in [0.0, 0.8, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
-            let crept = park_on_slope(half, 20.0, heading, CAR, |input| input.brake = 1.0);
-            println!("{half} m, heading {heading}: {crept} m");
+            let crept = park_on_slope(half, 20.0, heading, (CAR, fidelity), |input| {
+                input.brake = 1.0
+            });
+            println!("{fidelity:?}, {half} m, heading {heading}: {crept} m");
             assert!(crept < 0.01, "heading {heading}: {crept} m in a minute");
         }
         // The handbrake holds the rear axle alone.
-        let crept = park_on_slope(half, 10.0, 0.0, CAR, |input| input.handbrake = true);
-        println!("{half} m, handbrake: {crept} m");
+        let crept = park_on_slope(half, 10.0, 0.0, (CAR, fidelity), |input| {
+            input.handbrake = true
+        });
+        println!("{fidelity:?}, {half} m, handbrake: {crept} m");
         assert!(crept < 0.01, "{crept}");
-        let crept = park_on_slope(half, 15.0, 0.0, CART, |input| input.handbrake = true);
-        println!("{half} m, cart: {crept} m");
+        let crept = park_on_slope(half, 15.0, 0.0, (CART, fidelity), |input| {
+            input.handbrake = true
+        });
+        println!("{fidelity:?}, {half} m, cart: {crept} m");
         assert!(crept < 0.01, "{crept}");
     }
 }
@@ -309,6 +323,7 @@ fn brakes_stop_a_car_within_what_its_tyres_hold() {
     for (tyres, table) in [
         (TyreModelKind::Brush, Fidelity::Full),
         (TyreModelKind::MagicFormula, Fidelity::Full),
+        (TyreModelKind::Brush, Fidelity::Reduced),
         (TyreModelKind::MagicFormula, Fidelity::Reduced),
     ] {
         let mut world = world();
@@ -425,7 +440,8 @@ fn a_bump_is_ridden_over() {
 /// the ground again at all.
 #[test]
 fn a_light_stiff_cart_lands_instead_of_bouncing() {
-    for drop in [0.1, 0.2, 0.3, 0.5] {
+    let drops = [0.1, 0.2, 0.3, 0.5];
+    for (drop, fidelity) in drops.map(|drop| BOTH.map(|f| (drop, f))).concat() {
         let mut highest = 0.0f64;
         // From heights a part of a tick's fall apart.
         for part in 0..8 {
@@ -440,6 +456,7 @@ fn a_light_stiff_cart_lands_instead_of_bouncing() {
                 Quat::IDENTITY,
                 Vec3::ZERO,
             );
+            set_fidelity(&mut world, cart, fidelity);
             let mut landed = false;
             for _ in 0..120 {
                 run(&mut world, 1);
@@ -452,7 +469,7 @@ fn a_light_stiff_cart_lands_instead_of_bouncing() {
             }
             assert_eq!(world.get::<Wheels>(cart).unwrap().grounded(), 4);
         }
-        println!("dropped {drop} m, its wheels come {highest} m off the ground");
+        println!("{fidelity:?} dropped {drop} m, its wheels come {highest} m off the ground");
         assert!(highest < 0.15 * drop, "dropped {drop}, up {highest}");
     }
 }
@@ -485,7 +502,8 @@ fn a_car_at_80_mps_does_not_pass_through_a_pole() {
     const RADIUS: f32 = 0.05;
     let [half_x, _, half_z] = bare_car().chassis.half_extents_m;
     let mut deepest = 0.0f32;
-    for offset in [0.0, 0.3, 0.85] {
+    let offsets = [0.0, 0.3, 0.85];
+    for (offset, fidelity) in offsets.map(|o| BOTH.map(|f| (o, f))).concat() {
         for gap in [0.0, 0.31, 0.62, 0.93, 1.24] {
             let mut world = world();
             floor(&mut world);
@@ -503,6 +521,7 @@ fn a_car_at_80_mps_does_not_pass_through_a_pole() {
                 )
                 .unwrap();
             let car = car_at(&mut world, 80.0);
+            set_fidelity(&mut world, car, fidelity);
             let at_pole = |world: &World| {
                 let p = pose(world, car);
                 p.rotation
@@ -700,29 +719,32 @@ fn scraping_a_wall_does_not_lift_the_car() {
 
 #[test]
 fn a_parked_car_rides_a_moving_platform() {
-    let mut world = world();
-    let platform = solid(
-        &mut world,
-        at(0.0, -1.0, 0.0),
-        Quat::IDENTITY,
-        Vec3::new(8.0, 1.0, 8.0),
-    );
-    world.insert(platform, RigidBody::kinematic()).unwrap();
-    let car = car_at(&mut world, 0.0);
-    input(&mut world, car, |input| input.brake = 1.0);
-    run(&mut world, 60);
-    let start = pose(&world, car).position;
-    // Up to 4 m/s over a second, then steady.
-    let (mut x, mut v) = (0.0f64, 0.0f64);
-    for _ in 0..240 {
-        v = (v + 4.0 / 60.0).min(4.0);
-        x += v / 60.0;
-        world.get_mut::<WorldTransform>(platform).unwrap().position = at(x, -1.0, 0.0);
-        run(&mut world, 1);
+    for fidelity in BOTH {
+        let mut world = world();
+        let platform = solid(
+            &mut world,
+            at(0.0, -1.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::new(8.0, 1.0, 8.0),
+        );
+        world.insert(platform, RigidBody::kinematic()).unwrap();
+        let car = car_at(&mut world, 0.0);
+        set_fidelity(&mut world, car, fidelity);
+        input(&mut world, car, |input| input.brake = 1.0);
+        run(&mut world, 60);
+        let start = pose(&world, car).position;
+        // Up to 4 m/s over a second, then steady.
+        let (mut x, mut v) = (0.0f64, 0.0f64);
+        for _ in 0..240 {
+            v = (v + 4.0 / 60.0).min(4.0);
+            x += v / 60.0;
+            world.get_mut::<WorldTransform>(platform).unwrap().position = at(x, -1.0, 0.0);
+            run(&mut world, 1);
+        }
+        let carried = pose(&world, car).position.relative_to(start).x;
+        println!("{fidelity:?}: platform {x}, car {carried}");
+        assert!((f64::from(carried) - x).abs() < 0.15);
     }
-    let carried = pose(&world, car).position.relative_to(start).x;
-    println!("platform {x}, car {carried}");
-    assert!((f64::from(carried) - x).abs() < 0.15);
 }
 
 /// The state a step needs is the body's and the wheels': put both back and the ticks repeat.
@@ -837,7 +859,10 @@ fn step_once(
         wetness: 0.0,
         substeps: 4,
         assists: AssistMask::NONE,
+        damage: DamageEffects::default(),
+        ground: None,
         dt: DT,
+        tick_dt: DT,
     };
     step_vehicle(&ctx, model, fidelity, input, chassis, wheels)
         .impulses()
@@ -1021,7 +1046,7 @@ fn no_vehicle_gains_energy_on_level_ground() {
     let desc = bare_car();
     let wheel = &desc.axles[0].wheel;
     let k = wheel.suspension.spring_n_per_m;
-    for round in 0..24 {
+    for (round, fidelity) in BOTH.map(|f| [f; 24]).concat().into_iter().enumerate() {
         let mut pick =
             |low: f32, high: f32| low + (high - low) * (rng.next_u32() as f32 / u32::MAX as f32);
         let mut world = world();
@@ -1030,6 +1055,7 @@ fn no_vehicle_gains_energy_on_level_ground() {
         let y = ride_height(&desc) + f64::from(pick(-0.08, 0.4));
         let turn = Quat::from_axis_angle(Vec3::Y, pick(-3.0, 3.0));
         let car = spawn(&mut world, CAR, at(0.0, y, 0.0), turn, v);
+        set_fidelity(&mut world, car, fidelity);
         world.get_mut::<Velocity>(car).unwrap().angular = Vec3::new(0.0, pick(-2.0, 2.0), 0.0);
         let moving = |world: &World| {
             let p = pose(world, car);
@@ -1041,9 +1067,10 @@ fn no_vehicle_gains_energy_on_level_ground() {
                 + 0.5 * (ix * w.x * w.x + iy * w.y * w.y + iz * w.z * w.z)
                 + desc.chassis.mass_kg * G * com
         };
-        // What the springs, the bump stops, the anti-roll bars and the spin hold. The wheels
-        // are as the last step found them, before it moved the car.
-        let stored = |world: &World| {
+        // What the springs, the bump stops, the anti-roll bars and the spin hold. The last step
+        // left the springs as it found them, before it moved the car, but the spin as it made it:
+        // `before` has the spin it found.
+        let stored = |world: &World, before: &Wheels| {
             let states = wheels(world, car);
             let mut stored = 0.0;
             for s in &states {
@@ -1056,18 +1083,19 @@ fn no_vehicle_gains_energy_on_level_ground() {
                 let lean = pair[0].compression_m - pair[1].compression_m;
                 stored += 0.5 * axle.anti_roll_n_per_m * lean * lean;
             }
-            for (axle, pair) in desc.axles.iter().zip(states.chunks(2)) {
+            for (axle, pair) in desc.axles.iter().zip(before.states().chunks(2)) {
                 for s in pair {
                     stored += 0.5 * axle.wheel.inertia * s.spin_rad_s * s.spin_rad_s;
                 }
             }
             stored
         };
-        // The energy at the start of a tick, which it then runs.
+        // The energy at the start of a tick, which it then runs. Nothing in a tick without a step:
+        // what the springs hold is known where a step found it.
         let tick = |world: &mut World| {
-            let moving = moving(world);
+            let (moving, before) = (moving(world), *world.get::<Wheels>(car).unwrap());
             run(world, 1);
-            moving + stored(world)
+            (*world.get::<Wheels>(car).unwrap() != before).then(|| moving + stored(world, &before))
         };
         let (steer, brake) = (pick(-1.0, 1.0), pick(-0.5, 1.0));
         input(&mut world, car, |input| {
@@ -1075,15 +1103,19 @@ fn no_vehicle_gains_energy_on_level_ground() {
             input.brake = brake;
         });
         run(&mut world, 2);
-        let start = tick(&mut world);
+        let start = (0..2).find_map(|_| tick(&mut world)).unwrap();
         let mut least = start;
         let mut gained = 0.0f32;
         for _ in 0..240 {
-            let now = tick(&mut world);
+            let Some(now) = tick(&mut world) else {
+                continue;
+            };
             gained = gained.max(now - least);
             least = least.min(now);
         }
-        println!("round {round}: from {start} J to {least} J, most regained {gained} J");
+        println!(
+            "round {round}, {fidelity:?}: from {start} J to {least} J, most regained {gained} J"
+        );
         // Half a per cent (module spec, Testing), and 150 J a bent tyre may give back: a landing
         // or a stop bends all four.
         assert!(gained <= start * 0.005 + 150.0, "round {round}: {gained} J");
@@ -1276,7 +1308,10 @@ fn cost_on(ground: &str) {
                 wetness: 0.0,
                 substeps: 4,
                 assists,
+                damage: DamageEffects::default(),
+                ground: None,
                 dt: DT,
+                tick_dt: DT,
             };
             // Pulling in gear with a slipping differential, on the brakes with ABS at work, and
             // sliding in a turn with every assist at it.

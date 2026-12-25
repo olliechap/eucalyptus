@@ -66,6 +66,15 @@ fn worlds() -> [(&'static str, PhysicsWorld); 2] {
 
 /// 5,000 walls, 71 to a row, in `materials` materials, and its handle in the world.
 fn cell(w: &mut PhysicsWorld, materials: u32) -> PreparedStaticBatch {
+    cell_with(w, materials, |b| b)
+}
+
+/// [`cell`], its batch changed by `mark` before it goes in.
+fn cell_with(
+    w: &mut PhysicsWorld,
+    materials: u32,
+    mark: impl Fn(PreparedStaticBatch) -> PreparedStaticBatch,
+) -> PreparedStaticBatch {
     let parts = (0..5_000u32).map(|i| StaticBatchPart {
         shape: PartShape::Cuboid([0.4, 0.8, 0.1]),
         translation: [
@@ -87,6 +96,7 @@ fn cell(w: &mut PhysicsWorld, materials: u32) -> PreparedStaticBatch {
         Some(g) => PreparedStaticBatch::prepare(&data, Some(g)).unwrap(),
         None => PreparedStaticBatch::prepare_at(&data, w.origin()).unwrap(),
     };
+    let batch = mark(batch);
     w.insert_static_batch(&batch).unwrap();
     batch
 }
@@ -118,11 +128,15 @@ fn bench_destruction_bulk() {
     let children = chunks();
     let (mut activate, mut let_go) = (Vec::new(), Vec::new());
     for (place, mut w) in worlds() {
-        for ahead in [false, true] {
+        for how in ["", ", prepared", ", destructible"] {
             let mut first = Vec::new();
             for i in 0..n.min(20) {
-                let batch = cell(&mut w, 1);
-                if ahead {
+                let batch = if how == ", destructible" {
+                    cell_with(&mut w, 1, PreparedStaticBatch::destructible)
+                } else {
+                    cell(&mut w, 1)
+                };
+                if how == ", prepared" {
                     batch.prepare_part_removal();
                 }
                 w.step(&jobs, DT);
@@ -134,10 +148,9 @@ fn bench_destruction_bulk() {
                 }));
                 w = worlds().into_iter().find(|p| p.0 == place).unwrap().1;
             }
-            if ahead {
+            if how == ", destructible" {
                 keep_slower(&mut activate, &first);
             }
-            let how = if ahead { ", prepared" } else { "" };
             report(
                 &format!("a 40-chunk activation, a cell's first{how}, {place}"),
                 first,

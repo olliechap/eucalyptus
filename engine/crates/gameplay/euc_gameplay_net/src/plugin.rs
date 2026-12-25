@@ -191,7 +191,7 @@ impl GameplayNetPlugin {
         // The pawn step moves the client's pawn against the others where they are at the
         // predicted tick, not where its newest state left them (NETC-42). Weapons are never led.
         prediction.lead_proxies_for(PAWN_STEP);
-        prediction.lead_stops_at(own_pawn);
+        prediction.lead_stops_at(crate::vehicle::own_body);
         let slots = self.intent.slot_buttons();
         prediction.add_system(WEAPON_STEP, move |world, cx| {
             crate::weapon::step_weapons(world, cx, &slots, server);
@@ -503,7 +503,7 @@ fn probe_ground(
 /// input, then stores the result in its mirrors and caches.
 /// A predicted pawn's pose and capsule (NETC-42): a led remote pawn stops where it meets it.
 /// Pawns are moved by queries and carry no collider while predicted.
-fn own_pawn(world: &World, e: Entity) -> Option<(WorldTransform, Collider, f32)> {
+pub(crate) fn own_pawn(world: &World, e: Entity) -> Option<(WorldTransform, Collider, f32)> {
     world.get::<NetPawn>(e)?;
     let wt = *world.get::<WorldTransform>(e)?;
     let params = world.get::<MovementParams>(e)?;
@@ -556,10 +556,8 @@ fn step_pawns(
             let _ = world.insert(e, s);
         }
         let (params, before) = step_params(world, e, default_params, server);
-        let mut filter = QueryFilter::default();
-        if let Some(body) = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e)) {
-            filter = filter.exclude_body(body);
-        }
+        let body = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e));
+        let filter = params.pawn_filter(body);
         let mut m = load_movement(&pawn, Some(&motion), &params);
         // The meter gates the intent where `gameplay.movement` gates it offline: from the state
         // before the step, with the same call (GAME-53). `PawnInput` keeps the owner's input, as
@@ -608,7 +606,8 @@ fn step_pawns(
         let stored = NetPawn::capture(&m, feet);
         let _ = world.insert(e, stored);
         let _ = world.insert(e, NetPawnMotion::capture(&m));
-        let reshape = reshaped(before.as_ref(), &params, m.crouched);
+        let reshape =
+            reshaped(before.as_ref(), &params, m.crouched) || meets_otherwise(world, e, &params);
         if server {
             publish_carried(world, e, m.carried);
         }
@@ -699,9 +698,19 @@ fn step_params(
     }
 }
 
-/// Whether a pawn's capsule changes shape when its params change from `before` to `params`.
+/// Whether a pawn's capsule changes shape, or how it meets others, when its params change from `before` to `params`.
 fn reshaped(before: Option<&MovementParams>, params: &MovementParams, crouched: bool) -> bool {
-    before.is_some_and(|b| b.shape(crouched) != params.shape(crouched))
+    before.is_some_and(|b| {
+        b.shape(crouched) != params.shape(crouched) || b.contacts() != params.contacts()
+    })
+}
+
+/// Whether the pawn's capsule still has another choice of how it meets others than its params (PHYS-37). The server's
+/// mirror of the params may have been written before the step, which then sees no change in them.
+fn meets_otherwise(world: &World, e: Entity, params: &MovementParams) -> bool {
+    world
+        .get::<Collider>(e)
+        .is_some_and(|c| c.character && c.contacts != params.contacts())
 }
 
 /// Writes a pawn's gameplay components from its newest mirror: its transform at the mirror's
@@ -851,6 +860,18 @@ fn publish_params(world: &mut World, e: Entity) {
         return;
     }
     let net = NetMovementParams::capture(params);
+    // The step compares the params with this mirror, so a change of size reaches the server's capsule here.
+    let resized = world
+        .get::<NetMovementParams>(e)
+        .map(NetMovementParams::load)
+        .zip(world.get::<CharacterMovement>(e))
+        .filter(|(before, m)| reshaped(Some(before), params, m.crouched))
+        .map(|(_, m)| pawn_capsule(params, m.crouched));
+    if let Some(capsule) = resized
+        && world.get::<Collider>(e).is_some_and(|c| c.character)
+    {
+        let _ = world.insert(e, capsule);
+    }
     let _ = world.insert(e, net);
 }
 

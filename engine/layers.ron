@@ -176,6 +176,11 @@
         // World partition's cook side: cell assignment, and later the manifest writer and the HLOD
         // builder (world partition spec, Crate(s); WPART-01).
         "euc_world_cook": 3,
+        // Physics' world adapter: a cell's cooked static colliders as a payload kind, put into the
+        // physics world while the cell is active (physics spec, World, regions and coordinates;
+        // PHYS-06c). A crate of its own because euc_world names no physics type and physics knows
+        // nothing of cells. Shared: servers collide with the same world.
+        "euc_world_physics": 3,
         // Terrain and foliage: cooked heightfield tiles and height sampling, and later the cell
         // payload kinds, colliders, splines and foliage (terrain spec, Crate(s); TERR-01).
         "euc_terrain": 3,
@@ -423,6 +428,10 @@
         // The cook sorts objects into euc_world's cells and writes the manifest it reads (world
         // partition spec, Crate(s)). euc_world never depends on its cook.
         ("euc_world_cook", "euc_world"),
+        // The "static_colliders" payload kind puts a cell's batch into the PhysicsWorld as
+        // euc_world's cells activate, and the region grid is laid over its cells (physics spec,
+        // Integration points; PHYS-06c). euc_world never depends on it.
+        ("euc_world_physics", "euc_world"),
         // A terrain tile belongs to a leaf cell of euc_world's grid and streams as its cell
         // payloads (terrain spec, Depends on; world partition spec, Integration points).
         // euc_world never depends on terrain.

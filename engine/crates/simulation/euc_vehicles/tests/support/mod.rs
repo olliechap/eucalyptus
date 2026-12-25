@@ -5,14 +5,15 @@ use euc_asset_db::AssetId;
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, Collider, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin, PhysicsSnapshot,
-    PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, SimJobs, SurfaceType, Velocity,
-    WorldTransform,
+    BodyHandle, Collider, MassProps, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin,
+    PhysicsSnapshot, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef, SimJobs,
+    SurfaceType, Velocity, WorldTransform,
 };
 use euc_vehicles::{
-    spawn_vehicle, step_vehicle, ChassisForces, ChassisKinematics, Fidelity, SurfaceGripTable,
-    TyreModelKind, Vehicle, VehicleDesc, VehicleInput, VehicleModel, VehicleModels,
-    VehicleNetState, VehicleSettings, VehicleSpawn, VehicleStepContext, VehiclesPlugin, Wheels,
+    damage_vehicle, spawn_vehicle, step_vehicle, ChassisForces, ChassisKinematics, DamageEffects,
+    Fidelity, MovingGround, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDamage, VehicleDesc,
+    VehicleInput, VehicleModel, VehicleModels, VehicleNetState, VehicleSettings, VehicleSpawn,
+    VehicleStepContext, VehiclesPlugin, Wheels,
 };
 
 pub const DT: f32 = 1.0 / 60.0;
@@ -29,9 +30,13 @@ pub enum Ground {
     Ice,
     /// Boxes of road and of ice in strips as wide as a car's wheels are apart.
     Patches,
+    /// A slab of 100 m and 60 t that lies loose on the boxes.
+    Loose,
 }
 
 pub struct Drive {
+    /// Whether the vehicle's step alone takes dynamic bodies for ground that moves.
+    moving: bool,
     pub world: World,
     pub vehicle: Entity,
     pub model: VehicleModel,
@@ -51,7 +56,12 @@ fn ride_height(desc: &VehicleDesc) -> f32 {
         - load / suspension.spring_n_per_m
 }
 
-fn solid(world: &mut World, at: WorldTransform, shape: ShapeRef, material: PhysicsMaterialId) {
+fn solid(
+    world: &mut World,
+    at: WorldTransform,
+    shape: ShapeRef,
+    material: PhysicsMaterialId,
+) -> Entity {
     let entity = world.spawn();
     world.insert(entity, at).unwrap();
     let collider = Collider {
@@ -59,6 +69,7 @@ fn solid(world: &mut World, at: WorldTransform, shape: ShapeRef, material: Physi
         ..Collider::new(shape)
     };
     world.insert(entity, collider).unwrap();
+    entity
 }
 
 impl Drive {
@@ -94,6 +105,7 @@ impl Drive {
         };
         let vehicle = spawn_vehicle(&mut world, &spawn).unwrap();
         Self {
+            moving: false,
             world,
             vehicle,
             model,
@@ -112,19 +124,37 @@ impl Drive {
             }
             return Self::spawned(world, model, Quat::IDENTITY, speed);
         }
+        if ground == Ground::Loose {
+            let place = WorldTransform::at(at(0.0, -0.25, 0.0));
+            let shape = ShapeRef::cuboid(Vec3::new(50.0, 0.25, 50.0));
+            let slab = solid(&mut world, place, shape, PhysicsMaterialId(0));
+            let (mass, turn) = (60_000.0, 60_000.0 * 2500.0 / 3.0);
+            let body = RigidBody {
+                mass: MassProps::Explicit {
+                    mass,
+                    center_of_mass: Vec3::ZERO,
+                    inertia: Vec3::new(turn, 2.0 * turn, turn),
+                },
+                ..RigidBody::dynamic()
+            };
+            world.insert(slab, body).unwrap();
+        }
         for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
             let middle = (100.0 * x as f32, 100.0 * z as f32);
             let (shape, y) = match ground {
                 Ground::Slabs | Ground::Ice | Ground::Patches => {
                     (ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0)), -1.0)
                 }
+                Ground::Loose => (ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0)), -1.5),
                 Ground::Rolling => (rolling(middle), 0.0),
             };
             let place = WorldTransform::at(at(middle.0, y, middle.1));
             let material = PhysicsMaterialId(u16::from(ground == Ground::Ice));
             solid(&mut world, place, shape, material);
         }
-        Self::spawned(world, model, Quat::IDENTITY, speed)
+        let mut drive = Self::spawned(world, model, Quat::IDENTITY, speed);
+        drive.moving = ground == Ground::Loose;
+        drive
     }
 
     /// At rest on a slope that falls ahead of it and to its side.
@@ -259,6 +289,29 @@ impl Drive {
         models.insert(MODEL, self.model.clone());
     }
 
+    pub fn damage(&self) -> VehicleDamage {
+        *self.world.get::<VehicleDamage>(self.vehicle).unwrap()
+    }
+
+    pub fn set_damage(&mut self, damage: VehicleDamage) {
+        *self.world.get_mut::<VehicleDamage>(self.vehicle).unwrap() = damage;
+    }
+
+    /// What its damage does to its step.
+    pub fn effects(&self) -> DamageEffects {
+        let damage = self.world.get::<VehicleDamage>(self.vehicle);
+        damage.map_or_else(DamageEffects::default, |damage| {
+            DamageEffects::of(self.model.desc(), damage)
+        })
+    }
+
+    /// Takes a share of a component's health.
+    pub fn hurt(&mut self, name: &str, share: f32) {
+        let id = self.model.damage_component(name).unwrap();
+        let most = self.model.desc().damage.components[usize::from(id.0)].max_health;
+        damage_vehicle(&mut self.world, self.vehicle, id, share * most, None).unwrap();
+    }
+
     /// How far two vehicles are apart, in metres and in degrees.
     pub fn apart(&self, other: &Self) -> (f32, f32) {
         let (a, b) = (self.chassis(), other.chassis());
@@ -291,7 +344,10 @@ impl Drive {
             wetness: settings.wetness,
             substeps: settings.substeps,
             assists: settings.assists,
+            damage: self.effects(),
+            ground: self.moving.then(|| MovingGround::new(physics, &[])),
             dt: desc.tick_dt(),
+            tick_dt: desc.tick_dt(),
         };
         let fidelity = self.world.get::<Vehicle>(self.vehicle).unwrap().fidelity;
         step_vehicle(&ctx, &self.model, fidelity, input, chassis, wheels)

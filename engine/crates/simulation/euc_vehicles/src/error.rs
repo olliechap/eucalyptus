@@ -22,6 +22,25 @@ pub enum VehicleError {
     /// A surface grip table that cannot be used. The text says why.
     #[error("invalid surface grip table: {0}")]
     InvalidSurfaces(String),
+    /// A [`crate::KinematicPath`] that cannot be followed. The text says why.
+    #[error("invalid kinematic path: {0}")]
+    InvalidPath(&'static str),
+    /// The entity is not a vehicle, its description names no parts that can be damaged, or no tick
+    /// has given it its damage.
+    #[error("vehicle {0:?} has no damage")]
+    NoDamage(Entity),
+    /// The model has no damage component of this number.
+    #[error("no damage component {0}")]
+    UnknownDamageComponent(u8),
+    /// An amount of damage that is negative or not a number.
+    #[error("{0} is no amount of damage")]
+    InvalidDamage(f32),
+    /// This world does not decide damage: [`crate::VehicleSettings::takes_damage`] is off.
+    #[error("vehicles take no damage in this world")]
+    DamageOff,
+    /// The vehicle cannot be put back on its wheels where it is. The text says why.
+    #[error("cannot repair the vehicle here: {0}")]
+    CannotRepair(&'static str),
     /// The entity is not a vehicle, its fidelity gives it no body, or no tick has made it one.
     #[error("vehicle {0:?} has no chassis body")]
     NoChassis(Entity),

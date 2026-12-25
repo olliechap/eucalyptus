@@ -11,6 +11,7 @@ side = "shared"
 ships = true
 
 [dependencies]
+euc_diagnostics = { workspace = true }
 euc_ecs = { workspace = true }
 euc_math = { workspace = true }
 # The chassis body, the wheels' scene queries and the job pool.
@@ -29,6 +30,10 @@ euc_memory = { workspace = true }
 # Counts allocations on its own, without libtest's threads.
 [[test]]
 name = "wheels_alloc"
+harness = false
+
+[[test]]
+name = "lod_alloc"
 harness = false
 
 [lints.rust]

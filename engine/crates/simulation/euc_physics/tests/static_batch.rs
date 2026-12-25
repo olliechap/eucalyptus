@@ -461,6 +461,46 @@ fn heightfield_tile_batch_matches_attached_heightfield() {
     assert!(at.0.y > -3.0 && at.0.y < 3.0, "{at:?}");
 }
 
+/// A batch measured from its region's origin, at a corner where four of the widest regions
+/// meet, goes into all four, and stops a ray that starts in each (PHYS-62).
+#[test]
+fn a_batch_in_the_widest_regions_corner_goes_in() {
+    let size = RegionGrid::MAX_SIZE_M;
+    let grid = RegionGrid::new(WorldPos::ORIGIN, size).unwrap();
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        regions: Some(grid),
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let origin = grid.origin(grid.region_of(wp(1.0, 0.0, 1.0))).0;
+    let near = (size / 2.0 - 10.0) as f32;
+    let data = StaticBatchData {
+        origin: [origin.x, origin.y, origin.z],
+        shapes: Vec::new(),
+        parts: vec![StaticBatchPart {
+            shape: PartShape::Cuboid([5.0, 5.0, 5.0]),
+            translation: [near, 0.0, near],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            material: 0,
+            layer: 0,
+            user_tag: 7,
+        }],
+    };
+    let batch = PreparedStaticBatch::prepare(&data, Some(&grid)).unwrap();
+    w.insert_static_batch(&batch).unwrap();
+    assert_eq!(w.regions().count(), 4);
+    let middle = wp(size - 10.0, 0.0, size - 10.0);
+    for (x, z) in [(-40.0, -40.0), (-40.0, 40.0), (40.0, -40.0), (40.0, 40.0)] {
+        let from = wp(middle.0.x + x, 0.0, middle.0.z + z);
+        let dir = middle.relative_to(from).normalize_or_zero();
+        let hit = w
+            .query()
+            .raycast(&Ray::new(from, dir, 100.0), &QueryFilter::default());
+        assert_eq!(hit.map(|h| h.user_tag), Some(7), "from {x}, {z}");
+    }
+}
+
 #[test]
 fn seam_batch_is_seen_from_the_neighbour() {
     let grid = RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap();

@@ -281,6 +281,19 @@ pub struct WheelDesc {
     pub inertia: f32,
     pub suspension: SuspensionDesc,
     pub tyre: TyreParams,
+    /// The radius it rolls on once its tyre has burst, from half to all of `radius_m`. Without one,
+    /// 0.7 of it.
+    #[reflect(hint(unit = "m"))]
+    pub rim_radius_m: Option<f32>,
+    /// The rolling resistance of the bare rim, in place of the tyre's.
+    pub rim_rolling_resistance: f32,
+}
+
+impl WheelDesc {
+    /// The radius it rolls on once its tyre has burst.
+    pub fn rim_radius(&self) -> f32 {
+        self.rim_radius_m.unwrap_or(0.7 * self.radius_m)
+    }
 }
 
 impl Default for WheelDesc {
@@ -292,6 +305,8 @@ impl Default for WheelDesc {
             inertia: 1.0,
             suspension: SuspensionDesc::default(),
             tyre: TyreParams::default(),
+            rim_radius_m: None,
+            rim_rolling_resistance: 0.1,
         }
     }
 }
@@ -738,7 +753,15 @@ pub struct DamageComponentDesc {
     pub impulse_threshold: f32,
     /// Health lost per newton second of impulse above the threshold.
     pub damage_per_impulse: f32,
-    /// How much of the part's function is left at zero health: 0 none, 1 all.
+    /// Where it is, from the chassis' origin. A wheel and a tyre are at their hub with the
+    /// suspension at its rest length, unless this says otherwise.
+    pub position: Option<[f32; 3]>,
+    /// How far from `position` an impact still damages it: all of it there, evenly less further
+    /// away. 0 for every impact in full, wherever it is.
+    #[reflect(hint(unit = "m"))]
+    pub reach_m: f32,
+    /// How much of the part's function is left at zero health: 0 none, 1 all. At 0, a burst tyre has
+    /// no grip at all.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub function_at_zero: f32,
 }
@@ -751,13 +774,15 @@ impl Default for DamageComponentDesc {
             max_health: 100.0,
             impulse_threshold: 4_000.0,
             damage_per_impulse: 0.005,
+            position: None,
+            reach_m: 0.0,
             function_at_zero: 0.0,
         }
     }
 }
 
 /// Damage states (vehicles spec, What to build item 13).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::DamageDesc")]
 #[serde(default)]
 pub struct DamageDesc {
@@ -767,6 +792,21 @@ pub struct DamageDesc {
     /// How long a burning vehicle takes to explode. 0 never explodes.
     #[reflect(hint(unit = "s"))]
     pub explode_after_s: f32,
+    /// How far the steered wheels point to the side they were struck on once nothing of the
+    /// steering is left, and in proportion before.
+    #[reflect(hint(unit = "rad"))]
+    pub misalign_rad: f32,
+}
+
+impl Default for DamageDesc {
+    fn default() -> Self {
+        Self {
+            components: Vec::new(),
+            can_burn: false,
+            explode_after_s: 0.0,
+            misalign_rad: 0.05,
+        }
+    }
 }
 
 /// What an occupant of a seat does.
@@ -1050,6 +1090,17 @@ impl VehicleDesc {
             positive(&format!("{at}.wheel.width_m"), wheel.width_m)?;
             positive(&format!("{at}.wheel.mass_kg"), wheel.mass_kg)?;
             positive(&format!("{at}.wheel.inertia"), wheel.inertia)?;
+            let rim = wheel.rim_radius();
+            if !(0.5 * wheel.radius_m..=wheel.radius_m).contains(&rim) {
+                return invalid(format!(
+                    "{at}.wheel.rim_radius_m is {rim}; it must be from half to all of radius_m ({})",
+                    wheel.radius_m
+                ));
+            }
+            not_negative(
+                &format!("{at}.wheel.rim_rolling_resistance"),
+                wheel.rim_rolling_resistance,
+            )?;
 
             let suspension = &wheel.suspension;
             let s = format!("{at}.wheel.suspension");
@@ -1341,12 +1392,24 @@ impl VehicleDesc {
                 &format!("{at}.damage_per_impulse"),
                 component.damage_per_impulse,
             )?;
+            not_negative(&format!("{at}.reach_m"), component.reach_m)?;
+            let placed = matches!(component.part, DamagePart::Wheel(_) | DamagePart::Tyre(_));
+            if component.reach_m > 0.0 && component.position.is_none() && !placed {
+                return invalid(format!("{at}.reach_m needs a position to reach from"));
+            }
             unit(
                 &format!("{at}.function_at_zero"),
                 component.function_at_zero,
             )?;
         }
         not_negative("damage.explode_after_s", self.damage.explode_after_s)?;
+        not_negative("damage.misalign_rad", self.damage.misalign_rad)?;
+        if self.damage.misalign_rad >= core::f32::consts::FRAC_PI_4 {
+            return invalid(format!(
+                "damage.misalign_rad is {}; it must be less than an eighth of a turn",
+                self.damage.misalign_rad
+            ));
+        }
 
         at_most("seats", self.seats.len(), MAX_SEATS)?;
         let drivers = self

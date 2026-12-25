@@ -1101,7 +1101,8 @@ xtask -- ci` (corrected by the plan ruling).
 |---|---|---|---|
 | P4 | L | VEH-10 | todo |
 
-**Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode.
+**Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode. A pawn
+seated in a networked vehicle has no body on any client: its capsule would push the car it sits in (VEH-17).
 
 **Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
 
@@ -3395,8 +3396,6 @@ throw.
 Still open:
 - A diver does not fit where only a crouched pawn does.
 - Swimming makes no noise that bots hear.
-- A walker stops at steps higher than about 0.15 m, though `step_height_m` is 0.45 m: PHYS-60. A
-  swimmer at the surface climbs out over the full height.
 - Vaulting, climbing and weapons in the water are not limited; a game decides.
 
 ### GAME-71 Throws that carry, and carried pawns that stand still

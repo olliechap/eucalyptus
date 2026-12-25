@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::character::KinematicCharacter;
 use crate::serde_math;
 use crate::types::{
-    BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer, JointDesc,
-    JointHandle, JointKind, MassProps, PhysicsError, PhysicsMaterialId, ShapeRef,
+    BodyDesc, BodyHandle, BodyKind, Ccd, CharacterContacts, ColliderDesc, ColliderHandle,
+    CollisionLayer, JointDesc, JointHandle, JointKind, MassProps, PhysicsError, PhysicsMaterialId,
+    ShapeRef,
 };
 use crate::world::{PhysicsWorld, PhysicsWorldDesc};
 
@@ -241,6 +242,9 @@ pub struct Collider {
     /// A character's own collider ([`ColliderDesc::character`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub character: bool,
+    /// How this character meets others ([`ColliderDesc::contacts`], PHYS-37).
+    #[serde(default, skip_serializing_if = "CharacterContacts::is_default")]
+    pub contacts: CharacterContacts,
     /// A material per triangle of a triangle mesh ([`ColliderDesc::triangle_materials`]);
     /// empty uses `material` throughout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -258,6 +262,7 @@ impl Collider {
             hit_relevant: false,
             user_tag: 0,
             character: false,
+            contacts: CharacterContacts::default(),
             triangle_materials: Vec::new(),
         }
     }
@@ -279,6 +284,7 @@ impl Collider {
             hit_relevant: self.hit_relevant,
             user_tag: self.user_tag,
             character: self.character,
+            contacts: self.contacts,
             entity: Some(entity),
             triangle_materials: (!self.triangle_materials.is_empty())
                 .then(|| self.triangle_materials.as_slice().into()),

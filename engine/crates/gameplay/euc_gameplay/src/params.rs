@@ -1,7 +1,9 @@
 //! Movement tuning held in data: a RON asset, cvars and one setting.
 
 use euc_ecs::Component;
-use euc_physics::{CharacterShape, MoveSettings};
+use euc_physics::{
+    BodyHandle, CharacterContact, CharacterContacts, CharacterShape, MoveSettings, QueryFilter,
+};
 use euc_reflect::settings::{Resolved, SettingValue};
 use euc_reflect::CVarRegistry;
 use serde::{Deserialize, Serialize};
@@ -104,6 +106,15 @@ pub struct MovementParams {
     // Surface tags on `euc_physics` colliders.
     pub climbable_tag: u32,
     pub ladder_tag: u32,
+    // How the pawn meets other characters (PHYS-37): `CharacterContacts` as numbers.
+    /// Pawns with the same number, 0 to 255, are of one group: a team, a squad. Every client is sent it, so never put
+    /// a hidden role in it.
+    pub contact_group: u32,
+    /// How it meets its own group: 0 solid, 1 soft (they push each other apart), 2 pass through. Of the two pawns'
+    /// choices the softer holds.
+    pub contact_same: u32,
+    /// How it meets every other pawn, as [`Self::contact_same`].
+    pub contact_other: u32,
     // Loudness (GAME-42): how far each noise carries, for NPC hearing, audio and anti-cheat's
     // visibility policy.
     /// A walking footstep's radius.
@@ -177,6 +188,9 @@ impl Default for MovementParams {
             ladder_drain_idle: 0.0,
             climbable_tag: 1,
             ladder_tag: 2,
+            contact_group: 0,
+            contact_same: 0,
+            contact_other: 0,
             footstep_walk_m: 12.0,
             footstep_sprint_m: 25.0,
             footstep_crouch_m: 4.0,
@@ -262,6 +276,18 @@ impl MovementParams {
                 "max_slope_deg must be 89 or less".into(),
             ));
         }
+        let most = [
+            ("contact_group", self.contact_group, 255),
+            ("contact_same", self.contact_same, 2),
+            ("contact_other", self.contact_other, 2),
+        ];
+        for (name, v, most) in most {
+            if v > most {
+                return Err(GameplayError::InvalidParams(format!(
+                    "{name} must be {most} or less"
+                )));
+            }
+        }
         if self.skin >= self.radius {
             return Err(GameplayError::InvalidParams(
                 "skin must be smaller than radius".into(),
@@ -310,6 +336,30 @@ impl MovementParams {
                 changed
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// How the pawn meets other characters.
+    pub fn contacts(&self) -> CharacterContacts {
+        let contact = |v| match v {
+            0 => CharacterContact::Solid,
+            1 => CharacterContact::Soft,
+            _ => CharacterContact::PassThrough,
+        };
+        CharacterContacts {
+            group: self.contact_group.min(255) as u8,
+            same: contact(self.contact_same),
+            other: contact(self.contact_other),
+        }
+    }
+
+    /// What the pawn's own moves and probes hit: every solid but its own `body` and the characters that are not solid to
+    /// it. Soft characters do not push it: the step's one main move adds that.
+    pub fn pawn_filter(&self, body: Option<BodyHandle>) -> QueryFilter {
+        let filter = QueryFilter::default().as_character(self.contacts(), 0.0);
+        match body {
+            Some(body) => filter.exclude_body(body),
+            None => filter,
         }
     }
 

@@ -2236,8 +2236,16 @@ impl<'a> Ctx<'a> {
 
     /// Up, across, down, with no cast: the raise and the move across are advances, the descent
     /// the probe. The new centre when the character ends on walkable ground higher than it
-    /// started.
-    fn step_up_mover(&self, center: Vector, across: Vector, step: f32) -> Option<Vector> {
+    /// started, or with its round foot on the edge of a step it is part of the way up
+    /// ([`Self::on_a_step`]), and then the ground's normal further on. `on` is what the character stands on: the round
+    /// foot hangs below the edge of a tread it is not all the way on.
+    fn step_up_mover(
+        &self,
+        center: Vector,
+        on: &SweepHit,
+        across: Vector,
+        step: f32,
+    ) -> Option<(Vector, Option<Vector>)> {
         let len = across.length();
         if len < 1e-5 || step <= 0.0 {
             return None;
@@ -2255,12 +2263,79 @@ impl<'a> Ctx<'a> {
         }
         set_caller(3);
         let (_, stop, landed) = self.probe_place(f.pose, r.t + self.skin)?;
-        if !self.walkable(stop.at.n) || (landed - center).dot(UP) < 1e-3 {
+        if (landed - center).dot(UP) < 1e-3 {
             return None;
         }
-        Some(landed)
+        // At a run the raised round foot goes over the edge of a step a little too high: refused like at a walk.
+        let foot = center.dot(UP) - self.capsule.segment.b.y - self.capsule.radius - self.skin;
+        let ground = foot.max(self.query.local(on.position).dot(UP));
+        if stop.at.point.dot(UP) - ground > step + STEP_EPS {
+            return None;
+        }
+        if self.walkable(stop.at.n) {
+            return Some((landed, None));
+        }
+        let top = self.on_a_step(f.pose, dir, r.t, &stop, landed)?;
+        Some((landed, Some(top)))
+    }
+
+    /// [`Self::on_a_step`] for a character that did not need to climb this tick.
+    fn still_on_a_step(&self, center: Vector, across: Vector, step: f32) -> Option<Vector> {
+        let len = across.length();
+        if step <= 0.0 || len < 1e-6 {
+            return None;
+        }
+        let (_, stop, _) = self.descend(center, self.skin + GROUND_PROBE)?;
+        if self.walkable(stop.at.n) {
+            return None;
+        }
+        let r = self.advance(center, UP, step, None);
+        self.on_a_step(r.pose, across / len, r.t, &stop, center)
+    }
+
+    /// Whether a landing on something too steep to walk on, met at `on_edge`, is on the edge of a step (PHYS-60). A round
+    /// foot that has gone a few centimetres over a step's edge stands on it steeply, and further on less so: it is a
+    /// step if the capsule, still `raised`, can go on along `dir` until an edge there would hold it at the slope
+    /// limit, and then comes down on ground it can walk on, no lower. A steep face is as steep there. Gives that
+    /// ground's normal.
+    fn on_a_step(
+        &self,
+        raised: Vector,
+        dir: Vector,
+        up: f32,
+        on_edge: &Stop<'_>,
+        landed: Vector,
+    ) -> Option<Vector> {
+        let n = on_edge.at.n;
+        let level = (n - UP * n.dot(UP)).length();
+        let toward = -n.dot(dir);
+        // Nearly along the edge there is nothing to climb, and the way on would be long.
+        if n.dot(UP) <= 0.0 || toward < STEP_TOWARD * level {
+            return None;
+        }
+        let limit = (1.0 - self.cos_max_slope * self.cos_max_slope)
+            .max(0.0)
+            .sqrt();
+        // From where the edge is to where it would be at the limit, across the edge.
+        let radius = self.capsule.radius;
+        let across = ((radius + on_edge.at.d) * level - (radius + self.skin) * limit).max(0.0);
+        let on = across * level / toward + STEP_EPS;
+        let f = self.advance(raised, dir, on, None);
+        if f.t < on {
+            return None;
+        }
+        let (_, stop, above) = self.probe_place(f.pose, up + self.skin)?;
+        let is_step = self.walkable(stop.at.n) && (above - landed).dot(UP) >= 0.0;
+        is_step.then_some(stop.at.n)
     }
 }
+
+/// How much further than its geometry says a step's edge is asked for, and how much higher than `step_height` one
+/// may be, in metres: over the mover's own allowances.
+const STEP_EPS: f32 = 2e-3;
+
+/// The least share of a move that must go into a step's edge to climb it: 84 degrees off it.
+const STEP_TOWARD: f32 = 0.1;
 
 /// `move_and_slide` with the mover: the steps of the controller before it, every shape cast an
 /// advance or the probe.
@@ -2275,15 +2350,16 @@ pub(super) fn move_and_slide(
     begin_call();
     let (mut center, pushes) = center_and_pushes;
     set_caller(4);
-    let was_grounded = ctx
-        .ground_probe(center, ctx.skin + GROUND_PROBE)
-        .is_some_and(|g| g.2);
+    let under = ctx.ground_probe(center, ctx.skin + GROUND_PROBE);
+    let was_grounded = under.as_ref().is_some_and(|g| g.2);
 
     let mut hits = MoveHits::default();
     let mut hit_steep = false;
     let mut stepped_up = false;
     let mut remaining = desired;
     let mut prev_normal: Option<Vector> = None;
+    // The ground further on, while the foot is on the edge of a step (PHYS-60).
+    let mut step_top: Option<Vector> = None;
     let mut zero_hit: Option<(ColliderHandle, u32)> = None;
     for _ in 0..settings.max_iterations.max(1) {
         let len = remaining.length();
@@ -2318,11 +2394,14 @@ pub(super) fn move_and_slide(
         let walkable = ctx.walkable(n);
         if !walkable {
             let across = remaining - UP * remaining.dot(UP);
-            if was_grounded
+            // Not only from walkable ground: a slow walker is on a step's edge for some ticks.
+            if let Some((_, on, _)) = &under
                 && !stepped_up
-                && let Some(raised) = ctx.step_up_mover(center, across, settings.step_height)
+                && let Some((raised, top)) =
+                    ctx.step_up_mover(center, on, across, settings.step_height)
             {
                 center = raised;
+                step_top = top;
                 stepped_up = true;
                 remaining = Vector::ZERO;
                 continue;
@@ -2344,6 +2423,7 @@ pub(super) fn move_and_slide(
     let snap = settings.snap_down.max(0.0) + ctx.skin;
     set_caller(5);
     if was_grounded
+        && step_top.is_none()
         && desired.dot(UP) <= 1e-6
         && let Some((gap, stop, placed)) = ctx.probe_place(center, snap)
         && ctx.walkable(stop.at.n)
@@ -2352,12 +2432,18 @@ pub(super) fn move_and_slide(
         center = placed;
     }
 
+    // Part of the way up a step and not stopped by its edge this time: the foot is still on it.
+    if step_top.is_none() && !was_grounded && under.is_some() && desired.dot(UP) <= 1e-6 {
+        step_top =
+            ctx.still_on_a_step(center, desired - UP * desired.dot(UP), settings.step_height);
+    }
+
     set_caller(6);
     let grounded = ctx
         .ground_probe(center, ctx.skin + GROUND_PROBE)
-        .filter(|g| g.2 && g.0 <= ctx.skin + GROUND_PROBE)
-        .map(|(gap, hit, _)| GroundInfo {
-            normal: hit.normal,
+        .filter(|g| (g.2 || step_top.is_some()) && g.0 <= ctx.skin + GROUND_PROBE)
+        .map(|(gap, hit, walkable)| GroundInfo {
+            normal: step_top.filter(|_| !walkable).map_or(hit.normal, m3),
             position: hit.position,
             distance: gap,
             body: hit.body,

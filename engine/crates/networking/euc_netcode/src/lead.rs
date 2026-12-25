@@ -13,6 +13,11 @@
 //! anything that hit registration reads are never led: weapons, projectiles and the rest of the
 //! prediction systems see the bodies where they were.
 //!
+//! Two bodies that the physics step moves settle a touch between them there: a car that the client
+//! drives and another player's (VEH-17, [`Prediction::lead_contacts`](crate::Prediction::lead_contacts)).
+//! Such a proxy is not stopped at the client's own body, and it goes through the step as it goes on
+//! its way: one that stood still in each step would stop the car that brushes against it.
+//!
 //! The physics step of every predicted and re-simulated tick is led; of the prediction systems,
 //! only those named with [`Prediction::lead_proxies_for`](crate::Prediction::lead_proxies_for).
 
@@ -21,10 +26,11 @@ use std::collections::BTreeMap;
 use euc_ecs::{Entity, QueryState, With, World};
 use euc_math::{DVec3, Quat, WorldPos};
 use euc_physics::{
-    BodyHandle, BodyKind, Collider, PhysicsWorld, ShapeRef, SweepShape, WorldTransform,
+    BodyHandle, BodyKind, CharacterContact, Collider, PhysicsWorld, ShapeRef, SweepShape,
+    WorldTransform,
 };
 
-use crate::interp::{delta, sweep_bound, sweep_pose, Sampler};
+use crate::interp::{delta, sweep_bound, sweep_pose, LedPose, Sampler};
 use crate::smooth::compose;
 use crate::Predicted;
 
@@ -55,6 +61,11 @@ pub enum ProxyLeadMode {
 /// [`Prediction::lead_stops_at`](crate::Prediction::lead_stops_at).
 pub type LeadStops = fn(&World, Entity) -> Option<(WorldTransform, Collider, f32)>;
 
+/// Whether the physics step settles what happens between one of the client's own bodies that
+/// [`LeadStops`] names and a led proxy: `(world, own, proxy)`. See
+/// [`Prediction::lead_contacts`](crate::Prediction::lead_contacts).
+pub type LeadContacts = fn(&World, Entity, Entity) -> bool;
+
 /// How far below its pose a proxy is put in [`ProxyLeadMode::Out`].
 const OUT_OF_REACH_M: f64 = 1000.0;
 
@@ -76,11 +87,21 @@ pub struct ProxyLeadStats {
 /// A body's position and rotation.
 type Pose = (WorldPos, Quat);
 
+/// When proxies are led to, and what they meet.
+#[derive(Clone, Copy)]
+pub(crate) struct Lead {
+    pub stops: Option<LeadStops>,
+    pub contacts: Option<LeadContacts>,
+    pub tick: u64,
+    /// For the physics step.
+    pub stepped: bool,
+}
+
 /// The led proxies' state between a lead and its return, with buffers reused.
 #[derive(Default)]
 pub(crate) struct ProxyLead {
     /// Sampled poses, reused.
-    poses: Vec<(Entity, Pose)>,
+    poses: Vec<LedPose>,
     /// The bodies led, where they were, and the kinematic target they had (the newest server
     /// pose, which sync in set), to put back.
     moved: Vec<(BodyHandle, Pose, Pose)>,
@@ -103,10 +124,14 @@ impl ProxyLead {
         &mut self,
         world: &mut World,
         samplers: &mut [(&'static str, Box<dyn Sampler>)],
-        stops: Option<LeadStops>,
-        tick: u64,
-        stepped: bool,
+        lead: Lead,
     ) {
+        let Lead {
+            stops,
+            contacts,
+            tick,
+            stepped,
+        } = lead;
         if !self.moved.is_empty() {
             return;
         }
@@ -116,7 +141,8 @@ impl ProxyLead {
         }
         self.poses.clear();
         for (_, sampler) in samplers.iter_mut() {
-            sampler.leads_at(world, tick, PROXY_LEAD_CAP_S, &mut self.poses);
+            let moving = stepped && contacts.is_some();
+            sampler.leads_at(world, tick, PROXY_LEAD_CAP_S, moving, &mut self.poses);
         }
         if stepped {
             self.last.clear();
@@ -143,7 +169,12 @@ impl ProxyLead {
                 }
             }
         }
-        for &(e, to) in &poses {
+        for &LedPose {
+            entity: e,
+            pose: to,
+            before,
+        } in &poses
+        {
             let Some(body) = physics.body_of(e) else {
                 continue;
             };
@@ -157,6 +188,7 @@ impl ProxyLead {
             else {
                 continue;
             };
+            let settled = |own| contacts.is_some_and(|contacts| contacts(world, own, e));
             let led = match mode {
                 ProxyLeadMode::Out => {
                     let p = target.0 .0;
@@ -169,13 +201,23 @@ impl ProxyLead {
                     let Some(collider) = world.get::<Collider>(e) else {
                         continue;
                     };
-                    self.swept(&physics, e, collider, target, to)
+                    self.swept(&physics, e, collider, (target, to), settled)
                 }
             };
-            if led == home && led == target {
+            let moves = stepped && self.own.iter().any(|(own, ..)| settled(*own));
+            if led == home && led == target && !moves {
                 continue;
             }
-            if physics.teleport_body(body, led.0, led.1).is_ok() {
+            let put = if moves {
+                // The step takes it the last tick of its way.
+                let from = led.0.offset(delta(before.0, to.0));
+                physics
+                    .teleport_body(body, from, before.1)
+                    .and_then(|()| physics.set_kinematic_target(body, led.0, led.1))
+            } else {
+                physics.teleport_body(body, led.0, led.1)
+            };
+            if put.is_ok() {
                 self.moved.push((body, home, target));
                 self.stats.posed += 1;
                 if stepped {
@@ -187,15 +229,17 @@ impl ProxyLead {
         self.poses = poses;
     }
 
-    /// `to` swept from `home` against statics with `e`'s collider; counts a run-on and a block.
+    /// The way from the newest server pose to the led one, swept with `e`'s collider against
+    /// statics and the client's own bodies that are not `settled`; counts a run-on, a block and a
+    /// meeting.
     fn swept(
         &mut self,
         physics: &PhysicsWorld,
         e: Entity,
         collider: &Collider,
-        from: (WorldPos, Quat),
-        to: (WorldPos, Quat),
-    ) -> (WorldPos, Quat) {
+        (from, to): (Pose, Pose),
+        settled: impl Fn(Entity) -> bool,
+    ) -> Pose {
         if !Self::shape_for(&mut self.shapes, e, collider) {
             return to;
         }
@@ -223,6 +267,16 @@ impl ProxyLead {
         let rot = compose(from.1, collider.local.rotation);
         let mut go = dist;
         for (own, wt, own_collider, gap) in &self.own {
+            if settled(*own) {
+                continue;
+            }
+            // Pawns that are not solid to each other do not stop on the server either (PHYS-37).
+            if collider.character
+                && own_collider.character
+                && collider.contacts.with(own_collider.contacts) != CharacterContact::Solid
+            {
+                continue;
+            }
             let Some((_, other)) = self.shapes.get(&own.to_bits()) else {
                 continue;
             };
