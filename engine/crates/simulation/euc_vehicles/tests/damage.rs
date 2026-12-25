@@ -11,11 +11,11 @@ use euc_physics::{
 };
 use euc_vehicles::{
     damage_vehicle, examples, repair_vehicle, sample_curve, spawn_vehicle, AssistMask,
-    ChassisKinematics, DamageComponentDesc, DamageComponentId, DamageEffects, DamagePart,
-    DamagePhase, Fidelity, GearRequest, KinematicPath, StruckSide, TyreModelKind, Vehicle,
-    VehicleDamage, VehicleDamageNetState, VehicleDesc, VehicleError, VehicleEvent, VehicleFocus,
-    VehicleInput, VehicleLod, VehicleModel, VehicleModels, VehicleSettings, VehicleSpawn,
-    VehicleTelemetry, VehiclesPlugin, Wheels, DAMAGE,
+    BumpStopDamageDesc, ChassisKinematics, DamageComponentDesc, DamageComponentId, DamageEffects,
+    DamagePart, DamagePhase, Fidelity, GearRequest, KinematicPath, StruckSide, TyreModelKind,
+    Vehicle, VehicleDamage, VehicleDamageNetState, VehicleDesc, VehicleError, VehicleEvent,
+    VehicleFocus, VehicleInput, VehicleLod, VehicleModel, VehicleModels, VehicleSettings,
+    VehicleSpawn, VehicleTelemetry, VehiclesPlugin, Wheels, DAMAGE,
 };
 use support::*;
 
@@ -1413,11 +1413,233 @@ fn a_burst_ends_the_steps_of_two_ticks() {
     assert_eq!(count(180, 200), 10);
 }
 
+/// The health of the four tyres of the example car.
+fn tyres(drive: &Drive) -> [f32; 4] {
+    let shares = drive.damage();
+    std::array::from_fn(|wheel| shares.shares()[1 + wheel])
+}
+
+/// Drives a car straight over a kerb that is under its right wheels alone, and says what is left of
+/// its tyres.
+fn over_a_kerb(speed: f32, height: f32, back: f32, fidelity: Fidelity) -> Drive {
+    let mut drive = Drive::new(&car(), Ground::Slabs, speed);
+    drive.start_back(back);
+    drive.fidelity(fidelity);
+    let half = Vec3::new(5.0, 0.5 * height, 40.0);
+    drive.block(Vec3::new(5.1, half.y, -half.z - 3.0), half);
+    for _ in 0..(10.0 / speed / DT) as usize + 30 {
+        drive.step(VehicleInput::default());
+    }
+    drive
+}
+
+/// Wherever the ticks fall, a kerb bursts the tyres that meet it at 15 m/s and leaves them whole at
+/// 3 m/s, with nothing done to the side that stays on the road.
+#[test]
+fn a_kerb_bursts_the_tyre_that_meets_it_fast() {
+    for (speed, height) in [(15.0, 0.15), (25.0, 0.15), (3.0, 0.12), (3.0, 0.15)] {
+        let mut left = Vec::new();
+        for phase in 0..30 {
+            let back = phase as f32 / 30.0 * speed * DT;
+            let drive = over_a_kerb(speed, height, back, Fidelity::Full);
+            let now = tyres(&drive);
+            // At 25 m/s it throws the car up, which comes down on its other side.
+            if speed < 20.0 {
+                assert_eq!([now[0], now[2]], [1.0; 2], "the wheels beside the kerb");
+            }
+            assert_eq!(drive.damage().struck_side(), StruckSide::None);
+            if speed < 10.0 {
+                assert_eq!(now, [1.0; 4]);
+            } else {
+                assert!(now[1] == 0.0 && drive.effects().is_burst(1), "{now:?}");
+            }
+            left.push((now[1], now[3]));
+        }
+        println!("{height} m at {speed} m/s, front and rear: {left:?}");
+    }
+}
+
+/// To a Reduced car's single ray every kerb is a step.
+#[test]
+fn only_a_full_vehicle_feels_a_kerb() {
+    for speed in [3.0, 15.0] {
+        let drive = over_a_kerb(speed, 0.15, 0.0, Fidelity::Reduced);
+        assert!(drive.damage().is_whole());
+    }
+}
+
+/// Dropped flat from 3 m it bursts all four, from 1 m none, and between the two each side loses
+/// the same.
+#[test]
+fn a_flat_landing_hurts_all_tyres_alike() {
+    for (height, least, most) in [
+        (0.3, 1.0, 1.0),
+        (1.0, 1.0, 1.0),
+        (2.1, 0.05, 1.0),
+        (3.0, 0.0, 0.0),
+    ] {
+        for part in 0..6 {
+            let mut drive = Drive::new(&car(), Ground::Slabs, 0.0);
+            listen(&mut drive.world);
+            drive.step(VehicleInput::default());
+            drive.lift(height + 0.1 + 0.01 * part as f32);
+            for _ in 0..120 {
+                drive.step(VehicleInput::default());
+            }
+            let now = tyres(&drive);
+            println!("{height} m: {now:?}");
+            assert!(now.iter().all(|left| (least..=most).contains(left)));
+            assert!(height < 2.0 || now[0] < 1.0);
+            assert_eq!([now[0], now[2]], [now[1], now[3]]);
+            let burst = |e: &&VehicleEvent| matches!(e, VehicleEvent::TyreBurst { .. });
+            let burst = told(&drive.world).iter().filter(burst).count();
+            assert_eq!(burst, if most == 0.0 { 4 } else { 0 });
+        }
+    }
+}
+
+/// From the height at which its chassis comes down on the ground too, wherever the ticks fall.
+#[test]
+fn the_hardest_landings_burst_every_tyre() {
+    let mut missed = Vec::new();
+    for speed in [0.0, 15.0] {
+        for step in 0..180 {
+            let height = 3.0 + 0.05 * step as f32;
+            let mut drive = Drive::new(&examples::car().unwrap(), Ground::Slabs, speed);
+            drive.step(VehicleInput::default());
+            drive.lift(height);
+            for _ in 0..150 {
+                drive.step(VehicleInput::default());
+            }
+            if tyres(&drive) != [0.0; 4] {
+                missed.push((speed, height, tyres(&drive)));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} missed: {missed:?}", missed.len());
+}
+
+/// A wheel is hurt as its tyre is, and a world may turn that down or off.
+#[test]
+fn what_a_landing_takes_is_scaled() {
+    let lost = |scale: f32| {
+        let mut desc = car();
+        let stop = Some(BumpStopDamageDesc {
+            harmless_mps: 3.0,
+            ruinous_mps: 12.0,
+        });
+        for component in &mut desc.damage.components[1..] {
+            if matches!(component.part, DamagePart::Tyre(_) | DamagePart::Wheel(_)) {
+                component.bump_stop = stop;
+            }
+        }
+        let mut drive = Drive::new(&desc, Ground::Slabs, 0.0);
+        let settings = drive.world.resource_mut::<VehicleSettings>().unwrap();
+        settings.impact_damage_scale = scale;
+        drive.step(VehicleInput::default());
+        drive.lift(2.1);
+        for _ in 0..90 {
+            drive.step(VehicleInput::default());
+        }
+        let damage = drive.damage();
+        let wheels: [f32; 4] = std::array::from_fn(|wheel| damage.shares()[7 + wheel]);
+        assert_eq!(wheels, tyres(&drive), "a wheel and its tyre");
+        1.0 - wheels[0]
+    };
+    assert_eq!(lost(0.0), 0.0);
+    let (half, whole) = (lost(0.5), lost(1.0));
+    assert!(
+        whole > 0.2 && (whole - 2.0 * half).abs() < 1e-5,
+        "{half} {whole}"
+    );
+}
+
+/// Rolling ground, joints and a car that is put somewhere else take nothing.
+#[test]
+fn ordinary_driving_hurts_no_wheel() {
+    for (ground, speed) in [
+        (Ground::Rolling, 12.0),
+        (Ground::Rolling, 25.0),
+        (Ground::Rolling, 35.0),
+        (Ground::Terrain, 30.0),
+        (Ground::Slabs, 40.0),
+    ] {
+        let mut drive = Drive::new(&car(), ground, speed);
+        drive.start_back(100.0);
+        let mut deepest = 0.0f32;
+        for tick in 0..(200.0 / speed / DT) as usize {
+            drive.step(VehicleInput {
+                steer: 0.1 * (tick as f32 * DT).sin(),
+                ..throttle(0.3)
+            });
+            let wheels = drive.wheels();
+            deepest = wheels
+                .states()
+                .iter()
+                .fold(deepest, |d, w| d.max(w.compression_m));
+        }
+        println!("{ground:?} at {speed} m/s: springs down to {deepest} m");
+        assert!(drive.damage().is_whole());
+    }
+    for speed in [0.0, 30.0] {
+        let mut drive = Drive::new(&car(), Ground::Slabs, speed);
+        for _ in 0..30 {
+            drive.step(VehicleInput::default());
+        }
+        drive.lift(-0.2);
+        drive.step(VehicleInput::default());
+        assert!(drive.wheels().states()[0].compression_m > 0.2);
+        assert!(drive.damage().is_whole());
+        // A repair stands it on its springs again.
+        drive.hurt("tyre_front_left", 1.0);
+        drive.step(VehicleInput::default());
+        repair_vehicle(&mut drive.world, drive.vehicle).unwrap();
+        for _ in 0..30 {
+            drive.step(VehicleInput::default());
+        }
+        assert!(drive.damage().is_whole());
+    }
+}
+
+/// A restore on any tick of the climb and of a landing comes to the same.
+#[test]
+fn a_blow_on_the_bump_stop_runs_again() {
+    let mut drive = Drive::new(&car(), Ground::Slabs, 15.0);
+    let half = Vec3::new(5.0, 0.075, 40.0);
+    drive.block(Vec3::new(5.1, half.y, -half.z - 4.0), half);
+    let mut saved = Vec::new();
+    for tick in 0..150 {
+        if tick == 50 {
+            drive.lift(3.5);
+        }
+        saved.push((
+            drive.world.snapshot_ron().unwrap(),
+            drive.world.resource::<PhysicsWorld>().unwrap().snapshot(),
+        ));
+        drive.step(VehicleInput::default());
+    }
+    let (hash, left) = (drive.world.state_hash().unwrap(), tyres(&drive));
+    assert!(left[1] == 0.0 && left[0] < 1.0, "{left:?}");
+    for (from, (ecs, physics)) in saved.iter().enumerate() {
+        drive.world.restore_ron(ecs).unwrap();
+        let world = drive.world.resource_mut::<PhysicsWorld>().unwrap();
+        world.restore(physics).unwrap();
+        for tick in from..150 {
+            // From there on it is in the snapshot.
+            if tick == 50 && from < 50 {
+                drive.lift(3.5);
+            }
+            drive.step(VehicleInput::default());
+        }
+        assert_eq!(drive.world.state_hash().unwrap(), hash, "from {from}");
+    }
+}
+
 /// What the car's description says of a rim, a place and a bend is checked.
 #[test]
 fn a_description_that_makes_no_sense_is_refused() {
     type Wrong = fn(&mut VehicleDesc);
-    let wrong: [(&str, Wrong); 6] = [
+    let wrong: [(&str, Wrong); 9] = [
         ("rim_radius_m", |d| {
             d.axles[0].wheel.rim_radius_m = Some(0.4)
         }),
@@ -1430,6 +1652,23 @@ fn a_description_that_makes_no_sense_is_refused() {
         ("misalign_rad", |d| d.damage.misalign_rad = 1.0),
         ("reach_m", |d| d.damage.components[1].reach_m = -1.0),
         ("reach_m", |d| d.damage.components[0].position = None),
+        ("bump_stop", |d| {
+            d.damage.components[0].bump_stop = Some(BumpStopDamageDesc::default())
+        }),
+        ("harmless_mps", |d| {
+            d.damage.components[1]
+                .bump_stop
+                .as_mut()
+                .unwrap()
+                .harmless_mps = -1.0
+        }),
+        ("ruinous_mps", |d| {
+            d.damage.components[1]
+                .bump_stop
+                .as_mut()
+                .unwrap()
+                .ruinous_mps = 4.0
+        }),
     ];
     for (field, change) in wrong {
         let mut desc = car();

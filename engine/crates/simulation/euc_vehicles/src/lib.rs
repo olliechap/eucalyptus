@@ -37,7 +37,14 @@
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
+// The manoeuvres' driver is a file that the handling tests share, and names the crate as they do.
+#[cfg(feature = "tools")]
+extern crate self as euc_vehicles;
+
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod assists;
+mod capabilities;
 mod damage;
 mod desc;
 mod drivetrain;
@@ -46,12 +53,21 @@ mod external;
 mod follow;
 mod ground;
 mod input;
+mod lean;
 mod lod;
+#[cfg(feature = "tools")]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "a tool's test drives, never on a game's tick: their hands use the platform's maths"
+)]
+mod manoeuvre;
 mod model;
 mod net;
 mod path;
+mod planner;
 mod plugin;
 mod repair;
+mod rest;
 mod ride;
 mod schema;
 mod spawn;
@@ -63,17 +79,20 @@ mod wheels;
 
 pub mod examples;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::VehiclesSurface;
+pub use capabilities::{capabilities, vehicle_capabilities, VehicleCapabilities};
 pub use damage::{
     damage_vehicle, DamageComponentId, DamageEffects, DamagePhase, DamageSummary, StruckSide,
     VehicleDamage, VehicleDamageNetState,
 };
 pub use desc::{
-    sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
-    CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
-    EngineDesc, GearboxDesc, HullDesc, LodDesc, MagicFormulaParams, RotorDesc, SeatDesc, SeatRole,
-    SuspensionDesc, TyreParams, VehicleClass, VehicleDesc, WheelDesc, WingSurfaceDesc, MAX_AXLES,
-    MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS, MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS,
-    MAX_WING_SURFACES,
+    sample_curve, AeroDesc, AssistDesc, AxleDesc, BumpStopDamageDesc, BuoyancyPoint, ChassisDesc,
+    ControlAxis, CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind,
+    DiffLocation, EngineDesc, GearboxDesc, HullDesc, LeanDesc, LodDesc, MagicFormulaParams,
+    RotorDesc, SeatDesc, SeatRole, SuspensionDesc, TyreParams, VehicleClass, VehicleDesc,
+    WheelDesc, WingSurfaceDesc, MAX_AXLES, MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS,
+    MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS, MAX_WING_SURFACES,
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
@@ -87,11 +106,13 @@ pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
+pub use planner::{predict_path, predict_vehicle};
 pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
     SIMULATE, TELEMETRY,
 };
-pub use repair::repair_vehicle;
+pub use repair::{repair_vehicle, stand_up_vehicle};
+pub use rest::velocity_on_waking;
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use surface::{SurfaceGrip, SurfaceGripTable};

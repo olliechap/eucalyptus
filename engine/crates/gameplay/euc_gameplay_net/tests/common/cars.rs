@@ -38,12 +38,22 @@ pub fn car() -> VehicleDesc {
     examples::car().unwrap()
 }
 
+pub const BIKE: AssetId = AssetId(0x1_0000_0000_0000_0008);
+
+/// The example motorbike, that shifts by itself: nothing in these scenes shifts for it.
+pub fn bike() -> VehicleDesc {
+    let mut desc = examples::motorbike().unwrap();
+    desc.gearbox.as_mut().unwrap().automatic = true;
+    desc
+}
+
 /// The ground, a platform for the pawns to stand on, and the car's model.
 pub fn stage(world: &mut World) {
     slab(world, at(0.0, -1.0, 0.0), Vec3::new(500.0, 1.0, 500.0));
     slab(world, at(0.0, 9.0, 0.0), Vec3::new(20.0, 1.0, 20.0));
     let models = world.resource_mut::<VehicleModels>().unwrap();
     models.insert(CAR, VehicleModel::new(car()).unwrap());
+    models.insert(BIKE, VehicleModel::new(bike()).unwrap());
 }
 
 /// A pawn on the platform.
@@ -60,12 +70,22 @@ pub fn spawn_car(
     place: WorldPos,
     speed: f32,
 ) -> Entity {
+    spawn_model(world, reg, CAR, place, speed)
+}
+
+pub fn spawn_model(
+    world: &mut World,
+    reg: &ReplicationRegistry,
+    model: AssetId,
+    place: WorldPos,
+    speed: f32,
+) -> Entity {
     let spawn = VehicleSpawn {
         velocity: Velocity {
             linear: Vec3::new(0.0, 0.0, -speed),
             angular: Vec3::ZERO,
         },
-        ..VehicleSpawn::at(CAR, place)
+        ..VehicleSpawn::at(model, place)
     };
     let e = spawn_vehicle(world, &spawn).unwrap();
     make_networked_vehicle(world, e, reg.class("vehicle").unwrap()).unwrap();
@@ -88,6 +108,17 @@ pub fn driving(script_for: fn(usize, u64) -> &'static [&'static str]) -> Setup {
         server: cars,
         client: stage,
         ..Setup::pawn()
+    }
+}
+
+/// The same with a motorbike.
+pub fn riding(script_for: fn(usize, u64) -> &'static [&'static str]) -> Setup {
+    Setup {
+        server: |world, reg, _| {
+            stage(world);
+            spawn_model(world, reg, BIKE, at(30.0, 0.66, 0.0), 0.0);
+        },
+        ..driving(script_for)
     }
 }
 

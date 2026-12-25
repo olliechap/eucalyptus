@@ -16,33 +16,89 @@ use euc_vehicles::{
     VehicleNetState, VehicleTelemetry, Wheels,
 };
 
-/// A drive that nothing disturbs is predicted as the server has it.
+/// A drive that nothing disturbs is predicted as the server has it, from
+/// each of 12 states that its driver starts in. Only as the car brakes to a stop may both catch its tyres a tick apart, and are together again
+/// on the next.
 #[test]
 fn a_driver_is_not_corrected_on_a_clean_link() {
-    let mut scene = Scene::with(1, clean(50.0), false, driving(drive));
+    let mut stops = 0;
+    for later in 0..12 {
+        let mut scene = Scene::with(1, clean(50.0), false, driving(drive));
+        scene.connect_and_own();
+        let car = vehicles(&mut scene.server_world.lock().unwrap())[0];
+        scene.frames(later);
+        own(&scene, 0, car);
+        let mut log = Log::default();
+        for _ in 0..30 {
+            log.frame(&mut scene, 0, car);
+        }
+        let from = server_tick(&scene);
+        log.corrections.clear();
+        for _ in 0..560 {
+            log.frame(&mut scene, 0, car);
+        }
+        let (metres, degrees) = log.apart(from);
+        let went = log.server[&server_tick(&scene)].position();
+        println!(
+            "{later} later: {metres} m, {degrees} degrees, went to {went:?}, {:?}, {:?}",
+            log.corrections,
+            stats(&scene, 0)
+        );
+        assert_eq!(stats(&scene, 0).started, 1);
+        assert!(went.0.z < -30.0, "it did not drive: {went:?}");
+        // The first tick on which it goes backwards: its tyres spring back.
+        let stop = log
+            .server
+            .range(from + 60..)
+            .find(|(_, car)| car.chassis().linear.z > 0.0)
+            .map(|(tick, _)| *tick);
+        let stop = stop.expect("it stops");
+        for (tick, size) in &log.corrections {
+            let at_the_stop = (stop..stop + 30).contains(tick);
+            assert!(at_the_stop && *size < 0.005, "{:?}", log.corrections);
+        }
+        assert!(log.corrections.len() <= 1, "{:?}", log.corrections);
+        stops += log.corrections.len();
+        assert!(metres < 0.01 && degrees < 0.1);
+    }
+    println!("{stops} of 12 are corrected as they stop");
+}
+
+/// Its car sleeps on the server while the driver does nothing, and drives off when asked to.
+#[test]
+fn a_driver_who_waits_is_not_corrected() {
+    fn wait(_: usize, t: u64) -> &'static [&'static str] {
+        match t {
+            0..60 => &["slot_1"],
+            60..180 => &["slot_2"],
+            180..420 => &[],
+            _ => &["slot_1"],
+        }
+    }
+    let mut scene = Scene::with(1, clean(50.0), false, driving(wait));
     scene.connect_and_own();
     let car = vehicles(&mut scene.server_world.lock().unwrap())[0];
     own(&scene, 0, car);
     let mut log = Log::default();
-    for _ in 0..30 {
+    let (mut slept, mut from) = (0, 0);
+    for frame in 0..600 {
         log.frame(&mut scene, 0, car);
-    }
-    let from = server_tick(&scene);
-    log.corrections.clear();
-    for _ in 0..560 {
-        log.frame(&mut scene, 0, car);
+        if frame == 30 {
+            from = server_tick(&scene);
+            log.corrections.clear();
+        }
+        let w = scene.server_world.lock().unwrap();
+        let physics = w.resource::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(car).unwrap();
+        slept += usize::from(physics.is_sleeping(body) == Some(true));
     }
     let (metres, degrees) = log.apart(from);
-    let went = log.server[&server_tick(&scene)].position();
-    println!(
-        "{metres} m, {degrees} degrees, went to {went:?}, {:?}, {:?}",
-        log.corrections,
-        stats(&scene, 0)
-    );
-    assert_eq!(stats(&scene, 0).started, 1);
-    assert!(went.0.z < -30.0, "it did not drive: {went:?}");
+    println!("slept {slept} ticks, {metres} m, {degrees} degrees apart");
+    assert!(slept > 100, "{slept}");
     assert!(log.corrections.is_empty(), "{:?}", log.corrections);
-    assert!(metres < 0.05 && degrees < 0.5);
+    assert!(metres < 0.01 && degrees < 0.1);
+    let w = scene.server_world.lock().unwrap();
+    assert!(w.get::<NetVehicle>(car).unwrap().chassis().linear.length() > 3.0);
 }
 
 /// 100 ms there and back with 2 % of all packets lost: what is lost is only made up for.
@@ -62,6 +118,70 @@ fn a_lossy_link_never_corrects_a_driver_far() {
         log.corrections
     );
     assert!(most <= 0.05, "{:?}", log.corrections);
+}
+
+/// The same on two wheels (VEH-10): the client's rider does what the server's does.
+#[test]
+fn a_lossy_link_never_corrects_a_rider_far() {
+    let link = Link {
+        latency_ms: 50.0,
+        loss: 0.02,
+    };
+    let (mut scene, bike, mut log) = drive_alone(link, riding(drive));
+    log.frame(&mut scene, 0, bike);
+    let from = log.server[&server_tick(&scene)].position();
+    let mut leant = 0.0f32;
+    for _ in 0..589 {
+        log.frame(&mut scene, 0, bike);
+        let world = scene.server_world.lock().unwrap();
+        leant = leant.max(world.get::<VehicleTelemetry>(bike).unwrap().lean_rad.abs());
+    }
+    let went = log.server[&server_tick(&scene)].position();
+    let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
+    println!(
+        "leant {leant} rad, went {:?}; {} corrections, {most} m at most: {:?}",
+        went.relative_to(from),
+        log.corrections.len(),
+        log.corrections
+    );
+    assert!(went.relative_to(from).length() > 30.0 && leant > 0.3);
+    assert!(most <= 0.05, "{:?}", log.corrections);
+}
+
+/// A fall that only the server knows the reason of reaches the rider's client, which hears of it
+/// once.
+#[test]
+fn a_rider_learns_of_a_fall() {
+    let (mut scene, bike, mut log) = drive_alone(clean(50.0), riding(drive));
+    run(&mut scene, &mut log, bike, 60);
+    {
+        let mut world = scene.server_world.lock().unwrap();
+        let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(bike).unwrap();
+        let (at, _) = physics.body_pose(body).unwrap();
+        let above = at.offset(Vec3::Y * 0.4);
+        physics
+            .apply_impulse(body, Vec3::X * 1000.0, above)
+            .unwrap();
+    }
+    let mine = here(&scene, 0, bike).unwrap();
+    let mut heard = [0; 2];
+    for _ in 0..240 {
+        log.frame(&mut scene, 0, bike);
+        for (heard, world) in heard
+            .iter_mut()
+            .zip([&scene.server_world, &scene.clients[0].world])
+        {
+            let world = world.lock().unwrap();
+            let fell = |e: &&VehicleEvent| matches!(e, VehicleEvent::RiderEjected { .. });
+            *heard += world.events::<VehicleEvent>().filter(fell).count();
+        }
+    }
+    let world = scene.clients[0].world.lock().unwrap();
+    println!("heard {heard:?}, {:?}", log.corrections);
+    assert!(world.get::<Wheels>(mine).unwrap().has_fallen());
+    assert!(world.get::<VehicleTelemetry>(mine).unwrap().fallen);
+    assert_eq!(heard, [1, 1]);
 }
 
 /// The driver's pawn is pushed, so the client simulates the ticks since again, the vehicle's too.

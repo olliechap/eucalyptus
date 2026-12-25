@@ -40,13 +40,19 @@
 
 **Done (fidelity LOD, VEH-09, done).** `vehicles.lod` makes a vehicle with a `VehicleLod` Full, Reduced or Kinematic by its distance to the nearest `VehicleFocus`, within the caps and at most `vehicles.max_lod_changes_per_tick` bodies a tick. Reduced steps every second tick while the vehicle rolls along, and every tick through a landing or a crash. Kinematic follows a `KinematicPath` with both axles on it. Over 500 changes a car is at most 1.8 mm and 0.10 m/s, a cart 3.5 mm and 0.16 m/s off the motion it had. 150 cars (32 Full, 60 Reduced, 58 Kinematic) take 0.33 ms a tick on a height field and 0.38 on a mesh with 4 workers on a shared cloud machine while the player drives along with them, and 0.45 and 0.50 ms, over the 0.4 ms target, while the player jumps about; one tick there took 1.1 ms, over the 1.0 ms hard limit, and the reference machine decides (VER-20). Reduced misses some of the handling suite's targets, which are set for Full (build spec, VEH-09).
 
-**Done (damage states, VEH-12, done).** A vehicle whose description names damage components has a `VehicleDamage`: each part's health, a phase (whole, burning, exploded) and the side the steering was struck on. `DamageEffects`, a pure function of the description and the damage, is what the step feels: a worn engine pulls less and a dead one never turns by itself, bent steering turns less far and pulls to the side it was struck on, a burst tyre rolls on its rim with less grip, a lost wheel hangs in the air. An undamaged vehicle's step is bit for bit what it was. `vehicles.damage` runs after the telemetry, takes health for each impact by its impulse, the component's threshold and its distance from the point struck, and counts a burning vehicle down to its explosion. `damage_vehicle` and `repair_vehicle` are the game's calls; a repair stands the vehicle on its wheels again, or refuses. `VehicleDamageNetState` is 2 bytes for the example car while it is whole and one more for each damaged part. The looks, the blast and injury to riders are the game's. A crash wears wheels and tyres, a kerb or a hard landing does not yet (VEH-19).
+**Done (damage states, VEH-12, done).** A vehicle whose description names damage components has a `VehicleDamage`: each part's health, a phase (whole, burning, exploded) and the side the steering was struck on. `DamageEffects`, a pure function of the description and the damage, is what the step feels: a worn engine pulls less and a dead one never turns by itself, bent steering turns less far and pulls to the side it was struck on, a burst tyre rolls on its rim with less grip, a lost wheel hangs in the air. An undamaged vehicle's step is bit for bit what it was. `vehicles.damage` runs after the telemetry, takes health for each impact by its impulse, the component's threshold and its distance from the point struck, and counts a burning vehicle down to its explosion. `damage_vehicle` and `repair_vehicle` are the game's calls; a repair stands the vehicle on its wheels again, or refuses. `VehicleDamageNetState` is 2 bytes for the example car while it is whole and one more for each damaged part. The looks, the blast and injury to riders are the game's. A crash wears wheels and tyres. So does a kerb or a hard landing of a Full vehicle, by how fast its suspension runs into the bump stop, where the description's `bump_stop` says so (VEH-19, done).
 
-**Done (wheels on dynamic bodies, VEH-16, done).** A wheel feels how a dynamic body moves where it touches and pushes on it as hard as the body pushes back, so a car rides on a truck's bed, stands on a raft at the depth its weight gives it, and tips a plank. A push is bounded by the mass of the pair, so a light body is not thrown; what holds a light body up, a road under a plank, is seen from what the last push failed to move. A car carried by a truck that drives, turns and brakes shifts 39 mm. Two misses are open. A plank of 10 kg between a car and a lift or a truck does not hold the car, which is thrown about by up to 0.24 m even while they stand still, because physics' own contacts are soft there; from 20 kg it settles (PHYS-11). And while ground gathers speed upwards the car sinks further on a light plank than without: 93 mm against 29 at 3 m/s² on 50 kg. On ground that stands still a step is bit for bit what it was.
+**Done (wheels on dynamic bodies, VEH-16, done).** A wheel feels how a dynamic body moves where it touches and pushes on it as hard as the body pushes back, so a car rides on a truck's bed, stands on a raft at the depth its weight gives it, and tips a plank. A push is bounded by the mass of the pair, so a light body is not thrown; what holds a light body up, a road under a plank, is seen from what the last push failed to move. A car carried by a truck that drives, turns and brakes shifts 39 mm. Two misses are open. A plank of 10 kg between a car and a lift or a truck does not hold the car, which is thrown about by up to 0.24 m even while they stand still, because physics' own contacts are soft there; from 20 kg it settles (PHYS-11). And while ground gathers speed upwards the car sinks further on a light plank than without: 93 mm against 29 at 3 m/s² on 50 kg. On ground that stands still a step is bit for bit what it was. On a kinematic body, such as a scripted lift or turntable, the assists too go by the speed over it, and a parked vehicle at Full stays put while it turns (VEH-20, done); a Reduced one creeps by some 2 cm/s.
 
-**Done (networked vehicles, VEH-17, done).** `NetVehiclePlugin` in `euc_gameplay_net`; this crate has no edge to netcode and offers it `ExternalVehicle` (somebody else steps or places the vehicle), `VehicleStepper` (the step for one tick, as `vehicles.simulate` takes it) and `agreement_hash`. The driver predicts at Full, the server corrects, the others see it move with its wheels, engine and lights. On a clean link of 100 ms round trip a driver is never corrected. A client gets 25 KB/s with 32 cars about and a budget of 24, and 35 KB/s without one, over the 32 KB/s hard limit. A window of 15 ticks with pawn and vehicle takes 0.64 ms. A crash between two players is put right by up to 1.5 m a round trip later. A chassis rounded on every tick for a second drifts 62 mm, over the 50 mm target; its owner gets it exact, and from one rounded state it drifts 13 mm.
+**Done (networked vehicles, VEH-17, done).** `NetVehiclePlugin` in `euc_gameplay_net`; this crate has no edge to netcode and offers it `ExternalVehicle` (somebody else steps or places the vehicle), `VehicleStepper` (the step for one tick, as `vehicles.simulate` takes it) and `agreement_hash`. The driver predicts at Full, the server corrects, the others see it move with its wheels, engine and lights. On a clean link of 100 ms round trip a driver is not corrected, but for one of up to 10 mm in about 2 % of drives, as the car brakes to a stop. A client gets 25 KB/s with 32 cars about and a budget of 24, and 35 KB/s without one, over the 32 KB/s hard limit. A window of 15 ticks with pawn and vehicle takes 0.64 ms. A crash between two players is put right by up to 1.5 m a round trip later. A chassis rounded on every tick for a second drifts 62 mm, over the 50 mm target; its owner gets it exact, and from one rounded state it drifts 13 mm.
 
-**Still to do.** Parked vehicles that sleep (VEH-18) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
+**Done (AI interface and tools, VEH-11, done).** `predict_path` and `predict_vehicle` say where a vehicle goes with a list of inputs, by the Reduced step on a free body, without a write to the world. Over two seconds and 280 cases it is at most 0.53 m and 11.7 degrees off what the Full simulation does, and 6 mm in the median; a vehicle on something that moves is predicted relative to it, as long as that keeps its motion. `capabilities` works out top speed, acceleration, braking, cornering and the tightest circle from the description, the damage and the grip, within 10 % of driving it but for one named case. The `vehicles_*` tools spawn, drive, read, damage and tune vehicles in a headless session, and drive a description through six standard manoeuvres. Two seconds of path in steps of two ticks take 237 µs, over the 80 µs limit.
+
+**Done (two-wheelers, VEH-10, done).** A motorbike's `steer` is the turn its rider wants. `lean.rs`, a pure part of the step, steers the front tyre to the force that brings the vehicle to the lean the turn needs, which starts with a short steer the other way, and shares the ground between turning, braking and pulling so that neither wheel is let off it. What the tyres do not give, a bounded couple about the nose does: the rider's weight, and the stand of a parked bike. `AssistMask::balance` switches the rider off. Past a lean or a slide of its description, or when a hit throws its rider, the vehicle has fallen: `fallen` latches in `Wheels`, on the network and in the telemetry, `VehicleEvent::RiderEjected` tells once with the speed from before the hit, and `stand_up_vehicle` or a repair puts it on its wheels again. The example motorbike does 0 to 100 km/h in 4.05 s, stops from 100 in 44.8 m and turns with 1.04 g at 44.7 degrees; full steer thrown from side to side at 5 to 35 m/s does not bring it down. A Full step takes 4.6 µs. Pedalling is not built: a bicycle rolls, leans and brakes. Nobody has ridden it yet: the feel test needs people.
+
+**Done (parked vehicles sleep, VEH-18, done).** A vehicle that has not moved for a second, without throttle and on ground that stands still, sleeps: its body leaves physics' work and its wheels are held as they are, for one ray each a tick. An input, a touch, damage, another model or fidelity, and any change of the ground under a wheel wake it on the same tick, and it goes on as it stood, to within 0.3 mm. 100 parked cars take 210 µs a tick of the whole world against 450 awake, with 4 workers on a shared cloud machine. A vehicle on a dynamic or moving body stays awake. One that rolled over at speed sleeps once its wheels, which the bearings slow in the air, have run down (VEH-22, done).
+
+**Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
 
@@ -71,12 +77,12 @@ Targets that drive the design:
 
 - Wheeled vehicles: tyre model (brush model with a Pacejka-lite fit), suspension, anti-roll bars, steering geometry, drivetrain (engine torque curve, clutch, gearbox, differentials, AWD split), brakes/ABS/TCS/ESC, aerodynamics (drag, downforce).
 - Two-wheelers: motorbikes and bicycles with lean/countersteer model and rider balance assist.
-- Mounts: a ridden animal, not wheeled. It moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. How it behaves is game rules.
+- Mounts: a ridden animal, not wheeled. In P4 a mount is `euc_gameplay::riding`'s (ANIM-25), on the character controller; whether it also becomes a vehicle is VEH-21's question. As one it moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. How it behaves is game rules.
 - Boats and personal watercraft: hull buoyancy and drag via `WaterQuery`, propeller thrust, planing.
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
 - Fidelity LOD: full, reduced (raycast wheels, simplified drivetrain) and kinematic-on-rails (traffic far away / off-screen).
-- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (braking distance, max lateral g, turn radius) that gameplay and population read for planners.
+- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (top speed, acceleration, braking, max lateral g, turn radius) that gameplay and population read for planners.
 - Network: `VehicleNetState` compression, deterministic re-simulation hook, remote smoothing hints.
 - Telemetry outputs: RPM, load, gear, wheel slip, skid intensity, surface types, impact events, for audio/VFX/UI/haptics.
 - Enter/exit seats, seat anchor points, camera rig hints (exposed as data; camera logic lives in gameplay).
@@ -102,7 +108,7 @@ Targets that drive the design:
 6. **Drivetrain**: engine torque curve (RPM → Nm), idle/rev limiter, clutch model, gearbox (manual/automatic with shift logic), open/locked/limited-slip differentials, AWD centre split, EV single-speed mode; solved as an implicit rotating-inertia system per tick.
 7. **Assists**: ABS, TCS, ESC, steering assist and counter-steer helper; each a tunable layer that game modes can disable.
 8. **Aerodynamics**: drag, lift/downforce coefficients by speed, slipstream factor (optional, for racing modes).
-9. **Two-wheeler model**: lean angle dynamics with countersteer, rider-balance controller, wheelie/stoppie limits, crash threshold that emits a `RiderEjected` event.
+9. **Two-wheeler model**: lean angle dynamics with countersteer, rider-balance controller, wheelie/stoppie limits, crash threshold that emits a `RiderEjected` event. No pedalling.
 10. **Boat model**: hull sampled as a grid of buoyancy points querying `WaterQuery` (height, flow velocity), Archimedes force with drag per point, propeller thrust and rudder, planing lift.
 11. **Helicopter model**: rotor thrust from collective, cyclic tilt torque, tail rotor anti-torque, ground effect, vortex-ring-state approximation, auto-hover assist for casual modes.
 12. **Fixed-wing model**: lift/drag polars per surface, stall and spin approximation, control surface moments, throttle/thrust, landing gear as wheels.
@@ -201,9 +207,10 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 
 ### Two-wheelers, boats and aircraft
 
-- **Motorbikes**: chassis body plus two wheel states; a lean controller computes the roll torque
-  that a rider would apply (countersteer: brief opposite steer initiates lean) so players steer by
-  intent; a crash detector triggers ragdoll ejection via an event that
+- **Motorbikes**: chassis body plus two wheel states. Players steer by intent: `steer` is a turn,
+  the turn calls for a lean, and the front tyre is steered to the force that leans the vehicle there
+  (countersteer: a brief opposite steer starts the lean). A bounded roll torque, the rider's weight,
+  does what the tyres do not. A crash detector triggers ragdoll ejection via an event that
   [animation](animation.md)/gameplay consume.
 - **Boats**: the hull is sampled at a grid of 8–64 buoyancy points (authored). Each point asks
   `WaterQuery` for surface height and flow velocity; submerged depth gives buoyancy (ρ g V) and
@@ -315,6 +322,7 @@ pub struct VehicleDesc {
     pub rotor: Option<RotorDesc>,
     pub wings: SmallVec<[WingSurfaceDesc; 8]>,
     pub assists: AssistDesc,
+    pub lean: LeanDesc,                   // how a two-wheeler is ridden (VEH-10)
     pub damage: DamageDesc,               // components, thresholds, effects
     pub seats: SmallVec<[SeatDesc; 8]>,
     pub lod: LodDesc,                     // distances, promotion hysteresis
@@ -410,13 +418,21 @@ pub fn spawn_vehicle(commands: &mut Commands, desc: AssetRef<VehicleDesc>, at: W
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleCapabilities {
     pub max_speed_mps: f32, pub max_accel_mps2: f32, pub max_decel_mps2: f32,
-    pub max_lateral_g: f32, pub min_turn_radius_m: f32,
+    pub max_lateral_g: f32, pub min_turn_radius_m: Option<f32>,
 }
-pub fn capabilities(desc: &VehicleDesc, damage: &DamageEffects) -> VehicleCapabilities;
+/// On ground of this grip, 1 for a dry road.
+pub fn capabilities(model: &VehicleModel, damage: &DamageEffects, grip: f32) -> VehicleCapabilities;
+/// Of a vehicle in a world, as damaged as it is and on what it stands on.
+pub fn vehicle_capabilities(world: &World, vehicle: Entity) -> Option<VehicleCapabilities>;
 
 /// Cheap open-loop forward simulation for AI planners (Reduced model, no world writes).
-pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, from: &Wheels,
-                    inputs: &[VehicleInput], out: &mut Vec<(WorldPos, Quat)>);
+/// A pose for each input, each held for `ctx.dt`: one tick or two.
+pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, physics: &PhysicsWorldDesc,
+                    chassis: &ChassisKinematics, wheels: &Wheels,
+                    inputs: &[VehicleInput], out: &mut Vec<WorldTransform>);
+/// The same for a vehicle in a world. False for one that no step moves.
+pub fn predict_vehicle(world: &World, vehicle: Entity, inputs: &[VehicleInput], ticks: u32,
+                       out: &mut Vec<WorldTransform>) -> bool;
 
 /// Path for Kinematic fidelity, supplied by population/traffic.
 /// `extend` and `drop_passed` move the window of points without moving the vehicle.
@@ -442,7 +458,7 @@ pub enum VehicleEvent {
     TyreBurst { vehicle: Entity, wheel: u8 },
     CaughtFire { vehicle: Entity },
     Destroyed { vehicle: Entity },
-    RiderEjected { vehicle: Entity, rider: Entity, velocity: Vec3 },
+    RiderEjected { vehicle: Entity, velocity: Vec3 },  // the driver's seat's, before the hit; gameplay knows who rides
     OccupantChanged { vehicle: Entity, seat: u8, occupant: Option<Entity> },
 }
 impl Event for VehicleEvent {}
@@ -487,7 +503,7 @@ pub enum VehicleError {
 | [world-partition](../world/world-partition.md) | — | Vehicle velocity, which gameplay copies into `StreamingSource` for predictive look-ahead (no crate edge) |
 | [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `VehicleTelemetry` and `VehicleEvent`s, read in `Extract` by a gameplay bridge (no crate edge) |
 | [input](../gameplay/input.md) | — | Haptics hints in telemetry (slip, kerb rumble); gameplay maps them to `HapticsCommand` |
-| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vehicles.*` commands |
+| [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `vehicles_*` tools |
 | [verification](../ai-tooling/verification.md) | `GoldenStore`, `PlaytestBot` | Feel goldens, skid-pad and lap scenes, determinism scenes |
 
 **Interface requests**
@@ -514,7 +530,7 @@ Reference machine: console baseline (README §2.1). Benches in `euc_vehicles/ben
 | Re-simulation: 1 player vehicle × 16 ticks (client reconciliation) | ≤ 0.2 ms | 0.4 ms | `bench_vehicle_resim` |
 | Boat with 64 buoyancy points | ≤ 12 µs | 20 µs | `bench_boat` |
 | Helicopter / fixed-wing step | ≤ 8 µs | 15 µs | `bench_aircraft` |
-| `predict_path`, 60 steps, Reduced | ≤ 40 µs | 80 µs | `bench_predict_path` |
+| `predict_path`, 60 steps, Reduced | ≤ 40 µs | 80 µs | `bench_predict_path`. **237 µs on a shared cloud machine (VEH-11), over the limit**: 60 Reduced steps at their own row's budget are already 120 to 180 µs. An open miss for VER-20 |
 | LOD promotion Kinematic → Full (incl. body from pool) | ≤ 20 µs | 50 µs | `bench_promote` |
 | `VehicleNetState` size before delta compression | ≤ 32 B (car) | 48 B | serialisation test |
 | Misprediction after quantised round-trip, 1 s of driving | < 5 cm | 10 cm | `net_roundtrip_drift` test |
@@ -551,8 +567,8 @@ here is reference models and test data, not code.
 
 ### Definition of done (v1, P4)
 
-- [ ] Items 1–9, 13–17 and 19–20 of "What to build" and a ridden mount implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic).
-- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the mount and the motorbike pass the blind feel test (≥ 4/5).
+- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic); the ridden mount is `euc_gameplay::riding` (GAME-15).
+- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the motorbike passes the blind feel test (≥ 4/5), and `euc_gameplay::riding`'s mount passes its own (GAME-15).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
 - [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: VEH-17, done).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.
@@ -633,32 +649,38 @@ trailers at scale.
 
 ## Agent surface
 
-Registered under `vehicles.`; mutating commands need `world.write`, and `vehicles.run_manoeuvre` needs `session.manage`.
+`VehiclesSurface`, behind this crate's `tools` feature, works on headless sessions; `euc_engine_mcp` registers it. The
+tools that change a session need `world.write`, and `vehicles_run_manoeuvre` needs `session.manage`. Except for that one,
+every tool takes the session it works on, and what only reads leaves the session's state hash as it was.
 
-| Command | Input | Output | Side effects |
+| Tool | Input beside `session` | Output | Side effects |
 |---|---|---|---|
-| `vehicles.list` | `{world, near?: WorldPos, radius?: f32}` | `[{entity, desc, fidelity, speed_mps, occupants}]` | None |
-| `vehicles.spawn` | `{world, desc: AssetId, at, rot, fidelity?}` | `{entity}` | Spawns vehicle |
-| `vehicles.set_input` | `{world, entity, input: VehicleInput, ticks}` | `{ok}` | Overrides input for N ticks (bots, tests) |
-| `vehicles.telemetry` | `{world, entity, ticks?: n}` | `[VehicleTelemetry]` per tick | None |
-| `vehicles.run_manoeuvre` | `{desc, manoeuvre: "skidpad" or "brake_100_0" or "slalom" or ..., world?: "headless"}` | `{metrics, trajectory, golden_diff}` | Runs headless session |
-| `vehicles.tune` | `{world, entity, patch}` | `{ok}` | Applies tuning patch (undoable in editor) |
-| `vehicles.capabilities` | `{world, entity}` | `VehicleCapabilities` | None |
-| `vehicles.predict_path` | `{world, entity, inputs: [VehicleInput]}` | `[{pos, rot}]` | None |
-| `vehicles.set_fidelity` | `{world, entity, fidelity}` | `{ok}` | Forces LOD |
-| `vehicles.damage` | `{world, entity, component, amount}` | `{health}` | Applies damage |
-| `vehicles.invariants` | — | Invariants above | None |
+| `vehicles_list` | `near?`, `radius?` | the vehicles: entity, model, class, fidelity, place, speed, ticks an input is still held | None |
+| `vehicles_spawn` | `desc`, `at`, `heading_deg?`, `speed_mps?`, `fidelity?` | entity, model id, `ride_height_m` | Spawns a vehicle; adds physics and vehicles to a session without them |
+| `vehicles_set_input` | `entity`, `input`, `ticks` (3,600 at most) | `ticks` | Holds the input over what else writes it, then a neutral one for a tick. The held input is a component, so snapshots have it |
+| `vehicles_telemetry` | `entity`, `ticks?` (600 at most), `wheels?` | `VehicleTelemetry` now, and of the last ticks | Records the last 600 ticks of the 8 vehicles named last, outside of the session's state |
+| `vehicles_capabilities` | `entity` | `VehicleCapabilities` | None |
+| `vehicles_predict_path` | `entity`, `inputs` (600 at most), `ticks_per_input?` (1 or 2) | a pose after each input | None |
+| `vehicles_set_fidelity` | `entity`, `fidelity` | whether a `VehicleLod` was taken off | Sets the fidelity, which then no longer goes by distance |
+| `vehicles_damage` | `entity`, `component` (its name), `amount`, `at?` | health left, phase | `damage_vehicle` |
+| `vehicles_tune` | `entity`, `patch` | how many vehicles took it, whether damage was reset, the `inverse` patch | Changes the model, so every vehicle of it. A JSON merge patch that also reaches into lists by number; a field that is not there or an invalid description is refused and changes nothing. A loaded collider stays |
+| `vehicles_run_manoeuvre` | `desc`, `manoeuvre` (`launch`, `brake_100_0`, `skidpad`, `step_steer`, `slalom`, `circle`), `grip?`, `speed_kmh?`, `radius_m?`, `compare_to?`, `session?` | `metrics`, `rolled_over`, `trajectory` (200 points at most), and with `compare_to` the `difference` of each metric | None: a world of its own, with the driver and ground of the handling tests |
+| `vehicles_invariants` | — | the invariants above | None |
+
+A `desc` is an example's name, the asset id of a model that the session has loaded, or a description in RON (64 KiB at
+most). There is no `golden_diff`: no feel golden has been approved, so a manoeuvre is compared with another description's
+(`reviews/veh11-ruling.md`). An editor's undo of a patch is its `inverse`.
 
 ## Evolution path
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P4–P5 | P4: a car, a motorbike, a gravity cart, road traffic and a ridden mount, with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the launch vehicle list, boats, law-response pursuit inputs, 400 active vehicles | P6 needs the car, motorbike and mount networked at session scale; the 400-vehicle bench exceeds 1 ms |
+| v1 | P4–P5 | P4: a car, a motorbike, a gravity cart, road traffic and a ridden mount (`euc_gameplay::riding`), with brush tyres, drivetrain, assists, aero, damage states, LOD, net state (8-client soak, 30 Hz), AI riders, tuning panel; 150 active vehicles. P5: the launch vehicle list, boats, law-response pursuit inputs, 400 active vehicles | P6 needs the car, motorbike and mount networked at session scale; the 400-vehicle bench exceeds 1 ms |
 | v2 | P6 | The car, motorbike and mount networked at session scale (150 participants at 60 Hz; 128 Hz for sessions of 48 or fewer) with rider and passenger prediction, articulated off-road mode, tyre temperature/wear, slipstream | P7 needs fixed-wing aircraft and 800 active vehicles; the 800-vehicle bench exceeds 1 ms; designers ask for per-surface deformation (mud ruts, snow) |
 | v3 | P7 | Fixed-wing aircraft at 500 km/h, 800 active vehicles, learned residual handling models for Reduced fidelity (small MLPs trained on Full-model data), trailers and towing at scale, terrain deformation coupling, GPU-batched Kinematic traffic, cross-shard vehicle handoff (`ShardHandoff` with passengers) | — (10-year target) |
 
 10-year notes: agents will generate vehicles from a description ("1970s muscle car, rear-wheel
-drive, loose in the wet"). The `VehicleDesc` schema plus `vehicles.run_manoeuvre` let an agent
+drive, loose in the wet"). The `VehicleDesc` schema plus `vehicles_run_manoeuvre` let an agent
 iterate tuning to plausibility targets headlessly; humans approve feel.
 
 ## Risks and open questions

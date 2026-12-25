@@ -201,6 +201,22 @@ impl KinematicPath {
         (from.offset(along * (at - before)), along)
     }
 
+    /// The place `ahead_m` in front of the front axle. Past its last point the path goes on as it
+    /// went.
+    pub(crate) fn ahead(&self, ahead_m: f32) -> WorldPos {
+        let at = self.travelled_m + ahead_m;
+        let (mut segment, mut before) = (self.segment as usize, self.before_m);
+        while segment + 2 < self.points.len() && at > before + self.segment_m(segment) {
+            before += self.segment_m(segment);
+            segment += 1;
+        }
+        let from = world(self.points[segment]);
+        let along = world(self.points[segment + 1])
+            .relative_to(from)
+            .normalize_or_zero();
+        from.offset(along * (at - before))
+    }
+
     /// Puts the front axle where the path is nearest to `front`, of the parts that go no more than
     /// `turn` (its cosine) off `heading`, and says how far away that is.
     pub(crate) fn nearest(&self, front: WorldPos, heading: Vec3, turn: f32) -> Option<(f32, f32)> {

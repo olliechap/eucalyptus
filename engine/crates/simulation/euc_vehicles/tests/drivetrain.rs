@@ -942,7 +942,10 @@ fn a_cart_has_wheels_and_no_engine() {
         rig.step(&throttle(1.0));
     }
     assert_eq!(*rig.wheels.drivetrain(), Drivetrain::default());
-    assert!((rig.spin(0) - 5.0 / 0.15).abs() < 0.5, "{}", rig.spin(0));
+    // For a second in the air, where only its bearings slow it (VEH-22).
+    let runs_down = rig.model.desc().axles[0].wheel.runs_down_rad_s2;
+    let spin = rig.spin(0);
+    assert!((spin - (5.0 / 0.15 - runs_down)).abs() < 0.01, "{spin}");
 }
 
 /// Launches on both fidelities, tyre models and substep counts come out alike.

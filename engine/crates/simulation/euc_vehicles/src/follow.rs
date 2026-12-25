@@ -9,10 +9,12 @@ use euc_math::{det, Quat, Vec3};
 use euc_physics::{PhysicsWorld, Velocity, WorldTransform};
 use serde::{Deserialize, Serialize};
 
+use crate::lean::lean_for;
 use crate::model::vec3;
 use crate::net::{turn_of, turned_by};
 use crate::plugin::{KeptCollider, KeptWheels};
 use crate::ride::Ride;
+use crate::wheels::within;
 use crate::{Fidelity, KinematicPath, Vehicle, VehicleModels};
 
 /// A vehicle is taken over from no further off its path than this, and no further turned from it
@@ -59,8 +61,31 @@ fn array(v: Vec3) -> [f32; 3] {
     [v.x, v.y, v.z]
 }
 
-/// Where a vehicle stands whose front axle is `ahead_m` past its place on the path.
-fn on_path(stance: &Stance, path: &KinematicPath, ahead_m: f32) -> WorldTransform {
+/// How far ahead and behind a two-wheeler's rider goes by the path's bend: the lean begins this
+/// many seconds before a corner and ends as long after it.
+const LEANS_IN_S: f32 = 0.5;
+
+/// How far a two-wheeler that goes at this speed leans to the right, `ahead_m` past its place on
+/// the path.
+fn leans(stance: &Stance, path: &KinematicPath, ahead_m: f32, speed_mps: f32) -> f32 {
+    let Some(most) = stance.most_lean_rad else {
+        return 0.0;
+    };
+    let [front, rear] = stance.axles;
+    let reach = (LEANS_IN_S * speed_mps).max(rear - front).max(0.1);
+    let behind = path.behind(reach - ahead_m).0;
+    let [here, before] = [ahead_m, ahead_m + reach].map(|m| path.ahead(m));
+    let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
+    let (from, to) = (
+        flat(here.relative_to(behind)),
+        flat(before.relative_to(here)),
+    );
+    let turns = det::atan2(-from.cross(to).y, from.dot(to));
+    lean_for(speed_mps * speed_mps * turns / reach, most)
+}
+
+/// Where a vehicle at this speed stands whose front axle is `ahead_m` past its place on the path.
+fn on_path(stance: &Stance, path: &KinematicPath, ahead_m: f32, speed_mps: f32) -> WorldTransform {
     let Stance {
         axles: [front, rear],
         ride,
@@ -74,7 +99,11 @@ fn on_path(stance: &Stance, path: &KinematicPath, ahead_m: f32) -> WorldTransfor
         ahead = along;
     }
     let right = ahead.cross(Vec3::Y).normalize_or_zero();
-    let up = right.cross(ahead);
+    let mut up = right.cross(ahead);
+    let lean = leans(stance, path, ahead_m, speed_mps);
+    if lean != 0.0 {
+        up = up * det::cos(lean) + right * det::sin(lean);
+    }
     WorldTransform {
         position: nose.offset(ahead * front + up * ride.height_m),
         rotation: (facing(ahead, up) * pitch).normalize_or_identity(),
@@ -140,8 +169,8 @@ impl Follow {
         let linear = velocity.linear - velocity.angular.cross(com);
         let (_, along) = path.behind(0.0);
         let speed_mps = linear.dot(along).max(0.0);
-        let now = on_path(stance, path, 0.0);
-        let next = on_path(stance, path, speed_mps * dt);
+        let now = on_path(stance, path, 0.0, speed_mps);
+        let next = on_path(stance, path, speed_mps * dt, speed_mps);
         let per_s = 1.0 / dt;
         let goes = next.position.relative_to(now.position) * per_s;
         let turns = turn_of(next.rotation * now.rotation.inverse()) * per_s;
@@ -172,13 +201,13 @@ impl Follow {
         };
         if self.taking_up {
             let most = TAKE_UP_MPS2 * dt;
-            self.speed_mps += (wanted - self.speed_mps).clamp(-most, most);
+            self.speed_mps += within(wanted - self.speed_mps, -most, most);
             self.taking_up = self.speed_mps != wanted;
         } else {
             self.speed_mps = wanted;
         }
         path.place(path.travelled_m() + self.speed_mps * dt);
-        let on = on_path(stance, path, 0.0);
+        let on = on_path(stance, path, 0.0, self.speed_mps);
         if self.handing || self.settle.is_some() {
             self.approach(stance, at, dt);
             if self.settle.is_none() && !self.taking_up && self.is_over() {
@@ -237,7 +266,7 @@ fn ease(stance: &Stance, at: &WorldTransform, settle: [f32; 3], dt: f32) -> (f32
     let reach = (0.5 * (rear - front)).max(0.1);
     let by = |settle: f32, reach: f32| {
         let most = EASE_MPS * dt / reach;
-        (settle * EASE_PER_S * dt).clamp(-most, most)
+        within(settle * EASE_PER_S * dt, -most, most)
     };
     let tilt = Vec3::new(-by(settle[1], reach), 0.0, by(settle[2], reach));
     (by(settle[0], 1.0), at.rotation.rotate(tilt))
@@ -267,16 +296,19 @@ pub(crate) struct Stance {
     /// The chassis is not quite level on its springs.
     pitch: Quat,
     com: Vec3,
+    /// Of a two-wheeler: how far it leans in a corner at most.
+    most_lean_rad: Option<f32>,
 }
 
 impl Stance {
-    pub fn new(axles: [f32; 2], ride: Ride, com: Vec3) -> Self {
+    pub fn new(axles: [f32; 2], ride: Ride, com: Vec3, most_lean_rad: Option<f32>) -> Self {
         let pitch = Quat::from_axis_angle(Vec3::X, -ride.rear);
         Self {
             axles,
             ride,
             pitch,
             com,
+            most_lean_rad,
         }
     }
 
@@ -355,7 +387,7 @@ impl FollowSystem {
         let fastest = follow.speed_mps.max(velocity.linear.length());
         let far = next.position.distance(at.position) > f64::from(fastest * dt + PUT_M);
         let went = if known.is_none() || far {
-            let along = |ahead_m| on_path(&stance, path, ahead_m);
+            let along = |ahead_m| on_path(&stance, path, ahead_m, follow.speed_mps);
             [along(-follow.speed_mps * dt), along(0.0)]
         } else {
             [at, next]

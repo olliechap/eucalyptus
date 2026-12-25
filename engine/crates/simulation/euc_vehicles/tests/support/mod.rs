@@ -6,8 +6,8 @@ use euc_ecs::{Entity, World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, Collider, MassProps, PhysicsMaterial, PhysicsMaterialId, PhysicsPlugin,
-    PhysicsSnapshot, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef, SimJobs,
-    SurfaceType, Velocity, WorldTransform,
+    PhysicsSnapshot, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RegionGrid, RigidBody, ShapeRef,
+    SimJobs, SurfaceType, Velocity, WorldTransform,
 };
 use euc_vehicles::{
     damage_vehicle, spawn_vehicle, step_vehicle, ChassisForces, ChassisKinematics, DamageEffects,
@@ -26,6 +26,8 @@ pub enum Ground {
     Slabs,
     /// A height field with waves 0.2 m high.
     Rolling,
+    /// Level height fields.
+    Terrain,
     /// The boxes again, of a surface that grips a quarter as well.
     Ice,
     /// Boxes of road and of ice in strips as wide as a car's wheels are apart.
@@ -155,6 +157,7 @@ impl Drive {
                 }
                 Ground::Loose => (ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0)), -1.5),
                 Ground::Rolling => (rolling(middle), 0.0),
+                Ground::Terrain => (level(), 0.0),
             };
             let place = WorldTransform::at(at(middle.0, y, middle.1));
             let material = PhysicsMaterialId(u16::from(ground == Ground::Ice));
@@ -163,6 +166,19 @@ impl Drive {
         let mut drive = Self::spawned(world, model, Quat::IDENTITY, speed);
         drive.moving = ground == Ground::Loose;
         drive
+    }
+
+    /// At rest on a slab, in a world of regions with nothing else in its own.
+    pub fn in_regions(desc: &VehicleDesc) -> Self {
+        let regions = PhysicsWorldDesc {
+            regions: Some(RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        };
+        let (mut world, model) = Self::empty_with(desc, regions);
+        let shape = ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0));
+        let place = WorldTransform::at(at(0.0, -1.0, 0.0));
+        solid(&mut world, place, shape, PhysicsMaterialId(0));
+        Self::spawned(world, model, Quat::IDENTITY, 0.0)
     }
 
     /// At rest on a slope that falls ahead of it and to its side.
@@ -283,6 +299,28 @@ impl Drive {
         };
     }
 
+    /// Before the first step: so far behind the middle of its ground.
+    pub fn start_back(&mut self, metres: f32) {
+        let at = self.world.get_mut::<WorldTransform>(self.vehicle).unwrap();
+        at.position = at.position.offset(Vec3::Z * metres);
+    }
+
+    /// A box that stands there.
+    pub fn block(&mut self, middle: Vec3, half_extents: Vec3) {
+        let place = WorldTransform::at(WorldPos::ORIGIN.offset(middle));
+        let shape = ShapeRef::cuboid(half_extents);
+        solid(&mut self.world, place, shape, PhysicsMaterialId(0));
+    }
+
+    /// A blow to the chassis, to the right of the world, so far above its origin.
+    pub fn kick(&mut self, impulse: f32, above_m: f32) {
+        let (body, at) = (self.body(), self.chassis().position);
+        let physics = self.world.resource_mut::<PhysicsWorld>().unwrap();
+        physics
+            .apply_impulse(body, Vec3::X * impulse, at.offset(Vec3::Y * above_m))
+            .unwrap();
+    }
+
     /// The vehicle lifted straight up as it goes.
     pub fn lift(&mut self, height: f32) {
         let mut chassis = self.chassis();
@@ -375,6 +413,15 @@ impl Drive {
         physics
             .step_subset(&jobs.0, f64::from(DT), &[body])
             .unwrap();
+    }
+}
+
+fn level() -> ShapeRef {
+    ShapeRef::HeightField {
+        rows: 101,
+        cols: 101,
+        heights: vec![0.0; 101 * 101],
+        scale: Vec3::new(100.0, 1.0, 100.0),
     }
 }
 

@@ -12,12 +12,14 @@ use euc_physics::{
 use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
-use crate::damage::DamageSystem;
+use crate::damage::{DamageSystem, StopBlows};
 use crate::external::{CarriedGround, ExternalVehicle, VehicleRules};
 use crate::follow::{Follow, FollowSystem};
 use crate::ground::{push_vehicles, MovingGround};
+use crate::lean::RiderMotions;
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
+use crate::rest::{is_at_rest, stands, Asked, Held, Rest, Resting};
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
 use crate::wheels::{
     step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels, LARGEST_DRIFT_MPS,
@@ -64,7 +66,7 @@ impl VehicleSet {
 }
 
 /// The settings this crate reads.
-pub const SETTING_KEYS: [&str; 13] = [
+pub const SETTING_KEYS: [&str; 14] = [
     "vehicles.full_lod_distance_m",
     "vehicles.reduced_lod_distance_m",
     "vehicles.max_full",
@@ -77,6 +79,7 @@ pub const SETTING_KEYS: [&str; 13] = [
     "vehicles.assists_default.esc",
     "vehicles.assists_default.steering",
     "vehicles.assists_default.countersteer",
+    "vehicles.assists_default.balance",
     "vehicles.impact_damage_scale",
 ];
 
@@ -194,6 +197,10 @@ impl VehicleSettings {
                 "vehicles.assists_default.countersteer",
                 &mut self.assists.countersteer,
             ),
+            (
+                "vehicles.assists_default.balance",
+                &mut self.assists.balance,
+            ),
         ] {
             if let Some(SettingValue::Bool(value)) = values.get(key) {
                 *on = *value;
@@ -227,12 +234,15 @@ impl VehiclesPlugin {
         }
         world.insert_resource(VehicleLodStats::default());
         world.insert_resource(NewBodies::default());
+        world.insert_resource(RiderMotions::default());
+        world.insert_resource(StopBlows::default());
         world.register_reflect::<Vehicle>();
         world.register_reflect::<VehicleInput>();
         world.register_reflected::<Wheels>("euc_vehicles::Wheels");
         world.register_reflected::<KeptCollider>("euc_vehicles::KeptCollider");
         world.register_reflected::<KeptWheels>("euc_vehicles::KeptWheels");
         world.register_reflected::<Pairing>("euc_vehicles::Pairing");
+        world.register_reflected::<Rest>("euc_vehicles::Rest");
         world.register_reflected::<ExternalVehicle>("euc_vehicles::ExternalVehicle");
         world.register_reflected::<VehicleRules>("euc_vehicles::VehicleRules");
         world.register_reflected::<VehicleLod>("euc_vehicles::VehicleLod");
@@ -372,6 +382,10 @@ impl Pairing {
         self.waiting.is_some()
     }
 
+    pub fn waiting(&self) -> Option<&Half> {
+        self.waiting.as_ref()
+    }
+
     /// Has it step every tick until it has rolled along for a while. A half that waits is still
     /// given: it is of a step that was taken.
     pub fn unsettle(&mut self) {
@@ -387,7 +401,7 @@ impl Pairing {
 
 /// The second half of a step's impulses.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-struct Half {
+pub(crate) struct Half {
     /// Where the chassis stood at the first.
     from: WorldTransform,
     count: u8,
@@ -417,7 +431,7 @@ impl Half {
 
     /// The impulses on the chassis where it is a tick later. Nothing if it did not go there by
     /// itself: they are not those of the place it was put.
-    fn forces(&self, chassis: &ChassisKinematics, com: Vec3, dt: f32) -> Option<ChassisForces> {
+    pub fn forces(&self, chassis: &ChassisKinematics, com: Vec3, dt: f32) -> Option<ChassisForces> {
         let went = |at: Vec3, rotation: Quat| at + rotation.rotate(com);
         let moved = went(
             chassis.position.relative_to(self.from.position),
@@ -450,6 +464,14 @@ const CALM_STEPS: u8 = 15;
 const SOFTEST_STEP: f32 = 0.6;
 /// The longest tick at which a Reduced vehicle steps every other one.
 const LONGEST_PAIRED_S: f32 = 1.0 / 59.0;
+
+/// Whether one step may cover two ticks of this length for a vehicle of this model. One that a
+/// rider balances falls within a few of them.
+pub(crate) fn pairs(model: &VehicleModel, tick_dt: f32) -> bool {
+    !model.desc().class.is_two_wheeler()
+        && tick_dt < LONGEST_PAIRED_S
+        && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
+}
 
 /// A vehicle's collider for its model's shape: what the game set on the one it has, or had,
 /// round that shape.
@@ -605,7 +627,12 @@ impl ChassisSystem {
             }
             match change {
                 Change::Telemetry => {
-                    let _ = world.insert(entity, VehicleTelemetry::default());
+                    // A fall from before is no news.
+                    let mut new = VehicleTelemetry::default();
+                    new.fallen = world
+                        .get::<Wheels>(entity)
+                        .is_some_and(|wheels| wheels.has_fallen());
+                    let _ = world.insert(entity, new);
                     continue;
                 }
                 Change::Pair => {
@@ -700,6 +727,26 @@ struct Work {
     paired: bool,
     /// It rolls along: see [`Pairing`].
     calm: bool,
+    rest: Sleep,
+    /// It stood still since its last step.
+    stands: bool,
+}
+
+/// How a vehicle's step has to do with rest.
+#[derive(Clone, Copy)]
+enum Sleep {
+    /// Somebody else says when this one sleeps, or it carries another.
+    Never,
+    Awake,
+    /// It has stood still for a while. The step answers with what it stands on.
+    Looks(Option<Held>),
+    /// It has stood still for long enough, since this. The step answers with what it then rests on,
+    /// if that is the same.
+    Asks(Option<Held>),
+    /// It rests, unless the step finds that something changed.
+    Asleep(Held),
+    /// The step found that.
+    Woken,
 }
 
 /// A vehicle between its steps.
@@ -741,13 +788,104 @@ impl SimulateSystem {
     fn run_these(&mut self, world: &mut World, only: Option<&[Entity]>, ground: Ground<'_>) {
         self.gather(world, only);
         self.step(world, ground);
+        self.wake(world);
         self.apply(world);
+        self.settle(world);
         for work in &self.work {
             if let Some(wheels) = world.get_mut::<Wheels>(work.entity) {
                 *wheels = work.wheels;
             }
         }
+        if let Some(stops) = world.resource_mut::<StopBlows>() {
+            for work in &self.work {
+                stops.note(work.entity, work.fidelity, &work.forces);
+            }
+        }
+        let settings = world.resource::<VehicleSettings>().copied();
+        if let Some(motions) = world.resource_mut::<RiderMotions>() {
+            let or = settings.unwrap_or_default().assists;
+            for work in &self.work {
+                let allowed = work.rules.map_or(or, |rules| rules.assists);
+                motions.note(
+                    work.entity,
+                    work.model.desc(),
+                    allowed,
+                    &work.input,
+                    &work.chassis,
+                );
+            }
+        }
         self.work.clear();
+    }
+
+    /// Gives what wakes the velocity it goes on with. Over ground that was taken away no wheel would
+    /// push it awake.
+    fn wake(&self, world: &mut World) {
+        let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
+            return;
+        };
+        for work in &self.work {
+            if matches!(work.rest, Sleep::Woken) {
+                let (linear, angular) = (work.chassis.linear, work.chassis.angular);
+                let _ = physics.set_velocity(work.body, linear, angular);
+            }
+        }
+    }
+
+    /// Puts to sleep what has stood still for long enough, and counts the ticks of what stands.
+    fn settle(&mut self, world: &mut World) {
+        let Some(tick_dt) = world.resource::<PhysicsWorld>().map(|p| p.desc().tick_dt()) else {
+            return;
+        };
+        for work in &mut self.work {
+            let was = world.get::<Rest>(work.entity).copied().unwrap_or_default();
+            let ticks = if work.paired { 2 } else { 1 };
+            let now = match work.rest {
+                Sleep::Asleep(_) => Rest {
+                    sleep: Asked::Sleeps,
+                    ..was
+                },
+                Sleep::Never => Rest::default(),
+                Sleep::Asks(Some(held)) if work.stands => {
+                    work.wheels.stop_in_the_air();
+                    Rest {
+                        held: Some(held),
+                        sleep: Asked::Now,
+                        ..was
+                    }
+                }
+                Sleep::Looks(held @ Some(_)) if work.stands => Rest {
+                    ticks: was.ticks.saturating_add(ticks),
+                    held,
+                    sleep: Asked::Nothing,
+                },
+                Sleep::Asks(None) if work.stands => Rest::again(tick_dt),
+                // What it touches kept it awake if it did not sleep when asked: it asks again soon.
+                Sleep::Awake if work.stands && was.sleep != Asked::Sleeps => Rest {
+                    ticks: was.ticks.saturating_add(ticks),
+                    sleep: Asked::Nothing,
+                    ..was
+                },
+                _ => Rest::default(),
+            };
+            if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
+                if now.sleep == Asked::Now {
+                    let _ = physics.put_to_sleep(work.body);
+                } else if now.sleep == Asked::Nothing && was.sleep != Asked::Nothing {
+                    // It may say that it sleeps while something holds it awake.
+                    let _ = physics.wake_up(work.body);
+                }
+            }
+            if was == now {
+                continue;
+            }
+            match world.get_mut::<Rest>(work.entity) {
+                Some(slot) => *slot = now,
+                None => {
+                    let _ = world.insert(work.entity, now);
+                }
+            }
+        }
     }
 
     /// Halves the impulses of the steps that cover two ticks, keeps the second halves, and gives
@@ -854,6 +992,7 @@ impl SimulateSystem {
             if found.is_ok() {
                 work.calm = false;
                 work.paired = false;
+                work.rest = Sleep::Never;
             }
         }
     }
@@ -871,6 +1010,8 @@ impl SimulateSystem {
         };
         let dt = physics.desc().tick_dt();
         let odd = physics.tick() & 1 == 1;
+        // Something else decides what sleeps where it steps only some of the bodies.
+        let sleeps = only.is_none() && physics.step_mode() == StepMode::Full;
         for (entity, vehicle) in vehicles.iter(world) {
             let mine = match only {
                 Some(only) => only
@@ -909,31 +1050,48 @@ impl SimulateSystem {
                     }
                 }
                 let wheels = *world.get::<Wheels>(entity)?;
+                let rest = world.get::<Rest>(entity).copied().unwrap_or_default();
+                let due = sleeps && rest.is_due(dt);
+                let rest = match (rest.sleep, rest.held) {
+                    _ if !sleeps => Sleep::Never,
+                    (Asked::Now | Asked::Sleeps, Some(held)) if is_at_rest(physics, body) => {
+                        Sleep::Asleep(held)
+                    }
+                    (Asked::Nothing, held) if due && Rest::asks(physics.tick()) => {
+                        Sleep::Asks(held)
+                    }
+                    _ if rest.looks(dt) => Sleep::Looks(None),
+                    _ => Sleep::Awake,
+                };
                 // One that is out of its turn, as after a hold, steps a tick at a time until it is.
                 // So does one that is not rolling along: a landing or a crash changes too much
                 // within two ticks.
                 let paired = vehicle.fidelity == Fidelity::Reduced
-                    && dt < LONGEST_PAIRED_S
-                    && model.stiffest() * 4.0 * dt * dt < SOFTEST_STEP
+                    && pairs(model, dt)
                     && pairing.is_some_and(|p| p.odd == odd && p.calm >= CALM_STEPS);
                 let calm = pairing.is_some() && wheels.is_calm(&model.desc().chassis, &chassis, dt);
+                let input = world
+                    .get::<VehicleInput>(entity)
+                    .copied()
+                    .unwrap_or_default();
+                let damage = DamageEffects::in_world(world, entity, model);
                 Some(Work {
                     entity,
                     body,
                     model: model.clone(),
                     fidelity: vehicle.fidelity,
-                    damage: DamageEffects::in_world(world, entity, model),
+                    damage,
                     layer: world.get::<Collider>(entity)?.layer,
-                    input: world
-                        .get::<VehicleInput>(entity)
-                        .copied()
-                        .unwrap_or_default(),
+                    input,
                     chassis,
                     wheels,
                     rules: world.get::<VehicleRules>(entity).copied(),
                     forces: ChassisForces::default(),
-                    paired: paired && calm,
+                    // The half that waits would wake it, and those that are due ask together.
+                    paired: paired && calm && !due,
                     calm,
+                    rest,
+                    stands: stands(&chassis, &wheels, &input, &damage),
                 })
             };
             let work = step();
@@ -979,6 +1137,31 @@ impl SimulateSystem {
                     dt: if work.paired { 2.0 * tick_dt } else { tick_dt },
                     tick_dt,
                 };
+                let resting = Resting {
+                    physics,
+                    ctx: &ctx,
+                    model: &work.model,
+                    fidelity: work.fidelity,
+                    input: &work.input,
+                    rules,
+                    chassis: &work.chassis,
+                    wheels: &work.wheels,
+                };
+                match work.rest {
+                    Sleep::Asleep(held) if resting.rests(&held) => {
+                        work.paired = false;
+                        continue;
+                    }
+                    Sleep::Asleep(held) => {
+                        work.rest = Sleep::Woken;
+                        [work.chassis.linear, work.chassis.angular] = held.velocity();
+                    }
+                    Sleep::Looks(_) => work.rest = Sleep::Looks(resting.hold()),
+                    Sleep::Asks(held) => {
+                        work.rest = Sleep::Asks(held.and_then(|held| resting.still(&held)));
+                    }
+                    Sleep::Never | Sleep::Awake | Sleep::Woken => {}
+                }
                 let before = work.paired.then_some(work.wheels);
                 let step = |ctx: &VehicleStepContext<'_>, wheels: &mut Wheels| {
                     let (model, chassis) = (&work.model, &work.chassis);
