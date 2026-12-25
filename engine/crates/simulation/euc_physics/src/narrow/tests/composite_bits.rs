@@ -100,7 +100,7 @@ fn the_composite_bits_are_the_golden_ones() {
         let got = touch(&below, &here, &above, &place, 0.05);
         assert_eq!(
             got,
-            contacts(&below, &here, &above, &place, 0.05, &mut used)
+            contacts(&below, &here, &above, &place, 0.05, &[], &mut used)
         );
         let there = Placement {
             position: place.position + far,
@@ -109,19 +109,28 @@ fn the_composite_bits_are_the_golden_ones() {
         let away = at(far.x, far.y, far.z);
         assert_eq!(
             got,
-            contacts(&below, &away, &above, &there, 0.05, &mut used)
+            contacts(&below, &away, &above, &there, 0.05, &[], &mut used)
         );
         found += usize::from(!got.is_empty());
         put(&mut hash, &got);
         put(
             &mut hash,
-            contacts(&above, &place, &below, &here, 0.05, &mut used),
+            contacts(&above, &place, &below, &here, 0.05, &[], &mut used),
+        );
+        // A tick later, a little way on.
+        let place = Placement {
+            position: place.position + vec3(1.0 / 1024.0, -1.0 / 2048.0, 0.0),
+            ..place
+        };
+        put(
+            &mut hash,
+            contacts(&below, &here, &above, &place, 0.05, &got, &mut used),
         );
     }
     assert!(found > 600, "{found}");
     assert_eq!(
         &hash.finalize().to_hex()[..32],
-        "868785d05d153671d5ad83f91ba7dc79"
+        "529530d656d75343b9071a95e9168160"
     );
 }
 

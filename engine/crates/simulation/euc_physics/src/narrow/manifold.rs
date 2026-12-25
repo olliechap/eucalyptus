@@ -25,6 +25,10 @@ impl FeatureId {
     pub fn face(i: usize) -> FeatureId {
         FeatureId(3 << 24 | i as u32)
     }
+
+    fn is_edge(self) -> bool {
+        self.0 >> 24 == 2
+    }
 }
 
 /// A candidate point: one point of each surface, `gap` apart along the normal.
@@ -36,10 +40,70 @@ pub(crate) struct Candidate {
     /// Which part of each shape it is on: 0 for a convex shape, whose only part is itself.
     pub parts: [u32; 2],
     pub feature: [FeatureId; 2],
+    /// Whether the pair was held by a point of this name last tick.
+    pub held: bool,
+}
+
+/// A point a pair was held by last tick.
+struct Held {
+    parts: [u32; 2],
+    feature: [FeatureId; 2],
+    /// Its patch's normal and its place on A, in A's axes.
+    normal: V,
+    on_a: V,
+}
+
+/// The points a pair was held by last tick, in the order of their names.
+pub(crate) struct Last(Vec<Held>);
+
+impl Last {
+    /// With room for what a pair of convex shapes has.
+    pub fn new() -> Last {
+        Last(Vec::with_capacity(4))
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn push(&mut self, parts: [u32; 2], feature: [FeatureId; 2], normal: V, on_a: V) {
+        self.0.push(Held {
+            parts,
+            feature,
+            normal,
+            on_a,
+        });
+    }
+
+    pub fn sort(&mut self) {
+        // No two points of a pair have one name but those at their nearest places, and which of those
+        // comes first says only what is tried first.
+        let key = |p: &Held| (p.parts, p.feature, p.normal.x.to_bits());
+        self.0.sort_unstable_by_key(key);
+    }
+
+    /// Whether the point of this name at `on_a` held the pair. Where two edges cross has to be where it
+    /// was as well: between edges that lie almost along each other it is anywhere along them.
+    pub fn is_held(&self, parts: [u32; 2], feature: [FeatureId; 2], on_a: V) -> bool {
+        let same = |p: &Held| (p.parts, p.feature).cmp(&(parts, feature));
+        let is_crossing = feature.iter().all(|f| f.is_edge());
+        self.0
+            .binary_search_by(same)
+            .is_ok_and(|i| !is_crossing || (self.0[i].on_a - on_a).len() <= CROSSING_STAYS)
+    }
+
+    /// The way two parts were parted, if they touched.
+    pub fn normal(&self, parts: [u32; 2]) -> Option<V> {
+        let first = self.0.partition_point(|p| p.parts < parts);
+        self.0
+            .get(first)
+            .filter(|p| p.parts == parts)
+            .map(|p| p.normal)
+    }
 }
 
 /// Points of the clip nearer than this, in metres, are one point.
-const SAME_POINT: f64 = 1e-6;
+pub(crate) const SAME_POINT: f64 = 1e-6;
 /// A point this far outside an edge, in metres, is still on it, so faces that share an outline do not
 /// lose their corners to rounding.
 const ON_EDGE: f64 = 1e-8;
@@ -48,6 +112,14 @@ const ON_EDGE: f64 = 1e-8;
 const MISSED: f64 = 1e-7;
 /// How much deeper than a patch's corners a point must be to be kept in place of one, in metres.
 const DEEPER: f64 = 1e-5;
+/// Points whose depths differ by less than this, in metres, are as deep as each other.
+const LEVEL: f64 = 5e-7;
+/// How much farther out, as a part of the length or area it holds, a point must be to take the place of one
+/// that held the pair last tick; and how much deeper, in metres. A body that rocks by less keeps its points.
+const HELD: f64 = 1.05;
+const HELD_DEEPER: f64 = 1e-6;
+/// How far where two edges cross may move in a tick and still be the point that held the pair, in metres.
+const CROSSING_STAYS: f64 = 1e-3;
 /// The least cosine between a face and the normal for the face to be clipped as one. Past it the face
 /// is seen edge on, and its edge is used.
 const FACE_ON: f64 = 0.2;
@@ -461,13 +533,23 @@ fn push(out: &mut Vec<Candidate>, on_a: V, n: V, gap: f64, feature: [FeatureId; 
         gap,
         parts: [0; 2],
         feature,
+        held: false,
     });
 }
 
 /// Keeps the points within `within` of touching, the closest pair among them, and at most four in
-/// all: the deepest, and those that hold the largest area with it.
-pub(crate) fn reduce(points: &mut Vec<Candidate>, closest: &Closest, within: f64) {
+/// all: the deepest, and those that hold the largest area with it. `radius` is A's.
+pub(crate) fn reduce(
+    points: &mut Vec<Candidate>,
+    closest: &Closest,
+    within: f64,
+    radius: f64,
+    last: &Last,
+) {
     settle(points, closest, within);
+    for c in points.iter_mut() {
+        c.held = last.is_held(c.parts, c.feature, c.on_a + closest.normal * radius);
+    }
     cut(points, closest.normal);
 }
 
@@ -489,6 +571,7 @@ pub(crate) fn settle(points: &mut Vec<Candidate>, closest: &Closest, within: f64
             gap: closest.gap,
             parts: [0; 2],
             feature: [FeatureId::NEAREST; 2],
+            held: false,
         });
     }
 }
@@ -498,7 +581,7 @@ pub(crate) fn reaches(points: &[Candidate], closest: &Closest) -> bool {
     !points.iter().all(|c| c.gap > closest.gap + MISSED)
 }
 
-/// Makes points nearer than [`SAME_POINT`] one, under the first's names.
+/// Makes points nearer than [`SAME_POINT`] one, under the names of the first, or of one held last tick.
 fn merge_twins(points: &mut Vec<Candidate>) {
     let mut i = 0;
     while i < points.len() {
@@ -506,13 +589,22 @@ fn merge_twins(points: &mut Vec<Candidate>) {
         match (0..i).find(|k| (points[*k].on_a - here).len() <= SAME_POINT) {
             Some(k) => {
                 let twin = points.remove(i);
-                if twin.gap < points[k].gap {
-                    points[k] = Candidate {
-                        parts: points[k].parts,
-                        feature: points[k].feature,
-                        ..twin
-                    };
-                }
+                let name = if twin.held && !points[k].held {
+                    twin
+                } else {
+                    points[k]
+                };
+                let place = if twin.gap < points[k].gap {
+                    twin
+                } else {
+                    points[k]
+                };
+                points[k] = Candidate {
+                    parts: name.parts,
+                    feature: name.feature,
+                    held: name.held,
+                    ..place
+                };
             }
             None => i += 1,
         }
@@ -522,8 +614,18 @@ fn merge_twins(points: &mut Vec<Candidate>) {
 /// Cuts settled points down to four, in the order of their names.
 fn cut(points: &mut Vec<Candidate>, n: V) {
     if points.len() > 4 {
-        let deepest = best(points, 0, &|c| -c.gap);
-        keep_four(points, n, deepest);
+        // Of those as deep as each other the farthest out, which is a corner: where two edges that lie along
+        // each other cross is as deep, and is anywhere along them.
+        let deepest = points.iter().fold(f64::INFINITY, |d, c| d.min(c.gap));
+        let from = middle(points);
+        let corner = best(points, 0, &|c| {
+            if c.gap <= deepest + LEVEL {
+                (c.on_a - from).len() * weight(c)
+            } else {
+                -1.0
+            }
+        });
+        keep_four(points, n, corner);
     }
     points.sort_by_key(|c| (c.parts, c.feature));
 }
@@ -539,21 +641,21 @@ pub(crate) fn reduce_patch(points: &mut Vec<Candidate>, n: V, spare: &mut Vec<Ca
         };
         let mut keep =
             |score: &dyn Fn(&Candidate) -> f64| spare.push(points[best(points, 0, score)]);
-        keep(&|c| -c.gap);
+        keep(&depth);
         for k in 0..RIM {
             let out = u * rim_sine(k + 4) + w * rim_sine(k);
             keep(&|c| c.on_a.dot(out));
         }
+        spare.extend(points.iter().filter(|c| c.held));
         std::mem::swap(points, spare);
     }
     merge_twins(points);
     if points.len() > 4 {
         // Points all along the sides of a flat face are as deep as each other, give or take a rounding,
         // so it is the corners that are kept: what is farthest from any one place is a corner.
-        let deepest = points[best(points, 0, &|c| -c.gap)];
-        let sum = points.iter().fold(V::ZERO, |s, c| s + c.on_a);
-        let from = sum * (1.0 / points.len() as f64);
-        let corner = best(points, 0, &|c| (c.on_a - from).len());
+        let deepest = points[best(points, 0, &depth)];
+        let from = middle(points);
+        let corner = best(points, 0, &|c| (c.on_a - from).len() * weight(c));
         spare.clear();
         spare.extend_from_slice(points);
         keep_four(points, n, corner);
@@ -565,6 +667,23 @@ pub(crate) fn reduce_patch(points: &mut Vec<Candidate>, n: V, spare: &mut Vec<Ca
         }
     }
     cut(points, n);
+}
+
+fn middle(points: &[Candidate]) -> V {
+    let sum = points.iter().fold(V::ZERO, |s, c| s + c.on_a);
+    sum * (1.0 / points.len() as f64)
+}
+
+fn depth(c: &Candidate) -> f64 {
+    -c.gap + if c.held { HELD_DEEPER } else { 0.0 }
+}
+
+fn weight(c: &Candidate) -> f64 {
+    if c.held {
+        HELD
+    } else {
+        1.0
+    }
 }
 
 /// Whether two points are one.
@@ -589,11 +708,11 @@ fn keep_four(points: &mut Vec<Candidate>, n: V, first: usize) {
     points.swap(0, first);
     let a = points[0].on_a;
     let flat = |p: V| p - n * p.dot(n);
-    let far = best(points, 1, &|c| flat(c.on_a - a).len());
+    let far = best(points, 1, &|c| flat(c.on_a - a).len() * weight(c));
     points.swap(1, far);
     let b = points[1].on_a;
     let area = |p: V, q: V, r: V| (q - p).cross(r - p).dot(n);
-    let third = best(points, 2, &|c| area(a, b, c.on_a).abs());
+    let third = best(points, 2, &|c| area(a, b, c.on_a).abs() * weight(c));
     points.swap(2, third);
     let c = points[2].on_a;
     let ring = if area(a, b, c) >= 0.0 {
@@ -606,6 +725,7 @@ fn keep_four(points: &mut Vec<Candidate>, n: V, first: usize) {
         (0..3)
             .map(|i| -area(ring[i], ring[(i + 1) % 3], p.on_a))
             .fold(0.0, f64::max)
+            * weight(p)
     });
     points.swap(3, fourth);
     points.truncate(4);

@@ -124,6 +124,10 @@ impl PhysicsWorld {
         swaps: &[(ColliderHandle, &[ColliderDesc])],
     ) -> Result<Vec<Vec<ColliderHandle>>, PhysicsError> {
         all_different(swaps.iter().map(|s| s.0), ColliderHandle::to_bits)?;
+        for (collider, children) in swaps {
+            let body = self.collider_body(*collider);
+            self.refuse_surfaces(body.is_some_and(|b| self.moves_freely(b)), children)?;
+        }
         if self.grid.is_some() {
             return self.lent_for_bulk(|w| w.grid_replace_statics(swaps));
         }
@@ -207,6 +211,9 @@ impl PhysicsWorld {
             if desc.kind == BodyKind::Static {
                 return Err(refuse("detached children need a body that can move"));
             }
+            if desc.kind == BodyKind::Dynamic {
+                self.refuse_surface_children(children)?;
+            }
         }
         let dynamic = groups.iter().filter(|g| g.1.kind == BodyKind::Dynamic);
         self.room_for(dynamic.count())?;
@@ -268,6 +275,9 @@ impl PhysicsWorld {
     ) -> Result<Vec<BodyParts>, PhysicsError> {
         let dynamic = bodies.iter().filter(|b| b.0.kind == BodyKind::Dynamic);
         self.room_for(dynamic.count())?;
+        for (desc, colliders) in bodies {
+            self.refuse_surfaces(desc.kind == BodyKind::Dynamic, colliders)?;
+        }
         if self.grid.is_some() {
             return self.lent_for_bulk(|w| w.grid_create_bodies(bodies));
         }

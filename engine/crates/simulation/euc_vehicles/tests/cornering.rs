@@ -6,9 +6,9 @@ use euc_physics::{
     Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, WorldTransform,
 };
 use euc_vehicles::{
-    examples, step_wheels, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable, TyreContext,
-    TyreForces, TyreModelKind, TyreParams, VehicleInput, VehicleModel, WheelState,
-    WheelStepContext, Wheels,
+    examples, step_vehicle, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable, TyreContext,
+    TyreForces, TyreModelKind, TyreParams, VehicleInput, VehicleModel, VehicleStepContext,
+    WheelState, Wheels,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -52,7 +52,7 @@ fn carried(
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
     let surfaces = SurfaceGripTable::default();
-    let ctx = WheelStepContext {
+    let ctx = VehicleStepContext {
         query: &query,
         filter: QueryFilter::default(),
         materials: &physics.desc().materials,
@@ -86,7 +86,7 @@ fn carried(
             angular: Vec3::ZERO,
             body: None,
         };
-        step_wheels(&ctx, model, fidelity, &input, &chassis, &mut wheels);
+        step_vehicle(&ctx, model, fidelity, &input, &chassis, &mut wheels);
     }
     assert_eq!(wheels.grounded(), 4);
     wheels.states().to_vec()

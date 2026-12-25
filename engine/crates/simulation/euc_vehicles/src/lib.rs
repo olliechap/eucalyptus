@@ -9,7 +9,7 @@
 //! Tyres are pure functions behind the [`TyreModel`] seam: [`BrushTyre`], [`MagicFormulaTyre`] and
 //! [`LookupTyre`], a table baked from either.
 //!
-//! Each tick [`step_wheels`] finds what every wheel stands on and answers with the impulses of its
+//! Each tick [`step_vehicle`] finds what every wheel stands on and answers with the impulses of its
 //! suspension and tyre; the [`SurfaceGripTable`] says how each surface grips.
 //!
 //! The same step runs the [`Drivetrain`]: engine, clutch, gearbox and differentials turn the wheels,
@@ -19,8 +19,11 @@
 //! After the physics step every vehicle's [`VehicleTelemetry`] says how it drives, and its chassis'
 //! collisions come out as [`VehicleEvent`]s: what audio, effects, the HUD and haptics read.
 //!
-//! The rest arrives module by module: the net state (VEH-08) and the damage (VEH-12) each add
-//! their types with the code that fills them.
+//! A [`VehicleNetState`] is all of a vehicle that its next step reads, beside its body, in a few
+//! dozen bytes: what a server sends a client that simulates the vehicle itself.
+//!
+//! The rest arrives module by module: the damage (VEH-12) adds its types with the code that fills
+//! them.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
@@ -31,6 +34,7 @@ mod drivetrain;
 mod error;
 mod input;
 mod model;
+mod net;
 mod plugin;
 mod schema;
 mod spawn;
@@ -54,6 +58,7 @@ pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use model::{VehicleModel, VehicleModels};
+pub use net::VehicleNetState;
 pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE, TELEMETRY,
 };
@@ -64,7 +69,7 @@ pub use telemetry::{VehicleEvent, VehicleTelemetry, WheelTelemetry};
 pub use tyre::{TyreContext, TyreForces, TyreModel, TyreModelKind};
 pub use tyre_models::{BrushTyre, LookupTyre, MagicFormulaTyre};
 pub use wheels::{
-    step_wheels, ChassisForces, ChassisKinematics, WheelState, WheelStepContext, Wheels,
+    step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, WheelState, Wheels,
 };
 
 use euc_reflect::Reflect;

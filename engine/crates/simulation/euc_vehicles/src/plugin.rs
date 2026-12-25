@@ -11,7 +11,7 @@ use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
-use crate::wheels::{step_wheels, ChassisForces, ChassisKinematics, WheelStepContext, Wheels};
+use crate::wheels::{step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels};
 use crate::{
     AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, Vehicle, VehicleError, VehicleInput,
     VehicleModel, VehicleModels,
@@ -387,7 +387,7 @@ impl SimulateSystem {
             let step = || {
                 let model = models.get(vehicle.model)?;
                 let body = physics.body_of(entity)?;
-                if vehicle.fidelity == Fidelity::Kinematic || physics.is_held(body) {
+                if vehicle.fidelity == Fidelity::Kinematic || physics.is_held_from_next_step(body) {
                     return None;
                 }
                 let (position, rotation) = physics.body_pose(body)?;
@@ -435,7 +435,7 @@ impl SimulateSystem {
         let desc = physics.desc();
         let step = |_: usize, part: &mut [Work]| {
             for work in part {
-                let ctx = WheelStepContext {
+                let ctx = VehicleStepContext {
                     query: &query,
                     filter: QueryFilter::default().layers(desc.matrix.row(work.layer)),
                     materials: &desc.materials,
@@ -446,7 +446,7 @@ impl SimulateSystem {
                     assists: settings.assists,
                     dt: desc.tick_dt(),
                 };
-                work.forces = step_wheels(
+                work.forces = step_vehicle(
                     &ctx,
                     &work.model,
                     work.fidelity,

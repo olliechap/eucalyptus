@@ -39,6 +39,8 @@ pub(crate) struct Hull {
     /// `(vertex, edge)` pairs: the edge runs from this vertex to the next one of its face, and has
     /// the same id seen from the face on its other side.
     pub loops: Vec<(u16, u16)>,
+    /// By edge id: its two vertices, and the two faces it is between.
+    pub edges: Vec<[u16; 4]>,
     pub centre: V,
     /// The farthest vertex from the origin.
     pub reach: f64,
@@ -102,6 +104,7 @@ impl Hull {
             vertices: vertices.to_vec(),
             faces: Vec::new(),
             loops: Vec::new(),
+            edges: Vec::new(),
             centre,
             reach: p.iter().map(|q| q.len()).fold(0.0, f64::max),
         };
@@ -139,13 +142,19 @@ impl Hull {
 
     fn name_edges(&mut self) {
         let mut ids = std::collections::BTreeMap::<(u16, u16), u16>::new();
-        for face in &self.faces {
+        for (f, face) in self.faces.iter().enumerate() {
             let (first, count) = (face.first as usize, face.count as usize);
             for i in 0..count {
                 let a = self.loops[first + i].0;
                 let b = self.loops[first + (i + 1) % count].0;
                 let next = ids.len() as u16;
-                self.loops[first + i].1 = *ids.entry((a.min(b), a.max(b))).or_insert(next);
+                let id = *ids.entry((a.min(b), a.max(b))).or_insert(next);
+                self.loops[first + i].1 = id;
+                let f = f as u16;
+                match self.edges.get_mut(usize::from(id)) {
+                    Some(edge) => edge[3] = f,
+                    None => self.edges.push([a, b, f, f]),
+                }
             }
         }
     }

@@ -37,10 +37,19 @@ struct Corner {
 #[derive(Clone, Copy)]
 struct Facet {
     corners: [u32; 3],
+    /// The facet across the edge from each corner to the next.
+    across: [u32; 3],
     normal: V,
     /// The plane's signed distance from the origin; infinite for a sliver, which has no plane worth
     /// asking about.
     off: f64,
+}
+
+/// An edge of the hole a step makes, as the facet removed had it, and the facet left on its other side.
+#[derive(Clone, Copy)]
+struct Edge {
+    ends: [u32; 2],
+    outside: u32,
 }
 
 /// Searches that ended before the bounds met: at the step limit, on a surface that rounding left
@@ -57,11 +66,14 @@ pub(crate) struct Unproven {
 pub(crate) struct Polytope {
     /// Counted since the scratch was made.
     pub unproven: Unproven,
+    /// The way the pair was parted last tick: tried first by the next search, and kept unless another is
+    /// better by more than the tolerance.
+    pub last: Option<V>,
     corners: Vec<Corner>,
     facets: Vec<Facet>,
     /// The facets a step removes, and the edges round them.
     patch: Vec<u32>,
-    horizon: Vec<[u32; 2]>,
+    horizon: Vec<Edge>,
     /// The directions the first steps looked along, each with its push.
     tried: Vec<(V, f64)>,
 }
@@ -74,6 +86,7 @@ impl Polytope {
     pub fn new() -> Polytope {
         Polytope {
             unproven: Unproven::default(),
+            last: None,
             corners: Vec::with_capacity(MAX_CORNERS),
             facets: Vec::with_capacity(2 * MAX_CORNERS),
             patch: Vec::with_capacity(2 * MAX_CORNERS),
@@ -82,7 +95,7 @@ impl Polytope {
         }
     }
 
-    fn add_facet(&mut self, corners: [u32; 3], rounding: f64) {
+    fn add_facet(&mut self, corners: [u32; 3], across: [u32; 3], rounding: f64) {
         let [a, b, c] = corners.map(|i| self.corners[i as usize].w);
         let (ab, ac) = (b - a, c - a);
         let cross = ab.cross(ac);
@@ -94,6 +107,7 @@ impl Polytope {
         };
         self.facets.push(Facet {
             corners,
+            across,
             normal,
             off,
         });
@@ -140,13 +154,19 @@ impl Polytope {
             return false;
         }
         self.corners.extend([a, b, c, d]);
-        let faces = if upward {
-            [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]]
+        let (faces, across) = if upward {
+            (
+                [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]],
+                [[3, 2, 1], [0, 2, 3], [0, 3, 1], [0, 1, 2]],
+            )
         } else {
-            [[0, 1, 2], [1, 0, 3], [2, 1, 3], [0, 2, 3]]
+            (
+                [[0, 1, 2], [1, 0, 3], [2, 1, 3], [0, 2, 3]],
+                [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]],
+            )
         };
-        for f in faces {
-            self.add_facet(f, rounding);
+        for (f, next) in faces.into_iter().zip(across) {
+            self.add_facet(f, next, rounding);
         }
         true
     }
@@ -163,20 +183,15 @@ impl Polytope {
         while next < self.patch.len() {
             let f = self.facets[self.patch[next] as usize];
             next += 1;
-            for k in 0..3 {
-                let (from, to) = (f.corners[k], f.corners[(k + 1) % 3]);
-                let across = self.facets.iter().position(|g| {
-                    (0..3).any(|m| g.corners[m] == to && g.corners[(m + 1) % 3] == from)
-                });
-                let Some(across) = across else {
-                    return false;
-                };
-                if self.patch.contains(&(across as u32)) {
+            for across in f.across {
+                if self.patch.contains(&across) {
                     continue;
                 }
-                let g = self.facets[across];
+                let Some(g) = self.facets.get(across as usize) else {
+                    return false;
+                };
                 if g.off == f64::INFINITY || g.normal.dot(c.w) - g.off > rounding {
-                    self.patch.push(across as u32);
+                    self.patch.push(across);
                 }
             }
         }
@@ -184,23 +199,61 @@ impl Polytope {
             let f = self.facets[self.patch[i] as usize];
             for k in 0..3 {
                 let (from, to) = (f.corners[k], f.corners[(k + 1) % 3]);
-                match self.horizon.iter().position(|e| *e == [to, from]) {
+                match self.horizon.iter().position(|e| e.ends == [to, from]) {
                     Some(at) => {
                         self.horizon.swap_remove(at);
                     }
-                    None => self.horizon.push([from, to]),
+                    None => self.horizon.push(Edge {
+                        ends: [from, to],
+                        outside: f.across[k],
+                    }),
                 }
             }
         }
         self.patch.sort_unstable();
         for i in self.patch.iter().rev() {
             self.facets.swap_remove(*i as usize);
+            // The last facet has taken its place.
+            let was = self.facets.len() as u32;
+            let Some(moved) = self.facets.get(*i as usize).copied() else {
+                continue;
+            };
+            for next in moved.across {
+                // One already removed may be past the end.
+                if let Some(g) = self.facets.get_mut(next as usize) {
+                    for back in g.across.iter_mut().filter(|n| **n == was) {
+                        *back = *i;
+                    }
+                }
+            }
+            for e in self.horizon.iter_mut().filter(|e| e.outside == was) {
+                e.outside = *i;
+            }
         }
         let new = self.corners.len() as u32;
         self.corners.push(c);
+        let first = self.facets.len() as u32;
         for i in 0..self.horizon.len() {
-            let [from, to] = self.horizon[i];
-            self.add_facet([from, to, new], rounding);
+            let Edge {
+                ends: [from, to],
+                outside,
+            } = self.horizon[i];
+            // The new facets on the edges that run from this one's end and to its start. The edges of a
+            // hole make a loop; where rounding has left them open there is none, and the next step to
+            // look there ends the search.
+            let beside = |end: usize, at: u32| {
+                let next = self.horizon.iter().position(|e| e.ends[end] == at);
+                next.map_or(u32::MAX, |i| first + i as u32)
+            };
+            let across = [outside, beside(0, to), beside(1, from)];
+            if let Some(g) = self.facets.get_mut(outside as usize) {
+                for k in 0..3 {
+                    if (g.corners[k], g.corners[(k + 1) % 3]) == (to, from) {
+                        g.across[k] = first + i as u32;
+                    }
+                }
+            }
+            self.add_facet([from, to, new], across, rounding);
         }
         // A closed surface of triangles has two fewer than twice its corners.
         self.horizon.len() >= 3 && self.facets.len() <= 2 * self.corners.len() - 4
@@ -280,12 +333,26 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
     // Directions worth trying first: they are often the answer, and then the search only has to
     // prove it.
     let mut best = (V::Y, f64::INFINITY);
+    let mut slack = 0.0;
+    if let Some(n) = scratch.last {
+        best = (n, push_along(a, b, n));
+        slack = tolerance;
+    }
     seeds(a, b, |n| {
         let push = push_along(a, b, n);
-        if push < best.1 {
+        if push < best.1 - slack {
             best = (n, push);
         }
     });
+
+    for (round, hull, out) in [(a, b, 1.0), (b, a, -1.0)] {
+        if let Some(n) = through_the_side(round, hull) {
+            let push = push_along(a, b, n * out);
+            if push < best.1 - slack {
+                best = (n * out, push);
+            }
+        }
+    }
 
     let mut lower = f64::NEG_INFINITY;
     scratch.corners.clear();
@@ -368,6 +435,56 @@ pub(crate) fn least_push(a: &Solid<'_>, b: &Solid<'_>, scratch: &mut Polytope) -
         gap: -push,
         pair,
     }
+}
+
+/// The shortest way to push a hull out through a cylinder's side, or `None` for other cores.
+///
+/// Seen along the cylinder's axis the hull is an outline and the push square to the axis is the radius
+/// and how far the outline reaches past the axis the other way. From an axis inside the outline that is
+/// least square to one of its edges, and from one outside it may be straight away from a corner.
+fn through_the_side(round: &Solid<'_>, other: &Solid<'_>) -> Option<V> {
+    let (Core::Cylinder { .. }, Core::Hull(hull)) = (round.core, other.core) else {
+        return None;
+    };
+    let axis = round.at.cols[1];
+    let (up, middle) = (other.at.inv_dir(axis), other.at.inv_point(round.at.at));
+    let from = |i: u16| {
+        let p = V::of(hull.vertices[usize::from(i)]) - middle;
+        p - up * p.dot(up)
+    };
+    // A way across the axis, and how far the outline reaches that way: the hull goes the other way.
+    let mut best: Option<(V, f64)> = None;
+    let mut attempt = |n: V, reach: f64| {
+        if best.is_none_or(|(_, least)| reach < least) {
+            best = Some((n, reach));
+        }
+    };
+    let centre = from_middle(hull, middle, up);
+    for [p, q, f, g] in &hull.edges {
+        let [f, g] = [f, g].map(|f| hull.faces[usize::from(*f)].normal.dot(up) > 0.0);
+        if f == g {
+            continue;
+        }
+        let (p, q) = (from(*p), from(*q));
+        // An edge along the axis is a corner of the outline.
+        if let Some(n) = (q - p).cross(up).unit() {
+            let n = if centre.dot(n) <= p.dot(n) { n } else { -n };
+            attempt(n, p.dot(n).max(q.dot(n)));
+        }
+    }
+    let corners = || (0..hull.vertices.len() as u16).map(from);
+    let nearest = corners().min_by(|p, q| p.dot(*p).total_cmp(&q.dot(*q)))?;
+    if let Some(n) = nearest.unit() {
+        let reach = corners().map(|p| p.dot(-n)).fold(f64::MIN, f64::max);
+        attempt(-n, reach);
+    }
+    best.map(|(n, _)| other.at.dir(-n))
+}
+
+/// The hull's middle from `middle`, square to `up`.
+fn from_middle(hull: &super::hull::Hull, middle: V, up: V) -> V {
+    let c = hull.centre - middle;
+    c - up * c.dot(up)
 }
 
 /// A way tried, or the shortest way out through a cylinder's side near it. While one point of the other

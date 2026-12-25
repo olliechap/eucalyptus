@@ -28,7 +28,7 @@
 
 **Done (tyre models, VEH-04, done).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. The wheel step calls them (VEH-03).
 
-**Done (wheel contacts and suspension, VEH-03, done).** `step_wheels` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced, both exact on ground of any size: PHYS-55), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 1 mm of creep in a minute on 20 degrees, on a slope 20 m or 200 m across. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. A dynamic body under a wheel still counts as fixed ground (VEH-16). `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
+**Done (wheel contacts and suspension, VEH-03, done).** `step_vehicle` is a pure function: it finds what each wheel stands on in the last query snapshot (a ball sweep at Full, one ray at Reduced, both exact on ground of any size: PHYS-55), works out spring, damper, bump stop and anti-roll forces, bends each tyre's patch and answers with one impulse per wheel, which `vehicles.simulate` applies in entity order after stepping vehicles in parallel. The bend is what holds a parked vehicle: under 1 mm of creep in a minute on 20 degrees, on a slope 20 m or 200 m across. A rolling wheel's side force is its tyre model's within 1 % of its load, free or braked, from 1 to 40 m/s. A dynamic body under a wheel still counts as fixed ground (VEH-16). `SurfaceGripTable` gives each surface its grip, wet grip and rolling resistance; `VehicleSettings` holds the live `vehicles.tyre_model` and the wetness gameplay supplies.
 
 **Done (drivetrain and gearbox, VEH-05, done).** Each wheel spins by its own inertia, solved implicitly in `vehicles.substeps` substeps with its tyre, its brake and the drivetrain. Engine (torque curve, engine braking, idle control, exact limiter) or electric motor, a clutch that takes up from idle, a manual or automatic gearbox with a shift time over whose first quarter the clutch opens, and open, limited slip and locked differentials on axles and between them. The engine's speed, the gear and the wheels' spin are in `Wheels`, so a step is still a pure function of its arguments. Balanced to 0.006 N m a substep; a car pulls within 0.5 % of a by-hand figure in each gear.
 
@@ -36,7 +36,9 @@
 
 **Done (assists and aero, VEH-06, done).** ABS and traction control are limits inside the implicit drivetrain solve: a brake does not take a wheel below its slip target's speed, and the clutch and the engine bring it no further above. Steering assist keeps the front tyres at the slip angle where they hold the most, the stability assist brakes the outer front wheel and closes the throttle when the rear slides or the vehicle turns faster than its steer asks for, and the counter-steer helper turns the wheels into a slide. A player's input, the description and the `vehicles.assists_default.*` settings choose among them. Drag and lift act at the centre of pressure. The example car and cart are tuned to design targets written first and judged on scripted 60 Hz traces (`tests/handling`), on slabs, level terrain, rolling ground and a road of tilted seams, with one miss the build spec records (the slalom over tilted seams, on the brush: 94.85 % of the speed asked, against 95 %); the traces are recorded again after PHYS-57's last fixes before anyone approves the handling. Slip targets, steering assist and the expected yaw rate go by the grip the wheels stood on after the last step. A light, stiff corner that lands hard takes the suspension force of the end of the tick, so it does not hop. Reduced on a mesh costs 3.5 to 3.7 µs against its hard 3.
 
-**Still to do.** The pure step and net state (VEH-08), fidelity LOD (VEH-09), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps` and `vehicles.assists_default.*` are read.
+**Done (net state and pure step, VEH-08, done).** `VehicleNetState` packs everything the next step reads beside the chassis body into 32 bytes for a car whose wheels all stand on surface 0, 34 on one other surface and 40 on mixed ones, 2 more in a shift. Restored from a full snapshot a drive repeats bit for bit; rounded on every tick for a second of hard driving it ends within 7 mm and 0.08 degrees, and a parked car creeps 3.9 mm in a minute. The layout is approved (`reviews/veh08-ruling.md`). 16 ticks run again take 214 to 223 µs on a shared cloud machine, over the 200 µs target. No networked session has run with vehicles yet: VEH-17.
+
+**Still to do.** Networked vehicles (VEH-17), fidelity LOD (VEH-09), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps` and `vehicles.assists_default.*` are read.
 
 ## Purpose and scope
 
@@ -85,7 +87,7 @@ Targets that drive the design:
 ## What to build
 
 1. **`VehicleDesc` asset**: reflected description of chassis (mass, inertia, centre of mass), wheels/axles, suspension, tyres, engine, gearbox, differentials, aero, seats, damage components, LOD thresholds; editor-authored, hot-reloadable.
-2. **Vehicle spawner**: builds physics bodies, colliders and (for v2 articulated mode) joints from a `VehicleDesc`; attaches `Vehicle`, `VehicleInput`, `VehicleTelemetry` and `VehicleNetState` components.
+2. **Vehicle spawner**: builds physics bodies, colliders and (for v2 articulated mode) joints from a `VehicleDesc`; attaches `Vehicle`, `VehicleInput` and `VehicleTelemetry` components.
 3. **Wheel contact module**: per wheel, a shape-cast (cylinder or sphere sweep) via `SceneQuery::sweep` or a batched ray fan for reduced fidelity; returns contact point, normal, surface `PhysicsMaterialId`, contact patch velocity.
 4. **Suspension module**: spring-damper with bump stops, progressive rates, anti-roll bars; computes load per wheel; force applied at contact point.
 5. **`TyreModel` trait and default brush tyre**: combined-slip brush model with friction ellipse, load sensitivity, relaxation length, per-surface grip multipliers; a Pacejka-lite "magic formula" fit for tuning parity; temperature and wear in v2.
@@ -230,7 +232,8 @@ and calls `step_vehicle` for each re-simulated tick. Requirements this module gu
 
 - All state needed to continue simulation is in `VehicleNetState` + the chassis body state
   (no hidden caches; the tyre relaxation state and drivetrain speeds are included).
-- `step_vehicle` is a pure function of (state, input, query snapshot, dt).
+- `step_vehicle` is a pure function of its arguments (invariant 1 lists them). Both sides need the same
+  description, settings, surface tables and tick length, and step at the same fidelity.
 
 > **Note (2026-11-01, PHYS-07 review).** A body-state `PhysicsSnapshot` does not keep the contact
 > cache, so a chassis restored while its body touches something resimulates within about a
@@ -321,20 +324,10 @@ pub struct VehicleTelemetry {
     pub damage: DamageSummary,
 }
 
-/// Compact, quantised state sufficient to resume simulation (with the chassis body state).
-#[derive(Component, Reflect, Clone, PartialEq)]
-pub struct VehicleNetState {
-    pub engine_rpm_q: u16,
-    pub gear: i8,
-    pub clutch_q: u8,
-    pub shift_timer_q: u8,
-    pub wheel_spin_q: SmallVec<[i16; 4]>,
-    pub suspension_q: SmallVec<[u8; 4]>,
-    pub tyre_slip_state_q: SmallVec<[[i8; 2]; 4]>,
-    pub steer_q: i8,
-    pub damage_bits: u32,
-    pub rotor_rpm_q: u16,
-}
+/// Compact, quantised state sufficient to resume simulation (with the chassis body state). Not a
+/// component: gameplay's mirror carries its bytes. Layout: build spec, VEH-08.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct VehicleNetState { /* private */ }
 
 // ---------- Tyre model ----------
 pub struct TyreContext { pub load_n: f32, pub slip_ratio: f32, pub slip_angle: f32,
@@ -353,18 +346,22 @@ pub struct LookupTyre { /* baked 2D tables */ }
 // ---------- Simulation entry points ----------
 pub struct VehicleStepContext<'a> {
     pub query: &'a SceneQuery,
-    pub water: Option<&'a dyn WaterQuery>,
+    pub filter: QueryFilter,
+    pub materials: &'a MaterialTable,
     pub surfaces: &'a SurfaceGripTable,
+    pub tyres: TyreModelKind,
+    pub substeps: u32,
+    pub assists: AssistMask,
     /// 0..1, sampled by the caller from `SurfaceWetness`; vehicles does not depend on time-weather.
     pub wetness: f32,
-    /// Simulation tick; `WaterQuery::sample` takes it.
-    pub tick: u64,
     pub dt: f32,
+    // Boats (VEH-13) add `water: Option<&'a dyn WaterQuery>` and the tick it is sampled at.
 }
 
 /// Pure step for one vehicle; used by the normal tick system and by netcode re-simulation.
-pub fn step_vehicle(ctx: &VehicleStepContext<'_>, desc: &VehicleDesc, state: &mut VehicleSimState,
-                    input: &VehicleInput, chassis: &ChassisKinematics) -> ChassisForces;
+/// `Wheels` is the whole of a vehicle's state beside its body.
+pub fn step_vehicle(ctx: &VehicleStepContext<'_>, model: &VehicleModel, fidelity: Fidelity,
+                    input: &VehicleInput, chassis: &ChassisKinematics, wheels: &mut Wheels) -> ChassisForces;
 
 pub fn spawn_vehicle(commands: &mut Commands, desc: AssetRef<VehicleDesc>, at: WorldPos, rot: Quat,
                      fidelity: Fidelity) -> Entity;
@@ -378,7 +375,7 @@ pub struct VehicleCapabilities {
 pub fn capabilities(desc: &VehicleDesc, damage: &DamageSummary) -> VehicleCapabilities;
 
 /// Cheap open-loop forward simulation for AI planners (Reduced model, no world writes).
-pub fn predict_path(ctx: &VehicleStepContext<'_>, desc: &VehicleDesc, from: &VehicleSimState,
+pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, from: &Wheels,
                     inputs: &[VehicleInput], out: &mut Vec<(WorldPos, Quat)>);
 
 /// Path for Kinematic fidelity, supplied by population/traffic.
@@ -386,8 +383,12 @@ pub fn predict_path(ctx: &VehicleStepContext<'_>, desc: &VehicleDesc, from: &Veh
 pub struct KinematicPath { pub points: SmallVec<[WorldPos; 16]>, pub speed_mps: f32, pub start_s: f32 }
 
 // ---------- Network helpers ----------
-pub fn pack_net_state(state: &VehicleSimState) -> VehicleNetState;
-pub fn unpack_net_state(net: &VehicleNetState, desc: &VehicleDesc) -> Result<VehicleSimState, VehicleError>;
+impl VehicleNetState {
+    pub fn pack(model: &VehicleModel, chassis: &ChassisKinematics, dt: f32, wheels: &Wheels) -> Self;
+    pub fn unpack(&self, model: &VehicleModel, chassis: &ChassisKinematics, dt: f32) -> Result<Wheels, VehicleError>;
+    pub fn to_bytes(&self, out: &mut Vec<u8>);
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, VehicleError>;
+}
 
 // ---------- Events ----------
 #[derive(Clone, Debug)]
@@ -421,7 +422,7 @@ pub enum VehicleError {
 - **Torque and polar curves**: `Spline` (from `euc_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).
 - **Feel goldens**: per-vehicle RON of trajectory samples for scripted manoeuvres (0–100 km/h, 100–0 braking, 80 m skid-pad, slalom, jump landing), stored in `GoldenStore`.
-- **Network**: `VehicleNetState` (above) is ~24–40 bytes before delta compression; replicated through [replication](../networking/replication.md) `euc_reflect` attributes (no crate edge), with `damage_bits` on the reliable event channel when it changes.
+- **Network**: `VehicleNetState` is 32 to 42 bytes for a car before delta compression. A mirror in `euc_gameplay_net` carries it (VEH-17); this crate has no edge to replication. Damage travels with VEH-12's own state.
 - **CVars owned**: `vehicles.full_lod_distance_m` (150), `vehicles.reduced_lod_distance_m` (400), `vehicles.max_full` (64 client / 80 server), `vehicles.max_reduced` (300), `vehicles.substeps` (4), `vehicles.assists_default` (mode-dependent), `vehicles.arcade_blend` (0..1 global handling blend toward assisted arcade feel), `vehicles.debug_draw`.
 
 ## Integration points
@@ -430,14 +431,14 @@ pub enum VehicleError {
 |---|---|---|
 | [physics](physics.md) | `PhysicsWorld`, `RigidBody`, `Collider`, `SceneQuery` (`sweep`, `batch_raycast`), `PhysicsMaterialId`, `CollisionEvent::Impact`, `PhysicsSnapshot`, `Ccd::Swept`, `Joint` (v2 articulated mode, trailers) | Forces/impulses on chassis bodies |
 | [environment](../rendering/environment.md) | `WaterQuery` trait from `euc_env_water` (height, flow at a point and tick; `sample_batch`) | — |
-| [ecs](../core/ecs.md), [kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) | `Query`, `par_iter_mut`, `Events<T>`, `Relation`, `Pool<T>`, `WorldPos`, `Spline`, `Patch`, `CVar<T>`, `Metrics` | `Vehicle`, `VehicleInput`, `VehicleTelemetry`, `VehicleNetState`, `KinematicPath` components; `VehicleEvent`; `euc.vehicles.*` spans |
+| [ecs](../core/ecs.md), [kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) | `Query`, `par_iter_mut`, `Events<T>`, `Relation`, `Pool<T>`, `WorldPos`, `Spline`, `Patch`, `CVar<T>`, `Metrics` | `Vehicle`, `VehicleInput`, `VehicleTelemetry`, `KinematicPath` components; `VehicleEvent`; `euc.vehicles.*` spans |
 | [destruction](destruction.md) | Part-detached and deformation-applied events (to update aero/damage) | `DamageEvent`s from impacts on vehicles; impact point/impulse |
 | [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, LOD control, `VehicleCapabilities` |
 | [behavior](../game-ai/behavior.md) | — (no crate edge: its driver task emits a `Drive` request in `BrainActions`; gameplay turns it into `VehicleInput`; behavior is not a direct `VehicleInput` writer) | — |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: navigation reads no `VehicleCapabilities`; the caller's `LaneCost` carries the vehicle footprint and turn radius |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `SeatedIn` relation, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — (no crate edge; gameplay registers vehicle components as `PredictedComponent`) | Pure `step_vehicle`, `VehicleNetState` pack/unpack, extrapolation hints |
-| [replication](../networking/replication.md) | — (no crate edge; replication hints are `euc_reflect` field attributes) | `VehicleNetState` and chassis pose carry quantisation hints via reflection attributes |
+| [replication](../networking/replication.md) | — (no crate edge) | `VehicleNetState` as bytes, which gameplay's mirror carries |
 | [world-partition](../world/world-partition.md) | — | Vehicle velocity, which gameplay copies into `StreamingSource` for predictive look-ahead (no crate edge) |
 | [audio-engine](../audio/audio-engine.md), [vfx](../rendering/vfx.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `VehicleTelemetry` and `VehicleEvent`s, read in `Extract` by a gameplay bridge (no crate edge) |
 | [input](../gameplay/input.md) | — | Haptics hints in telemetry (slip, kerb rumble); gameplay maps them to `HapticsCommand` |
@@ -508,7 +509,7 @@ here is reference models and test data, not code.
 - [ ] Items 1–9, 13–17 and 19–20 of "What to build" and a ridden mount implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic).
 - [ ] The P4 car, motorbike and cart ride the streamed world without instability; the mount and the motorbike pass the blind feel test (≥ 4/5).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
-- [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication).
+- [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: VEH-17).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.
 - [ ] Agent surface registered with contract tests.
 
@@ -564,8 +565,8 @@ trailers at scale.
 
 ### Invariants to put in every prompt
 
-1. `step_vehicle` is pure: output depends only on (desc, state, input, query snapshot, dt, wetness, tick).
-2. All state needed to resume simulation is in `VehicleSimState`/`VehicleNetState` plus chassis body state.
+1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, dt, wetness, fidelity, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
+2. All state needed to resume simulation is in `Wheels`, and in `VehicleNetState` within its rounding, plus chassis body state.
 3. Wheel queries read the last published physics snapshot, never the live mid-step world.
 4. Forces are applied in entity order; no thread-order dependence.
 5. No allocation in per-tick paths.

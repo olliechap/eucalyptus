@@ -94,6 +94,14 @@ impl PhysicsWorld {
             )));
         }
         let at = self.local("static batch origin", batch.0.origin)?;
+        if let Some(d) = &self.detector {
+            for (hull, triangles) in &batch.0.hulls {
+                d.shapes().add_hull(hull, triangles)?;
+            }
+            for c in &batch.0.colliders {
+                d.shapes().add(&c.shape)?;
+            }
+        }
         let builders: Vec<rp::ColliderBuilder> = batch
             .0
             .colliders
@@ -319,6 +327,11 @@ impl PhysicsWorld {
         c: &BatchCollider,
         shape: SharedShape,
     ) -> rp::RigidBodyHandle {
+        if let Some(d) = &self.detector {
+            // Some of the parts of a shape that was registered.
+            let registered = d.shapes().add(&shape);
+            debug_assert!(registered.is_ok(), "{registered:?}");
+        }
         let builder = self.batch_collider(c, shape);
         let st = &mut self.state;
         let body = st.bodies.insert(rp::RigidBodyBuilder::fixed().pose(at));

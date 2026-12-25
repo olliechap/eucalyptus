@@ -10,10 +10,10 @@ use euc_physics::{
 };
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
 use euc_vehicles::{
-    chassis_body, examples, spawn_vehicle, step_wheels, AeroDesc, AssistDesc, AssistMask,
+    chassis_body, examples, spawn_vehicle, step_vehicle, AeroDesc, AssistDesc, AssistMask,
     ChassisKinematics, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind, Vehicle,
     VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
-    VehicleSpawn, VehiclesPlugin, WheelState, WheelStepContext, Wheels, SETTING_KEYS,
+    VehicleSpawn, VehicleStepContext, VehiclesPlugin, WheelState, Wheels, SETTING_KEYS,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -828,7 +828,7 @@ fn step_once(
 ) -> Vec<(Vec3, WorldPos)> {
     let physics = world.resource::<PhysicsWorld>().unwrap();
     let query = physics.query();
-    let ctx = WheelStepContext {
+    let ctx = VehicleStepContext {
         query: &query,
         filter: QueryFilter::default(),
         materials: &physics.desc().materials,
@@ -839,7 +839,7 @@ fn step_once(
         assists: AssistMask::NONE,
         dt: DT,
     };
-    step_wheels(&ctx, model, fidelity, input, chassis, wheels)
+    step_vehicle(&ctx, model, fidelity, input, chassis, wheels)
         .impulses()
         .to_vec()
 }
@@ -1267,7 +1267,7 @@ fn cost_on(ground: &str) {
             (Fidelity::Reduced, AssistMask::ALL),
             (Fidelity::Reduced, AssistMask::NONE),
         ] {
-            let ctx = WheelStepContext {
+            let ctx = VehicleStepContext {
                 query: &query,
                 filter: QueryFilter::default(),
                 materials: &physics.desc().materials,
@@ -1298,7 +1298,7 @@ fn cost_on(ground: &str) {
                 let name = format!("{ground}: {tyres:?} {fidelity:?} {drive}{bare}, 1000 steps");
                 euc_verify_harness::bench::measure(&name, || {
                     for _ in 0..1000 {
-                        std::hint::black_box(step_wheels(
+                        std::hint::black_box(step_vehicle(
                             &ctx,
                             &model,
                             fidelity,
