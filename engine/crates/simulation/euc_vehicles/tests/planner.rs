@@ -391,9 +391,8 @@ fn on_what_moves() {
     }
 }
 
-/// What carries it stands still to who sits in it: parked for 10 s, and with its state rounded on
-/// every tick, it stays where it is on the deck. A rider who took the deck's speed for their own
-/// would lean into its turn as if they rode it.
+/// Parked for 10 s on a deck that moves, also with its state rounded on every tick, a vehicle stays
+/// where it is on the deck.
 #[test]
 fn a_parked_vehicle_rides_along() {
     let parked = input(0.0, 1.0, 0.0, true);
@@ -425,6 +424,41 @@ fn a_parked_vehicle_rides_along() {
                 assert!(slid < if rounded { 0.05 } else { 0.02 } && leant < 1.5);
                 assert!(!drive.wheels().has_fallen());
             }
+        }
+    }
+}
+
+/// A state that came over the network does not say what the vehicle stood on, and the step finds it
+/// again: driven round with its state rounded on every tick, it goes where it goes without that.
+#[test]
+fn a_rounded_state_still_knows_its_deck() {
+    for desc in [examples::car().unwrap(), examples::motorbike().unwrap()] {
+        for (name, motion) in CARRIERS {
+            let ends = [false, true].map(|rounded| {
+                let (mut drive, deck) = on_deck(&desc, motion, false);
+                for tick in 0..240 {
+                    carry(&mut drive, deck, motion, false, tick);
+                    if rounded && tick > 0 {
+                        drive.round_trip();
+                    }
+                    drive.step(match tick {
+                        0..60 => input(0.0, 1.0, 0.0, true),
+                        60 => VehicleInput {
+                            gear_request: GearRequest::Up,
+                            ..input(0.4, 0.0, 0.0, false)
+                        },
+                        61..120 => input(0.4, 0.0, 0.0, false),
+                        _ => input(0.3, 0.0, 0.5, false),
+                    });
+                }
+                assert!(!drive.wheels().has_fallen(), "{} on {name}", desc.name);
+                let on = motion(240.0 * DT);
+                let went = drive.chassis().position.relative_to(on.position);
+                on.rotation.inverse().rotate(went)
+            });
+            let off = (ends[0] - ends[1]).length();
+            println!("{} on {name}: {off} m, at {:?}", desc.name, ends[0]);
+            assert!(off < 0.15 && ends[0].length() > 3.0);
         }
     }
 }

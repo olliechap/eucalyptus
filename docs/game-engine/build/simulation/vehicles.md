@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, review) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done); predicted paths, capabilities and agent tools (VEH-11, done); two-wheelers (VEH-10, done); assists on kinematic ground (VEH-20, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1884,7 +1884,7 @@ all four alike; ordinary driving over VEH-06's rolling ground and seams takes no
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VEH-16 | review |
+| P4 | S | VEH-16 | done |
 
 **Scope.** Found by VEH-11. On a dynamic body the driver assists went by the vehicle's speed over that body (VEH-16). On a
 kinematic one, such as a scripted lift, ferry, train or turntable, they went by its speed over the world, so on a turntable
@@ -1902,7 +1902,8 @@ or a turning truck the steering and stability assists saw a slide that is none, 
 3. **How a kinematic body moved** is by where it brought the place under a wheel from, not by where it would take that next.
    On a deck that turns the two point different ways, and a parked car crept outwards.
 
-**Tests.** `on_what_moves` with the assists on, on kinematic decks too; `a_parked_vehicle_rides_along`; in `euc_gameplay_net`
+**Tests.** `on_what_moves` with the assists on, on kinematic decks too; `a_parked_vehicle_rides_along`;
+`a_rounded_state_still_knows_its_deck`, for the car and the motorbike; in `euc_gameplay_net`
 `a_driver_goes_round_on_a_turntable`. The suites on ground that stands are unchanged, and the 151 traces byte identical.
 
 | What | Before | Now | Bound |
@@ -1911,15 +1912,24 @@ or a turning truck the steering and stability assists saw a slide that is none, 
 | Parked for 8 s on a truck at 10 m/s round 50 m: car, motorbike | 0.27 m, 0.27 m | 7.6 mm, 2.4 mm | 2 cm |
 | Parked for 8 s on a turntable at 0.5 rad/s, 5 m out: car, motorbike | 0.16 m, 0.16 m | 11.8 mm, 4.0 mm | 2 cm |
 | The same two, the state rounded on every tick | 0.30 m | 46 mm | 5 cm |
+| Driven round for 2 s on the four decks, the state rounded on every tick, against without: car, motorbike | up to 1 m and more without the look of 2 | 13 mm, 73 mm | 15 cm |
 | A networked driver on a lift, a truck's bed and a raft | 39, 26 and 33 mm of correction at most | the same | VEH-17's |
 | A networked driver on a turntable at 0.4 rad/s, parked and driving | drives 7 m | drives 13 m; 2 and 21 mm | 1 and 5 cm |
 
 **Done when.** The tests above.
 
 Still open:
+- **A Reduced car still creeps on a deck that turns**: 0.13 m in 8 s on the truck above and 0.08 m on the turntable (0.40 and
+  0.24 before). Its step covers two ticks, and the deck's motion that it goes by one.
+- A client takes a body that is lighter than the vehicle for one that carries it, as it has every moving body as a kinematic
+  one; the server does not. On a truck of 1 t the worst correction was 0.120 m against 0.117.
+- A motorbike's predicted path is up to 0.43 m off on the trucks.
 - A networked client takes a turning deck's speed as it is now, not as it was on average over the last tick, which leaves it
   half of the creep that 3 removes, 1.7 cm/s on the truck above. The server puts it right.
 - `stand_up_vehicle` still leaves a motorbike at rest over the world, not over the deck.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh20-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** Assists; wheels on bodies that move.
 
