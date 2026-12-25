@@ -12,6 +12,8 @@ use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 use crate::assists::Turning;
 use crate::desc::ChassisDesc;
 use crate::drivetrain::Driveline;
+use crate::follow::Stance;
+use crate::ride::{ends, settled, stiffest};
 use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
 
 pub(crate) fn vec3(v: [f32; 3]) -> Vec3 {
@@ -44,6 +46,8 @@ pub struct VehicleModel {
     tables: Arc<[LookupTyre]>,
     driveline: Arc<Driveline>,
     turning: Turning,
+    stance: Stance,
+    stiffest: f32,
 }
 
 impl VehicleModel {
@@ -86,6 +90,12 @@ impl VehicleModel {
             tables,
             driveline: Arc::new(Driveline::new(&desc)),
             turning: Turning::new(&desc),
+            stance: Stance::new(
+                ends(&desc),
+                settled(&desc, &[]).0,
+                vec3(desc.chassis.com_offset),
+            ),
+            stiffest: stiffest(&desc),
             rigid: rigid_body(&desc.chassis),
             collider: Arc::new(collider),
             desc: Arc::new(desc),
@@ -108,6 +118,17 @@ impl VehicleModel {
 
     pub(crate) fn driveline(&self) -> &Driveline {
         &self.driveline
+    }
+
+    /// Where the front and the rear axle are along the chassis, and how it stands on its springs on
+    /// level ground.
+    pub(crate) fn stance(&self) -> Stance {
+        self.stance
+    }
+
+    /// How stiff the stiffest corner is: its spring's rate over the mass it moves, in 1/s².
+    pub(crate) fn stiffest(&self) -> f32 {
+        self.stiffest
     }
 
     pub(crate) fn turning(&self) -> &Turning {

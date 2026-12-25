@@ -5,13 +5,19 @@
 #![allow(clippy::disallowed_methods)]
 
 mod support;
+#[path = "support/traffic.rs"]
+mod traffic;
 
 use std::time::Instant;
 
-use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld};
-use euc_vehicles::{examples, Fidelity, VehicleInput, VehicleNetState, Wheels};
+use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld, SYNC_IN};
+use euc_vehicles::{
+    examples, Fidelity, VehicleInput, VehicleLodStats, VehicleNetState, Wheels, CHASSIS, FOLLOW,
+    LOD, SIMULATE, TELEMETRY,
+};
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
+use traffic::Traffic;
 
 /// Ticks a client runs again after a correction.
 const TICKS: usize = 16;
@@ -131,4 +137,130 @@ fn bench_vehicle_resim() {
         whole - own,
         median(&packing)
     );
+}
+
+/// The vehicles' systems.
+const SYSTEMS: [&str; 5] = [LOD, CHASSIS, FOLLOW, SIMULATE, TELEMETRY];
+
+/// Runs a tick and says how many microseconds each of `systems` took.
+fn tick<const N: usize>(traffic: &mut Traffic, z: f32, systems: [&str; N]) -> [f64; N] {
+    let taken = |traffic: &Traffic| {
+        let timings = traffic.world.system_timings();
+        systems.map(|own| timings.iter().find(|(name, _)| *name == own).unwrap().1)
+    };
+    let before = taken(traffic);
+    traffic.tick(z);
+    let after = taken(traffic);
+    std::array::from_fn(|i| (after[i] - before[i]) as f64 / 1000.0)
+}
+
+/// 150 cars in ten lanes round a player: 32 Full, 60 Reduced and 58 Kinematic. Three quarters of
+/// the time the player drives along with them; then they jump up and down the road, and vehicles
+/// get and lose bodies as fast as `vehicles.max_lod_changes_per_tick` lets them.
+fn traffic(mesh: bool, workers: usize) {
+    const CARS: usize = 150;
+    let mut traffic = Traffic::new(CARS, mesh, workers);
+    let settings = traffic.settings();
+    (settings.max_full, settings.max_reduced) = (32, 60);
+    let most = settings.max_lod_changes_per_tick;
+    let middle = |tick| Traffic::middle(CARS / 10, tick);
+    let stats = |t: &Traffic| *t.world.resource::<VehicleLodStats>().unwrap();
+    for tick in 0..240 {
+        traffic.tick(middle(tick));
+    }
+    assert!(traffic.is_split(), "{:?}", stats(&traffic));
+    let (mut along, mut parts) = (Vec::new(), [0.0; 5]);
+    for at in 240..600 {
+        let took = tick(&mut traffic, middle(at), SYSTEMS);
+        along.push(took.iter().sum());
+        for (part, took) in parts.iter_mut().zip(took) {
+            *part += took / 360.0;
+        }
+    }
+    let calm = traffic.steps_every_other_tick();
+    let (mut jumping, mut changing) = (Vec::new(), Vec::new());
+    for at in 600..840 {
+        let jump = if at / 40 % 2 == 0 { 120.0 } else { -120.0 };
+        let took = tick(&mut traffic, middle(at) + jump, SYSTEMS).iter().sum();
+        jumping.push(took);
+        if stats(&traffic).changes == most {
+            changing.push(took);
+        }
+    }
+    assert!(changing.len() > 20, "{} ticks of changes", changing.len());
+    let ground = if mesh { "mesh" } else { "height field" };
+    println!(
+        "{CARS} cars on a {ground}, {workers} workers; {calm} of 60 Reduced step every other tick:"
+    );
+    for (what, samples) in [
+        ("driving along", &along),
+        ("jumping", &jumping),
+        ("ticks of the most changes", &changing),
+    ] {
+        let mut sorted = samples.clone();
+        sorted.sort_by(f64::total_cmp);
+        let at = |share: f64| sorted[((sorted.len() - 1) as f64 * share) as usize];
+        println!(
+            "  {what} ({}): mean {:.0} us, median {:.0}, 99 in 100 within {:.0}, worst {:.0} (the {}th)",
+            sorted.len(),
+            sorted.iter().sum::<f64>() / sorted.len() as f64,
+            at(0.5),
+            at(0.99),
+            at(1.0),
+            samples.iter().position(|&took| took == at(1.0)).unwrap(),
+        );
+    }
+    println!("  mean of {SYSTEMS:?} driving along: {parts:.1?} us");
+    if !mesh && workers == 4 {
+        record("euc_vehicles::bench_traffic_150", "µs", &along);
+    }
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_traffic_150() {
+    let _alone = exclusive();
+    for (mesh, workers) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
+        traffic(mesh, workers);
+    }
+}
+
+/// What following its path costs a vehicle a tick.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_car_kinematic() {
+    let _alone = exclusive();
+    let mut traffic = Traffic::new(150, false, 0);
+    traffic.settings().max_full = 0;
+    traffic.settings().max_reduced = 0;
+    let samples: Vec<f64> = (0..600)
+        .map(|_| {
+            let [follow] = tick(&mut traffic, 0.0, [FOLLOW]);
+            follow / 150.0
+        })
+        .collect();
+    record("euc_vehicles::bench_car_kinematic", "µs", &samples);
+}
+
+/// What a tick that gives one car its body costs over the tick before it, physics' making of the
+/// body included.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_promote() {
+    let _alone = exclusive();
+    let mut traffic = Traffic::new(1, false, 0);
+    let mut samples = Vec::new();
+    let mut before = 0.0;
+    for at in 0..1200 {
+        // Near for a while, then far for a while.
+        let z = if at / 40 % 2 == 0 { 0.0 } else { 5000.0 };
+        let took = tick(&mut traffic, z, [LOD, CHASSIS, SYNC_IN]);
+        let now: f64 = took.iter().sum();
+        let stats = traffic.world.resource::<VehicleLodStats>().unwrap();
+        if stats.changes == 1 && stats.kinematic == 0 {
+            samples.push((now - before).max(0.0));
+        }
+        before = now;
+    }
+    record("euc_vehicles::bench_promote", "µs", &samples);
 }

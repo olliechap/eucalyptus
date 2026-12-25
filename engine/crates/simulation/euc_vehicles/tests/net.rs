@@ -5,8 +5,8 @@ mod support;
 
 use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld};
 use euc_vehicles::{
-    examples, Fidelity, GearRequest, TyreModelKind, VehicleDesc, VehicleError, VehicleInput,
-    VehicleModel, VehicleNetState, Wheels,
+    examples, GearRequest, TyreModelKind, VehicleDesc, VehicleError, VehicleInput, VehicleModel,
+    VehicleNetState, Wheels,
 };
 use serde_json::Value;
 use support::*;
@@ -175,36 +175,34 @@ fn a_second_from_a_net_state_ends_where_the_server_does() {
     assert!(worst.0 < 0.05 && worst.1 < 0.5, "{worst:?}");
 }
 
-/// The module spec's gate: the state rounded on every tick for a second of hard driving.
+/// The module spec's gate: the state rounded on every tick for a second of hard driving. At Full:
+/// a predicted vehicle always is, and a Reduced one is between two halves on every other tick.
 #[test]
 fn net_roundtrip_drift() {
     let mut worst = (0.0f32, 0.0f32);
     for desc in [examples::car().unwrap(), examples::gravity_cart().unwrap()] {
         for tyres in TyreModelKind::ALL {
-            for fidelity in [Fidelity::Full, Fidelity::Reduced] {
-                for from in (0..300).step_by(50) {
-                    let mut whole = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
-                    let mut rounded = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
-                    for drive in [&mut whole, &mut rounded] {
-                        drive.tyres(tyres);
-                        drive.fidelity(fidelity);
-                        for tick in 0..from {
-                            drive.step(hard(tick));
-                        }
+            for from in (0..300).step_by(50) {
+                let mut whole = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
+                let mut rounded = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
+                for drive in [&mut whole, &mut rounded] {
+                    drive.tyres(tyres);
+                    for tick in 0..from {
+                        drive.step(hard(tick));
                     }
-                    for tick in from..from + 60 {
-                        whole.step(hard(tick));
-                        rounded.round_trip();
-                        rounded.step(hard(tick));
-                    }
-                    let (metres, degrees) = whole.apart(&rounded);
-                    println!(
-                        "{} {tyres:?} {fidelity:?} from {from}: {:.1} mm, {degrees:.3} degrees",
-                        desc.name,
-                        1e3 * metres
-                    );
-                    worst = (worst.0.max(metres), worst.1.max(degrees));
                 }
+                for tick in from..from + 60 {
+                    whole.step(hard(tick));
+                    rounded.round_trip();
+                    rounded.step(hard(tick));
+                }
+                let (metres, degrees) = whole.apart(&rounded);
+                println!(
+                    "{} {tyres:?} each tick from {from}: {:.1} mm, {degrees:.3} degrees",
+                    desc.name,
+                    1e3 * metres
+                );
+                worst = (worst.0.max(metres), worst.1.max(degrees));
             }
         }
     }

@@ -27,9 +27,11 @@ use euc_physics::{
 use serde::{Deserialize, Serialize};
 
 use crate::assists::{self, Stability};
-use crate::desc::{AxleDesc, SuspensionDesc, TyreParams};
-use crate::drivetrain::{at_rest, Axis, DriveStep, Drivetrain};
+use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams};
+use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
 use crate::model::{vec3, VehicleModel};
+use crate::net::turned_by;
+use crate::ride;
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
 use crate::{AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS};
@@ -95,6 +97,8 @@ pub struct Wheels {
     pub(crate) expected_rad_s: f32,
     /// Where the chassis stood in the last step.
     pub(crate) last: Option<WorldTransform>,
+    /// How long that step was: a Reduced vehicle's steps are two ticks long.
+    pub(crate) step_s: f32,
 }
 
 impl Component for Wheels {}
@@ -112,6 +116,81 @@ impl Wheels {
 
     pub fn grounded(&self) -> usize {
         self.states().iter().filter(|w| w.grounded).count()
+    }
+
+    /// Whether the last step had every wheel on the ground with no landing in it, and the chassis
+    /// moves on as its own velocity says: nothing struck it.
+    pub(crate) fn is_calm(
+        &self,
+        desc: &ChassisDesc,
+        chassis: &ChassisKinematics,
+        tick_dt: f32,
+    ) -> bool {
+        let most = CALM_LOADS * STANDARD_GRAVITY * desc.mass_kg / f32::from(self.count.max(1));
+        let rolls = self.states().iter().all(|w| w.grounded && w.load_n <= most);
+        let com = vec3(desc.com_offset);
+        let went = self.last.is_some_and(|last| {
+            let from = last.position.offset(last.rotation.rotate(com));
+            let to = chassis.position.offset(chassis.rotation.rotate(com));
+            // By the ticks that passed since: the last step may have covered one or two.
+            let since_s = self.step_s.max(tick_dt);
+            (to.relative_to(from) - chassis.linear * since_s).length()
+                <= LARGEST_DRIFT_MPS * tick_dt
+        });
+        rolls && went
+    }
+
+    /// Wheels that have rolled along under a chassis that moves as `chassis` does: what a vehicle
+    /// goes on from when it gets a body on the move. `stands` says of each wheel how far its spring
+    /// is compressed, not at all in the air, and what it stands on.
+    pub(crate) fn rolling(
+        model: &VehicleModel,
+        chassis: &ChassisKinematics,
+        stands: &[(f32, SurfaceType)],
+        dt: f32,
+    ) -> Self {
+        let desc = model.desc();
+        let turn = chassis.rotation;
+        let com = turn.rotate(vec3(desc.chassis.com_offset));
+        let ahead = turn.rotate(-Vec3::Z);
+        let mut out = Self {
+            count: desc.wheel_count() as u8,
+            // The assist counts turns to the left, about up.
+            expected_rad_s: turn.inverse().rotate(chassis.angular).y,
+            last: Some(WorldTransform {
+                position: chassis
+                    .position
+                    .offset((chassis.linear - chassis.angular.cross(com)) * -dt),
+                rotation: (turned_by(chassis.angular * dt).inverse() * turn)
+                    .normalize_or_identity(),
+            }),
+            step_s: dt,
+            ..Self::default()
+        };
+        let mut spin = [0.0; MAX_WHEELS];
+        for (index, ((axle, mount), (compression_m, surface))) in
+            ride::mounts(desc).zip(stands).enumerate()
+        {
+            let wheel = &desc.axles[axle].wheel;
+            let compression_m = compression_m.max(0.0);
+            let grounded = compression_m > 0.0;
+            let hub = wheel.suspension.rest_length_m - compression_m;
+            let point = turn.rotate(mount - Vec3::Y * (hub + wheel.radius_m));
+            let along = (chassis.linear + chassis.angular.cross(point - com)).dot(ahead);
+            spin[index] = along / wheel.radius_m;
+            out.states[index] = WheelState {
+                spin_rad_s: spin[index],
+                compression_m,
+                load_n: spring_force(&wheel.suspension, compression_m),
+                grounded,
+                surface: *surface,
+                point: array(point),
+                normal: array(turn.rotate(Vec3::Y)),
+                ..WheelState::default()
+            };
+        }
+        out.drivetrain = cruising(model.driveline(), desc.gearbox.as_ref(), &spin);
+        out
     }
 }
 
@@ -146,7 +225,10 @@ pub struct VehicleStepContext<'a> {
     pub substeps: u32,
     /// `vehicles.assists_default.*`: what a vehicle may use where its input does not say.
     pub assists: AssistMask,
+    /// How long this step is: a tick, or the two that a Reduced vehicle's step covers.
     pub dt: f32,
+    /// How long a tick of physics is, over which the snapshot says how far a body moves.
+    pub tick_dt: f32,
 }
 
 /// One impulse per wheel on the ground, and the air's.
@@ -163,7 +245,14 @@ impl ChassisForces {
         &self.impulses[..usize::from(self.count)]
     }
 
-    fn push(&mut self, impulse: Vec3, at: WorldPos) {
+    /// Every impulse half as large.
+    pub(crate) fn halve(&mut self) {
+        for (impulse, _) in &mut self.impulses[..usize::from(self.count)] {
+            *impulse *= 0.5;
+        }
+    }
+
+    pub(crate) fn push(&mut self, impulse: Vec3, at: WorldPos) {
         self.impulses[usize::from(self.count)] = (impulse, at);
         self.count += 1;
     }
@@ -221,7 +310,7 @@ fn contact(
     };
     let ground = |body: BodyHandle, point: WorldPos| {
         ctx.query.body_move(body).map_or(Vec3::ZERO, |moved| {
-            moved.carry(point).relative_to(point) * (1.0 / ctx.dt)
+            moved.carry(point).relative_to(point) * (1.0 / ctx.tick_dt)
         })
     };
     let surface = |material: PhysicsMaterialId| ctx.materials.get(material).surface;
@@ -277,7 +366,7 @@ pub(crate) fn spring_force(suspension: &SuspensionDesc, compression_m: f32) -> f
 }
 
 /// How fast the spring's force rises there.
-fn spring_rate(suspension: &SuspensionDesc, compression_m: f32) -> f32 {
+pub(crate) fn spring_rate(suspension: &SuspensionDesc, compression_m: f32) -> f32 {
     let x = compression_m.max(0.0);
     let stop = if x > suspension.travel_m {
         suspension.bump_stop_n_per_m
@@ -292,6 +381,8 @@ fn spring_rate(suspension: &SuspensionDesc, compression_m: f32) -> f32 {
 /// vehicle leans on a wheel that hard for long.
 const FALL_LOADS: f32 = 3.0;
 const STANDARD_GRAVITY: f32 = 9.81;
+/// A wheel that carries more than this many times its share of the weight is landing, or on a kerb.
+const CALM_LOADS: f32 = 2.5;
 
 /// The suspension's force: spring and damper. `corner_kg` is the mass the wheel moves. A damper
 /// can stop the wheel within a tick but never throw it back, and a spring can return what the tick
@@ -345,6 +436,7 @@ struct Patch<'a> {
     /// The mass the patch pushes, along and across.
     corner_kg: [f32; 2],
     dt: f32,
+    tick_dt: f32,
     /// The most the tyre holds, and its stiffness along and across, at this load.
     limit_n: f32,
     stiffness: [f32; 2],
@@ -386,7 +478,7 @@ impl<'a> Patch<'a> {
         went_mps: [f32; 2],
         dragging: bool,
         corner_kg: [f32; 2],
-        dt: f32,
+        (dt, tick_dt): (f32, f32),
     ) -> Self {
         let params = &axle.wheel.tyre;
         let by_load = load_n / params.nominal_load_n;
@@ -394,10 +486,7 @@ impl<'a> Patch<'a> {
             params.longitudinal_stiffness * by_load,
             params.cornering_stiffness * by_load,
         ];
-        // The patch as a spring must be one the tick can follow: half the rate at which a mass on
-        // it would jump past its middle in one tick.
-        let stiffest = corner_kg.map(|kg| 0.5 * kg / (dt * dt));
-        Self {
+        let mut patch = Self {
             model,
             params,
             load_n,
@@ -409,15 +498,27 @@ impl<'a> Patch<'a> {
             dragging,
             corner_kg,
             dt,
+            tick_dt,
             limit_n: friction_limit(params, load_n, grip),
             stiffness,
-            relaxation_m: [0, 1].map(|k| {
-                params
-                    .relaxation_length_m
-                    .max(LEAST_RELAXATION_M)
-                    .max(stiffness[k] / stiffest[k])
-            }),
-        }
+            relaxation_m: [0.0; 2],
+        };
+        patch.relaxation_m = patch.relaxation(dt);
+        patch
+    }
+
+    /// How far the tyre rolls until it is bent, along and across, in steps of `dt`.
+    fn relaxation(&self, dt: f32) -> [f32; 2] {
+        // The patch as a spring must be one the step can follow: half the rate at which a mass on
+        // it would jump past its middle in one step. A step of two ticks gives its impulse in two
+        // halves, and the mass moves between them.
+        [0, 1].map(|k| {
+            let stiffest = 0.5 * self.corner_kg[k] / (dt * self.tick_dt);
+            self.params
+                .relaxation_length_m
+                .max(LEAST_RELAXATION_M)
+                .max(self.stiffness[k] / stiffest)
+        })
     }
 
     /// The bend after `h` seconds from `bend` with the wheel turning at `spin`.
@@ -578,7 +679,14 @@ pub fn step_vehicle(
             position: chassis.position,
             rotation: chassis.rotation,
         }),
+        step_s: ctx.dt,
         ..Wheels::default()
+    };
+    // The motion since the last pose took as long as that step was, not as this one is.
+    let since_s = if before.step_s > 0.0 {
+        before.step_s
+    } else {
+        ctx.dt
     };
     for (state, before) in wheels.states.iter_mut().zip(&before.states) {
         state.spin_rad_s = before.spin_rad_s;
@@ -586,6 +694,7 @@ pub fn step_vehicle(
     let p = chassis.position.0;
     if fidelity == Fidelity::Kinematic
         || !(ctx.dt > 0.0 && ctx.dt.is_finite())
+        || !(ctx.tick_dt > 0.0 && ctx.tick_dt.is_finite())
         || !finite(chassis.linear)
         || !finite(chassis.angular)
         || !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
@@ -732,7 +841,7 @@ pub fn step_vehicle(
                 let local = turn.inverse().rotate(contact.point);
                 let from = last.position.offset(last.rotation.rotate(local));
                 let now = chassis.position.offset(contact.point);
-                now.relative_to(from) * (1.0 / ctx.dt) - contact.ground
+                now.relative_to(from) * (1.0 / since_s) - contact.ground
             });
             let went = if (went - speed).length() <= LARGEST_DRIFT_MPS {
                 went
@@ -762,8 +871,16 @@ pub fn step_vehicle(
                 before.states[index].grounded,
                 // Every wheel leans on the chassis the same way at once.
                 [ahead, right].map(|to| moved_kg(contact.point, to) / wheel_count),
-                ctx.dt,
+                (ctx.dt, ctx.tick_dt),
             );
+            // A tyre relaxes over a length that depends on the step's. Its slip is what holds the
+            // vehicle, so the bend changes with the length.
+            if since_s != ctx.dt {
+                let lengths = patch.relaxation_m.iter().zip(patch.relaxation(since_s));
+                for (bend, (now, then)) in corner.bend.iter_mut().zip(lengths) {
+                    *bend *= now / then;
+                }
+            }
             corner.ground = Some((patch, contact, [ahead, right]));
         }
         first += count;

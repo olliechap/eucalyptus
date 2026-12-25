@@ -16,6 +16,10 @@
 //! whose tyres push the chassis. The assists a description switches on ([`AssistDesc`]) keep the
 //! wheels from locking and spinning and the vehicle from sliding, and the air drags and presses.
 //!
+//! A [`VehicleLod`] hands a vehicle's [`Fidelity`] to the distance from the nearest
+//! [`VehicleFocus`]: near ones run the whole step, farther ones a cheaper one every other tick, and
+//! the farthest follow a [`KinematicPath`] without a body.
+//!
 //! After the physics step every vehicle's [`VehicleTelemetry`] says how it drives, and its chassis'
 //! collisions come out as [`VehicleEvent`]s: what audio, effects, the HUD and haptics read.
 //!
@@ -32,10 +36,14 @@ mod assists;
 mod desc;
 mod drivetrain;
 mod error;
+mod follow;
 mod input;
+mod lod;
 mod model;
 mod net;
+mod path;
 mod plugin;
+mod ride;
 mod schema;
 mod spawn;
 mod surface;
@@ -57,10 +65,13 @@ pub use desc::{
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
 pub use input::{AssistMask, GearRequest, VehicleInput};
+pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
+pub use path::KinematicPath;
 pub use plugin::{
-    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, SETTING_KEYS, SIMULATE, TELEMETRY,
+    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, FOLLOW, LOD, SETTING_KEYS, SIMULATE,
+    TELEMETRY,
 };
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
@@ -84,8 +95,9 @@ pub enum Fidelity {
     /// Every module, shape-cast wheels, every tick. Player vehicles and nearby AI.
     #[default]
     Full,
-    /// Ray wheels and one substep, with a table in place of the Magic Formula.
+    /// Ray wheels and one substep, with a table in place of the Magic Formula, and one step for
+    /// every two ticks at 60 Hz and above.
     Reduced,
-    /// Follows a caller-supplied path with no physics body.
+    /// Follows its [`KinematicPath`] with no physics body, or stands without one.
     Kinematic,
 }

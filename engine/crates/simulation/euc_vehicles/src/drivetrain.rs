@@ -720,3 +720,36 @@ pub(crate) fn at_rest(line: &Driveline) -> Drivetrain {
         ..Drivetrain::default()
     }
 }
+
+/// The state of a drivetrain that has turned its wheels at `spin` for a while: in the gear that an
+/// automatic would hold there with the throttle closed. Below the engine's idling speed in first,
+/// or rolling backwards, it is [`at_rest`].
+pub(crate) fn cruising(
+    line: &Driveline,
+    gearbox: Option<&GearboxDesc>,
+    spin: &[f32],
+) -> Drivetrain {
+    let rest = at_rest(line);
+    let Some(motor) = &line.motor else {
+        return rest;
+    };
+    let output = line.output(spin);
+    let turns = |gear: i8| output * ratio(gearbox, gear);
+    let gear = gearbox.map_or(0, |gearbox| {
+        // At most 32 (validation).
+        let top = gearbox.ratios.len() as i8;
+        (1..top)
+            .find(|gear| turns(*gear) / RAD_S_PER_RPM < upshift_rpm(gearbox, *gear, 0.0))
+            .unwrap_or(top)
+    });
+    let engine_rad_s = turns(gear);
+    let least = if motor.electric { 0.0 } else { motor.idle };
+    if engine_rad_s.is_nan() || engine_rad_s < least {
+        return rest;
+    }
+    Drivetrain {
+        engine_rad_s: engine_rad_s.min(motor.redline),
+        gear,
+        ..rest
+    }
+}

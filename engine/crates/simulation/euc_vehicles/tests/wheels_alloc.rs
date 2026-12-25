@@ -63,6 +63,7 @@ fn main() {
                 substeps: 4,
                 assists: AssistMask::ALL,
                 dt: 1.0 / 60.0,
+                tick_dt: 1.0 / 60.0,
             };
             let fidelity = [Fidelity::Full, Fidelity::Reduced][tick / 2 % 2];
             let forces = step_vehicle(&ctx, &model, fidelity, &input(tick), &chassis, &mut wheels);

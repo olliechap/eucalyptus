@@ -100,6 +100,9 @@ struct NetWheel {
 /// [`Self::to_bytes`] and [`Self::from_bytes`] are its form on the wire: at most
 /// [`Self::MAX_BYTES`]. A car takes 32 on surface 0, 34 on another and 40 with each wheel on
 /// ground of its own, and 2 more in a shift.
+///
+/// It describes a vehicle that steps on every tick, as every predicted one does. A Reduced vehicle
+/// between the two halves of its step has an impulse yet to come that is not in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VehicleNetState {
     count: u8,
@@ -179,7 +182,7 @@ impl DriveRanges {
 }
 
 /// The turn that `rotation` is, as an axis times its angle in radians.
-fn turn_of(rotation: Quat) -> Vec3 {
+pub(crate) fn turn_of(rotation: Quat) -> Vec3 {
     let sign = if rotation.w < 0.0 { -1.0 } else { 1.0 };
     let axis = Vec3::new(rotation.x, rotation.y, rotation.z) * sign;
     let size = axis.length();
@@ -189,7 +192,7 @@ fn turn_of(rotation: Quat) -> Vec3 {
     axis * (2.0 * det::atan2(size, rotation.w * sign) / size)
 }
 
-fn turned_by(turn: Vec3) -> Quat {
+pub(crate) fn turned_by(turn: Vec3) -> Quat {
     let angle = turn.length();
     if angle <= 0.0 {
         return Quat::IDENTITY;
@@ -331,6 +334,7 @@ impl VehicleNetState {
                 clutch_nm: value(self.clutch, ranges.clutch, TORQUE_BITS),
                 ..Drivetrain::default()
             },
+            step_s: dt,
             ..Wheels::default()
         };
         if let Some(shift) = &self.shift {

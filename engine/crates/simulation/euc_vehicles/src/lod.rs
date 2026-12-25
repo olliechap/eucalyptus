@@ -1,0 +1,509 @@
+//! `vehicles.lod`: how much of its model each vehicle runs, by how far it is from where anyone looks
+//! (vehicles spec, Fidelity LOD).
+
+use euc_diagnostics::{MetricDesc, Metrics};
+use euc_ecs::{Component, Entity, QueryState, Resource, World};
+use euc_math::{Vec3, WorldPos};
+use euc_physics::{
+    Collider, OverlapHit, PhysicsWorld, QueryFilter, Ray, SurfaceType, Velocity, WorldTransform,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::follow::{eased, place_on, Follow};
+use crate::plugin::{KeptCollider, KeptWheels, Pairing};
+use crate::ride::{mounts, settled};
+use crate::{
+    ChassisKinematics, Fidelity, KinematicPath, Vehicle, VehicleInput, VehicleModel, VehicleModels,
+    VehicleSettings, Wheels, MAX_WHEELS,
+};
+
+/// How far above its suspension's top a wheel looks for ground from, and how far below.
+const LOOK_UP_M: f32 = 1.0;
+const LOOK_DOWN_M: f32 = 20.0;
+/// How near to its place on its springs a chassis is before it gets a body; further off than
+/// [`TOO_FAR_M`] the ground is not what the path said, and easing onto it makes no sense.
+const SETTLED_M: f32 = 0.004;
+const TOO_FAR_M: f32 = 0.3;
+/// Longer than this a vehicle does not ease: the ground changes under it faster than it can.
+const LONGEST_EASE_S: f32 = 2.0;
+/// Slower than this, in m/s and rad/s, for this long, a vehicle stands. At rest a body's velocity
+/// still holds a part of a tick's gravity.
+const STILL: f32 = 0.1;
+const STILL_S: f32 = 1.0;
+/// The least cosine to upright at which a vehicle is not lying on its side.
+const UPRIGHT: f32 = 0.7;
+
+/// Hands a vehicle's [`Vehicle::fidelity`] to `vehicles.lod`: Full near a [`VehicleFocus`], Reduced
+/// further out, and Kinematic along its [`KinematicPath`] beyond. Without this component the
+/// fidelity is the game's to set.
+///
+/// For vehicles simulated with authority: a server's, or a game's without one. A vehicle that a
+/// client predicts runs at Full fidelity on both sides and has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VehicleLod {
+    /// How long it has stood still, and how long it has been easing onto its springs, in ticks.
+    still: u16,
+    easing: u16,
+}
+
+impl Component for VehicleLod {}
+
+/// Where vehicles are looked at from: a client's player, or every player of a server. Gameplay
+/// writes it before [`crate::VehicleSet::PREPARE`]. While it is empty no fidelity changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VehicleFocus(pub Vec<WorldPos>);
+
+impl Resource for VehicleFocus {}
+
+/// What `vehicles.lod` found on the last tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VehicleLodStats {
+    /// Vehicles at each fidelity, those without a [`VehicleLod`] included.
+    pub full: u32,
+    pub reduced: u32,
+    pub kinematic: u32,
+    /// Vehicles past `vehicles.max_full` and `vehicles.max_reduced`: a cap gives way where a
+    /// vehicle may not be demoted.
+    pub over_full: u32,
+    pub over_reduced: u32,
+    /// Bodies made or removed.
+    pub changes: u32,
+    /// Vehicles that wait for a body, or to give theirs up.
+    pub waiting: u32,
+}
+
+impl Resource for VehicleLodStats {}
+
+/// The metrics [`VehicleLodStats::publish`] writes, for the engine's metric registry.
+pub const VEHICLE_METRICS: [MetricDesc; 6] = [
+    MetricDesc::gauge("euc.vehicles.full", "count", "Vehicles at Full fidelity."),
+    MetricDesc::gauge(
+        "euc.vehicles.reduced",
+        "count",
+        "Vehicles at Reduced fidelity.",
+    ),
+    MetricDesc::gauge(
+        "euc.vehicles.kinematic",
+        "count",
+        "Vehicles that follow a path without a body.",
+    ),
+    MetricDesc::gauge(
+        "euc.vehicles.over_cap",
+        "count",
+        "Vehicles past vehicles.max_full and vehicles.max_reduced.",
+    ),
+    MetricDesc::gauge(
+        "euc.vehicles.lod_waiting",
+        "count",
+        "Vehicles that wait for a body, or to give theirs up.",
+    ),
+    MetricDesc::counter(
+        "euc.vehicles.lod_change",
+        "count",
+        "Bodies made or removed as vehicles came near or went away.",
+    ),
+];
+
+impl VehicleLodStats {
+    /// Writes a tick's numbers to `metrics` as [`VEHICLE_METRICS`]. Once a tick, by whoever owns
+    /// both.
+    pub fn publish(&self, metrics: &Metrics) {
+        for (name, value) in [
+            ("euc.vehicles.full", self.full),
+            ("euc.vehicles.reduced", self.reduced),
+            ("euc.vehicles.kinematic", self.kinematic),
+            (
+                "euc.vehicles.over_cap",
+                self.over_full.saturating_add(self.over_reduced),
+            ),
+            ("euc.vehicles.lod_waiting", self.waiting),
+        ] {
+            metrics.set_gauge(name, i64::from(value));
+        }
+        if self.changes > 0 {
+            metrics.inc("euc.vehicles.lod_change", u64::from(self.changes));
+        }
+    }
+}
+
+struct Seen {
+    entity: Entity,
+    vehicle: Vehicle,
+    /// To the nearest focus, and how much further out than it is promoted it is demoted.
+    distance: f32,
+    slack: f32,
+    limits: [f32; 2],
+    wants: Fidelity,
+}
+
+/// The `vehicles.lod` system.
+#[derive(Default)]
+pub(crate) struct LodSystem {
+    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    seen: Vec<Seen>,
+    hits: Vec<OverlapHit>,
+    /// The vehicles that got bodies this tick, which no query can see yet: where, and how large.
+    new: Vec<(WorldPos, f32)>,
+}
+
+impl LodSystem {
+    pub fn run(&mut self, world: &mut World) {
+        let mut stats = VehicleLodStats::default();
+        let settings = world
+            .resource::<VehicleSettings>()
+            .copied()
+            .unwrap_or_default();
+        self.gather(world, &settings, &mut stats);
+        if world
+            .resource::<VehicleFocus>()
+            .is_some_and(|f| !f.0.is_empty())
+        {
+            self.choose(&settings, [stats.full, stats.reduced]);
+            self.change(world, settings.max_lod_changes_per_tick, &mut stats);
+        }
+        for seen in &self.seen {
+            match seen.vehicle.fidelity {
+                Fidelity::Full => stats.full += 1,
+                Fidelity::Reduced => stats.reduced += 1,
+                Fidelity::Kinematic => stats.kinematic += 1,
+            }
+        }
+        stats.over_full = stats.full.saturating_sub(settings.max_full);
+        stats.over_reduced = stats.reduced.saturating_sub(settings.max_reduced);
+        if let Some(slot) = world.resource_mut::<VehicleLodStats>() {
+            *slot = stats;
+        }
+    }
+
+    /// Every vehicle with a [`VehicleLod`]; `stats` counts the others.
+    fn gather(
+        &mut self,
+        world: &mut World,
+        settings: &VehicleSettings,
+        stats: &mut VehicleLodStats,
+    ) {
+        let vehicles = self
+            .vehicles
+            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
+        self.seen.clear();
+        let focus = world.resource::<VehicleFocus>();
+        let models = world.resource::<VehicleModels>();
+        for (entity, vehicle) in vehicles.iter(world) {
+            if world.get::<VehicleLod>(entity).is_none() {
+                match vehicle.fidelity {
+                    Fidelity::Full => stats.full += 1,
+                    Fidelity::Reduced => stats.reduced += 1,
+                    Fidelity::Kinematic => stats.kinematic += 1,
+                }
+                continue;
+            }
+            let distance = world.get::<WorldTransform>(entity).map_or(f64::MAX, |at| {
+                let places = focus.map_or(&[][..], |focus| &focus.0);
+                places
+                    .iter()
+                    .map(|p| at.position.distance(*p))
+                    .fold(f64::MAX, f64::min)
+            });
+            let lod = models
+                .and_then(|models| models.get(vehicle.model))
+                .map(|model| &model.desc().lod);
+            let full = lod
+                .and_then(|lod| lod.full_distance_m)
+                .unwrap_or(settings.full_lod_distance_m);
+            let reduced = lod
+                .and_then(|lod| lod.reduced_distance_m)
+                .unwrap_or(settings.reduced_lod_distance_m);
+            self.seen.push(Seen {
+                entity,
+                vehicle: *vehicle,
+                distance: distance as f32,
+                slack: lod.map_or(0.0, |lod| lod.hysteresis_m),
+                limits: [full, reduced.max(full)],
+                wants: Fidelity::Kinematic,
+            });
+        }
+    }
+
+    /// What each vehicle should run: by its distance, and the nearest first where there is not room
+    /// for all. `held` slots belong to vehicles that are not this system's.
+    fn choose(&mut self, settings: &VehicleSettings, held: [u32; 2]) {
+        for (index, (fidelity, most)) in [
+            (Fidelity::Full, settings.max_full),
+            (Fidelity::Reduced, settings.max_reduced),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // One that has a slot keeps it until another is nearer by the slack.
+            let rank = |seen: &Seen| {
+                let has = seen.vehicle.fidelity <= fidelity;
+                seen.distance - if has { seen.slack } else { 0.0 }
+            };
+            self.seen.sort_unstable_by(|a, b| {
+                rank(a)
+                    .total_cmp(&rank(b))
+                    .then(a.entity.to_bits().cmp(&b.entity.to_bits()))
+            });
+            let mut left = most.saturating_sub(held[index]);
+            for seen in &mut self.seen {
+                if left == 0 {
+                    break;
+                }
+                if seen.wants == Fidelity::Kinematic && rank(seen) <= seen.limits[index] {
+                    seen.wants = fidelity;
+                    left -= 1;
+                }
+            }
+        }
+        self.seen.sort_unstable_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.entity.to_bits().cmp(&b.entity.to_bits()))
+        });
+    }
+
+    fn change(&mut self, world: &mut World, most: u32, stats: &mut VehicleLodStats) {
+        self.new.clear();
+        let mut seen = std::mem::take(&mut self.seen);
+        for seen in &mut seen {
+            let Seen {
+                entity,
+                vehicle,
+                wants,
+                ..
+            } = seen;
+            let mut lod = world
+                .get::<VehicleLod>(*entity)
+                .copied()
+                .unwrap_or_default();
+            let was = lod;
+            let had = vehicle.fidelity;
+            count_still(world, *entity, had, &mut lod);
+            if had == Fidelity::Kinematic {
+                if *wants == Fidelity::Kinematic {
+                    lod.easing = 0;
+                    settle(world, *entity, None);
+                } else if stats.changes < most && self.promote(world, *entity, vehicle, &mut lod) {
+                    vehicle.fidelity = *wants;
+                    stats.changes += 1;
+                } else {
+                    stats.waiting += 1;
+                }
+            } else if *wants == Fidelity::Kinematic {
+                if stats.changes < most && may_leave(world, *entity, vehicle, &lod) {
+                    vehicle.fidelity = Fidelity::Kinematic;
+                    stats.changes += 1;
+                } else {
+                    // Until then it runs as little of its model as it can with a body.
+                    vehicle.fidelity = Fidelity::Reduced;
+                    stats.waiting += 1;
+                }
+            } else {
+                vehicle.fidelity = *wants;
+            }
+            if lod != was
+                && let Some(slot) = world.get_mut::<VehicleLod>(*entity)
+            {
+                *slot = lod;
+            }
+            if vehicle.fidelity != had
+                && let Some(slot) = world.get_mut::<Vehicle>(*entity)
+            {
+                slot.fidelity = vehicle.fidelity;
+            }
+        }
+        self.seen = seen;
+    }
+
+    /// Makes a Kinematic vehicle ready for a body: true once it is, with the wheels it goes on from.
+    /// Until then it eases onto its springs, or waits for ground or for room.
+    fn promote(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        vehicle: &Vehicle,
+        lod: &mut VehicleLod,
+    ) -> bool {
+        let Some(stand) = self.stand(world, entity, vehicle) else {
+            lod.easing = 0;
+            settle(world, entity, None);
+            return false;
+        };
+        // One that parked without a path stands on its springs already, and goes on as it was.
+        let parked = world
+            .get::<KeptWheels>(entity)
+            .is_some_and(|kept| world.get::<WorldTransform>(entity) == Some(&kept.at));
+        let far = stand
+            .off_m
+            .iter()
+            .fold(0.0f32, |most, off| most.max(off.abs()));
+        let limit = (LONGEST_EASE_S / stand.dt) as u16;
+        if !parked && (SETTLED_M..=TOO_FAR_M).contains(&far) && lod.easing < limit {
+            lod.easing += 1;
+            if world.get::<KinematicPath>(entity).is_some() {
+                settle(world, entity, Some(stand.settle));
+            } else if let Some(at) = world.get_mut::<WorldTransform>(entity) {
+                *at = eased(&stand.model.stance(), at, stand.settle, stand.dt);
+            }
+            return false;
+        }
+        if !parked {
+            let stands = &stand.wheels[..stand.model.desc().wheel_count()];
+            let wheels = Wheels::rolling(&stand.model, &stand.chassis, stands, stand.dt);
+            let _ = world.insert(entity, wheels);
+            // What it kept is from where it stood before it was moved.
+            let _ = world.remove::<KeptWheels>(entity);
+        }
+        self.new.push((stand.chassis.position, stand.radius_m));
+        *lod = VehicleLod::default();
+        true
+    }
+
+    /// Where a Kinematic vehicle would stand with a body. Nothing without ground under every wheel,
+    /// or with another body where its own would be.
+    fn stand(&mut self, world: &World, entity: Entity, vehicle: &Vehicle) -> Option<Stand> {
+        let model = world.resource::<VehicleModels>()?.get(vehicle.model)?;
+        let physics = world.resource::<PhysicsWorld>()?;
+        let at = world.get::<WorldTransform>(entity)?;
+        let desc = model.desc();
+        let collider: &Collider = world
+            .get::<KeptCollider>(entity)
+            .map_or(model.collider(), |kept| &kept.0);
+        let query = physics.query();
+        let filter = QueryFilter::default().layers(physics.desc().matrix.row(collider.layer));
+
+        let up = at.rotation.rotate(Vec3::Y);
+        let mut ground = [0.0; MAX_WHEELS];
+        let mut wheels = [(0.0, SurfaceType::default()); MAX_WHEELS];
+        for (index, (axle, mount)) in mounts(desc).enumerate() {
+            let from = at
+                .position
+                .offset(at.rotation.rotate(mount) + up * LOOK_UP_M);
+            let ray = Ray::new(from, -up, LOOK_UP_M + LOOK_DOWN_M);
+            let hit = query.raycast_exact(&ray, &filter)?;
+            let wheel = &desc.axles[axle].wheel;
+            ground[index] = mount.y + LOOK_UP_M - hit.distance;
+            let compression =
+                wheel.suspension.rest_length_m + wheel.radius_m - (mount.y - ground[index]);
+            wheels[index] = (
+                compression,
+                physics.desc().materials.get(hit.material).surface,
+            );
+        }
+
+        let half = desc.chassis.half_extents_m;
+        let radius_m = crate::model::vec3(half).length();
+        let taken = |(place, radius): &(WorldPos, f32)| {
+            at.position.distance(*place) < f64::from(radius + radius_m)
+        };
+        if self.new.iter().any(taken) {
+            return None;
+        }
+        query.overlap(
+            &collider.shape,
+            at.position
+                .offset(at.rotation.rotate(collider.local.translation)),
+            at.rotation * collider.local.rotation,
+            &filter,
+            &mut self.hits,
+        );
+        if !self.hits.is_empty() {
+            return None;
+        }
+
+        let (settle, off_m) = if desc.wheel_count() == 0 {
+            ([0.0; 3], [0.0; 3])
+        } else {
+            let (ride, _) = settled(desc, &ground[..desc.wheel_count()]);
+            let settle = [ride.height_m, ride.rear, ride.right];
+            (
+                settle,
+                [settle[0], settle[1] * half[2], settle[2] * half[0]],
+            )
+        };
+        let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
+        Some(Stand {
+            model: model.clone(),
+            chassis: ChassisKinematics {
+                position: at.position,
+                rotation: at.rotation,
+                linear: velocity.linear,
+                angular: velocity.angular,
+                body: None,
+            },
+            wheels,
+            settle,
+            off_m,
+            radius_m,
+            dt: physics.desc().tick_dt(),
+        })
+    }
+}
+
+/// See [`LodSystem::stand`].
+struct Stand {
+    model: VehicleModel,
+    chassis: ChassisKinematics,
+    /// How far each wheel's spring is compressed there, and what it stands on.
+    wheels: [(f32, SurfaceType); MAX_WHEELS],
+    /// How far the chassis is off its place on its springs: [`Follow::settle`], and in metres at
+    /// its ends.
+    settle: [f32; 3],
+    off_m: [f32; 3],
+    radius_m: f32,
+    dt: f32,
+}
+
+fn settle(world: &mut World, entity: Entity, settle: Option<[f32; 3]>) {
+    if world
+        .get::<Follow>(entity)
+        .is_some_and(|f| f.settle != settle)
+        && let Some(follow) = world.get_mut::<Follow>(entity)
+    {
+        follow.settle = settle;
+    }
+}
+
+pub(crate) fn is_still(velocity: &Velocity) -> bool {
+    velocity.linear.length() < STILL && velocity.angular.length() < STILL
+}
+
+/// Counts the ticks a vehicle with a body has stood still, on its wheels and without throttle.
+fn count_still(world: &World, entity: Entity, fidelity: Fidelity, lod: &mut VehicleLod) {
+    let still = fidelity != Fidelity::Kinematic
+        && world.get::<Velocity>(entity).is_some_and(is_still)
+        && world
+            .get::<VehicleInput>(entity)
+            .is_none_or(|input| input.sanitised().throttle == 0.0);
+    lod.still = if still {
+        lod.still.saturating_add(1)
+    } else {
+        0
+    };
+}
+
+/// Whether a vehicle may give its body up: upright and on all its wheels, near its path and along
+/// it, or, without a path, standing still.
+fn may_leave(world: &World, entity: Entity, vehicle: &Vehicle, lod: &VehicleLod) -> bool {
+    let check = || {
+        let at = world.get::<WorldTransform>(entity)?;
+        let model = world.resource::<VehicleModels>()?.get(vehicle.model)?;
+        // An impulse that waits belongs to the body.
+        if world.get::<Pairing>(entity).is_some_and(Pairing::waits) {
+            return None;
+        }
+        let wheels = world.get::<Wheels>(entity)?;
+        if at.rotation.rotate(Vec3::Y).y < UPRIGHT || wheels.grounded() < model.desc().wheel_count()
+        {
+            return None;
+        }
+        Some(match world.get::<KinematicPath>(entity) {
+            Some(path) => place_on(&model.stance(), path, at).is_some(),
+            None => {
+                let dt = world.resource::<PhysicsWorld>()?.desc().tick_dt();
+                f32::from(lod.still) * dt >= STILL_S
+            }
+        })
+    };
+    check().unwrap_or(false)
+}

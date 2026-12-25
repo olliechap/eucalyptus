@@ -293,6 +293,7 @@ impl Rig {
             substeps: self.substeps,
             assists: AssistMask::NONE,
             dt: DT,
+            tick_dt: DT,
         };
         let forces = step_vehicle(
             &ctx,

@@ -38,7 +38,9 @@
 
 **Done (net state and pure step, VEH-08, done).** `VehicleNetState` packs everything the next step reads beside the chassis body into 32 bytes for a car whose wheels all stand on surface 0, 34 on one other surface and 40 on mixed ones, 2 more in a shift. Restored from a full snapshot a drive repeats bit for bit; rounded on every tick for a second of hard driving it ends within 7 mm and 0.08 degrees, and a parked car creeps 3.9 mm in a minute. The layout is approved (`reviews/veh08-ruling.md`). 16 ticks run again take 214 to 223 µs on a shared cloud machine, over the 200 µs target. No networked session has run with vehicles yet: VEH-17.
 
-**Still to do.** Networked vehicles (VEH-17), fidelity LOD (VEH-09), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps` and `vehicles.assists_default.*` are read.
+**Built (fidelity LOD, VEH-09, review).** `vehicles.lod` makes a vehicle with a `VehicleLod` Full, Reduced or Kinematic by its distance to the nearest `VehicleFocus`, within the caps and at most `vehicles.max_lod_changes_per_tick` bodies a tick. Reduced steps every second tick while the vehicle rolls along, and every tick through a landing or a crash. Kinematic follows a `KinematicPath` with both axles on it. Over 500 changes a car is at most 1.8 mm and 0.10 m/s, a cart 3.5 mm and 0.16 m/s off the motion it had. 150 cars (32 Full, 60 Reduced, 58 Kinematic) take 0.33 ms a tick on a height field and 0.38 on a mesh with 4 workers on a shared cloud machine while the player drives along with them, and 0.45 and 0.50 ms, over the 0.4 ms target, while the player jumps about; one tick there took 1.1 ms, over the 1.0 ms hard limit, and the reference machine decides (VER-20). Reduced misses some of the handling suite's targets, which are set for Full (build spec, VEH-09).
+
+**Still to do.** Networked vehicles (VEH-17), parked vehicles that sleep (VEH-18), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*` and the five of fidelity are read.
 
 ## Purpose and scope
 
@@ -99,7 +101,7 @@ Targets that drive the design:
 11. **Helicopter model**: rotor thrust from collective, cyclic tilt torque, tail rotor anti-torque, ground effect, vortex-ring-state approximation, auto-hover assist for casual modes.
 12. **Fixed-wing model**: lift/drag polars per surface, stall and spin approximation, control surface moments, throttle/thrust, landing gear as wheels.
 13. **Damage model**: component health, effects on handling (engine power loss, misaligned steering, punctured tyres → rim contact), fire and explosion triggers; consumes physics `Impact` events and gameplay damage.
-14. **Fidelity LOD**: Full (all modules), Reduced (ray wheels, the drivetrain in one substep, 30 Hz update), Kinematic (follows a spline from population's traffic lanes with analytic suspension bob); seamless promotion/demotion without visible pops.
+14. **Fidelity LOD**: Full (all modules), Reduced (ray wheels, the drivetrain in one substep, every second tick while it rolls along), Kinematic (follows a path from population's traffic lanes on its springs' static height); seamless promotion/demotion without visible pops.
 15. **AI driving interface**: `VehicleInput` from gameplay (it converts behaviour's `Drive` request; behaviour has no vehicles edge), `VehicleCapabilities` computed from desc and current damage, `predict_path(input_sequence, ticks)` cheap forward simulation for planners.
 16. **Network support**: `VehicleNetState` (compact, quantised), deterministic `step_vehicle` for re-simulation, extrapolation hints (velocity, angular velocity, steering) for remote interpolation.
 17. **Telemetry**: `VehicleTelemetry` component updated each tick for audio (RPM, load, throttle, gear, turbo, skid per wheel, surface), VFX (tyre smoke, sparks, wake spray), UI (speed, gear) and haptics (rumble from slip and kerbs).
@@ -205,8 +207,8 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 | LOD | Used for | Contact | Drivetrain | Rate | Cost target |
 |---|---|---|---|---|---|
 | Full | Player-driven, nearby AI (≤ 150 m), all server-side player vehicles | Shape sweeps per wheel | Implicit chain, 4 substeps | Every tick | ≤ 15 µs |
-| Reduced | AI traffic 150–400 m | Single ray per wheel | The same, 1 substep; the brush itself, or `LookupTyre` for the Magic Formula | Every 2nd tick (30 Hz, VEH-09) | ≤ 3 µs |
-| Kinematic | Traffic 400 m+ and off-screen | None (analytic) | None | 10 Hz | ≤ 0.3 µs |
+| Reduced | AI traffic 150–400 m | Single ray per wheel | The same, 1 substep; the brush itself, or `LookupTyre` for the Magic Formula | Every 2nd tick (30 Hz) while it rolls along, every tick through a landing or a crash | ≤ 3 µs |
+| Kinematic | Traffic 400 m+, and parked vehicles there | None (on its path) | None | Every tick | ≤ 0.3 µs |
 
 Measured (VEH-05, release, shared cloud machine): Full 8.5 µs with the brush and 9.8 µs with the Magic
 Formula, Reduced 2.0 and 2.1 µs a step. With PHYS-55's exact queries, against the ones before on the same
@@ -217,11 +219,17 @@ and Reduced on a mesh takes 3.1 µs with the brush: over the hard limits, which 
 decides (VER-20). The brush costs half of what its table would, so a brush game's
 Reduced vehicles ask it directly.
 
-Promotion from Kinematic to Reduced/Full computes a consistent state (velocity, wheel spin from
-speed, suspension at static load) one tick before switching, so there is no visual pop. Kinematic
-vehicles follow a caller-supplied `KinematicPath` (positions with arc-length speed) that
-[population](../game-ai/population.md) builds from the `LaneGraph`; they become physics bodies only
-when promoted (bodies are pooled).
+`vehicles.lod` chooses for each vehicle that has a `VehicleLod`: by distance to the nearest
+`VehicleFocus`, nearest first under the caps, and a vehicle that has a slot keeps it until another is
+nearer by its description's `hysteresis_m`. Vehicles without one keep the fidelity the game gives them;
+a vehicle that a client predicts is always Full, on the server too. What is on screen plays no part: the
+server and a camera that turns would disagree.
+
+Promotion from Kinematic waits for ground under every wheel and room for the chassis, eases the vehicle
+onto its springs, and gives the body the velocity, wheel spin, gear and suspension at static load that
+its motion calls for, so there is no visual pop. Kinematic vehicles follow a caller-supplied
+`KinematicPath` that [population](../game-ai/population.md) builds from the `LaneGraph`. One that gives
+its body up must be near its path; it starts where it is and as it moves, and drifts onto the path.
 
 ### Networking
 
@@ -354,7 +362,9 @@ pub struct VehicleStepContext<'a> {
     pub assists: AssistMask,
     /// 0..1, sampled by the caller from `SurfaceWetness`; vehicles does not depend on time-weather.
     pub wetness: f32,
+    /// How long the step is, and how long a physics tick is: a Reduced step can cover two.
     pub dt: f32,
+    pub tick_dt: f32,
     // Boats (VEH-13) add `water: Option<&'a dyn WaterQuery>` and the tick it is sampled at.
 }
 
@@ -379,8 +389,12 @@ pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, from: &W
                     inputs: &[VehicleInput], out: &mut Vec<(WorldPos, Quat)>);
 
 /// Path for Kinematic fidelity, supplied by population/traffic.
-#[derive(Component, Reflect, Clone)]
-pub struct KinematicPath { pub points: SmallVec<[WorldPos; 16]>, pub speed_mps: f32, pub start_s: f32 }
+/// `extend` and `drop_passed` move the window of points without moving the vehicle.
+#[derive(Component, Clone)]
+pub struct KinematicPath { pub speed_mps: f32, /* points, and how far along */ }
+/// Hands a vehicle's fidelity to `vehicles.lod`, which goes by the distance to `VehicleFocus`.
+pub struct VehicleLod { /* private */ }
+pub struct VehicleFocus(pub Vec<WorldPos>);
 
 // ---------- Network helpers ----------
 impl VehicleNetState {

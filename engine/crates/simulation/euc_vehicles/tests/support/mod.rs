@@ -292,6 +292,7 @@ impl Drive {
             substeps: settings.substeps,
             assists: settings.assists,
             dt: desc.tick_dt(),
+            tick_dt: desc.tick_dt(),
         };
         let fidelity = self.world.get::<Vehicle>(self.vehicle).unwrap().fidelity;
         step_vehicle(&ctx, &self.model, fidelity, input, chassis, wheels)

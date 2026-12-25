@@ -22,6 +22,9 @@ pub enum VehicleError {
     /// A surface grip table that cannot be used. The text says why.
     #[error("invalid surface grip table: {0}")]
     InvalidSurfaces(String),
+    /// A [`crate::KinematicPath`] that cannot be followed. The text says why.
+    #[error("invalid kinematic path: {0}")]
+    InvalidPath(&'static str),
     /// The entity is not a vehicle, its fidelity gives it no body, or no tick has made it one.
     #[error("vehicle {0:?} has no chassis body")]
     NoChassis(Entity),
