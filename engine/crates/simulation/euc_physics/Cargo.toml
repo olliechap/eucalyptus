@@ -95,3 +95,8 @@ harness = false
 [[test]]
 name = "narrow_alloc"
 harness = false
+
+# PHYS-09c: a warm step with in-house detection allocates no more than one without, counted alone.
+[[test]]
+name = "detection_alloc"
+harness = false

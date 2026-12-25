@@ -2,7 +2,6 @@
 
 use euc_math::{Quat, Rng, StreamId, Vec3};
 
-use super::midphase::Patch;
 use super::surface::SurfaceError;
 use super::*;
 
@@ -15,6 +14,7 @@ mod matrix;
 mod parry;
 mod points;
 mod reference;
+mod warm;
 
 const TAU: f32 = std::f32::consts::TAU;
 

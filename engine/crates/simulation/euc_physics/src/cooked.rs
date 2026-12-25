@@ -86,6 +86,22 @@ impl CookedShapeRef {
         self.0.triangle_materials.as_ref()
     }
 
+    /// The hulls of `shape`, the backend's shape made from this one, each with its stored triangles.
+    pub(crate) fn hull_triangles(
+        &self,
+        shape: &SharedShape,
+    ) -> Vec<(SharedShape, Arc<[[u16; 3]]>)> {
+        let triangles = |hull: &ConvexHull| Arc::from(hull.triangles.as_slice());
+        match (&self.0.shape, shape.as_compound()) {
+            (CookedShape::Convex(hull), _) => vec![(shape.clone(), triangles(hull))],
+            (CookedShape::Compound(hulls), Some(compound)) => {
+                let children = compound.shapes().iter().map(|(_, child)| child.clone());
+                children.zip(hulls.iter().map(triangles)).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn triangle_count(&self) -> Option<usize> {
         match &self.0.shape {
             CookedShape::TriMesh(mesh) => Some(mesh.triangles.len()),

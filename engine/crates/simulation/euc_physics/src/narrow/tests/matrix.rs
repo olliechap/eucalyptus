@@ -336,7 +336,7 @@ fn prism(sides: usize, half_height: f32, radius: f32) -> Hull {
 /// Something near a cylinder's axis has almost the same way out all round, with a low point for each of
 /// its sides: every kind of shape, and prisms, from 1e-7 m to 0.02 m off the axis and 1e-6 to 0.3 rad off
 /// parallel with it, both ways round. The bars are every other pair's, but for the gap of a cylinder with
-/// a cylinder or a capsule, 1e-5 m, and of prisms of 21 to 127 sides, 1e-4 m until PHYS-09c.
+/// a cylinder or a capsule, 1e-5 m.
 #[test]
 fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
     let mut rng = Rng::stream(9, StreamId(0));
@@ -422,7 +422,6 @@ fn near_a_cylinders_axis_the_push_is_the_least_there_is() {
                 unproven.worst = unproven.worst.max(ended.worst);
                 let bar = match name {
                     "cylinder" | "capsule" => 1e-5,
-                    "many-sided prism" => 1e-4,
                     _ => GAP_BAR,
                 };
                 if j.too_wide.max(j.too_narrow) > bar || j.off > POINT_BAR {

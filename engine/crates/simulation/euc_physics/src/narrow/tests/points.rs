@@ -287,7 +287,7 @@ fn the_bits_are_the_golden_ones() {
     assert!(found > 1000, "{found}");
     assert_eq!(
         &hash.finalize().to_hex()[..32],
-        "e8af9311ba6fcf423576f04da624d8c1"
+        "f9d26f17b10e488e5e5db1fd5d82049a"
     );
 }
 
