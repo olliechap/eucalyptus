@@ -1,7 +1,7 @@
 // Vehicles settings. Format: docs/game-engine/settings.md.
 //
 // `vehicles.assists_default` is the default assist set, one switch per assist layer the spec names
-// (ABS, TCS, ESC, steering assist, counter-steer helper). Each is a setting of its own, keyed
+// (ABS, TCS, ESC, steering assist, counter-steer helper, two-wheeler balance). Each is a setting of its own, keyed
 // `vehicles.assists_default.<assist>`. Fidelity LOD, substeps and handling are game settings. The
 // debug draw is a session setting.
 (
@@ -187,6 +187,19 @@
             key: "vehicles.assists_default.countersteer",
             name: "Counter-steer helper",
             help: "Counter-steers to catch slides, on by default. Game modes may turn it off.",
+            section: "Assists",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            live: true,
+            phase: 4,
+            spec: "Data formats and schemas",
+        ),
+        (
+            // On is the chosen default, as for ABS.
+            key: "vehicles.assists_default.balance",
+            name: "Two-wheeler balance",
+            help: "A rider holds two-wheelers up and leans them into turns, on by default. Off, they fall over as nobody holds them.",
             section: "Assists",
             kind: Toggle,
             default: true,

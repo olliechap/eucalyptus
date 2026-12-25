@@ -118,8 +118,9 @@ fn battery(name: &str, desc: &VehicleDesc, ground: Ground, speeds: &[f32]) -> f3
     worst
 }
 
-fn both() -> [(&'static str, VehicleDesc); 2] {
+fn every() -> [(&'static str, VehicleDesc); 3] {
     [
+        ("motorbike", examples::motorbike().unwrap()),
         ("car", examples::car().unwrap()),
         ("cart", examples::gravity_cart().unwrap()),
     ]
@@ -129,7 +130,7 @@ fn both() -> [(&'static str, VehicleDesc); 2] {
 #[test]
 #[ignore = "takes a minute in debug; the tests below run the worst of it"]
 fn every_change_on_every_ground() {
-    for (name, desc) in both() {
+    for (name, desc) in every() {
         for ground in GROUNDS {
             let worst = battery(name, &desc, ground, &[0.0, 10.0, 20.0, 35.0]);
             assert!(worst <= MOST_M, "{name} on {ground:?}: {worst} m off");
@@ -139,7 +140,7 @@ fn every_change_on_every_ground() {
 
 /// The speeds at which the predictions are worst.
 fn fast(ground: Ground) {
-    for (name, desc) in both() {
+    for (name, desc) in every() {
         let worst = battery(name, &desc, ground, &[20.0, 35.0]);
         assert!(worst <= MOST_M, "{name} on {ground:?}: {worst} m off");
     }

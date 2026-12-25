@@ -766,9 +766,18 @@ impl SimulateSystem {
                 *wheels = work.wheels;
             }
         }
+        let settings = world.resource::<VehicleSettings>().copied();
         if let Some(motions) = world.resource_mut::<RiderMotions>() {
+            let or = settings.unwrap_or_default().assists;
             for work in &self.work {
-                motions.note(work.entity, work.model.desc(), &work.chassis);
+                let allowed = work.rules.map_or(or, |rules| rules.assists);
+                motions.note(
+                    work.entity,
+                    work.model.desc(),
+                    allowed,
+                    &work.input,
+                    &work.chassis,
+                );
             }
         }
         self.work.clear();

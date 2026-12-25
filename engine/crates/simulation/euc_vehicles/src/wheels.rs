@@ -1012,7 +1012,7 @@ pub fn step_vehicle(
         chassis.position.offset(com),
         desc.chassis.mass_kg,
     );
-    let rider = if desc.class.is_two_wheeler() {
+    let mut rider = if desc.class.is_two_wheeler() {
         let weighs = desc.chassis.mass_kg * STANDARD_GRAVITY / wheel_count;
         // From how each tyre is bent, as a vehicle that came by the network knows no more.
         let holds = [0, 1].map(|k| {
@@ -1134,8 +1134,9 @@ pub fn step_vehicle(
         );
     }
 
-    if let Some(rear) = found[1].as_ref().filter(|_| desc.class.is_two_wheeler()) {
-        rider.keep_down(desc, &mut input, chassis, rear.normal);
+    if desc.class.is_two_wheeler() {
+        let normals = [0, 1].map(|k| found[k].as_ref().map(|contact| contact.normal));
+        rider.feel(desc, &mut input, chassis, normals);
     }
 
     first = 0;

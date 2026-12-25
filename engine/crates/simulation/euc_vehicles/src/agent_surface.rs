@@ -893,7 +893,7 @@ fn input_schema() -> Value {
             "yaw": signed(),
             "assists_override": {
                 "type": "object",
-                "properties": { "abs": switch(), "tcs": switch(), "esc": switch(), "steering": switch(), "countersteer": switch() },
+                "properties": { "abs": switch(), "tcs": switch(), "esc": switch(), "steering": switch(), "countersteer": switch(), "balance": switch() },
                 "additionalProperties": false
             }
         },
@@ -1065,7 +1065,7 @@ impl AgentSurface for VehiclesSurface {
             ToolDesc::new(
                 "vehicles_run_manoeuvre",
                 "Run a manoeuvre",
-                "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A drive ends early once the vehicle lies on its side, has been off the ground for a second or is 3.7 km away; a metric is null where it never came about. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
+                "Drives a description through a standard manoeuvre in a world of its own, on level ground, with the driver of the engine's handling tests, and gives its metrics and at most 200 points of its way. A drive ends early once the vehicle lies on its side, has been off the ground for a second or is 3.7 km away; a metric is null where it never came about or means nothing, as the understeer of a two-wheeler. With `compare_to`, a second description is driven the same, and `difference` is each metric's change from it. Speed and circle are chosen to suit `desc` unless given. No session is touched; `session` is needed only to name a model that one has loaded, such as one that vehicles_tune changed.",
                 Permission::SessionManage,
             )
             .output(json!({ "type": "object", "properties": { "manoeuvre": { "type": "string" }, "metrics": { "type": "object" }, "rolled_over": { "type": "boolean" }, "trajectory": { "type": "array" }, "difference": { "type": "object" }, "compared": { "type": "object" } }, "required": ["manoeuvre", "metrics", "rolled_over", "trajectory"] }))

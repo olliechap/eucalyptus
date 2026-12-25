@@ -191,8 +191,9 @@ pub enum VehicleEvent {
     TyreBurst { vehicle: Entity, wheel: u8 },
     /// The fuel tank gave way in a vehicle that can burn.
     CaughtFire { vehicle: Entity },
-    /// Nobody holds a two-wheeler any more: it leant or slid too far, or was hit too hard. Raised
-    /// once for each fall. Who sat on it is the game's to know.
+    /// The rider of a two-wheeler lost hold of it: it leant or slid too far, or was hit too hard.
+    /// Raised once for each fall, and not for one that nobody holds ([`crate::AssistMask::balance`]
+    /// off). Who sat on it is the game's to know.
     RiderEjected {
         vehicle: Entity,
         /// How fast the driver's seat went before the fall, or the crash, slowed it.

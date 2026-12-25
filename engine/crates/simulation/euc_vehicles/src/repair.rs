@@ -106,6 +106,7 @@ fn standing(
         return Err(VehicleError::NoChassis(vehicle));
     };
     let velocity = world.get::<Velocity>(vehicle).copied().unwrap_or_default();
+    let lay = at.position;
     if from_lying {
         let nose = at.rotation.rotate(-Vec3::Z);
         // One that stands on its nose or its tail points where its wheels do.
@@ -140,6 +141,12 @@ fn standing(
             position: at.position.offset(up * rise),
             rotation: (turned_by(tilt) * at.rotation).normalize_or_identity(),
         };
+    }
+    // One that lay on the ground rises to less than its height over it, unless it was lifted into
+    // something above, which its wheels then found.
+    let rose = at.position.relative_to(lay).y;
+    if from_lying && rose > model.stance().ride().height_m {
+        return Err(VehicleError::CannotRepair("something is over it"));
     }
     // Whether there is room matters where it comes to stand.
     let mut stand = look(&at, Some(&[])).map_err(VehicleError::CannotRepair)?;

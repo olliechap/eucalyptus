@@ -79,6 +79,7 @@ fn schema_export_is_stable_and_complete() {
             "rotor",
             "wings",
             "assists",
+            "lean",
             "damage",
             "seats",
             "lod"

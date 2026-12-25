@@ -803,7 +803,7 @@ impl Default for LeanDesc {
             rate_rad_s: 2.0,
             counter_mps2: 5.0,
             follow: 0.3,
-            steady_s: 0.1,
+            steady_s: 0.22,
             couple_share: 0.8,
             air_share: 0.1,
             slow_mps: 3.0,

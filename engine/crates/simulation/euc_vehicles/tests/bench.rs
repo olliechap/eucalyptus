@@ -88,6 +88,31 @@ fn bench_car_reduced() {
     step("euc_vehicles::bench_car_reduced", Fidelity::Reduced);
 }
 
+/// The motorbike with its rider, at the same speed.
+fn motorbike() -> Drive {
+    let mut drive = Drive::new(&examples::motorbike().unwrap(), Ground::Rolling, 15.0);
+    for tick in 0..120 {
+        drive.step(driven(tick));
+    }
+    drive
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_motorbike_full() {
+    let _alone = exclusive();
+    let bench = "euc_vehicles::bench_motorbike_full";
+    step_on(motorbike(), bench, Fidelity::Full);
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_motorbike_reduced() {
+    let _alone = exclusive();
+    let bench = "euc_vehicles::bench_motorbike_reduced";
+    step_on(motorbike(), bench, Fidelity::Reduced);
+}
+
 /// Two seconds of a car's path in 60 steps of two ticks, and in 120 of one; and what it can do.
 #[test]
 #[ignore = "a benchmark"]

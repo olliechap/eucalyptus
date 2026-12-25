@@ -83,6 +83,8 @@ struct Stand<'a> {
     corners: [Option<Corner<'a>>; MAX_WHEELS],
     /// The centre of mass over the ground.
     height_m: f32,
+    /// Of a two-wheeler: the most that its rider asks of the ground, in m/s².
+    rider: Option<f32>,
 }
 
 type Loads = [f32; MAX_WHEELS];
@@ -111,9 +113,16 @@ impl<'a> Stand<'a> {
             });
         }
         let ride = model.stance().ride();
+        let rider = (desc.class.is_two_wheeler() && desc.assists.balance > 0.0).then(|| {
+            let least = corners.iter().flatten().fold(f32::INFINITY, |least, c| {
+                least.min(c.grip * c.desc.tyre.peak_mu)
+            });
+            STANDARD_GRAVITY * desc.lean.grip_share * least
+        });
         Self {
             desc,
             corners,
+            rider,
             height_m: (ride.height_m + com.y + ride.rear * com.z).max(0.0),
         }
     }
@@ -174,7 +183,18 @@ impl<'a> Stand<'a> {
             each.sum()
         };
         let holds = self.settle(|by| self.loads(-by, 0.0), force);
-        holds.min(self.tips(|c| -c.z))
+        let kept = self.desc.lean.keep_rear;
+        holds
+            .min(self.tips(|c| -c.z))
+            .min(self.ridden(|c| -c.z, kept))
+    }
+
+    /// The most that a two-wheeler's rider speeds up or slows down by: one keeps some weight on the
+    /// wheel that lifts.
+    fn ridden(&self, out: impl Fn(&Corner<'_>) -> f32, keeps: f32) -> f32 {
+        self.rider.map_or(f32::INFINITY, |holds| {
+            holds.min((1.0 - keeps) * self.tips(out))
+        })
     }
 
     /// The acceleration at which it stands on its outermost wheels alone, those furthest `out`, and
@@ -222,6 +242,14 @@ impl<'a> Stand<'a> {
             let tips = self.tips(|c| -side * c.x);
             holds.min(tips)
         };
+        if let Some(holds) = self.rider {
+            let lean = &self.desc.lean;
+            let leans = STANDARD_GRAVITY * det::tan(lean.most_rad);
+            return self
+                .settle(|by| self.loads(0.0, by), force)
+                .min(leans)
+                .min(lean.turn_share * holds);
+        }
         to(1.0).min(to(-1.0))
     }
 
@@ -326,7 +354,8 @@ fn drive(model: &VehicleModel, stand: &Stand<'_>, works: f32) -> (f32, f32) {
         |by| stand.loads(by, 0.0),
         |loads| stand.traction_nm(loads) * turns,
     );
-    let held = held.min(stand.tips(|c| c.z)) * mass;
+    let held = held.min(stand.tips(|c| c.z));
+    let held = held.min(stand.ridden(|c| c.z, desc.lean.keep_front)) * mass;
     let drag = 0.5 * AIR_DENSITY * desc.aero.drag_coefficient * desc.aero.frontal_area_m2;
     // The best over the gears at a speed; nothing past every redline.
     let best = |speed: f32| {

@@ -444,6 +444,12 @@ fn a_manoeuvre_compares_a_tuned_model_with_the_one_it_was() {
     let args = json!({ "desc": "car", "manoeuvre": "launch", "grip": 0.05 });
     let out = call(&mut registry(), "vehicles_run_manoeuvre", args).unwrap();
     assert_eq!(out["metrics"]["to_100_kmh_s"], Value::Null);
+    // A two-wheeler is ridden, and what means nothing of it is null.
+    let args = json!({ "desc": "motorbike", "manoeuvre": "circle" });
+    let out = call(&mut registry(), "vehicles_run_manoeuvre", args).unwrap();
+    assert_eq!(out["rolled_over"], false);
+    assert_eq!(out["metrics"]["roll_deg_per_g"], Value::Null);
+    assert!(metric(&out["metrics"], "steer_at_the_end") > 0.0);
 }
 
 #[test]
@@ -662,11 +668,6 @@ fn bad_calls_are_refused_and_change_nothing() {
             "vehicles_run_manoeuvre",
             json!({ "desc": "boat", "manoeuvre": "slalom" }),
             "two axles",
-        ),
-        (
-            "vehicles_run_manoeuvre",
-            json!({ "desc": "motorbike", "manoeuvre": "slalom" }),
-            "two wheels",
         ),
         (
             "vehicles_run_manoeuvre",

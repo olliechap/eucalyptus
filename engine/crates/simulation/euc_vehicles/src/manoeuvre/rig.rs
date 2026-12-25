@@ -10,8 +10,9 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    spawn_vehicle, SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel,
-    VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelState, Wheels,
+    capabilities, spawn_vehicle, DamageEffects, GearRequest, SurfaceGripTable, TyreModelKind,
+    VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
+    VehicleSpawn, VehiclesPlugin, WheelState, Wheels,
 };
 
 pub const DT: f32 = 1.0 / 60.0;
@@ -210,6 +211,7 @@ pub struct Rig {
     pub desc: VehicleDesc,
     pub samples: Vec<Sample>,
     setup: Setup,
+    can: VehicleCapabilities,
     bot: Bot,
     rng: Rng,
     off_the_ground: usize,
@@ -254,10 +256,10 @@ impl Rig {
             .unwrap(),
         );
         world.resource_mut::<VehicleSettings>().unwrap().tyre_model = setup.tyres;
-        world
-            .resource_mut::<VehicleModels>()
-            .unwrap()
-            .insert(MODEL, VehicleModel::new(desc.clone()).unwrap());
+        let model = VehicleModel::new(desc.clone()).unwrap();
+        let can = capabilities(&model, &DamageEffects::default(), setup.grip);
+        let models = world.resource_mut::<VehicleModels>().unwrap();
+        models.insert(MODEL, model);
         let tilt = Quat::from_axis_angle(Vec3::X, -slope);
         let mut rig = Self {
             vehicle: world.spawn(),
@@ -265,6 +267,7 @@ impl Rig {
             desc: desc.clone(),
             samples: Vec::new(),
             setup,
+            can,
             bot: Bot::default(),
             rng: Rng::stream(0x7665_6836, StreamId(setup.seed)),
             off_the_ground: 0,
@@ -403,6 +406,9 @@ impl Rig {
             let part = self.rng.next_u32() as f32 / u32::MAX as f32;
             input.steer += self.setup.noise * (2.0 * part - 1.0);
         }
+        if input.gear_request == GearRequest::None {
+            input.gear_request = self.shift();
+        }
         *self.world.get_mut::<VehicleInput>(self.vehicle).unwrap() = input;
         let before = self.velocity();
         self.world.run_schedule();
@@ -419,6 +425,39 @@ impl Rig {
             || self.off_the_ground as f32 * DT > OFF_THE_GROUND_S
             || !(near(sample.right_m) && near(sample.ahead_m) && near(sample.height_m));
         sample
+    }
+
+    /// The bot's clutch hand, where the gearbox does not shift by itself.
+    fn shift(&self) -> GearRequest {
+        let Some(gearbox) = self.desc.gearbox.as_ref().filter(|g| !g.automatic) else {
+            return GearRequest::None;
+        };
+        let Some(wheels) = self.world.get::<Wheels>(self.vehicle) else {
+            return GearRequest::None;
+        };
+        let train = wheels.drivetrain();
+        if train.shift_left_s > 0.0 {
+            return GearRequest::None;
+        }
+        // By how fast the road turns the engine: it is slow itself while the clutch slips.
+        let driven = self.desc.axles.iter().find(|axle| axle.drive_share > 0.0);
+        let radius = driven.map_or(0.3, |axle| axle.wheel.radius_m);
+        let turns = self.velocity().length() / radius * gearbox.final_drive;
+        let rpm = |gear: i8| {
+            let ratio = gearbox.ratios.get(gear.max(1) as usize - 1);
+            turns * ratio.copied().unwrap_or(0.0) * 60.0 / std::f32::consts::TAU
+        };
+        let last = gearbox.ratios.len() as i8;
+        if train.gear == 0 {
+            let above = (1..last).take_while(|gear| rpm(*gear) > 0.7 * gearbox.upshift_rpm);
+            GearRequest::Set(above.count() as i32 + 1)
+        } else if rpm(train.gear) > gearbox.upshift_rpm && train.gear < last {
+            GearRequest::Up
+        } else if rpm(train.gear) < gearbox.downshift_rpm && train.gear > 1 {
+            GearRequest::Down
+        } else {
+            GearRequest::None
+        }
     }
 
     /// True once the vehicle lay on its side, left the ground or came near physics' limit, if the
@@ -480,19 +519,46 @@ impl Rig {
 
     /// The bot's hands: the steer that keeps to a line.
     pub fn follow(&mut self, line: Line) -> f32 {
-        const LOOK_S: f32 = 0.21;
-        /// How quickly he wants to be back on the line, in rad/s.
-        const HASTE: f32 = 3.5;
+        // A two-wheeler has to lean before it turns: he looks further ahead, and takes his time.
+        let leans = self.desc.class.is_two_wheeler();
+        let look_s: f32 = if leans { 0.45 } else { 0.21 };
+        // How quickly he wants to be back on the line, in rad/s.
+        let haste: f32 = if leans { 1.8 } else { 3.5 };
         let now = self.now();
         let v = self.velocity();
         let speed = v.x.hypot(v.z).max(1.0);
-        let (right, ahead) = (now.right_m + v.x * LOOK_S, now.ahead_m - v.z * LOOK_S);
+        // How a two-wheeler turns is told by its lean, not by its front wheel's pull at it.
+        let yaws = if leans {
+            G * -now.roll.tan() / speed
+        } else {
+            now.yaw_rate
+        };
+        let (mut right, mut ahead) = (now.right_m + v.x * look_s, now.ahead_m - v.z * look_s);
+        if leans {
+            // So far ahead that the way there is bent.
+            let by = 0.5 * yaws * look_s * look_s;
+            (right, ahead) = (right - v.z * by, ahead - v.x * by);
+        }
         let (off, way, bend) = line.at(right, ahead);
         let turn = |a: f32| a.sin().atan2(a.cos());
-        let mut course = v.x.atan2(-v.z);
-        course = turn(course + now.yaw_rate * LOOK_S - way);
-        let wanted = bend - off * (HASTE / speed).powi(2) - 1.8 * HASTE / speed * course;
+        let course = turn(v.x.atan2(-v.z) + yaws * look_s - way);
+        let wanted = bend - off * (haste / speed).powi(2) - 1.8 * haste / speed * course;
         let base = self.desc.axles[1].position[2] - self.desc.axles[0].position[2];
+        if leans {
+            // Out of neutral the clutch drags at the rear wheel, which a leaned one slides on.
+            if self.samples.len() < 30 && now.speed > 1.0 {
+                return 0.0;
+            }
+            // Full steer is the tightest curve that the ground holds at this speed, or that the
+            // lock draws.
+            let by_lock = 1.0 / self.can.min_turn_radius_m.unwrap_or(10.0);
+            let tightest = by_lock
+                .min(self.can.max_lateral_g * G / (speed * speed))
+                .max(1e-4);
+            self.bot.turned += (wanted - yaws / speed) * DT;
+            self.bot.turned = self.bot.turned.clamp(-0.3 * tightest, 0.3 * tightest);
+            return (wanted + self.bot.turned) / tightest;
+        }
         self.bot.turned += 2.0 * base * (wanted - now.yaw_rate / speed) * DT;
         let lock = self.desc.axles[0].max_steer_rad;
         self.bot.turned = self.bot.turned.clamp(-0.5 * lock, 0.5 * lock);

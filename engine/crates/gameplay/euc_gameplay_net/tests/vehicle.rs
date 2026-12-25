@@ -64,6 +64,70 @@ fn a_lossy_link_never_corrects_a_driver_far() {
     assert!(most <= 0.05, "{:?}", log.corrections);
 }
 
+/// The same on two wheels (VEH-10): the client's rider does what the server's does.
+#[test]
+fn a_lossy_link_never_corrects_a_rider_far() {
+    let link = Link {
+        latency_ms: 50.0,
+        loss: 0.02,
+    };
+    let (mut scene, bike, mut log) = drive_alone(link, riding(drive));
+    log.frame(&mut scene, 0, bike);
+    let from = log.server[&server_tick(&scene)].position();
+    let mut leant = 0.0f32;
+    for _ in 0..589 {
+        log.frame(&mut scene, 0, bike);
+        let world = scene.server_world.lock().unwrap();
+        leant = leant.max(world.get::<VehicleTelemetry>(bike).unwrap().lean_rad.abs());
+    }
+    let went = log.server[&server_tick(&scene)].position();
+    let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
+    println!(
+        "leant {leant} rad, went {:?}; {} corrections, {most} m at most: {:?}",
+        went.relative_to(from),
+        log.corrections.len(),
+        log.corrections
+    );
+    assert!(went.relative_to(from).length() > 30.0 && leant > 0.3);
+    assert!(most <= 0.05, "{:?}", log.corrections);
+}
+
+/// A fall that only the server knows the reason of reaches the rider's client, which hears of it
+/// once.
+#[test]
+fn a_rider_learns_of_a_fall() {
+    let (mut scene, bike, mut log) = drive_alone(clean(50.0), riding(drive));
+    run(&mut scene, &mut log, bike, 60);
+    {
+        let mut world = scene.server_world.lock().unwrap();
+        let physics = world.resource_mut::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(bike).unwrap();
+        let (at, _) = physics.body_pose(body).unwrap();
+        let above = at.offset(Vec3::Y * 0.4);
+        physics
+            .apply_impulse(body, Vec3::X * 1000.0, above)
+            .unwrap();
+    }
+    let mine = here(&scene, 0, bike).unwrap();
+    let mut heard = [0; 2];
+    for _ in 0..240 {
+        log.frame(&mut scene, 0, bike);
+        for (heard, world) in heard
+            .iter_mut()
+            .zip([&scene.server_world, &scene.clients[0].world])
+        {
+            let world = world.lock().unwrap();
+            let fell = |e: &&VehicleEvent| matches!(e, VehicleEvent::RiderEjected { .. });
+            *heard += world.events::<VehicleEvent>().filter(fell).count();
+        }
+    }
+    let world = scene.clients[0].world.lock().unwrap();
+    println!("heard {heard:?}, {:?}", log.corrections);
+    assert!(world.get::<Wheels>(mine).unwrap().has_fallen());
+    assert!(world.get::<VehicleTelemetry>(mine).unwrap().fallen);
+    assert_eq!(heard, [1, 1]);
+}
+
 /// The driver's pawn is pushed, so the client simulates the ticks since again, the vehicle's too.
 /// Nothing of the vehicle's has changed, and it goes the same way to the last bit.
 #[test]

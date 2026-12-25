@@ -17,6 +17,7 @@ use euc_vehicles::{
 
 const CAR: AssetId = AssetId(1);
 const CART: AssetId = AssetId(2);
+const BIKE: AssetId = AssetId(3);
 const DT: f32 = 1.0 / 60.0;
 
 fn world_of(workers: usize) -> World {
@@ -34,7 +35,11 @@ fn world_at(workers: usize, rate: u32) -> World {
     .unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
     let models = world.resource_mut::<VehicleModels>().unwrap();
-    for (id, desc) in [(CAR, examples::car()), (CART, examples::gravity_cart())] {
+    for (id, desc) in [
+        (CAR, examples::car()),
+        (CART, examples::gravity_cart()),
+        (BIKE, examples::motorbike()),
+    ] {
         models.insert(id, VehicleModel::new(desc.unwrap()).unwrap());
     }
     world
@@ -175,9 +180,14 @@ impl Lap {
         let aim = to_local.rotate(aim);
         // By hand: the bend through the aim, over a wheelbase of about 2.6 m.
         let bend = 2.0 * aim.x / aim.dot(aim);
-        let locks = desc(&self.world, self.model()).axles[0].max_steer_rad;
+        let model = self.model();
+        let locks = desc(&self.world, model).axles[0].max_steer_rad;
         let input = self.world.get_mut::<VehicleInput>(self.vehicle).unwrap();
         input.steer = ((2.6 * bend).atan() / locks).clamp(-1.0, 1.0);
+        if model == BIKE {
+            // A rider's hands ask for a lean: full steer is about 1 g.
+            input.steer = (speed * speed * bend / 9.81).clamp(-1.0, 1.0);
+        }
         let short = self.speed - speed;
         input.throttle = (0.15 + 0.3 * short).clamp(0.0, 1.0);
         input.brake = (-0.2 * short - 0.1).clamp(0.0, 1.0);
@@ -239,7 +249,7 @@ fn nobody_sees_the_fidelity_change() {
     use Fidelity::{Full, Kinematic, Reduced};
     // Every ordered pair once.
     let round = [Reduced, Full, Kinematic, Reduced, Kinematic, Full];
-    for (model, speed) in [(CAR, 14.0), (CART, 6.0)] {
+    for (model, speed) in [(CAR, 14.0), (CART, 6.0), (BIKE, 14.0)] {
         let mut lap = Lap::new(model, speed, 0);
         let mut seen = std::collections::BTreeMap::new();
         let mut changes = 0;
@@ -284,9 +294,8 @@ fn nobody_sees_the_fidelity_change() {
 /// After it gets a body on level road, a vehicle neither drops nor rises.
 #[test]
 fn a_promoted_vehicle_rides_level() {
-    for (model, wanted) in [(CAR, CART)]
-        .iter()
-        .flat_map(|(a, b)| [*a, *b])
+    for (model, wanted) in [CAR, CART, BIKE]
+        .into_iter()
         .flat_map(|model| [(model, Fidelity::Full), (model, Fidelity::Reduced)])
     {
         let mut world = world_of(0);
@@ -315,8 +324,9 @@ fn a_promoted_vehicle_rides_level() {
         println!("{model:?} {wanted:?}: {most} m");
         assert!(most < 0.02, "{model:?} {wanted:?}: {most} m");
         let wheels = world.get::<Wheels>(vehicle).unwrap();
-        assert_eq!(wheels.grounded(), 4);
-        if model == CAR {
+        let wheels_of = desc(&world, model).wheel_count();
+        assert_eq!(wheels.grounded(), wheels_of);
+        if model != CART {
             let train = wheels.drivetrain();
             assert!(train.gear > 1 && train.engine_rpm() > 1000.0, "{train:?}");
         }

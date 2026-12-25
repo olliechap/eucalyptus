@@ -122,7 +122,7 @@ pub(crate) struct Drivable {
 
 impl Drivable {
     /// Refuses what the driver cannot: he steers with the first of two or more axles, on wheels
-    /// that stand side by side.
+    /// that stand side by side or with a rider who balances it.
     pub fn new(desc: VehicleDesc) -> Result<Self, VehicleError> {
         let model = VehicleModel::new(desc)?;
         let desc = VehicleDesc::clone(model.desc());
@@ -134,8 +134,10 @@ impl Drivable {
         let [front, rear, ..] = desc.axles.as_slice() else {
             return refuse("it has fewer than two axles");
         };
-        if desc.axles.iter().all(|axle| axle.wheel_count() == 1) {
-            return refuse("nothing balances a vehicle on two wheels yet");
+        if desc.axles.iter().all(|axle| axle.wheel_count() == 1)
+            && !(desc.class.is_two_wheeler() && desc.assists.balance > 0.0)
+        {
+            return refuse("nothing balances it (assists.balance, class)");
         }
         if front.max_steer_rad <= 0.0 {
             return refuse("its first axle does not steer (axles[0].max_steer_rad)");
@@ -152,6 +154,10 @@ impl Drivable {
         }
         let can = capabilities(&model, &DamageEffects::default(), 1.0);
         Ok(Self { desc, can })
+    }
+
+    fn leans(&self) -> bool {
+        self.desc.class.is_two_wheeler()
     }
 
     pub fn has_engine(&self) -> bool {
@@ -415,7 +421,9 @@ fn circle(vehicle: &Drivable, course: &Course) -> (Rig, Metrics) {
             .collect()
     };
     let slope_of = |of: fn(&Sample) -> f32| {
-        if rig.is_over() {
+        // A two-wheeler steers by how it leans, and leans by how it turns: neither tells how it is
+        // balanced or sprung.
+        if rig.is_over() || vehicle.leans() {
             f32::NAN
         } else {
             slope(&points(of))
@@ -613,9 +621,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_motorbike_is_ridden() {
+        let of = |manoeuvre| drive(manoeuvre, examples::motorbike().unwrap(), 1.0).1;
+        for (manoeuvre, name, least, most) in [
+            (Manoeuvre::Launch, "to_100_kmh_s", 3.8, 4.2),
+            (Manoeuvre::Brake, "stopping_m", 42.8, 47.3),
+            (Manoeuvre::Skidpad, "greatest_lateral_g", 0.95, 1.15),
+            (Manoeuvre::Skidpad, "greatest_roll_deg", 40.0, 48.0),
+            (
+                Manoeuvre::StepSteer,
+                "to_90_percent_of_yaw_rate_s",
+                0.0,
+                0.35,
+            ),
+            (Manoeuvre::Slalom, "cones_cleared_of_10", 10.0, 10.0),
+        ] {
+            let run = of(manoeuvre);
+            println!("{manoeuvre:?} {:?}", run.metrics);
+            let value = metric(&run, name);
+            assert!((least..=most).contains(&value), "{name}: {value}");
+            assert!(!run.rolled_over, "{manoeuvre:?}");
+        }
+        // Neither means anything of one that leans.
+        let run = of(Manoeuvre::Circle);
+        assert!(metric(&run, "steer_at_the_end") > 0.4 && !run.rolled_over);
+        assert!(metric(&run, "understeer_deg_per_g").is_nan());
+        assert!(metric(&run, "roll_deg_per_g").is_nan());
+    }
+
     fn all_end_in_time(grip: f32) {
         for manoeuvre in Manoeuvre::ALL {
-            for desc in [examples::car(), examples::gravity_cart()] {
+            for desc in [
+                examples::car(),
+                examples::gravity_cart(),
+                examples::motorbike(),
+            ] {
                 let desc = desc.unwrap();
                 if manoeuvre == Manoeuvre::Launch && desc.engine.is_none() {
                     continue;
@@ -795,6 +836,11 @@ mod tests {
     }
 
     #[test]
+    fn a_motorbike_of_extreme_numbers_can_be_ridden() {
+        extremes(&examples::motorbike().unwrap());
+    }
+
+    #[test]
     fn what_the_driver_cannot_drive_is_refused() {
         let car = || examples::car().unwrap();
         let why = |desc: VehicleDesc| Drivable::new(desc).unwrap_err().to_string();
@@ -806,7 +852,9 @@ mod tests {
         desc.damage.components.clear();
         desc.validate().unwrap();
         assert!(why(desc).contains("two axles"));
-        assert!(why(examples::motorbike().unwrap()).contains("two wheels"));
+        let mut desc = examples::motorbike().unwrap();
+        desc.assists.balance = 0.0;
+        assert!(why(desc).contains("assists.balance"));
         assert!(why(examples::boat().unwrap()).contains("two axles"));
         let mut desc = car();
         desc.axles[0].max_steer_rad = 0.0;

@@ -109,7 +109,9 @@ fn across(desc: &VehicleDesc, damage: Damage, grip: f32, radius: f32) -> f32 {
             break;
         }
     }
-    most_of(&rig.samples[from..], 60, |s| s.across) / G
+    // The rider's weight holds some of a lean, so for a moment the tyres may give more than it takes.
+    let ticks = if desc.wheel_count() == 2 { 240 } else { 60 };
+    most_of(&rig.samples[from..], ticks, |s| s.across) / G
 }
 
 /// The wider of the circles at each lock at a crawl.
@@ -197,6 +199,13 @@ fn a_car_on_ice() {
 fn a_cart() {
     let cart = examples::gravity_cart().unwrap();
     check(&cart, &[], 1.0, (11.0, 10.0), &[]);
+}
+
+#[test]
+fn a_motorbike() {
+    let bike = examples::motorbike().unwrap();
+    check(&bike, &[], 1.0, (28.0, 40.0), &[]);
+    check(&bike, &[], 0.25, (15.0, 80.0), &[]);
 }
 
 #[test]

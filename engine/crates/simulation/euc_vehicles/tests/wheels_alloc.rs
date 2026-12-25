@@ -11,20 +11,24 @@ use euc_physics::{
 };
 use euc_vehicles::{
     examples, predict_path, push_vehicles, step_vehicle, AssistMask, ChassisKinematics,
-    DamageEffects, Fidelity, MovingGround, SurfaceGripTable, TyreModelKind, VehicleInput,
-    VehicleModel, VehicleStepContext, Wheels,
+    DamageEffects, Fidelity, GearRequest, MovingGround, SurfaceGripTable, TyreModelKind,
+    VehicleDesc, VehicleInput, VehicleModel, VehicleStepContext, Wheels,
 };
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 fn main() {
-    run_on(RigidBody::fixed(), 0);
-    run_on(RigidBody::dynamic(), 800);
+    let (car, bike) = (examples::car().unwrap(), examples::motorbike().unwrap());
+    run_on(&car, 0.8, RigidBody::fixed(), [1000, 0]);
+    run_on(&car, 0.8, RigidBody::dynamic(), [1000, 800]);
+    // Two tyres, the wind and the rider's two.
+    run_on(&bike, 0.6, RigidBody::fixed(), [1000, 0]);
 }
 
-/// `stood` is how many times a wheel stands on a body that moves in 200 steps.
-fn run_on(body: RigidBody, stood: usize) {
+/// A chassis held `height` over the ground. `expected` is how many impulses 200 steps give, and how many times a wheel stands on a body that
+/// moves in them.
+fn run_on(desc: &VehicleDesc, height: f64, body: RigidBody, expected: [usize; 2]) {
     let mut world = World::new(WorldDesc::default());
     world.insert_resource(SimJobs::new(0));
     PhysicsPlugin::new(PhysicsWorldDesc::default())
@@ -40,7 +44,7 @@ fn run_on(body: RigidBody, stood: usize) {
     world.insert(floor, body).unwrap();
     world.run_schedule();
 
-    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let model = VehicleModel::new(desc.clone()).unwrap();
     let surfaces = SurfaceGripTable::default();
     let physics = world.resource_mut::<PhysicsWorld>().unwrap();
     let body = physics.body_of(floor).unwrap();
@@ -49,6 +53,8 @@ fn run_on(body: RigidBody, stood: usize) {
         throttle: 0.7,
         brake: if tick % 20 > 14 { 0.5 } else { 0.0 },
         steer: 0.3,
+        // The motorbike shifts by hand.
+        gear: GearRequest::Set(1),
         ..VehicleInput::default()
     };
     let mut wheels = Wheels::default();
@@ -56,7 +62,7 @@ fn run_on(body: RigidBody, stood: usize) {
         let mut impulses = (0, 0);
         for tick in 0..ticks {
             let chassis = ChassisKinematics {
-                position: WorldPos(DVec3::new(0.0, 0.8, 0.0)),
+                position: WorldPos(DVec3::new(0.0, height, 0.0)),
                 rotation: Quat::IDENTITY,
                 linear: Vec3::new(1.0, -0.1, -(tick as f32) * 0.1),
                 angular: Vec3::new(0.0, 0.2, 0.0),
@@ -90,8 +96,8 @@ fn run_on(body: RigidBody, stood: usize) {
     let impulses = run(200);
     let after = GLOBAL.report().allocations;
     assert_eq!(
-        impulses,
-        (1000, stood),
+        [impulses.0, impulses.1],
+        expected,
         "every wheel stood on the ground, in the wind"
     );
     assert!(wheels.drivetrain().gear > 0, "the drivetrain ran");
@@ -103,7 +109,7 @@ fn run_on(body: RigidBody, stood: usize) {
 
     // Nor does a path that is predicted, into a list with room for it (VEH-11).
     let chassis = ChassisKinematics {
-        position: WorldPos(DVec3::new(0.0, 0.8, 0.0)),
+        position: WorldPos(DVec3::new(0.0, height, 0.0)),
         rotation: Quat::IDENTITY,
         linear: Vec3::new(0.0, 0.0, -5.0),
         angular: Vec3::ZERO,

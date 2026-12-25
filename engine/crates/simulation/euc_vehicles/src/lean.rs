@@ -12,7 +12,7 @@
 use euc_ecs::{Entity, Resource};
 use euc_math::{det, Vec3};
 
-use crate::assists::most_slip_angle;
+use crate::assists::{most_slip_angle, switched_on};
 use crate::drivetrain::Driveline;
 use crate::model::vec3;
 use crate::wheels::{finite, within, ChassisForces, ChassisKinematics, Wheels};
@@ -22,6 +22,11 @@ const G: f32 = 9.81;
 /// Slower than this along its nose, the way a wheel goes is no angle to go by.
 const LEAST_WAY_MPS: f32 = 1.0;
 
+/// Whether somebody holds a two-wheeler up.
+fn is_held(desc: &VehicleDesc, on: AssistMask) -> bool {
+    on.balance && desc.assists.balance > 0.0
+}
+
 /// How fast each two-wheeler's rider moved before the physics step of the tick, in entity order:
 /// what one that is thrown off goes on with. A crash is in the chassis' velocity after it.
 #[derive(Default)]
@@ -30,8 +35,17 @@ pub(crate) struct RiderMotions(Vec<(Entity, Vec3)>);
 impl Resource for RiderMotions {}
 
 impl RiderMotions {
-    pub fn note(&mut self, vehicle: Entity, desc: &VehicleDesc, chassis: &ChassisKinematics) {
-        if !desc.class.is_two_wheeler() {
+    /// Notes one that a rider holds in this tick. `allowed` is what its rules let it use.
+    pub fn note(
+        &mut self,
+        vehicle: Entity,
+        desc: &VehicleDesc,
+        allowed: AssistMask,
+        input: &VehicleInput,
+        chassis: &ChassisKinematics,
+    ) {
+        let on = switched_on(&desc.assists, allowed, input);
+        if !desc.class.is_two_wheeler() || !is_held(desc, on) {
             return;
         }
         let seat = desc.seats.iter().find(|seat| seat.role == SeatRole::Driver);
@@ -68,8 +82,19 @@ pub(crate) struct Rider {
     pub brake_nm: Option<[f32; 2]>,
     /// Nobody holds it any more.
     pub fallen: bool,
-    couple: Vec3,
+    lift: Lift,
     pull: Pull,
+}
+
+/// What the rider's weight is to do about the nose, as a torque.
+#[derive(Clone, Copy, Debug, Default)]
+struct Lift {
+    nose: Vec3,
+    /// To the right, on level ground, and the most of it.
+    wanted: f32,
+    most: f32,
+    /// What a push across at the ground does, for each m/s².
+    by_push: f32,
 }
 
 /// What the throttle does to a two-wheeler, as accelerations.
@@ -235,16 +260,16 @@ impl Rider {
             ..Self::default()
         };
         let grounded = [0, 1].map(|k| before.states[k].grounded);
-        let balances = ridden.on.balance && desc.assists.balance > 0.0;
+        let balances = is_held(desc, ridden.on);
         let pose = Pose::new(ridden, chassis);
-        if let Some(pose) = pose.as_ref().filter(|_| balances) {
+        if let Some(pose) = &pose {
             let fast = pose.speed.abs();
             let slides = det::atan2(
                 pose.sideways + pose.places[1] * pose.yaws,
                 fast.max(LEAST_WAY_MPS),
             );
             out.fallen |= pose.angle.abs() > lean.fallen_rad
-                || grounded[1] && fast > lean.slow_mps && slides.abs() > lean.slide_rad;
+                || balances && grounded[1] && fast > lean.slow_mps && slides.abs() > lean.slide_rad;
         }
         if out.fallen {
             *input = VehicleInput::default();
@@ -255,14 +280,35 @@ impl Rider {
         };
         let plan = Plan::new(ridden, input, &pose);
         out.steer_rad = Some(plan.steers(ridden, &pose));
-        out.couple = pose.nose * plan.couple(ridden, &pose, grounded[0] || grounded[1]);
+        out.lift = plan.lift(ridden, &pose, grounded[0] || grounded[1]);
         plan.brakes_and_pulls(ridden, &pose, before, &mut out);
         out
     }
 
+    /// Goes by the ground that each wheel has found in this step, by its normal.
+    pub fn feel(
+        &mut self,
+        desc: &VehicleDesc,
+        input: &mut VehicleInput,
+        chassis: &ChassisKinematics,
+        normals: [Option<Vec3>; 2],
+    ) {
+        // A slope pushes at the wheels from the side too.
+        let right = self.lift.nose.cross(Vec3::Y).normalize_or_zero();
+        let (mut sum, mut on) = (0.0, 0.0f32);
+        for normal in normals.into_iter().flatten() {
+            sum += normal.dot(right) / normal.y.max(0.1);
+            on += 1.0;
+        }
+        self.lift.wanted += self.lift.by_push * G * sum / on.max(1.0);
+        if let Some(normal) = normals[1] {
+            self.keep_down(desc, input, chassis, normal);
+        }
+    }
+
     /// Holds the throttle to what the vehicle can take. `normal` is the ground's under the rear
     /// wheel: over a crest or a bump, or as the vehicle is thrown upright, the nose may still rise.
-    pub fn keep_down(
+    fn keep_down(
         &self,
         desc: &VehicleDesc,
         input: &mut VehicleInput,
@@ -298,7 +344,11 @@ impl Rider {
     ) {
         let up = chassis.rotation.rotate(Vec3::Y);
         let com = chassis.rotation.rotate(vec3(desc.chassis.com_offset));
-        let force = self.couple.cross(up) * (0.5 * dt);
+        let Lift {
+            nose, wanted, most, ..
+        } = self.lift;
+        let couple = nose * (desc.assists.balance * within(wanted, -most, most));
+        let force = couple.cross(up) * (0.5 * dt);
         if force == Vec3::ZERO || !finite(force) {
             return;
         }
@@ -368,11 +418,15 @@ impl Plan {
             pose.share(0) * self.across + evens,
             pose.share(1) * self.across - evens,
         ];
-        // The brush's slip for a share of what it holds, from none to where all of it slides.
+        // The brush's slip for a share of what it holds, from none to where all of it slides. A tyre
+        // that brakes slips along too, and gives less across for each part of its slip. The rider does not chase the last of it.
         let slip = |k: usize| {
-            let part = (needs[k] / (G * carries[k] * self.grip[k]).max(1e-3)).clamp(-0.98, 0.98);
-            let slip = 1.0 - det::pow(1.0 - part.abs(), 1.0 / 3.0);
-            (slip * most_slip_angle(&desc.axles[k].wheel.tyre, ridden.grips[k])).copysign(part)
+            let across = needs[k] / (G * carries[k] * self.grip[k]).max(1e-3);
+            let along = self.slowing / (G * self.grip[k]).max(1e-3);
+            let part = (across * across + along * along).sqrt().max(1e-3);
+            let slip = 1.0 - det::pow(1.0 - part.min(0.8), 1.0 / 3.0);
+            let most = most_slip_angle(&desc.axles[k].wheel.tyre, ridden.grips[k]);
+            slip * most * across / part
         };
         // The front wheel's way over the ground, and what it is once the rear has followed.
         let way = det::atan2(
@@ -389,7 +443,7 @@ impl Plan {
     }
 
     /// What the rider's weight does about the nose: all that the tyres do not.
-    fn couple(&self, ridden: &Ridden<'_>, pose: &Pose, on_ground: bool) -> f32 {
+    fn lift(&self, ridden: &Ridden<'_>, pose: &Pose, on_ground: bool) -> Lift {
         let (desc, lean) = (ridden.desc, &ridden.desc.lean);
         let mass = desc.chassis.mass_kg;
         let tips = mass * G * pose.height;
@@ -400,7 +454,12 @@ impl Plan {
             let own = desc.chassis.inertia[2];
             (own * self.hastens, lean.air_share * tips)
         };
-        desc.assists.balance * within(wanted, -most, most)
+        Lift {
+            nose: pose.nose,
+            wanted,
+            most,
+            by_push: mass * pose.height * pose.cos,
+        }
     }
 
     /// What is left of the ground to brake and to pull with, as far as both wheels stay on it.
