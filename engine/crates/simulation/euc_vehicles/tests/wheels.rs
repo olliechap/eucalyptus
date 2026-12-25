@@ -11,8 +11,8 @@ use euc_physics::{
 use euc_reflect::settings::{Catalogue, ModuleSettings, SettingValue, Values};
 use euc_vehicles::{
     chassis_body, examples, spawn_vehicle, step_vehicle, AeroDesc, AssistDesc, AssistMask,
-    ChassisKinematics, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind, Vehicle,
-    VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
+    ChassisKinematics, DamageEffects, Fidelity, SurfaceGrip, SurfaceGripTable, TyreModelKind,
+    Vehicle, VehicleDesc, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
     VehicleSpawn, VehicleStepContext, VehiclesPlugin, WheelState, Wheels, SETTING_KEYS,
 };
 
@@ -859,6 +859,7 @@ fn step_once(
         wetness: 0.0,
         substeps: 4,
         assists: AssistMask::NONE,
+        damage: DamageEffects::default(),
         dt: DT,
         tick_dt: DT,
     };
@@ -1306,6 +1307,7 @@ fn cost_on(ground: &str) {
                 wetness: 0.0,
                 substeps: 4,
                 assists,
+                damage: DamageEffects::default(),
                 dt: DT,
                 tick_dt: DT,
             };

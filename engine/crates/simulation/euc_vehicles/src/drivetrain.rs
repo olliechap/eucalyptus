@@ -382,6 +382,8 @@ pub(crate) struct DriveStep<'a> {
     line: &'a Driveline,
     desc: &'a VehicleDesc,
     input: &'a VehicleInput,
+    /// How much of the engine's driving torque damage has left. At 0 it neither drives nor idles.
+    works: f32,
     ratio: f32,
     /// The couplings' torques in the last substep, to start the next from.
     locks: [f32; MAX_WHEELS],
@@ -402,6 +404,7 @@ impl<'a> DriveStep<'a> {
         line: &'a Driveline,
         desc: &'a VehicleDesc,
         input: &'a VehicleInput,
+        works: f32,
         state: &mut Drivetrain,
         spin: &[f32],
     ) -> Self {
@@ -427,6 +430,7 @@ impl<'a> DriveStep<'a> {
             line,
             desc,
             input,
+            works,
             ratio: ratio(gearbox, state.gear),
             locks: [0.0; MAX_WHEELS],
             clutch: 0.0,
@@ -642,16 +646,17 @@ impl<'a> DriveStep<'a> {
     }
 
     fn engine(&self, motor: &Motor, state: &Drivetrain, h: f32) -> EngineAxis {
-        let throttle = self.input.throttle;
+        let dead = self.works <= 0.0;
+        let throttle = if dead { 0.0 } else { self.input.throttle };
         let inertia = motor.inertia / h;
         // A clutch that still takes up needs the engine at the speed that closes it.
         let taking_up = if motor.electric { 0.0 } else { motor.taken_up };
         EngineAxis {
             drag: inertia + motor.brake_nm * (1.0 - throttle) / motor.redline,
             push: inertia * state.engine_rad_s,
-            given: throttle * full_torque(self.desc, state),
-            idling: motor.peak_nm,
-            idle: motor.idle,
+            given: throttle * self.works * full_torque(self.desc, state),
+            idling: if dead { 0.0 } else { motor.peak_nm },
+            idle: if dead { 0.0 } else { motor.idle },
             redline: motor.redline.min(self.engine_limit().max(taking_up)),
             electric: motor.electric,
         }
@@ -669,6 +674,8 @@ impl<'a> DriveStep<'a> {
             // The box brings the engine to the new gear's speed while the clutch is open.
             let low = if motor.electric {
                 -motor.redline
+            } else if self.works <= 0.0 {
+                0.0
             } else {
                 motor.idle
             };
@@ -682,7 +689,7 @@ impl<'a> DriveStep<'a> {
             return;
         }
         let engine = self.engine(motor, state, h);
-        let full = full_torque(self.desc, state);
+        let full = self.works * full_torque(self.desc, state);
         let speed = engine.turn(self.clutch).0;
         let given = engine.drag * speed - engine.push + self.clutch;
         state.engine_rad_s = speed;
@@ -710,12 +717,12 @@ fn full_torque(desc: &VehicleDesc, state: &Drivetrain) -> f32 {
     })
 }
 
-/// The state a vehicle starts in: neutral, its engine idling.
-pub(crate) fn at_rest(line: &Driveline) -> Drivetrain {
+/// The state a vehicle starts in: neutral, its engine idling unless it is `dead`.
+pub(crate) fn at_rest(line: &Driveline, dead: bool) -> Drivetrain {
     Drivetrain {
         engine_rad_s: line
             .motor
-            .filter(|motor| !motor.electric)
+            .filter(|motor| !motor.electric && !dead)
             .map_or(0.0, |motor| motor.idle),
         ..Drivetrain::default()
     }
@@ -728,8 +735,9 @@ pub(crate) fn cruising(
     line: &Driveline,
     gearbox: Option<&GearboxDesc>,
     spin: &[f32],
+    dead: bool,
 ) -> Drivetrain {
-    let rest = at_rest(line);
+    let rest = at_rest(line, dead);
     let Some(motor) = &line.motor else {
         return rest;
     };

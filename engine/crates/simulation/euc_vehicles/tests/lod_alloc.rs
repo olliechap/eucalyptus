@@ -1,5 +1,5 @@
-//! The vehicles' systems allocate nothing on a tick that changes no fidelity (VEH-09), and what a
-//! change allocates is printed. Its own test binary without libtest's harness, and physics without
+//! The vehicles' systems allocate nothing on a tick that changes no fidelity (VEH-09), with damaged
+//! and burning vehicles among them (VEH-12), and what a change allocates is printed. Its own test binary without libtest's harness, and physics without
 //! workers, so nothing else allocates while the counter runs.
 
 #[path = "support/traffic.rs"]
@@ -11,7 +11,10 @@ use euc_ecs::{Entity, SystemDesc, World};
 use euc_math::Vec3;
 use euc_memory::CountingAllocator;
 use euc_physics::{PhysicsWorld, RigidBody, SimJobs, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT};
-use euc_vehicles::{VehicleLodStats, FOLLOW, LOD, SIMULATE, TELEMETRY};
+use euc_vehicles::{
+    damage_vehicle, DamageComponentId, DamagePhase, VehicleDamage, VehicleLodStats, DAMAGE, FOLLOW,
+    LOD, SIMULATE, TELEMETRY,
+};
 use traffic::Traffic;
 
 #[global_allocator]
@@ -46,6 +49,34 @@ fn warm_physics(world: &mut World) {
     }
 }
 
+/// Bends the steering of every fifth vehicle and wears its engine, and sets one on fire.
+fn damage_some(world: &mut World) {
+    let mut vehicles = world.query::<(Entity, &'static VehicleDamage)>();
+    let vehicles: Vec<Entity> = vehicles.iter(world).map(|(entity, _)| entity).collect();
+    assert_eq!(vehicles.len(), 150);
+    for (index, vehicle) in vehicles.iter().enumerate().step_by(5) {
+        for (component, amount) in [(0, 30.0), (5, 6.0)] {
+            damage_vehicle(world, *vehicle, DamageComponentId(component), amount, None).unwrap();
+        }
+        if index == 0 {
+            // It burns for longer than this test.
+            let models = world.resource::<euc_vehicles::VehicleModels>().unwrap();
+            let after = models
+                .iter()
+                .next()
+                .unwrap()
+                .1
+                .desc()
+                .damage
+                .explode_after_s;
+            assert!(after > 0.0);
+            damage_vehicle(world, *vehicle, DamageComponentId(6), 1e3, None).unwrap();
+            let damage = world.get::<VehicleDamage>(*vehicle).unwrap();
+            assert_eq!(damage.phase(), DamagePhase::Burning);
+        }
+    }
+}
+
 fn main() {
     let mut traffic = Traffic::new(150, false, 0);
     let settings = traffic.settings();
@@ -68,7 +99,7 @@ fn main() {
     });
     world.add_system_between(SIMULATE, STEP, probe("probe.simulated"), |_| count(false));
     world.add_system_between(SYNC_OUT, TELEMETRY, probe("probe.report"), |_| count(true));
-    world.add_system_after(TELEMETRY, probe("probe.reported"), |_| count(false));
+    world.add_system_after(DAMAGE, probe("probe.reported"), |_| count(false));
 
     let (mut quiet, mut changed) = ((0, 0), (0, 0));
     for tick in 0..720 {
@@ -81,6 +112,9 @@ fn main() {
         OWN.store(0, Ordering::Relaxed);
         traffic.tick(Traffic::middle(15, tick) + jump);
         let own = OWN.load(Ordering::Relaxed);
+        if tick == 60 {
+            damage_some(&mut traffic.world);
+        }
         let stats = *traffic.world.resource::<VehicleLodStats>().unwrap();
         if tick < 240 {
             continue;

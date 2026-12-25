@@ -40,7 +40,9 @@
 
 **Built (fidelity LOD, VEH-09, review).** `vehicles.lod` makes a vehicle with a `VehicleLod` Full, Reduced or Kinematic by its distance to the nearest `VehicleFocus`, within the caps and at most `vehicles.max_lod_changes_per_tick` bodies a tick. Reduced steps every second tick while the vehicle rolls along, and every tick through a landing or a crash. Kinematic follows a `KinematicPath` with both axles on it. Over 500 changes a car is at most 1.8 mm and 0.10 m/s, a cart 3.5 mm and 0.16 m/s off the motion it had. 150 cars (32 Full, 60 Reduced, 58 Kinematic) take 0.33 ms a tick on a height field and 0.38 on a mesh with 4 workers on a shared cloud machine while the player drives along with them, and 0.45 and 0.50 ms, over the 0.4 ms target, while the player jumps about; one tick there took 1.1 ms, over the 1.0 ms hard limit, and the reference machine decides (VER-20). Reduced misses some of the handling suite's targets, which are set for Full (build spec, VEH-09).
 
-**Still to do.** Networked vehicles (VEH-17), parked vehicles that sleep (VEH-18), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*` and the five of fidelity are read.
+**Built (damage states, VEH-12, review).** A vehicle whose description names damage components has a `VehicleDamage`: each part's health, a phase (whole, burning, exploded) and the side the steering was struck on. `DamageEffects`, a pure function of the description and the damage, is what the step feels: a worn engine pulls less and a dead one never turns by itself, bent steering turns less far and pulls to the side it was struck on, a burst tyre rolls on its rim with less grip, a lost wheel hangs in the air. An undamaged vehicle's step is bit for bit what it was. `vehicles.damage` runs after the telemetry, takes health for each impact by its impulse, the component's threshold and its distance from the point struck, and counts a burning vehicle down to its explosion. `damage_vehicle` and `repair_vehicle` are the game's calls; a repair stands the vehicle on its wheels again, or refuses. `VehicleDamageNetState` is 2 bytes for the example car while it is whole and one more for each damaged part. The looks, the blast and injury to riders are the game's. A crash wears wheels and tyres, a kerb or a hard landing does not yet (VEH-19).
+
+**Still to do.** Networked vehicles (VEH-17), parked vehicles that sleep (VEH-18), wheels on dynamic bodies (VEH-16) and the rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
 
@@ -257,8 +259,10 @@ for wheel visuals.
 ### Telemetry and events
 
 After the physics step, a post-step system fills `VehicleTelemetry` (RPM, load, gear, throttle,
-speed, per-wheel slip and surface, airborne, damage summary) and converts physics `Impact` events
-on chassis bodies into `VehicleImpact` events and [destruction](destruction.md) `DamageEvent`s.
+speed, per-wheel slip and surface, airborne) and converts physics `Impact` events on chassis bodies
+into `VehicleEvent::Impact`. `vehicles.damage` runs after it: it takes the impacts off the health of
+the components near them, writes the damage summary and raises what came of it.
+[Destruction](destruction.md)'s `DamageEvent`s come with deformation (DEST-11).
 A gameplay bridge reads telemetry in `Extract` and drives audio, VFX and haptics; this crate calls none of them.
 
 ### Memory
@@ -382,7 +386,7 @@ pub struct VehicleCapabilities {
     pub max_speed_mps: f32, pub max_accel_mps2: f32, pub max_decel_mps2: f32,
     pub max_lateral_g: f32, pub min_turn_radius_m: f32,
 }
-pub fn capabilities(desc: &VehicleDesc, damage: &DamageSummary) -> VehicleCapabilities;
+pub fn capabilities(desc: &VehicleDesc, damage: &DamageEffects) -> VehicleCapabilities;
 
 /// Cheap open-loop forward simulation for AI planners (Reduced model, no world writes).
 pub fn predict_path(ctx: &VehicleStepContext<'_>, model: &VehicleModel, from: &Wheels,
@@ -410,6 +414,7 @@ pub enum VehicleEvent {
     Impact { vehicle: Entity, other: Option<Entity>, point: WorldPos, impulse: f32 },
     ComponentDamaged { vehicle: Entity, component: DamageComponentId, health: f32 },
     TyreBurst { vehicle: Entity, wheel: u8 },
+    CaughtFire { vehicle: Entity },
     Destroyed { vehicle: Entity },
     RiderEjected { vehicle: Entity, rider: Entity, velocity: Vec3 },
     OccupantChanged { vehicle: Entity, seat: u8, occupant: Option<Entity> },
@@ -436,7 +441,7 @@ pub enum VehicleError {
 - **Torque and polar curves**: `Spline` (from `euc_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).
 - **Feel goldens**: per-vehicle RON of trajectory samples for scripted manoeuvres (0–100 km/h, 100–0 braking, 80 m skid-pad, slalom, jump landing), stored in `GoldenStore`.
-- **Network**: `VehicleNetState` is 32 to 42 bytes for a car before delta compression. A mirror in `euc_gameplay_net` carries it (VEH-17); this crate has no edge to replication. Damage travels with VEH-12's own state.
+- **Network**: `VehicleNetState` is 32 to 42 bytes for a car before delta compression. A mirror in `euc_gameplay_net` carries it (VEH-17); this crate has no edge to replication. `VehicleDamageNetState` carries the damage beside it: a mask as wide as the component count, a byte for each damaged component, and the phase and the side in a byte; the burn timer is not sent.
 - **CVars owned**: `vehicles.full_lod_distance_m` (150), `vehicles.reduced_lod_distance_m` (400), `vehicles.max_full` (64 client / 80 server), `vehicles.max_reduced` (300), `vehicles.substeps` (4), `vehicles.assists_default` (mode-dependent), `vehicles.arcade_blend` (0..1 global handling blend toward assisted arcade feel), `vehicles.debug_draw`.
 
 ## Integration points
@@ -579,7 +584,7 @@ trailers at scale.
 
 ### Invariants to put in every prompt
 
-1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, dt, wetness, fidelity, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
+1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
 2. All state needed to resume simulation is in `Wheels`, and in `VehicleNetState` within its rounding, plus chassis body state.
 3. Wheel queries read the last published physics snapshot, never the live mid-step world.
 4. Forces are applied in entity order; no thread-order dependence.

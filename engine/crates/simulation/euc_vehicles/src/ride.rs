@@ -6,7 +6,7 @@ use euc_math::Vec3;
 use crate::desc::VehicleDesc;
 use crate::model::vec3;
 use crate::wheels::{spring_force, spring_rate};
-use crate::MAX_WHEELS;
+use crate::{DamageEffects, MAX_WHEELS};
 
 const STANDARD_GRAVITY: f32 = 9.81;
 /// Newton's steps to the springs' balance, and how near to it, in metres, is near enough.
@@ -65,8 +65,13 @@ pub(crate) fn stiffest(desc: &VehicleDesc) -> f32 {
 }
 
 /// Where the springs carry the chassis, over ground that is `ground` high under each wheel,
-/// measured along the chassis' up from one level, and how far each is compressed.
-pub(crate) fn settled(desc: &VehicleDesc, ground: &[f32]) -> (Ride, [f32; MAX_WHEELS]) {
+/// measured along the chassis' up from one level, and how far each is compressed. For a vehicle that
+/// has all its wheels, burst or not.
+pub(crate) fn settled(
+    desc: &VehicleDesc,
+    damage: &DamageEffects,
+    ground: &[f32],
+) -> (Ride, [f32; MAX_WHEELS]) {
     let com = vec3(desc.chassis.com_offset);
     let weight = desc.chassis.mass_kg * STANDARD_GRAVITY;
     let mut squeezed = [0.0; MAX_WHEELS];
@@ -91,7 +96,7 @@ pub(crate) fn settled(desc: &VehicleDesc, ground: &[f32]) -> (Ride, [f32; MAX_WH
     let squeeze = |ride: &Ride, index: usize, axle: usize, mount: Vec3| {
         let wheel = &desc.axles[axle].wheel;
         let up = ride.height_m + mount.y + ride.rear * mount.z + ride.right * mount.x;
-        wheel.suspension.rest_length_m + wheel.radius_m - (up - level(index))
+        wheel.suspension.rest_length_m + damage.radius_m(index, wheel) - (up - level(index))
     };
     // To start, every wheel a third into its travel.
     let mut ride = Ride::default();
@@ -188,7 +193,7 @@ mod tests {
         for desc in examples.map(Result::unwrap) {
             println!("{} {}", desc.name, stiffest(&desc) / 900.0);
             for ground in [[0.0; 4], [0.03, 0.0, 0.0, 0.0], [0.0, 0.05, 0.0, 0.05]] {
-                let (ride, squeezed) = settled(&desc, &ground);
+                let (ride, squeezed) = settled(&desc, &DamageEffects::default(), &ground);
                 let com = vec3(desc.chassis.com_offset);
                 let (mut force, mut pitch) = (0.0, 0.0);
                 for (index, (axle, mount)) in mounts(&desc).enumerate() {

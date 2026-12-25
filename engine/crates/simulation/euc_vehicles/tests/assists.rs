@@ -8,9 +8,10 @@ use euc_physics::{
     Velocity, WorldTransform,
 };
 use euc_vehicles::{
-    examples, spawn_vehicle, step_vehicle, AssistMask, ChassisKinematics, Fidelity, GearRequest,
-    SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel, VehicleModels,
-    VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry, VehiclesPlugin, Wheels,
+    examples, spawn_vehicle, step_vehicle, AssistMask, ChassisKinematics, DamageEffects, Fidelity,
+    GearRequest, SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel,
+    VehicleModels, VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry,
+    VehiclesPlugin, Wheels,
 };
 
 const CAR: AssetId = AssetId(1);
@@ -494,6 +495,7 @@ fn in_the_wind(desc: &VehicleDesc, linear: Vec3, angular: Vec3) -> Vec<(Vec3, Wo
         wetness: 0.0,
         substeps: 4,
         assists: AssistMask::ALL,
+        damage: DamageEffects::default(),
         dt: DT,
         tick_dt: DT,
     };
@@ -624,6 +626,7 @@ fn a_step_with_the_assists_is_pure_and_finite() {
             wetness: part(1.0).abs(),
             substeps: 4,
             assists: AssistMask::ALL,
+            damage: DamageEffects::default(),
             dt: DT,
             tick_dt: DT,
         };

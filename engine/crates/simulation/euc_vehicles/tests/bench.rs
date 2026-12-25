@@ -81,6 +81,27 @@ fn bench_car_reduced() {
     step("euc_vehicles::bench_car_reduced", Fidelity::Reduced);
 }
 
+/// A step with a bent steering, a worn engine and a burst tyre, against [`bench_car_full`].
+#[test]
+#[ignore = "a benchmark"]
+fn bench_car_damaged() {
+    let _alone = exclusive();
+    let mut drive = car();
+    drive.step(driven(120));
+    for (part, share) in [("steering", 0.5), ("engine", 0.5), ("tyre_rear_left", 1.0)] {
+        drive.hurt(part, share);
+    }
+    for _ in 0..60 {
+        drive.step(driven(121));
+    }
+    let wheels = drive.wheels();
+    let samples = time(1000, || {
+        let mut wheels = wheels;
+        std::hint::black_box(drive.step_alone(&driven(121), &mut wheels));
+    });
+    record("euc_vehicles::bench_car_damaged", "µs", &samples);
+}
+
 /// A correction: the body put back, the wheels unpacked and 16 ticks run again. The step's own
 /// part is printed apart from physics' (`step_subset`, whose cost is physics' to bring down).
 #[test]

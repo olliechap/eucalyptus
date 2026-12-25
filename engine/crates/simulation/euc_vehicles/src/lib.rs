@@ -26,13 +26,15 @@
 //! A [`VehicleNetState`] is all of a vehicle that its next step reads, beside its body, in a few
 //! dozen bytes: what a server sends a client that simulates the vehicle itself.
 //!
-//! The rest arrives module by module: the damage (VEH-12) adds its types with the code that fills
-//! them.
+//! What strikes a vehicle damages the parts its description names ([`VehicleDamage`]), and the step
+//! feels it ([`DamageEffects`]): an engine that pulls less, steering that pulls to one side, a tyre
+//! that bursts, a wheel that comes off.
 //!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
 mod assists;
+mod damage;
 mod desc;
 mod drivetrain;
 mod error;
@@ -43,6 +45,7 @@ mod model;
 mod net;
 mod path;
 mod plugin;
+mod repair;
 mod ride;
 mod schema;
 mod spawn;
@@ -54,6 +57,10 @@ mod wheels;
 
 pub mod examples;
 
+pub use damage::{
+    damage_vehicle, DamageComponentId, DamageEffects, DamagePhase, DamageSummary, StruckSide,
+    VehicleDamage, VehicleDamageNetState,
+};
 pub use desc::{
     sample_curve, AeroDesc, AssistDesc, AxleDesc, BuoyancyPoint, ChassisDesc, ControlAxis,
     CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind, DiffLocation,
@@ -70,9 +77,10 @@ pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
 pub use plugin::{
-    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, FOLLOW, LOD, SETTING_KEYS, SIMULATE,
-    TELEMETRY,
+    VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
+    SIMULATE, TELEMETRY,
 };
+pub use repair::repair_vehicle;
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
 pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
 pub use surface::{SurfaceGrip, SurfaceGripTable};

@@ -489,11 +489,18 @@ fn contact_impact_sleep_and_wake_events() {
     assert!(begins >= 1);
     let impact = seen.iter().find_map(|e| match e {
         CollisionEvent::Impact {
-            impulse, normal, ..
-        } => Some((*impulse, *normal)),
+            impulse,
+            normal,
+            point,
+            ..
+        } => Some((*impulse, *normal, *point)),
         _ => None,
     });
-    let (impulse, normal) = impact.expect("an impact when the box lands");
+    let (impulse, normal, point) = impact.expect("an impact when the box lands");
+    // Flat on its bottom: near the middle, not at a corner 0.7 m from it. The solver does not share
+    // a landing quite evenly between the corners.
+    let off = point.relative_to(wp(0.0, 0.0, 0.0));
+    assert!(off.length() < 0.15, "{point:?}");
     // About 1000 kg landing at 6.3 m/s.
     assert!(impulse > 1000.0, "impulse {impulse}");
     assert!(normal.y.abs() > 0.9);

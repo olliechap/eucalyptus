@@ -10,11 +10,13 @@ use euc_math::Vec3;
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::assists::Turning;
-use crate::desc::ChassisDesc;
+use crate::desc::{ChassisDesc, DamageDesc, DamagePart};
 use crate::drivetrain::Driveline;
 use crate::follow::Stance;
 use crate::ride::{ends, settled, stiffest};
-use crate::{LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError};
+use crate::{
+    DamageComponentId, DamageEffects, LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError,
+};
 
 pub(crate) fn vec3(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
@@ -36,6 +38,27 @@ fn rigid_body(chassis: &ChassisDesc) -> RigidBody {
     }
 }
 
+/// FNV-1a over what each damage component is called and stands for, in order.
+fn damage_layout(damage: &DamageDesc) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut eat = |byte: u8| hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    for component in &damage.components {
+        component.name.bytes().for_each(&mut eat);
+        let (part, wheel) = match component.part {
+            DamagePart::Engine => (0, 0),
+            DamagePart::Wheel(wheel) => (1, wheel),
+            DamagePart::Tyre(wheel) => (2, wheel),
+            DamagePart::Steering => (3, 0),
+            DamagePart::Rotor => (4, 0),
+            DamagePart::Hull => (5, 0),
+            DamagePart::FuelTank => (6, 0),
+        };
+        // No name holds the first of these.
+        [0xff, part, wheel].into_iter().for_each(&mut eat);
+    }
+    hash
+}
+
 /// One vehicle model, ready to spawn from. Cheap to clone: vehicles of one model share it.
 #[derive(Clone, Debug)]
 pub struct VehicleModel {
@@ -48,6 +71,7 @@ pub struct VehicleModel {
     turning: Turning,
     stance: Stance,
     stiffest: f32,
+    damage_layout: u64,
 }
 
 impl VehicleModel {
@@ -92,10 +116,11 @@ impl VehicleModel {
             turning: Turning::new(&desc),
             stance: Stance::new(
                 ends(&desc),
-                settled(&desc, &[]).0,
+                settled(&desc, &DamageEffects::default(), &[]).0,
                 vec3(desc.chassis.com_offset),
             ),
             stiffest: stiffest(&desc),
+            damage_layout: damage_layout(&desc.damage),
             rigid: rigid_body(&desc.chassis),
             collider: Arc::new(collider),
             desc: Arc::new(desc),
@@ -129,6 +154,19 @@ impl VehicleModel {
     /// How stiff the stiffest corner is: its spring's rate over the mass it moves, in 1/s².
     pub(crate) fn stiffest(&self) -> f32 {
         self.stiffest
+    }
+
+    /// The damage component with this name.
+    pub fn damage_component(&self, name: &str) -> Option<DamageComponentId> {
+        let components = &self.desc.damage.components;
+        // At most 32 (validation).
+        let index = components.iter().position(|c| c.name == name)?;
+        Some(DamageComponentId(index as u8))
+    }
+
+    /// Tells one list of damage components from another.
+    pub(crate) fn damage_layout(&self) -> u64 {
+        self.damage_layout
     }
 
     pub(crate) fn turning(&self) -> &Turning {

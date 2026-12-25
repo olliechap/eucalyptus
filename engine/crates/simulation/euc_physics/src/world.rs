@@ -273,7 +273,8 @@ pub enum CollisionEvent {
         sensor: Entity,
         other: Entity,
     },
-    /// A pair's contact impulse rose above `impact_impulse_threshold` this step.
+    /// A pair's contact impulse rose above `impact_impulse_threshold` this step. `point` is the
+    /// middle of where they touch, by how hard each part of it pushed.
     Impact {
         a: Entity,
         b: Entity,
@@ -957,13 +958,21 @@ impl rp::EventHandler for Collector {
         total_force_magnitude: f32,
     ) {
         let (_, normal) = pair.max_impulse();
-        let point = pair
-            .find_deepest_contact()
-            .and_then(|(_, contact)| {
-                colliders
-                    .get(pair.collider1)
-                    .map(|c| c.position() * contact.local_p1)
-            })
+        // The middle of what pushed, by how hard each point did: two flat sides meet in the middle
+        // of where they touch, not at one of its corners.
+        let (mut weight, mut middle) = (0.0, Vector::ZERO);
+        for contact in pair.solver_manifolds().iter().flat_map(|m| &m.points) {
+            let pushed = contact.data.impulse.max(0.0);
+            weight += pushed;
+            middle += contact.local_p1 * pushed;
+        }
+        let local = if weight > 0.0 {
+            Some(middle / weight)
+        } else {
+            pair.find_deepest_contact().map(|(_, c)| c.local_p1)
+        };
+        let point = local
+            .and_then(|local| colliders.get(pair.collider1).map(|c| c.position() * local))
             .unwrap_or(Vector::ZERO);
         self.forces
             .lock()

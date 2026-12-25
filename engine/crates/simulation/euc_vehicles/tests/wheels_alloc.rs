@@ -10,8 +10,8 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    examples, step_vehicle, AssistMask, ChassisKinematics, Fidelity, SurfaceGripTable,
-    TyreModelKind, VehicleInput, VehicleModel, VehicleStepContext, Wheels,
+    examples, step_vehicle, AssistMask, ChassisKinematics, DamageEffects, Fidelity,
+    SurfaceGripTable, TyreModelKind, VehicleInput, VehicleModel, VehicleStepContext, Wheels,
 };
 
 #[global_allocator]
@@ -62,6 +62,7 @@ fn main() {
                 wetness: 0.5,
                 substeps: 4,
                 assists: AssistMask::ALL,
+                damage: DamageEffects::default(),
                 dt: 1.0 / 60.0,
                 tick_dt: 1.0 / 60.0,
             };

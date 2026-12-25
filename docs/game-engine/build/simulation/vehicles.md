@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, review) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,17 +17,17 @@ spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02,
 three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti-roll bars and tyre
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
-telemetry with impact events (VEH-07, done), a net state (VEH-08, review) and fidelity by distance (VEH-09,
-review). A
+telemetry with impact events (VEH-07, done), a net state (VEH-08, review), fidelity by distance (VEH-09,
+review) and damage that changes how it drives (VEH-12, review). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
-ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 15 keys,
-`vehicles.tyre_model`, `vehicles.substeps`, the five `vehicles.assists_default.*` and the five of fidelity (VEH-09)
-live.
+ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 16 keys,
+`vehicles.tyre_model`, `vehicles.substeps`, the five `vehicles.assists_default.*`, the five of fidelity (VEH-09) and
+`vehicles.impact_damage_scale` (VEH-12) live.
 
 ## Work packages
 
@@ -1295,17 +1295,100 @@ Still open:
 **Scope.** `capabilities` and `predict_path` for AI drivers (within 1 m over 2 s), `vehicles.*` tools
 including `run_manoeuvre`; the panel itself is a world-editor WP.
 
+`capabilities` takes `DamageEffects`, not the summary, so that it knows a bent lock and a burst tyre's grip, and the
+`vehicles.damage` tool calls `damage_vehicle` (`reviews/veh12-ruling.md`).
+
 **Spec.** Task slicing steps 12 and 13.
 
 ### VEH-12 Damage states
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-07 | todo |
+| P4 | L | VEH-07, VEH-09 | review |
 
-**Scope.** Damage states that change handling and visuals; destruction coupling comes later (DEST-11).
+**Scope.** Damage that changes how a vehicle drives, from crashes and from the game, with fire, explosion and repair.
+The body's deformation is DEST-11's; looks, the blast and injury are the game's. Ruling: `reviews/veh12-ruling.md`.
 
-**Spec.** Task slicing step 11.
+**How it works.**
+
+1. **State.** `VehicleDamage`, a component of every vehicle whose description names damage components: a share of
+   health for each, the phase (`Whole`, `Burning`, `Exploded`), the ticks it has burnt, the side its steering was
+   struck on and a hash of the component list. A reloaded model with the same list keeps the damage; another list
+   starts whole.
+2. **Effects.** `DamageEffects::of(desc, damage)` is pure and the only thing the step reads, through
+   `VehicleStepContext`. It goes by health rounded to a byte, so a server and a client that was sent the bytes step
+   alike. The byte is 0 only at zero health and 255 only at full.
+
+   | Part | What damage does |
+   |---|---|
+   | Engine | torque in proportion down to `function_at_zero`; dead, it does not idle or restart and drags through the clutch |
+   | Steering | lock in proportion; the wheels point up to `misalign_rad` to the side that was struck |
+   | Tyre | whole until zero health, then burst: rolls on `rim_radius_m` with `rim_rolling_resistance` and `function_at_zero` of its grip |
+   | Wheel | its brake in proportion; at zero it is lost: no contact, no brake, and nothing from its axle's anti-roll bar |
+   | Fuel tank | at zero, with `can_burn`, it catches fire and explodes after `explode_after_s` |
+
+3. **Where health goes.** `vehicles.damage` runs after `vehicles.telemetry`. An impact takes (impulse less
+   `impulse_threshold`) times `damage_per_impulse`, evenly less out to `reach_m` from the component, times
+   `vehicles.impact_damage_scale`. `damage_vehicle` is the game's way in and shares that function.
+   `VehicleSettings::takes_damage` switches all of it off for a client.
+4. **Repair.** `repair_vehicle` makes everything whole. If a tyre or a wheel comes back it first places the chassis
+   where its springs carry it, and refuses, changing nothing, a vehicle that lies on its side, is in the air, has no
+   ground under a wheel or no room.
+5. **Fidelity.** A burst tyre, a lost wheel or a dead engine takes a vehicle off its path (to Reduced, under the change
+   budget) and keeps it off. Without a path a wreck that stood for a second gives its body up as any other does. A
+   change of radius ends a step of two ticks.
+6. **Events.** `ComponentDamaged`, `TyreBurst`, `CaughtFire`, `Destroyed`, each once. An explosion takes all health and
+   raises `Destroyed` alone.
+7. **On the wire.** `VehicleDamageNetState`: a mask as wide as the component count, a byte with the side and the phase,
+   and a byte for each damaged component. The example car is 2 bytes whole. Unknown bits, trailing bytes and a full
+   health under a set bit are refused. The burn timer is not sent.
+
+**In physics.** An `Impact`'s `point` is now the middle of the contact, weighted by impulse. It was the deepest corner,
+so a car that hit a wall head on was damaged on one side.
+
+**Settings.** `vehicles.impact_damage_scale` (1.0, live).
+
+**Tests.** `tests/damage.rs` (21), a fuzz target for the net state, `tests/lod_alloc.rs` with damaged and burning cars
+among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's point.
+
+**Done when.** The ruling's fifteen criteria hold.
+
+**Built (review).** As above. Provisional on: VEH-08, VEH-09.
+
+| What | Measured | Bound |
+|---|---|---|
+| An undamaged vehicle, four drives, before and after this change | the same bits | the same |
+| Pull at health 1, 0.5 and 0.25 in gears 2 to 6 | within 0.6 % of the by-hand figure | |
+| Bent steering, half its health gone | 0.0534 rad/s of yaw, 0.0531 by hand with understeer | |
+| A burst front tyre, stability assist on and off | 0.0044 rad/s towards it coasting, 0.046 away from it at the ABS limit | the signs |
+| A tyre burst or a wheel lost, parked and at 30 m/s, Full and Reduced, either tick of a pair | no energy gained | none |
+| After a repair | at most 5.9 mm off its height, 0.11 m/s upright | 2 cm, 0.3 m/s |
+| Predicted for a second with damage, and with a burst on the way | 4.6 mm, 0.027 degrees | 5 cm, 0.5 degrees |
+| Allocations on a tick without a change, damaged and burning cars among the 150 | 0 | 0 |
+| A Full step, undamaged, five runs of each in turn | 8.94 to 9.00 µs; 9.02 to 9.55 before | at most 2 % more |
+| A Reduced step | 3.59 to 3.64 µs; 3.59 to 3.63 before | at most 2 % more |
+| A Full step with a bent steering, a worn engine and a burst tyre | 7.9 to 8.1 µs | stated |
+
+Times are from a shared cloud machine with 4 virtual processors, with a test run beside them.
+
+**A 15 m/s crash into a wall** takes the engine to 0.35 of its health, the front tyres to 0.25 and 0.61, and the
+steering to 0.36; the rear tyres and the fuel tank keep all of theirs. On the right corner alone the left front tyre
+keeps its health too.
+
+**Differences from the ruling.**
+- The example car's tyres reach 1.8 m, not about 1.5: at 1.5 a head-on crash just missed the far front tyre.
+- A repair also refuses a vehicle in the air. Without that it was put down on the ground below.
+- The room for a promoted wreck is checked where it will lie, not where it starts, and 0.1 m higher for a lost wheel:
+  its chassis lies on the ground.
+
+Still open:
+- A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
+  against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
+- Kerbs and hard landings do not damage wheels: VEH-19.
+- Rotor and hull have health and no effect until their models exist.
+- No networked session has run with damage: VEH-17.
+
+**Spec.** What to build, 13; Task slicing, 11.
 
 ### VEH-13 Boats and 400 vehicles
 
@@ -1388,6 +1471,9 @@ server corrects, the others see it move. Before the P4 gate.
    that of one, and does not carry a gear asked for between them.
 5. **What remotes draw** (steer, compression, skid) is sent or worked out again; say which and why. Its mirror
    has its own layout ruling.
+6. **Damage** (`reviews/veh12-ruling.md`, F). `VehicleDamageNetState` and `VehicleNetState` are restored for the same
+   tick; test it with a tyre that bursts while a client runs its ticks again. Clients set
+   `VehicleSettings::takes_damage` to false, and only the server decides damage.
 
 **Tests.** The drift of VEH-08 again, with the chassis itself rounded as replication sends it: 5 cm and 0.5
 degrees after 1 s. A drive through the real reconciliation loop with `NetConditioner`'s latency and loss. The
@@ -1422,6 +1508,24 @@ a restore repeats while asleep and on waking; the cost of 100 parked cars.
 **Done when.** The tests above, before the P5 gate.
 
 **Spec.** Fidelity LOD.
+
+### VEH-19 Kerbs and landings damage wheels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-12 | todo |
+
+**Scope.** Filed by `reviews/veh12-ruling.md`. The wheels are rays and sweeps, so physics raises no impact when one
+hits a kerb or lands hard, and only a hit on the chassis damages it. A wheel whose suspension reaches its bump stop
+fast enough takes health from its wheel and tyre, by the impulse of the stop, through the same function as an
+impact. Reduced and Kinematic vehicles are left out, or feel the same: say which.
+
+**Tests.** A kerb at 15 m/s bursts the tyre that meets it and a kerb at 3 m/s does not; a flat landing from 3 m hurts
+all four alike; ordinary driving over VEH-06's rolling ground and seams takes no health; a restore repeats it.
+
+**Done when.** The tests above, before the P5 gate.
+
+**Spec.** What to build, 13.
 
 ## Module rules for implementers
 

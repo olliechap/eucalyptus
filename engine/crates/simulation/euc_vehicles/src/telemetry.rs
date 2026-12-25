@@ -11,7 +11,9 @@ use euc_physics::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Vehicle, VehicleInput, WheelState, Wheels, MAX_WHEELS};
+use crate::{
+    DamageComponentId, DamageSummary, Vehicle, VehicleInput, WheelState, Wheels, MAX_WHEELS,
+};
 
 /// One wheel, for sound, smoke, dust and rumble.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +78,7 @@ pub struct VehicleTelemetry {
     pub throttle: f32,
     /// It has wheels and none of them touches the ground.
     pub airborne: bool,
+    pub damage: DamageSummary,
     count: u8,
     wheels: [WheelTelemetry; MAX_WHEELS],
 }
@@ -137,6 +140,19 @@ pub enum VehicleEvent {
         /// The surface struck.
         surface: SurfaceType,
     },
+    /// A component lost health: how much is left, in the description's units. Not raised for what
+    /// an explosion takes.
+    ComponentDamaged {
+        vehicle: Entity,
+        component: DamageComponentId,
+        health: f32,
+    },
+    /// A tyre gave way, and its wheel rolls on the rim.
+    TyreBurst { vehicle: Entity, wheel: u8 },
+    /// The fuel tank gave way in a vehicle that can burn.
+    CaughtFire { vehicle: Entity },
+    /// It burnt until it exploded. The blast is the game's.
+    Destroyed { vehicle: Entity },
 }
 
 impl Event for VehicleEvent {}

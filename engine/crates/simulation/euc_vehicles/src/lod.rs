@@ -13,8 +13,8 @@ use crate::follow::{eased, place_on, Follow};
 use crate::plugin::{KeptCollider, KeptWheels, Pairing};
 use crate::ride::{mounts, settled};
 use crate::{
-    ChassisKinematics, Fidelity, KinematicPath, Vehicle, VehicleInput, VehicleModel, VehicleModels,
-    VehicleSettings, Wheels, MAX_WHEELS,
+    ChassisKinematics, DamageEffects, Fidelity, KinematicPath, Vehicle, VehicleInput, VehicleModel,
+    VehicleModels, VehicleSettings, Wheels, MAX_WHEELS,
 };
 
 /// How far above its suspension's top a wheel looks for ground from, and how far below.
@@ -23,7 +23,9 @@ const LOOK_DOWN_M: f32 = 20.0;
 /// How near to its place on its springs a chassis is before it gets a body; further off than
 /// [`TOO_FAR_M`] the ground is not what the path said, and easing onto it makes no sense.
 const SETTLED_M: f32 = 0.004;
-const TOO_FAR_M: f32 = 0.3;
+pub(crate) const TOO_FAR_M: f32 = 0.3;
+/// How far above where it lies a vehicle without all its wheels is looked at for room.
+const LIES_M: f32 = 0.1;
 /// Longer than this a vehicle does not ease: the ground changes under it faster than it can.
 const LONGEST_EASE_S: f32 = 2.0;
 /// Slower than this, in m/s and rad/s, for this long, a vehicle stands. At rest a body's velocity
@@ -31,7 +33,7 @@ const LONGEST_EASE_S: f32 = 2.0;
 const STILL: f32 = 0.1;
 const STILL_S: f32 = 1.0;
 /// The least cosine to upright at which a vehicle is not lying on its side.
-const UPRIGHT: f32 = 0.7;
+pub(crate) const UPRIGHT: f32 = 0.7;
 
 /// Hands a vehicle's [`Vehicle::fidelity`] to `vehicles.lod`: Full near a [`VehicleFocus`], Reduced
 /// further out, and Kinematic along its [`KinematicPath`] beyond. Without this component the
@@ -278,6 +280,14 @@ impl LodSystem {
                 .unwrap_or_default();
             let was = lod;
             let had = vehicle.fidelity;
+            // One that was damaged on its path cannot follow it any more.
+            if *wants == Fidelity::Kinematic
+                && had == Fidelity::Kinematic
+                && world.get::<KinematicPath>(*entity).is_some()
+                && crippled(world, *entity, vehicle)
+            {
+                *wants = Fidelity::Reduced;
+            }
             count_still(world, *entity, had, &mut lod);
             if had == Fidelity::Kinematic {
                 if *wants == Fidelity::Kinematic {
@@ -324,7 +334,29 @@ impl LodSystem {
         vehicle: &Vehicle,
         lod: &mut VehicleLod,
     ) -> bool {
-        let Some(stand) = self.stand(world, entity, vehicle) else {
+        let model = world
+            .resource::<VehicleModels>()
+            .and_then(|models| models.get(vehicle.model));
+        let damage = model.map_or_else(DamageEffects::default, |model| {
+            DamageEffects::in_world(world, entity, model)
+        });
+        let at = world.get::<WorldTransform>(entity).copied();
+        let stand = at.and_then(|at| {
+            stand(
+                world,
+                entity,
+                vehicle,
+                &damage,
+                &at,
+                Look {
+                    up_m: LOOK_UP_M,
+                    room: Some(&self.new),
+                },
+                &mut self.hits,
+            )
+            .ok()
+        });
+        let Some(stand) = stand else {
             lod.easing = 0;
             settle(world, entity, None);
             return false;
@@ -349,7 +381,7 @@ impl LodSystem {
         }
         if !parked {
             let stands = &stand.wheels[..stand.model.desc().wheel_count()];
-            let wheels = Wheels::rolling(&stand.model, &stand.chassis, stands, stand.dt);
+            let wheels = Wheels::rolling(&stand.model, &stand.chassis, &damage, stands, stand.dt);
             let _ = world.insert(entity, wheels);
             // What it kept is from where it stood before it was moved.
             let _ = world.remove::<KeptWheels>(entity);
@@ -358,100 +390,139 @@ impl LodSystem {
         *lod = VehicleLod::default();
         true
     }
+}
 
-    /// Where a Kinematic vehicle would stand with a body. Nothing without ground under every wheel,
-    /// or with another body where its own would be.
-    fn stand(&mut self, world: &World, entity: Entity, vehicle: &Vehicle) -> Option<Stand> {
-        let model = world.resource::<VehicleModels>()?.get(vehicle.model)?;
-        let physics = world.resource::<PhysicsWorld>()?;
-        let at = world.get::<WorldTransform>(entity)?;
-        let desc = model.desc();
-        let collider: &Collider = world
-            .get::<KeptCollider>(entity)
-            .map_or(model.collider(), |kept| &kept.0);
-        let query = physics.query();
-        let filter = QueryFilter::default().layers(physics.desc().matrix.row(collider.layer));
+/// How [`stand`] looks.
+#[derive(Clone, Copy)]
+pub(crate) struct Look<'a> {
+    /// How far above its suspension's top a wheel looks for ground from.
+    pub up_m: f32,
+    /// Asks for room, also from these new bodies, which no query can see yet.
+    pub room: Option<&'a [(WorldPos, f32)]>,
+}
 
-        let up = at.rotation.rotate(Vec3::Y);
-        let mut ground = [0.0; MAX_WHEELS];
-        let mut wheels = [(0.0, SurfaceType::default()); MAX_WHEELS];
-        for (index, (axle, mount)) in mounts(desc).enumerate() {
-            let from = at
-                .position
-                .offset(at.rotation.rotate(mount) + up * LOOK_UP_M);
-            let ray = Ray::new(from, -up, LOOK_UP_M + LOOK_DOWN_M);
-            let hit = query.raycast_exact(&ray, &filter)?;
-            let wheel = &desc.axles[axle].wheel;
-            ground[index] = mount.y + LOOK_UP_M - hit.distance;
-            let compression =
-                wheel.suspension.rest_length_m + wheel.radius_m - (mount.y - ground[index]);
-            wheels[index] = (
-                compression,
-                physics.desc().materials.get(hit.material).surface,
-            );
+/// Where a vehicle at `at` would stand with a body of its own. Refused without ground under every
+/// wheel it has, or with another body where its own would be.
+pub(crate) fn stand(
+    world: &World,
+    entity: Entity,
+    vehicle: &Vehicle,
+    damage: &DamageEffects,
+    at: &WorldTransform,
+    look: Look<'_>,
+    hits: &mut Vec<OverlapHit>,
+) -> Result<Stand, &'static str> {
+    let (Some(models), Some(physics)) = (
+        world.resource::<VehicleModels>(),
+        world.resource::<PhysicsWorld>(),
+    ) else {
+        return Err("there is no physics");
+    };
+    let model = models.get(vehicle.model).ok_or("its model is not loaded")?;
+    let desc = model.desc();
+    let collider: &Collider = world
+        .get::<KeptCollider>(entity)
+        .map_or(model.collider(), |kept| &kept.0);
+    let query = physics.query();
+    let mut filter = QueryFilter::default().layers(physics.desc().matrix.row(collider.layer));
+    if let Some(own) = physics.body_of(entity) {
+        filter = filter.exclude_body(own);
+    }
+
+    let up = at.rotation.rotate(Vec3::Y);
+    let mut ground = [0.0; MAX_WHEELS];
+    let mut wheels = [(0.0, SurfaceType::default()); MAX_WHEELS];
+    for (index, (axle, mount)) in mounts(desc).enumerate() {
+        if damage.is_lost(index) {
+            continue;
         }
+        let from = at
+            .position
+            .offset(at.rotation.rotate(mount) + up * look.up_m);
+        let ray = Ray::new(from, -up, look.up_m + LOOK_DOWN_M);
+        let hit = query
+            .raycast_exact(&ray, &filter)
+            .ok_or("a wheel has no ground under it")?;
+        let wheel = &desc.axles[axle].wheel;
+        ground[index] = mount.y + look.up_m - hit.distance;
+        let compression = wheel.suspension.rest_length_m + damage.radius_m(index, wheel)
+            - (mount.y - ground[index]);
+        wheels[index] = (
+            compression,
+            physics.desc().materials.get(hit.material).surface,
+        );
+    }
 
-        let half = desc.chassis.half_extents_m;
-        let radius_m = crate::model::vec3(half).length();
-        let taken = |(place, radius): &(WorldPos, f32)| {
-            at.position.distance(*place) < f64::from(radius + radius_m)
+    let half = desc.chassis.half_extents_m;
+    let radius_m = crate::model::vec3(half).length();
+    let taken = |(place, radius): &(WorldPos, f32)| {
+        at.position.distance(*place) < f64::from(radius + radius_m)
+    };
+    if look.room.is_some_and(|new| new.iter().any(taken)) {
+        return Err("another vehicle is in the way");
+    }
+    hits.clear();
+    if look.room.is_some() {
+        // What has lost a wheel lies on the ground, which is not in its way.
+        let lifted = if damage.lost_wheels() > 0 {
+            up * LIES_M
+        } else {
+            Vec3::ZERO
         };
-        if self.new.iter().any(taken) {
-            return None;
-        }
         query.overlap(
             &collider.shape,
             at.position
-                .offset(at.rotation.rotate(collider.local.translation)),
+                .offset(at.rotation.rotate(collider.local.translation) + lifted),
             at.rotation * collider.local.rotation,
             &filter,
-            &mut self.hits,
+            hits,
         );
-        if !self.hits.is_empty() {
-            return None;
-        }
-
-        let (settle, off_m) = if desc.wheel_count() == 0 {
-            ([0.0; 3], [0.0; 3])
-        } else {
-            let (ride, _) = settled(desc, &ground[..desc.wheel_count()]);
-            let settle = [ride.height_m, ride.rear, ride.right];
-            (
-                settle,
-                [settle[0], settle[1] * half[2], settle[2] * half[0]],
-            )
-        };
-        let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
-        Some(Stand {
-            model: model.clone(),
-            chassis: ChassisKinematics {
-                position: at.position,
-                rotation: at.rotation,
-                linear: velocity.linear,
-                angular: velocity.angular,
-                body: None,
-            },
-            wheels,
-            settle,
-            off_m,
-            radius_m,
-            dt: physics.desc().tick_dt(),
-        })
     }
+    if !hits.is_empty() {
+        return Err("something is in the way");
+    }
+
+    // What has lost a wheel falls to where it lies.
+    let (settle, off_m) = if desc.wheel_count() == 0 || damage.lost_wheels() > 0 {
+        ([0.0; 3], [0.0; 3])
+    } else {
+        let (ride, _) = settled(desc, damage, &ground[..desc.wheel_count()]);
+        let settle = [ride.height_m, ride.rear, ride.right];
+        (
+            settle,
+            [settle[0], settle[1] * half[2], settle[2] * half[0]],
+        )
+    };
+    let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
+    Ok(Stand {
+        model: model.clone(),
+        chassis: ChassisKinematics {
+            position: at.position,
+            rotation: at.rotation,
+            linear: velocity.linear,
+            angular: velocity.angular,
+            body: None,
+        },
+        wheels,
+        settle,
+        off_m,
+        radius_m,
+        dt: physics.desc().tick_dt(),
+    })
 }
 
-/// See [`LodSystem::stand`].
-struct Stand {
-    model: VehicleModel,
-    chassis: ChassisKinematics,
+/// See [`stand`].
+pub(crate) struct Stand {
+    pub model: VehicleModel,
+    pub chassis: ChassisKinematics,
     /// How far each wheel's spring is compressed there, and what it stands on.
-    wheels: [(f32, SurfaceType); MAX_WHEELS],
+    pub wheels: [(f32, SurfaceType); MAX_WHEELS],
     /// How far the chassis is off its place on its springs: [`Follow::settle`], and in metres at
     /// its ends.
-    settle: [f32; 3],
+    pub settle: [f32; 3],
     off_m: [f32; 3],
     radius_m: f32,
-    dt: f32,
+    pub dt: f32,
 }
 
 fn settle(world: &mut World, entity: Entity, settle: Option<[f32; 3]>) {
@@ -482,8 +553,15 @@ fn count_still(world: &World, entity: Entity, fidelity: Fidelity, lod: &mut Vehi
     };
 }
 
-/// Whether a vehicle may give its body up: upright and on all its wheels, near its path and along
-/// it, or, without a path, standing still.
+fn crippled(world: &World, entity: Entity, vehicle: &Vehicle) -> bool {
+    world
+        .resource::<VehicleModels>()
+        .and_then(|models| models.get(vehicle.model))
+        .is_some_and(|model| DamageEffects::in_world(world, entity, model).is_crippled())
+}
+
+/// Whether a vehicle may give its body up: upright and on all the wheels it has, near its path,
+/// along it and fit to follow it, or, without a path, standing still.
 fn may_leave(world: &World, entity: Entity, vehicle: &Vehicle, lod: &VehicleLod) -> bool {
     let check = || {
         let at = world.get::<WorldTransform>(entity)?;
@@ -493,12 +571,16 @@ fn may_leave(world: &World, entity: Entity, vehicle: &Vehicle, lod: &VehicleLod)
             return None;
         }
         let wheels = world.get::<Wheels>(entity)?;
-        if at.rotation.rotate(Vec3::Y).y < UPRIGHT || wheels.grounded() < model.desc().wheel_count()
+        let lost = DamageEffects::in_world(world, entity, model).lost_wheels();
+        if at.rotation.rotate(Vec3::Y).y < UPRIGHT
+            || wheels.grounded() + lost < model.desc().wheel_count()
         {
             return None;
         }
         Some(match world.get::<KinematicPath>(entity) {
-            Some(path) => place_on(&model.stance(), path, at).is_some(),
+            Some(path) => {
+                !crippled(world, entity, vehicle) && place_on(&model.stance(), path, at).is_some()
+            }
             None => {
                 let dt = world.resource::<PhysicsWorld>()?.desc().tick_dt();
                 f32::from(lod.still) * dt >= STILL_S

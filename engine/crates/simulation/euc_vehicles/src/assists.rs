@@ -20,7 +20,7 @@ use euc_math::{det, Vec3};
 
 use crate::desc::{sample_curve, AssistDesc, AxleDesc, TyreParams, MAX_WHEELS};
 use crate::tyre_models::{brush_share, FULL_SLIDE};
-use crate::{AssistMask, VehicleDesc, VehicleInput};
+use crate::{AssistMask, DamageEffects, VehicleDesc, VehicleInput};
 
 /// Slower than this along the vehicle or a wheel, a slip is measured as if at this speed: a
 /// wheel may then lock as the vehicle comes to rest, and no assist reads the direction of a
@@ -65,6 +65,9 @@ pub(crate) struct Stability {
     pub expected_rad_s: f32,
     /// The grip of the ground under each axle, as far as is known.
     grips: [f32; MAX_WHEELS],
+    /// How much of the lock damaged steering has left, and how far to the right it points.
+    lock: f32,
+    misaligned_rad: f32,
 }
 
 impl Stability {
@@ -79,6 +82,7 @@ impl Stability {
         (linear, angular): (Vec3, Vec3),
         expected_rad_s: f32,
         grips: [f32; MAX_WHEELS],
+        damage: &DamageEffects,
         dt: f32,
     ) -> Self {
         let mut out = Self {
@@ -88,6 +92,8 @@ impl Stability {
             throttle: 1.0,
             expected_rad_s: angular.y,
             grips,
+            lock: damage.steering(),
+            misaligned_rad: damage.misaligned_rad(),
             ..Self::default()
         };
         if !(on.esc || on.countersteer) || out.ahead_mps <= LEAST_ASSISTED_MPS {
@@ -129,11 +135,25 @@ impl Stability {
         grips.fold(f32::INFINITY, |least, grip| least.min(*grip))
     }
 
+    /// How far to the right an axle's wheels point with the steering straight. One that steers
+    /// against the input is off to the other side: the vehicle turns to the side that was struck.
+    fn off(&self, axle: &AxleDesc) -> f32 {
+        if axle.max_steer_rad == 0.0 {
+            0.0
+        } else {
+            self.misaligned_rad
+                .copysign(self.misaligned_rad * axle.max_steer_rad)
+        }
+    }
+
     /// The angle the driver steers an axle's wheels by, to the right, as far as the steering
     /// assist lets him.
     fn asked(&self, desc: &VehicleDesc, index: usize, on: AssistMask, steer: f32) -> f32 {
         let axle = &desc.axles[index];
-        let mut angle = steer * axle.max_steer_rad;
+        let mut angle = steer * axle.max_steer_rad * self.lock;
+        if self.misaligned_rad != 0.0 {
+            angle += self.off(axle);
+        }
         if on.steering && axle.max_steer_rad != 0.0 && self.ahead_mps > LEAST_ASSISTED_MPS {
             let way = self.way(desc, axle.position[2]);
             let most = most_slip_angle(&axle.wheel.tyre, self.grips[index]);
@@ -157,8 +177,8 @@ impl Stability {
                 angle.min(way.max(angle + self.slide_rad))
             };
         }
-        let lock = axle.max_steer_rad.abs();
-        angle.clamp(-lock, lock)
+        let (off, lock) = (self.off(axle), axle.max_steer_rad.abs() * self.lock);
+        angle.clamp(off - lock, off + lock)
     }
 
     /// True for a wheel the stability assist brakes: ahead of the centre of mass, on the outside of

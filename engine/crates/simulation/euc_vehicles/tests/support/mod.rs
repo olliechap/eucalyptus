@@ -10,9 +10,10 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    spawn_vehicle, step_vehicle, ChassisForces, ChassisKinematics, Fidelity, SurfaceGripTable,
-    TyreModelKind, Vehicle, VehicleDesc, VehicleInput, VehicleModel, VehicleModels,
-    VehicleNetState, VehicleSettings, VehicleSpawn, VehicleStepContext, VehiclesPlugin, Wheels,
+    damage_vehicle, spawn_vehicle, step_vehicle, ChassisForces, ChassisKinematics, DamageEffects,
+    Fidelity, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDamage, VehicleDesc, VehicleInput,
+    VehicleModel, VehicleModels, VehicleNetState, VehicleSettings, VehicleSpawn,
+    VehicleStepContext, VehiclesPlugin, Wheels,
 };
 
 pub const DT: f32 = 1.0 / 60.0;
@@ -259,6 +260,29 @@ impl Drive {
         models.insert(MODEL, self.model.clone());
     }
 
+    pub fn damage(&self) -> VehicleDamage {
+        *self.world.get::<VehicleDamage>(self.vehicle).unwrap()
+    }
+
+    pub fn set_damage(&mut self, damage: VehicleDamage) {
+        *self.world.get_mut::<VehicleDamage>(self.vehicle).unwrap() = damage;
+    }
+
+    /// What its damage does to its step.
+    pub fn effects(&self) -> DamageEffects {
+        let damage = self.world.get::<VehicleDamage>(self.vehicle);
+        damage.map_or_else(DamageEffects::default, |damage| {
+            DamageEffects::of(self.model.desc(), damage)
+        })
+    }
+
+    /// Takes a share of a component's health.
+    pub fn hurt(&mut self, name: &str, share: f32) {
+        let id = self.model.damage_component(name).unwrap();
+        let most = self.model.desc().damage.components[usize::from(id.0)].max_health;
+        damage_vehicle(&mut self.world, self.vehicle, id, share * most, None).unwrap();
+    }
+
     /// How far two vehicles are apart, in metres and in degrees.
     pub fn apart(&self, other: &Self) -> (f32, f32) {
         let (a, b) = (self.chassis(), other.chassis());
@@ -291,6 +315,7 @@ impl Drive {
             wetness: settings.wetness,
             substeps: settings.substeps,
             assists: settings.assists,
+            damage: self.effects(),
             dt: desc.tick_dt(),
             tick_dt: desc.tick_dt(),
         };

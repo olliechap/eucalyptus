@@ -8,7 +8,7 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    examples, spawn_vehicle, step_vehicle, AssistMask, ChassisKinematics, Fidelity,
+    examples, spawn_vehicle, step_vehicle, AssistMask, ChassisKinematics, DamageEffects, Fidelity,
     SurfaceGripTable, TyreContext, TyreForces, TyreModelKind, TyreParams, VehicleInput,
     VehicleModel, VehicleModels, VehicleSettings, VehicleSpawn, VehicleStepContext, VehiclesPlugin,
     WheelState, Wheels,
@@ -64,6 +64,7 @@ fn carried(
         wetness: 0.0,
         substeps: 4,
         assists: AssistMask::NONE,
+        damage: DamageEffects::default(),
         dt: DT,
         tick_dt: DT,
     };

@@ -11,6 +11,7 @@ use euc_physics::{
 use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
+use crate::damage::DamageSystem;
 use crate::follow::{Follow, FollowSystem};
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
@@ -19,8 +20,9 @@ use crate::wheels::{
     step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels, LARGEST_DRIFT_MPS,
 };
 use crate::{
-    AssistMask, Fidelity, GearRequest, KinematicPath, SurfaceGripTable, TyreModelKind, Vehicle,
-    VehicleError, VehicleInput, VehicleModel, VehicleModels, MAX_WHEELS,
+    AssistMask, DamageEffects, Fidelity, GearRequest, KinematicPath, SurfaceGripTable,
+    TyreModelKind, Vehicle, VehicleDamage, VehicleError, VehicleInput, VehicleModel, VehicleModels,
+    MAX_WHEELS,
 };
 
 /// Gives each vehicle the body its model and fidelity call for, before
@@ -42,6 +44,8 @@ pub const LOD: &str = "vehicles.lod";
 /// Moves Kinematic vehicles along their paths, after [`CHASSIS`] and before
 /// `physics.pose_colliders`.
 pub const FOLLOW: &str = "vehicles.follow";
+/// Damages what was struck and what burns, after [`TELEMETRY`]. The next tick's step feels it.
+pub const DAMAGE: &str = "vehicles.damage";
 
 /// The sets vehicles' systems are in, for ordering against all of them. Whatever writes a
 /// [`VehicleInput`], a [`Vehicle`] or spawns one this tick runs before [`VehicleSet::PREPARE`].
@@ -57,7 +61,7 @@ impl VehicleSet {
 }
 
 /// The settings this crate reads.
-pub const SETTING_KEYS: [&str; 12] = [
+pub const SETTING_KEYS: [&str; 13] = [
     "vehicles.full_lod_distance_m",
     "vehicles.reduced_lod_distance_m",
     "vehicles.max_full",
@@ -70,6 +74,7 @@ pub const SETTING_KEYS: [&str; 12] = [
     "vehicles.assists_default.esc",
     "vehicles.assists_default.steering",
     "vehicles.assists_default.countersteer",
+    "vehicles.impact_damage_scale",
 ];
 
 /// How a world's vehicles are simulated, beside what each model says.
@@ -97,6 +102,12 @@ pub struct VehicleSettings {
     /// `vehicles.max_lod_changes_per_tick` (live): the most bodies made or removed for distance in
     /// a tick.
     pub max_lod_changes_per_tick: u32,
+    /// `vehicles.impact_damage_scale` (live): how much of its damage an impact does. 0 for a game
+    /// whose vehicles are damaged only by what it says ([`crate::damage_vehicle`]).
+    pub impact_damage_scale: f32,
+    /// Whether vehicles are damaged in this world. Not a setting: a client whose server decides
+    /// switches it off, and writes the [`VehicleDamage`] it is sent.
+    pub takes_damage: bool,
 }
 
 impl Default for VehicleSettings {
@@ -111,6 +122,8 @@ impl Default for VehicleSettings {
             max_full: 64,
             max_reduced: 300,
             max_lod_changes_per_tick: 4,
+            impact_damage_scale: 1.0,
+            takes_damage: true,
         }
     }
 }
@@ -127,6 +140,14 @@ impl VehicleSettings {
         }
         if let Some(SettingValue::Int(substeps)) = values.get("vehicles.substeps") {
             self.substeps = (*substeps).clamp(1, 16) as u32;
+        }
+        if let Some(SettingValue::Float(scale)) = values.get("vehicles.impact_damage_scale") {
+            let scale = *scale as f32;
+            self.impact_damage_scale = if scale.is_finite() {
+                scale.max(0.0)
+            } else {
+                1.0
+            };
         }
         let whole = |key: &str| match values.get(key) {
             Some(SettingValue::Int(value)) => u32::try_from(*value).ok(),
@@ -212,6 +233,7 @@ impl VehiclesPlugin {
         world.register_reflected::<VehicleLod>("euc_vehicles::VehicleLod");
         world.register_reflected::<KinematicPath>("euc_vehicles::KinematicPath");
         world.register_reflected::<Follow>("euc_vehicles::Follow");
+        world.register_reflected::<VehicleDamage>("euc_vehicles::VehicleDamage");
         // Read out of the rest, so it adds nothing to a state's hash.
         world.register_reflected_cosmetic::<VehicleTelemetry>("euc_vehicles::VehicleTelemetry");
 
@@ -273,6 +295,17 @@ impl VehiclesPlugin {
             move |world| telemetry.run(world),
         );
         world.add_to_set(ScheduleLabel::Tick, TELEMETRY, VehicleSet::REPORT);
+        let mut damage = DamageSystem::default();
+        world.add_system_after(
+            TELEMETRY,
+            SystemDesc {
+                name: DAMAGE,
+                reads: &[],
+                writes: access,
+            },
+            move |world| damage.run(world),
+        );
+        world.add_to_set(ScheduleLabel::Tick, DAMAGE, VehicleSet::REPORT);
         Ok(())
     }
 }
@@ -332,6 +365,18 @@ impl Pairing {
     /// Whether half of a step's impulse has yet to be given.
     pub fn waits(&self) -> bool {
         self.waiting.is_some()
+    }
+
+    /// Has it step every tick until it has rolled along for a while. A half that waits is still
+    /// given: it is of a step that was taken.
+    pub fn unsettle(&mut self) {
+        self.calm = 0;
+    }
+
+    /// The same, and nothing waits: the vehicle was put somewhere.
+    pub fn forget(&mut self) {
+        self.calm = 0;
+        self.waiting = None;
     }
 }
 
@@ -422,6 +467,8 @@ enum Change {
     Shape,
     Wheels,
     Telemetry,
+    /// Has none yet, or one for other parts: its model was reloaded.
+    Damage,
     NoBody,
     /// Joins the vehicles that step every other tick, or leaves them.
     Pair,
@@ -453,6 +500,15 @@ impl ChassisSystem {
             for (entity, vehicle) in vehicles.iter(world) {
                 if world.get::<VehicleTelemetry>(entity).is_none() {
                     self.changes.push((entity, Change::Telemetry));
+                }
+                if let Some(model) = models.get(vehicle.model) {
+                    let had = world
+                        .get::<VehicleDamage>(entity)
+                        .map(VehicleDamage::layout);
+                    let named = !model.desc().damage.components.is_empty();
+                    if had != named.then(|| model.damage_layout()) {
+                        self.changes.push((entity, Change::Damage));
+                    }
                 }
                 let rigid = world.get::<RigidBody>(entity);
                 let collider = world.get::<Collider>(entity);
@@ -550,6 +606,11 @@ impl ChassisSystem {
                 .and_then(|v| world.resource::<VehicleModels>()?.get(v.model).cloned());
             let Some(model) = model else { continue };
             let _ = match change {
+                Change::Damage if model.desc().damage.components.is_empty() => {
+                    let _ = world.remove::<VehicleDamage>(entity);
+                    Ok(())
+                }
+                Change::Damage => world.insert(entity, VehicleDamage::whole(&model)),
                 Change::Body => {
                     // An impulse on the body it had is not the new one's.
                     if let Some(pairing) = world.get_mut::<Pairing>(entity) {
@@ -593,6 +654,7 @@ struct Work {
     body: BodyHandle,
     model: VehicleModel,
     fidelity: Fidelity,
+    damage: DamageEffects,
     layer: CollisionLayer,
     input: VehicleInput,
     chassis: ChassisKinematics,
@@ -756,6 +818,7 @@ impl SimulateSystem {
                     body,
                     model: model.clone(),
                     fidelity: vehicle.fidelity,
+                    damage: DamageEffects::in_world(world, entity, model),
                     layer: world.get::<Collider>(entity)?.layer,
                     input: world
                         .get::<VehicleInput>(entity)
@@ -798,6 +861,7 @@ impl SimulateSystem {
                     wetness: settings.wetness,
                     substeps: settings.substeps,
                     assists: settings.assists,
+                    damage: work.damage,
                     dt: if work.paired { 2.0 * tick_dt } else { tick_dt },
                     tick_dt,
                 };

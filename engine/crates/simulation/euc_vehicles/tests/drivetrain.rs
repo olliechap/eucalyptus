@@ -10,8 +10,8 @@ use euc_physics::{
 };
 use euc_vehicles::{
     examples, sample_curve, spawn_vehicle, step_vehicle, AeroDesc, AssistDesc, AssistMask,
-    ChassisKinematics, DiffDesc, DiffKind, DiffLocation, Drivetrain, Fidelity, GearRequest,
-    SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput, VehicleModel,
+    ChassisKinematics, DamageEffects, DiffDesc, DiffKind, DiffLocation, Drivetrain, Fidelity,
+    GearRequest, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput, VehicleModel,
     VehicleModels, VehicleSettings, VehicleSpawn, VehicleStepContext, VehiclesPlugin, Wheels,
 };
 
@@ -292,6 +292,7 @@ impl Rig {
             wetness: 0.0,
             substeps: self.substeps,
             assists: AssistMask::NONE,
+            damage: DamageEffects::default(),
             dt: DT,
             tick_dt: DT,
         };

@@ -34,7 +34,9 @@ use crate::net::turned_by;
 use crate::ride;
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
-use crate::{AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS};
+use crate::{
+    AssistMask, DamageEffects, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS,
+};
 
 /// A hit whose surface is steeper than this against the suspension (its cosine) is a wall the
 /// wheel's side brushes, not ground under it.
@@ -146,6 +148,7 @@ impl Wheels {
     pub(crate) fn rolling(
         model: &VehicleModel,
         chassis: &ChassisKinematics,
+        damage: &DamageEffects,
         stands: &[(f32, SurfaceType)],
         dt: f32,
     ) -> Self {
@@ -175,9 +178,10 @@ impl Wheels {
             let compression_m = compression_m.max(0.0);
             let grounded = compression_m > 0.0;
             let hub = wheel.suspension.rest_length_m - compression_m;
-            let point = turn.rotate(mount - Vec3::Y * (hub + wheel.radius_m));
+            let radius = damage.radius_m(index, wheel);
+            let point = turn.rotate(mount - Vec3::Y * (hub + radius));
             let along = (chassis.linear + chassis.angular.cross(point - com)).dot(ahead);
-            spin[index] = along / wheel.radius_m;
+            spin[index] = along / radius;
             out.states[index] = WheelState {
                 spin_rad_s: spin[index],
                 compression_m,
@@ -189,7 +193,12 @@ impl Wheels {
                 ..WheelState::default()
             };
         }
-        out.drivetrain = cruising(model.driveline(), desc.gearbox.as_ref(), &spin);
+        out.drivetrain = cruising(
+            model.driveline(),
+            desc.gearbox.as_ref(),
+            &spin,
+            damage.engine_is_dead(),
+        );
         out
     }
 }
@@ -225,6 +234,8 @@ pub struct VehicleStepContext<'a> {
     pub substeps: u32,
     /// `vehicles.assists_default.*`: what a vehicle may use where its input does not say.
     pub assists: AssistMask,
+    /// What the vehicle's damage does: the default for a whole one.
+    pub damage: DamageEffects,
     /// How long this step is: a tick, or the two that a Reduced vehicle's step covers.
     pub dt: f32,
     /// How long a tick of physics is, over which the snapshot says how far a body moves.
@@ -272,6 +283,8 @@ struct Contact {
 /// One wheel's place on the chassis this tick, in world axes from the chassis' origin.
 struct Wheel<'a> {
     axle: &'a AxleDesc,
+    /// What it rolls on: the tyre, or the rim of one that burst.
+    radius_m: f32,
     /// Where the suspension meets the chassis.
     mount: Vec3,
     up: Vec3,
@@ -301,7 +314,7 @@ fn contact(
     wheel: &Wheel<'_>,
 ) -> Option<Contact> {
     let suspension = &wheel.axle.wheel.suspension;
-    let (rest, radius) = (suspension.rest_length_m, wheel.axle.wheel.radius_m);
+    let (rest, radius) = (suspension.rest_length_m, wheel.radius_m);
     let down = -wheel.up;
     let mount = chassis.position.offset(wheel.mount);
     let filter = match chassis.body {
@@ -471,7 +484,8 @@ impl<'a> Patch<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(
         model: &'a dyn TyreModel,
-        axle: &'a AxleDesc,
+        params: &'a TyreParams,
+        radius_m: f32,
         load_n: f32,
         grip: f32,
         speed_mps: [f32; 2],
@@ -480,7 +494,6 @@ impl<'a> Patch<'a> {
         corner_kg: [f32; 2],
         (dt, tick_dt): (f32, f32),
     ) -> Self {
-        let params = &axle.wheel.tyre;
         let by_load = load_n / params.nominal_load_n;
         let stiffness = [
             params.longitudinal_stiffness * by_load,
@@ -491,7 +504,7 @@ impl<'a> Patch<'a> {
             params,
             load_n,
             grip,
-            radius_m: axle.wheel.radius_m,
+            radius_m,
             along_mps: speed_mps[0],
             across_mps: speed_mps[1],
             went_mps,
@@ -666,7 +679,7 @@ pub fn step_vehicle(
     let new = wheels.last.is_none() || usize::from(wheels.count) != count;
     let before = if new {
         Wheels {
-            drivetrain: at_rest(model.driveline()),
+            drivetrain: at_rest(model.driveline(), ctx.damage.engine_is_dead()),
             ..Wheels::default()
         }
     } else {
@@ -725,13 +738,16 @@ pub fn step_vehicle(
     let mut grips = [1.0f32; MAX_WHEELS];
     let mut from = 0;
     for (grip, axle) in grips.iter_mut().zip(&desc.axles) {
-        let wheels = &before.states[from..from + axle.wheel_count()];
-        from += axle.wheel_count();
         let (mut sum, mut on) = (0.0, 0.0);
-        for wheel in wheels.iter().filter(|wheel| wheel.grounded) {
-            sum += ctx.surfaces.get(wheel.surface).grip_at(ctx.wetness);
-            on += 1.0;
+        for index in from..from + axle.wheel_count() {
+            let wheel = &before.states[index];
+            if wheel.grounded && !ctx.damage.is_lost(index) {
+                let ground = ctx.surfaces.get(wheel.surface);
+                sum += ground.grip_at(ctx.wetness) * ctx.damage.tyre_grip(index);
+                on += 1.0;
+            }
         }
+        from += axle.wheel_count();
         if on > 0.0 {
             *grip = sum / on;
         }
@@ -745,6 +761,7 @@ pub fn step_vehicle(
         (still.rotate(chassis.linear), still.rotate(chassis.angular)),
         before.expected_rad_s,
         grips,
+        &ctx.damage,
         ctx.dt,
     );
     input.throttle *= stability.throttle;
@@ -771,8 +788,12 @@ pub fn step_vehicle(
                 (_, 0) => -axle.half_track_m,
                 _ => axle.half_track_m,
             };
+            if ctx.damage.is_lost(first + side) {
+                continue;
+            }
             let wheel = Wheel {
                 axle,
+                radius_m: ctx.damage.radius_m(first + side, &axle.wheel),
                 mount: turn.rotate(Vec3::new(
                     axle.position[0] + sideways,
                     axle.position[1],
@@ -802,7 +823,8 @@ pub fn step_vehicle(
         let squeeze =
             |c: &Option<(Contact, Vec3, f32)>| c.as_ref().map_or(0.0, |c| c.0.compression_m);
         let lean = squeeze(&contacts[0]) - squeeze(&contacts[1]);
-        let bar = if count == 2 {
+        let lost = (first..first + count).any(|wheel| ctx.damage.is_lost(wheel));
+        let bar = if count == 2 && !lost {
             axle.anti_roll_n_per_m
                 .min(0.5 * share_kg / (ctx.dt * ctx.dt))
                 * lean
@@ -812,6 +834,7 @@ pub fn step_vehicle(
         let locked = axle.handbrake && input.handbrake;
         for (side, slot) in contacts.into_iter().enumerate().take(count) {
             let index = first + side;
+            let radius = ctx.damage.radius_m(index, &axle.wheel);
             let corner = &mut corners[index];
             corner.inertia = axle.wheel.inertia;
             let sideways = side as f32 - 0.5;
@@ -822,10 +845,10 @@ pub fn step_vehicle(
                 }
                 false => input.brake,
             };
-            corner.hold_nm = brake * axle.brake_torque_nm;
+            corner.hold_nm = brake * axle.brake_torque_nm * ctx.damage.brake(index);
             corner.abs = on.abs && brake > 0.0 && !locked;
             spin[index] = if new {
-                -chassis.linear.dot(turn.rotate(Vec3::Z)) / axle.wheel.radius_m
+                -chassis.linear.dot(turn.rotate(Vec3::Z)) / radius
             } else {
                 before.states[index].spin_rad_s
             };
@@ -854,18 +877,22 @@ pub fn step_vehicle(
                 (Fidelity::Reduced, TyreModelKind::MagicFormula) => model.tyre_table(axle_index),
                 _ => ctx.tyres.model(),
             };
-            let radius = axle.wheel.radius_m;
-            corner.hold_nm +=
-                axle.wheel.tyre.rolling_resistance * grip.rolling_resistance * load * radius;
+            let resistance = if ctx.damage.is_burst(index) {
+                axle.wheel.rim_rolling_resistance
+            } else {
+                axle.wheel.tyre.rolling_resistance
+            };
+            corner.hold_nm += resistance * grip.rolling_resistance * load * radius;
             corner.bend = before.states[index].deflection_m;
             if new {
                 spin[index] = speed.dot(ahead) / radius;
             }
             let patch = Patch::new(
                 tyre,
-                axle,
+                &axle.wheel.tyre,
+                radius,
                 load,
-                grip.grip_at(ctx.wetness),
+                grip.grip_at(ctx.wetness) * ctx.damage.tyre_grip(index),
                 [speed.dot(ahead), speed.dot(right)],
                 [went.dot(ahead), went.dot(right)],
                 before.states[index].grounded,
@@ -981,7 +1008,14 @@ fn turn_wheels(
     };
     let (share, h) = (1.0 / substeps as f32, ctx.dt / substeps as f32);
     let count = corners.len();
-    let mut drive = DriveStep::new(model.driveline(), model.desc(), input, drivetrain, spin);
+    let mut drive = DriveStep::new(
+        model.driveline(),
+        model.desc(),
+        input,
+        ctx.damage.engine(),
+        drivetrain,
+        spin,
+    );
     let target = model.desc().assists.target_slip_ratio;
     let slip =
         |patch: &Patch<'_>| assists::slip_speed(target, patch.params, patch.grip, patch.went_mps);
