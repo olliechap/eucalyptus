@@ -19,6 +19,7 @@ mod split;
 
 pub use euc_world::STATIC_COLLIDERS_KIND;
 pub use kind::{register_static_colliders, StaticCollidersKind, StreamedColliders};
+pub use split::MAX_REGION_M;
 
 use euc_physics::{PhysicsError, PhysicsWorldDesc, RegionGrid};
 use euc_world::GridDesc;
@@ -33,13 +34,18 @@ pub enum WorldPhysicsError {
         region_size_m: f64,
         leaf_size_m: f64,
     },
+    #[error(
+        "a physics region of {0} m is too wide for streamed colliders; the most is {MAX_REGION_M} m"
+    )]
+    RegionTooWide(f64),
     #[error(transparent)]
     Physics(#[from] PhysicsError),
 }
 
 /// The physics region grid for a world laid out as `grid`: regions `region_size_m` wide,
 /// counted from the world's low corner, so every leaf cell lies in exactly one region. A size
-/// that is not a whole number of leaf cells is refused, as is one [`RegionGrid::new`] refuses.
+/// that is not a whole number of leaf cells is refused, as is one over
+/// [`MAX_REGION_M`], which is less than a world with nothing streamed may use.
 ///
 /// A cell of a higher level can be larger than a region. Its colliders then go to the region
 /// each one's middle is in.
@@ -51,6 +57,9 @@ pub fn grid_for(grid: &GridDesc, region_size_m: f64) -> Result<RegionGrid, World
             region_size_m,
             leaf_size_m: grid.leaf_size_m,
         });
+    }
+    if region_size_m > MAX_REGION_M {
+        return Err(WorldPhysicsError::RegionTooWide(region_size_m));
     }
     let mut anchor = grid.world_bounds().min;
     // A region's frame is at its anchor's height: the ground's, not the bottom of the world.

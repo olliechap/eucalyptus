@@ -4,8 +4,8 @@
 //! the world manifest. Clients and servers load them through `euc_world_physics`.
 //!
 //! Each collider goes in the cell its object is assigned to and must lie in the cell's loose
-//! bounds: physics puts a cell's colliders in one region, whose margin past its edge is what the
-//! loose bounds of a leaf cell need. The bytes depend on the colliders and never on the order
+//! bounds. Those of a leaf cell reach no further past a physics region's edge than physics lets a
+//! region's colliders hang over it, at up to 128 m a leaf. The bytes depend on the colliders and never on the order
 //! they arrive in: a payload lists them by guid and holds each cooked shape once.
 
 use std::collections::{BTreeMap, BTreeSet};

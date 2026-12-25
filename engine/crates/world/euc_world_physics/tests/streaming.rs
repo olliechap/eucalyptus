@@ -26,6 +26,8 @@ use euc_world_physics::{
 
 const NIGHT: DataLayerId = DataLayerId(1);
 const MISSION: DataLayerId = DataLayerId(2);
+/// The widest region of whole 128 m cells.
+const WIDEST: f64 = 128.0 * 22.0;
 const WORLD: AssetId = AssetId(0xE0);
 
 /// 128 m leaves, 524 km across, so 150 km out is inside.
@@ -73,8 +75,20 @@ struct Rig {
 impl Rig {
     /// A world whose cells hold `objects`, and one entity in each of `entities`.
     fn new(objects: &[StaticColliderObject<'_>], entities: &[CellId], workers: usize) -> Rig {
+        Rig::with_regions(objects, entities, workers, 2_048.0)
+    }
+
+    fn with_regions(
+        objects: &[StaticColliderObject<'_>],
+        entities: &[CellId],
+        workers: usize,
+        region_size_m: f64,
+    ) -> Rig {
         let mut world = World::new(WorldDesc::default());
-        let mut desc = PhysicsWorldDesc::default();
+        let mut desc = PhysicsWorldDesc {
+            region_size_m,
+            ..PhysicsWorldDesc::default()
+        };
         align_regions(&mut desc, &grid()).unwrap();
         world.insert_resource(PhysicsWorld::new(desc).unwrap());
         world.insert_resource(SimJobs::new(workers));
@@ -443,16 +457,103 @@ fn every_leaf_cell_lies_in_one_region() {
     for i in (0..=last).step_by(7).chain([last]) {
         assert!(inside(CellId::new(0, i, last - i, 0).unwrap()), "{i}");
     }
-    // Not a whole number of cells, less than one, not a number, and more than physics takes.
+    // Not a whole number of cells, less than one, and not a number.
     for size in [2_000.0, 64.0, 0.0, f64::NAN] {
         assert!(matches!(
             grid_for(&grid(), size),
             Err(WorldPhysicsError::RegionNotWholeCells { .. })
         ));
     }
-    assert!(matches!(
-        grid_for(&grid(), 8_192.0),
-        Err(WorldPhysicsError::Physics(_))
-    ));
-    assert_eq!(grid_for(&grid(), 128.0 * 63.0).unwrap().size_m, 8_064.0);
+    assert_eq!(
+        grid_for(&grid(), 8_064.0),
+        Err(WorldPhysicsError::RegionTooWide(8_064.0))
+    );
+    assert_eq!(grid_for(&grid(), WIDEST).unwrap().size_m, WIDEST);
+}
+
+#[test]
+fn every_corner_of_the_widest_region_has_its_floor() {
+    // The four leaf cells around a corner where four regions meet, each with a collider close
+    // enough to the corner to be copied into the other three.
+    let regions = grid_for(&grid(), WIDEST).unwrap();
+    let (_, corner) = regions.bounds(regions.region_of(centre(cell(0, 0))));
+    let (x, z) = (corner.0.x, corner.0.z);
+    let mut objects = Vec::new();
+    for (i, (dx, dz)) in [(-5.0, -5.0), (-5.0, 5.0), (5.0, -5.0), (5.0, 5.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = wp(x + dx, 1.0, z + dz);
+        let c = CellId::from_world(at, 0, &grid());
+        let mut object = cube(i as u64 + 1, c, 0.0, None);
+        object.position = at;
+        objects.push(object);
+    }
+    let mut rig = Rig::with_regions(&objects, &[], 2, WIDEST);
+    for object in &objects {
+        rig.want(object.cell, true);
+        rig.until(object.cell, CellState::Active);
+        let ray = Ray::new(
+            object.position.offset(Vec3::new(0.0, 49.0, 0.0)),
+            Vec3::new(0.0, -1.0, 0.0),
+            100.0,
+        );
+        let hit = rig.physics().query().raycast(&ray, &QueryFilter::default());
+        assert_eq!(hit.map(|h| h.user_tag), Some(object.user_tag));
+    }
+    let streamed = rig.world.resource::<StreamedColliders>().unwrap();
+    assert_eq!((rig.batches(), streamed.refused()), (4, 0));
+}
+
+#[test]
+fn regions_too_wide_for_streamed_colliders_fail_the_cell() {
+    let c = cell(0, 0);
+    let mut rig = Rig::new(&[cube(1, c, 0.0, None)], &[], 0);
+    // A physics world whose regions did not come from `grid_for`.
+    let mut desc = PhysicsWorldDesc::default();
+    desc.region_size_m = 8_064.0;
+    desc.regions = Some(desc.grid_at(wp(0.0, 0.0, 0.0)).unwrap());
+    rig.world.insert_resource(PhysicsWorld::new(desc).unwrap());
+    rig.want(c, true);
+    rig.run(20);
+    let failure = rig.streamer.failure(c).expect("it failed");
+    assert!(failure.contains("8064 m are too wide"), "{failure}");
+}
+
+#[test]
+fn a_collider_over_a_regions_edge_is_met_from_both_sides() {
+    // The last cell of a region on x: its cube's middle is half a metre into the next one.
+    let regions = grid_for(&grid(), 2_048.0).unwrap();
+    let mut c = cell(0, 0);
+    let region = |c: CellId| regions.region_of(centre(c));
+    while region(CellId::new(0, c.x() + 1, c.y(), 0).unwrap()) == region(c) {
+        c = CellId::new(0, c.x() + 1, c.y(), 0).unwrap();
+    }
+    let mut rig = Rig::new(&[cube(1, c, 64.5, None)], &[], 2);
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(rig.batches(), 1);
+    assert_eq!((rig.tag(c, 63.7), rig.tag(c, 65.2)), (Some(1), Some(1)));
+    assert_eq!((rig.tag(c, 63.3), rig.tag(c, 65.7)), (None, None));
+}
+
+#[test]
+fn a_job_frees_what_a_cell_leaves_behind() {
+    let c = cell(0, 0);
+    let mut rig = Rig::new(&[cube(1, c, 0.0, None)], &[], 1);
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    let jobs = rig.world.resource::<SimJobs>().unwrap().0.clone();
+    let go = hold(&jobs);
+    let before = jobs.stats();
+    rig.want(c, false);
+    rig.until(c, CellState::Unloaded);
+    assert_eq!(rig.batches(), 0);
+    let after = jobs.stats();
+    assert_eq!(
+        (after.submitted - before.submitted, after.completed),
+        (1, before.completed),
+        "the cell is gone and the job that frees its batch has not run"
+    );
+    go.send(()).unwrap();
 }

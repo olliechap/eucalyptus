@@ -37,8 +37,8 @@
   PHYS-06d, PHYS-06e, done).
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
-- **Missing:** cell streaming of static colliders (PHYS-06c),
-  cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
+- Static colliders stream with world partition's cells (PHYS-06c, review).
+- **Missing:** cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 24 keys, 20 live.
 
@@ -1019,7 +1019,12 @@ cooked colliders. `euc_world`: `CellPayloadKind::staged_ready` and `STATIC_COLLI
 - **A batch is not in the cell's arena.** Its shapes are the backend's own reference-counted ones,
   which an arena cannot hold; the job's allocations carry `MemTag::Physics`.
 - **"Every cell lies in exactly one region" is true of leaf cells.** A higher level's cell can be
-  larger than a region, so its parts are split by region.
+  larger than a region, and a leaf cell's collider can hang over the edge. Parts go by the region
+  each one's middle is in, a batch per region, each measured from its region's origin.
+- **Regions at most 2,896 m wide** (`MAX_REGION_M`), where physics alone takes 8,064 m. A batch near
+  an edge is copied into the regions there, and physics takes it only within 4,096 m of each region's
+  origin. `grid_for` refuses a wider region, and a cell fails to load into one made otherwise,
+  rather than go live with no floor. PHYS-62 can lift it.
 - **Scale.** The batch format has none, so the cook bakes an object's scale into its shape.
 - **Interiors.** A collider in an interior goes in its host cell's payload, so it is there
   whenever the host is. The kind takes no interior payloads.
@@ -1031,15 +1036,30 @@ block's cells each add and take away exactly their batch; a ray hits a cell's co
 active and not before or after; the state hash comes back to the empty world's, and with two
 workers and with none the full world's is the same. With the pool's only worker held, 50 ticks pass
 with the cell waiting, no batch and no entity; one given up then inserts nothing and loads as usual
-later. Layers, two layers with the same collider, a 4,096 m cell over four regions, a payload for
+later. Layers, two layers with the same collider, a 4,096 m cell over four regions, a collider over
+a region's edge, the corner where four of the widest regions meet, regions too wide, a payload for
 another cell and one that is not a batch, and `grid_for`'s refusals. `euc_world/tests/staging.rs`:
 a kind is asked once a tick, for a cell and for a later layer, with nothing spawned until it says
 yes, and its error fails the cell. `euc_world_cook`: the same bytes whatever the order and in a
 second cook, each shape once, scaled and mirrored shapes keep their volume and their outside out.
 
-**Still open.** The tick thread still copies the payload's bytes for the job. A browser build has
-no workers and prepares on its one thread. A collider over 128 m wide near a region's edge fails its
-cell at load; the cook cannot warn, since it does not know the region size.
+**Still open.** The tick thread copies the payload's bytes for the job, and an insert is not quite
+free of the batch's size: about 5, 30 and 200 µs for 500, 5,000 and 50,000 colliders (release, a
+cloud container, the review's measurement). A tick thread that waits on the pool can be given a
+prepare job to run meanwhile (about 3 ms for 5,000 colliders), until waits take jobs by priority
+(KERN-11d). A browser build has no workers and prepares on its one thread. A collider that reaches
+more than 64 m past its region's edge fails its cell at load (PHYS-61). Bodies are refused in the far
+corners of a region over about 5.7 km (PHYS-62).
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): batches measured from
+their region's origin, and regions too wide for them refused, where a cell in the corner of a very wide
+one went live with no floor (the width limit is the author's way of doing it, after the ruling); the batch freed
+on a job; the costs above as numbers; PHYS-61 and PHYS-62 filed. The differences from the plan are
+accepted.
+Architect's sign-off (delegated, Decision Maker, 2026-12-25): `engine/layers.ron` gains
+`euc_world_physics` at L3 and the one peer edge `("euc_world_physics", "euc_world")`. `euc_world` gains
+no dependency on physics, nor physics on it. `CellPayloadKind::staged_ready`, a provided method that
+answers ready by default, is approved too.
 
 ### PHYS-06d Queries and rewind across regions
 
@@ -4914,3 +4934,43 @@ p99 is accepted under the 3 times valve (R84(8)), with no cheaper way asked for.
 at every speed.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover).
+
+### PHYS-61 Static colliders wider than a region's margin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-06c | todo |
+
+**Scope.** Found by PHYS-06c's review. A static batch may reach 64 m past its region's core, so one
+collider over 128 m wide whose middle is near a region's edge fails its whole cell at load
+(`PreparedStaticBatch::prepare`). The world cook does not know the region size, so nothing says so
+before the game runs. Give the cook the region size and have it split a triangle mesh along the
+region's edges, or refuse a shape it cannot split with the object's guid, so that no cooked cell fails
+for this.
+
+**Tests.** A 300 m ground mesh across a region corner cooks, loads, and stops rays and bodies on
+both sides of each edge; a hull as wide is refused at cook with its guid; a world cooked for one region
+size and loaded with another says so.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_physics`; `cargo run -p xtask -- ci`.
+
+### PHYS-62 Bodies in the far corners of a large region
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-06a | todo |
+
+**Scope.** Found by PHYS-06c's review, by reading. `RegionGrid::new` takes a size whose half plus the
+margin is within `WorldPos::MAX_LOCAL_RANGE` (4,096 m) on each axis, up to 8,064 m, but
+`check_body` (through `local_from`) refuses a position further than that from the region's origin in a
+straight line, which is about 5.7 km across a square's corners. In a region larger than about 5.7 km a
+body in a corner is refused. Either measure the range by axis where a region's own frame is meant, or
+lower the largest size; the setting's `max` and its help follow.
+
+Static batches meet the same limit in the regions they are copied into, so `euc_world_physics` refuses
+regions over 2,896 m (`MAX_REGION_M`): lift that with it.
+
+**Tests.** A body made, moved and queried at each corner of the largest region the grid takes, and
+out to the margin; a static batch at such a corner, seen from all four regions.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.

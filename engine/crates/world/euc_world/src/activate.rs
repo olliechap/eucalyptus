@@ -118,7 +118,8 @@ pub trait CellPayloadKind: Send + Sync + 'static {
     /// tick from the tick the cell, or a data layer switched on later (`layer`), was staged,
     /// until it says yes: none of its entities is spawned before then, so nothing the cell
     /// holds moves before what it stands on is there. It must not block. An error fails the
-    /// cell, or the layer on it, as one from `on_loaded` does. The default is ready at once.
+    /// cell, or the layer on it, as one from `on_loaded` does. An
+    /// interior's payloads are not asked about. The default is ready at once.
     fn staged_ready(
         &mut self,
         _cell: CellId,

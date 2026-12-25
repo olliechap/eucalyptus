@@ -4,8 +4,10 @@
 //! query tree) costs in its colliders, so a background job on the world's
 //! [`SimJobs`](euc_physics::SimJobs) does it. The kind answers
 //! [`staged_ready`](CellPayloadKind::staged_ready) once the job has ended, and until then the
-//! cell spawns nothing. The tick thread copies the payload's bytes for the job, and later puts
-//! the prepared batch in the world, whose cost does not grow with the batch.
+//! cell spawns nothing. Another job frees the batch when the cell goes. The tick thread copies the
+//! payload's bytes for the job, and inserts the prepared batch: about 0.03 ms for 5,000 colliders.
+//! A tick thread that waits on the same pool for something else can still be given the job to run
+//! while it waits, until such a wait takes jobs by priority (KERN-11d).
 //!
 //! **Which tick a cell goes live on** depends on when the job ends, as it does on when the reads
 //! come back. A pool with no workers, or in one of the ordered modes
@@ -17,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::{Resource, World};
-use euc_kernel::{JobDesc, JobHandle, JobMode, TaskPriority};
+use euc_kernel::{JobDesc, JobHandle, JobMode, JobSystem, TaskPriority};
 use euc_math::{DVec3, WorldPos};
 use euc_memory::MemTag;
 use euc_physics::{PhysicsWorld, PreparedStaticBatch, RegionGrid, SimJobs, StaticBatchId};
@@ -33,6 +35,29 @@ const PREPARE_JOB: JobDesc = JobDesc {
     priority: TaskPriority::Background,
     tag: MemTag::Physics,
 };
+
+const FREE_JOB: JobDesc = JobDesc {
+    name: "euc.world_physics.free",
+    ..PREPARE_JOB
+};
+
+/// The world's pool, if it runs jobs nobody waits for.
+fn pool(world: &World) -> Option<&JobSystem> {
+    let jobs = &world.resource::<SimJobs>()?.0;
+    (jobs.worker_count() > 0 && jobs.mode() == JobMode::Normal).then_some(jobs)
+}
+
+/// Drops sets that have left the physics world. Freeing a batch costs in its colliders, so a job
+/// does it where one can.
+fn free(sets: Vec<ColliderSet>, world: &World) {
+    // Now, not when the job gets to them: theirs may be waiting in the same queue.
+    sets.iter().for_each(ColliderSet::cancel);
+    if !sets.is_empty()
+        && let Some(jobs) = pool(world)
+    {
+        let _ = jobs.spawn(FREE_JOB, move || drop(sets));
+    }
+}
 
 /// What the active cells have in the physics world. [`StaticCollidersKind`] makes it on the
 /// first activation.
@@ -66,7 +91,9 @@ impl StreamedColliders {
         self.cells.values().map(|c| c.bytes).sum()
     }
 
-    /// Batches the physics world refused. Each was logged with why. 0 in a healthy world.
+    /// Times the physics world refused a batch, each logged with why. A data layer whose
+    /// colliders are all in the world already, from another layer, is refused every time the
+    /// cell's layers change while both are on; anything else is a fault.
     pub fn refused(&self) -> u64 {
         self.refused
     }
@@ -94,6 +121,13 @@ struct ColliderSet {
 }
 
 impl ColliderSet {
+    /// Tells a job that has not started that nobody wants its result.
+    fn cancel(&self) {
+        if let Batches::Preparing(slot, _) = &self.batches {
+            slot.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Takes the job's result if it has ended. `Ok(false)` while it runs.
     fn poll(&mut self) -> Result<bool, String> {
         let Batches::Preparing(slot, job) = &self.batches else {
@@ -113,20 +147,14 @@ impl ColliderSet {
     }
 }
 
-impl Drop for ColliderSet {
-    fn drop(&mut self) {
-        if let Batches::Preparing(slot, _) = &self.batches {
-            slot.cancelled.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
 /// The `"static_colliders"` payload kind: a cell's cooked colliders (an `MPSB` static batch,
 /// `euc_physics_format`) are in the world's [`PhysicsWorld`] while the cell is active, and a
 /// data layer's while the layer is on. Servers load it.
 ///
 /// Every world the cell streams into has its [`PhysicsWorld`] resource before the cell loads:
-/// the batch is prepared for that world's regions ([`crate::grid_for`]) and origin.
+/// the batch is prepared for that world's regions ([`crate::grid_for`]) and origin. A full
+/// [`PhysicsWorld::restore`] to before a cell came or went leaves the two out of step; prediction's
+/// restores are of bodies, and touch no batch.
 pub struct StaticCollidersKind {
     grid: GridDesc,
     destructible: bool,
@@ -308,11 +336,7 @@ impl CellPayloadKind for StaticCollidersKind {
             origin: physics.origin(),
             destructible: self.destructible,
         };
-        // A pool that runs jobs nobody waits for, or else here and now.
-        let pool = world
-            .resource::<SimJobs>()
-            .filter(|jobs| jobs.0.worker_count() > 0 && jobs.0.mode() == JobMode::Normal);
-        let batches = match pool {
+        let batches = match pool(world) {
             None => {
                 let batches = prepare(bytes, &target).map_err(refuse)?;
                 Batches::Ready(batches.into_iter().map(|b| (b, None)).collect())
@@ -320,7 +344,7 @@ impl CellPayloadKind for StaticCollidersKind {
             Some(jobs) => {
                 let slot = Arc::new(Slot::default());
                 let (to, bytes) = (Arc::clone(&slot), bytes.to_vec());
-                let job = jobs.0.spawn(PREPARE_JOB, move || {
+                let job = jobs.spawn(PREPARE_JOB, move || {
                     if !to.cancelled.load(Ordering::Relaxed) {
                         let result = prepare(&bytes, &target);
                         *to.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
@@ -366,9 +390,9 @@ impl CellPayloadKind for StaticCollidersKind {
         self.apply(cell, world);
     }
 
-    fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
+    fn on_unloaded(&mut self, cell: CellId, world: &mut World) {
         // Out of the physics world already: `on_deactivate` came first for an active cell.
-        self.cells.remove(&cell);
+        free(self.cells.remove(&cell).unwrap_or_default(), world);
     }
 
     fn on_layer_activate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World) {
@@ -381,9 +405,13 @@ impl CellPayloadKind for StaticCollidersKind {
         self.apply(cell, world);
     }
 
-    fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, _world: &mut World) {
+    fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, world: &mut World) {
         if let Some(sets) = self.cells.get_mut(&cell) {
-            sets.retain(|set| set.layer != Some(layer));
+            free(
+                sets.extract_if(.., |set| set.layer == Some(layer))
+                    .collect(),
+                world,
+            );
         }
     }
 }
