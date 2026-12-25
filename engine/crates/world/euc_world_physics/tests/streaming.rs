@@ -632,6 +632,129 @@ fn ground_over_a_regions_corner_holds_everywhere() {
     }
 }
 
+/// Physics measures each part of a cut mesh from its own region, in `f32`. No ray falls between
+/// two of them, wherever the ground stands: at and beside the cuts, with a side of the mesh along
+/// one too.
+#[test]
+fn no_ray_falls_through_a_cut() {
+    let c = CellId::from_world(wp(150_000.0, 0.0, 150_000.0), 5, &grid());
+    let corner = centre(c).0;
+    let bytes = ground(150.0);
+    // Four squares that share their sides: along the cuts when it stands on the corner.
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    for z in 0..3u32 {
+        for x in 0..3u32 {
+            positions.push([x as f32 * 150.0 - 150.0, 0.0, z as f32 * 150.0 - 150.0]);
+            if x < 2 && z < 2 {
+                let i = z * 3 + x;
+                triangles.extend([[i, i + 3, i + 1], [i + 1, i + 3, i + 4]]);
+            }
+        }
+    }
+    let mesh = MeshInput {
+        positions: &positions,
+        triangles: &triangles,
+        materials: None,
+    };
+    let squares = cook_trimesh(&mesh, &CookBudgets::default()).unwrap().bytes;
+    for (n, (bytes, x, z, turn)) in [
+        (&bytes, 0.0, 0.0, 0.2_f32),
+        (&bytes, 0.123_456_7, -3.777_77, 0.2),
+        (&bytes, -7.3, 11.111_1, 0.0),
+        (&bytes, 21.987_654_3, 0.033_3, 1.1),
+        (&squares, 0.0, 0.0, 0.0),
+        (&squares, 0.000_1, -0.000_1, 0.0),
+        (&squares, 0.3, 0.7, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut object = cube(6, c, 0.0, None);
+        object.shape = ColliderShape::Cooked(bytes);
+        object.position = wp(corner.x + x, corner.y + 1.3, corner.z + z);
+        object.rotation = Quat {
+            x: 0.0,
+            y: turn.sin(),
+            z: 0.0,
+            w: turn.cos(),
+        };
+        let mut rig = Rig::new(&[object], &[], 0);
+        rig.want(c, true);
+        rig.until(c, CellState::Active);
+        assert_eq!(rig.batches(), 4);
+        let query = rig.physics().query();
+        for i in -400..=400 {
+            let along = f64::from(i) * 0.311_7;
+            for side in -8..=8 {
+                let side = f64::from(side) * 0.000_025;
+                for (x, z) in [(along, side), (side, along)] {
+                    let from = wp(corner.x + x, corner.y + 21.3, corner.z + z);
+                    let ray = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 50.0);
+                    let hit = query.raycast(&ray, &QueryFilter::default());
+                    let hit = hit.unwrap_or_else(|| panic!("ground {n}: fell at {x}, {z}"));
+                    assert!((hit.distance - 20.0).abs() < 1e-3);
+                }
+            }
+        }
+    }
+}
+
+/// The cook takes a rotation up to a thousandth off unit length, and physics normalises it: cut
+/// ground is where uncut ground would be, and a box the cook lets through loads.
+#[test]
+fn a_rotation_a_little_off_unit_length_is_as_physics_reads_it() {
+    let c = CellId::from_world(wp(150_000.0, 0.0, 150_000.0), 5, &grid());
+    let bytes = ground(150.0);
+    let (tilt, length) = (0.1_f32, 1.000_9_f32);
+    let mut object = cube(6, c, 0.0, None);
+    object.shape = ColliderShape::Cooked(&bytes);
+    object.rotation = Quat {
+        x: 0.0,
+        y: 0.0,
+        z: tilt.sin() * length,
+        w: tilt.cos() * length,
+    };
+    let mut rig = Rig::new(&[object], &[], 0);
+    rig.want(c, true);
+    rig.until(c, CellState::Active);
+    assert_eq!(rig.batches(), 4);
+    for x in [-140.0, -30.0, 30.0, 140.0] {
+        let from = object.position.offset(Vec3::new(x, 60.0, 20.0));
+        let ray = Ray::new(from, Vec3::new(0.0, -1.0, 0.0), 120.0);
+        let hit = rig.physics().query().raycast(&ray, &QueryFilter::default());
+        let height = 60.0 - hit.expect("the ground").distance;
+        let true_height = x * (2.0 * tilt).tan();
+        assert!(
+            (height - true_height).abs() < 2e-3,
+            "{height} {true_height}"
+        );
+    }
+
+    // A box about as wide as the margin takes once turned, a hair either way.
+    let mut cooked = 0;
+    for i in 0..60 {
+        let half = 45.2 + i as f32 * 0.002;
+        let turn = 0.785_f32 / 2.0;
+        let mut object = cube(6, c, 0.0, None);
+        object.shape = ColliderShape::Cuboid(Vec3::new(half, 1.0, half));
+        object.rotation = Quat {
+            x: 0.0,
+            y: turn.sin() * 0.999_1,
+            z: 0.0,
+            w: turn.cos() * 0.999_1,
+        };
+        if build_static_colliders(&grid(), 2_048.0, WORLD, &[object]).is_err() {
+            continue;
+        }
+        cooked += 1;
+        let mut rig = Rig::new(&[object], &[], 0);
+        rig.want(c, true);
+        rig.until(c, CellState::Active);
+    }
+    assert!((1..60).contains(&cooked), "{cooked}");
+}
+
 #[test]
 fn a_world_cooked_for_other_regions_says_so() {
     // 150 m of ground over an edge that only regions of 1,024 m have: not cut for 2,048 m.

@@ -25,6 +25,11 @@ pub fn physics_region_size_m(values: &Values) -> f64 {
 /// has measured it in `f32`.
 const SLACK_M: f64 = 0.01;
 
+/// How far each piece of a cut mesh goes on past the edge it is cut at. Physics measures each
+/// piece from its own region's origin, in `f32`, so two that only met could sit up to about a
+/// tenth of a millimetre apart, and a ray would fall through.
+const OVERLAP_M: f64 = 0.005;
+
 /// The regions `euc_world_physics::grid_for` lays over a world's cells: squares counted from
 /// the world's low corner.
 #[derive(Clone, Copy, Debug)]
@@ -72,8 +77,9 @@ impl Regions {
     /// the regions: a mesh for each region it is in, in order of region, turned already and
     /// measured from `position`. `None` for a shape that is not a triangle mesh.
     ///
-    /// Every triangle over an edge is cut, and a side two triangles share is cut at the same
-    /// points in both, so the pieces leave no gap between them.
+    /// Every triangle over an edge is cut, a side two triangles share is cut at the same points
+    /// in both, and neighbouring pieces overlap by [`OVERLAP_M`] each way, in the surface's own
+    /// plane, so nothing falls between them.
     pub(crate) fn cut(
         &self,
         bytes: &[u8],
@@ -93,19 +99,23 @@ impl Regions {
                 [p.x, p.y, p.z].map(f64::from)
             })
             .collect();
+        // A side along an edge is overlapped too. A region with nothing but overlap in it needs
+        // no piece.
         let mut pieces: BTreeMap<(i64, i64), Piece> = BTreeMap::new();
         for (i, triangle) in mesh.triangles.iter().enumerate() {
             let material = mesh.materials.as_ref().map(|m| m[i]);
             let whole = triangle.map(|i| points[i as usize]).to_vec();
-            for (x, column) in self.cut_axis(0, position.0.x, whole) {
-                for (z, polygon) in self.cut_axis(1, position.0.z, column) {
-                    pieces.entry((x, z)).or_default().add(&polygon, material);
+            for (x, column, x_inside) in self.cut_axis(0, position.0.x, &whole) {
+                for (z, polygon, z_inside) in self.cut_axis(1, position.0.z, &column) {
+                    let piece = pieces.entry((x, z)).or_default();
+                    piece.add(&polygon, material);
+                    piece.inside |= x_inside && z_inside;
                 }
             }
         }
         pieces
             .into_values()
-            .filter(|piece| !piece.triangles.is_empty())
+            .filter(|piece| piece.inside && !piece.triangles.is_empty())
             .map(|piece| {
                 let mesh = TriMesh {
                     vertices: piece.vertices,
@@ -119,25 +129,27 @@ impl Regions {
             .map(Some)
     }
 
-    /// `polygon`, whose points are measured from `from` on this axis, by the column (or row)
-    /// each part of it is in.
-    fn cut_axis(&self, axis: usize, from: f64, polygon: Vec<Point>) -> Vec<(i64, Vec<Point>)> {
+    /// The parts of `polygon`, whose points are measured from `from` on this axis, by the
+    /// column (or row) each is in, [`OVERLAP_M`] past its edges included; and whether the part
+    /// is more than overlap.
+    fn cut_axis(&self, axis: usize, from: f64, polygon: &[Point]) -> Vec<(i64, Vec<Point>, bool)> {
         let k = axis * 2;
-        let at = |p: &Point| p[k];
-        let min = polygon.iter().map(at).fold(f64::INFINITY, f64::min);
-        let max = polygon.iter().map(at).fold(f64::NEG_INFINITY, f64::max);
-        let (first, last) = (self.index(axis, from + min), self.index(axis, from + max));
-        let mut out = Vec::new();
-        let mut rest = polygon;
-        for i in first..last {
-            let edge = self.low(axis, i + 1) - from;
-            out.push((i, clip(&rest, k, edge, true)));
-            rest = clip(&rest, k, edge, false);
-        }
-        out.push((last, rest));
-        // What only touches an edge has no area on the far side of it.
-        out.retain(|(_, polygon)| polygon.len() >= 3);
-        out
+        let min = polygon.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+        let max = polygon
+            .iter()
+            .map(|p| p[k])
+            .fold(f64::NEG_INFINITY, f64::max);
+        let first = self.index(axis, from + min - OVERLAP_M);
+        let last = self.index(axis, from + max + OVERLAP_M);
+        (first..=last)
+            .filter_map(|i| {
+                let (low, high) = (self.low(axis, i) - from, self.low(axis, i + 1) - from);
+                let part = clip(polygon, k, low - OVERLAP_M, false);
+                let part = clip(&part, k, high + OVERLAP_M, true);
+                // What only touches the cut has no area on this side of it.
+                (part.len() >= 3).then_some((i, part, max > low && min < high))
+            })
+            .collect()
     }
 }
 
@@ -171,6 +183,8 @@ struct Piece {
     index: BTreeMap<[u32; 3], u32>,
     triangles: Vec<[u32; 3]>,
     materials: Vec<u16>,
+    /// Whether any of it is more than overlap.
+    inside: bool,
 }
 
 impl Piece {
@@ -271,46 +285,57 @@ mod tests {
         assert!(pieces.len() >= 6, "{}", pieces.len());
         let (mut before, mut after) = (BTreeMap::new(), BTreeMap::new());
         areas(&mesh, &mut before);
-        // How many triangles each side of the pieces has, across them all.
-        let mut sides: BTreeMap<[[u32; 3]; 2], u32> = BTreeMap::new();
+        // Sides on one triangle only: a piece's own cut lines, or the strip's rim.
+        let mut rim = 0.0;
         for piece in &pieces {
             let header = read_header(piece).unwrap();
             assert_eq!(header.cook_fingerprint, [3; 16]);
             let (min, max) = (header.aabb_min, header.aabb_max);
-            let at = |k: usize, v: f32| [position.0.x, 0.0, position.0.z][k] + f64::from(v);
+            let from = [position.0.x, 0.0, position.0.z];
+            let mut lines = Vec::new();
             for (axis, k) in [(0, 0), (1, 2)] {
-                let i = regions().index(axis, (at(k, min[k]) + at(k, max[k])) / 2.0);
-                assert!(at(k, min[k]) >= regions().low(axis, i) - 1e-4);
-                assert!(at(k, max[k]) <= regions().low(axis, i + 1) + 1e-4);
+                let at = |v: f32| from[k] + f64::from(v);
+                let i = regions().index(axis, (at(min[k]) + at(max[k])) / 2.0);
+                let ends = [
+                    regions().low(axis, i) - OVERLAP_M,
+                    regions().low(axis, i + 1) + OVERLAP_M,
+                ];
+                assert!(at(min[k]) >= ends[0] - 1e-4 && at(max[k]) <= ends[1] + 1e-4);
+                lines.extend(ends.map(|end| (k, end - from[k])));
             }
             let (_, CookedShape::TriMesh(piece)) = decode(piece, &DecodeLimits::default()).unwrap()
             else {
                 panic!("a mesh is cut into meshes")
             };
             areas(&piece, &mut after);
+            let mut sides: BTreeMap<[[u32; 3]; 2], u32> = BTreeMap::new();
             for t in &piece.triangles {
                 let p = t.map(|i| piece.vertices[i as usize].map(f32::to_bits));
                 for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
                     *sides.entry([a.min(b), a.max(b)]).or_default() += 1;
                 }
             }
+            for ([a, b], n) in sides {
+                let [a, b] = [a, b].map(|p| p.map(|v| f64::from(f32::from_bits(v))));
+                let on =
+                    |(k, at): &(usize, f64)| (a[*k] - at).abs() < 1e-4 && (b[*k] - at).abs() < 1e-4;
+                if n == 1 && !lines.iter().any(on) {
+                    rim += ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                }
+                assert!(n <= 2);
+            }
         }
         assert_eq!(before.len(), after.len());
+        // No less than all of it, and no more than the overlap besides.
         for (material, area) in &before {
             let cut = after[material];
-            assert!((cut - area).abs() < area * 1e-4, "{material}: {cut} {area}");
+            assert!(
+                cut > area * (1.0 - 1e-6) && cut < area + 5.0,
+                "{material}: {cut} {area}"
+            );
         }
-        // Only the strip's own rim, 2 x (700 + 500) m, is on one triangle: no gap was opened.
-        assert!(sides.values().all(|n| *n <= 2));
-        let rim: f64 = sides
-            .iter()
-            .filter(|(_, n)| **n == 1)
-            .map(|([a, b], _)| {
-                let [a, b] = [a, b].map(|p| p.map(|v| f64::from(f32::from_bits(v))));
-                ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
-            })
-            .sum();
-        assert!((rim - 2_400.0).abs() < 0.1, "{rim}");
+        // The rim is 2 x (700 + 500) m; a crack inside a piece would add to it.
+        assert!((2_400.0 - 0.01..2_400.5).contains(&rim), "{rim}");
     }
 
     #[test]
@@ -319,6 +344,7 @@ mod tests {
         assert_eq!(size("{}"), 2048.0);
         assert_eq!(size("{\"physics.region_size_m\": 512}"), 512.0);
         assert_eq!(size("{\"physics.region_size_m\": 9000}"), 2816.0);
+        assert_eq!(size("{\"physics.region_size_m\": 10}"), 256.0);
         for bad in [200.0, 64.0, 0.0, f64::NAN, 2944.0] {
             assert!(Regions::new(&GridDesc::default(), bad).is_none(), "{bad}");
         }

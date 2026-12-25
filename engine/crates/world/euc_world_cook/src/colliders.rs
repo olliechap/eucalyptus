@@ -198,7 +198,10 @@ fn pieces(
         return Ok(Vec::new());
     }
     let cut = match object.shape {
-        ColliderShape::Cooked(bytes) => regions.cut(bytes, object.position, object.rotation)?,
+        ColliderShape::Cooked(bytes) => {
+            let rotation = object.rotation.normalize_or_identity();
+            regions.cut(bytes, object.position, rotation)?
+        }
         _ => None,
     };
     cut.ok_or_else(|| {
@@ -217,6 +220,8 @@ fn bounds(object: &StaticColliderObject<'_>) -> Result<DAabb, String> {
     if !(1.0 - ROTATION_TOLERANCE..=1.0 + ROTATION_TOLERANCE).contains(&length) {
         return Err("has a rotation that is not a unit quaternion".into());
     }
+    // Physics takes a rotation this close to a unit one and normalises it.
+    let q = q.normalize_or_identity();
     let p = object.position.0;
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         return Err("has a position that is not finite".into());

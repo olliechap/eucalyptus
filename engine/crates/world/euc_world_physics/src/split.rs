@@ -43,7 +43,7 @@ pub(crate) fn by_region(
             _ => Vec3::ZERO,
         };
         let [x, y, z, w] = part.rotation;
-        let turned = Quat { x, y, z, w }.rotate(centre);
+        let turned = Quat { x, y, z, w }.normalize_or_identity().rotate(centre);
         let at = |axis: usize, turned: f32| {
             origin[axis] + f64::from(part.translation[axis]) + f64::from(turned)
         };

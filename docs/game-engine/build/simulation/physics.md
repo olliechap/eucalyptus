@@ -4946,7 +4946,9 @@ with the object's guid, so that no cooked cell fails for this.
   byte for byte. A triangle mesh that does not is cut along the region edges (`euc_world_cook`,
   `src/regions.rs`): every triangle over an edge is cut, a side two triangles share is cut at the
   same points in both, and each region's part is a mesh of its own, turned already, with the
-  object's material, layer and tag and its triangles' own materials.
+  object's material, layer and tag and its triangles' own materials. Each part goes 5 mm past the
+  edge, in the surface's own plane: physics measures it from its own region's origin in `f32`, so
+  parts that only met could sit 0.1 mm apart and let a ray through.
 - Any other shape that does not fit is refused with its object's guid: a box or a height field over
   128 m wide, or a compound with parts that far apart. Hulls are at most 20 m.
 - `eucalyptus-cook world hlod` reads `physics.region_size_m` from the project's `config/physics.ron`
@@ -4964,15 +4966,24 @@ mesh by its turned box, which can be 1.4 times too wide. The world file has no f
 size: it is the project's setting.
 
 **Tests.** `regions.rs`: turned hills of 700 × 500 m over 256 m regions keep each material's area, and
-no side but the rim is on one triangle. `colliders.rs`: 300 m of ground on a region corner becomes four
+no side but the rim and the cuts is on one triangle. `colliders.rs`: 300 m of ground on a region corner becomes four
 parts, 120 m stays whole, a 128 m box is refused by guid. `streaming.rs`: turned ground over a corner
-stops 570 rays on, beside and between the edges and holds four balls; a world cooked for 2,048 m and
+stops 570 rays on, beside and between the edges and holds four balls; 190,000 rays on and within 0.2 mm of the cuts all hit, with the ground at
+seven places and with a side along a cut; a rotation 0.0009 off unit length cooks as physics reads
+it; a world cooked for 2,048 m and
 loaded with 1,024 m says so. `world_command.rs`: the project's setting reaches the cook.
 
 **Still open.** A ball rolling over a cut crosses between two meshes, as it does between any two
-colliders: physics' smoothing of a mesh's inner edges does not reach across. A game that streams
+colliders: physics' smoothing of a mesh's inner edges does not reach across. A cut object is several colliders
+with one user tag, so code that takes "the" collider of an object gets one part of it. A world whose
+leaf cells are over 2,816 m wide cannot cook a collider. A game that streams
 colliders into a physics world with no regions has its wide meshes cut and its wide boxes refused
 all the same.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): neighbouring pieces overlap
+at a cut, since rounding from each region's origin let rays through; rotations are normalised as
+physics does, so cut ground lies where uncut ground would and what cooks also loads; `progress.md`
+updated. Refusing wide shapes that are not meshes, with or without regions, is accepted.
 
 **Done when.** `cargo test -p euc_world_cook -p euc_world_physics`; `cargo run -p xtask -- ci`.
 
@@ -4993,7 +5004,7 @@ setting's `max` follows.
 **Built.** The largest size is `RegionGrid::MAX_SIZE_M`, 2,816 m, 22 leaf cells of 128 m, for
 `RegionGrid::new`, `from_settings` and the setting. The origins of regions that meet at a corner are
 then 3,982 m apart. Measuring by axis was not taken: it would keep region sizes nothing asks for, at
-which positions round to 0.24 to 0.5 mm, more than the character mover allows for (module spec, "World, regions and
+which positions round by up to 0.12 mm, more than the character mover's 0.1 mm (module spec, "World, regions and
 coordinates"). A saved setting over 2,816 is clamped; code that passes a larger size gets
 `PhysicsError::InvalidDesc`. The default, 2,048 m, is unchanged, so no hash or golden moves.
 
@@ -5005,5 +5016,9 @@ restored and queried in each corner, 3,400 m up and down too) and `grid_refuses_
 **Still open.** A batch whose own origin is far from its region's can still be out of range of a
 neighbour, and is refused with `OutOfRegion`; the world cook's batches are measured from the
 region's origin.
+
+**Review.** Approved with changes, all made (Decision Maker, 2026-12-25): lowering the largest region
+to 2,816 m is accepted over measuring by axis; the rounding figure corrected and `progress.md`
+updated.
 
 **Done when.** `cargo test -p euc_physics -p euc_world_physics`; `cargo run -p xtask -- ci`.
