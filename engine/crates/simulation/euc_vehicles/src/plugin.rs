@@ -3,18 +3,29 @@
 use euc_ecs::{
     Component, Entity, QueryState, Resource, ScheduleLabel, SystemDesc, SystemSet, World,
 };
+use euc_math::{Quat, Vec3};
 use euc_physics::{
-    BodyHandle, Collider, CollisionLayer, PhysicsWorld, QueryFilter, RigidBody, SimJobs, Velocity,
-    WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT, TRANSFORM_ACCESS,
+    BodyHandle, Collider, CollisionLayer, PhysicsWorld, QueryFilter, RigidBody, SimJobs, StepMode,
+    Velocity, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN, SYNC_OUT,
+    TRANSFORM_ACCESS,
 };
 use euc_reflect::settings::{Resolved, SettingValue};
 use serde::{Deserialize, Serialize};
 
+use crate::damage::DamageSystem;
+use crate::external::{CarriedGround, ExternalVehicle, VehicleRules};
+use crate::follow::{Follow, FollowSystem};
+use crate::ground::{push_vehicles, MovingGround};
+use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
+use crate::model::vec3;
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
-use crate::wheels::{step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels};
+use crate::wheels::{
+    step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels, LARGEST_DRIFT_MPS,
+};
 use crate::{
-    AssistMask, Fidelity, SurfaceGripTable, TyreModelKind, Vehicle, VehicleError, VehicleInput,
-    VehicleModel, VehicleModels,
+    AssistMask, DamageEffects, Fidelity, GearRequest, KinematicPath, SurfaceGripTable,
+    TyreModelKind, Vehicle, VehicleDamage, VehicleError, VehicleInput, VehicleModel, VehicleModels,
+    MAX_WHEELS,
 };
 
 /// Gives each vehicle the body its model and fidelity call for, before
@@ -31,12 +42,20 @@ pub const SIMULATE: &str = "vehicles.simulate";
 /// `physics.sync_out`.
 pub const TELEMETRY: &str = "vehicles.telemetry";
 
+/// Sets the fidelity of every vehicle with a [`crate::VehicleLod`], before [`CHASSIS`].
+pub const LOD: &str = "vehicles.lod";
+/// Moves Kinematic vehicles along their paths, after [`CHASSIS`] and before
+/// `physics.pose_colliders`.
+pub const FOLLOW: &str = "vehicles.follow";
+/// Damages what was struck and what burns, after [`TELEMETRY`]. The next tick's step feels it.
+pub const DAMAGE: &str = "vehicles.damage";
+
 /// The sets vehicles' systems are in, for ordering against all of them. Whatever writes a
 /// [`VehicleInput`], a [`Vehicle`] or spawns one this tick runs before [`VehicleSet::PREPARE`].
 pub struct VehicleSet;
 
 impl VehicleSet {
-    /// Bodies follow models and fidelity.
+    /// Fidelity follows distance, and bodies follow models and fidelity.
     pub const PREPARE: SystemSet = SystemSet::new("vehicles.prepare");
     /// Everything between the input and the physics step.
     pub const SIMULATE: SystemSet = SystemSet::new("vehicles.simulation");
@@ -45,7 +64,12 @@ impl VehicleSet {
 }
 
 /// The settings this crate reads.
-pub const SETTING_KEYS: [&str; 7] = [
+pub const SETTING_KEYS: [&str; 13] = [
+    "vehicles.full_lod_distance_m",
+    "vehicles.reduced_lod_distance_m",
+    "vehicles.max_full",
+    "vehicles.max_reduced",
+    "vehicles.max_lod_changes_per_tick",
     "vehicles.substeps",
     "vehicles.tyre_model",
     "vehicles.assists_default.abs",
@@ -53,6 +77,7 @@ pub const SETTING_KEYS: [&str; 7] = [
     "vehicles.assists_default.esc",
     "vehicles.assists_default.steering",
     "vehicles.assists_default.countersteer",
+    "vehicles.impact_damage_scale",
 ];
 
 /// How a world's vehicles are simulated, beside what each model says.
@@ -69,6 +94,23 @@ pub struct VehicleSettings {
     /// How wet the ground is, 0 to 1. Not a setting: gameplay writes it from the weather
     /// (module decision VEH-D6).
     pub wetness: f32,
+    /// `vehicles.full_lod_distance_m` and `vehicles.reduced_lod_distance_m` (live): how near to a
+    /// [`crate::VehicleFocus`] a vehicle with a [`crate::VehicleLod`] is Full, and Reduced, where
+    /// its description does not say.
+    pub full_lod_distance_m: f32,
+    pub reduced_lod_distance_m: f32,
+    /// `vehicles.max_full` and `vehicles.max_reduced` (live): the most vehicles at each at once.
+    pub max_full: u32,
+    pub max_reduced: u32,
+    /// `vehicles.max_lod_changes_per_tick` (live): the most bodies made or removed for distance in
+    /// a tick.
+    pub max_lod_changes_per_tick: u32,
+    /// `vehicles.impact_damage_scale` (live): how much of its damage an impact does. 0 for a game
+    /// whose vehicles are damaged only by what it says ([`crate::damage_vehicle`]).
+    pub impact_damage_scale: f32,
+    /// Whether vehicles are damaged in this world. Not a setting: a client whose server decides
+    /// switches it off, and writes the [`VehicleDamage`] it is sent.
+    pub takes_damage: bool,
 }
 
 impl Default for VehicleSettings {
@@ -78,6 +120,13 @@ impl Default for VehicleSettings {
             substeps: 4,
             assists: AssistMask::ALL,
             wetness: 0.0,
+            full_lod_distance_m: 150.0,
+            reduced_lod_distance_m: 400.0,
+            max_full: 64,
+            max_reduced: 300,
+            max_lod_changes_per_tick: 4,
+            impact_damage_scale: 1.0,
+            takes_damage: true,
         }
     }
 }
@@ -94,6 +143,44 @@ impl VehicleSettings {
         }
         if let Some(SettingValue::Int(substeps)) = values.get("vehicles.substeps") {
             self.substeps = (*substeps).clamp(1, 16) as u32;
+        }
+        if let Some(SettingValue::Float(scale)) = values.get("vehicles.impact_damage_scale") {
+            let scale = *scale as f32;
+            self.impact_damage_scale = if scale.is_finite() {
+                scale.max(0.0)
+            } else {
+                1.0
+            };
+        }
+        let whole = |key: &str| match values.get(key) {
+            Some(SettingValue::Int(value)) => u32::try_from(*value).ok(),
+            _ => None,
+        };
+        for (key, distance) in [
+            (
+                "vehicles.full_lod_distance_m",
+                &mut self.full_lod_distance_m,
+            ),
+            (
+                "vehicles.reduced_lod_distance_m",
+                &mut self.reduced_lod_distance_m,
+            ),
+        ] {
+            if let Some(value) = whole(key) {
+                *distance = value as f32;
+            }
+        }
+        for (key, most) in [
+            ("vehicles.max_full", &mut self.max_full),
+            ("vehicles.max_reduced", &mut self.max_reduced),
+            (
+                "vehicles.max_lod_changes_per_tick",
+                &mut self.max_lod_changes_per_tick,
+            ),
+        ] {
+            if let Some(value) = whole(key) {
+                *most = value;
+            }
         }
         for (key, on) in [
             ("vehicles.assists_default.abs", &mut self.assists.abs),
@@ -120,8 +207,8 @@ impl VehicleSettings {
 pub struct VehiclesPlugin;
 
 impl VehiclesPlugin {
-    /// Inserts [`VehicleModels`], [`SurfaceGripTable`] and [`VehicleSettings`] unless the world
-    /// has them, registers the components, and adds the systems. Install `PhysicsPlugin` first.
+    /// Inserts [`VehicleModels`], [`SurfaceGripTable`], [`VehicleSettings`] and an empty
+    /// [`VehicleFocus`] unless the world has them, registers the components, and adds the systems. Install `PhysicsPlugin` first.
     pub fn install(&self, world: &mut World) -> Result<(), VehicleError> {
         if world.resource::<PhysicsWorld>().is_none() {
             return Err(VehicleError::NoPhysics);
@@ -135,11 +222,23 @@ impl VehiclesPlugin {
         if world.resource::<VehicleSettings>().is_none() {
             world.insert_resource(VehicleSettings::default());
         }
+        if world.resource::<VehicleFocus>().is_none() {
+            world.insert_resource(VehicleFocus::default());
+        }
+        world.insert_resource(VehicleLodStats::default());
         world.insert_resource(NewBodies::default());
         world.register_reflect::<Vehicle>();
         world.register_reflect::<VehicleInput>();
         world.register_reflected::<Wheels>("euc_vehicles::Wheels");
         world.register_reflected::<KeptCollider>("euc_vehicles::KeptCollider");
+        world.register_reflected::<KeptWheels>("euc_vehicles::KeptWheels");
+        world.register_reflected::<Pairing>("euc_vehicles::Pairing");
+        world.register_reflected::<ExternalVehicle>("euc_vehicles::ExternalVehicle");
+        world.register_reflected::<VehicleRules>("euc_vehicles::VehicleRules");
+        world.register_reflected::<VehicleLod>("euc_vehicles::VehicleLod");
+        world.register_reflected::<KinematicPath>("euc_vehicles::KinematicPath");
+        world.register_reflected::<Follow>("euc_vehicles::Follow");
+        world.register_reflected::<VehicleDamage>("euc_vehicles::VehicleDamage");
         // Read out of the rest, so it adds nothing to a state's hash.
         world.register_reflected_cosmetic::<VehicleTelemetry>("euc_vehicles::VehicleTelemetry");
 
@@ -155,6 +254,29 @@ impl VehiclesPlugin {
             move |world| chassis.run(world),
         );
         world.add_to_set(ScheduleLabel::Tick, CHASSIS, VehicleSet::PREPARE);
+        let mut lod = LodSystem::default();
+        world.add_system_before(
+            CHASSIS,
+            SystemDesc {
+                name: LOD,
+                reads: &[],
+                writes: access,
+            },
+            move |world| lod.run(world),
+        );
+        world.add_to_set(ScheduleLabel::Tick, LOD, VehicleSet::PREPARE);
+        let mut follow = FollowSystem::default();
+        world.add_system_between(
+            CHASSIS,
+            POSE_COLLIDERS,
+            SystemDesc {
+                name: FOLLOW,
+                reads: &[],
+                writes: access,
+            },
+            move |world| follow.run(world),
+        );
+        world.add_to_set(ScheduleLabel::Tick, FOLLOW, VehicleSet::PREPARE);
         let mut simulate = SimulateSystem::default();
         world.add_system_between(
             SYNC_IN,
@@ -178,6 +300,17 @@ impl VehiclesPlugin {
             move |world| telemetry.run(world),
         );
         world.add_to_set(ScheduleLabel::Tick, TELEMETRY, VehicleSet::REPORT);
+        let mut damage = DamageSystem::default();
+        world.add_system_after(
+            TELEMETRY,
+            SystemDesc {
+                name: DAMAGE,
+                reads: &[],
+                writes: access,
+            },
+            move |world| damage.run(world),
+        );
+        world.add_to_set(ScheduleLabel::Tick, DAMAGE, VehicleSet::REPORT);
         Ok(())
     }
 }
@@ -205,9 +338,118 @@ fn put_started(world: &mut World, started: Vec<(Entity, Velocity)>) {
 
 /// The collider a vehicle had when it became Kinematic, for the settings a game gave it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct KeptCollider(Collider);
+pub(crate) struct KeptCollider(pub Collider);
 
 impl Component for KeptCollider {}
+
+/// The wheels of a vehicle that parked and became Kinematic without a path. It has not moved when
+/// it gets a body again, so its tyres still hold it as they did.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct KeptWheels {
+    pub wheels: Wheels,
+    /// Where it stood. Moved from there it has other ground under it.
+    pub at: WorldTransform,
+}
+
+impl Component for KeptWheels {}
+
+/// A Reduced vehicle's place in the pair of ticks that one of its steps covers. The chassis gets
+/// half of the step's impulse on each: given whole, it would bob by a tick of gravity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Pairing {
+    /// Which of two ticks it steps on. Half the vehicles take each.
+    odd: bool,
+    /// How many of its steps in a row had it rolling along, up to [`CALM_STEPS`].
+    calm: u8,
+    waiting: Option<Half>,
+}
+
+impl Component for Pairing {}
+
+impl Pairing {
+    /// Whether half of a step's impulse has yet to be given.
+    pub fn waits(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// Has it step every tick until it has rolled along for a while. A half that waits is still
+    /// given: it is of a step that was taken.
+    pub fn unsettle(&mut self) {
+        self.calm = 0;
+    }
+
+    /// The same, and nothing waits: the vehicle was put somewhere.
+    pub fn forget(&mut self) {
+        self.calm = 0;
+        self.waiting = None;
+    }
+}
+
+/// The second half of a step's impulses.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Half {
+    /// Where the chassis stood at the first.
+    from: WorldTransform,
+    count: u8,
+    /// Each impulse, and where on the chassis it acts, from its origin in world axes.
+    impulses: [([f32; 3], [f32; 3]); MAX_WHEELS + 1],
+}
+
+impl Half {
+    /// Halves `forces`, and keeps the other half.
+    fn of(forces: &mut ChassisForces, chassis: &ChassisKinematics) -> Self {
+        let mut half = Self {
+            from: WorldTransform {
+                position: chassis.position,
+                rotation: chassis.rotation,
+            },
+            count: 0,
+            impulses: Default::default(),
+        };
+        forces.halve();
+        for (slot, (impulse, at)) in half.impulses.iter_mut().zip(forces.impulses()) {
+            let at = at.relative_to(chassis.position);
+            *slot = ([impulse.x, impulse.y, impulse.z], [at.x, at.y, at.z]);
+            half.count += 1;
+        }
+        half
+    }
+
+    /// The impulses on the chassis where it is a tick later. Nothing if it did not go there by
+    /// itself: they are not those of the place it was put.
+    fn forces(&self, chassis: &ChassisKinematics, com: Vec3, dt: f32) -> Option<ChassisForces> {
+        let went = |at: Vec3, rotation: Quat| at + rotation.rotate(com);
+        let moved = went(
+            chassis.position.relative_to(self.from.position),
+            chassis.rotation,
+        ) - went(Vec3::ZERO, self.from.rotation);
+        let off = (moved - chassis.linear * dt).length();
+        // Also for one that is not a number.
+        if off.is_nan() || off > LARGEST_DRIFT_MPS * dt {
+            return None;
+        }
+        let turned = chassis.rotation * self.from.rotation.inverse();
+        let mut out = ChassisForces::default();
+        for (impulse, at) in &self.impulses[..usize::from(self.count).min(MAX_WHEELS + 1)] {
+            out.push(
+                vec3(*impulse),
+                chassis.position.offset(turned.rotate(vec3(*at))),
+                None,
+            );
+        }
+        Some(out)
+    }
+}
+
+/// A Reduced vehicle steps every other tick once it has rolled along for this many. After a landing
+/// or a crash its springs swing on for a while.
+const CALM_STEPS: u8 = 15;
+/// No vehicle whose stiffest corner swings through more than this of its spring's own rate in two
+/// ticks steps every other one: `VehicleModel::stiffest` times their square. A step holds a spring
+/// to what it can follow, so a stiff one would sag.
+const SOFTEST_STEP: f32 = 0.6;
+/// The longest tick at which a Reduced vehicle steps every other one.
+const LONGEST_PAIRED_S: f32 = 1.0 / 59.0;
 
 /// A vehicle's collider for its model's shape: what the game set on the one it has, or had,
 /// round that shape.
@@ -225,13 +467,31 @@ fn chassis_collider(model: &VehicleModel, had: Option<Collider>) -> Collider {
     }
 }
 
+/// The body a vehicle has: kinematic where something else moves it.
+fn chassis_rigid(model: &VehicleModel, followed: bool) -> &RigidBody {
+    if followed {
+        model.followed_body()
+    } else {
+        model.rigid_body()
+    }
+}
+
 /// What a vehicle's components lack.
 enum Change {
     Body,
     Shape,
     Wheels,
+    /// Something else moves it.
+    NoWheels,
     Telemetry,
+    /// Has none yet, or one for other parts: its model was reloaded.
+    Damage,
     NoBody,
+    /// Joins the vehicles that step every other tick, or leaves them.
+    Pair,
+    Unpair,
+    /// Has a body, and no longer follows a path.
+    Unfollow,
 }
 
 #[derive(Default)]
@@ -246,6 +506,8 @@ impl ChassisSystem {
             .vehicles
             .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
         self.changes.clear();
+        // How many Reduced vehicles step on even ticks, and how many on odd ones.
+        let mut phases = [0u32; 2];
         let mut started = take_started(world);
         started.clear();
         if let (Some(models), Some(physics)) = (
@@ -256,8 +518,36 @@ impl ChassisSystem {
                 if world.get::<VehicleTelemetry>(entity).is_none() {
                     self.changes.push((entity, Change::Telemetry));
                 }
+                if let Some(model) = models.get(vehicle.model) {
+                    let had = world
+                        .get::<VehicleDamage>(entity)
+                        .map(VehicleDamage::layout);
+                    let named = !model.desc().damage.components.is_empty();
+                    if had != named.then(|| model.damage_layout()) {
+                        self.changes.push((entity, Change::Damage));
+                    }
+                }
                 let rigid = world.get::<RigidBody>(entity);
                 let collider = world.get::<Collider>(entity);
+                let pairing = world.get::<Pairing>(entity);
+                let external = world.get::<ExternalVehicle>(entity).copied();
+                // What steps it from outside steps every tick.
+                let fidelity = match external {
+                    Some(_) if pairing.is_none_or(|p| !p.waits()) => Fidelity::Full,
+                    _ => vehicle.fidelity,
+                };
+                match (fidelity, pairing) {
+                    (Fidelity::Reduced, Some(pairing)) => phases[usize::from(pairing.odd)] += 1,
+                    (Fidelity::Reduced, None) => self.changes.push((entity, Change::Pair)),
+                    // What waits is given first.
+                    (Fidelity::Full, Some(pairing)) if pairing.waits() => {}
+                    (_, Some(_)) => self.changes.push((entity, Change::Unpair)),
+                    (_, None) => {}
+                }
+                if vehicle.fidelity != Fidelity::Kinematic && world.get::<Follow>(entity).is_some()
+                {
+                    self.changes.push((entity, Change::Unfollow));
+                }
                 if vehicle.fidelity == Fidelity::Kinematic {
                     if rigid.is_some() || collider.is_some() {
                         self.changes.push((entity, Change::NoBody));
@@ -268,17 +558,23 @@ impl ChassisSystem {
                 let Some(model) = models.get(vehicle.model) else {
                     continue;
                 };
-                let new_rigid = rigid != Some(model.rigid_body());
+                let followed = external == Some(ExternalVehicle::Followed);
+                let new_rigid = rigid != Some(chassis_rigid(model, followed));
                 if new_rigid {
                     self.changes.push((entity, Change::Body));
                 }
-                if world.get::<Wheels>(entity).is_none() {
+                if followed {
+                    if world.get::<Wheels>(entity).is_some() {
+                        self.changes.push((entity, Change::NoWheels));
+                    }
+                } else if world.get::<Wheels>(entity).is_none() {
                     self.changes.push((entity, Change::Wheels));
                 }
                 if collider.map(|c| &c.shape) != Some(&model.collider().shape) {
                     self.changes.push((entity, Change::Shape));
                 }
                 if (new_rigid || physics.body_of(entity).is_none())
+                    && !followed
                     && world.get::<WorldTransform>(entity).is_some()
                 {
                     let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
@@ -296,20 +592,76 @@ impl ChassisSystem {
                     let _ = world.insert(entity, KeptCollider(collider));
                     let _ = world.remove::<Collider>(entity);
                 }
+                // One that stands goes on as it stood; one that moved would keep its spin.
+                if let Some(wheels) = world.get::<Wheels>(entity).copied()
+                    && world.get::<KinematicPath>(entity).is_none()
+                    && world.get::<Velocity>(entity).is_none_or(is_still)
+                    && let Some(at) = world.get::<WorldTransform>(entity).copied()
+                {
+                    let _ = world.insert(entity, KeptWheels { wheels, at });
+                }
                 let _ = world.remove::<Wheels>(entity);
                 continue;
             }
-            if matches!(change, Change::Telemetry) {
-                let _ = world.insert(entity, VehicleTelemetry::default());
-                continue;
+            match change {
+                Change::Telemetry => {
+                    let _ = world.insert(entity, VehicleTelemetry::default());
+                    continue;
+                }
+                Change::Pair => {
+                    let odd = phases[1] < phases[0];
+                    phases[usize::from(odd)] += 1;
+                    let _ = world.insert(
+                        entity,
+                        Pairing {
+                            odd,
+                            ..Pairing::default()
+                        },
+                    );
+                    continue;
+                }
+                Change::Unpair => {
+                    let _ = world.remove::<Pairing>(entity);
+                    continue;
+                }
+                Change::NoWheels => {
+                    let _ = world.remove::<Wheels>(entity);
+                    continue;
+                }
+                Change::Unfollow => {
+                    let _ = world.remove::<Follow>(entity);
+                    continue;
+                }
+                _ => {}
             }
             let model = world
                 .get::<Vehicle>(entity)
                 .and_then(|v| world.resource::<VehicleModels>()?.get(v.model).cloned());
             let Some(model) = model else { continue };
             let _ = match change {
-                Change::Body => world.insert(entity, *model.rigid_body()),
-                Change::Wheels => world.insert(entity, Wheels::default()),
+                Change::Damage if model.desc().damage.components.is_empty() => {
+                    let _ = world.remove::<VehicleDamage>(entity);
+                    Ok(())
+                }
+                Change::Damage => world.insert(entity, VehicleDamage::whole(&model)),
+                Change::Body => {
+                    // An impulse on the body it had is not the new one's.
+                    if let Some(pairing) = world.get_mut::<Pairing>(entity) {
+                        pairing.waiting = None;
+                    }
+                    let followed =
+                        world.get::<ExternalVehicle>(entity) == Some(&ExternalVehicle::Followed);
+                    world.insert(entity, *chassis_rigid(&model, followed))
+                }
+                Change::Wheels => {
+                    let at = world.get::<WorldTransform>(entity);
+                    let kept = world
+                        .get::<KeptWheels>(entity)
+                        .filter(|kept| Some(&kept.at) == at)
+                        .map(|kept| kept.wheels);
+                    let _ = world.remove::<KeptWheels>(entity);
+                    world.insert(entity, kept.unwrap_or_default())
+                }
                 _ => {
                     let kept = world.get::<KeptCollider>(entity).map(|kept| &kept.0);
                     let had = world.get::<Collider>(entity).or(kept).cloned();
@@ -329,7 +681,7 @@ impl ChassisSystem {
 }
 
 /// Vehicles one job steps.
-const VEHICLES_PER_JOB: usize = 16;
+const VEHICLES_PER_JOB: usize = 8;
 
 /// One vehicle's step: what it reads, copied out of the world, and what it answers.
 struct Work {
@@ -337,33 +689,59 @@ struct Work {
     body: BodyHandle,
     model: VehicleModel,
     fidelity: Fidelity,
+    damage: DamageEffects,
     layer: CollisionLayer,
     input: VehicleInput,
     chassis: ChassisKinematics,
     wheels: Wheels,
+    rules: Option<VehicleRules>,
+    forces: ChassisForces,
+    /// Its step covers two ticks.
+    paired: bool,
+    /// It rolls along: see [`Pairing`].
+    calm: bool,
+}
+
+/// A vehicle between its steps.
+struct Between {
+    entity: Entity,
+    body: BodyHandle,
     forces: ChassisForces,
 }
 
+/// What moves under the wheels.
+#[derive(Clone, Copy)]
+pub(crate) enum Ground<'a> {
+    /// Every dynamic body that the coming physics step moves, and the wheels push it.
+    Pushed,
+    /// Something else moves these, in body order.
+    Carried(&'a [CarriedGround]),
+}
+
 #[derive(Default)]
-struct SimulateSystem {
+pub(crate) struct SimulateSystem {
     vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
     work: Vec<Work>,
+    between: Vec<Between>,
+    /// How many wheels stood on each dynamic body after the last tick, in body order.
+    stood: Vec<(BodyHandle, u32)>,
 }
 
 impl SimulateSystem {
     fn run(&mut self, world: &mut World) {
         start_new_bodies(world);
-        self.gather(world);
-        self.step(world);
-        if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
-            for work in &self.work {
-                for (impulse, at) in work.forces.impulses() {
-                    // The body was there when its pose was read, and the step answers only with
-                    // numbers.
-                    let _ = physics.apply_impulse(work.body, *impulse, *at);
-                }
-            }
-        }
+        self.run_these(world, None, Ground::Pushed);
+    }
+
+    /// Steps only `vehicles`, sorted.
+    pub fn run_only(&mut self, world: &mut World, vehicles: &[Entity], ground: Ground<'_>) {
+        self.run_these(world, Some(vehicles), ground);
+    }
+
+    fn run_these(&mut self, world: &mut World, only: Option<&[Entity]>, ground: Ground<'_>) {
+        self.gather(world, only);
+        self.step(world, ground);
+        self.apply(world);
         for work in &self.work {
             if let Some(wheels) = world.get_mut::<Wheels>(work.entity) {
                 *wheels = work.wheels;
@@ -372,19 +750,138 @@ impl SimulateSystem {
         self.work.clear();
     }
 
-    fn gather(&mut self, world: &mut World) {
+    /// Halves the impulses of the steps that cover two ticks, keeps the second halves, and gives
+    /// every chassis its impulses in entity order (module invariant 4).
+    fn apply(&mut self, world: &mut World) {
+        for work in self.work.iter_mut().filter(|work| work.paired) {
+            if let Some(pairing) = world.get_mut::<Pairing>(work.entity) {
+                pairing.waiting = Some(Half::of(&mut work.forces, &work.chassis));
+            }
+        }
+        let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
+            return;
+        };
+        // Both are in entity order, and so is what they make together.
+        let (mut work, mut between) = (
+            self.work
+                .iter()
+                .map(|w| (w.entity, w.body, &w.forces))
+                .peekable(),
+            self.between
+                .iter()
+                .map(|b| (b.entity, b.body, &b.forces))
+                .peekable(),
+        );
+        let next = std::iter::from_fn(|| {
+            let first = |b: &(Entity, BodyHandle, &ChassisForces)| {
+                let work = work.peek();
+                work.is_none_or(|work| b.0.to_bits() < work.0.to_bits())
+            };
+            let next = between.next_if(first).or_else(|| work.next());
+            next.map(|(_, body, forces)| (body, forces))
+        });
+        let pushed = push_vehicles(physics, next);
+        for work in &mut self.work {
+            if work.wheels.on_moving_ground() {
+                pushed.keep(physics, &mut work.wheels);
+            }
+        }
+    }
+
+    fn gather(&mut self, world: &mut World, only: Option<&[Entity]>) {
+        self.work.clear();
+        self.between.clear();
+        self.read(world, only);
+        // Whatever order the vehicles were stored in.
+        self.work.sort_unstable_by_key(|work| work.entity.to_bits());
+        self.between.sort_unstable_by_key(|b| b.entity.to_bits());
+        self.count_stood();
+        for between in &self.between {
+            if let Some(pairing) = world.get_mut::<Pairing>(between.entity) {
+                pairing.waiting = None;
+            }
+            // Its step is over, and the next would not see what is asked for now.
+            let asked = world
+                .get::<VehicleInput>(between.entity)
+                .map_or(GearRequest::None, |input| input.gear_request);
+            if asked != GearRequest::None
+                && let Some(wheels) = world.get_mut::<Wheels>(between.entity)
+            {
+                wheels.drivetrain.asked = asked;
+            }
+        }
+        for work in &self.work {
+            let Some(had) = world.get::<Pairing>(work.entity) else {
+                continue;
+            };
+            let calm = if work.calm {
+                had.calm.saturating_add(1).min(CALM_STEPS)
+            } else {
+                0
+            };
+            // Whatever still waits was not this body's any more.
+            if (calm != had.calm || had.waits())
+                && let Some(pairing) = world.get_mut::<Pairing>(work.entity)
+            {
+                pairing.calm = calm;
+                pairing.waiting = None;
+            }
+        }
+    }
+
+    /// Counts the wheels on each dynamic body, and has what carries a vehicle step every tick.
+    fn count_stood(&mut self) {
+        self.stood.clear();
+        for work in &self.work {
+            let on = (0..work.wheels.states().len()).filter_map(|w| work.wheels.stood_on(w));
+            self.stood.extend(on.map(|body| (body, 1)));
+        }
+        if self.stood.is_empty() {
+            return;
+        }
+        self.stood.sort_unstable();
+        self.stood.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 += next.1;
+            }
+            same
+        });
+        for work in &mut self.work {
+            let found = self
+                .stood
+                .binary_search_by_key(&work.body, |(body, _)| *body);
+            if found.is_ok() {
+                work.calm = false;
+                work.paired = false;
+            }
+        }
+    }
+
+    /// Reads `only` these vehicles, or all that nothing else steps.
+    fn read(&mut self, world: &mut World, only: Option<&[Entity]>) {
         let vehicles = self
             .vehicles
             .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
-        self.work.clear();
         let (Some(models), Some(physics)) = (
             world.resource::<VehicleModels>(),
             world.resource::<PhysicsWorld>(),
         ) else {
             return;
         };
+        let dt = physics.desc().tick_dt();
+        let odd = physics.tick() & 1 == 1;
         for (entity, vehicle) in vehicles.iter(world) {
-            let step = || {
+            let mine = match only {
+                Some(only) => only
+                    .binary_search_by_key(&entity.to_bits(), |e| e.to_bits())
+                    .is_ok(),
+                None => world.get::<ExternalVehicle>(entity).is_none(),
+            };
+            if !mine {
+                continue;
+            }
+            let mut step = || {
                 let model = models.get(vehicle.model)?;
                 let body = physics.body_of(entity)?;
                 if vehicle.fidelity == Fidelity::Kinematic || physics.is_held_from_next_step(body) {
@@ -392,35 +889,59 @@ impl SimulateSystem {
                 }
                 let (position, rotation) = physics.body_pose(body)?;
                 let (linear, angular) = physics.body_velocity(body)?;
+                let chassis = ChassisKinematics {
+                    position,
+                    rotation,
+                    linear,
+                    angular,
+                    body: Some(body),
+                };
+                let pairing = world.get::<Pairing>(entity);
+                if let Some(half) = pairing.and_then(|pairing| pairing.waiting.as_ref()) {
+                    let com = vec3(model.desc().chassis.com_offset);
+                    if let Some(forces) = half.forces(&chassis, com, dt) {
+                        self.between.push(Between {
+                            entity,
+                            body,
+                            forces,
+                        });
+                        return None;
+                    }
+                }
+                let wheels = *world.get::<Wheels>(entity)?;
+                // One that is out of its turn, as after a hold, steps a tick at a time until it is.
+                // So does one that is not rolling along: a landing or a crash changes too much
+                // within two ticks.
+                let paired = vehicle.fidelity == Fidelity::Reduced
+                    && dt < LONGEST_PAIRED_S
+                    && model.stiffest() * 4.0 * dt * dt < SOFTEST_STEP
+                    && pairing.is_some_and(|p| p.odd == odd && p.calm >= CALM_STEPS);
+                let calm = pairing.is_some() && wheels.is_calm(&model.desc().chassis, &chassis, dt);
                 Some(Work {
                     entity,
                     body,
                     model: model.clone(),
                     fidelity: vehicle.fidelity,
+                    damage: DamageEffects::in_world(world, entity, model),
                     layer: world.get::<Collider>(entity)?.layer,
                     input: world
                         .get::<VehicleInput>(entity)
                         .copied()
                         .unwrap_or_default(),
-                    chassis: ChassisKinematics {
-                        position,
-                        rotation,
-                        linear,
-                        angular,
-                        body: Some(body),
-                    },
-                    wheels: *world.get::<Wheels>(entity)?,
+                    chassis,
+                    wheels,
+                    rules: world.get::<VehicleRules>(entity).copied(),
                     forces: ChassisForces::default(),
+                    paired: paired && calm,
+                    calm,
                 })
             };
-            self.work.extend(step());
+            let work = step();
+            self.work.extend(work);
         }
-        // Impulses are applied in entity order whatever order the vehicles were stored in
-        // (module invariant 4).
-        self.work.sort_unstable_by_key(|work| work.entity.to_bits());
     }
 
-    fn step(&mut self, world: &World) {
+    fn step(&mut self, world: &World, moves: Ground<'_>) {
         if self.work.is_empty() {
             return;
         }
@@ -433,27 +954,44 @@ impl SimulateSystem {
         };
         let query = physics.query();
         let desc = physics.desc();
+        let tick_dt = desc.tick_dt();
+        // Something else steps some of the bodies, and leaves the others where they are.
+        let ground = match moves {
+            Ground::Pushed => (physics.step_mode() == StepMode::Full)
+                .then(|| MovingGround::new(physics, &self.stood)),
+            Ground::Carried(carried) => Some(MovingGround::carried(physics, carried)),
+        };
+        let world_rules = VehicleRules::of(settings);
         let step = |_: usize, part: &mut [Work]| {
             for work in part {
-                let ctx = VehicleStepContext {
+                let rules = work.rules.unwrap_or(world_rules);
+                let mut ctx = VehicleStepContext {
                     query: &query,
                     filter: QueryFilter::default().layers(desc.matrix.row(work.layer)),
                     materials: &desc.materials,
                     surfaces,
-                    tyres: settings.tyre_model,
-                    wetness: settings.wetness,
-                    substeps: settings.substeps,
-                    assists: settings.assists,
-                    dt: desc.tick_dt(),
+                    tyres: rules.tyre_model,
+                    wetness: rules.wetness,
+                    substeps: rules.substeps,
+                    assists: rules.assists,
+                    damage: work.damage,
+                    ground,
+                    dt: if work.paired { 2.0 * tick_dt } else { tick_dt },
+                    tick_dt,
                 };
-                work.forces = step_vehicle(
-                    &ctx,
-                    &work.model,
-                    work.fidelity,
-                    &work.input,
-                    &work.chassis,
-                    &mut work.wheels,
-                );
+                let before = work.paired.then_some(work.wheels);
+                let step = |ctx: &VehicleStepContext<'_>, wheels: &mut Wheels| {
+                    let (model, chassis) = (&work.model, &work.chassis);
+                    step_vehicle(ctx, model, work.fidelity, &work.input, chassis, wheels)
+                };
+                work.forces = step(&ctx, &mut work.wheels);
+                // Ground that gives way changes too much within two ticks.
+                if let Some(before) = before.filter(|_| work.wheels.on_moving_ground()) {
+                    ctx.dt = tick_dt;
+                    work.wheels = before;
+                    work.forces = step(&ctx, &mut work.wheels);
+                    work.paired = false;
+                }
             }
         };
         match world.resource::<SimJobs>() {

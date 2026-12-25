@@ -221,6 +221,15 @@ pub struct Setup {
     /// Prediction systems a test adds on each side before gameplay's own, as a game's flow
     /// does (GAME-68).
     pub before_predict: Option<fn(&mut Prediction, NetSide)>,
+    /// Networked vehicles (VEH-17): every world installs `VehiclesPlugin` and
+    /// [`crate::NetVehiclePlugin`], and there is a class `vehicle`. The `server` and `client` setups
+    /// bring the models and the ground, and `server` the vehicles. The script's names drive with
+    /// [`vehicle_intent`]'s bindings, and a name that is new this tick is a press. Without `anim`,
+    /// `before_anim_predict` and `anim_predict` go round the vehicles' prediction systems.
+    pub vehicles: bool,
+    /// A listen server: what the player at the server's own machine holds down at each of its
+    /// ticks, for whatever is `HostOwned`.
+    pub host_script: Option<fn(u64) -> &'static [&'static str]>,
 }
 
 /// Adds plugins to an app that already has transport, replication and netcode.
@@ -251,8 +260,33 @@ impl Setup {
             anim_predict: None,
             before_anim_predict: None,
             before_predict: None,
+            vehicles: false,
+            host_script: None,
         }
     }
+}
+
+/// How the harness's vehicles are driven: with buttons that do nothing for a pawn without a
+/// weapon.
+pub fn vehicle_intent() -> crate::NetVehicleIntent {
+    let id = ActionId::from_name;
+    crate::NetVehicleIntent {
+        layout: intent().layout,
+        bindings: crate::VehicleBindings {
+            throttle: id("slot_1"),
+            brake: id("slot_2"),
+            steer_left: id("aim"),
+            steer_right: id("reload"),
+            handbrake: id("slot_0"),
+            gear_up: id("fire"),
+            ..crate::VehicleBindings::default()
+        },
+    }
+}
+
+fn install_vehicles(world: &mut World, side: NetSide) {
+    euc_vehicles::VehiclesPlugin.install(world).unwrap();
+    crate::NetVehiclePlugin::new(side, vehicle_intent()).install(world);
 }
 
 pub fn prediction(
@@ -350,6 +384,16 @@ fn install_anim(world: &mut World, side: crate::NetAnimSide) {
 }
 
 fn anim_prediction(mut p: Prediction, anim: bool, side: NetSide, setup: &Setup) -> Prediction {
+    if setup.vehicles {
+        let probes = |probe: Option<fn(&mut Prediction, NetSide)>| probe.filter(|_| !anim);
+        if let Some(before) = probes(setup.before_anim_predict) {
+            before(&mut p, side);
+        }
+        crate::NetVehiclePlugin::new(side, vehicle_intent()).register(&mut p);
+        if let Some(extra) = probes(setup.anim_predict) {
+            extra(&mut p, side);
+        }
+    }
     if anim {
         let anim_side = match side {
             NetSide::Server => crate::NetAnimSide::Server,
@@ -457,10 +501,19 @@ pub fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
 
 /// [`registry`], with networked animation's components when `anim` is set.
 pub fn registry_with(world: &mut World, anim: bool) -> Arc<ReplicationRegistry> {
+    registry_of(world, anim, false)
+}
+
+fn registry_of(world: &mut World, anim: bool, vehicles: bool) -> Arc<ReplicationRegistry> {
     let mut b = ReplicationRegistry::builder();
     GameplayNetPlugin::register_replication(&mut b).unwrap();
     if anim {
         crate::NetAnimPlugin::register_replication(&mut b).unwrap();
+    }
+    if vehicles {
+        crate::NetVehiclePlugin::register_replication(&mut b).unwrap();
+        b.register_class(NetClassDesc::new("vehicle", 400.0).with_rates(2.0, 30.0))
+            .unwrap();
     }
     b.register::<TestNpc>().unwrap();
     b.register::<TeamBadge>().unwrap();
@@ -871,7 +924,10 @@ impl ServerPart {
         if setup.anim {
             install_anim(&mut world, crate::NetAnimSide::Server);
         }
-        let reg = registry_with(&mut world, setup.anim);
+        if setup.vehicles {
+            install_vehicles(&mut world, NetSide::Server);
+        }
+        let reg = registry_of(&mut world, setup.anim, setup.vehicles);
         world.insert_resource(crate::NetProjectileClass(reg.class("projectile").unwrap()));
         let class = reg.class("pawn").unwrap();
         let mut pawns = Vec::new();
@@ -931,6 +987,18 @@ impl ServerPart {
                 .map_or_else(NetcodeConfig::default, |f| f()),
         )
         .unwrap();
+        let netcode = match setup.host_script {
+            None => netcode,
+            Some(names_at) => {
+                let layout = intent().layout;
+                netcode.with_host_input(move |req: &InputRequest, out: &mut InputFrame| {
+                    for name in names_at(req.predicted_tick) {
+                        out.set_button(layout.button_of(ActionId::from_name(name)).unwrap(), true);
+                    }
+                    true
+                })
+            }
+        };
         netcode.install(&mut server).unwrap();
         if tick_interpolation(&setup) {
             server
@@ -1015,6 +1083,9 @@ impl ClientPart {
         if anim {
             install_anim(&mut world, crate::NetAnimSide::Client);
         }
+        if setup.vehicles {
+            install_vehicles(&mut world, NetSide::Client);
+        }
         (setup.client)(&mut world);
         if shake {
             let mut triggers = ShakeTriggers::default();
@@ -1031,7 +1102,7 @@ impl ClientPart {
             });
             world.insert_resource(triggers);
         }
-        let reg = registry_with(&mut world, anim);
+        let reg = registry_of(&mut world, anim, setup.vehicles);
         let world = Arc::new(Mutex::new(world));
         let mut app = app();
         let transport = TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), clock);
@@ -1123,6 +1194,14 @@ impl ClientPart {
                     for name in names_at(t) {
                         let b = layout.button_of(ActionId::from_name(name)).unwrap();
                         out.set_button(b, true);
+                        let new = t.checked_sub(1).is_none_or(|t| !names_at(t).contains(name));
+                        if setup.vehicles && new {
+                            out.edges.push(euc_input::ActionEdge {
+                                button: b,
+                                pressed: true,
+                                sub_tick: euc_input::SubTick::default(),
+                            });
+                        }
                     }
                 }
                 if press_views {

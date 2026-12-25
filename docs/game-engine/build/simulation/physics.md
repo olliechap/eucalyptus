@@ -1897,6 +1897,8 @@ and across region edges, and two terrain tiles that meet at a ridge. `a_step_is_
 And, from PHYS-57 (`reviews/seams-handling-ruling.md`, A2), what a fast box closer than 2 cm still catches on:
 `a_fast_box_passes_over_every_seam` (`tests/unreached.rs`) at 0, 0.5, 1 and 1.9 cm above the road and
 sliding on its belly, on all five kinds of road, tilted 0 to 20 degrees, at 20 to 80 m/s: 0 of 60 starts caught.
+And, from VEH-12 (`reviews/veh12-ruling.md`), a car that slides on one corner of its chassis over a height field:
+the ignored `a_lost_front_wheel_does_not_stop_a_car_dead` (`euc_vehicles`, `tests/damage.rs`) runs and passes with the in-house detection on.
 
 **Spec.** Task slicing step 11.
 
@@ -1931,6 +1933,9 @@ stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deter
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
 vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
+
+And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,
+`tests/ground.rs`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the car within 10 mm.
 
 **From PHYS-09c** (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9).
 - The default does not change while the in-house city step is slower than the backend's on the same machine, unless

@@ -38,7 +38,7 @@ use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
-    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd,
+    finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd,
     CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
     JointDesc, JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError,
     PhysicsMaterialId, ShapeRef, StaticBatchId,
@@ -283,7 +283,8 @@ pub enum CollisionEvent {
         sensor: Entity,
         other: Entity,
     },
-    /// A pair's contact impulse rose above `impact_impulse_threshold` this step.
+    /// A pair's contact impulse rose above `impact_impulse_threshold` this step. `point` is the
+    /// middle of where they touch, by how hard each part of it pushed.
     Impact {
         a: Entity,
         b: Entity,
@@ -975,13 +976,21 @@ impl rp::EventHandler for Collector {
         total_force_magnitude: f32,
     ) {
         let (_, normal) = pair.max_impulse();
-        let point = pair
-            .find_deepest_contact()
-            .and_then(|(_, contact)| {
-                colliders
-                    .get(pair.collider1)
-                    .map(|c| c.position() * contact.local_p1)
-            })
+        // The middle of what pushed, by how hard each point did: two flat sides meet in the middle
+        // of where they touch, not at one of its corners.
+        let (mut weight, mut middle) = (0.0, Vector::ZERO);
+        for contact in pair.solver_manifolds().iter().flat_map(|m| &m.points) {
+            let pushed = contact.data.impulse.max(0.0);
+            weight += pushed;
+            middle += contact.local_p1 * pushed;
+        }
+        let local = if weight > 0.0 {
+            Some(middle / weight)
+        } else {
+            pair.find_deepest_contact().map(|(_, c)| c.local_p1)
+        };
+        let point = local
+            .and_then(|local| colliders.get(pair.collider1).map(|c| c.position() * local))
             .unwrap_or(Vector::ZERO);
         self.forces
             .lock()
@@ -1642,6 +1651,29 @@ impl PhysicsWorld {
             .bodies
             .get(raw_body(body))
             .map(|rb| rb.is_sleeping())
+    }
+
+    /// How a dynamic body moves and what it weighs, for whoever pushes it or stands on it between
+    /// two steps. `None` for a static or kinematic body, and for one that the next step holds.
+    pub fn body_motion(&self, body: BodyHandle) -> Option<BodyMotion> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_motion(b));
+        }
+        if self.meta(body).ok()?.kind != BodyKind::Dynamic || self.held.contains(&body) {
+            return None;
+        }
+        let rb = self.state.bodies.get(raw_body(body))?;
+        let props = rb.mass_properties();
+        let turns = |axis: Vec3| m3(props.effective_world_inv_inertia * v3(axis));
+        Some(BodyMotion {
+            position: self.world_pos(rb.translation()),
+            rotation: mquat(*rb.rotation()),
+            centre_of_mass: self.world_pos(props.world_com),
+            linear: m3(rb.linvel()),
+            angular: m3(rb.angvel()),
+            inverse_mass: m3(props.effective_inv_mass),
+            inverse_inertia: [turns(Vec3::X), turns(Vec3::Y), turns(Vec3::Z)],
+        })
     }
 
     pub fn mass(&self, body: BodyHandle) -> Option<f32> {

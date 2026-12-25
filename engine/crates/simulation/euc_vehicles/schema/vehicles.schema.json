@@ -278,7 +278,18 @@
           "type": "f32"
         },
         {
-          "doc": "How much of the part's function is left at zero health: 0 none, 1 all.",
+          "doc": "Where it is, from the chassis' origin. A wheel and a tyre are at their hub with the suspension at its rest length, unless this says otherwise.",
+          "name": "position",
+          "type": "Option<[f32;3]>"
+        },
+        {
+          "doc": "How far from `position` an impact still damages it: all of it there, evenly less further away. 0 for every impact in full, wherever it is.",
+          "name": "reach_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "How much of the part's function is left at zero health: 0 none, 1 all. At 0, a burst tyre has no grip at all.",
           "max": 1.0,
           "min": 0.0,
           "name": "function_at_zero",
@@ -304,6 +315,12 @@
           "name": "explode_after_s",
           "type": "f32",
           "unit": "s"
+        },
+        {
+          "doc": "How far the steered wheels point to the side they were struck on once nothing of the steering is left, and in proportion before.",
+          "name": "misalign_rad",
+          "type": "f32",
+          "unit": "rad"
         }
       ],
       "kind": "struct",
@@ -1116,6 +1133,17 @@
         {
           "name": "tyre",
           "type": "TyreParams"
+        },
+        {
+          "doc": "The radius it rolls on once its tyre has burst, from half to all of `radius_m`. Without one, 0.7 of it.",
+          "name": "rim_radius_m",
+          "type": "Option<f32>",
+          "unit": "m"
+        },
+        {
+          "doc": "The rolling resistance of the bare rim, in place of the tyre's.",
+          "name": "rim_rolling_resistance",
+          "type": "f32"
         }
       ],
       "kind": "struct",

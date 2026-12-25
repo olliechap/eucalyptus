@@ -10,8 +10,10 @@ use euc_physics::WorldTransform;
 use euc_replication::{
     NetOrigin, NetRelevancyParent, NetReplicate, NetTeam, NetViews, Owner, ViewPoint,
 };
+use euc_transport::ConnectionId;
 
 use crate::mirror::NetPawn;
+use crate::vehicle_mirror::NetVehicle;
 
 /// The server's world system, after `physics.sync_out`, that writes each replicated entity's
 /// `NetOrigin` and each owning client's view point and team in `NetViews`.
@@ -87,7 +89,8 @@ fn place_of(world: &World, e: Entity) -> Option<WorldPos> {
 ///   replicated pawn state) looking along its input's look (`look_of`), zero when it has none;
 ///   in third person ([`NetViewKind`]) the centre of its camera's boom (ACHT-03).
 ///   Nothing comes from the client but the input the pawn already steps with. A client with no
-///   pawn keeps its last view.
+///   pawn that drives a networked vehicle (VEH-17) sees from its driver's camera; any other keeps
+///   its last view.
 /// - Its owner's team is the pawn's `NetTeam`, or none.
 /// - Each replicated weapon is hidden with its carrier (REPL-26): its `NetRelevancyParent` is
 ///   its carrier (its `NetWeaponOf` pawn, else `Weapon::owner`) while that is replicated, and
@@ -116,9 +119,21 @@ pub(crate) fn publish_interest(world: &mut World) {
         .filter(|(_, o)| !o.0.is_local_seat())
         .collect();
     owned.sort_unstable_by_key(|(e, _)| e.to_bits());
-    if owned.is_empty() {
+    let mut driven: Vec<(Entity, ConnectionId)> = world
+        .query_filtered::<(Entity, &Owner), With<NetVehicle>>()
+        .iter(world)
+        .map(|(e, o)| (e, o.0))
+        .filter(|(_, o)| !o.is_local_seat() && !owned.iter().any(|(_, pawn)| pawn.0 == *o))
+        .collect();
+    driven.sort_unstable_by_key(|(e, conn)| (*conn, e.to_bits()));
+    driven.dedup_by_key(|(_, conn)| *conn);
+    if owned.is_empty() && driven.is_empty() {
         return;
     }
+    let seats: Vec<_> = driven
+        .iter()
+        .map(|&(vehicle, conn)| (conn, crate::vehicle::view_of(world, vehicle)))
+        .collect();
     let views: Vec<_> = owned
         .iter()
         .map(|&(pawn, Owner(conn))| {
@@ -132,6 +147,11 @@ pub(crate) fn publish_interest(world: &mut World) {
     let Some(net_views) = world.resource_mut::<NetViews>() else {
         return;
     };
+    for (conn, view) in seats {
+        if view.is_some() && net_views.view(conn) != view {
+            net_views.set_view(conn, view);
+        }
+    }
     for (conn, view, team) in views {
         if let Some(view) = view
             && net_views.view(conn) != Some(view)

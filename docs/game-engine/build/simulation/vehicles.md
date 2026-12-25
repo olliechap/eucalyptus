@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [simulation/vehicles.md](../../modules/simulation/vehicles.md) |
 | Crates | `euc_vehicles` (L3) |
-| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done) |
+| Level now | `VehicleDesc` schema (VEH-01, done); spawner and chassis bodies (VEH-02, done); tyre models (VEH-04, done); wheel contacts, suspension and tyre forces (VEH-03, done); drivetrain and gearbox (VEH-05, done); assists and air (VEH-06, done); telemetry and impact events (VEH-07, done); damage states (VEH-12, done); wheels on dynamic bodies (VEH-16, done); networked vehicles (VEH-17, done) |
 | Next level | v1 (P4, P5), networked at session scale (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -17,15 +17,18 @@ spawner and `VehiclesPlugin`, which gives each vehicle its chassis body (VEH-02,
 three tyre models (VEH-04, done), and the wheel step: contacts, suspension, anti-roll bars and tyre
 forces, with a standstill hold (VEH-03, done), and the drivetrain: wheel spin, engine, clutch,
 gearbox and differentials (VEH-05, done), the driver assists, drag and lift (VEH-06, done), and
-telemetry with impact events (VEH-07, done). A
+telemetry with impact events (VEH-07, done), a net state (VEH-08, done), fidelity by distance (VEH-09,
+done), damage that changes how it drives (VEH-12, done), wheels on bodies that move (VEH-16, done) and
+vehicles that players drive over the network (VEH-17, done; in `euc_gameplay_net`). A
 vehicle drives, brakes, steers and parks, and tells audio and effects about it. The review of VEH-02 to
 VEH-04 (`reviews/vehicles-cloth-ruling.md`) is carried out. The rest are outlines, to be expanded as they
 start. Since 2026-12-23
 (`reviews/physics-vehicles-recut-ruling.md`, 2) they run on the physics backend there is and no
 longer wait for the in-house solver. That ruling's conditions hold for every package below: nothing
 here mentions the backend or works around it, gates before PHYS-11 are analytic or plausibility
-ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 14 keys,
-`vehicles.tyre_model`, `vehicles.substeps` and the five `vehicles.assists_default.*` live.
+ranges, and feel goldens recorded before PHYS-11 are marked provisional. Settings: 16 keys,
+`vehicles.tyre_model`, `vehicles.substeps`, the five `vehicles.assists_default.*`, the five of fidelity (VEH-09) and
+`vehicles.impact_damage_scale` (VEH-12) live.
 
 ## Work packages
 
@@ -450,8 +453,8 @@ sweep first (`reviews/exact-sweeps-midphase-ruling.md`, A, ruling 4). VEH-06 mea
 
 **Wheels take a dynamic body for fixed ground.** On one they feel none of its velocity, and they put
 no impulse on it: a car on a moving truck's bed is dragged as if the bed stood still, and a plank under
-a wheel carries no weight. Static and kinematic ground is right. VEH-16 builds the rest, before the P4
-gate (the review's finding 2).
+a wheel carries no weight. Static and kinematic ground is right. VEH-16 built the rest (the review's
+finding 2).
 
 **The review's finding 1.** Until VEH-05 a rolling wheel's bend was held to full slide as if the wheel
 were locked, and then let go only along the wheel, so it cornered up to 4 times too hard:
@@ -498,9 +501,10 @@ Still open:
 - Closed by PHYS-57: a fast chassis caught on a seam of a tilted road, on a speculative contact with
   the end of the next slab, and fell from 37 to between 13 and 31 m/s in one tick.
   `tests/drivetrain.rs::a_fast_chassis_passes_over_every_seam` holds it.
-- For VEH-16: wheels on dynamic bodies.
+- Wheels on dynamic bodies: VEH-16.
 - The review asked for a fresh reviewer on finding 1's fix before this is `done`.
-- For VEH-09: a parked vehicle never sleeps, because its wheels push it every tick.
+- For VEH-18: a parked vehicle never sleeps, because its wheels push it every tick. VEH-09 takes the body from a
+  distant one.
 - Handling feel is approved on traces (VEH-06). The numbers above are analytic or
   plausibility gates; the suite is run again on both backends at PHYS-11.
 
@@ -1141,8 +1145,7 @@ Choices and differences from the module spec:
 - **The size target is missed** on every surface but 0. No field was narrowed for it.
 
 Still open:
-- No networked session has run with vehicles. VEH-17 builds it, and measures the drift again with the
-  chassis itself rounded.
+- With the chassis itself rounded too, a second from one rounded state drifts 13 mm (VEH-17).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh08-ruling.md`, 5. The pre-merge check
 passed in parts, not in one run: the affected tests at `87dd6de3` with one failure (two benches that did not take the bench
@@ -1153,12 +1156,134 @@ Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-08 | todo |
+| P4 | L | VEH-08 | done |
 
-**Scope.** Full, reduced and kinematic fidelity with promotion and demotion. Gate: continuity test;
-150 active vehicles in budget.
+**Goal.** Far vehicles cost less, and nobody sees a vehicle's fidelity change. A P4 client's traffic (32 Full, 60
+Reduced and 58 Kinematic vehicles) fits its budget.
 
-**Spec.** Task slicing step 9.
+**Read first.** `reviews/veh09-ruling.md`, which decides everything below. Module spec: Fidelity LOD.
+
+**Change.** `euc_vehicles`: new `src/lod.rs`, `src/follow.rs`, `src/path.rs`, `src/ride.rs`, `tests/lod.rs`,
+`tests/lod_alloc.rs`, `tests/support/traffic.rs`; `src/plugin.rs`, `src/wheels.rs`, `src/net.rs`,
+`src/drivetrain.rs`, `src/model.rs`; `tests/bench.rs`; the gates in `tests/wheels.rs` run at both fidelities.
+A new edge to `euc_diagnostics`, for the metrics.
+
+**API.**
+
+```rust
+pub struct VehicleLod { /* private */ }             // component: hands Vehicle::fidelity to vehicles.lod
+pub struct VehicleFocus(pub Vec<WorldPos>);         // resource: where vehicles are looked at from
+pub struct VehicleLodStats { full, reduced, kinematic, over_full, over_reduced, changes, waiting }
+impl VehicleLodStats { pub fn publish(&self, metrics: &Metrics); }
+pub const VEHICLE_METRICS: [MetricDesc; 6];         // euc.vehicles.*
+pub struct KinematicPath { pub speed_mps: f32, /* private */ }   // component
+impl KinematicPath {
+    pub fn new(points: &[WorldPos], speed_mps: f32) -> Result<Self, VehicleError>;   // InvalidPath
+    pub fn starting_at(self, travelled_m: f32) -> Self;
+    pub fn extend(&mut self, points: &[WorldPos]) -> Result<(), VehicleError>;
+    pub fn drop_passed(&mut self, keep_m: f32);
+    pub fn travelled_m(&self) -> f32;
+    pub fn left_m(&self) -> f32;
+    pub fn points(&self) -> impl ExactSizeIterator<Item = WorldPos>;
+}
+pub struct VehicleStepContext { .., pub dt: f32, pub tick_dt: f32 }  // the step's length, and the tick's
+```
+
+**Behaviour.**
+
+1. **Who chooses.** `vehicles.lod` writes `Vehicle::fidelity` of a vehicle that has a `VehicleLod`, by the
+   distance to the nearest focus, the nearest first where a cap leaves no room. Without the component the game
+   does. A vehicle that a client predicts never has one and is Full on both sides.
+2. **Reduced** steps every second tick at 60 Hz and above, and half of the step's impulse goes to the body on each
+   of the two. Which of the two ticks is stored in the vehicle, so that as many step on one as on the other.
+3. **It steps every tick while it is not rolling along**: a wheel in the air, a load past 2.5 times its share, a
+   motion that its velocity does not explain, and 15 steps after the last of these. So does one whose springs are
+   too stiff for a step of two ticks (the example cart).
+4. **Kinematic** follows its path every tick, with both axles on it, on the springs' static height. A vehicle that
+   gives its body up is taken over where it is and as it moves, and its offset dies away, critically damped. Lay
+   the path's points as close as the road bends: a vehicle turns at once where its path does.
+5. **A body is made** only with ground under every wheel and room for the chassis; until then the vehicle stays
+   Kinematic. It first eases onto its springs at 0.2 m/s at most.
+6. **A body is given up** only by a vehicle on its wheels, within 3 m of its path and 0.5 rad of its heading, or
+   by one that has stood still for a second and has no path. Until then it stays Reduced, past the cap if need be.
+7. **A vehicle that is put on a path** (spawned elsewhere, or given another path) gets the speed of the path, not
+   that of the jump. One whose path is taken away stands.
+8. **A path that is read from bytes** has its points checked as a new one's are, and the vehicle's place must be on it.
+   Its stored length is only checked to be a number: it was rounded on the way.
+
+**Settings.** `vehicles.full_lod_distance_m`, `vehicles.reduced_lod_distance_m`, `vehicles.max_full` and
+`vehicles.max_reduced` are live; `vehicles.max_lod_changes_per_tick` (4) is new.
+
+**Tests.** `tests/lod.rs` and `tests/lod_alloc.rs`; benches `bench_traffic_150`, `bench_car_kinematic` and
+`bench_promote`.
+
+**Done when.** The ruling's ten criteria hold.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh09-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
+
+| What | Measured | Bound |
+|---|---|---|
+| 500 changes over all six pairs, on bends, a grade and crossfall | car 1.8 mm and 0.10 m/s; cart 3.5 mm and 0.16 m/s | 2 cm, 0.2 m/s |
+| Ride height in the second after a promotion | at most 7.1 mm off | 2 cm |
+| Parked on 20 degrees, 100 changes between Full and Reduced | 7.1 mm | 1 cm |
+| A restore on any tick; 1, 4 and 14 workers | bit for bit the same | the same |
+| 150 cars, all vehicle systems, 4 workers, release, 3 runs of 600 ticks on each ground | height field: mean 0.33 ms (0.45 where the player jumps up and down the road), worst tick **1.10 ms** (0.65 and 0.71 in the other runs); mesh: mean 0.38 (0.50) ms, worst 0.86 ms | 0.4 target, 1.0 hard, the worst tick included |
+| The same with 1 worker | 0.38 and 0.45 ms on average, worst 1.26 ms | |
+| Its ticks with four changes, the most there may be | mean 0.50 and 0.56 ms | |
+| One Kinematic car | 0.28 µs | 0.2 target, 0.3 hard |
+| One promotion, physics' making of the body included | 21 µs | 20 target, 50 hard |
+| One Reduced step; a tick of it, at one step every two | 3.6 µs; 1.8 µs | 2 target, **3 hard** a step |
+| Allocations of the vehicles' systems on a tick without a change | 0 | 0 |
+| Allocations a change | about 11 | stated |
+
+A change allocates for the components it adds and removes. Physics' own allocations (the tick's first query, the
+list of bodies pushed) are not the vehicles' and are left out, as are the job pool's.
+
+**Reduced against VEH-03 to VEH-06's gates.** Through the schedule, the creep, bump, braking, moving platform and
+energy gates of `tests/wheels.rs` pass at Reduced at their own limits, and so does cornering
+(`a_car_on_a_circle_corners_as_its_tyres_say`: every tyre within 0.04 % of its load of what its model says; the
+limit is 1 %). Misses, none loosened and all accepted by the review (`reviews/veh09-ruling.md`):
+
+- **Energy.** The gate's 24 random starts pass. Drawn at Reduced for all 48 rounds instead, the start of round 21 gave
+  back 320 J where 297 is allowed. The likely cause is that a tyre's bend is softer at Reduced and holds more when the
+  car stops.
+- **The handling suite** is set for Full and runs at Full. Forced to Reduced by hand (not committed), the brush car
+  misses braking distance (1.051 times the target), the step steer's overshoot (15.2 %), the slalom (1.098 m, 94.6 %)
+  and braking in a turn (22.1 %); the Magic Formula car braking in a turn (23.6 %); the cart the step steer's
+  overshoot (17.8 %).
+- `a_shift_cuts_the_drive_for_its_time` counts single ticks, so it holds only at Full.
+
+**The energy gate measures better.** It counted the wheels' spin after a step with the chassis from before it, so a
+landing on locked wheels seemed to gain energy: up to 3.2 kJ at Full, on starts the gate had not drawn. It now takes
+both from before the step. Its limit is unchanged.
+
+**Differences from the plan.**
+- Point 3 is an addition to the ruling's B: at 30 Hz a landing cart bounced 2.7 cm and a crash went 0.9 m deep.
+- Any body in the way blocks a promotion, not only another vehicle.
+- A car that stands and has no path keeps its wheels while it has no body, so it stands as it did when it gets one.
+  Moved in the meantime, it starts with new ones.
+
+Still open:
+- A parked vehicle never sleeps: VEH-18.
+- The timings are from a shared cloud machine with 4 virtual processors, and competing work was still
+  settling there (load average 2.8). One tick of 1,800 on the height field took 1.10 ms, over the hard limit; the same
+  tick in the other two runs, which does the same work, did not pass 0.71 ms. The worst-tick limit stays open until
+  three runs with nothing else running (Decision Maker), and VER-20 has the reference run. The 0.4 ms target is met
+  driving along and missed while the player jumps about. Four workers save only 12 to 15 % over one. A Reduced step was over its hard limit before this
+  (VEH-08), and still is.
+- **The three runs with nothing else running** (2026-12-25, load average 0.6 to 0.7, with VEH-12 and VEH-16 in): at 4
+  workers the worst tick was 1.19, 0.83 and 0.85 ms on the height field and 1.23, 1.19 and 1.11 ms on the mesh. Each was
+  another tick: jumping's 40th on the height field; driving's 137th, jumping's 235th and jumping's 121st on the mesh. The
+  bench names only the worst of each part, so the Decision Maker ran it three times more and listed every tick from
+  0.9 ms up (load average 0.33 to 0.37): on the height field 1.24 ms (jumping's 27th; driving's 45th took 1.01 and its
+  149th 1.04), 0.77 and 0.76 ms; on the mesh 0.89, 0.98 and 0.81. No tick was over 1.0 ms in two runs. The machine was slower than for the table: at this package's own code it now takes
+  0.35 to 0.41 ms on the height field. The hard limit is not
+  met here and is an open miss for VER-20.
+- Nothing publishes `VehicleLodStats` yet: the client that owns the world and the metrics does it once a tick.
+- The city's 400 vehicles are VEH-13's.
+- A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
+- A vehicle without wheels gets a body without a look for ground.
 
 ### VEH-10 Two-wheelers and mounts
 
@@ -1179,17 +1304,116 @@ Every dependency is `done`.
 **Scope.** `capabilities` and `predict_path` for AI drivers (within 1 m over 2 s), `vehicles.*` tools
 including `run_manoeuvre`; the panel itself is a world-editor WP.
 
+`capabilities` takes `DamageEffects`, not the summary, so that it knows a bent lock and a burst tyre's grip, and the
+`vehicles.damage` tool calls `damage_vehicle` (`reviews/veh12-ruling.md`).
+
+`predict_path` predicts relative to the dynamic body the vehicle stands on, if there is one (`Wheels::stood_on`;
+`reviews/veh16-ruling.md`, F).
+
 **Spec.** Task slicing steps 12 and 13.
 
 ### VEH-12 Damage states
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-07 | todo |
+| P4 | L | VEH-07, VEH-09 | done |
 
-**Scope.** Damage states that change handling and visuals; destruction coupling comes later (DEST-11).
+**Scope.** Damage that changes how a vehicle drives, from crashes and from the game, with fire, explosion and repair.
+The body's deformation is DEST-11's; looks, the blast and injury are the game's. Ruling: `reviews/veh12-ruling.md`.
 
-**Spec.** Task slicing step 11.
+**How it works.**
+
+1. **State.** `VehicleDamage`, a component of every vehicle whose description names damage components: a share of
+   health for each, the phase (`Whole`, `Burning`, `Exploded`), the ticks it has burnt, the side its steering was
+   struck on and a hash of the component list. A reloaded model with the same list keeps the damage; another list
+   starts whole.
+2. **Effects.** `DamageEffects::of(desc, damage)` is pure and the only thing the step reads, through
+   `VehicleStepContext`. It goes by health rounded to a byte, so a server and a client that was sent the bytes step
+   alike. The byte is 0 only at zero health and 255 only at full.
+
+   | Part | What damage does |
+   |---|---|
+   | Engine | torque in proportion down to `function_at_zero`; dead, it does not idle or restart and drags through the clutch |
+   | Steering | lock in proportion; the wheels point up to `misalign_rad` to the side that was struck |
+   | Tyre | whole until zero health, then burst: rolls on `rim_radius_m` with `rim_rolling_resistance` and `function_at_zero` of its grip |
+   | Wheel | its brake in proportion; at zero it is lost: no contact, no brake, and nothing from its axle's anti-roll bar |
+   | Fuel tank | at zero, with `can_burn`, it catches fire and explodes after `explode_after_s` |
+
+3. **Where health goes.** `vehicles.damage` runs after `vehicles.telemetry`. An impact takes (impulse less
+   `impulse_threshold`) times `damage_per_impulse`, evenly less out to `reach_m` from the component, times
+   `vehicles.impact_damage_scale`. `damage_vehicle` is the game's way in and shares that function.
+   `VehicleSettings::takes_damage` switches all of it off for a client.
+4. **Repair.** `repair_vehicle` makes everything whole. If a tyre or a wheel comes back it first places the chassis
+   where its springs carry it, and refuses, changing nothing, a vehicle that lies on its side, is in the air, has no
+   ground under a wheel or no room.
+5. **Fidelity.** A burst tyre, a lost wheel or a dead engine takes a vehicle off its path (to Reduced, under the change
+   budget) and keeps it off. Without a path a wreck that stood for a second gives its body up as any other does. A
+   change of radius ends a step of two ticks.
+6. **Events.** `ComponentDamaged`, `TyreBurst`, `CaughtFire`, `Destroyed`, each once. An explosion takes all health,
+   leaves the engine dead whatever its description says, and raises `Destroyed` alone.
+7. **On the wire.** `VehicleDamageNetState`: a mask as wide as the component count, a byte with the side and the phase,
+   and a byte for each damaged component. The example car is 2 bytes whole. Unknown bits, trailing bytes and a full
+   health under a set bit are refused. The burn timer is not sent.
+
+**In physics.** An `Impact`'s `point` is now the middle of the contact, weighted by impulse. It was the deepest corner,
+so a car that hit a wall head on was damaged on one side.
+
+**Settings.** `vehicles.impact_damage_scale` (1.0, live).
+
+**Tests.** `tests/damage.rs` (24, and one that waits for PHYS-09d), a fuzz target for the net state, `tests/lod_alloc.rs` with damaged and burning cars
+among the 150, `bench_car_damaged`, and `tests/physics.rs` for the impact's point.
+
+**Done when.** The ruling's fifteen criteria hold.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh12-ruling.md` and
+`reviews/veh16-ruling.md`, on the merge check that the pull request must pass on the merged tree. Every dependency is
+`done`.
+
+| What | Measured | Bound |
+|---|---|---|
+| An undamaged vehicle, four drives, before and after this change | the same bits | the same |
+| Pull at health 1, 0.5 and 0.25 in gears 2 to 6 | within 0.6 % of the by-hand figure | |
+| Braking with 0, 0.5 and 0.9 of the wheels' health gone | within 0.1 % of the by-hand figure | |
+| Coasting on four rims | 0.939 m/s², 0.926 by hand | |
+| At the ABS limit on four burst tyres of 0.4 grip | 4.03 m/s², at most 4.14 by hand; whole 9.85, at most 10.19 | |
+| Bent steering, half its health gone | 0.0534 rad/s of yaw, 0.0567 by hand; 0.0531 with the assists on | |
+| A burst front tyre, stability assist on and off | 0.0044 rad/s towards it coasting, 0.046 away from it at the ABS limit | the signs |
+| A tyre burst or a wheel lost on flat ground away from joints, parked and at 30 m/s, Full and Reduced, either tick of a pair | no energy gained | none |
+| After a repair | at most 5.9 mm off its height, 0.11 m/s upright | 2 cm, 0.3 m/s |
+| Predicted for a second with damage, and with a burst on the way | 4.6 mm, 0.027 degrees | 5 cm, 0.5 degrees |
+| Allocations on a tick without a change, damaged and burning cars among the 150 | 0 | 0 |
+| A Full step, undamaged, five runs of each in turn | 8.94 to 9.00 µs; 9.02 to 9.55 before | at most 2 % more |
+| A Reduced step | 3.59 to 3.64 µs; 3.59 to 3.63 before | at most 2 % more |
+| A Full step with a bent steering, a worn engine and a burst tyre | 7.9 to 8.1 µs | stated |
+
+Times are from a shared cloud machine with 4 virtual processors, with a test run beside them.
+
+**A 15 m/s crash into a wall** takes the engine to 0.35 of its health, the front tyres to 0.25 and 0.61, and the
+steering to 0.36; the rear tyres and the fuel tank keep all of theirs. On the right corner alone the left front tyre
+keeps its health too.
+
+**Differences from the ruling.**
+- The example car's tyres reach 1.8 m, not about 1.5: at 1.5 a head-on crash just missed the far front tyre.
+- A repair also refuses a vehicle in the air. Without that it was put down on the ground below.
+- The room for a promoted wreck is checked where it will lie, not where it starts, and 0.1 m higher for a lost wheel:
+  its chassis lies on the ground.
+- One existing test changed: in `tests/telemetry.rs` the example car now wrecks its engine when it hits the wall, so the
+  sound of the engine runs down after the crash instead of idling on.
+
+Still open:
+- **A lost front wheel at speed on terrain stops the car dead and throws it up.** The bare corner of the chassis catches
+  on the ground's inner edges, as a plain box of its size does (16.0 to 5.3 m/s in one tick): on a height field one tick
+  takes 6.6 m/s off a car at 10 m/s, 12.7 at 20 and 15.9 at 30, it goes up at up to 3.8 m/s, and the blow damages it
+  further. Joints between flat slabs do it too. A lost rear wheel and burst tyres are fine (at most 0.35 m/s in a tick).
+  Only games that give wheels health meet it. It is PHYS-09d's, whose gate has the ignored test
+  `a_lost_front_wheel_does_not_stop_a_car_dead`.
+- A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
+  against the ground they stand on and its chassis is left to physics' friction. VEH-18 lets it sleep.
+- Kerbs and hard landings do not damage wheels: VEH-19.
+- Rotor and hull have health and no effect until their models exist.
+- A burst over the network, while the driver's client runs its ticks again, is VEH-17's test.
+
+**Spec.** What to build, 13; Task slicing, 11.
 
 ### VEH-13 Boats and 400 vehicles
 
@@ -1228,24 +1452,90 @@ articulation, tyre temperature and wear, slipstream.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-03 | todo |
+| P4 | L | VEH-09, VEH-12 | done |
 
-**Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how
-fast that body moves where it touches, and pushes on it as hard as the body pushes back: a car drives on
-a moving truck's bed and stands on a raft, and a plank tips under a wheel. Today such a body is ground
-that stands still and weighs without end.
+**Scope.** Filed by `reviews/vehicles-cloth-ruling.md`, finding 2. A wheel on a dynamic body feels how fast that body
+moves where it touches, and pushes on it as hard as the body pushes back: a car drives on a moving truck's bed and
+stands on a raft, and a plank tips under a wheel. Ruling: `reviews/veh16-ruling.md`.
 
-It probably needs the velocity of dynamic bodies in the physics query snapshot (`SceneQuery::body_move`
-answers for kinematic bodies alone), so that `step_vehicle` still reads nothing but its arguments; that
-is a physics change, reviewed as one. `ChassisForces` then also says which body each impulse has its
-opposite on, applied in entity order. A light body under a heavy car must not be thrown: the pair's
-mass, not the chassis' alone, bounds what a tick can move.
+**How it works** (`src/ground.rs`).
 
-**Tests.** A car carried at a steady speed on a dynamic platform does not slide; momentum of car and
-platform is kept over a launch and a stop; a light plank under a wheel gains no energy; worker counts
-and a restore repeat the ticks.
+1. **What a step reads.** `VehicleStepContext::ground`, a `MovingGround`: how each dynamic body moves and what a push
+   does to it (`PhysicsWorld::body_motion`, new and read-only), and how many wheels stood on it after the last tick.
+   `None`, or a body that the coming step does not move, is ground that stands still and weighs without end.
+2. **The pair's mass.** A push at a point is bounded by the chassis' part there joined with the body's, divided by all
+   wheels on it. It bounds the spring, the damper, the anti-roll bar and the tyre.
+3. **What holds a light body.** Physics alone knows that a road lies under a plank. The wheels keep, for up to four
+   bodies, where each was, how it moved and what all pushes gave it. Of the speed they should have given it, the part
+   that is missing a tick later was held, and as much of the last load may be there again. Pushes that cancel each
+   other say little about that and count for less; a tyre takes a tenth more of its force as held each tick.
+4. **How the ground moves** is taken from where the body went. A light body between a wheel and a road stays put while
+   the solver reports any speed up to 12 m/s for it.
+5. **The dampers** follow a change of the ground's speed only as fast as the body could answer their pushes. Without
+   that, four cars shake a raft of 200 kg by 0.1 m.
+6. **Pushes.** `push_vehicles` gives chassis and ground their impulses in entity order; `Pushed::keep` then fills the
+   memory. Both are public, for VEH-17.
+7. **Assists** go by the speed over the body that most wheels stand on, if it weighs as much as the vehicle or more. A
+   sheet on a road jumps about under the wheels and would turn the steering. The cost: on a light plank on a turning
+   truck they go by the speed over the world.
+8. **Fidelity.** A two-tick step that meets a dynamic body is done again as one. A vehicle on such a body, and one that
+   carries another, steps every tick and keeps its body.
 
-**Done when.** The tests above, before the P4 gate.
+**Tests.** `tests/ground.rs` (19, and one that waits for PHYS-11), `body_motion_foretells_a_push` in `euc_physics`, `tests/wheels_alloc.rs` on a body
+that moves, `bench_car_moving_ground` against `bench_car_level`.
+
+**Done when.** The ruling's nine criteria hold.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh16-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
+
+| What | Measured | Bound |
+|---|---|---|
+| Four drives on ground that stands still, both tyre models, Full and Reduced, before and after | the same bits | the same |
+| A car on a bed at a steady 10 m/s; on one that gathers speed at 3 m/s² | 0.14 mm; 16 to 17 mm | 10 mm; 20 mm |
+| Parked a minute on a bed that leans 10 degrees | under 0.06 mm | 10 mm |
+| Car and bed, a launch and a stop: momentum | 0.025 N s of 16,690 | 0.1 % |
+| Car and loose plank in the air, both turning: angular momentum | 0.011 N m s of 123 | 0.1 % |
+| A free body of 10, 50 or 200 kg under the wheels, still or drifting at 3 m/s either way | no energy gained, at most 2.5 m/s given | none |
+| A car on a plank of 10, 50 or 200 kg on the road | at most 1.8 mm lower than plank and ride height | 10 mm |
+| Across one at 10 m/s | dips 24 mm on 10 kg, 1.4 mm on 50 kg more than on a fixed one | 30 mm |
+| One and four cars on rafts of 200 to 5,000 kg | within 0.01 mm of the by-hand depth, then at most 1.2 mm of movement in 5 s | 10 mm; 2 mm |
+| A car on a bridge of twelve jointed planks | moves 6 mm in 5 s | 10 mm |
+| A car on a truck that drives, turns and brakes | shifts 39 mm | 50 mm |
+| Over a ragdoll at 3, 8 and 12 m/s | no NaN, no energy gained, a limb at 6 to 16 m/s | |
+| On a plank of 50 or 200 kg on a lift or a truck of 5 t, at rest and climbing at 3 m/s | at most 2.2 mm off the height | 10 mm |
+| A sheet of 5 kg on the road, crossed at 14 m/s | the assists do not steer; 0.47 rad before the review | 0 |
+| A Full step on ground that stands still | 8.99 and 9.12 µs; 9.01 before | at most 2 % more |
+| A Full step with four wheels on a body that moves | 7.2 µs; 5.9 to 6.0 on level ground that does not | stated |
+| A tick of VEH-09's 150 cars, none on such a body, the best of five runs of each in turn | about 4 % more than before, within the noise between runs: a vehicle carries 650 bytes more | stated |
+
+Times are from a shared cloud machine with 4 virtual processors.
+
+**Differences from the ruling.**
+- C's one function is two, `push_vehicles` and `Pushed::keep`: the wheels to fill are in the same buffer as the forces.
+  `Pushed` must be used, so the second is not forgotten.
+- The ground's motion is taken from its change of pose, not from its velocity (4 above), the dampers follow it with a lag
+  (5), and cancelling pushes and the tyres' tenth (3) are new. Each was needed for the rafts or the planks to settle.
+
+Still open:
+- **A plank of 10 kg between a car and a lift or a truck does not hold the car**, whether that moves or stands still.
+  Physics' contacts between two bodies that can move are four times as soft as those with fixed ground: under a car's
+  weight alone, with no wheels, the plank sinks 27 mm into a lift, against 1.6 mm into a floor. On a lift that stands
+  still the car was 239 mm below to 155 mm above its height within 40 s, at up to 2.0 m/s; on a truck of 5 t that
+  stands still 222 mm below to 68 mm above; on that truck climbing at 3 m/s, at Reduced, it walked off the side, with up
+  to 26 kN on one wheel. So the energy bound of the ruling's criterion 3 is missed there. The limit lies between 10 and
+  20 kg: 20 kg settles 10 mm low, 50 kg 2 mm. On the road 10 kg is fine. The ignored test
+  `a_light_plank_on_what_moves_carries_a_car` is in PHYS-11's gate.
+- **The lag of the dampers costs height while the ground gathers speed upwards.** How much further a car sinks on a
+  plank on a lift: 10 mm at 1 m/s² and 29 mm at 3 without a plank, 14 and 44 on 200 kg, 30 and 93 on 50 kg, 63 and
+  125 on 20 kg. Without the lag it is 30 to 33 mm at 3 m/s², and four cars shake a raft of 200 kg by 0.38 m.
+- A small jump of a body backwards as it goes fast passes for motion for one tick: only its speeds' sizes are compared.
+- A tyre's tenth more a tick was tried at 60 Hz only.
+- A Reduced wheel meets a limb with its one ray, as a step as high as the limb is thick, and pushes it out within a
+  tick: 16 m/s at most here, against 12 at Full.
+- Wheels on more than four dynamic bodies at once start anew on the fifth every tick.
+- What holds a body is not in `VehicleNetState`, and a body that prediction does not step is ground that stands still:
+  VEH-17 measures the drift.
 
 **Spec.** Tick pipeline; VEH-D1.
 
@@ -1253,7 +1543,7 @@ and a restore repeat the ticks.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-08 | todo |
+| P4 | L | VEH-08, VEH-09, VEH-12, VEH-16 | done |
 
 **Scope.** Filed by `reviews/veh08-ruling.md`, 3. Players drive vehicles in a session: the owner predicts, the
 server corrects, the others see it move. Before the P4 gate.
@@ -1266,19 +1556,158 @@ server corrects, the others see it move. Before the P4 gate.
 3. **Both sides agree.** The mirror carries the model's identity and a hash of its description, as
    `NetAnimGraph` does; a mismatch is refused and counted. Tyre model, substeps, assists, wetness, grip table
    and tick length must agree too.
-4. **One fidelity.** The server and the owner step a vehicle at the same fidelity. Whichever of VEH-09 and
-   this lands second tests it.
+4. **One fidelity.** A vehicle that a client predicts is Full on both sides and has no `VehicleLod`
+   (`reviews/veh09-ruling.md`, F). Test it, with a player who takes over a traffic car between the two ticks of a
+   Reduced step: `VehicleNetState` does not describe a vehicle there, takes the motion of its last two ticks for
+   that of one, and does not carry a gear asked for between them.
 5. **What remotes draw** (steer, compression, skid) is sent or worked out again; say which and why. Its mirror
    has its own layout ruling.
+6. **Damage** (`reviews/veh12-ruling.md`, F). `VehicleDamageNetState` and `VehicleNetState` are restored for the same
+   tick; test it with a tyre that bursts while a client runs its ticks again. Clients set
+   `VehicleSettings::takes_damage` to false, and only the server decides damage.
+7. **Ground that moves** (`reviews/veh16-ruling.md`, F). A client that predicts a vehicle on a dynamic body lists that
+   body and what carries it in `step_subset`, passes a `MovingGround` and uses `push_vehicles`, or drives the body as
+   kinematic. What held the body is not sent. Measure the drift, on a truck's bed and on a raft.
 
 **Tests.** The drift of VEH-08 again, with the chassis itself rounded as replication sends it: 5 cm and 0.5
 degrees after 1 s. A drive through the real reconciliation loop with `NetConditioner`'s latency and loss. The
 8-client soak at 30 Hz against replication's P4 row (24 KB/s target, 32 KB/s hard, a client), and two players in
 a race.
 
-**Done when.** The tests above, before the P4 gate.
+**Done when.** The tests above, before the P4 gate, and the conditions of `reviews/veh17-ruling.md`.
+
+**How it works.** `NetVehiclePlugin` in `euc_gameplay_net` (`src/vehicle.rs`, `src/vehicle_mirror.rs`), over
+`euc_vehicles`' `ExternalVehicle` and `VehicleStepper` (`src/external.rs`).
+
+1. **What is sent.** `NetVehicle`, the chassis: exact to its owner, 2 mm steps and 204 bits to the others.
+   `NetVehicleWheels`, `VehicleNetState`'s bytes, to the owner alone. `NetVehicleDamage` to everybody.
+   `NetVehicleModel`, the model and `agreement_hash`: the description, the collider and the surfaces' grip.
+   `NetVehicleRules`: tyre model, substeps, assists and wetness, which go to the stepper and never into the client's
+   own settings.
+2. **The server** steps an owned vehicle in `vehicles.simulate` with all others, from its own exact state.
+   `hand_over_vehicles` makes it Full and takes its `VehicleLod` away while a player or the host has it, and lets go
+   of the pedals when nobody does.
+3. **The driver's client** steps it in `gameplay_net.vehicles`, inside prediction's loop. The exact wheels of the last
+   32 ticks are kept beside netcode's history, so a tick that nobody corrected repeats bit for bit; a corrected one goes
+   on from the mirror. Who takes over a vehicle starts from where it is led to, with wheels that roll.
+4. **What others see** (scope 5). Steer, engine speed, gear, throttle, brake, skid and slip are sent, at most 15 times
+   a second (`NetVehicleShown`, 57 bits for a car). Compression, spin and what each wheel stands on are worked out from
+   the pose. So `VehicleTelemetry` reads the same for one's own vehicle and another's.
+5. **Impacts and bursts** reach the game from a tick's first run alone. A client's vehicles take no damage; a burst is
+   heard once, when the server's damage arrives.
+6. **Another car** is kinematic to the driver and as heavy as the world. While the client predicts, it is where it will be
+   at that tick and *moves* as it does then (`Prediction::lead_contacts`, new in `euc_netcode`). Pawns still stop at the
+   client's vehicle, and proxies still stop at the client's pawn as NETC-42 has them.
+7. **Moving ground** (scope 7) is kinematic to the driver, and seen by the wheels a tick earlier than the physics step
+   sees it, as on the server (`Prediction::lead_proxies_before`).
+8. **Disagreement.** A client without the model waits (`Prediction::predict_while`); with another model, or bytes that say
+   nothing, it counts that once and sees its own vehicle as others do. Its pawn is predicted all the same. When the
+   models agree again, the vehicle is predicted again; refused bytes stay refused.
+9. A vehicle that is owned by a client without a pawn gives that client its view for interest management.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-25): `reviews/veh17-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
+
+**Tests.** In `euc_gameplay_net`: `tests/vehicle.rs` (12 and a benchmark), `vehicle_hands.rs` (16), `vehicle_world.rs`
+(9), `vehicle_soak.rs` (1), `vehicle_alloc.rs`, and four in `src/vehicle_mirror.rs`. In `euc_vehicles`:
+`tests/external.rs` (10).
+
+| What | Measured | Bound |
+|---|---|---|
+| A drive at 100 ms round trip, nothing lost | no correction; 3.6 mm apart at most | none |
+| The same with 2 % of packets lost, 10 s | one correction, of 2 mm | 5 cm |
+| A second from a state rounded once, chassis and all, driven hard | 13 mm, 0.05 degrees | 5 cm, 0.5 degrees |
+| A second rounded on every tick, as nobody's is | **62 mm, 0.70 degrees** | 5 cm and 0.5 degrees; 10 cm hard |
+| Taken over parked, rolling at 20 m/s, Reduced on either tick, at 0 and 100 ms | at most 0.21 m corrected; agrees within half a second | agrees within half a second |
+| A crash into a wall, its ticks simulated again 68 times | heard once; the same to the last bit | once |
+| A lift at 3 m/s | 15 corrections in 12 s, 39 mm at most, all while it gathers speed or slows | reported |
+| A bed at 3 m/s²; a raft; the bed of a truck that is simulated | 26 mm; 33 mm; 33 mm at most | reported |
+| Two racers who touch, side by side | 0.28 m at most; agree again half a second later | reported; 5 cm after |
+| One who leans on another at 15 m/s | 0.16 m at most | reported |
+| Struck from behind at 14 m/s | 1.53 m for the one struck, 1.55 m for the one who strikes; agree again half a second later | reported; 5 cm after |
+| Soak: 8 drivers among 32 cars, 60 s, 80 ms round trip, 1 % lost, a budget of 24 KB/s | 25.0 KB/s on the wire for the client with the most; the oldest state of a car 18 ticks | 32 KB/s; not starved |
+| The same with a budget of 64 KB/s, which it does not fill | **35.4 KB/s**, 37.4 in the worst second | 24 KB/s target, 32 hard |
+| Corrections in the soak, whose drivers run into each other | 52 to 390 a minute a driver; three in the minute above 25 cm, 0.31 m the largest | reported |
+| A window of 15 ticks with a pawn and a vehicle | 0.64 ms | 0.8 ms; 1.5 hard |
+| Allocations of the vehicles' two prediction systems on a tick, on the server, predicted and simulated again | 0; the four world systems (hand over, publish, follow, show) each make a list a tick | 0 |
+
+Times are from a shared cloud machine with 4 virtual processors.
+
+**Differences from the ruling.**
+- **Another car is not stopped at the driver's own** (R5 asked that stops combine pawns and vehicles). It was built that
+  way first, and swept against how the two move. In the soak that gave 46 corrections of more than 25 cm in a minute,
+  up to 2.16 m, some with no crash on the server: a proxy was put where it should be in every tick, but stood still in
+  the step, so a brush at 16 m/s stopped the car dead. Now contact settles it, and the exception for what a vehicle
+  stands on is no longer needed.
+- **The driver's seated pawn stops nothing** (R5's exception for the driver), and neither does any pawn in a networked
+  vehicle.
+- **The hand-written codecs are on types inside the mirrors.** Replication refuses one on a mirror itself.
+- **`NetVehicleShown` is held to 15 Hz by the server's writes**, staggered, and not by `max_hz`: that holds back all of
+  the entity's components.
+- The view of a client without a pawn is the driver's seat camera.
+
+Still open:
+- **Without a budget a client gets more than the hard limit.** A game with 32 cars near a player sets
+  `repl.budget_kbps_avg` to 24. The ruling's cheaper rotation (35 bits for 48) would save about 1.5 KB/s and was not
+  needed for that.
+- A crash with another car is put right by up to 1.5 m a round trip later: each driver's client takes the other car
+  for one that nothing moves.
+- Two cars that lean on each other are corrected on nearly every tick, by about 1 cm, and one that drives into a pawn
+  on foot at full throttle by about 2 cm, 6.8 cm at most.
+- **A passenger breaks the driver's prediction.** Every remote pawn has a kinematic capsule on a client, and nothing
+  takes it away when that pawn sits in a vehicle. With another player's pawn inside the car the driver was corrected on
+  every one of 299 frames, by up to 0.24 m. Networked seats are GAME-15's, which must take that body away.
+- One client that owns a truck and the car on it steps both; the truck is then neither carried ground nor pushed there.
+- After a stall of 50 ticks netcode snaps some 145 ticks later, for pawns too.
+- `euc_gameplay` and `euc_vehicles` in one world without this plugin have no fixed order between their systems, and a
+  deterministic world refuses that.
+- `NetVehicle`'s positions are 23 bits wide, as a pawn's are, so that a change of up to 6 bits is sent as such.
+- Anti-cheat has no envelope for vehicles, and entering, seats and exits are gameplay's (GAME).
 
 **Spec.** Networking; Definition of done, the re-simulation line.
+
+### VEH-18 Parked vehicles sleep
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-09 | todo |
+
+**Scope.** Filed by `reviews/veh09-ruling.md`, E. A parked vehicle's wheels push its chassis on every tick, so its
+body never sleeps and it costs a whole step. A vehicle that stands still, without throttle and on ground that does
+not move (`Wheels::stood_on` is none), stops stepping and lets its body sleep, holding its wheels as they are.
+
+**What is missing** is the rule that wakes it: an input, a body that touches it or leaves it, ground that moves,
+changes or is taken away under a wheel, a hit, a change of fidelity or of model, a player who takes it over. The
+body's own waking does not cover ground: the wheels are rays, and physics knows no contact there. It must not depend
+on the backend's sleeping thresholds, and must repeat on a restore and at any count of workers.
+
+VEH-09 already takes the body from a parked vehicle past `vehicles.reduced_lod_distance_m`, so this is for the ones
+near the player.
+
+**Tests.** A row of parked cars on 20 degrees sleeps and does not creep; each way of waking wakes one within a tick;
+a restore repeats while asleep and on waking; the cost of 100 parked cars.
+
+**Done when.** The tests above, before the P5 gate.
+
+**Spec.** Fidelity LOD.
+
+### VEH-19 Kerbs and landings damage wheels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-12 | todo |
+
+**Scope.** Filed by `reviews/veh12-ruling.md`. The wheels are rays and sweeps, so physics raises no impact when one
+hits a kerb or lands hard, and only a hit on the chassis damages it. A wheel whose suspension reaches its bump stop
+fast enough takes health from its wheel and tyre, by the impulse of the stop, through the same function as an
+impact. Reduced and Kinematic vehicles are left out, or feel the same: say which.
+
+**Tests.** A kerb at 15 m/s bursts the tyre that meets it and a kerb at 3 m/s does not; a flat landing from 3 m hurts
+all four alike; ordinary driving over VEH-06's rolling ground and seams takes no health; a restore repeats it.
+
+**Done when.** The tests above, before the P5 gate.
+
+**Spec.** What to build, 13.
 
 ## Module rules for implementers
 
