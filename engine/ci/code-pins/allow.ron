@@ -803,6 +803,7 @@
         (file: "crates/simulation/euc_physics/src/character.rs", item: "MoveResult::map_handles", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/character/mover.rs", item: "fn count", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/character/rows.rs", item: "fn run_ticks", class: "pending: SCRIPT-32b", reason: "may keep the closure it is given; to confirm or pin"),
+        (file: "crates/simulation/euc_physics/src/detect/beside.rs", item: "Detector::look_around", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/local_frame/composite.rs", item: "fn as_pr1", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/narrow/compound.rs", item: "Compound::walk", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/simulation/euc_physics/src/narrow/shape.rs", item: "Solid::each_edge", class: "call-only", reason: "called during the call; nothing kept"),

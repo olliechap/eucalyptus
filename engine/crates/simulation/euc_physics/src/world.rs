@@ -804,6 +804,7 @@ struct Hooks<'a> {
     prediction: f32,
     /// Shapes that stay further apart than this do not meet.
     apart: f32,
+    detector: Option<&'a Detector>,
 }
 
 impl Hooks<'_> {
@@ -841,14 +842,16 @@ impl Hooks<'_> {
     }
 
     fn allowed(&self, ctx: &rp::PairFilterContext) -> bool {
-        let layer = |h: rp::ColliderHandle| {
-            ctx.colliders
-                .get(h)
-                .and_then(|c| CollisionLayer::new(c.user_data as u8))
+        let [a, b] = [ctx.collider1, ctx.collider2].map(|h| ctx.colliders.get(h));
+        self.layers_meet(a, b)
+    }
+
+    fn layers_meet(&self, a: Option<&rp::Collider>, b: Option<&rp::Collider>) -> bool {
+        let layer = |c: Option<&rp::Collider>| {
+            c.and_then(|c| CollisionLayer::new(c.user_data as u8))
                 .unwrap_or_default()
         };
-        self.matrix
-            .collides(layer(ctx.collider1), layer(ctx.collider2))
+        self.matrix.collides(layer(a), layer(b))
     }
 
     fn solid_ghost(&self, ctx: &rp::PairFilterContext) -> bool {
@@ -899,9 +902,23 @@ impl rp::PhysicsHooks for Hooks<'_> {
         self.allowed(ctx) && self.ghost(ctx) != Some(false)
     }
 
-    /// Drops the speculative contacts that the bodies' motion does not reach (PHYS-57). Only
-    /// colliders of dynamic bodies with speculative contacts ask for it.
+    /// Drops the contacts with ground that other ground makes needless (PHYS-09d), with in-house detection,
+    /// and the speculative contacts that the bodies' motion does not reach (PHYS-57). Only colliders of
+    /// dynamic bodies that may have either ask for it.
     fn modify_solver_contacts(&self, ctx: &mut rp::ContactModificationContext) {
+        if let Some(d) = self.detector {
+            d.weigh(ctx);
+        }
+        self.drop_unreached(ctx);
+        if self.detector.is_some() {
+            crate::detect::note_unsent(ctx);
+        }
+    }
+}
+
+impl Hooks<'_> {
+    /// Takes away the speculative contacts that the bodies' motion does not reach (PHYS-57).
+    fn drop_unreached(&self, ctx: &mut rp::ContactModificationContext) {
         #[cfg(feature = "test-faults")]
         if crate::faults::unreached_kept() {
             return;
@@ -975,11 +992,33 @@ impl rp::EventHandler for Collector {
         pair: &rp::ContactPair,
         total_force_magnitude: f32,
     ) {
-        let (_, normal) = pair.max_impulse();
+        // Of the points that the solver was given: the rest keep an impulse of before (PHYS-09d).
+        let sent = |m: &'_ crate::detect::Manifold| -> f32 {
+            let points = m.points.iter().enumerate();
+            let sent = points.filter(|(i, _)| crate::detect::is_sent(m, *i));
+            sent.map(|(_, p)| p.data.impulse).sum()
+        };
+        let manifolds = pair.solver_manifolds();
+        let (mut impulse, (_, mut normal)) = (total_force_magnitude * dt, pair.max_impulse());
+        if manifolds.iter().any(|m| m.data.user_data != 0) {
+            (impulse, normal) = (0.0, Vector::ZERO);
+            let mut most = 0.0;
+            for m in manifolds {
+                let pushed = sent(m);
+                impulse += pushed;
+                if pushed > most {
+                    (most, normal) = (pushed, m.data.normal);
+                }
+            }
+        }
         // The middle of what pushed, by how hard each point did: two flat sides meet in the middle
         // of where they touch, not at one of its corners.
         let (mut weight, mut middle) = (0.0, Vector::ZERO);
-        for contact in pair.solver_manifolds().iter().flat_map(|m| &m.points) {
+        let points = manifolds.iter().flat_map(|m| {
+            let points = m.points.iter().enumerate();
+            points.filter(|(i, _)| crate::detect::is_sent(m, *i))
+        });
+        for (_, contact) in points {
             let pushed = contact.data.impulse.max(0.0);
             weight += pushed;
             middle += contact.local_p1 * pushed;
@@ -998,7 +1037,7 @@ impl rp::EventHandler for Collector {
             .push(RawForce {
                 c1: pair.collider1,
                 c2: pair.collider2,
-                impulse: total_force_magnitude * dt,
+                impulse,
                 normal,
                 point,
             });
@@ -1953,7 +1992,7 @@ impl PhysicsWorld {
         let dt = self.desc.tick_dt();
         let mut hooks =
             rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR;
-        if meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off {
+        if self.detector.is_some() || (meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off) {
             hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
         }
         let mut builder = rp::ColliderBuilder::new(shape)
@@ -2566,8 +2605,19 @@ impl PhysicsWorld {
             dt,
             prediction: self.state.params.prediction_distance(),
             apart: self.state.params.allowed_linear_error(),
+            detector: self.detector.as_deref(),
         };
         let st = &mut self.state;
+        if let Some(d) = &self.detector {
+            d.look_around(
+                &st.params,
+                &st.broad_phase,
+                &st.bodies,
+                &st.colliders,
+                &st.impulse_joints,
+                |a, b| hooks.layers_meet(Some(a), Some(b)),
+            );
+        }
         self.pipeline.step(
             v3(self.desc.gravity),
             &st.params,

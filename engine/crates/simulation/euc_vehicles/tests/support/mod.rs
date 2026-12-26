@@ -76,16 +76,12 @@ fn solid(
 
 impl Drive {
     fn empty(vehicle: &VehicleDesc) -> (World, VehicleModel) {
-        Self::empty_in(vehicle, None)
+        Self::empty_with(vehicle, PhysicsWorldDesc::default())
     }
 
-    fn empty_in(vehicle: &VehicleDesc, regions: Option<RegionGrid>) -> (World, VehicleModel) {
+    fn empty_with(vehicle: &VehicleDesc, mut desc: PhysicsWorldDesc) -> (World, VehicleModel) {
         let mut world = World::new(WorldDesc::default());
         world.insert_resource(SimJobs::new(0));
-        let mut desc = PhysicsWorldDesc {
-            regions,
-            ..PhysicsWorldDesc::default()
-        };
         let ice = PhysicsMaterial {
             name: "ice".to_string(),
             surface: ICE,
@@ -123,7 +119,12 @@ impl Drive {
 
     /// Rolling ahead at `speed` in the middle of 300 m of ground.
     pub fn new(desc: &VehicleDesc, ground: Ground, speed: f32) -> Self {
-        let (mut world, model) = Self::empty(desc);
+        Self::new_in(PhysicsWorldDesc::default(), desc, ground, speed)
+    }
+
+    /// The same in a world of that kind.
+    pub fn new_in(world: PhysicsWorldDesc, desc: &VehicleDesc, ground: Ground, speed: f32) -> Self {
+        let (mut world, model) = Self::empty_with(desc, world);
         if ground == Ground::Patches {
             for strip in -100..100 {
                 let place = WorldTransform::at(at(strip as f32 + 0.5, -1.0, 0.0));
@@ -169,8 +170,11 @@ impl Drive {
 
     /// At rest on a slab, in a world of regions with nothing else in its own.
     pub fn in_regions(desc: &VehicleDesc) -> Self {
-        let regions = RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap();
-        let (mut world, model) = Self::empty_in(desc, Some(regions));
+        let regions = PhysicsWorldDesc {
+            regions: Some(RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        };
+        let (mut world, model) = Self::empty_with(desc, regions);
         let shape = ShapeRef::cuboid(Vec3::new(50.0, 1.0, 50.0));
         let place = WorldTransform::at(at(0.0, -1.0, 0.0));
         solid(&mut world, place, shape, PhysicsMaterialId(0));

@@ -3011,6 +3011,19 @@ gives the same hash.
 
 **Spec.** Ruling `reviews/script07-ruling.md`, "Follow-ups".
 
+### SCRIPT-38 The code pin check reads `thread_local!`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | SCRIPT-32a | todo |
+
+**Scope.** Filed by `reviews/pr1181-1182-merge-ruling.md`. `xtask check-code-pins` does not look inside `thread_local!`, so
+a thread's store that can hold a plugin's code or data passes unseen. Read its items as statics are read, and give each
+that can hold one a row in `ci/code-pins/allow.ron`. `SEAM` in `euc_physics` was read by hand and holds no shape between
+moves. Gate: a fixture whose thread-local keeps a closure fails the check, and one that keeps numbers passes.
+
+**Spec.** SCRIPT-32; `reviews/pr1181-1182-merge-ruling.md`, 1.
+
 ## Module rules for implementers
 
 1. A failed reload or compile keeps the last good program running.

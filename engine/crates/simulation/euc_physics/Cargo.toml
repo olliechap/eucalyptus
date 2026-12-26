@@ -96,6 +96,11 @@ harness = false
 name = "narrow_alloc"
 harness = false
 
+# PHYS-10a: the solver allocates nothing once its scratch is made, counted alone.
+[[test]]
+name = "solve_alloc"
+harness = false
+
 # PHYS-09c: a warm step with in-house detection allocates no more than one without, counted alone.
 [[test]]
 name = "detection_alloc"
