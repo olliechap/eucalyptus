@@ -21,6 +21,13 @@ use crate::{AssistMask, DamageEffects, SeatRole, VehicleDesc, VehicleInput};
 const G: f32 = 9.81;
 /// Slower than this along its nose, the way a wheel goes is no angle to go by.
 const LEAST_WAY_MPS: f32 = 1.0;
+/// Slower than this, the slope it stands on begins to say which way brakes push a two-wheeler, and a
+/// slope this steep, as a sine, says it alone where it stands.
+const STANDS_MPS: f32 = 0.3;
+const STANDS_SLOPE: f32 = 0.1;
+/// The most that the rider misjudges the tyres' push across by, as a share of what the
+/// slope takes in all.
+const MISJUDGED: f32 = 0.35;
 
 /// Whether somebody holds a two-wheeler up.
 fn is_held(desc: &VehicleDesc, on: AssistMask) -> bool {
@@ -93,8 +100,13 @@ struct Lift {
     /// To the right, on level ground, and the most of it.
     wanted: f32,
     most: f32,
-    /// What a push across at the ground does, for each m/s².
+    /// What a push across at the ground does, for each m/s², and what the tyres' does.
     by_push: f32,
+    by_tyres: f32,
+    /// From standing, 0, to on its way, 1.
+    moves: f32,
+    /// Brakes load the rear wheel.
+    falls_back: bool,
 }
 
 /// What the throttle does to a two-wheeler, as accelerations.
@@ -190,6 +202,16 @@ impl Pose {
     fn carries(&self, slowing: f32) -> [f32; 2] {
         let moves = slowing * self.stands() / (self.base * G);
         [self.share(0) + moves, self.share(1) - moves]
+    }
+
+    /// Which way brakes push it: 1 rolling ahead or held on its way down a slope, and -1 rolling back
+    /// or held with its nose up one.
+    fn ahead(&self) -> f32 {
+        within(
+            self.speed / STANDS_MPS - self.nose.y / STANDS_SLOPE,
+            -1.0,
+            1.0,
+        )
     }
 
     /// How high the centre of mass is, straight up.
@@ -295,26 +317,35 @@ impl Rider {
     ) {
         // A slope pushes at the wheels from the side too.
         let right = self.lift.nose.cross(Vec3::Y).normalize_or_zero();
-        let (mut sum, mut on) = (0.0, 0.0f32);
+        let (mut sum, mut steep, mut on) = (0.0, 0.0, 0.0f32);
         for normal in normals.into_iter().flatten() {
-            sum += normal.dot(right) / normal.y.max(0.1);
+            let up = normal.y.max(0.1);
+            sum += normal.dot(right) / up;
+            steep += Vec3::new(normal.x, 0.0, normal.z).length() / up;
             on += 1.0;
         }
-        self.lift.wanted += self.lift.by_push * G * sum / on.max(1.0);
+        let slope = sum / on.max(1.0);
+        // Tyres that hold it up the slope take weight off the ground's own push.
+        let pushes = (self.lift.by_push * G + self.lift.by_tyres * slope) * slope;
+        self.lift.wanted += pushes;
+        // How a tyre is bent tells its push only roughly. Where the vehicle stands, what is left over
+        // is misjudged, but for what a carrier that turns or speeds up gives it.
+        let left = self.lift.by_tyres + pushes;
+        let most =
+            (1.0 - self.lift.moves) * MISJUDGED * self.lift.by_push * G * steep / on.max(1.0);
+        self.lift.wanted -= within(left, -most, most);
         if let Some(normal) = normals[1] {
-            self.keep_down(desc, input, chassis, normal);
+            let rises = rises(desc, chassis, normal);
+            self.keep_down(input, rises);
+            // Brakes that hold a vehicle on its way back lift its nose too.
+            if self.lift.falls_back && normals[0].is_none() {
+                self.brake_nm = self.brake_nm.map(|nm| nm.map(|nm| nm * (1.0 - rises)));
+            }
         }
     }
 
-    /// Holds the throttle to what the vehicle can take. `normal` is the ground's under the rear
-    /// wheel: over a crest or a bump, or as the vehicle is thrown upright, the nose may still rise.
-    fn keep_down(
-        &self,
-        desc: &VehicleDesc,
-        input: &mut VehicleInput,
-        chassis: &ChassisKinematics,
-        normal: Vec3,
-    ) {
+    /// Holds the throttle to what the vehicle can take, its nose as far up as this.
+    fn keep_down(&self, input: &mut VehicleInput, rises: f32) {
         let Pull {
             full,
             held,
@@ -324,10 +355,7 @@ impl Rider {
         if self.steer_rad.is_none() || input.throttle <= 0.0 && over <= 0.0 {
             return;
         }
-        let [up, nose, right] = [Vec3::Y, -Vec3::Z, Vec3::X].map(|to| chassis.rotation.rotate(to));
-        let lifts = det::atan2(nose.dot(normal), up.dot(normal));
-        let soon = lifts + desc.lean.look_s * chassis.angular.dot(right);
-        let most = most * (1.0 - (soon / desc.lean.lift_rad).clamp(0.0, 1.0));
+        let most = most * (1.0 - rises);
         // From all of the hold to all of the pull.
         let range = (full + held).max(1e-3);
         let throttle = input.throttle.min((most + held) / range);
@@ -452,6 +480,7 @@ impl Plan {
     fn lift(&self, ridden: &Ridden<'_>, pose: &Pose, on_ground: bool) -> Lift {
         let (desc, lean) = (ridden.desc, &ridden.desc.lean);
         let mass = desc.chassis.mass_kg;
+        let by_push = mass * pose.height * pose.cos;
         let tips = mass * G * pose.height;
         let (wanted, most) = if on_ground {
             let falls = pose.height * mass * (G * pose.sin - self.given * pose.cos);
@@ -464,7 +493,10 @@ impl Plan {
             nose: pose.nose,
             wanted,
             most,
-            by_push: mass * pose.height * pose.cos,
+            by_push,
+            by_tyres: if on_ground { by_push * self.given } else { 0.0 },
+            moves: (pose.speed.abs().max(pose.sideways.abs()) / STANDS_MPS).min(1.0),
+            falls_back: pose.ahead() < 0.0,
         }
     }
 
@@ -482,11 +514,19 @@ impl Plan {
         // The more of the ground the turn uses, the more the rear needs to hold it with.
         let eases = 1.0 - lean.ease_rear * uses / self.holds.max(1e-3);
         let lifts = |arm: f32| G * arm.max(0.0) / pose.stands();
-        let stops = left.min(eases * (1.0 - lean.keep_rear) * lifts(pose.places[0]));
+        // Brakes load the wheel that is ahead on its way: the rear one of a vehicle that rolls back, or
+        // that stands with its nose up a slope. Between the two ways neither is loaded much.
+        let ahead = pose.ahead();
+        let lifted = if ahead >= 0.0 {
+            eases * (1.0 - lean.keep_rear) * lifts(pose.places[0])
+        } else {
+            (1.0 - lean.keep_front) * lifts(-pose.places[1])
+        };
+        let stops = left.min(lifted / ahead.abs().max(0.1));
         let pulls = left.min((1.0 - lean.keep_front) * lifts(-pose.places[1]));
 
         let slows = self.brake * stops;
-        let parts = pose.carries(slows).map(|part| part.max(0.0));
+        let parts = pose.carries(ahead * slows).map(|part| part.max(0.0));
         let slowed = parts.map(|part| slows * part);
         // The engine holds the rear wheel back too. The rear brakes with that first, and a touch of
         // throttle takes off what is too much.
@@ -520,6 +560,16 @@ impl Plan {
             over: (held - may).max(0.0),
         };
     }
+}
+
+/// How far up the nose soon is, from 0, on the ground, to 1, as far as the rider lets it. `normal` is
+/// the ground's under the rear wheel: over a crest or a bump, or as the vehicle is thrown upright, the
+/// nose may still rise.
+fn rises(desc: &VehicleDesc, chassis: &ChassisKinematics, normal: Vec3) -> f32 {
+    let [up, nose, right] = [Vec3::Y, -Vec3::Z, Vec3::X].map(|to| chassis.rotation.rotate(to));
+    let lifts = det::atan2(nose.dot(normal), up.dot(normal));
+    let soon = lifts + desc.lean.look_s * chassis.angular.dot(right);
+    (soon / desc.lean.lift_rad).clamp(0.0, 1.0)
 }
 
 /// How far a two-wheeler is from being steered by its lock, 0, to being steered by its lean, 1.

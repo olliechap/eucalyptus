@@ -63,7 +63,7 @@
                 ),
             ),
             drive_share: 1.0,
-            brake_torque_nm: 33.0,
+            brake_torque_nm: 110.0,
         ),
     ],
     engine: Some((

@@ -869,7 +869,6 @@ fn a_bicycle_stands() {
 
 /// VEH-28's bound: a braked two-wheeler stays where it stands, whichever way it faces.
 #[test]
-#[ignore = "an open miss, VEH-28: it shuffles, and rolls back down a steep slope"]
 fn two_wheelers_stand_braked_on_any_slope() {
     let parked = VehicleInput {
         brake: 1.0,

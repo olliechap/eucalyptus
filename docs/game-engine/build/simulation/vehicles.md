@@ -1940,7 +1940,7 @@ misses a target. Those that fail:
 - `slow_mps` 5 % higher: one braked turn on ice slides past 45 degrees below that speed, where the slide does not fell it.
 - `keep_rear` 5 % lower: braking from 20 m/s on rolling ground leans it over 10 degrees or fells it.
 
-**Open miss, a bicycle that stands braked on a slope (VEH-28).** The row of 10 degrees holds at the heading of its test. `two_wheelers_stand_braked_on_any_slope`, ignored until VEH-28,
+**A miss, closed by VEH-28: a bicycle that stands braked on a slope.** The row of 10 degrees holds at the heading of its test. `two_wheelers_stand_braked_on_any_slope`, ignored until VEH-28,
 stands it for a minute at eight headings, on both tyres, at Full and Reduced:
 
 | Slope | The bicycle misses | The motorbike misses |
@@ -1977,7 +1977,7 @@ merged tree with cargo-deny and cargo-vet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-27 | todo |
+| P5 | S | VEH-27 | review |
 
 **Goal.** A two-wheeler with its brakes on stays where it stands, whichever way it faces. The example bicycle rolls away on 16 degrees (VEH-27, "Open miss").
 
@@ -1988,6 +1988,22 @@ steeper ones. Every other row of VEH-10 and VEH-27 holds. Before the P5 gate (`r
 **Change.** `src/lean.rs`, `tests/lean.rs`.
 
 **Spec.** Two-wheelers, boats and aircraft.
+
+**Built.** All 256 cases hold, from 68 missed, and the test runs on every check. Four faults, all in the rider (`src/lean.rs`):
+
+- **Brakes the wrong way round.** The rider rationed the brakes as if the vehicle always rolled ahead, most on the front wheel. Rolling back, or held with its nose up a slope, it is the rear
+  wheel that is loaded. Which way it is comes from the speed along the nose, and below 0.3 m/s from the slope it stands on.
+- **Over backwards.** With the front wheel off the ground on its way back, the brakes ease as the nose rises (`lift_rad`, `look_s`), as the throttle did already.
+- **The slope's push.** It was taken as if the tyres carried none of the weight. On 20 degrees that is an eighth too much, and it was all of the motorbike's miss.
+- **The tyres' push.** The rider knows it by how each tyre is bent, at an even load, for a state from the network says no more. Standing, what the slope and the tyres leave over is taken as misjudged,
+  up to 0.35 of what the slope takes (0.3 to 0.45 all hold). It is bounded because a vehicle that stands on a truck that turns has a push left over that is real:
+  with no bound `a_parked_vehicle_rides_along` leant 3.9 degrees.
+
+The bicycle's rear brake is 110 N m, was 33: held with its nose up a slope, the rear wheel does nearly all of the braking. With 33, 28 cases still miss.
+
+Tried and dropped: going by how far each spring is pressed in the step. The rider then answers every bounce, and `a_bicycle_leans_over_kerbs_and_drops` fails.
+
+**How it stands.** Set down on 20 degrees with its nose straight up, the bicycle slides back 0.4 m in the first two seconds and holds from there. The test measures from then on.
 
 ### VEH-26 The city's tick in its budget
 
