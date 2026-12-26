@@ -21,6 +21,7 @@
 //! Bodies cross region edges, touch across them and are joined across them in `seams.rs`
 //! (PHYS-06e).
 
+use super::seams::kept::keep_regions;
 use super::seams::{RawEvents, SeamScratch, SeamState};
 use super::*;
 use crate::query_regions::{RegionPart, RegionParts};
@@ -176,6 +177,19 @@ impl GridSnapshot {
         }
         out.bodies.sort_by_key(|b| b.handle);
         push_joints(&self.maps, &mut out);
+        let regions = self.regions.iter().filter_map(|(id, snap)| {
+            let Content::Full(state) = &snap.content else {
+                return None;
+            };
+            Some((*id, &**state))
+        });
+        if self
+            .regions
+            .iter()
+            .any(|(_, snap)| matches!(&snap.content, Content::Full(s) if s.own.is_some()))
+        {
+            keep_regions(&self.maps, regions, &mut out);
+        }
         out
     }
 }
@@ -1019,6 +1033,12 @@ impl PhysicsWorld {
             }
         }
         push_joints(&g.maps, out);
+        if self.desc.steps_in_house() {
+            let regions = g.regions.iter().map(|(id, w)| (*id, &w.state));
+            keep_regions(&g.maps, regions, out);
+        } else {
+            out.kept = None;
+        }
         Ok(())
     }
 
@@ -1034,6 +1054,7 @@ impl PhysicsWorld {
         let g = self.grid.as_deref_mut().expect("grid world");
         let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
         let mut away: BTreeMap<BodyHandle, RegionId> = BTreeMap::new();
+        let mut statics = Vec::new();
         for s in &states.bodies {
             let route = g
                 .maps
@@ -1065,7 +1086,7 @@ impl PhysicsWorld {
                     .bodies
                     .get(raw_body(route.inner));
                 if now.is_none_or(|rb| *rb.position() != pose(s.translation, s.rotation)) {
-                    g.seams.statics.insert(s.handle);
+                    statics.push(s.handle);
                 }
             }
         }
@@ -1087,6 +1108,21 @@ impl PhysicsWorld {
         self.transfer(&moves);
         let g = self.grid.as_deref_mut().expect("grid world");
         let mut per_region: BTreeMap<RegionId, BodyStates> = BTreeMap::new();
+        let moving: Vec<BodyHandle> = states
+            .bodies
+            .iter()
+            .filter(|s| s.kind != BodyKind::Static)
+            .map(|s| s.handle)
+            .collect();
+        if let Some(kept) = &states.kept {
+            // The copies that contacts are with, before the statics that move here are to be copied again.
+            g.sync_statics();
+            for (id, kept) in g.split_kept(kept) {
+                per_region.entry(id).or_default().kept = Some(kept);
+            }
+            g.forget_copies(&moving);
+        }
+        g.seams.statics.extend(statics);
         for s in &states.bodies {
             let route = route_of(&g.maps, s.handle)?;
             let mut s = *s;
@@ -1142,6 +1178,9 @@ impl PhysicsWorld {
                     w.record_rewind();
                 }
             }
+        }
+        if let Some(kept) = &states.kept {
+            g.settle_copies(&moving, kept);
         }
         Ok(())
     }

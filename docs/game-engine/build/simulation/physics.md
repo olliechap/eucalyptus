@@ -381,8 +381,8 @@ for listed bodies; no joint breaks, no rewind slot. Tests: 19 in `tests/step_sub
 against `bench_resim_window`'s 0.8 ms) and the stress `bench_step_subset` about 6.5–6.8 ms.
 
 Still open:
-- The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10e
-  owns solving only listed islands.
+- The stress bench is far over `bench_resim_window` because rapier steps every awake body. On the in-house step
+  (PHYS-10e, off by default) it takes 0.85 ms.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/layer0-ruling.md`, question 1, the PHYS-18 row, on `main` a22556d5 (`ci-logs/done-sweep/main-ci-a22556d5-r2.log`, "ci ok"). Every dependency is `done`.
@@ -579,7 +579,7 @@ with `EUC_VERIFY_PERF_SAMPLES=301` over three runs: `bench_snapshot_restore` 0.1
 `bench_snapshot_restore_bytes`, the same two states through reused byte buffers, 0.50 to 0.74 ms
 (about 0.7 ms before); `bench_full_snapshot_restore` 1.05 to 1.15 ms (it clones the whole backend
 state, which this WP leaves alone). The rest of the changed-state cost is mostly `set_position`'s
-world mass-property update, which is backend work for the in-house step (PHYS-10e). Tests:
+world mass-property update, which stays as long as the backend keeps the bodies (PHYS-10e). Tests:
 `the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
 writes back unchanged), `into_variants_match_and_refuse_cleanly` and
 `snapshot_filtered_into_reuses_its_buffers`.
@@ -1355,8 +1355,7 @@ rewound rays by -4.9% to +0.8%.
 ### In-house narrowphase, split (was PHYS-09)
 
 PHYS-09 (P4, XL) was split on 2026-12-23 (`reviews/physics-vehicles-recut-ruling.md`, 4) into PHYS-09a,
-PHYS-09b and PHYS-09c. `MPSN` version 3, the warm-start section, moved to PHYS-10e; the number stays
-reserved. The mover and scene queries do not switch over in any of the three.
+PHYS-09b and PHYS-09c. `MPSN` version 3, the warm-start section, moved to PHYS-10e, which built it. The mover and scene queries do not switch over in any of the three.
 
 ### PHYS-09a Narrowphase kernel
 
@@ -2149,15 +2148,11 @@ A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 
 | Test | Why | Whose |
 |---|---|---|
-| `ragdoll_drive`: `resimulation_from_a_body_state_replays_when_given_its_targets_again` | Body-state snapshots have no impulses to start from (since PHYS-10c, which made the other tests with joints pass) | PHYS-10e |
 | `regions`: `no_grid_world_is_unchanged` | It has the backend's hashes | none |
 | `a_car_at_80_mps_does_not_pass_through_a_pole` | No sweeps | PHYS-11 |
 | `unreached`: `nothing_goes_deeper_into_a_wall_than_it_did`, `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper` | A body that hits something turns aside to where a contact was dropped as out of reach: 7 times in 193,000 body-ticks up to 60 m/s, once by 0.53 m. No sweep catches it | PHYS-11 |
 | `unreached`: `a_fast_box_passes_over_every_seam`, `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` | They ask that PHYS-57's rule changes something. In one batch, on fields and at 5 m/s it has nothing left to do. Nothing is caught and nothing goes deeper | PHYS-11, the tests |
-| `seams`: `seam_crossing_at_200_kmh`, `step_subset_across_a_seam_matches_a_one_region_world` | A body that goes over to another region starts there without impulses: 0.4 mm off after 100 ticks, for 0.1; 2.02 mm for 2 | PHYS-10e |
 | `seams`: `seam_property_ballistic` | Its reference takes `physics.substeps`, 4, and the step six | PHYS-11 |
-| `step_subset`: `a_sleeping_pile_in_reach_raises_only_its_wakes` | A pile that the step holds still is not woken, so there is no `Wake` | PHYS-10e |
-| `step_subset`: `a_restore_then_subset_uses_current_poses` | A ball put 2 mm over a pile begins its contact at once. The backend sees the pair five ticks later | PHYS-10e, the test |
 | `beside`: `impacts_on_a_ridge_tell_what_was_given` | 841 ticks are told of and it wants 1,000. None tells too much | PHYS-11, the test |
 | `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-11 |
 | `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-11 |
@@ -2182,7 +2177,7 @@ Of the whole step contacts take 8.8 ms, the ground beside the bodies 0.8, pairs 
 detection, its solver graph and its solver together, is about 5.3 ms. A warm step allocates a third as often as the backend's (720 times against 2,100 in 60 steps).
 It is behind the switch, and PHYS-10d has to win it back.
 
-**Known limits.** Kinematic bodies that stand still do not join islands. The backend's own list of changed bodies grows by a handle for each body made, for nothing here empties it (PHYS-10e).
+**Known limits.** Kinematic bodies that stand still do not join islands.
 A cylinder rolling over a mesh at 100 rad/s hops by up to 3.1 mm. One of 0.1 m dropped on its rim at 0.3 rad from lying while it spins at 100 rad/s lands on its other end up to 52 mm deep: half under 1.2 mm, nine in ten under 14. One hard blow
 on a stack makes its top jump: 6 cm at 10 m/s. A push off centre on a box that slides loses up to 6% of its friction. A blow under 1 m/s between
 touching balls does not bounce. A light body between two heavy ones that move gives way, as in the ignored
@@ -2341,7 +2336,7 @@ On one core the city's step is contacts found 6.0 ms, islands with joints 5.7, w
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10c | todo |
+| P4 | M | PHYS-10c | review |
 
 **Scope.** `step_subset` solves only the islands of the listed bodies, with statics and kinematic proxies. Warm-start state in an
 optional `MPSN` section (format version 3, moved here from PHYS-09), and the cost of a changed state's mass properties in a restore (PHYS-17), so a body-state restore is bit-exact in contact whatever the
@@ -2350,6 +2345,53 @@ world's state at restore. A version 3 reader still reads versions 1 and 2.
 From PHYS-10d's review: what a kept contact is depends on the pose it was found at, so the `MPSN` section carries that pose too, or a restored world and one that went on differ.
 
 **Gates.** `tests/step_subset.rs` and `tests/snapshots.rs` on both steps. `bench_step_subset` meets `bench_resim_window`'s physics share.
+
+**As built.** All of it is on the in-house step only, which is off by default. The backend's step is as it was, but for one fault named last.
+- *A subset step is the step.* What is not listed is a wall that stands still (`Kind::Held` in `src/world/step.rs`): not moved, woken or written, and of no velocity to what
+  meets it. No proxies are made and taken back. What would have woken a held body is noted (`Known::is_roused`) and wakes it in the next step it is in. So a pile in reach
+  gets no `Wake` from being held, and one whose support is gone hangs until then, where the backend moves it though it is not listed.
+- *Body-state snapshots carry what the step keeps* (`src/snapshot/kept.rs`): for each moving body how the last step left it; its pairs, with the pose each was found at, their patches
+  and their impulses; and what its joints hold, a joint to the world too. A restore forgets what the restored bodies have touched since, puts these in its place and leaves out what is gone. A pair
+  that the tree has yet to find is kept only if the next step's search finds it. `MPSN` version 3 has it as a section after the joints, about 0.6 kB for each body in a heap. Versions 1
+  and 2 are read, and are what other worlds write, byte for byte as before.
+- *Regions.* The section names bodies, colliders and joints by the engine's handles, and a static batch's parts by their region's (`src/world/seams/kept.rs`). A restore makes again the copies that contacts
+  need, puts the others where their bodies are, and sets what the world has told of as touching, so that contacts begin and end once each in what comes after.
+- *A body that goes to another region takes its contacts along* by the same way: its pairs with what is in the new region too, a batch's parts among them.
+- *What is exact.* After a restore the ticks come again bit for bit, whatever the world's state was, if the bodies left out do what they did. With regions one more thing is needed: that no body has gone to another region
+  since the snapshot. One that has gets new handles in the backend, and those set which of a pair is first and the order that contacts are solved in. What rests is
+  then within 0.01 mm. What falls on something may bounce another way: up to 65 mm off in 12 ticks in the test's heap. And a world that has never stepped, as one that a repro bundle is read into, wakes
+  what sleeps when it takes a snapshot, for 1.2 mm in 20 ticks. After one step of its own it is exact.
+- *Impacts are not in it.* Which pairs have told of an `Impact` already is not in a body-state snapshot, on either step, so replays that are bit for bit alike tell of more of them: 119 to 131 where the first run told 113.
+- *What a restore does not find.* A contact with what is gone wakes what lay on it. One that the next step's search does not find ends with its `ContactEnd` and wakes both. A joint made since the snapshot holds nothing at first.
+- *The backend's list of changed bodies* is emptied when a body is new.
+- *A fault of both steps, found here.* On a grid with a kinematic body, a dynamic body at some 1e10 m/s kept the step from ending: it looked for regions at every place that the body could reach.
+  It looks among the regions there are.
+
+**Cost.** Release, cloud VM, medians. `bench_step_subset` 0.85 ms, for the backend's 5.2: over the 0.8 ms of `bench_resim_window`'s physics share and under its limit, 1.5.
+`bench_step_subset_quiet` 0.58, for 0.54. `bench_snapshot_restore`, 2,000 bodies that touch nothing, 0.31 ms for the backend's 0.22, both over the row's 0.1 and limit of 0.2 on this VM:
+what the step keeps costs 35 µs to take and 35 to put back. The rest is as in PHYS-17. Bodies in contact cost more. 2,000 boxes in stacks of five:
+
+| | Take, ms | Restore, ms | Bytes |
+|---|---|---|---|
+| Backend | 0.03 | 0.21 | 190,000 |
+| In-house | 0.4 | 0.7 | 1,310,000 |
+| Backend, one region | 0.13 | 0.48 | 206,000 |
+| In-house, one region | 0.6 | 2.4 | 1,326,000 |
+| In-house, on a corner | 0.75 | 4.1 | 1,326,000 |
+
+A restore of 20 bodies among 20,000 loose statics takes 0.12 ms on a grid (`bench_restore_among_statics`). **Not done:** the mass properties that the backend works out for every body it is told to
+move cannot be left out from outside it. They go when the bodies are the engine's own (PHYS-67).
+
+**Tests.** `tests/replay.rs`: a heap of 40 boxes, balls, capsules and dumb-bells with chains of joints, on a floor and a lift, goes back bit for bit from five moments, from memory and from bytes, at once and
+after a second more, with the contacts that begin and end, in one world and in a region; on the corner of four regions within 0.1 mm once it has settled; what is gone is left out, and what slept on it falls; a contact that is
+not there any more ends; a joint made since starts afresh; damaged bytes never panic. `tests/step_subset.rs`: what is held stands still,
+and wakes in the next step, with regions too. `tests/seams.rs`: a step ends at any speed. Two bounds there are wider on the in-house step. In 2,048 m regions the slide at 200 km/h may be one step of an
+`f32` further off than in a world without regions (0.21 mm for 0.16; the limit of 0.4 stands). The ball that comes down against a pile may be 5 mm off, for 2: with no regions at all a start 0.05 mm aside ends 6 mm aside.
+So it is thrown from 40 more starts: half within 1.2 mm, the most 4.2, for bounds of 2 and 10.
+In 256 m regions the slide is 0.02 mm off after 100 ticks, for a bound of 0.1, where it was 0.4. `tests/snapshots.rs` and `tests/step_subset.rs` pass on both steps. In
+`a_restore_then_subset_uses_current_poses` the ball starts 3 cm over the pile, not 2 mm, which is touching here.
+
+**Reviewed.** `reviews/phys10e-ruling.md` (Decision Maker, 2026-12-26): approved with nine changes, all made.
 
 **Spec.** Task slicing step 12; "Networking".
 
@@ -2369,6 +2411,9 @@ And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what
 **From PHYS-09c** (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9).
 - From `reviews/phys10d-ruling.md`, 2: before the default turns, a person accepts the city's numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or
   PHYS-65's one-core half goes first. Known losses to judge: 4,000 boxes in one island take 11.6 ms for 8.1, and a steep fast cylinder lands up to 52 mm deep.
+- From `reviews/phys10e-ruling.md`, before the default turns: `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
+  `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
+  with regions, is added, and a person accepts its number.
 - The default does not change while the in-house city step is slower than the backend's on the same machine, unless
   a person accepts the number.
 - Settle one by one the five tests that differ on in-house detection.
@@ -5549,3 +5594,19 @@ from there on restore, with regions and without. Then `turn_off_held_joints` nee
 **Tests.** `tests/joints.rs`: hold, snapshot, step, restore, 60 steps: the body moves as in the world that went on. On both steps, with regions and without.
 
 **Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
+
+And, from `reviews/phys10e-ruling.md`: a body asleep on a joint that is gone hangs after a body-state restore, on both steps, once a step has gone by since, and with regions at once. The snapshot does not name the
+joint's bodies. It should, and wake them.
+
+### PHYS-67 Bodies of the engine's own
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-11 | todo |
+
+**Scope.** Found by PHYS-10e's review. The backend still keeps the bodies, and works out the mass properties in the world of each that is moved, which nothing outside it can leave out: most of what a restore costs.
+Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step.
+
+**Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`; `cargo run -p xtask -- ci --affected`.

@@ -24,7 +24,9 @@
 //! events are merged against the pairs already reported, so a body that changes region raises no
 //! end and no second beginning for a contact it keeps.
 
-use super::grid::{BodyRoute, ColliderRoute, Grid, JointRoute};
+pub(super) mod kept;
+
+use super::grid::{route_of, BodyRoute, ColliderRoute, Grid, JointRoute};
 use super::*;
 use crate::region::SEAM_MARGIN_M;
 
@@ -703,7 +705,7 @@ impl Grid {
     }
 
     /// Every change to a loose static body since the last step, and the regions made since.
-    fn sync_statics(&mut self) {
+    pub(super) fn sync_statics(&mut self) {
         for body in std::mem::take(&mut self.seams.statics) {
             self.sync_static(body, None);
         }
@@ -1186,17 +1188,29 @@ impl Grid {
             self.grid.region_of(n.at.offset(m)),
         );
         let own = self.body_region(n.body);
+        let mut look = |id: RegionId| {
+            if own == Some(id) || !self.regions.contains_key(&id) {
+                return;
+            }
+            let over = s.overhang.get(&id).copied().unwrap_or(0.0);
+            let d = self.outside(id, n.at) - n.reach;
+            if d < over.max(SEAM_MARGIN_M) {
+                f(id, d < over);
+            }
+        };
+        let [wide, deep] = [(from.x, to.x), (from.z, to.z)]
+            .map(|(a, b)| i64::from(b).abs_diff(i64::from(a)).saturating_add(1));
+        // With a body on its way out of the world at any speed, there are too many places to look in for a region.
+        if wide.saturating_mul(deep) > self.regions.len() as u64 {
+            let rows = from.z..=to.z;
+            let here = self.regions.keys();
+            here.filter(|id| (from.x..=to.x).contains(&id.x) && rows.contains(&id.z))
+                .for_each(|id| look(*id));
+            return;
+        }
         for x in from.x..=to.x {
             for z in from.z..=to.z {
-                let id = RegionId { x, z };
-                if own == Some(id) || !self.regions.contains_key(&id) {
-                    continue;
-                }
-                let over = s.overhang.get(&id).copied().unwrap_or(0.0);
-                let d = self.outside(id, n.at) - n.reach;
-                if d < over.max(SEAM_MARGIN_M) {
-                    f(id, d < over);
-                }
+                look(RegionId { x, z });
             }
         }
     }
@@ -1729,6 +1743,7 @@ impl PhysicsWorld {
         let tick = self.state.tick;
         let desc = &self.desc;
         let g = self.grid.as_deref_mut().expect("grid world");
+        let kept = desc.steps_in_house().then(|| g.take_kept(moves));
         let joints = g.take_joints(moves.iter().map(|m| m.0), |_| true);
         let mut colliders = Vec::new();
         for (body, to) in moves {
@@ -1765,6 +1780,9 @@ impl PhysicsWorld {
             g.seams.transfers += 1;
         }
         g.put_joints(joints);
+        if let Some(kept) = kept {
+            g.put_kept(moves, kept);
+        }
         g.check_pairs_of(&colliders);
     }
 

@@ -20,7 +20,12 @@
 //!    own measure, and no kinematic body moves against it. A sleeping body is not looked at, and its pairs keep
 //!    what they had. It wakes with its whole island.
 //!
+//! A step of some bodies only ([`PhysicsWorld::step_subset`]) takes every other dynamic body for a wall ([`Kind::Held`]): it
+//! is not moved, woken or written to. What would have woken it does so in the next step that it is in.
+//!
 //! Events go out in the backend's form, so what turns them into the game's is the same for both steps.
+
+pub(super) mod kept;
 
 use rapier3d::prelude::CoefficientCombineRule;
 
@@ -85,6 +90,8 @@ pub(super) struct Own {
     joints: Vec<Tie>,
     /// The last tick's substep, in seconds, which the impulses are for.
     substep: f32,
+    /// Whether `pairs` has some that a restore put there and the tree has yet to find.
+    has_guests: bool,
 }
 
 /// A body as the last step left it.
@@ -101,6 +108,10 @@ struct Known {
     is_settled: bool,
     /// Moved in the last step, after the tree was told where it is.
     is_moved: bool,
+    /// A restore put it where `pose` is, and its colliders have yet to follow.
+    is_displaced: bool,
+    /// Something happened that wakes it while a step held it.
+    is_roused: bool,
 }
 
 /// What the step keeps of a joint.
@@ -119,6 +130,8 @@ struct Tie {
 struct Pair {
     colliders: [Collider; 2],
     bodies: [Body; 2],
+    /// Put here by a restore, and not found by the tree yet.
+    is_guest: bool,
     /// Whether one is a sensor, which only says that it is met.
     is_sensor: bool,
     is_touching: bool,
@@ -155,6 +168,8 @@ enum Kind {
     Still,
     /// A kinematic body on its way.
     Driven,
+    /// A dynamic body that this step leaves alone, and that all others meet as if it could not be moved.
+    Held,
     Dynamic,
 }
 
@@ -193,6 +208,8 @@ pub(super) struct Stepper {
     works: Vec<Work>,
     findings: Pool<Finding>,
     near: Vec<u8>,
+    /// Bodies held in this step that something woke.
+    pub(super) roused: Vec<Body>,
 }
 
 /// Working memory to find the contacts of a pair.
@@ -279,18 +296,41 @@ impl Stepper {
 }
 
 impl Own {
+    /// What is known of a body, or a blank to be filled in if it has not been seen yet.
+    fn known_of(&mut self, body: Body) -> &mut Known {
+        let (i, generation) = body.into_raw_parts();
+        let blank = Known {
+            generation: u32::MAX,
+            pose: Pose::IDENTITY,
+            speed: [Vec3::ZERO; 2],
+            colliders: usize::MAX,
+            kicked: 0.0,
+            is_settled: false,
+            is_moved: false,
+            is_displaced: false,
+            is_roused: false,
+        };
+        if self.known.len() <= i as usize {
+            self.known.resize(i as usize + 1, blank);
+        }
+        let known = &mut self.known[i as usize];
+        if known.generation != generation {
+            *known = Known {
+                generation,
+                ..blank
+            };
+        }
+        known
+    }
+
     /// Notes that a body's state was set to what it is now, asleep or not, and not by a push.
     pub(super) fn restored(&mut self, body: Body, rb: &rp::RigidBody) {
         if let Some(known) = self.known.get_mut(index(body)) {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
             known.kicked = 0.0;
+            known.is_roused = false;
         }
-    }
-
-    /// Has the tree look anew for what these colliders are near, after a change of what they may meet.
-    pub(super) fn look_again(&mut self, colliders: impl IntoIterator<Item = Collider>) {
-        self.fresh.extend(colliders);
     }
 
     /// What a joint pushed and turned in the last tick, in newton seconds and newton metre seconds.
@@ -380,31 +420,21 @@ impl Own {
                 !is_lost
             });
         }
+        let known = self.pairs.len();
         for event in found {
             let rp::BroadPhasePairEvent::AddPair(p) = event else {
                 continue;
             };
             let pair = pair_of(p);
-            let [Some(a), Some(b)] = pair.map(|c| colliders.get(c)) else {
-                continue;
-            };
-            let (Some(body_a), Some(body_b)) = (a.parent(), b.parent()) else {
-                continue;
-            };
-            self.pairs.push(Pair {
-                colliders: pair,
-                bodies: [body_a, body_b],
-                is_sensor: a.is_sensor() || b.is_sensor(),
-                is_touching: false,
-                is_met: false,
-                is_solid: false,
-                forms: None,
-                asked: None,
-                small: (Vec3::ZERO, 0.0, 0),
-                centres: [Vec3::ZERO; 2],
-                patches: Vec::new(),
-                held: Vec::new(),
-            });
+            if self.has_guests {
+                let of = |p: &Pair| p.colliders.map(key);
+                let at = self.pairs[..known].binary_search_by_key(&pair.map(key), of);
+                if let Ok(at) = at {
+                    self.pairs[at].is_guest = false;
+                    continue;
+                }
+            }
+            self.pairs.extend(Pair::new(pair, colliders));
         }
         // Nearly in order already, which the stable sort is quick with.
         self.pairs.sort_by_key(|p| p.colliders.map(key));
@@ -422,6 +452,22 @@ impl Own {
 }
 
 impl State {
+    /// Notes what a body rests on and carries as impacts already told of.
+    pub(super) fn remember_resting(&mut self, body: Body) {
+        let Some(rb) = self.bodies.get(body) else {
+            return;
+        };
+        let mut resting = Vec::new();
+        for c in rb.colliders() {
+            let a = collider_handle(*c);
+            self.each_contact_pair(*c, |other, is_touching| {
+                let b = collider_handle(other);
+                resting.extend(is_touching.then_some((a.min(b), a.max(b))));
+            });
+        }
+        self.impact_pairs.extend(resting);
+    }
+
     /// Calls `f` for each pair with `c`, touching or not, with the other collider and whether they touch.
     pub(super) fn each_contact_pair(&self, c: Collider, mut f: impl FnMut(Collider, bool)) {
         if let Some(own) = &self.own {
@@ -587,13 +633,18 @@ fn solver_body(rb: &rp::RigidBody) -> solve::Body {
 impl Hooks<'_> {
     /// How far ahead the contacts of a pair are looked for, as the backend does, or `None` when the two do not come
     /// near within the tick.
-    fn ahead(&self, colliders: [&rp::Collider; 2], bodies: [&rp::RigidBody; 2]) -> Option<f32> {
+    fn ahead(
+        &self,
+        colliders: [&rp::Collider; 2],
+        bodies: [&rp::RigidBody; 2],
+        stands: [bool; 2],
+    ) -> Option<f32> {
         let most = bodies.map(rp::RigidBody::soft_ccd_prediction);
         if most == [0.0; 2] {
             return Some(self.prediction);
         }
         let [v1, v2] = [0, 1].map(|i| {
-            let way = bodies[i].linvel() * self.dt;
+            let way = bodies[i].linvel() * if stands[i] { 0.0 } else { self.dt };
             way.clamp_length_max(most[i])
         });
         let [a, b] = colliders.map(|c| c.compute_aabb());
@@ -604,8 +655,9 @@ impl Hooks<'_> {
             .then(|| self.prediction.max(way.length()))
     }
 
-    /// Finds where a pair of solid colliders touches, or may within the tick.
-    fn touch(&self, pair: &mut Pair, st: &State, by: &mut Finder) {
+    /// Finds where a pair of solid colliders touches, or may within the tick. A body that `stands` stays where it is,
+    /// whatever its velocity.
+    fn touch(&self, pair: &mut Pair, stands: [bool; 2], st: &State, by: &mut Finder) {
         let detector = by.detector;
         let [Some(c1), Some(c2)] = pair.colliders.map(|c| st.colliders.get(c)) else {
             return;
@@ -621,7 +673,8 @@ impl Hooks<'_> {
             let small = if is_second { &b } else { &a };
             pair.small = (m3(small.center()), small.radius(), usize::from(is_second));
         }
-        let (Some(forms), Some(ahead)) = (&pair.forms, self.ahead([c1, c2], [rb1, rb2])) else {
+        let (Some(forms), Some(ahead)) = (&pair.forms, self.ahead([c1, c2], [rb1, rb2], stands))
+        else {
             pair.asked = None;
             pair.patches.clear();
             pair.held.clear();
@@ -669,8 +722,15 @@ impl Hooks<'_> {
                 let went = pos12.transform_point(on_b) - then.transform_point(on_b);
                 let gap = p.point.gap + went.dot(v3(patch.normal));
                 let closes = || {
-                    let v = rb2.velocity_at_point(on[1]) - rb1.velocity_at_point(on[0]);
-                    gap + v.dot(v3(normal)) * self.dt < self.prediction
+                    let [v1, v2] = [0, 1].map(|i| {
+                        let v = || [rb1, rb2][i].velocity_at_point(on[i]);
+                        if stands[i] {
+                            Vector::ZERO
+                        } else {
+                            v()
+                        }
+                    });
+                    gap + (v2 - v1).dot(v3(normal)) * self.dt < self.prediction
                 };
                 if gap < self.prediction || closes() {
                     ends[count] = (on.map(m3), gap, i as u8);
@@ -715,7 +775,9 @@ impl Hooks<'_> {
             let turns = [c1, c2].map(|c| c.position().rotation);
             let local = turns.map(|turn| m3(turn.inverse() * along));
             for (on, gap, i) in &ends[..count] {
-                if *gap > self.prediction && !self.is_met([(c1, rb1), (c2, rb2)], on, along) {
+                let moving = |i: usize| (!stands[i]).then_some([rb1, rb2][i]);
+                let sides = [(c1, moving(0)), (c2, moving(1))];
+                if *gap > self.prediction && !self.is_met(sides, on, along) {
                     continue;
                 }
                 let parts = patch.points()[usize::from(*i)].parts;
@@ -744,7 +806,7 @@ impl Hooks<'_> {
     /// Whether the bodies' motion reaches a contact found ahead of them (PHYS-57).
     fn is_met(
         &self,
-        [(c1, rb1), (c2, rb2)]: [(&rp::Collider, &rp::RigidBody); 2],
+        [(c1, rb1), (c2, rb2)]: [(&rp::Collider, Option<&rp::RigidBody>); 2],
         on: &[Vec3; 2],
         normal: Vector,
     ) -> bool {
@@ -753,8 +815,8 @@ impl Hooks<'_> {
             return true;
         }
         !stays_apart(
-            &self.moving(c1, Some(rb1), v3(on[0])),
-            &self.moving(c2, Some(rb2), v3(on[1])),
+            &self.moving(c1, rb1, v3(on[0])),
+            &self.moving(c2, rb2, v3(on[1])),
             normal,
             self.apart,
         )
@@ -762,6 +824,27 @@ impl Hooks<'_> {
 }
 
 impl Pair {
+    /// One that the tree has just found.
+    fn new(pair: [Collider; 2], colliders: &rp::ColliderSet) -> Option<Pair> {
+        let [a, b] = pair.map(|c| colliders.get(c));
+        let (a, b) = (a?, b?);
+        Some(Pair {
+            colliders: pair,
+            bodies: [a.parent()?, b.parent()?],
+            is_guest: false,
+            is_sensor: a.is_sensor() || b.is_sensor(),
+            is_touching: false,
+            is_met: false,
+            is_solid: false,
+            forms: None,
+            asked: None,
+            small: (Vec3::ZERO, 0.0, 0),
+            centres: [Vec3::ZERO; 2],
+            patches: Vec::new(),
+            held: Vec::new(),
+        })
+    }
+
     /// Gives the points last tick's impulses, `s.held` at the points of `s.patches`. All of them: what a point that
     /// is gone held goes to those of the patches that face its way, the nearer the more. `moved` is how far each body
     /// has.
@@ -880,8 +963,14 @@ impl Pair {
 }
 
 impl PhysicsWorld {
-    /// Takes one tick in-house and gives its events. The caller counts it and notes the kinematic moves.
-    pub(super) fn advance_in_house(&mut self, jobs: &JobSystem, dt: f32) -> Collector {
+    /// Takes one tick in-house, of the dynamic bodies `only` lists when given, in the order of their handles, and gives its
+    /// events. The caller counts it and notes the kinematic moves.
+    pub(super) fn advance_in_house(
+        &mut self,
+        jobs: &JobSystem,
+        dt: f32,
+        only: Option<&[BodyHandle]>,
+    ) -> Collector {
         let mut collector = Collector::default();
         let (Some(mut own), Some(detector)) = (self.state.own.take(), self.detector.clone()) else {
             return collector;
@@ -898,7 +987,7 @@ impl PhysicsWorld {
         let st = &mut self.state;
         let events = collector.collisions.get_mut();
         let events = events.unwrap_or_else(PoisonError::into_inner);
-        note_changes(st, &mut own, &mut s, events);
+        note_changes(st, &mut own, &mut s, only, events);
         find_pairs(st, &mut own, &mut s, events);
         let near = count_ground(&own, &mut s);
         detector.look_around(
@@ -941,24 +1030,32 @@ impl PhysicsWorld {
 impl Own {
     /// Scales the impulses to substeps `by` times as long.
     fn scale(&mut self, by: f32) {
-        for m in self.pairs.iter_mut().flat_map(|p| &mut p.held) {
-            let m = &mut m.manifold;
-            m.drag *= by;
-            m.twist *= by;
-            m.points.iter_mut().for_each(|p| p.impulse *= by);
+        for held in self.pairs.iter_mut().flat_map(|p| &mut p.held) {
+            scale(&mut held.manifold, by);
         }
         self.joints.iter_mut().for_each(|t| t.hold.scale(by));
     }
 }
 
+/// Scales what a manifold holds to substeps `by` times as long.
+fn scale(m: &mut Manifold, by: f32) {
+    m.drag *= by;
+    m.twist *= by;
+    m.points.iter_mut().for_each(|p| p.impulse *= by);
+}
+
 /// Finds what was made, moved or taken away since the last step, says that what touched the gone has ended, and works
-/// out who is awake.
+/// out who is awake. What a held body is told of here it is told of again in the next step that it is in.
 fn note_changes(
     st: &mut State,
     own: &mut Own,
     s: &mut Stepper,
+    only: Option<&[BodyHandle]>,
     events: &mut Vec<rp::CollisionEvent>,
 ) {
+    let is_held = |h: Body, rb: &rp::RigidBody| {
+        rb.is_dynamic() && only.is_some_and(|l| l.binary_search(&body_handle(h)).is_err())
+    };
     let removed = st.colliders.take_removed();
     for c in st.colliders.take_modified().iter() {
         own.fresh.push(*c);
@@ -970,6 +1067,7 @@ fn note_changes(
     }
     if !removed.is_empty() {
         let (colliders, bodies) = (&st.colliders, &mut st.bodies);
+        let mut roused = Vec::new();
         own.pairs.retain(|p| {
             let is_here = p.colliders.map(|c| colliders.contains(c));
             if is_here == [true; 2] {
@@ -978,13 +1076,17 @@ fn note_changes(
             if p.is_touching {
                 events.push(p.event(false, rp::CollisionEventFlags::REMOVED));
                 for body in p.bodies.iter().filter(|_| !p.is_sensor) {
-                    if let Some(rb) = bodies.get_mut(*body) {
+                    let is_out = bodies.get(*body).is_some_and(|rb| is_held(*body, rb));
+                    if is_out {
+                        roused.push(*body);
+                    } else if let Some(rb) = bodies.get_mut(*body) {
                         rb.wake_up(true);
                     }
                 }
             }
             false
         });
+        roused.into_iter().for_each(|b| own.rouse(b));
         own.turn();
         // The tree forgets them first, so that a new collider may have an old one's place.
         let none: [Collider; 0] = [];
@@ -1001,42 +1103,32 @@ fn note_changes(
     }
     s.slots.clear();
     let mut moved = Vec::new();
+    let mut is_any_new = false;
     for (h, rb) in st.bodies.iter() {
         let i = index(h);
         if s.slots.len() <= i {
             s.slots.resize(i + 1, Slot::default());
         }
-        if own.known.len() <= i {
-            own.known.resize(
-                i + 1,
-                Known {
-                    generation: u32::MAX,
-                    pose: Pose::IDENTITY,
-                    speed: [Vec3::ZERO; 2],
-                    colliders: 0,
-                    kicked: 0.0,
-                    is_settled: false,
-                    is_moved: false,
-                },
-            );
-        }
-        let known = &mut own.known[i];
-        let generation = h.into_raw_parts().1;
-        if known.generation != generation {
-            known.generation = generation;
-            known.colliders = usize::MAX;
+        let is_new = own
+            .known
+            .get(i)
+            .is_none_or(|k| k.generation != h.into_raw_parts().1);
+        let known = own.known_of(h);
+        if is_new {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
-            known.kicked = 0.0;
+            is_any_new = true;
         }
         let is_changed = known.colliders != rb.colliders().len() || known.pose != *rb.position();
-        if is_changed {
+        if is_changed || known.is_displaced {
             moved.push(h);
         }
         let is_still = rb.linvel() == Vector::ZERO && rb.angvel() == Vector::ZERO;
         known.is_settled &= rb.is_sleeping() && is_still;
         let kind = if !rb.is_enabled() {
             Kind::Absent
+        } else if is_held(h, rb) {
+            Kind::Held
         } else if rb.is_dynamic() {
             Kind::Dynamic
         } else if rb.is_kinematic()
@@ -1051,9 +1143,14 @@ fn note_changes(
         s.slots[i] = Slot {
             kind,
             is_changed,
+            is_roused: std::mem::take(&mut known.is_roused),
             root: i as u32,
             ..Slot::default()
         };
+    }
+    if is_any_new {
+        // The backend lists what is made until its own step has seen it. To ask for all of them is what empties the list.
+        let _ = st.bodies.iter_mut();
     }
     for h in moved {
         let Some(rb) = st.bodies.get_mut(h) else {
@@ -1063,17 +1160,19 @@ fn note_changes(
         if known.colliders != rb.colliders().len() {
             rb.recompute_mass_properties_from_colliders(&st.colliders);
         }
-        known.pose = *rb.position();
-        known.colliders = rb.colliders().len();
+        if s.slots[index(h)].kind != Kind::Held {
+            known.pose = *rb.position();
+            known.colliders = rb.colliders().len();
+        }
         known.is_moved = true;
+        known.is_displaced = false;
         place_colliders(rb, &mut st.colliders);
     }
     // What leant on something that is elsewhere now.
     for p in own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor) {
         for (this, other) in [(0, 1), (1, 0)] {
             let of = index(p.bodies[other]);
-            let is_asleep = s.slots[of].kind == Kind::Dynamic && own.known[of].is_settled;
-            if s.slots[of].is_changed && !is_asleep {
+            if s.slots[of].is_changed && !is_asleep(&s.slots[of], &own.known[of]) {
                 s.slots[index(p.bodies[this])].is_roused = true;
             }
         }
@@ -1084,8 +1183,16 @@ fn note_changes(
             Kind::Dynamic => !known.is_settled || slot.is_roused,
             Kind::Driven => true,
             Kind::Still | Kind::Absent => false,
+            Kind::Held => {
+                slot.is_changed = false;
+                false
+            }
         };
     }
+}
+
+fn is_asleep(slot: &Slot, known: &Known) -> bool {
+    matches!(slot.kind, Kind::Dynamic | Kind::Held) && known.is_settled
 }
 
 /// Finds the joints that came and went, which wake their bodies, and those with a body that is elsewhere now, which wake
@@ -1109,7 +1216,7 @@ fn note_joints(st: &State, own: &mut Own, s: &mut Stepper) {
         tie.is_here = true;
         for (this, other) in [(0, 1), (1, 0)] {
             let of = index(bodies[other]);
-            let is_asleep = s.slots[of].kind == Kind::Dynamic && own.known[of].is_settled;
+            let is_asleep = is_asleep(&s.slots[of], &own.known[of]);
             if is_new || (s.slots[of].is_changed && !is_asleep) {
                 s.rouse(bodies[this]);
             }
@@ -1173,10 +1280,20 @@ fn find_pairs(
         &mut s.found,
     );
     own.fresh.clear();
-    if s.found.is_empty() {
-        return;
+    if !s.found.is_empty() {
+        own.merge(&s.found, &st.colliders, events);
     }
-    own.merge(&s.found, &st.colliders, events);
+    if std::mem::take(&mut own.has_guests) {
+        // What a restore put back and is not there has ended.
+        for p in own.pairs.iter().filter(|p| p.is_guest && p.is_touching) {
+            events.push(p.event(false, rp::CollisionEventFlags::empty()));
+            for body in p.bodies.iter().filter(|_| !p.is_sensor) {
+                s.rouse(*body);
+            }
+        }
+        own.pairs.retain(|p| !p.is_guest);
+        own.turn();
+    }
 }
 
 /// How many colliders that stand still each is near, by index, and 2 for any more.
@@ -1277,7 +1394,8 @@ fn meet(pair: &mut Pair, st: &State, slots: &[Slot], hooks: &Hooks, finder: &mut
         .and_then(|c| rp::PhysicsHooks::filter_contact_pair(hooks, c));
     pair.is_solid = flags.is_some_and(|f| !f.is_empty());
     if flags.is_some() {
-        hooks.touch(pair, st, finder);
+        let stands = pair.bodies.map(|b| slots[index(b)].kind == Kind::Held);
+        hooks.touch(pair, stands, st, finder);
     } else {
         pair.asked = None;
         pair.patches.clear();
@@ -1502,7 +1620,7 @@ impl Work {
                     }
                 }
             }
-            Kind::Still | Kind::Absent => 0,
+            Kind::Still | Kind::Held | Kind::Absent => 0,
         }
     }
 
@@ -1659,7 +1777,14 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
             s.slots[root].has[2] |= !is_ready;
         }
     }
+    s.roused.clear();
     for i in 0..s.slots.len() {
+        if s.slots[i].kind == Kind::Held && s.slots[i].is_roused {
+            own.known[i].is_roused = true;
+            let h = st.bodies.get_unknown_gen(i as u32).map(|(_, h)| h);
+            s.roused.extend(h);
+            st.seam.unsettled = true;
+        }
         if !s.slots[i].is_live {
             continue;
         }

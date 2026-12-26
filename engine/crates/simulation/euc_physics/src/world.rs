@@ -48,6 +48,7 @@ use crate::types::{
 use rapier3d::parry::shape::SharedShape;
 
 use crate::unreached::{stays_apart, turn_between, Moving};
+use step::kept::Same;
 
 /// The most ticks of rewind history (`physics.rewind_ticks`' range).
 pub const MAX_REWIND_TICKS: u16 = 64;
@@ -518,7 +519,7 @@ impl PhysicsSnapshot {
                 let mut states = BodyStates {
                     bodies: std::mem::take(out),
                     joints: Vec::new(),
-                    regioned: false,
+                    ..BodyStates::default()
                 };
                 fill_body_states(state, &BodySelection::All, &mut states)
                     .expect("selecting every body cannot name an unknown one");
@@ -546,6 +547,7 @@ impl PhysicsSnapshot {
                 let mut states = BodyStates::default();
                 fill_body_states(state, &BodySelection::All, &mut states)
                     .expect("selecting every body cannot name an unknown one");
+                state.keep_all(&mut states);
                 snapshot::write_into(self.layout, self.tick, &states, out);
             }
             Content::Bodies(states) => snapshot::write_into(self.layout, self.tick, states, out),
@@ -575,6 +577,7 @@ impl PhysicsSnapshot {
         self.layout = 0;
         let read = snapshot::read_into(data, &mut states);
         if read.is_err() {
+            states.kept = None;
             states.bodies.clear();
             states.joints.clear();
         }
@@ -689,6 +692,20 @@ fn fill_body_states(
     Ok(())
 }
 
+impl State {
+    /// Adds what the in-house step keeps of the moving bodies in `out`, of a world without regions.
+    fn keep_all(&self, out: &mut BodyStates) {
+        if self.own.is_none() {
+            out.kept = None;
+            return;
+        }
+        let kept = out.kept.get_or_insert_default();
+        kept.clear();
+        let moving = out.bodies.iter().filter(|b| b.kind != BodyKind::Static);
+        self.keep(moving.map(|b| b.handle), &Same, kept);
+    }
+}
+
 #[derive(Default)]
 struct Published {
     query: Option<Arc<SceneQuery>>,
@@ -771,6 +788,19 @@ struct SubsetScratch {
     forced: Vec<BodyHandle>,
     /// In a region: the bodies of the call's list that are in it.
     here: Vec<BodyHandle>,
+}
+
+impl SubsetScratch {
+    /// Begins a new search with no body chosen.
+    fn start_search(&mut self) {
+        self.queue.clear();
+        self.chosen.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.mark.iter_mut().for_each(|m| *m = 0);
+            self.epoch = 1;
+        }
+    }
 }
 
 fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
@@ -2394,7 +2424,7 @@ impl PhysicsWorld {
         self.state.seam.unsettled = false;
         self.rested.clear();
         self.update_swept_ccd(None);
-        let collector = self.advance(jobs, dt);
+        let collector = self.advance(jobs, dt, None);
         self.release_held();
         self.events.clear();
         self.collect_events(collector, None);
@@ -2420,8 +2450,10 @@ impl PhysicsWorld {
     /// those, is held where it is as a kinematic proxy for the tick, and its pose, velocities,
     /// sleep state and timer and CCD flag are written back. A sleeping unlisted body that no
     /// listed or moving kinematic body can reach, and that touches or is jointed to no proxy, is
-    /// left untouched. With rapier, a proxy that was asleep wakes with its island on the next
-    /// `step`. Drive proxies of remote entities and a kinematic pawn with
+    /// left untouched. With the backend's step, a proxy that was asleep wakes with its island on the
+    /// next `step`, and an unlisted body that has lost what held it up moves all the same. On the
+    /// in-house step (PHYS-10e) there are no proxies: every unlisted dynamic body stands still, none is
+    /// written or woken, and what would have woken one does so in the next step it is in. Drive proxies of remote entities and a kinematic pawn with
     /// [`PhysicsWorld::set_kinematic_target`] before each call. The tick advances.
     ///
     /// Events: contacts, triggers and impacts only for pairs with a listed body, and sleep and
@@ -2454,13 +2486,22 @@ impl PhysicsWorld {
             let dt = self.tick_dt(dt);
             self.state.seam.unsettled = false;
             self.rested.clear();
-            self.choose_proxies(dt, &mut scratch);
-            self.swap_in(&mut scratch);
-            self.update_swept_ccd(Some(&scratch.listed));
-            let collector = self.advance(jobs, dt);
-            self.release_held();
-            self.check_left_alone(&scratch);
-            self.swap_out(&scratch);
+            let collector = if self.desc.steps_in_house() {
+                scratch.forced.clear();
+                let collector = self.advance(jobs, dt, Some(&scratch.listed));
+                self.release_held();
+                self.note_resting(&mut scratch);
+                collector
+            } else {
+                self.choose_proxies(dt, &mut scratch);
+                self.swap_in(&mut scratch);
+                self.update_swept_ccd(Some(&scratch.listed));
+                let collector = self.advance(jobs, dt, None);
+                self.release_held();
+                self.check_left_alone(&scratch);
+                self.swap_out(&scratch);
+                collector
+            };
             self.events.clear();
             self.collect_events(collector, Some(&scratch.listed));
             self.finish_step(Some(&scratch.listed));
@@ -2614,7 +2655,8 @@ impl PhysicsWorld {
     }
 
     /// Takes one tick, advances the tick and records kinematic moves.
-    fn advance(&mut self, jobs: &JobSystem, dt: f32) -> Collector {
+    /// Only an in-house step takes `only`, the bodies that move; the backend is given all others as kinematic ones.
+    fn advance(&mut self, jobs: &JobSystem, dt: f32, only: Option<&[BodyHandle]>) -> Collector {
         self.state.params.dt = dt;
         let kinematic: Vec<(BodyHandle, Vector, Quat)> = self
             .state
@@ -2627,7 +2669,7 @@ impl PhysicsWorld {
             })
             .collect();
         let collector = if self.desc.steps_in_house() {
-            self.advance_in_house(jobs, dt)
+            self.advance_in_house(jobs, dt, only)
         } else {
             self.advance_backend(dt)
         };
@@ -2778,13 +2820,7 @@ impl PhysicsWorld {
         };
         // Reach boxes and the bodies whose neighbours seed the search.
         s.reach.clear();
-        s.queue.clear();
-        s.chosen.clear();
-        s.epoch = s.epoch.wrapping_add(1);
-        if s.epoch == 0 {
-            s.mark.iter_mut().for_each(|m| *m = 0);
-            s.epoch = 1;
-        }
+        s.start_search();
         for h in &s.listed {
             let Some(rb) = st.bodies.get(raw_body(*h)) else {
                 continue;
@@ -2988,10 +3024,6 @@ impl PhysicsWorld {
                 }
             }
         }
-        // What may meet a kinematic body is not what may meet a dynamic one.
-        if let Some(own) = &mut st.own {
-            own.look_again(s.types.iter().map(|(c, _)| *c));
-        }
     }
 
     /// Puts every proxy back as it was before the tick.
@@ -3010,28 +3042,34 @@ impl PhysicsWorld {
                 collider.set_active_collision_types(*own);
             }
         }
-        if let Some(own) = &mut st.own {
-            own.look_again(s.types.iter().map(|(c, _)| *c));
-        }
         // A proxy that was asleep is in rapier's awake island now and wakes on the next step;
         // its resting contacts are not new impacts.
         for p in s.proxies.bodies.iter().filter(|p| p.sleeping) {
-            let Some(rb) = st.bodies.get(raw_body(p.handle)) else {
-                continue;
-            };
-            for c in rb.colliders() {
-                let a = collider_handle(*c);
-                let mut resting = Vec::new();
-                st.each_contact_pair(*c, |other, is_touching| {
-                    let b = collider_handle(other);
-                    resting.extend(is_touching.then_some((a.min(b), a.max(b))));
-                });
-                st.impact_pairs.extend(resting);
-            }
+            st.remember_resting(raw_body(p.handle));
         }
         // Same bodies, same kinds: this cannot be refused.
         let restored = self.restore_bodies(&s.proxies);
         debug_assert!(restored.is_ok(), "{restored:?}");
+    }
+
+    /// After an in-house subset tick: what sleeps with a body that this tick woke is awake from the next step. Its resting contacts
+    /// are not new impacts then.
+    fn note_resting(&mut self, s: &mut SubsetScratch) {
+        if self.stepper.roused.is_empty() {
+            return;
+        }
+        s.start_search();
+        for h in &self.stepper.roused {
+            Self::choose(s, body_handle(*h));
+        }
+        while let Some(h) = s.queue.pop() {
+            self.choose_neighbours(h, s);
+        }
+        for h in &s.chosen {
+            if self.is_sleeping(*h) == Some(true) {
+                self.state.remember_resting(raw_body(*h));
+            }
+        }
     }
 
     /// After a subset tick: every unlisted dynamic body that was not a proxy was asleep and must
@@ -3433,7 +3471,13 @@ impl PhysicsWorld {
     /// The state of the bodies `filter` selects and the joints among them, for a rollback that
     /// only resimulates those bodies. Unknown handles in [`BodySelection::Only`] are refused.
     ///
-    /// It keeps no contact cache. After a restore, kinematic bodies and bodies with no contact
+    /// On the in-house step (PHYS-10e) it keeps what the bodies touch and what their joints hold too, and they
+    /// resimulate bit for bit, whatever the world's state when it is restored, as long as the bodies it leaves
+    /// out do what they did, no body has gone to another region since, and this world has stepped before.
+    /// Which pairs have told of an [`CollisionEvent::Impact`] is not kept, so some are told again. That takes about 0.6 kB more for each
+    /// body in a heap.
+    ///
+    /// On the backend's step it keeps no contact cache. After a restore, kinematic bodies and bodies with no contact
     /// in the resimulated ticks resimulate bit for bit. Awake bodies in contact do not: they can
     /// differ by about a millimetre over 16 ticks, and by how much depends on the world's
     /// state when it is restored. Use [`PhysicsWorld::snapshot`] for a bit-exact rollback.
@@ -3463,10 +3507,12 @@ impl PhysicsWorld {
         } else {
             states.regioned = false;
             fill_body_states(&self.state, &filter.bodies, &mut states)
+                .map(|()| self.state.keep_all(&mut states))
         };
         if filled.is_err() {
             states.bodies.clear();
             states.joints.clear();
+            states.kept = None;
         }
         out.content = Content::Bodies(states);
         out.tick = 0;
@@ -3567,6 +3613,8 @@ impl PhysicsWorld {
         };
         kept.bodies.clear();
         kept.joints.clear();
+        // The restore leaves out what is gone.
+        kept.kept.clone_from(&states.kept);
         if self.grid.is_some() {
             let gone = self.grid_present(states, &mut kept);
             present.tick = snapshot.tick;
@@ -3687,6 +3735,10 @@ impl PhysicsWorld {
                     own.restored(raw_body(s.handle), rb);
                 }
             }
+        }
+        if let Some(kept) = &states.kept {
+            let moving = states.bodies.iter().filter(|s| s.kind != BodyKind::Static);
+            st.restore_kept(moving.map(|s| s.handle), kept);
         }
         Ok(())
     }

@@ -585,12 +585,13 @@ fn full_snapshot_restores_the_region_set() {
     assert_eq!(world.state_hash(), at);
     assert_eq!(run(&mut world), first, "bit for bit after a full restore");
 
-    // A body-state snapshot round-trips through MPSN version 2 and restores.
+    // A body-state snapshot round-trips through MPSN version 2, or 3 on the in-house step, and restores.
     let states = world
         .snapshot_filtered(&PhysicsSnapshotFilter::moving())
         .unwrap();
     let bytes = states.to_bytes();
-    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2);
+    let version = 2 + u16::from(world.desc().in_house_step);
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), version);
     let read = PhysicsSnapshot::from_bytes(&bytes).unwrap();
     assert_eq!(read.bodies(), states.bodies());
     let before = world.state_hash();

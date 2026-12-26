@@ -227,6 +227,22 @@ fn batch_floor(w: &mut PhysicsWorld) {
     w.insert_static_batch(&batch).unwrap();
 }
 
+/// A body can be given any speed that is a number, and the step still ends: the regions that it could reach are looked for among
+/// those there are, not at every place on the way.
+#[test]
+fn a_step_ends_at_any_speed() {
+    let jobs = JobSystem::new(0);
+    let mut w = grid_world(256.0);
+    floor(&mut w, 20.0);
+    add(&mut w, BodyDesc::kinematic(at(2.0, 0.5, Z)), cube(0.5));
+    let fast = add(&mut w, BodyDesc::dynamic(at(-2.0, 0.5, Z)), cube(0.5));
+    for speed in [1e6, 1e12, 1e30, 1e38] {
+        w.set_velocity(fast, Vec3::new(speed, 0.0, 0.0), Vec3::ZERO)
+            .unwrap();
+        w.step(&jobs, DT);
+    }
+}
+
 /// A 1 m box sent over the seam at 55.6 m/s (200 km/h): its position and the contact impulse
 /// over its mass, per tick.
 fn slide(mut w: PhysicsWorld) -> (Vec<DVec3>, Vec<Vec3>, u64) {
@@ -256,13 +272,19 @@ fn slide(mut w: PhysicsWorld) -> (Vec<DVec3>, Vec<Vec3>, u64) {
 /// each tick's contact impulse within 1%. Its path is within 0.1 mm for 100 ticks, 31 m past the
 /// seam, in 256 m regions. In default regions an `f32` a kilometre from its origin is coarser
 /// than that: there the bounds are what a one-region world gets as far from its own origin, with
-/// no seam, and 0.4 mm.
+/// no seam, and 0.4 mm; on the in-house step (PHYS-10e) one step of such an `f32` more than that.
 #[test]
 fn seam_crossing_at_200_kmh() {
     let (want, push, _) = slide(plain_world());
     assert!(want[99].x > 30.0, "{:?}", want[99]);
     for size in [256.0, 2048.0] {
-        let (path, pushes, transfers) = slide(grid_world(size));
+        let world = grid_world(size);
+        let rounding = if world.desc().in_house_step {
+            1.0 / 16384.0
+        } else {
+            0.0
+        };
+        let (path, pushes, transfers) = slide(world);
         assert_eq!(transfers, 1);
         for (p, q) in pushes.iter().zip(&push) {
             assert!((p.y - q.y).abs() <= 0.01 * q.y.abs(), "{p:?} {q:?}");
@@ -285,7 +307,10 @@ fn seam_crossing_at_200_kmh() {
         if size == 256.0 {
             assert!(off <= 1e-4 && all <= 2e-4, "{off} {all}");
         } else {
-            assert!(all <= no_seam && all <= 4e-4, "{all} against {no_seam}");
+            assert!(
+                all <= no_seam + rounding && all <= 4e-4,
+                "{all} against {no_seam}"
+            );
         }
     }
 }
@@ -851,6 +876,13 @@ fn step_subset_across_a_seam_matches_a_one_region_world() {
     let mut two = subset_scene(grid_world(256.0));
     let before = two.w.stats().transfers;
     let start: Vec<DVec3> = one.pile.iter().map(|b| pos(&one.w, *b)).collect();
+    // The ball comes down against the pile. On the in-house step (PHYS-10e) one that starts 0.05 mm aside in a world
+    // without regions, as far as rounding has it off here, ends 6 mm aside. The next test has other starts.
+    let bound = if one.w.desc().in_house_step {
+        5e-3
+    } else {
+        2e-3
+    };
     let mut met = 0;
     for t in 0..90 {
         for s in [&mut one, &mut two] {
@@ -862,14 +894,17 @@ fn step_subset_across_a_seam_matches_a_one_region_world() {
             s.w.step_subset(&jobs, DT, &listed).unwrap();
         }
         let off = apart(pos(&one.w, one.ball), pos(&two.w, two.ball));
-        assert!(off < 2e-3, "tick {t}: the ball is {off} m apart");
+        assert!(off < bound, "tick {t}: the ball is {off} m apart");
         let all = |s: &Subset| {
             let mut v = s.pile.clone();
             v.extend([s.far, s.awake, s.pusher, s.ball]);
             v
         };
         for (i, (a, b)) in all(&one).into_iter().zip(all(&two)).enumerate() {
-            assert!(apart(pos(&one.w, a), pos(&two.w, b)) < 2e-3, "body {i}");
+            assert!(
+                a == one.ball || apart(pos(&one.w, a), pos(&two.w, b)) < 2e-3,
+                "body {i}"
+            );
             assert_eq!(
                 one.w.is_sleeping(a),
                 two.w.is_sleeping(b),
@@ -915,6 +950,53 @@ fn step_subset_across_a_seam_matches_a_one_region_world() {
 }
 
 // ---------------------------------------------------------------------- events
+
+/// The same ball on the in-house step from 40 starts within 5 mm of each other: half end within 2 mm of where they do in a
+/// world without regions, and none is over 10 mm off, wherever it meets the pile.
+#[test]
+fn a_ball_across_a_seam_ends_where_it_does_in_one_region() {
+    let jobs = JobSystem::new(0);
+    let mut rng = Rng(9);
+    let mut off: Vec<f64> = (0..40)
+        .map(|_| {
+            let mut aside = || rng.range(5e-3) as f32;
+            let by = Vec3::new(aside(), aside(), aside());
+            let worlds = [
+                desc(None, at(0.0, 0.0, Z)),
+                desc(Some(256.0), WorldPos::ORIGIN),
+            ];
+            let mut worlds = worlds.map(|d| {
+                let d = PhysicsWorldDesc {
+                    in_house_detection: true,
+                    in_house_step: true,
+                    ..d
+                };
+                let mut s = subset_scene(PhysicsWorld::new(d).unwrap());
+                let (from, turn) = s.w.body_pose(s.ball).unwrap();
+                s.w.teleport_body(s.ball, from.offset(by), turn).unwrap();
+                s.w.set_velocity(s.ball, Vec3::X * 12.0, Vec3::ZERO)
+                    .unwrap();
+                s
+            });
+            let mut worst = 0.0f64;
+            for _ in 0..90 {
+                for s in &mut worlds {
+                    let listed = [s.ball];
+                    s.w.step_subset(&jobs, DT, &listed).unwrap();
+                }
+                let [one, two] = &worlds;
+                worst = worst.max(apart(pos(&one.w, one.ball), pos(&two.w, two.ball)));
+            }
+            worst
+        })
+        .collect();
+    off.sort_by(f64::total_cmp);
+    println!(
+        "a ball across a seam: half {} m, most {} m",
+        off[20], off[39]
+    );
+    assert!(off[20] < 2e-3 && off[39] < 1e-2, "{off:?}");
+}
 
 /// A ball rolls over the seam on a loose floor, through a sensor that stands on the seam, into a
 /// box on the far side: the same events, in the same ticks, as without regions, each once.
