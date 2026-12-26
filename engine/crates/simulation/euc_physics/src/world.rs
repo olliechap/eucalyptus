@@ -456,7 +456,8 @@ struct State {
     /// Kept for one step so the backend's stop events for removed colliders can be reported.
     removed_colliders: BTreeMap<ColliderHandle, ColliderMeta>,
     entity_bodies: BTreeMap<u64, BodyHandle>,
-    impact_pairs: BTreeSet<(ColliderHandle, ColliderHandle)>,
+    /// The pairs whose impact was told of and is not over, in order.
+    impact_pairs: Vec<(ColliderHandle, ColliderHandle)>,
     world_anchor: Option<BodyHandle>,
     ecs: crate::ecs::EcsLinks,
     /// How each kinematic body that moved in the last step moved, for carrying what rides it.
@@ -742,6 +743,8 @@ pub struct PhysicsWorld {
     pipeline: rp::PhysicsPipeline,
     /// Working memory of the in-house step, outside [`State`] as it keeps nothing between steps.
     stepper: step::Stepper,
+    /// This step's `impact_pairs` as they are gathered.
+    impacts_now: Vec<(ColliderHandle, ColliderHandle)>,
     published: Mutex<Published>,
     events: Vec<CollisionEvent>,
     geometry_changes: Vec<GeometryChanged>,
@@ -1256,7 +1259,7 @@ impl PhysicsWorld {
                 joint_meta: BTreeMap::new(),
                 removed_colliders: BTreeMap::new(),
                 entity_bodies: BTreeMap::new(),
-                impact_pairs: BTreeSet::new(),
+                impact_pairs: Vec::new(),
                 world_anchor: None,
                 ecs: crate::ecs::EcsLinks::default(),
                 moves: BTreeMap::new(),
@@ -1271,6 +1274,7 @@ impl PhysicsWorld {
             },
             detector,
             stepper: step::Stepper::default(),
+            impacts_now: Vec::new(),
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
             }),
@@ -3174,17 +3178,16 @@ impl PhysicsWorld {
 
     /// Turns the backend's events into ours. With `only`, keeps those of pairs with a listed
     /// body and leaves the impact memory of every other pair as it was.
-    fn collect_events(&mut self, collector: Collector, only: Option<&[BodyHandle]>) {
+    fn collect_events(&mut self, mut collector: Collector, only: Option<&[BodyHandle]>) {
         if let Some(raw) = self.region_events.as_mut() {
-            raw.take(collector);
+            raw.take(&mut collector);
+            self.stepper.told = collector;
             return;
         }
         let listed = |body: BodyHandle| only.is_none_or(|l| l.binary_search(&body).is_ok());
-        let collisions = collector
-            .collisions
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        for event in collisions {
+        let collisions = collector.collisions.get_mut();
+        let collisions = collisions.unwrap_or_else(PoisonError::into_inner);
+        for event in collisions.drain(..) {
             let (c1, c2, started) = match event {
                 rp::CollisionEvent::Started(a, b, _) => (a, b, true),
                 rp::CollisionEvent::Stopped(a, b, _) => (a, b, false),
@@ -3220,13 +3223,12 @@ impl PhysicsWorld {
             self.events.push(event);
         }
 
-        let forces = collector
-            .forces
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+        let forces = collector.forces.get_mut();
+        let forces = forces.unwrap_or_else(PoisonError::into_inner);
         let threshold = self.desc.impact_impulse_threshold;
-        let mut now = BTreeSet::new();
-        for f in forces {
+        let mut now = std::mem::take(&mut self.impacts_now);
+        now.clear();
+        for f in forces.drain(..) {
             if f.impulse < threshold {
                 continue;
             }
@@ -3235,8 +3237,8 @@ impl PhysicsWorld {
             if only.is_some() && !self.pair_listed(key, &listed) {
                 continue;
             }
-            now.insert(key);
-            if self.state.impact_pairs.contains(&key) {
+            now.push(key);
+            if self.state.impact_pairs.binary_search(&key).is_ok() {
                 continue;
             }
             let (Some(m1), Some(m2)) = (self.collider_info(f.c1), self.collider_info(f.c2)) else {
@@ -3256,16 +3258,13 @@ impl PhysicsWorld {
             });
         }
         if only.is_some() {
-            let kept: Vec<_> = self
-                .state
-                .impact_pairs
-                .iter()
-                .filter(|key| !self.pair_listed(**key, &listed))
-                .copied()
-                .collect();
-            now.extend(kept);
+            let kept = self.state.impact_pairs.iter();
+            now.extend(kept.filter(|key| !self.pair_listed(**key, &listed)));
         }
-        self.state.impact_pairs = now;
+        now.sort_unstable();
+        now.dedup();
+        self.impacts_now = std::mem::replace(&mut self.state.impact_pairs, now);
+        self.stepper.told = collector;
     }
 
     /// Whether either collider of a pair is on a body `listed` accepts.

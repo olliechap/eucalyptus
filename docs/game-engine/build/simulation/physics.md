@@ -2586,12 +2586,40 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-11a | todo |
+| P4 | S | PHYS-11a | review |
 
 **Scope.** From `reviews/phys11a-ruling.md`, 5, 9 and 10, and `reviews/seams-handling-ruling.md`, A1:
 - a step with swept bodies allocates nothing, with fast bodies in `detection_alloc`;
 - the one body-tick that goes 2 cm deeper for PHYS-57's rule is closed or accepted: with PHYS-57's harness of bodies turned aside none may be deeper by over 1 cm, at any speed;
 - bodies pass up through a height field from below, which the backend mostly stops: say which is wanted.
+
+**Built.**
+- *No memory taken.* A warm step on the in-house step allocates nothing, where it did 12 times, in a world without kinematic bodies, of which every step makes a list on both steps. Pairs that end leave their lists to those that come, and what is told of a step is kept for the next.
+  Only a step in which pairs come allocates: the backend's tree gathers those in a list that it makes anew and that grows by doubling, five times for 40 pairs. That goes when the tree does. `detection_alloc` holds all of this. Over 240 steps of 40 bodies that hit a wall at 90 m/s again and again, for a wall that is a box:
+
+  | | Ball | Box | Hull | Cylinder |
+  |---|---|---|---|---|
+  | Before | 3,540 | 11,727 | not counted | 33,788 |
+  | Now | 150 | 391 | 391 | 359 |
+
+- *Cylinders*, or what meets one, are not swept by points. They are brought up to what they meet by the gap that is left, and not by the backend's search, which looks at both ends of the tick and works out how deep the piece would be in. A sensor counts as met within 1 mm.
+- *A start near a wall.* A body that a contact has just stopped with one end lies within a few millimetres of the wall. It counted as touching from the start, was not swept, and its other end swung through. Now it is swept from there. What a load had pressed in as the tick began is still the contacts' to push out.
+  Of 2,000 rods of 2 m by 6 cm thrown at a wall of 2 cm, at 3 to 250 m/s, an end comes out behind it so many times (`the_ends_of_rods_stay_before_a_thin_wall`); no middle does:
+
+  | | Backend | Before | Now |
+  |---|---|---|---|
+  | Round | 333 | 507 | 101 to 129 |
+  | Square | 456 | 814 | 76 |
+
+- *The deeper tick* was that same start, and not PHYS-57's rule. In 5.8 million body-ticks of PHYS-57's harness at 10 to 250 m/s one is over 1 cm deeper with the rule than without, 10 cm at over 90 m/s; before it was 9, and 8 were less deep. 3,104 end over 2 cm deep for 36,668 before and 87,505 on the backend, and no middle goes
+  through a wall. The harness's own 302,400 have none deeper by 1 cm, and its test asks for that. The one is accepted.
+- *PHYS-11a's numbers now.* Of 61,440 bodies thrown at a thin sheet 3 end behind it, for 5 before. In a wedge of 15 degrees at 60 m/s 502 of 69,120 body-ticks are outside, for 1,260 before and 2,290 on the backend; in one of 30 degrees 9, for 112 and 2,246; in wider ones none. `bench_fast_boxes` is the same.
+- *Under a height field is the inside of the ground.* So the contacts have it (PHYS-09b), and a body that goes up from there comes out, no faster than it came: `a_body_leaves_the_ground_of_a_height_field_upwards`. Nothing lifts one that does not go up, or not fast enough: a game puts back what it finds below. A ceiling, as of a cave or a
+  tunnel, is a mesh. The backend's step turns most of them back, and they fall.
+
+**Limits.** Long bodies can still end astride of a thin wall, and may stay so for many ticks, for their middle is held on its side.
+
+**Reviewed.** `reviews/phys70-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. A sensor's millimetre is added to its code: the rule for walls told of one 4 mm away.
 
 **Spec.** Task slicing step 13.
 

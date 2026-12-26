@@ -211,8 +211,22 @@ pub(super) struct Stepper {
     findings: Pool<Finding>,
     near: Vec<u8>,
     swept: sweep::Swept,
+    spare: Spare,
+    /// Bodies that are elsewhere than the last step left them.
+    moved: Vec<Body>,
+    /// The last step's, for its memory.
+    pub(super) told: Collector,
     /// Bodies held in this step that something woke.
     pub(super) roused: Vec<Body>,
+}
+
+/// Memory of the pairs that came and went.
+#[derive(Default)]
+struct Spare {
+    lost: Vec<[(u32, u32); 2]>,
+    /// The lists of pairs that are gone, for those that come.
+    lists: Vec<(Vec<Patch>, Vec<Held>)>,
+    come: Vec<Pair>,
 }
 
 /// Working memory to find the contacts of a pair.
@@ -400,6 +414,7 @@ impl Own {
         found: &[rp::BroadPhasePairEvent],
         colliders: &rp::ColliderSet,
         events: &mut Vec<rp::CollisionEvent>,
+        spare: &mut Spare,
     ) {
         let pair_of = |p: &rp::ColliderPair| {
             let (a, b) = (p.collider1, p.collider2);
@@ -409,42 +424,62 @@ impl Own {
                 [b, a]
             }
         };
-        let mut lost: Vec<_> = found
-            .iter()
-            .filter_map(|e| match e {
-                rp::BroadPhasePairEvent::DeletePair(p) => Some(pair_of(p).map(key)),
-                rp::BroadPhasePairEvent::AddPair(_) => None,
-            })
-            .collect();
+        let Spare { lost, lists, come } = spare;
+        lost.clear();
+        lost.extend(found.iter().filter_map(|e| match e {
+            rp::BroadPhasePairEvent::DeletePair(p) => Some(pair_of(p).map(key)),
+            rp::BroadPhasePairEvent::AddPair(_) => None,
+        }));
         lost.sort_unstable();
         if !lost.is_empty() {
-            self.pairs.retain(|p| {
+            self.pairs.retain_mut(|p| {
                 let is_lost = lost.binary_search(&p.colliders.map(key)).is_ok();
                 if is_lost && p.is_touching {
                     events.push(p.event(false, rp::CollisionEventFlags::empty()));
                 }
+                if is_lost && !p.is_sensor {
+                    lists.push((std::mem::take(&mut p.patches), std::mem::take(&mut p.held)));
+                }
                 !is_lost
             });
         }
-        let known = self.pairs.len();
         for event in found {
             let rp::BroadPhasePairEvent::AddPair(p) = event else {
                 continue;
             };
             let pair = pair_of(p);
-            if self.has_guests {
-                let of = |p: &Pair| p.colliders.map(key);
-                let at = self.pairs[..known].binary_search_by_key(&pair.map(key), of);
-                if let Ok(at) = at {
-                    self.pairs[at].is_guest = false;
-                    continue;
-                }
+            // One that is here already is one that a restore put there.
+            let of = |p: &Pair| p.colliders.map(key);
+            if let Ok(at) = self.pairs.binary_search_by_key(&pair.map(key), of) {
+                self.pairs[at].is_guest = false;
+                continue;
             }
-            self.pairs.extend(Pair::new(pair, colliders));
+            come.extend(Pair::new(pair, colliders).map(|mut p| {
+                if !p.is_sensor {
+                    (p.patches, p.held) = lists.pop().unwrap_or_default();
+                    p.patches.clear();
+                    p.held.clear();
+                }
+                p
+            }));
         }
-        // Nearly in order already, which the stable sort is quick with.
-        self.pairs.sort_by_key(|p| p.colliders.map(key));
-        self.pairs.dedup_by_key(|p| p.colliders);
+        come.sort_unstable_by_key(|p| p.colliders.map(key));
+        come.dedup_by_key(|p| p.colliders);
+        // From the back, so that only what comes after the first of them is moved.
+        let mut old = self.pairs.len();
+        let blanks = come.iter().map(|p| Pair::blank(p.colliders, p.bodies));
+        self.pairs.extend(blanks);
+        let mut to = self.pairs.len();
+        while let Some(last) = come.last_mut() {
+            to -= 1;
+            if old > 0 && self.pairs[old - 1].colliders.map(key) > last.colliders.map(key) {
+                old -= 1;
+                self.pairs.swap(old, to);
+            } else {
+                std::mem::swap(&mut self.pairs[to], last);
+                come.pop();
+            }
+        }
         self.turn();
     }
 
@@ -472,6 +507,8 @@ impl State {
             });
         }
         self.impact_pairs.extend(resting);
+        self.impact_pairs.sort_unstable();
+        self.impact_pairs.dedup();
     }
 
     /// Calls `f` for each pair with `c`, touching or not, with the other collider and whether they touch.
@@ -835,10 +872,17 @@ impl Pair {
         let [a, b] = pair.map(|c| colliders.get(c));
         let (a, b) = (a?, b?);
         Some(Pair {
-            colliders: pair,
-            bodies: [a.parent()?, b.parent()?],
-            is_guest: false,
             is_sensor: a.is_sensor() || b.is_sensor(),
+            ..Pair::blank(pair, [a.parent()?, b.parent()?])
+        })
+    }
+
+    fn blank(colliders: [Collider; 2], bodies: [Body; 2]) -> Pair {
+        Pair {
+            colliders,
+            bodies,
+            is_guest: false,
+            is_sensor: false,
             is_touching: false,
             is_met: false,
             is_solid: false,
@@ -848,7 +892,7 @@ impl Pair {
             centres: [Vec3::ZERO; 2],
             patches: Vec::new(),
             held: Vec::new(),
-        })
+        }
     }
 
     /// Gives the points last tick's impulses, `s.held` at the points of `s.patches`. All of them: what a point that
@@ -977,7 +1021,7 @@ impl PhysicsWorld {
         dt: f32,
         only: Option<&[BodyHandle]>,
     ) -> Collector {
-        let mut collector = Collector::default();
+        let mut collector = std::mem::take(&mut self.stepper.told);
         let (Some(mut own), Some(detector)) = (self.state.own.take(), self.detector.clone()) else {
             return collector;
         };
@@ -1106,10 +1150,11 @@ fn note_changes(
             &removed,
             &mut s.found,
         );
-        own.merge(&s.found, &st.colliders, events);
+        own.merge(&s.found, &st.colliders, events, &mut s.spare);
     }
     s.slots.clear();
-    let mut moved = Vec::new();
+    let mut moved = std::mem::take(&mut s.moved);
+    moved.clear();
     let mut is_any_new = false;
     for (h, rb) in st.bodies.iter() {
         let i = index(h);
@@ -1159,7 +1204,7 @@ fn note_changes(
         // The backend lists what is made until its own step has seen it. To ask for all of them is what empties the list.
         let _ = st.bodies.iter_mut();
     }
-    for h in moved {
+    for h in moved.drain(..) {
         let Some(rb) = st.bodies.get_mut(h) else {
             continue;
         };
@@ -1175,6 +1220,7 @@ fn note_changes(
         known.is_displaced = false;
         place_colliders(rb, &mut st.colliders);
     }
+    s.moved = moved;
     // What leant on something that is elsewhere now.
     for p in own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor) {
         for (this, other) in [(0, 1), (1, 0)] {
@@ -1288,7 +1334,7 @@ fn find_pairs(
     );
     own.fresh.clear();
     if !s.found.is_empty() {
-        own.merge(&s.found, &st.colliders, events);
+        own.merge(&s.found, &st.colliders, events, &mut s.spare);
     }
     if std::mem::take(&mut own.has_guests) {
         // What a restore put back and is not there has ended.

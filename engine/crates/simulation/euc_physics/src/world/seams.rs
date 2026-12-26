@@ -94,14 +94,12 @@ pub(super) struct RawEvents {
 }
 
 impl RawEvents {
-    pub(super) fn take(&mut self, collector: Collector) {
+    /// Empties the collector.
+    pub(super) fn take(&mut self, collector: &mut Collector) {
         self.collisions.clear();
         self.forces.clear();
-        for e in collector
-            .collisions
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
+        let collisions = collector.collisions.get_mut();
+        for e in collisions.unwrap_or_else(PoisonError::into_inner).drain(..) {
             let (a, b, started) = match e {
                 rp::CollisionEvent::Started(a, b, _) => (a, b, true),
                 rp::CollisionEvent::Stopped(a, b, _) => (a, b, false),
@@ -109,12 +107,9 @@ impl RawEvents {
             self.collisions
                 .push((collider_handle(a), collider_handle(b), started));
         }
-        self.forces.append(
-            &mut collector
-                .forces
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let forces = collector.forces.get_mut();
+        self.forces
+            .append(forces.unwrap_or_else(PoisonError::into_inner));
     }
 }
 

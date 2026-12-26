@@ -214,7 +214,9 @@ pub enum ShapeRef {
         indices: Vec<[u32; 3]>,
     },
     /// A grid of heights, row-major: `heights[row * cols + col]`. Rows run along local Z and
-    /// columns along local X. `scale` is the total size of the grid on each axis.
+    /// columns along local X. `scale` is the total size of the grid on each axis. It is ground: solid below, and
+    /// met from above. A ceiling is a mesh. (The default step still turns most bodies back that come from below. The in-house one
+    /// lets them up.)
     HeightField {
         rows: u32,
         cols: u32,
