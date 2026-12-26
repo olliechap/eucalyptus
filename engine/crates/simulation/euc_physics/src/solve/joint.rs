@@ -102,8 +102,8 @@ pub(super) struct Lock {
 pub(super) struct Stop {
     way: usize,
     pub push: Push,
-    /// How fast a unit of each stop of the joint makes the bodies go in this way, held by the locks. Its own is 0 where they
-    /// have shut it.
+    /// How fast a unit of each stop of the joint makes the bodies go in this way, held by the locks. Its own is a
+    /// hundredth of the bodies' ease at the least, also where they have shut it.
     pub with: [f32; WAYS],
     /// How far each end is, negative beyond it.
     gaps: [f32; 2],

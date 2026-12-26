@@ -1,9 +1,13 @@
 //! PHYS-10c: joints made at random on the in-house step gain no energy, come to no harm where they cannot all be kept, and
 //! hold where they can. A debug build tries fewer.
 
+#[path = "support/humanoid.rs"]
+mod humanoid;
+
 use euc_kernel::JobSystem;
 use euc_math::{DVec3, Quat, Rng, StreamId, Transform, Vec3, WorldPos};
 use euc_physics::*;
+use humanoid::{humanoid, placed, wp};
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -498,4 +502,95 @@ fn random_worlds_go_on() {
     }
     println!("random worlds: {worst:?} m/s at the most");
     assert!(worst.0 < 2_000.0, "{worst:?}");
+}
+
+/// What hits a ragdoll throws its limbs about as fast as it came, and no faster.
+#[test]
+fn a_blow_does_not_fling_limbs() {
+    let jobs = JobSystem::new(0);
+    let limbs = humanoid();
+    for (speed, mass) in [
+        (100.0f32, 1500.0f32),
+        (300.0, 1500.0),
+        (400.0, 1500.0),
+        (400.0, 50.0),
+        (900.0, 10.0),
+    ] {
+        let mut worst = 0.0f32;
+        for way in 0..some(16, 2) {
+            let s = way as f32;
+            let mut w = PhysicsWorld::new(desc(-9.81)).unwrap();
+            let floor = w.create_body(&BodyDesc::fixed(wp(0.0, -0.5, 0.0))).unwrap();
+            w.attach_collider(
+                floor,
+                &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(200.0, 0.5, 200.0))),
+            )
+            .unwrap();
+            let doll = w
+                .spawn_ragdoll(&limbs, &placed(&limbs, 0.0, 0.05, 0.0, s * 0.4), &[])
+                .unwrap();
+            let half = if mass > 1000.0 {
+                Vec3::new(1.0, 0.8, 2.0)
+            } else {
+                Vec3::new(0.1, 0.1, 0.1)
+            };
+            let at = wp(
+                ((s * 0.7).sin() * 0.3).into(),
+                (0.95 + 0.6 * (s * 1.3).cos()).into(),
+                (-half.z - 0.3 - 0.1 * s).into(),
+            );
+            let shot = cube(&mut w, at, half, mass);
+            w.set_velocity(shot, Vec3::Z * speed, Vec3::ZERO).unwrap();
+            for _ in 0..90 {
+                w.step(&jobs, DT);
+                for b in &doll.bodies {
+                    let now = w.body_velocity(*b).unwrap().0.length();
+                    worst = worst.max(if now.is_finite() { now } else { f32::INFINITY });
+                }
+            }
+        }
+        println!("{mass} kg at {speed} m/s: limbs up to {worst} m/s");
+        assert!(worst < 2.0 * speed, "{mass} kg at {speed}: {worst}");
+    }
+}
+
+/// Ten boxes welded into a beam of two metres bear twenty times a box's mass at its end.
+#[test]
+fn a_weld_bears_a_load() {
+    let jobs = JobSystem::new(0);
+    let mut w = PhysicsWorld::new(desc(-9.81)).unwrap();
+    let mut last: Option<BodyHandle> = None;
+    for i in 0..10 {
+        let mass = if i == 9 { 20.0 } else { 1.0 };
+        let b = cube(
+            &mut w,
+            wp(0.1 + 0.2 * f64::from(i), 20.0, 0.0),
+            Vec3::new(0.09, 0.05, 0.05),
+            mass,
+        );
+        let frame = |x, y| Transform {
+            translation: Vec3::new(x, y, 0.0),
+            ..Transform::IDENTITY
+        };
+        let joint = match last {
+            Some(a) => JointDesc {
+                frame_a: frame(0.1, 0.0),
+                frame_b: frame(-0.1, 0.0),
+                ..JointDesc::new(a, Some(b), JointKind::Fixed)
+            },
+            None => JointDesc {
+                frame_a: frame(-0.1, 0.0),
+                frame_b: frame(0.0, 20.0),
+                ..JointDesc::new(b, None, JointKind::Fixed)
+            },
+        };
+        w.create_joint(&joint).unwrap();
+        last = Some(b);
+    }
+    for _ in 0..600 {
+        w.step(&jobs, DT);
+    }
+    let low = 20.0 - w.body_pose(last.unwrap()).unwrap().0 .0.y;
+    println!("the end of the beam is {low} m down");
+    assert!(low < 0.005, "{low}");
 }

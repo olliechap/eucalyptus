@@ -2,13 +2,15 @@
 
 Delegated review under the owner's standing instruction, by `claude-opus-5-6`, read and run at `73ca58a11` (range `187c2d4fc..73ca58a11`).
 
-**Refused as it stands: one joint with limits can throw its two bodies away at any speed, and so can a flat net of plain ball joints.** The design is right and stays: the joints of
-an island solved together, limits by how the locks hold them, impulses kept. Changes 1 to 7 are needed, and **a second look** at 1 to 3, for they change the solver's pass and
-the trial made here does not finish them.
+**Approved at `955611971` with five named changes to documents and tests, and no third look** ("Second look", at the end). It was refused at `73ca58a11` until changes 1 to 7 were made. They are.
+
+**The first look:** refused as it stood, for one joint with limits could throw its two bodies away at any speed, and so could a flat net of plain ball joints. The design was right and stays: the joints of
+an island solved together, limits by how the locks hold them, impulses kept. Changes 1 to 7 were needed, and **a second look** at 1 to 3, for they change the solver's pass and
+the trial made here did not finish them.
 
 | Question | Ruling |
 |---|---|
-| 1. The package | **Refused** until changes 1 to 7. In scope, deterministic, no allocation; snapshots go on bit for bit |
+| 1. The package | **Refused** until changes 1 to 7; approved at the second look. In scope, deterministic, no allocation; snapshots go on bit for bit |
 | 2. 30 ragdolls asleep within 5 s | **Met, restated**: half of the ways of dropping them within 5 s, nine in ten within 7, all within 12. The test is to say so (change 6) |
 | 3. The table of tests that differ | **Accepted**, each for the package named |
 | 4. `joint_brake` | **Accepted with change 4**: it takes the pull of a body's own going round for a load |
@@ -21,7 +23,7 @@ The step is behind a hidden switch that is off, so none of the faults reaches a 
 
 ## Required before merge
 
-The trial is `/tmp/phys10c-review-trial.patch`, the tests `/tmp/phys10c-review-tests.rs` and `/tmp/phys10c-review-worlds.rs`. All six of the first file fail as built and pass with the trial.
+The trial was a patch that was not merged, with six tests and a program of random worlds. All six tests fail as built and pass with the trial.
 With it `joints`, `ragdoll`, `physics`, `determinism`, `snapshots`, `step`, `solve_alloc` and 16 of `euc_vehicles`' ground tests pass, `ragdoll_drive` but for the row in the table, and
 all the kernel's tests but `a_linkage_holds_a_load` (change 2). The heap of ragdolls sleeps as before, and the city takes 26.8 ms.
 
@@ -98,9 +100,79 @@ all the kernel's tests but `a_linkage_holds_a_load` (change 2). The heap of ragd
 
 - A net with more loops than are solved exactly may open for a moment, over 5 cm in 12 of 720 with the trial and once by 2 m.
 - Every loop left over goes through all bodies again when the order is made. PHYS-10d.
-- **The backend panics.** In one random world of 200, on regions, `rapier3d` reached an `unreachable!()` in `interaction_groups.rs`, by a joint both of whose bodies it took for fixed. That is the step games use today. It is not from this package; file it by itself. Seed 168 of `/tmp/phys10c-review-worlds.rs` with `IH=0`.
+- **The backend panics.** In one random world of 200, on regions, `rapier3d` reached an `unreachable!()` in `interaction_groups.rs`, by a joint both of whose bodies it took for fixed. That is the step games use today. It is not from this package; file it by itself (PHYS-64).
 
 ## Not run
 
 `xtask ci`, clippy, the debug suites on the old step (the implementer's word), all of `unreached` (stopped at 55 s with one named failure), `beside`, `regions`, `rewind` and `destruction_bulk`, and `euc_vehicles` past `ground` and `telemetry`. Not tried: joints under `step_subset`, on frozen bodies, across a region's edge by
 design, and random worlds with masses over a hundred to one. Experiments were in release and were taken out of the tree.
+
+## Second look (2026-12-26)
+
+By `claude-opus-5-6`, read and run at `955611971` (range `73ca58a11..955611971`), in release.
+
+**Approved, with changes A to E. No third look: they are documents, a comment and two tests that pass as the code is.**
+
+| Change asked for | Ruling |
+|---|---|
+| 1. Limits | **Met.** Better than the trial: by the free bodies no pass overshoots |
+| 2. Loops nearly straight | **Met.** `LEFT` is a better answer than dropping pushes, and the frame's bound stands |
+| 3. Joints that contradict | **Met.** The 200 worlds of the first look all end, finite, the same after a snapshot, 434 m/s at the most |
+| 4. Brake, 5. sleeping joints, 6. the heap's test | **Met** |
+| 7. Docs | **Met but for A to C** |
+| Friction 0.5 | **Accepted** until PHYS-11 judges the feel |
+| The guard | **Accepted** as a last guard. It is a speed limit too, and is to be called one (B) |
+| PHYS-63 | **Filed as meant** |
+| PHYS-64 | **Filed as meant but for the world that shows it** (D) |
+
+### Required before merge
+
+- **A. Numbers that are not so.** `docs/game-engine/build/simulation/physics.md`:
+  - "Any share from 1e-5 to 1e-3 does": 1e-6 to 1e-4 do. At 2e-4 the hinged frame moves at 1.2 mm/s and fails its test, at 5e-4 the net of `a_net_carries_a_load` does too. Say that 1e-4 is the most.
+  - Cost: the city takes 28.3 ms a step here, for the 24.4 written, where the backend takes 9.3. The ragdolls are 9.7 of it, not 6.2. That is accepted for PHYS-10d to win back, as before.
+  - "**Reviewed.** ... all made. SECOND" ends in a word that was to be filled in.
+- **B. Known limits to add**, in the same section. The module's spec says that joints which contradict each other "fling nothing away": say that they are stopped at 500 m/s.
+  - Limits give under a load down a long chain (first table below).
+  - A weld bears so much and no more. Ten boxes of 20 cm bear 20 times a box's mass at the end and come down at 50; twenty bear 10 and come down at 20.
+  - Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them. While the guard works, the joints of the whole island begin anew in each substep, and its limits then hold several times worse.
+- **C. A comment.** `Stop::with` in `joint.rs` still says that its own is 0 where the locks have shut it. It is 1% of the body's own ease at the least.
+- **D. PHYS-64** is to name its world: seed 75 of `random_worlds_go_on`, with both in-house switches off, stops at the `unreachable!()`. It is the only one of seeds 0 to 599.
+- **E. Two tests**, both tried here and passing:
+  - `a_blow_does_not_fling_limbs`: a ragdoll that stands is hit from 16 sides by 1,500 kg at 100, 300 and 400 m/s, by 50 kg at 400 and by 10 kg at 900. No limb passes twice the speed of what hit it. At `73ca58a11` limbs reached 18,684 m/s at 300, and 1e15 at 400. Nobody had
+    seen that, and no test would show it coming back.
+  - `a_weld_bears_a_load`: ten boxes with 20 times a box's mass at the end stay within 5 mm for 10 s.
+
+### What was tried
+
+**Limits by the free bodies** do converge more slowly, but do not blow up, and on the way they never bend as far as the backend's. A chain that starts level, its joints limited to 0.1 rad, the last link heavier than the others; the largest bend after 5 s, and on the way:
+
+| Links, load in links' masses | Now | First version | Backend |
+|---|---|---|---|
+| 3, 10 | 0.10, 0.18 | 0.14, 0.25 | 1.40, 2.54 |
+| 3, 100 | 0.84, 0.84 | flew apart | 1.38, 2.52 |
+| 10, 1 | 0.10, 0.30 | 0.12, 0.19 | 0.47, 2.67 |
+| 10, 10 | 0.50, 0.60 | 0.22, 0.37 | 1.96, 2.76 |
+| 20, 1 | 0.62, 0.70 | 0.32, 0.51 | 1.91, 2.77 |
+
+A ragdoll held by a foot, a hand or its head, with nothing, 30 or 100 kg on another limb: no more than 0.04 rad past a limit at any time and 0.002 after ten seconds. The backend: up to 1.5, and 0.95. That is what limits are for in a game, so the long chains are no reason to wait.
+
+**The guard** never worked for ragdolls held and loaded, limited chains, hung loads, or a ragdoll shot at with 0.05 to 10 kg at 300 to 900 m/s and hit by 1,500 kg at 30 and 90. In the 200 random worlds, run four times over, it worked 54 times. At six decades between masses it works often,
+and does what it is for. What begins faster than 500 m/s keeps its speed, but five links that turn about each other as they fly at 600 m/s lose 2% of it in 2 s, and an engine adds nothing. The backend holds every body to 400 m/s, so no game loses by it. **PHYS-11** is to choose one limit for all bodies, on joints or not.
+
+**Friction at limits.** An arm that lies level on its limit slides sideways when gravity is tilted by 30 degrees and stays at 25. On the backend it slides at 10. It lets go as soon as the limit is no longer pressed, and hinges have none. A limp limb on a slope may be seen to stick: **PHYS-11** looks at it with the brake.
+
+**`LEFT`, over minutes.** Kept awake for five minutes, a beam with 5 times a box's mass does not move by 0.1 mm, chains with 100 and 1,000 times a link's stay within 0.04 mm, and limited chains creep by 0.2 mm. Nets of 9 and 36 loops with 100 knots' mass, for two minutes: 0.03 mm apart. No creep and no drift.
+
+**Slack for what is off** (change 3) is what lets a weld down: the farther off, the more it gives, and over some load it runs away. The first version bore 100 times. Slack that begins only at 0.02 rad gives back most of that, but then two bodies whose joints contradict reach 480 m/s
+for 88. The choice made is the right one of the two.
+
+**Not tried in the first look:**
+
+- **Frozen bodies**: `freeze_to_count` refuses a body with a joint. **Held bodies**: their joints rest for as long, as on the backend, and what hung on them falls. Let go, they come back at 3 m/s, where the backend throws them together at over 400.
+- **`step_subset`** with half of a loaded chain listed, for a second: the others do not move, 5.5 mm apart at the worst and 0 after it. The backend: 35 mm and more.
+- **Across a region's edge**: hanging, swinging and thrown over it at 30 m/s, as without regions to 0.01 mm apart.
+- **Masses over 100 to 1**: all four tests of `joints_random.rs` with masses from 10 g to 100 kg and from 1 g to a tonne. All pass; one joint with limits gains 0.003% at the most.
+
+### Not checked
+
+`xtask ci`, clippy, debug builds, the suites of both crates (the implementer's word), the heap of ragdolls again, and drives with friction 0.5 but for that word.

@@ -2211,7 +2211,8 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
   solved together by that. So for 48 pushes at the most in a call, 16 ball joints. Any more are solved one at a time and give a little.
 - *A push that is nearly done by others already* goes part of the way in each pass, and not all of it at once: it is taken to have a ten-thousandth of its own ease besides what is
   left it. A frame of hinges in a plane holds itself more ways than it needs, and in a net stretched flat what is left of a push is rounding or next to
-  nothing, so that solved outright it grew without end. Dropping such pushes made the frame give. Any share from 1e-5 to 1e-3 does.
+  nothing, so that solved outright it grew without end. Dropping such pushes made the frame give.
+  A ten-thousandth is the most: from 1e-6 up to it the tests pass, and at twice as much the hinged frame moves at over a millimetre a second.
 - *Limits* are one push each way. A joint's stops are solved with each other, five times over, as its own locks hold its two bodies and nothing else does; then its locks take up what that did,
   before the next joint's. That way no pass can add to the error. By what the whole tree holds, which is nearer to the truth, two limits that pull
   one body to and fro push without end. Before the stops the tree is solved once, for they count on the locks. Limits have friction, 0.5 of what presses them, or a limb that leans on
@@ -2242,10 +2243,12 @@ limits; the brake; contacts between joined bodies on and off; waking and sleepin
 | 2,000 pairs with two or three joints that do not fit each other | 88 m/s |
 | 360 flat nets of 3 to 5 knots a side, with up to 100 knots' mass | 0.13 mm apart |
 | 200 worlds of up to 28 bodies and their joints, changed as they go, a third on regions | 465 m/s; all end, finite, and go on bit for bit from a snapshot |
+| A ragdoll hit from 16 sides by 1,500 kg at 100, 300 and 400 m/s, 50 kg at 400 and 10 kg at 900 | No limb passes 1.3 times the speed of what hit it |
 
 | Held | Apart at the most |
 |---|---|
 | Chain of 20, 4 m, with 100 links' mass: hanging, let go level, folded over itself | 0, 0.03 and 0.3 mm |
+| Beam of ten welded boxes with 20 times a box's mass at its end, 10 s | 0 mm |
 | Welded ring of 12 with 100 links' mass | 0.007 mm |
 | Hinged frame of five bars with 100 times a bar's mass | 0.001 mm |
 | Net of 7 by 7, 36 loops, with 100 knots' mass in its middle | 22 mm in 3 m |
@@ -2255,15 +2258,20 @@ never sleep. The review restated the gate: half within 5 s, nine in ten within 7
 
 **The older suites on the new step.** The table of PHYS-10b has what is left. All of `ragdoll`, `physics` and `determinism` pass, and all of `euc_vehicles` but its four rows.
 
-**Cost.** Release, one core of a cloud Xeon, medians. The city with its 50 ragdolls, 2,490 bodies awake: 24.4 ms a step, 16.6 with in-house detection and 9.0 on the
-backend. The ragdolls are 6.2 of it, 0.12 ms each with their contacts, where the backend takes 2.5. A full snapshot takes 1.1 ms for 2.4. The solver allocates nothing for joints once its scratch is made
+**Cost.** Release, one core of a cloud Xeon, medians. The city with its 50 ragdolls, 2,490 bodies awake: 27.5 to 28.3 ms a step, 17.1 with in-house detection only and 8.2 to 9.3 on the
+backend. The ragdolls are 9.7 of it, 0.19 ms each with their contacts, where the backend takes 2.1. A full snapshot takes 1.1 ms for 2.4. The solver allocates nothing for joints once its scratch is made
 (`tests/solve_alloc.rs`). PHYS-10d has to win the time back.
 
 **Known limits.** A net with over 16 loops gives by millimetres under a heavy load, and may open for a moment by more. Every loop costs a pass over all the joints for each of its pushes, each substep, and those left over a pass over all
 bodies each: PHYS-10d's to make cheaper. What rests on a limb does not know what the limb hangs on. A car that stands on the bridge of planks creeps by up to 3 mm in 5 s at 15 places of 16, and 15 mm at one; on the backend 2 to 8 at each.
 A chain whose links have a hundred-thousandth of its load comes apart. A ball joint put a hundred radians out of its limits turns for ever.
+Limits give along a chain under a load: ten links with ten times a link's mass at the end, limited to 0.1 rad each, bend by up to 0.5 (on the backend 1.96).
+A weld bears so much and no more: ten welded boxes of 20 cm bear 20 times a box's mass at their end and come down at 50, and twenty bear 10 and come down at 20.
+Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them; the backend holds every body to 400. While that guard works, the joints of the
+whole island begin anew in each substep, and its limits hold several times worse. PHYS-11 chooses one limit for all bodies, and judges how the brake and the friction of limits look.
 
-**Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made. SECOND
+**Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made; approved at the second look with five more, to documents, a comment
+and tests, all made.
 
 **Spec.** Task slicing step 12; "Solver", joints.
 
@@ -5423,7 +5431,8 @@ in-house step on, with a line for games in the guide. The doc of `JointDesc::bre
 | P4 | S | PHYS-10c | todo |
 
 **Scope.** Found by PHYS-10c's review, in one of 200 random worlds on regions. The backend's solver panics at an `unreachable!()`
-(rapier3d 0.36.1, `interaction_groups.rs`) when it is given a joint both of whose bodies it takes for fixed. That is the step
+(rapier3d 0.36.1, `interaction_groups.rs`) when it is given a joint both of whose bodies it takes for fixed. The world is seed 75 of
+`random_worlds_go_on` (`tests/joints_random.rs`) with both in-house switches off, the only one of seeds 0 to 599. That is the step
 games use today, so a game can stop its server with it. Find which change makes such a joint (a body held, frozen or put in another region
 while its other is static or kinematic) and keep it from the backend while it lasts.
 
