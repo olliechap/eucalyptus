@@ -1251,3 +1251,19 @@ fn bench_unreached_contacts() {
         );
     }
 }
+
+/// At the most that a body may go at (PHYS-11c): not one ends behind a wall that it was before.
+#[test]
+fn at_the_speed_limit_none_goes_through() {
+    if !is_in_house() {
+        return;
+    }
+    // `xtask test-physics-step` runs it in release too.
+    let seeds = if cfg!(debug_assertions) { 5 } else { 35 };
+    for joined in [false, true] {
+        for mesh in [false, true] {
+            let thrown = thrown_about(390.0, 400.0, joined, mesh, seeds);
+            assert_eq!(thrown.through[1], 0, "joined {joined}, mesh {mesh}");
+        }
+    }
+}

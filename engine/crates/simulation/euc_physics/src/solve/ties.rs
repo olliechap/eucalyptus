@@ -22,6 +22,7 @@ use std::ops::Range;
 use euc_math::Vec3;
 
 use super::joint::{Joint, Row, WAYS};
+use super::limit::{FASTEST, WHIRL};
 use super::motion::{Body, Motion, Speed};
 use super::push::{add, dot, Push, Wrench, NOTHING};
 use super::wide::F;
@@ -89,10 +90,6 @@ const LEFT: f32 = 1e-4;
 /// Joints that can be kept are never so far off. Those that cannot all be kept would fling their bodies away.
 const FAR: f32 = 0.1;
 const GIVE: f32 = 2e-3;
-
-/// How fast a body on a joint may become, in metres and radians per second.
-const WILD: f32 = 500.0;
-const WHIRL: f32 = 5000.0;
 
 /// How often a pass is gone over again for springs that come to the most that they push.
 const SPENDS: usize = 4;
@@ -775,14 +772,14 @@ impl Ties {
         }
     }
 
-    /// Takes back what joints that cannot all be kept made of their bodies. Those that go faster than any game's things do, and
+    /// Takes back what joints that cannot all be kept made of their bodies. Those that go faster than any body may, and
     /// than as the tick began, go on as they did then, and every joint's pushes begin anew.
     pub fn calm(&mut self, bodies: &[Body], speeds: &mut [Speed]) {
         let mut is_wild = false;
         for b in self.tied.iter().map(|b| *b as usize) {
             let (body, speed) = (&bodies[b], &mut speeds[b]);
             let is_calm = |now: Vec3, was: Vec3, most: f32| now.length() <= was.length().max(most);
-            if !is_calm(speed.linear, body.linear, WILD)
+            if !is_calm(speed.linear, body.linear, FASTEST)
                 || !is_calm(speed.angular, body.angular, WHIRL)
             {
                 (speed.linear, speed.angular) = (body.linear, body.angular);

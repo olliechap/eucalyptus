@@ -28,6 +28,7 @@ use euc_math::{Quat, Vec3};
 mod blocks;
 mod contact;
 mod joint;
+mod limit;
 mod motion;
 mod parts;
 #[cfg(feature = "test-faults")]
@@ -123,6 +124,8 @@ pub(crate) struct Scratch {
     brought: Vec<Speed>,
     /// The speeds as a pass began.
     before: Vec<Speed>,
+    /// What is left of each body's speed where some are too fast.
+    shares: Vec<f32>,
     blocks: Blocks,
     ties: Ties,
     parts: Parts,
@@ -170,6 +173,7 @@ pub(crate) fn solve_large(
     scratch: &mut Scratch,
     jobs: &JobSystem,
 ) {
+    limit::slow(bodies, &[], &mut scratch.shares);
     let parts = &mut scratch.parts;
     parts.solve(settings, dt, bodies, manifolds, jobs);
 }
@@ -191,11 +195,13 @@ pub(crate) fn solve(
         began,
         brought,
         before,
+        shares,
         blocks,
         ties,
         ..
     } = scratch;
     let h = dt / settings.substeps.max(1) as f32;
+    limit::slow(bodies, joints, shares);
     ties.brace(joints, bodies, h);
     motions.clear();
     motions.extend(bodies.iter().map(Motion::new));

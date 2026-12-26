@@ -55,7 +55,8 @@ use step::kept::Same;
 pub const MAX_REWIND_TICKS: u16 = 64;
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 12] = [
+pub const SETTING_KEYS: [&str; 13] = [
+    "physics.backend",
     "physics.gravity",
     "physics.sim_workers",
     "physics.deterministic",
@@ -111,11 +112,12 @@ pub struct PhysicsWorldDesc {
     /// The region width [`PhysicsWorldDesc::grid_at`] uses, in whole metres.
     /// `physics.region_size_m`; read only when a game asks for a grid.
     pub region_size_m: f64,
-    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. Off, and
-    /// no setting: `physics.backend` says what a game may choose.
+    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. Off by itself: a game
+    /// chooses the whole step with `physics.backend`.
     #[doc(hidden)]
     pub in_house_detection: bool,
-    /// Takes the whole step in-house (PHYS-10b), where [`PhysicsWorldDesc::in_house_detection`] is on too. The backend then only finds which colliders are near each other. Off, and no setting, as that is.
+    /// Takes the whole step in-house (PHYS-10b), where [`PhysicsWorldDesc::in_house_detection`] is on too. The backend then only finds which colliders are near each other. Off
+    /// unless `physics.backend` is `engine`.
     #[doc(hidden)]
     pub in_house_step: bool,
 }
@@ -178,6 +180,17 @@ impl PhysicsWorldDesc {
         }
         if let Some(on) = get("physics.deterministic").and_then(|v| v.as_bool()) {
             self.deterministic = on;
+        }
+        // Another value than the two is no choice of this build's, and leaves what is set.
+        let backend = get("physics.backend").and_then(|v| v.as_str().map(str::to_owned));
+        match backend.as_deref() {
+            Some("engine") => (self.in_house_detection, self.in_house_step) = (true, true),
+            Some("rapier") => {
+                let usual = Self::default();
+                self.in_house_detection = usual.in_house_detection;
+                self.in_house_step = usual.in_house_step;
+            }
+            _ => {}
         }
         if let Some(n) = num("physics.substeps") {
             self.substeps = n.clamp(1.0, 16.0) as u8;
@@ -1850,6 +1863,11 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Gives a body a velocity, in metres and radians per second.
+    ///
+    /// No dynamic body keeps more than 400 m/s: what is faster is slowed to it in the next step and goes on the same way. On the
+    /// step that `physics.backend: engine` chooses none turns faster than 1,000 rad/s either, and bodies on joints are slowed
+    /// together; on the other none turns by more than 45 degrees a tick.
     pub fn set_velocity(
         &mut self,
         body: BodyHandle,
@@ -3445,7 +3463,7 @@ impl PhysicsWorld {
         let mut h = Fnv::new();
         h.u64(1); // snapshot layout version
         h.u64(u64::from(self.desc.tick_hz));
-        h.u64(u64::from(self.desc.substeps));
+        h.u64(u64::from(self.desc.substeps_in_tick()));
         // A grid world's snapshots fit only a world with the same grid; a world without one
         // keeps its layout.
         if let Some(g) = &self.desc.regions {

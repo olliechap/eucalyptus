@@ -9,17 +9,19 @@
         (
             key: "physics.backend",
             name: "Physics backend",
-            help: "Which solver, broadphase and query engine run the world. Both sit behind the same API, so a world can switch for A/B tests.",
+            help: "Which step moves the bodies. Built-in goes on bit for bit after a rollback, lets nothing fast through thin walls and is faster on four cores or more. On two cores it takes a little longer than Rapier, and on one core up to twice as long. Both sit behind the same API. A client and its server must run the same one.",
             section: "World",
             kind: Choice([
                 (value: "rapier", name: "Rapier (bootstrap)"),
-                (value: "engine", name: "Built-in", phase: 4),
+                (value: "engine", name: "Built-in", phase: 4, live: true),
             ]),
-            // This build always runs rapier; `engine` comes in phase 4 (PHYS-01).
+            // `engine` becomes the default with PHYS-74.
             default: "rapier",
             scope: Game,
             restart: true,
+            cost: [Cpu],
             phase: 2,
+            live: true,
             spec: "Everything needed to be fully operational",
         ),
         (
@@ -82,7 +84,7 @@
         (
             key: "physics.substeps",
             name: "Solver substeps",
-            help: "Solver substeps per tick. The default suits 60 Hz, and 128 Hz servers use 2.",
+            help: "Solver substeps per tick, for the Rapier backend only: the built-in one has its own number. The default suits 60 Hz, and 128 Hz servers use 2.",
             section: "Solver",
             kind: Int(min: 1, max: 16),
             default: 4,

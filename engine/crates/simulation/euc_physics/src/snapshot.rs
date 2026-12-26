@@ -22,8 +22,12 @@
 //! version 1 file reads with every body in region `(0, 0)`.
 //!
 //! Version 3 (PHYS-10e) is what a world on the in-house step writes: a byte after the counts says whether regions follow the
-//! kinds, and which bodies slept on which joints and what the step keeps follow the joints.
+//! kinds, and which bodies slept on which joints and what the step keeps follow the joints. What the step keeps is the solver's
+//! own memory, so it has a number of its own and its length before it: a build whose step keeps something else refuses the
+//! bytes. All that comes before it stays as it is.
 
+#[cfg(test)]
+mod by_hand;
 pub(crate) mod kept;
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
@@ -35,8 +39,7 @@ use crate::types::{BodyHandle, BodyKind, JointHandle, PhysicsError};
 /// The binary format's first four bytes.
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"MPSN";
 /// The newest binary format version this build writes and reads, for a world on the in-house step. It also reads versions 1
-/// and 2, and writes them for other worlds, without a region grid and with one. Until the in-house step is the default (PHYS-11c)
-/// what is in version 3 may change, and its bytes are good for the build that wrote them only.
+/// and 2, and writes them for other worlds, without a region grid and with one.
 pub const SNAPSHOT_VERSION: u16 = 3;
 /// The header's length: magic, version, layout, tick and the two counts.
 const HEADER_LEN: usize = 30;
@@ -232,7 +235,12 @@ pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut 
             out.extend_from_slice(&j.to_bits().to_le_bytes());
             out.extend_from_slice(&b.to_bits().to_le_bytes());
         }
+        out.extend_from_slice(&kept::NUMBER.to_le_bytes());
+        let length = out.len();
+        out.extend_from_slice(&[0; 4]);
         kept::write(kept, out);
+        let written = (out.len() - length - 4) as u32;
+        out[length..length + 4].copy_from_slice(&written.to_le_bytes());
     }
 }
 
@@ -345,7 +353,7 @@ const BLANK: BodyState = BodyState {
 
 /// Reads a binary snapshot into `out`, whose buffers are cleared and reused, in one pass over
 /// `data`: each field array is read straight into the bodies. Never panics; anything malformed
-/// is [`PhysicsError::SnapshotCorrupt`] and an unknown version is
+/// is [`PhysicsError::SnapshotCorrupt`] and an unknown version, or another build's memory of the step, is
 /// [`PhysicsError::SnapshotMismatch`]. Version 1 reads with every body in region `(0, 0)`. On an
 /// error `out` holds what was read so far.
 pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, PhysicsError> {
@@ -486,6 +494,12 @@ pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, Phy
             let joint = JointHandle::from_bits(r.u64()?);
             out.hung.push((joint, BodyHandle::from_bits(r.u64()?)));
         }
+        if r.u16()? != kept::NUMBER {
+            return Err(PhysicsError::SnapshotMismatch);
+        }
+        if r.u32()? as usize != r.rest() {
+            return Err(corrupt("what the step keeps is not as long as it says"));
+        }
         kept::read(&mut r, out.kept.insert(last.take().unwrap_or_default()))?;
     }
     if r.rest() != 0 {
@@ -514,9 +528,18 @@ mod tests {
         }
     }
 
+    /// A world on the backend's step, which writes versions 1 and 2.
+    fn backends() -> PhysicsWorldDesc {
+        PhysicsWorldDesc {
+            in_house_detection: false,
+            in_house_step: false,
+            ..PhysicsWorldDesc::default()
+        }
+    }
+
     #[test]
     fn mpsn_v1_reads_as_region_zero() {
-        let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
+        let mut world = PhysicsWorld::new(backends()).unwrap();
         balls(&mut world, &[0.0, 30.0, 900.0]);
         let bytes = world.snapshot().to_bytes();
         assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
@@ -533,7 +556,7 @@ mod tests {
     fn mpsn_v2_round_trips_region_ids() {
         let mut world = PhysicsWorld::new(PhysicsWorldDesc {
             regions: Some(RegionGrid::new(WorldPos::ORIGIN, 1024.0).unwrap()),
-            ..PhysicsWorldDesc::default()
+            ..backends()
         })
         .unwrap();
         balls(&mut world, &[0.0, 3_000.0, -70_000.0]);

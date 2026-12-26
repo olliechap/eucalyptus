@@ -27,6 +27,7 @@ mod lockfile;
 mod manifest;
 mod mutants;
 mod no_default;
+mod physics_step;
 mod plan;
 mod proto;
 mod provenance;
@@ -71,6 +72,7 @@ fn main() {
         Some("ci") => ci(args.collect()),
         Some("debug-test") => debug_test(),
         Some("web-memory-test") => web_memory_test(),
+        Some("test-physics-step") => test_physics_step(),
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
         Some("fuzz") => run_fuzz(args.collect()),
@@ -118,6 +120,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
             eprintln!("       cargo run -p xtask -- web-memory-test");
+            eprintln!("       {}", physics_step::USAGE);
             eprintln!("       {}", test_jobs::USAGE);
             eprintln!("       {}", affected::USAGE);
             eprintln!(
@@ -554,6 +557,14 @@ fn web_memory_test() {
         }
     }
     println!("web-memory-test ok");
+}
+
+/// The suites that depend on how bodies are moved, on the in-house physics step (PHYS-11c, `physics_step`).
+fn test_physics_step() {
+    if let Err(err) = physics_step::run(&workspace_root()) {
+        eprintln!("test-physics-step: {err}");
+        std::process::exit(1);
+    }
 }
 
 /// Builds and runs every workspace crate's tests without its default features, one crate at a
@@ -1319,6 +1330,15 @@ fn ci(args: Vec<String>) {
             CiStep::Xtask(xtask_args) => {
                 let mut command = std::process::Command::new(&exe);
                 command.args(xtask_args);
+                // A variable of the caller's own would leave tests out.
+                command.env_remove(physics_step::CRATES_VAR);
+                if let Some(crates) = &affected {
+                    let names: Vec<&str> = crates.iter().map(String::as_str).collect();
+                    command.env(physics_step::CRATES_VAR, names.join(","));
+                }
+                if let Some(jobs) = test_jobs {
+                    command.env(physics_step::JOBS_VAR, jobs.to_string());
+                }
                 command
             }
             CiStep::Verify(verify_args) => {

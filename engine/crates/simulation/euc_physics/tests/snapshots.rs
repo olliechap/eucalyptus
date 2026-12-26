@@ -502,7 +502,12 @@ fn bench_snapshot_restore() {
 fn bench_snapshot_restore_in_contact() {
     let _alone = euc_verify_harness::bench::exclusive();
     let grid = RegionGrid::new(wp(-128.0, 0.0, -128.0), 128.0).unwrap();
-    for (regions, name) in [(None, "in_contact"), (Some(grid), "in_contact_in_regions")] {
+    // The last has the bodies that one client may predict, a stack on each side of the edges.
+    for (regions, count, name) in [
+        (None, 2_000, "in_contact"),
+        (Some(grid), 2_000, "in_contact_in_regions"),
+        (Some(grid), 64, "64_in_contact_in_regions"),
+    ] {
         let mut world = PhysicsWorld::new(PhysicsWorldDesc {
             regions,
             ..PhysicsWorldDesc::default()
@@ -515,14 +520,17 @@ fn bench_snapshot_restore_in_contact() {
         world
             .attach_collider(floor, &ColliderDesc::new(slab))
             .unwrap();
-        for i in 0..2_000 {
-            let (x, z) = (f64::from(i / 4 % 25), f64::from(i / 100));
+        // Stacks of four over a square, round the middle.
+        let wide = if count == 64 { 4 } else { 25 };
+        let long = count / (4 * wide);
+        for i in 0..count {
+            let (x, z) = (f64::from(i / 4 % wide), f64::from(i / (4 * wide)));
             let body = BodyDesc {
                 can_sleep: false,
                 ..BodyDesc::dynamic(wp(
-                    (x - 12.0) * 2.0,
+                    (x - f64::from(wide / 2)) * 2.0,
                     0.4 + 0.8 * f64::from(i % 4),
-                    (z - 10.0) * 2.0,
+                    (z - f64::from(long / 2)) * 2.0,
                 ))
             };
             let body = world.create_body(&body).unwrap();

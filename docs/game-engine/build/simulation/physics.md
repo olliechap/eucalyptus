@@ -2252,7 +2252,7 @@ bodies each: PHYS-10d's to make cheaper. What rests on a limb does not know what
 A chain whose links have a hundred-thousandth of its load comes apart. A ball joint put a hundred radians out of its limits turns for ever.
 Limits give along a chain under a load: ten links with ten times a link's mass at the end, limited to 0.1 rad each, bend by up to 0.5 (on the backend 1.96).
 A weld bears so much and no more: ten welded boxes of 20 cm bear 20 times a box's mass at their end and come down at 50, and twenty bear 10 and come down at 20.
-Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them; the backend holds every body to 400. While that guard works, the joints of the
+Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them; the backend holds every body to 400. Since PHYS-11c this step holds every body to 400 too. While that guard works, the joints of the
 whole island begin anew in each substep, and its limits hold several times worse. PHYS-11 chooses one limit for all bodies, and judges how the brake and the friction of limits look.
 
 **Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made; approved at the second look with five more, to documents, a comment
@@ -2385,19 +2385,20 @@ In 256 m regions the slide is 0.02 mm off after 100 ticks, for a bound of 0.1, w
 ### Swept CCD, D6 joints and the switch, split (was PHYS-11)
 
 Three things that do not wait for each other. Where a document names PHYS-11 for a test that differs, it means PHYS-71, or whose PHYS-10b's
-table says; for overlaps and tiles PHYS-69; for the default backend and its numbers PHYS-11c.
+table says; for overlaps and tiles PHYS-69; for the default backend and its numbers PHYS-74.
 
 | WP | Milestone | Size | Depends on | Covers |
 |---|---|---|---|---|
 | PHYS-11a | P4 | M | PHYS-09d, PHYS-10d, PHYS-10e | Sweeps in the in-house step |
 | PHYS-11b | P4 | M | PHYS-10d, PHYS-10e | D6 joints, and hulls from bare points without the backend |
-| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | What a person accepts before the in-house step is the default, and the switch |
+| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | A game may choose the in-house step |
 | PHYS-68 | P4 | M | PHYS-11a, PHYS-11b | Bounces, chains and joints that gain no energy, and loads that brake no motor |
 | PHYS-69 | P4 | M | PHYS-68 | Bodies at rest and in motion on tiles, meshes and moving ground |
 | PHYS-70 | P4 | S | PHYS-11a | What sweeps left: allocations, one deeper tick, height fields from below |
 | PHYS-71 | P4 | M | PHYS-68 | Vehicles on the in-house step, and the tests that differ |
 
-PHYS-68 to 71 were split off PHYS-11c on 2026-12-26, so that each fault is mended and judged by itself and PHYS-11c is the switch.
+PHYS-68 to 71 were split off PHYS-11c on 2026-12-26, so that each fault is mended and judged by itself. PHYS-11c was split again the same day (`reviews/phys11c-route-ruling.md`):
+it makes the in-house step a choice, PHYS-72 makes it cheap enough on one core, and PHYS-74 makes it the default.
 
 ### PHYS-11a Swept CCD
 
@@ -2489,22 +2490,51 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 **Spec.** Task slicing step 13.
 
-### PHYS-11c The in-house step as the default
+### PHYS-11c A game may choose the in-house step
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | todo |
+| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | review |
 
-**Scope.** The switch, and what a person accepts before it turns (`reviews/physics-vehicles-recut-ruling.md`, 2).
-- *The feel.* The whole vehicle suite runs on both backends and its feel goldens are recorded again. The default changes only when a person approves the feel.
-  How the brake and the friction of limits look is judged with it, and one speed limit is chosen for all bodies: 500 m/s for those on joints, 400 on the backend (`reviews/phys10c-ruling.md`).
-- *The city's step* (`reviews/phys10d-ruling.md`, 2; `reviews/phys09c-ruling.md`): a person accepts its numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or PHYS-72
-  goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. PHYS-65 left the city at 17.3 to 17.5 ms on one core for the backend's 8.4 to 8.5, and 6.3 on four; one heap of 4,000 boxes is faster than the backend's on four and slower on one.
-- *Going back in time* (`reviews/phys10e-ruling.md`): `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
-  `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
-  with regions, is added, and a person accepts its number. The layout of `MPSN` version 3 is fixed before the switch (`reviews/phys65-phys66-ruling.md`).
-- *What never sleeps* (the same ruling): loaded arms on limits and loaded tables, half of which tremble on, are judged with the feel. So are lifts that crush what they carry (`reviews/phys73-ruling.md`).
-- *The gate* (the same): when the default turns, `tests/beside.rs` runs in it in release or with more rooms in debug, for 20 rooms show nothing of what sinks.
+**Scope.** `reviews/phys11c-route-ruling.md` (Decision Maker, 2026-12-26), which split the switch of the default off (PHYS-74). What was to be accepted before a game may have the step is ruled on there: the city's step on two cores, going back in time, vehicles' handling
+(approved on traces; not driven by a person), lifts that crush, and loaded arms and tables as a fault that is left (PHYS-75).
+
+**Built.**
+- *The setting.* `physics.backend: engine` turns the whole in-house step on, in `PhysicsWorldDesc::from_settings`, `apply_settings` and `apply_cvars`. `rapier` stays the default. `physics.substeps` is that backend's only.
+- *One speed limit* (`src/solve/limit.rs`): 400 m/s, as on the backend, and 1,000 rad/s, for every dynamic body, loose or on joints. A loose body is slowed in each substep before it is moved, and what the last bounce of a tick gave as the tick ends; its direction stays.
+  Bodies on joints had 500 m/s and 5,000 rad/s, and keep their guard. What begins a tick faster is slowed first, and bodies that joints tie together all by one share. Kinematic bodies and projectiles have no limit.
+- *`MPSN` version 3 is fixed.* What the step keeps has a number of its own (1) and its length before it, and another number is refused with `SnapshotMismatch`: PHYS-67 and PHYS-72 may change it by raising the number. A snapshot fits a world of the same substeps in a tick, which the in-house step does not take from `physics.substeps`.
+  Versions 1 and 2 are as they were to the byte.
+- *The gate.* `cargo run -p xtask -- test-physics-step`, a step of `xtask ci`, runs the suites of `euc_physics` and `euc_vehicles`, `prediction` of `euc_netcode` and `vehicle` of `euc_gameplay_net` once more on the in-house step, and `beside` and `unreached` in release. With `--affected` it runs what the change reaches.
+  Five tests that assert the backend's default or bytes name its step themselves, so both runs pass whole.
+- *Bench rows*: two cores for `bench_city_step`, `bench_nested_step` and `bench_heap_step`, and 64 bodies over the corner of four regions for `bench_snapshot_restore_in_contact`.
+
+**Measured.** Release, one run on a cloud VM of four cores, in ms:
+
+| | Backend | One core | Two | Four |
+|---|---|---|---|---|
+| City with ragdolls | 10.1 | 19.0 | 11.0 | 6.9 |
+| City without | 7.8 | 12.0 | 7.4 | 5.3 |
+| Heap of 1,000 | 1.7 | 3.2 | 2.1 | 1.6 |
+| Heap of 4,000 | 15.5 | 20.4 | 14.8 | 12.3 |
+
+| Taken and restored | Backend | In-house |
+|---|---|---|
+| 2,000 boxes in stacks | 0.26 | 0.95 |
+| The same over the corner of four regions | 0.69 | 4.4 |
+| 64 of them there | 0.01 | 0.09 |
+
+The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine): PHYS-67.
+
+**Limits.**
+- *A small thing that rolls fast slips.* A ball of 2 cm radius turns at 1,000 rad/s at 20 m/s, and is braked by what it rolls on above that. `round_bodies_roll` asks it for no more.
+- *A client and a server on different steps* are let in: nothing compares the setting. In a drive of ten seconds the client was put right two or three times, by 2 cm at the most. To refuse it, or to send the choice, is NETC-59.
+
+**Tests.** `tests/limit.rs`: nothing goes over a limit by more than 0.1% after any step (loose, on joints, a ragdoll, pushed without end, struck, with and without regions); a body at 900 m/s and 3,000 rad/s goes on at the limits the same way; five links thrown at 600 stay within 0.08 mm of each other; a kinematic body goes as it is told.
+`tests/sweep.rs` throws at 400 m/s too, and `at_the_speed_limit_none_goes_through` in `tests/unreached.rs` has none behind a wall. The golden hashes stand. `src/snapshot/by_hand.rs`: version 3 byte for byte, with regions and without, another number and a wrong length. `tests/physics.rs`: the setting, both ways.
+`a_client_on_the_other_step_is_let_in_and_corrected` in `euc_gameplay_net`.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- test-physics-step`; `cargo run -p xtask -- ci --affected`. This changes `engine/ci/`, so the check before its merge tests every crate.
 
 **Spec.** Task slicing step 13.
 
@@ -2706,7 +2736,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 | `net`: `a_landing_survives_rounding` | 2.0 degrees for the gravity cart in-house, 0.5 for all else: it bounces off its landing and touches down with one wheel a tick sooner or not. That is for this test's heights. Of 280 landings from 0.25 to 1.2 m six go over 0.5 in-house and two on the backend, by up to 3.6 and 3.7 |
 | `net`: `net_roundtrip_drift` | In-house one start may end over 50 mm or 0.5 degrees off, where the two end in different gears, and none over 0.1 m or 1 degree. The SUV's gearbox shifts up in one and not in the other, half a millimetre apart. Of its starts from tick 90 to 103 all but one do that, and end up to 110 mm off |
 
-**Left.** PHYS-11c judges by the feel whether players see the cart's landings or the SUV's shift when the server's state comes in. A band about the gearbox's threshold would be better, on either step: file it if a game shows it.
+**Left.** Whether players see the cart's landings or the SUV's shift when the server's state comes in was judged from traces: no more than on the backend (`reviews/phys11c-route-ruling.md`, 4). A band about the gearbox's threshold would be better, on either step: file it if a game shows it.
 
 **Reviewed.** `reviews/phys71-ruling.md` (Decision Maker, 2026-12-26): approved with six changes, all made.
 
@@ -5973,8 +6003,8 @@ joint's bodies. It is to name them, and wake them.
 **Built.**
 - *Who is held.* `held` and `rested` are in the world's `State` now, beside the bodies that they turn off, so a full snapshot has both, for each region its own. A hold that is only asked for (`hold_first_step`) is not in it: its entity has no body yet.
 - *What slept on a joint.* A body-state snapshot names each joint that a sleeping body of it is on, whatever is at the other end: a static or the world too, which its list of joints leaves out. A restore wakes those whose joint is gone, on both steps, with regions and without.
-  `MPSN` version 3 has them in its bytes. Versions 1 and 2, which worlds on the backend's step write, stay as they are to the byte and do not: what comes from such bytes hangs as before. Version 3 is laid out otherwise than PHYS-10e left it, under the same number: until the in-house step is the default it may change, and
-  its bytes are good for the build that wrote them only. Netcode keeps its snapshots in memory.
+  `MPSN` version 3 has them in its bytes. Versions 1 and 2, which worlds on the backend's step write, stay as they are to the byte and do not: what comes from such bytes hangs as before. Version 3 is laid out otherwise than PHYS-10e left it, under the same number; PHYS-11c fixed it.
+  Netcode keeps its snapshots in memory.
 
 **Tests.** `tests/joints.rs`: `a_restore_goes_back_into_a_hold`, to the same hash as the world that went on; `what_slept_on_a_joint_that_is_gone_falls_after_a_restore`, two weights under the world, a static, a static that goes, and a kinematic body.
 
@@ -5988,10 +6018,13 @@ joint's bodies. It is to name them, and wake them.
 |---|---|---|---|
 | P5 | L | PHYS-11c | todo |
 
+It starts after PHYS-74. It is for restores: under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1).
+
 **Scope.** Found by PHYS-10e's review. The backend still keeps the bodies, and works out the mass properties in the world of each that is moved, which nothing outside it can leave out: most of what a restore costs.
 Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step.
 
-**Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2.
+**Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2. `bench_snapshot_restore_in_contact`: 0.4 ms, and 1.5 over the corner of four regions, for 2,000 bodies.
+What the step keeps in `MPSN` version 3 gets another number if it changes.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
 
@@ -6001,12 +6034,16 @@ Keep poses, velocities, masses and sleep in arrays of the engine's own, and take
 |---|---|---|---|
 | P5 | L | PHYS-65 | todo |
 
-**Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. Start with a profile, and say what PHYS-67 would win of it.
+**Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. PHYS-67 would win little of it: solving is 40% of the step, finding contacts 32%, the step's own code 14% and the backend's functions under 4%.
 Known to be worth a look: joints (16% of the step), the closest points of two shapes (16%), contacts being solved (15%); shares go out by their number of bodies, and a ragdoll costs several times what as many boxes do, so it goes too late;
 and an island with one joint is never cut, so one ragdoll in a heap of thousands puts it on one core.
 
-**Gates.** By turns on one machine and on one core, no slower than the backend: `bench_city_step`, with ragdolls and without, and `bench_heap_step` of 1,000 and 4,000. No change of bits without a test of the spread of what sleeps
-(`what_carries_a_load_on_joints_sleeps`, `ragdoll_pile_settles`).
+**Gates** (`reviews/phys11c-route-ruling.md`, 1). The backend's own time on one core stays the goal. To close it, by turns on one machine, medians of three runs, in `bench_city_step` with ragdolls and without and in `bench_heap_step` of 1,000 and 4,000:
+- one core: at most 1.5 times the backend;
+- two cores: at most 1.2 times;
+- four cores: no row slower than PHYS-11c left it by over 5%.
+
+No change of bits without a test of the spread of what sleeps (`what_carries_a_load_on_joints_sleeps`, `ragdoll_pile_settles`). If it misses after joints, closest points and contacts have each been worked on, it goes back to a Decision Maker with a profile and is not stretched.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 
@@ -6042,5 +6079,42 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 **Tests.** `only_the_ground_pushes_out_faster` in `src/solve/tests/rest.rs`: it is out in ten ticks and two that move are parted as softly as before, in one island and in parts. `tests/beside.rs`: the two tests of loaded boxes allow one of 1,800 more in tiles than in one piece, for two before. The golden hash of `the_same_heap_gives_the_same_bits` went from `6061d668` to `f12ba18d`: its heap comes down hard enough to be over 2 cm in.
 
 **Reviewed.** `reviews/phys73-ruling.md` (Decision Maker, 2026-12-26): approved with a test and texts, all made. The golden hash is approved there.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-74 The in-house step as the default
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-11c, PHYS-72 | todo |
+
+**Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
+- *What is still to be shown*, by an ignored `record` in a test file as `handling` has: tables and drawn frames, both steps side by side, from plain poses with no renderer, 12 frames of each, 0.25 s apart, from the side.
+  - *The brake of joints.* A door, a chain of five links, a weight on an arm and a ragdoll held by one hand, let swing: the time to half the swing is within 20% of the same equation in small steps, or no farther from it than the backend's.
+  - *The friction of limits.* A limp ragdoll over a ledge, held by a hand, by a foot, and on slopes of 10 to 30 degrees: after 5 s no limb is over 0.25 rad from where it lies without that friction. Any that is, is shown.
+- *Ceilings*, measured again after PHYS-72: a restore of 2,000 bodies takes at most 0.35 ms apart, 1.2 in contact and 5.0 over the corner of four regions, and one of 64 in contact over the corner 0.2.
+- *Handling* is recorded again, with no new miss.
+- *The switch.* `physics.backend` is `engine` by default, and the goldens that change are listed with the reason. A game can still choose `rapier`; when that goes is not decided.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net` on both steps; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-75 Loaded arms and tables come to rest
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-11c | todo |
+
+**Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. An arm that lies on its limits under a load, of one link's mass too, and a table on jointed legs under a heavy one go on moving for ever about half of the time. Of 240 of each after 15 s, and how far those that are awake move in half a second:
+
+| | Asleep | Half of the rest move | The most |
+|---|---|---|---|
+| Arms, in-house | 114 | 132 mm | 303 mm |
+| Arms, backend | 14 | 1,390 | 2,710 |
+| Tables, in-house | 119 | 11 | 23 |
+| Tables, backend | 26 | 66 | 341 |
+
+It can be seen. Start with why an arm at its limit goes on for ever. It does not hold PHYS-74.
+
+**Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

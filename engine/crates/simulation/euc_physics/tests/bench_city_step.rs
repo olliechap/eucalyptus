@@ -30,10 +30,11 @@ enum InHouse {
 }
 
 /// Each with how many workers there are beside the caller. The backend's step uses none.
-const ALL: [(InHouse, usize, &str); 4] = [
+const ALL: [(InHouse, usize, &str); 5] = [
     (InHouse::Nothing, 0, "backend"),
     (InHouse::Detection, 0, "in_house"),
     (InHouse::Step, 0, "whole_step"),
+    (InHouse::Step, 1, "whole_step_2_cores"),
     (InHouse::Step, 3, "whole_step_4_cores"),
 ];
 

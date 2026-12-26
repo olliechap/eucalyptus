@@ -166,6 +166,8 @@ pub struct Setup {
     /// The server world, its registry and the pawns, before anything connects.
     pub server: fn(&mut World, &ReplicationRegistry, &[Entity]),
     pub client: fn(&mut World),
+    /// Whether each client's physics take the step that the server's do not (`physics.backend`, PHYS-11c).
+    pub client_on_other_step: bool,
     /// Each pawn's feet and yaw by index; `None` lines them up on lane C facing +X.
     pub place: Option<fn(usize) -> (euc_math::WorldPos, f32)>,
     /// Each client's script by index; `None` runs `script` on every client.
@@ -241,6 +243,7 @@ impl Setup {
             script: held,
             server: |_, _, _| {},
             client: |_| {},
+            client_on_other_step: false,
             place: None,
             script_for: None,
             aim: None,
@@ -420,8 +423,12 @@ pub fn physics_desc() -> PhysicsWorldDesc {
 
 /// A world with physics, gameplay and the standard course.
 pub fn game_world(step: Option<StepMode>) -> (World, Course) {
+    game_world_of(physics_desc(), step)
+}
+
+fn game_world_of(desc: PhysicsWorldDesc, step: Option<StepMode>) -> (World, Course) {
     let mut world = World::new(WorldDesc::default());
-    let mut physics = PhysicsPlugin::new(physics_desc());
+    let mut physics = PhysicsPlugin::new(desc);
     if let Some(mode) = step {
         physics = physics.with_step_mode(mode);
     }
@@ -1077,7 +1084,12 @@ impl ClientPart {
         endpoint.connect(now, token)?;
         let endpoint = Arc::new(Mutex::new(endpoint));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
-        let (mut world, _) = game_world(Some(StepMode::External));
+        let mut desc = physics_desc();
+        if setup.client_on_other_step {
+            desc.in_house_step = !desc.in_house_step;
+            desc.in_house_detection = desc.in_house_step;
+        }
+        let (mut world, _) = game_world_of(desc, Some(StepMode::External));
         plugin(NetSide::Client).install(&mut world);
         let anim = setup.anim && !setup.anim_server_only;
         if anim {

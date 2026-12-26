@@ -120,6 +120,25 @@ fn a_lossy_link_never_corrects_a_driver_far() {
     assert!(most <= 0.05, "{:?}", log.corrections);
 }
 
+/// A client whose physics take the other step (`physics.backend`) is let in: nothing compares the settings yet (NETC-59). It
+/// drives, and is put right by centimetres now and then. PHYS-11c.
+#[test]
+fn a_client_on_the_other_step_is_let_in_and_corrected() {
+    let setup = Setup {
+        client_on_other_step: true,
+        ..driving(drive)
+    };
+    let (mut scene, car, mut log) = drive_alone(clean(50.0), setup);
+    run(&mut scene, &mut log, car, 590);
+    let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
+    let count = log.corrections.len();
+    println!(
+        "{count} corrections, {most} m at most: {:?}",
+        log.corrections
+    );
+    assert!(count > 0 && most < 0.05, "{:?}", log.corrections);
+}
+
 /// The same on two wheels (VEH-10): the client's rider does what the server's does.
 #[test]
 fn a_lossy_link_never_corrects_a_rider_far() {

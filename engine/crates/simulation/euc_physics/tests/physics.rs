@@ -1787,16 +1787,31 @@ fn settings_file_and_cvars_configure_the_world() {
     let module = ModuleSettings::from_ron(&text).unwrap();
     let catalogue = Catalogue::new(vec![module]);
     let defaults = PhysicsWorldDesc::from_settings(&catalogue.resolve(&Values::new(), None));
+    // A test may ask for the in-house step with an environment variable.
+    let usual = PhysicsWorldDesc::default();
+    assert_eq!(defaults.in_house_step, usual.in_house_step);
     assert_eq!(defaults.substeps, 4);
     assert_eq!(defaults.batch_ray_bucket, 64);
     assert!((defaults.gravity.y + 9.81).abs() < 1e-6);
     assert!(!defaults.deterministic);
     assert_eq!(defaults.max_active_bodies, 20_000);
-    // This build runs rapier, so that is the default (PHYS-01).
+    // Until PHYS-74.
     assert_eq!(
         catalogue.setting("physics.backend").unwrap().default,
         SettingValue::Text("rapier".into())
     );
+    let mut saved = Values::new();
+    for (name, is_on) in [("engine", true), ("rapier", usual.in_house_step)] {
+        saved.set("physics.backend", SettingValue::Text(name.into()));
+        let mut desc = PhysicsWorldDesc::from_settings(&catalogue.resolve(&saved, None));
+        assert_eq!([desc.in_house_detection, desc.in_house_step], [is_on; 2]);
+        // And back, from the other.
+        let other = if name == "engine" { "rapier" } else { "engine" };
+        saved.set("physics.backend", SettingValue::Text(other.into()));
+        desc.apply_settings(&catalogue.resolve(&saved, None));
+        let is_other = other == "engine" || usual.in_house_step;
+        assert_eq!([desc.in_house_detection, desc.in_house_step], [is_other; 2]);
+    }
 
     let mut saved = Values::new();
     saved.set("physics.max_active_bodies", SettingValue::Int(8000));
