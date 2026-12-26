@@ -125,6 +125,29 @@ fn bench_motorbike_reduced() {
     step_on(motorbike(), bench, Fidelity::Reduced);
 }
 
+/// The launch list's four on wheels (VEH-25), the truck with six.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_launch_list() {
+    let _alone = exclusive();
+    for desc in [
+        examples::hatchback(),
+        examples::sports_car(),
+        examples::suv(),
+        examples::truck(),
+    ] {
+        let desc = desc.unwrap();
+        for (fidelity, at) in [(Fidelity::Full, "full"), (Fidelity::Reduced, "reduced")] {
+            let mut drive = Drive::new(&desc, Ground::Rolling, 15.0);
+            for tick in 0..120 {
+                drive.step(driven(tick));
+            }
+            let name = desc.name.trim_start_matches("example_");
+            step_on(drive, &format!("euc_vehicles::bench_{name}_{at}"), fidelity);
+        }
+    }
+}
+
 /// Two seconds of a car's path in 60 steps of two ticks, and in 120 of one; and what it can do.
 #[test]
 #[ignore = "a benchmark"]

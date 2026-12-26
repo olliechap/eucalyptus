@@ -118,11 +118,15 @@ fn battery(name: &str, desc: &VehicleDesc, ground: Ground, speeds: &[f32]) -> f3
     worst
 }
 
-fn every() -> [(&'static str, VehicleDesc); 3] {
+fn every() -> [(&'static str, VehicleDesc); 7] {
     [
         ("motorbike", examples::motorbike().unwrap()),
         ("car", examples::car().unwrap()),
         ("cart", examples::gravity_cart().unwrap()),
+        ("hatchback", examples::hatchback().unwrap()),
+        ("sports car", examples::sports_car().unwrap()),
+        ("suv", examples::suv().unwrap()),
+        ("truck", examples::truck().unwrap()),
     ]
 }
 

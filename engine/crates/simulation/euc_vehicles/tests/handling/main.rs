@@ -11,14 +11,21 @@ mod rig;
 use std::fmt::Write as _;
 
 use drives::{Measure, Trace, Vehicle};
-use euc_vehicles::TyreModelKind;
+use euc_vehicles::{examples, TyreModelKind, VehicleDesc, VehicleInput};
 use rig::{Ground, Setup};
 
 const LEVEL: [Ground; 2] = [Ground::Slabs, Ground::Terrain];
 const ROUGH: [Ground; 2] = [Ground::Rolling, Ground::Seams];
 
-fn vehicles() -> [Vehicle; 2] {
-    [drives::car(), drives::cart()]
+fn vehicles() -> [Vehicle; 6] {
+    [
+        drives::car(),
+        drives::cart(),
+        drives::hatchback(),
+        drives::sports_car(),
+        drives::suv(),
+        drives::truck(),
+    ]
 }
 
 fn show(bound: f32) -> String {
@@ -116,6 +123,14 @@ fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &
     match (vehicle.name, tyres) {
         // On the road over hills: 94.8.
         ("car", TyreModelKind::Brush) => &[("slalom", "lowest speed, % of asked")],
+        // On the road over hills: 93.4 and 93.9.
+        ("hatchback", _) => &[("slalom", "lowest speed, % of asked")],
+        // There too: 94.7 and 94.8, and the nearest cone at 1.099 m.
+        ("suv", TyreModelKind::Brush) => &[("slalom", "lowest speed, % of asked")],
+        ("suv", TyreModelKind::MagicFormula) => &[
+            ("slalom", "nearest pass of a cone, m"),
+            ("slalom", "lowest speed, % of asked"),
+        ],
         _ => &[],
     }
 }
@@ -158,6 +173,54 @@ fn the_car_handles_on_the_magic_formula() {
 fn the_cart_handles_on_either_tyre() {
     for tyres in TyreModelKind::ALL {
         handles(&drives::cart(), tyres);
+    }
+}
+
+#[test]
+fn the_hatchback_handles_on_either_tyre() {
+    for tyres in TyreModelKind::ALL {
+        handles(&drives::hatchback(), tyres);
+    }
+}
+
+#[test]
+fn the_sports_car_handles_on_either_tyre() {
+    for tyres in TyreModelKind::ALL {
+        handles(&drives::sports_car(), tyres);
+    }
+}
+
+#[test]
+fn the_suv_handles_on_either_tyre() {
+    for tyres in TyreModelKind::ALL {
+        handles(&drives::suv(), tyres);
+    }
+}
+
+#[test]
+fn the_truck_handles_on_either_tyre() {
+    for tyres in TyreModelKind::ALL {
+        handles(&drives::truck(), tyres);
+    }
+}
+
+/// A box that drags looks like a vehicle that is slow. The cart is meant to be 7 cm up.
+#[test]
+fn no_chassis_box_is_near_the_ground() {
+    for (name, ron) in examples::ALL {
+        let desc = VehicleDesc::from_ron(ron).unwrap();
+        if desc.axles.is_empty() {
+            continue;
+        }
+        let setup = Setup::new(TyreModelKind::Brush, Ground::Slabs);
+        let mut rig = rig::Rig::new(&desc, setup, 0.0, 10.0, 0.0);
+        for _ in 0..120 {
+            rig.step(VehicleInput::default());
+        }
+        let clear = rig.now().height_m - desc.chassis.half_extents_m[1];
+        println!("{name}: {clear:.3} m");
+        let least = if name == "gravity_cart" { 0.06 } else { 0.1 };
+        assert!(clear >= least, "{name} is {clear} m over the ground");
     }
 }
 

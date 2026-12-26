@@ -28,6 +28,10 @@ fn main() {
     run_on(&car, 0.8, RigidBody::dynamic(), [1000, 800]);
     // Two tyres, the wind and the rider's two.
     run_on(&bike, 0.6, RigidBody::fixed(), [1000, 0]);
+    // Six wheels (VEH-25).
+    let truck = examples::truck().unwrap();
+    run_on(&truck, 1.8, RigidBody::fixed(), [1400, 0]);
+    run_on(&truck, 1.8, RigidBody::dynamic(), [1400, 1200]);
     boat();
 }
 
@@ -126,7 +130,7 @@ fn run_on(desc: &VehicleDesc, height: f64, body: RigidBody, expected: [usize; 2]
     let surfaces = SurfaceGripTable::default();
     let physics = world.resource_mut::<PhysicsWorld>().unwrap();
     let body = physics.body_of(floor).unwrap();
-    let shared = [(body, 4)];
+    let shared = [(body, desc.wheel_count().max(4) as u32)];
     let input = |tick: usize| VehicleInput {
         throttle: 0.7,
         brake: if tick % 20 > 14 { 0.5 } else { 0.0 },

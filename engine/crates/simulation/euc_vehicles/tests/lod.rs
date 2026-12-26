@@ -18,6 +18,10 @@ use euc_vehicles::{
 const CAR: AssetId = AssetId(1);
 const CART: AssetId = AssetId(2);
 const BIKE: AssetId = AssetId(3);
+const HATCHBACK: AssetId = AssetId(4);
+const SPORTS_CAR: AssetId = AssetId(5);
+const SUV: AssetId = AssetId(6);
+const TRUCK: AssetId = AssetId(7);
 const DT: f32 = 1.0 / 60.0;
 
 fn world_of(workers: usize) -> World {
@@ -39,6 +43,10 @@ fn world_at(workers: usize, rate: u32) -> World {
         (CAR, examples::car()),
         (CART, examples::gravity_cart()),
         (BIKE, examples::motorbike()),
+        (HATCHBACK, examples::hatchback()),
+        (SPORTS_CAR, examples::sports_car()),
+        (SUV, examples::suv()),
+        (TRUCK, examples::truck()),
     ] {
         models.insert(id, VehicleModel::new(desc.unwrap()).unwrap());
     }
@@ -178,12 +186,13 @@ impl Lap {
             .unwrap();
         let aim = Self::point(self.tilt, near + 24).relative_to(here.position);
         let aim = to_local.rotate(aim);
-        // By hand: the bend through the aim, over a wheelbase of about 2.6 m.
+        // By hand: the bend through the aim, over a wheelbase of about 2.6 m, or the lorry's.
         let bend = 2.0 * aim.x / aim.dot(aim);
         let model = self.model();
         let locks = desc(&self.world, model).axles[0].max_steer_rad;
         let input = self.world.get_mut::<VehicleInput>(self.vehicle).unwrap();
-        input.steer = ((2.6 * bend).atan() / locks).clamp(-1.0, 1.0);
+        let base = if model == TRUCK { 5.2 } else { 2.6 };
+        input.steer = ((base * bend).atan() / locks).clamp(-1.0, 1.0);
         if model == BIKE {
             // A rider's hands ask for a lean: full steer is about 1 g.
             input.steer = (speed * speed * bend / 9.81).clamp(-1.0, 1.0);
@@ -249,7 +258,15 @@ fn nobody_sees_the_fidelity_change() {
     use Fidelity::{Full, Kinematic, Reduced};
     // Every ordered pair once.
     let round = [Reduced, Full, Kinematic, Reduced, Kinematic, Full];
-    for (model, speed) in [(CAR, 14.0), (CART, 6.0), (BIKE, 14.0)] {
+    for (model, speed) in [
+        (CAR, 14.0),
+        (CART, 6.0),
+        (BIKE, 14.0),
+        (HATCHBACK, 14.0),
+        (SPORTS_CAR, 14.0),
+        (SUV, 14.0),
+        (TRUCK, 11.0),
+    ] {
         let mut lap = Lap::new(model, speed, 0);
         let mut seen = std::collections::BTreeMap::new();
         let mut changes = 0;

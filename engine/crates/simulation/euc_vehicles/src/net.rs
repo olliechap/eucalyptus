@@ -75,12 +75,13 @@ const ASKED_UP: u8 = 1;
 const ASKED_DOWN: u8 = 2;
 const ASKED_GEAR: u8 = 3;
 
-/// A shift that is under way.
+/// A shift that is under way, or that ended this tick with another gear asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct NetShift {
-    /// How much of it is left, as a share of the description's shift time; never 0.
+    /// How much of it is left, as a share of the description's shift time; 0 only for one that
+    /// has ended and has a gear in `asked`, which the box takes in the next tick.
     left: u16,
-    /// [`Drivetrain::letting_go_nm`].
+    /// [`Drivetrain::letting_go_nm`], or once it has ended [`Drivetrain::clutch_nm`].
     letting_go: i16,
     /// The gear asked for next: 0 none, 1 up, 2 down, and from 3 a gear by number, reverse first.
     asked: u8,
@@ -284,12 +285,21 @@ impl VehicleNetState {
         out.engine = round(train.engine_rad_s, ranges.engine, ENGINE_BITS);
         out.gear = train.gear.clamp(-1, ranges.gears.max(0));
         // A model reloaded in mid-shift may shift in no time: its shift is over.
-        if train.shift_left_s > 0.0 && ranges.shift_s > 0.0 {
+        let shifts = train.shift_left_s > 0.0;
+        if ranges.shift_s > 0.0 && (shifts || train.asked != GearRequest::None) {
             let share = (train.shift_left_s / ranges.shift_s).clamp(0.0, 1.0);
             let whole = ((1 << SHIFT_BITS) - 1) as f32;
             out.shift = Some(NetShift {
-                left: (share * whole).round().max(1.0) as u16,
-                letting_go: round(train.letting_go_nm, ranges.letting_go, TORQUE_BITS),
+                left: if shifts {
+                    (share * whole).round().max(1.0) as u16
+                } else {
+                    0
+                },
+                letting_go: if shifts {
+                    round(train.letting_go_nm, ranges.letting_go, TORQUE_BITS)
+                } else {
+                    round(train.clutch_nm, ranges.clutch, TORQUE_BITS)
+                },
                 asked: match train.asked {
                     GearRequest::None => 0,
                     GearRequest::Up => ASKED_UP,
@@ -398,7 +408,12 @@ impl VehicleNetState {
         if let Some(shift) = &self.shift {
             let whole = ((1 << SHIFT_BITS) - 1) as f32;
             out.drivetrain.shift_left_s = ranges.shift_s * (f32::from(shift.left) / whole);
-            out.drivetrain.letting_go_nm = value(shift.letting_go, ranges.letting_go, TORQUE_BITS);
+            if shift.left > 0 {
+                out.drivetrain.letting_go_nm =
+                    value(shift.letting_go, ranges.letting_go, TORQUE_BITS);
+            } else {
+                out.drivetrain.clutch_nm = value(shift.letting_go, ranges.clutch, TORQUE_BITS);
+            }
             out.drivetrain.asked = match shift.asked {
                 0 => GearRequest::None,
                 ASKED_UP => GearRequest::Up,
@@ -581,7 +596,7 @@ impl VehicleNetState {
                 letting_go: read_signed(r, TORQUE_BITS)?,
                 asked: r.read_bits(GEAR_BITS)? as u8,
             });
-            if out.shift.is_some_and(|shift| shift.left == 0) {
+            if out.shift.is_some_and(|s| s.left == 0 && s.asked == 0) {
                 return Err(BitError::OutOfRange);
             }
         } else {

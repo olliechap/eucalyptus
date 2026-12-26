@@ -1759,7 +1759,7 @@ stop it. Who gives chase and how hard is population's and the game's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-13 | todo |
+| P5 | M | VEH-13 | review |
 
 **Goal.** A designer or an agent who starts a vehicle finds one of its kind to start from, tuned to numbers written before it was
 tuned. Seven neutral descriptions join the car (a saloon), the motorbike, the cart and the boat, which do not change: four here, three in
@@ -1809,6 +1809,52 @@ becomes a field of `Vehicle`; the car's and the cart's 151 traces stay the same 
 tools' list of names. A field that is missing needs its own ruling. No constant in code.
 
 **Review.** The targets are committed before the descriptions. A miss is reported with its number and never loosened. Judged on traces, not driven by a person.
+
+**Built.** As above, but for what follows. `EUC_TRACES=<folder> cargo test --release -p euc_vehicles --test handling -- --ignored record`
+writes the traces. The car's and the cart's 151 and the 75 of the small changes are the same to the byte as before. Brush / Magic Formula, on slabs:
+
+| | Hatchback | Sports car | SUV | Truck |
+|---|---|---|---|---|
+| Away from rest, s | 10.05 / 10.00 | 4.07 / 4.03 | 7.83 / 7.82 | 26.9 / 26.9 |
+| Top speed, km/h | 192 / 192 | 249 / 249 | 221 / 221 | 89.8 / 89.8 |
+| Stop, m | 41.4 / 40.4 | 32.8 / 32.3 | 43.8 / 43.3 | 37.1 / 36.7 |
+| Skid-pad, g | 0.913 / 0.890 | 1.098 / 1.063 | 0.828 / 0.808 | 0.576 / 0.566 |
+| Understeer, degrees a g | 2.92 / 2.90 | 1.50 / 1.32 | 2.93 / 2.90 | 3.05 / 2.92 |
+| Roll, degrees a g | 4.48 / 4.48 | 2.40 / 2.40 | 5.30 / 5.28 | 4.78 / 4.78 |
+| Slalom: nearest cone, m; lowest speed, % | 1.24 / 1.23; 95.4 / 95.4 | 1.19 / 1.17; 97.5 / 97.5 | 1.14 / 1.12; 96.6 / 96.8 | 1.68 / 1.66; 97.7 / 97.9 |
+| Step steer: 90 %, s; overshoot, % | 0.16 / 0.16; 6.8 / 4.5 | 0.17 / 0.17; 4.5 / 3.8 | 0.11 / 0.11; 8.8 / 6.5 | 0.40 / 0.38; 4.2 / 4.3 |
+| Braking in a turn on tilted seams: rise, % | 7.4 / 5.3 | 17.1 / 16.4 | 19.0 / 18.1 | 9.7 / 10.6 |
+| Power slide, degrees; caught in, s | 18.7 / 20.2 by handbrake; 0.53 / 0.58 | 12.6 / 12.9 by throttle; 0.35 / 0.37 | 15.2 / 18.1 by handbrake; 0.45 / 0.52 | rollover: least cosine 0.998 |
+| Full step; Reduced, µs, on a shared cloud machine | 7.7; 2.9 | 8.6; 3.6 | 12.4; 4.6 | 13.8; 4.1 |
+| Net state, bytes | as the car | as the car | as the car | 41 to 43; 54 to 56 on six grounds |
+
+**What misses.** None is loosened; those of the first two rows are pinned in `missed` of `tests/handling/main.rs`.
+
+| | Value | Bound |
+|---|---|---|
+| Hatchback, slalom over the road of tilted seams: lowest speed | 93.4 / 93.9 % | 95 % |
+| SUV, the same; nearest cone on the Magic Formula | 94.7 / 94.8 %; 1.099 m | 95 %; 1.1 m |
+| Hatchback and SUV, throttle lifted in a turn, with less grip, more speed or unsteady hands: the yaw rate still rises from 1 s to 1.5 s after | by at most 0.20 and 0.44 % | 0 |
+| Sports car on the brush, the same turn, 5 % faster or with unsteady hands: yaw rate after 1.5 s | 105.8 and 106.1 % | 105 % |
+| SUV on the Magic Formula with 10 % less grip: understeer moves by | 10.002 % | 10 % |
+| Truck on the Magic Formula with 10 % less grip, and with 10 % more: understeer moves by | 15.3 and -10.4 % | 10 % |
+| Truck on the brush with 10 % more grip: skid-pad over the grip moves by | -10.6 % | 10 % |
+
+The first two are the trace that the car misses too (VEH-06), whose stability assist brakes a front wheel there; that it is the same here was not measured. The truck's come from its tyres,
+which are soft for their load as a lorry's are, so 0.5 g is near its limit once the grip is less. The SUV's Full step and the truck's are over the 10 µs
+of the budget table's car and within its 15 µs.
+
+**Found on the way.**
+
+- **A gear asked for as a shift ends was lost over the network.** `VehicleNetState` carried `Drivetrain::asked` only while a shift had time left, and the box
+  takes the request one tick after. A correction in that tick dropped it, and the two sides drove on in different gears. It is carried now, in the shift's own
+  bits, so nothing grows (`a_gear_asked_for_as_a_shift_ends_is_not_lost`).
+- **The truck's stability assist** at the default 0.1 rad of sideslip held it to 0.57 g where its tyres give 0.63. Its description asks for 0.15.
+- **The sports car's tyres** have a peak of 1.24, not 1.2: they lose grip under load, and 1.10 g on the skid-pad needs it.
+- **The cart's box** is 7 cm over the ground, as its description means it to be, so the check of 0.1 m asks 6 cm of it.
+- The gears are spaced as a gearbox's are, with steps that narrow, or stay within 3 %, towards the top; the descriptions' numbers are rounded to three figures, and the values above are of those.
+
+**Not checked.** Nobody has driven them. The step costs are one run on a shared machine.
 
 **Spec.** Everything needed to be fully operational.
 

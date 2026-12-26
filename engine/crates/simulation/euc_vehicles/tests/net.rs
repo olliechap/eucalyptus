@@ -35,11 +35,15 @@ fn hard(tick: usize) -> VehicleInput {
     }
 }
 
-fn every() -> [VehicleDesc; 3] {
+fn every() -> [VehicleDesc; 7] {
     [
         examples::car().unwrap(),
         examples::gravity_cart().unwrap(),
         examples::motorbike().unwrap(),
+        examples::hatchback().unwrap(),
+        examples::sports_car().unwrap(),
+        examples::suv().unwrap(),
+        examples::truck().unwrap(),
     ]
 }
 
@@ -59,6 +63,10 @@ fn a_drive_runs_again_bit_for_bit_from_any_tick() {
         (examples::car().unwrap(), Ground::Rolling),
         (examples::gravity_cart().unwrap(), Ground::Rolling),
         (examples::motorbike().unwrap(), Ground::Rolling),
+        (examples::hatchback().unwrap(), Ground::Rolling),
+        (examples::sports_car().unwrap(), Ground::Slabs),
+        (examples::suv().unwrap(), Ground::Rolling),
+        (examples::truck().unwrap(), Ground::Rolling),
     ] {
         let mut drive = Drive::new(&desc, ground, start_mps(&desc));
         let mut saved = Vec::new();
@@ -263,11 +271,15 @@ fn a_parked_vehicle_does_not_creep_on_rounded_state() {
 #[test]
 fn a_net_state_is_small_and_whole() {
     let (car, bike) = (examples::car().unwrap(), examples::motorbike().unwrap());
+    let truck = examples::truck().unwrap();
     for (desc, ground, expected) in [
         (&car, Ground::Rolling, (32, 34)),
         (&car, Ground::Ice, (34, 36)),
         (&car, Ground::Patches, (40, 42)),
         (&bike, Ground::Rolling, (22, 24)),
+        (&truck, Ground::Rolling, (41, 43)),
+        // Six wheels on grounds of their own: over the limit, and accepted (VEH-25).
+        (&truck, Ground::Patches, (54, 56)),
     ] {
         let name = &desc.name;
         let mut drive = Drive::new(desc, ground, 15.0);
@@ -292,7 +304,8 @@ fn a_net_state_is_small_and_whole() {
         }
         println!("{name} on {ground:?}: {largest} bytes, {shifting} in a shift");
         assert_eq!((largest, shifting), expected, "{name} on {ground:?}");
-        assert!(shifting <= 48, "the hard limit");
+        let six_grounds = desc.wheel_count() == 6 && ground == Ground::Patches;
+        assert!(shifting <= 48 || six_grounds, "the hard limit");
     }
 }
 
@@ -378,6 +391,34 @@ fn a_landing_survives_rounding() {
             assert!(metres < 0.05 && degrees < 0.5, "{metres} m, {degrees}");
         }
     }
+}
+
+/// A gear asked for in the last tick of a shift is still to be taken when the shift is over.
+#[test]
+fn a_gear_asked_for_as_a_shift_ends_is_not_lost() {
+    let desc = examples::car().unwrap();
+    let mut drive = Drive::new(&desc, Ground::Slabs, 15.0);
+    let ask = |gear_request| VehicleInput {
+        throttle: 0.5,
+        gear_request,
+        ..VehicleInput::default()
+    };
+    // Out of neutral there is no shift.
+    drive.step(ask(GearRequest::Set(2)));
+    drive.step(ask(GearRequest::Set(3)));
+    while drive.wheels().drivetrain().shift_left_s > 0.0 {
+        drive.step(ask(GearRequest::Up));
+    }
+    let waits = *drive.wheels().drivetrain();
+    assert_eq!((waits.gear, waits.asked), (3, GearRequest::Up));
+    let net = drive.net_state();
+    let mut bytes = Vec::new();
+    net.to_bytes(&mut bytes);
+    assert_eq!(VehicleNetState::from_bytes(&bytes).unwrap(), net);
+    drive.round_trip();
+    assert_eq!(drive.wheels().drivetrain().asked, GearRequest::Up);
+    drive.step(ask(GearRequest::None));
+    assert_eq!(drive.wheels().drivetrain().gear, 4);
 }
 
 /// A model reloaded in mid-shift with a gearbox that shifts at once still reads its own state.

@@ -56,6 +56,8 @@
 
 **Done (400 vehicles, VEH-23, done).** `bench_city_traffic_400` runs the dense city's 48 Full, 150 Reduced and 202 Kinematic cars. The systems round the step read each vehicle once a tick and no longer once a component, with the same results to the byte and no allocation in a steady tick. With 4 workers on a shared cloud machine a tick takes 0.75 to 0.90 ms while the player drives along, over the 0.5 ms target and under the 1.0 ms hard limit, and 1.12 to 1.32 ms, over the hard limit, while the player jumps about. Single ticks go over it in nearly every run. The reference machine measures it again (VER-20), and VEH-26 is to meet it.
 
+**In review (the launch vehicle list on wheels, VEH-25, review).** Four more neutral descriptions to start a vehicle from: a front-driven hatchback, a rear-driven sports car, an all-wheel-driven SUV and a lorry of 18 t on three axles. Each is tuned to targets written before it was, on both tyre models, and passes the car's scripted traces but for a few narrow misses that the build spec lists: the hatchback's and the SUV's slalom over a road of tilted seams is up to 1.6 points under its speed bound. The network state no longer loses a gear asked for as a shift ends. The bicycle, the speedboat and the jet ski are VEH-27.
+
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
@@ -488,6 +490,19 @@ pub enum VehicleError {
 ## Data formats and schemas
 
 - **`VehicleDesc`** (RON source, cooked to `euc_reflect` binary): one asset per vehicle model; shared tyre, engine and gearbox sub-assets (`TyreParams`, `EngineDesc`) referenced by `AssetRef` so a manufacturer's engine can be reused.
+- **Example descriptions** (`descs/*.vehicle.ron`, `examples::ALL`), to start a vehicle from. None is a game's or a maker's:
+
+  | Name | What it is |
+  |---|---|
+  | `car` | a rear-driven saloon, 1,350 kg |
+  | `hatchback` | front-driven, 1,150 kg, 80 kW |
+  | `sports_car` | rear-driven, 1,400 kg, 300 kW, with downforce |
+  | `suv` | all four driven, 2,100 kg, 190 kW, long springs |
+  | `truck` | a rigid lorry of 18 t on three axles, two driven, 260 kW |
+  | `motorbike` | a two-wheeler with its rider |
+  | `gravity_cart` | no engine: it rolls downhill |
+  | `boat` | a small motor boat that planes |
+
 - **Torque and polar curves**: `Spline` (from `euc_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).
 - **Feel goldens**: per-vehicle RON of trajectory samples for scripted manoeuvres (0–100 km/h, 100–0 braking, 80 m skid-pad, slalom, jump landing), stored in `GoldenStore`.
@@ -528,7 +543,7 @@ Reference machine: console baseline (README §2.1). Benches in `euc_vehicles/ben
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| Full-fidelity car step (pre-physics, incl. wheel queries) | ≤ 10 µs | 15 µs | `bench_car_full` |
+| Full-fidelity car step (pre-physics, incl. wheel queries) | ≤ 10 µs | 15 µs | `bench_car_full`. The example SUV takes 12.4 µs and the truck, on six wheels, 13.8 on a shared cloud machine (`bench_launch_list`, VEH-25) |
 | Reduced-fidelity car step | ≤ 2 µs | 3 µs | `bench_car_reduced` |
 | Kinematic car update | ≤ 0.2 µs | 0.3 µs | `bench_car_kinematic` |
 | P4 sandbox client (v1): 32 Full + 60 Reduced + 58 Kinematic (150 total) | ≤ 0.4 ms | 1.0 ms (roadmap P4 gate) | `bench_traffic_150`, `euc.vehicles.tick` span |
@@ -540,7 +555,7 @@ Reference machine: console baseline (README §2.1). Benches in `euc_vehicles/ben
 | Helicopter / fixed-wing step | ≤ 8 µs | 15 µs | `bench_aircraft` |
 | `predict_path`, 60 steps, Reduced | ≤ 40 µs | 80 µs | `bench_predict_path`. **237 µs on a shared cloud machine (VEH-11), over the limit**: 60 Reduced steps at their own row's budget are already 120 to 180 µs. An open miss for VER-20 |
 | LOD promotion Kinematic → Full (incl. body from pool) | ≤ 20 µs | 50 µs | `bench_promote` |
-| `VehicleNetState` size before delta compression | ≤ 32 B (car) | 48 B | serialisation test |
+| `VehicleNetState` size before delta compression | ≤ 32 B (car) | 48 B; 56 B for six wheels that stand on grounds of their own | serialisation test: a car 32 to 42 B, the example truck 41 to 43 B on one ground and 54 to 56 B on six (VEH-25) |
 | Misprediction after quantised round-trip, 1 s of driving | < 5 cm | 10 cm | `net_roundtrip_drift` test |
 | Memory, 800 vehicles | ≤ 2 MB runtime state | 4 MB | `MemTag::Vehicles` |
 | Steady-state allocation | 0 | 0 | allocation-counting allocator |
