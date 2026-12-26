@@ -890,7 +890,7 @@ const FULL: u32 = 63;
 const NEAR: f32 = 1e-3;
 
 /// Overlaps with the ground deeper than this, in metres, are pushed out faster, by [`DEEP_RATE`] a second of what is past it. What rests is
-/// never so deep. The spring that lets a stack lie still would leave a corner that a blow drove 6 cm into the ground there for half a second.
+/// not so deep, but for under thousands of times its own weight. The spring that lets a stack lie still would leave a corner that a blow drove 6 cm into the ground there for half a second.
 const DEEP: f32 = 0.02;
 const DEEP_RATE: f32 = 10.0;
 

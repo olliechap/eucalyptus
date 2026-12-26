@@ -2503,7 +2503,8 @@ back, against small steps of the same equation; a body held by its drive alone; 
 - *Going back in time* (`reviews/phys10e-ruling.md`): `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
   `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
   with regions, is added, and a person accepts its number. The layout of `MPSN` version 3 is fixed before the switch (`reviews/phys65-phys66-ruling.md`).
-- *What never sleeps* (the same ruling): loaded arms on limits and loaded tables, half of which tremble on, are judged with the feel.
+- *What never sleeps* (the same ruling): loaded arms on limits and loaded tables, half of which tremble on, are judged with the feel. So are lifts that crush what they carry (`reviews/phys73-ruling.md`).
+- *The gate* (the same): when the default turns, `tests/beside.rs` runs in it in release or with more rooms in debug, for 20 rooms show nothing of what sinks.
 
 **Spec.** Task slicing step 13.
 
@@ -6020,7 +6021,7 @@ and an island with one joint is never cut, so one ragdoll in a heap of thousands
 **What it was.** Not that more go in. Of 14,400 such boxes 76 went over 3 cm in and 3 over 8 on the in-house step, 794 and 28 on the backend's: a heavy box that strikes one which lies nearly still turns it so fast that a corner goes in within the tick.
 But they came out slowly. The spring of a contact is soft and well damped so that stacks lie still, and gives back 4% of an overlap in a tick, so 6 cm took half a second.
 
-**As built.** An overlap with the ground, or anything that is not moved, that is over 2 cm deep is pushed out faster by 10 a second for what is past the 2 cm, and never faster than 3 m/s as before (`DEEP` and `DEEP_RATE` in `src/solve/blocks.rs`). What rests is never so deep.
+**As built.** An overlap with the ground, or anything that is not moved, that is over 2 cm deep is pushed out faster by 10 a second for what is past the 2 cm, and never faster than 3 m/s as before (`DEEP` and `DEEP_RATE` in `src/solve/blocks.rs`). What rests is not so deep, but for under thousands of times its own weight.
 - *Not between moving bodies*: with that too, heaps gained 0.11% of their energy in a tick, over the bar of 0.1%.
 - *Not from 1 cm on*: no box of 57,600 stayed in then, but a hull passed through a sheet 1 cm thick, pushed out on the far side, and a box in a hundred gained 1.9% of its energy as it was lifted.
 - *Not looked farther ahead* for bodies that something is about to strike. It would mend why they go in, and make contacts that are never met.
@@ -6034,6 +6035,12 @@ But they came out slowly. The spring of a contact is soft and well damped so tha
 | Loaded, tiles of meshes | | 1 | |
 | Let fall, tiles | | 0 | |
 
-**Tests.** `tests/beside.rs`: the two tests of loaded boxes allow one of 1,800 more in tiles than in one piece, for two before. The golden hash of `the_same_heap_gives_the_same_bits` went from `6061d668` to `f12ba18d`: its heap comes down hard enough to be over 2 cm in.
+In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before and 1 now in tiles, 8 and 1 on one field, 9 and 1 in tiles of meshes, 7 and 1 on one mesh; thrown at tiles 2 and 3; let fall 0 and 0.
+
+**Limits.** What a lift crushes against a ceiling to a few centimetres comes out through the lift, and more often than before: at 0.5 m/s 25 boxes, 22 hulls, 42 cylinders and 58 capsules of 60 each, for 1, 10, 18 and 0 before and 21, 36, 25 and 33 on the backend. A game stops such a lift or takes the body away.
+
+**Tests.** `only_the_ground_pushes_out_faster` in `src/solve/tests/rest.rs`: it is out in ten ticks and two that move are parted as softly as before, in one island and in parts. `tests/beside.rs`: the two tests of loaded boxes allow one of 1,800 more in tiles than in one piece, for two before. The golden hash of `the_same_heap_gives_the_same_bits` went from `6061d668` to `f12ba18d`: its heap comes down hard enough to be over 2 cm in.
+
+**Reviewed.** `reviews/phys73-ruling.md` (Decision Maker, 2026-12-26): approved with a test and texts, all made. The golden hash is approved there.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

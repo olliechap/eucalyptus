@@ -199,3 +199,28 @@ fn heaps_come_to_rest_and_gain_nothing() {
         assert!(awake == 0 && lowest > 0.1);
     }
 }
+
+/// What is deep in the ground is out of it within ten ticks and brings no speed along. Two that move are parted as softly
+/// as ever, in one island and in parts.
+#[test]
+fn only_the_ground_pushes_out_faster() {
+    for cores in [None, Some(JobSystem::new(0))] {
+        let mut w = World::new();
+        w.cores = cores;
+        w.settings.gravity = Vec3::ZERO;
+        floor(&mut w);
+        let half = vec3(0.5, 0.5, 0.5);
+        let sunk = w.cube(vec3(0.0, 0.42, 0.0), half);
+        let pair = [0.0, 0.92].map(|y| w.cube(vec3(5.0, 3.0 + y, 0.0), half));
+        for _ in 0..10 {
+            w.step();
+            let speed = w.bodies[sunk].linear.length();
+            assert!(speed < 0.05, "it comes out at {speed} m/s");
+        }
+        let deep = 0.5 - w.bodies[sunk].centre.y;
+        let [a, b] = pair.map(|b| w.bodies[b].centre.y);
+        println!("{deep} m deep, two {} m", 1.0 - (b - a));
+        assert!(deep < 0.03, "{deep} m deep yet");
+        assert!(1.0 - (b - a) > 0.05, "two that move are {} m apart", b - a);
+    }
+}
