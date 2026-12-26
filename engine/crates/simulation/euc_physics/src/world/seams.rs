@@ -390,8 +390,8 @@ impl PhysicsWorld {
     fn take_body(&mut self, body: BodyHandle) -> Option<Taken> {
         let tick = self.state.tick;
         let jump = self.rewind_jumps.remove(&body);
-        let held = self.held.remove(&body);
-        let rested = self.rested.remove(&body);
+        let held = self.state.held.remove(&body);
+        let rested = self.state.rested.remove(&body);
         let st = &mut self.state;
         let meta = st.body_meta.remove(&body)?;
         let rb = st.bodies.get(raw_body(body))?.clone();
@@ -482,10 +482,10 @@ impl PhysicsWorld {
             st.entity_bodies.insert(e.to_bits(), body);
         }
         if taken.held {
-            self.held.insert(body);
+            self.state.held.insert(body);
         }
         if taken.rested {
-            self.rested.insert(body);
+            self.state.rested.insert(body);
         }
         if taken.jump {
             self.rewind_jumps.insert(body);

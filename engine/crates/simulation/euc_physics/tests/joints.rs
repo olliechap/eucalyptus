@@ -754,6 +754,124 @@ fn a_restore_ends_a_hold() {
     }
 }
 
+/// A full snapshot knows who is held and who was held last: a world that it is restored into goes on as the one it was taken from.
+#[test]
+fn a_restore_goes_back_into_a_hold() {
+    let jobs = JobSystem::new(0);
+    for (in_house, on_regions) in [(false, false), (false, true), (true, false), (true, true)] {
+        let grid = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            in_house_detection: in_house,
+            in_house_step: in_house,
+            regions: on_regions.then_some(grid),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let weight = cube(&mut w, at(1.0, 5.0, 0.0), Vec3::ONE * 0.2, 1.0);
+        let ball = JointDesc {
+            frame_a: moved(vec3(-1.0, 0.0, 0.0)),
+            frame_b: moved(vec3(0.0, 5.0, 0.0)),
+            ..JointDesc::new(weight, None, JointKind::Spherical)
+        };
+        w.create_joint(&ball).unwrap();
+        w.step(&jobs, DT);
+        w.hold_body(weight);
+        let held = w.snapshot();
+        w.step(&jobs, DT);
+        let rested = w.snapshot();
+        let is_held = |w: &PhysicsWorld| (w.is_held(weight), w.is_held_from_next_step(weight));
+        assert_eq!(is_held(&w), (true, false));
+        run(&mut w, &jobs, 60);
+        assert_eq!(is_held(&w), (false, false));
+        let went_on = w.state_hash();
+
+        w.restore(&held).unwrap();
+        assert_eq!(is_held(&w), (true, true), "{in_house} {on_regions}");
+        run(&mut w, &jobs, 61);
+        assert_eq!(w.state_hash(), went_on, "{in_house} {on_regions}");
+        w.restore(&rested).unwrap();
+        assert_eq!(is_held(&w), (true, false), "{in_house} {on_regions}");
+        run(&mut w, &jobs, 60);
+        assert_eq!(w.state_hash(), went_on, "{in_house} {on_regions}");
+        assert!((place(&w, weight) - vec3(1.0, 5.0, 0.0)).length() > 0.1);
+    }
+}
+
+/// What slept on a joint that has gone since falls after a restore, whatever the joint held it to.
+#[test]
+fn what_slept_on_a_joint_that_is_gone_falls_after_a_restore() {
+    let jobs = JobSystem::new(0);
+    for (in_house, on_regions) in [(false, false), (false, true), (true, false), (true, true)] {
+        // To the world, to a static, to a kinematic body; and the static itself goes.
+        for (hook, is_hook_gone) in [(0, false), (1, false), (1, true), (2, false)] {
+            for steps in [0, 1, 40] {
+                let grid = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+                let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                    deterministic: true,
+                    in_house_detection: in_house,
+                    in_house_step: in_house,
+                    regions: on_regions.then_some(grid),
+                    ..PhysicsWorldDesc::default()
+                })
+                .unwrap();
+                let what = format!("{in_house} {on_regions} {hook} {is_hook_gone} {steps}");
+                let to = match hook {
+                    0 => None,
+                    1 => Some(BodyDesc::fixed(at(0.0, 5.0, 0.0))),
+                    _ => Some(BodyDesc::kinematic(at(0.0, 5.0, 0.0))),
+                }
+                .map(|desc| w.create_body(&desc).unwrap());
+                // Two, one under the other: the lower one has to be woken too.
+                let hung = [4.0, 3.0].map(|y| cube(&mut w, at(0.0, y, 0.0), Vec3::ONE * 0.2, 1.0));
+                let frame_b = if to.is_some() {
+                    Vec3::ZERO
+                } else {
+                    Vec3::Y * 5.0
+                };
+                let top = w.create_joint(&JointDesc {
+                    frame_a: moved(Vec3::Y),
+                    frame_b: moved(frame_b),
+                    ..JointDesc::new(hung[0], to, JointKind::Spherical)
+                });
+                w.create_joint(&JointDesc {
+                    frame_a: moved(Vec3::Y),
+                    ..JointDesc::new(hung[1], Some(hung[0]), JointKind::Spherical)
+                })
+                .unwrap();
+                run(&mut w, &jobs, 240);
+                assert!(hung.iter().all(|b| w.is_sleeping(*b).unwrap()), "{what}");
+                let before = w
+                    .snapshot_filtered(&PhysicsSnapshotFilter::moving())
+                    .unwrap();
+                // Its bytes tell it too, but for the older kinds that the backend's step writes.
+                let before = if in_house {
+                    PhysicsSnapshot::from_bytes(&before.to_bytes()).unwrap()
+                } else {
+                    before
+                };
+                if is_hook_gone {
+                    w.destroy_body(to.unwrap()).unwrap();
+                } else {
+                    w.destroy_joint(top.unwrap()).unwrap();
+                }
+                run(&mut w, &jobs, steps);
+                let mut present = PhysicsSnapshot::default();
+                w.restore_present(&before, &mut present).unwrap();
+                // What was restored is a snapshot as good as the first.
+                for _ in 0..2 {
+                    run(&mut w, &jobs, 60);
+                    for (b, y) in hung.iter().zip([4.0, 3.0]) {
+                        let fell = y - place(&w, *b).y;
+                        assert!((fell - 4.98).abs() < 0.15, "{what}: {fell}");
+                    }
+                    w.restore(&present).unwrap();
+                }
+            }
+        }
+    }
+}
+
 /// What is held as a step puts the two in another region first holds nothing either.
 #[test]
 fn a_body_held_as_it_goes_to_another_region_holds_nothing() {

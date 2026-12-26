@@ -22,7 +22,7 @@
 //! version 1 file reads with every body in region `(0, 0)`.
 //!
 //! Version 3 (PHYS-10e) is what a world on the in-house step writes: a byte after the counts says whether regions follow the
-//! kinds, and what the step keeps follows the joints.
+//! kinds, and which bodies slept on which joints and what the step keeps follow the joints.
 
 pub(crate) mod kept;
 
@@ -104,10 +104,30 @@ pub struct BodyState {
 pub(crate) struct BodyStates {
     pub bodies: Vec<BodyState>,
     pub joints: Vec<JointHandle>,
+    /// Each of the bodies that slept on a joint, whatever is at its other end, by the joint: one that is gone when they are
+    /// restored holds them no more, and they wake. Only version 3 is written with it.
+    pub hung: Vec<(JointHandle, BodyHandle)>,
     /// Taken from a world with a region grid: written as version 2.
     pub regioned: bool,
     /// What the in-house step keeps of them: written as version 3.
     pub kept: Option<kept::Kept>,
+}
+
+impl BodyStates {
+    /// Adds a joint between `ends`, once the bodies are in. One end may be no body of the world's.
+    pub fn push_joint(&mut self, joint: JointHandle, ends: [Option<BodyHandle>; 2]) {
+        let place = |h: BodyHandle| self.bodies.binary_search_by(|b| b.handle.cmp(&h)).ok();
+        let ends = ends.map(|h| h.and_then(place));
+        if ends.iter().all(Option::is_some) {
+            self.joints.push(joint);
+        }
+        let asleep = ends.into_iter().flatten().map(|i| &self.bodies[i]);
+        self.hung.extend(
+            asleep
+                .filter(|b| b.sleeping && b.kind == BodyKind::Dynamic)
+                .map(|b| (joint, b.handle)),
+        );
+    }
 }
 
 fn kind_code(kind: BodyKind) -> u8 {
@@ -206,6 +226,11 @@ pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut 
         out.extend_from_slice(&j.to_bits().to_le_bytes());
     }
     if let Some(kept) = &states.kept {
+        out.extend_from_slice(&(states.hung.len() as u32).to_le_bytes());
+        for (j, b) in &states.hung {
+            out.extend_from_slice(&j.to_bits().to_le_bytes());
+            out.extend_from_slice(&b.to_bits().to_le_bytes());
+        }
         kept::write(kept, out);
     }
 }
@@ -325,6 +350,7 @@ const BLANK: BodyState = BodyState {
 pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, PhysicsError> {
     out.bodies.clear();
     out.joints.clear();
+    out.hung.clear();
     out.regioned = false;
     let mut last = out.kept.take();
     let mut r = Reader { data, at: 0 };
@@ -451,6 +477,14 @@ pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, Phy
         return Err(corrupt("joint handles are not in strictly rising order"));
     }
     if version == SNAPSHOT_VERSION {
+        let hung = r.u32()? as usize;
+        if hung.saturating_mul(16) > r.rest() {
+            return Err(corrupt("the count of what hangs does not fit the data"));
+        }
+        for _ in 0..hung {
+            let joint = JointHandle::from_bits(r.u64()?);
+            out.hung.push((joint, BodyHandle::from_bits(r.u64()?)));
+        }
         kept::read(&mut r, out.kept.insert(last.take().unwrap_or_default()))?;
     }
     if r.rest() != 0 {

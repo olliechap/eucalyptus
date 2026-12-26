@@ -5892,7 +5892,7 @@ while its other is static or kinematic) and keep it from the backend while it la
 in another region, in whatever order the bodies are listed. When the second came last, the joint was on with a body that was not there. The solver took what is in a place that is none
 of its own for that body's: in the smallest world the other body left at 77 m/s, and with a static one beside it the solver stopped. Now every joint of a held body is off
 for that step (`turn_off_held_joints`), and is given back after it as the backend had it.
-A body that a full snapshot restored since has put back into the step is not taken for held (PHYS-66).
+A full snapshot has the holds in it (PHYS-66).
 
 Seen and left: when a joint's first body is held in the first step of both bodies' lives, the second stands still for that one step.
 
@@ -5924,13 +5924,20 @@ for that island. Look at `Stepper::works` as well, which keeps a working memory 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-64 | todo |
+| P5 | S | PHYS-64 | review |
 
 **Scope.** Found by PHYS-64's review. `PhysicsWorld::held`, the bodies that `hold_body` and `hold_first_step` keep out of the next step, is not in a full snapshot. One taken while a body is held
 and restored after the hold has ended leaves that body still for good, on both steps. Put the holds, and those that ended with the last step (`rested`), into full snapshots and take them
 from there on restore, with regions and without. Then `turn_off_held_joints` need not look whether a held body is off.
 
 **Tests.** `tests/joints.rs`: hold, snapshot, step, restore, 60 steps: the body moves as in the world that went on. On both steps, with regions and without.
+
+**Built.**
+- *Who is held.* `held` and `rested` are in the world's `State` now, beside the bodies that they turn off, so a full snapshot has both, for each region its own. A hold that is only asked for (`hold_first_step`) is not in it: its entity has no body yet.
+- *What slept on a joint.* A body-state snapshot names each joint that a sleeping body of it is on, whatever is at the other end: a static or the world too, which its list of joints leaves out. A restore wakes those whose joint is gone, on both steps, with regions and without.
+  `MPSN` version 3 has them in its bytes. Versions 1 and 2, which worlds on the backend's step write, stay as they are to the byte and do not: what comes from such bytes hangs as before. Netcode keeps its snapshots in memory.
+
+**Tests.** `tests/joints.rs`: `a_restore_goes_back_into_a_hold`, to the same hash as the world that went on; `what_slept_on_a_joint_that_is_gone_falls_after_a_restore`, two weights under the world, a static, a static that goes, and a kinematic body.
 
 **Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
 
