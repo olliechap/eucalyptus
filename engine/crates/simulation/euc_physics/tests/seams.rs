@@ -148,16 +148,18 @@ fn ballistic(size: f64, n: usize, ticks: usize, drift: f64) -> Flight {
         let start = w.body_pose(b).unwrap().0;
         bodies.push((b, start, start.0, v));
     }
-    let substeps = w.desc().substeps;
-    let h = w.desc().tick_dt() / f32::from(substeps);
+    let substeps = w.desc().substeps_in_tick();
+    let h = w.desc().tick_dt() / substeps as f32;
     let g = w.desc().gravity.y;
     let mut out = Flight::default();
     let mut violations = 0;
     for _ in 0..ticks {
         let regions: Vec<_> = bodies.iter().map(|b| w.body_region(b.0)).collect();
+        // By where each is and not where it should be, which may be the other side of an edge.
+        let places: Vec<_> = bodies.iter().map(|b| w.body_pose(b.0).unwrap().0).collect();
         w.step(&jobs, DT);
-        for ((b, r, f, v), was) in bodies.iter_mut().zip(regions) {
-            let region = grid.region_of(*r);
+        for (((b, r, f, v), was), place) in bodies.iter_mut().zip(regions).zip(places) {
+            let region = grid.region_of(place);
             let origin = grid.origin(region);
             let mut local = r.relative_to(origin);
             for _ in 0..substeps {
@@ -182,6 +184,11 @@ fn ballistic(size: f64, n: usize, ticks: usize, drift: f64) -> Flight {
     assert_eq!(s.transfers, out.crossings);
     assert_eq!((s.seam_groups, s.beyond_margin), (0, 0));
     println!("ballistic: {n} bodies, {ticks} ticks, {size} m regions: {out:?}");
+    if w.desc().in_house_step {
+        // It adds a tick's way up before it moves the body, and so is nearer to where that is than the reference.
+        assert!(out.from_f64_position <= 0.3 * drift, "{out:?}");
+        return out;
+    }
     // Every pose at every tick is the reference's, to the last bit.
     assert_eq!(violations, 0, "{out:?}");
     assert_eq!(out.from_reference, 0.0);

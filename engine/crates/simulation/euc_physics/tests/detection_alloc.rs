@@ -10,6 +10,49 @@ use euc_physics::*;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
+/// The allocations of 240 warm steps of the in-house step in which 40 bodies hit a wall at 90 m/s every eighth, so that each is swept
+/// and its pairs come and go (PHYS-70).
+fn swept(shape: &ShapeRef, wall: &ShapeRef) -> u64 {
+    let jobs = JobSystem::new(0);
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        rewind_ticks: 0,
+        in_house_detection: true,
+        in_house_step: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let place = |i: i32| WorldPos(DVec3::new(-5.0, (i % 8 - 4).into(), (i / 8 - 2).into()));
+    let stands = w.create_body(&BodyDesc::fixed(WorldPos::ORIGIN));
+    let wall = ColliderDesc::new(wall.clone());
+    w.attach_collider(stands.unwrap(), &wall).unwrap();
+    let bodies: Vec<_> = (0..40)
+        .map(|i| {
+            let b = w.create_body(&BodyDesc::dynamic(place(i))).unwrap();
+            w.attach_collider(b, &ColliderDesc::new(shape.clone()))
+                .unwrap();
+            b
+        })
+        .collect();
+    let run = |w: &mut PhysicsWorld| {
+        for tick in 0..240 {
+            if tick % 8 == 0 {
+                for (i, b) in (0..).zip(&bodies) {
+                    let turn =
+                        Quat::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), (i * 7 + tick) as f32);
+                    w.teleport_body(*b, place(i), turn).unwrap();
+                    w.set_velocity(*b, Vec3::X * 90.0, Vec3::ZERO).unwrap();
+                }
+            }
+            w.step(&jobs, 1.0 / 60.0);
+        }
+    };
+    run(&mut w);
+    let before = GLOBAL.report().allocations;
+    run(&mut w);
+    GLOBAL.report().allocations - before
+}
+
 /// The allocations of 60 warm steps on a floor of so many meshes, with detection in-house, or the whole step.
 fn allocations([detection, step]: [bool; 2], floors: usize) -> u64 {
     let jobs = JobSystem::new(0);
@@ -92,6 +135,35 @@ fn main() {
         let kinds = [[false; 2], [true, false], [true; 2]];
         let [backend, detection, step] = kinds.map(|kind| allocations(kind, floors));
         println!("detection_alloc: on {floors} floors 60 warm steps allocate {detection} times with in-house detection, {step} all in-house and {backend} with the backend");
-        assert!(detection <= backend && step <= backend);
+        assert!(detection <= backend && step == 0);
+    }
+    let corners = (0..8).map(|i| {
+        let s = |bit: u32| if i & bit == 0 { -0.2 } else { 0.2 };
+        Vec3::new(s(1), s(2), s(4))
+    });
+    let shapes = [
+        ShapeRef::sphere(0.2),
+        ShapeRef::cuboid(Vec3::new(0.2, 0.2, 0.2)),
+        ShapeRef::ConvexHull {
+            points: corners.collect(),
+        },
+        ShapeRef::Cylinder {
+            half_height: 0.2,
+            radius: 0.2,
+        },
+    ];
+    let sheet = ShapeRef::TriMesh {
+        vertices: [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)]
+            .map(|(y, z)| Vec3::new(0.0, y, z))
+            .to_vec(),
+        indices: vec![[0, 1, 2], [0, 2, 3]],
+    };
+    for wall in [ShapeRef::cuboid(Vec3::new(0.05, 20.0, 20.0)), sheet] {
+        for shape in &shapes {
+            let count = swept(shape, &wall);
+            println!("detection_alloc: 240 warm steps of 40 swept bodies allocate {count} times");
+            // The backend's tree lists the pairs that come in a list of its own.
+            assert!(count <= 480);
+        }
     }
 }

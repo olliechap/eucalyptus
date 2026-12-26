@@ -47,7 +47,7 @@ mod surface;
 mod tree;
 mod vec;
 
-pub(crate) use beside::{weigh, Memory as Weighing, Placed, Push, Seen, Weighed};
+pub(crate) use beside::{is_free, weigh, Memory as Weighing, Placed, Push, Seen, Weighed};
 pub(crate) use compound::{Compound, Piece};
 pub(crate) use hull::Hull;
 pub(crate) use manifold::FeatureId;

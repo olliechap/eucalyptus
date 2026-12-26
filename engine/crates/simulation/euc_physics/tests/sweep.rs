@@ -228,6 +228,64 @@ fn nothing_passes_through_a_thin_sheet() {
     assert!(through.len() <= 2, "{through:?}");
 }
 
+/// A thin rod that lands with one end stops there, and its other end swings at the wall from hardly any way off. It is not to come out
+/// behind, but for a few.
+#[test]
+fn the_ends_of_rods_stay_before_a_thin_wall() {
+    let jobs = JobSystem::new(0);
+    let round = ShapeRef::Cylinder {
+        half_height: 1.0,
+        radius: 0.03,
+    };
+    let square = ShapeRef::cuboid(vec3(0.03, 1.0, 0.03));
+    let half = 0.01;
+    for (name, shape) in [("round", round), ("square", square)] {
+        let mut out = 0;
+        for speed in [3.0, 10.0, 40.0, 90.0, 250.0] {
+            for spin in [0.0, 20.0, 60.0, 100.0] {
+                let mut w = world();
+                let wall = ColliderDesc::new(ShapeRef::cuboid(vec3(half, 60.0, 60.0)));
+                add(&mut w, &BodyDesc::fixed(WorldPos::ORIGIN), &wall);
+                let mut rng = Rng::stream(3, StreamId(1));
+                let bodies: Vec<_> = (0..100)
+                    .map(|i| {
+                        let place = vec3(
+                            between(&mut rng, -2.9, -2.1),
+                            (i % 10 - 5) as f32 * 5.0,
+                            (i / 10 - 5) as f32 * 5.0,
+                        );
+                        let aside = between(&mut rng, -0.2, 0.2);
+                        let body = BodyDesc {
+                            rotation: Quat::from_axis_angle(
+                                direction(&mut rng),
+                                between(&mut rng, -3.0, 3.0),
+                            ),
+                            linear_velocity: vec3(1.0, aside, 0.0) * speed,
+                            angular_velocity: direction(&mut rng) * spin,
+                            ..BodyDesc::dynamic(at(place))
+                        };
+                        add(&mut w, &body, &ColliderDesc::new(shape.clone()))
+                    })
+                    .collect();
+                let mut was = [f32::MIN; 100];
+                for _ in 0..60 {
+                    w.step(&jobs, DT);
+                    for (b, was) in bodies.iter().zip(&mut was) {
+                        let (_, turn) = w.body_pose(*b).unwrap();
+                        let end = place(&w, *b).x + turn.rotate(Vec3::Y).x.abs();
+                        out += usize::from(end > half && *was <= half);
+                        *was = end;
+                    }
+                }
+                let is_before = |b: &BodyHandle| place(&w, *b).x < 0.0;
+                assert!(bodies.iter().all(is_before), "{name}, {speed}, {spin}");
+            }
+        }
+        println!("{name}: an end comes out {out} times");
+        assert!(out <= 200, "{name}: {out}");
+    }
+}
+
 /// Flat ground of pieces 2 m long. What slides on it goes as far as its speed says: no edge between two of them puts it
 /// back, which its speed would not tell.
 #[test]
@@ -496,6 +554,43 @@ fn a_sensor_passed_within_a_tick_is_told_of() {
     }
 }
 
+/// What spins by within a centimetre of a sensor is not told of.
+#[test]
+fn a_sensor_that_is_only_neared_is_not_told_of() {
+    let jobs = JobSystem::new(0);
+    let mut ecs = World::new(WorldDesc::default());
+    for i in 0..40u8 {
+        let mut w = world();
+        let gate = BodyDesc {
+            entity: Some(ecs.spawn()),
+            ..BodyDesc::fixed(WorldPos::ORIGIN)
+        };
+        let sensor = ColliderDesc {
+            sensor: true,
+            ..ColliderDesc::new(ShapeRef::cuboid(vec3(0.1, 0.01, 0.1)))
+        };
+        add(&mut w, &gate, &sensor);
+        // A rod that lies level and turns about the upright, 2 to 10 mm above. Within 1 mm it touches.
+        let gap = 0.002 + 0.002 * f32::from(i % 5);
+        let rod = BodyDesc {
+            entity: Some(ecs.spawn()),
+            rotation: Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2),
+            linear_velocity: Vec3::X * 90.0,
+            angular_velocity: Vec3::Y * 60.0,
+            ..BodyDesc::dynamic(at(vec3(-4.0 - 0.04 * f32::from(i), 0.04 + gap, 0.0)))
+        };
+        let shape = ShapeRef::Cylinder {
+            half_height: 1.0,
+            radius: 0.03,
+        };
+        add(&mut w, &rod, &ColliderDesc::new(shape));
+        for _ in 0..8 {
+            w.step(&jobs, DT);
+            assert!(w.events().is_empty(), "start {i}: {:?}", w.events());
+        }
+    }
+}
+
 /// The same with threads and without, and from a snapshot.
 #[test]
 fn sweeps_are_the_same_every_time() {
@@ -567,6 +662,62 @@ fn nothing_passes_through_a_sheet_on_a_region_edge() {
         for (i, b) in bodies.iter().enumerate() {
             let x = place(&w, *b).x;
             assert!((x < 0.0) == (i % 2 == 0), "{i}: {x}");
+        }
+    }
+}
+
+/// Below a height field is the inside of the ground, which a body leaves upwards at any speed, no faster than it came. Down it does
+/// not go again.
+#[test]
+fn a_body_leaves_the_ground_of_a_height_field_upwards() {
+    let jobs = JobSystem::new(0);
+    for (name, parts) in forms() {
+        for speed in [2.0, 10.0, 60.0, 250.0] {
+            let mut rng = Rng::stream(7, StreamId(speed as u64));
+            let mut w = world();
+            sheet(&mut w, Sheet::Field);
+            let bodies: Vec<_> = (0..LANES)
+                .map(|i| {
+                    let body = BodyDesc {
+                        linear_velocity: Vec3::Y * speed,
+                        rotation: Quat::from_axis_angle(direction(&mut rng), 1.0),
+                        ..BodyDesc::dynamic(at(lane(i) - Vec3::Y * between(&mut rng, 1.0, 2.0)))
+                    };
+                    let b = w.create_body(&body).unwrap();
+                    for (shape, offset) in &parts {
+                        let part = ColliderDesc {
+                            local: Transform {
+                                translation: *offset,
+                                ..Transform::IDENTITY
+                            },
+                            ..ColliderDesc::new(shape.clone())
+                        };
+                        w.attach_collider(b, &part).unwrap();
+                    }
+                    b
+                })
+                .collect();
+            let mut most = 0.0f32;
+            for tick in 0..260 {
+                if tick == 120 {
+                    for b in &bodies {
+                        assert!(place(&w, *b).y > 0.0, "{name} {speed}");
+                        w.set_velocity(*b, Vec3::Y * -speed, Vec3::ZERO).unwrap();
+                    }
+                }
+                w.step(&jobs, DT);
+                if tick < 120 {
+                    most = bodies
+                        .iter()
+                        .map(|b| w.body_velocity(*b).unwrap().0.length())
+                        .fold(most, f32::max);
+                }
+            }
+            assert!(most < 1.001 * speed, "{name} {speed}: {most}");
+            assert!(
+                bodies.iter().all(|b| place(&w, *b).y > 0.0),
+                "{name} {speed}"
+            );
         }
     }
 }

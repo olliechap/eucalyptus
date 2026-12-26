@@ -24,15 +24,20 @@ pub(crate) const WAYS: usize = 6;
 /// How often the stops of one joint are gone over in a pass. They push along ways that are not square to each other.
 const ROUNDS: usize = 5;
 
-/// A damped spring about one axis.
+/// A damped spring along or about one axis, or without stiffness a motor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Motor {
-    /// Where it rests: twice the arc sine of the axis' part of the turn between the frames, the short way round.
+    /// Where it rests: how far along, or twice the arc sine of the axis' part of the turn between the frames, the short
+    /// way round.
     pub target: f32,
-    /// In newton metres per radian.
+    /// How fast its damper wants the second body to go.
+    pub speed: f32,
+    /// In newtons per metre or newton metres per radian.
     pub stiffness: f32,
-    /// In newton metres per radian per second.
+    /// The same per metre or radian per second.
     pub damping: f32,
+    /// The most it pushes, in newtons or newton metres.
+    pub most: f32,
 }
 
 /// What a joint pushed in each of its ways, in newton seconds a substep.
@@ -41,7 +46,7 @@ pub(crate) struct Held {
     pub locks: [f32; WAYS],
     /// Forward at the low end and back at the high one.
     pub stops: [f32; WAYS],
-    pub motors: [f32; 3],
+    pub motors: [f32; WAYS],
     /// The friction of the stops on the second body, about the region's axes.
     pub drag: Vec3,
     /// The same of what it carries, which brakes every turn the joint leaves free.
@@ -75,11 +80,59 @@ pub(crate) struct Joint {
     pub stops: [Option<[f32; 2]>; WAYS],
     /// How far apart the two places may be, whichever way.
     pub rope: Option<f32>,
-    pub motors: [Option<Motor>; 3],
+    /// The springs past the stops: how often a second what hangs on them swings, and how damped. None where the stop is hard.
+    pub springs: [Option<[f32; 2]>; WAYS],
+    pub motors: [Option<Motor>; WAYS],
     /// Last tick's in and this one's out.
     pub held: Held,
     /// All that it pushed and turned the second body this tick, in newton seconds and newton metre seconds. Out only.
     pub total: [Vec3; 2],
+}
+
+impl Joint {
+    /// How easily the two bodies go apart in each way, from how easily each of them moves and turns. Where they are held at a
+    /// point, what lies out on an arm is moved as they turn, and counts: as it does with the two frames in line, so that it
+    /// does not change as they swing.
+    pub fn lightness(&self, of: [[f32; 2]; 2]) -> [f32; WAYS] {
+        let [[move_a, turn_a], [move_b, turn_b]] = of;
+        let [moves, turns] = [move_a + move_b, turn_a + turn_b];
+        let mut light = [moves, moves, moves, turns, turns, turns];
+        let is_held = self.locked[..3] == [true; 3];
+        if !is_held || self.springs[3..].iter().all(Option::is_none) {
+            return light;
+        }
+        let [a, b] = [0, 1].map(|i| turned(self.frames[i].inverse(), self.arms[i]));
+        // What a unit push in each way does in every other, of which those that are shut are then taken out.
+        let slips = a * turn_a + b * turn_b;
+        let gives = moves + a.dot(a) * turn_a + b.dot(b) * turn_b;
+        let mut does = [[0.0f32; WAYS]; WAYS];
+        for i in 0..3 {
+            let (along, across) = (axis(i), slips.cross(axis(i)));
+            for j in 0..3 {
+                let on = axis(j);
+                does[i][j] = gives * along.dot(on)
+                    - a.dot(along) * a.dot(on) * turn_a
+                    - b.dot(along) * b.dot(on) * turn_b;
+                does[3 + j][i] = across.dot(on);
+                does[i][3 + j] = across.dot(on);
+            }
+            does[3 + i][3 + i] = turns;
+        }
+        for shut in (0..WAYS).filter(|way| self.locked[*way]) {
+            let row = does[shut];
+            let by = inverse(row[shut]);
+            for other in &mut does {
+                let less = other[shut] * by;
+                for (x, of) in other.iter_mut().zip(row) {
+                    *x -= less * of;
+                }
+            }
+        }
+        for way in 3..WAYS {
+            light[way] = does[way][way].max(0.0);
+        }
+        light
+    }
 }
 
 /// A way that is shut, or that a spring turns.
@@ -94,8 +147,49 @@ pub(super) struct Lock {
     pub slack: f32,
     /// How fast a spring wants them to go for each unit that it is off.
     pull: f32,
+    /// How fast its damper has them go when nothing else does, and for each unit of what it wants.
+    speed: f32,
+    heed: f32,
+    /// The most a spring pushes in a substep.
+    most: f32,
     pub is_spring: bool,
+    /// Whether it is a spring that pushes all it can.
+    pub is_spent: bool,
     pub impulse: f32,
+}
+
+/// The slack of a spring that is spent, for each unit of its own ease: it pushes no more and no less.
+const SPENT: f32 = 1e6;
+
+impl Lock {
+    /// How it gives way in the solve.
+    pub fn gives(&self) -> f32 {
+        match self.is_spent {
+            true => self.push.ease() * SPENT,
+            false => self.slack,
+        }
+    }
+}
+
+/// The spring past an end: how fast it wants the bodies back for each unit that they are past it, and how fast it lets them go on
+/// for each unit that it pushes. As stiff as the bodies' masses alone ask for, and so the same however they lie: one that grew
+/// stiffer as they turn would throw back more than came.
+#[derive(Clone, Copy)]
+struct Bend {
+    rate: f32,
+    slack: f32,
+}
+
+impl Bend {
+    /// `light` is how easily the two bodies are moved apart.
+    fn new(swing: f32, damping: f32, light: f32, h: f32) -> Bend {
+        let omega = std::f32::consts::TAU * swing;
+        let a = 2.0 * damping + h * omega;
+        Bend {
+            rate: omega / a,
+            slack: light * inverse(h * omega * a),
+        }
+    }
 }
 
 /// A way that is free between two ends.
@@ -108,8 +202,22 @@ pub(super) struct Stop {
     pub with: [f32; WAYS],
     /// How far each end is, negative beyond it.
     gaps: [f32; 2],
+    /// The same as the substep began.
+    began: [f32; 2],
+    /// Its spring, past the end and on the way there. None where it is hard.
+    spring: Option<[Bend; 2]>,
     /// Forward at the low end and back at the high one.
     impulse: f32,
+}
+
+impl Stop {
+    /// How far each end is, for what pushes there. A spring goes by where the substep began.
+    fn ends(&self) -> [f32; 2] {
+        match self.spring {
+            Some(_) => self.began,
+            None => self.gaps,
+        }
+    }
 }
 
 /// A joint while a tick is solved.
@@ -131,9 +239,16 @@ pub(super) struct Row {
     /// What the load on the joint has pushed against turning, and how much it does for each radian per second.
     brake: Vec3,
     brake_rate: f32,
+    /// The two directions that it acts about: those square to the load.
+    brake_axes: [Vec3; 2],
     /// Each body's inverse inertia.
     turns: [Sym; 2],
+    /// Whether any of its springs has a most that it pushes.
+    pub is_limited: bool,
 }
+
+/// A most that a spring pushes in a substep that is none.
+const BOUNDLESS: f32 = 1e30;
 
 /// `angle` less the whole turns that bring it nearest to 0.
 fn wrapped(angle: f32) -> f32 {
@@ -177,6 +292,15 @@ fn angle(v: Vec3, w: f32, i: usize) -> (f32, Vec3) {
     (2.0 * det::atan2(p, w), by * inverse(w * w + p * p))
 }
 
+/// How far the second frame's axis `i`, which points along `to` in the first, leans about axis `j`, and the turning that changes
+/// that. The same whichever way the frame has turned about its axis `i`.
+fn tilt(to: Vec3, i: usize, j: usize) -> (f32, Vec3) {
+    let (straight, aside) = (axis(i), axis(j).cross(axis(i)));
+    let (a, b) = (aside.dot(to), 1.0 + straight.dot(to));
+    let by = to.cross(aside) * b - to.cross(straight) * a;
+    (2.0 * det::atan2(a, b), by * (2.0 * inverse(a * a + b * b)))
+}
+
 impl Row {
     pub fn new(
         i: usize,
@@ -185,6 +309,7 @@ impl Row {
         motions: &[Motion],
         h: f32,
         brake: f32,
+        light: [f32; WAYS],
     ) -> Row {
         let index = joint.bodies.map(|b| b as usize);
         let centres = index.map(|b| bodies[b].centre);
@@ -201,31 +326,36 @@ impl Row {
             drag_mass: 0.0,
             brake: joint.held.brake,
             brake_rate: 0.0,
+            brake_axes: [Vec3::ZERO; 2],
             turns: [Sym::default(); 2],
+            is_limited: false,
         };
         // The turning ones first: what is left of a push at the end of an arm once those have had theirs is all of its
         // own, and none of it is lost to rounding.
         for way in [3, 4, 5, 0, 1, 2] {
-            let spring = match way {
-                3.. if !joint.locked[way] => joint.motors[way - 3],
-                _ => None,
-            };
+            let spring = joint.motors[way].filter(|_| !joint.locked[way]);
             if !joint.locked[way] && spring.is_none() {
                 continue;
             }
             // What a spring pushes for a substep, from where and as fast as the bodies are at its end.
             let slack = spring.map_or(0.0, |s| inverse(h * (h * s.stiffness + s.damping)));
+            let most = spring.map_or(f32::INFINITY, |s| s.most * h);
+            let impulse = match spring {
+                Some(_) => joint.held.motors[way].clamp(-most, most),
+                None => joint.held.locks[way],
+            };
             row.locks[row.lock_count] = Lock {
                 way,
                 slack,
                 pull: spring.map_or(0.0, |s| h * s.stiffness * slack),
+                heed: spring.map_or(0.0, |s| h * s.damping * slack),
+                most,
                 is_spring: spring.is_some(),
-                impulse: match spring {
-                    Some(_) => joint.held.motors[way - 3],
-                    None => joint.held.locks[way],
-                },
+                is_spent: impulse.abs() >= most,
+                impulse,
                 ..Lock::default()
             };
+            row.is_limited |= most < BOUNDLESS;
             row.lock_count += 1;
         }
         let is_stop = |way: &usize| match way {
@@ -235,14 +365,29 @@ impl Row {
         for way in (0..WAYS).filter(is_stop) {
             row.stops[row.stop_count] = Stop {
                 way,
+                spring: joint.springs[way].map(|[swing, damping]| {
+                    // On the way there it is not damped yet, and pushes only for how far it will be past it.
+                    [damping, 0.0].map(|d| Bend::new(swing, d, light[way], h))
+                }),
                 impulse: joint.held.stops[way],
                 ..Stop::default()
             };
             row.stop_count += 1;
         }
-        if joint.locked[3..] != [true; 3] {
+        // A joint that is driven round has what its drive says and no more.
+        let is_driven = joint.motors[3..].iter().any(Option::is_some);
+        if joint.locked[3..] != [true; 3] && !is_driven {
             let [x, y, z, ..] = joint.held.locks;
             let push = turned(joint.frames[0], Vec3::new(x, y, z));
+            // Turning about the line that it hangs along moves no load.
+            let line = push.normalize_or_zero();
+            let aside = match line.x.abs() < 0.6 {
+                true => Vec3::X,
+                false => Vec3::Y,
+            };
+            let u = line.cross(aside).normalize_or_zero();
+            let v = line.cross(u);
+            row.brake_axes = [u, v];
             // How hard it pulls each body that can move straight, for each radian that one hangs askew.
             for (side, forward) in [(0, -1.0), (1, 1.0)] {
                 if !bodies[index[side]].is_fixed() {
@@ -297,12 +442,37 @@ impl Row {
                 false => lean,
             }
         });
+        // Where one way alone turns freely the others are by where its axis points, or half a turn about it would be a wall.
+        let is_free = |i: &usize| !locked[*i] && joint.stops[*i + 3].is_none();
+        let swivel = (0..3).find(|i| is_free(i) && (0..3).filter(is_free).count() == 1);
+        let points = swivel.map(|i| (i, (frames[0].inverse() * frames[1]).rotate(axis(i))));
+        let angle_about = |i: usize| match points {
+            Some((free, to)) if free != i => tilt(to, free, i),
+            _ => angle(v, w, i),
+        };
+        let [x, y, z] = [3, 4, 5].map(|way: usize| joint.motors[way].map_or(0.0, |m| m.speed));
+        let whirl = Vec3::new(x, y, z);
         for lock in &mut self.locks[..self.lock_count] {
             let i = lock.way % 3;
-            if let (true, Some(spring)) = (lock.is_spring, joint.motors[i]) {
+            if let (true, Some(spring)) = (lock.is_spring, joint.motors[lock.way]) {
+                lock.speed = lock.heed * spring.speed;
+                if lock.way < 3 {
+                    let along = out(axis(i));
+                    lock.push = Push::new(moving, arms, along);
+                    lock.off = apart.dot(along) - spring.target;
+                    continue;
+                }
+                // One that only brakes and turns has no angle to answer for, and a hinge has the same axis all the way round.
+                if hinge.is_some() || spring.stiffness == 0.0 {
+                    lock.push = about(axis(i));
+                    lock.off = wrapped(angle(v, w, i).0 - spring.target);
+                    continue;
+                }
                 let p = part(v, i).clamp(-1.0, 1.0);
                 let across = (1.0 - p * p).max(1e-6).sqrt();
-                lock.push = about(change(v, w, i) * (1.0 / across));
+                let by = change(v, w, i) * (1.0 / across);
+                lock.push = about(by);
+                lock.speed = lock.heed * by.dot(whirl);
                 lock.off = wrapped(2.0 * det::asin(p) - spring.target);
                 continue;
             }
@@ -313,7 +483,7 @@ impl Row {
                 }
                 (false, Some(lean)) => (about(axis(i)), lean.dot(out(axis(i)))),
                 (false, None) => {
-                    let (angle, by) = angle(v, w, i);
+                    let (angle, by) = angle_about(i);
                     (about(by), angle)
                 }
             };
@@ -335,7 +505,7 @@ impl Row {
                     (Push::new(moving, arms, along), gaps)
                 }
                 (false, _) => {
-                    let (angle, by) = angle(v, w, i);
+                    let (angle, by) = angle_about(i);
                     let gaps = limits.map_or([f32::INFINITY; 2], |[lo, hi]| {
                         // From the middle, or a joint past half a turn would be pushed on round.
                         let [middle, half] = [(lo + hi) * 0.5, (hi - lo) * 0.5];
@@ -380,8 +550,14 @@ impl Row {
         (self.drag, self.brake) = (Vec3::ZERO, Vec3::ZERO);
     }
 
-    pub fn warm_start(&self, speeds: &mut [Wrench]) {
+    pub fn warm_start(&mut self, speeds: &mut [Wrench]) {
         let mut two = self.bodies.map(|b| speeds[b]);
+        // What it does for the turning there is now is all that it may begin with. A brake that lags behind a turning drives it.
+        let turning = (two[1][1] - two[0][1]).vec();
+        self.brake = self.brake_axes.iter().fold(Vec3::ZERO, |all, axis| {
+            let most = -turning.dot(*axis) * self.brake_rate;
+            all + *axis * self.brake.dot(*axis).clamp(most.min(0.0), most.max(0.0))
+        });
         for (push, impulse) in self.pushes() {
             push.give(&mut two, impulse);
         }
@@ -398,13 +574,47 @@ impl Row {
     /// Notes where the springs are as a substep begins.
     pub fn begin(&mut self) {
         self.locks_mut().iter_mut().for_each(|l| l.began = l.off);
+        self.stops_mut().iter_mut().for_each(|s| s.began = s.gaps);
+    }
+
+    /// Keeps the springs to the most that they push. Returns whether one is spent now that was not, or the other way round.
+    pub fn spend(&mut self, speeds: &mut [Wrench], or_back: bool) -> bool {
+        let mut two = self.bodies.map(|b| speeds[b]);
+        let mut is_other = false;
+        for lock in &mut self.locks[..self.lock_count] {
+            if !lock.is_spring || lock.most >= BOUNDLESS {
+                continue;
+            }
+            if lock.is_spent && !or_back {
+                continue;
+            }
+            // What it would push as the bodies go now.
+            let would = match lock.is_spent {
+                true => {
+                    let off = lock.push.speed(&two) - lock.speed + lock.pull * lock.began;
+                    -off * inverse(lock.slack)
+                }
+                false => lock.impulse,
+            };
+            let is_spent =
+                would.abs() > lock.most && (!lock.is_spent || would * lock.impulse > 0.0);
+            is_other |= is_spent != lock.is_spent;
+            lock.is_spent = is_spent;
+            if is_spent {
+                let now = lock.most.copysign(would);
+                lock.push.give(&mut two, now - lock.impulse);
+                lock.impulse = now;
+            }
+        }
+        self.put(speeds, two);
+        is_other
     }
 
     /// Whether no stop pushes, or would by how the bodies go now. A substep is `h` seconds.
     pub fn is_idle(&self, speeds: &[Wrench], h: f32) -> bool {
         let two = self.bodies.map(|b| speeds[b]);
         self.stops().iter().all(|stop| {
-            let ([low, high], went) = (stop.gaps, stop.push.speed(&two) * h);
+            let ([low, high], went) = (stop.ends(), stop.push.speed(&two) * h);
             stop.impulse == 0.0 && low > 0.0 && high > 0.0 && -went <= low && went <= high
         })
     }
@@ -422,20 +632,33 @@ impl Row {
         let count = stops.len();
         let rounds = if count > 1 { ROUNDS } else { 1 };
         for i in (0..rounds).flat_map(|_| 0..count) {
-            let mass = inverse(stops[i].with[i]);
+            let own = stops[i].with[i];
+            let mass = inverse(own);
             let was = stops[i].impulse;
             // How much it would push for each of its ends alone.
             let to = |gap: f32, forward: f32| {
-                let (want, share, give) = match gap > 0.0 {
-                    true => (gap / h, 1.0, 0.0),
-                    false => {
+                let sprung = |by: &Bend| {
+                    let mass = inverse(own + by.slack);
+                    (by.rate * gap, own * mass, by.slack * mass)
+                };
+                let (want, share, give) = match (&stops[i].spring, gap > 0.0) {
+                    (Some([past, _]), false) => sprung(past),
+                    (Some([_, coming]), true) => {
+                        if (speed[i] - own * was) * forward * h > -gap {
+                            // It has no say.
+                            return -f32::INFINITY * forward;
+                        }
+                        sprung(coming)
+                    }
+                    (None, true) => (gap / h, 1.0, 0.0),
+                    (None, false) => {
                         let want = (soft.rate * gap).max(-grip.push_speed);
                         (want, soft.mass, soft.give)
                     }
                 };
                 was - mass * share * (speed[i] + want * forward) - give * was
             };
-            let [low, high] = stops[i].gaps;
+            let [low, high] = stops[i].ends();
             let mut now = 0.0;
             if high < f32::INFINITY {
                 now = to(high, -1.0).min(now);
@@ -467,10 +690,14 @@ impl Row {
 
     fn rub_two(&mut self, two: &mut [Wrench; 2], friction: f32) {
         if self.brake_rate > 0.0 {
-            let ease: f32 = self.turns.iter().map(Sym::trace).sum();
+            // Solved together and not step by step: a push that comes a little more each time lags behind the turning that it
+            // is to stop, and drives it.
             let was = self.brake;
+            let ease: f32 = self.turns.iter().map(Sym::trace).sum();
             let turning = (two[1][1] - two[0][1]).vec();
-            self.brake = (was * ease - turning) * inverse(ease + inverse(self.brake_rate));
+            let now = (was * ease - turning) * inverse(ease + inverse(self.brake_rate));
+            let [u, v] = self.brake_axes;
+            self.brake = u * now.dot(u) + v * now.dot(v);
             self.twist(two, self.brake - was);
         }
         if self.drag_mass == 0.0 {
@@ -500,7 +727,8 @@ impl Row {
         let two = self.bodies.map(|b| speeds[b]);
         for (lock, more) in self.locks().iter().zip(more) {
             let off = match lock.is_spring {
-                true => lock.pull * lock.began + lock.slack * lock.impulse,
+                true if lock.is_spent => -lock.push.speed(&two),
+                true => lock.pull * lock.began + lock.slack * lock.impulse - lock.speed,
                 false => {
                     let mend = (grip.rate * lock.off).clamp(-grip.push_speed, grip.push_speed);
                     mend + lock.slack * lock.impulse
@@ -541,7 +769,7 @@ impl Row {
         joint.held.brake = self.brake;
         for lock in self.locks() {
             match lock.is_spring {
-                true => joint.held.motors[lock.way - 3] = lock.impulse,
+                true => joint.held.motors[lock.way] = lock.impulse,
                 false => joint.held.locks[lock.way] = lock.impulse,
             }
         }

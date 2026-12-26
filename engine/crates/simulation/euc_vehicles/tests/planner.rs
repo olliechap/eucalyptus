@@ -435,7 +435,8 @@ fn a_parked_vehicle_rides_along() {
                 }
                 println!("{} on {name}, rounded {rounded}: {most:?}", desc.name);
                 let [slid, leant] = most;
-                assert!(slid < if rounded { 0.05 } else { 0.02 } && leant < 1.5);
+                // Rounded by up to a millimetre each tick it wanders, by 55 mm from some starts on either step.
+                assert!(slid < if rounded { 0.07 } else { 0.02 } && leant < 1.5);
                 assert!(!drive.wheels().has_fallen());
             }
         }

@@ -126,8 +126,11 @@ pub(super) fn load(
         sum[0] += push;
         sum[1] += way.turns[1] * way.impulse - arms[1].cross(push);
     };
-    // Drives are apart from the rest, and none is taken out of another: each has a greatest torque. Only angles have them.
+    // Drives are apart from the rest, and none is taken out of another: each has a greatest push.
     let driven = data.motor_axes.bits() & !locked;
+    for i in (0..3).filter(|i| has(driven, *i)) {
+        add(&push(axes[i], data.motors[i].impulse, false));
+    }
     for i in (3..6).filter(|i| has(driven, *i)) {
         add(&twist(axes[i - 3], data.motors[i].impulse, false));
     }
@@ -186,9 +189,9 @@ mod tests {
     use euc_kernel::JobSystem;
     use euc_math::{DVec3, Rng, StreamId, Transform, WorldPos};
 
-    use super::super::drives::JointDrive;
     use super::super::*;
     use super::load;
+    use crate::types::{AxisDrive, AxisMotion, D6Desc};
 
     /// Over a short tick of one substep a joint's load is what its second body's momentum changed by, for every kind of joint,
     /// at rest and awhirl, at its limits, driven, and between two that move.
@@ -201,9 +204,9 @@ mod tests {
             let mut one = || (rng.f32() * 2.0 - 1.0) * most;
             Vec3::new(one(), one(), one())
         };
-        let mut felt = [0; 7];
-        for round in 0..210 {
-            let which = round % 7;
+        let mut felt = [0; 8];
+        for round in 0..240 {
+            let which = round % 8;
             let axis = any(1.0).normalize_or_zero();
             let swing = [-0.2, 0.3];
             let kind = match which {
@@ -223,7 +226,30 @@ mod tests {
                     swing_y: swing,
                     swing_z: swing,
                 },
-                _ => JointKind::Distance { max: 0.1 },
+                6 => JointKind::Distance { max: 0.1 },
+                _ => {
+                    let limited = AxisMotion::Limited {
+                        lo: -0.02,
+                        hi: 0.03,
+                        stiffness_hz: 0.0,
+                        damping: 0.0,
+                    };
+                    let spring = AxisDrive {
+                        stiffness: 300.0,
+                        damping: 20.0,
+                        max_force: Some(15.0),
+                    };
+                    JointKind::D6(Box::new(D6Desc {
+                        linear: [limited, AxisMotion::Locked, AxisMotion::Free],
+                        angular: [AxisMotion::Free, AxisMotion::Locked, AxisMotion::Locked],
+                        drive: Some(JointDrive {
+                            linear: [spring; 3],
+                            angular: [spring; 3],
+                            angular_velocity: Vec3::X * 3.0,
+                            ..JointDrive::default()
+                        }),
+                    }))
+                }
             };
             let mut w = PhysicsWorld::new(PhysicsWorldDesc {
                 deterministic: false,
@@ -276,12 +302,16 @@ mod tests {
                 })
                 .unwrap();
             if which == 4 {
-                let drive = JointDrive {
-                    target: Quat::IDENTITY,
+                let spring = AxisDrive {
                     stiffness: 40.0,
                     damping: 2.0,
+                    max_force: None,
                 };
-                w.set_joint_drive(joint, Some(drive)).unwrap();
+                let drive = JointDrive {
+                    angular: [spring; 3],
+                    ..JointDrive::default()
+                };
+                w.set_joint_drive(joint, Some(&drive)).unwrap();
             }
             for tick in 0..160 {
                 let before = w.body_velocity(second).unwrap();

@@ -384,6 +384,31 @@ client.on_settings_applied(move |get| feed.publish_from(get));
 The client then publishes at start and after every settings change, and the next frame draws the
 new shake (GAME-52). A game that applies settings itself calls `ShakeSettingsFeed::publish_resolved`.
 
+## Joints with six ways
+
+`JointKind::D6` is for what no other kind is: a strut with a spring, a crane, a motor, a seat on rubber. Each way along and
+about the axes of `frame_a` is `Locked`, `Limited` or `Free`, and `drive` holds springs and motors in those that are not
+locked:
+
+```rust
+let up = AxisDrive { stiffness: 20_000.0, damping: 2_000.0, max_force: Some(5_000.0) };
+let kind = JointKind::D6(Box::new(D6Desc {
+    linear: [AxisMotion::Locked, AxisMotion::Free, AxisMotion::Locked],
+    angular: [AxisMotion::Locked; 3],
+    drive: Some(JointDrive { linear: [AxisDrive::default(), up, AxisDrive::default()], ..JointDrive::default() }),
+}));
+```
+
+- Move it with `PhysicsWorld::set_joint_drive`, or by the drive in the entity's `Joint`: a new `position` or `rotation` for a
+  spring, a new velocity for a motor. Give the drive again for each tick that is simulated again after a rewind.
+- Always give a motor a `max_force`. One without pushes as hard as it takes, through anything.
+- A motor does not keep its bodies awake. A slow one, or one that starts slowly, stops for good when they fall asleep, so give
+  them `can_sleep: false`.
+- For a wheel that steers and spins, join a hub to the car and the wheel to the hub. One joint cannot tell the two turns apart
+  past half a turn. For the same reason leave no way of turning free beside one that is limited and one that is locked: today's
+  step jams it.
+- `stiffness_hz` and `damping` of a limit do nothing yet: today's step holds every limit hard.
+
 ## Joints that break
 
 A joint breaks at the newtons of `JointDesc::break_force` and the newton metres of `break_torque`. Before PHYS-63 it

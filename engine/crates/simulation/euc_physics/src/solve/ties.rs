@@ -93,6 +93,9 @@ const GIVE: f32 = 2e-3;
 const WILD: f32 = 500.0;
 const WHIRL: f32 = 5000.0;
 
+/// How often a pass is gone over again for springs that come to the most that they push.
+const SPENDS: usize = 4;
+
 /// The most pushes in loops that are solved with the tree.
 const CLOSED: usize = 48;
 
@@ -323,9 +326,10 @@ impl Link {
             let row = &rows[*row];
             for lock in row.locks() {
                 let push = self.sides(row, &lock.push);
-                self.own[i] = lock.push.ease() + lock.slack;
-                (self.pushes[i], self.slack[i]) = (push, lock.slack);
-                self.soft[i] = if lock.is_spring { 0.0 } else { lock.slack };
+                let slack = lock.gives();
+                self.own[i] = lock.push.ease() + slack;
+                (self.pushes[i], self.slack[i]) = (push, slack);
+                self.soft[i] = if lock.is_spring { 0.0 } else { slack };
                 i += 1;
             }
         }
@@ -502,16 +506,19 @@ impl Ties {
         self.pulls.resize(bodies.len(), 0.0);
         for joint in joints {
             let [x, y, z, ..] = joint.held.locks;
-            let push = turned(joint.frames[0], Vec3::new(x, y, z));
+            let [u, v, w, ..] = joint.held.motors;
+            let push = turned(joint.frames[0], Vec3::new(x + u, y + v, z + w));
             for (side, forward) in [(0, -1.0), (1, 1.0)] {
                 let pull = joint.arms[side].dot(push) * forward;
                 self.pulls[joint.bodies[side] as usize] += pull.max(0.0);
             }
         }
         for (i, (body, pull)) in bodies.iter_mut().zip(&self.pulls).enumerate() {
-            let most = inverse(pull * h);
+            // The faintest of pulls has no `1 / x`, and asks for nothing.
+            let least = pull * h;
             let own = body.inverse_inertia;
-            if *pull > 0.0 && own.x.max(own.y).max(own.z) > most {
+            if own.x.max(own.y).max(own.z) * least > 1.0 {
+                let most = inverse(least);
                 self.braced.push((i as u32, own));
                 body.inverse_inertia = Vec3::new(own.x.min(most), own.y.min(most), own.z.min(most));
             }
@@ -523,6 +530,19 @@ impl Ties {
         for (i, own) in &self.braced {
             bodies[*i as usize].inverse_inertia = *own;
         }
+    }
+
+    /// How easily a push moves a body, and how easily a twist turns it about any axis, whichever way it lies.
+    fn lightness(&self, body: &Body, i: u32) -> [f32; 2] {
+        let braced = self.braced.binary_search_by_key(&i, |(b, _)| *b);
+        let own = braced.map_or(body.inverse_inertia, |at| self.braced[at].1);
+        // Over the axes that it moves along or turns about at all.
+        let mean = |v: Vec3| {
+            let each = [v.x, v.y, v.z].map(inverse);
+            let count = each.iter().filter(|x| **x > 0.0).count();
+            count as f32 * inverse(each.iter().sum())
+        };
+        [mean(body.inverse_mass), mean(own)]
     }
 
     /// Takes in `joints` and puts them in order. A substep is `h` seconds.
@@ -544,7 +564,9 @@ impl Ties {
             if is_fixed == [true; 2] {
                 continue;
             }
-            let row = Row::new(i, joint, bodies, motions, h, brake);
+            let light = joint.bodies.map(|b| self.lightness(&bodies[b as usize], b));
+            let light = joint.lightness(light);
+            let row = Row::new(i, joint, bodies, motions, h, brake, light);
             let [a, b] = row.bodies;
             let is_turned = is_fixed[0] || (!is_fixed[1] && b < a);
             let two = if is_turned { [b, a] } else { [a, b] };
@@ -647,6 +669,13 @@ impl Ties {
     fn factor(&mut self, motions: &[Motion]) {
         for b in self.tied.iter().map(|b| *b as usize) {
             self.free[b] = Ease::new(&motions[b]);
+        }
+        self.weigh();
+    }
+
+    /// The same, for bodies that did not move.
+    fn weigh(&mut self) {
+        for b in self.tied.iter().map(|b| *b as usize) {
             self.eases[b] = self.free[b];
         }
         for link in &mut self.links {
@@ -707,7 +736,7 @@ impl Ties {
 
     pub fn warm_start(&mut self, speeds: &mut [Speed]) {
         self.read(speeds);
-        for row in &self.rows {
+        for row in &mut self.rows {
             row.warm_start(&mut self.now);
         }
         self.write(speeds);
@@ -767,7 +796,26 @@ impl Ties {
         }
         self.read(speeds);
         self.pass_now(grip, h);
+        // What a spring that is at its most no longer does the joints are to do, so they are solved again without it. One that has
+        // more than it needs comes back only at first, or two could take turns.
+        for i in 0..SPENDS {
+            if !self.spend(i == 0) {
+                break;
+            }
+            self.weigh();
+            self.pass_now(grip, h);
+        }
         self.write(speeds);
+    }
+
+    /// Keeps every spring to the most that it pushes. Returns whether that changed what any does.
+    /// Only with `or_back` may one that was spent push less again.
+    fn spend(&mut self, or_back: bool) -> bool {
+        let mut is_other = false;
+        for row in self.rows.iter_mut().filter(|r| r.is_limited) {
+            is_other |= row.spend(&mut self.now, or_back);
+        }
+        is_other
     }
 
     fn pass_now(&mut self, grip: &Grip, h: f32) {

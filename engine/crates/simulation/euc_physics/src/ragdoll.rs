@@ -17,10 +17,9 @@ use euc_ecs::Entity;
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 
 use crate::types::unit_quat;
-use crate::world::JointDrive;
 use crate::{
-    BodyDesc, BodyHandle, ColliderDesc, CollisionLayer, JointDesc, JointHandle, JointKind,
-    MassProps, PhysicsError, PhysicsMaterialId, PhysicsWorld, ShapeRef,
+    AxisDrive, BodyDesc, BodyHandle, ColliderDesc, CollisionLayer, JointDesc, JointDrive,
+    JointHandle, JointKind, MassProps, PhysicsError, PhysicsMaterialId, PhysicsWorld, ShapeRef,
 };
 
 /// Most bones a ragdoll may have.
@@ -440,12 +439,17 @@ impl PhysicsWorld {
             .zip(targets.iter().skip(1))
             .zip(&ragdoll.joint_inertias)
         {
-            let drive = (stiffness > 0.0).then_some(JointDrive {
-                target: unit_quat("ragdoll drive target", *target)?,
+            let spring = AxisDrive {
                 stiffness: stiffness * inertia,
                 damping: damping * inertia,
+                max_force: None,
+            };
+            let drive = (stiffness > 0.0).then_some(JointDrive {
+                rotation: unit_quat("ragdoll drive target", *target)?,
+                angular: [spring; 3],
+                ..JointDrive::default()
             });
-            changed |= self.set_joint_drive(*joint, drive)?;
+            changed |= self.drive_joint(*joint, drive.as_ref(), true)?;
         }
         if changed {
             for b in &ragdoll.bodies {

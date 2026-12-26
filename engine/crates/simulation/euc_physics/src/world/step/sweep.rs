@@ -14,11 +14,10 @@
 //! `physics.ccd_swept_speed_mps`, is swept against all but others of its kind. Each of
 //! them is where it ends the tick, and the body comes at it from where it was as seen from there. A sensor that a body passed through whole within the tick is told of as entered and left.
 
+use rapier3d::parry::query::epa::EPA;
+use rapier3d::parry::query::gjk::{self, CsoPoint, GJKResult, VoronoiSimplex};
 use rapier3d::parry::query::sweep_toi::{sweep_time_of_impact, Sweep, SweepToiStatus, ToiProxy};
-use rapier3d::parry::query::{
-    cast_shapes_nonlinear, contact, intersection_test, DefaultQueryDispatcher,
-    NonlinearRigidMotion, Ray,
-};
+use rapier3d::parry::query::{contact, intersection_test, DefaultQueryDispatcher, Ray};
 use rapier3d::parry::shape::{Shape, Triangle, TypedShape};
 
 use super::*;
@@ -36,6 +35,12 @@ const GAP: f32 = 0.5;
 /// The cosine of the most that the way into what a piece met may be off that of how the two touch in the end, for that
 /// to tell how deep it is.
 const FACING: f32 = 0.7;
+/// The most steps in which a round piece is brought up to what it meets. Most take under ten.
+const STEPS: usize = 64;
+/// A round piece no farther off than this, in metres, touches.
+const TOUCH: f32 = 1e-5;
+/// How near a round piece must come to a sensor to have met it, in metres.
+const NEARED: f32 = 0.001;
 
 /// The plane of a triangle, in the world.
 #[derive(Clone, Copy)]
@@ -80,13 +85,20 @@ struct Stay {
 pub(super) struct Swept {
     /// The other colliders in a collider's way.
     near: Vec<Collider>,
-    /// What the middles of its pieces are to stay before.
-    held: Vec<Stay>,
+    hand: Hand,
     /// Sensors met, each with the collider that met it and when.
     met: Vec<([Collider; 2], f32)>,
     /// Those that were passed through whole.
     pub(super) crossed: Vec<[Collider; 2]>,
     pub(super) bullets: Vec<Bullet>,
+}
+
+#[derive(Default)]
+struct Hand {
+    /// What the middles of a body's pieces are to stay before.
+    held: Vec<Stay>,
+    /// Kept for its memory.
+    epa: EPA,
 }
 
 impl Swept {
@@ -125,11 +137,7 @@ impl<'a> Piece<'a> {
             local,
             proxy: ToiProxy::from_shape(shape),
             sweep: Sweep::from_poses(&(*from * local), &(*to * local), com),
-            thin: match shape.as_typed_shape() {
-                // The backend takes a flat one's radius.
-                TypedShape::Cylinder(c) => c.half_height.min(c.radius),
-                _ => shape.ccd_thickness(),
-            },
+            thin: thickness(shape),
             centre: match shape.as_typed_shape() {
                 TypedShape::ConvexPolyhedron(hull) => {
                     let points = hull.points();
@@ -140,12 +148,113 @@ impl<'a> Piece<'a> {
         }
     }
 
+    /// When it first comes within `slop` of a part, before `most`, and how they touch then: `None` where they overlap from the
+    /// start. It goes on each time by no more than the gap allows, whichever way it turns. One that starts within `slop` is met
+    /// at half of its gap. Where the steps run out it is as near as it got, unless that is a sensor, which it may not have met.
+    fn reach(
+        &self,
+        (part, pose): (&dyn Shape, &Pose),
+        most: f32,
+        slop: f32,
+        is_sensor: bool,
+    ) -> Option<(f32, Option<Touch>)> {
+        let (a, b) = (part.as_support_map()?, self.shape.as_support_map()?);
+        let ball = self.shape.compute_local_bounding_sphere();
+        let arm = (ball.center() - self.sweep.local_center).length() + ball.radius();
+        let moves = self.sweep.c2 - self.sweep.c1;
+        // Its turn is fastest half way, for it goes along a chord.
+        let cos = self.sweep.q1.dot(self.sweep.q2).abs().min(1.0);
+        let turns = 4.0 * ((1.0 - cos) / (1.0 + cos)).sqrt() * arm;
+        let (mut at, mut near) = (0.0, slop);
+        // The last place where the two were apart, where it is safe to put the piece.
+        let mut last = None;
+        for _ in 0..STEPS {
+            let there = pose.inv_mul(&self.sweep.transform_at(at));
+            let mut simplex = VoronoiSimplex::new();
+            simplex.reset(CsoPoint::from_shapes(&there, a, b, toward(&there)));
+            let found = gjk::closest_points(&there, a, b, f32::MAX, true, &mut simplex);
+            let GJKResult::ClosestPoints(on_part, on_piece, out) = found else {
+                return Some(last.map_or((at, None), |(at, met)| (at, Some(met))));
+            };
+            let gap = (on_piece - on_part).dot(out);
+            let into = pose.rotation * -out;
+            if at == 0.0 {
+                near = slop.min(0.5 * gap).max(TOUCH);
+            }
+            let point = *pose * on_part;
+            let met = Touch { point, into, gap };
+            if gap <= near {
+                return Some((at, Some(met)));
+            }
+            last = Some((at, met));
+            // Within half of `near` there would be no end to it.
+            let closes = moves.dot(into) + turns;
+            at += (gap - 0.5 * near) / closes.max(f32::MIN_POSITIVE);
+            if at >= most {
+                return None;
+            }
+        }
+        last.filter(|_| !is_sensor).map(|(at, met)| (at, Some(met)))
+    }
+
     /// Whether at `pose` it is before a plane, or as little behind it as it may end the tick.
     fn is_before(&self, pose: &Pose, point: Vector, into: Vector) -> bool {
-        let most = IN.min(IN_SHARE * self.thin);
-        let shape = self.shape.as_support_map();
-        shape.is_some_and(|s| (s.support_point(pose, into) - point).dot(into) <= most)
+        self.behind(pose, point, into) <= IN.min(IN_SHARE * self.thin)
     }
+
+    /// How far at `pose` it is behind a plane.
+    fn behind(&self, pose: &Pose, point: Vector, into: Vector) -> f32 {
+        let shape = self.shape.as_support_map();
+        shape.map_or(f32::MAX, |s| {
+            (s.support_point(pose, into) - point).dot(into)
+        })
+    }
+}
+
+/// How a piece touches a part, in the world: where on the part, which way into it, and how far they are apart.
+struct Touch {
+    point: Vector,
+    into: Vector,
+    gap: f32,
+}
+
+/// A direction from which to start looking for how near two shapes are.
+fn toward(there: &Pose) -> Vector {
+    there.translation.try_normalize().unwrap_or(Vector::X)
+}
+
+/// How two convex shapes touch, if within `ahead`: what the backend's `contact` says, with the memory that it needs for two that
+/// overlap kept in `epa`.
+fn touch(
+    epa: &mut EPA,
+    (piece, here): (&dyn Shape, &Pose),
+    (part, pose): (&dyn Shape, &Pose),
+    ahead: f32,
+) -> Option<Touch> {
+    let is_ball = |s: &dyn Shape| s.as_ball().is_some();
+    let maps = piece.as_support_map().zip(part.as_support_map());
+    let Some((a, b)) = maps.filter(|_| !is_ball(piece) && !is_ball(part)) else {
+        let met = contact(here, piece, pose, part, ahead).ok().flatten()?;
+        return Some(Touch {
+            point: met.point2,
+            into: met.normal1,
+            gap: met.dist,
+        });
+    };
+    let there = here.inv_mul(pose);
+    let mut simplex = VoronoiSimplex::new();
+    simplex.reset(CsoPoint::from_shapes(&there, a, b, toward(&there)));
+    let (on_piece, on_part, out) =
+        match gjk::closest_points(&there, a, b, ahead, true, &mut simplex) {
+            GJKResult::ClosestPoints(a, b, out) => (a, b, out),
+            GJKResult::Intersection => epa.closest_points(&there, a, b, &simplex)?,
+            _ => return None,
+        };
+    Some(Touch {
+        point: *here * on_part,
+        into: here.rotation * out,
+        gap: (on_part - on_piece).dot(out),
+    })
 }
 
 /// Whether a shape is a surface, which is never swept: its body's contacts are found ahead of it and no more.
@@ -245,7 +354,7 @@ impl Sweeper<'_> {
         let com = rb.mass_properties().local_mprops.local_com;
         let (mut until, mut end) = (1.0, to);
         by.met.clear();
-        by.held.clear();
+        by.hand.held.clear();
         for own in rb.colliders() {
             let Some(c) = st
                 .colliders
@@ -281,9 +390,14 @@ impl Sweeper<'_> {
                 let way = (seen_from, to, com);
                 each_piece(c.shape(), at, &way, &mut |piece| {
                     let most = hit.unwrap_or(until);
-                    let held = &mut by.held;
-                    let found =
-                        self.cast(piece, &way, (target.shape(), &pose), most, is_sensor, held);
+                    let found = self.cast(
+                        piece,
+                        &way,
+                        (target.shape(), &pose),
+                        most,
+                        is_sensor,
+                        &mut by.hand,
+                    );
                     hit = found.or(hit);
                 });
                 match hit {
@@ -296,7 +410,7 @@ impl Sweeper<'_> {
                 }
             }
         }
-        for hold in &by.held {
+        for hold in &by.hand.held {
             let off = end * hold.centre - hold.point;
             if off.dot(hold.into) > 0.0 {
                 end.translation -= off;
@@ -386,14 +500,14 @@ impl Sweeper<'_> {
         (shape, pose): (&dyn Shape, &Pose),
         most: f32,
         is_sensor: bool,
-        held: &mut Vec<Stay>,
+        by: &mut Hand,
     ) -> Option<f32> {
         let mut found = None;
         let mut one = |part: &dyn Shape, at: &Pose, face: Option<Face>| {
             let most = found.unwrap_or(most);
-            let hit = self.cast_at(piece, way, (part, at, face), most, is_sensor);
+            let hit = self.cast_at(piece, way, (part, at, face), most, is_sensor, &mut by.epa);
             if hit.is_none() && !is_sensor {
-                self.hold(piece, (part, at, face), held);
+                self.hold(piece, (part, at, face), &mut by.held);
             }
             found = hit.or(found);
         };
@@ -442,30 +556,35 @@ impl Sweeper<'_> {
         (part, pose, face): (&dyn Shape, &Pose, Option<Face>),
         most: f32,
         is_sensor: bool,
+        epa: &mut EPA,
     ) -> Option<f32> {
         let slop = self.hooks.apart;
         let proxies = piece.proxy.as_ref().zip(ToiProxy::from_shape(part));
         // When, where, and which way into the part.
-        let (at, point, into) = if let Some((proxy, target)) = proxies {
+        let went = (way.1.translation - way.0.translation).length();
+        let by_points = proxies.map(|(proxy, target)| {
             let still = Sweep::constant(pose, Vector::ZERO);
-            let hit = sweep_time_of_impact(&target, &still, proxy, &piece.sweep, most, slop);
-            if hit.status == SweepToiStatus::Separated {
-                return None;
-            }
-            (hit.fraction, hit.point, -hit.normal)
-        } else {
-            let (from, to, com) = *way;
-            let (linear, angular) = velocity(&from, &to, com, 1.0);
-            let motion = NonlinearRigidMotion::new(from, com, linear, angular).prepend(piece.local);
-            let still = NonlinearRigidMotion::constant_position(*pose);
-            let hit =
-                cast_shapes_nonlinear(&motion, piece.shape, &still, part, 0.0, most, is_sensor);
-            // What it is in from the start and does not go deeper into at first is no hit, wherever it goes next.
-            let hit = hit.ok().flatten()?;
-            let then = motion.position_at_time(hit.time_of_impact);
-            let point = then * hit.witness1;
-            (hit.time_of_impact, point, then.rotation * hit.normal1)
-        };
+            sweep_time_of_impact(&target, &still, proxy, &piece.sweep, most, slop)
+        });
+        if by_points
+            .as_ref()
+            .is_some_and(|hit| hit.status == SweepToiStatus::Separated)
+        {
+            return None;
+        }
+        // One that begins within `slop` is swept as a round piece is, from nearer.
+        let (at, point, into) =
+            if let Some(hit) = by_points.filter(|hit| is_sensor || hit.fraction * went > NO_WAY) {
+                (hit.fraction, hit.point, -hit.normal)
+            } else {
+                // What it is in from the start and does not go deeper into at first is no hit, wherever it goes next.
+                let near = if is_sensor { NEARED.min(slop) } else { slop };
+                let (at, met) = piece.reach((part, pose), most, near, is_sensor)?;
+                match met {
+                    Some(met) => (at, met.point, met.into),
+                    None => return is_sensor.then_some(at),
+                }
+            };
         if is_sensor {
             return (at <= most).then_some(at);
         }
@@ -473,7 +592,6 @@ impl Sweeper<'_> {
         if is_below || at >= most {
             return None;
         }
-        let went = (way.1.translation - way.0.translation).length();
         if at * went <= NO_WAY {
             return None;
         }
@@ -489,14 +607,13 @@ impl Sweeper<'_> {
             || match face {
                 Some(f) if f.is_one_sided => stays(f.point, -f.normal),
                 Some(f) => stays(f.point, f.normal) || stays(f.point, -f.normal),
-                None => contact(&end, piece.shape, pose, part, slop)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|c| {
-                        let is_near = c.normal1.dot(into) > FACING;
-                        c.dist >= -IN.min(IN_SHARE * piece.thin)
-                            && (is_near || piece.is_before(&start, c.point2, c.normal1))
-                    }),
+                None => touch(epa, (piece.shape, &end), (part, pose), slop).is_some_and(|c| {
+                    let is_near = c.into.dot(into) > FACING;
+                    // What a load had pressed in as the tick began is the contacts' to push out.
+                    let most = IN.min(IN_SHARE * piece.thin);
+                    let was = piece.behind(&start, c.point, c.into);
+                    c.gap >= -most - was.clamp(0.0, most) && (is_near || was <= 2.0 * most)
+                }),
             };
         (!is_stopped).then_some(at)
     }
