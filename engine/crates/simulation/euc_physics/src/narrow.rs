@@ -51,7 +51,7 @@ pub(crate) use beside::{weigh, Memory as Weighing, Placed, Push, Seen, Weighed};
 pub(crate) use compound::{Compound, Piece};
 pub(crate) use hull::Hull;
 pub(crate) use manifold::FeatureId;
-pub(crate) use midphase::{contacts, Patch, Shape};
+pub(crate) use midphase::{contacts, Patch, PatchPoint, Shape};
 pub(crate) use shape::Convex;
 pub(crate) use surface::{Field, Mesh};
 

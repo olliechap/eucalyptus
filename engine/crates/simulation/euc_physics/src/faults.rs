@@ -62,7 +62,8 @@ fn before(change: &str) -> bool {
 }
 
 thread_local! {
-    static IN_HOUSE_DETECTION: bool =
+    static IN_HOUSE_STEP: bool = std::env::var("EUC_PHYSICS_STEP").is_ok_and(|v| v == "in-house");
+    static IN_HOUSE_DETECTION: bool = IN_HOUSE_STEP.with(|on| *on) ||
         std::env::var("EUC_PHYSICS_DETECTION").is_ok_and(|v| v == "in-house");
     static CAPSULE_PAIR_OFF: Cell<bool> = Cell::new(before("phys22"));
     static STATIC_LAST_OFF: Cell<bool> = Cell::new(before("phys21"));
@@ -102,6 +103,12 @@ thread_local! {
 /// unless their description says otherwise (PHYS-09c), so a whole test run shows what it changes.
 pub(crate) fn in_house_detection() -> bool {
     IN_HOUSE_DETECTION.with(|on| *on)
+}
+
+/// Whether `EUC_PHYSICS_STEP` is `in-house`: worlds then take the whole step in-house, detection with it,
+/// unless their description says otherwise (PHYS-10b).
+pub(crate) fn in_house_step() -> bool {
+    IN_HOUSE_STEP.with(|on| *on)
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two

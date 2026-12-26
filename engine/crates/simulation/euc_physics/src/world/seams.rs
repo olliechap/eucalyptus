@@ -279,6 +279,8 @@ struct TakenCollider {
 pub(super) struct TakenJoint {
     data: rp::GenericJoint,
     impulses: rapier3d::math::SpatialVector,
+    /// What the in-house step keeps of it.
+    hold: crate::solve::Held,
     meta: JointMeta,
     origin: WorldPos,
 }
@@ -288,7 +290,9 @@ impl PhysicsWorld {
     fn take_joint(&mut self, joint: JointHandle) -> Option<TakenJoint> {
         let meta = self.state.joint_meta.remove(&joint)?;
         let j = self.state.impulse_joints.remove(raw_joint(joint), false)?;
+        let own = self.state.own.as_mut();
         Some(TakenJoint {
+            hold: own.map_or_else(Default::default, |own| own.take_joint(raw_joint(joint))),
             data: j.data,
             impulses: j.impulses,
             meta,
@@ -316,6 +320,9 @@ impl PhysicsWorld {
         let raw = joints.insert(raw_body(a), raw_body(b), j.data, false);
         if let Some(new) = joints.get_mut(raw, false) {
             new.impulses = j.impulses;
+        }
+        if let Some(own) = &mut self.state.own {
+            own.put_joint(raw, [raw_body(a), raw_body(b)], j.hold);
         }
         let h = joint_handle(raw);
         self.state.joint_meta.insert(h, j.meta);
@@ -957,21 +964,16 @@ impl Grid {
             let Some(c) = st.colliders.get(*own) else {
                 continue;
             };
-            for pair in st.narrow_phase.contact_pairs_with(*own) {
-                let other = if pair.collider1 == *own {
-                    pair.collider2
-                } else {
-                    pair.collider1
-                };
+            st.each_contact_pair(*own, |other, _| {
                 let Some(o) = st.colliders.get(other) else {
-                    continue;
+                    return;
                 };
                 if (any_layer || matrix.collides(layer(c), layer(o)))
                     && let Some(parent) = o.parent()
                 {
                     consider(parent, true);
                 }
-            }
+            });
         }
     }
 
@@ -1484,12 +1486,7 @@ impl Grid {
                     .and_then(|g| g.colliders.iter().find(|(_, e)| *e == other))
                     .map(|(c, _)| *c)
             };
-            let np = &w.state.narrow_phase;
-            c2.is_some_and(|c2| {
-                np.contact_pair(c1, c2)
-                    .is_some_and(|p| p.has_any_active_contact())
-                    || np.intersection_pair(c1, c2) == Some(true)
-            })
+            c2.is_some_and(|c2| w.state.is_touching(c1, c2))
         };
         in_region(a, b, pair.1) || in_region(b, a, pair.0)
     }

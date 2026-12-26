@@ -3,7 +3,7 @@
 
 use euc_math::{Quat, Vec3};
 
-use super::{solve, Body, Manifold, Scratch, Settings};
+use super::{solve, Body, Joint, Manifold, Scratch, Settings};
 use crate::narrow::{contact, Convex, Placement, Scratch as Finder};
 
 /// Boxes in the lowest row of a pyramid.
@@ -20,6 +20,7 @@ pub struct Pile {
     bodies: Vec<Body>,
     work: Vec<Body>,
     manifolds: Vec<Manifold>,
+    joints: Vec<Joint>,
     scratch: Scratch,
 }
 
@@ -60,8 +61,27 @@ impl Pile {
             work: bodies.clone(),
             bodies,
             manifolds,
+            joints: Vec::new(),
             scratch: Scratch::default(),
         }
+    }
+
+    /// The same with every two boxes that lie on each other in the first pyramid held together: chains, and more loops than
+    /// are solved with the tree.
+    pub fn tied(pyramids: usize) -> Pile {
+        let mut pile = Pile::new(pyramids);
+        let first = 1..=(ROW * (ROW + 1) / 2) as u32;
+        let is_first = |m: &&Manifold| m.bodies.iter().all(|b| first.contains(b));
+        for m in pile.manifolds.iter().filter(is_first) {
+            let [a, b] = m.bodies.map(|b| pile.bodies[b as usize].centre);
+            pile.joints.push(Joint {
+                bodies: m.bodies,
+                arms: [(b - a) * 0.5, (a - b) * 0.5],
+                locked: [true, true, true, false, false, false],
+                ..Joint::default()
+            });
+        }
+        pile
     }
 
     /// One tick. How many bodies and patches it solved.
@@ -72,6 +92,7 @@ impl Pile {
             1.0 / 60.0,
             &mut self.work,
             &mut self.manifolds,
+            &mut self.joints,
             &mut self.scratch,
         );
         [self.bodies.len() - 1, self.manifolds.len()]

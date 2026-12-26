@@ -3,7 +3,7 @@
 use euc_math::Vec3;
 
 use super::motion::{Body, Motion, Speed};
-use super::{each, turned, Soft};
+use super::{each, inverse, turned, Soft};
 
 /// One point of a [`Manifold`].
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -12,14 +12,33 @@ pub(crate) struct Point {
     pub place: Vec3,
     /// How far apart they are there along the normal, negative where they overlap.
     pub gap: f32,
-    /// How far under each body's surface what touches here is a point that turns with the body: the radius of a ball or a
-    /// capsule, or of a cylinder on its side, and 0 for corners, edges, faces and rims. A ball's contact stays under
-    /// its centre as it rolls.
-    pub round: [f32; 2],
+    /// What is round about each body here.
+    pub round: [Round; 2],
     /// How hard the bodies push on each other here, in newton seconds a substep: last tick's in and this one's out.
     pub impulse: f32,
     /// All that was pushed here this tick, in newton seconds. Out only.
     pub total: f32,
+}
+
+/// Why a contact stays where it is while its body rolls: a ball's stays under its centre, and one on the side or the
+/// rim of a cylinder under the axis.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(crate) struct Round {
+    /// How far from the surface the point is that turns with the body: the radius of a ball or a capsule, or of a
+    /// cylinder on its side or its rim, and 0 for corners, edges and faces.
+    pub radius: f32,
+    /// The unit direction of a cylinder's axis as the tick begins, or zero for what is round every way.
+    pub axis: Vec3,
+}
+
+impl Round {
+    /// From the surface that faces along `n` out to where a radius of 1 ends, for the axis as it lies now.
+    fn out(&self, axis: Vec3, n: Vec3) -> Vec3 {
+        if self.axis == Vec3::ZERO {
+            return n;
+        }
+        (n - axis * axis.dot(n)).normalize_or_zero()
+    }
 }
 
 /// A flat patch in which two bodies touch, or may within the tick.
@@ -44,23 +63,23 @@ pub(crate) struct Manifold {
 /// A push on two bodies, forward on the second and back on the first, along one direction at one place: what it does to
 /// their velocities, and what of those is along it.
 #[derive(Clone, Copy, Default)]
-struct Push {
+pub(super) struct Push {
     /// The direction, or zero for one that only turns.
-    along: Vec3,
+    pub along: Vec3,
     /// The turning that comes with it about each centre, and what each body makes of that.
-    levers: [Vec3; 2],
+    pub levers: [Vec3; 2],
     turns: [Vec3; 2],
 }
 
 impl Push {
-    fn new(moving: [&Motion; 2], arms: [Vec3; 2], along: Vec3) -> Push {
+    pub fn new(moving: [&Motion; 2], arms: [Vec3; 2], along: Vec3) -> Push {
         Push {
             along,
             ..Push::twist(moving, arms.map(|arm| arm.cross(along)))
         }
     }
 
-    fn twist(moving: [&Motion; 2], levers: [Vec3; 2]) -> Push {
+    pub fn twist(moving: [&Motion; 2], levers: [Vec3; 2]) -> Push {
         let turn = |i: usize| moving[i].inverse_inertia.times(levers[i]);
         Push {
             along: Vec3::ZERO,
@@ -70,12 +89,12 @@ impl Push {
     }
 
     /// How fast the bodies part along it.
-    fn speed(&self, [a, b]: &[Speed; 2]) -> f32 {
+    pub fn speed(&self, [a, b]: &[Speed; 2]) -> f32 {
         (b.linear - a.linear).dot(self.along) + b.angular.dot(self.levers[1])
             - a.angular.dot(self.levers[0])
     }
 
-    fn give(&self, [a, b]: &mut [Speed; 2], light: &[Vec3; 2], impulse: f32) {
+    pub fn give(&self, [a, b]: &mut [Speed; 2], light: &[Vec3; 2], impulse: f32) {
         let push = self.along * impulse;
         a.linear -= each(push, light[0]);
         a.angular -= self.turns[0] * impulse;
@@ -84,7 +103,7 @@ impl Push {
     }
 
     /// How fast an impulse of 1 along `other` makes them part along this.
-    fn from(&self, other: &Push, light: &[Vec3; 2]) -> f32 {
+    pub fn from(&self, other: &Push, light: &[Vec3; 2]) -> f32 {
         each(other.along, light[0] + light[1]).dot(self.along)
             + self.levers[0].dot(other.turns[0])
             + self.levers[1].dot(other.turns[1])
@@ -110,7 +129,7 @@ struct Normal {
     speed: f32,
     /// From each body's centre to its point under the surface, as the tick began.
     arms: [Vec3; 2],
-    round: [f32; 2],
+    round: [Round; 2],
     /// The gap less what the arms make of it, so that it can be worked out from where they are.
     apart: f32,
 }
@@ -129,7 +148,7 @@ pub(super) struct Row {
     friction: f32,
     /// The middle of the patch, from each centre as the tick began.
     middle: [Vec3; 2],
-    round: [f32; 2],
+    round: [Round; 2],
     /// Friction along two directions across the normal, at the middle.
     across: [Push; 2],
     /// The inverse of how easily the bodies slide along those: its two ends and its middle.
@@ -151,14 +170,6 @@ fn across(n: Vec3) -> [Vec3; 2] {
     [a, n.cross(a)]
 }
 
-fn inverse(x: f32) -> f32 {
-    if x > 0.0 {
-        1.0 / x
-    } else {
-        0.0
-    }
-}
-
 /// The inverse of how easily two bodies slide along `across`, its two ends and its middle, and a mass no greater than
 /// either way's.
 fn drag_mass(across: &[Push; 2], light: &[Vec3; 2]) -> ([f32; 3], f32) {
@@ -176,29 +187,50 @@ fn drag_mass(across: &[Push; 2], light: &[Vec3; 2]) -> ([f32; 3], f32) {
     (mass.map(|m| m * loose), loose)
 }
 
-/// The ends of `arms` on two surfaces that meet along `n`, moved into the bodies by `round`.
-fn under([a, b]: [Vec3; 2], n: Vec3, round: [f32; 2]) -> [Vec3; 2] {
-    [a - n * round[0], b + n * round[1]]
+/// From where two bodies touch along `n`, to the point of each that turns with it. `turn` is how the bodies have turned
+/// since the tick began.
+fn under(n: Vec3, round: &[Round; 2], turn: impl Fn(usize, Vec3) -> Vec3) -> [Vec3; 2] {
+    let to = |i: usize| {
+        let r = &round[i];
+        r.out(turn(i, r.axis), n) * r.radius
+    };
+    [to(0) * -1.0, to(1)]
 }
 
-/// The way back: from the points that turn with the bodies to where they touch.
-fn over(arms: [Vec3; 2], n: Vec3, round: [f32; 2]) -> [Vec3; 2] {
-    under(arms, n, round.map(|r| -r))
+/// As the tick begins, from halfway between surfaces `gap` apart.
+fn deep(n: Vec3, round: &[Round; 2], gap: f32) -> [Vec3; 2] {
+    let [a, b] = under(n, round, |_, axis| axis);
+    let half = |r: &Round| if r.radius > 0.0 { gap * 0.5 } else { 0.0 };
+    [a - n * half(&round[0]), b + n * half(&round[1])]
 }
 
-/// How far the points that turn with the bodies are from halfway between surfaces `gap` apart.
-fn deep(round: [f32; 2], gap: f32) -> [f32; 2] {
-    round.map(|r| if r > 0.0 { r + gap * 0.5 } else { 0.0 })
+fn plus([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> [Vec3; 2] {
+    [a + c, b + d]
 }
 
-/// What a patch's twist is about: the normal, or for a round body that lies on a line of two points, what of the
-/// normal is square to that line.
-fn upright(n: Vec3, points: &[Normal], arms: impl Fn(&Normal) -> [Vec3; 2]) -> Vec3 {
-    let [a, b] = points else { return n };
-    let Some(i) = a.round.iter().position(|r| *r > 0.0) else {
+fn minus([a, b]: [Vec3; 2], [c, d]: [Vec3; 2]) -> [Vec3; 2] {
+    [a - c, b - d]
+}
+
+/// What a patch's twist is about: the normal, or for a round body that lies along a line, what of the normal is square to
+/// that line. Else the twist takes some of the spin that it rolls with, and it steers. `turn` is as for [`under`].
+fn upright(n: Vec3, points: &[Normal], turn: impl Fn(usize, Vec3) -> Vec3) -> Vec3 {
+    let [first, rest @ ..] = points else { return n };
+    let is_round = |r: &Round| r.radius > 0.0;
+    let Some(i) = first.round.iter().position(is_round) else {
         return n;
     };
-    let line = (arms(b)[i] - arms(a)[i]).normalize_or_zero();
+    let mut line = turn(i, first.round[i].axis);
+    if line == Vec3::ZERO {
+        // A capsule: its two ends, or one of them and nothing to twist.
+        for p in rest {
+            let to = turn(i, p.arms[i] - first.arms[i]);
+            if to.dot(to) > line.dot(line) {
+                line = to;
+            }
+        }
+        line = line.normalize_or_zero();
+    }
     (n - line * line.dot(n)).normalize_or_zero()
 }
 
@@ -231,8 +263,9 @@ impl Row {
         let (mut middle, mut gap, mut whole) = (Vec3::ZERO, 0.0, 0.0);
         let mut normals = [Normal::default(); 4];
         for (p, to) in points.iter().zip(&mut normals) {
-            let arms = under(from(p.place), n, deep(p.round, p.gap));
-            let push = Push::new(moving, over(arms, n, p.round), n);
+            let core = under(n, &p.round, |_, axis| axis);
+            let arms = plus(from(p.place), deep(n, &p.round, p.gap));
+            let push = Push::new(moving, minus(arms, core), n);
             *to = Normal {
                 push,
                 mass: inverse(push.from(&push, &light)),
@@ -242,7 +275,7 @@ impl Row {
                 speed: push.speed(&speeds),
                 arms,
                 round: p.round,
-                apart: p.gap - (arms[1] - arms[0]).dot(n),
+                apart: p.gap - (arms[1] - arms[0]).dot(n) + (core[1] - core[0]).dot(n),
                 ..Normal::default()
             };
             let share = match pressed > 0.0 {
@@ -259,10 +292,11 @@ impl Row {
             *reach = (p.place - middle).length();
         }
         let round = points[0].round;
-        let middle = under(from(middle), n, deep(round, gap * inverse(whole)));
-        let across = across(n).map(|t| Push::new(moving, over(middle, n, round), t));
+        let middle = plus(from(middle), deep(n, &round, gap * inverse(whole)));
+        let arms = minus(middle, under(n, &round, |_, axis| axis));
+        let across = across(n).map(|t| Push::new(moving, arms, t));
         let (drag_mass, loose) = drag_mass(&across, &light);
-        let about = Push::twist(moving, [upright(n, &normals[..m.count], |p| p.arms); 2]);
+        let about = Push::twist(moving, [upright(n, &normals[..m.count], |_, v| v); 2]);
         Row {
             manifold: i,
             bodies: index,
@@ -288,24 +322,18 @@ impl Row {
     /// Works out again what pushes do to bodies that have turned.
     fn turn(&mut self, moving: [&Motion; 2]) {
         let n = self.normal;
-        let arms = |arms: [Vec3; 2], round: [f32; 2]| {
-            let [a, b] = arms;
-            let arms = [turned(moving[0].turn, a), turned(moving[1].turn, b)];
-            over(arms, n, round)
+        let now = |i: usize, v: Vec3| turned(moving[i].turn, v);
+        let arms = |[a, b]: [Vec3; 2], round: &[Round; 2]| {
+            minus([now(0, a), now(1, b)], under(n, round, now))
         };
         for p in &mut self.points[..self.count] {
-            p.push = Push::new(moving, arms(p.arms, p.round), n);
+            p.push = Push::new(moving, arms(p.arms, &p.round), n);
             p.mass = inverse(p.push.from(&p.push, &self.light));
         }
-        let middle = arms(self.middle, self.round);
+        let middle = arms(self.middle, &self.round);
         self.across = self.across.map(|p| Push::new(moving, middle, p.along));
         (self.drag_mass, self.loose) = drag_mass(&self.across, &self.light);
-        let up = upright(n, &self.points[..self.count], |p| {
-            [
-                turned(moving[0].turn, p.arms[0]),
-                turned(moving[1].turn, p.arms[1]),
-            ]
-        });
+        let up = upright(n, &self.points[..self.count], now);
         self.about = Push::twist(moving, [up; 2]);
         self.twist_mass = inverse(self.about.from(&self.about, &self.light));
     }
@@ -359,7 +387,13 @@ impl Row {
             self.turn([a, b]);
         }
         for p in &mut self.points[..self.count] {
-            p.gap = p.apart + apart + p.arms[1].dot(n_b) - p.arms[0].dot(n_a);
+            // The way out to the surface changes only as an axis tips.
+            let out = |i: usize, n: Vec3| {
+                let r = &p.round[i];
+                r.radius * r.out(r.axis, n).dot(n)
+            };
+            let out = out(0, n_a) + out(1, n_b);
+            p.gap = p.apart + apart + p.arms[1].dot(n_b) - p.arms[0].dot(n_a) - out;
         }
     }
 
@@ -416,7 +450,9 @@ impl Row {
         }
         let most = self.friction * turning;
         let was = self.twist;
-        self.twist = (was - self.twist_mass * self.about.speed(two)).clamp(-most, most);
+        // Not `clamp`, which panics where `most` is not a number.
+        let twist = was - self.twist_mass * self.about.speed(two);
+        self.twist = twist.max(-most).min(most);
         self.about.give(two, &self.light, self.twist - was);
     }
 

@@ -721,7 +721,8 @@ pub struct JointDesc {
     pub frame_a: Transform,
     pub frame_b: Transform,
     pub kind: JointKind,
-    /// Newtons. The joint breaks when its linear force goes above this.
+    /// Newtons. The joint breaks when its linear force goes above this. For now it holds about four times as much, for the
+    /// backend's step looks at its last substep only, and a `Distance` joint does not break by force at all (PHYS-63).
     pub break_force: Option<f32>,
     /// Newton metres.
     pub break_torque: Option<f32>,
