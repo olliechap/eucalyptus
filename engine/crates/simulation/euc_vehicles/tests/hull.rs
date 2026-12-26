@@ -15,7 +15,7 @@ use euc_vehicles::{
     capabilities, damage_vehicle, examples, predict_vehicle, repair_vehicle, spawn_vehicle,
     BuoyancyPoint, DamageEffects, Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleFocus,
     VehicleInput, VehicleLod, VehicleModel, VehicleModels, VehicleNetState, VehicleSpawn,
-    VehicleTelemetry, VehicleWater, VehiclesPlugin, Wheels,
+    VehicleTelemetry, VehicleWater, VehiclesPlugin, Wheels, MAX_HULL_M, MAX_POINT_M3,
 };
 
 const MODEL: AssetId = AssetId(1);
@@ -349,9 +349,9 @@ fn a_boat_holds_its_course() {
     boat.run(throttle(1.0, 0.1), 0.25);
     boat.run(throttle(1.0, 0.0), 1.0);
     let from = boat.heading();
-    boat.run(throttle(1.0, 0.0), 10.0);
+    boat.run(throttle(1.0, 0.0), 30.0);
     println!("{from} to {}", boat.heading());
-    assert!((boat.heading() - from).abs() < 10.0);
+    assert!((boat.heading() - from).abs() < 2.0);
 }
 
 #[test]
@@ -387,10 +387,15 @@ fn a_boat_turns_the_way_it_is_steered() {
 #[test]
 fn the_brake_drives_astern_and_an_idle_engine_does_not_creep() {
     let mut boat = Boat::new(&boat());
-    boat.run(VehicleInput::default(), 60.0);
-    let went = boat.place().position.0.length() - f64::from(boat.y().abs());
+    let from = boat.place().position;
+    let mut went = 0.0f32;
+    for _ in 0..3600 {
+        boat.step(VehicleInput::default());
+        let by = boat.place().position.relative_to(from);
+        went = went.max(Vec3::new(by.x, 0.0, by.z).length());
+    }
     println!("creeps {went:.4} m, {:.0} rpm", boat.telemetry().engine_rpm);
-    assert!(went.abs() < 0.05);
+    assert!(went < 0.05);
     let brake = VehicleInput {
         brake: 1.0,
         ..VehicleInput::default()
@@ -400,35 +405,119 @@ fn the_brake_drives_astern_and_an_idle_engine_does_not_creep() {
     assert!(boat.telemetry().speed_mps < -2.0);
 }
 
-/// A hull that coasts only loses.
+/// However much thrust a hull asks for, the engine pushes with its 74.9 kW and no more: ahead, astern,
+/// half broken, and in a car that swims.
+#[test]
+fn thrust_takes_no_more_power_than_the_engine_gives() {
+    let brake = VehicleInput {
+        brake: 1.0,
+        ..VehicleInput::default()
+    };
+    let full = 130.0 * 5500.0 * std::f32::consts::PI / 30.0;
+    for thrust in [2720.0, 8000.0, 20_000.0] {
+        for (what, input, hurt_by, most_w) in [
+            ("ahead", throttle(1.0, 0.0), 0.0, full),
+            ("half throttle", throttle(0.5, 0.0), 0.0, 0.6 * full),
+            ("astern", brake, 0.0, full),
+            ("worn", throttle(1.0, 0.0), 0.5, 0.8 * full),
+        ] {
+            let mut desc = boat();
+            desc.hull.as_mut().unwrap().max_thrust_n = thrust;
+            desc.hull.as_mut().unwrap().astern_share = 1.0;
+            let mut boat = Boat::new(&desc);
+            boat.run(VehicleInput::default(), 1.0);
+            if hurt_by > 0.0 {
+                hurt(&mut boat, "engine", hurt_by);
+            }
+            let mut power_w = 0.0f32;
+            for _ in 0..900 {
+                boat.step(input);
+                let now = boat.telemetry();
+                power_w = power_w.max(now.thrust_n * now.speed_mps);
+            }
+            let top = boat.telemetry().speed_mps;
+            println!("{thrust} N {what}: {:.1} kW, {top:.1} m/s", power_w * 1e-3);
+            assert!(power_w > 1000.0 && power_w < 1.01 * most_w);
+            if what == "ahead" {
+                let desc = boat.model.clone();
+                let says = capabilities(&desc, &DamageEffects::default(), 1.0);
+                assert!((says.max_speed_mps / top - 1.0).abs() < 0.1, "{says:?}");
+            }
+        }
+    }
+}
+
+/// A hull that coasts only loses, whatever it lifts by and however it is pitched.
 #[test]
 fn a_hull_without_thrust_never_gains_energy() {
-    for speed in [5.0f32, 15.0, 30.0] {
-        let mut boat = Boat::new(&boat());
-        let place = boat.place().position;
-        boat.put(place, Quat::IDENTITY, Vec3::new(0.0, 0.0, -speed));
-        let mass = boat.model.desc().chassis.mass_kg;
-        let (mut had, mut most) = (f32::INFINITY, f32::NEG_INFINITY);
-        for _ in 0..600 {
-            boat.step(VehicleInput::default());
-            let (v, place) = (boat.velocity(), boat.place());
-            // With what lifting it took, and what the water gives back for each point pushed under.
-            let mut has = 0.5 * mass * v.linear.dot(v.linear)
-                + 0.5 * 1400.0 * v.angular.dot(v.angular)
-                + mass * 9.81 * boat.y();
-            for point in &boat.model.desc().hull.as_ref().unwrap().buoyancy_points {
-                let [x, y, z] = point.position;
-                let up = boat.y() + place.rotation.rotate(Vec3::new(x, y, z)).y;
-                let under = (0.5 * point.height_m - up).clamp(0.0, point.height_m);
-                let carries = 9810.0 * point.volume_m3 / point.height_m;
-                has += 0.5 * carries * under * under;
+    // The lift, the drags along the keel and the drag that ends the bobbing.
+    let hulls = [
+        (0.05, [350.0, 74.0], 25_000.0),
+        (0.05, [350.0, 74.0], 2_000.0),
+        (0.1, [50.0, 10.0], 2_000.0),
+        (0.5, [350.0, 74.0], 25_000.0),
+        (0.5, [50.0, 10.0], 2_000.0),
+        (2.0, [50.0, 10.0], 2_000.0),
+    ];
+    for (planing_lift, [linear_drag, quadratic_drag], heave_drag) in hulls {
+        let mut worst = 0.0f32;
+        for (speed, pitch) in [
+            (5.0f32, 0.0f32),
+            (15.0, -10.0),
+            (15.0, 0.0),
+            (15.0, 10.0),
+            (30.0, -10.0),
+            (30.0, 0.0),
+            (30.0, 10.0),
+        ] {
+            let mut desc = boat();
+            let hull = desc.hull.as_mut().unwrap();
+            hull.planing_lift = planing_lift;
+            (hull.linear_drag, hull.quadratic_drag) = (linear_drag, quadratic_drag);
+            hull.heave_drag = heave_drag;
+            let mut boat = Boat::new(&desc);
+            let place = boat.place().position;
+            let turned = Quat::from_axis_angle(Vec3::X, pitch.to_radians());
+            boat.put(place, turned, Vec3::new(0.0, 0.0, -speed));
+            let (mut low, mut most, mut had) = (f32::INFINITY, 0.0f32, None);
+            for _ in 0..600 {
+                boat.step(VehicleInput::default());
+                let has = energy(&boat);
+                had.get_or_insert(has);
+                most = most.max(has - low);
+                low = low.min(has);
             }
-            most = most.max(has - had);
-            had = had.min(has);
+            let moving = 0.5 * desc.chassis.mass_kg * speed * speed;
+            worst = worst.max(most / moving);
+            assert!(
+                most < 1e-3 * moving,
+                "lift {planing_lift}, {speed} m/s, {pitch} degrees: gains {most} J"
+            );
         }
-        println!("{speed} m/s: gains {most:.1} J at most");
-        assert!(most < 5.0);
+        println!("lift {planing_lift}: gains {:.4} % at most", 100.0 * worst);
     }
+}
+
+/// How a boat on a flat sea moves, how high it is, and what the water gives back for each point that
+/// is pushed under.
+fn energy(boat: &Boat) -> f32 {
+    let desc = boat.model.desc();
+    let (v, place) = (boat.velocity(), boat.place());
+    let (mass, inertia) = (desc.chassis.mass_kg, desc.chassis.inertia);
+    let spin = place.rotation.inverse().rotate(v.angular);
+    let high = |[x, y, z]: [f32; 3]| boat.y() + place.rotation.rotate(Vec3::new(x, y, z)).y;
+    let mut has = 0.5 * mass * v.linear.dot(v.linear)
+        + 0.5 * (inertia[0] * spin.x * spin.x + inertia[1] * spin.y * spin.y)
+        + 0.5 * inertia[2] * spin.z * spin.z
+        + mass * 9.81 * high(desc.chassis.com_offset);
+    for point in &desc.hull.as_ref().unwrap().buoyancy_points {
+        let depth = 0.5 * point.height_m - high(point.position);
+        let under = depth.clamp(0.0, point.height_m);
+        let carries = 9810.0 * point.volume_m3;
+        has += 0.5 * carries / point.height_m * under * under;
+        has += carries * (depth - point.height_m).max(0.0);
+    }
+    has
 }
 
 #[test]
@@ -530,12 +619,23 @@ fn a_boat_on_land_sleeps_until_the_water_comes() {
     assert!(asleep(&boat));
     let tick = boat.tick();
     boat.water().set_level(SEA, 1.0, tick, 600).unwrap();
-    while boat.telemetry().immersed == 0.0 {
+    // The lowest of its points, half a column under the middle of one.
+    let hull = boat.model.desc().hull.clone().unwrap();
+    let lowest = |boat: &Boat| {
+        let turn = boat.place().rotation;
+        let bottom = |p: &BuoyancyPoint| {
+            let [x, y, z] = p.position;
+            turn.rotate(Vec3::new(x, y - 0.5 * p.height_m, z)).y
+        };
+        hull.buoyancy_points.iter().map(bottom).fold(0.0, f32::min)
+    };
+    while boat.over() <= lowest(&boat) {
+        assert!(asleep(&boat), "{} m over it", boat.over());
         assert!(boat.tick() < tick + 600);
-        boat.run(VehicleInput::default(), DT);
+        boat.step(VehicleInput::default());
     }
-    let water = boat.over();
-    println!("awake with {water:.3} m of water over its origin");
+    boat.step(VehicleInput::default());
+    println!("awake with {:.3} m of water over its origin", boat.over());
     assert!(!asleep(&boat));
     boat.run(VehicleInput::default(), 30.0);
     let line = boat.model.waterline_m().unwrap();
@@ -617,13 +717,19 @@ fn a_wind_sea_at_full_throttle() {
 fn a_boat_repeats_to_the_bit() {
     let run = |workers: usize| {
         let mut boat = Boat::with(&boat(), PhysicsWorldDesc::default(), workers).on(rough(1.0));
+        let mut all = vec![boat.vehicle];
         for i in 0..20 {
             let place = at(10.0 + 8.0 * f64::from(i), 0.0, 0.0);
             let other = spawn_vehicle(&mut boat.world, &VehicleSpawn::at(MODEL, place)).unwrap();
             boat.world.insert(other, throttle(0.7, 0.1)).unwrap();
+            all.push(other);
         }
         boat.run(throttle(1.0, 0.2), 5.0);
-        (boat.place(), boat.velocity())
+        let state = |e: &Entity| {
+            let place = *boat.world.get::<WorldTransform>(*e).unwrap();
+            (place, *boat.world.get::<Velocity>(*e).unwrap())
+        };
+        all.iter().map(state).collect::<Vec<_>>()
     };
     let one = run(0);
     assert_eq!(one, run(4));
@@ -726,44 +832,72 @@ fn a_path_is_predicted_on_a_swell() {
     assert!(off < 0.1);
 }
 
-/// Nothing an odd description says makes a number that is none, or throws the boat away.
+/// Nothing an odd description says makes a number that is none, throws the boat away or never ends,
+/// on a swell and on a lake. One that is too large for a hull is refused for just that.
 #[test]
 fn extreme_hulls_stay_numbers() {
     type Change = fn(&mut euc_vehicles::HullDesc, f32);
-    let changes: [(&str, Change); 10] = [
-        ("linear", |h, x| h.linear_drag = x),
-        ("quadratic", |h, x| h.quadratic_drag = x),
-        ("side", |h, x| h.side_drag = x),
-        ("heave", |h, x| h.heave_drag = x),
-        ("lift", |h, x| h.planing_lift = x),
-        ("rudder", |h, x| h.rudder_area_m2 = x),
-        ("volume", |h, x| h.buoyancy_points[0].volume_m3 = x),
-        ("height", |h, x| h.buoyancy_points[0].height_m = x),
-        ("thrust", |h, x| h.max_thrust_n = x),
-        ("planing speed", |h, x| h.planing_speed_mps = x),
+    // What is changed, and the most of it that a description may have.
+    let changes: [(&str, f32, Change); 14] = [
+        ("linear", f32::MAX, |h, x| h.linear_drag = x),
+        ("quadratic", f32::MAX, |h, x| h.quadratic_drag = x),
+        ("side", f32::MAX, |h, x| h.side_drag = x),
+        ("heave", f32::MAX, |h, x| h.heave_drag = x),
+        ("rudder", f32::MAX, |h, x| h.rudder_area_m2 = x),
+        ("lift", f32::MAX, |h, x| h.planing_lift = x),
+        ("thrust", f32::MAX, |h, x| h.max_thrust_n = x),
+        ("astern", f32::MAX, |h, x| h.astern_share = x),
+        ("planing speed", f32::MAX, |h, x| h.planing_speed_mps = x),
+        ("volume", MAX_POINT_M3, |h, x| {
+            h.buoyancy_points[0].volume_m3 = x
+        }),
+        ("volumes", MAX_POINT_M3, |h, x| {
+            h.buoyancy_points.iter_mut().for_each(|p| p.volume_m3 = x)
+        }),
+        ("height", MAX_HULL_M, |h, x| {
+            h.buoyancy_points[0].height_m = x
+        }),
+        ("position", MAX_HULL_M, |h, x| {
+            h.buoyancy_points[0].position = [x, -x, x]
+        }),
+        ("propeller", MAX_HULL_M, |h, x| {
+            h.propeller_position = [-x, x, x]
+        }),
     ];
-    for (name, change) in changes {
-        for x in [1e-30f32, 1e-3, 1e4, 1e9, 1e20, f32::MAX] {
+    let lake = || {
+        let outline = vec![[-40.0, -40.0], [40.0, -40.0], [40.0, 40.0], [-40.0, 40.0]];
+        let mut water = WaterWorld::new(60).unwrap();
+        let lake = WaterBody::lake(outline, 0.0, 10.0);
+        water.insert(SEA, lake).unwrap();
+        water
+    };
+    let astern = VehicleInput {
+        brake: 1.0,
+        ..throttle(0.0, 0.5)
+    };
+    for (name, most, change) in changes {
+        for x in [1e-30f32, 1e-3, 1e3, 1e6, 1e20, f32::MAX] {
             let mut desc = boat();
             change(desc.hull.as_mut().unwrap(), x);
-            if desc.validate().is_err() {
+            let found = desc.validate();
+            assert_eq!(found.is_ok(), x <= most, "{name} {x}: {found:?}");
+            if let Err(err) = found {
+                assert!(err.to_string().contains("the most is"), "{err}");
                 continue;
             }
-            let mut boat = Boat::new(&desc).on(swell());
-            boat.put(
-                boat.place().position,
-                Quat::IDENTITY,
-                Vec3::new(3.0, -4.0, -12.0),
-            );
-            for _ in 0..300 {
-                boat.step(throttle(0.5, 0.5));
-                let v = boat.velocity().linear;
-                assert!(
-                    v.x.is_finite() && v.y.is_finite() && v.z.is_finite(),
-                    "{name} {x}"
-                );
-                if ["linear", "quadratic", "side", "heave", "rudder"].contains(&name) {
-                    assert!(v.length() < 25.0, "{name} {x}: {v:?}");
+            for (water, input) in [(swell(), throttle(0.5, 0.5)), (lake(), astern)] {
+                let mut boat = Boat::new(&desc).on(water);
+                let place = boat.place().position;
+                boat.put(place, Quat::IDENTITY, Vec3::new(3.0, -4.0, -12.0));
+                for _ in 0..200 {
+                    boat.step(input);
+                    let v = boat.velocity().linear;
+                    let now = boat.telemetry();
+                    let all = [v.x, v.y, v.z, now.immersed, now.thrust_n, now.rudder_rad];
+                    assert!(all.iter().all(|v| v.is_finite()), "{name} {x}: {all:?}");
+                    if ["linear", "quadratic", "side", "heave", "rudder"].contains(&name) {
+                        assert!(v.length() < 25.0, "{name} {x}: {v:?}");
+                    }
                 }
             }
         }
@@ -863,9 +997,24 @@ fn a_car_with_a_hull_swims() {
     for point in &mut hull.buoyancy_points {
         point.volume_m3 *= 1.5;
     }
+    hull.max_thrust_n = 20_000.0;
     desc.hull = Some(hull);
     let mut car = Boat::new(&desc);
-    car.run(throttle(1.0, 0.0), 10.0);
+    let engine = desc.engine.as_ref().unwrap();
+    let watts = |p: &euc_vehicles::CurvePoint| p.x * p.y * std::f32::consts::PI / 30.0;
+    let corners = engine.torque_curve.windows(2);
+    // Between two points of the curve the power is at most the higher speed times the higher torque.
+    let most_w = corners
+        .map(|c| watts(&c[1]).max(c[1].x * c[0].y * std::f32::consts::PI / 30.0))
+        .fold(0.0, f32::max);
+    let mut power_w = 0.0f32;
+    for _ in 0..600 {
+        car.step(throttle(1.0, 0.0));
+        let now = car.telemetry();
+        power_w = power_w.max(now.thrust_n * now.speed_mps);
+    }
+    println!("{power_w:.0} W of at most {most_w:.0}");
+    assert!(power_w > 1000.0 && power_w < 1.01 * most_w);
     println!(
         "{:?} m/s, {:.0} N",
         car.telemetry().speed_mps,

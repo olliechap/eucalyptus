@@ -178,7 +178,6 @@ impl HullState {
 /// The water at a hull's points, and at its propeller last: how high it stands over each.
 struct Soundings {
     count: usize,
-    /// Each point from the vehicle's origin, in world axes.
     /// Metres of water over the point, negative above the surface, and how the water moves.
     found: [Option<(f32, Vec3)>; MAX_BUOYANCY_POINTS + 1],
 }
@@ -268,7 +267,11 @@ pub(crate) fn immersed(
             under += point.volume_m3 * (over / point.height_m + 0.5).clamp(0.0, 1.0);
         }
     }
-    under / whole
+    if whole > 0.0 && whole.is_finite() {
+        under / whole
+    } else {
+        0.0
+    }
 }
 
 /// Whether any of the hull is under water, for a vehicle that would rest.
@@ -290,8 +293,10 @@ pub(crate) fn is_wet(
 /// The motion at the end of a step: three numbers of the velocity and three of the spin, in the
 /// chassis' axes, with all that pushes the more the faster it goes.
 struct Motion {
-    /// The lower half of a symmetric matrix.
+    /// The lower half of a symmetric matrix: what holds the motion back.
     by: [[f64; 6]; 6],
+    /// The lower half of one whose upper half is its negative: what only turns the motion.
+    turns: [[f64; 6]; 6],
     to: [f64; 6],
 }
 
@@ -305,6 +310,7 @@ impl Motion {
         ];
         let mut out = Self {
             by: [[0.0; 6]; 6],
+            turns: [[0.0; 6]; 6],
             to: [0.0; 6],
         };
         for k in 0..6 {
@@ -338,36 +344,56 @@ impl Motion {
         }
     }
 
-    /// The velocity and the spin, by Cholesky's way. Nothing if the numbers overflowed.
-    fn solve(mut self) -> Option<[Vec3; 2]> {
-        for column in 0..6 {
-            for row in column..6 {
-                let mut left = self.by[row][column];
-                for k in 0..column {
-                    left -= self.by[row][k] * self.by[column][k];
-                }
-                self.by[row][column] = if row == column {
-                    if !(left > 0.0 && left.is_finite()) {
-                        return None;
-                    }
-                    left.sqrt()
-                } else {
-                    left / self.by[column][column]
-                };
+    /// At `arm`, a lift of `per_mps` for each metre a second that the vehicle goes there through
+    /// water that moves as `flow`, square to that motion and to the chassis' right: up for one that
+    /// goes ahead. It is square to the motion at the end of the step too, so it does no work and no
+    /// hull gains from it.
+    fn lift(&mut self, arm: Vec3, per_mps: f32, flow: Vec3) {
+        let part = |way: Vec3| {
+            let twist = arm.cross(way);
+            [way.x, way.y, way.z, twist.x, twist.y, twist.z].map(f64::from)
+        };
+        let (up, back) = (part(Vec3::Y), part(Vec3::Z));
+        let per = f64::from(per_mps);
+        for row in 0..6 {
+            for column in 0..row {
+                self.turns[row][column] += per * (up[row] * back[column] - back[row] * up[column]);
+            }
+            self.to[row] += per * (up[row] * f64::from(flow.z) - back[row] * f64::from(flow.y));
+        }
+    }
+
+    /// The velocity and the spin, by elimination. What holds the motion back is never negative and
+    /// the rest only turns it, so no pivot is 0. Nothing if the numbers overflowed.
+    fn solve(self) -> Option<[Vec3; 2]> {
+        let mut all = [[0.0f64; 6]; 6];
+        for row in 0..6 {
+            all[row][row] = self.by[row][row];
+            for column in 0..row {
+                let (by, turns) = (self.by[row][column], self.turns[row][column]);
+                all[row][column] = by + turns;
+                all[column][row] = by - turns;
             }
         }
         let mut x = self.to;
-        for row in 0..6 {
-            for k in 0..row {
-                x[row] -= self.by[row][k] * x[k];
+        for k in 0..6 {
+            let from = all[k];
+            if !(from[k] > 0.0 && from[k].is_finite()) {
+                return None;
             }
-            x[row] /= self.by[row][row];
+            for row in k + 1..6 {
+                let share = all[row][k] / from[k];
+                for (to, from) in all[row].iter_mut().zip(from).skip(k) {
+                    *to -= share * from;
+                }
+                x[row] -= share * x[k];
+            }
         }
         for row in (0..6).rev() {
             for k in row + 1..6 {
-                x[row] -= self.by[k][row] * x[k];
+                x[row] -= all[row][k] * x[k];
             }
-            x[row] /= self.by[row][row];
+            x[row] /= all[row][row];
         }
         let x = x.map(|x| x as f32);
         let out = [Vec3::new(x[0], x[1], x[2]), Vec3::new(x[3], x[4], x[5])];
@@ -396,6 +422,37 @@ fn lifts(hull: &HullDesc, ahead_mps: f32) -> f32 {
     }
 }
 
+/// How a propeller turns in one step.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Propeller {
+    /// Its speed as a share of what it has at the redline, negative astern.
+    pub turns: f32,
+    /// What the engine gives it, in W. `None` for a hull without one, which has no shaft to give
+    /// out.
+    pub power_w: Option<f32>,
+}
+
+impl Propeller {
+    /// Its push while it goes ahead through the water at `ahead_mps`: by its speed, and never more
+    /// than its power moves it with.
+    fn thrust(&self, hull: &HullDesc, ahead_mps: f32) -> f32 {
+        let share = if self.turns < 0.0 {
+            hull.astern_share
+        } else {
+            1.0
+        };
+        let most = hull.max_thrust_n * share * self.turns * self.turns.abs();
+        let with = ahead_mps * self.turns.signum();
+        match self.power_w {
+            Some(power) if with > 0.0 => {
+                let held = (power / with).max(0.0);
+                most.clamp(-held, held)
+            }
+            _ => most,
+        }
+    }
+}
+
 /// A hull in one step, with the water it found.
 pub(crate) struct Hull {
     soundings: Option<Soundings>,
@@ -418,15 +475,14 @@ impl Hull {
             .is_some_and(|(over, _)| over > 0.0)
     }
 
-    /// The water's pushes in one step. `turns` is how fast the propeller turns, as a share of its
-    /// speed at the redline: negative astern.
+    /// The water's pushes in one step, with the propeller as it turns in it.
     pub fn step(
         &self,
         ctx: &VehicleStepContext<'_>,
         model: &VehicleModel,
         input: &VehicleInput,
         chassis: &ChassisKinematics,
-        turns: f32,
+        propeller: Propeller,
         out: &mut ChassisForces,
     ) -> HullState {
         let desc = model.desc();
@@ -470,7 +526,13 @@ impl Hull {
             let under = (depth / height).clamp(0.0, 1.0);
             state.immersed += share * under;
             let area = point.volume_m3 / height;
-            let carries = heavy * point.volume_m3 + lifts(hull, -through.z) * area * up.y.max(0.0);
+            let carries = heavy * point.volume_m3;
+            let ahead_mps = -through.z;
+            let lift = lifts(hull, ahead_mps) * area * up.y.max(0.0) * (then / height).min(1.0);
+            if lift > 0.0 {
+                let per = (lift / ahead_mps).min(HARDEST_DRAG);
+                motion.lift(arm, per * ctx.dt, flow);
+            }
             if then >= height {
                 motion.push(arm, up * (carries * ctx.dt));
             } else {
@@ -490,16 +552,12 @@ impl Hull {
         if let Some((_, flow)) = soundings.found[soundings.count].filter(|(over, _)| *over > 0.0) {
             let arm = vec3(hull.propeller_position) - com;
             let (sin, cos) = (det::sin(state.rudder_rad), det::cos(state.rudder_rad));
-            let most = if turns < 0.0 {
-                hull.max_thrust_n * hull.astern_share
-            } else {
-                hull.max_thrust_n
-            };
-            state.thrust_n = most * turns * turns.abs();
             let ahead = Vec3::new(-sin, 0.0, -cos);
-            motion.push(arm, ahead * (state.thrust_n * ctx.dt));
             let flow = back.rotate(flow);
-            let meets = goes(arm, flow).length();
+            let through = goes(arm, flow);
+            state.thrust_n = propeller.thrust(hull, through.dot(ahead));
+            motion.push(arm, ahead * (state.thrust_n * ctx.dt));
+            let meets = through.length();
             let plate = 0.5 * WATER_DENSITY * RUDDER_LIFT * hull.rudder_area_m2 * meets;
             let plate = plate.min(HARDEST_DRAG);
             let face = Vec3::new(cos, 0.0, -sin);
@@ -525,14 +583,15 @@ impl Hull {
 }
 
 /// Where a hull that keeps `keeps` of its buoyancy floats at rest: how high its origin is, and its
-/// trim and its heel, over water that stands `level(point)` high at each point, all along the
-/// chassis' up. Nothing if it sinks.
+/// trim and its heel, over water that stands `levels` high at each point, all along the chassis'
+/// up. Nothing if it sinks.
 pub(crate) fn floats(
     desc: &VehicleDesc,
     keeps: f32,
-    level: impl Fn(usize) -> Option<f32>,
+    levels: &[Option<f32>; MAX_BUOYANCY_POINTS],
 ) -> Option<Ride> {
     let hull = desc.hull.as_ref()?;
+    let level = |index: usize| levels.get(index).copied().flatten();
     let com = vec3(desc.chassis.com_offset);
     let weight = desc.chassis.mass_kg;
     let under = |ride: &Ride, index: usize| {
@@ -642,19 +701,19 @@ pub(crate) fn floats_at(
     if up <= 0.0 || found.iter().any(Option::is_none) {
         return None;
     }
-    floats(desc, keeps, |index| {
-        let (over, _) = found[index]?;
-        Some(hull.buoyancy_points[index].position[1] + over / up)
-    })
+    let mut levels = [None; MAX_BUOYANCY_POINTS];
+    let points = hull.buoyancy_points.iter().zip(found);
+    for (level, (point, found)) in levels.iter_mut().zip(points) {
+        *level = found.map(|(over, _)| point.position[1] + over / up);
+    }
+    floats(desc, keeps, &levels)
 }
 
-/// How fast a boat goes on flat water whose propeller turns at `turns` of the redline's speed, and
-/// how hard it pulls away. For [`crate::capabilities`].
-pub(crate) fn cruise(desc: &VehicleDesc, keeps: f32, turns: f32) -> (f32, f32) {
+/// How fast a boat goes on flat water with its propeller turning so, and how hard it pulls away. For [`crate::capabilities`].
+pub(crate) fn cruise(desc: &VehicleDesc, keeps: f32, propeller: Propeller) -> (f32, f32) {
     let Some(hull) = &desc.hull else {
         return (0.0, 0.0);
     };
-    let thrust = hull.max_thrust_n * turns * turns;
     let whole: f32 = hull.buoyancy_points.iter().map(|p| p.volume_m3).sum();
     let points = hull.buoyancy_points.iter();
     let area: f32 = points.map(|p| p.volume_m3 / p.height_m).sum();
@@ -665,9 +724,9 @@ pub(crate) fn cruise(desc: &VehicleDesc, keeps: f32, turns: f32) -> (f32, f32) {
         let carries = WATER_DENSITY * GRAVITY * whole * keeps + lifts(hull, speed) * area;
         let under = (mass * GRAVITY / carries).min(1.0);
         let [_, _, along] = drags(hull, Vec3::new(0.0, 0.0, speed));
-        thrust - along * under * speed - air * speed * speed
+        propeller.thrust(hull, speed) - along * under * speed - air * speed * speed
     };
-    let hardest = thrust / mass;
+    let hardest = propeller.thrust(hull, 0.0) / mass;
     if !(hardest > 0.0 && hardest.is_finite()) {
         return (0.0, 0.0);
     }

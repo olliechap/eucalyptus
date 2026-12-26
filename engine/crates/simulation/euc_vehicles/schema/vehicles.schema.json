@@ -199,7 +199,7 @@
           "type": "[f32;3]"
         },
         {
-          "doc": "The volume of hull this point stands for when fully under water.",
+          "doc": "The volume of hull this point stands for when fully under water, at most [`MAX_POINT_M3`].",
           "name": "volume_m3",
           "type": "f32",
           "unit": "m³"
@@ -640,12 +640,12 @@
           "unit": "m/s"
         },
         {
-          "doc": "Lift coefficient once planing, over the area that the points stand for (volume over height) and by how much of them is under water. It grows with the square of the speed from 0 at `planing_speed_mps`.",
+          "doc": "Lift coefficient once planing, over the area that the points stand for (volume over height) and by how much of them is under water. It grows with the square of the speed from 0 at `planing_speed_mps`, and pushes square to the way the hull goes through the water, so it never drives it.",
           "name": "planing_lift",
           "type": "f32"
         },
         {
-          "doc": "Thrust at full throttle, with the engine at its redline. It goes with the square of the engine's speed.",
+          "doc": "Thrust at full throttle, with the engine at its redline. It goes with the square of the engine's speed. At speed there is no more of it than the engine's power gives: thrust times the propeller's speed through the water. A hull without an engine has no such limit.",
           "name": "max_thrust_n",
           "type": "f32",
           "unit": "N"
@@ -667,7 +667,7 @@
           "unit": "rad"
         },
         {
-          "doc": "The rudder's own area, which steers a boat that goes without thrust. 0 for one that only its thrust turns.",
+          "doc": "The rudder's own area, which steers a boat that goes without thrust. 0 for one that only its thrust turns. Its lift coefficient is 3 for each radian of angle, a low and broad plate's.",
           "name": "rudder_area_m2",
           "type": "f32",
           "unit": "m²"

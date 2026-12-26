@@ -330,8 +330,8 @@ fn solve(mut rows: [[f32; 4]; 3]) -> [f32; 3] {
 /// stops it astern.
 fn afloat(model: &VehicleModel, damage: &DamageEffects) -> (f32, f32, f32) {
     let desc = model.desc();
-    let turns = propeller_at_full(model.driveline(), desc, damage.engine());
-    let (speed, hardest) = cruise(desc, damage.hull(), turns);
+    let propeller = propeller_at_full(model.driveline(), desc, damage.engine());
+    let (speed, hardest) = cruise(desc, damage.hull(), propeller);
     let astern = desc.hull.as_ref().map_or(0.0, |hull| hull.astern_share);
     (speed, hardest, hardest * astern)
 }

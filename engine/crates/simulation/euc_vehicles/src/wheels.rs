@@ -32,7 +32,7 @@ use crate::drivetrain::{
     at_rest, cruising, propeller_beside_wheels, turn_propeller, Axis, DriveStep, Drivetrain,
 };
 use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
-use crate::hull::{Hull, HullState, StepWater};
+use crate::hull::{Hull, HullState, Propeller, StepWater};
 use crate::lean::{Ridden, Rider};
 use crate::model::{vec3, VehicleModel};
 use crate::net::{turn_of, turned_by};
@@ -1467,10 +1467,10 @@ pub fn step_vehicle(
 
     let mut drivetrain = before.drivetrain;
     let hull = desc.hull.as_ref().map(|hull| Hull::new(ctx, hull, chassis));
-    let mut turns = 0.0;
+    let mut propeller = Propeller::default();
     let (corners, spin) = (&mut corners[..count], &mut spin[..count]);
     if let Some(hull) = hull.as_ref().filter(|_| count == 0) {
-        turns = turn_propeller(
+        propeller = turn_propeller(
             model.driveline(),
             desc,
             throttle,
@@ -1492,7 +1492,9 @@ pub fn step_vehicle(
             &mut drivetrain,
         );
         if hull.is_some() {
-            turns = propeller_beside_wheels(model.driveline(), throttle, &drivetrain);
+            let works = ctx.damage.engine();
+            propeller =
+                propeller_beside_wheels(model.driveline(), desc, throttle, works, &drivetrain);
         }
     }
     // Everything here is finite for a description that validates; an extreme one may still
@@ -1561,7 +1563,7 @@ pub fn step_vehicle(
         out.push(air, chassis.position.offset(pressure), None);
     }
     if let Some(hull) = &hull {
-        wheels.hull = hull.step(ctx, model, &input, chassis, turns, &mut out);
+        wheels.hull = hull.step(ctx, model, &input, chassis, propeller, &mut out);
     }
     out
 }

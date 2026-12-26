@@ -1610,16 +1610,20 @@ with 16 conditions before the code (`reviews/veh13-ruling.md`).
    totals for the whole hull along the keel, `side_drag` times as much across it, `heave_drag` against rising and sinking.
    A point wholly under water rises and sinks against the drag along the keel.
 5. **All pushes at once.** What the points, the rudder and the lift do depends on the motion they change, so the step
-   solves the hull's motion at its end with all of them together (a 6 by 6 Cholesky solve in `f64`). No push turns a motion round,
+   solves the hull's motion at its end with all of them together (six equations in `f64`). No push turns a motion round,
    64 points hold no harder than 8, and at rest the water carries the weight exactly. Every number is held finite.
+   `validate` refuses a hull whose parts are over 1 km from its origin or whose points are over 1 km tall or 1,000,000 m3.
 6. **The water's own speed** is held to `MAX_WATER_MPS`, 10 m/s, along the surface and apart from that up and down. A level moved
    in 0 ticks lifts a hull by its height and not by its speed.
 7. **Planing.** Over `planing_speed_mps` ahead, each point gets the lift of the area it lies on the water with, by
-   the part of the speed's square that is over it and by how much of the point is under. The boat rises and drags less.
+   the part of the speed's square that is over it and by how much of the point is under. The lift is square to the motion at
+   the end of the step, so it turns the motion and never adds to it. The boat rises and drags less.
 8. **Propeller and rudder.** The engine turns the propeller, whose load goes with the square of its speed and is the engine's
-   torque at the redline, where the thrust is `max_thrust_n`. **A held brake drives a boat astern**, at `astern_share`; a car's
+   torque at the redline, where the thrust is `max_thrust_n`. Thrust times the propeller's speed through the water is
+   never more than the engine's power at that moment, damage included. **A held brake drives a boat astern**, at `astern_share`; a car's
    only holds it. No throttle and no brake is no thrust. The thrust turns with the rudder, and `rudder_area_m2` steers a boat that coasts.
-   Out of the water neither works and the engine races. A hull without an engine is pushed by the throttle itself. The assists
+   Out of the water neither works and the engine races. A hull without an engine is
+   pushed by the throttle itself, and with no shaft its power has no limit. The assists
    for wheels do not reach the propeller.
 9. **A hull on another class.** The engine of a car with a hull drives its wheels, and its propeller turns with it.
 10. **Damage.** The `Hull` component's function is the share of its buoyancy a hull keeps. The example boat sinks at 0 health. A
@@ -1645,23 +1649,23 @@ thrust were tuned to its targets.
 | The same, dropped: settled; out of the water twice | 10 s; never | 0.6 to 1.1 s; never (moon: up to 3.3 s) |
 | Swell of 1 m at 8 s: the height against the waterline on the surface | 15 cm | 2 mm |
 | Example boat's top speed, 0 to 40 km/h | 60 km/h, 6 s, 5 % | 60.6 km/h, 6.00 s |
-| Thrust times speed | under the shaft's 75 kW | 46 kW |
+| Thrust times speed, ahead, astern, at half throttle, with a worn engine and in a car that swims; hulls of 2,720, 8,000 and 20,000 N | the engine's 74.9 kW | 42 kW, and 75.0 where the limit holds |
 | Draught at top speed, of the draught at rest | 70 % | 43 % |
-| 10 s at top speed: heave, pitch; 30 s of course | 5 cm, 2 degrees; 2 degrees | 0.4 mm, 0.005 degrees; 0.00 |
+| 10 s at top speed: heave, pitch; 30 s of course after a knock at the rudder | 5 cm, 2 degrees; 2 degrees | 0.4 mm, 0.005 degrees; 0.1 |
 | 8 against 64 points: top speed | 2 % | 0.4 % |
 | Full rudder at 40 km/h: half round, heel, the way it is steered | 8 s, 25 degrees | 4.9 s, 2.5 degrees |
-| Let go at 5, 15 and 30 m/s without thrust: energy gained | none (5 J of rounding) | none |
-| Neither throttle nor brake for 60 s | 5 cm | 0 |
+| Let go at 5, 15 and 30 m/s, pitched by up to 10 degrees, with lifts up to 40 times the example's and little drag: energy gained | 0.1 % | none |
+| Neither throttle nor brake for 60 s | 5 cm | 6 mm, as it settles |
 | With a 1.5 m/s river after 30 s | 5 % | 3.6 % |
 | A lake moved up 3 m in 0 ticks: the hull's speed upwards in a tick | 1 m/s | 0.82 |
 | Righted from a heel of 40 degrees; sinks at 0 hull health, floats at half; on dry land it falls or sleeps, and wakes for the water | | holds |
 | Full throttle in a wind sea for 60 s | finite, upright | 13 degrees of heel at most |
-| Hulls with extreme volumes, drags and lifts | finite | holds |
+| Hulls with extreme volumes, places, drags, thrusts and lifts, on a swell and on a lake | finite, or refused by name | holds |
 | 0 against 4 workers; again from a snapshot | same bits | holds |
 | From its net state, 1 s | 5 cm, 10 hard | 7.5 mm |
 | `predict_path` over 2 s on swell | 1 m | under 1 mm |
 | Kinematic, Reduced, Full and back, on still water and 1 m of swell | 2 cm, 0.2 m/s | 9 mm, 0.05 m/s |
-| Over the network on swell, 100 ms round trip, 10 % of packets lost (`euc_gameplay_net/tests/vehicle_boat.rs`) | corrections under 10 cm | none in 13 s |
+| Over the network on swell, 100 ms round trip, 10 % of packets lost (`euc_gameplay_net/tests/vehicle_boat.rs`) | corrections under 10 cm | one of 1 cm in 13 s |
 | The same after the server's boat is pushed 40 cm: 11 ticks run again | at most 3 corrections | 1, then 0.3 mm apart |
 | The same with the client's swell 0.2 radians late, to show that the test sees it | | a correction on every tick |
 | Allocations a tick (`tests/wheels_alloc.rs`) | 0 | 0 |
@@ -1692,9 +1696,9 @@ player who jumps, in 0.5 ms a tick (1.0 hard) with 4 workers, and what it takes 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-11 | todo, outline: expand first |
+| P5 | M | VEH-11 | todo |
 
-**Scope.** Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
+**Scope.** An outline: expand it first. Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
 stop it. Who gives chase and how hard is population's and the game's.
 
 **Spec.** Evolution path v1 (P5); population's law response.
@@ -1703,9 +1707,9 @@ stop it. Who gives chase and how hard is population's and the game's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-13 | todo, outline: expand first |
+| P5 | M | VEH-13 | todo |
 
-**Scope.** Neutral example descriptions of the classes the module spec's starter set names and the model can run, each with its targets and
+**Scope.** An outline: expand it first. Neutral example descriptions of the classes the module spec's starter set names and the model can run, each with its targets and
 traces. Which vehicles a game has stays the game's (module rule 2). Trailers and aircraft are VEH-15's.
 
 **Spec.** Everything needed to be fully operational.

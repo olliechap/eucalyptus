@@ -739,7 +739,8 @@ impl WaterQuery for WaterWorld {
                 .bounds
                 .is_some_and(|b| b.intersects(*bounds))
         };
-        if (x1 - x0 + 1).saturating_mul(z1 - z0 + 1) > MAX_QUERY_CELLS {
+        let cells = |from: i64, to: i64| to.saturating_sub(from).saturating_add(1);
+        if cells(x0, x1).saturating_mul(cells(z0, z1)) > MAX_QUERY_CELLS {
             return (0..self.bodies.len() as u32).any(meets);
         }
         for cx in x0..=x1 {

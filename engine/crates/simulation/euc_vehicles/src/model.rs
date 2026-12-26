@@ -10,7 +10,7 @@ use euc_math::Vec3;
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::assists::Turning;
-use crate::desc::{ChassisDesc, DamageDesc, DamagePart};
+use crate::desc::{ChassisDesc, DamageDesc, DamagePart, MAX_BUOYANCY_POINTS};
 use crate::drivetrain::Driveline;
 use crate::follow::Stance;
 use crate::hull::floats;
@@ -23,9 +23,12 @@ pub(crate) fn vec3(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }
 
+/// Water that stands at one height all over.
+const STILL: [Option<f32>; MAX_BUOYANCY_POINTS] = [Some(0.0); MAX_BUOYANCY_POINTS];
+
 /// How it stands at rest on level ground, or floats on level water if it has no wheels.
 fn ride(desc: &VehicleDesc) -> Ride {
-    let floats = || floats(desc, 1.0, |_| Some(0.0));
+    let floats = || floats(desc, 1.0, &STILL);
     (desc.wheel_count() == 0)
         .then(floats)
         .flatten()
@@ -159,7 +162,7 @@ impl VehicleModel {
     /// trimmed as its points and its centre of mass have it. `None` for one without a hull, or one
     /// that sinks.
     pub fn waterline_m(&self) -> Option<f32> {
-        floats(&self.desc, 1.0, |_| Some(0.0)).map(|ride| -ride.height_m)
+        floats(&self.desc, 1.0, &STILL).map(|ride| -ride.height_m)
     }
 
     /// The body a vehicle of this model has at every fidelity but Kinematic.

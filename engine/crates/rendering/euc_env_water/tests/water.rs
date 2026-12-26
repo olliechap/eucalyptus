@@ -394,6 +394,12 @@ fn has_water_rejects_what_holds_none() {
         world.has_water(&box_at(0.0, 0.0, 0.0, 1.0e6)),
         "a box over many cells"
     );
+    for h in [1.0e17, 1.0e20, 1.0e300] {
+        assert!(world.has_water(&box_at(0.0, 0.0, 0.0, h)), "{h}");
+        let beside = at(2.0 * h, 0.0, 0.0);
+        let far = DAabb::from_center_half_extents(beside, DVec3::new(0.5 * h, h, h));
+        assert!(!world.has_water(&far), "{h}");
+    }
     // The ocean's highest crest bounds it from above.
     let mut world = ocean_world(storm_sea(1));
     let crest = 2.0

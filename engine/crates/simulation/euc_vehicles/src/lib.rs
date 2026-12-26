@@ -93,7 +93,7 @@ pub use desc::{
     DiffLocation, EngineDesc, GearboxDesc, HullDesc, LeanDesc, LodDesc, MagicFormulaParams,
     RotorDesc, SeatDesc, SeatRole, SuspensionDesc, TyreParams, VehicleClass, VehicleDesc,
     WheelDesc, WingSurfaceDesc, MAX_AXLES, MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS,
-    MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS, MAX_WING_SURFACES,
+    MAX_DAMAGE_COMPONENTS, MAX_HULL_M, MAX_POINT_M3, MAX_SEATS, MAX_WHEELS, MAX_WING_SURFACES,
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
