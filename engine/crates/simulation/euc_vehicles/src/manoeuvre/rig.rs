@@ -17,6 +17,8 @@ use euc_vehicles::{
 
 pub const DT: f32 = 1.0 / 60.0;
 pub const G: f32 = 9.81;
+/// The most wheels a trace keeps apart.
+pub const WHEELS: usize = 8;
 const MODEL: AssetId = AssetId(1);
 /// From here on a vehicle lies on its side.
 const ON_ITS_SIDE_RAD: f32 = 1.0;
@@ -104,14 +106,14 @@ pub struct Sample {
     pub shifting: bool,
     pub rpm: f32,
     pub grounded: usize,
-    pub slip: [f32; 4],
+    pub slip: [f32; WHEELS],
     /// Where the vehicle points, to the right of −Z.
     pub heading: f32,
     /// Of each wheel: how far its suspension is compressed, what it carries and what its tyre
     /// pushes the vehicle to the right with.
-    pub travel_m: [f32; 4],
-    pub load_n: [f32; 4],
-    pub side_n: [f32; 4],
+    pub travel_m: [f32; WHEELS],
+    pub load_n: [f32; WHEELS],
+    pub side_n: [f32; WHEELS],
 }
 
 impl Sample {
@@ -230,6 +232,16 @@ pub fn ride_height(desc: &VehicleDesc) -> f32 {
     suspension.rest_length_m + axle.wheel.radius_m
         - axle.position[1]
         - load / suspension.spring_n_per_m
+}
+
+/// From the first axle, which steers, to the middle of those that do not.
+fn wheelbase(desc: &VehicleDesc) -> f32 {
+    let held = || desc.axles[1..].iter().filter(|a| a.max_steer_rad == 0.0);
+    let middle = match held().count() {
+        0 => desc.axles[1].position[2],
+        count => held().map(|a| a.position[2]).sum::<f32>() / count as f32,
+    };
+    middle - desc.axles[0].position[2]
 }
 
 /// The height of rolling ground; level where the vehicle starts.
@@ -482,7 +494,7 @@ impl Rig {
         let train = wheels.drivetrain();
         let states = wheels.states();
         let of = |f: fn(&WheelState) -> f32| {
-            let mut out = [0.0; 4];
+            let mut out = [0.0; WHEELS];
             for (out, wheel) in out.iter_mut().zip(states) {
                 *out = f(wheel);
             }
@@ -543,7 +555,7 @@ impl Rig {
         let turn = |a: f32| a.sin().atan2(a.cos());
         let course = turn(v.x.atan2(-v.z) + yaws * look_s - way);
         let wanted = bend - off * (haste / speed).powi(2) - 1.8 * haste / speed * course;
-        let base = self.desc.axles[1].position[2] - self.desc.axles[0].position[2];
+        let base = wheelbase(&self.desc);
         if leans {
             // Out of neutral the clutch drags at the rear wheel, which a leaned one slides on.
             if self.samples.len() < 30 && now.speed > 1.0 {
@@ -614,13 +626,23 @@ impl Rig {
 
     /// The trace as a table, every `every`th tick.
     pub fn csv(&self, every: usize) -> String {
+        let wheels = self.desc.wheel_count().clamp(4, WHEELS);
+        let named = |what: &str| -> String {
+            let four = ["fl", "fr", "rl", "rr"].map(String::from);
+            let more = (0..wheels).map(|i| format!("{}{}", i / 2 + 1, ["l", "r"][i % 2]));
+            let names = if wheels == 4 {
+                four.to_vec()
+            } else {
+                more.collect()
+            };
+            names.iter().map(|name| format!(",{what}_{name}")).collect()
+        };
         let mut out = String::from(
             "t_s,right_m,ahead_m,height_m,speed_kmh,along_g,across_g,yaw_deg_s,sideslip_deg,\
-             roll_deg,pitch_deg,steer,road_deg,throttle,brake,gear,shifting,rpm,wheels_down,\
-             slip_fl,slip_fr,slip_rl,slip_rr,heading_deg,\
-             travel_mm_fl,travel_mm_fr,travel_mm_rl,travel_mm_rr,\
-             load_n_fl,load_n_fr,load_n_rl,load_n_rr,side_n_fl,side_n_fr,side_n_rl,side_n_rr\n",
+             roll_deg,pitch_deg,steer,road_deg,throttle,brake,gear,shifting,rpm,wheels_down",
         );
+        let [slip, travel, load, side] = ["slip", "travel_mm", "load_n", "side_n"].map(named);
+        let _ = writeln!(out, "{slip},heading_deg{travel}{load}{side}");
         for s in self.samples.iter().step_by(every) {
             let _ = write!(
                 out,
@@ -645,14 +667,14 @@ impl Rig {
                 s.rpm,
                 s.grounded,
             );
-            for slip in s.slip {
+            for slip in &s.slip[..wheels] {
                 let _ = write!(out, ",{slip:.3}");
             }
             let _ = write!(out, ",{:.2}", s.heading.to_degrees());
-            for travel in s.travel_m {
+            for travel in &s.travel_m[..wheels] {
                 let _ = write!(out, ",{:.1}", travel * 1000.0);
             }
-            for force in s.load_n.iter().chain(&s.side_n) {
+            for force in s.load_n[..wheels].iter().chain(&s.side_n[..wheels]) {
                 let _ = write!(out, ",{force:.0}");
             }
             out.push('\n');

@@ -95,6 +95,12 @@ impl Compound {
         self.bounds
     }
 
+    /// Piece `i`, and which way its own Y lies in the compound's frame.
+    pub fn piece(&self, i: u32) -> Option<(&Piece, Vec3)> {
+        let (own, piece) = self.pieces.get(i as usize)?;
+        Some((piece, own.cols[1].f32()))
+    }
+
     pub fn walk(&self, bounds: &Bounds, each: &mut impl FnMut(u32)) {
         self.tree.walk(bounds, each);
     }

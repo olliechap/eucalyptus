@@ -16702,13 +16702,13 @@
             "additionalProperties": false,
             "properties": {
               "compare_to": {
-                "description": "What to compare it with. An example (boat, car, gravity_cart, motorbike), the asset id of a model the session has loaded, or a whole description in RON.",
+                "description": "What to compare it with. An example (boat, car, gravity_cart, hatchback, motorbike, sports_car, suv, truck), the asset id of a model the session has loaded, or a whole description in RON.",
                 "maxLength": 65536,
                 "minLength": 1,
                 "type": "string"
               },
               "desc": {
-                "description": "What to drive. An example (boat, car, gravity_cart, motorbike), the asset id of a model the session has loaded, or a whole description in RON.",
+                "description": "What to drive. An example (boat, car, gravity_cart, hatchback, motorbike, sports_car, suv, truck), the asset id of a model the session has loaded, or a whole description in RON.",
                 "maxLength": 65536,
                 "minLength": 1,
                 "type": "string"
@@ -16982,7 +16982,7 @@
                 "type": "array"
               },
               "desc": {
-                "description": "What to spawn. An example (boat, car, gravity_cart, motorbike), the asset id of a model the session has loaded, or a whole description in RON.",
+                "description": "What to spawn. An example (boat, car, gravity_cart, hatchback, motorbike, sports_car, suv, truck), the asset id of a model the session has loaded, or a whole description in RON.",
                 "maxLength": 65536,
                 "minLength": 1,
                 "type": "string"

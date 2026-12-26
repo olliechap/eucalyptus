@@ -18,7 +18,6 @@ use euc_vehicles::{
 
 const CAR: AssetId = AssetId(1);
 const CART: AssetId = AssetId(2);
-const BIKE: AssetId = AssetId(4);
 const TEST: AssetId = AssetId(3);
 const DT: f32 = 1.0 / 60.0;
 const G: f32 = 9.81;
@@ -796,23 +795,33 @@ fn a_restored_vehicle_repeats_its_ticks() {
     }
 }
 
-fn crowd(workers: usize, ticks: usize) -> u64 {
+/// Sixty vehicles, of these in turn, driven by chance.
+fn crowd(descs: &[VehicleDesc], workers: usize, ticks: usize) -> u64 {
     let mut world = World::new(WorldDesc::default());
     world.insert_resource(SimJobs::new(workers));
     PhysicsPlugin::new(PhysicsWorldDesc::default())
         .install(&mut world)
         .unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
-    add_model(&mut world, CAR, bare_car());
-    add_model(&mut world, BIKE, examples::motorbike().unwrap());
+    let id = |i: usize| AssetId(100 + i as u128);
+    for (i, desc) in descs.iter().enumerate() {
+        add_model(&mut world, id(i), desc.clone());
+    }
     floor(&mut world);
     let mut rng = Rng::stream(0x7665_6833, StreamId(2));
     let mut cars = Vec::new();
     for i in 0..60 {
-        let spot = at(f64::from(i % 10) * 4.0, 0.9, f64::from(i / 10) * 7.0);
+        let desc = &descs[i % descs.len()];
+        let (x, z) = ((i % 10) as f64 * 4.0, (i / 10) as f64 * 10.0);
+        let spot = at(x, ride_height(desc) + 0.05, z);
         let v = Vec3::new(0.0, 0.0, -((rng.next_u32() % 20) as f32));
-        let model = if i % 3 == 0 { BIKE } else { CAR };
-        cars.push(spawn(&mut world, model, spot, Quat::IDENTITY, v));
+        cars.push(spawn(
+            &mut world,
+            id(i % descs.len()),
+            spot,
+            Quat::IDENTITY,
+            v,
+        ));
     }
     for tick in 0..ticks {
         for (i, car) in cars.iter().enumerate() {
@@ -836,10 +845,19 @@ fn crowd(workers: usize, ticks: usize) -> u64 {
 #[test]
 fn the_worker_count_does_not_change_the_ticks() {
     let ticks = 240;
-    let one = crowd(0, ticks);
-    assert_eq!(one, crowd(0, ticks), "a rerun");
-    assert_eq!(one, crowd(1, ticks));
-    assert_eq!(one, crowd(4, ticks));
+    let bike = examples::motorbike().unwrap();
+    let launch_list = [
+        examples::hatchback().unwrap(),
+        examples::sports_car().unwrap(),
+        examples::suv().unwrap(),
+        examples::truck().unwrap(),
+    ];
+    for descs in [&[bike, bare_car(), bare_car()][..], &launch_list] {
+        let one = crowd(descs, 0, ticks);
+        assert_eq!(one, crowd(descs, 0, ticks), "a rerun");
+        assert_eq!(one, crowd(descs, 1, ticks));
+        assert_eq!(one, crowd(descs, 4, ticks));
+    }
 }
 
 /// What a step reads, for calling it directly.
@@ -864,6 +882,7 @@ fn step_once(
         assists: AssistMask::NONE,
         damage: DamageEffects::default(),
         ground: None,
+        water: None,
         dt: DT,
         tick_dt: DT,
     };
@@ -1313,6 +1332,7 @@ fn cost_on(ground: &str) {
                 assists,
                 damage: DamageEffects::default(),
                 ground: None,
+                water: None,
                 dt: DT,
                 tick_dt: DT,
             };

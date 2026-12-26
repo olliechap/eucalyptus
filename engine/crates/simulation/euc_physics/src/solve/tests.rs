@@ -11,6 +11,7 @@ use crate::narrow::{
 };
 
 mod free;
+mod joints;
 mod odd;
 mod rest;
 mod slopes;
@@ -71,13 +72,17 @@ impl Form {
         }
     }
 
-    /// How far under its surface the point is that turns with it, where it touches along `normal`, seen from it.
-    fn round(&self, normal: Vec3) -> f32 {
-        match self {
-            Form::Ball(radius) | Form::Capsule(_, radius) => *radius,
-            Form::Cylinder(_, radius) if normal.y.abs() < 0.01 => *radius,
-            _ => 0.0,
+    /// What is round of it, turned by `turn`, where it touches along `normal`.
+    fn round(&self, turn: Quat, normal: Vec3) -> Round {
+        let (radius, axis) = match self {
+            Form::Ball(radius) | Form::Capsule(_, radius) => (*radius, Vec3::ZERO),
+            Form::Cylinder(_, radius) => (*radius, turn.rotate(Vec3::Y)),
+            _ => return Round::default(),
+        };
+        if axis.dot(normal).abs() > 0.95 {
+            return Round::default();
         }
+        Round { radius, axis }
     }
 }
 
@@ -92,6 +97,7 @@ struct World {
     /// By the two bodies.
     known: BTreeMap<[usize; 2], Known>,
     manifolds: Vec<Manifold>,
+    joints: Vec<Joint>,
     scratch: Scratch,
     finder: Finder,
 }
@@ -107,6 +113,7 @@ impl World {
             ahead: AHEAD,
             known: BTreeMap::new(),
             manifolds: Vec::new(),
+            joints: Vec::new(),
             scratch: Scratch::default(),
             finder: Finder::new(),
         }
@@ -242,7 +249,7 @@ impl World {
                 ..Manifold::default()
             };
             let round = [(p.0, &at_a), (q.0, &at_b)]
-                .map(|(form, at)| form.round(at.rotation.inverse().rotate(patch.normal)));
+                .map(|(form, at)| form.round(at.rotation, patch.normal));
             for (to, p) in m.points.iter_mut().zip(patch.points()) {
                 to.round = round;
                 let on_a = at_a.position + at_a.rotation.rotate(p.point.on_a);
@@ -299,6 +306,7 @@ impl World {
             DT,
             &mut self.bodies,
             &mut self.manifolds,
+            &mut self.joints,
             &mut self.scratch,
         );
         let mut solved = self.manifolds.iter();

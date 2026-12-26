@@ -52,6 +52,7 @@ mod error;
 mod external;
 mod follow;
 mod ground;
+mod hull;
 mod input;
 mod lean;
 mod lod;
@@ -92,7 +93,7 @@ pub use desc::{
     DiffLocation, EngineDesc, GearboxDesc, HullDesc, LeanDesc, LodDesc, MagicFormulaParams,
     RotorDesc, SeatDesc, SeatRole, SuspensionDesc, TyreParams, VehicleClass, VehicleDesc,
     WheelDesc, WingSurfaceDesc, MAX_AXLES, MAX_BUOYANCY_POINTS, MAX_CURVE_POINTS,
-    MAX_DAMAGE_COMPONENTS, MAX_SEATS, MAX_WHEELS, MAX_WING_SURFACES,
+    MAX_DAMAGE_COMPONENTS, MAX_HULL_M, MAX_POINT_M3, MAX_SEATS, MAX_WHEELS, MAX_WING_SURFACES,
 };
 pub use drivetrain::Drivetrain;
 pub use error::VehicleError;
@@ -101,6 +102,7 @@ pub use external::{
     VehicleRules, VehicleShown, VehicleStepper,
 };
 pub use ground::{push_vehicles, MovingGround, Pushed};
+pub use hull::{StepWater, VehicleWater, MAX_WATER_MPS, WATER_DENSITY};
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};

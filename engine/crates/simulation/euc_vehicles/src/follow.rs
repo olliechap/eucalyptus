@@ -4,6 +4,7 @@
 //! vehicle gives its body up it is seldom quite on the path. [`Follow`] keeps how far off it is,
 //! which dies away from the place and the motion the vehicle had, so that nothing jumps.
 
+use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, QueryState, World};
 use euc_math::{det, Quat, Vec3};
 use euc_physics::{PhysicsWorld, Velocity, WorldTransform};
@@ -53,6 +54,10 @@ pub(crate) struct Follow {
     /// About to get a body: by how much the chassis has yet to rise at its origin, and for each
     /// metre to its rear and to its right.
     pub settle: Option<[f32; 3]>,
+    /// The share of that this tick covers, for a hull that water carries up and down meanwhile:
+    /// all that is left on the last. Nothing for one that eases onto its springs.
+    #[serde(default)]
+    pub share: Option<f32>,
 }
 
 impl Component for Follow {}
@@ -156,6 +161,11 @@ pub(crate) fn place_on(stance: &Stance, path: &KinematicPath, at: &WorldTransfor
 }
 
 impl Follow {
+    /// It eases to somewhere beside its path.
+    pub(crate) fn eases(&self) -> bool {
+        (self.settle, self.share) != (None, None)
+    }
+
     /// Takes a vehicle that had a body over where it is and as it moves.
     fn taking_over(
         stance: &Stance,
@@ -183,6 +193,7 @@ impl Follow {
             taking_up: true,
             handing: true,
             settle: None,
+            share: None,
         })
     }
 
@@ -250,7 +261,7 @@ impl Follow {
         let Some(settle) = settle else { return };
         // Once it no longer settles, the offset it came to dies away.
         self.handing = true;
-        let (rise, tilt) = ease(stance, at, settle, dt);
+        let (rise, tilt) = ease(stance, at, settle, self.share, dt);
         self.offset[1] += rise;
         self.rate[1] = rise / dt;
         let turn = turn_of(turned_by(tilt) * turned_by(vec3(self.turn)));
@@ -260,7 +271,17 @@ impl Follow {
 }
 
 /// How much of `settle` a tick covers: how far the origin rises, and the turn of the chassis.
-fn ease(stance: &Stance, at: &WorldTransform, settle: [f32; 3], dt: f32) -> (f32, Vec3) {
+fn ease(
+    stance: &Stance,
+    at: &WorldTransform,
+    settle: [f32; 3],
+    share: Option<f32>,
+    dt: f32,
+) -> (f32, Vec3) {
+    if let Some(share) = share {
+        let tilt = Vec3::new(-settle[1], 0.0, settle[2]) * share;
+        return (settle[0] * share, at.rotation.rotate(tilt));
+    }
     let [front, rear] = stance.axles;
     // A vehicle with one axle has no length to go by.
     let reach = (0.5 * (rear - front)).max(0.1);
@@ -278,9 +299,10 @@ pub(crate) fn eased(
     stance: &Stance,
     at: &WorldTransform,
     settle: [f32; 3],
+    share: Option<f32>,
     dt: f32,
 ) -> WorldTransform {
-    let (rise, tilt) = ease(stance, at, settle, dt);
+    let (rise, tilt) = ease(stance, at, settle, share, dt);
     WorldTransform {
         position: at.position.offset(Vec3::Y * rise),
         rotation: (turned_by(tilt) * at.rotation).normalize_or_identity(),
@@ -321,8 +343,19 @@ impl Stance {
 #[derive(Default)]
 pub(crate) struct FollowSystem {
     vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    moving: Option<QueryState<Moving>>,
     entities: Vec<(Entity, Vehicle)>,
+    /// The models of the vehicles on paths, while their places are written.
+    stances: Vec<(AssetId, Stance)>,
 }
+
+/// A vehicle that goes along its path, as nearly all do.
+type Moving = (
+    &'static mut WorldTransform,
+    &'static mut KinematicPath,
+    &'static mut Follow,
+    &'static mut Velocity,
+);
 
 impl FollowSystem {
     pub fn run(&mut self, world: &mut World) {
@@ -339,7 +372,27 @@ impl FollowSystem {
         let Some(dt) = world.resource::<PhysicsWorld>().map(|p| p.desc().tick_dt()) else {
             return;
         };
+        self.stances.clear();
+        let moving = self.moving.get_or_insert_with(|| world.query());
         for (entity, vehicle) in &self.entities {
+            let known = |(id, _): &&(AssetId, Stance)| *id == vehicle.model;
+            let stance = match self.stances.iter().find(known) {
+                Some((_, stance)) => Some(*stance),
+                None => {
+                    let models = world.resource::<VehicleModels>();
+                    let stance = models
+                        .and_then(|m| m.get(vehicle.model))
+                        .map(|m| m.stance());
+                    self.stances.extend(stance.map(|s| (vehicle.model, s)));
+                    stance
+                }
+            };
+            if let Some(stance) = &stance
+                && let Some((at, path, follow, had)) = moving.get_mut(world, *entity)
+            {
+                (*at, *had) = go(stance, path, follow, at, had, true, dt);
+                continue;
+            }
             if world.get::<KinematicPath>(*entity).is_none() {
                 // It is the game's to move, or stands. It does not go on as its path did.
                 if world.get::<Follow>(*entity).is_some() {
@@ -381,17 +434,8 @@ impl FollowSystem {
         // One that is new here, or too far off its path, is put on it.
         let known = had.or_else(|| had_body.then(take).flatten());
         let mut follow = known.unwrap_or_default();
-        let next = follow.step(&stance, path, &at, dt);
-        // What it did this tick, unless it was put on this path: then as it goes along it, for a
-        // jump is no speed to give to a body.
-        let fastest = follow.speed_mps.max(velocity.linear.length());
-        let far = next.position.distance(at.position) > f64::from(fastest * dt + PUT_M);
-        let went = if known.is_none() || far {
-            let along = |ahead_m| on_path(&stance, path, ahead_m, follow.speed_mps);
-            [along(-follow.speed_mps * dt), along(0.0)]
-        } else {
-            [at, next]
-        };
+        let is_known = known.is_some();
+        let (next, velocity) = go(&stance, path, &mut follow, &at, &velocity, is_known, dt);
         match world.get_mut::<Follow>(entity) {
             Some(slot) => *slot = follow,
             None => {
@@ -401,14 +445,39 @@ impl FollowSystem {
             }
         }
         *world.get_mut::<WorldTransform>(entity)? = next;
-        let com = stance.com;
-        let place = |at: &WorldTransform| at.position.offset(at.rotation.rotate(com));
-        let per_s = 1.0 / dt;
-        Some(Velocity {
-            linear: place(&went[1]).relative_to(place(&went[0])) * per_s,
-            angular: turn_of(went[1].rotation * went[0].rotation.inverse()) * per_s,
-        })
+        Some(velocity)
     }
+}
+
+/// Moves a vehicle a tick along its path: where it is then, and how it went. `known` is false for
+/// one that is put on its path.
+fn go(
+    stance: &Stance,
+    path: &mut KinematicPath,
+    follow: &mut Follow,
+    at: &WorldTransform,
+    velocity: &Velocity,
+    known: bool,
+    dt: f32,
+) -> (WorldTransform, Velocity) {
+    let next = follow.step(stance, path, at, dt);
+    // What it did this tick, unless it was put on this path: then as it goes along it, for a
+    // jump is no speed to give to a body.
+    let fastest = follow.speed_mps.max(velocity.linear.length());
+    let far = next.position.distance(at.position) > f64::from(fastest * dt + PUT_M);
+    let went = if !known || far {
+        let along = |ahead_m| on_path(stance, path, ahead_m, follow.speed_mps);
+        [along(-follow.speed_mps * dt), along(0.0)]
+    } else {
+        [*at, next]
+    };
+    let place = |at: &WorldTransform| at.position.offset(at.rotation.rotate(stance.com));
+    let per_s = 1.0 / dt;
+    let velocity = Velocity {
+        linear: place(&went[1]).relative_to(place(&went[0])) * per_s,
+        angular: turn_of(went[1].rotation * went[0].rotation.inverse()) * per_s,
+    };
+    (next, velocity)
 }
 
 #[cfg(test)]

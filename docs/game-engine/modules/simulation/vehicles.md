@@ -52,6 +52,12 @@
 
 **Done (parked vehicles sleep, VEH-18, done).** A vehicle that has not moved for a second, without throttle and on ground that stands still, sleeps: its body leaves physics' work and its wheels are held as they are, for one ray each a tick. An input, a touch, damage, another model or fidelity, and any change of the ground under a wheel wake it on the same tick, and it goes on as it stood, to within 0.3 mm. 100 parked cars take 210 µs a tick of the whole world against 450 awake, with 4 workers on a shared cloud machine. A vehicle on a dynamic or moving body stays awake. One that rolled over at speed sleeps once its wheels, which the bearings slow in the air, have run down (VEH-22, done).
 
+**Done (boats, VEH-13, done).** A vehicle with a hull floats, planes and is driven on the world's water. `hull.rs`, a pure part of the step, asks `WaterQuery` once for all buoyancy points at the tick the step starts from, and solves the hull's motion at the end of the step together with buoyancy, drag, planing lift, propeller and rudder, so that nothing swings up and it rests at its waterline to under 0.1 mm. The plugin takes the `WaterWorld` resource, or a flat sea at `VehicleWater::sea_level_m`. A held brake drives a boat astern. A damaged hull keeps less of its buoyancy and sinks at the end. The example boat does 60.6 km/h and 0 to 40 in 6.0 s, and rides 1 m of swell to 2 mm. On such a swell a driver at 100 ms round trip with 10 % loss is corrected once in 13 s, by 1 cm, and without loss not at all. Thrust never takes more than the engine's power, and planing never adds energy. A step with 64 points takes 10.8 µs on a shared cloud machine and the example's 8 take 2.5; a boat on its path 0.27. Boats on water never sleep.
+
+**Done (400 vehicles, VEH-23, done).** `bench_city_traffic_400` runs the dense city's 48 Full, 150 Reduced and 202 Kinematic cars. The systems round the step read each vehicle once a tick and no longer once a component, with the same results to the byte and no allocation in a steady tick. With 4 workers on a shared cloud machine a tick takes 0.75 to 0.90 ms while the player drives along, over the 0.5 ms target and under the 1.0 ms hard limit, and 1.12 to 1.32 ms, over the hard limit, while the player jumps about. Single ticks go over it in nearly every run. The reference machine measures it again (VER-20), and VEH-26 is to meet it.
+
+**Done (the launch vehicle list on wheels, VEH-25, done).** Four more neutral descriptions to start a vehicle from: a front-driven hatchback, a rear-driven sports car, an all-wheel-driven SUV and a lorry of 18 t on three axles. Each is tuned to targets written before it was, on both tyre models, and passes the car's scripted traces but for a few narrow misses that the build spec lists: the hatchback's and the SUV's slalom over a road of tilted seams is up to 1.6 points under its speed bound. The network state no longer loses a gear asked for as a shift ends. The bicycle, the speedboat and the jet ski are VEH-27.
+
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
@@ -214,7 +220,10 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
   [animation](animation.md)/gameplay consume.
 - **Boats**: the hull is sampled at a grid of 8–64 buoyancy points (authored). Each point asks
   `WaterQuery` for surface height and flow velocity; submerged depth gives buoyancy (ρ g V) and
-  drag; planing lift above a speed threshold. Water samples are batched per vehicle per tick.
+  drag; planing lift above a speed threshold. Water samples are batched per vehicle per tick, and are
+  those of the tick the step starts from. A propeller at `propeller_position` pushes along the rudder;
+  a held brake runs it astern, unlike a car's. In a vehicle that also has wheels it turns with the
+  engine that drives them. Boats on water do not sleep, because water moves without a word to physics.
 - **Helicopters**: rotor disc thrust T = f(collective, air density, ground effect from a downward
   ray); cyclic tilts the thrust vector; tail rotor balances torque; casual-mode assist holds
   altitude and levels attitude with PID controllers.
@@ -403,7 +412,8 @@ pub struct VehicleStepContext<'a> {
     /// How long the step is, and how long a physics tick is: a Reduced step can cover two.
     pub dt: f32,
     pub tick_dt: f32,
-    // Boats (VEH-13) add `water: Option<&'a dyn WaterQuery>` and the tick it is sampled at.
+    /// The water a hull floats on: a `&dyn WaterQuery`, the tick to ask it at, and gravity.
+    pub water: Option<StepWater<'a>>,
 }
 
 /// Pure step for one vehicle; used by the normal tick system and by netcode re-simulation.
@@ -480,6 +490,19 @@ pub enum VehicleError {
 ## Data formats and schemas
 
 - **`VehicleDesc`** (RON source, cooked to `euc_reflect` binary): one asset per vehicle model; shared tyre, engine and gearbox sub-assets (`TyreParams`, `EngineDesc`) referenced by `AssetRef` so a manufacturer's engine can be reused.
+- **Example descriptions** (`descs/*.vehicle.ron`, `examples::ALL`), to start a vehicle from. None is a game's or a maker's:
+
+  | Name | What it is |
+  |---|---|
+  | `car` | a rear-driven saloon, 1,350 kg |
+  | `hatchback` | front-driven, 1,150 kg, 80 kW |
+  | `sports_car` | rear-driven, 1,400 kg, 300 kW, with downforce |
+  | `suv` | all four driven, 2,100 kg, 190 kW, long springs |
+  | `truck` | a rigid lorry of 18 t on three axles, two driven, 260 kW |
+  | `motorbike` | a two-wheeler with its rider |
+  | `gravity_cart` | no engine: it rolls downhill |
+  | `boat` | a small motor boat that planes |
+
 - **Torque and polar curves**: `Spline` (from `euc_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).
 - **Feel goldens**: per-vehicle RON of trajectory samples for scripted manoeuvres (0–100 km/h, 100–0 braking, 80 m skid-pad, slalom, jump landing), stored in `GoldenStore`.
@@ -509,8 +532,8 @@ pub enum VehicleError {
 **Interface requests**
 
 - **`WaterQuery` (environment)**: resolved. The trait, its CPU model and `sample_batch` live in
-  the server-safe `euc_env_water`. Vehicles takes `Option<&dyn WaterQuery>`; boats fall back to a
-  flat sea level when no water data is loaded.
+  the server-safe `euc_env_water`. The step takes `Option<StepWater>`, a `&dyn WaterQuery` and its
+  tick; boats float on a flat sea (`VehicleWater::sea_level_m`) in a world without a `WaterWorld`.
 - **`SurfaceType` grip data (physics)**: physics' material table carries `SurfaceType`; vehicles
   keeps grip in its own `SurfaceGripTable` keyed by `SurfaceType`. No change to physics needed.
 
@@ -520,11 +543,11 @@ Reference machine: console baseline (README §2.1). Benches in `euc_vehicles/ben
 
 | Metric | Target | Hard limit | How measured |
 |---|---|---|---|
-| Full-fidelity car step (pre-physics, incl. wheel queries) | ≤ 10 µs | 15 µs | `bench_car_full` |
-| Reduced-fidelity car step | ≤ 2 µs | 3 µs | `bench_car_reduced` |
+| Full-fidelity car step (pre-physics, incl. wheel queries) | ≤ 10 µs | 15 µs | `bench_car_full`. The example SUV takes 12.4 µs and the truck, on six wheels, 13.8 on a shared cloud machine (`bench_launch_list`, VEH-25) |
+| Reduced-fidelity car step | ≤ 2 µs | 3 µs | `bench_car_reduced`. **Over the limit on a shared cloud machine**: the example car 3.8 µs, the sports car 3.6, the SUV 4.6, the truck 4.1; the hatchback 2.9 (VEH-25). An open miss for VER-20 |
 | Kinematic car update | ≤ 0.2 µs | 0.3 µs | `bench_car_kinematic` |
 | P4 sandbox client (v1): 32 Full + 60 Reduced + 58 Kinematic (150 total) | ≤ 0.4 ms | 1.0 ms (roadmap P4 gate) | `bench_traffic_150`, `euc.vehicles.tick` span |
-| P5 dense city client (v1): 48 Full + 150 Reduced + 202 Kinematic (400 total) | ≤ 0.5 ms | 1.0 ms | `bench_city_traffic_400` |
+| P5 dense city client (v1): 48 Full + 150 Reduced + 202 Kinematic (400 total) | ≤ 0.5 ms | 1.0 ms | `bench_city_traffic_400`. **0.75 to 0.90 ms driving along and 1.12 to 1.32 while the player jumps, on a shared cloud machine (VEH-23)**: an open miss for VER-20 and VEH-26 |
 | P7 flagship city client (v3): 64 Full + 300 Reduced + 436 Kinematic (800 total) | ≤ 0.7 ms | 1.0 ms (14 workers) | `bench_city_traffic_800` |
 | P7 server (150 participants at 128 Hz): 60 Full player vehicles | ≤ 0.15 ms | 0.3 ms | `bench_server_vehicles_128` |
 | Re-simulation: 1 player vehicle × 16 ticks (client reconciliation) | ≤ 0.2 ms | 0.4 ms | `bench_vehicle_resim` |
@@ -532,7 +555,7 @@ Reference machine: console baseline (README §2.1). Benches in `euc_vehicles/ben
 | Helicopter / fixed-wing step | ≤ 8 µs | 15 µs | `bench_aircraft` |
 | `predict_path`, 60 steps, Reduced | ≤ 40 µs | 80 µs | `bench_predict_path`. **237 µs on a shared cloud machine (VEH-11), over the limit**: 60 Reduced steps at their own row's budget are already 120 to 180 µs. An open miss for VER-20 |
 | LOD promotion Kinematic → Full (incl. body from pool) | ≤ 20 µs | 50 µs | `bench_promote` |
-| `VehicleNetState` size before delta compression | ≤ 32 B (car) | 48 B | serialisation test |
+| `VehicleNetState` size before delta compression | ≤ 32 B (car) | 48 B; 56 B for six wheels that stand on grounds of their own | serialisation test: a car 32 to 42 B, the example truck 41 to 43 B on one ground and 54 to 56 B on six (VEH-25) |
 | Misprediction after quantised round-trip, 1 s of driving | < 5 cm | 10 cm | `net_roundtrip_drift` test |
 | Memory, 800 vehicles | ≤ 2 MB runtime state | 4 MB | `MemTag::Vehicles` |
 | Steady-state allocation | 0 | 0 | allocation-counting allocator |
@@ -626,7 +649,7 @@ trailers at scale.
 
 ### Invariants to put in every prompt
 
-1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, the motion of the dynamic bodies under the wheels and how many wheels stand on each, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
+1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, the motion of the dynamic bodies under the wheels and how many wheels stand on each, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with a hull the water, the tick and gravity.
 2. All state needed to resume simulation is in `Wheels`, and in `VehicleNetState` within its rounding, plus chassis body state. `VehicleNetState` leaves out what held a dynamic body under a wheel.
 3. Wheel queries read the last published physics snapshot, and `MovingGround` the world between two steps, before any vehicle has pushed; never the live mid-step world.
 4. Forces are applied in entity order; no thread-order dependence.
@@ -700,5 +723,5 @@ iterate tuning to plausibility targets headlessly; humans approve feel.
 | VEH-D3 | Implicit drivetrain solve with torque-limited couplings | Stable with airborne or locked wheels | Explicit integration (needs tiny steps) |
 | VEH-D4 | Three fidelity LODs with stateful promotion | Hits 800-vehicle budget without pops | Single fidelity (too costly); despawn/respawn (visible pops) |
 | VEH-D5 | Pure `step_vehicle` and complete `VehicleNetState` | Prediction and replays require it | Hidden state in systems |
-| VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits | Avoids layer edges to time-weather and renderer | Direct dependency on `euc_weather` / renderer |
+| VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits. The step takes water as the `WaterQuery` trait; only the plugin reads the `WaterWorld` resource, and so links `euc_env_water`, `euc_weather` and `euc_terrain` (VEH-13; both server and layer checks pass) | Avoids layer edges to time-weather and renderer | Direct dependency on `euc_weather` / renderer |
 | VEH-D7 | Kinematic traffic follows caller-supplied `KinematicPath` | Vehicles stays independent of population and navigation | Vehicles reading `LaneGraph` (creates cycle with population) |

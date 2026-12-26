@@ -2060,7 +2060,7 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
 - *Inertia turns with the body*, and the rows with it, once it has turned 0.02 radians. With the inertia of the tick's beginning a third of
   the sticks spinning at 100 rad/s gained energy as they hit.
 - *Round bodies say how round they are.* A ball's contact stays under its centre as it turns, where a corner goes round with its
-  body. `Point::round` is the radius for a ball, a capsule and a cylinder on its side, and 0 for the rest. Without it a ball
+  body. `Point::round` is the radius for a ball, a capsule and a cylinder on its side, and 0 for the rest (PHYS-10b gave it an axis too). Without it a ball
   at 10 m/s slowed to 2 in 5 s. A cylinder with one end pressed in
   deeper lies tilted, so part of its spin is about the normal. Its twist is held about what of the normal is square to its
   line of contact, or that part would be taken away and it would steer.
@@ -2072,6 +2072,7 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
   tower leans 54 mm and the heavy box sinks past its 1 cm. The tests' `World::touch` does it and PHYS-10b must.
 - *A knock has its own speed*, `knock_speed` 0.6 m/s, apart from `bounce_speed`. At any number from 0.2 to 1, up to one heap in
   a hundred gains 0.1 to 0.3% of its energy in one tick.
+- *An impulse too small to invert is none*, since PHYS-10b. What a wall pushes a slow ball with dies away to 6e-40 N s, and its inverse, infinite, stopped the step.
 - *The golden hash* changed once, from `ccf99290` to `711f4e69`, for the review's changes 1 to 5.
 - *No Miri.* There is no `unsafe` in it. PHYS-10d's scalar path runs it.
 
@@ -2094,7 +2095,7 @@ the backend's solver, about 20% of its city step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09d, PHYS-10a | todo |
+| P4 | L | PHYS-09d, PHYS-10a | review |
 
 **Scope.** `PhysicsWorld::advance` on PHYS-10a, behind an internal switch as PHYS-09c's is, with that switch on. Pairs from the backend's
 tree and kept in handle order, contacts from the kernel, each lost point's impulse shared among those near it (PHYS-10a), islands by union-find each tick in the order of their lowest handle, sleep a
@@ -2114,19 +2115,163 @@ Stacks of four bodies of two bricks each fall asleep, and `pieces_fly_over_a_reg
 `bench_city_step` and `bench_nested_step` on both, on one machine, with detection's share, and how much of the PHYS-09c step was the backend
 building its solver graph again. The time and size of a full snapshot.
 
+**Change.** New: `src/world/step.rs`, `src/solve/rest.rs`, `tests/step.rs`. The switch is `PhysicsWorldDesc::in_house_step`, hidden, off, and without
+meaning unless `in_house_detection` is on. `EUC_PHYSICS_STEP=in-house` turns both on for the tests of this crate and `euc_vehicles`.
+
+**As built.**
+- *What a tick does*: what the game changed, found by comparing with what the last step left; pairs from the backend's tree; the ground beside the
+  bodies; contacts; islands; solve; events; sleep. `Own` is what goes on to the next tick and is in full snapshots. The rest is scratch.
+- *Round bodies carry their axis.* PHYS-10a took a cylinder as round on its side only. Tipped on its rim it sank up to 78 mm as it rolled. `Point::round`
+  is now a radius and an axis for each body, so that a rim rolls as a side does, and the twist is about what is square to that axis however many points
+  the patch has: on a mesh a cylinder has three or four in a line, and steered. Its golden hash did not change.
+- *Impulses follow a point by its name, within 2 cm.* A mesh's feature of the same name far off took one, and with it threw a body.
+  Which patch is which goes by normals in the world, not in the first body's frame, or a body that turned lost all of them.
+- *What the game pushes into the ground is a force.* A game pushes by an impulse before each tick, as a car's wheels do. At once that is a knock, which
+  no contact may expect again. A stack with 30 boxes' weight pushed on it each tick fell over, a 5 kg sheet under a
+  car's wheels sank 40 mm into the road, and a car resting on three wheels and a corner rocked for good. So where what a body rests on holds it against the push and
+  its weight, worked out for that body alone with all else standing still, the push works through the whole tick (`solve::spread`). A push
+  that moves its body acts at once, as before. So does a blow, over twice the last tick's push, that drives a body against another that may move and
+  bounces, for a force does not bounce: a struck ball would keep half of what it should pass on.
+- *Impulses grow by 8 times at most* when a tick is longer than the last. Part of them pushes overlaps out, and after a tick of a microsecond a stack was thrown.
+- *Masses over 1e30 kg are refused* by every world. A velocity that is not finite is set to 0 before the solver has it.
+- *No sweeps until PHYS-11, for any body.* The backend sweeps every fast dynamic body against what stands still, not only those with `Ccd::Swept`. Here a contact is
+  found 0.5 m ahead at most, so a body faster than 30 m/s can go through a wall: a ball at 60 m/s does. Slower ones too are over 2 cm deep in a wall more often:
+  in `nothing_goes_deeper_into_a_wall_than_it_did` at 20 m/s in 0.9% of a body's ticks against 0.25%.
+
+**Tests.** `tests/step.rs`, 25 of them: askew towers, stacks under loads and bricks sleep and stay; spinning bodies, tipping cylinders and landing
+balls gain nothing; round bodies roll on slabs, tiles, meshes and each other, as the first of the pair and as the second; a sheet under a rolling load; a push that
+moves a body is not put off; a struck ball passes the blow on, and a bouncy stack stands under a load; a ball that rolls slowly to a wall lies there; a tiny tick throws nothing; what wakes and what does not; platforms; events once each; full snapshots go on bit for bit, with and without regions, on 0
+and 3 workers; ticks of uneven length; what is refused. Towers of twenty, askew and
+exactly straight, are within 10 mm of where they stood at 10 s when kept awake, 5.5 at worst. They sway before that, and may fall asleep as they do: then up to 31 mm, for a bound of 40.
+A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
+
+**The older suites on the new step.** All of both crates run on it. These differ:
+
+| Test | Why | Whose |
+|---|---|---|
+| `ragdoll_drive`: `resimulation_from_a_body_state_replays_when_given_its_targets_again` | Body-state snapshots have no impulses to start from (since PHYS-10c, which made the other tests with joints pass) | PHYS-10e |
+| `regions`: `no_grid_world_is_unchanged` | It has the backend's hashes | none |
+| `a_car_at_80_mps_does_not_pass_through_a_pole` | No sweeps | PHYS-11 |
+| `unreached`: `nothing_goes_deeper_into_a_wall_than_it_did`, `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper` | A body that hits something turns aside to where a contact was dropped as out of reach: 7 times in 193,000 body-ticks up to 60 m/s, once by 0.53 m. No sweep catches it | PHYS-11 |
+| `unreached`: `a_fast_box_passes_over_every_seam`, `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` | They ask that PHYS-57's rule changes something. In one batch, on fields and at 5 m/s it has nothing left to do. Nothing is caught and nothing goes deeper | PHYS-11, the tests |
+| `seams`: `seam_crossing_at_200_kmh`, `step_subset_across_a_seam_matches_a_one_region_world` | A body that goes over to another region starts there without impulses: 0.4 mm off after 100 ticks, for 0.1; 2.02 mm for 2 | PHYS-10e |
+| `seams`: `seam_property_ballistic` | Its reference takes `physics.substeps`, 4, and the step six | PHYS-11 |
+| `step_subset`: `a_sleeping_pile_in_reach_raises_only_its_wakes` | A pile that the step holds still is not woken, so there is no `Wake` | PHYS-10e |
+| `step_subset`: `a_restore_then_subset_uses_current_poses` | A ball put 2 mm over a pile begins its contact at once. The backend sees the pair five ticks later | PHYS-10e, the test |
+| `beside`: `impacts_on_a_ridge_tell_what_was_given` | 841 ticks are told of and it wants 1,000. None tells too much | PHYS-11, the test |
+| `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-11 |
+| `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-11 |
+| `euc_vehicles`: `a_parked_vehicle_rides_along`, `a_landing_survives_rounding` | Rounding by a millimetre a tick wanders: 59 mm for 50, where the backend has 55 from other starts. A cart that bounces off its landing touches down with one wheel a tick sooner or not: 19 of 120 heights turn it by over 0.2 degrees, 5 on the backend | PHYS-11, by the feel |
+| `detection`: `it_is_off_by_default` | The environment turned it on | none |
+
+`boxes_come_to_rest_*` and `pieces_fly_over_a_region_edge` pass.
+
+**Cost.** Release, one core of a cloud Xeon, medians. The city without its 50 ragdolls, 2,040 bodies awake and 900 asleep:
+
+| | Backend | In-house detection | Whole step |
+|---|---|---|---|
+| City, ms a step | 6.2 | 14.6 | 17.9 |
+| Nested round bodies, ms, cold and warm | 0.59, 0.42 | 0.86, 0.74 | 0.90, 0.80 |
+| Full snapshot, ms | 2.2 | 1.7 | 1.0 |
+| Full snapshot, MB | 12.4 | 10.1 | 7.5 |
+
+Of the whole step contacts take 8.8 ms, the ground beside the bodies 0.8, pairs 0.7, islands 0.1 and the solver 7.5. All that the backend does in the PHYS-09c step besides
+detection, its solver graph and its solver together, is about 5.3 ms. A warm step allocates a third as often as the backend's (720 times against 2,100 in 60 steps).
+It is behind the switch, and PHYS-10d has to win it back.
+
+**Known limits.** Kinematic bodies that stand still do not join islands. The backend's own list of changed bodies grows by a handle for each body made, for nothing here empties it (PHYS-10e).
+A cylinder rolling over a mesh at 100 rad/s hops by up to 1 mm. One hard blow
+on a stack makes its top jump: 6 cm at 10 m/s. A push off centre on a box that slides loses up to 6% of its friction. A blow under 1 m/s between
+touching balls does not bounce. A light body between two heavy ones that move gives way, as in the ignored
+`a_light_plank_on_what_moves_carries_a_car`: 41 mm for 10 (PHYS-11).
+
+**Reviewed.** `reviews/phys10b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. The two rows in `ci/code-pins/allow.ron` are approved there too.
+
 **Spec.** Task slicing step 12; "Step pipeline".
 
 ### PHYS-10c Joints in the in-house solver
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10b | todo |
+| P4 | M | PHYS-10b | review |
 
 **Scope.** Rows for every `JointKind` there is, with limits, ragdoll drives, the breaking force and torque, contacts between joined
 bodies off or on, and joints to the world. Impulses kept from tick to tick and in full snapshots. D6 is PHYS-11's.
 
 **Gates.** `tests/ragdoll.rs`, `tests/ragdoll_drive.rs`, the joint tests of `tests/physics.rs` and all of `euc_vehicles` on both
 steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 times a link's mass stretches by under 1%.
+
+**As built.**
+- *The joints of an island are solved together, exactly* (`src/solve/ties.rs`), and not one after another as contacts are. Passes one
+  joint at a time need as many as a chain has links, and with a load many times a link's mass the impulses that are kept
+  from tick to tick swing up until the chain flies apart. So each pass takes the joints away from the ends in, each making the body it leaves as much harder to
+  move as what hung on it does, and comes back. Its time grows with the number of joints. Joints to fixed bodies go at any time, and
+  several between the same two bodies count as one.
+- *Loops too.* The last joint of each loop is put aside. What each of its pushes does while the tree holds is worked out by a pass over the tree, and they are
+  solved together by that. So for 48 pushes at the most in a call, 16 ball joints. Any more are solved one at a time and give a little.
+- *A push that is nearly done by others already* goes part of the way in each pass, and not all of it at once: it is taken to have a ten-thousandth of its own ease besides what is
+  left it. A frame of hinges in a plane holds itself more ways than it needs, and in a net stretched flat what is left of a push is rounding or next to
+  nothing, so that solved outright it grew without end. Dropping such pushes made the frame give.
+  A ten-thousandth is the most: from 1e-6 up to it the tests pass, and at twice as much the hinged frame moves at over a millimetre a second.
+- *Limits* are one push each way. A joint's stops are solved with each other, five times over, as its own locks hold its two bodies and nothing else does; then its locks take up what that did,
+  before the next joint's. That way no pass can add to the error. By what the whole tree holds, which is nearer to the truth, two limits that pull
+  one body to and fro push without end. Before the stops the tree is solved once, for they count on the locks. Limits have friction, 0.5 of what presses them, or a limb that leans on
+  two rocks for long: with 0.3 four heaps of ragdolls in 330 were awake after 9 s, and with 0.5 none.
+  Angles are measured from the middle of the range, so a hinge's limits may be up to half a turn each way.
+- *Joints that cannot all be kept*, as an editor or a teleport makes them, are pulled together at 3 m/s at the most and give as they are off, up to 0.002 of the bodies' ease at 0.1 m or rad. Where that
+  is not enough and a body on a joint would pass both 500 m/s (5,000 rad/s) and what it had as the tick began, it keeps what it had and the joints of its island begin
+  anew without their impulses (`Ties::calm`).
+- *Drives* are springs worked out for the substep's end, so none is too stiff.
+- *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
+- *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
+  5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. In small swings a weight on a metre loses 7% of
+  its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, so a lamp on a short rod is still in some ten seconds.
+- *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's impulse, a quarter of a tick's, so there a joint
+  holds four times what it says (PHYS-63).
+- Joints go before contacts in each pass, and islands with joints have four passes for two. A joint wakes both its bodies when it is made, removed or moved, and what
+  it pushed goes along to another region and into full snapshots.
+- *Tried and dropped*: giving contacts the mass of a limb with all that hangs on it. Heaps never slept.
+
+**Tests.** `src/solve/tests/joints.rs`: a chain of 20 with 100 times a link's mass hangs straight, swings and folds; a beam of ten welded boxes stands out from a wall with five times a box's mass at its end; free bodies on every kind of joint,
+without limits, keep their momentum and gain no energy; hinges stop at their limits; rails and ropes end; drives of any stiffness turn to their target; a bar leaning on
+limits in 40 directions comes to rest; rings, a hinged frame, a swing and nets hold 100 times a link's mass. `tests/joints.rs`: every kind, on both steps; breaking at the force and torque given, to 5%, and not asleep; a weight on an arm of up to 10 m stops at its
+limits; the brake; contacts between joined bodies on and off; waking and sleeping together; a lift; a chain; a heap of ragdolls; full snapshots bit for bit. `tests/joints_random.rs`, in release, and fewer of each in debug:
+
+| At random | Worst |
+|---|---|
+| 3,000 pairs of boxes on a joint with limits, thrown at up to 40 m/s and rad/s | None gains energy |
+| 2,000 pairs with two or three joints that do not fit each other | 88 m/s |
+| 360 flat nets of 3 to 5 knots a side, with up to 100 knots' mass | 0.13 mm apart |
+| 200 worlds of up to 28 bodies and their joints, changed as they go, a third on regions | 465 m/s; all end, finite, and go on bit for bit from a snapshot |
+| A ragdoll hit from 16 sides by 1,500 kg at 100, 300 and 400 m/s, 50 kg at 400 and 10 kg at 900 | No limb passes 1.3 times the speed of what hit it |
+
+| Held | Apart at the most |
+|---|---|
+| Chain of 20, 4 m, with 100 links' mass: hanging, let go level, folded over itself | 0, 0.03 and 0.3 mm |
+| Beam of ten welded boxes with 20 times a box's mass at its end, 10 s | 0 mm |
+| Welded ring of 12 with 100 links' mass | 0.007 mm |
+| Hinged frame of five bars with 100 times a bar's mass | 0.001 mm |
+| Net of 7 by 7, 36 loops, with 100 knots' mass in its middle | 22 mm in 3 m |
+
+**The heap of 30 ragdolls**, 330 ways of dropping it: half are asleep in 4.8 s, nine in ten in 6.0, all in 8.8. On the backend it is 7.9 s for half and 6 of 32
+never sleep. The review restated the gate: half within 5 s, nine in ten within 7 and all within 12. The test tries 24 in release, with 5.5 s for half.
+
+**The older suites on the new step.** The table of PHYS-10b has what is left. All of `ragdoll`, `physics` and `determinism` pass, and all of `euc_vehicles` but its four rows.
+
+**Cost.** Release, one core of a cloud Xeon, medians. The city with its 50 ragdolls, 2,490 bodies awake: 27.5 to 28.3 ms a step, 17.1 with in-house detection only and 8.2 to 9.3 on the
+backend. The ragdolls are 9.7 of it, 0.19 ms each with their contacts, where the backend takes 2.1. A full snapshot takes 1.1 ms for 2.4. The solver allocates nothing for joints once its scratch is made
+(`tests/solve_alloc.rs`). PHYS-10d has to win the time back.
+
+**Known limits.** A net with over 16 loops gives by millimetres under a heavy load, and may open for a moment by more. Every loop costs a pass over all the joints for each of its pushes, each substep, and those left over a pass over all
+bodies each: PHYS-10d's to make cheaper. What rests on a limb does not know what the limb hangs on. A car that stands on the bridge of planks creeps by up to 3 mm in 5 s at 15 places of 16, and 15 mm at one; on the backend 2 to 8 at each.
+A chain whose links have a hundred-thousandth of its load comes apart. A ball joint put a hundred radians out of its limits turns for ever.
+Limits give along a chain under a load: ten links with ten times a link's mass at the end, limited to 0.1 rad each, bend by up to 0.5 (on the backend 1.96).
+A weld bears so much and no more: ten welded boxes of 20 cm bear 20 times a box's mass at their end and come down at 50, and twenty bear 10 and come down at 20.
+Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them; the backend holds every body to 400. While that guard works, the joints of the
+whole island begin anew in each substep, and its limits hold several times worse. PHYS-11 chooses one limit for all bodies, and judges how the brake and the friction of limits look.
+
+**Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made; approved at the second look with five more, to documents, a comment
+and tests, all made.
 
 **Spec.** Task slicing step 12; "Solver", joints.
 
@@ -2165,7 +2310,7 @@ world's state at restore. A version 3 reader still reads versions 1 and 2.
 |---|---|---|---|
 | P4 | L | PHYS-09d, PHYS-10d, PHYS-10e | todo |
 
-**Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
+**Scope.** Speculative and swept CCD in the in-house solver, with sweeps against what stands still for every fast body, as the backend has (PHYS-10b), and its table of tests that differ; D6 joints for ragdolls, props and off-road
 vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep, or left in where rims do not quite meet; boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
@@ -5262,3 +5407,35 @@ to 2,816 m is accepted over measuring by axis; the rounding figure corrected and
 updated.
 
 **Done when.** `cargo test -p euc_physics -p euc_world_physics`; `cargo run -p xtask -- ci`.
+
+### PHYS-63 Joints break at the force they say on the backend's step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-10c | todo |
+
+**Scope.** Found by PHYS-10c's review. `break_joints` takes a joint's impulse from the backend and divides it by the tick, but the
+impulse is that of the last substep only. So a joint holds about four times the newtons and newton metres that it was given, and on the backend a
+`Distance` joint has no linear impulse to be read, and never breaks by force. Take the impulse times the substeps, and a
+rope's too. This changes when things break in games that exist, once, so it comes before PHYS-11 turns the
+in-house step on, with a line for games in the guide. The doc of `JointDesc::break_force` loses its warning.
+
+**Tests.** `tests/joints.rs`: `joints_break_at_their_strength` on both steps, with a rope and a torque among them, at 1, 2, 4 and 8 substeps.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-64 A joint between two bodies that stand still stops the backend's step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-10c | todo |
+
+**Scope.** Found by PHYS-10c's review, in one of 200 random worlds on regions. The backend's solver panics at an `unreachable!()`
+(rapier3d 0.36.1, `interaction_groups.rs`) when it is given a joint both of whose bodies it takes for fixed. The world is seed 75 of
+`random_worlds_go_on` (`tests/joints_random.rs`) with both in-house switches off, the only one of seeds 0 to 599. That is the step
+games use today, so a game can stop its server with it. Find which change makes such a joint (a body held, frozen or put in another region
+while its other is static or kinematic) and keep it from the backend while it lasts.
+
+**Tests.** The smallest world that does it, and `random_worlds_go_on` of `tests/joints_random.rs` on the backend's step too, as far as not stopping goes.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.

@@ -1,0 +1,1541 @@
+//! The whole step in-house (PHYS-10b), behind an internal switch,
+//! [`PhysicsWorldDesc::in_house_step`](crate::PhysicsWorldDesc).
+//!
+//! The backend still holds the bodies and colliders, and its tree says which colliders are near each other. The rest
+//! of a tick is here:
+//!
+//! 1. **Changes.** What the game made, moved or took away since the last step is found by comparing with what
+//!    this left behind, and wakes what touched it.
+//! 2. **Pairs.** The tree is told where the moving colliders are, and gives the pairs that came and went. They are
+//!    kept in the order of their colliders' handles, so nothing depends on how the tree is laid out.
+//! 3. **Contacts.** Each pair with a moving side is asked for its patches ([`Detector::find`]), which the ground
+//!    beside it and the bodies' way through the tick then thin out. Each patch takes last tick's impulses: a point
+//!    those of the same name, and what a lost point held is shared among those near it, so nothing that
+//!    carried weight is dropped at once.
+//! 4. **Islands.** Moving bodies that touch are one island, found anew each tick and solved in the order of their
+//!    lowest body ([`solve`]). A kinematic body joins nothing: it is in every island it touches. What the game pushed
+//!    into the ground since the last step works through the tick as a force ([`solve::spread`]).
+//! 5. **Sleep.** An island sleeps when each of its bodies has been slow enough for long enough, by the backend's
+//!    own measure, and no kinematic body moves against it. A sleeping body is not looked at, and its pairs keep
+//!    what they had. It wakes with its whole island.
+//!
+//! Events go out in the backend's form, so what turns them into the game's is the same for both steps.
+
+use rapier3d::prelude::CoefficientCombineRule;
+
+use super::*;
+use crate::detect::Form;
+use crate::narrow::{Patch, PatchPoint, Weighed};
+use crate::solve::{self, solve, Held as Hold, Kick, Manifold, Motor};
+
+type Collider = rp::ColliderHandle;
+type Body = rp::RigidBodyHandle;
+
+/// The least cosine between two patches' normals for the impulses of one to go to the other.
+const FACES: f32 = 0.9;
+/// How many times as long as the last substep one may be for the impulses to grow with it. Part of them pushes overlaps
+/// out, which are no smaller after a tick of next to no time.
+const LONGER: f32 = 8.0;
+/// A push of over twice the last tick's is a blow. As the square.
+const BLOW: f32 = 4.0;
+/// How far a point may have moved, in metres, and still be the one of the same name. A feature of a mesh may be at one
+/// end of a barrel now and have been at its middle.
+const SAME: f32 = 0.02;
+/// The substeps in a second: six in a tick at 60 Hz, three at 128.
+const SUBSTEPS_PER_SECOND: f32 = 360.0;
+
+/// The substeps of a tick of `dt` seconds.
+fn substeps(dt: f32) -> u32 {
+    (dt * SUBSTEPS_PER_SECOND).round().max(2.0) as u32
+}
+
+fn key(c: Collider) -> (u32, u32) {
+    c.into_raw_parts()
+}
+
+fn index(b: Body) -> usize {
+    b.into_raw_parts().0 as usize
+}
+
+fn place(joint: rp::ImpulseJointHandle) -> usize {
+    joint.into_raw_parts().0 as usize
+}
+
+/// What the step keeps from tick to tick. A full snapshot has it.
+#[derive(Clone, Default)]
+pub(super) struct Own {
+    /// By their colliders' handles, those of the lower index first.
+    pairs: Vec<Pair>,
+    /// The same pairs by their second collider, with their places in `pairs`.
+    turned: Vec<(Collider, u32)>,
+    /// What each body was as the last step ended, by index.
+    known: Vec<Known>,
+    /// Colliders whose pairs the tree must look for anew.
+    fresh: Vec<Collider>,
+    /// The joints, by index.
+    joints: Vec<Tie>,
+    /// The last tick's substep, in seconds, which the impulses are for.
+    substep: f32,
+}
+
+/// A body as the last step left it.
+#[derive(Clone, Copy)]
+struct Known {
+    generation: u32,
+    pose: Pose,
+    /// Its velocity and turning, by which one that the game has pushed since is told.
+    speed: [Vec3; 2],
+    /// How much the game had added to its velocity before the last step, squared.
+    kicked: f32,
+    colliders: usize,
+    /// Asleep and at rest, rather than on its way there.
+    is_settled: bool,
+    /// Moved in the last step, after the tree was told where it is.
+    is_moved: bool,
+}
+
+/// What the step keeps of a joint.
+#[derive(Clone, Copy, Default)]
+struct Tie {
+    /// `None` where there is no joint.
+    joint: Option<(rp::ImpulseJointHandle, [Body; 2])>,
+    hold: Hold,
+    /// All that it pushed and turned the second body in this tick, 0 while its bodies sleep.
+    total: [Vec3; 2],
+    is_here: bool,
+}
+
+/// Two colliders near each other.
+#[derive(Clone)]
+struct Pair {
+    colliders: [Collider; 2],
+    bodies: [Body; 2],
+    /// Whether one is a sensor, which only says that it is met.
+    is_sensor: bool,
+    is_touching: bool,
+    /// Whether its contacts push.
+    is_solid: bool,
+    forms: Option<[Form; 2]>,
+    /// Where the second was from the first and how far ahead was looked, when the patches were found.
+    asked: Option<(Pose, f32)>,
+    /// The bodies' centres of mass then.
+    centres: [Vec3; 2],
+    /// In the first's frame.
+    patches: Vec<Patch>,
+    /// One for each patch.
+    held: Vec<Held>,
+}
+
+/// A patch as it is solved.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    manifold: Manifold,
+    /// Which of the patch's points each of the manifold's is.
+    of: [u8; 4],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Kind {
+    #[default]
+    Absent,
+    /// A static body, or one that is where it was told to be.
+    Still,
+    /// A kinematic body on its way.
+    Driven,
+    Dynamic,
+}
+
+/// A body during a step.
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    kind: Kind,
+    /// Made, moved or given other colliders since the last step.
+    is_changed: bool,
+    /// Whether its pairs are looked at.
+    is_live: bool,
+    /// Lost or met something that wakes it.
+    is_roused: bool,
+    /// A kinematic body moves against it.
+    is_driven: bool,
+    /// The lowest body of its island, on the way there.
+    root: u32,
+    /// Whether anything in its island is live, stirring, or not ready to sleep. At the root.
+    has: [bool; 3],
+    /// The island it was last given a place in, and that place.
+    place: (u32, u32),
+}
+
+/// Working memory for the step.
+#[derive(Default)]
+pub(super) struct Stepper {
+    solver: solve::Scratch,
+    slots: Vec<Slot>,
+    found: Vec<rp::BroadPhasePairEvent>,
+    /// Live bodies, and the solved pairs, each with the root of its island.
+    bodies: Vec<(u32, Body)>,
+    solved: Vec<(u32, u32)>,
+    /// Joints with a live body, each with the root of its island.
+    joined: Vec<(u32, u32)>,
+    island: Vec<solve::Body>,
+    /// One for each of `island`.
+    kicks: Vec<Kick>,
+    rests: solve::Rests,
+    manifolds: Vec<Manifold>,
+    joints: Vec<solve::Joint>,
+    /// Last tick's patches of the pair in hand.
+    patches: Vec<Patch>,
+    held: Vec<Held>,
+    sums: Vec<f32>,
+}
+
+impl Stepper {
+    /// Wakes what is in a body's place.
+    fn rouse(&mut self, body: Body) {
+        if let Some(slot) = self.slots.get_mut(index(body)) {
+            slot.is_roused = true;
+        }
+    }
+
+    fn root(&mut self, mut i: u32) -> u32 {
+        while self.slots[i as usize].root != i {
+            let up = self.slots[self.slots[i as usize].root as usize].root;
+            self.slots[i as usize].root = up;
+            i = up;
+        }
+        i
+    }
+
+    fn join(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.slots[a.max(b) as usize].root = a.min(b);
+    }
+}
+
+impl Own {
+    /// Notes that a body's state was set to what it is now, asleep or not, and not by a push.
+    pub(super) fn restored(&mut self, body: Body, rb: &rp::RigidBody) {
+        if let Some(known) = self.known.get_mut(index(body)) {
+            known.is_settled = rb.is_sleeping();
+            known.speed = speed(rb);
+            known.kicked = 0.0;
+        }
+    }
+
+    /// Has the tree look anew for what these colliders are near, after a change of what they may meet.
+    pub(super) fn look_again(&mut self, colliders: impl IntoIterator<Item = Collider>) {
+        self.fresh.extend(colliders);
+    }
+
+    /// What a joint pushed and turned in the last tick, in newton seconds and newton metre seconds.
+    pub(super) fn joint_pushed(&self, joint: rp::ImpulseJointHandle) -> [Vec3; 2] {
+        let tie = self.joints.get(place(joint));
+        tie.map_or([Vec3::ZERO; 2], |tie| tie.total)
+    }
+
+    /// Takes out what is kept of a joint that goes to another region, so that nothing wakes for it.
+    pub(super) fn take_joint(&mut self, joint: rp::ImpulseJointHandle) -> Hold {
+        let tie = self.joints.get_mut(place(joint));
+        tie.map(std::mem::take).unwrap_or_default().hold
+    }
+
+    /// Puts in what [`Own::take_joint`] took out of another.
+    pub(super) fn put_joint(
+        &mut self,
+        joint: rp::ImpulseJointHandle,
+        bodies: [Body; 2],
+        hold: Hold,
+    ) {
+        *self.tie(joint) = Tie {
+            joint: Some((joint, bodies)),
+            hold,
+            ..Tie::default()
+        };
+    }
+
+    fn tie(&mut self, joint: rp::ImpulseJointHandle) -> &mut Tie {
+        let i = place(joint);
+        if self.joints.len() <= i {
+            self.joints.resize(i + 1, Tie::default());
+        }
+        &mut self.joints[i]
+    }
+
+    fn at(&self, a: Collider, b: Collider) -> Option<&Pair> {
+        let (a, b) = if key(a) < key(b) { (a, b) } else { (b, a) };
+        let of = |p: &Pair| p.colliders.map(key);
+        let i = self.pairs.binary_search_by_key(&[key(a), key(b)], of);
+        i.ok().map(|i| &self.pairs[i])
+    }
+
+    /// The pairs with `c`, by the other collider's handle within each of its two sides.
+    fn of(&self, c: Collider) -> impl Iterator<Item = &Pair> + '_ {
+        let first = self.pairs.partition_point(|p| key(p.colliders[0]) < key(c));
+        let as_first = self.pairs[first..]
+            .iter()
+            .take_while(move |p| p.colliders[0] == c);
+        let first = self.turned.partition_point(|(b, _)| key(*b) < key(c));
+        let as_second = self.turned[first..]
+            .iter()
+            .take_while(move |(b, _)| *b == c)
+            .map(|(_, i)| &self.pairs[*i as usize]);
+        as_first.chain(as_second)
+    }
+
+    /// Drops the pairs the tree took back, whose touch has ended if they had one, and puts in the new ones.
+    fn merge(
+        &mut self,
+        found: &[rp::BroadPhasePairEvent],
+        colliders: &rp::ColliderSet,
+        events: &mut Vec<rp::CollisionEvent>,
+    ) {
+        let pair_of = |p: &rp::ColliderPair| {
+            let (a, b) = (p.collider1, p.collider2);
+            if key(a) < key(b) {
+                [a, b]
+            } else {
+                [b, a]
+            }
+        };
+        let mut lost: Vec<_> = found
+            .iter()
+            .filter_map(|e| match e {
+                rp::BroadPhasePairEvent::DeletePair(p) => Some(pair_of(p).map(key)),
+                rp::BroadPhasePairEvent::AddPair(_) => None,
+            })
+            .collect();
+        lost.sort_unstable();
+        if !lost.is_empty() {
+            self.pairs.retain(|p| {
+                let is_lost = lost.binary_search(&p.colliders.map(key)).is_ok();
+                if is_lost && p.is_touching {
+                    events.push(p.event(false, rp::CollisionEventFlags::empty()));
+                }
+                !is_lost
+            });
+        }
+        for event in found {
+            let rp::BroadPhasePairEvent::AddPair(p) = event else {
+                continue;
+            };
+            let pair = pair_of(p);
+            let [Some(a), Some(b)] = pair.map(|c| colliders.get(c)) else {
+                continue;
+            };
+            let (Some(body_a), Some(body_b)) = (a.parent(), b.parent()) else {
+                continue;
+            };
+            self.pairs.push(Pair {
+                colliders: pair,
+                bodies: [body_a, body_b],
+                is_sensor: a.is_sensor() || b.is_sensor(),
+                is_touching: false,
+                is_solid: false,
+                forms: None,
+                asked: None,
+                centres: [Vec3::ZERO; 2],
+                patches: Vec::new(),
+                held: Vec::new(),
+            });
+        }
+        // Nearly in order already, which the stable sort is quick with.
+        self.pairs.sort_by_key(|p| p.colliders.map(key));
+        self.pairs.dedup_by_key(|p| p.colliders);
+        self.turn();
+    }
+
+    fn turn(&mut self) {
+        self.turned.clear();
+        let pairs = self.pairs.iter().enumerate();
+        self.turned
+            .extend(pairs.map(|(i, p)| (p.colliders[1], i as u32)));
+        self.turned.sort_unstable_by_key(|(c, i)| (key(*c), *i));
+    }
+}
+
+impl State {
+    /// Calls `f` for each pair with `c`, touching or not, with the other collider and whether they touch.
+    pub(super) fn each_contact_pair(&self, c: Collider, mut f: impl FnMut(Collider, bool)) {
+        if let Some(own) = &self.own {
+            for p in own.of(c).filter(|p| !p.is_sensor) {
+                let other = p.colliders[usize::from(p.colliders[0] == c)];
+                f(other, p.is_touching);
+            }
+            return;
+        }
+        for pair in self.narrow_phase.contact_pairs_with(c) {
+            let other = if pair.collider1 == c {
+                pair.collider2
+            } else {
+                pair.collider1
+            };
+            f(other, pair.has_any_active_contact());
+        }
+    }
+
+    /// Whether two colliders touch, or one is a sensor that the other is in.
+    pub(super) fn is_touching(&self, a: Collider, b: Collider) -> bool {
+        if let Some(own) = &self.own {
+            return own.at(a, b).is_some_and(|p| p.is_touching);
+        }
+        let np = &self.narrow_phase;
+        np.contact_pair(a, b)
+            .is_some_and(|p| p.has_any_active_contact())
+            || np.intersection_pair(a, b) == Some(true)
+    }
+
+    /// Calls `f` with each point and normal, in the region, where `c` touches another as the pair's first.
+    pub(super) fn each_contact_point(&self, c: Collider, mut f: impl FnMut(Vec3, Vec3)) {
+        if let Some(own) = &self.own {
+            let pairs = own.of(c).filter(|p| p.colliders[0] == c && p.is_touching);
+            for m in pairs.flat_map(|p| &p.held).map(|h| &h.manifold) {
+                for p in &m.points[..m.count] {
+                    f(p.place, m.normal);
+                }
+            }
+            return;
+        }
+        let Some(at) = self.colliders.get(c).map(|c| *c.position()) else {
+            return;
+        };
+        for pair in self.narrow_phase.contact_pairs_with(c) {
+            if pair.collider1 != c || !pair.has_any_active_contact() {
+                continue;
+            }
+            for manifold in pair.manifolds() {
+                for point in &manifold.points {
+                    let on = at.transform_point(point.local_p1);
+                    f(m3(on), m3(manifold.data.normal));
+                }
+            }
+        }
+    }
+}
+
+/// The velocity that takes a body from one pose to another in `1 / rate` seconds: of its centre of mass, and its turn.
+fn velocity(from: &Pose, to: &Pose, com: Vector, rate: f32) -> (Vector, Vector) {
+    let linear = (to.transform_point(com) - from.transform_point(com)) * rate;
+    let q = mquat(to.rotation) * mquat(from.rotation).inverse();
+    let mut q = if q.w < 0.0 {
+        Quat {
+            x: -q.x,
+            y: -q.y,
+            z: -q.z,
+            w: -q.w,
+        }
+    } else {
+        q
+    };
+    // A quarter of the turn, whose arc sine a few terms give.
+    for _ in 0..2 {
+        q.w += 1.0;
+        let k = 1.0 / q.dot(q).sqrt();
+        q = Quat {
+            x: q.x * k,
+            y: q.y * k,
+            z: q.z * k,
+            w: q.w * k,
+        };
+    }
+    let v = Vector::new(q.x, q.y, q.z);
+    let s = v.length_squared();
+    let arc = 1.0 + s * (1.0 / 6.0 + s * (3.0 / 40.0 + s * (15.0 / 336.0 + s * (105.0 / 3456.0))));
+    (linear, v * (8.0 * arc * rate))
+}
+
+/// How far a point of a body may have gone between two poses, at the most.
+fn drift(from: &Pose, to: &Pose, com: Vector, extent: f32) -> f32 {
+    let q = mquat(to.rotation) * mquat(from.rotation).inverse();
+    let turn = Vec3::new(q.x, q.y, q.z).length();
+    (to.transform_point(com) - from.transform_point(com)).length() + 2.0 * extent * turn
+}
+
+fn is_finite(b: &solve::Body) -> bool {
+    let sum = b.centre + b.linear + b.angular;
+    let r = b.rotation;
+    // One that is not finite makes the sum so, and none of these comes near the greatest number there is.
+    (sum.x + sum.y + sum.z + r.x + r.y + r.z + r.w).is_finite()
+}
+
+/// A dynamic body as the solver has it.
+fn solver_body(rb: &rp::RigidBody) -> solve::Body {
+    let props = rb.mass_properties();
+    let local = &props.local_mprops;
+    let locked = rb.locked_axes();
+    let turns = |axis| f32::from(u8::from(!locked.contains(axis)));
+    let free = |v: f32, inverse: f32| if inverse > 0.0 { v } else { 0.0 };
+    let (v, w) = (m3(rb.linvel()), m3(rb.angvel()));
+    // Shapes may weigh more than a description may say. Nothing pushes such a body.
+    let inverse_mass = if local.inv_mass < 1.0 / MAX_MASS {
+        Vec3::ZERO
+    } else {
+        m3(props.effective_inv_mass)
+    };
+    let turns = Vec3::new(
+        turns(rp::LockedAxes::ROTATION_LOCKED_X),
+        turns(rp::LockedAxes::ROTATION_LOCKED_Y),
+        turns(rp::LockedAxes::ROTATION_LOCKED_Z),
+    );
+    solve::Body {
+        centre: m3(rb.center_of_mass()),
+        rotation: mquat(*rb.rotation() * local.principal_inertia_local_frame),
+        linear: Vec3::new(
+            free(v.x, inverse_mass.x),
+            free(v.y, inverse_mass.y),
+            free(v.z, inverse_mass.z),
+        ),
+        angular: Vec3::new(w.x * turns.x, w.y * turns.y, w.z * turns.z),
+        inverse_mass,
+        inverse_inertia: m3(local.inv_principal_inertia),
+        turns,
+        force: m3(rb.user_force()),
+        torque: m3(rb.user_torque()),
+        push: Vec3::ZERO,
+        spin: Vec3::ZERO,
+        gravity_scale: rb.gravity_scale(),
+        linear_damping: rb.linear_damping(),
+        angular_damping: rb.angular_damping(),
+    }
+}
+
+impl Hooks<'_> {
+    /// How far ahead the contacts of a pair are looked for, as the backend does, or `None` when the two do not come
+    /// near within the tick.
+    fn ahead(&self, colliders: [&rp::Collider; 2], bodies: [&rp::RigidBody; 2]) -> Option<f32> {
+        let most = bodies.map(rp::RigidBody::soft_ccd_prediction);
+        if most == [0.0; 2] {
+            return Some(self.prediction);
+        }
+        let [v1, v2] = [0, 1].map(|i| {
+            let way = bodies[i].linvel() * self.dt;
+            way.clamp_length_max(most[i])
+        });
+        let [a, b] = colliders.map(|c| c.compute_aabb());
+        let way = v2 - v1;
+        let swept = b.merged(&Aabb::new(b.mins + way, b.maxs + way));
+        a.loosened(self.prediction)
+            .intersects(&swept)
+            .then(|| self.prediction.max(way.length()))
+    }
+
+    /// Finds where a pair of solid colliders touches, or may within the tick.
+    fn touch(&self, pair: &mut Pair, st: &State, detector: &Detector, s: &mut Stepper) {
+        let [Some(c1), Some(c2)] = pair.colliders.map(|c| st.colliders.get(c)) else {
+            return;
+        };
+        let [Some(rb1), Some(rb2)] = pair.bodies.map(|b| st.bodies.get(b)) else {
+            return;
+        };
+        if pair.forms.is_none() {
+            let forms = (detector.form(c1.shape()), detector.form(c2.shape()));
+            pair.forms = forms.0.zip(forms.1).map(|(a, b)| [a, b]);
+        }
+        let (Some(forms), Some(ahead)) = (&pair.forms, self.ahead([c1, c2], [rb1, rb2])) else {
+            pair.asked = None;
+            pair.patches.clear();
+            pair.held.clear();
+            return;
+        };
+        let at = *c1.position();
+        let pos12 = at.inv_mul(c2.position());
+        s.patches.clone_from(&pair.patches);
+        std::mem::swap(&mut s.held, &mut pair.held);
+        if pair.asked != Some((pos12, ahead)) {
+            pair.asked = Some((pos12, ahead));
+            detector.find(forms, &pos12, ahead, &mut pair.patches);
+        }
+        let friction = CoefficientCombineRule::combine(
+            c1.friction(),
+            c2.friction(),
+            c1.friction_combine_rule(),
+            c2.friction_combine_rule(),
+        );
+        let restitution = CoefficientCombineRule::combine(
+            c1.restitution(),
+            c2.restitution(),
+            c1.restitution_combine_rule(),
+            c2.restitution_combine_rule(),
+        );
+        pair.held.clear();
+        for patch in &pair.patches {
+            let mut normal = m3(at.rotation * v3(patch.normal));
+            let mut ends = [([Vec3::ZERO; 2], 0.0, 0u8); 4];
+            let mut count = 0;
+            for (i, p) in patch.points().iter().enumerate() {
+                let on = [
+                    at.transform_point(v3(p.point.on_a)),
+                    c2.position().transform_point(v3(p.point.on_b)),
+                ];
+                let gap = p.point.gap;
+                let closes = || {
+                    let v = rb2.velocity_at_point(on[1]) - rb1.velocity_at_point(on[0]);
+                    gap + v.dot(v3(normal)) * self.dt < self.prediction
+                };
+                if gap < self.prediction || closes() {
+                    ends[count] = (on.map(m3), gap, i as u8);
+                    count += 1;
+                }
+            }
+            let near = ends[..count].iter().map(|e| (e.0, e.1));
+            match detector.judge(pair.colliders, &st.colliders, normal, near) {
+                None | Some((Weighed::Kept, _)) => {}
+                Some((Weighed::Needless, _)) => count = 0,
+                Some((Weighed::Leaned(to), is_first)) => normal = if is_first { to } else { -to },
+                Some((Weighed::Turned(turned), is_first)) => {
+                    count = count.min(turned.points().len());
+                    for (end, (on_ground, gap)) in ends[..count].iter_mut().zip(turned.points()) {
+                        let on_body = *on_ground + turned.normal * *gap;
+                        end.0 = if is_first {
+                            [*on_ground, on_body]
+                        } else {
+                            [on_body, *on_ground]
+                        };
+                        end.1 = *gap;
+                    }
+                    normal = if is_first {
+                        turned.normal
+                    } else {
+                        -turned.normal
+                    };
+                }
+            }
+            let mut held = Held {
+                manifold: Manifold {
+                    normal,
+                    friction,
+                    restitution,
+                    ..Manifold::default()
+                },
+                ..Held::default()
+            };
+            let along = v3(normal);
+            let turns = [c1, c2].map(|c| c.position().rotation);
+            let local = turns.map(|turn| m3(turn.inverse() * along));
+            for (on, gap, i) in &ends[..count] {
+                if *gap > self.prediction && !self.is_met([(c1, rb1), (c2, rb2)], on, along) {
+                    continue;
+                }
+                let parts = patch.points()[usize::from(*i)].parts;
+                let m = &mut held.manifold;
+                m.points[m.count] = solve::Point {
+                    place: (on[0] + on[1]) * 0.5,
+                    gap: *gap,
+                    round: [0, 1].map(|s| {
+                        let round = forms[s].round(parts[s], local[s]);
+                        let axis = m3(turns[s] * v3(round.axis));
+                        solve::Round { axis, ..round }
+                    }),
+                    ..solve::Point::default()
+                };
+                held.of[m.count] = *i;
+                m.count += 1;
+            }
+            pair.held.push(held);
+        }
+        let centres = [rb1, rb2].map(|rb| m3(rb.center_of_mass()));
+        let moved = [0, 1].map(|i| centres[i] - pair.centres[i]);
+        pair.centres = centres;
+        pair.carry(s, moved);
+    }
+
+    /// Whether the bodies' motion reaches a contact found ahead of them (PHYS-57).
+    fn is_met(
+        &self,
+        [(c1, rb1), (c2, rb2)]: [(&rp::Collider, &rp::RigidBody); 2],
+        on: &[Vec3; 2],
+        normal: Vector,
+    ) -> bool {
+        #[cfg(feature = "test-faults")]
+        if crate::faults::unreached_kept() {
+            return true;
+        }
+        !stays_apart(
+            &self.moving(c1, Some(rb1), v3(on[0])),
+            &self.moving(c2, Some(rb2), v3(on[1])),
+            normal,
+            self.apart,
+        )
+    }
+}
+
+impl Pair {
+    /// Gives the points last tick's impulses, `s.held` at the points of `s.patches`. All of them: what a point that
+    /// is gone held goes to those of the patches that face its way, the nearer the more. `moved` is how far each body
+    /// has.
+    fn carry(&mut self, s: &mut Stepper, moved: [Vec3; 2]) {
+        for (old, was) in s.patches.iter().zip(&s.held) {
+            let was_at = |k: usize| &old.points()[usize::from(was.of[k])];
+            s.sums.clear();
+            s.sums.resize(self.held.len(), 0.0);
+            for (k, w) in was.manifold.points[..was.manifold.count].iter().enumerate() {
+                if w.impulse == 0.0 {
+                    continue;
+                }
+                let o = was_at(k);
+                let name = (o.parts, o.point.feature);
+                let (mut same, mut whole) = (None, 0.0);
+                // On either body, or beside its centre for one that rolls.
+                let far = |p: &PatchPoint, now: Vec3| {
+                    let went = now - w.place;
+                    let ways = [
+                        p.point.on_a - o.point.on_a,
+                        p.point.on_b - o.point.on_b,
+                        went - moved[0],
+                        went - moved[1],
+                    ];
+                    ways.map(|d| d.dot(d)).into_iter().fold(f32::MAX, f32::min)
+                };
+                let share = |far: f32| 1.0 / (far + 1e-6);
+                // Not by the patches, whose normals turn with the first body.
+                let facing = |held: &Held| held.manifold.normal.dot(was.manifold.normal) > FACES;
+                for (i, (patch, held)) in self.patches.iter().zip(&self.held).enumerate() {
+                    if !facing(held) {
+                        continue;
+                    }
+                    for (j, of) in held.of[..held.manifold.count].iter().enumerate() {
+                        let p = &patch.points()[usize::from(*of)];
+                        let far = far(p, held.manifold.points[j].place);
+                        let is_same = (p.parts, p.point.feature) == name && far < SAME * SAME;
+                        if same.is_none() && is_same {
+                            same = Some((i, j));
+                        }
+                        whole += share(far);
+                    }
+                }
+                if let Some((i, j)) = same {
+                    self.held[i].manifold.points[j].impulse += w.impulse;
+                    s.sums[i] += w.impulse;
+                    continue;
+                }
+                for (i, (patch, held)) in self.patches.iter().zip(&mut self.held).enumerate() {
+                    if !facing(held) {
+                        continue;
+                    }
+                    for j in 0..held.manifold.count {
+                        let p = &patch.points()[usize::from(held.of[j])];
+                        let far = far(p, held.manifold.points[j].place);
+                        let part = w.impulse * share(far) / whole;
+                        held.manifold.points[j].impulse += part;
+                        s.sums[i] += part;
+                    }
+                }
+            }
+            let whole: f32 = s.sums.iter().sum();
+            if whole > 0.0 {
+                for (held, sum) in self.held.iter_mut().zip(&s.sums) {
+                    held.manifold.drag += was.manifold.drag * (sum / whole);
+                    held.manifold.twist += was.manifold.twist * (sum / whole);
+                }
+            }
+        }
+    }
+
+    fn event(&self, is_start: bool, flags: rp::CollisionEventFlags) -> rp::CollisionEvent {
+        let [a, b] = self.colliders;
+        let flags = if self.is_sensor {
+            flags | rp::CollisionEventFlags::SENSOR
+        } else {
+            flags
+        };
+        if is_start {
+            rp::CollisionEvent::Started(a, b, flags)
+        } else {
+            rp::CollisionEvent::Stopped(a, b, flags)
+        }
+    }
+
+    fn has_points(&self) -> bool {
+        self.held.iter().any(|h| h.manifold.count > 0)
+    }
+
+    /// What it pushed this tick, as the backend reports it.
+    fn force(&self) -> RawForce {
+        let (mut impulse, mut most, mut normal) = (0.0, 0.0, Vec3::ZERO);
+        let mut middle = Vec3::ZERO;
+        for m in self.held.iter().map(|h| &h.manifold) {
+            let points = &m.points[..m.count];
+            let pushed: f32 = points.iter().map(|p| p.total).sum();
+            impulse += pushed;
+            if pushed > most {
+                (most, normal) = (pushed, m.normal);
+            }
+            middle = points.iter().fold(middle, |at, p| at + p.place * p.total);
+        }
+        let point = if impulse > 0.0 {
+            middle * (1.0 / impulse)
+        } else {
+            Vec3::ZERO
+        };
+        RawForce {
+            c1: self.colliders[0],
+            c2: self.colliders[1],
+            impulse,
+            normal: v3(normal),
+            point: v3(point),
+        }
+    }
+}
+
+impl PhysicsWorld {
+    /// Takes one tick in-house and gives its events. The caller counts it and notes the kinematic moves.
+    pub(super) fn advance_in_house(&mut self, dt: f32) -> Collector {
+        let mut collector = Collector::default();
+        let (Some(mut own), Some(detector)) = (self.state.own.take(), self.detector.clone()) else {
+            return collector;
+        };
+        let mut s = std::mem::take(&mut self.stepper);
+        let hooks = Hooks {
+            matrix: &self.desc.matrix,
+            gravity: v3(self.desc.gravity),
+            dt,
+            prediction: self.state.params.prediction_distance(),
+            apart: self.state.params.allowed_linear_error(),
+            detector: Some(&detector),
+        };
+        let st = &mut self.state;
+        let events = collector.collisions.get_mut();
+        let events = events.unwrap_or_else(PoisonError::into_inner);
+        note_changes(st, &mut own, &mut s, events);
+        find_pairs(st, &mut own, &mut s, events);
+        detector.look_around(
+            &st.params,
+            &st.broad_phase,
+            &st.bodies,
+            &st.colliders,
+            &st.impulse_joints,
+            |a, b| hooks.layers_meet(Some(a), Some(b)),
+        );
+        let substeps = substeps(dt);
+        let settings = solve::Settings {
+            gravity: self.desc.gravity,
+            substeps,
+            ..solve::Settings::default()
+        };
+        let substep = dt / substeps as f32;
+        if own.substep > 0.0 && own.substep != substep {
+            own.scale((substep / own.substep).min(LONGER));
+        }
+        own.substep = substep;
+        find_contacts(st, &mut own, &mut s, &hooks, &detector, events);
+        find_islands(st, &own, &mut s);
+        let forces = collector.forces.get_mut();
+        let forces = forces.unwrap_or_else(PoisonError::into_inner);
+        solve_islands(st, &mut own, &mut s, &settings, dt);
+        for (_, i) in &s.solved {
+            let force = own.pairs[*i as usize].force();
+            if force.impulse >= self.desc.impact_impulse_threshold {
+                forces.push(force);
+            }
+        }
+        settle(st, &mut own, &mut s, dt);
+        st.own = Some(own);
+        self.stepper = s;
+        collector
+    }
+}
+
+impl Own {
+    /// Scales the impulses to substeps `by` times as long.
+    fn scale(&mut self, by: f32) {
+        for m in self.pairs.iter_mut().flat_map(|p| &mut p.held) {
+            let m = &mut m.manifold;
+            m.drag *= by;
+            m.twist *= by;
+            m.points.iter_mut().for_each(|p| p.impulse *= by);
+        }
+        self.joints.iter_mut().for_each(|t| t.hold.scale(by));
+    }
+}
+
+/// Finds what was made, moved or taken away since the last step, says that what touched the gone has ended, and works
+/// out who is awake.
+fn note_changes(
+    st: &mut State,
+    own: &mut Own,
+    s: &mut Stepper,
+    events: &mut Vec<rp::CollisionEvent>,
+) {
+    let removed = st.colliders.take_removed();
+    for c in st.colliders.take_modified().iter() {
+        own.fresh.push(*c);
+        // Its body may have lost another, and so have as many as it had.
+        let body = st.colliders.get(*c).and_then(|c| c.parent());
+        if let Some(known) = body.and_then(|b| own.known.get_mut(index(b))) {
+            known.colliders = usize::MAX;
+        }
+    }
+    if !removed.is_empty() {
+        let (colliders, bodies) = (&st.colliders, &mut st.bodies);
+        own.pairs.retain(|p| {
+            let is_here = p.colliders.map(|c| colliders.contains(c));
+            if is_here == [true; 2] {
+                return true;
+            }
+            if p.is_touching {
+                events.push(p.event(false, rp::CollisionEventFlags::REMOVED));
+                for body in p.bodies.iter().filter(|_| !p.is_sensor) {
+                    if let Some(rb) = bodies.get_mut(*body) {
+                        rb.wake_up(true);
+                    }
+                }
+            }
+            false
+        });
+        own.turn();
+        // The tree forgets them first, so that a new collider may have an old one's place.
+        let none: [Collider; 0] = [];
+        s.found.clear();
+        st.broad_phase.update(
+            &st.params,
+            &st.colliders,
+            &st.bodies,
+            &none,
+            &removed,
+            &mut s.found,
+        );
+        own.merge(&s.found, &st.colliders, events);
+    }
+    s.slots.clear();
+    let mut moved = Vec::new();
+    for (h, rb) in st.bodies.iter() {
+        let i = index(h);
+        if s.slots.len() <= i {
+            s.slots.resize(i + 1, Slot::default());
+        }
+        if own.known.len() <= i {
+            own.known.resize(
+                i + 1,
+                Known {
+                    generation: u32::MAX,
+                    pose: Pose::IDENTITY,
+                    speed: [Vec3::ZERO; 2],
+                    colliders: 0,
+                    kicked: 0.0,
+                    is_settled: false,
+                    is_moved: false,
+                },
+            );
+        }
+        let known = &mut own.known[i];
+        let generation = h.into_raw_parts().1;
+        if known.generation != generation {
+            known.generation = generation;
+            known.colliders = usize::MAX;
+            known.is_settled = rb.is_sleeping();
+            known.speed = speed(rb);
+            known.kicked = 0.0;
+        }
+        let is_changed = known.colliders != rb.colliders().len() || known.pose != *rb.position();
+        if is_changed {
+            moved.push(h);
+        }
+        let is_still = rb.linvel() == Vector::ZERO && rb.angvel() == Vector::ZERO;
+        known.is_settled &= rb.is_sleeping() && is_still;
+        let kind = if !rb.is_enabled() {
+            Kind::Absent
+        } else if rb.is_dynamic() {
+            Kind::Dynamic
+        } else if rb.is_kinematic()
+            && (rb.position() != rb.next_position()
+                || (rb.body_type() == rp::RigidBodyType::KinematicVelocityBased
+                    && (rb.linvel() != Vector::ZERO || rb.angvel() != Vector::ZERO)))
+        {
+            Kind::Driven
+        } else {
+            Kind::Still
+        };
+        s.slots[i] = Slot {
+            kind,
+            is_changed,
+            root: i as u32,
+            place: (u32::MAX, 0),
+            ..Slot::default()
+        };
+    }
+    for h in moved {
+        let Some(rb) = st.bodies.get_mut(h) else {
+            continue;
+        };
+        let known = &mut own.known[index(h)];
+        if known.colliders != rb.colliders().len() {
+            rb.recompute_mass_properties_from_colliders(&st.colliders);
+        }
+        known.pose = *rb.position();
+        known.colliders = rb.colliders().len();
+        known.is_moved = true;
+        place_colliders(rb, &mut st.colliders);
+    }
+    // What leant on something that is elsewhere now.
+    for p in own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor) {
+        for (this, other) in [(0, 1), (1, 0)] {
+            let of = index(p.bodies[other]);
+            let is_asleep = s.slots[of].kind == Kind::Dynamic && own.known[of].is_settled;
+            if s.slots[of].is_changed && !is_asleep {
+                s.slots[index(p.bodies[this])].is_roused = true;
+            }
+        }
+    }
+    note_joints(st, own, s);
+    for (slot, known) in s.slots.iter_mut().zip(&own.known) {
+        slot.is_live = match slot.kind {
+            Kind::Dynamic => !known.is_settled || slot.is_roused,
+            Kind::Driven => true,
+            Kind::Still | Kind::Absent => false,
+        };
+    }
+}
+
+/// Finds the joints that came and went, which wake their bodies, and those with a body that is elsewhere now, which wake
+/// the other.
+fn note_joints(st: &State, own: &mut Own, s: &mut Stepper) {
+    own.joints.iter_mut().for_each(|t| t.is_here = false);
+    for (h, joint) in st.impulse_joints.iter() {
+        let bodies = [joint.body1(), joint.body2()];
+        let tie = own.tie(h);
+        let is_new = tie.joint.is_none_or(|(old, _)| old != h);
+        if is_new {
+            // One that had its place is gone.
+            for b in tie.joint.iter().flat_map(|(_, bodies)| bodies) {
+                s.rouse(*b);
+            }
+            *tie = Tie {
+                joint: Some((h, bodies)),
+                ..Tie::default()
+            };
+        }
+        tie.is_here = true;
+        for (this, other) in [(0, 1), (1, 0)] {
+            let of = index(bodies[other]);
+            let is_asleep = s.slots[of].kind == Kind::Dynamic && own.known[of].is_settled;
+            if is_new || (s.slots[of].is_changed && !is_asleep) {
+                s.rouse(bodies[this]);
+            }
+        }
+    }
+    for tie in own.joints.iter_mut().filter(|t| !t.is_here) {
+        for b in tie.joint.iter().flat_map(|(_, bodies)| bodies) {
+            s.rouse(*b);
+        }
+        *tie = Tie::default();
+    }
+}
+
+/// How fast a body goes and turns.
+fn speed(rb: &rp::RigidBody) -> [Vec3; 2] {
+    [m3(rb.linvel()), m3(rb.angvel())]
+}
+
+/// Puts a body's colliders where it is.
+fn place_colliders(rb: &rp::RigidBody, colliders: &mut rp::ColliderSet) {
+    for c in rb.colliders() {
+        if let Some(c) = colliders.get_mut(*c) {
+            let local = c.position_wrt_parent().copied().unwrap_or_default();
+            c.set_position(*rb.position() * local);
+        }
+    }
+}
+
+/// Tells the tree where what moved is, and takes the pairs that came and went.
+fn find_pairs(
+    st: &mut State,
+    own: &mut Own,
+    s: &mut Stepper,
+    events: &mut Vec<rp::CollisionEvent>,
+) {
+    for (h, rb) in st.bodies.iter() {
+        let i = index(h);
+        if !(s.slots[i].is_live || std::mem::take(&mut own.known[i].is_moved)) {
+            continue;
+        }
+        for h in rb.colliders() {
+            let Some(c) = st.colliders.get(*h) else {
+                continue;
+            };
+            let aabb = c.compute_broad_phase_aabb(&st.params, &st.bodies);
+            if (aabb.mins + aabb.maxs).is_finite() {
+                st.broad_phase.set_aabb(&st.params, *h, aabb);
+            }
+        }
+    }
+    own.fresh.retain(|c| st.colliders.contains(*c));
+    own.fresh.sort_unstable_by_key(|c| key(*c));
+    own.fresh.dedup();
+    s.found.clear();
+    st.broad_phase.update(
+        &st.params,
+        &st.colliders,
+        &st.bodies,
+        &own.fresh,
+        &[],
+        &mut s.found,
+    );
+    own.fresh.clear();
+    if s.found.is_empty() {
+        return;
+    }
+    own.merge(&s.found, &st.colliders, events);
+}
+
+/// Finds the contacts of every pair with a live side, and what began and ended.
+fn find_contacts(
+    st: &mut State,
+    own: &mut Own,
+    s: &mut Stepper,
+    hooks: &Hooks,
+    detector: &Detector,
+    events: &mut Vec<rp::CollisionEvent>,
+) {
+    for pair in &mut own.pairs {
+        let [a, b] = pair.bodies.map(|b| s.slots[index(b)]);
+        if !(a.is_live || b.is_live || a.is_changed || b.is_changed) {
+            continue;
+        }
+        let [Some(c1), Some(c2)] = pair.colliders.map(|c| st.colliders.get(c)) else {
+            continue;
+        };
+        let kinds = pair.bodies.map(|b| {
+            let of = st.bodies.get(b).map(rp::RigidBody::body_type);
+            of.unwrap_or(rp::RigidBodyType::Fixed)
+        });
+        let meets = |c: &rp::Collider| c.active_collision_types().test(kinds[0], kinds[1]);
+        let context = rp::PairFilterContext {
+            bodies: &st.bodies,
+            colliders: &st.colliders,
+            rigid_body1: Some(pair.bodies[0]),
+            rigid_body2: Some(pair.bodies[1]),
+            collider1: pair.colliders[0],
+            collider2: pair.colliders[1],
+        };
+        let is_here = a.kind != Kind::Absent && b.kind != Kind::Absent;
+        let may_meet = is_here && (meets(c1) || meets(c2));
+        let is_touching = if pair.is_sensor {
+            may_meet
+                && rp::PhysicsHooks::filter_intersection_pair(hooks, &context)
+                && rapier3d::parry::query::intersection_test(
+                    c1.position(),
+                    c1.shape(),
+                    c2.position(),
+                    c2.shape(),
+                )
+                .is_ok_and(|met| met.intersecting)
+        } else {
+            let flags = (may_meet && !is_joined(st, pair.bodies))
+                .then_some(&context)
+                .and_then(|c| rp::PhysicsHooks::filter_contact_pair(hooks, c));
+            pair.is_solid = flags.is_some_and(|f| !f.is_empty());
+            if flags.is_some() {
+                hooks.touch(pair, st, detector, s);
+            } else {
+                pair.asked = None;
+                pair.patches.clear();
+                pair.held.clear();
+            }
+            pair.has_points()
+        };
+        if is_touching == pair.is_touching {
+            continue;
+        }
+        pair.is_touching = is_touching;
+        events.push(pair.event(is_touching, rp::CollisionEventFlags::empty()));
+        // Two that were put there asleep stay so.
+        let wakes = |s: &Slot| s.is_live || (s.is_changed && s.kind != Kind::Dynamic);
+        if is_touching && !pair.is_sensor && (wakes(&a) || wakes(&b)) {
+            for body in pair.bodies {
+                s.slots[index(body)].is_roused = true;
+            }
+        }
+    }
+}
+
+/// Whether a joint holds two bodies that do not touch each other.
+fn is_joined(st: &State, [a, b]: [Body; 2]) -> bool {
+    let mut between = st.impulse_joints.joints_between(a, b);
+    between.any(|(_, j)| !j.data.contacts_enabled)
+}
+
+/// Joins the bodies that touch or are held together, and wakes whole islands.
+fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
+    let touching = || own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor);
+    let held = || {
+        own.joints
+            .iter()
+            .filter_map(|t| t.joint)
+            .map(|(_, bodies)| bodies)
+    };
+    for bodies in touching().map(|p| p.bodies).chain(held()) {
+        let [a, b] = bodies.map(index);
+        match (s.slots[a].kind, s.slots[b].kind) {
+            (Kind::Dynamic, Kind::Dynamic) => s.join(a as u32, b as u32),
+            (Kind::Driven, _) => s.slots[b].is_driven = true,
+            (_, Kind::Driven) => s.slots[a].is_driven = true,
+            _ => {}
+        }
+    }
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i];
+        if slot.kind != Kind::Dynamic {
+            continue;
+        }
+        let is_asleep = st
+            .bodies
+            .get_unknown_gen(i as u32)
+            .is_none_or(|(rb, _)| rb.is_sleeping());
+        let root = s.root(i as u32) as usize;
+        let is_stirring = !is_asleep || slot.is_roused || slot.is_driven;
+        s.slots[root].has[0] |= slot.is_live || is_stirring;
+        s.slots[root].has[1] |= is_stirring;
+    }
+    s.bodies.clear();
+    for i in 0..s.slots.len() {
+        if s.slots[i].kind != Kind::Dynamic {
+            continue;
+        }
+        let root = s.root(i as u32);
+        let [is_live, is_stirring, _] = s.slots[root as usize].has;
+        s.slots[i].is_live = is_live;
+        if !is_live {
+            continue;
+        }
+        let Some((rb, h)) = st.bodies.get_unknown_gen_mut(i as u32) else {
+            continue;
+        };
+        if own.known[i].is_settled && is_stirring {
+            rb.wake_up(true);
+        }
+        s.bodies.push((root, h));
+    }
+    s.bodies
+        .sort_unstable_by_key(|(root, h)| (*root, index(*h)));
+    s.solved.clear();
+    for (i, p) in own.pairs.iter().enumerate() {
+        if !p.is_touching || p.is_sensor || !p.is_solid {
+            continue;
+        }
+        let of = p.bodies.map(index);
+        if let Some(b) = of
+            .iter()
+            .find(|b| s.slots[**b].kind == Kind::Dynamic && s.slots[**b].is_live)
+        {
+            let root = s.root(*b as u32);
+            s.solved.push((root, i as u32));
+        }
+    }
+    s.solved.sort_unstable();
+    s.joined.clear();
+    for (i, tie) in own.joints.iter().enumerate() {
+        let Some((_, bodies)) = tie.joint else {
+            continue;
+        };
+        let of = bodies.map(index);
+        let is_absent = of.iter().any(|b| s.slots[*b].kind == Kind::Absent);
+        let is_live = |b: &&usize| s.slots[**b].kind == Kind::Dynamic && s.slots[**b].is_live;
+        if let Some(b) = of.iter().find(is_live).filter(|_| !is_absent) {
+            let root = s.root(*b as u32);
+            s.joined.push((root, i as u32));
+        }
+    }
+    s.joined.sort_unstable();
+}
+
+/// Moves each island, and the kinematic bodies.
+fn solve_islands(
+    st: &mut State,
+    own: &mut Own,
+    s: &mut Stepper,
+    settings: &solve::Settings,
+    dt: f32,
+) {
+    let mut pairs = s.solved.iter().peekable();
+    let mut joined = s.joined.iter().peekable();
+    // What sleeps is not judged by what its last tick pushed, which may have been of another length.
+    own.joints
+        .iter_mut()
+        .for_each(|t| t.total = [Vec3::ZERO; 2]);
+    for island in s.bodies.chunk_by(|a, b| a.0 == b.0) {
+        let root = island[0].0;
+        s.island.clear();
+        s.kicks.clear();
+        s.manifolds.clear();
+        // The first is every static body.
+        s.island.push(solve::Body::default());
+        s.kicks.push(Kick::default());
+        for (_, h) in island {
+            let Some(rb) = st.bodies.get_mut(*h) else {
+                continue;
+            };
+            let mut body = solver_body(rb);
+            if !is_finite(&body) {
+                rb.set_linvel(Vector::ZERO, false);
+                rb.set_angvel(Vector::ZERO, false);
+                (body.linear, body.angular) = (Vec3::ZERO, Vec3::ZERO);
+            }
+            s.slots[index(*h)].place = (root, s.island.len() as u32);
+            let known = &mut own.known[index(*h)];
+            let [linear, angular] = known.speed;
+            let linear = body.linear - linear;
+            let size = linear.dot(linear);
+            s.kicks.push(Kick {
+                linear,
+                angular: body.angular - angular,
+                is_blow: size > BLOW * known.kicked,
+            });
+            known.kicked = size;
+            s.island.push(body);
+        }
+        let first = pairs.clone();
+        while let Some((_, i)) = pairs.next_if(|p| p.0 == root) {
+            let pair = &own.pairs[*i as usize];
+            let bodies = pair.bodies.map(|h| {
+                let of = &mut (&mut s.slots[..], &mut s.island, &mut s.kicks);
+                place_in(st, root, h, dt, of)
+            });
+            for held in pair.held.iter().filter(|h| h.manifold.count > 0) {
+                s.manifolds.push(Manifold {
+                    bodies,
+                    ..held.manifold
+                });
+            }
+        }
+        s.joints.clear();
+        let first_joint = joined.clone();
+        while let Some((_, i)) = joined.next_if(|j| j.0 == root) {
+            let tie = &own.joints[*i as usize];
+            let joint = tie.joint.and_then(|(h, _)| st.impulse_joints.get(h));
+            let Some(joint) = joint else {
+                continue;
+            };
+            let bodies = [joint.body1(), joint.body2()].map(|h| {
+                let of = &mut (&mut s.slots[..], &mut s.island, &mut s.kicks);
+                place_in(st, root, h, dt, of)
+            });
+            s.joints
+                .push(solver_joint(st, joint, bodies, &s.island, tie.hold));
+        }
+        solve::spread(
+            &mut s.island,
+            &s.kicks,
+            &s.manifolds,
+            settings,
+            dt,
+            &mut s.rests,
+        );
+        solve(
+            settings,
+            dt,
+            &mut s.island,
+            &mut s.manifolds,
+            &mut s.joints,
+            &mut s.solver,
+        );
+        // `note_joints` left only those that the backend has.
+        for ((_, i), joint) in first_joint.zip(&s.joints) {
+            let tie = &mut own.joints[*i as usize];
+            (tie.hold, tie.total) = (joint.held, joint.total);
+        }
+        let mut solved = s.manifolds.iter();
+        for (_, i) in first.take_while(|p| p.0 == root) {
+            let held = own.pairs[*i as usize].held.iter_mut();
+            for (held, m) in held.filter(|h| h.manifold.count > 0).zip(&mut solved) {
+                held.manifold = *m;
+            }
+        }
+        for (_, h) in island {
+            let Some(rb) = st.bodies.get_mut(*h) else {
+                continue;
+            };
+            let body = &s.island[s.slots[index(*h)].place.1 as usize];
+            if !is_finite(body) {
+                rb.set_linvel(Vector::ZERO, false);
+                rb.set_angvel(Vector::ZERO, false);
+                continue;
+            }
+            let local = &rb.mass_properties().local_mprops;
+            let frame = local.principal_inertia_local_frame;
+            let rotation = crate::convert::rot(body.rotation) * frame.inverse();
+            let rotation = rotation.normalize();
+            let translation = v3(body.centre) - rotation * local.local_com;
+            rb.set_position(Pose::from_parts(translation, rotation), false);
+            rb.set_linvel(v3(body.linear), false);
+            rb.set_angvel(v3(body.angular), false);
+        }
+    }
+}
+
+/// The place of body `h` in the island of `root`, where a moving kinematic body is given one when it has none yet.
+fn place_in(
+    st: &State,
+    root: u32,
+    h: Body,
+    dt: f32,
+    (slots, island, kicks): &mut (&mut [Slot], &mut Vec<solve::Body>, &mut Vec<Kick>),
+) -> u32 {
+    let slot = &mut slots[index(h)];
+    match slot.kind {
+        Kind::Dynamic => slot.place.1,
+        Kind::Driven => {
+            if slot.place.0 != root {
+                slot.place = (root, island.len() as u32);
+                island.push(driven(&st.bodies, h, dt));
+                kicks.push(Kick::default());
+            }
+            slot.place.1
+        }
+        Kind::Still | Kind::Absent => 0,
+    }
+}
+
+/// A joint between two of the `island`, as the solver has it.
+fn solver_joint(
+    st: &State,
+    joint: &rp::ImpulseJoint,
+    bodies: [u32; 2],
+    island: &[solve::Body],
+    held: Hold,
+) -> solve::Joint {
+    let data = &joint.data;
+    let ends = [
+        (joint.body1(), data.local_frame1, bodies[0]),
+        (joint.body2(), data.local_frame2, bodies[1]),
+    ];
+    let ends = ends.map(|(h, local, of)| {
+        let at = st.bodies.get(h).map(|rb| *rb.position());
+        let frame = at.unwrap_or_default() * local;
+        let arm = m3(frame.translation) - island[of as usize].centre;
+        (arm, mquat(frame.rotation))
+    });
+    let bit = |mask: rp::JointAxesMask, way: usize| mask.bits() & (1 << way) != 0;
+    let is_rope = bit(data.coupled_axes, 0);
+    solve::Joint {
+        bodies,
+        arms: ends.map(|e| e.0),
+        frames: ends.map(|e| e.1),
+        locked: std::array::from_fn(|way| bit(data.locked_axes, way)),
+        stops: std::array::from_fn(|way| {
+            let limits = &data.limits[way];
+            (bit(data.limit_axes, way) && !(is_rope && way < 3)).then_some([limits.min, limits.max])
+        }),
+        rope: is_rope.then_some(data.limits[0].max),
+        motors: std::array::from_fn(|axis| {
+            let motor = &data.motors[axis + 3];
+            bit(data.motor_axes, axis + 3).then_some(Motor {
+                target: motor.target_pos,
+                stiffness: motor.stiffness,
+                damping: motor.damping,
+            })
+        }),
+        held,
+        total: [Vec3::ZERO; 2],
+    }
+}
+
+/// A kinematic body on its way, as the solver has it.
+fn driven(bodies: &rp::RigidBodySet, h: Body, dt: f32) -> solve::Body {
+    let Some(rb) = bodies.get(h) else {
+        return solve::Body::default();
+    };
+    let com = rb.mass_properties().local_mprops.local_com;
+    let (linear, angular) = if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
+        velocity(rb.position(), rb.next_position(), com, 1.0 / dt)
+    } else {
+        (rb.linvel(), rb.angvel())
+    };
+    solve::Body {
+        centre: m3(rb.position().transform_point(com)),
+        rotation: mquat(*rb.rotation()),
+        linear: m3(linear),
+        angular: m3(angular),
+        ..solve::Body::default()
+    }
+}
+
+/// Moves the kinematic bodies, puts the colliders where their bodies went, and lets the islands that are ready sleep.
+fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
+    for i in 0..s.slots.len() {
+        let slot = s.slots[i];
+        let is_kinematic = slot.kind == Kind::Driven || slot.kind == Kind::Still;
+        let Some((rb, _)) = st.bodies.get_unknown_gen_mut(i as u32) else {
+            continue;
+        };
+        if is_kinematic && rb.is_kinematic() {
+            drive(rb, dt);
+        } else if slot.kind == Kind::Dynamic && slot.is_live {
+            let is_ready = is_ready(rb, &own.known[i].pose, dt) && !slot.is_driven;
+            let root = s.root(i as u32) as usize;
+            s.slots[root].has[2] |= !is_ready;
+        }
+    }
+    for i in 0..s.slots.len() {
+        if !s.slots[i].is_live {
+            continue;
+        }
+        let root = s.root(i as u32) as usize;
+        let Some((rb, _)) = st.bodies.get_unknown_gen_mut(i as u32) else {
+            continue;
+        };
+        let known = &mut own.known[i];
+        known.pose = *rb.position();
+        known.is_moved = true;
+        if s.slots[i].kind == Kind::Dynamic {
+            known.is_settled = !s.slots[root].has[2];
+            if known.is_settled {
+                known.kicked = 0.0;
+                rb.sleep();
+            }
+        }
+        known.speed = speed(rb);
+        place_colliders(rb, &mut st.colliders);
+    }
+}
+
+/// Puts a kinematic body where it was told to be, with the velocity that took it there.
+fn drive(rb: &mut rp::RigidBody, dt: f32) {
+    let kind = rb.body_type();
+    let com = rb.mass_properties().local_mprops.local_com;
+    if kind == rp::RigidBodyType::KinematicPositionBased {
+        let to = *rb.next_position();
+        let (linear, angular) = velocity(rb.position(), &to, com, 1.0 / dt);
+        if rb.linvel() != linear || rb.angvel() != angular {
+            // The backend lets no one set the velocity of a body that is driven by its pose.
+            rb.set_body_type(rp::RigidBodyType::KinematicVelocityBased, false);
+            rb.set_linvel(linear, false);
+            rb.set_angvel(angular, false);
+            rb.set_body_type(kind, false);
+        }
+        if *rb.position() != to {
+            rb.set_position(to, false);
+        }
+    } else {
+        let to = rb.predict_position_using_velocity(dt);
+        if *rb.position() != to {
+            rb.set_position(to, false);
+        }
+    }
+}
+
+/// Whether a body has been slow enough for long enough to sleep, now that it has gone from `from` to where it is in `dt`
+/// seconds. The backend's measure: how far its farthest point went.
+fn is_ready(rb: &mut rp::RigidBody, from: &Pose, dt: f32) -> bool {
+    let props = rb.mass_properties();
+    let extent = props.max_extent();
+    let went = drift(from, rb.position(), props.local_mprops.local_com, extent);
+    let spin = rb.angvel().length_squared();
+    let was = *rb.activation();
+    if was.sleeping {
+        // Told to sleep.
+        return true;
+    }
+    let least = was.angular_threshold;
+    let is_slow_to_turn = if extent > 0.0 {
+        const QUARTER: f32 = std::f32::consts::FRAC_PI_2;
+        least >= 0.0 && spin < QUARTER * QUARTER
+    } else {
+        spin < least * least.abs()
+    };
+    let is_slow = is_slow_to_turn && went * 0.5 < was.normalized_linear_threshold * dt;
+    let still_for = if is_slow {
+        was.time_since_can_sleep + dt
+    } else {
+        0.0
+    };
+    rb.activation_mut().time_since_can_sleep = still_for;
+    still_for >= was.time_until_sleep
+}

@@ -1,0 +1,71 @@
+# VEH-25 The launch vehicle list: plan ruling
+
+Decision Maker (delegated), 2026-12-26, on the plan at `99ba39400`: **approved with these conditions**. The list is right
+for P5; trailer and aircraft stay in VEH-15, the helicopter stays unscheduled. Rough drafts of all seven were driven in a
+scratch crate. Three axles work through the step, Reduced, Kinematic and the net state; the `electric` engine can be a
+cyclist's legs. Not measured: a Full step's cost, the truck's `predict_path`, small changes.
+
+1. **Split.** VEH-25 (P5, M): hatchback, sports car, SUV, truck, harness. VEH-27 (P5, M, after VEH-25): bicycle,
+   speedboat, jet ski. Each has its own gate and code review.
+2. **Slalom.** Sports car 62 km/h. Truck 36 m at 60 km/h, cones passed by 1.45 m. Eased: 54, 59, SUV 49, truck none.
+3. **Truck step steer.** 90 % in 0.45 s, overshoot 15 %, settled in 1.2 s; 0.6 and 2 s were a loosening (draft: 0.37 s).
+4. **Truck understeer.** Target 3.0 on the brush, 1 to 4 on both; 1 to 6 was a loosening (draft: 3.1).
+5. **Truck rollover**, in place of both dwells and the power slide: full steer held 4 s, then the other way 4 s, at 40, 60
+   and 80 km/h, assists on and off, grip 1.0 and 1.1, both tyres: least cosine of roll 0.9. A draft overturned.
+6. **Power slide.** Not sliding is no pass. Hatchback and SUV try throttle, lift, then handbrake for up to 1 s; one passes
+   10 degrees and is caught in 3 s.
+7. **Method.** Circle to 0.8, 0.9, 0.7 and 0.5 g (hatchback, sports car, SUV, truck). Truck's skid-pad starts at 0.35 g.
+   Sports car's top speed after 45 s. Truck's `max_lateral_g` on 80 m, entered at 0.45 g. On tilted seams the truck's
+   slalom keeps 95 % of its speed there driven straight: the hill takes more than its 260 kW.
+8. `src/manoeuvre/rig.rs` and the harness take more than four wheels; the 151 traces stay the same to the byte.
+9. No chassis box is nearer than 0.1 m to level ground at rest, tested for every wheeled example.
+10. The 48 bytes of net state hold for the truck on one surface; 56 with six grounds is accepted and written down.
+11. **Bicycle, also:** 0.45 g at full steer at 8 and 11 m/s; circle at a crawl at most 3 m in radius; stands 60 s on the
+    level and on 10 degrees within 1 degree and 1 cm; braked turns at 4, 6, 8 and 11 m/s without a fall, sideslip under
+    20 degrees; 90 N s at 0.4 m does not fell it. The RON says that the mass has the rider in it and the rpm is the cadence.
+12. **Speedboat.** Half round at full throttle and rudder from 60 km/h: 9 s within 5 %, both sides.
+13. **Jet ski.** Half round at full throttle from 40 km/h: 5 s within 5 %, heel under 25 degrees. Coasting: at most
+    15 degrees round in 5 s.
+14. **Both hulls.** VEH-13's wind sea, 60 s at full throttle, least cosine 0.5. Fidelity: no jump over 2 cm in a tick.
+15. All other bounds of VEH-06, VEH-10 and VEH-13 hold as they stand. A miss is reported with its number, never loosened.
+    A field that is missing needs its own ruling.
+
+`done` by delegated review of each package once every condition has its test, the specs, tables, tools' list and
+`progress.md` change together, the traces are recorded and read, the Decision Maker has read the code and the
+descriptions, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet. A Full
+step's cost is reported for each. Approved on traces: nobody has driven them, and the module spec's feel goldens and
+blind test stay open for people.
+
+## Review of VEH-25, 2026-12-26
+
+Decision Maker (delegated), on `11b36aa45`: **done, once the seven fixes below are in** and `xtask ci --affected --test-jobs 4` passes on the
+merged tree with cargo-deny and cargo-vet. No second review, unless a trace misses that is not listed or a listed miss grows beyond what fix 1 allows.
+
+Conditions 1 to 8, 10 and 15 are met; 9 is met but for the cart (below); 11 to 14 are VEH-27's. Checked in the code, the descriptions and the traces,
+and in a scratch copy: the crate's main suites, the tools' vehicle tests, the benches, and drives of changed trucks and SUVs. The car's and the
+cart's traces are the same to the byte.
+
+**Required.**
+
+1. `descs/suv.vehicle.ron`: yaw inertia 3,500, not 3,260. It is under the pitch inertia, which a body wider than it is tall cannot have, and light for the
+   class. With 3,500 the suites pass and the cone miss on the Magic Formula goes, so take it off `missed`. The other SUV misses stay: slalom 94.8 %,
+   the lifted throttle up to 0.45 %, understeer 10.01 %. From 3,600 the slide with 10 % more grip fails. Record the SUV again and correct its numbers.
+2. Build spec, "What misses": the truck's skid-pad with 10 % more grip is not its tyres. The stability assist holds it: 0.566 g with it, 0.618 g without
+   (-2.5 %). A `stability_yaw_rad_s` of 0.06 cures that and breaks braking in a turn (21 to 24 % against 20), so the miss stays.
+3. Build spec, "Found on the way": a sideslip limit of 0.1 rad holds the final truck to 0.54 g and 0.15 to 0.576, as much as without the assist. The
+   0.57 and 0.63 written there are not of this description.
+4. Build spec and the module spec's budget row: the Reduced step of the sports car (3.6 µs), the SUV (4.6) and the truck (4.1) is over its 3 µs hard limit,
+   as the example car's is (3.8 on the same machine). Say so as an open miss for VER-20.
+5. `descs/truck.vehicle.ron` and "Built": say that the centre of mass, 1.17 m up, is low for a loaded lorry, on purpose: it slides before it
+   overturns. The least cosine of 0.998 comes from that.
+6. Build spec: 148 traces and 78 of small changes, not 151 and 75. 151 counted the two tables and a folder; condition 8 had it wrong too.
+7. `tests/net.rs`: assert that bytes with nothing left of a shift and no gear asked for are refused. The code does it; no test names it.
+
+**Ruled.**
+
+- **Misses.** All accepted as reported, none loosened. The seams are the car's known miss; the rest are small changes, small in size and without a slide.
+- **Cart, 0.06 m.** Accepted: it stands 7.6 cm up on wheels of 15 cm radius and was not to change. 0.1 m was wrong for it and holds for every other.
+- **Tyre peak 1.24.** Accepted. At 1.2 the skid-pad on the Magic Formula would, by proportion, be 1.03 g, under its 5 %.
+- **Net state.** Right, and no larger. Nothing else read `left` as never 0; rest, telemetry and gameplay's mirror read the unpacked state or the bytes whole.
+- **Descriptions.** Plausible and usable, but for fixes 1 and 5. The rear tyres are stiffer than the front beyond what a tyre gives, as the example car's are.
+- **Full step.** SUV 12.4 µs and truck 13.7, measured again: over the 10 µs target, under the 15 µs limit. Accepted, for VER-20.

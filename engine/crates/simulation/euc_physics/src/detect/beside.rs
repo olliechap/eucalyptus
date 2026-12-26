@@ -177,75 +177,20 @@ impl Detector {
     /// Drops the contacts of a manifold, before the solver has them, if other ground near the body makes
     /// them needless, or turns them to where the ground does hold it.
     pub fn weigh(&self, ctx: &mut rp::ContactModificationContext) {
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        let Work {
-            scratch, beside, ..
-        } = &mut *work;
-        let Beside {
-            bodies: list,
-            ground,
-            seen,
-            points,
-            placed: kept,
-            memory,
-        } = beside;
-        let find = |c| list.binary_search_by_key(&key(c), |(c, _)| key(*c));
-        // One of the two is ground, so at most one is listed with the other.
-        let (range, own, is_first) = match (find(ctx.collider1), find(ctx.collider2)) {
-            (Ok(i), Err(_)) => (list[i].1, ctx.collider2, false),
-            (Err(_), Ok(i)) => (list[i].1, ctx.collider1, true),
-            _ => return,
-        };
-        let range = range[0] as usize..range[1] as usize;
-        let (ground, seen) = (&ground[range.clone()], &mut seen[range]);
-        let Ok(own) = ground.binary_search_by_key(&key(own), |g| key(g.collider)) else {
-            return;
-        };
-        let mover = if is_first {
-            ctx.collider2
-        } else {
-            ctx.collider1
-        };
-        let Some(mover) = ctx.colliders.get(mover) else {
-            return;
-        };
-        let Some(form) = self.shapes.form(mover.shape()) else {
-            return;
-        };
-        let body = Placed {
-            shape: form.shape(),
-            at: placed(mover.position()),
-        };
+        let (pair, colliders) = ([ctx.collider1, ctx.collider2], ctx.colliders);
         let Some(manifold) = ctx.rigid_mut() else {
             return;
         };
         let contacts = &mut *manifold.solver_contacts;
-        let gap = contacts
+        let ends = contacts
             .iter()
-            .map(|c| c.dist)
-            .fold(f32::INFINITY, f32::min);
-        if contacts.is_empty() {
+            .map(|c| ([m3(c.anchor1), m3(c.anchor2)], c.dist));
+        let Some((weighed, is_first)) = self.judge(pair, colliders, m3(*manifold.normal), ends)
+        else {
             return;
-        }
-        let toward = if is_first { 1.0 } else { -1.0 };
-        points.clear();
-        points.extend(
-            contacts
-                .iter()
-                .filter(|c| c.dist <= gap + NEAREST)
-                .map(|c| m3(if is_first { c.anchor1 } else { c.anchor2 })),
-        );
-        let push = Push {
-            normal: m3(*manifold.normal * toward),
-            gap,
-            points,
         };
-        let mut pieces = emptied(std::mem::take(kept));
-        pieces.extend(ground.iter().map(|g| Placed {
-            shape: g.form.shape(),
-            at: g.at,
-        }));
-        match weigh(&pieces, own, &body, &push, seen, memory, scratch) {
+        let toward = if is_first { 1.0 } else { -1.0 };
+        match weighed {
             Weighed::Kept => {}
             Weighed::Leaned(normal) => *manifold.normal = v3(normal) * toward,
             Weighed::Needless => contacts.clear(),
@@ -266,6 +211,69 @@ impl Detector {
                 *manifold.normal = normal * toward;
             }
         }
+    }
+
+    /// What the ground near a body makes of its contact with one piece of it, and whether that piece is the first
+    /// of the pair. `normal` is from the first collider to the second, and `points` where it is on each and how
+    /// far those are apart. The answer's normal is from the ground to the body. `None` when nothing else is near.
+    pub fn judge(
+        &self,
+        [first, second]: [rp::ColliderHandle; 2],
+        colliders: &rp::ColliderSet,
+        normal: Vec3,
+        ends: impl Iterator<Item = ([Vec3; 2], f32)> + Clone,
+    ) -> Option<(Weighed, bool)> {
+        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+        let Work {
+            scratch, beside, ..
+        } = &mut *work;
+        let Beside {
+            bodies: list,
+            ground,
+            seen,
+            points,
+            placed: kept,
+            memory,
+        } = beside;
+        let find = |c| list.binary_search_by_key(&key(c), |(c, _)| key(*c));
+        // One of the two is ground, so at most one is listed with the other.
+        let (range, own, mover, is_first) = match (find(first), find(second)) {
+            (Ok(i), Err(_)) => (list[i].1, second, first, false),
+            (Err(_), Ok(i)) => (list[i].1, first, second, true),
+            _ => return None,
+        };
+        let range = range[0] as usize..range[1] as usize;
+        let (ground, seen) = (&ground[range.clone()], &mut seen[range]);
+        let own = ground
+            .binary_search_by_key(&key(own), |g| key(g.collider))
+            .ok()?;
+        let mover = colliders.get(mover)?;
+        let form = self.shapes.form(mover.shape())?;
+        let body = Placed {
+            shape: form.shape(),
+            at: placed(mover.position()),
+        };
+        let gap = ends.clone().map(|e| e.1).fold(f32::INFINITY, f32::min);
+        if gap == f32::INFINITY {
+            return None;
+        }
+        points.clear();
+        points.extend(
+            ends.filter(|e| e.1 <= gap + NEAREST)
+                .map(|(on, _)| on[usize::from(!is_first)]),
+        );
+        let push = Push {
+            normal: normal * if is_first { 1.0 } else { -1.0 },
+            gap,
+            points,
+        };
+        let mut pieces = emptied(std::mem::take(kept));
+        pieces.extend(ground.iter().map(|g| Placed {
+            shape: g.form.shape(),
+            at: g.at,
+        }));
+        let weighed = weigh(&pieces, own, &body, &push, seen, memory, scratch);
         *kept = emptied(pieces);
+        Some((weighed, is_first))
     }
 }

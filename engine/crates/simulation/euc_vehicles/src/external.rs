@@ -10,6 +10,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{BodyHandle, PhysicsWorld, QueryFilter, Velocity, WorldTransform};
 use serde::{Deserialize, Serialize};
 
+use crate::hull::immersed;
 use crate::model::vec3;
 use crate::plugin::{Ground, SimulateSystem};
 use crate::ride::mounts;
@@ -18,7 +19,7 @@ use crate::wheels::{contact, Wheel};
 use crate::{
     AssistMask, ChassisKinematics, DamageEffects, Fidelity, SurfaceGripTable, TyreModelKind,
     Vehicle, VehicleError, VehicleModel, VehicleModels, VehicleSettings, VehicleStepContext,
-    Wheels, MAX_WHEELS,
+    VehicleWater, Wheels, MAX_WHEELS,
 };
 
 /// The step of a vehicle with this component is not [`crate::SIMULATE`]'s, nor is its fidelity
@@ -121,13 +122,16 @@ impl std::io::Write for Fnv {
 
 /// A number for all that decides a vehicle's step beside its state, its input and its
 /// [`VehicleRules`]: the model's description and shape, how each surface grips, and which surface
-/// each material is. Two worlds step a vehicle alike only with the same one.
+/// each material is, and for one with a hull where the sea stands that it floats on without a
+/// [`euc_env_water::WaterWorld`]. Two worlds step a vehicle alike only with the same one, and with
+/// the same water in that.
 ///
 /// It is worked out anew on each call, from the whole of all of these.
 pub fn agreement_hash(
     model: &VehicleModel,
     surfaces: &SurfaceGripTable,
     physics: &PhysicsWorld,
+    water: &VehicleWater,
 ) -> Result<u64, VehicleError> {
     let mut hash = Fnv::default();
     let collider = model.collider();
@@ -146,6 +150,12 @@ pub fn agreement_hash(
         surfaces.document(),
         on,
     );
+    if model.desc().hull.is_some() {
+        let sea = water.sea_level_m.map_or(u64::MAX, f64::to_bits);
+        sea.to_le_bytes()
+            .into_iter()
+            .for_each(|byte| hash.eat(byte));
+    }
     let place = collider.local;
     let numbers = [
         place.translation.x,
@@ -224,6 +234,7 @@ fn look(
         assists: AssistMask::NONE,
         damage: *damage,
         ground: None,
+        water: None,
         dt,
         tick_dt: dt,
     };
@@ -310,6 +321,11 @@ impl VehicleShown {
                 out.steer = state.steer_rad / lock;
             }
         }
+        if let Some(hull) = desc.hull.as_ref().filter(|_| most == 0.0)
+            && hull.max_rudder_rad > 0.0
+        {
+            out.steer = wheels.hull.rudder_rad / hull.max_rudder_rad;
+        }
         out
     }
 }
@@ -340,6 +356,10 @@ pub fn show_vehicle(
     let turn = at.rotation;
     let com = turn.rotate(vec3(desc.chassis.com_offset));
     let mut out = VehicleTelemetry::shown(model, &chassis, shown);
+    if !far {
+        out.immersed = immersed(world, physics, desc, &chassis);
+    }
+    out.rudder_rad = shown.steer * desc.hull.as_ref().map_or(0.0, |hull| hull.max_rudder_rad);
     let mut airborne = desc.wheel_count() > 0;
     let mut put = |index: usize, axle: usize, stands: Option<(f32, Vec3, _)>| {
         let axle = &desc.axles[axle];

@@ -12,7 +12,7 @@ use euc_vehicles::{
     agreement_hash, examples, rolling_wheels, show_vehicle, AssistMask, CarriedGround,
     ExternalVehicle, GearRequest, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc,
     VehicleInput, VehicleModel, VehicleRules, VehicleSettings, VehicleShown, VehicleStepper,
-    VehicleTelemetry, Wheels,
+    VehicleTelemetry, VehicleWater, Wheels,
 };
 use support::{Drive, Ground};
 
@@ -212,6 +212,7 @@ fn hash(model: &VehicleModel, surfaces: &str, tarmac: Option<u16>) -> u64 {
         model,
         &SurfaceGripTable::from_ron(surfaces).unwrap(),
         &physics,
+        &VehicleWater::default(),
     )
     .unwrap()
 }
@@ -239,6 +240,21 @@ fn whatever_changes_a_step_changes_the_hash() {
     for (n, a) in hashes.iter().enumerate() {
         assert!(!hashes[n + 1..].contains(a), "{n}: {hashes:?}");
     }
+}
+
+/// Two sides that keep their sea at different heights must not step one boat (VEH-13).
+#[test]
+fn the_sea_level_changes_the_hash() {
+    let model = VehicleModel::new(examples::boat().unwrap()).unwrap();
+    let physics = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
+    let at = |sea_level_m, tick| {
+        let water = VehicleWater { sea_level_m, tick };
+        agreement_hash(&model, &SurfaceGripTable::default(), &physics, &water).unwrap()
+    };
+    let hashes = [at(Some(0.0), None), at(Some(0.5), None), at(None, None)];
+    assert!(hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]);
+    // The tick is no rule: the two sides are never at the same one.
+    assert_eq!(hashes[0], at(Some(0.0), Some(7)));
 }
 
 #[test]

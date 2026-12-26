@@ -30,7 +30,8 @@ const LIFT_M: f32 = 0.5;
 ///
 /// Refuses one that must be stood up and cannot be where it is: a vehicle with more wheels lying on
 /// its side, one without ground under a wheel, in the air, or without room, as where its nose would
-/// tip into a wall it touches. Then nothing changes. Call it between ticks, or before
+/// tip into a wall it touches. A boat that lies overturned is righted where it floats, and refused
+/// where it does not. Then nothing changes. Call it between ticks, or before
 /// [`crate::VehicleSet::PREPARE`].
 pub fn repair_vehicle(world: &mut World, vehicle: Entity) -> Result<(), VehicleError> {
     let (model, before) = known(world, vehicle)?;
@@ -39,15 +40,28 @@ pub fn repair_vehicle(world: &mut World, vehicle: Entity) -> Result<(), VehicleE
     let had = DamageEffects::of(desc, &before);
     let fallen = has_fallen(world, vehicle);
     let stands_wrong = (0..desc.wheel_count()).any(|w| had.is_burst(w) || had.is_lost(w));
+    let overturned = desc.wheel_count() == 0
+        && desc.hull.is_some()
+        && world
+            .get::<WorldTransform>(vehicle)
+            .is_some_and(|at| !is_upright(&model, at.rotation, &Velocity::default()));
     let kinematic = world
         .get::<Vehicle>(vehicle)
         .is_none_or(|v| v.fidelity == Fidelity::Kinematic);
     // One on a path is at its whole height already.
-    if !(stands_wrong || fallen) || kinematic && world.get::<KinematicPath>(vehicle).is_some() {
+    if !(stands_wrong || fallen || overturned)
+        || kinematic && world.get::<KinematicPath>(vehicle).is_some()
+    {
         put(world, vehicle, desc, &before, whole);
         return Ok(());
     }
-    let stands = standing(world, vehicle, &model, &DamageEffects::default(), fallen)?;
+    let stands = standing(
+        world,
+        vehicle,
+        &model,
+        &DamageEffects::default(),
+        fallen || overturned,
+    )?;
     put(world, vehicle, desc, &before, whole);
     stands.place(world, vehicle, &DamageEffects::default());
     Ok(())
@@ -129,9 +143,19 @@ fn standing(
         };
         stand(world, vehicle, &is, damage, at, look, &mut hits)
     };
-    let far = TOO_FAR_M + if from_lying { LIFT_M } else { 0.0 };
+    let afloat = model.desc().wheel_count() == 0;
+    // An overturned hull lies as deep as it is tall.
+    let far = if afloat {
+        2.0 * model.desc().chassis.half_extents_m[1]
+    } else {
+        TOO_FAR_M
+    } + if from_lying { LIFT_M } else { 0.0 };
     for _ in 0..ROUNDS {
-        let [rise, rear, right] = look(&at, None).map_err(VehicleError::CannotRepair)?.settle;
+        let found = look(&at, None).map_err(VehicleError::CannotRepair)?;
+        if afloat && !found.floats {
+            return Err(VehicleError::CannotRepair("there is no water to float on"));
+        }
+        let [rise, rear, right] = found.settle;
         if rise < -far {
             return Err(VehicleError::CannotRepair("it is in the air"));
         }
@@ -145,7 +169,7 @@ fn standing(
     // One that lay on the ground rises to less than its height over it, unless it was lifted into
     // something above, which its wheels then found.
     let rose = at.position.relative_to(lay).y;
-    if from_lying && rose > model.stance().ride().height_m {
+    if from_lying && !afloat && rose > model.stance().ride().height_m {
         return Err(VehicleError::CannotRepair("something is over it"));
     }
     // Whether there is room matters where it comes to stand.

@@ -209,6 +209,15 @@ fn examples_parse_and_validate() {
     assert!(cart.engine.is_none() && cart.gearbox.is_none());
     assert!(cart.axles.iter().all(|axle| axle.drive_share == 0.0));
 
+    // What each of the launch list is there to show (VEH-25).
+    let shares = |desc: VehicleDesc| desc.axles.iter().map(|a| a.drive_share).collect::<Vec<_>>();
+    assert_eq!(shares(examples::hatchback().unwrap()), [1.0, 0.0]);
+    assert_eq!(shares(examples::sports_car().unwrap()), [0.0, 1.0]);
+    assert_eq!(shares(examples::suv().unwrap()), [0.4, 0.6]);
+    let truck = examples::truck().unwrap();
+    assert_eq!((truck.class, truck.wheel_count()), (VehicleClass::Truck, 6));
+    assert_eq!(shares(truck), [0.0, 0.5, 0.5]);
+
     let boat = examples::boat().unwrap();
     assert_eq!(boat.hull.as_ref().unwrap().buoyancy_points.len(), 8);
     assert!(boat.axles.is_empty());
@@ -221,6 +230,10 @@ fn examples_face_the_engines_forward() {
         examples::car(),
         examples::motorbike(),
         examples::gravity_cart(),
+        examples::hatchback(),
+        examples::sports_car(),
+        examples::suv(),
+        examples::truck(),
     ] {
         let desc = desc.unwrap();
         assert!(desc.axles[0].position[2] < 0.0, "{}", desc.name);
@@ -557,6 +570,7 @@ fn each_class_accepts_its_minimum() {
                     buoyancy_points: vec![euc_vehicles::BuoyancyPoint {
                         position: [0.0; 3],
                         volume_m3: 1.0,
+                        ..Default::default()
                     }],
                     ..HullDesc::default()
                 })

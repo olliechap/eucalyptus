@@ -1,4 +1,4 @@
-//! PHYS-10a: once its scratch is made, the solver allocates nothing. Its own test binary without libtest's
+//! PHYS-10a: once its scratch is made, the solver allocates nothing, with joints (PHYS-10c) or without. Its own test binary without libtest's
 //! harness, so nothing else allocates while the counting allocator counts. With `EUC_SOLVE_BENCH=1` it times
 //! 2,520 boxes in pyramids as well (run it in release).
 
@@ -14,14 +14,15 @@ use euc_physics::solve_probe::Pile;
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 fn main() {
-    let mut pile = Pile::new(2);
-    pile.step();
-    let before = GLOBAL.report().allocations;
-    for _ in 0..5 {
+    for mut pile in [Pile::new(2), Pile::tied(1)] {
         pile.step();
+        let before = GLOBAL.report().allocations;
+        for _ in 0..5 {
+            pile.step();
+        }
+        let allocated = GLOBAL.report().allocations - before;
+        assert_eq!(allocated, 0);
     }
-    let allocated = GLOBAL.report().allocations - before;
-    assert_eq!(allocated, 0);
     println!("solve_alloc: ok");
     if std::env::var("EUC_SOLVE_BENCH").is_ok() {
         let mut pile = Pile::new(21);

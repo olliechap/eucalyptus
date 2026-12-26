@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::desc::{sample_curve, DiffKind, DiffLocation, GearboxDesc, MAX_WHEELS};
+use crate::hull::Propeller;
 use crate::wheels::within;
 use crate::{GearRequest, VehicleDesc, VehicleInput};
 
@@ -776,6 +777,146 @@ impl<'a> DriveStep<'a> {
             0.0
         };
     }
+}
+
+/// A boat's engine over one step: it turns the propeller, whose load goes with the square of its
+/// speed and is what the engine gives at the redline. `throttle` runs it, negative astern. Out of
+/// the water, and with the throttle closed, it turns free. With no engine the propeller turns by the
+/// throttle alone.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn turn_propeller(
+    line: &Driveline,
+    desc: &VehicleDesc,
+    throttle: f32,
+    works: f32,
+    bites: bool,
+    state: &mut Drivetrain,
+    dt: f32,
+    substeps: u32,
+) -> Propeller {
+    let Some(motor) = &line.motor else {
+        return by_throttle(throttle);
+    };
+    let input = VehicleInput {
+        throttle: throttle.abs(),
+        ..VehicleInput::default()
+    };
+    let loads = bites && throttle != 0.0;
+    let per = if loads {
+        propeller_nm(desc, motor)
+    } else {
+        0.0
+    };
+    let h = dt / substeps as f32;
+    for _ in 0..substeps {
+        let drive = DriveStep::new(line, desc, &input, works, state, &[]);
+        let mut engine = drive.engine(motor, state, h);
+        engine.drag += per * state.engine_rad_s.abs() / (motor.redline * motor.redline);
+        let speed = engine.turn(0.0).0;
+        let given = engine.drag * speed - engine.push;
+        let full = works * full_torque(desc, state);
+        if speed.is_finite() {
+            state.engine_rad_s = speed;
+            state.load = if full > 0.0 {
+                (given / full).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+    }
+    state.clutch_nm = 0.0;
+    propeller(desc, motor, throttle, works, state)
+}
+
+/// A propeller without an engine: it turns by the throttle, with no shaft whose power ends.
+fn by_throttle(throttle: f32) -> Propeller {
+    Propeller {
+        turns: throttle.abs().sqrt().copysign(throttle),
+        power_w: None,
+    }
+}
+
+/// The propeller as the engine turns it: what it takes at that speed, and no more than the engine
+/// gives then.
+fn propeller(
+    desc: &VehicleDesc,
+    motor: &Motor,
+    throttle: f32,
+    works: f32,
+    state: &Drivetrain,
+) -> Propeller {
+    if throttle == 0.0 {
+        return Propeller::default();
+    }
+    let speed = state.engine_rad_s.abs();
+    let share = speed / motor.redline;
+    let takes = propeller_nm(desc, motor) * share * share;
+    let gives = throttle.abs() * works * full_torque(desc, state);
+    Propeller {
+        turns: share.copysign(throttle),
+        power_w: Some(takes.min(gives) * speed),
+    }
+}
+
+/// How fast the propeller of a vehicle that also has wheels turns: with the engine, which the wheels
+/// hold, and the other way round in reverse gear. It does not load the engine.
+pub(crate) fn propeller_beside_wheels(
+    line: &Driveline,
+    desc: &VehicleDesc,
+    throttle: f32,
+    works: f32,
+    state: &Drivetrain,
+) -> Propeller {
+    match &line.motor {
+        Some(motor) => {
+            let way = if state.gear < 0 { -throttle } else { throttle };
+            propeller(desc, motor, way, works, state)
+        }
+        None => by_throttle(throttle),
+    }
+}
+
+/// The torque that a propeller takes at the redline.
+fn propeller_nm(desc: &VehicleDesc, motor: &Motor) -> f32 {
+    let at_redline = Drivetrain {
+        engine_rad_s: motor.redline,
+        ..Drivetrain::default()
+    };
+    let there = full_torque(desc, &at_redline);
+    if there > 0.0 {
+        there
+    } else {
+        motor.peak_nm
+    }
+}
+
+/// The propeller that an engine which gives `works` of its torque turns at full throttle.
+pub(crate) fn propeller_at_full(line: &Driveline, desc: &VehicleDesc, works: f32) -> Propeller {
+    let Some(motor) = &line.motor else {
+        return by_throttle(1.0);
+    };
+    if works <= 0.0 {
+        return Propeller::default();
+    }
+    let most = propeller_nm(desc, motor);
+    let (mut low, mut high) = (0.0f32, 1.0f32);
+    for _ in 0..20 {
+        let share = 0.5 * (low + high);
+        let state = Drivetrain {
+            engine_rad_s: share * motor.redline,
+            ..Drivetrain::default()
+        };
+        if works * full_torque(desc, &state) >= most * share * share {
+            low = share;
+        } else {
+            high = share;
+        }
+    }
+    let state = Drivetrain {
+        engine_rad_s: high * motor.redline,
+        ..Drivetrain::default()
+    };
+    propeller(desc, motor, 1.0, works, &state)
 }
 
 /// The engine's torque at full throttle at its speed.
