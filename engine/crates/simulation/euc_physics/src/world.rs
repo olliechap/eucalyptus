@@ -14,6 +14,8 @@ mod load;
 mod seams;
 mod step;
 
+pub(crate) use step::turns_out;
+
 pub use bulk::BodyParts;
 
 use std::collections::{BTreeMap, BTreeSet};

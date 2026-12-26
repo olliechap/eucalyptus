@@ -572,7 +572,7 @@ fn few_steep_fast_cylinders_land_deep() {
     deep.sort_by(f32::total_cmp);
     println!("{deep:?}");
     let count = deep.len();
-    assert!(deep[count / 2] < 2e-3 && deep[count * 9 / 10 - 1] < 0.02 && deep[count - 1] < 0.06);
+    assert!(deep[count / 2] < 2e-3 && deep[count * 9 / 10 - 1] < 0.01 && deep[count - 1] < 0.02);
 }
 
 /// A box without friction slides off a table by 0.05 mm a tick. What a pair touched at is kept while it has hardly moved, but

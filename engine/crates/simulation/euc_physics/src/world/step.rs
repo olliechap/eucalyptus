@@ -32,7 +32,7 @@ mod sweep;
 use rapier3d::prelude::CoefficientCombineRule;
 
 use super::*;
-use crate::detect::{self, Around, Form};
+use crate::detect::{self, Around, Form, Judged};
 use crate::narrow::{Patch, PatchPoint, Weighed};
 use crate::pool::Pool;
 use crate::solve::{self, solve, Held as Hold, Kick, Manifold, Motor};
@@ -160,6 +160,8 @@ struct Held {
     manifold: Manifold,
     /// Which of the patch's points each of the manifold's is.
     of: [u8; 4],
+    /// What the ground beside it made of the patch where it was found, while that ground is as this says.
+    judged: Option<(u64, Option<Judged>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -673,6 +675,32 @@ fn solver_body(rb: &rp::RigidBody) -> solve::Body {
     }
 }
 
+/// The least half-thickness of a shape.
+fn thickness(shape: &dyn rp::Shape) -> f32 {
+    match shape.as_cylinder() {
+        // The backend takes a flat one's radius.
+        Some(c) => c.half_height.min(c.radius),
+        None => shape.ccd_thickness(),
+    }
+}
+
+/// How much farther a collider may reach some way as its body turns for `dt`: by no more than what sticks out of the ball in
+/// its middle goes about the centre. A hull and a compound have none to go by: the middle of what is round them is not theirs.
+pub(crate) fn turns_out(c: &rp::Collider, rb: &rp::RigidBody, dt: f32) -> f32 {
+    let turn = rb.angvel().length() * dt;
+    if turn == 0.0 {
+        return 0.0;
+    }
+    let ball = c.shape().compute_bounding_sphere(c.position());
+    let off = (ball.center() - rb.center_of_mass()).length();
+    let far = ball.radius();
+    let near = match c.shape().as_typed_shape() {
+        rp::TypedShape::ConvexPolyhedron(_) | rp::TypedShape::Compound(_) => 0.0,
+        _ => thickness(c.shape()).min(far),
+    };
+    (turn * (off + (far * far - near * near).sqrt())).min(2.0 * off + far - near)
+}
+
 impl Hooks<'_> {
     /// How far ahead the contacts of a pair are looked for, as the backend does, or `None` when the two do not come
     /// near within the tick.
@@ -690,12 +718,19 @@ impl Hooks<'_> {
             let way = bodies[i].linvel() * if stands[i] { 0.0 } else { self.dt };
             way.clamp_length_max(most[i])
         });
+        let turned: f32 = [0, 1]
+            .map(|i| match stands[i] {
+                true => 0.0,
+                false => turns_out(colliders[i], bodies[i], self.dt).min(most[i]),
+            })
+            .iter()
+            .sum();
         let [a, b] = colliders.map(|c| c.compute_aabb());
         let way = v2 - v1;
         let swept = b.merged(&Aabb::new(b.mins + way, b.maxs + way));
-        a.loosened(self.prediction)
+        a.loosened(self.prediction + turned)
             .intersects(&swept)
-            .then(|| self.prediction.max(way.length()))
+            .then(|| self.prediction.max(way.length() + turned))
     }
 
     /// Finds where a pair of solid colliders touches, or may within the tick. A body that `stands` stays where it is,
@@ -752,7 +787,8 @@ impl Hooks<'_> {
             c2.restitution_combine_rule(),
         );
         pair.held.clear();
-        for patch in &pair.patches {
+        let beside = by.around.stamp(pair.colliders);
+        for (k, patch) in pair.patches.iter().enumerate() {
             let mut normal = m3(at.rotation * v3(patch.normal));
             let mut ends = [([Vec3::ZERO; 2], 0.0, 0u8); 4];
             let mut count = 0;
@@ -780,23 +816,73 @@ impl Hooks<'_> {
                     count += 1;
                 }
             }
-            let near = ends[..count].iter().map(|e| (e.0, e.1));
-            let pieces = pair.colliders;
-            let judged = detector.judge(by.around, by.work, pieces, &st.colliders, normal, near);
-            match judged {
-                None | Some((Weighed::Kept, _)) => {}
-                Some((Weighed::Needless, _)) => count = 0,
-                Some((Weighed::Leaned(to), is_first)) => normal = if is_first { to } else { -to },
-                Some((Weighed::Turned(turned), is_first)) => {
-                    count = count.min(turned.points().len());
-                    for (end, (on_ground, gap)) in ends[..count].iter_mut().zip(turned.points()) {
-                        let on_body = *on_ground + turned.normal * *gap;
-                        end.0 = if is_first {
+            // It is judged where it was found and not where it is, so that what has hardly moved keeps the answer, and a restored
+            // world comes to the same one.
+            let mut judged = None;
+            if let Some((is_first, stamp)) = beside.filter(|_| count > 0) {
+                let last = asked.and_then(|_| by.last.held.get(k)?.judged);
+                judged = match last.filter(|(then, _)| *then == stamp) {
+                    Some(kept) => Some(kept),
+                    None => {
+                        let there = match is_first {
+                            true => [at, at * then],
+                            false => [*c2.position() * then.inverse(), *c2.position()],
+                        };
+                        let ends = patch.points().iter().map(|p| {
+                            let on_a = there[0].transform_point(v3(p.point.on_a));
+                            let on_b = there[1].transform_point(v3(p.point.on_b));
+                            ([m3(on_a), m3(on_b)], p.point.gap)
+                        });
+                        let normal = m3(there[0].rotation * v3(patch.normal));
+                        let here = &there[usize::from(is_first)];
+                        let (pieces, all) = (pair.colliders, &st.colliders);
+                        let made =
+                            detector.judge(by.around, by.work, pieces, all, here, (normal, ends));
+                        Some((stamp, made))
+                    }
+                };
+            }
+            let answer = judged;
+            let judged = judged.and_then(|j| j.1);
+            let is_first = judged.is_some_and(|j| j.is_first);
+            match judged.map(|j| j.weighed) {
+                None | Some(Weighed::Kept) => {}
+                Some(Weighed::Needless) => {
+                    let waits = judged.map_or(0, |j| j.waits);
+                    let mut left = 0;
+                    for i in 0..count {
+                        if waits & 1 << ends[i].2 != 0 {
+                            ends[left] = ends[i];
+                            left += 1;
+                        }
+                    }
+                    count = left;
+                }
+                Some(Weighed::Leaned(to)) => normal = if is_first { to } else { -to },
+                Some(Weighed::Turned(turned)) => {
+                    // No more points than there were: each writes its impulse to one of the patch's.
+                    count = turned.points().len().min(patch.points().len());
+                    // Where the body's side of it has gone since.
+                    let ground = usize::from(!is_first);
+                    let moved = |p: Vec3| {
+                        let there = match is_first {
+                            true => then.inverse() * at.inverse(),
+                            false => then * c2.position().inverse(),
+                        };
+                        let on_body = there.transform_point(v3(p));
+                        m3([c1, c2][1 - ground].position().transform_point(on_body))
+                    };
+                    let points = turned.points().iter().enumerate();
+                    for (end, (i, (on_ground, gap))) in ends[..count].iter_mut().zip(points) {
+                        let was = *on_ground + turned.normal * *gap;
+                        let gap = gap + (moved(was) - was).dot(turned.normal);
+                        let on_body = *on_ground + turned.normal * gap;
+                        let on = if is_first {
                             [*on_ground, on_body]
                         } else {
                             [on_body, *on_ground]
                         };
-                        end.1 = *gap;
+                        *end = (on, gap, i as u8);
                     }
                     normal = if is_first {
                         turned.normal
@@ -812,6 +898,7 @@ impl Hooks<'_> {
                     restitution,
                     ..Manifold::default()
                 },
+                judged: answer,
                 ..Held::default()
             };
             let along = v3(normal);
@@ -1349,12 +1436,15 @@ fn find_pairs(
     }
 }
 
-/// How many colliders that stand still each is near, by index, and 2 for any more.
+/// How many colliders that stand still or go where they are told each is near, by index, and 2 for any more.
 fn count_ground<'a>(own: &Own, s: &'a mut Stepper) -> &'a [u8] {
     s.near.clear();
     for pair in &own.pairs {
         for (this, other) in [(0, 1), (1, 0)] {
-            if s.slots[index(pair.bodies[other])].kind == Kind::Still {
+            if matches!(
+                s.slots[index(pair.bodies[other])].kind,
+                Kind::Still | Kind::Driven
+            ) {
                 let i = key(pair.colliders[this]).0 as usize;
                 if s.near.len() <= i {
                     s.near.resize(i + 1, 0);

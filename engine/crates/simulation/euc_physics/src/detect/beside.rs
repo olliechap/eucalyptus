@@ -1,20 +1,22 @@
 //! What the ground beside a body's contact makes of it, in the step (PHYS-09d).
 //!
 //! The backend finds the contacts of one pair at a time. So before each step [`Detector::look_around`]
-//! lists the static colliders near each awake body, and once a pair's contacts are found
+//! lists the static and kinematic colliders near each awake body, and once a pair's contacts are found
 //! [`Detector::weigh`] judges each of them with that list, by `narrow/beside.rs`. A body with one piece of
 //! ground near it is not listed, and costs nothing more.
 //!
-//! The list is made from the backend's broad phase as last tick left it. A static collider made or moved since,
+//! The list is made from the backend's broad phase as last tick left it. A collider made or teleported since,
 //! and a body that only wakes during the step, are left out until the next, and contacts with them are not weighed.
 //!
-//! A contact is judged from this tick alone, so a snapshot has nothing more to keep.
+//! A contact is judged from where it was found and from the ground as it is now. The in-house step keeps the answer while
+//! neither changes, and works it out again to the same after a restore, so a snapshot has nothing more to keep.
 
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::prelude as rp;
 
 use super::*;
-use crate::narrow::{weigh, Placed, Push, Seen, Weighed, Weighing};
+use crate::narrow::{is_free, weigh, Placed, Push, Seen, Weighed, Weighing};
+use crate::world::turns_out;
 
 /// In a manifold's user data: those of its points, a bit each from the first, that the solver was not given.
 type Unsent = u32;
@@ -26,13 +28,38 @@ struct Ground {
     collider: rp::ColliderHandle,
     form: Form,
     at: Placement,
+    /// What tells its shape from another.
+    shape: [u64; 4],
+}
+
+/// Points of a contact farther off than this, in metres, are what the body may yet come down on as it turns about what
+/// holds it now, so they are not needless with the rest of it.
+const YET: f32 = 5e-3;
+
+/// What the ground near a body makes of its contact with one piece of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Judged {
+    /// Its normals are from the ground to the body.
+    pub weighed: Weighed,
+    /// Whether the piece is the first of the pair.
+    pub is_first: bool,
+    /// Of a needless contact, the points that are not, a bit each from the first.
+    pub waits: u8,
+}
+
+/// A body's collider and its ground.
+struct Listed {
+    collider: rp::ColliderHandle,
+    /// Where that is in `ground`.
+    range: [u32; 2],
+    /// Another whenever a piece comes, goes, moves or changes its shape.
+    stamp: u64,
 }
 
 /// The ground near each awake body that has more than one piece of it near.
 #[derive(Default)]
 pub(crate) struct Around {
-    /// By body's collider: where its ground is in `ground`.
-    bodies: Vec<(rp::ColliderHandle, [u32; 2])>,
+    bodies: Vec<Listed>,
     ground: Vec<Ground>,
 }
 
@@ -41,6 +68,8 @@ pub(crate) struct Around {
 pub(super) struct Beside {
     /// What `memory` knows of each of `ground`.
     seen: Vec<Seen>,
+    /// The collider, and where, that `memory` knows the ground of.
+    of: Option<(rp::ColliderHandle, Pose)>,
     points: Vec<Vec3>,
     placed: Vec<Placed<'static>>,
     memory: Weighing,
@@ -86,6 +115,39 @@ pub(super) fn forget(manifold: &mut Manifold) {
     }
 }
 
+impl Ground {
+    /// `stamp` with this piece in it.
+    fn stamped(&self, stamp: u64) -> u64 {
+        let (at, turn) = (self.at.position, self.at.rotation);
+        let (i, generation) = key(self.collider);
+        let place = [at.x, at.y, at.z, turn.x, turn.y, turn.z, turn.w].map(f32::to_bits);
+        let bits = [i, generation].into_iter().chain(place).map(u64::from);
+        bits.chain(self.shape).fold(stamp, |stamp, bits| {
+            let mixed = (stamp ^ bits).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            mixed ^ (mixed >> 29)
+        })
+    }
+}
+
+impl Around {
+    fn find(&self, collider: rp::ColliderHandle) -> Option<&Listed> {
+        let i = self
+            .bodies
+            .binary_search_by_key(&key(collider), |l| key(l.collider));
+        i.ok().map(|i| &self.bodies[i])
+    }
+
+    /// Which of a pair is ground beside other ground, and what tells whether that is still as it was.
+    pub fn stamp(&self, [first, second]: [rp::ColliderHandle; 2]) -> Option<(bool, u64)> {
+        // One of the two is ground, so at most one is listed with the other.
+        match (self.find(first), self.find(second)) {
+            (Some(l), None) => Some((false, l.stamp)),
+            (None, Some(l)) => Some((true, l.stamp)),
+            _ => None,
+        }
+    }
+}
+
 fn key(collider: rp::ColliderHandle) -> (u32, u32) {
     collider.into_raw_parts()
 }
@@ -118,6 +180,7 @@ impl Detector {
         ground.clear();
         self.works.each(|work| {
             work.beside.seen.clear();
+            work.beside.of = None;
             work.beside.memory.start();
         });
         #[cfg(feature = "test-faults")]
@@ -128,7 +191,7 @@ impl Detector {
             &DefaultQueryDispatcher,
             bodies,
             colliders,
-            rp::QueryFilter::only_fixed().exclude_sensors(),
+            rp::QueryFilter::exclude_dynamic().exclude_sensors(),
         );
         for (of, body) in bodies.iter() {
             if !body.is_dynamic() || body.is_sleeping() || !body.is_enabled() {
@@ -144,10 +207,16 @@ impl Detector {
                 let ahead = body.linvel() * params.dt;
                 let ahead = ahead.clamp_length_max(body.soft_ccd_prediction());
                 let mut reach = here.merged(&Aabb::new(here.mins + ahead, here.maxs + ahead));
-                reach.loosen(params.prediction_distance());
+                // And as the step does for one that turns, or it finds contacts that are not weighed.
+                let turned = turns_out(collider, body, params.dt).min(body.soft_ccd_prediction());
+                reach.loosen(params.prediction_distance() + turned);
                 let first = ground.len();
                 for (other, c) in near.intersect_aabb_conservative(reach) {
-                    let is_apart = !c.compute_aabb().intersects(&reach);
+                    let on = c.parent().and_then(|b| bodies.get(b));
+                    let way = on.map_or(rp::Vector::ZERO, |b| b.linvel() * params.dt);
+                    let there = c.compute_aabb();
+                    let there = there.merged(&Aabb::new(there.mins + way, there.maxs + way));
+                    let is_apart = !there.intersects(&reach);
                     if is_apart || !meets(collider, c) || is_elsewhere(c, bodies) {
                         continue;
                     }
@@ -160,7 +229,10 @@ impl Detector {
                         continue;
                     }
                     if let Some(form) = self.shapes.form(c.shape()) {
+                        let own = c.compute_aabb().extents();
+                        let size = [own.x, own.y, own.z].map(|x| u64::from(x.to_bits()));
                         ground.push(Ground {
+                            shape: [address(c.shape()) as u64, size[0], size[1], size[2]],
                             collider: other,
                             form,
                             at: placed(c.position()),
@@ -172,10 +244,15 @@ impl Detector {
                     continue;
                 }
                 ground[first..].sort_unstable_by_key(|g| key(g.collider));
-                list.push((*handle, [first as u32, ground.len() as u32]));
+                let pieces = &ground[first..];
+                list.push(Listed {
+                    collider: *handle,
+                    range: [first as u32, ground.len() as u32],
+                    stamp: pieces.iter().fold(0, |stamp, g| g.stamped(stamp)),
+                });
             }
         }
-        list.sort_unstable_by_key(|(c, _)| key(*c));
+        list.sort_unstable_by_key(|l| key(l.collider));
     }
 
     /// The ground that [`Detector::look_around`] listed.
@@ -196,8 +273,18 @@ impl Detector {
             .map(|c| ([m3(c.anchor1), m3(c.anchor2)], c.dist));
         let (around, mut work) = (self.around(), self.work());
         let normal = m3(*manifold.normal);
-        let judged = self.judge(&around, &mut work, pair, colliders, normal, ends);
-        let Some((weighed, is_first)) = judged else {
+        let Some(is_first) = around.stamp(pair).map(|s| s.0) else {
+            return;
+        };
+        let here = colliders.get(pair[usize::from(is_first)]);
+        let Some(here) = here.map(|c| *c.position()) else {
+            return;
+        };
+        let judged = self.judge(&around, &mut work, pair, colliders, &here, (normal, ends));
+        let Some(Judged {
+            weighed, is_first, ..
+        }) = judged
+        else {
             return;
         };
         let toward = if is_first { 1.0 } else { -1.0 };
@@ -224,42 +311,41 @@ impl Detector {
         }
     }
 
-    /// What the ground near a body makes of its contact with one piece of it, and whether that piece is the first
-    /// of the pair. `normal` is from the first collider to the second, and `points` where it is on each and how
-    /// far those are apart. The answer's normal is from the ground to the body. `None` when nothing else is near.
+    /// What the ground near a body makes of its contact with one piece of it. The body is taken to be at `here`. `normal` is from
+    /// the first collider to the second, and `ends` where it is on each and how far those are apart. `None` when nothing else is
+    /// near. It rests on these alone, whatever was judged before.
     pub fn judge(
         &self,
         around: &Around,
         work: &mut Work,
         [first, second]: [rp::ColliderHandle; 2],
         colliders: &rp::ColliderSet,
-        normal: Vec3,
-        ends: impl Iterator<Item = ([Vec3; 2], f32)> + Clone,
-    ) -> Option<(Weighed, bool)> {
+        here: &Pose,
+        (normal, ends): (Vec3, impl Iterator<Item = ([Vec3; 2], f32)> + Clone),
+    ) -> Option<Judged> {
         let Work {
             scratch, beside, ..
         } = work;
-        let Around {
-            bodies: list,
-            ground,
-        } = around;
+        let ground = &around.ground;
         let Beside {
             seen,
+            of,
             points,
             placed: kept,
             memory,
         } = beside;
-        let find = |c| list.binary_search_by_key(&key(c), |(c, _)| key(*c));
-        // One of the two is ground, so at most one is listed with the other.
-        let (range, own, mover, is_first) = match (find(first), find(second)) {
-            (Ok(i), Err(_)) => (list[i].1, second, first, false),
-            (Err(_), Ok(i)) => (list[i].1, first, second, true),
+        let (range, own, mover, is_first) = match (around.find(first), around.find(second)) {
+            (Some(l), None) => (l.range, second, first, false),
+            (None, Some(l)) => (l.range, first, second, true),
             _ => return None,
         };
         let range = range[0] as usize..range[1] as usize;
         // A job that is new this tick has seen none of it.
         seen.resize(ground.len(), Seen::default());
         let (ground, seen) = (&ground[range.clone()], &mut seen[range]);
+        if of.replace((mover, *here)) != Some((mover, *here)) {
+            seen.fill(Seen::default());
+        }
         let own = ground
             .binary_search_by_key(&key(own), |g| key(g.collider))
             .ok()?;
@@ -267,20 +353,23 @@ impl Detector {
         let form = self.shapes.form(mover.shape())?;
         let body = Placed {
             shape: form.shape(),
-            at: placed(mover.position()),
+            at: placed(here),
         };
         let gap = ends.clone().map(|e| e.1).fold(f32::INFINITY, f32::min);
         if gap == f32::INFINITY {
             return None;
         }
+        let far = ends.clone().map(|e| e.1).fold(gap, f32::max);
         points.clear();
         points.extend(
-            ends.filter(|e| e.1 <= gap + NEAREST)
+            ends.clone()
+                .filter(|e| e.1 <= gap + NEAREST)
                 .map(|(on, _)| on[usize::from(!is_first)]),
         );
         let push = Push {
             normal: normal * if is_first { 1.0 } else { -1.0 },
             gap,
+            reach: far,
             points,
         };
         let mut pieces = emptied(std::mem::take(kept));
@@ -289,7 +378,20 @@ impl Detector {
             at: g.at,
         }));
         let weighed = weigh(&pieces, own, &body, &push, seen, memory, scratch);
+        let mut waits = 0;
+        if weighed == Weighed::Needless {
+            for (i, (on, gap)) in ends.enumerate().take(u8::BITS as usize) {
+                let at = (on[usize::from(!is_first)], push.normal);
+                if gap > YET && is_free(&pieces, at, memory, scratch) {
+                    waits |= 1 << i;
+                }
+            }
+        }
         *kept = emptied(pieces);
-        Some((weighed, is_first))
+        Some(Judged {
+            weighed,
+            is_first,
+            waits,
+        })
     }
 }

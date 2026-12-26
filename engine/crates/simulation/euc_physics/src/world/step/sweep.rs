@@ -137,11 +137,7 @@ impl<'a> Piece<'a> {
             local,
             proxy: ToiProxy::from_shape(shape),
             sweep: Sweep::from_poses(&(*from * local), &(*to * local), com),
-            thin: match shape.as_typed_shape() {
-                // The backend takes a flat one's radius.
-                TypedShape::Cylinder(c) => c.half_height.min(c.radius),
-                _ => shape.ccd_thickness(),
-            },
+            thin: thickness(shape),
             centre: match shape.as_typed_shape() {
                 TypedShape::ConvexPolyhedron(hull) => {
                     let points = hull.points();

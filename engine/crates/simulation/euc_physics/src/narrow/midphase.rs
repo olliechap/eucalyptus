@@ -104,6 +104,8 @@ const ALONG: f64 = 4e-6;
 const LEAN: f64 = 0.02;
 /// A piece or triangle that stands this much proud of the one beside it, in metres, is still flush.
 const FLUSH: f64 = 1e-4;
+/// Points of a triangle nearer than this, in metres, do not wait for a body to turn.
+const YET: f64 = 5e-3;
 
 /// The contact of one pair of parts.
 #[derive(Clone, Copy, Debug)]
@@ -751,6 +753,9 @@ impl Pass<'_, '_> {
             for i in &order {
                 if self.cleared_by(*i as usize, true).is_none() {
                     self.keep(*i);
+                } else if self.has_farther(*i as usize) {
+                    // Not to clear others by: it does not hold the body yet.
+                    self.memory.found[*i as usize].kept = true;
                 }
             }
         } else {
@@ -786,6 +791,30 @@ impl Pass<'_, '_> {
             f.normal = way;
         }
         is_near
+    }
+
+    /// Leaves of contact `i`, which another clears, only the points that the body may yet come down on as it turns
+    /// about that one: those straight out of a triangle and [`YET`] off it. Whether there are any.
+    fn has_farther(&mut self, i: usize) -> bool {
+        let Memory { found, pool, .. } = &mut *self.memory;
+        let f = &mut found[i];
+        let is_along = |n: &V| (*n - f.normal).len().min((*n + f.normal).len()) <= SAME_WAY;
+        if !f.fronts.iter().any(is_along) {
+            return false;
+        }
+        let first = f.first as usize;
+        let mut left = first;
+        for j in first..first + f.count as usize {
+            if pool[j].gap > YET {
+                pool.swap(left, j);
+                left += 1;
+            }
+        }
+        let is_any = left > first;
+        if is_any {
+            f.count = (left - first) as u32;
+        }
+        is_any
     }
 
     /// Keeps contact `i` after all.

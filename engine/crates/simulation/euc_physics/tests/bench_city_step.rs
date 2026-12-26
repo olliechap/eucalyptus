@@ -309,7 +309,7 @@ fn bench_tiles_step() {
     let heights: Vec<f32> = (0..side * side).map(|_| 0.1 * rng.f32()).collect();
     let half = (TILES * CELLS) as f32 * 0.5;
     let mut worlds = [1, TILES].map(|tiles| {
-        let mut w = world(InHouse::Detection, -9.81);
+        let mut w = world(InHouse::Step, -9.81);
         let cells = CELLS * TILES / tiles;
         let across = cells as f32;
         for (i, k) in (0..tiles).flat_map(|i| (0..tiles).map(move |k| (i, k))) {

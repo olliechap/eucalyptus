@@ -315,6 +315,7 @@ impl Own {
             to.held.extend(patches.iter().map(|p| Held {
                 manifold: p.manifold,
                 of: p.of,
+                judged: None,
             }));
             if is_turned {
                 to.turn_round();
