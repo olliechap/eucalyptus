@@ -14,8 +14,8 @@ use euc_io::{DirMount, Vfs};
 use serde_json::{json, Value};
 
 use crate::{
-    decode_png, decode_wav, encode_png, find_assets, mesh_bounds, AssetFormat, AssetKind, CookMode,
-    CookTarget, Cooker, DerivedDataCache, PipelineSettings, SourceLoader, DDC_DIR,
+    decode_png, decode_sound, encode_png, find_assets, mesh_bounds, AssetFormat, AssetKind,
+    CookMode, CookTarget, Cooker, DerivedDataCache, PipelineSettings, SourceLoader, DDC_DIR,
 };
 
 mod asset_db;
@@ -136,7 +136,10 @@ impl AssetSurface {
     fn inspect(&mut self, path: &str) -> Result<Value, ToolError> {
         let full = self.resolve(path)?;
         let kind = AssetKind::of(&full).ok_or_else(|| {
-            ToolError::invalid("/path", "not an asset; supported: .png, .wav, .gltf, .ron")
+            ToolError::invalid(
+                "/path",
+                "not an asset; supported: .png, .wav, .flac, .ogg, .mp3, .gltf, .ron",
+            )
         })?;
         let bytes = fs::read(&full).map_err(|err| ToolError::failed(err.to_string()))?;
         let id = format!("{:032x}", AssetId::from_path(path).0);
@@ -146,12 +149,13 @@ impl AssetSurface {
                 json!({ "format": "png", "width": image.width, "height": image.height })
             }
             AssetKind::Audio => {
-                let wav = decode_wav(&bytes).map_err(fail)?;
+                let format = AssetFormat::of(&full).unwrap_or(AssetFormat::Wav);
+                let wav = decode_sound(format, &bytes).map_err(fail)?;
                 let channels = u64::from(wav.channels.max(1));
                 let frames = wav.samples.len() as u64 / channels;
                 let seconds = frames as f64 / f64::from(wav.sample_rate.max(1));
                 json!({
-                    "format": "wav",
+                    "format": format.extension(),
                     "channels": wav.channels,
                     "sample_rate": wav.sample_rate,
                     "frames": frames,

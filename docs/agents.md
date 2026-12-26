@@ -98,7 +98,7 @@ anyone who can reach the port can also stall it.
 | `surface` | `surface_namespaces`, `surface_describe`, `surface_search`: find tools | `catalogue.read` |
 | `engine` | `engine_status`, `engine_modules`, `engine_module`: what each module has built and still needs, from its spec | `catalogue.read` |
 | `schema` | `schema_read`: the engine's script API functions, script types and reflected type schemas (reflection's schema export), a section at a time by path prefix and page, or one type by its `$id` | `catalogue.read` |
-| `asset` | `asset_list`, `asset_inspect`: PNG, WAV, glTF and RON facts | `asset.read` |
+| `asset` | `asset_list`, `asset_inspect`: PNG, WAV, FLAC, Ogg, MP3, glTF and RON facts | `asset.read` |
 | | `asset_preview`: a PNG of a mesh (CPU preview renderer) or an image, which the model can see | `capture` |
 | | `asset_cook`: cook a content folder for a target and mode; report lines, errors, cache counters and memory use | `asset.write` |
 | | `asset_cache_stats`, `asset_validate`: the derived-data cache's size, and the validation rules for a trigger | `asset.read` |

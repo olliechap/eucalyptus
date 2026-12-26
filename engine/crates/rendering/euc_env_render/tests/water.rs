@@ -2000,3 +2000,34 @@ fn the_underside_of_water_has_its_own_colour() {
     // The lake's scattering is greener than it is red.
     assert!(some[1] - none[1] > some[0] - none[0]);
 }
+
+/// ENV-45: water writes no instance id, so the bed's share of the fog must not show through it.
+#[test]
+fn water_over_a_clear_bed_takes_all_of_the_fog() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let bed = rig.r.scene_mut().add_material(MaterialParams::default());
+    rig.add_box(at(0.0, -2.0, 0.0), Vec3::new(400.0, 2.0, 400.0), bed);
+    rig.env.set_sky(AnalyticSky::default());
+    rig.env.set_fog(FogSettings {
+        height_fog: HeightFog {
+            density: 0.2,
+            height: 0.0,
+        },
+        ..FogSettings::default()
+    });
+    let view = camera(at(0.0, 10.0, 0.0), at(0.0, 0.0, -30.0));
+    let i = centre(&view);
+    let mut seen = |water: bool, share: f32| {
+        rig.r.scene_mut().set_material_fog(bed, share).unwrap();
+        let level_m = if water { 1.0 } else { -100.0 };
+        rig.env.draw_water(&wide_lake(level_m), TICK, 0.0);
+        rig.settle(&view).hdr[i]
+    };
+    let off = |a: [f32; 4], b: [f32; 4]| (a[2] / b[2] - 1.0).abs();
+    let dry = off(seen(false, 0.0), seen(false, 1.0));
+    assert!(dry > 0.2, "the bed itself is clear of the fog: {dry}");
+    let wet = off(seen(true, 0.0), seen(true, 1.0));
+    assert!(wet < 0.005, "the water over it is not: {wet}");
+}

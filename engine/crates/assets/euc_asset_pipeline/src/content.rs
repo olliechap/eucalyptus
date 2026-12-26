@@ -48,12 +48,12 @@ use crate::placeholder::{
 };
 use crate::texture::{CookedTexture, TextureFormat};
 use crate::{
-    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_texture, decode_wav,
-    f16_to_f32, f32_to_f16, AssetError, CompressedClip, PcmWav, Pixels, SceneIr, SpriteSheetIr,
-    TextureIr, TextureUsage,
+    decode_cooked_mesh, decode_data_texture, decode_pixel_texture, decode_sound, decode_texture,
+    f16_to_f32, f32_to_f16, AssetError, AssetFormat, CompressedClip, PcmWav, Pixels, SceneIr,
+    SpriteSheetIr, TextureIr, TextureUsage,
 };
 #[cfg(mesh)]
-use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
+use crate::{import_gltf_scene, import_obj, FbxWorker};
 
 pub use euc_io::ranged::{DependencyIndex, DEPENDENCY_INDEX, DEPENDENCY_INDEX_TYPE};
 
@@ -1060,7 +1060,8 @@ impl Content {
 
     /// Several sounds as the audio engine loads them, in order. Every read is sent before the
     /// first is waited for. A cooked package's sounds are `EAM1` media, handed over as they
-    /// are (Opus streams; APIPE-08); loose WAV files are PCM. With placeholders on, a missing or
+    /// are (Opus streams; APIPE-08); a loose WAV, FLAC, Ogg or MP3 file is
+    /// decoded to PCM (all but WAV need the `sounds` feature). With placeholders on, a missing or
     /// broken sound is a short click ([`placeholder_sound`]).
     pub fn sounds_media(&self, paths: &[&str]) -> Result<Vec<SoundMedia>, AssetError> {
         let scope = LoadingScope::begin(format!("{} sounds", paths.len()));
@@ -1080,9 +1081,12 @@ impl Content {
             .zip(reads)
             .map(|(path, read)| {
                 let loaded = read.and_then(|read| match read {
-                    (None, handle) => decode_wav(&handle.wait(&scope)?)
-                        .map(SoundMedia::Pcm)
-                        .map_err(|e| context(path, e)),
+                    (None, handle) => decode_sound(
+                        AssetFormat::of(Path::new(path)).unwrap_or(AssetFormat::Wav),
+                        &handle.wait(&scope)?,
+                    )
+                    .map(SoundMedia::Pcm)
+                    .map_err(|e| context(path, e)),
                     (Some(id), handle) => SoundMedia::from_cooked(self.claim(id, handle, &scope)?)
                         .map_err(|e| context(path, e)),
                 });

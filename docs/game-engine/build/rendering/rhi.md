@@ -3969,9 +3969,9 @@ is `rhi.api` (Automatic, Vulkan, Direct3D 12, Metal, OpenGL). It picks the API `
 |---|---|---|---|
 | P6 | M | RHI-50 | todo |
 
-**Scope.** Outline, from engine feedback; expand before starting. `wgpu` 31 is left at its default: it uses
-Microsoft's newer compiler when `dxcompiler.dll` is found, beside the game's executable first, and `D3DCompile`
-otherwise. It is looked up by its bare name, so a copy elsewhere on a player's PATH is used too. So a game can ship that file today with no engine change. `wgpu` calls `D3DCompile` old, slow and
+**Scope.** Outline, from engine feedback; expand before starting. The engine uses
+Microsoft's newer compiler when `dxcompiler.dll` is beside the game's executable, and `D3DCompile` otherwise, and
+says which (RHI-55). So a game can ship that file today with no engine change. `wgpu` calls `D3DCompile` old, slow and
 unmaintained. Still to find out on a real Windows computer: what the newer one saves at first launch and in a
 frame, and that every engine shader compiles with it. Then decide, by a ruling, whether the packager puts
 version 1.8.2502 or later in every Windows package, with its licence notice.
@@ -4049,5 +4049,28 @@ for both compilers; a damaged file and a changed compiler recompile; the first a
 It cannot go to `review` without them. See RHI-51 for the choice of compiler.
 
 **Out of scope.** Metal has the same gap.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-55 Find and name the Direct3D 12 shader compiler
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-50 | review |
+
+**Goal.** From a game's feedback list, what entry 20 still asked for: a game could not tell which compiler its shaders
+went through.
+
+**Built (review).**
+- `Dx12Compiler`: `Dxc`, when `dxcompiler.dll` lies in the executable's own folder, else `D3dCompile`. The library is
+  opened by its full path, so a copy elsewhere on a player's PATH is never used.
+- If that file cannot be used and Direct3D 12 disappears with it, the engine starts again with `D3dCompile`.
+- `Instance::dx12_compiler()` says which was picked, and a client whose adapter is Direct3D 12 writes it to its log.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-7-ruling.md`.
+
+**Tests.** `the_newer_d3d12_compiler_is_taken_only_from_the_programs_folder`. The rest is Windows only and has not run.
+
+**Before `done`.** A Windows computer: the log's line with the file beside the game, without it, and with a broken one.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).

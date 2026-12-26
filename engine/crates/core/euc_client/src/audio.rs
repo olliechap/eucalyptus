@@ -9,6 +9,9 @@ use euc_audio::{AudioConfig, AudioEngine, MediaCodec, MusicSet, SoundBank};
 use euc_kernel::JobSystem;
 use euc_platform::{KeyCode, RawInputKind};
 
+/// What a bank's or a music set's sound files end in, in the order they are looked for.
+const SOUND_EXTENSIONS: [&str; 4] = ["wav", "flac", "ogg", "mp3"];
+
 /// The audio engine and the device it plays on. The client applies the player's mix and
 /// mutes on focus loss as the player's settings say; the game posts its events on `engine`.
 /// In a browser the output waits for the player's first key press, click or touch
@@ -81,7 +84,7 @@ impl Audio {
     }
 
     /// Loads the bank at `bank` in the game's content (such as `sounds/bank.ron`) and every
-    /// sample its events play, from `<media>.wav` in the bank's folder. The samples are read
+    /// sample its events play, from `<media>.wav` (or `.flac`, `.ogg`, `.mp3`) in the bank's folder. The samples are read
     /// together, from the content folder or the cook's package.
     pub fn load_bank(&mut self, content: &Content, bank: &str) -> Result<SoundBank, String> {
         let text = content.text(bank).map_err(|e| e.to_string())?;
@@ -92,7 +95,7 @@ impl Audio {
     }
 
     /// Loads the music set at `file` in the game's content (such as `music/music.ron`) and every
-    /// layer and stinger it plays, from `<media>.wav` in the set's folder, replacing the music
+    /// layer and stinger it plays, from `<media>.wav` (or `.flac`, `.ogg`, `.mp3`) in the set's folder, replacing the music
     /// loaded before. Then ask [`AudioEngine::music_mut`] for a state. Music that plays from a
     /// sound of the same name is cut off: stop it first, with a fade, to change sets smoothly.
     pub fn load_music(&mut self, content: &Content, file: &str) -> Result<MusicSet, String> {
@@ -103,7 +106,8 @@ impl Audio {
         Ok(set)
     }
 
-    /// Loads `<media>.wav` for each name, from the folder `file` is in.
+    /// Loads each name's sound from the folder `file` is in: the first of its files that exists,
+    /// by [`SOUND_EXTENSIONS`].
     fn load_samples(
         &mut self,
         content: &Content,
@@ -114,9 +118,15 @@ impl Audio {
         let media: Vec<String> = media.into_iter().collect();
         let paths: Vec<String> = media
             .iter()
-            .map(|name| match folder {
-                "" => format!("{name}.wav"),
-                folder => format!("{folder}/{name}.wav"),
+            .map(|name| {
+                let path = |extension| match folder {
+                    "" => format!("{name}.{extension}"),
+                    folder => format!("{folder}/{name}.{extension}"),
+                };
+                (SOUND_EXTENSIONS.map(path).into_iter())
+                    .find(|path| content.exists(path))
+                    // None: the error, or the placeholder's report, names the WAV.
+                    .unwrap_or_else(|| path(SOUND_EXTENSIONS[0]))
             })
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
@@ -425,6 +435,64 @@ mod tests {
         }
         assert_eq!(audio.engine.music().state(), Some(calm));
         assert_eq!(audio.engine.stats().real_voices, 2, "both layers keep time");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A music set names its media without an extension, so each may be any sound file (AUD-28),
+    /// loose or cooked. A WAV goes before the others.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_music_set_takes_every_sound_format_from_a_folder_and_a_package() {
+        use euc_asset_pipeline::{CookMode, CookTarget, Cooker, PipelineSettings};
+        let dir = std::env::temp_dir().join(format!("euc_client_formats_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content_dir = dir.join("content");
+        std::fs::create_dir_all(content_dir.join("music")).unwrap();
+        let layer = |name| format!("(media: \"{name}\")");
+        let layers = ["a", "b", "c", "d"].map(layer).join(", ");
+        std::fs::write(
+            content_dir.join("music/music.ron"),
+            format!(
+                "(version: 1, name: \"t\", segments: [(name: \"s\", tempo: (bpm: 120.0), \
+                 bars: 1, layers: [{layers}])], states: [(name: \"calm\", segments: [\"s\"])])"
+            ),
+        )
+        .unwrap();
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/euc_asset_pipeline/tests/fixtures/sounds");
+        for (name, extension) in [("a", "wav"), ("b", "flac"), ("c", "ogg"), ("d", "mp3")] {
+            std::fs::copy(
+                fixtures.join(format!("two_tones.{extension}")),
+                content_dir.join(format!("music/{name}.{extension}")),
+            )
+            .unwrap();
+        }
+
+        let settings = PipelineSettings {
+            local_parallelism: 1,
+            ..PipelineSettings::default()
+        };
+        let cooker = Cooker::with_settings(&dir, &content_dir, settings).unwrap();
+        let mut db =
+            euc_asset_db::AssetDb::open(&content_dir, euc_asset_db::DbSettings::default()).unwrap();
+        let (out, target) = (dir.join("out"), CookTarget::editor());
+        let report = cooker
+            .cook(&mut db, &target, CookMode::Playtest, Some(&out))
+            .unwrap();
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        // The WAV goes before a FLAC of the same name.
+        std::fs::write(content_dir.join("music/a.flac"), "not a sound").unwrap();
+        let package = out.join("editor").join(euc_asset_pipeline::PACKAGE_FILE);
+        for source in [
+            ContentSource::Folder(content_dir.clone()),
+            ContentSource::Package(package),
+        ] {
+            let mut content = Content::open(source).unwrap();
+            content.set_placeholders(false);
+            let mut audio = Audio::open(AudioConfig::default(), true, "test").unwrap();
+            let set = audio.load_music(&content, "music/music.ron").unwrap();
+            assert_eq!(set.media().len(), 4);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

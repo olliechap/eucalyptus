@@ -206,6 +206,10 @@ fn yes() -> bool {
     true
 }
 
+fn all() -> f32 {
+    1.0
+}
+
 /// Options of a Translucent-domain material (REND-07). They are packed into the parameter
 /// block header, so they cost no permutations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -270,6 +274,11 @@ pub struct Material {
     /// the standard shading model only.
     #[serde(default)]
     pub light_through: f32,
+    /// How much of the fog and haze in front of it the surface takes: 1 all of it, 0 none, so far
+    /// hills stay clear while the ground near them fades. An instance may override it. Surface
+    /// and Masked domains only (ENV-45).
+    #[serde(default = "all")]
+    pub fog: f32,
     /// Decal domain only; ignored by other domains.
     #[serde(default)]
     pub decal: DecalOptions,
@@ -292,6 +301,7 @@ impl Material {
             two_sided: false,
             keep_normal: false,
             light_through: 0.0,
+            fog: 1.0,
             decal: DecalOptions::default(),
             particle: ParticleOptions::default(),
             decal_receiver: DecalReceiver::default(),
@@ -347,6 +357,9 @@ pub struct MaterialInstance {
     /// Overrides the material's `light_through`.
     #[serde(default)]
     pub light_through: Option<f32>,
+    /// Overrides the material's `fog`.
+    #[serde(default)]
+    pub fog: Option<f32>,
 }
 
 impl MaterialInstance {
@@ -422,6 +435,10 @@ pub struct PbrMaterialData {
     /// and masked materials only.
     #[serde(default)]
     pub light_through: f32,
+    /// How much of the fog the surface takes: 1 all of it, 0 none. Opaque and masked materials
+    /// only.
+    #[serde(default = "all")]
+    pub fog: f32,
 }
 
 impl Default for PbrMaterialData {
@@ -445,6 +462,7 @@ impl Default for PbrMaterialData {
             double_sided: false,
             keep_normal: false,
             light_through: 0.0,
+            fog: 1.0,
         }
     }
 }
@@ -480,6 +498,7 @@ impl PbrMaterialData {
         finite("emissive", &self.emissive)?;
         finite("occlusion_strength", &[self.occlusion_strength])?;
         finite("light_through", &[self.light_through])?;
+        finite("fog", &[self.fog])?;
         let texture = |name: &Option<String>, fallback: BuiltinTexture| {
             ParameterValue::Texture(match name {
                 Some(name) => TextureRef::Named(name.clone()),
@@ -535,6 +554,7 @@ impl PbrMaterialData {
         instance.keep_normal = self.keep_normal.then_some(true);
         instance.light_through =
             (self.light_through > 0.0).then_some(self.light_through.clamp(0.0, 1.0));
+        instance.fog = (self.fog < 1.0).then_some(self.fog.max(0.0));
         Ok(instance)
     }
 }

@@ -95,8 +95,8 @@ pub use command::{
 };
 pub use device::{
     gpu_required, web_profile_requested, web_storage_count_requested, BackendPreference, Buffer,
-    Device, DeviceDesc, Instance, InstanceDesc, Readback, RhiMemoryReport, Sampler, Texture,
-    TextureData, TextureReadback, TimestampReadback, REQUIRE_GPU_VAR, STORAGE_COUNT_LINE,
+    Device, DeviceDesc, Dx12Compiler, Instance, InstanceDesc, Readback, RhiMemoryReport, Sampler,
+    Texture, TextureData, TextureReadback, TimestampReadback, REQUIRE_GPU_VAR, STORAGE_COUNT_LINE,
     WEBGPU_STORAGE_PER_STAGE, WEB_PROFILE_VAR, WEB_STORAGE_COUNT_VAR,
 };
 pub use enlarge::Enlarger;
