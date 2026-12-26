@@ -171,6 +171,45 @@ fn boat() -> VehicleDesc {
     examples::boat().unwrap()
 }
 
+/// An example hull and its targets, written before it was tuned: VEH-13's and VEH-27's in the build
+/// spec. Speeds are in km/h.
+struct Example {
+    desc: VehicleDesc,
+    top: f32,
+    /// From rest to a speed, and how long it takes.
+    sprint: (f32, f32),
+    /// Half a round at full throttle and rudder from a speed, and how long it takes: within 5 %,
+    /// or at most.
+    half_round: (f32, f32),
+    at_most: bool,
+}
+
+fn examples() -> [Example; 3] {
+    [
+        Example {
+            desc: boat(),
+            top: 60.0,
+            sprint: (40.0, 6.0),
+            half_round: (40.0, 8.0),
+            at_most: true,
+        },
+        Example {
+            desc: examples::speedboat().unwrap(),
+            top: 90.0,
+            sprint: (60.0, 6.0),
+            half_round: (60.0, 9.0),
+            at_most: false,
+        },
+        Example {
+            desc: examples::jet_ski().unwrap(),
+            top: 95.0,
+            sprint: (50.0, 3.0),
+            half_round: (40.0, 5.0),
+            at_most: false,
+        },
+    ]
+}
+
 /// The same hull in more points.
 fn finer(desc: &VehicleDesc, by: usize) -> VehicleDesc {
     let mut out = desc.clone();
@@ -190,7 +229,7 @@ fn finer(desc: &VehicleDesc, by: usize) -> VehicleDesc {
     out
 }
 
-fn five() -> Vec<(&'static str, VehicleDesc)> {
+fn hulls() -> Vec<(&'static str, VehicleDesc)> {
     let mut loaded = boat();
     loaded.chassis.mass_kg = 1500.0;
     let mut light = boat();
@@ -200,8 +239,11 @@ fn five() -> Vec<(&'static str, VehicleDesc)> {
     for point in &mut wide.hull.as_mut().unwrap().buoyancy_points {
         point.position[0] *= 2.0;
     }
+    let [_, speedboat, jet_ski] = examples();
     vec![
         ("example", boat()),
+        ("speedboat", speedboat.desc),
+        ("jet ski", jet_ski.desc),
         ("64 points", finer(&boat(), 8)),
         ("loaded", loaded),
         ("light", light),
@@ -212,7 +254,7 @@ fn five() -> Vec<(&'static str, VehicleDesc)> {
 #[test]
 fn a_boat_floats_at_its_waterline() {
     for gravity in [9.81, 1.62] {
-        for (name, desc) in five() {
+        for (name, desc) in hulls() {
             let physics = PhysicsWorldDesc {
                 gravity: Vec3::new(0.0, -gravity, 0.0),
                 ..PhysicsWorldDesc::default()
@@ -252,41 +294,44 @@ fn a_boat_floats_at_its_waterline() {
 
 #[test]
 fn a_boat_rides_a_swell() {
-    let mut boat = Boat::new(&boat()).on(swell());
-    let line = boat.model.waterline_m().unwrap();
-    boat.run(VehicleInput::default(), 10.0);
-    let mut most = 0.0f32;
-    for _ in 0..1800 {
-        boat.step(VehicleInput::default());
-        most = most.max((boat.over() - line).abs());
+    for Example { desc, .. } in examples() {
+        let mut boat = Boat::new(&desc).on(swell());
+        let line = boat.model.waterline_m().unwrap();
+        boat.run(VehicleInput::default(), 10.0);
+        let mut most = 0.0f32;
+        for _ in 0..1800 {
+            boat.step(VehicleInput::default());
+            most = most.max((boat.over() - line).abs());
+        }
+        println!("{}: off by {most:.3} m at most", desc.name);
+        assert!(most < 0.15);
     }
-    println!("off by {most:.3} m at most");
-    assert!(most < 0.15);
 }
 
 struct Sprint {
     top_mps: f32,
-    to_40: f32,
+    /// To the speed of the example's sprint.
+    took: f32,
     draught: f32,
     power_w: f32,
 }
 
-fn sprint(desc: &VehicleDesc) -> (Boat, Sprint) {
+fn sprint(desc: &VehicleDesc, to_kmh: f32) -> (Boat, Sprint) {
     let mut boat = Boat::new(desc);
     boat.run(VehicleInput::default(), 3.0);
     let rest = boat.telemetry().immersed;
-    let (mut to_40, mut power_w) = (f32::INFINITY, 0.0f32);
+    let (mut took, mut power_w) = (f32::INFINITY, 0.0f32);
     for tick in 0..1800 {
         boat.step(throttle(1.0, 0.0));
         let now = boat.telemetry();
-        if now.speed_mps >= 40.0 / 3.6 && to_40.is_infinite() {
-            to_40 = tick as f32 * DT;
+        if now.speed_mps >= to_kmh / 3.6 && took.is_infinite() {
+            took = tick as f32 * DT;
         }
         power_w = power_w.max(now.thrust_n * now.speed_mps);
     }
     let sprint = Sprint {
         top_mps: boat.telemetry().speed_mps,
-        to_40,
+        took,
         draught: boat.telemetry().immersed / rest,
         power_w,
     };
@@ -294,50 +339,62 @@ fn sprint(desc: &VehicleDesc) -> (Boat, Sprint) {
 }
 
 #[test]
-fn the_example_boat_meets_its_targets() {
-    let (mut boat, run) = sprint(&boat());
-    let now = boat.telemetry();
-    println!(
-        "top {:.1} km/h, 40 km/h after {:.2} s, {:.2} of its draught, {:.0} kW, {:.0} rpm, {:.0} N, \
-         heading {:.2}, pitch {:.2}",
-        run.top_mps * 3.6,
-        run.to_40,
-        run.draught,
-        run.power_w / 1e3,
-        now.engine_rpm,
-        now.thrust_n,
-        boat.heading(),
-        boat.pitch()
-    );
-    // Steady on still water.
-    let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-    for _ in 0..600 {
-        boat.step(throttle(1.0, 0.0));
-        for (k, x) in [boat.y(), boat.pitch()].into_iter().enumerate() {
-            low[k] = low[k].min(x);
-            high[k] = high[k].max(x);
+fn the_example_hulls_meet_their_targets() {
+    for example in examples() {
+        let engine = example.desc.engine.as_ref().unwrap();
+        let most_w = engine
+            .torque_curve
+            .iter()
+            .map(|p| p.x * p.y)
+            .fold(0.0, f32::max)
+            * std::f32::consts::PI
+            / 30.0;
+        let (mut boat, run) = sprint(&example.desc, example.sprint.0);
+        let now = boat.telemetry();
+        println!(
+            "{}: top {:.1} km/h, {} km/h after {:.2} s, {:.2} of its draught, {:.0} kW, {:.0} rpm, {:.0} N, \
+             heading {:.2}, pitch {:.2}",
+            example.desc.name,
+            run.top_mps * 3.6,
+            example.sprint.0,
+            run.took,
+            run.draught,
+            run.power_w / 1e3,
+            now.engine_rpm,
+            now.thrust_n,
+            boat.heading(),
+            boat.pitch()
+        );
+        // Steady on still water.
+        let (mut low, mut high) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for _ in 0..600 {
+            boat.step(throttle(1.0, 0.0));
+            for (k, x) in [boat.y(), boat.pitch()].into_iter().enumerate() {
+                low[k] = low[k].min(x);
+                high[k] = high[k].max(x);
+            }
         }
+        println!(
+            "heaves {:.4} m, pitches {:.3} degrees",
+            high[0] - low[0],
+            high[1] - low[1]
+        );
+        assert!((run.top_mps * 3.6 / example.top - 1.0).abs() < 0.05);
+        assert!((run.took / example.sprint.1 - 1.0).abs() < 0.05);
+        assert!(run.draught < 0.7);
+        assert!(run.power_w < most_w);
+        assert!(high[0] - low[0] < 0.05 && high[1] - low[1] < 2.0);
+        assert!(boat.heading().abs() < 2.0);
+        // What a driver is told.
+        let says = capabilities(&boat.model, &DamageEffects::default(), 1.0);
+        println!("{says:?}");
+        assert!((says.max_speed_mps / run.top_mps - 1.0).abs() < 0.1);
     }
-    println!(
-        "heaves {:.4} m, pitches {:.3} degrees",
-        high[0] - low[0],
-        high[1] - low[1]
-    );
-    assert!((run.top_mps * 3.6 / 60.0 - 1.0).abs() < 0.05);
-    assert!((run.to_40 / 6.0 - 1.0).abs() < 0.05);
-    assert!(run.draught < 0.7);
-    assert!(run.power_w < 130.0 * 5500.0 * std::f32::consts::PI / 30.0);
-    assert!(high[0] - low[0] < 0.05 && high[1] - low[1] < 2.0);
-    assert!(boat.heading().abs() < 2.0);
-    // What a driver is told.
-    let says = capabilities(&boat.model, &DamageEffects::default(), 1.0);
-    println!("{says:?}");
-    assert!((says.max_speed_mps / run.top_mps - 1.0).abs() < 0.1);
 }
 
 #[test]
 fn how_many_points_a_hull_has_does_not_change_its_speed() {
-    let [few, many] = [boat(), finer(&boat(), 8)].map(|desc| sprint(&desc).1.top_mps);
+    let [few, many] = [boat(), finer(&boat(), 8)].map(|desc| sprint(&desc, 40.0).1.top_mps);
     println!("{few} {many}");
     assert!((many / few - 1.0).abs() < 0.02);
 }
@@ -345,64 +402,106 @@ fn how_many_points_a_hull_has_does_not_change_its_speed() {
 /// Knocked off its course a little, it does not go on turning.
 #[test]
 fn a_boat_holds_its_course() {
-    let (mut boat, _) = sprint(&boat());
-    boat.run(throttle(1.0, 0.1), 0.25);
-    boat.run(throttle(1.0, 0.0), 1.0);
-    let from = boat.heading();
-    boat.run(throttle(1.0, 0.0), 30.0);
-    println!("{from} to {}", boat.heading());
-    assert!((boat.heading() - from).abs() < 2.0);
+    for Example { desc, .. } in examples() {
+        let (mut boat, _) = sprint(&desc, 40.0);
+        boat.run(throttle(1.0, 0.1), 0.25);
+        boat.run(throttle(1.0, 0.0), 1.0);
+        let from = boat.heading();
+        boat.run(throttle(1.0, 0.0), 30.0);
+        println!("{}: {from} to {}", desc.name, boat.heading());
+        assert!((boat.heading() - from).abs() < 2.0);
+    }
+}
+
+/// How far the nose has gone round since `last`, in degrees to the right.
+fn round_since(boat: &Boat, last: f32) -> f32 {
+    (boat.heading() - last + 540.0).rem_euclid(360.0) - 180.0
 }
 
 #[test]
 fn a_boat_turns_the_way_it_is_steered() {
-    for side in [-1.0f32, 1.0] {
-        let mut boat = Boat::new(&boat());
-        boat.step(throttle(1.0, 0.0));
-        while boat.telemetry().speed_mps < 40.0 / 3.6 {
+    for example in examples() {
+        let name = &example.desc.name;
+        for side in [-1.0f32, 1.0] {
+            let mut boat = Boat::new(&example.desc);
             boat.step(throttle(1.0, 0.0));
+            while boat.telemetry().speed_mps < example.half_round.0 / 3.6 {
+                boat.step(throttle(1.0, 0.0));
+            }
+            let (mut turned, mut last, mut time, mut heel) = (0.0, boat.heading(), 0.0, 0.0f32);
+            while turned < 180.0 && time < 30.0 {
+                boat.step(throttle(1.0, side));
+                turned += round_since(&boat, last) * side;
+                last = boat.heading();
+                time += DT;
+                heel = heel.max(boat.up().acos().to_degrees());
+            }
+            println!(
+                "{name}, steer {side}: half round in {time:.2} s, heel {heel:.1}, {:.1} km/h",
+                boat.velocity().linear.length() * 3.6
+            );
+            let wanted = example.half_round.1;
+            assert!(heel < 25.0);
+            if example.at_most {
+                assert!(time < wanted);
+            } else {
+                assert!((time / wanted - 1.0).abs() < 0.05);
+            }
         }
-        let (mut turned, mut last, mut time, mut heel) = (0.0, boat.heading(), 0.0, 0.0f32);
-        while turned < 180.0 && time < 30.0 {
-            boat.step(throttle(1.0, side));
-            let by = (boat.heading() - last + 540.0).rem_euclid(360.0) - 180.0;
-            turned += by * side;
-            last = boat.heading();
-            time += DT;
-            heel = heel.max(boat.up().acos().to_degrees());
+    }
+}
+
+/// Without thrust a rudder still steers, and a jet hardly does.
+#[test]
+fn a_boat_without_thrust_is_steered_by_its_rudder_alone() {
+    for example in examples() {
+        let name = &example.desc.name;
+        for side in [-1.0f32, 1.0] {
+            let mut boat = Boat::new(&example.desc);
+            boat.step(throttle(1.0, 0.0));
+            while boat.telemetry().speed_mps < example.half_round.0 / 3.6 {
+                boat.step(throttle(1.0, 0.0));
+            }
+            let before = boat.heading();
+            boat.run(throttle(0.0, side), 0.5);
+            let soon = round_since(&boat, before) * side;
+            boat.run(throttle(0.0, side), 4.5);
+            let later = round_since(&boat, before) * side;
+            println!("{name}, steer {side}: {soon:.2} degrees after 0.5 s, {later:.2} after 5 s");
+            if example.desc.hull.as_ref().unwrap().rudder_area_m2 > 0.0 {
+                assert!(soon > 1.0);
+            } else {
+                assert!(later.abs() < 15.0);
+            }
         }
-        println!(
-            "steer {side}: half round in {time:.1} s, heel {heel:.1}, {:.1} km/h",
-            boat.velocity().linear.length() * 3.6
-        );
-        assert!(time < 8.0 && heel < 25.0);
-        // Without thrust the rudder still steers.
-        let before = boat.heading();
-        boat.run(throttle(0.0, side), 0.5);
-        let by = (boat.heading() - before + 540.0).rem_euclid(360.0) - 180.0;
-        assert!(by * side > 1.0, "{by}");
     }
 }
 
 #[test]
 fn the_brake_drives_astern_and_an_idle_engine_does_not_creep() {
-    let mut boat = Boat::new(&boat());
-    let from = boat.place().position;
-    let mut went = 0.0f32;
-    for _ in 0..3600 {
-        boat.step(VehicleInput::default());
-        let by = boat.place().position.relative_to(from);
-        went = went.max(Vec3::new(by.x, 0.0, by.z).length());
+    for Example { desc, .. } in examples() {
+        let mut boat = Boat::new(&desc);
+        let from = boat.place().position;
+        let mut went = 0.0f32;
+        for _ in 0..3600 {
+            boat.step(VehicleInput::default());
+            let by = boat.place().position.relative_to(from);
+            went = went.max(Vec3::new(by.x, 0.0, by.z).length());
+        }
+        println!(
+            "{} creeps {went:.4} m, {:.0} rpm",
+            desc.name,
+            boat.telemetry().engine_rpm
+        );
+        assert!(went < 0.05);
+        let brake = VehicleInput {
+            brake: 1.0,
+            ..VehicleInput::default()
+        };
+        boat.run(brake, 10.0);
+        println!("astern {:.1} m/s", boat.telemetry().speed_mps);
+        assert!(boat.telemetry().speed_mps < -2.0);
     }
-    println!("creeps {went:.4} m, {:.0} rpm", boat.telemetry().engine_rpm);
-    assert!(went < 0.05);
-    let brake = VehicleInput {
-        brake: 1.0,
-        ..VehicleInput::default()
-    };
-    boat.run(brake, 10.0);
-    println!("astern {:.1} m/s", boat.telemetry().speed_mps);
-    assert!(boat.telemetry().speed_mps < -2.0);
 }
 
 /// However much thrust a hull asks for, the engine pushes with its 74.9 kW and no more: ahead, astern,
@@ -696,140 +795,152 @@ fn rough(seed: f32) -> WaterWorld {
 
 #[test]
 fn a_wind_sea_at_full_throttle() {
-    let mut boat = Boat::new(&boat()).on(rough(0.0));
-    let mut least = 1.0f32;
-    for tick in 0..3600 {
-        let steer = if tick / 300 % 2 == 0 { 0.2 } else { -0.2 };
-        boat.step(throttle(1.0, steer));
-        least = least.min(boat.up());
-        assert!(boat.velocity().linear.length() < 40.0);
+    for Example { desc, .. } in examples() {
+        let mut boat = Boat::new(&desc).on(rough(0.0));
+        let mut least = 1.0f32;
+        for tick in 0..3600 {
+            let steer = if tick / 300 % 2 == 0 { 0.2 } else { -0.2 };
+            boat.step(throttle(1.0, steer));
+            least = least.min(boat.up());
+            assert!(boat.velocity().linear.length() < 40.0);
+        }
+        println!(
+            "{}: heels {:.0} degrees at most, {:.1} m/s",
+            desc.name,
+            least.acos().to_degrees(),
+            boat.telemetry().speed_mps
+        );
+        assert!(least > 0.5);
     }
-    println!(
-        "heels {:.0} degrees at most, {:.1} m/s",
-        least.acos().to_degrees(),
-        boat.telemetry().speed_mps
-    );
-    assert!(least > 0.5);
 }
 
 /// The same bits with any number of workers, and again from a snapshot.
 #[test]
 fn a_boat_repeats_to_the_bit() {
-    let run = |workers: usize| {
-        let mut boat = Boat::with(&boat(), PhysicsWorldDesc::default(), workers).on(rough(1.0));
-        let mut all = vec![boat.vehicle];
-        for i in 0..20 {
-            let place = at(10.0 + 8.0 * f64::from(i), 0.0, 0.0);
-            let other = spawn_vehicle(&mut boat.world, &VehicleSpawn::at(MODEL, place)).unwrap();
-            boat.world.insert(other, throttle(0.7, 0.1)).unwrap();
-            all.push(other);
-        }
-        boat.run(throttle(1.0, 0.2), 5.0);
-        let state = |e: &Entity| {
-            let place = *boat.world.get::<WorldTransform>(*e).unwrap();
-            (place, *boat.world.get::<Velocity>(*e).unwrap())
+    for Example { desc, .. } in examples() {
+        let run = |workers: usize| {
+            let mut boat = Boat::with(&desc, PhysicsWorldDesc::default(), workers).on(rough(1.0));
+            let mut all = vec![boat.vehicle];
+            for i in 0..20 {
+                let place = at(10.0 + 8.0 * f64::from(i), 0.0, 0.0);
+                let other =
+                    spawn_vehicle(&mut boat.world, &VehicleSpawn::at(MODEL, place)).unwrap();
+                boat.world.insert(other, throttle(0.7, 0.1)).unwrap();
+                all.push(other);
+            }
+            boat.run(throttle(1.0, 0.2), 5.0);
+            let state = |e: &Entity| {
+                let place = *boat.world.get::<WorldTransform>(*e).unwrap();
+                (place, *boat.world.get::<Velocity>(*e).unwrap())
+            };
+            all.iter().map(state).collect::<Vec<_>>()
         };
-        all.iter().map(state).collect::<Vec<_>>()
-    };
-    let one = run(0);
-    assert_eq!(one, run(4));
+        let one = run(0);
+        assert_eq!(one, run(4));
+    }
 }
 
 /// The snapshot has the tick, and by it the waves are where they were.
 #[test]
 fn a_boat_goes_on_from_a_snapshot_to_the_bit() {
-    let mut boat = Boat::new(&boat()).on(rough(1.0));
-    let steer = |tick: usize| throttle(0.9, if tick % 80 < 40 { 0.6 } else { -0.6 });
-    boat.run(throttle(1.0, 0.0), 3.0);
-    let saved = boat.world.resource::<PhysicsWorld>().unwrap().snapshot();
-    let wheels = *boat.world.get::<Wheels>(boat.vehicle).unwrap();
-    let from = boat.place();
-    let drive = |boat: &mut Boat| {
-        let mut went = Vec::new();
-        for tick in 0..240 {
-            boat.step(steer(tick));
-            went.push((boat.place(), boat.velocity()));
-        }
-        went
-    };
-    let first = drive(&mut boat);
-    let physics = boat.world.resource_mut::<PhysicsWorld>().unwrap();
-    physics.restore(&saved).unwrap();
-    *boat.world.get_mut::<Wheels>(boat.vehicle).unwrap() = wheels;
-    *boat.world.get_mut::<WorldTransform>(boat.vehicle).unwrap() = from;
-    assert!(first == drive(&mut boat));
+    for Example { desc, .. } in examples() {
+        let mut boat = Boat::new(&desc).on(rough(1.0));
+        let steer = |tick: usize| throttle(0.9, if tick % 80 < 40 { 0.6 } else { -0.6 });
+        boat.run(throttle(1.0, 0.0), 3.0);
+        let saved = boat.world.resource::<PhysicsWorld>().unwrap().snapshot();
+        let wheels = *boat.world.get::<Wheels>(boat.vehicle).unwrap();
+        let from = boat.place();
+        let drive = |boat: &mut Boat| {
+            let mut went = Vec::new();
+            for tick in 0..240 {
+                boat.step(steer(tick));
+                went.push((boat.place(), boat.velocity()));
+            }
+            went
+        };
+        let first = drive(&mut boat);
+        let physics = boat.world.resource_mut::<PhysicsWorld>().unwrap();
+        physics.restore(&saved).unwrap();
+        *boat.world.get_mut::<Wheels>(boat.vehicle).unwrap() = wheels;
+        *boat.world.get_mut::<WorldTransform>(boat.vehicle).unwrap() = from;
+        assert!(first == drive(&mut boat));
+    }
 }
 
 #[test]
 fn a_boat_that_starts_from_its_net_state_goes_on_alike() {
-    let mut own = Boat::new(&boat()).on(rough(2.0));
-    own.run(throttle(1.0, 0.2), 6.0);
-    let mut far = Boat::new(&boat()).on(rough(2.0));
-    far.run(throttle(0.0, 0.0), 6.0);
-    let body = |boat: &Boat| {
-        let physics = boat.world.resource::<PhysicsWorld>().unwrap();
-        physics.body_of(boat.vehicle).unwrap()
-    };
-    let (place, velocity) = (own.place(), own.velocity());
-    let chassis = euc_vehicles::ChassisKinematics {
-        position: place.position,
-        rotation: place.rotation,
-        linear: velocity.linear,
-        angular: velocity.angular,
-        body: None,
-    };
-    let wheels = *own.world.get::<Wheels>(own.vehicle).unwrap();
-    let state = VehicleNetState::pack(&own.model, &chassis, DT, &wheels);
-    // As coarse as the mirrors have it.
-    let p = place.position.0;
-    let mm = |x: f64| (x * 1e3).round() / 1e3;
-    let cm = |v: Vec3| {
-        let cm = |x: f32| (x * 1e2).round() / 1e2;
-        Vec3::new(cm(v.x), cm(v.y), cm(v.z))
-    };
-    let there = euc_vehicles::ChassisKinematics {
-        position: at(mm(p.x), mm(p.y), mm(p.z)),
-        linear: cm(chassis.linear),
-        angular: cm(chassis.angular),
-        ..chassis
-    };
-    let wheels = state.unpack(&far.model, &there, DT).unwrap();
-    *far.world.get_mut::<WorldTransform>(far.vehicle).unwrap() = WorldTransform {
-        position: there.position,
-        rotation: there.rotation,
-    };
-    *far.world.get_mut::<Wheels>(far.vehicle).unwrap() = wheels;
-    let target = body(&far);
-    let physics = far.world.resource_mut::<PhysicsWorld>().unwrap();
-    physics
-        .set_velocity(target, there.linear, there.angular)
-        .unwrap();
-    for boat in [&mut own, &mut far] {
-        boat.run(throttle(0.8, -0.3), 1.0);
+    for Example { desc, .. } in examples() {
+        let mut own = Boat::new(&desc).on(rough(2.0));
+        own.run(throttle(1.0, 0.2), 6.0);
+        let mut far = Boat::new(&desc).on(rough(2.0));
+        far.run(throttle(0.0, 0.0), 6.0);
+        let body = |boat: &Boat| {
+            let physics = boat.world.resource::<PhysicsWorld>().unwrap();
+            physics.body_of(boat.vehicle).unwrap()
+        };
+        let (place, velocity) = (own.place(), own.velocity());
+        let chassis = euc_vehicles::ChassisKinematics {
+            position: place.position,
+            rotation: place.rotation,
+            linear: velocity.linear,
+            angular: velocity.angular,
+            body: None,
+        };
+        let wheels = *own.world.get::<Wheels>(own.vehicle).unwrap();
+        let state = VehicleNetState::pack(&own.model, &chassis, DT, &wheels);
+        // As coarse as the mirrors have it.
+        let p = place.position.0;
+        let mm = |x: f64| (x * 1e3).round() / 1e3;
+        let cm = |v: Vec3| {
+            let cm = |x: f32| (x * 1e2).round() / 1e2;
+            Vec3::new(cm(v.x), cm(v.y), cm(v.z))
+        };
+        let there = euc_vehicles::ChassisKinematics {
+            position: at(mm(p.x), mm(p.y), mm(p.z)),
+            linear: cm(chassis.linear),
+            angular: cm(chassis.angular),
+            ..chassis
+        };
+        let wheels = state.unpack(&far.model, &there, DT).unwrap();
+        *far.world.get_mut::<WorldTransform>(far.vehicle).unwrap() = WorldTransform {
+            position: there.position,
+            rotation: there.rotation,
+        };
+        *far.world.get_mut::<Wheels>(far.vehicle).unwrap() = wheels;
+        let target = body(&far);
+        let physics = far.world.resource_mut::<PhysicsWorld>().unwrap();
+        physics
+            .set_velocity(target, there.linear, there.angular)
+            .unwrap();
+        for boat in [&mut own, &mut far] {
+            boat.run(throttle(0.8, -0.3), 1.0);
+        }
+        let apart = own.place().position.distance(far.place().position);
+        println!("{}: {:.1} mm apart after 1 s", desc.name, apart * 1e3);
+        assert!(apart < 0.05);
     }
-    let apart = own.place().position.distance(far.place().position);
-    println!("{:.1} mm apart after 1 s", apart * 1e3);
-    assert!(apart < 0.05);
 }
 
 #[test]
 fn a_path_is_predicted_on_a_swell() {
-    let mut boat = Boat::new(&boat()).on(swell());
-    boat.run(throttle(1.0, 0.0), 8.0);
-    let inputs = [throttle(0.8, 0.5); 60];
-    let mut path = Vec::new();
-    assert!(predict_vehicle(
-        &boat.world,
-        boat.vehicle,
-        &inputs,
-        2,
-        &mut path
-    ));
-    boat.run(inputs[0], 2.0);
-    let end = path.last().unwrap();
-    let off = end.position.distance(boat.place().position);
-    println!("off by {off:.3} m after 2 s");
-    assert!(off < 0.1);
+    for Example { desc, .. } in examples() {
+        let mut boat = Boat::new(&desc).on(swell());
+        boat.run(throttle(1.0, 0.0), 8.0);
+        let inputs = [throttle(0.8, 0.5); 60];
+        let mut path = Vec::new();
+        assert!(predict_vehicle(
+            &boat.world,
+            boat.vehicle,
+            &inputs,
+            2,
+            &mut path
+        ));
+        boat.run(inputs[0], 2.0);
+        let end = path.last().unwrap();
+        let off = end.position.distance(boat.place().position);
+        println!("{}: off by {off:.3} m after 2 s", desc.name);
+        assert!(off < 0.1);
+    }
 }
 
 /// Nothing an odd description says makes a number that is none, throws the boat away or never ends,
@@ -933,53 +1044,59 @@ fn an_overturned_boat_is_righted_where_it_floats_or_not_at_all() {
 /// From its path to the water and back, with nothing to see.
 #[test]
 fn a_boat_changes_fidelity_without_a_jump() {
-    for (name, water) in [("still", ocean(None)), ("swell", swell())] {
-        let still = name == "still";
-        let mut boat = Boat::new(&boat()).on(water);
-        let points: Vec<_> = (0..400)
-            .map(|i| at(0.0, 0.0, -2.0 * f64::from(i)))
-            .collect();
-        let path = KinematicPath::new(&points, 5.0).unwrap();
-        let vehicle = boat.vehicle;
-        boat.world.insert(vehicle, path).unwrap();
-        boat.world.insert(vehicle, VehicleLod::default()).unwrap();
-        boat.world.get_mut::<Vehicle>(vehicle).unwrap().fidelity = Fidelity::Kinematic;
-        let line = boat.model.waterline_m().unwrap();
-        let mut seen = Vec::new();
-        let mut before = boat.fidelity();
-        for tick in 0..2400 {
-            let away = match tick / 600 {
-                0 | 3 => 1000.0,
-                1 => 200.0,
-                _ => 0.0,
-            };
-            let z = boat.place().position.0.z;
-            let focus = boat.world.resource_mut::<VehicleFocus>().unwrap();
-            focus.0 = vec![at(away, 0.0, z)];
-            let (was, went) = (boat.place(), boat.velocity());
-            boat.step(throttle(0.35, 0.0));
-            let now = boat.fidelity();
-            let moved = boat.place().position.relative_to(was.position);
-            if tick > 1 {
-                assert!(moved.y.abs() < 0.02, "{name} at {tick}: {moved:?}");
-            }
-            if now != before {
-                let kick = (boat.velocity().linear - went.linear).length();
-                let off = boat.over() - line;
-                println!("{name} at {tick}: {now:?}, off by {off:.3} m, kick {kick:.3} m/s");
-                if now != Fidelity::Kinematic {
-                    assert!(off.abs() < if still { 0.02 } else { 0.05 });
+    for Example { desc, .. } in examples() {
+        for (water_is, water) in [("still", ocean(None)), ("swell", swell())] {
+            let still = water_is == "still";
+            let name = format!("{} on {water_is}", desc.name);
+            let mut boat = Boat::new(&desc).on(water);
+            let points: Vec<_> = (0..400)
+                .map(|i| at(0.0, 0.0, -2.0 * f64::from(i)))
+                .collect();
+            let path = KinematicPath::new(&points, 5.0).unwrap();
+            let vehicle = boat.vehicle;
+            boat.world.insert(vehicle, path).unwrap();
+            boat.world.insert(vehicle, VehicleLod::default()).unwrap();
+            boat.world.get_mut::<Vehicle>(vehicle).unwrap().fidelity = Fidelity::Kinematic;
+            let line = boat.model.waterline_m().unwrap();
+            let mut seen = Vec::new();
+            let mut before = boat.fidelity();
+            for tick in 0..2400 {
+                let away = match tick / 600 {
+                    0 | 3 => 1000.0,
+                    1 => 200.0,
+                    _ => 0.0,
+                };
+                let z = boat.place().position.0.z;
+                let focus = boat.world.resource_mut::<VehicleFocus>().unwrap();
+                focus.0 = vec![at(away, 0.0, z)];
+                let (was, went) = (boat.place(), boat.velocity());
+                boat.step(throttle(0.35, 0.0));
+                let now = boat.fidelity();
+                let moved = boat.place().position.relative_to(was.position);
+                if tick > 1 {
+                    assert!(moved.y.abs() < 0.02, "{name} at {tick}: {moved:?}");
                 }
-                assert!(kick < 0.2);
-                seen.push(now);
-                before = now;
+                if now != before {
+                    let kick = (boat.velocity().linear - went.linear).length();
+                    let off = boat.over() - line;
+                    println!("{name} at {tick}: {now:?}, off by {off:.3} m, kick {kick:.3} m/s");
+                    let jump = (moved - went.linear * DT).length();
+                    assert!(jump < 0.02, "{name} at {tick}: {jump} m");
+                    // A planing hull trims by more than this on its own.
+                    if now != Fidelity::Kinematic && desc.name == "example_boat" {
+                        assert!(off.abs() < if still { 0.02 } else { 0.05 });
+                    }
+                    assert!(kick < 0.2);
+                    seen.push(now);
+                    before = now;
+                }
             }
+            use Fidelity::{Full, Kinematic, Reduced};
+            assert!(
+                seen == [Reduced, Full, Kinematic] || seen == [Reduced, Full, Reduced, Kinematic],
+                "{seen:?}"
+            );
         }
-        use Fidelity::{Full, Kinematic, Reduced};
-        assert!(
-            seen == [Reduced, Full, Kinematic] || seen == [Reduced, Full, Reduced, Kinematic],
-            "{seen:?}"
-        );
     }
 }
 

@@ -7,8 +7,8 @@ mod support;
 use euc_math::Vec3;
 use euc_physics::WorldTransform;
 use euc_vehicles::{
-    examples, repair_vehicle, stand_up_vehicle, AssistMask, Fidelity, GearRequest, VehicleClass,
-    VehicleDesc, VehicleError, VehicleEvent, VehicleInput, VehicleTelemetry,
+    examples, repair_vehicle, stand_up_vehicle, AssistMask, Fidelity, GearRequest, TyreModelKind,
+    VehicleClass, VehicleDesc, VehicleError, VehicleEvent, VehicleInput, VehicleTelemetry,
 };
 use support::{Drive, Ground, DT};
 
@@ -72,9 +72,21 @@ impl Ride {
         Self::on(&examples::motorbike().unwrap(), ground, fidelity, speed)
     }
 
-    /// Settled at a speed, in the gear for it.
     fn on(desc: &VehicleDesc, ground: Ground, fidelity: Fidelity, speed: f32) -> Self {
-        Self::from(Drive::new(desc, ground, speed), fidelity, speed)
+        Self::with(desc, TyreModelKind::Brush, ground, fidelity, speed)
+    }
+
+    /// Settled at a speed, in the gear for it.
+    fn with(
+        desc: &VehicleDesc,
+        tyres: TyreModelKind,
+        ground: Ground,
+        fidelity: Fidelity,
+        speed: f32,
+    ) -> Self {
+        let mut drive = Drive::new(desc, ground, speed);
+        drive.tyres(tyres);
+        Self::from(drive, fidelity, speed)
     }
 
     fn from(mut drive: Drive, fidelity: Fidelity, speed: f32) -> Self {
@@ -86,11 +98,12 @@ impl Ride {
             log: Vec::new(),
             ejected: Vec::new(),
         };
+        let shifts_itself = ride_shifts_itself(&ride.drive);
         let faster = |least: &&f32| speed >= **least;
         let gear = 1 + [6.0, 12.0, 18.0, 24.0, 29.0].iter().filter(faster).count() as i32;
         for tick in 0..60 {
             ride.step(VehicleInput {
-                gear_request: if tick == 1 && speed > 0.0 {
+                gear_request: if tick == 1 && speed > 0.0 && !shifts_itself {
                     GearRequest::Set(gear)
                 } else {
                     GearRequest::None
@@ -150,6 +163,11 @@ impl Ride {
     }
 }
 
+fn ride_shifts_itself(drive: &Drive) -> bool {
+    let gearbox = drive.model.desc().gearbox.as_ref();
+    gearbox.is_some_and(|gearbox| gearbox.automatic)
+}
+
 fn input(steer: f32, brake: f32) -> VehicleInput {
     VehicleInput {
         steer,
@@ -177,9 +195,16 @@ fn aim(desc: &VehicleDesc, speed: f32) -> f32 {
 }
 
 /// Full steer to the right for two seconds, and then all the way over to the left.
-fn turn_and_flip(desc: &VehicleDesc, ground: Ground, fidelity: Fidelity, speed: f32) -> Ride {
+fn turn_and_flip(
+    desc: &VehicleDesc,
+    tyres: TyreModelKind,
+    ground: Ground,
+    fidelity: Fidelity,
+    speed: f32,
+) -> Ride {
     // At 35 m/s it needs 175 of the 300 m.
     let mut drive = Drive::new(desc, ground, speed);
+    drive.tyres(tyres);
     drive.start_back(100.0);
     let mut ride = Ride::from(drive, fidelity, speed);
     for (steer, name) in [(1.0, "turned"), (-1.0, "flipped")] {
@@ -192,7 +217,7 @@ fn turn_and_flip(desc: &VehicleDesc, ground: Ground, fidelity: Fidelity, speed: 
             .fold(0.0, f32::max);
         let (slide, deepest) = (most(settled, |n| n.slide), most(&ride.log, |n| n.lean));
         println!(
-            "{ground:?} {fidelity:?} {speed} m/s {name}: {off:.1} off the aim, slides {slide:.1}, \
+            "{tyres:?} {ground:?} {fidelity:?} {speed} m/s {name}: {off:.1} off the aim, slides {slide:.1}, \
              at most {deepest:.1}"
         );
         assert!(!ride.has_fallen() && ride.ejected.is_empty());
@@ -209,7 +234,7 @@ fn turns_on(ground: Ground) {
     let desc = examples::motorbike().unwrap();
     for fidelity in [Fidelity::Full, Fidelity::Reduced] {
         for speed in SPEEDS {
-            turn_and_flip(&desc, ground, fidelity, speed);
+            turn_and_flip(&desc, TyreModelKind::Brush, ground, fidelity, speed);
         }
     }
 }
@@ -259,7 +284,10 @@ fn it_countersteers() {
 /// A minute on level ground and on a slope of 20 degrees that falls ahead and to the side.
 #[test]
 fn it_stands() {
-    let desc = examples::motorbike().unwrap();
+    stands(&examples::motorbike().unwrap(), 20.0);
+}
+
+fn stands(desc: &VehicleDesc, slope: f32) {
     let parked = VehicleInput {
         brake: 1.0,
         handbrake: true,
@@ -268,10 +296,10 @@ fn it_stands() {
     for (name, mut drive, held) in [
         (
             "level",
-            Drive::new(&desc, Ground::Slabs, 0.0),
+            Drive::new(desc, Ground::Slabs, 0.0),
             VehicleInput::default(),
         ),
-        ("slope", Drive::on_slope(&desc, 20.0), parked),
+        ("slope", Drive::on_slope(desc, slope), parked),
     ] {
         for _ in 0..120 {
             drive.step(held);
@@ -377,11 +405,19 @@ fn a_light_brake_slows_it_too() {
     }
 }
 
-fn braked_turns(ground: Ground, mut check: impl FnMut(&Ride, &str)) {
-    for speed in [10.0, 15.0, 20.0, 30.0] {
+const BRAKED_FROM: [f32; 4] = [10.0, 15.0, 20.0, 30.0];
+
+fn braked_turns(
+    desc: &VehicleDesc,
+    tyres: TyreModelKind,
+    speeds: &[f32],
+    ground: Ground,
+    mut check: impl FnMut(&Ride, &str),
+) {
+    for &speed in speeds {
         for steer in [0.3, 0.6, 1.0] {
             for brake in [0.2, 0.5, 1.0] {
-                let mut ride = Ride::new(ground, Fidelity::Full, speed);
+                let mut ride = Ride::with(desc, tyres, ground, Fidelity::Full, speed);
                 ride.steer(steer, 60);
                 ride.hold = None;
                 ride.log.clear();
@@ -399,11 +435,18 @@ fn braked_turns(ground: Ground, mut check: impl FnMut(&Ride, &str)) {
 #[test]
 fn it_brakes_in_a_turn() {
     let mut worst = 0.0f32;
-    braked_turns(Ground::Slabs, |ride, what| {
-        let slide = most(&ride.log, |n| n.slide);
-        worst = worst.max(slide);
-        assert!(!ride.has_fallen() && slide < 20.0, "{what}: {slide}");
-    });
+    let desc = examples::motorbike().unwrap();
+    braked_turns(
+        &desc,
+        TyreModelKind::Brush,
+        &BRAKED_FROM,
+        Ground::Slabs,
+        |ride, what| {
+            let slide = most(&ride.log, |n| n.slide);
+            worst = worst.max(slide);
+            assert!(!ride.has_fallen() && slide < 20.0, "{what}: {slide}");
+        },
+    );
     println!("on the road it slides {worst:.1} degrees at most");
 }
 
@@ -411,14 +454,21 @@ fn it_brakes_in_a_turn() {
 #[test]
 fn it_brakes_in_a_turn_on_ice() {
     let mut fell = 0;
-    braked_turns(Ground::Ice, |ride, what| {
-        fell += usize::from(ride.has_fallen());
-        let past = |now: &Now| now.slide.abs() > 45.0 || now.lean.abs() > 45.0;
-        if let Some(tick) = ride.log.iter().position(past) {
-            let by = (tick + 30).min(ride.log.len() - 1);
-            assert!(ride.log[by].fallen, "{what}: held up from tick {tick}");
-        }
-    });
+    let desc = examples::motorbike().unwrap();
+    braked_turns(
+        &desc,
+        TyreModelKind::Brush,
+        &BRAKED_FROM,
+        Ground::Ice,
+        |ride, what| {
+            fell += usize::from(ride.has_fallen());
+            let past = |now: &Now| now.slide.abs() > 45.0 || now.lean.abs() > 45.0;
+            if let Some(tick) = ride.log.iter().position(past) {
+                let by = (tick + 30).min(ride.log.len() - 1);
+                assert!(ride.log[by].fallen, "{what}: held up from tick {tick}");
+            }
+        },
+    );
     println!("{fell} of 36 fell");
 }
 
@@ -707,4 +757,147 @@ fn only_two_wheelers_are_stood_up() {
     let vehicle = drive.vehicle;
     let refused = stand_up_vehicle(&mut drive.world, vehicle);
     assert!(matches!(refused, Err(VehicleError::CannotRepair(_))));
+}
+
+// VEH-27: the example bicycle, whose rider's legs are an electric engine. Its targets and bounds were
+// written before it was tuned, and it is ridden on both tyre models.
+
+fn bicycle() -> VehicleDesc {
+    examples::bicycle().unwrap()
+}
+
+const BICYCLE_SPEEDS: [f32; 4] = [4.0, 6.0, 8.0, 11.0];
+
+#[test]
+fn a_bicycle_meets_its_targets() {
+    for tyres in TyreModelKind::ALL {
+        // Half a minute takes it 300 m.
+        let mut drive = Drive::new(&bicycle(), Ground::Slabs, 0.0);
+        drive.tyres(tyres);
+        drive.start_back(140.0);
+        let mut ride = Ride::from(drive, Fidelity::Full, 0.0);
+        ride.hold = None;
+        let pedal = VehicleInput {
+            throttle: 1.0,
+            ..VehicleInput::default()
+        };
+        let mut took = f32::INFINITY;
+        for tick in 0..1800 {
+            let speed = ride.step(pedal).speed;
+            if speed >= 30.0 / 3.6 && took.is_infinite() {
+                took = tick as f32 * DT;
+            }
+        }
+        let (top, lifted) = (now(&ride.drive).speed * 3.6, ride.unloaded_s(0));
+        println!("{tyres:?}: 0 to 30 km/h in {took:.2} s, top {top:.1} km/h, front wheel off for {lifted:.2} s");
+        let mut ride = Ride::with(&bicycle(), tyres, Ground::Slabs, Fidelity::Full, 8.6);
+        ride.hold = None;
+        while now(&ride.drive).speed * 3.6 > 30.0 {
+            ride.step(VehicleInput::default());
+        }
+        let from = ride.drive.chassis().position;
+        ride.log.clear();
+        while ride.step(input(0.0, 1.0)).speed > 0.1 {
+            assert!(ride.log.len() < 600);
+        }
+        let metres = ride.drive.chassis().position.relative_to(from).length();
+        let off = ride.unloaded_s(0).max(ride.unloaded_s(1));
+        println!("{tyres:?}: 30 to 0 km/h in {metres:.2} m, a wheel off for {off:.2} s");
+        assert!((took / 8.0 - 1.0).abs() < 0.05);
+        assert!((top / 42.0 - 1.0).abs() < 0.05 && lifted <= 0.3);
+        assert!((metres / 7.5 - 1.0).abs() < 0.05 && off <= 0.3);
+    }
+}
+
+#[test]
+fn a_bicycle_turns_and_flips() {
+    for tyres in TyreModelKind::ALL {
+        for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+            for speed in BICYCLE_SPEEDS {
+                let ride = turn_and_flip(&bicycle(), tyres, Ground::Slabs, fidelity, speed);
+                if speed >= 8.0 {
+                    let settled = &ride.log[SETTLED..];
+                    let across = settled.iter().map(|n| n.yaw_rad_s.abs() * n.speed / G);
+                    let least = across.fold(f32::INFINITY, f32::min);
+                    println!("{tyres:?}: {fidelity:?} {speed} m/s: at least {least:.3} g");
+                    assert!(least >= 0.45);
+                }
+            }
+        }
+    }
+}
+
+/// The circle that the middle of it goes round, a little faster than it stands.
+#[test]
+fn a_bicycle_turns_tightly_at_a_crawl() {
+    for tyres in TyreModelKind::ALL {
+        for side in [-1.0, 1.0] {
+            let mut ride = Ride::with(&bicycle(), tyres, Ground::Slabs, Fidelity::Full, 1.5);
+            ride.steer(side, 240);
+            let last = ride.log.last().unwrap();
+            let radius = last.speed / last.yaw_rad_s.abs();
+            println!(
+                "{tyres:?}: steer {side}: {radius:.2} m at {:.2} m/s",
+                last.speed
+            );
+            assert!(radius <= 3.0 && !ride.has_fallen());
+        }
+    }
+}
+
+#[test]
+fn a_bicycle_stands() {
+    stands(&bicycle(), 10.0);
+}
+
+#[test]
+fn a_bicycle_brakes_in_a_turn() {
+    for tyres in TyreModelKind::ALL {
+        let mut worst = 0.0f32;
+        braked_turns(
+            &bicycle(),
+            tyres,
+            &BICYCLE_SPEEDS,
+            Ground::Slabs,
+            |ride, what| {
+                let slide = most(&ride.log, |n| n.slide);
+                worst = worst.max(slide);
+                assert!(!ride.has_fallen() && slide < 20.0, "{what}: {slide}");
+            },
+        );
+        println!("{tyres:?}: it slides {worst:.1} degrees at most");
+    }
+}
+
+#[test]
+fn a_bicycle_takes_a_kick() {
+    for tyres in TyreModelKind::ALL {
+        for speed in [0.0, 4.0, 8.0] {
+            let mut ride = Ride::with(&bicycle(), tyres, Ground::Slabs, Fidelity::Full, speed);
+            ride.drive.kick(90.0, 0.4);
+            ride.steer(0.0, 180);
+            let (after, deepest) = (&ride.log[SETTLED..], most(&ride.log, |n| n.lean));
+            println!("{tyres:?}: 90 N s at {speed} m/s: at most {deepest:.1} degrees");
+            assert!(!ride.has_fallen() && ride.ejected.is_empty());
+            assert!(most(after, |n| n.lean) < 1.0);
+        }
+    }
+}
+
+/// Down a hill it goes faster than the legs take it, and full brakes over bumps leave little on the
+/// rear wheel.
+#[test]
+fn a_bicycle_brakes_from_a_descent() {
+    for tyres in TyreModelKind::ALL {
+        for speed in [13.0, 15.0, 17.0, 20.0] {
+            let mut ride = Ride::with(&bicycle(), tyres, Ground::Rolling, Fidelity::Full, speed);
+            ride.hold = None;
+            for _ in 0..240 {
+                ride.step(input(0.0, 1.0));
+            }
+            let deepest = most(&ride.log, |n| n.lean);
+            println!("{tyres:?}: braked from {speed} m/s: leans {deepest:.1} degrees at most");
+            assert!(!ride.has_fallen() && deepest < 10.0);
+        }
+    }
 }

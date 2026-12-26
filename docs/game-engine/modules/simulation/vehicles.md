@@ -56,7 +56,9 @@
 
 **Done (400 vehicles, VEH-23, done).** `bench_city_traffic_400` runs the dense city's 48 Full, 150 Reduced and 202 Kinematic cars. The systems round the step read each vehicle once a tick and no longer once a component, with the same results to the byte and no allocation in a steady tick. With 4 workers on a shared cloud machine a tick takes 0.75 to 0.90 ms while the player drives along, over the 0.5 ms target and under the 1.0 ms hard limit, and 1.12 to 1.32 ms, over the hard limit, while the player jumps about. Single ticks go over it in nearly every run. The reference machine measures it again (VER-20), and VEH-26 is to meet it.
 
-**Done (the launch vehicle list on wheels, VEH-25, done).** Four more neutral descriptions to start a vehicle from: a front-driven hatchback, a rear-driven sports car, an all-wheel-driven SUV and a lorry of 18 t on three axles. Each is tuned to targets written before it was, on both tyre models, and passes the car's scripted traces but for a few narrow misses that the build spec lists: the hatchback's and the SUV's slalom over a road of tilted seams is up to 1.6 points under its speed bound. The network state no longer loses a gear asked for as a shift ends. The bicycle, the speedboat and the jet ski are VEH-27.
+**Done (the launch vehicle list on wheels, VEH-25, done).** Four more neutral descriptions to start a vehicle from: a front-driven hatchback, a rear-driven sports car, an all-wheel-driven SUV and a lorry of 18 t on three axles. Each is tuned to targets written before it was, on both tyre models, and passes the car's scripted traces but for a few narrow misses that the build spec lists: the hatchback's and the SUV's slalom over a road of tilted seams is up to 1.6 points under its speed bound. The network state no longer loses a gear asked for as a shift ends.
+
+**In review (the rest of the launch vehicle list, VEH-27).** A bicycle, a speedboat and a jet ski, each tuned to targets written before it was, all of which it meets. The bicycle's rider pedals with an electric engine over seven gears, so pedalling has no code of its own; the jet ski has no rudder and hardly steers without throttle. Nobody has driven them.
 
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
@@ -500,8 +502,11 @@ pub enum VehicleError {
   | `suv` | all four driven, 2,100 kg, 190 kW, long springs |
   | `truck` | a rigid lorry of 18 t on three axles, two driven, 260 kW |
   | `motorbike` | a two-wheeler with its rider |
+  | `bicycle` | a road bicycle with its rider, whose legs are its engine |
   | `gravity_cart` | no engine: it rolls downhill |
   | `boat` | a small motor boat that planes |
+  | `speedboat` | 2,400 kg, 220 kW: heavier and faster than the boat |
+  | `jet_ski` | 450 kg with its rider, 110 kW, steered by its jet alone |
 
 - **Torque and polar curves**: `Spline` (from `euc_math`) control points, baked to 64-entry LUTs at cook time.
 - **`SurfaceGripTable`** (RON): `PhysicsMaterialId`/`SurfaceType` → `{grip, rolling_resistance, roughness, wet_grip_scale, deform}`; the wetness factor is supplied each tick by gameplay from `SurfaceWetness` ([time-weather](../world/time-weather.md)).

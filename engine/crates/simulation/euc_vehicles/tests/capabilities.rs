@@ -96,10 +96,10 @@ fn stop(desc: &VehicleDesc, damage: Damage, grip: f32, from: f32) -> f32 {
 /// The most a circle is held with, in g.
 fn across(desc: &VehicleDesc, damage: Damage, grip: f32, radius: f32) -> f32 {
     let line = Line::Circle(radius);
-    let from_g = if desc.class == VehicleClass::Truck {
-        0.45
-    } else {
-        0.5
+    let from_g = match desc.class {
+        VehicleClass::Bicycle => 0.4,
+        VehicleClass::Truck => 0.45,
+        _ => 0.5,
     };
     let mut speed = (from_g * grip * G * radius).sqrt();
     let mut rig = Rig::new(desc, setup(grip), speed, 2.0 * radius, 0.0);
@@ -237,6 +237,13 @@ fn a_motorbike() {
 }
 
 #[test]
+fn a_bicycle() {
+    let bicycle = examples::bicycle().unwrap();
+    check(&bicycle, &[], 1.0, (11.0, 15.0), &[]);
+    check(&bicycle, &[], 0.25, (8.0, 40.0), &[]);
+}
+
+#[test]
 fn a_car_with_a_worn_engine_and_a_bent_steering() {
     let damage = &[("engine", 0.5), ("steering", 0.5)];
     check(&examples::car().unwrap(), damage, 1.0, (28.0, 40.0), &[]);
@@ -276,17 +283,18 @@ fn a_grip_that_is_none_is_none() {
     }
 }
 
-/// The other examples: one without wheels, and one with a wheel at each end.
+/// Every example, the hulls too.
 #[test]
 fn every_example_answers_with_numbers() {
     for (name, ron) in examples::ALL {
         let model = VehicleModel::new(VehicleDesc::from_ron(ron).unwrap()).unwrap();
         let says = capabilities(&model, &DamageEffects::default(), 1.0);
         println!("{name}: {says:?}");
-        if name == "boat" {
+        if model.desc().class == VehicleClass::Boat {
             // Water has no grip to turn or brake on, so a boat's rudder and its astern are not here.
-            assert!((14.0..18.0).contains(&says.max_speed_mps), "{says:?}");
-            assert!((2.0..5.0).contains(&says.max_accel_mps2), "{says:?}");
+            // `hull.rs` drives each to its top speed.
+            assert!((14.0..27.0).contains(&says.max_speed_mps), "{says:?}");
+            assert!((2.0..8.0).contains(&says.max_accel_mps2), "{says:?}");
             assert_eq!((says.max_lateral_g, says.min_turn_radius_m), (0.0, None));
         } else {
             assert!(

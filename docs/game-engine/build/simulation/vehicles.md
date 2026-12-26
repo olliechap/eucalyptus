@@ -1869,7 +1869,7 @@ tree with cargo-deny and cargo-vet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-25 | todo |
+| P5 | M | VEH-25 | review |
 
 **Goal.** VEH-25's, for three that are not on four wheels. Its plan is ruled with it.
 
@@ -1901,6 +1901,40 @@ What VEH-25 asks of every example holds here, but a hull's change of fidelity is
 its mass has the rider in it, that the rpm is the cadence and that some 550 W is a strong rider's sprint.
 
 **Change.** Three descriptions, `src/examples.rs`, `tests/lean.rs`, `tests/hull.rs`.
+
+**Built.** As above; no field was missing and no engine code changed but the list of examples. The bicycle is ridden on both tyre models.
+
+| | Target or bound | Brush / Magic Formula, or the two sides |
+|---|---|---|
+| Bicycle: 0 to 30 km/h; top speed | 8 s; 42 km/h | 8.18 / 8.17 s; 42.0 / 42.0 km/h |
+| Bicycle: 30 to 0 km/h | 7.5 m; 0.3 s | 7.77 / 7.76 m; no wheel leaves the ground |
+| Bicycle: flips, worst of four speeds, Full and Reduced | 3 degrees; 0.45 g | 2.3 / 2.6 degrees; 0.532 / 0.512 g |
+| Bicycle: circle at a crawl | 3 m | 2.31 m |
+| Bicycle: braked turns, sideslip | 20 degrees | 14.5 / 18.3 degrees; none of 36 falls |
+| Bicycle: stands; kicks | 1 degree, 1 cm; no fall | 0.2 degrees, 1.3 mm; leans 8.8 degrees at most, nobody thrown |
+| Speedboat: top speed; 0 to 60 km/h | 90 km/h; 6 s | 90.0 km/h; 5.93 s |
+| Speedboat: half round; heel | 9 s; 25 degrees | 9.10 s to either side; 2.2 degrees |
+| Jet ski: top speed; 0 to 50 km/h | 95 km/h; 3.0 s | 95.7 km/h; 3.02 s |
+| Jet ski: half round; heel | 5 s; 25 degrees | 5.03 s to either side; 4.3 degrees |
+| Jet ski: coasting at full rudder, 5 s | 15 degrees | 0.0 degrees |
+| Wind sea, most heel: speedboat; jet ski | least cosine 0.5 | 15 degrees; 13 degrees, cosine 0.97 |
+| `max_speed_mps` against the drive: bicycle; speedboat; jet ski | 10 % | 1.6 %; -3.6 %; -7.5 % |
+| Path over 2 s, worst: bicycle on five grounds; speedboat and jet ski on a swell | 1 m | 0.81 m, swerving over strips of ice; under 1 mm and 2 mm |
+| From the net state after 1 s: bicycle; speedboat; jet ski | 5 cm | 13 mm; 7 mm; 4 mm |
+| Full step; Reduced, µs, on a shared cloud machine | reported | bicycle 5.0; 2.2. Speedboat 2.4, jet ski 2.3 with the water |
+
+The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met; nothing misses.
+
+**Found on the way.**
+
+- **A descent.** With 0.22 of its weight kept on the rear wheel (`keep_rear`), the bicycle met every row above and fell under full brakes from 17 m/s on rolling
+  ground, faster than its legs take it and not in any row. It keeps 0.32 now, and stops in 7.8 m and not in 7.5. `a_bicycle_brakes_from_a_descent` brakes from 13 to 20 m/s:
+  it leans 4.5 / 7.6 degrees at most.
+- **A steep park.** Its brakes hold it on 20 degrees by the rear one: 25 N m there let it creep 0.9 m in a minute, 33 let it creep 1 mm.
+- **The hulls' height** differs between Reduced and Full by up to 9 cm for the jet ski, for it trims once it has speed. No tick has a jump over 2 cm.
+- **Path prediction** is checked for the bicycle at 6 and 11 m/s, not at the 20 and 35 m/s of the others, which it cannot reach.
+
+**Not checked.** Nobody has driven them. The step costs are one run on a shared machine.
 
 **Spec.** Everything needed to be fully operational.
 
