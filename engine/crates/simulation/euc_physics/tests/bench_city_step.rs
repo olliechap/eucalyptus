@@ -414,3 +414,57 @@ fn bench_nested_step() {
         );
     }
 }
+
+/// Boxes that all lie in one pit and touch, which is one island (PHYS-65).
+fn heap(w: &mut PhysicsWorld, count: usize) {
+    let across = 12;
+    let half = 0.3 * across as f32 + 0.3;
+    let wall = |w: &mut PhysicsWorld, p: WorldPos, size: Vec3| {
+        add(w, &BodyDesc::fixed(p), ShapeRef::cuboid(size));
+    };
+    wall(w, at(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0));
+    for side in [-1.0, 1.0] {
+        let away = side * (half + 0.5);
+        wall(w, at(away, 10.0, 0.0), Vec3::new(0.5, 10.0, 20.0));
+        wall(w, at(0.0, 10.0, away), Vec3::new(20.0, 10.0, 0.5));
+    }
+    let mut rng = Rng::stream(9, StreamId(4));
+    for i in 0..count {
+        let place = |i: usize| (i % across) as f32 * 0.6 - half + 0.6;
+        let mut off = || 0.1 * (rng.f32() - 0.5);
+        let level = (i / (across * across)) as f32;
+        let p = at(
+            place(i) + off(),
+            0.3 + 0.55 * level,
+            place(i / across) + off(),
+        );
+        add(w, &awake(p), ShapeRef::cuboid(Vec3::ONE * 0.25));
+    }
+}
+
+/// 1,000 and 4,000 boxes in one island.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_heap_step() {
+    let _alone = exclusive();
+    let jobs = JobSystem::new(3);
+    for count in [1_000, 4_000] {
+        let mut worlds = ALL.map(|(in_house, ..)| {
+            let mut w = world(in_house, -9.81);
+            heap(&mut w, count);
+            for _ in 0..180 {
+                w.step(&jobs, DT);
+            }
+            (w, ())
+        });
+        let ms = compare(&mut worlds, ALL.map(|a| a.1), |_, ()| {});
+        for (ms, (.., name)) in ms.iter().zip(ALL) {
+            println!("ROW heap of {count} {name}: {:.3} ms a step", median(ms));
+            record(
+                &format!("euc_physics::bench_heap_{count}_step_{name}"),
+                "ms",
+                ms,
+            );
+        }
+    }
+}

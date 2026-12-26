@@ -67,6 +67,33 @@ struct Rounds {
     axis: [V; 2],
 }
 
+impl Rounds {
+    const NONE: Rounds = Rounds {
+        radius: [F::ZERO; 2],
+        axis: [V::ZERO; 2],
+    };
+}
+
+impl Normal {
+    const NONE: Normal = Normal {
+        lever: Lever::NONE,
+        mass: F::ZERO,
+        is_here: F::ZERO,
+        impulse: F::ZERO,
+        gap: F::ZERO,
+        met: F::ZERO,
+        began: F::ZERO,
+        last: F::ZERO,
+        most: F::ZERO,
+        total: F::ZERO,
+        speed: F::ZERO,
+        reach: F::ZERO,
+        arms: [V::ZERO; 2],
+        round: Rounds::NONE,
+        apart: F::ZERO,
+    };
+}
+
 /// Four manifolds that share no body that moves.
 #[derive(Clone)]
 struct Block {
@@ -140,6 +167,11 @@ fn minus([a, b]: [V; 2], [c, d]: [V; 2]) -> [V; 2] {
 type Inertia = [[V; 3]; 2];
 
 impl Lever {
+    const NONE: Lever = Lever {
+        arms: [V::ZERO; 2],
+        turns: [V::ZERO; 2],
+    };
+
     #[inline(always)]
     fn new(inertia: &Inertia, arms: [V; 2]) -> Lever {
         let turn = |i: usize| {
@@ -185,6 +217,11 @@ impl Lever {
 }
 
 impl Line {
+    const NONE: Line = Line {
+        along: V::ZERO,
+        moves: [V::ZERO; 2],
+    };
+
     fn new(along: V, light: &[V; 2]) -> Line {
         Line {
             along,
@@ -229,47 +266,49 @@ struct Hold {
 }
 
 impl Block {
-    /// Blank, but for which bodies and how many points.
-    fn new(rows: &[Order], manifolds: &[Manifold], bodies: &[Body]) -> Block {
+    const BLANK: Block = Block {
+        manifolds: [0; LANES],
+        lanes: 0,
+        from: [[0; LANES]; 2],
+        to: [[0; LANES]; 2],
+        count: 0,
+        is_round: false,
+        normal: Line::NONE,
+        friction: F::ZERO,
+        points: [Normal::NONE; 4],
+        across: [Line::NONE; 2],
+        slides: [Lever::NONE; 2],
+        drag_mass: [F::ZERO; 3],
+        loose: F::ZERO,
+        drag: [F::ZERO; 2],
+        about: Lever::NONE,
+        twist_mass: F::ZERO,
+        twist: F::ZERO,
+        middle: [V::ZERO; 2],
+        round: Rounds::NONE,
+        line: V::ZERO,
+        is_second: Mask::NONE,
+        light: [V::ZERO; 2],
+        restitution: F::ZERO,
+        owed: F::ZERO,
+    };
+
+    /// Which bodies a blank one has and how many points.
+    fn name(&mut self, rows: &[Order], manifolds: &[Manifold], bodies: &[Body]) {
         let spare = bodies.len() as u32;
-        let mut block = Block {
-            manifolds: [0; LANES],
-            lanes: rows.len(),
-            from: [[spare; LANES]; 2],
-            to: [[spare; LANES]; 2],
-            count: 0,
-            is_round: false,
-            normal: Line::default(),
-            friction: F::ZERO,
-            points: [Normal::default(); 4],
-            across: [Line::default(); 2],
-            slides: [Lever::default(); 2],
-            drag_mass: [F::ZERO; 3],
-            loose: F::ZERO,
-            drag: [F::ZERO; 2],
-            about: Lever::default(),
-            twist_mass: F::ZERO,
-            twist: F::ZERO,
-            middle: [V::ZERO; 2],
-            round: Rounds::default(),
-            line: V::ZERO,
-            is_second: Mask::of([false; LANES]),
-            light: [V::ZERO; 2],
-            restitution: F::ZERO,
-            owed: F::ZERO,
-        };
+        (self.from, self.to) = ([[spare; LANES]; 2], [[spare; LANES]; 2]);
+        self.lanes = rows.len();
         for (lane, row) in rows.iter().enumerate() {
             let m = &manifolds[row.manifold as usize];
-            block.manifolds[lane] = row.manifold;
-            block.count = block.count.max(m.count);
+            self.manifolds[lane] = row.manifold;
+            self.count = self.count.max(m.count);
             for (side, b) in m.bodies.iter().enumerate() {
-                block.from[side][lane] = *b;
+                self.from[side][lane] = *b;
                 if !bodies[*b as usize].is_fixed() {
-                    block.to[side][lane] = *b;
+                    self.to[side][lane] = *b;
                 }
             }
         }
-        block
     }
 
     /// Takes in its manifolds.
@@ -750,9 +789,12 @@ impl Blocks {
                 LANES
             };
             for rows in rows.chunks(lanes) {
-                let mut block = Block::new(rows, manifolds, bodies);
-                block.fill(manifolds, bodies, motions);
-                self.blocks.push(block);
+                // Written where it stays, for it is large.
+                self.blocks.push(Block::BLANK);
+                if let Some(block) = self.blocks.last_mut() {
+                    block.name(rows, manifolds, bodies);
+                    block.fill(manifolds, bodies, motions);
+                }
             }
         }
     }

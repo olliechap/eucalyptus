@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use euc_kernel::JobSystem;
 use euc_math::{Quat, Rng, StreamId, Vec3};
 
 use super::*;
@@ -14,6 +15,7 @@ mod blocks;
 mod free;
 mod joints;
 mod odd;
+mod parts;
 mod rest;
 mod slopes;
 
@@ -101,6 +103,8 @@ struct World {
     joints: Vec<Joint>,
     scratch: Scratch,
     finder: Finder,
+    /// What it is solved on in parts, if it is.
+    cores: Option<JobSystem>,
 }
 
 impl World {
@@ -117,6 +121,7 @@ impl World {
             joints: Vec::new(),
             scratch: Scratch::default(),
             finder: Finder::new(),
+            cores: None,
         }
     }
 
@@ -302,14 +307,12 @@ impl World {
         self.manifolds.clear();
         self.manifolds
             .extend(self.known.values().flat_map(|k| &k.1));
-        solve(
-            &self.settings,
-            DT,
-            &mut self.bodies,
-            &mut self.manifolds,
-            &mut self.joints,
-            &mut self.scratch,
-        );
+        let (bodies, manifolds) = (&mut self.bodies, &mut self.manifolds);
+        let (settings, scratch) = (&self.settings, &mut self.scratch);
+        match &self.cores {
+            Some(jobs) => solve_large(settings, DT, bodies, manifolds, scratch, jobs),
+            None => solve(settings, DT, bodies, manifolds, &mut self.joints, scratch),
+        }
         let mut solved = self.manifolds.iter();
         for (_, known) in self.known.values_mut() {
             for (m, s) in known.iter_mut().zip(&mut solved) {

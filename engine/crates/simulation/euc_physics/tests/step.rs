@@ -907,6 +907,43 @@ fn hashes(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) -> Vec<u64> {
     (0..ticks).map(|_| one()).collect()
 }
 
+/// A block of 1,100 bricks, which is one island and is solved in parts, gives the same bits on any number of cores, and
+/// changes nothing for what lies far from it.
+#[test]
+fn a_big_block_is_the_same_on_any_number_of_cores() {
+    const TICKS: usize = 20;
+    let made = |has_block: bool| {
+        let mut w = world();
+        let heap = heap(&mut w);
+        for i in 0..if has_block { 1_100 } else { 0 } {
+            let (row, x, z) = (i / 110, i / 10 % 11, i % 10);
+            let off = 20.0 + 0.125 * (row % 2) as f32;
+            let place = at(
+                0.52 * x as f32 + off,
+                0.2 + 0.4 * row as f32,
+                0.52 * z as f32 + off,
+            );
+            let half = vec3(0.25, 0.2, 0.25);
+            let block = add(&mut w, &BodyDesc::dynamic(place), ShapeRef::cuboid(half));
+            let push = vec3((i % 7) as f32 - 3.0, 0.0, (i % 5) as f32);
+            w.set_velocity(block, push * 0.3, Vec3::ZERO).unwrap();
+        }
+        (w, heap)
+    };
+    let places = |w: &PhysicsWorld, heap: &[BodyHandle]| -> Vec<_> {
+        heap.iter().map(|b| w.body_pose(*b).unwrap()).collect()
+    };
+    let (mut without, heap) = made(false);
+    run(&mut without, &JobSystem::new(0), TICKS);
+    let (mut w, _) = made(true);
+    let alone = hashes(&mut w, &JobSystem::new(0), TICKS);
+    assert_eq!(places(&w, &heap), places(&without, &heap));
+    for cores in [1, 2, 4] {
+        let (mut w, _) = made(true);
+        assert_eq!(hashes(&mut w, &JobSystem::new(cores), TICKS), alone);
+    }
+}
+
 /// A full snapshot has all that the step keeps: from it the same world, and another with other things in its
 /// memory, go on bit for bit.
 #[test]

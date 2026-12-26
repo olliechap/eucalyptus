@@ -87,6 +87,10 @@ impl Sym {
     }
 }
 
+/// A pass that changes no speed in its island by more, in metres a second and half as many radians, is the last of its substep: the
+/// passes after it would change them by less.
+const EVEN: f32 = 5e-4;
+
 /// How fast a body moves during a tick: all that a contact reads and writes.
 #[derive(Clone, Copy)]
 pub(super) struct Speed {
@@ -99,6 +103,21 @@ impl Speed {
         linear: Vec3::ZERO,
         angular: Vec3::ZERO,
     };
+
+    /// Whether it is another by more than a pass over a joint's island is worth.
+    pub fn differs(&self, other: &Speed) -> bool {
+        let is_far = |a: Vec3, b: Vec3, most: f32| (a - b).dot(a - b) > most * most;
+        is_far(self.linear, other.linear, EVEN) || is_far(self.angular, other.angular, 2.0 * EVEN)
+    }
+}
+
+impl From<&Body> for Speed {
+    fn from(b: &Body) -> Speed {
+        Speed {
+            linear: b.linear,
+            angular: b.angular,
+        }
+    }
 }
 
 /// Where a body goes during a tick.

@@ -62,6 +62,24 @@ const LEAF: usize = 4;
 pub(crate) struct Tree {
     nodes: Vec<Node>,
     parts: Vec<u32>,
+    /// The box of each of `parts`, in their order.
+    boxes: Vec<[[f32; 3]; 2]>,
+}
+
+/// Outwards to an `f32`, so rounding never loses a part.
+fn narrowed(b: &Bounds) -> [[f32; 3]; 2] {
+    [
+        [b.low.x, b.low.y, b.low.z].map(|c| (c as f32).next_down()),
+        [b.high.x, b.high.y, b.high.z].map(|c| (c as f32).next_up()),
+    ]
+}
+
+fn widened([low, high]: [[f32; 3]; 2]) -> Bounds {
+    let wide = |p: [f32; 3]| v(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
+    Bounds {
+        low: wide(low),
+        high: wide(high),
+    }
 }
 
 impl Tree {
@@ -71,10 +89,13 @@ impl Tree {
         let mut tree = Tree {
             nodes: Vec::new(),
             parts: (0..boxes.len() as u32).collect(),
+            boxes: Vec::new(),
         };
         if !boxes.is_empty() {
             tree.split(boxes, 0, boxes.len());
         }
+        let own = tree.parts.iter().map(|i| narrowed(&boxes[*i as usize]));
+        tree.boxes = own.collect();
         tree
     }
 
@@ -85,10 +106,10 @@ impl Tree {
             [b.low, b.high]
         }));
         let here = self.nodes.len();
-        // Outwards to an `f32`, so rounding never loses a part.
+        let [low, high] = narrowed(&all);
         self.nodes.push(Node {
-            low: [all.low.x, all.low.y, all.low.z].map(|c| (c as f32).next_down()),
-            high: [all.high.x, all.high.y, all.high.z].map(|c| (c as f32).next_up()),
+            low,
+            high,
             skip: 0,
             first: first as u32,
             count: 0,
@@ -117,18 +138,17 @@ impl Tree {
         self.nodes[here].skip = self.nodes.len() as u32;
     }
 
-    /// Calls `each` with every part whose leaf's box meets `bounds`.
+    /// Calls `each` with every part whose box meets `bounds`.
     pub fn walk(&self, bounds: &Bounds, each: &mut impl FnMut(u32)) {
         let mut at = 0;
         while let Some(node) = self.nodes.get(at) {
-            let wide = |p: [f32; 3]| v(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
-            let own = Bounds {
-                low: wide(node.low),
-                high: wide(node.high),
-            };
-            if own.meets(bounds) {
+            if widened([node.low, node.high]).meets(bounds) {
                 let run = node.first as usize..(node.first + node.count) as usize;
-                self.parts[run].iter().for_each(|i| each(*i));
+                for (i, own) in self.parts[run.clone()].iter().zip(&self.boxes[run]) {
+                    if node.count == 1 || widened(*own).meets(bounds) {
+                        each(*i);
+                    }
+                }
                 at += 1;
             } else {
                 at = node.skip as usize;

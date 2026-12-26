@@ -182,7 +182,9 @@
 
 **Done (joints in the in-house step, PHYS-10c, done).** Every kind of joint, with limits, ragdoll drives and breaking. Joints that contradict each other pull their bodies at each other, and what that would speed up without end is stopped at 500 m/s. The joints of an island are solved together and exactly in each pass, loops among them (`src/solve/ties.rs`), so a chain of 20 with 100 times a link's mass on it stretches by under 0.02%, and what hangs from a chain needs no more passes. A heap of 30 ragdolls falls asleep in 5 s for half of the ways of dropping it and in 9 for all of 330; on the backend one in five never does. The breaking force and torque are what the joint carried through the whole tick; the backend's step takes its last substep's for all of them. The build spec has the limits.
 
-**Built (speed, PHYS-10d, done).** The in-house solver works on four contacts and four bodies at a time, in plain arrays that the compiler makes vectors of, without `unsafe`. Pairs and islands run as jobs, with the same bits on any number of workers. A city of 2,490 awake bodies, 50 ragdolls among them, takes 6.8 ms a step over four cores and 17.9 on one, where the backend, which uses one, takes 8.6. A single island is solved by one core; big ones over many are PHYS-65.
+**Built (speed, PHYS-10d, done).** The in-house solver works on four contacts and four bodies at a time, in plain arrays that the compiler makes vectors of, without `unsafe`. Pairs and islands run as jobs, with the same bits on any number of workers. A city of 2,490 awake bodies, 50 ragdolls among them, takes 6.8 ms a step over four cores and 17.9 on one, where the backend, which uses one, takes 8.6. A single island of over 1,024 bodies is cut in parts (PHYS-65).
+
+**Built (one big island over many cores, PHYS-65, review).** On the in-house step, off by default, an island of over 1,024 bodies without joints is cut in parts of up to 512 that are solved side by side (`src/solve/parts.rs`), with the same bits on any number of workers: 4,000 boxes in one pit take 11.3 ms a step on four cores, where the backend takes 14.1 to 15.0. An island with joints is solved by one core. A city on one core still takes nearly twice the backend's time.
 
 **Built (subset steps and exact rewinds, PHYS-10e, done).** On the in-house step, off by default, `step_subset` solves only the islands of the listed bodies: everything else stands still, unwritten and unwoken. A body-state snapshot carries what its bodies touch and what their joints hold (`MPSN` version 3), so awake heaps and ragdolls resimulate bit for bit whatever the world's state at the restore; if the bodies left out do what they did, and with regions if none has crossed an edge since. `Impact` events are told again. A body that crosses an edge keeps its contacts. What slept on a joint that is gone wakes at a restore, and a full snapshot has the bodies that are held out of a step (PHYS-66, both steps).
 
@@ -350,7 +352,7 @@ Its limits:
   are reported and not solved, so those bodies sink into each other; `split_groups` counts these groups. A row of
   touching awake bodies would have to be about 7 km long.
 - **A group is one region's work.** Regions step side by side, so a pile over many of them is one job where it was several.
-  On the in-house step its islands are still shared out (PHYS-10d), and one island is too once PHYS-65 is done.
+  On the in-house step its islands are still shared out (PHYS-10d), and so is one big island without joints (PHYS-65).
 - **A position drifts from an `f64` one**, a cost of storing it as `f32` in its region's frame, seam
   or not: up to 2 cm in 600 ticks of free flight on 256 m regions and 15 cm on 2,048 m.
 
@@ -376,7 +378,7 @@ flowchart LR
 | Sync in | Parallel over changed `RigidBody`/`Collider` components (`Changed<T>`) | Structural adds/removes are batched; no per-body allocation |
 | Broadphase | One job per region, dynamic tree refit parallel by subtree | Pair diff produces sorted add/remove lists |
 | Narrowphase | Pair batches of 64 per job | Manifolds stored in a pair-indexed SoA cache |
-| Islands | Union-find serial per region (fast, < 0.2 ms for 20k bodies), islands then sorted by lowest handle | Large islands (> 1,024 bodies, e.g. debris piles) are to be split into graph-coloured batches for parallel solving (PHYS-65, not built) |
+| Islands | Union-find serial per region (fast, < 0.2 ms for 20k bodies), islands then sorted by lowest handle | Large islands (> 1,024 bodies, e.g. debris piles) without joints are cut in parts of up to 512 bodies by where they are, solved side by side, with the contacts across parts between (PHYS-65) |
 | Solve | One job per share of about 128 bodies in whole islands | Rows four lanes wide |
 | Cloth | One job per cloth instance | Runs after rigid solve, collides against final rigid poses |
 | Sync out | Parallel over awake bodies | Writes `Transform` (as `WorldPos` + rotation) and `Velocity`; emits events in sorted order |

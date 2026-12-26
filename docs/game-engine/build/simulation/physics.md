@@ -2289,7 +2289,7 @@ scalar path. `bench_city_step` no slower than the backend's on one machine, whic
 - *Bodies with one piece of ground under them* are left out when what lies beside a contact is looked for (PHYS-09d).
 - *The golden hash* went from `711f4e69` to `6061d668`: contacts are solved in another order.
 
-**Not built.** An island of over 1,024 bodies solved by colour over many cores: PHYS-65.
+**Not built.** An island of over 1,024 bodies over many cores: PHYS-65, in review.
 
 **Tests.** `src/solve/tests/blocks.rs`: eleven heaps of every form come out bit for bit the same solved together, in two halves and each alone; a tray with a hundred boxes, more than there are colours, lies still.
 `tests/joints.rs`, `any_number_of_workers_gives_the_same_bits` and `..._on_tiles`: heaps, ragdolls and a lift on 0, 1, 2 and 4 workers, on one slab and over the borders of rough tiles, where events are compared too, with regions and without.
@@ -2499,7 +2499,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 - *The feel.* The whole vehicle suite runs on both backends and its feel goldens are recorded again. The default changes only when a person approves the feel.
   How the brake and the friction of limits look is judged with it, and one speed limit is chosen for all bodies: 500 m/s for those on joints, 400 on the backend (`reviews/phys10c-ruling.md`).
 - *The city's step* (`reviews/phys10d-ruling.md`, 2; `reviews/phys09c-ruling.md`): a person accepts its numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or PHYS-65's one-core
-  half goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. Known losses to judge: 4,000 boxes in one island take 11.6 ms for 8.1.
+  half goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. PHYS-65 left the city at 18.0 to 19.3 ms on one core for the backend's 9.0 to 10.4, and 6.8 to 7.0 on four; one heap of 4,000 boxes is faster than the backend's on four and slower on one.
 - *Going back in time* (`reviews/phys10e-ruling.md`): `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
   `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
   with regions, is added, and a person accepts its number.
@@ -5909,7 +5909,7 @@ Seen and left: when a joint's first body is held in the first step of both bodie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-10d | todo |
+| P5 | M | PHYS-10d | review |
 
 **Scope.** Left by PHYS-10d. An island is solved by one core, so a heap of thousands of bodies that all touch gains nothing from more. Solve one of over 1,024 bodies by colour in
 jobs, with no `unsafe`: each job works out its blocks' new speeds and one pass writes them. Then the step on one core, where contacts found and ragdolls' joints are
@@ -5917,6 +5917,35 @@ most of it.
 
 **Gates.** 4,000 bodies in one island on four cores no slower than the backend's step. The goal for the city on one core is the backend's time too, 8.6 ms from 17.9. The same bits on 0, 1, 2 and 4 workers
 for that island. Look at `Stepper::works` as well, which keeps a working memory for each share for good, as large as the largest island that had its place.
+
+**As built.**
+- *A big island in parts* (`src/solve/parts.rs`), not by colour as the scope says. An island of over 1,024 bodies without joints is halved along its longest side until no part has more than 512 bodies. In each pass the parts are solved
+  side by side, then the contacts across parts on the calling thread, then each part's contacts with the ground, which keeps the last word. Each part has copies of what it reads and writes, so there is no `unsafe`,
+  and a job is a few hundred contacts, where one of a colour would be a few dozen. The cut goes by where the bodies are alone, so the number of workers changes nothing.
+- *An island with joints* is never cut. One with a ragdoll in a heap of thousands is solved by one core.
+- *Passes that change nothing are left out.* An island with joints ends a substep's passes when one changes no speed in it by over 0.5 mm/s or a milliradian a second, but for one whose joints close loops: those creep to where they hold
+  (`a_linkage_holds_a_load` trembled at 3 mm/s without that). It changes the bits, for the in-house step only.
+- *The rest of one core's gain changes no bit*: what the solver works out for a joint, a contact or a patch is written in its place and not moved there, and each part of a compound is held to its own box before it is looked at.
+- *Shares go out by size, the largest first.* So `Stepper::works` keeps for each place no more than the share of that rank has needed, and the largest island's memory is there once, not wherever that island has had its place.
+
+**Tests.** `src/solve/tests/parts.rs`: a block of 1,100 bricks on two pieces of ground stands still in parts.
+`tests/step.rs`, `a_big_block_is_the_same_on_any_number_of_cores`: such a block, struck apart, comes out bit for bit on 0, 1, 2 and 4 workers, and a heap that lies far from it does what it does without it. `tests/solve_alloc.rs`: nothing is allocated in parts either.
+
+**Cost.** Release, a cloud Xeon at 2.3 GHz with four cores, medians, ms a step, old and new built side by side and run by turns; the backend's own figure moves by 10% between runs.
+
+| | Backend, one core | One core before | Now | Four cores before | Now |
+|---|---|---|---|---|---|
+| `bench_heap_step`, 4,000 boxes in one pit | 14.1 to 15.0 | 18.5 | 18.7 to 19.7 | 14.6 | 11.3 to 11.6 |
+| `bench_heap_step`, 1,000 | 1.5 | 2.9 | 2.8 | 1.5 | 1.4 |
+| `bench_city_step`, with ragdolls | 9.0 to 10.4 | 19.3 to 20.2 | 18.0 to 19.3 | 7.4 to 7.7 | 6.8 to 7.0 |
+| The same without | 6.6 to 7.4 | 11.7 | 10.8 to 11.4 | 5.2 to 5.3 | 4.9 to 5.3 |
+
+`bench_city_step` times the city while it still settles. Over the 400 steps after its first 120 a step takes 15.0 ms, from 18.1, for the backend's 7.5.
+
+The gate for one island is met. This machine is slower than the one of PHYS-10d's figures, and the pit is another.
+
+**Limits.** The goal for the city on one core, the backend's time, is missed by nearly a factor of two. No one thing is left that would win it: joints are 16% of the step, the closest points of two shapes 16%, contacts being solved 15%, and
+the rest is spread thin. On four cores a big heap waits on one for two thirds of its step: pairs, islands, contacts across parts and what is copied in and out.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
 

@@ -35,7 +35,7 @@ use super::*;
 use crate::detect::{self, Around, Form, Judged};
 use crate::narrow::{Patch, PatchPoint, Weighed};
 use crate::pool::Pool;
-use crate::solve::{self, solve, Held as Hold, Kick, Manifold, Motor};
+use crate::solve::{self, solve, solve_large, Held as Hold, Kick, Manifold, Motor};
 
 type Collider = rp::ColliderHandle;
 type Body = rp::RigidBodyHandle;
@@ -253,6 +253,8 @@ struct Finder<'a> {
 struct Share {
     starts: [usize; 3],
     ends: [usize; 3],
+    /// Whether it is one island that is solved in parts.
+    is_large: bool,
 }
 
 impl Slot {
@@ -274,6 +276,7 @@ struct Shared<'a> {
     bodies: &'a [(u32, Body)],
     solved: &'a [(u32, u32)],
     joined: &'a [(u32, u32)],
+    jobs: &'a JobSystem,
 }
 
 /// A share as it is solved.
@@ -760,7 +763,6 @@ impl Hooks<'_> {
         };
         let at = *c1.position();
         let pos12 = at.inv_mul(c2.position());
-        by.last.patches.clone_from(&pair.patches);
         std::mem::swap(&mut by.last.held, &mut pair.held);
         // What has hardly moved touches where it did.
         let asked = pair
@@ -770,7 +772,9 @@ impl Hooks<'_> {
             Some((then, _)) => then,
             None => {
                 pair.asked = Some((pos12, ahead));
-                Detector::find(by.work, forms, &pos12, ahead, &mut pair.patches);
+                let last = &mut by.last.patches;
+                std::mem::swap(last, &mut pair.patches);
+                Detector::find(by.work, forms, &pos12, ahead, last, &mut pair.patches);
                 pos12
             }
         };
@@ -930,7 +934,7 @@ impl Hooks<'_> {
         let centres = [rb1, rb2].map(|rb| m3(rb.center_of_mass()));
         let moved = [0, 1].map(|i| centres[i] - pair.centres[i]);
         pair.centres = centres;
-        pair.carry(by.last, moved);
+        pair.carry(by.last, asked.is_some(), moved);
     }
 
     /// Whether the bodies' motion reaches a contact found ahead of them (PHYS-57).
@@ -984,9 +988,10 @@ impl Pair {
 
     /// Gives the points last tick's impulses, `s.held` at the points of `s.patches`. All of them: what a point that
     /// is gone held goes to those of the patches that face its way, the nearer the more. `moved` is how far each body
-    /// has.
-    fn carry(&mut self, s: &mut Finding, moved: [Vec3; 2]) {
-        for (old, was) in s.patches.iter().zip(&s.held) {
+    /// has. With `is_kept` the patches are the same as then, and not in `s`.
+    fn carry(&mut self, s: &mut Finding, is_kept: bool, moved: [Vec3; 2]) {
+        let then = if is_kept { &self.patches } else { &s.patches };
+        for (old, was) in then.iter().zip(&s.held) {
             let was_at = |k: usize| &old.points()[usize::from(was.of[k])];
             s.sums.clear();
             s.sums.resize(self.held.len(), 0.0);
@@ -1656,9 +1661,14 @@ fn share_out(s: &mut Stepper) {
             end(&s.joined, starts[2]),
         ];
         let has_joints = ends[2] > starts[2];
+        let is_large = !has_joints && island.len() >= solve::LARGE;
         match s.shares.last_mut() {
-            Some(last) if is_open && !has_joints => last.ends = ends,
-            _ => s.shares.push(Share { starts, ends }),
+            Some(last) if is_open && !has_joints && !is_large => last.ends = ends,
+            _ => s.shares.push(Share {
+                starts,
+                ends,
+                is_large,
+            }),
         }
         let last = &s.shares[s.shares.len() - 1];
         is_open = !has_joints && last.ends[0] - last.starts[0] < TOGETHER;
@@ -1668,6 +1678,10 @@ fn share_out(s: &mut Stepper) {
             s.slots[index(*h)].place = place as u32 + 1;
         }
     }
+    // The dearest first, so that none is left for last while the other cores wait, and so that the working memory at each
+    // place never grows past what the share of that rank has needed.
+    s.shares
+        .sort_unstable_by_key(|share| (std::cmp::Reverse(share.of(0).len()), share.starts[0]));
 }
 
 impl Work {
@@ -1736,14 +1750,13 @@ impl Work {
             dt,
             &mut self.rests,
         );
-        solve(
-            settings,
-            dt,
-            &mut self.bodies,
-            &mut self.manifolds,
-            &mut self.joints,
-            &mut self.solver,
-        );
+        let (bodies, manifolds) = (&mut self.bodies, &mut self.manifolds);
+        if share.is_large {
+            solve_large(settings, dt, bodies, manifolds, &mut self.solver, s.jobs);
+        } else {
+            let joints = &mut self.joints;
+            solve(settings, dt, bodies, manifolds, joints, &mut self.solver);
+        }
         let sweeper = sweep::Sweeper {
             st,
             slots: s.slots,
@@ -1890,6 +1903,7 @@ fn solve_islands(
         bodies: &s.bodies,
         solved: &s.solved,
         joined: &s.joined,
+        jobs,
     };
     if s.works.len() < s.shares.len() {
         s.works.resize_with(s.shares.len(), Work::default);

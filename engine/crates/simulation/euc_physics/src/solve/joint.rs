@@ -221,6 +221,7 @@ impl Stop {
 }
 
 /// A joint while a tick is solved.
+#[derive(Default)]
 pub(super) struct Row {
     /// Which it is.
     joint: usize,
@@ -302,34 +303,27 @@ fn tilt(to: Vec3, i: usize, j: usize) -> (f32, Vec3) {
 }
 
 impl Row {
-    pub fn new(
-        i: usize,
-        joint: &Joint,
+    /// Takes in a joint, which is the `i`th, in the place of whatever was here.
+    pub fn take(
+        &mut self,
+        (i, joint): (usize, &Joint),
         bodies: &[Body],
         motions: &[Motion],
         h: f32,
         brake: f32,
         light: [f32; WAYS],
-    ) -> Row {
+    ) {
         let index = joint.bodies.map(|b| b as usize);
         let centres = index.map(|b| bodies[b].centre);
-        let mut row = Row {
-            joint: i,
-            bodies: index,
-            apart: (centres[1] - centres[0]) + (joint.arms[1] - joint.arms[0]),
-            locks: [Lock::default(); WAYS],
-            lock_count: 0,
-            stops: [Stop::default(); WAYS],
-            stop_count: 0,
-            total: [Vec3::ZERO; 2],
-            drag: joint.held.drag,
-            drag_mass: 0.0,
-            brake: joint.held.brake,
-            brake_rate: 0.0,
-            brake_axes: [Vec3::ZERO; 2],
-            turns: [Sym::default(); 2],
-            is_limited: false,
-        };
+        self.joint = i;
+        self.bodies = index;
+        self.apart = (centres[1] - centres[0]) + (joint.arms[1] - joint.arms[0]);
+        (self.lock_count, self.stop_count) = (0, 0);
+        self.total = [Vec3::ZERO; 2];
+        (self.drag, self.drag_mass) = (joint.held.drag, 0.0);
+        (self.brake, self.brake_rate) = (joint.held.brake, 0.0);
+        self.brake_axes = [Vec3::ZERO; 2];
+        self.is_limited = false;
         // The turning ones first: what is left of a push at the end of an arm once those have had theirs is all of its
         // own, and none of it is lost to rounding.
         for way in [3, 4, 5, 0, 1, 2] {
@@ -344,7 +338,7 @@ impl Row {
                 Some(_) => joint.held.motors[way].clamp(-most, most),
                 None => joint.held.locks[way],
             };
-            row.locks[row.lock_count] = Lock {
+            self.locks[self.lock_count] = Lock {
                 way,
                 slack,
                 pull: spring.map_or(0.0, |s| h * s.stiffness * slack),
@@ -355,15 +349,15 @@ impl Row {
                 impulse,
                 ..Lock::default()
             };
-            row.is_limited |= most < BOUNDLESS;
-            row.lock_count += 1;
+            self.is_limited |= most < BOUNDLESS;
+            self.lock_count += 1;
         }
         let is_stop = |way: &usize| match way {
             0 if joint.rope.is_some() => true,
             _ => joint.stops[*way].is_some() && !joint.locked[*way],
         };
         for way in (0..WAYS).filter(is_stop) {
-            row.stops[row.stop_count] = Stop {
+            self.stops[self.stop_count] = Stop {
                 way,
                 spring: joint.springs[way].map(|[swing, damping]| {
                     // On the way there it is not damped yet, and pushes only for how far it will be past it.
@@ -372,7 +366,7 @@ impl Row {
                 impulse: joint.held.stops[way],
                 ..Stop::default()
             };
-            row.stop_count += 1;
+            self.stop_count += 1;
         }
         // A joint that is driven round has what its drive says and no more.
         let is_driven = joint.motors[3..].iter().any(Option::is_some);
@@ -387,7 +381,7 @@ impl Row {
             };
             let u = line.cross(aside).normalize_or_zero();
             let v = line.cross(u);
-            row.brake_axes = [u, v];
+            self.brake_axes = [u, v];
             // How hard it pulls each body that can move straight, for each radian that one hangs askew.
             for (side, forward) in [(0, -1.0), (1, 1.0)] {
                 if !bodies[index[side]].is_fixed() {
@@ -400,12 +394,11 @@ impl Row {
                         c.dot(c)
                     };
                     let pull = joint.arms[side].dot(push) * forward;
-                    row.brake_rate += brake * (pull - own).max(0.0);
+                    self.brake_rate += brake * (pull - own).max(0.0);
                 }
             }
         }
-        row.look(joint, motions);
-        row
+        self.look(joint, motions);
     }
 
     /// Works out what is off, and what pushes do, from where the bodies are.
