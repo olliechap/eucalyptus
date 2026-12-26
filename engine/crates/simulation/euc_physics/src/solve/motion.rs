@@ -87,9 +87,10 @@ impl Sym {
     }
 }
 
-/// A pass that changes no speed in its island by more, in metres a second and half as many radians, is the last of its substep: the
-/// passes after it would change them by less.
-const EVEN: f32 = 5e-4;
+/// A pass that changes no speed in its island by more, in metres a second and twice as many radians, is the last of its substep.
+/// Those after it would be worth something too, for small steps add up: at five times this, what lies on limits or under a
+/// heavy load trembles where it would sleep (`what_carries_a_load_on_joints_sleeps`).
+const EVEN: f32 = 1e-4;
 
 /// How fast a body moves during a tick: all that a contact reads and writes.
 #[derive(Clone, Copy)]

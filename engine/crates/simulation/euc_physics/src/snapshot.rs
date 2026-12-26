@@ -35,7 +35,8 @@ use crate::types::{BodyHandle, BodyKind, JointHandle, PhysicsError};
 /// The binary format's first four bytes.
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"MPSN";
 /// The newest binary format version this build writes and reads, for a world on the in-house step. It also reads versions 1
-/// and 2, and writes them for other worlds, without a region grid and with one.
+/// and 2, and writes them for other worlds, without a region grid and with one. Until the in-house step is the default (PHYS-11c)
+/// what is in version 3 may change, and its bytes are good for the build that wrote them only.
 pub const SNAPSHOT_VERSION: u16 = 3;
 /// The header's length: magic, version, layout, tick and the two counts.
 const HEADER_LEN: usize = 30;

@@ -2498,11 +2498,12 @@ back, against small steps of the same equation; a body held by its drive alone; 
 **Scope.** The switch, and what a person accepts before it turns (`reviews/physics-vehicles-recut-ruling.md`, 2).
 - *The feel.* The whole vehicle suite runs on both backends and its feel goldens are recorded again. The default changes only when a person approves the feel.
   How the brake and the friction of limits look is judged with it, and one speed limit is chosen for all bodies: 500 m/s for those on joints, 400 on the backend (`reviews/phys10c-ruling.md`).
-- *The city's step* (`reviews/phys10d-ruling.md`, 2; `reviews/phys09c-ruling.md`): a person accepts its numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or PHYS-65's one-core
-  half goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. PHYS-65 left the city at 18.0 to 19.3 ms on one core for the backend's 9.0 to 10.4, and 6.8 to 7.0 on four; one heap of 4,000 boxes is faster than the backend's on four and slower on one.
+- *The city's step* (`reviews/phys10d-ruling.md`, 2; `reviews/phys09c-ruling.md`): a person accepts its numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or PHYS-72
+  goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. PHYS-65 left the city at 17.3 to 17.5 ms on one core for the backend's 8.4 to 8.5, and 6.3 on four; one heap of 4,000 boxes is faster than the backend's on four and slower on one.
 - *Going back in time* (`reviews/phys10e-ruling.md`): `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
   `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
-  with regions, is added, and a person accepts its number.
+  with regions, is added, and a person accepts its number. The layout of `MPSN` version 3 is fixed before the switch (`reviews/phys65-phys66-ruling.md`).
+- *What never sleeps* (the same ruling): loaded arms on limits and loaded tables, half of which tremble on, are judged with the feel.
 
 **Spec.** Task slicing step 13.
 
@@ -5923,13 +5924,14 @@ for that island. Look at `Stepper::works` as well, which keeps a working memory 
   side by side, then the contacts across parts on the calling thread, then each part's contacts with the ground, which keeps the last word. Each part has copies of what it reads and writes, so there is no `unsafe`,
   and a job is a few hundred contacts, where one of a colour would be a few dozen. The cut goes by where the bodies are alone, so the number of workers changes nothing.
 - *An island with joints* is never cut. One with a ragdoll in a heap of thousands is solved by one core.
-- *Passes that change nothing are left out.* An island with joints ends a substep's passes when one changes no speed in it by over 0.5 mm/s or a milliradian a second, but for one whose joints close loops: those creep to where they hold
-  (`a_linkage_holds_a_load` trembled at 3 mm/s without that). It changes the bits, for the in-house step only.
+- *Passes that change little are left out.* An island with joints ends a substep's passes when one changes no speed in it by over 0.1 mm/s or 0.2 milliradians a second, but for one whose joints close loops: those creep to where they hold
+  (`a_linkage_holds_a_load` trembled at 3 mm/s without that). It changes the bits, for the in-house step only. At five times as much, loaded arms on limits and loaded tables slept half as often (the ruling has the table).
 - *The rest of one core's gain changes no bit*: what the solver works out for a joint, a contact or a patch is written in its place and not moved there, and each part of a compound is held to its own box before it is looked at.
 - *Shares go out by size, the largest first.* So `Stepper::works` keeps for each place no more than the share of that rank has needed, and the largest island's memory is there once, not wherever that island has had its place.
 
 **Tests.** `src/solve/tests/parts.rs`: a block of 1,100 bricks on two pieces of ground stands still in parts.
 `tests/step.rs`, `a_big_block_is_the_same_on_any_number_of_cores`: such a block, struck apart, comes out bit for bit on 0, 1, 2 and 4 workers, and a heap that lies far from it does what it does without it. `tests/solve_alloc.rs`: nothing is allocated in parts either.
+`tests/joints.rs`, `what_carries_a_load_on_joints_sleeps`, in release: of 60 loaded arms on limits and 60 loaded tables at least 22 and 23 sleep within 15 s.
 
 **Cost.** Release, a cloud Xeon at 2.3 GHz with four cores, medians, ms a step, old and new built side by side and run by turns; the backend's own figure moves by 10% between runs.
 
@@ -5940,14 +5942,18 @@ for that island. Look at `Stepper::works` as well, which keeps a working memory 
 | `bench_city_step`, with ragdolls | 9.0 to 10.4 | 19.3 to 20.2 | 18.0 to 19.3 | 7.4 to 7.7 | 6.8 to 7.0 |
 | The same without | 6.6 to 7.4 | 11.7 | 10.8 to 11.4 | 5.2 to 5.3 | 4.9 to 5.3 |
 
-`bench_city_step` times the city while it still settles. Over the 400 steps after its first 120 a step takes 15.0 ms, from 18.1, for the backend's 7.5.
+The city's rows were taken with the early end at 0.5 mm/s. At 0.1 mm/s, in an hour in which the machine was quicker: 17.3 to 17.5 with ragdolls on one core and 6.3 on four, for the backend's 8.4 to 8.5; without them 10.2 to 10.5 and 4.8 to 4.9, for 6.3 to 6.4.
+`bench_city_step` times the city while it still settles, and there the early end wins nothing that can be measured. Over the 400 steps after its first 120 a step takes 15.8 ms, from 18.1, for the backend's 7.8; the early end is about 7% of that.
 
 The gate for one island is met. This machine is slower than the one of PHYS-10d's figures, and the pit is another.
 
-**Limits.** The goal for the city on one core, the backend's time, is missed by nearly a factor of two. No one thing is left that would win it: joints are 16% of the step, the closest points of two shapes 16%, contacts being solved 15%, and
+**Limits.** About half of loaded arms on limits and of loaded tables never sleep, with every pass too; the backend's do worse. A pit of 1,300 boxes sleeps later in parts than whole: half of 24 in 8.4 s for 7.1, the last in 39 s for 23.
+The goal for the city on one core, the backend's time, is missed by nearly a factor of two: PHYS-72. No one thing is left that would win it: joints are 16% of the step, the closest points of two shapes 16%, contacts being solved 15%, and
 the rest is spread thin. On four cores a big heap waits on one for two thirds of its step: pairs, islands, contacts across parts and what is copied in and out.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
+
+**Reviewed.** `reviews/phys65-phys66-ruling.md` (Decision Maker, 2026-12-26): approved with changes to a constant, a test and texts, all made. Parts in place of colours are accepted, and one core's time is PHYS-72's.
 
 ### PHYS-66 A full snapshot knows who is held
 
@@ -5958,20 +5964,22 @@ the rest is spread thin. On four cores a big heap waits on one for two thirds of
 **Scope.** Found by PHYS-64's review. `PhysicsWorld::held`, the bodies that `hold_body` and `hold_first_step` keep out of the next step, is not in a full snapshot. One taken while a body is held
 and restored after the hold has ended leaves that body still for good, on both steps. Put the holds, and those that ended with the last step (`rested`), into full snapshots and take them
 from there on restore, with regions and without. Then `turn_off_held_joints` need not look whether a held body is off.
+And, from `reviews/phys10e-ruling.md`: a body asleep on a joint that is gone hung after a body-state restore, on both steps, once a step had gone by since, and with regions at once, for the snapshot did not name the
+joint's bodies. It is to name them, and wake them.
 
 **Tests.** `tests/joints.rs`: hold, snapshot, step, restore, 60 steps: the body moves as in the world that went on. On both steps, with regions and without.
 
 **Built.**
 - *Who is held.* `held` and `rested` are in the world's `State` now, beside the bodies that they turn off, so a full snapshot has both, for each region its own. A hold that is only asked for (`hold_first_step`) is not in it: its entity has no body yet.
 - *What slept on a joint.* A body-state snapshot names each joint that a sleeping body of it is on, whatever is at the other end: a static or the world too, which its list of joints leaves out. A restore wakes those whose joint is gone, on both steps, with regions and without.
-  `MPSN` version 3 has them in its bytes. Versions 1 and 2, which worlds on the backend's step write, stay as they are to the byte and do not: what comes from such bytes hangs as before. Netcode keeps its snapshots in memory.
+  `MPSN` version 3 has them in its bytes. Versions 1 and 2, which worlds on the backend's step write, stay as they are to the byte and do not: what comes from such bytes hangs as before. Version 3 is laid out otherwise than PHYS-10e left it, under the same number: until the in-house step is the default it may change, and
+  its bytes are good for the build that wrote them only. Netcode keeps its snapshots in memory.
 
 **Tests.** `tests/joints.rs`: `a_restore_goes_back_into_a_hold`, to the same hash as the world that went on; `what_slept_on_a_joint_that_is_gone_falls_after_a_restore`, two weights under the world, a static, a static that goes, and a kinematic body.
 
 **Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
 
-And, from `reviews/phys10e-ruling.md`: a body asleep on a joint that is gone hangs after a body-state restore, on both steps, once a step has gone by since, and with regions at once. The snapshot does not name the
-joint's bodies. It should, and wake them.
+**Reviewed.** `reviews/phys65-phys66-ruling.md` (Decision Maker, 2026-12-26): approved with changes to texts, all made.
 
 ### PHYS-67 Bodies of the engine's own
 
@@ -5985,3 +5993,18 @@ Keep poses, velocities, masses and sleep in arrays of the engine's own, and take
 **Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-72 The in-house step on one core
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-65 | todo |
+
+**Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. Start with a profile, and say what PHYS-67 would win of it.
+Known to be worth a look: joints (16% of the step), the closest points of two shapes (16%), contacts being solved (15%); shares go out by their number of bodies, and a ragdoll costs several times what as many boxes do, so it goes too late;
+and an island with one joint is never cut, so one ragdoll in a heap of thousands puts it on one core.
+
+**Gates.** By turns on one machine and on one core, no slower than the backend: `bench_city_step`, with ragdolls and without, and `bench_heap_step` of 1,000 and 4,000. No change of bits without a test of the spread of what sleeps
+(`what_carries_a_load_on_joints_sleeps`, `ragdoll_pile_settles`).
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

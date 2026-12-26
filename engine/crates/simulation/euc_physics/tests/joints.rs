@@ -514,6 +514,80 @@ fn a_heap_of_ragdolls_sleeps() {
     }
 }
 
+/// Ties two bodies at `middle` that do not touch each other.
+fn tie(w: &mut PhysicsWorld, [a, b]: [BodyHandle; 2], middle: Vec3, kind: JointKind) {
+    let joint = JointDesc {
+        contacts_enabled: false,
+        ..joint(w, a, b, middle, kind)
+    };
+    w.create_joint(&joint).unwrap();
+}
+
+/// Hinged links held out from a post, bent as far as their limits let them, with a load at the end.
+fn loaded_arm(w: &mut PhysicsWorld, mut r: impl FnMut(f32, f32) -> f32) -> Vec<BodyHandle> {
+    let links = 2 + r(0.0, 9.0) as usize;
+    let (limit, load) = (r(0.03, 0.15), r(1.0, 10.0));
+    let hinge = JointKind::Revolute {
+        axis: Vec3::X,
+        limits: Some([-limit, limit]),
+    };
+    let post = w.create_body(&BodyDesc::fixed(at(0.0, 6.0, 0.0))).unwrap();
+    let mut all = vec![post];
+    for i in 0..links {
+        let z = 0.2 * i as f32;
+        let link = cube(w, at(0.0, 6.0, z + 0.1), vec3(0.02, 0.02, 0.09), 0.3);
+        tie(w, [all[i], link], vec3(0.0, 6.0, z), hinge.clone());
+        all.push(link);
+    }
+    let z = 0.2 * links as f32;
+    let weight = cube(w, at(0.0, 6.0, z + 0.2), Vec3::ONE * 0.15, 0.3 * load);
+    tie(w, [all[links], weight], vec3(0.0, 6.0, z), JointKind::Fixed);
+    all.push(weight);
+    all.split_off(1)
+}
+
+/// A table on four welded legs with a load on it.
+fn loaded_table(w: &mut PhysicsWorld, mut r: impl FnMut(f32, f32) -> f32) -> Vec<BodyHandle> {
+    let top = cube(w, at(0.0, 0.83, 0.0), vec3(0.5, 0.03, 0.5), 20.0);
+    let mut all = vec![top];
+    for (x, z) in [(-0.4, -0.4), (0.4, -0.4), (-0.4, 0.4), (0.4, 0.4)] {
+        let leg = cube(w, at(x, 0.4, z), vec3(0.04, 0.4, 0.04), 4.0);
+        tie(w, [top, leg], vec3(x, 0.8, z), JointKind::Fixed);
+        all.push(leg);
+    }
+    let place = at(r(-0.2, 0.2), 1.07, r(-0.2, 0.2));
+    all.push(cube(w, place, Vec3::ONE * 0.2, r(4.0, 400.0)));
+    all
+}
+
+/// How many of 60 arms and tables fall asleep within 15 s: about half, with every pass too, and far fewer where passes are
+/// left out too early (PHYS-65).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a spread over 120 worlds: release only")]
+fn what_carries_a_load_on_joints_sleeps() {
+    let jobs = JobSystem::new(0);
+    let sleep = |is_arm: bool| {
+        let sleeps = |seed: &u64| {
+            let mut rng = Rng::stream(77 + seed, StreamId(3));
+            let r = |low: f32, high: f32| low + (high - low) * rng.f32();
+            let mut w = world(true);
+            floor(&mut w);
+            let all = match is_arm {
+                true => loaded_arm(&mut w, r),
+                false => loaded_table(&mut w, r),
+            };
+            (0..900).any(|_| {
+                w.step(&jobs, DT);
+                all.iter().all(|b| w.is_sleeping(*b).unwrap())
+            })
+        };
+        (0..60).filter(sleeps).count()
+    };
+    let (arms, tables) = (sleep(true), sleep(false));
+    println!("asleep of 60: {arms} arms, {tables} tables");
+    assert!(arms >= 22 && tables >= 23, "{arms} arms, {tables} tables");
+}
+
 /// What the joints push is in a full snapshot, so what is restored goes on bit for bit.
 #[test]
 fn joints_go_on_bit_for_bit() {
