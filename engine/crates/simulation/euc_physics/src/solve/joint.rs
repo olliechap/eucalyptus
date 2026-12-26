@@ -20,6 +20,9 @@ use super::{inverse, turned};
 /// The ways one body moves against another: along the first frame's axes, then about them.
 pub(crate) const WAYS: usize = 6;
 
+/// How often the stops of one joint are gone over in a pass. They push along ways that are not square to each other.
+const ROUNDS: usize = 5;
+
 /// A damped spring about one axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Motor {
@@ -84,13 +87,13 @@ pub(super) struct Lock {
     way: usize,
     pub push: Push,
     /// How far the bodies are off: now, and for a spring as the substep began.
-    off: f32,
+    pub off: f32,
     began: f32,
     /// How fast it lets them go on for each unit that it pushes. 0 for one that is shut.
     pub slack: f32,
     /// How fast a spring wants them to go for each unit that it is off.
     pull: f32,
-    is_spring: bool,
+    pub is_spring: bool,
     pub impulse: f32,
 }
 
@@ -244,7 +247,16 @@ impl Row {
             // How hard it pulls each body that can move straight, for each radian that one hangs askew.
             for (side, forward) in [(0, -1.0), (1, 1.0)] {
                 if !bodies[index[side]].is_fixed() {
-                    row.brake_rate += brake * (joint.arms[side].dot(push) * forward).max(0.0);
+                    // Less what its own going round takes, which is no load.
+                    let light = motions[index[side]].inverse_mass;
+                    let mass = inverse(light.x.max(light.y).max(light.z));
+                    let turning = bodies[index[1]].angular - bodies[index[0]].angular;
+                    let own = mass * h * {
+                        let c = turning.cross(joint.arms[side]);
+                        c.dot(c)
+                    };
+                    let pull = joint.arms[side].dot(push) * forward;
+                    row.brake_rate += brake * (pull - own).max(0.0);
                 }
             }
         }
@@ -362,6 +374,13 @@ impl Row {
         locks.chain(stops.map(|s| (&s.push, s.impulse)))
     }
 
+    /// Begins with no push.
+    pub fn forget(&mut self) {
+        self.locks.iter_mut().for_each(|l| l.impulse = 0.0);
+        self.stops.iter_mut().for_each(|s| s.impulse = 0.0);
+        (self.drag, self.brake) = (Vec3::ZERO, Vec3::ZERO);
+    }
+
     pub fn warm_start(&self, speeds: &mut [Speed]) {
         let mut two = self.bodies.map(|b| speeds[b]);
         for (push, impulse) in self.pushes() {
@@ -384,11 +403,10 @@ impl Row {
 
     /// Pushes back what is past a stop, and stops what would be. A substep is `h` seconds.
     pub fn stop(&mut self, speeds: &mut [Speed], grip: &Grip, h: f32) {
-        if self.stop_count == 0 && self.brake_rate == 0.0 {
+        if self.stop_count == 0 {
             return;
         }
         let mut two = self.bodies.map(|b| speeds[b]);
-        self.rub(&mut two, grip.friction);
         let soft = grip.stop;
         let stops = &mut self.stops[..self.stop_count];
         let mut speed = [0.0; WAYS];
@@ -396,7 +414,9 @@ impl Row {
             *speed = stop.push.speed(&two);
         }
         let mut more = [0.0; WAYS];
-        for i in 0..stops.len() {
+        let count = stops.len();
+        let rounds = if count > 1 { ROUNDS } else { 1 };
+        for i in (0..rounds).flat_map(|_| 0..count) {
             let mass = inverse(stops[i].with[i]);
             let was = stops[i].impulse;
             // How much it would push for each of its ends alone.
@@ -419,9 +439,9 @@ impl Row {
                 now = to(low, 1.0).max(now);
             }
             stops[i].impulse = now;
-            more[i] = now - was;
+            more[i] += now - was;
             for (speed, stop) in speed.iter_mut().zip(stops.iter()) {
-                *speed += stop.with[i] * more[i];
+                *speed += stop.with[i] * (now - was);
             }
         }
         for (stop, more) in stops.iter().zip(more) {
@@ -431,7 +451,16 @@ impl Row {
     }
 
     /// Friction against turning, by what the joint carries and by how hard the turning stops are pressed as yet.
-    fn rub(&mut self, two: &mut [Speed; 2], friction: f32) {
+    pub fn rub(&mut self, speeds: &mut [Speed], friction: f32) {
+        if self.brake_rate == 0.0 && self.drag_mass == 0.0 {
+            return;
+        }
+        let mut two = self.bodies.map(|b| speeds[b]);
+        self.rub_two(&mut two, friction);
+        self.put(speeds, two);
+    }
+
+    fn rub_two(&mut self, two: &mut [Speed; 2], friction: f32) {
         if self.brake_rate > 0.0 {
             let ease: f32 = self.turns.iter().map(Sym::trace).sum();
             let was = self.brake;
@@ -460,14 +489,17 @@ impl Row {
         b.angular += self.turns[1].times(impulse);
     }
 
-    /// Sets `more` to how much too slow the bodies go in each way that is shut or sprung, when what is off is to be mended at
-    /// `rate`.
-    pub fn wrong(&self, speeds: &[Speed], rate: f32, more: &mut [f32]) {
+    /// Sets `more` to how much too slow the bodies go in each way that is shut or sprung, when what is off is to be mended as
+    /// `grip` has it.
+    pub fn wrong(&self, speeds: &[Speed], grip: &Grip, more: &mut [f32]) {
         let two = self.bodies.map(|b| speeds[b]);
         for (lock, more) in self.locks().iter().zip(more) {
             let off = match lock.is_spring {
                 true => lock.pull * lock.began + lock.slack * lock.impulse,
-                false => rate * lock.off,
+                false => {
+                    let mend = (grip.rate * lock.off).clamp(-grip.push_speed, grip.push_speed);
+                    mend + lock.slack * lock.impulse
+                }
             };
             *more = -(lock.push.speed(&two) + off);
         }

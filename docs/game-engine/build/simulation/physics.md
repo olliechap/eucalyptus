@@ -2209,34 +2209,49 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
   several between the same two bodies count as one.
 - *Loops too.* The last joint of each loop is put aside. What each of its pushes does while the tree holds is worked out by a pass over the tree, and they are
   solved together by that. So for 48 pushes at the most in a call, 16 ball joints. Any more are solved one at a time and give a little.
-- *A push that others do already is none.* A frame of hinges in a plane, or a rail with a hinge beside it, holds itself more ways than it needs. A push with under 1e-5 of its own ease left is dropped.
-- *Limits* are one push each way, solved with how the joint's other limits answer as its locks hold them. With the bodies' own masses a limb held
-  at its end trembled on its limits. They have friction, 0.3 of what presses them, or a limb that leans on two rocks for ever.
+- *A push that is nearly done by others already* goes part of the way in each pass, and not all of it at once: it is taken to have a ten-thousandth of its own ease besides what is
+  left it. A frame of hinges in a plane holds itself more ways than it needs, and in a net stretched flat what is left of a push is rounding or next to
+  nothing, so that solved outright it grew without end. Dropping such pushes made the frame give. Any share from 1e-5 to 1e-3 does.
+- *Limits* are one push each way. A joint's stops are solved with each other, five times over, as its own locks hold its two bodies and nothing else does; then its locks take up what that did,
+  before the next joint's. That way no pass can add to the error. By what the whole tree holds, which is nearer to the truth, two limits that pull
+  one body to and fro push without end. Before the stops the tree is solved once, for they count on the locks. Limits have friction, 0.5 of what presses them, or a limb that leans on
+  two rocks for long: with 0.3 four heaps of ragdolls in 330 were awake after 9 s, and with 0.5 none.
   Angles are measured from the middle of the range, so a hinge's limits may be up to half a turn each way.
+- *Joints that cannot all be kept*, as an editor or a teleport makes them, are pulled together at 3 m/s at the most and give as they are off, up to 0.002 of the bodies' ease at 0.1 m or rad. Where that
+  is not enough and a body on a joint would pass both 500 m/s (5,000 rad/s) and what it had as the tick began, it keeps what it had and the joints of its island begin
+  anew without their impulses (`Ties::calm`).
 - *Drives* are springs worked out for the substep's end, so none is too stiff.
 - *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
 - *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
-  5 s, for 10. A weight on a metre loses 7% of its swing a second to it, and one on ten metres 0.7%.
-- *The breaking force and torque* are the mean of the whole tick. The backend's step takes its last substep's impulse, a quarter of a tick's, so there a joint
-  holds four times what it says. Games that have found their numbers by trial on the backend will have to raise them by that.
+  5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. In small swings a weight on a metre loses 7% of
+  its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, so a lamp on a short rod is still in some ten seconds.
+- *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's impulse, a quarter of a tick's, so there a joint
+  holds four times what it says (PHYS-63).
 - Joints go before contacts in each pass, and islands with joints have four passes for two. A joint wakes both its bodies when it is made, removed or moved, and what
   it pushed goes along to another region and into full snapshots.
 - *Tried and dropped*: giving contacts the mass of a limb with all that hangs on it. Heaps never slept.
 
-**Tests.** `src/solve/tests/joints.rs`: a chain of 20 with 100 times a link's mass hangs straight, swings and folds; a beam of ten welded boxes stands out from a wall with five times a box's mass at its end; free bodies on every kind of joint keep
-their momentum and gain no energy; hinges stop at their limits; rails and ropes end; drives of any stiffness turn to their target; a bar leaning on
-limits in 40 directions comes to rest; rings, a hinged frame, a swing and nets hold 100 times a link's mass. `tests/joints.rs`: every kind, on both steps; breaking at the force and torque given, to 5%; contacts between joined
-bodies on and off; waking and sleeping together; a lift; a chain; a heap of ragdolls; full snapshots bit for bit.
+**Tests.** `src/solve/tests/joints.rs`: a chain of 20 with 100 times a link's mass hangs straight, swings and folds; a beam of ten welded boxes stands out from a wall with five times a box's mass at its end; free bodies on every kind of joint,
+without limits, keep their momentum and gain no energy; hinges stop at their limits; rails and ropes end; drives of any stiffness turn to their target; a bar leaning on
+limits in 40 directions comes to rest; rings, a hinged frame, a swing and nets hold 100 times a link's mass. `tests/joints.rs`: every kind, on both steps; breaking at the force and torque given, to 5%, and not asleep; a weight on an arm of up to 10 m stops at its
+limits; the brake; contacts between joined bodies on and off; waking and sleeping together; a lift; a chain; a heap of ragdolls; full snapshots bit for bit. `tests/joints_random.rs`, in release, and fewer of each in debug:
 
-| | Apart at the most |
+| At random | Worst |
 |---|---|
-| Chain of 20, 4 m, with 100 links' mass: hanging, let go level, folded over itself | 0, 0.04 and 0.3 mm |
-| Welded ring of 12 with 100 links' mass | 0.0004 mm |
-| Hinged frame of five bars with 100 times a bar's mass | 0.0001 mm |
-| Net of 7 by 7, 36 loops, with 100 knots' mass in its middle | 12 mm in 5 m |
+| 3,000 pairs of boxes on a joint with limits, thrown at up to 40 m/s and rad/s | None gains energy |
+| 2,000 pairs with two or three joints that do not fit each other | 88 m/s |
+| 360 flat nets of 3 to 5 knots a side, with up to 100 knots' mass | 0.13 mm apart |
+| 200 worlds of up to 28 bodies and their joints, changed as they go, a third on regions | 465 m/s; all end, finite, and go on bit for bit from a snapshot |
 
-**The heap of 30 ragdolls**, 48 ways of dropping it: all are asleep after half of them in 4.6 s, nine in ten in 5.9 s. On the backend it is 7.9 s for half and 6 of 32
-never sleep. Six ragdolls: 3.6 and 4.4 s. The gate says 5 s, which is the median and not the most; see the review.
+| Held | Apart at the most |
+|---|---|
+| Chain of 20, 4 m, with 100 links' mass: hanging, let go level, folded over itself | 0, 0.03 and 0.3 mm |
+| Welded ring of 12 with 100 links' mass | 0.007 mm |
+| Hinged frame of five bars with 100 times a bar's mass | 0.001 mm |
+| Net of 7 by 7, 36 loops, with 100 knots' mass in its middle | 22 mm in 3 m |
+
+**The heap of 30 ragdolls**, 330 ways of dropping it: half are asleep in 4.8 s, nine in ten in 6.0, all in 8.8. On the backend it is 7.9 s for half and 6 of 32
+never sleep. The review restated the gate: half within 5 s, nine in ten within 7 and all within 12. The test tries 24 in release, with 5.5 s for half.
 
 **The older suites on the new step.** The table of PHYS-10b has what is left. All of `ragdoll`, `physics` and `determinism` pass, and all of `euc_vehicles` but its four rows.
 
@@ -2244,8 +2259,11 @@ never sleep. Six ragdolls: 3.6 and 4.4 s. The gate says 5 s, which is the median
 backend. The ragdolls are 6.2 of it, 0.12 ms each with their contacts, where the backend takes 2.5. A full snapshot takes 1.1 ms for 2.4. The solver allocates nothing for joints once its scratch is made
 (`tests/solve_alloc.rs`). PHYS-10d has to win the time back.
 
-**Known limits.** A net with over 16 loops gives by millimetres under a heavy load. Every loop costs a pass over all the joints for each of its pushes, each substep: PHYS-10d's to
-make cheaper. What rests on a limb does not know what the limb hangs on. A bridge of planks still creeps by 1 to 5 mm in 5 s under a car that stands on it.
+**Known limits.** A net with over 16 loops gives by millimetres under a heavy load, and may open for a moment by more. Every loop costs a pass over all the joints for each of its pushes, each substep, and those left over a pass over all
+bodies each: PHYS-10d's to make cheaper. What rests on a limb does not know what the limb hangs on. A car that stands on the bridge of planks creeps by up to 3 mm in 5 s at 15 places of 16, and 15 mm at one; on the backend 2 to 8 at each.
+A chain whose links have a hundred-thousandth of its load comes apart. A ball joint put a hundred radians out of its limits turns for ever.
+
+**Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made. SECOND
 
 **Spec.** Task slicing step 12; "Solver", joints.
 
@@ -5381,3 +5399,34 @@ to 2,816 m is accepted over measuring by axis; the rounding figure corrected and
 updated.
 
 **Done when.** `cargo test -p euc_physics -p euc_world_physics`; `cargo run -p xtask -- ci`.
+
+### PHYS-63 Joints break at the force they say on the backend's step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-10c | todo |
+
+**Scope.** Found by PHYS-10c's review. `break_joints` takes a joint's impulse from the backend and divides it by the tick, but the
+impulse is that of the last substep only. So a joint holds about four times the newtons and newton metres that it was given, and on the backend a
+`Distance` joint has no linear impulse to be read, and never breaks by force. Take the impulse times the substeps, and a
+rope's too. This changes when things break in games that exist, once, so it comes before PHYS-11 turns the
+in-house step on, with a line for games in the guide. The doc of `JointDesc::break_force` loses its warning.
+
+**Tests.** `tests/joints.rs`: `joints_break_at_their_strength` on both steps, with a rope and a torque among them, at 1, 2, 4 and 8 substeps.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-64 A joint between two bodies that stand still stops the backend's step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-10c | todo |
+
+**Scope.** Found by PHYS-10c's review, in one of 200 random worlds on regions. The backend's solver panics at an `unreachable!()`
+(rapier3d 0.36.1, `interaction_groups.rs`) when it is given a joint both of whose bodies it takes for fixed. That is the step
+games use today, so a game can stop its server with it. Find which change makes such a joint (a body held, frozen or put in another region
+while its other is static or kinematic) and keep it from the backend while it lasts.
+
+**Tests.** The smallest world that does it, and `random_worlds_go_on` of `tests/joints_random.rs` on the backend's step too, as far as not stopping goes.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.

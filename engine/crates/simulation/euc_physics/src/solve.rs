@@ -95,7 +95,7 @@ impl Default for Settings {
             joint_stiffness: 60.0,
             joint_damping: 2.0,
             stop_sag: 0.1,
-            stop_friction: 0.3,
+            stop_friction: 0.5,
             joint_brake: 0.015,
             joint_passes: 4,
             bounce_speed: 1.0,
@@ -222,6 +222,7 @@ pub(crate) fn solve(
         for row in rows.iter_mut() {
             row.push_out(speeds, soft, settings.push_speed, 1.0 / h);
         }
+        ties.calm(bodies, speeds);
         for ((body, motion), speed) in bodies.iter().zip(motions.iter_mut()).zip(speeds.iter_mut())
         {
             motion.go(speed, body, h);
@@ -236,6 +237,7 @@ pub(crate) fn solve(
                 row.hold(speeds, 1.0 / h);
             }
         }
+        ties.calm(bodies, speeds);
         for row in rows.iter_mut() {
             row.tally(settings.knock_speed, began, brought);
         }

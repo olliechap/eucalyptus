@@ -194,6 +194,117 @@ fn joints_break_at_their_strength() {
     }
 }
 
+/// A lamp that sleeps on a joint ten times as strong as it is heavy stays, however short a tick is.
+#[test]
+fn what_sleeps_does_not_break() {
+    let jobs = JobSystem::new(0);
+    for tick in [0.01, 1e-3, 1e-4, 1e-6] {
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: false,
+            in_house_detection: true,
+            in_house_step: true,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let lamp = cube(&mut w, at(0.0, -1.0, 0.0), vec3(0.1, 0.1, 0.1), 5.0);
+        let held = w
+            .create_joint(&JointDesc {
+                frame_a: moved(Vec3::Y),
+                break_force: Some(490.0),
+                break_torque: Some(50.0),
+                ..JointDesc::new(lamp, None, JointKind::Fixed)
+            })
+            .unwrap();
+        run(&mut w, &jobs, 300);
+        assert_eq!(w.is_sleeping(lamp), Some(true));
+        (0..5).for_each(|_| w.step(&jobs, tick));
+        assert!(w.contains_joint(held), "{tick}");
+    }
+}
+
+/// A post at the origin's height `up`, and a weight of 5 kg that `kind` holds to it at the end of a level arm.
+fn arm(w: &mut PhysicsWorld, up: f32, length: f32, kind: JointKind) -> BodyHandle {
+    let post = w.create_body(&BodyDesc::fixed(at(0.0, up, 0.0))).unwrap();
+    let weight = cube(w, at(length, up, 0.0), vec3(0.05, 0.05, 0.05), 5.0);
+    w.create_joint(&JointDesc {
+        frame_b: moved(vec3(-length, 0.0, 0.0)),
+        ..JointDesc::new(post, Some(weight), kind)
+    })
+    .unwrap();
+    weight
+}
+
+/// A small weight at the end of a long light arm stops at its limits.
+#[test]
+fn a_limit_holds_a_weight_on_a_long_arm() {
+    let jobs = JobSystem::new(0);
+    let limits = [-0.3, 0.3];
+    let axis = Vec3::Z;
+    for length in [0.2f32, 0.5, 1.0, 3.0, 10.0] {
+        for kind in [
+            JointKind::Revolute {
+                axis,
+                limits: Some(limits),
+            },
+            JointKind::SphericalLimited {
+                twist: limits,
+                swing_y: limits,
+                swing_z: limits,
+            },
+        ] {
+            let mut w = world(true);
+            let weight = arm(&mut w, 20.0, length, kind);
+            let mut low = 0.0f32;
+            for _ in 0..300 {
+                w.step(&jobs, DT);
+                low = low.max((20.0 - place(&w, weight).y) / length);
+            }
+            println!("{length} m: down to {:.3} rad", low.min(1.0).asin());
+            assert!(low < 0.33f32.sin(), "{length} m: {low}");
+        }
+    }
+}
+
+/// What a joint carries brakes how it turns, but not what goes round it: a weight whirled round a post goes on, and one let
+/// go level comes well up at the other side.
+#[test]
+fn a_brake_is_for_loads_that_hang() {
+    let jobs = JobSystem::new(0);
+    let hinge = JointKind::Revolute {
+        axis: Vec3::Z,
+        limits: None,
+    };
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        gravity: Vec3::ZERO,
+        in_house_detection: true,
+        in_house_step: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let weight = arm(&mut w, 0.0, 1.0, hinge.clone());
+    w.set_velocity(weight, vec3(0.0, 10.0, 0.0), vec3(0.0, 0.0, 10.0))
+        .unwrap();
+    run(&mut w, &jobs, 240);
+    let speed = w.body_velocity(weight).unwrap().0.length();
+    println!("whirled at 10 m/s, {speed} after 4 s");
+    // What the body loses by itself, as every body does.
+    let kept = 10.0 * (-4.0 * BodyDesc::dynamic(WorldPos::ORIGIN).angular_damping).exp();
+    assert!(speed > 0.97 * kept.min(10.0), "{speed} of {kept}");
+
+    let mut w = world(true);
+    let weight = arm(&mut w, 0.0, 1.0, hinge);
+    let mut high = f32::MIN;
+    for tick in 0..240 {
+        w.step(&jobs, DT);
+        if tick >= 120 {
+            high = high.max(place(&w, weight).y);
+        }
+    }
+    println!("let go level, up to {high} m");
+    assert!(high > -0.3, "{high}");
+}
+
 /// Two boxes put into each other stay so where their joint says that they do not touch, and part where it does not.
 #[test]
 fn joined_bodies_touch_when_told_to() {
@@ -330,12 +441,13 @@ fn a_chain_carries_a_heavy_load() {
     assert!(place(&w, last).x < -1.0, "it did not swing");
 }
 
-/// 30 ragdolls dropped on each other fall asleep.
+/// 30 ragdolls dropped on each other fall asleep: half of the ways of dropping them within 5.5 s, nine in ten within 7 and all
+/// within 12. A debug build tries one.
 #[test]
 fn a_heap_of_ragdolls_sleeps() {
     let jobs = JobSystem::new(0);
     let desc = humanoid();
-    let seeds = if cfg!(debug_assertions) { 1 } else { 12 };
+    let seeds = if cfg!(debug_assertions) { 1 } else { 24 };
     let mut times = Vec::new();
     for seed in 0..seeds {
         let mut w = world(true);
@@ -368,8 +480,11 @@ fn a_heap_of_ragdolls_sleeps() {
     }
     times.sort_by(f64::total_cmp);
     println!("asleep after {times:.1?} s");
-    assert!(times[times.len() / 2] < 7.0, "{times:?}");
     assert!(times[times.len() - 1] < 12.0, "{times:?}");
+    if seeds > 1 {
+        assert!(times[seeds / 2] < 5.5, "{times:?}");
+        assert!(times[seeds * 9 / 10] < 7.0, "{times:?}");
+    }
 }
 
 /// What the joints push is in a full snapshot, so what is restored goes on bit for bit.

@@ -100,7 +100,7 @@ struct Tie {
     /// `None` where there is no joint.
     joint: Option<(rp::ImpulseJointHandle, [Body; 2])>,
     hold: Hold,
-    /// All that it pushed and turned the second body in the last tick that its bodies were awake.
+    /// All that it pushed and turned the second body in this tick, 0 while its bodies sleep.
     total: [Vec3; 2],
     is_here: bool,
 }
@@ -1246,6 +1246,10 @@ fn solve_islands(
 ) {
     let mut pairs = s.solved.iter().peekable();
     let mut joined = s.joined.iter().peekable();
+    // What sleeps is not judged by what its last tick pushed, which may have been of another length.
+    own.joints
+        .iter_mut()
+        .for_each(|t| t.total = [Vec3::ZERO; 2]);
     for island in s.bodies.chunk_by(|a, b| a.0 == b.0) {
         let root = island[0].0;
         s.island.clear();

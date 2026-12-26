@@ -1,0 +1,501 @@
+//! PHYS-10c: joints made at random on the in-house step gain no energy, come to no harm where they cannot all be kept, and
+//! hold where they can. A debug build tries fewer.
+
+use euc_kernel::JobSystem;
+use euc_math::{DVec3, Quat, Rng, StreamId, Transform, Vec3, WorldPos};
+use euc_physics::*;
+
+const DT: f64 = 1.0 / 60.0;
+
+fn at(x: f32, y: f32, z: f32) -> WorldPos {
+    WorldPos(DVec3::new(x.into(), y.into(), z.into()))
+}
+
+fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn moved(translation: Vec3) -> Transform {
+    Transform {
+        translation,
+        ..Transform::IDENTITY
+    }
+}
+
+/// How many of `all` to try.
+fn some(all: usize, debug: usize) -> usize {
+    if cfg!(debug_assertions) {
+        debug
+    } else {
+        all
+    }
+}
+
+fn desc(gravity: f32) -> PhysicsWorldDesc {
+    PhysicsWorldDesc {
+        deterministic: true,
+        gravity: vec3(0.0, gravity, 0.0),
+        in_house_detection: true,
+        in_house_step: true,
+        ..PhysicsWorldDesc::default()
+    }
+}
+
+fn inertia(half: Vec3, mass: f32) -> Vec3 {
+    let [x, y, z] = [half.x * half.x, half.y * half.y, half.z * half.z];
+    vec3(y + z, z + x, x + y) * (mass / 3.0)
+}
+
+/// A box that nothing slows.
+fn cube(w: &mut PhysicsWorld, place: WorldPos, half: Vec3, mass: f32) -> BodyHandle {
+    let body = BodyDesc {
+        mass: MassProps::Explicit {
+            mass,
+            center_of_mass: Vec3::ZERO,
+            inertia: inertia(half, mass),
+        },
+        angular_damping: 0.0,
+        ..BodyDesc::dynamic(place)
+    };
+    let b = w.create_body(&body).unwrap();
+    w.attach_collider(b, &ColliderDesc::new(ShapeRef::cuboid(half)))
+        .unwrap();
+    b
+}
+
+/// Numbers at random.
+#[derive(Clone)]
+struct Dice(Rng);
+
+impl Dice {
+    fn new(of: u64, seed: usize) -> Dice {
+        Dice(Rng::stream(of, StreamId(seed as u64)))
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        ((self.0.f32() * count as f32) as usize).min(count - 1)
+    }
+
+    fn from(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.0.f32()
+    }
+
+    fn vec3(&mut self, most: f32) -> Vec3 {
+        vec3(
+            self.from(-most, most),
+            self.from(-most, most),
+            self.from(-most, most),
+        )
+    }
+
+    fn half(&mut self) -> Vec3 {
+        vec3(
+            self.from(0.03, 0.4),
+            self.from(0.03, 0.4),
+            self.from(0.03, 0.4),
+        )
+    }
+
+    /// From a tenth to ten kilograms.
+    fn mass(&mut self) -> f32 {
+        10f32.powf(self.from(-1.0, 1.0))
+    }
+
+    fn axis(&mut self) -> Vec3 {
+        [Vec3::X, Vec3::Y, Vec3::Z][self.below(3)]
+    }
+
+    fn turn(&mut self) -> Quat {
+        let axis = (self.vec3(1.0) + Vec3::Y * 1.1).normalize_or_zero();
+        Quat::from_axis_angle(axis, self.from(-3.1, 3.1))
+    }
+
+    /// Limits up to `most` either way, one in six with no room between.
+    fn limits(&mut self, most: f32) -> [f32; 2] {
+        let [a, b] = [self.from(-most, most), self.from(-most, most)];
+        match self.below(6) {
+            0 => [a, a],
+            _ => [a.min(b), a.max(b)],
+        }
+    }
+
+    fn kind(&mut self) -> JointKind {
+        let axis = self.axis();
+        match self.below(7) {
+            0 => JointKind::Fixed,
+            1 => JointKind::Spherical,
+            2 => JointKind::Revolute { axis, limits: None },
+            3 => JointKind::Revolute {
+                axis,
+                limits: Some(self.limits(3.0)),
+            },
+            4 => JointKind::Prismatic {
+                axis,
+                limits: (self.below(2) == 0).then(|| self.limits(1.0)),
+            },
+            5 => JointKind::Distance {
+                max: self.from(0.001, 2.0),
+            },
+            _ => JointKind::SphericalLimited {
+                twist: self.limits(1.5),
+                swing_y: self.limits(1.5),
+                swing_z: self.limits(1.5),
+            },
+        }
+    }
+}
+
+/// `x`, or more than anything.
+fn finite(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        f32::INFINITY
+    }
+}
+
+/// Two boxes on one joint with limits, thrown and turning, gain no energy, wherever the joint is.
+#[test]
+fn limbs_gain_nothing() {
+    let jobs = JobSystem::new(0);
+    let mut worst = (0.0f32, 0);
+    for seed in 0..some(3_000, 100) {
+        let mut dice = Dice::new(1, seed);
+        let mut w = PhysicsWorld::new(desc(0.0)).unwrap();
+        let [spin, wide] = [[3.0, 1.0], [10.0, 0.3], [20.0, 0.5], [40.0, 1.0]][seed / 2 % 4];
+        let two = [0.0, 1.0].map(|x| {
+            let (half, mass) = (dice.half(), dice.mass());
+            let b = cube(&mut w, at(x, 0.0, 0.0), half, mass);
+            w.set_velocity(b, dice.vec3(spin), dice.vec3(spin)).unwrap();
+            (b, mass, inertia(half, mass))
+        });
+        let mut limits = || [dice.from(-wide, 0.0), dice.from(0.0, wide)];
+        let kind = match seed % 2 {
+            0 => JointKind::Revolute {
+                axis: Vec3::X,
+                limits: Some(limits()),
+            },
+            _ => JointKind::SphericalLimited {
+                twist: limits(),
+                swing_y: limits(),
+                swing_z: limits(),
+            },
+        };
+        let middle = dice.vec3(0.5);
+        w.create_joint(&JointDesc {
+            frame_a: moved(vec3(0.5, 0.0, 0.0) + middle),
+            frame_b: moved(vec3(-0.5, 0.0, 0.0) + middle),
+            ..JointDesc::new(two[0].0, Some(two[1].0), kind)
+        })
+        .unwrap();
+        let energy = |w: &PhysicsWorld| {
+            let of = |(b, mass, i): &(BodyHandle, f32, Vec3)| {
+                let (v, turning) = w.body_velocity(*b).unwrap();
+                let t = w.body_pose(*b).unwrap().1.inverse().rotate(turning);
+                0.5 * (mass * v.dot(v) + i.x * t.x * t.x + i.y * t.y * t.y + i.z * t.z * t.z)
+            };
+            two.iter().map(of).sum::<f32>()
+        };
+        let start = energy(&w);
+        for _ in 0..240 {
+            w.step(&jobs, DT);
+            let now = finite(energy(&w) / start);
+            if now > worst.0 {
+                worst = (now, seed);
+            }
+        }
+    }
+    println!("limbs: at the most {worst:?} of the energy they had");
+    assert!(worst.0 < 1.01, "{worst:?}");
+}
+
+/// Joints that cannot all be kept, two or three between two bodies with their places at random, fling nothing away.
+#[test]
+fn joints_that_contradict_fling_nothing_away() {
+    let jobs = JobSystem::new(0);
+    let mut worst = (0.0f32, 0);
+    for seed in 0..some(2_000, 150) {
+        let mut dice = Dice::new(2, seed);
+        let mut w = PhysicsWorld::new(desc(0.0)).unwrap();
+        let two = [0.0, 2.0].map(|x| {
+            let b = cube(&mut w, at(x, 0.0, 0.0), dice.half(), dice.mass());
+            w.set_velocity(b, dice.vec3(3.0), dice.vec3(3.0)).unwrap();
+            b
+        });
+        for _ in 0..2 + seed % 2 {
+            w.create_joint(&JointDesc {
+                frame_a: moved(dice.vec3(0.5)),
+                frame_b: moved(dice.vec3(0.5)),
+                ..JointDesc::new(two[0], Some(two[1]), dice.kind())
+            })
+            .unwrap();
+        }
+        for _ in 0..120 {
+            w.step(&jobs, DT);
+            for b in two {
+                let speed = finite(w.body_velocity(b).unwrap().0.length());
+                if speed > worst.0 {
+                    worst = (speed, seed);
+                }
+            }
+        }
+    }
+    println!("contradicting: {worst:?} m/s at the most");
+    assert!(worst.0 < 505.0, "{worst:?}");
+}
+
+/// Flat nets held at their corners, of every size and mesh, stay together: no push in a loop is worked out from what is
+/// left by rounding.
+#[test]
+fn nets_of_any_mesh_hold() {
+    let jobs = JobSystem::new(0);
+    let mut worst = (0.0f32, 0, 0.0, 0.0);
+    for case in 0..some(360, 12) {
+        let mut dice = Dice::new(3, case);
+        let n = 3 + case % 3;
+        let load = [0.0f32, 1.0, 10.0, 100.0][case / 3 % 4];
+        let gap = dice.from(0.3, 0.8);
+        let mut w = PhysicsWorld::new(desc(-9.81)).unwrap();
+        let small = vec3(0.05, 0.05, 0.05);
+        let place = |k: usize| at((k / n) as f32 * gap, 9.0, (k % n) as f32 * gap);
+        let knots: Vec<_> = (0..n * n)
+            .map(|k| cube(&mut w, place(k), small, 1.0))
+            .collect();
+        let mut joints = Vec::new();
+        for (i, k) in (0..n * n).map(|c| (c / n, c % n)) {
+            let this = knots[i * n + k];
+            for (i2, k2, way) in [(i + 1, k, Vec3::X), (i, k + 1, Vec3::Z)] {
+                if i2 < n && k2 < n {
+                    let half = way * (gap * 0.5);
+                    joints.push(JointDesc {
+                        frame_a: moved(half),
+                        frame_b: moved(half * -1.0),
+                        ..JointDesc::new(this, Some(knots[i2 * n + k2]), JointKind::Spherical)
+                    });
+                }
+            }
+            if [0, n - 1].contains(&i) && [0, n - 1].contains(&k) {
+                let corner = place(i * n + k).relative_to(WorldPos::ORIGIN);
+                w.create_joint(&JointDesc {
+                    frame_b: moved(corner),
+                    ..JointDesc::new(this, None, JointKind::Spherical)
+                })
+                .unwrap();
+            }
+        }
+        if load > 0.0 {
+            let middle = n / 2 * (n + 1);
+            let below = place(middle).offset(Vec3::Y * -0.5);
+            let weight = cube(&mut w, below, vec3(0.1, 0.1, 0.1), load);
+            joints.push(JointDesc {
+                frame_b: moved(Vec3::Y * 0.5),
+                ..JointDesc::new(knots[middle], Some(weight), JointKind::Spherical)
+            });
+        }
+        for j in &joints {
+            w.create_joint(j).unwrap();
+        }
+        for _ in 0..300 {
+            w.step(&jobs, DT);
+            for j in &joints {
+                let end = |b: BodyHandle, frame: &Transform| {
+                    let (p, turn) = w.body_pose(b).unwrap();
+                    p.offset(turn.rotate(frame.translation))
+                };
+                let other = end(j.body_b.unwrap(), &j.frame_b);
+                let apart = finite(end(j.body_a, &j.frame_a).relative_to(other).length());
+                if apart > worst.0 {
+                    worst = (apart, n, gap, load);
+                }
+            }
+        }
+    }
+    println!("nets: worst {worst:?}");
+    assert!(worst.0 < 0.002, "{worst:?}");
+}
+
+/// A world that a game changes as it goes: bodies and joints made, taken away, thrown, moved, held and put to sleep.
+#[derive(Clone)]
+struct Game {
+    dice: Dice,
+    tick: usize,
+    floor: BodyHandle,
+    lift: BodyHandle,
+    bodies: Vec<BodyHandle>,
+    joints: Vec<JointHandle>,
+}
+
+impl Game {
+    fn new(w: &mut PhysicsWorld, seed: usize) -> Game {
+        let floor = w.create_body(&BodyDesc::fixed(at(0.0, -0.5, 0.0))).unwrap();
+        let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
+        w.attach_collider(floor, &ColliderDesc::new(slab)).unwrap();
+        let lift = w
+            .create_body(&BodyDesc::kinematic(at(0.0, 2.0, 0.0)))
+            .unwrap();
+        let slab = ShapeRef::cuboid(vec3(0.5, 0.1, 0.5));
+        w.attach_collider(lift, &ColliderDesc::new(slab)).unwrap();
+        let mut game = Game {
+            dice: Dice::new(4, seed),
+            tick: 0,
+            floor,
+            lift,
+            bodies: Vec::new(),
+            joints: Vec::new(),
+        };
+        let count = 3 + game.dice.below(25);
+        (0..count).for_each(|_| game.add(w));
+        for _ in 0..game.dice.below(2 * count + 4) {
+            game.join(w);
+        }
+        game
+    }
+
+    fn somewhere(&mut self) -> WorldPos {
+        let dice = &mut self.dice;
+        at(
+            dice.from(-3.0, 3.0),
+            dice.from(0.5, 5.0),
+            dice.from(-3.0, 3.0),
+        )
+    }
+
+    fn add(&mut self, w: &mut PhysicsWorld) {
+        let place = self.somewhere();
+        let b = cube(w, place, self.dice.half(), self.dice.mass());
+        w.teleport_body(b, place, self.dice.turn()).unwrap();
+        self.bodies.push(b);
+    }
+
+    fn any(&mut self) -> BodyHandle {
+        self.bodies[self.dice.below(self.bodies.len())]
+    }
+
+    /// Two in three where the bodies are, and the others where they are not.
+    fn join(&mut self, w: &mut PhysicsWorld) {
+        let a = self.any();
+        let b = match self.dice.below(10) {
+            0 => None,
+            1 => Some(self.floor),
+            2 => Some(self.lift),
+            _ => Some(self.any()),
+        };
+        let dice = &mut self.dice;
+        let mut frames = [moved(dice.vec3(0.5)), moved(dice.vec3(0.5))];
+        if dice.below(3) > 0 {
+            let world = (WorldPos::ORIGIN, Quat::IDENTITY);
+            let ends = [Some(a), b].map(|b| b.map_or(world, |b| w.body_pose(b).unwrap()));
+            let middle = ends[0].0.offset(dice.vec3(0.7));
+            frames = ends.map(|(p, turn)| Transform {
+                translation: turn.inverse().rotate(middle.relative_to(p)),
+                rotation: turn.inverse(),
+                ..Transform::IDENTITY
+            });
+        }
+        let mut strength = || (dice.below(6) == 0).then(|| dice.from(10.0, 1e4));
+        let (break_force, break_torque) = (strength(), strength());
+        let desc = JointDesc {
+            frame_a: frames[0],
+            frame_b: frames[1],
+            contacts_enabled: dice.below(2) == 0,
+            break_force,
+            break_torque,
+            ..JointDesc::new(a, b, dice.kind())
+        };
+        // One between a body and itself is refused.
+        self.joints.extend(w.create_joint(&desc));
+    }
+
+    fn step(&mut self, w: &mut PhysicsWorld, jobs: &JobSystem) {
+        self.tick += 1;
+        let along = at((self.tick as f32 * 0.03).sin(), 2.0, 0.0);
+        w.set_kinematic_target(self.lift, along, Quat::IDENTITY)
+            .unwrap();
+        if self.dice.below(8) == 0 {
+            self.change(w);
+        }
+        w.step(jobs, DT);
+    }
+
+    fn change(&mut self, w: &mut PhysicsWorld) {
+        let b = self.any();
+        match self.dice.below(10) {
+            0 => self.add(w),
+            1 if self.bodies.len() > 3 => {
+                self.bodies.retain(|of| *of != b);
+                w.destroy_body(b).unwrap();
+            }
+            2 => w
+                .set_velocity(b, self.dice.vec3(5.0), self.dice.vec3(5.0))
+                .unwrap(),
+            3 => {
+                let place = self.somewhere();
+                w.teleport_body(b, place, self.dice.turn()).unwrap();
+            }
+            4 => {
+                let push = self.dice.vec3(5.0 * w.mass(b).unwrap());
+                let on = w.body_pose(b).unwrap().0.offset(self.dice.vec3(0.2));
+                w.apply_impulse(b, push, on).unwrap();
+            }
+            5 => w.hold_body(b),
+            6 => {
+                w.put_to_sleep(b).unwrap();
+            }
+            7 | 8 => self.join(w),
+            _ if !self.joints.is_empty() => {
+                let j = self.dice.below(self.joints.len());
+                // It may have broken, or gone with a body.
+                let _ = w.destroy_joint(self.joints.swap_remove(j));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Worlds of joints at random, a third of them on regions, stay finite and slow enough for their ticks to end, and go on bit for bit from a full snapshot, in the same
+/// world and in a new one, whatever the number of workers.
+#[test]
+fn random_worlds_go_on() {
+    let (alone, three) = (JobSystem::new(0), JobSystem::new(3));
+    let mut worst = (0.0f32, 0);
+    for seed in 0..some(200, 12) {
+        let regions = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+        let desc = PhysicsWorldDesc {
+            regions: (seed % 3 == 0).then_some(regions),
+            ..desc(if seed % 5 == 0 { 0.0 } else { -9.81 })
+        };
+        let mut w = PhysicsWorld::new(desc.clone()).unwrap();
+        let mut game = Game::new(&mut w, seed);
+        let mut run = |w: &mut PhysicsWorld, game: &mut Game, jobs: &JobSystem| -> Vec<u64> {
+            let mut hashes = Vec::new();
+            for _ in 0..150 {
+                game.step(w, jobs);
+                for b in &game.bodies {
+                    let (speed, turning) = w.body_velocity(*b).unwrap();
+                    assert!(turning.length().is_finite(), "{seed}");
+                    let place = w.body_pose(*b).unwrap().0;
+                    assert!(
+                        place.relative_to(WorldPos::ORIGIN).length().is_finite(),
+                        "{seed}"
+                    );
+                    let speed = finite(speed.length());
+                    if speed > worst.0 {
+                        worst = (speed, seed);
+                    }
+                }
+                hashes.push(w.state_hash());
+            }
+            hashes
+        };
+        run(&mut w, &mut game, &alone);
+        let snapshot = w.snapshot();
+        let then = run(&mut w, &mut game.clone(), &alone);
+        w.restore(&snapshot).unwrap();
+        assert!(run(&mut w, &mut game.clone(), &three) == then, "{seed}");
+        let mut new = PhysicsWorld::new(desc).unwrap();
+        new.restore(&snapshot).unwrap();
+        assert!(run(&mut new, &mut game.clone(), &alone) == then, "{seed}");
+    }
+    println!("random worlds: {worst:?} m/s at the most");
+    assert!(worst.0 < 2_000.0, "{worst:?}");
+}
