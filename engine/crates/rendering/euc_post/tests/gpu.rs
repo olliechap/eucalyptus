@@ -287,7 +287,8 @@ impl Rig {
 
     /// The history length TAA kept at a pixel of a `SIZE` view (POST-23: in the aux history).
     fn history_len(&self, x: u32, y: u32) -> f32 {
-        euc_post::taa_history_decode(px(&self.read_aux(), x, y)[1]).0
+        let steps = euc_post::taa_history_step(euc_post::TaaSettings::default().max_history);
+        euc_post::taa_history_decode(px(&self.read_aux(), x, y)[1]).0 / steps
     }
 
     fn show(&self, f: impl Fn(u32, u32) -> [f32; 3]) {
@@ -1325,6 +1326,9 @@ enum Scene {
     /// A wire half an output pixel wide and a box about six wide, both moving one output pixel a
     /// frame over the wall, with the camera still: what a lock left behind would trail.
     MovingWire,
+    /// Bright posts several output pixels wide on the dark wall, upright and very slightly
+    /// turned, like a table's legs: long straight edges that should be smooth (POST-39).
+    Posts,
 }
 
 const WIRE: Vec3 = Vec3::new(0.035, 8.0, 0.035);
@@ -1339,6 +1343,15 @@ impl Scene {
                 rig.add_box(Vec3::new(-2.0, 0.0, -8.0), WIRE, 0.9),
                 rig.add_box(Vec3::new(-2.6, -2.0, -8.0), MOVING_BOX, 0.7),
             ];
+        }
+        if self == Scene::Posts {
+            for i in 0..5 {
+                let i = i as f32;
+                let turn = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.004 * i);
+                let size = Vec3::new(0.3, 12.0, 0.3);
+                rig.add_rotated_box(Vec3::new(-2.4 + 1.213 * i, 0.0, -8.0), size, 0.9, turn);
+            }
+            return Vec::new();
         }
         // One output pixel is about 0.068 wide at depth 8.
         let painted = self == Scene::PaintedLines;
@@ -1372,7 +1385,7 @@ impl Scene {
     fn pose(self, rig: &mut Rig, movers: &[InstanceId], size: u32, frame: u32) -> View {
         let x = match self {
             Scene::Pan => f64::from(frame) * 0.017,
-            Scene::ThinWires | Scene::PaintedLines | Scene::MovingWire => 0.0,
+            Scene::ThinWires | Scene::PaintedLines | Scene::MovingWire | Scene::Posts => 0.0,
         };
         if let [wire, cube] = *movers {
             let step = -2.0 + f64::from(frame) * 0.068;
@@ -1914,7 +1927,8 @@ fn jitter_phases_follow_the_render_scale() {
 }
 
 // The bounds are the lavapipe measurements (in the comments) plus about 30%; a person confirms
-// them at review. The spec's ceilings are 0.08 mean FLIP at 67% and 0.10 (proposed) at 50%.
+// them at review. The delegated Decision Maker (an agent) tightened those POST-39 improved. The
+// spec's ceilings are 0.08 mean FLIP at 67% and 0.10 (proposed) at 50%.
 
 #[test]
 fn taau_quality_at_67_percent() {
@@ -1922,7 +1936,7 @@ fn taau_quality_at_67_percent() {
     let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.67, 36) else {
         return;
     };
-    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0172 (POST-23; 0.0142 before)
+    assert!(wires.flip <= 0.020, "{wires:?}"); // 0.0168 (POST-39)
     assert!(
         wires.flip <= 0.8 * wires_bilinear.flip,
         "{wires:?} {wires_bilinear:?}"
@@ -1932,7 +1946,7 @@ fn taau_quality_at_67_percent() {
     let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.67, 36) else {
         return;
     };
-    assert!(pan.flip <= 0.035, "{pan:?}"); // 0.0293 (POST-23; 0.0269 before)
+    assert!(pan.flip <= 0.034, "{pan:?}"); // 0.0261 (POST-39; 0.0293 before)
     assert!(
         pan.flip <= 0.8 * pan_bilinear.flip,
         "{pan:?} {pan_bilinear:?}"
@@ -1949,7 +1963,7 @@ fn taau_quality_at_50_percent() {
     let Some((wires, wires_bilinear)) = upscale_scores(Scene::ThinWires, 0.5, 64) else {
         return;
     };
-    assert!(wires.flip <= 0.036, "{wires:?}"); // 0.0307 (POST-23; 0.0270 before)
+    assert!(wires.flip <= 0.030, "{wires:?}"); // 0.0230 (POST-39; 0.0307 before)
     assert!(
         wires.flip <= 0.8 * wires_bilinear.flip,
         "{wires:?} {wires_bilinear:?}"
@@ -1960,7 +1974,7 @@ fn taau_quality_at_50_percent() {
     let Some((pan, pan_bilinear)) = upscale_scores(Scene::Pan, 0.5, 64) else {
         return;
     };
-    assert!(pan.flip <= 0.047, "{pan:?}"); // 0.0399 (POST-23; 0.0350 before)
+    assert!(pan.flip <= 0.037, "{pan:?}"); // 0.0287 (POST-39; 0.0399 before)
     assert!(
         pan.flip <= 0.8 * pan_bilinear.flip,
         "{pan:?} {pan_bilinear:?}"
@@ -1969,6 +1983,47 @@ fn taau_quality_at_50_percent() {
         pan.temporal <= 0.8 * pan_bilinear.temporal,
         "{pan:?} {pan_bilinear:?}"
     ); // 0.69x (0.54x before POST-23)
+}
+
+/// How dotted the upright edges of [`Scene::Posts`] are: over the pixels on an edge, the mean of
+/// how far each stands out from the pixels above and below it, counted only where its two
+/// neighbours along the edge stand out the other way. A smooth edge, or the one step of a
+/// slightly turned one, scores 0; a row of light and dark dots scores their contrast.
+fn edge_dots(image: &Image8) -> f32 {
+    let at = |x: u32, y: u32| luma8(image, (y * OUT + x) as usize);
+    let out = |x: u32, y: u32| at(x, y) - 0.5 * (at(x, y - 1) + at(x, y + 1));
+    let (mut sum, mut count) = (0.0f32, 0u32);
+    for y in 2..OUT - 2 {
+        for x in 1..OUT - 1 {
+            if (at(x - 1, y) - at(x + 1, y)).abs() < 0.1 {
+                continue;
+            }
+            count += 1;
+            let (above, here, below) = (out(x, y - 1), out(x, y), out(x, y + 1));
+            if above * here < 0.0 && below * here < 0.0 {
+                sum += above.abs().min(here.abs()).min(below.abs());
+            }
+        }
+    }
+    sum / count.max(1) as f32
+}
+
+/// POST-39: under render scale the edges of a bright post are smooth, not rows of dots. The bounds
+/// are the lavapipe measurements (0.0055, 0.000_51 and 0.000_064) plus about 30%, set by the
+/// delegated Decision Maker; before POST-39 the first two measured 0.0093 and 0.000_95.
+#[test]
+fn taau_draws_straight_edges_without_dots() {
+    let Some(ev) = scene_exposure(Scene::Posts) else {
+        return;
+    };
+    for (scale, most) in [(0.5, 0.0072), (0.67, 0.000_66), (1.0, 0.000_1)] {
+        let mut stack = manual(ev);
+        stack.taa.enabled = true;
+        stack.upscale.scale = scale;
+        let images = run(Scene::Posts, stack, OUT, 40, true).expect("a device");
+        let dots = edge_dots(images.last().expect("a frame"));
+        assert!(dots <= most, "{scale}: {dots}");
+    }
 }
 
 #[test]
@@ -2061,9 +2116,9 @@ fn taau_quality_at_33_percent() {
         unreachable!("three scenes")
     };
     assert!(wires.taau.flip <= TAAU_33_WIRES_FLIP, "{wires:?}");
-    assert!(wires.taau.flip <= 0.8 * wires.bilinear.flip, "{wires:?}"); // 0.50x
+    assert!(wires.taau.flip <= 0.8 * wires.bilinear.flip, "{wires:?}"); // 0.28x
     assert!(pan.taau.flip <= TAAU_33_PAN_FLIP, "{pan:?}");
-    assert!(pan.taau.flip <= 0.8 * pan.bilinear.flip, "{pan:?}"); // 0.54x
+    assert!(pan.taau.flip <= 0.8 * pan.bilinear.flip, "{pan:?}"); // 0.46x
                                                                   // The spec's ghosting bound; measured 0.74%.
     assert!(moving.taau.ghost <= 0.01, "{moving:?}");
     // Not better than bilinear here (0.0087 against 0.0085): a moving feature thinner than a
@@ -2088,7 +2143,7 @@ fn upscalers_compared_on_the_quality_scenes() {
     for (scene, scale, c) in &rows {
         let (fsr, bilinear) = (c.fsr, c.bilinear);
         match scene {
-            Scene::ThinWires | Scene::PaintedLines | Scene::Pan => {
+            Scene::ThinWires | Scene::PaintedLines | Scene::Pan | Scene::Posts => {
                 let bound = match (scene, *scale == 0.67) {
                     (Scene::ThinWires, true) => FSR_67_WIRES_FLIP,
                     (Scene::ThinWires, false) => FSR_50_WIRES_FLIP,
@@ -2115,10 +2170,10 @@ fn upscalers_compared_on_the_quality_scenes() {
     assert!(rows.iter().any(|(_, _, c)| c.fsr_asked_33.is_some()));
 }
 
-// TAAU at 33%: thin wires 0.0434 and pan 0.0422 (POST-34). The spec sets no ceiling at 33%; both
+// TAAU at 33%: thin wires 0.0248 and pan 0.0358 (POST-39; 0.0434 and 0.0422 before). The spec sets no ceiling at 33%; both
 // stay under its 0.10 one at 50%.
-const TAAU_33_WIRES_FLIP: f32 = 0.056;
-const TAAU_33_PAN_FLIP: f32 = 0.055;
+const TAAU_33_WIRES_FLIP: f32 = 0.032;
+const TAAU_33_PAN_FLIP: f32 = 0.047;
 // FSR 1, TAA at the render size: thin wires 0.0178 at 67% and 0.0336 at 50%, pan 0.0298 and
 // 0.0404 (POST-34). TAAU measured 0.0159, 0.0246, 0.0289 and 0.0332 in the same runs.
 const FSR_67_WIRES_FLIP: f32 = 0.023;

@@ -2809,3 +2809,67 @@ TAA runs, and `post_gpu_memory_at_4k` keeps its bound.
 
 Still open:
 - Person check: the character demo with TAAU, walking under a low sun; and the pass's cost on a real GPU.
+
+### POST-39 No dots along edges under render scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | POST-14 | review |
+
+**Goal.** Entry 28. With TAAU at 0.5 and 0.67, thin bright dots showed along table edges, railings and shadow edges in a
+still picture. FSR 1 and TAAU at 1.0 were clean.
+
+**How it was seen.** A scene of tables and a white railing under a sun, 960 by 540 at 0.5, frame 40: every second pixel
+of an edge was brighter.
+
+**Cause.** At half scale one frame in four lands near an output pixel. Each frame counted as a whole one in the history
+however far its samples landed, and the sample filter was narrow, so two pixels side by side on an edge kept the mean of
+very different samples.
+
+**Built (review).** The history counts the sum of a frame's sample weights, so it is the weighted mean of every sample.
+The filter is a little wider (`SAMPLE_FALLOFF`, 1.5 from 2.29). The packed history length counts parts of a frame
+(`taa_history_step`). Native resolution draws what it drew, bit for bit on the quality scenes.
+
+**Measured** (Mesa's software Vulkan). Dots along an edge: 0.0093 to 0.0055 at 0.5, and 0.000 95 to 0.000 51 at 0.67.
+Mean FLIP against a 16 times supersample, from the values recorded before:
+
+| Scene | 0.67 | 0.5 | 0.33 |
+|---|---|---|---|
+| Thin wires | 0.0172 to 0.0168 | 0.0307 to 0.0230 | 0.0434 to 0.0248 |
+| Camera pan | 0.0293 to 0.0261 | 0.0399 to 0.0287 | 0.0422 to 0.0358 |
+
+**Tests.** `taau_draws_straight_edges_without_dots`, which the old shader fails at both scales, and the quality tests with
+tighter bounds.
+
+**Ruling (the Decision Maker, an agent, on software Vulkan, 2026-12-26, not Ollie).** The look and the bounds:
+`reviews/engine-feedback-6-ruling.md`. Moving pictures were judged by the numbers alone.
+
+**Before `done`.** A person confirms the look and the bounds on a real GPU (VER-23).
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-40 A cap on the size of the final picture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | POST-03 | review |
+
+**Goal.** Entry 27. A small GPU behind a very sharp screen, such as a 2880 by 1920 tablet, spends its time on the passes
+that run at the screen's full size, which `r.post.scale` does not reach.
+
+**Built (review).**
+- `r.post.max_output_height` (0, no limit, by default): the most pixels the picture's short side has. A 2880 by 1920
+  screen at 1440 draws 2160 by 1440. It is a player's setting too, in a game with a 3D world.
+- A native window draws the frame, interface included, into an image of that size and enlarges it to the window with
+  one last pass (`euc_rhi::Enlarger`, blending between pixels). A page makes its canvas that size and the browser
+  enlarges it.
+- `Client::size`, `Client::scale_factor`, `Client::ui_scale` and the cursor all follow the smaller picture, so a game
+  lays out as before.
+- An offscreen client ignores it, as its size is asked for.
+
+**Tests.** `an_output_size_is_held_to_its_short_side`, and `an_enlarger_fills_a_larger_target` in the conformance suite.
+By hand under a virtual display: a 960 by 540 window at 270 draws 480 by 270 and fills the window.
+
+**Before `done`.** The frame time on a tablet with and without it.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).

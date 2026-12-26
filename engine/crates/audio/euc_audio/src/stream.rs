@@ -1,9 +1,11 @@
 //! The game side of a streamed voice (AUD-01): its decoder and the producing end of its ring.
-//! Refills run on kernel jobs, or on the game thread when the engine has no job system; the
-//! device thread only reads the ring.
+//! Refills run on kernel jobs, or on the game thread when the engine has no job system, and
+//! while a device plays on a thread of their own too ([`Refiller`]); the device thread only reads
+//! the ring.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError, Weak};
+use std::time::Duration;
 
 use crate::codec::{open_decoder_held, OpusGate, StreamDecoder};
 use crate::ring::{channel, ring_slots, Producer};
@@ -103,21 +105,35 @@ impl StreamFeed {
         ))
     }
 
+    /// Frames ready to play.
+    #[cfg(test)]
+    pub fn lead_frames(&self) -> usize {
+        let fill = self.fill.lock().unwrap_or_else(PoisonError::into_inner);
+        fill.frames.len() / fill.channels
+    }
+
     /// Claims the next refill when the ring has fallen a fifth below its target and none is
-    /// queued. The caller then runs [`StreamFeed::refill`], on a job or inline.
+    /// queued. The caller then runs [`StreamFeed::refill`], on a job or inline. Two threads may
+    /// ask at once: one gets it.
     pub fn claim_refill(&self) -> bool {
         if self.ended.load(Ordering::Acquire) || self.busy.load(Ordering::Acquire) {
             return false;
         }
         let lead = {
-            let fill = self.fill.lock().unwrap_or_else(PoisonError::into_inner);
+            let fill = match self.fill.try_lock() {
+                Ok(fill) => fill,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                // Someone else is filling it.
+                Err(TryLockError::WouldBlock) => return false,
+            };
             fill.frames.len() / fill.channels
         };
         if lead >= self.target_frames - self.target_frames / 5 {
             return false;
         }
-        self.busy.store(true, Ordering::Release);
-        true
+        self.busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
     }
 
     /// Decodes until the ring is full, the media ends or the decoder has nothing more yet; a
@@ -160,6 +176,74 @@ impl StreamFeed {
             restarted = false;
             fill.frames
                 .push_slice(&fill.scratch[..decoded * fill.channels]);
+        }
+    }
+}
+
+/// Keeps every open stream filled from a thread of its own while a device plays, so music and
+/// long sounds go on however slow the game's frames are (AUD-31). Dropping it ends the thread.
+pub(crate) struct Refiller {
+    shared: Arc<RefillerShared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct RefillerShared {
+    feeds: Mutex<Vec<Weak<StreamFeed>>>,
+    stop: AtomicBool,
+}
+
+impl Refiller {
+    /// Looks at the streams five times in the `buffer_ms` each keeps ready. `None` when the
+    /// thread does not start, as in a browser: refills then wait for the game's frames.
+    pub fn start(buffer_ms: u32) -> Option<Self> {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        let every = Duration::from_millis(u64::from(buffer_ms / 5).clamp(5, 100));
+        let shared = Arc::<RefillerShared>::default();
+        let theirs = Arc::clone(&shared);
+        let run = move || {
+            let mut open = Vec::new();
+            while !theirs.stop.load(Ordering::Acquire) {
+                {
+                    let mut feeds = theirs.feeds.lock().unwrap_or_else(PoisonError::into_inner);
+                    feeds.retain(|feed| feed.upgrade().map(|feed| open.push(feed)).is_some());
+                }
+                for feed in open.drain(..) {
+                    if feed.claim_refill() {
+                        feed.refill();
+                    }
+                }
+                std::thread::park_timeout(every);
+            }
+            euc_memory::flush_thread_counters();
+        };
+        let name = std::thread::Builder::new().name("euc-audio-streams".into());
+        let thread = euc_platform::spawn_guarded(name, run).ok()?;
+        Some(Self {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn add(&self, feed: &Arc<StreamFeed>) {
+        let mut feeds = self.shared.feeds.lock();
+        let feeds = feeds.as_mut().unwrap_or_else(|e| e.get_mut());
+        feeds.push(Arc::downgrade(feed));
+        // Its first samples are wanted now.
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+}
+
+impl Drop for Refiller {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
         }
     }
 }

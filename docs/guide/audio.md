@@ -4,7 +4,9 @@ The client opens the audio engine for you: `client.audio` is `Some(Audio)` with
 `audio.engine: euc_audio::AudioEngine`, or `None` when sound could not start. With `--silent`, in
 tests and on a machine with no device it plays headless. The client applies the player's volume
 settings, mutes on focus loss as they say, and in a browser starts the output on the player's
-first key, click or touch. Do not open a device or an `AudioContext` yourself.
+first key, click or touch. It opens whatever speakers the device has, moves to the next device when
+one is unplugged, and keeps music playing through slow frames (not in a browser). A game that owns an
+`AudioEngine` itself calls `update` every frame, or nothing is heard. Do not open a device or an `AudioContext` yourself.
 
 | Need | Use |
 |---|---|
@@ -21,7 +23,7 @@ first key, click or touch. Do not open a device or an `AudioContext` yourself.
 | Long sounds in a 2D game without Opus | Set `snd.cook_opus: false`; long sounds cook to IMA ADPCM ([games.md](../games.md#2d-games)) |
 | Samples you already have in memory | `engine.load_media(name, samples, channels, rate)` |
 | Sound made as the game plays: a synth, voices, a stream | `engine.load_live_sound(name, channels, rate, room_ms)` gives a `LiveSound`; `push` samples from any one thread, keep `queued()` above a few frames, `close()` at the end. It is silent when it runs dry |
-| A file format the engine does not read | Write a `SoundSource` (give samples, seek) and `engine.load_sound_source(name, format, open)`; it decodes off the audio thread. The cook itself reads WAV only (AUD-28) |
+| A file format the engine does not read | Write a `SoundSource` (give samples, seek) and `engine.load_sound_source(name, format, open)`; it decodes off the audio thread, on a job or on a thread the engine keeps for this. The cook itself reads WAV only (AUD-28) |
 
 ```rust
 let chime = client.audio.as_mut().and_then(|audio| {

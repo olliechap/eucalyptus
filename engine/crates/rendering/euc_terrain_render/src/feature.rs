@@ -967,7 +967,7 @@ impl TerrainFeature {
             for (k, desc) in texture_descs(&area, cap).iter().enumerate() {
                 let producer = TerrainProducer::new(k, self.vt.generation, self.vt.shared.clone());
                 if let Err(e) = handle.add_runtime(TERRAIN_VT_NAMES[k], desc, Box::new(producer)) {
-                    eprintln!("terrain: the virtual textures are off: {e}");
+                    euc_rhi::report!("terrain: the virtual textures are off: {e}");
                     for name in TERRAIN_VT_NAMES {
                         handle.remove(name);
                     }

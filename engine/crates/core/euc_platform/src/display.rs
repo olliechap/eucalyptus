@@ -32,6 +32,19 @@ pub fn capped_pixel_ratio(ratio: f64, cap: f64) -> f64 {
     }
 }
 
+/// The size to draw a picture of `size` pixels at when its short side may have at most `most`
+/// pixels (`r.post.max_output_height`, POST-40): the same shape, never larger, each side at least
+/// one pixel. The short side is the height of a wide screen and the width of an upright one, so
+/// 1080 means 1920 by 1080 either way up. A limit of 0 is none.
+pub fn capped_output_size(size: [u32; 2], most: u32) -> [u32; 2] {
+    let short = size[0].min(size[1]);
+    if most == 0 || short <= most {
+        return size;
+    }
+    let scale = f64::from(most) / f64::from(short);
+    size.map(|side| ((f64::from(side) * scale).round() as u32).max(1))
+}
+
 /// How the game window covers the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WindowMode {

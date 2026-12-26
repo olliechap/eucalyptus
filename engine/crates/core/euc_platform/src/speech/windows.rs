@@ -61,7 +61,7 @@ impl SapiVoice {
     /// Logs the first failure, and only that one.
     fn warn(&mut self, err: &windows::core::Error) {
         if !std::mem::replace(&mut self.warned, true) {
-            eprintln!("speech: SAPI: {err}; menus are not narrated");
+            crate::report!("speech: SAPI: {err}; menus are not narrated");
         }
     }
 

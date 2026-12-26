@@ -63,6 +63,7 @@ mod raw_mouse;
 mod raw_mouse_evdev;
 #[cfg(windows)]
 mod raw_mouse_windows;
+mod report;
 pub mod running_test;
 // Menu narration's voice: the hook and the system voices (UI-31).
 pub mod speech;
@@ -105,8 +106,9 @@ pub use crash::{set_crash_test_gate, CrashTestGate};
 #[cfg(feature = "window")]
 pub use display::monitors;
 pub use display::{
-    capped_pixel_ratio, parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode,
-    WindowMode, MAX_PIXEL_RATIO_KEY, MONITOR_KEY, REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
+    capped_output_size, capped_pixel_ratio, parse_resolution, pick_mode, DisplaySettings,
+    MonitorInfo, VideoMode, WindowMode, MAX_PIXEL_RATIO_KEY, MONITOR_KEY, REFRESH_KEY,
+    RESOLUTION_KEY, WINDOW_MODE_KEY,
 };
 pub use entropy::{entropy_seed, try_entropy_seed, EntropyError};
 pub use input::{
@@ -133,6 +135,9 @@ pub use reads::{
     native_available, ReadBackendChoice, ReadBackendKind, ReadCompletion, ReadError, ReadOp,
     ReadQueue,
 };
+#[doc(hidden)]
+pub use report::report_line;
+pub use report::{open_report_file, report_unseen, set_report_hook, ReportHook};
 pub use services::{
     LocalStore, PlatformServices, PostedScore, ScoreEntry, ScoreOrder, ScorePage, ServiceError,
     ServiceEvent, ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES, MAX_SCORE_ENTRIES,
@@ -898,6 +903,22 @@ mod tests {
             canvas_drawing_size([412.0, 765.0], capped_pixel_ratio(2.625, 1.75), 8192),
             [721, 1339]
         );
+    }
+
+    /// POST-40: the short side is held, and the shape kept.
+    #[test]
+    fn an_output_size_is_held_to_its_short_side() {
+        // A 2880 by 1920 tablet held to 1440 and to 1080 lines, and stood upright.
+        assert_eq!(capped_output_size([2880, 1920], 1440), [2160, 1440]);
+        assert_eq!(capped_output_size([2880, 1920], 1080), [1620, 1080]);
+        assert_eq!(capped_output_size([1920, 2880], 1080), [1080, 1620]);
+        // No limit, or one the picture is already within.
+        for most in [0, 1080, 4320] {
+            assert_eq!(capped_output_size([1920, 1080], most), [1920, 1080]);
+        }
+        // A thin window keeps a pixel of its short side.
+        assert_eq!(capped_output_size([4000, 2], 1), [2000, 1]);
+        assert_eq!(capped_output_size([0, 0], 1080), [0, 0]);
     }
 
     #[test]

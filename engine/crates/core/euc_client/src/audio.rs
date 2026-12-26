@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 
 use euc_asset_pipeline::{Content, SoundMedia};
+use std::sync::Arc;
+
 use euc_audio::{AudioConfig, AudioEngine, MediaCodec, MusicSet, SoundBank};
+use euc_kernel::JobSystem;
 use euc_platform::{KeyCode, RawInputKind};
 
 /// The audio engine and the device it plays on. The client applies the player's mix and
@@ -12,8 +15,11 @@ use euc_platform::{KeyCode, RawInputKind};
 /// ([`AudioEngine::output_waiting`]), which the client reports through [`Audio::gesture`].
 pub struct Audio {
     pub engine: AudioEngine,
-    /// The output device's name. `None` plays headless: silent, or no device would open.
+    /// The output device's name. `None` plays headless: silent, no device would open, or the
+    /// one that played went away and there is no other yet.
     pub device: Option<String>,
+    /// Who reports are from: the program's name.
+    program: String,
     /// A gesture came since the last frame's end.
     gesture: bool,
     /// What this run records of its mix ([`crate::ClientDesc::hear`]), until it is saved.
@@ -34,15 +40,7 @@ impl Audio {
             return Self::headless(config);
         }
         match AudioEngine::open_device(config.clone()) {
-            Ok(engine) => {
-                let device = engine.output_device().ok().map(|o| o.device.clone());
-                Ok(Self {
-                    engine,
-                    device,
-                    gesture: false,
-                    hear: None,
-                })
-            }
+            Ok(engine) => Ok(Self::on(engine, program)),
             Err(e) => {
                 report!("{program}: no sound output ({e}); playing silently");
                 Self::headless(config)
@@ -52,12 +50,28 @@ impl Audio {
 
     /// An engine with no device, mixed only when asked ([`Audio::idle`]).
     pub fn headless(config: AudioConfig) -> Result<Self, String> {
-        Ok(Self {
-            engine: AudioEngine::new(config).map_err(|e| e.to_string())?,
-            device: None,
+        let engine = AudioEngine::new(config).map_err(|e| e.to_string())?;
+        Ok(Self::on(engine, ""))
+    }
+
+    /// An engine the caller made: on an output of its own ([`AudioEngine::open_host`]), say.
+    /// Reports name `program`.
+    pub fn on(engine: AudioEngine, program: &str) -> Self {
+        Self {
+            device: engine.output_device().ok().map(|o| o.device.clone()),
+            engine,
+            program: program.to_string(),
             gesture: false,
             hear: None,
-        })
+        }
+    }
+
+    /// Decodes streamed sounds on `jobs` when a device plays. Headless, the mix must not depend
+    /// on when a job ran, so they decode in the frame.
+    pub(crate) fn decode_on(&mut self, jobs: &Arc<JobSystem>) {
+        if self.device.is_some() {
+            self.engine.set_job_system(Some(Arc::clone(jobs)));
+        }
     }
 
     /// Notes a gesture; the output starts at the end of the frame ([`Audio::idle`]), once the
@@ -132,22 +146,38 @@ impl Audio {
         Ok(())
     }
 
-    /// Ends a frame's sound: starts an output that waited for a gesture once one came, and
-    /// mixes `dt` seconds when there is no device or it still waits, so voices still advance
-    /// and end.
+    /// Ends a frame's sound: starts an output that waited for a gesture once one came, sends
+    /// the device what the game played this frame, and mixes `dt` seconds here when nothing
+    /// else does ([`AudioEngine::mixes_here`]), so voices still advance and end.
     pub fn idle(&mut self, dt: f32) {
         if std::mem::take(&mut self.gesture)
             && let Err(e) = self.engine.user_gesture()
         {
             report!("sound did not start ({e}); the next key press or click tries again");
         }
-        if self.device.is_none() || self.engine.output_waiting() {
+        if self.engine.mixes_here() {
             let frames = (dt * self.engine.config().sample_rate as f32) as usize;
             let mixed = self.engine.mix(frames);
             if let Some(hear) = &mut self.hear {
                 hear.samples.extend_from_slice(&mixed);
             }
+        } else {
+            self.engine.update();
         }
+        self.note_device();
+    }
+
+    /// Reports an output that went away, and the one that took its place.
+    fn note_device(&mut self) {
+        let now = self.engine.output_device().ok().map(|o| o.device.as_str());
+        if now == self.device.as_deref() {
+            return;
+        }
+        match now {
+            Some(name) => report!("{}: sound now plays on {name}", self.program),
+            None => report!("{}: the sound output went away", self.program),
+        }
+        self.device = now.map(str::to_string);
     }
 
     /// Saves the recording once it is as long as was asked for.
@@ -232,9 +262,62 @@ pub(crate) fn is_gesture(kind: &RawInputKind) -> bool {
 #[cfg(test)]
 mod tests {
     use euc_asset_pipeline::ContentSource;
-    use euc_audio::SoundEventId;
+    use euc_audio::{AudioError, OutputInfo, SoundEventId};
 
     use super::*;
+
+    /// A stereo output with nothing behind it but the test, which pulls its samples.
+    #[derive(Clone, Default)]
+    struct StandIn(Arc<std::sync::Mutex<Option<euc_audio::OutputFeed>>>);
+
+    impl euc_audio::OutputHost for StandIn {
+        fn find(&mut self, _: &AudioConfig) -> Result<OutputInfo, AudioError> {
+            Ok(OutputInfo {
+                device: "stand-in".into(),
+                sample_rate: 48_000,
+                channels: 2,
+                buffer_frames: None,
+            })
+        }
+
+        fn start(
+            &mut self,
+            feed: euc_audio::OutputFeed,
+        ) -> Result<Box<dyn euc_audio::OutputStream>, AudioError> {
+            *self.0.lock().unwrap() = Some(feed);
+            Ok(Box::new(self.clone()))
+        }
+    }
+
+    impl euc_audio::OutputStream for StandIn {
+        fn set_paused(&self, _: bool) -> Result<(), AudioError> {
+            Ok(())
+        }
+    }
+
+    /// AUD-29: what a frame plays reaches a real device, with nothing but the client's own
+    /// end of frame.
+    #[test]
+    fn a_sound_played_in_a_frame_is_heard_on_a_device() {
+        let output = StandIn::default();
+        let engine = AudioEngine::open_host(AudioConfig::default(), output.clone()).unwrap();
+        let mut audio = Audio::on(engine, "test");
+        assert_eq!(audio.device.as_deref(), Some("stand-in"));
+        audio.decode_on(&Arc::new(JobSystem::new(1)));
+        audio.idle(1.0 / 60.0);
+        let master = audio.engine.master();
+        audio.engine.play(&[0.5; 480], master, 1.0).unwrap();
+        audio.idle(1.0 / 60.0);
+        let mut heard = [0.0; 8];
+        output
+            .0
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .process(&mut heard);
+        assert_eq!(heard, [0.5; 8]);
+    }
 
     /// A mono 16-bit WAV of `samples` frames of a 440 Hz tone at 48 kHz.
     fn tone(samples: u32) -> Vec<u8> {

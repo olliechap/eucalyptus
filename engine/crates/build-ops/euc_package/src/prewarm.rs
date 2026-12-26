@@ -73,7 +73,7 @@ pub fn warm_pipelines_with(
     let record = match known_dir(game, KnownDir::Cache) {
         Ok(dir) => dir.join(PSO_WARMUP_RECORD),
         Err(e) => {
-            eprintln!("{game}: PSO warm-up skipped, no cache folder: {e}");
+            euc_platform::report!("{game}: PSO warm-up skipped, no cache folder: {e}");
             return None;
         }
     };
@@ -81,7 +81,7 @@ pub fn warm_pipelines_with(
     match launch_install(&root, device, &record, progress) {
         Ok(Some(launch)) => {
             if launch.report.outcome == WarmupOutcome::Finished {
-                eprintln!(
+                euc_platform::report!(
                     "{game}: PSO warm-up compiled {} of {} pipelines in {} ms ({} failed)",
                     launch.report.prewarmed,
                     launch.report.total,
@@ -93,7 +93,7 @@ pub fn warm_pipelines_with(
         }
         Ok(None) => None,
         Err(e) => {
-            eprintln!("{game}: PSO warm-up: {e}");
+            euc_platform::report!("{game}: PSO warm-up: {e}");
             None
         }
     }

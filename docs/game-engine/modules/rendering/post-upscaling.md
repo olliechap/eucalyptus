@@ -91,6 +91,10 @@
 
 **Built (no trail of dots behind a moving shadow, POST-38, review).** The thin-feature lock was set by any pixel that stood out from its neighbours, so the ragged edge of a moving shadow set it too. A lock ends when the surface's motion changes, and the ground under a shadow does not move, so each dot stayed for up to eight frames and the shadow left a trail of them. A lock is now set only where the surface itself stands out: from both neighbours on an axis in depth (a wire), or in base colour or emitted light (a painted or glowing line). TAA reads `gbuffer.albedo` and `gbuffer.emissive` for that, only where it keeps a lock; a view without them locks as before. Beside a walking shoe's shadow, what stands out by more than 6 sRGB codes falls from 462 and 369 to 158 and 157 at full scale, and from 692 and 674 to 309 and 334 at 0.67. With no lock at all it is 158 and 160 at full scale, so what is left is not the lock's. The test leaves out the feet, whose own thin parts can still set a lock, and its ground is plain: ground whose base colour varies by over 10% from pixel to pixel can still lock under a moving shadow. The sky locks as before, as no shadow falls on its stars. Thin wires, and lines painted on a wall, score what they did to four digits. Tests: `euc_client`'s `a_moving_shadow_leaves_no_trail_of_dots`, `taa_keeps_thin_painted_lines`.
 
+**Built (no dots along edges, POST-39, review).** Under render scale the TAAU history is the weighted mean of every sample, and the sample filter is a little wider (falloff 1.5). Native resolution is unchanged.
+
+**Built (a cap on the final picture, POST-40, review).** `r.post.max_output_height` holds the picture's short side. A native window enlarges it with one pass, a page leaves that to the browser, and the client's size, UI scale and cursor follow.
+
 ## Purpose and scope
 
 `euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:

@@ -77,6 +77,21 @@
             spec: "Data formats and schemas",
         ),
         (
+            // The spec has no such row. 0 keeps what every game did before it.
+            key: "r.post.max_output_height",
+            name: "Highest output resolution",
+            help: "The most lines a 3D game draws its final picture and interface with, such as 1080 or 1440; the picture is then enlarged to the window. On an upright screen it is the width that is held. For a small GPU behind a very sharp screen, where every pass at the screen's full size costs too much. 0 uses the whole screen.",
+            section: "Upscaling",
+            kind: Int(min: 0, max: 4320),
+            default: 0,
+            scope: Game,
+            player: Machine,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             key: "r.post.sharpen",
             name: "Sharpening",
             help: "Strength of contrast-adaptive sharpening after upscaling. Post does not sharpen again when the upscaler already sharpens.",

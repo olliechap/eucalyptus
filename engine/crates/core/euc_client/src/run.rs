@@ -8,6 +8,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
 use crate::client::{Client, ClientDesc};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::opening::{Opening, Polled, POLL_EVERY};
 
 /// A game in a client window. The client owns the window, the GPU, the renderer and its
 /// features, the player's settings, input and sound; the game owns its world, its scene, its
@@ -86,12 +88,19 @@ where
         start: Some((desc, make)),
         running: None,
         error: None,
+        opening: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        focused: None,
     };
     event_loop
         .run_app(&mut runner)
         .map_err(|e| format!("event loop: {e}"))?;
     let result = match runner.error {
-        Some(e) => Err(e),
+        Some(e) => {
+            // The caller prints it; a player's log has it too (PLAT-49).
+            euc_platform::report_unseen(&format!("stopped: {e}"));
+            Err(e)
+        }
         None => Ok(()),
     };
     match &mut runner.running {
@@ -133,6 +142,8 @@ where
                 running: None,
                 error: None,
                 opening: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                focused: None,
                 shown: false,
                 wake,
             });
@@ -218,6 +229,22 @@ pub fn frame<G: Game>(client: &mut Client, game: &mut G) -> Result<bool, String>
     Ok(going? && !client.play_stopped())
 }
 
+/// The window gained or lost focus.
+fn focus_changed<G: Game>(client: &mut Client, game: &mut G, focused: bool) {
+    client.input.raw.set_window_focused(focused);
+    #[cfg(not(target_arch = "wasm32"))]
+    if focused {
+        client.focus_gained();
+    }
+    if !focused {
+        client.stop_narration();
+    }
+    if let Some(audio) = &mut client.audio {
+        audio.engine.set_focused(focused);
+    }
+    game.focus(client, focused);
+}
+
 struct Runner<G, F> {
     start: Option<(ClientDesc, F)>,
     running: Option<(Client, G)>,
@@ -226,6 +253,13 @@ struct Runner<G, F> {
     /// on its way (RHI-33).
     #[cfg(target_arch = "wasm32")]
     opening: Option<(F, Opened)>,
+    /// The game's maker and its client, while that is opening (KERN-59).
+    #[cfg(not(target_arch = "wasm32"))]
+    opening: Option<(F, Opening)>,
+    /// Whether the window has focus, when that changed while the client was opening: the game
+    /// and its sound are told once they are there.
+    #[cfg(not(target_arch = "wasm32"))]
+    focused: Option<bool>,
     /// On a page, whether the loading line has gone: at the first frame drawn once the
     /// renderer's pipelines have settled (REND-47), not when the game is made.
     #[cfg(target_arch = "wasm32")]
@@ -247,6 +281,12 @@ where
             Ok(running) => {
                 // On a page the loading line stays until the first frame is drawn (REND-47).
                 self.running = Some(running);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(focused) = self.focused.take()
+                    && let Some((client, game)) = &mut self.running
+                {
+                    focus_changed(client, game, focused);
+                }
                 #[cfg(target_arch = "wasm32")]
                 if let Some((client, _)) = &mut self.running {
                     let wake = self.wake.clone();
@@ -261,6 +301,25 @@ where
                 self.error = Some(e);
                 event_loop.exit();
             }
+        }
+    }
+
+    /// Takes the client that is opening a step on, and makes the game once it is open.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_opening(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((make, opening)) = self.opening.take() else {
+            return;
+        };
+        match opening.poll() {
+            Ok(Polled::Waiting(rest)) => {
+                self.opening = Some((make, *rest));
+                event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL_EVERY));
+            }
+            Ok(Polled::Open(client)) => {
+                event_loop.set_control_flow(ControlFlow::Poll);
+                self.make_game(event_loop, Ok(*client), make);
+            }
+            Err(e) => self.make_game(event_loop, Err(e), make),
         }
     }
 
@@ -310,13 +369,31 @@ where
             }
             Err(e) => self.make_game(event_loop, Err(e), make),
         }
+        // Natively the client opens from `about_to_wait`, so the window answers meanwhile.
         #[cfg(not(target_arch = "wasm32"))]
-        self.make_game(event_loop, Client::open(event_loop, desc), make);
+        match Client::start_opening(event_loop, desc) {
+            Ok(opening) => self.opening = Some((make, opening)),
+            Err(e) => self.make_game(event_loop, Err(e), make),
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         #[cfg(target_arch = "wasm32")]
         self.take_opened(event_loop);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, opening)) = &mut self.opening {
+            opening.screen_reader_event(&event);
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.opening = None;
+                    event_loop.exit();
+                }
+                WindowEvent::Resized(_) => opening.resize(),
+                WindowEvent::Focused(focused) => self.focused = Some(focused),
+                _ => {}
+            }
+            return;
+        }
         let Some((client, game)) = self.running.as_mut() else {
             return;
         };
@@ -355,20 +432,7 @@ where
             WindowEvent::CursorLeft { .. } => client.cursor_left(),
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
-            WindowEvent::Focused(focused) => {
-                client.input.raw.set_window_focused(focused);
-                #[cfg(not(target_arch = "wasm32"))]
-                if focused {
-                    client.focus_gained();
-                }
-                if !focused {
-                    client.stop_narration();
-                }
-                if let Some(audio) = &mut client.audio {
-                    audio.engine.set_focused(focused);
-                }
-                game.focus(client, focused);
-            }
+            WindowEvent::Focused(focused) => focus_changed(client, game, focused),
             // While a page waits for the device that replaces a lost one, the game is not
             // stepped and nothing is drawn; the recovery task's redraw request finishes it
             // (RHI-34).
@@ -433,6 +497,8 @@ where
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.take_opened(event_loop);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_opening(event_loop);
         if let Some((client, _)) = &self.running {
             // A page recovering from a lost device waits for its task's redraw request.
             if client.recovering() {

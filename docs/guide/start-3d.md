@@ -109,6 +109,15 @@ What goes wrong when a line is missing:
 | A character slides about in its rest pose | `install_character_poses`, or the pawn has no `Pose` and `AnimGraphInstance` |
 | The mouse does nothing in a window | `client.capture_cursor(true)`, in `Game::start` and when focus comes back |
 
+## Starting up, and when something goes wrong
+
+| Need | Use |
+|---|---|
+| A window that answers while the graphics card's programs are built | Nothing: `run` does it, with a plain bar after a third of a second. `ClientDesc::loading_bar` turns the bar off, and `ClientDesc::loading` is told the stage and how far it is |
+| A game that loads much at the start | Keep `make` short and load over the first frames behind a screen of your own: `make` runs on the window's thread |
+| What the engine reported on a player's computer | `<program>.log` in the logs folder (`ClientDesc::log_file`, on by default; `diag.log_dir` moves it), with the file of the last run that reported something beside it. `ClientDesc::log_hook` hands you each line |
+| A very sharp screen that is too much for the graphics card | `r.post.max_output_height`, such as 1440: the finished picture is drawn no larger and then enlarged. Lay out with `client.size()` and `client.ui_scale()` |
+
 ## Test it without a window
 
 Keep the simulation in a type of its own with no client in it, as the example's `Yard` is. Its tests

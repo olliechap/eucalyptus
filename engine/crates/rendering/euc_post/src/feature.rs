@@ -81,21 +81,29 @@ pub const TAA_MAX_HISTORY: f32 = 127.0;
 /// for the sky, held to 1e-4 m and 65504 m; POST-22). Green is the history length `n` with the
 /// thin-feature lock, packed as [`taa_history_alpha`]: `n + lock / 2`, so 16 times it is the
 /// integer `16 n + 8 lock`, `n` a whole number from 1 to [`TAA_MAX_HISTORY`] and the lock a
-/// multiple of 1/8. Decode it with [`taa_history_decode`]. Before POST-23 the depth was
+/// multiple of 1/8. `n` counts parts of a frame, [`taa_history_step`] of them to a frame
+/// (POST-39). Decode it with [`taa_history_decode`]. Before POST-23 the depth was
 /// `post.taa_depth` (R16Float) and the packed value rode in the colour history's alpha.
 pub const TAA_AUX: &str = "post.taa_aux";
 /// Per-view history of the motion TAA's thin-feature locks were set with (Rg16Float), at native
 /// resolution and under render scale. The lock itself is in [`TAA_AUX`] (POST-23).
 pub const TAA_LOCK: &str = "post.taa_lock";
 
-/// The packed history length and lock ([`TAA_AUX`]'s green) for a history length `n` (a whole
-/// number, 1 to [`TAA_MAX_HISTORY`]) and a thin-feature lock (0 to 1 in steps of 1/8):
+/// How many steps of the packed history length one frame is, when the longest history is `most`
+/// frames (`TaaSettings::max_history`): 7 for the default 16, and 1 above 63. Under render scale a
+/// frame counts for only part of a frame, so the length is kept as finely as 127 steps allow.
+pub fn taa_history_step(most: f32) -> f32 {
+    (TAA_MAX_HISTORY / most.max(1.0)).floor().max(1.0)
+}
+
+/// The packed history length and lock ([`TAA_AUX`]'s green) for a history length `n` in steps
+/// (a whole number, 1 to [`TAA_MAX_HISTORY`]) and a thin-feature lock (0 to 1 in steps of 1/8):
 /// `n + lock / 2`, as the TAA shader packs it.
 pub fn taa_history_alpha(n: f32, lock: f32) -> f32 {
     n + 0.5 * lock
 }
 
-/// The history length and the thin-feature lock of a packed value ([`TAA_AUX`]'s green), as
+/// The history length in steps ([`taa_history_step`]) and the thin-feature lock of a packed value ([`TAA_AUX`]'s green), as
 /// the TAA shader and the history-length debug view decode it.
 pub fn taa_history_decode(alpha: f32) -> (f32, f32) {
     let code = (alpha.max(0.0) * 16.0).round();

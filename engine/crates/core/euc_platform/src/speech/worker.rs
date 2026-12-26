@@ -101,7 +101,7 @@ impl Worker {
                 thread: Some(thread),
             })),
             Err(err) => {
-                eprintln!("speech: no thread for the voice, menus are not narrated: {err}");
+                crate::report!("speech: no thread for the voice, menus are not narrated: {err}");
                 None
             }
         }

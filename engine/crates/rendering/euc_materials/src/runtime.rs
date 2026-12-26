@@ -1649,7 +1649,7 @@ impl MaterialRuntime {
                 match self.pso.get(&self.device, &self.store, &record, blocking) {
                     Ok(p) => pipes.push(p),
                     Err(err) => {
-                        eprintln!("materials: {material}'s vt_residency variant: {err}");
+                        euc_rhi::report!("materials: {material}'s vt_residency variant: {err}");
                         return;
                     }
                 }
@@ -3929,7 +3929,7 @@ impl MaterialRuntime {
                     diagnostic.message = message;
                 }
                 let error = MaterialError::from_diagnostics(vec![diagnostic]);
-                eprintln!("materials: {} stage {index} refused: {error}", kind.name());
+                euc_rhi::report!("materials: {} stage {index} refused: {error}", kind.name());
                 self.refused.extend(handles.iter().copied());
                 self.refuse_pinned(&handles);
                 return false;

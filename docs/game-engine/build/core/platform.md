@@ -2692,3 +2692,51 @@ pages do not confirm.
 three return `Unsupported` until then.
 
 **Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-48 Ctrl-C and SIGTERM end a game that has SDL gamepads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-11 | review |
+
+**Goal.** Entry 29. On Linux, a game built with the `gamepads` feature kept running after SIGTERM, and so after Ctrl-C.
+
+**How it was seen** (2026-12-25, `f1cc84a3a` with PR 1186, Mesa's software Vulkan under Xvfb). `timeout 25 third_person`
+sent SIGTERM at 25 s. The game was still drawing 290 s later and ended only on SIGKILL.
+
+**Cause.** `SDL_Init` on the pad thread put handlers on both signals, which turn them into SDL's own quit event. The
+engine never acts on that event.
+
+**Built (review).** `SDL_HINT_NO_SIGNAL_HANDLERS` is set before `SDL_Init`, so both signals end the process as they do
+without gamepads. The other choice was to pass SDL's quit event on as the window's close request. The hint was chosen
+because it makes the two builds behave alike; a game that must save first can handle the signals itself.
+
+**Tests.** `stop_signals_end_a_process_with_pads`: a child process with the pad thread running ends on SIGTERM and on
+SIGINT.
+
+**Later.** Check macOS too once PLAT-13 runs SDL there.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-49 What the engine reports is kept in a file
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | PLAT-01 | review |
+
+**Goal.** Entry 26. A Windows release build has no console, so everything the engine said on stderr was lost.
+
+**Built (review).**
+- `euc_platform::report!` writes one line to stderr, to the run's file and to the game's hook. The client, the renderer,
+  materials, terrain, packages and file reads use it where they used `eprintln!`.
+- A window keeps the lines in `<program>.log` in the player's logs folder, or in `diag.log_dir`, which is now read. The
+  file of the last run that reported something stays beside it as `<program>.previous.log`. A panic and the error a game ends with are written too. A run
+  that reports nothing writes no file, and a file stops at 4 MB. `ClientDesc::log_file` turns it off.
+- `ClientDesc::log_hook` hands each line to the game.
+- A page and a screenshot run write no file.
+
+**Tests.** `report.rs`'s unit tests: the file, the kept previous run, the hook, a full file.
+
+**Before `done`.** A Windows release build started from Explorer, with a report in its file.
+
+**Spec.** [platform.md](../../modules/core/platform.md).

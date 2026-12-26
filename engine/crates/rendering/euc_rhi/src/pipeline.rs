@@ -18,11 +18,12 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 use web_time::Instant;
 
 use crate::binding::{BindGroupLayout, BindGroupLayoutDesc, BindingType};
+use crate::pipeline_batch;
 use crate::pipeline_core::{next_list, CompileWorker, PipelineCore, Unbound};
 use crate::pso_disk::{self, Fingerprint, PsoCacheDrop, PsoDiskReport};
 use crate::types::{CompareFunction, Format, ShaderStages};
@@ -631,7 +632,7 @@ pub(crate) fn storage_count_line(
     )
 }
 
-struct Job {
+pub(crate) struct Job {
     handle: PipelineHandle,
     desc: PipelineDesc,
     sources: Vec<(ContentHash, Arc<[u8]>)>,
@@ -659,6 +660,13 @@ pub(crate) struct CacheInner {
     /// The device's timeline, for its loss and fences (RHI-31), and its waiting rules
     /// (RHI-34).
     timeline: std::sync::OnceLock<Arc<crate::queue::Timeline>>,
+    /// When the cache was made, and since then, in milliseconds, when the first and the newest
+    /// pipeline the file does not have settled; 0 for none (RHI-53).
+    made: Instant,
+    oldest_unsaved: AtomicU64,
+    newest_unsaved: AtomicU64,
+    /// Held while the file is written.
+    saving: Mutex<()>,
     /// On a page, pipelines whose error scopes have not settled yet: `Pending` until a poll
     /// finds them settled (RHI-34).
     settling: Mutex<Vec<Settling>>,
@@ -686,6 +694,26 @@ struct Disk {
     marker: Option<PathBuf>,
 }
 
+/// How long after the last new pipeline the file is saved: a loading screen's pipelines come one
+/// after another, and are saved together.
+const SAVE_QUIET_MS: u64 = 1_000;
+/// The longest a new pipeline waits to be saved while others keep coming.
+const SAVE_MOST_MS: u64 = 10_000;
+
+/// What the compile thread does.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    expect(
+        clippy::large_enum_variant,
+        reason = "every one is boxed for the thread's queue, and all but a few are compiles"
+    )
+)]
+enum Work {
+    Compile(Job),
+    /// Write the cache file (RHI-53).
+    Save,
+}
+
 /// Creates and keeps render and compute pipelines, keyed by [`PipelineKey`].
 ///
 /// Background compiles run on one `euc_rhi.pso` thread. The cache's handles own it (MAT-15):
@@ -696,7 +724,7 @@ struct Disk {
 #[derive(Clone)]
 pub struct PipelineCache {
     /// Its thread keeps only a `Weak<CacheInner>` (MAT-15).
-    worker: Arc<CompileWorker<Job>>,
+    worker: Arc<CompileWorker<Work>>,
     inner: Arc<CacheInner>,
 }
 
@@ -799,6 +827,10 @@ impl PipelineCache {
                 disk_misses: AtomicU64::new(0),
                 marked: AtomicBool::new(false),
                 first_frame: AtomicU64::new(u64::MAX),
+                made: Instant::now(),
+                oldest_unsaved: AtomicU64::new(0),
+                newest_unsaved: AtomicU64::new(0),
+                saving: Mutex::new(()),
                 timeline: std::sync::OnceLock::new(),
                 settling: Mutex::new(Vec::new()),
             }),
@@ -819,10 +851,10 @@ impl PipelineCache {
     ) -> PipelineHandle {
         let (handle, job) = self.lookup_or_insert(desc, bytecode);
         if let Some(job) = job
-            && let Err(job) = self.send(Box::new(job))
+            && let Err(work) = self.send(Work::Compile(job))
         {
             // No worker thread: compile here rather than leave the pipeline pending.
-            self.inner.compile(*job, false);
+            self.inner.run(*work);
         }
         handle
     }
@@ -831,13 +863,17 @@ impl PipelineCache {
     /// thread is compiling. The result is `Ready` or `Failed`, except on a page, where it may
     /// be `Pending` until a later [`crate::Device::poll`] reads its error scopes (RHI-34). A
     /// `Pending` pipeline binds as a skipped draw, so a caller that must draw on a page treats
-    /// only `Failed` as an error; the 2D path's callers do.
+    /// only `Failed` as an error; the 2D path's callers do. Inside [`Self::batch`] it returns
+    /// `Pending` too, while the batch's threads compile.
     pub fn get_or_create_blocking(
         &self,
         desc: &PipelineDesc,
         bytecode: &dyn BytecodeSource,
     ) -> PipelineHandle {
-        let (handle, job) = self.lookup_or_insert(desc, bytecode);
+        let (handle, mut job) = self.lookup_or_insert(desc, bytecode);
+        if pipeline_batch::gather(&self.inner, handle, &mut job) {
+            return handle;
+        }
         match job {
             Some(job) => self.inner.compile(job, true),
             // On a page a hit returns as it stands: `Pending` there is this call's page result.
@@ -996,7 +1032,8 @@ impl PipelineCache {
 
     /// Writes the `.mpso` file now: every key it knew plus every pipeline ready this run, and
     /// the driver blob where there is one. Returns the bytes written. The cache also saves
-    /// itself when the device is dropped, if anything new compiled.
+    /// itself about a second after new pipelines stop coming, once a frame has drawn (RHI-53),
+    /// and when the device is dropped, if anything new compiled since.
     pub fn save_to_disk(&self) -> Result<usize, String> {
         self.inner.save()
     }
@@ -1008,7 +1045,23 @@ impl PipelineCache {
         handle: PipelineHandle,
         uses: &mut PipelineUses,
     ) -> Result<(CompiledPipeline, u32), Unbound> {
-        self.inner.core.bind(handle, uses.list, &mut uses.handles)
+        let bound = self.inner.core.bind(handle, uses.list, &mut uses.handles);
+        // A batch's builder that draws with one of its own pipelines gets it compiled, as it
+        // would outside a batch (RHI-52).
+        if matches!(bound, Err(Unbound::Pending)) && pipeline_batch::is_gathering(&self.inner) {
+            self.inner.core.wait(handle, Duration::from_secs(120));
+            return self.inner.core.bind(handle, uses.list, &mut uses.handles);
+        }
+        bound
+    }
+
+    pub(crate) fn inner(&self) -> &Arc<CacheInner> {
+        &self.inner
+    }
+
+    /// Whether compiles settle on a later poll, as on a page (RHI-34).
+    pub(crate) fn compiles_on_a_page(&self) -> bool {
+        self.inner.page().is_some_and(|page| page.on_page())
     }
 
     fn lookup_or_insert(
@@ -1111,15 +1164,43 @@ impl PipelineCache {
         })
     }
 
-    fn send(&self, job: Box<Job>) -> Result<(), Box<Job>> {
+    fn send(&self, work: Work) -> Result<(), Box<Work>> {
         let weak: Weak<CacheInner> = Arc::downgrade(&self.inner);
-        self.worker.send(job, move |job| {
+        self.worker.send(Box::new(work), move |work| {
             let Some(inner) = weak.upgrade() else {
                 return false;
             };
-            inner.compile(job, false);
+            inner.run(work);
             true
         })
+    }
+
+    /// Saves the cache file on the compile thread when new pipelines have been waiting for it
+    /// and no more are coming (RHI-53), so a game that is killed, crashes or is closed by the
+    /// system keeps what its players waited for. [`crate::Device::end_frame`] calls it each
+    /// frame; it costs one atomic load while there is nothing to save.
+    ///
+    /// It saves nothing before the first frame has drawn ([`Self::mark_first_frame`]) or on a
+    /// lost device: the file stays that of the adapter that works (KERN-58).
+    pub(crate) fn save_when_quiet(&self) {
+        let inner = &self.inner;
+        let newest = inner.newest_unsaved.load(Ordering::Relaxed);
+        if newest == 0 || !inner.marked.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = inner.now_ms();
+        let oldest = inner.oldest_unsaved.load(Ordering::Relaxed);
+        if now.saturating_sub(newest) < SAVE_QUIET_MS && now.saturating_sub(oldest) < SAVE_MOST_MS {
+            return;
+        }
+        if inner.timeline.get().is_some_and(|t| t.is_lost()) {
+            return;
+        }
+        // Taken now, so one save is asked for; a pipeline that settles from here on asks again.
+        inner.newest_unsaved.store(0, Ordering::Relaxed);
+        inner.oldest_unsaved.store(0, Ordering::Relaxed);
+        // With no thread to save on, the close still saves.
+        let _ = self.send(Work::Save);
     }
 
     /// Stops and joins the compile thread now, as dropping the last handle does.
@@ -1136,28 +1217,69 @@ impl PipelineCache {
 }
 
 impl CacheInner {
+    /// What the compile thread was asked to do.
+    fn run(&self, work: Work) {
+        match work {
+            Work::Compile(job) => self.compile(job, false),
+            Work::Save => {
+                // The close tries again, so a disk that is full now is said once here.
+                if let Err(error) = self.save() {
+                    self.errors.report(
+                        ValidationKind::Backend,
+                        format!("pipeline cache not saved: {error}"),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Milliseconds since the cache was made, from 1.
+    fn now_ms(&self) -> u64 {
+        self.made.elapsed().as_millis() as u64 + 1
+    }
+
+    /// A pipeline the file does not have is ready, for [`PipelineCache::save_when_quiet`].
+    fn note_unsaved(&self) {
+        let now = self.now_ms();
+        let _ = self
+            .oldest_unsaved
+            .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+        self.newest_unsaved.store(now, Ordering::Relaxed);
+    }
+
+    /// Writes the file. The disk lock, which a pipeline request takes, is not held while the
+    /// driver hands over its blob and the file is written.
     fn save(&self) -> Result<usize, String> {
-        let mut disk = self
-            .disk
-            .lock()
-            .map_err(|_| "pipeline cache lock poisoned")?;
-        let path = disk
-            .report
-            .as_ref()
-            .map(|report| report.path.clone())
-            .ok_or("the device has no pipeline cache path")?;
-        let mut keys = disk.known.clone();
-        keys.extend(self.core.ready_keys());
-        let keys: Vec<PipelineKey> = keys.into_iter().collect();
+        // One at a time: the compile thread's own save, and a caller's.
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let (path, keys, fingerprint) = {
+            let mut disk = self
+                .disk
+                .lock()
+                .map_err(|_| "pipeline cache lock poisoned")?;
+            let path = disk
+                .report
+                .as_ref()
+                .map(|report| report.path.clone())
+                .ok_or("the device has no pipeline cache path")?;
+            disk.known.extend(self.core.ready_keys());
+            // Cleared first: what settles from here on makes it dirty again.
+            disk.dirty = false;
+            let keys: Vec<PipelineKey> = disk.known.iter().copied().collect();
+            (path, keys, disk.fingerprint)
+        };
         let blob = self
             .driver
             .as_ref()
             .and_then(wgpu::PipelineCache::get_data)
             .unwrap_or_default();
-        let bytes = pso_disk::encode(disk.fingerprint, &keys, &blob);
-        pso_disk::store(&path, &bytes)?;
-        disk.known.extend(keys);
-        disk.dirty = false;
+        let bytes = pso_disk::encode(fingerprint, &keys, &blob);
+        if let Err(error) = pso_disk::store(&path, &bytes) {
+            if let Ok(mut disk) = self.disk.lock() {
+                disk.dirty = true;
+            }
+            return Err(error);
+        }
         Ok(bytes.len())
     }
 
@@ -1243,7 +1365,7 @@ impl CacheInner {
         }
     }
 
-    fn compile(&self, job: Job, blocking: bool) {
+    pub(crate) fn compile(&self, job: Job, blocking: bool) {
         let started = Instant::now();
         // On a page the scopes are popped now and read on a later poll (RHI-34); the
         // out-of-memory scope keeps a page's OOM apart from its validation errors.
@@ -1342,9 +1464,13 @@ impl CacheInner {
         if let Some(key) = self.core.finish(handle, result)
             && let Ok(mut disk) = self.disk.lock()
             && disk.report.is_some()
-            && !disk.known.contains(&key)
         {
-            disk.dirty = true;
+            disk.dirty |= !disk.known.contains(&key);
+            // Dirty already when the file or its blob was dropped: then a known pipeline is news
+            // too.
+            if disk.dirty {
+                self.note_unsaved();
+            }
         }
     }
 
@@ -1635,6 +1761,102 @@ mod tests {
         let late = cache.get_or_create(&computes(&library, 129)[128], &library);
         assert_eq!(cache.status(late), PipelineStatus::Ready);
         assert!(cache.worker_flags().is_none(), "no thread started again");
+    }
+
+    /// RHI-52: a batch's blocking requests come back at once and compile on its threads, none in
+    /// the caller, and are ready once it finishes. One asked for twice is compiled once.
+    #[test]
+    fn a_batch_compiles_on_its_own_threads() {
+        let Some(device) = device() else {
+            return;
+        };
+        let cache = device.pipeline_cache().clone();
+        let library = ShaderLibrary::new();
+        let descs = computes(&library, 24);
+        let (handles, batch) = cache.batch_on(3, || {
+            descs
+                .iter()
+                .chain(&descs[..2])
+                .map(|d| cache.get_or_create_blocking(d, &library))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(batch.progress().1, 26);
+        batch.finish().unwrap();
+        assert!(handles
+            .iter()
+            .all(|h| cache.status(*h) == PipelineStatus::Ready));
+        let stats = cache.stats();
+        assert_eq!(
+            (stats.blocking_compiles, stats.background_compiles),
+            (0, 24)
+        );
+        // Outside the batch a request compiles in the caller again.
+        let after = cache.get_or_create_blocking(&computes(&library, 25)[24], &library);
+        assert_eq!(cache.status(after), PipelineStatus::Ready);
+        assert_eq!(cache.stats().blocking_compiles, 1);
+    }
+
+    /// RHI-52: a batch names the pipeline that failed, and one its builder gave back again does
+    /// not count.
+    #[test]
+    fn a_batch_reports_the_pipeline_that_failed() {
+        let Some(device) = device() else {
+            return;
+        };
+        let cache = device.pipeline_cache().clone();
+        let library = ShaderLibrary::new();
+        let broken = |label: &str| {
+            PipelineDesc::Compute(ComputePipelineDesc {
+                label: label.into(),
+                shader: library.stage(
+                    &format!("@compute @workgroup_size(1) fn main() {{ let {label} = nothing; }}"),
+                    "main",
+                ),
+                layouts: Vec::new(),
+                push_constant_bytes: 0,
+            })
+        };
+        let ((), given_back) = cache.batch_on(1, || {
+            let handle = cache.get_or_create_blocking(&broken("given_back"), &library);
+            cache.release(handle);
+        });
+        assert_eq!(given_back.finish(), Ok(()));
+        let ((), batch) = cache.batch_on(2, || {
+            cache.get_or_create_blocking(&computes(&library, 1)[0], &library);
+            cache.get_or_create_blocking(&broken("wrong"), &library);
+        });
+        let error = batch.finish().unwrap_err();
+        assert!(error.starts_with("wrong: "), "{error}");
+        assert!(!device.take_validation_errors().is_empty());
+    }
+
+    /// RHI-52: a builder that binds a pipeline of its own batch gets it compiled, and a dropped
+    /// batch leaves what it had not started `Pending`.
+    #[test]
+    fn a_batch_waits_for_a_bound_pipeline_and_stops_when_dropped() {
+        let Some(device) = device() else {
+            return;
+        };
+        let cache = device.pipeline_cache().clone();
+        let library = ShaderLibrary::new();
+        let descs = computes(&library, 200);
+        let (bound, batch) = cache.batch_on(1, || {
+            let handles: Vec<_> = descs[..4]
+                .iter()
+                .map(|d| cache.get_or_create_blocking(d, &library))
+                .collect();
+            let bound = cache
+                .compiled(handles[3], &mut PipelineUses::default())
+                .is_ok();
+            for d in &descs[4..] {
+                cache.get_or_create_blocking(d, &library);
+            }
+            bound
+        });
+        assert!(bound);
+        drop(batch);
+        let stats = cache.stats();
+        assert!(stats.pending > 0 && stats.ready >= 4, "{stats:?}");
     }
 
     /// MAT-15: dropping the last device with compiles queued joins the thread before the drop

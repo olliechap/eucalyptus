@@ -42,6 +42,9 @@ pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 /// `r.post.scale`: the render size on each axis as a share of the output. Post answers the
 /// renderer's `render_scale` with it and TAA upsamples to the output (POST-03).
 pub const SCALE: &str = "r.post.scale";
+/// The most pixels the finished picture's short side has, 0 for no limit (POST-40). The client
+/// reads it, not this crate: it sets the size of the view post draws.
+pub const MAX_OUTPUT_HEIGHT: &str = "r.post.max_output_height";
 
 /// `r.post.upscaler`: which upscaler rebuilds the output (`auto`, `taau`, `nearest`, `bilinear`,
 /// `fsr`, or a plugin's name); a name not registered or not able to run falls back to TAAU (POST-06).
@@ -677,6 +680,10 @@ mod tests {
         assert!(ranges.len() >= 11, "{ranges:?}");
         for (key, min, max) in ranges {
             assert!(key.starts_with("r.post."), "{key}");
+            // The client reads this one, and holds the view's size to it (POST-40).
+            if key == MAX_OUTPUT_HEIGHT {
+                continue;
+            }
             let eps = (max - min).max(1.0) * 1e-3;
             let mut stack = PostStack::default();
             assert!(
@@ -787,6 +794,12 @@ mod tests {
         assert!(common.contains("return round(max(alpha, 0.0) * 16.0);"));
         assert!(common.contains("return floor(taa_history_code(alpha) / 16.0);"));
         assert!(common.contains("return (code - 16.0 * floor(code / 16.0)) / 8.0;"));
+        assert!(common.contains("return max(floor(127.0 / max(most, 1.0)), 1.0);"));
+        // Every length the setting allows fits: 16 frames, the default, are 7 steps each.
+        assert_eq!(crate::taa_history_step(16.0), 7.0);
+        for most in 1..=TAA_MAX_HISTORY as u32 {
+            assert!(most as f32 * crate::taa_history_step(most as f32) <= TAA_MAX_HISTORY);
+        }
     }
 
     /// POST-22: the depth history holds a view distance at R16Float. From 0.1 mm to 65 km (any

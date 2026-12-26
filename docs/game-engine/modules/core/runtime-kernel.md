@@ -120,6 +120,8 @@
 
 **Built (another adapter when the first fails, KERN-58, review).** A window's client tries the next adapter when one cannot start or is lost before it drew much, and `--backend` names the API to start on.
 
+**Built (the window answers while a client opens, KERN-59, review).** `run` opens a native client step by step: pipelines compile on other threads, a loading bar shows after 0.3 s, and `ClientDesc::loading` is told how far it is. Making the device and the game's own `make` still run on the window's thread.
+
 ## Purpose and scope
 
 The kernel is the heartbeat of Eucalyptus. It owns every worker thread, turns all parallel work

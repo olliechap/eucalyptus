@@ -90,6 +90,10 @@
 
 **Built (the graphics API asked for, RHI-50, review).** `rhi.api` and `Instance::adapters_for_surface` put one API's adapters first and keep the rest to fall back on. The newer Direct3D 12 shader compiler is used when `dxcompiler.dll` is beside the game (RHI-51).
 
+**Built (pipelines together, RHI-52, and saved while playing, RHI-53, review).** `PipelineCache::batch` compiles what a builder asks for on up to 8 threads and says how far it is. The `.mpso` file is saved about a second after new pipelines stop coming, once a frame has drawn. On Direct3D 12 it holds the list of pipelines only, not compiled shaders (RHI-54, not built).
+
+**Built (a smaller picture enlarged, POST-40, review).** `Enlarger` keeps an image to draw into and fills a larger target from it.
+
 ## Purpose and scope
 
 The RHI (render hardware interface) is the only crate family that talks to a graphics API. It

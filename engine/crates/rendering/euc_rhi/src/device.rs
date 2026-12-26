@@ -3155,6 +3155,7 @@ impl Device {
         if self.is_lost() {
             return;
         }
+        self.shared.pipelines.save_when_quiet();
         self.resolve_timed_passes();
         self.shared.timeline.end_staging_frame();
         // On a page nothing waits: a poll runs the queue's work-done callbacks, which alone move

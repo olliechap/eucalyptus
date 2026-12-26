@@ -49,9 +49,9 @@ pub use effects::{
 pub use exposure::{ExposureMode, ExposureSettings, Metering, PhysicalCamera};
 pub use feature::{
     hdr_finite, taa_compact_round, taa_history_alpha, taa_history_bytes, taa_history_decode,
-    taa_history_format, ExposureReadout, PostFeature, PostHandle, PostStats, Stage,
-    BLOOM_MAX_LEVELS, EXPOSURE, EXPOSURE_BYTES, HDR_LARGEST, HISTOGRAM, POST_COLOR, REACTIVE_MASK,
-    TAA_AUX, TAA_COMPACT_FORMAT, TAA_HISTORY, TAA_LOCK, TAA_MAX_HISTORY,
+    taa_history_format, taa_history_step, ExposureReadout, PostFeature, PostHandle, PostStats,
+    Stage, BLOOM_MAX_LEVELS, EXPOSURE, EXPOSURE_BYTES, HDR_LARGEST, HISTOGRAM, POST_COLOR,
+    REACTIVE_MASK, TAA_AUX, TAA_COMPACT_FORMAT, TAA_HISTORY, TAA_LOCK, TAA_MAX_HISTORY,
 };
 pub use fsr::{fsr_upscale, FsrUpscaler, FSR_CAPS};
 pub use output::{pq_decode, pq_encode, HdrOutput, OutputMode};
@@ -60,7 +60,7 @@ pub use profile::{
 };
 pub use stack::{
     halton, jitter, BloomSettings, PostDebug, PostMaterial, PostProfile, PostStack, TaaSettings,
-    MAX_POST_MATERIALS, REDUCED_MOTION, TAA_LOCK_NATIVE,
+    MAX_OUTPUT_HEIGHT, MAX_POST_MATERIALS, REDUCED_MOTION, TAA_LOCK_NATIVE,
 };
 pub use upscaler::{
     UpscaleCaps, UpscaleInputs, Upscaler, UpscalerInfo, AUTO, BILINEAR, NEAREST, PLAIN_CAPS, TAAU,

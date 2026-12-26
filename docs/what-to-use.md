@@ -44,6 +44,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
 | Slow motion, a freeze on a big hit, a pause that eases | `Client::time_flow` (`euc_kernel::TimeFlow`) and `Client::game_dt` (guide: [Slow motion and hit stop](guide/time.md)) |
+| Showing how far a starting game is | `ClientDesc::loading` and `ClientDesc::loading_bar` (guide: [Start a 3D game](guide/start-3d.md#starting-up-and-when-something-goes-wrong)) |
+| What the engine reported, on a player's computer | `ClientDesc::log_file` (on by default) and `ClientDesc::log_hook` |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
 | Putting the player in a place with no transition (a loaded save, waking up, a test), a teleport within one place, a fade-in alone, or calling a move off | `Places::set_active`, `Places::hop` or `go_to(id, secs, Arrival)` (a `PlaceChange` with `from == to`), `Places::fade_in`, `Places::cancel` (GAME-59), not `go(id, 0.0)` then `tick(0.0)` or a jump of your own |
 | The heading the player arrives with through an exit, and which exit it was | `ExitZone::with_facing` and `with_tag`, read off the `PlaceChange`'s `facing` and `tag` (GAME-59), not a lookup of your own |
@@ -133,6 +135,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A character's expressions and other shapes from a glTF file | Nothing to convert: they import by name (APIPE-56); `euc_client::morph_targets_from_ir` for the GPU, `MorphTargets::index_of("smile")` for a shape's index |
 | A low-resolution 3D look: big pixels or a soft old-display blur | `r.post.upscaler` `nearest` or `bilinear` with `r.post.scale` 0.5 (or `PostHandle::force_render_scale` for a fixed picture height); no TAA, jitter or sharpening runs (POST-35) |
 | A picture style that is the game's, not the player's: set at start and never undone by the settings | `PostHandle::force_upscaler(Some("nearest"))`, `force_color_limit` and `force_render_scale` (POST-37). A change through `PostHandle::update` is put back when the player's settings are applied, which happens after the game starts; make one that should follow them in `Client::on_settings_applied` |
+| A final picture smaller than a very sharp screen, enlarged at the end | `r.post.max_output_height` |
 | Fewer colours with a dither over the 3D picture, not the UI | `r.post.color_levels` (32 is 15-bit colour) and `r.post.color_dither` (POST-35) |
 | A placed model's own moving parts: a door, a lever, a drawer, a machine | `SceneInstance::pose(scene, "open", seconds)` for a clip in the file, `set_node` for one part from code (KERN-54) |
 | Where a model's empty node is, to hold a tool or start an effect | `SceneInstance::node_place("grip")` (KERN-54) |
@@ -176,6 +179,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Need | Use |
 |---|---|
 | Sound made while the game plays, or a decoder of your own | `AudioEngine::load_live_sound`, `load_sound_source` (guide: [Audio](guide/audio.md)) |
+| Playing on a sound device of your own, or a stand-in for a test | `OutputHost` with `AudioEngine::open_host` |
 | Checking what a run sounds like | `--hear FILE.wav@SECONDS` |
 | Chip-tune music built in code | `euc_audio_chip::ChipSong` and `load_song` (looping media) |
 | Sound effects made on the chip at start, no files | `ChipSynth::render_frames` (a closure writes the registers each frame) and `euc_audio_chip::load_effect` |

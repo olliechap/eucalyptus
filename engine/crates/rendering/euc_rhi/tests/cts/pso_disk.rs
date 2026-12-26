@@ -127,6 +127,39 @@ fn the_file_follows_the_version_1_layout() {
     );
 }
 
+/// RHI-53: new pipelines reach the file while the game runs, not only at a clean close, but
+/// not before a frame has drawn.
+#[test]
+fn new_pipelines_are_saved_soon_after_the_first_frame() {
+    let dir = TempDir::new("pso_early");
+    let Some(device) = cached(&dir.cache_file()) else {
+        return;
+    };
+    let library = ShaderLibrary::new();
+    let cache = device.pipeline_cache();
+    cache.prewarm(&descs(&library, &[1, 2]), &library);
+    let mut frame = 0;
+    let mut play = |until: std::time::Duration, keys: u32| {
+        let end = std::time::Instant::now() + until;
+        while std::time::Instant::now() < end {
+            device.end_frame(frame);
+            frame += 1;
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if std::fs::read(dir.cache_file()).is_ok_and(|b| u32_at(&b, 24) == keys) {
+                return true;
+            }
+        }
+        false
+    };
+    let long = std::time::Duration::from_secs(20);
+    assert!(!play(std::time::Duration::from_millis(1_300), 2));
+    cache.mark_first_frame();
+    assert!(play(long, 2), "saved while the device is open");
+    // Later ones are saved too.
+    cache.prewarm(&descs(&library, &[3]), &library);
+    assert!(play(long, 3));
+}
+
 #[test]
 fn a_device_that_compiles_nothing_writes_nothing() {
     let dir = TempDir::new("pso_nothing");

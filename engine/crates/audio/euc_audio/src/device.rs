@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    BufferSize, SampleFormat, StreamConfig, SupportedBufferSize, SupportedStreamConfigRange,
+    BufferSize, ErrorKind, SampleFormat, StreamConfig, SupportedBufferSize,
+    SupportedStreamConfigRange,
 };
 
-use crate::engine::{AudioEngine, Backend, OutputInfo};
+use crate::engine::{AudioEngine, OutputInfo};
+use crate::output::{OutputFeed, OutputHost, OutputLost, OutputStream};
 use crate::rt::RtShared;
 use crate::spatial::OutputProfile;
 use crate::{AudioConfig, AudioError};
@@ -59,7 +61,6 @@ fn find_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
 struct Chosen {
     config: StreamConfig,
     format: SampleFormat,
-    profile: OutputProfile,
 }
 
 fn choose(device: &cpal::Device, want: &AudioConfig) -> Result<Chosen, AudioError> {
@@ -83,7 +84,7 @@ fn choose(device: &cpal::Device, want: &AudioConfig) -> Result<Chosen, AudioErro
 pub(crate) const WEB_MIN_BUFFER_FRAMES: u32 = 4096;
 
 /// The output configuration for `want` among a device's `supported` ranges: the asked channel
-/// layout, else stereo; float before 16-bit; and the range holding the asked sample rate, else
+/// layout, else stereo, else the fewest speakers it has above two, else one; float before 16-bit; and the range holding the asked sample rate, else
 /// the one nearest it, with the rate clamped into it. A device may list each rate as a range of
 /// its own (cpal's Web Audio host lists every common rate from 5 512 Hz up), so the first range
 /// that matches is not enough: a browser build took 5 512 Hz, below some browsers' 8 kHz floor.
@@ -95,13 +96,20 @@ fn pick(
     min_frames: u32,
 ) -> Result<Chosen, AudioError> {
     let frames = want.buffer_frames.max(min_frames);
-    let profiles = [want.output, OutputProfile::Stereo];
-    for profile in profiles {
-        let channels = profile.channels() as u16;
-        let matching = supported.iter().filter(|c| {
-            c.channels() == channels
-                && matches!(c.sample_format(), SampleFormat::F32 | SampleFormat::I16)
-        });
+    let plays = |c: &&SupportedStreamConfigRange| {
+        c.channels() > 0 && matches!(c.sample_format(), SampleFormat::F32 | SampleFormat::I16)
+    };
+    let mut counts = vec![
+        want.output.channels() as u16,
+        OutputProfile::Stereo.channels() as u16,
+    ];
+    let own = supported.iter().filter(plays).map(|c| c.channels());
+    counts.extend(own.min_by_key(|&n| (n < 2, n)));
+    for channels in counts {
+        let matching = supported
+            .iter()
+            .filter(plays)
+            .filter(|c| c.channels() == channels);
         // Float first, then the range nearest the asked rate (zero when it holds it), then the
         // device's own order.
         let distance = |c: &SupportedStreamConfigRange| {
@@ -133,21 +141,21 @@ fn pick(
                 buffer_size,
             },
             format: range.sample_format(),
-            profile,
         });
     }
     Err(AudioError::Device(
-        "the device has no stereo or matching float or 16-bit output".into(),
+        "the device has no float or 16-bit output".into(),
     ))
 }
 
-/// Builds the device's stream, which renders through `render` (an
-/// [`AudioRenderer`](crate::AudioRenderer)'s `process`, or a held renderer's handoff).
+/// Builds the device's stream, which renders through `render` (an [`OutputFeed`]'s `process`)
+/// and sets `lost` when the device goes away.
 fn build_stream(
     device: &cpal::Device,
     chosen: &Chosen,
     mut render: impl FnMut(&mut [f32]) + Send + 'static,
     shared: Arc<RtShared>,
+    lost: OutputLost,
 ) -> Result<cpal::Stream, AudioError> {
     // PLAT-20: cpal makes the audio thread, so it guards itself once, on its first callback,
     // and an overflow there is reported too. Later callbacks only test the flag.
@@ -159,8 +167,11 @@ fn build_stream(
         }
         render(buf)
     };
-    let errors = move |_err: cpal::Error| {
+    let errors = move |err: cpal::Error| {
         shared.device_errors.fetch_add(1, Ordering::Relaxed);
+        if ends_the_stream(err.kind()) {
+            lost.set();
+        }
     };
     let stream = match chosen.format {
         SampleFormat::F32 => device.build_output_stream(
@@ -192,10 +203,10 @@ fn build_stream(
     stream.map_err(device_error)
 }
 
-impl DeviceStream {
+impl OutputStream for DeviceStream {
     /// Stops the output pulling samples (a browser's audio context is suspended), or starts it
     /// again.
-    pub(crate) fn set_paused(&self, paused: bool) -> Result<(), AudioError> {
+    fn set_paused(&self, paused: bool) -> Result<(), AudioError> {
         if paused {
             self._stream.pause().map_err(device_error)
         } else {
@@ -205,7 +216,7 @@ impl DeviceStream {
 
     /// Resumes a browser's audio context that is not running, as a gesture lets the page do;
     /// nothing elsewhere.
-    pub(crate) fn resume(&self) -> Result<(), AudioError> {
+    fn resume(&self) -> Result<(), AudioError> {
         #[cfg(target_arch = "wasm32")]
         #[allow(irrefutable_let_patterns)]
         if let cpal::platform::StreamInner::WebAudio(stream) = self._stream.as_inner()
@@ -217,26 +228,27 @@ impl DeviceStream {
     }
 }
 
-impl AudioEngine {
-    /// Opens the output device named by `config.output_device` (empty, or a name not found,
-    /// is the system default) and starts the audio thread. Falls back to stereo and to the
-    /// device's sample rate when the asked ones are not supported.
-    ///
-    /// In a browser (wasm32) the output waits for the player's first gesture
-    /// ([`AudioEngine::output_waiting`], [`AudioEngine::user_gesture`]): a page may start
-    /// sound only after one, and making the audio context before it logs a warning.
-    pub fn open_device(config: AudioConfig) -> Result<Self, AudioError> {
+/// The system's output devices, through cpal.
+#[derive(Default)]
+struct SystemHost {
+    found: Option<(cpal::Device, Chosen)>,
+}
+
+impl OutputHost for SystemHost {
+    fn find(&mut self, config: &AudioConfig) -> Result<OutputInfo, AudioError> {
         let host = cpal::default_host();
-        let device = find_device(&host, &config.output_device).ok_or(AudioError::NoDevice)?;
-        let chosen = choose(&device, &config)?;
-        let mut config = config;
-        config.output = chosen.profile;
-        let (mut engine, mut renderer) = AudioEngine::build(
-            config,
-            chosen.config.sample_rate,
-            usize::from(chosen.config.channels),
-        )?;
-        engine.output = Some(OutputInfo {
+        let asked = find_device(&host, &config.output_device).ok_or(AudioError::NoDevice)?;
+        // A device that was just unplugged may still be listed under its name; the system's
+        // default then plays.
+        let (device, chosen) = match (choose(&asked, config), host.default_output_device()) {
+            (Ok(chosen), _) => (asked, chosen),
+            (Err(_), Some(device)) => {
+                let chosen = choose(&device, config)?;
+                (device, chosen)
+            }
+            (Err(e), None) => return Err(e),
+        };
+        let info = OutputInfo {
             device: device_name(&device),
             sample_rate: chosen.config.sample_rate,
             channels: chosen.config.channels,
@@ -244,25 +256,46 @@ impl AudioEngine {
                 BufferSize::Fixed(frames) => Some(frames),
                 BufferSize::Default => None,
             },
-        });
-        let shared = Arc::clone(engine.shared());
+        };
+        self.found = Some((device, chosen));
+        Ok(info)
+    }
+
+    fn start(&mut self, mut feed: OutputFeed) -> Result<Box<dyn OutputStream>, AudioError> {
+        let (device, chosen) = self.found.as_ref().ok_or(AudioError::NoDevice)?;
+        let (shared, lost) = (feed.shared(), feed.lost());
+        let render = move |out: &mut [f32]| feed.process(out);
+        let stream = build_stream(device, chosen, render, shared, lost)?;
+        stream.play().map_err(device_error)?;
+        Ok(Box::new(DeviceStream { _stream: stream }))
+    }
+}
+
+/// Whether a stream that reported `kind` plays no more and another must be opened.
+fn ends_the_stream(kind: ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable | ErrorKind::StreamInvalidated
+    )
+}
+
+impl AudioEngine {
+    /// Opens the output device named by `config.output_device` (empty, or a name not found,
+    /// is the system default) and starts the audio thread. A device with other speakers or
+    /// another sample rate than asked is opened as it is, and one that goes away is followed by
+    /// the system's next ([`AudioEngine::open_host`]).
+    ///
+    /// Call [`AudioEngine::update`] each frame, or nothing starts (the client does).
+    ///
+    /// In a browser (wasm32) the output waits for the player's first gesture
+    /// ([`AudioEngine::output_waiting`], [`AudioEngine::user_gesture`]): a page may start
+    /// sound only after one, and making the audio context before it logs a warning.
+    pub fn open_device(config: AudioConfig) -> Result<Self, AudioError> {
         if cfg!(target_arch = "wasm32") {
-            engine.hold_output(
-                renderer,
-                Box::new(move |mut handoff| {
-                    let render = move |out: &mut [f32]| handoff.process(out);
-                    let stream = build_stream(&device, &chosen, render, Arc::clone(&shared))?;
-                    stream.play().map_err(device_error)?;
-                    Ok(Backend::Device(DeviceStream { _stream: stream }))
-                }),
-            );
+            Self::hold_host(config, SystemHost::default())
         } else {
-            let render = move |out: &mut [f32]| renderer.process(out);
-            let stream = build_stream(&device, &chosen, render, shared)?;
-            stream.play().map_err(device_error)?;
-            engine.backend = Backend::Device(DeviceStream { _stream: stream });
+            Self::open_host(config, SystemHost::default())
         }
-        Ok(engine)
     }
 }
 
@@ -336,6 +369,22 @@ mod pick_tests {
                 .sample_rate,
             96_000
         );
+    }
+
+    #[test]
+    fn a_device_without_stereo_opens_with_its_own_speakers() {
+        let at = |counts: &[u16]| {
+            let ranges: Vec<_> = counts
+                .iter()
+                .map(|&n| range(n, 48_000, 48_000, SampleFormat::F32))
+                .collect();
+            pick_at(&ranges, &stereo(48_000)).map(|c| c.config.channels)
+        };
+        assert_eq!(at(&[8, 6]).unwrap(), 6);
+        assert_eq!(at(&[1]).unwrap(), 1);
+        assert_eq!(at(&[1, 4]).unwrap(), 4);
+        assert_eq!(at(&[8, 2, 1]).unwrap(), 2);
+        assert!(at(&[]).is_err());
     }
 
     #[test]

@@ -1133,3 +1133,76 @@ after a seek.
 which AGENTS.md already allows in the importers.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
+
+### AUD-29 The sounds a frame plays reach the device
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | AUD-01 | review |
+
+**Goal.** From a game's feedback list, entry 21. A 3D or 2D game's sounds were silent on a real sound device, and heard
+only with no device.
+
+**Cause.** `AudioEngine::update` sends the device what the game played. The client called it only while it mixed a
+silent output itself, so with a device nothing was ever sent.
+
+**Built (review).** The client ends each frame's sound with `Audio::idle`, which calls `update` on a device and
+mixes where nothing else does. `AudioEngine::mixes_here` says which.
+
+**Tests.** `a_sound_played_in_a_frame_is_heard_on_a_device` in `euc_client`, over a stand-in output whose samples the
+test pulls. It is silent without the fix.
+
+**Before `done`.** Someone hears a game on a computer with speakers. The build machines have no sound device.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
+
+### AUD-30 Any number of speakers, and a new device when one goes away
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | AUD-29 | review |
+
+**Goal.** Entry 22. A device without stereo gave no sound, and unplugging headphones ended the sound until the next
+start.
+
+**Built (review).**
+- `OutputHost` finds a device and starts a stream; `AudioEngine::open_device` uses the system's, and
+  `AudioEngine::open_host` takes a game's own or a test's.
+- A device opens with the speakers and the sample rate it has. The mixer keeps its own, and the feed between them
+  changes the rate with a cubic curve and puts stereo on the front pair, or its mean on a single speaker.
+- When a device goes away the engine takes its renderer back and opens the next one the system names, looking once a
+  second. Sounds go on from where they were, and advance silently while there is none.
+
+**Tests.** `euc_audio`'s: devices with one to eight speakers, another rate, a device unplugged with and without
+another to follow. All over a stand-in.
+
+**Before `done`.** On a real computer: a mono headset, a surround set, and headphones pulled out and put back.
+
+**Limits.** A surround set plays stereo on its front pair; nothing is mixed for the other speakers. While no device
+exists, looking for one runs on the game's thread once a second and may cause a hitch. A game that starts with no
+device stays silent until it is started again.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
+
+### AUD-31 Music plays on through slow frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | AUD-29 | review |
+
+**Goal.** Entry 23. Music and long sounds stopped when a frame took longer than their buffer, such as while a level
+loads.
+
+**Cause.** A streamed sound was refilled only by `AudioEngine::update`, once a frame.
+
+**Built (review).** While a device plays, a thread of the engine's own looks at the streams five times in the time each
+keeps ready (`AudioConfig::stream_buffer_ms`) and refills them. A `SoundSource` a game wrote may therefore be read on
+that thread. Headless runs refill in the frame as before, so what they mix does not depend on timing. A page has no
+such thread, so there a long frame can still cut music.
+
+A job never refills while that thread runs: one waiting behind a long loading job would keep the thread out.
+
+**Tests.** `euc_audio`'s: a stream plays for longer than its buffer with no `update`, and with every worker of the job
+pool busy.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
