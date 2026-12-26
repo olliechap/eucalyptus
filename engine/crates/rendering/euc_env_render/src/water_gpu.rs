@@ -48,7 +48,7 @@ pub const OCEAN_COPY_PASS: &str = "env.ocean_copy";
 /// Draws the lakes and pools.
 pub const WATER_PASS: &str = "env.water";
 const WATER_SCENE: &str = "env.water_scene";
-const WATER_DEPTH: &str = "env.water_depth";
+pub(crate) const WATER_DEPTH: &str = "env.water_depth";
 
 const WATER_COPY_WGSL: &str = r#"
 @group(1) @binding(0) var hdr_tex: texture_2d<f32>;

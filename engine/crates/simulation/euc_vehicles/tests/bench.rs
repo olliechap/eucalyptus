@@ -23,9 +23,10 @@ use euc_physics::{
 use euc_vehicles::{
     examples, predict_vehicle, spawn_vehicle, step_vehicle, vehicle_capabilities, BuoyancyPoint,
     ChassisKinematics, DamageEffects, Fidelity, KinematicPath, StepWater, SurfaceGripTable,
-    Vehicle, VehicleFocus, VehicleInput, VehicleLod, VehicleLodStats, VehicleModel, VehicleModels,
-    VehicleNetState, VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry,
-    VehiclesPlugin, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, SIMULATE, TELEMETRY,
+    Vehicle, VehicleClass, VehicleDesc, VehicleFocus, VehicleInput, VehicleLod, VehicleLodStats,
+    VehicleModel, VehicleModels, VehicleNetState, VehicleSettings, VehicleSpawn,
+    VehicleStepContext, VehicleTelemetry, VehiclesPlugin, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD,
+    SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
@@ -125,7 +126,7 @@ fn bench_motorbike_reduced() {
     step_on(motorbike(), bench, Fidelity::Reduced);
 }
 
-/// The launch list's four on wheels (VEH-25), the truck with six.
+/// The launch list's five on wheels (VEH-25, VEH-27), the truck with six.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_launch_list() {
@@ -135,10 +136,16 @@ fn bench_launch_list() {
         examples::sports_car(),
         examples::suv(),
         examples::truck(),
+        examples::bicycle(),
     ] {
         let desc = desc.unwrap();
         for (fidelity, at) in [(Fidelity::Full, "full"), (Fidelity::Reduced, "reduced")] {
-            let mut drive = Drive::new(&desc, Ground::Rolling, 15.0);
+            let speed = if desc.class == VehicleClass::Bicycle {
+                8.0
+            } else {
+                15.0
+            };
+            let mut drive = Drive::new(&desc, Ground::Rolling, speed);
             for tick in 0..120 {
                 drive.step(driven(tick));
             }
@@ -383,9 +390,12 @@ fn bench_car_kinematic() {
     record("euc_vehicles::bench_car_kinematic", "µs", &samples);
 }
 
-/// The example boat with every point in `by`, on an ocean of eight waves.
-fn harbour(by: usize, boats: usize) -> (World, Vec<Entity>, VehicleModel) {
-    let mut desc = examples::boat().unwrap();
+fn boat() -> VehicleDesc {
+    examples::boat().unwrap()
+}
+
+/// A hull with every point in `by`, on an ocean of eight waves.
+fn harbour(mut desc: VehicleDesc, by: usize, boats: usize) -> (World, Vec<Entity>, VehicleModel) {
     let hull = desc.hull.as_mut().unwrap();
     for point in std::mem::take(&mut hull.buoyancy_points) {
         for part in 0..by {
@@ -435,8 +445,8 @@ fn harbour(by: usize, boats: usize) -> (World, Vec<Entity>, VehicleModel) {
     (world, boats, model)
 }
 
-fn boat_step(bench: &str, by: usize, fidelity: Fidelity) {
-    let (mut world, boats, model) = harbour(by, 1);
+fn boat_step(bench: &str, desc: VehicleDesc, by: usize, fidelity: Fidelity) {
+    let (mut world, boats, model) = harbour(desc, by, 1);
     for _ in 0..120 {
         world.run_schedule();
     }
@@ -487,9 +497,25 @@ fn boat_step(bench: &str, by: usize, fidelity: Fidelity) {
 #[ignore = "a benchmark"]
 fn bench_boat() {
     let _alone = exclusive();
-    boat_step("euc_vehicles::bench_boat", 8, Fidelity::Full);
-    boat_step("euc_vehicles::bench_boat_reduced", 8, Fidelity::Reduced);
-    boat_step("euc_vehicles::bench_boat_8_points", 1, Fidelity::Full);
+    boat_step("euc_vehicles::bench_boat", boat(), 8, Fidelity::Full);
+    boat_step(
+        "euc_vehicles::bench_boat_reduced",
+        boat(),
+        8,
+        Fidelity::Reduced,
+    );
+    boat_step(
+        "euc_vehicles::bench_boat_8_points",
+        boat(),
+        1,
+        Fidelity::Full,
+    );
+    for (bench, desc) in [
+        ("euc_vehicles::bench_speedboat", examples::speedboat()),
+        ("euc_vehicles::bench_jet_ski", examples::jet_ski()),
+    ] {
+        boat_step(bench, desc.unwrap(), 1, Fidelity::Full);
+    }
 }
 
 /// What following its path on the waves costs a boat of 8 points a tick.
@@ -498,7 +524,7 @@ fn bench_boat() {
 fn bench_boat_kinematic() {
     const BOATS: usize = 100;
     let _alone = exclusive();
-    let (mut world, boats, _) = harbour(1, BOATS);
+    let (mut world, boats, _) = harbour(boat(), 1, BOATS);
     for (n, boat) in boats.into_iter().enumerate() {
         let points = [0.0, -400.0].map(|z| WorldPos(DVec3::new(12.0 * n as f64, 0.0, z)));
         world

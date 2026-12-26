@@ -13,8 +13,8 @@ ships = true
 [[bin]]
 name = "eucalyptus-cook"
 path = "src/bin/eucalyptus-cook.rs"
-# The release cook always encodes Opus and imports meshes.
-required-features = ["opus", "mesh"]
+# The release cook always encodes Opus and imports meshes and every sound format.
+required-features = ["opus", "mesh", "sounds"]
 
 # The integration tests import meshes and scenes.
 [[test]]
@@ -24,12 +24,12 @@ required-features = ["mesh"]
 # It runs the FBX worker in the eucalyptus-cook binary, which needs `opus` too (APIPE-41).
 [[test]]
 name = "robustness"
-required-features = ["mesh", "opus"]
+required-features = ["mesh", "opus", "sounds"]
 
 # It runs the FBX worker in the eucalyptus-cook binary, which needs `opus` too (APIPE-41).
 [[test]]
 name = "fbx_worker"
-required-features = ["mesh", "opus"]
+required-features = ["mesh", "opus", "sounds"]
 
 [[test]]
 name = "impostor_cook"
@@ -42,20 +42,20 @@ required-features = ["mesh"]
 # It runs the eucalyptus-cook binary, which needs both (APIPE-41).
 [[test]]
 name = "record_links"
-required-features = ["opus", "mesh"]
+required-features = ["opus", "mesh", "sounds"]
 
 # It runs the eucalyptus-cook binary, which needs both (APIPE-42).
 [[test]]
 name = "ddc_prune"
-required-features = ["opus", "mesh"]
+required-features = ["opus", "mesh", "sounds"]
 
 # It cooks with the eucalyptus-cook binary and reads through the agent surface (ADB-15).
 [[test]]
 name = "fresh_search"
-required-features = ["opus", "mesh", "tools"]
+required-features = ["opus", "mesh", "sounds", "tools"]
 
 [features]
-default = ["opus", "mesh", "import", "remote"]
+default = ["opus", "mesh", "import", "sounds", "remote"]
 # Source images: PNG, JPEG, EXR and KTX2 decoding and encoding through image, exr and ktx2
 # (APIPE-37). Without it, a source image is a cook and load error that names this feature.
 # Cooked textures and sprite sheets still decode. A browser build (wasm32) builds neither this
@@ -76,6 +76,10 @@ mesh = [
     "dep:euc_geometry_build",
     "dep:euc_geometry_format",
 ]
+# Sounds from FLAC, Ogg Vorbis and MP3 files, through symphonia (AUD-28). Without it such a file is
+# a cook and load error that names this feature, and WAV files still read. Native only, like the
+# importers. A game links it only in a build that reads loose sources: symphonia is MPL-2.0.
+sounds = ["dep:symphonia"]
 # `ddc.shared_url` may name an S3-compatible bucket or an HTTP cache (APIPE-22), through
 # euc_ddc_remote: a blocking HTTP client over euc_tls, no async runtime. Without it, such an
 # address is refused with an error that names this feature, and a folder share still works.
@@ -120,6 +124,7 @@ tracing = { workspace = true }
 image = { workspace = true, optional = true }
 exr = { workspace = true, optional = true }
 ktx2 = { workspace = true, optional = true }
+symphonia = { workspace = true, optional = true }
 gltf = { workspace = true, optional = true }
 ufbx = { workspace = true, optional = true }
 meshopt = { workspace = true, optional = true }

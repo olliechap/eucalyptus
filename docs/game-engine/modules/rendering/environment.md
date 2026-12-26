@@ -130,6 +130,8 @@ Geometry drawn far out to stand in for the sky hides it. The scale is worked out
 
 **Built (the underside of water, a fog limit, ENV-43 and ENV-44, review).** `WaterLook::underside` and `OceanLook::underside` give the surface the water's own colour from below, where it was black. `DistanceFog::max_opacity` limits how much fog covers, however far.
 
+**Built (a material's share of the fog, ENV-45, review).** `Material::fog` and `MaterialInstance::fog` say how much of the distance, height, atmosphere and froxel fog a surface takes. One full-screen pass writes the shares to an 8-bit texture, only while a material asks for less than all. Impostors, terrain, foliage, merged far meshes and transparent materials take all of it.
+
 ## Purpose and scope
 
 `euc_env_render` draws everything between the camera and the ground that is not an object: the

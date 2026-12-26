@@ -26,6 +26,15 @@ impl FeatureId {
         FeatureId(3 << 24 | i as u32)
     }
 
+    /// As a number, to be written down, and back.
+    pub fn code(self) -> u32 {
+        self.0
+    }
+
+    pub fn of_code(code: u32) -> FeatureId {
+        FeatureId(code)
+    }
+
     fn is_edge(self) -> bool {
         self.0 >> 24 == 2
     }

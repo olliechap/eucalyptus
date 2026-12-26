@@ -9,10 +9,10 @@ use std::sync::Mutex;
 
 use euc_asset_pipeline::{
     cook_texture, decode_exr, decode_heightmap, decode_jpeg_texture, decode_ktx2, decode_png,
-    decode_texture, decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png,
-    import_gltf_scene, import_obj, import_sheet_manifest, import_sprite_sheet, make_glb,
-    AssetError, Compression, CookedTexture, FbxWorker, Pixels, SceneIr, SheetFrame, SpriteSheetIr,
-    TextureIr, TextureUsage,
+    decode_sound, decode_texture, decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2,
+    encode_png, import_gltf_scene, import_obj, import_sheet_manifest, import_sprite_sheet,
+    make_glb, AssetError, AssetFormat, Compression, CookedTexture, FbxWorker, Pixels, SceneIr,
+    SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 
@@ -349,6 +349,10 @@ const SHEET_FIXTURE: &str = r##"{ "frames": {
     "slices": [ { "name": "anchor", "keys": [
       { "frame": 0, "bounds": { "x": 1, "y": 0, "w": 2, "h": 4 }, "pivot": { "x": 1, "y": 4 } } ] } ] } }"##;
 
+const FLAC_FIXTURE: &[u8] = include_bytes!("fixtures/sounds/two_tones.flac");
+const OGG_FIXTURE: &[u8] = include_bytes!("fixtures/sounds/two_tones.ogg");
+const MP3_FIXTURE: &[u8] = include_bytes!("fixtures/sounds/two_tones.mp3");
+
 fn read_mtl(path: &str) -> Result<Vec<u8>, AssetError> {
     match path {
         "props/box.mtl" => Ok(b"newmtl red\nKd 1 0 0\n".to_vec()),
@@ -389,6 +393,16 @@ fn every_importer(scale: usize, fbx: usize) {
     run("wav", 0x5741_5621, scale, &wav_fixture(), |b| {
         let _ = decode_wav(b);
     });
+    // FLAC, Ogg Vorbis and MP3 (AUD-28).
+    for (name, seed, format, fixture) in [
+        ("flac", 0x664c_6143, AssetFormat::Flac, FLAC_FIXTURE),
+        ("ogg", 0x4f67_6753, AssetFormat::Ogg, OGG_FIXTURE),
+        ("mp3", 0x4d50_3321, AssetFormat::Mp3, MP3_FIXTURE),
+    ] {
+        run(name, seed, scale, fixture, |b| {
+            let _ = decode_sound(format, b);
+        });
+    }
     run("jpeg", 0x4a50_4721, scale, &jpeg_fixture(), |b| {
         let _ = decode_jpeg_texture(b);
     });
@@ -788,6 +802,9 @@ fn the_fixtures_import() {
     assert!(decode_exr(&exr_fixture()).is_ok());
     let wav = decode_wav(&wav_fixture()).unwrap();
     assert_eq!((wav.channels, wav.samples.len()), (2, 64));
+    assert!(decode_sound(AssetFormat::Flac, FLAC_FIXTURE).is_ok());
+    assert!(decode_sound(AssetFormat::Ogg, OGG_FIXTURE).is_ok());
+    assert!(decode_sound(AssetFormat::Mp3, MP3_FIXTURE).is_ok());
     assert!(decode_jpeg_texture(&jpeg_fixture()).is_ok());
     assert!(decode_ktx2(&ktx2_fixture()).is_ok());
     assert!(

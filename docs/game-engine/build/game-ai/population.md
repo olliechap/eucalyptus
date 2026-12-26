@@ -936,7 +936,8 @@ Person checks made (delegated): the tool descriptions approved; `catalogue.json`
 |---|---|---|---|
 | P5 | M | POP-06 | todo |
 
-**Scope.** Police and service dispatch, hooks a game's wanted system calls. Gate: the drill. Turns behaviour's
+**Scope.** Police and service dispatch, hooks a game's wanted system calls. Gives each unit in a chase its goal (follow, get
+ahead, stop) and its side of a box (VEH-24, VEH-29), as goals of behaviour's. Gate: the drill. Turns behaviour's
 `CallPolice` events (BEH-11: caller, its position, the suspect and where the caller perceived it)
 into incidents with the caller as a witness; this needs the `euc_population -> euc_behavior` peer
 edge the population spec's Depends on already names.

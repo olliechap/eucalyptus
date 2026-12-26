@@ -16,6 +16,7 @@ pub const WRONG_SIZE: i32 = 4;
 pub const CALL_FAILS: i32 = 5;
 pub const NOT_STORED: i32 = 6;
 pub const NO_INTERFACE: i32 = 7;
+pub const NO_OVERLAY: i32 = 8;
 
 const ME: u64 = 76_561_197_960_287_930;
 
@@ -28,6 +29,11 @@ struct Fake {
     achievements: BTreeMap<String, bool>,
     files: BTreeMap<String, Vec<u8>>,
     best: Option<i32>,
+    best_details: Vec<i32>,
+    /// Boards made, each with its order and display.
+    made: BTreeMap<String, (i32, i32)>,
+    /// Pages the overlay was asked for.
+    pages: Vec<String>,
     next_call: u64,
     results: BTreeMap<u64, (i32, Vec<u8>)>,
     messages: VecDeque<(i32, Vec<u8>)>,
@@ -139,6 +145,16 @@ pub extern "C" fn fake_count(which: i32) -> i32 {
         1 => f.pipe_frames,
         _ => f.most_uploads_waiting,
     }
+}
+
+/// The pages asked for and the boards made, for the test to read.
+#[no_mangle]
+pub unsafe extern "C" fn fake_seen(out: *mut u8, most: usize) -> usize {
+    let f = fake();
+    let text = format!("{:?} {:?}", f.pages, f.made);
+    let n = text.len().min(most);
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out, n) };
+    n
 }
 
 #[no_mangle]
@@ -277,6 +293,31 @@ pub extern "C" fn SteamAPI_ISteamUtils_GetAppID(this: *mut c_void) -> u32 {
 }
 
 #[no_mangle]
+pub extern "C" fn SteamAPI_ISteamUtils_IsOverlayEnabled(this: *mut c_void) -> bool {
+    on(this, 0x40);
+    fake().mode != NO_OVERLAY
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamFriends_ActivateGameOverlay(
+    this: *mut c_void,
+    dialog: *const c_char,
+) {
+    on(this, 0x30);
+    fake().pages.push(unsafe { name(dialog) });
+}
+
+#[no_mangle]
+pub extern "C" fn SteamAPI_ISteamFriends_ActivateGameOverlayToStore(
+    this: *mut c_void,
+    app: u32,
+    flag: i32,
+) {
+    on(this, 0x30);
+    fake().pages.push(format!("store {app} {flag}"));
+}
+
+#[no_mangle]
 pub extern "C" fn SteamAPI_ISteamFriends_GetPersonaName(this: *mut c_void) -> *const c_char {
     on(this, 0x30);
     c"Ash".as_ptr()
@@ -351,7 +392,8 @@ pub unsafe extern "C" fn SteamAPI_ISteamUserStats_FindLeaderboard(
     board: *const c_char,
 ) -> u64 {
     on(this, 0x10);
-    let known = unsafe { name(board) } == "Kills";
+    let board = unsafe { name(board) };
+    let known = board == "Kills" || fake().made.contains_key(&board);
     let bytes = Packed::default()
         .u64(if known { 0xb0a2d } else { 0 })
         .u8(known.into())
@@ -360,7 +402,21 @@ pub unsafe extern "C" fn SteamAPI_ISteamUserStats_FindLeaderboard(
 }
 
 #[no_mangle]
-pub extern "C" fn SteamAPI_ISteamUserStats_UploadLeaderboardScore(
+pub unsafe extern "C" fn SteamAPI_ISteamUserStats_FindOrCreateLeaderboard(
+    this: *mut c_void,
+    board: *const c_char,
+    order: i32,
+    display: i32,
+) -> u64 {
+    on(this, 0x10);
+    let mut f = fake();
+    f.made.insert(unsafe { name(board) }, (order, display));
+    let bytes = Packed::default().u64(0xb0a2d).u8(1).done();
+    f.answer(1104, bytes)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn SteamAPI_ISteamUserStats_UploadLeaderboardScore(
     this: *mut c_void,
     board: u64,
     method: i32,
@@ -369,14 +425,21 @@ pub extern "C" fn SteamAPI_ISteamUserStats_UploadLeaderboardScore(
     count: i32,
 ) -> u64 {
     on(this, 0x10);
-    assert_eq!((board, method, count), (0xb0a2d, 1, 0));
-    assert!(details.is_null());
+    assert_eq!((board, method), (0xb0a2d, 1));
+    assert_eq!(details.is_null(), count == 0);
+    assert!((0..=64).contains(&count));
+    let details = if count == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(details, count as usize) }.to_vec()
+    };
     let mut f = fake();
     f.uploads_waiting += 1;
     f.most_uploads_waiting = f.most_uploads_waiting.max(f.uploads_waiting);
     let better = f.best.is_none_or(|b| score > b);
     if better {
         f.best = Some(score);
+        f.best_details = details;
     }
     let bytes = Packed::default()
         .u8(1)
@@ -419,13 +482,15 @@ pub unsafe extern "C" fn SteamAPI_ISteamUserStats_GetDownloadedLeaderboardEntry(
 ) -> bool {
     on(this, 0x10);
     assert!((0xe0..=0xe2).contains(&entries));
-    assert!(details.is_null() && most == 0);
+    assert!(!details.is_null() && most == 64);
     let me = index == 1;
+    let kept = if me { fake().best_details.clone() } else { Vec::new() };
+    unsafe { std::ptr::copy_nonoverlapping(kept.as_ptr(), details, kept.len()) };
     let bytes = Packed::default()
         .u64(if me { ME } else { 5 })
         .i32(index + 1)
         .i32(if me { fake().best.unwrap_or(0) } else { 900 })
-        .i32(0)
+        .i32(kept.len() as i32)
         .u64(u64::MAX)
         .done();
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out.cast(), bytes.len()) };

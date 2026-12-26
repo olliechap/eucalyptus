@@ -287,7 +287,9 @@ A desktop game starts on the best adapter the computer has, and goes on to the n
 `--backend vulkan` (or `dx12`, `metal`, `gl`) puts one API first, `ClientDesc::backend` does it in code, and a game
 that lists `rhi.api` among its settings rows lets the player choose. On Windows, a `dxcompiler.dll` beside the
 executable (1.8.2502 or later, from Microsoft's DirectXShaderCompiler releases) makes Direct3D 12 compile its
-shaders with the newer compiler; without it Windows' own is used (RHI-51).
+shaders with the newer compiler; without it Windows' own is used (RHI-51). Only that folder is looked in, and the
+game's log says which compiler it was. `Client::failed_adapters()` lists the adapters that could not run the game, so
+it can tell the player that it is on a slower one.
 
 ## Screenshots after play
 
@@ -381,6 +383,22 @@ client.on_settings_applied(move |get| feed.publish_from(get));
 
 The client then publishes at start and after every settings change, and the next frame draws the
 new shake (GAME-52). A game that applies settings itself calls `ShakeSettingsFeed::publish_resolved`.
+
+## Joints that break
+
+A joint breaks at the newtons of `JointDesc::break_force` and the newton metres of `break_torque`. Before PHYS-63 it
+read only a quarter of its load at the default four substeps (one part in as many as there are substeps, in general),
+a rope (`JointKind::Distance`) never broke by force, and a hinge at its limit or a welded arm told little of its load.
+When a game moves its pin past that:
+
+- To have a joint break where it did, give it **four times** the old number (the old number times the substeps).
+- For a rope, a hinge at its limit and a weld with a lever, the old number says nothing. Start from the load.
+
+What hangs still pulls by its mass times 9.81. What is caught in a fall pulls far more, about its mass times its speed
+over the tick: 10 kg that falls 1 to 1.4 m onto a rope, 98 N at rest, pulled 1,400 to 3,100 N. The backend's step reads
+such a blow in its last substep only, and tells anything from next to nothing to four times too much (as many times as
+there are substeps), by where in the tick it falls. So do not count on a joint to break, or to hold, at a given blow. A
+steady load is told right.
 
 ## Shipping builds
 

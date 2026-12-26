@@ -2740,3 +2740,33 @@ SIGINT.
 **Before `done`.** A Windows release build started from Explorer, with a report in its file.
 
 **Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-50 Details with a score, boards made by the game, and the overlay's pages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-46 | review |
+
+**Goal.** From a game's feedback list, what entry 1 still asked for: a run's details with its score, a board for each
+day, and opening the store page.
+
+**Built (review).**
+- `post_score_with(board, score, details)`: up to 64 whole numbers (`MAX_SCORE_DETAILS`), kept with the player's best
+  score and read back in `ScoreEntry::details`. More is `ServiceError::TooManyDetails`.
+- `declare_board(board, order, display)`: the store makes a board it doesn't have when the board is first used, so a
+  daily board needs no visit to the Steamworks site. `ScoreDisplay` says whether a score is a number, seconds or
+  milliseconds. A board that exists keeps its own order.
+- `open_overlay(OverlayPage)`: an app's store page, the achievements or the friends list. It says `Refused` when
+  the overlay is not running, so the game can open a web page itself, and `Unsupported` in `LocalStore`.
+
+**Limits.** Steam shows a board made this way on the community pages only once it has a Community Name on the
+Steamworks site. Steam takes 10 scores in 10 minutes from one player.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-7-ruling.md`.
+
+**Tests.** `services.rs`'s unit tests, and `tests/steam.rs` over the fake library. Never run against Steam. Valve's
+pages name the store flag but not its value; the engine passes 0 for "do not add to the cart".
+
+**Before `done`.** PLAT-46's person check, with these three calls added.
+
+**Spec.** [platform.md](../../modules/core/platform.md).

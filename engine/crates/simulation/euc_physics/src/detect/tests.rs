@@ -18,12 +18,7 @@ fn cuboid(x: f32, y: f32, z: f32) -> SharedShape {
 }
 
 fn work() -> Work {
-    Work {
-        scratch: Scratch::new(),
-        old: Vec::new(),
-        unnamed: Vec::new(),
-        beside: beside::Beside::default(),
-    }
+    Work::new()
 }
 
 /// A pair on its own, with what the backend would keep of it.

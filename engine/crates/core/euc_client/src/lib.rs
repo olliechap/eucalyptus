@@ -123,8 +123,8 @@ pub use character_poses::{
     install_character_poses, write_character_poses, CharacterPoseScratch, CHARACTER_POSES,
 };
 pub use client::{
-    running_release, Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsListener,
-    SettingsStep, UiBlend, FILM_WARM, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
+    running_release, Camera, Client, ClientDesc, DeviceLost, FailedAdapter, FrameShot,
+    SettingsListener, SettingsStep, UiBlend, FILM_WARM, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
 pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,

@@ -83,6 +83,7 @@ use crate::fog_gpu::{
     fog_inject_stage, fog_texture, fog_uniform, inject_target_bytes, FogGpu, FOG_FORMAT,
     FOG_HISTORY_FLAG_OFFSET, FOG_UNIFORM_BYTES, INJECT_TARGET_STRIDE, MEDIA_ACC_BYTES,
 };
+use crate::fog_share::{all_fog, FogShareGpu, FOG_SHARE, FOG_SHARE_WGSL};
 use crate::noise_set::CloudNoiseSet;
 use crate::ocean::OceanLook;
 use crate::settings::{self, CloudMode, EnvDebugView, EnvSettings};
@@ -321,7 +322,9 @@ fn sky_radiance(d: vec3<f32>, disc: bool) -> vec3<f32> {
 
 "#;
 
-const ENV_WGSL: &str = r#"fn inscatter(d: vec3<f32>) -> vec3<f32> {
+const ENV_WGSL: &str = r#"@group(1) @binding(4) var fog_share_tex: texture_2d<f32>;
+
+fn inscatter(d: vec3<f32>) -> vec3<f32> {
     var flat = vec3<f32>(d.x, 0.0, d.z);
     if (length(flat) < 1e-6) {
         flat = vec3<f32>(0.0, 0.0, -1.0);
@@ -371,7 +374,7 @@ fn fs_env(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     // Alpha blending: inscatter * f + lit * (1 - f).
-    return vec4<f32>(inscatter(dir), f);
+    return vec4<f32>(inscatter(dir), f * fog_share(p));
 }
 "#;
 
@@ -985,6 +988,8 @@ struct Gpu {
     layout: BindGroupLayout,
     params: Buffer,
     sun: Buffer,
+    /// One texel of 1: every surface takes all of the fog.
+    all_fog: Texture,
 }
 
 /// What a view's sky-view table was baked for.
@@ -1165,6 +1170,8 @@ pub struct EnvironmentFeature {
     /// The sky-view table was baked since the last cycle started.
     cloud_sky_dirty: bool,
     fog_gpu: Option<FogGpu>,
+    /// Made when a material first takes less than all of the fog (ENV-45).
+    fog_share: Option<FogShareGpu>,
     fog_views: HashMap<ViewId, FogView>,
     frame_fog: Option<FrameFog>,
     cloud_gpu: Option<CloudGpu>,
@@ -1245,6 +1252,7 @@ impl EnvironmentFeature {
             cloud_sky_key_now: Vec::new(),
             cloud_sky_dirty: false,
             fog_gpu: None,
+            fog_share: None,
             fog_views: HashMap::new(),
             frame_fog: None,
             cloud_gpu: None,
@@ -1966,6 +1974,9 @@ impl EnvironmentFeature {
         }
 
         let (pipeline, layout) = (gpu.composite_pipeline, gpu.composite_layout);
+        let Some(all_fog) = self.gpu.as_ref().map(|g| g.all_fog) else {
+            return;
+        };
         let env_params = env.params;
         let shared = self.shared.clone();
         let bytes = view_bytes;
@@ -1982,6 +1993,7 @@ impl EnvironmentFeature {
                 let depth = read(GBUFFER_DEPTH);
                 let sky_lut = read(SKY_VIEW_LUT);
                 let aerial_lut = read(AERIAL_VOLUME);
+                let share = read(FOG_SHARE);
                 if let Some(hdr) = pass.texture(SCENE_HDR) {
                     pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
                 }
@@ -1994,6 +2006,7 @@ impl EnvironmentFeature {
                     ) else {
                         return;
                     };
+                    let share = share.and_then(|t| ctx.texture(t));
                     ctx.encoder.update_buffer(view_buffer, 0, &bytes);
                     let slot = {
                         let mut s = shared.lock();
@@ -2025,6 +2038,7 @@ impl EnvironmentFeature {
                                 BindingResource::Texture(sky_lut),
                                 BindingResource::Texture(aerial_lut),
                                 BindingResource::Sampler(sampler),
+                                BindingResource::Texture(share.unwrap_or(all_fog)),
                             ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
@@ -2551,6 +2565,9 @@ impl EnvironmentFeature {
         let (apply_pipeline, apply_layout, apply_fog_layout) =
             (gpu.apply_pipeline, gpu.apply_layout, gpu.apply_fog_layout);
         let fog_sampler = ctx.scene.forward_bindings().fog_sampler;
+        let Some(all_fog) = self.gpu.as_ref().map(|g| g.all_fog) else {
+            return;
+        };
         let shared = self.shared.clone();
         let name = format!("view{}/{FOG_APPLY_PASS}", view.id.0);
         graph.add_pass(
@@ -2564,6 +2581,9 @@ impl EnvironmentFeature {
                 let fog = pass
                     .texture(FOG_INTEGRATED)
                     .map(|t| pass.read_texture(t, TextureRead::Sampled));
+                let share = pass
+                    .texture(FOG_SHARE)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
                 if let Some(hdr) = pass.texture(SCENE_HDR) {
                     pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
                 }
@@ -2575,6 +2595,7 @@ impl EnvironmentFeature {
                     ) else {
                         return;
                     };
+                    let share = share.and_then(|t| ctx.texture(t));
                     let slot = shared.lock().span(&name);
                     if let Some((pool, slot)) = slot {
                         ctx.encoder.write_timestamp(pool.at(slot));
@@ -2594,6 +2615,7 @@ impl EnvironmentFeature {
                             [
                                 BindingResource::Texture(depth),
                                 BindingResource::buffer(uniform),
+                                BindingResource::Texture(share.unwrap_or(all_fog)),
                             ],
                         );
                         ctx.bind(
@@ -3522,6 +3544,7 @@ impl RenderFeature for EnvironmentFeature {
         if let Some(gpu) = self.gpu.take() {
             device.destroy_buffer(gpu.params);
             device.destroy_buffer(gpu.sun);
+            device.destroy_texture(gpu.all_fog);
         }
         if let Some(wind) = self.wind.take() {
             device.destroy_texture(wind.texture());
@@ -3590,6 +3613,7 @@ impl RenderFeature for EnvironmentFeature {
             BindingType::UniformBuffer,
             BindingType::UniformBuffer,
             BindingType::UniformBuffer,
+            BindingType::TEXTURE_2D_UNFILTERED,
         ]
         .iter()
         .enumerate()
@@ -3600,7 +3624,7 @@ impl RenderFeature for EnvironmentFeature {
             .create_bind_group_layout(&BindGroupLayoutDesc::new("env.sky_fog", entries))?;
         let source = format!(
             "{VIEW_WGSL}{FULLSCREEN_WGSL}{ENV_PARAMS_WGSL}{ENV_HEAD_WGSL}{ANALYTIC_SKY_WGSL}\
-             {ENV_WGSL}{ENV_FOG_WGSL}"
+             {FOG_SHARE_WGSL}{ENV_WGSL}{ENV_FOG_WGSL}"
         );
         let mut desc =
             GraphicsPipelineDesc::new("env.sky_fog", ctx.shaders.stage(&source, "vs_fullscreen"));
@@ -3623,6 +3647,7 @@ impl RenderFeature for EnvironmentFeature {
             layout,
             params: uniform("env.params", ENV_PARAMS_BYTES)?,
             sun: uniform("env.sun", 32)?,
+            all_fog: all_fog(ctx.device)?,
         });
         if ctx.device.caps().timestamps_in_encoders {
             self.shared.lock().pool = ctx.device.create_timestamp_pool(STAMPS).ok();
@@ -3636,6 +3661,9 @@ impl RenderFeature for EnvironmentFeature {
         self.poll_capture(ctx.device);
         self.prepare_wetness(ctx)?;
         self.prepare_water(ctx)?;
+        if self.fog_share.is_none() && ctx.scene.has_material_fog() {
+            self.fog_share = Some(FogShareGpu::new(ctx)?);
+        }
         let Some((params_buffer, sun_buffer)) = self.gpu.as_ref().map(|g| (g.params, g.sun)) else {
             return Ok(());
         };
@@ -3943,6 +3971,11 @@ impl RenderFeature for EnvironmentFeature {
         let Some(view_buffer) = self.view_buffer(ctx.device, view.id) else {
             return;
         };
+        if let Some(gpu) = &self.fog_share
+            && ctx.scene.has_material_fog()
+        {
+            gpu.build(graph, ctx);
+        }
         if let Some(frame) = self.frame_atmosphere {
             self.build_atmosphere(view, graph, ctx, view_buffer, frame);
             if !frame.debug || self.frame_fog.is_some_and(|f| f.debug > 0.0) {
@@ -3952,6 +3985,7 @@ impl RenderFeature for EnvironmentFeature {
         }
         let Some(gpu) = &self.gpu else { return };
         let (pipeline, layout, params, own_sun) = (gpu.pipeline, gpu.layout, gpu.params, gpu.sun);
+        let all_fog = gpu.all_fog;
         let view_layout = ctx.view_layout;
         let eye_y = view.position.0.y as f32;
         let shared = self.shared.clone();
@@ -3967,6 +4001,9 @@ impl RenderFeature for EnvironmentFeature {
                 let lit_sun = pass
                     .buffer(SUN)
                     .map(|b| pass.read_buffer(b, BufferRead::Uniform));
+                let share = pass
+                    .texture(FOG_SHARE)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
                 if let Some(hdr) = pass.texture(SCENE_HDR) {
                     pass.color_target(0, hdr, LoadOp::Load, StoreOp::Store);
                 }
@@ -3977,6 +4014,7 @@ impl RenderFeature for EnvironmentFeature {
                         return;
                     };
                     let sun = lit_sun.and_then(|b| ctx.buffer(b)).unwrap_or(own_sun);
+                    let share = share.and_then(|t| ctx.texture(t)).unwrap_or(all_fog);
                     let eye: Vec<u8> = [eye_y, 0.0, 0.0, 0.0]
                         .iter()
                         .flat_map(|v| v.to_le_bytes())
@@ -4015,6 +4053,7 @@ impl RenderFeature for EnvironmentFeature {
                                 BindingResource::buffer(params),
                                 BindingResource::buffer(sun),
                                 BindingResource::buffer(view_buffer),
+                                BindingResource::Texture(share),
                             ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);

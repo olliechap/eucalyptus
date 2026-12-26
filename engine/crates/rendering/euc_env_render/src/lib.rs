@@ -17,6 +17,7 @@ mod clouds_gpu;
 mod feature;
 pub mod fog;
 mod fog_gpu;
+mod fog_share;
 pub mod noise_set;
 mod ocean;
 mod ocean_gpu;

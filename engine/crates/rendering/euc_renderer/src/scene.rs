@@ -444,6 +444,8 @@ pub struct GpuScene {
     uploaded_flags: Vec<u32>,
     material_capacity: u32,
     materials_dirty: bool,
+    /// How much of the fog each material takes ([`Self::set_material_fog`]).
+    material_fog: Vec<f32>,
     /// Removed material entries, reused by the next `add_material`.
     free_materials: Vec<u32>,
     /// Per slot.
@@ -574,6 +576,7 @@ impl GpuScene {
             uploaded_flags: Vec::new(),
             material_capacity: INITIAL_MATERIALS,
             materials_dirty: true,
+            material_fog: vec![1.0],
             free_materials: Vec::new(),
             slots: Vec::new(),
             full: Vec::new(),
@@ -651,10 +654,12 @@ impl GpuScene {
         if let Some(index) = self.free_materials.pop() {
             self.materials[index as usize] = params;
             self.material_flags[index as usize] = 0;
+            self.material_fog[index as usize] = 1.0;
             return MaterialId(index);
         }
         self.materials.push(params);
         self.material_flags.push(0);
+        self.material_fog.push(1.0);
         MaterialId(self.materials.len() as u32 - 1)
     }
 
@@ -681,6 +686,7 @@ impl GpuScene {
         }
         self.materials[index] = MaterialParams::default();
         self.material_flags[index] = 0;
+        self.material_fog[index] = 1.0;
         self.free_materials.push(id.0);
         self.materials_dirty = true;
         Ok(())
@@ -742,6 +748,31 @@ impl GpuScene {
     /// A material's `MATERIAL_FLAG_*` bits, or 0 for an unknown material.
     pub fn material_flags(&self, id: MaterialId) -> u32 {
         self.material_flags.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// Sets how much of the fog the surfaces drawn with a material take: 1 all of it, as at
+    /// first, and 0 none (ENV-45). An environment feature reads it from the material table's
+    /// `emissive.w`, which holds 1 less this. It reaches the GPU at the next upload.
+    pub fn set_material_fog(&mut self, id: MaterialId, fog: f32) -> Result<(), RenderError> {
+        let slot = self
+            .material_fog
+            .get_mut(id.0 as usize)
+            .ok_or_else(|| RenderError::UnknownHandle(format!("material {}", id.0)))?;
+        let fog = if fog.is_finite() {
+            fog.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if *slot != fog {
+            *slot = fog;
+            self.materials_dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Whether some material takes less than all of the fog.
+    pub fn has_material_fog(&self) -> bool {
+        self.material_fog.iter().any(|&fog| fog < 1.0)
     }
 
     /// A material's `MATERIAL_FLAG_*` bits as of the last [`Self::upload`], which is what this
@@ -1731,8 +1762,10 @@ impl GpuScene {
                 .materials
                 .iter()
                 .zip(&self.material_flags)
-                .flat_map(|(m, flags)| {
+                .zip(&self.material_fog)
+                .flat_map(|((m, flags), fog)| {
                     let mut entry = m.to_bytes();
+                    entry[28..32].copy_from_slice(&(1.0 - fog).to_le_bytes());
                     entry[40..44].copy_from_slice(&flags.to_le_bytes());
                     entry
                 })

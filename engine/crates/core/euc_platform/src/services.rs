@@ -17,6 +17,9 @@ pub const MAX_CLOUD_FILE_BYTES: usize = 100 << 20;
 pub const MAX_SERVICE_NAME: usize = 120;
 /// The most entries one [`ScorePage`] gives.
 pub const MAX_SCORE_ENTRIES: u32 = 100;
+/// The most whole numbers kept with one score, Steam's limit
+/// ([`PlatformServices::post_score_with`]).
+pub const MAX_SCORE_DETAILS: usize = 64;
 
 /// Which store answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +64,9 @@ pub enum ServiceError {
     /// A cloud file with nothing in it, or over [`MAX_CLOUD_FILE_BYTES`].
     #[error("a cloud file holds 1 byte to 100 MiB, not {0}")]
     BadSize(usize),
+    /// More numbers with a score than [`MAX_SCORE_DETAILS`].
+    #[error("a score keeps at most 64 numbers with it, not {0}")]
+    TooManyDetails(usize),
     /// The store has no such leaderboard.
     #[error("the store has no leaderboard {0:?}")]
     NoBoard(String),
@@ -107,6 +113,28 @@ pub struct ScoreEntry {
     pub name: String,
     /// The entry belongs to the player of this game.
     pub is_player: bool,
+    /// The numbers posted with the score ([`PlatformServices::post_score_with`]), often none.
+    pub details: Vec<i32>,
+}
+
+/// What a leaderboard's numbers are, for the store's own pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScoreDisplay {
+    #[default]
+    Number,
+    Seconds,
+    Milliseconds,
+}
+
+/// A page the store shows over the game ([`PlatformServices::open_overlay`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayPage {
+    /// The store page of the game with this id, such as the full game from its demo.
+    Store(u32),
+    /// The player's achievements in this game.
+    Achievements,
+    /// The player's friends.
+    Friends,
 }
 
 /// Where the player's best score stands after a post.
@@ -169,13 +197,45 @@ pub trait PlatformServices {
     /// Deletes the cloud file `name`; `false` when there was none.
     fn delete_cloud_file(&mut self, name: &str) -> Result<bool, ServiceError>;
 
+    /// Says that `board` may be missing and how to make it: one a day for a daily run, say. A
+    /// post or a read makes it when the store has none by that name; one that is there keeps
+    /// the order and the display it has. Call it before the board is first used. A
+    /// [`LocalStore`] keeps no order with its scores, so there the last one given counts.
+    ///
+    /// On Steam such a board shows on its community pages only once it is given a name there.
+    fn declare_board(
+        &mut self,
+        board: &str,
+        order: ScoreOrder,
+        display: ScoreDisplay,
+    ) -> Result<(), ServiceError>;
+
     /// Posts a score to `board`, which keeps each player's best. The answer is a
     /// [`ServiceEvent::ScorePosted`].
-    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError>;
+    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError> {
+        self.post_score_with(board, score, &[])
+    }
+
+    /// [`Self::post_score`] with up to [`MAX_SCORE_DETAILS`] whole numbers the game gives meaning
+    /// to, such as the character and the time. They are kept with the score, so a score that is
+    /// no better changes neither, and come back as [`ScoreEntry::details`].
+    fn post_score_with(
+        &mut self,
+        board: &str,
+        score: i32,
+        details: &[i32],
+    ) -> Result<ServiceRequest, ServiceError>;
 
     /// Reads a page of `board`. The answer is a [`ServiceEvent::Scores`].
     fn read_scores(&mut self, board: &str, page: ScorePage)
         -> Result<ServiceRequest, ServiceError>;
+
+    /// Opens a page of the store over the game; [`ServiceEvent::Overlay`] says when it is up. An
+    /// error when there is no overlay, as with [`LocalStore`], or not yet, in the first seconds,
+    /// or when the player turned it off: a game may then open a link instead.
+    fn open_overlay(&mut self, _page: OverlayPage) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("overlay"))
+    }
 
     /// A token that proves who the player is to an online service. No store here gives one yet.
     fn sign_in_token(&mut self) -> Result<Vec<u8>, ServiceError> {
@@ -217,6 +277,14 @@ pub(crate) fn service_name(name: &str) -> Result<&str, ServiceError> {
     }
 }
 
+pub(crate) fn score_details(details: &[i32]) -> Result<&[i32], ServiceError> {
+    if details.len() > MAX_SCORE_DETAILS {
+        Err(ServiceError::TooManyDetails(details.len()))
+    } else {
+        Ok(details)
+    }
+}
+
 pub(crate) fn cloud_size(data: &[u8]) -> Result<(), ServiceError> {
     if data.is_empty() || data.len() > MAX_CLOUD_FILE_BYTES {
         Err(ServiceError::BadSize(data.len()))
@@ -225,7 +293,7 @@ pub(crate) fn cloud_size(data: &[u8]) -> Result<(), ServiceError> {
     }
 }
 
-/// Which end of a [`LocalStore`] leaderboard is the best. A real store keeps this with the board.
+/// Which end of a leaderboard is the best. A real store keeps this with the board.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScoreOrder {
     #[default]
@@ -272,11 +340,15 @@ impl LocalStore {
 
     /// Which end of `board` is the best; a board not named here is highest first.
     pub fn with_board(mut self, board: &str, order: ScoreOrder) -> Self {
+        self.set_order(board, order);
+        self
+    }
+
+    fn set_order(&mut self, board: &str, order: ScoreOrder) {
         self.lowest_first.retain(|b| b != board);
         if order == ScoreOrder::LowestFirst {
             self.lowest_first.push(board.into());
         }
-        self
     }
 
     fn achievements_path(&self) -> PathBuf {
@@ -310,21 +382,36 @@ impl LocalStore {
         self.dir.join("scores").join(format!("{hex}.txt"))
     }
 
-    fn best(&self, board: &str) -> Result<Option<i32>, ServiceError> {
+    /// The player's best and its details: the file is the score, then each detail.
+    fn best(&self, board: &str) -> Result<Option<(i32, Vec<i32>)>, ServiceError> {
         let Some(bytes) = read_if_there(&self.board_path(board))? else {
             return Ok(None);
         };
         // A damaged file counts as no score: the next post writes it whole again.
-        Ok(String::from_utf8_lossy(&bytes).trim().parse().ok())
+        let text = String::from_utf8_lossy(&bytes);
+        let numbers: Option<Vec<i32>> = text.split_whitespace().map(|n| n.parse().ok()).collect();
+        Ok(numbers
+            .and_then(|n| n.split_first().map(|(&score, rest)| (score, rest.to_vec())))
+            .filter(|(_, details)| details.len() <= MAX_SCORE_DETAILS))
     }
 
-    fn keep_score(&self, board: &str, score: i32) -> Result<PostedScore, ServiceError> {
+    fn keep_score(
+        &self,
+        board: &str,
+        score: i32,
+        details: &[i32],
+    ) -> Result<PostedScore, ServiceError> {
         let lowest = self.lowest_first.iter().any(|b| b == board);
         let improved =
             self.best(board)?
-                .is_none_or(|best| if lowest { score < best } else { score > best });
+                .is_none_or(|(best, _)| if lowest { score < best } else { score > best });
         if improved {
-            write_atomic(&self.board_path(board), score.to_string().as_bytes())?;
+            let mut text = score.to_string();
+            for detail in details {
+                text.push(' ');
+                text.push_str(&detail.to_string());
+            }
+            write_atomic(&self.board_path(board), text.as_bytes())?;
         }
         Ok(PostedScore {
             improved,
@@ -409,9 +496,24 @@ impl PlatformServices for LocalStore {
         Ok(true)
     }
 
-    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError> {
+    fn declare_board(
+        &mut self,
+        board: &str,
+        order: ScoreOrder,
+        _display: ScoreDisplay,
+    ) -> Result<(), ServiceError> {
+        self.set_order(service_name(board)?, order);
+        Ok(())
+    }
+
+    fn post_score_with(
+        &mut self,
+        board: &str,
+        score: i32,
+        details: &[i32],
+    ) -> Result<ServiceRequest, ServiceError> {
         let board = service_name(board)?;
-        let result = self.keep_score(board, score);
+        let result = self.keep_score(board, score, score_details(details)?);
         let request = self.request();
         self.events
             .push(ServiceEvent::ScorePosted { request, result });
@@ -430,11 +532,12 @@ impl PlatformServices for LocalStore {
         };
         let result = self.best(board).map(|best| {
             best.filter(|_| shows_first)
-                .map(|score| ScoreEntry {
+                .map(|(score, details)| ScoreEntry {
                     rank: 1,
                     score,
                     name: self.player.clone(),
                     is_player: true,
+                    details,
                 })
                 .into_iter()
                 .collect()
@@ -531,6 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn a_local_board_keeps_the_details_of_the_best_score() {
+        let mut s = store("details");
+        s.declare_board("Daily 1", ScoreOrder::LowestFirst, ScoreDisplay::Seconds)
+            .unwrap();
+        let most = [i32::MIN; MAX_SCORE_DETAILS];
+        s.post_score_with("Daily 1", 90, &most).unwrap();
+        s.post_score_with("Daily 1", 60, &[3, -7]).unwrap();
+        s.post_score_with("Daily 1", 61, &[4]).unwrap();
+        s.post_score("Kills", 5).unwrap();
+        assert_eq!(
+            s.post_score_with("Kills", 6, &[0; MAX_SCORE_DETAILS + 1]),
+            Err(ServiceError::TooManyDetails(MAX_SCORE_DETAILS + 1))
+        );
+        assert_eq!(s.best("Daily 1").unwrap(), Some((60, vec![3, -7])));
+        assert_eq!(s.best("Kills").unwrap(), Some((5, vec![])));
+        // A damaged file is no score.
+        std::fs::write(s.board_path("Kills"), "5 x").unwrap();
+        assert_eq!(s.best("Kills").unwrap(), None);
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
     fn what_no_store_does_yet_says_so() {
         let mut s = store("later");
         assert!(matches!(
@@ -543,6 +668,10 @@ mod tests {
         ));
         assert!(matches!(
             s.set_presence("In a run"),
+            Err(ServiceError::Unsupported(_))
+        ));
+        assert!(matches!(
+            s.open_overlay(OverlayPage::Store(480)),
             Err(ServiceError::Unsupported(_))
         ));
     }

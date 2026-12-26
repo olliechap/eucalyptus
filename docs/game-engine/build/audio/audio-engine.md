@@ -1127,10 +1127,32 @@ after a seek.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | AUD-12 | todo |
+| P6 | M | AUD-12, APIPE-08 | review |
 
-**Scope.** Outline; expand before starting. The cook reads WAV only. Read other formats through `symphonia`,
-which AGENTS.md already allows in the importers.
+**Goal.** From a game's feedback list, entry 18: music came as Ogg and MP3 files, and the cook read WAV only.
+
+**Built (review).**
+- `.flac`, `.ogg` (Vorbis) and `.mp3` files are sounds wherever `.wav` files are: the cook, the asset database, the
+  `asset_*` tools and a client that plays loose sources. Every importer setting works as it does for a WAV.
+- `symphonia` 0.6 reads them, unmodified and only in `euc_asset_pipeline`, behind its `sounds` feature: on by default
+  there, on in `eucalyptus-cook` and the engine's MCP server, and off in `euc_client`, whose players get the cooked
+  package. Without the feature the error names it.
+- The silence an encoder adds at each end is cut where the file says how long it is, so loops stay loops.
+- A file that is cut short, damaged or fails its checksum is a cook error that names it. Some files give no
+  way to tell: an MP3 without its encoder's length note or a FLAC without its length and checksum can be cut short
+  unnoticed, and most MP3 frames have no checksum, so a damaged one may be heard.
+- Banks and music sets take the first that exists of `.wav`, `.flac`, `.ogg` and `.mp3` for each sound they name.
+- The cache key holds the decoder's version, and the kind of host for Vorbis and MP3, whose decoders use
+  floating-point maths. WAV keys did not change.
+
+**Limits.** At most 2^28 samples in a file, about 46 minutes of 48 kHz stereo. Ogg files that hold Opus are refused
+by name, and AIFF is not read. An MP3 without its encoder's length note keeps its padding. Cooking an Ogg or MP3 to
+Opus loses a little quality twice, so cook from FLAC or WAV where there is one.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-7-ruling.md`.
+
+**Tests.** `sound_import.rs`'s unit tests against one sound in all four formats,
+`every_sound_format_cooks_and_loads_loose`, and `tests/robustness.rs`.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
 

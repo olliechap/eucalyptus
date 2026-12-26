@@ -21,9 +21,10 @@ one is unplugged, and keeps music playing through slow frames (not in a browser)
 | Softer chip music: a sine whistle with glide and vibrato, a saw through a resonant low-pass, a triangle bass, a woodblock | `ChipEvent::Voice(Some(SoftVoice::..))` on a track (song version 2; version 1 still loads), then notes as on a pulse channel; `ChipSynth::set_soft_voice` for effects made in code |
 | Sound that stops while a browser tab is hidden | Nothing: the client pauses sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) |
 | Long sounds in a 2D game without Opus | Set `snd.cook_opus: false`; long sounds cook to IMA ADPCM ([games.md](../games.md#2d-games)) |
+| Sounds and music from FLAC, Ogg or MP3 files | Put them in `content/` and name them by path, as you do a WAV. `eucalyptus-cook` turns them into the engine's own sound. To play them loose while developing, add `euc_asset_pipeline` with `features = ["sounds"]` to a development-only feature of your game; do not ship that build. Prefer FLAC or WAV: an Ogg or MP3 cooked to Opus is compressed twice |
 | Samples you already have in memory | `engine.load_media(name, samples, channels, rate)` |
 | Sound made as the game plays: a synth, voices, a stream | `engine.load_live_sound(name, channels, rate, room_ms)` gives a `LiveSound`; `push` samples from any one thread, keep `queued()` above a few frames, `close()` at the end. It is silent when it runs dry |
-| A file format the engine does not read | Write a `SoundSource` (give samples, seek) and `engine.load_sound_source(name, format, open)`; it decodes off the audio thread, on a job or on a thread the engine keeps for this. The cook itself reads WAV only (AUD-28) |
+| A file format the engine does not read | Write a `SoundSource` (give samples, seek) and `engine.load_sound_source(name, format, open)`; it decodes off the audio thread, on a job or on a thread the engine keeps for this. The cook reads `.wav`, `.flac`, `.ogg` (Vorbis) and `.mp3` |
 
 ```rust
 let chime = client.audio.as_mut().and_then(|audio| {
@@ -44,7 +45,7 @@ if let (Some(audio), Some(id)) = (client.audio.as_mut(), chime) {
 
 ## Music that follows the game
 
-Write the music as a set, `music/music.ron` in `content/`, with its sounds as WAV files beside it.
+Write the music as a set, `music/music.ron` in `content/`, with its sounds (WAV, FLAC, Ogg or MP3) beside it.
 A **state** is a situation in your game. It plays **segments** in order, and a segment is a number
 of bars made of **layers** that play together. `level` says how loud a layer is as the intensity
 goes from 0 to 1.

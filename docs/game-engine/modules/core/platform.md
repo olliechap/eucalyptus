@@ -107,6 +107,8 @@
 
 **Built (a log file, PLAT-49, and stop signals, PLAT-48, review).** `report!` sends what the engine reports to stderr, to `<program>.log` in the logs folder and to `ClientDesc::log_hook`. SDL no longer catches SIGTERM and SIGINT, so both end a Linux game that has gamepads.
 
+**Built (more of a store, PLAT-50, review).** `post_score_with` keeps up to 64 whole numbers with a player's best score, `declare_board` lets the store make a board when it is first used, and `open_overlay` opens an app's store page, the achievements or the friends list. Tested against the fake library only, as PLAT-46.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

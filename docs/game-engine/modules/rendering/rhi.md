@@ -92,6 +92,8 @@
 
 **Built (pipelines together, RHI-52, and saved while playing, RHI-53, review).** `PipelineCache::batch` compiles what a builder asks for on up to 8 threads and says how far it is. The `.mpso` file is saved about a second after new pipelines stop coming, once a frame has drawn. On Direct3D 12 it holds the list of pipelines only, not compiled shaders (RHI-54, not built).
 
+**Built (which Direct3D 12 compiler, RHI-55, review).** `dxcompiler.dll` is used only from the executable's own folder, by its full path; `Instance::dx12_compiler()` says which compiler was picked, and the client logs it. Not yet run on Windows.
+
 **Built (a smaller picture enlarged, POST-40, review).** `Enlarger` keeps an image to draw into and fills a larger target from it.
 
 ## Purpose and scope
