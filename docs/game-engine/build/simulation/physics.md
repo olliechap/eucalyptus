@@ -2134,7 +2134,6 @@ meaning unless `in_house_detection` is on. `EUC_PHYSICS_STEP=in-house` turns bot
   bounces, for a force does not bounce: a struck ball would keep half of what it should pass on.
 - *Impulses grow by 8 times at most* when a tick is longer than the last. Part of them pushes overlaps out, and after a tick of a microsecond a stack was thrown.
 - *Masses over 1e30 kg are refused* by every world. A velocity that is not finite is set to 0 before the solver has it.
-- *Joints are refused* with `InvalidDesc` until PHYS-10c.
 - *No sweeps until PHYS-11, for any body.* The backend sweeps every fast dynamic body against what stands still, not only those with `Ccd::Swept`. Here a contact is
   found 0.5 m ahead at most, so a body faster than 30 m/s can go through a wall: a ball at 60 m/s does. Slower ones too are over 2 cm deep in a wall more often:
   in `nothing_goes_deeper_into_a_wall_than_it_did` at 20 m/s in 0.9% of a body's ticks against 0.25%.
@@ -2150,7 +2149,8 @@ A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 
 | Test | Why | Whose |
 |---|---|---|
-| `ragdoll`, `ragdoll_drive`, both of `determinism`, 2 of `physics`, 3 of `destruction_bulk`, 4 of `seams`, 2 of `regions`, 1 of `snapshots`, 4 of `step_subset`, 1 of `beside`; in `euc_vehicles` the ragdoll, the tipping plank and the plank bridge | They have joints | PHYS-10c |
+| `ragdoll_drive`: `resimulation_from_a_body_state_replays_when_given_its_targets_again` | Body-state snapshots have no impulses to start from (since PHYS-10c, which made the other tests with joints pass) | PHYS-10e |
+| `regions`: `no_grid_world_is_unchanged` | It has the backend's hashes | none |
 | `a_car_at_80_mps_does_not_pass_through_a_pole` | No sweeps | PHYS-11 |
 | `unreached`: `nothing_goes_deeper_into_a_wall_than_it_did`, `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper` | A body that hits something turns aside to where a contact was dropped as out of reach: 7 times in 193,000 body-ticks up to 60 m/s, once by 0.53 m. No sweep catches it | PHYS-11 |
 | `unreached`: `a_fast_box_passes_over_every_seam`, `nothing_goes_deeper_into_ground_in_small_cells_than_it_did` | They ask that PHYS-57's rule changes something. In one batch, on fields and at 5 m/s it has nothing left to do. Nothing is caught and nothing goes deeper | PHYS-11, the tests |
@@ -2193,13 +2193,59 @@ touching balls does not bounce. A light body between two heavy ones that move gi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10b | todo |
+| P4 | M | PHYS-10b | review |
 
 **Scope.** Rows for every `JointKind` there is, with limits, ragdoll drives, the breaking force and torque, contacts between joined
 bodies off or on, and joints to the world. Impulses kept from tick to tick and in full snapshots. D6 is PHYS-11's.
 
 **Gates.** `tests/ragdoll.rs`, `tests/ragdoll_drive.rs`, the joint tests of `tests/physics.rs` and all of `euc_vehicles` on both
 steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 times a link's mass stretches by under 1%.
+
+**As built.**
+- *The joints of an island are solved together, exactly* (`src/solve/ties.rs`), and not one after another as contacts are. Passes one
+  joint at a time need as many as a chain has links, and with a load many times a link's mass the impulses that are kept
+  from tick to tick swing up until the chain flies apart. So each pass takes the joints away from the ends in, each making the body it leaves as much harder to
+  move as what hung on it does, and comes back. Its time grows with the number of joints. Joints to fixed bodies go at any time, and
+  several between the same two bodies count as one.
+- *Loops too.* The last joint of each loop is put aside. What each of its pushes does while the tree holds is worked out by a pass over the tree, and they are
+  solved together by that. So for 48 pushes at the most in a call, 16 ball joints. Any more are solved one at a time and give a little.
+- *A push that others do already is none.* A frame of hinges in a plane, or a rail with a hinge beside it, holds itself more ways than it needs. A push with under 1e-5 of its own ease left is dropped.
+- *Limits* are one push each way, solved with how the joint's other limits answer as its locks hold them. With the bodies' own masses a limb held
+  at its end trembled on its limits. They have friction, 0.3 of what presses them, or a limb that leans on two rocks for ever.
+  Angles are measured from the middle of the range, so a hinge's limits may be up to half a turn each way.
+- *Drives* are springs worked out for the substep's end, so none is too stiff.
+- *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
+- *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
+  5 s, for 10. A weight on a metre loses 7% of its swing a second to it, and one on ten metres 0.7%.
+- *The breaking force and torque* are the mean of the whole tick. The backend's step takes its last substep's impulse, a quarter of a tick's, so there a joint
+  holds four times what it says. Games that have found their numbers by trial on the backend will have to raise them by that.
+- Joints go before contacts in each pass, and islands with joints have four passes for two. A joint wakes both its bodies when it is made, removed or moved, and what
+  it pushed goes along to another region and into full snapshots.
+- *Tried and dropped*: giving contacts the mass of a limb with all that hangs on it. Heaps never slept.
+
+**Tests.** `src/solve/tests/joints.rs`: a chain of 20 with 100 times a link's mass hangs straight, swings and folds; a beam of ten welded boxes stands out from a wall with five times a box's mass at its end; free bodies on every kind of joint keep
+their momentum and gain no energy; hinges stop at their limits; rails and ropes end; drives of any stiffness turn to their target; a bar leaning on
+limits in 40 directions comes to rest; rings, a hinged frame, a swing and nets hold 100 times a link's mass. `tests/joints.rs`: every kind, on both steps; breaking at the force and torque given, to 5%; contacts between joined
+bodies on and off; waking and sleeping together; a lift; a chain; a heap of ragdolls; full snapshots bit for bit.
+
+| | Apart at the most |
+|---|---|
+| Chain of 20, 4 m, with 100 links' mass: hanging, let go level, folded over itself | 0, 0.04 and 0.3 mm |
+| Welded ring of 12 with 100 links' mass | 0.0004 mm |
+| Hinged frame of five bars with 100 times a bar's mass | 0.0001 mm |
+| Net of 7 by 7, 36 loops, with 100 knots' mass in its middle | 12 mm in 5 m |
+
+**The heap of 30 ragdolls**, 48 ways of dropping it: all are asleep after half of them in 4.6 s, nine in ten in 5.9 s. On the backend it is 7.9 s for half and 6 of 32
+never sleep. Six ragdolls: 3.6 and 4.4 s. The gate says 5 s, which is the median and not the most; see the review.
+
+**The older suites on the new step.** The table of PHYS-10b has what is left. All of `ragdoll`, `physics` and `determinism` pass, and all of `euc_vehicles` but its four rows.
+
+**Cost.** Release, one core of a cloud Xeon, medians. The city with its 50 ragdolls, 2,490 bodies awake: 24.4 ms a step, 16.6 with in-house detection and 9.0 on the
+backend. The ragdolls are 6.2 of it, 0.12 ms each with their contacts, where the backend takes 2.5. A full snapshot takes 1.1 ms for 2.4. The solver allocates nothing for joints once its scratch is made
+(`tests/solve_alloc.rs`). PHYS-10d has to win the time back.
+
+**Known limits.** A net with over 16 loops gives by millimetres under a heavy load. Every loop costs a pass over all the joints for each of its pushes, each substep: PHYS-10d's to
+make cheaper. What rests on a limb does not know what the limb hangs on. A bridge of planks still creeps by 1 to 5 mm in 5 s under a car that stands on it.
 
 **Spec.** Task slicing step 12; "Solver", joints.
 

@@ -78,6 +78,10 @@ impl Sym {
         Sym([column(|v| v.x), column(|v| v.y), column(|v| v.z)])
     }
 
+    pub fn trace(&self) -> f32 {
+        self.0[0].x + self.0[1].y + self.0[2].z
+    }
+
     pub fn times(&self, v: Vec3) -> Vec3 {
         self.0[0] * v.x + self.0[1] * v.y + self.0[2] * v.z
     }

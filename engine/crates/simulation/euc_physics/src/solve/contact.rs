@@ -63,23 +63,23 @@ pub(crate) struct Manifold {
 /// A push on two bodies, forward on the second and back on the first, along one direction at one place: what it does to
 /// their velocities, and what of those is along it.
 #[derive(Clone, Copy, Default)]
-struct Push {
+pub(super) struct Push {
     /// The direction, or zero for one that only turns.
-    along: Vec3,
+    pub along: Vec3,
     /// The turning that comes with it about each centre, and what each body makes of that.
-    levers: [Vec3; 2],
+    pub levers: [Vec3; 2],
     turns: [Vec3; 2],
 }
 
 impl Push {
-    fn new(moving: [&Motion; 2], arms: [Vec3; 2], along: Vec3) -> Push {
+    pub fn new(moving: [&Motion; 2], arms: [Vec3; 2], along: Vec3) -> Push {
         Push {
             along,
             ..Push::twist(moving, arms.map(|arm| arm.cross(along)))
         }
     }
 
-    fn twist(moving: [&Motion; 2], levers: [Vec3; 2]) -> Push {
+    pub fn twist(moving: [&Motion; 2], levers: [Vec3; 2]) -> Push {
         let turn = |i: usize| moving[i].inverse_inertia.times(levers[i]);
         Push {
             along: Vec3::ZERO,
@@ -89,12 +89,12 @@ impl Push {
     }
 
     /// How fast the bodies part along it.
-    fn speed(&self, [a, b]: &[Speed; 2]) -> f32 {
+    pub fn speed(&self, [a, b]: &[Speed; 2]) -> f32 {
         (b.linear - a.linear).dot(self.along) + b.angular.dot(self.levers[1])
             - a.angular.dot(self.levers[0])
     }
 
-    fn give(&self, [a, b]: &mut [Speed; 2], light: &[Vec3; 2], impulse: f32) {
+    pub fn give(&self, [a, b]: &mut [Speed; 2], light: &[Vec3; 2], impulse: f32) {
         let push = self.along * impulse;
         a.linear -= each(push, light[0]);
         a.angular -= self.turns[0] * impulse;
@@ -103,7 +103,7 @@ impl Push {
     }
 
     /// How fast an impulse of 1 along `other` makes them part along this.
-    fn from(&self, other: &Push, light: &[Vec3; 2]) -> f32 {
+    pub fn from(&self, other: &Push, light: &[Vec3; 2]) -> f32 {
         each(other.along, light[0] + light[1]).dot(self.along)
             + self.levers[0].dot(other.turns[0])
             + self.levers[1].dot(other.turns[1])

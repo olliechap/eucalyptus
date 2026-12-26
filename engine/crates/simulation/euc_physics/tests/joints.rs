@@ -1,0 +1,398 @@
+//! PHYS-10c: joints of every kind on the backend's step and on the in-house one, and what only the in-house step holds.
+
+#[path = "support/humanoid.rs"]
+mod humanoid;
+
+use euc_ecs::Entity;
+use euc_kernel::JobSystem;
+use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
+use euc_physics::*;
+use humanoid::{humanoid, placed};
+
+const DT: f64 = 1.0 / 60.0;
+
+fn at(x: f32, y: f32, z: f32) -> WorldPos {
+    WorldPos(DVec3::new(x.into(), y.into(), z.into()))
+}
+
+fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn world(in_house: bool) -> PhysicsWorld {
+    PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        in_house_detection: in_house,
+        in_house_step: in_house,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap()
+}
+
+/// A box of `mass` kilograms.
+fn cube(w: &mut PhysicsWorld, place: WorldPos, half: Vec3, mass: f32) -> BodyHandle {
+    let squares = vec3(
+        half.y * half.y + half.z * half.z,
+        half.z * half.z + half.x * half.x,
+        half.x * half.x + half.y * half.y,
+    );
+    let body = BodyDesc {
+        mass: MassProps::Explicit {
+            mass,
+            center_of_mass: Vec3::ZERO,
+            inertia: squares * (mass / 3.0),
+        },
+        ..BodyDesc::dynamic(place)
+    };
+    let b = w.create_body(&body).unwrap();
+    w.attach_collider(b, &ColliderDesc::new(ShapeRef::cuboid(half)))
+        .unwrap();
+    b
+}
+
+fn floor(w: &mut PhysicsWorld) {
+    let b = w.create_body(&BodyDesc::fixed(at(0.0, -0.5, 0.0))).unwrap();
+    let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
+    w.attach_collider(b, &ColliderDesc::new(slab)).unwrap();
+}
+
+fn place(w: &PhysicsWorld, b: BodyHandle) -> Vec3 {
+    w.body_pose(b).unwrap().0.relative_to(WorldPos::ORIGIN)
+}
+
+fn run(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) {
+    (0..ticks).for_each(|_| w.step(jobs, DT));
+}
+
+fn moved(translation: Vec3) -> Transform {
+    Transform {
+        translation,
+        ..Transform::IDENTITY
+    }
+}
+
+/// A joint of two bodies at `middle`, as they are now and with neither turned.
+fn joint(
+    w: &PhysicsWorld,
+    a: BodyHandle,
+    b: BodyHandle,
+    middle: Vec3,
+    kind: JointKind,
+) -> JointDesc {
+    JointDesc {
+        frame_a: moved(middle - place(w, a)),
+        frame_b: moved(middle - place(w, b)),
+        ..JointDesc::new(a, Some(b), kind)
+    }
+}
+
+/// An arm of each kind of joint, held out level from a heavy block and let go: where it ends up.
+#[test]
+fn every_kind_holds_what_it_should() {
+    let jobs = JobSystem::new(0);
+    let kinds = [
+        // Stays.
+        (JointKind::Fixed, vec3(1.0, 0.0, 0.0)),
+        // Hangs.
+        (JointKind::Spherical, vec3(0.5, -0.5, 0.0)),
+        (
+            JointKind::Revolute {
+                axis: Vec3::Z,
+                limits: None,
+            },
+            vec3(0.5, -0.5, 0.0),
+        ),
+        // About the other way it cannot.
+        (
+            JointKind::Revolute {
+                axis: Vec3::Y,
+                limits: None,
+            },
+            vec3(1.0, 0.0, 0.0),
+        ),
+        // A right angle's third.
+        (
+            JointKind::Revolute {
+                axis: Vec3::Z,
+                limits: Some([-std::f32::consts::FRAC_PI_6, 0.0]),
+            },
+            vec3(0.5 + 0.433_012_7, -0.25, 0.0),
+        ),
+        (
+            JointKind::Prismatic {
+                axis: Vec3::Y,
+                limits: Some([-0.3, 0.3]),
+            },
+            vec3(1.0, -0.3, 0.0),
+        ),
+        (
+            JointKind::SphericalLimited {
+                twist: [-0.1, 0.1],
+                swing_y: [-0.1, 0.1],
+                swing_z: [-std::f32::consts::FRAC_PI_6, 0.0],
+            },
+            vec3(0.5 + 0.433_012_7, -0.25, 0.0),
+        ),
+    ];
+    for in_house in [false, true] {
+        for (kind, ends) in &kinds {
+            let mut w = world(in_house);
+            let block = w.create_body(&BodyDesc::fixed(at(0.0, 5.0, 0.0))).unwrap();
+            let arm = BodyDesc {
+                // To come to rest.
+                angular_damping: 5.0,
+                ..BodyDesc::dynamic(at(1.0, 5.0, 0.0))
+            };
+            let arm = w.create_body(&arm).unwrap();
+            let shape = ShapeRef::cuboid(vec3(0.4, 0.05, 0.05));
+            w.attach_collider(arm, &ColliderDesc::new(shape)).unwrap();
+            let desc = joint(&w, block, arm, vec3(0.5, 5.0, 0.0), kind.clone());
+            w.create_joint(&desc).unwrap();
+            run(&mut w, &jobs, 600);
+            let off = place(&w, arm) - vec3(0.0, 5.0, 0.0) - *ends;
+            println!("{in_house} {kind:?}: {} mm off", off.length() * 1e3);
+            assert!(off.length() < 0.01, "{in_house} {kind:?}: {off:?}");
+        }
+    }
+}
+
+/// A weight breaks what is not as strong as it is heavy, and nothing else, and what breaks by its lever has a torque.
+#[test]
+fn joints_break_at_their_strength() {
+    let jobs = JobSystem::new(0);
+    // 10 kg half a metre out: 98.1 N and 49 Nm. The backend's step takes its last substep's impulse for the whole tick's, a
+    // quarter of it, so there joints hold about four times what they should.
+    for (force, torque, breaks) in [
+        (Some(103.0), None, false),
+        (Some(93.0), None, true),
+        (None, Some(51.5), false),
+        (None, Some(46.6), true),
+    ] {
+        let mut w = world(true);
+        let weight = cube(&mut w, at(0.5, 5.0, 0.0), vec3(0.1, 0.1, 0.1), 10.0);
+        let entity = Entity::from_bits(1 << 32 | 7).unwrap();
+        let held = w
+            .create_joint(&JointDesc {
+                frame_a: moved(vec3(-0.5, 0.0, 0.0)),
+                frame_b: moved(vec3(0.0, 5.0, 0.0)),
+                break_force: force,
+                break_torque: torque,
+                entity: Some(entity),
+                ..JointDesc::new(weight, None, JointKind::Fixed)
+            })
+            .unwrap();
+        let mut told = 0;
+        for _ in 0..60 {
+            w.step(&jobs, DT);
+            let broken = CollisionEvent::JointBroken { joint: entity };
+            told += w.events().iter().filter(|e| **e == broken).count();
+        }
+        let case = format!("{force:?} {torque:?}");
+        assert_eq!(w.contains_joint(held), !breaks, "{case}");
+        assert_eq!(told, usize::from(breaks), "{case}");
+        assert_eq!(place(&w, weight).y < 4.0, breaks, "{case}");
+    }
+}
+
+/// Two boxes put into each other stay so where their joint says that they do not touch, and part where it does not.
+#[test]
+fn joined_bodies_touch_when_told_to() {
+    let jobs = JobSystem::new(0);
+    for in_house in [false, true] {
+        for contacts_enabled in [false, true] {
+            let mut w = world(in_house);
+            floor(&mut w);
+            let half = vec3(0.25, 0.25, 0.25);
+            let a = cube(&mut w, at(0.0, 0.25, 0.0), half, 10.0);
+            let b = cube(&mut w, at(0.3, 0.25, 0.0), half, 10.0);
+            w.create_joint(&JointDesc {
+                contacts_enabled,
+                ..joint(&w, a, b, Vec3::ZERO, JointKind::Distance { max: 3.0 })
+            })
+            .unwrap();
+            run(&mut w, &jobs, 60);
+            let apart = place(&w, b).x - place(&w, a).x;
+            println!("{in_house} {contacts_enabled}: {apart}");
+            let is_apart = apart > 0.45;
+            assert_eq!(is_apart, contacts_enabled, "{in_house}: {apart}");
+            assert!(is_apart || (apart - 0.3).abs() < 1e-3);
+        }
+    }
+}
+
+/// Bodies wake when they are joined, when their joint goes, and with what they are joined to. They sleep again.
+#[test]
+fn joined_bodies_wake_and_sleep_together() {
+    let jobs = JobSystem::new(0);
+    let mut w = world(true);
+    floor(&mut w);
+    let half = vec3(0.25, 0.25, 0.25);
+    let boxes = [0.0, 2.0, 4.0].map(|x| cube(&mut w, at(x, 0.25, 0.0), half, 10.0));
+    let asleep = |w: &PhysicsWorld| boxes.map(|b| w.is_sleeping(b) == Some(true));
+    run(&mut w, &jobs, 120);
+    assert_eq!(asleep(&w), [true; 3]);
+    let desc = joint(
+        &w,
+        boxes[0],
+        boxes[1],
+        vec3(1.0, 0.25, 0.0),
+        JointKind::Fixed,
+    );
+    let held = w.create_joint(&desc).unwrap();
+    run(&mut w, &jobs, 1);
+    assert_eq!(asleep(&w), [false, false, true]);
+    run(&mut w, &jobs, 120);
+    assert_eq!(asleep(&w), [true; 3]);
+    // One pushed takes the other along.
+    w.wake_up(boxes[1]).unwrap();
+    run(&mut w, &jobs, 1);
+    assert_eq!(asleep(&w), [false, false, true]);
+    run(&mut w, &jobs, 120);
+    assert_eq!(asleep(&w), [true; 3]);
+    // One put elsewhere pulls at the other.
+    let (up, turn) = w.body_pose(boxes[0]).unwrap();
+    w.teleport_body(boxes[0], up.offset(Vec3::Y * 0.2), turn)
+        .unwrap();
+    run(&mut w, &jobs, 2);
+    assert!(!asleep(&w)[1]);
+    run(&mut w, &jobs, 240);
+    assert_eq!(asleep(&w), [true; 3]);
+    w.destroy_joint(held).unwrap();
+    run(&mut w, &jobs, 1);
+    assert_eq!(asleep(&w), [false, false, true]);
+}
+
+/// A crate on a rope goes up with the lift that it hangs from, and is never put to sleep on the way.
+#[test]
+fn a_lift_takes_what_hangs_from_it() {
+    let jobs = JobSystem::new(0);
+    for in_house in [false, true] {
+        let mut w = world(in_house);
+        let lift = w
+            .create_body(&BodyDesc::kinematic(at(0.0, 5.0, 0.0)))
+            .unwrap();
+        let hung = cube(&mut w, at(0.0, 4.0, 0.0), vec3(0.2, 0.2, 0.2), 10.0);
+        w.create_joint(&JointDesc::new(
+            lift,
+            Some(hung),
+            JointKind::Distance { max: 1.0 },
+        ))
+        .unwrap();
+        run(&mut w, &jobs, 120);
+        for t in 1..=300 {
+            let to = at(0.0, 5.0 + t as f32 * 0.005, 0.0);
+            w.set_kinematic_target(lift, to, Quat::IDENTITY).unwrap();
+            w.step(&jobs, DT);
+        }
+        let y = place(&w, hung).y;
+        println!("{in_house}: {y}");
+        assert!((y - 5.5).abs() < 0.01, "{in_house}: {y}");
+        assert_eq!(w.is_sleeping(hung), Some(false));
+    }
+}
+
+/// A ball of 100 times a link's mass on a chain of 20 stretches it by less than 1% as it swings.
+#[test]
+fn a_chain_carries_a_heavy_load() {
+    const LINK: f32 = 0.2;
+    let jobs = JobSystem::new(0);
+    let mut w = world(true);
+    let mut last = w.create_body(&BodyDesc::fixed(at(0.0, 9.0, 0.0))).unwrap();
+    let mut joints = Vec::new();
+    for i in 0..21 {
+        let from = vec3(LINK * i as f32, 9.0, 0.0);
+        let (half, mass) = match i {
+            20 => (vec3(0.2, 0.2, 0.2), 100.0),
+            _ => (vec3(LINK * 0.5, 0.02, 0.02), 1.0),
+        };
+        let middle = from + Vec3::X * half.x;
+        let next = cube(&mut w, at(middle.x, middle.y, middle.z), half, mass);
+        let desc = joint(&w, last, next, from, JointKind::Spherical);
+        w.create_joint(&desc).unwrap();
+        joints.push(desc);
+        last = next;
+    }
+    let mut most = 0.0f32;
+    // Down and nearly up again.
+    for _ in 0..130 {
+        w.step(&jobs, DT);
+        let end = |b: BodyHandle, frame: &Transform| {
+            let (p, turn) = w.body_pose(b).unwrap();
+            p.relative_to(WorldPos::ORIGIN) + turn.rotate(frame.translation)
+        };
+        let apart = joints
+            .iter()
+            .map(|j| (end(j.body_b.unwrap(), &j.frame_b) - end(j.body_a, &j.frame_a)).length());
+        most = most.max(apart.sum::<f32>() / (20.0 * LINK));
+    }
+    println!("stretched by {most}, the load at {:?}", place(&w, last));
+    assert!(most < 0.01, "{most}");
+    assert!(place(&w, last).x < -1.0, "it did not swing");
+}
+
+/// 30 ragdolls dropped on each other fall asleep.
+#[test]
+fn a_heap_of_ragdolls_sleeps() {
+    let jobs = JobSystem::new(0);
+    let desc = humanoid();
+    let seeds = if cfg!(debug_assertions) { 1 } else { 12 };
+    let mut times = Vec::new();
+    for seed in 0..seeds {
+        let mut w = world(true);
+        floor(&mut w);
+        let tip = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+        let dolls: Vec<_> = (0..30)
+            .map(|i| {
+                let (column, layer) = ((i % 5) as f64, (i / 5) as f64);
+                let yaw = i as f32 * 1.3 + seed as f32 * 0.37;
+                let [x, y, z] = [(column - 2.0) * 0.6, 0.3 + layer, (layer - 1.5) * 0.3];
+                let poses = placed(&desc, x, y, z, yaw);
+                let hips = poses[0].0;
+                let lies = |(p, turn): &(WorldPos, Quat)| {
+                    let to = tip.rotate(p.relative_to(hips));
+                    (hips.offset(to), tip * *turn)
+                };
+                let poses: Vec<_> = poses.iter().map(lies).collect();
+                w.spawn_ragdoll(&desc, &poses, &[]).unwrap()
+            })
+            .collect();
+        let slept = (0..900).find(|_| {
+            w.step(&jobs, DT);
+            dolls.iter().all(|d| w.ragdoll_asleep(d))
+        });
+        times.push(slept.expect("still awake after 15 s") as f64 * DT);
+        for b in dolls.iter().flat_map(|d| &d.bodies) {
+            let y = place(&w, *b).y;
+            assert!((0.0..3.0).contains(&y), "{y}");
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    println!("asleep after {times:.1?} s");
+    assert!(times[times.len() / 2] < 7.0, "{times:?}");
+    assert!(times[times.len() - 1] < 12.0, "{times:?}");
+}
+
+/// What the joints push is in a full snapshot, so what is restored goes on bit for bit.
+#[test]
+fn joints_go_on_bit_for_bit() {
+    let jobs = JobSystem::new(0);
+    let desc = humanoid();
+    let mut w = world(true);
+    floor(&mut w);
+    for i in 0..4 {
+        let poses = placed(&desc, 0.1 * i as f64, 0.2 + 1.9 * i as f64, 0.0, i as f32);
+        w.spawn_ragdoll(&desc, &poses, &[]).unwrap();
+    }
+    run(&mut w, &jobs, 50);
+    let snapshot = w.snapshot();
+    let hashes = |w: &mut PhysicsWorld| -> Vec<u64> {
+        let step = |_| {
+            w.step(&jobs, DT);
+            w.state_hash()
+        };
+        (0..60).map(step).collect()
+    };
+    let then = hashes(&mut w);
+    w.restore(&snapshot).unwrap();
+    assert_eq!(hashes(&mut w), then);
+}

@@ -2222,11 +2222,6 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_create_joint(desc));
         }
-        if self.desc.steps_in_house() {
-            return Err(PhysicsError::InvalidDesc(
-                "the in-house step has no joints yet".into(),
-            ));
-        }
         self.joinable(desc.body_a)?;
         let body_b = match desc.body_b {
             Some(b) => {
@@ -3202,9 +3197,14 @@ impl PhysicsWorld {
             let Some(joint) = self.state.impulse_joints.get(raw_joint(*h)) else {
                 continue;
             };
-            let i = joint.impulses;
-            let force = (i[0] * i[0] + i[1] * i[1] + i[2] * i[2]).sqrt() / dt;
-            let torque = (i[3] * i[3] + i[4] * i[4] + i[5] * i[5]).sqrt() / dt;
+            let [push, turn] = match &self.state.own {
+                Some(own) => own.joint_pushed(raw_joint(*h)),
+                None => {
+                    let i = joint.impulses;
+                    [Vec3::new(i[0], i[1], i[2]), Vec3::new(i[3], i[4], i[5])]
+                }
+            };
+            let (force, torque) = (push.length() / dt, turn.length() / dt);
             if meta.break_force.is_some_and(|max| force > max)
                 || meta.break_torque.is_some_and(|max| torque > max)
             {

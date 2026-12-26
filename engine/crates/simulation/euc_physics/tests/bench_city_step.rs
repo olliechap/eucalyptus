@@ -138,7 +138,7 @@ struct City {
 }
 
 /// 2,000 awake things in heaps of four, 300 stacks of three asleep, 50 ragdolls and 40 cars.
-/// The in-house step has no joints until PHYS-10c, so `dolls` says whether there are any.
+/// `dolls` says whether the ragdolls are there.
 fn city(w: &mut PhysicsWorld, dolls: bool) -> City {
     ground(w);
     for i in 0..2_000 {
@@ -256,13 +256,11 @@ fn bench_city_step() {
         }
         (w, city)
     };
-    let mut with_dolls = [InHouse::Nothing, InHouse::Detection].map(|h| made(h, true));
-    report("city", &mut with_dolls);
-    drop(with_dolls);
+    report("city", &mut ALL.map(|(h, _)| made(h, true)));
     report("city_no_dolls", &mut ALL.map(|(h, _)| made(h, false)));
 }
 
-fn report<const N: usize>(what: &str, worlds: &mut [(PhysicsWorld, City); N]) {
+fn report(what: &str, worlds: &mut [(PhysicsWorld, City); ALL.len()]) {
     let ms = compare(worlds, |w, city| drive(w, city));
     for (((w, _), ms), (_, name)) in worlds.iter().zip(&ms).zip(ALL) {
         let stats = w.stats();

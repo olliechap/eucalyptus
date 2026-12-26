@@ -928,11 +928,6 @@ fn what_it_cannot_do_is_refused() {
     run(&mut w, &jobs, 10);
     let at = place(&w, fast);
     assert!((at.x + at.y + at.z).is_finite(), "{at:?}");
-    let joint = JointDesc::new(one, Some(two), JointKind::Fixed);
-    assert!(matches!(
-        w.create_joint(&joint),
-        Err(PhysicsError::InvalidDesc(_))
-    ));
 }
 
 /// A ball that rolls slowly against a wall: what the wall pushes with dies away to a number whose inverse is infinite.

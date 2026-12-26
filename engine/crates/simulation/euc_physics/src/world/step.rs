@@ -26,7 +26,7 @@ use rapier3d::prelude::CoefficientCombineRule;
 use super::*;
 use crate::detect::Form;
 use crate::narrow::{Patch, PatchPoint, Weighed};
-use crate::solve::{self, solve, Kick, Manifold};
+use crate::solve::{self, solve, Held as Hold, Kick, Manifold, Motor};
 
 type Collider = rp::ColliderHandle;
 type Body = rp::RigidBodyHandle;
@@ -57,6 +57,10 @@ fn index(b: Body) -> usize {
     b.into_raw_parts().0 as usize
 }
 
+fn place(joint: rp::ImpulseJointHandle) -> usize {
+    joint.into_raw_parts().0 as usize
+}
+
 /// What the step keeps from tick to tick. A full snapshot has it.
 #[derive(Clone, Default)]
 pub(super) struct Own {
@@ -68,6 +72,8 @@ pub(super) struct Own {
     known: Vec<Known>,
     /// Colliders whose pairs the tree must look for anew.
     fresh: Vec<Collider>,
+    /// The joints, by index.
+    joints: Vec<Tie>,
     /// The last tick's substep, in seconds, which the impulses are for.
     substep: f32,
 }
@@ -86,6 +92,17 @@ struct Known {
     is_settled: bool,
     /// Moved in the last step, after the tree was told where it is.
     is_moved: bool,
+}
+
+/// What the step keeps of a joint.
+#[derive(Clone, Copy, Default)]
+struct Tie {
+    /// `None` where there is no joint.
+    joint: Option<(rp::ImpulseJointHandle, [Body; 2])>,
+    hold: Hold,
+    /// All that it pushed and turned the second body in the last tick that its bodies were awake.
+    total: [Vec3; 2],
+    is_here: bool,
 }
 
 /// Two colliders near each other.
@@ -157,11 +174,14 @@ pub(super) struct Stepper {
     /// Live bodies, and the solved pairs, each with the root of its island.
     bodies: Vec<(u32, Body)>,
     solved: Vec<(u32, u32)>,
+    /// Joints with a live body, each with the root of its island.
+    joined: Vec<(u32, u32)>,
     island: Vec<solve::Body>,
     /// One for each of `island`.
     kicks: Vec<Kick>,
     rests: solve::Rests,
     manifolds: Vec<Manifold>,
+    joints: Vec<solve::Joint>,
     /// Last tick's patches of the pair in hand.
     patches: Vec<Patch>,
     held: Vec<Held>,
@@ -169,6 +189,13 @@ pub(super) struct Stepper {
 }
 
 impl Stepper {
+    /// Wakes what is in a body's place.
+    fn rouse(&mut self, body: Body) {
+        if let Some(slot) = self.slots.get_mut(index(body)) {
+            slot.is_roused = true;
+        }
+    }
+
     fn root(&mut self, mut i: u32) -> u32 {
         while self.slots[i as usize].root != i {
             let up = self.slots[self.slots[i as usize].root as usize].root;
@@ -197,6 +224,40 @@ impl Own {
     /// Has the tree look anew for what these colliders are near, after a change of what they may meet.
     pub(super) fn look_again(&mut self, colliders: impl IntoIterator<Item = Collider>) {
         self.fresh.extend(colliders);
+    }
+
+    /// What a joint pushed and turned in the last tick, in newton seconds and newton metre seconds.
+    pub(super) fn joint_pushed(&self, joint: rp::ImpulseJointHandle) -> [Vec3; 2] {
+        let tie = self.joints.get(place(joint));
+        tie.map_or([Vec3::ZERO; 2], |tie| tie.total)
+    }
+
+    /// Takes out what is kept of a joint that goes to another region, so that nothing wakes for it.
+    pub(super) fn take_joint(&mut self, joint: rp::ImpulseJointHandle) -> Hold {
+        let tie = self.joints.get_mut(place(joint));
+        tie.map(std::mem::take).unwrap_or_default().hold
+    }
+
+    /// Puts in what [`Own::take_joint`] took out of another.
+    pub(super) fn put_joint(
+        &mut self,
+        joint: rp::ImpulseJointHandle,
+        bodies: [Body; 2],
+        hold: Hold,
+    ) {
+        *self.tie(joint) = Tie {
+            joint: Some((joint, bodies)),
+            hold,
+            ..Tie::default()
+        };
+    }
+
+    fn tie(&mut self, joint: rp::ImpulseJointHandle) -> &mut Tie {
+        let i = place(joint);
+        if self.joints.len() <= i {
+            self.joints.resize(i + 1, Tie::default());
+        }
+        &mut self.joints[i]
     }
 
     fn at(&self, a: Collider, b: Collider) -> Option<&Pair> {
@@ -781,6 +842,7 @@ impl Own {
             m.twist *= by;
             m.points.iter_mut().for_each(|p| p.impulse *= by);
         }
+        self.joints.iter_mut().for_each(|t| t.hold.scale(by));
     }
 }
 
@@ -912,12 +974,48 @@ fn note_changes(
             }
         }
     }
+    note_joints(st, own, s);
     for (slot, known) in s.slots.iter_mut().zip(&own.known) {
         slot.is_live = match slot.kind {
             Kind::Dynamic => !known.is_settled || slot.is_roused,
             Kind::Driven => true,
             Kind::Still | Kind::Absent => false,
         };
+    }
+}
+
+/// Finds the joints that came and went, which wake their bodies, and those with a body that is elsewhere now, which wake
+/// the other.
+fn note_joints(st: &State, own: &mut Own, s: &mut Stepper) {
+    own.joints.iter_mut().for_each(|t| t.is_here = false);
+    for (h, joint) in st.impulse_joints.iter() {
+        let bodies = [joint.body1(), joint.body2()];
+        let tie = own.tie(h);
+        let is_new = tie.joint.is_none_or(|(old, _)| old != h);
+        if is_new {
+            // One that had its place is gone.
+            for b in tie.joint.iter().flat_map(|(_, bodies)| bodies) {
+                s.rouse(*b);
+            }
+            *tie = Tie {
+                joint: Some((h, bodies)),
+                ..Tie::default()
+            };
+        }
+        tie.is_here = true;
+        for (this, other) in [(0, 1), (1, 0)] {
+            let of = index(bodies[other]);
+            let is_asleep = s.slots[of].kind == Kind::Dynamic && own.known[of].is_settled;
+            if is_new || (s.slots[of].is_changed && !is_asleep) {
+                s.rouse(bodies[this]);
+            }
+        }
+    }
+    for tie in own.joints.iter_mut().filter(|t| !t.is_here) {
+        for b in tie.joint.iter().flat_map(|(_, bodies)| bodies) {
+            s.rouse(*b);
+        }
+        *tie = Tie::default();
     }
 }
 
@@ -1020,7 +1118,7 @@ fn find_contacts(
                 )
                 .is_ok_and(|met| met.intersecting)
         } else {
-            let flags = may_meet
+            let flags = (may_meet && !is_joined(st, pair.bodies))
                 .then_some(&context)
                 .and_then(|c| rp::PhysicsHooks::filter_contact_pair(hooks, c));
             pair.is_solid = flags.is_some_and(|f| !f.is_empty());
@@ -1048,11 +1146,23 @@ fn find_contacts(
     }
 }
 
-/// Joins the bodies that touch, and wakes whole islands.
+/// Whether a joint holds two bodies that do not touch each other.
+fn is_joined(st: &State, [a, b]: [Body; 2]) -> bool {
+    let mut between = st.impulse_joints.joints_between(a, b);
+    between.any(|(_, j)| !j.data.contacts_enabled)
+}
+
+/// Joins the bodies that touch or are held together, and wakes whole islands.
 fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
     let touching = || own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor);
-    for p in touching() {
-        let [a, b] = p.bodies.map(index);
+    let held = || {
+        own.joints
+            .iter()
+            .filter_map(|t| t.joint)
+            .map(|(_, bodies)| bodies)
+    };
+    for bodies in touching().map(|p| p.bodies).chain(held()) {
+        let [a, b] = bodies.map(index);
         match (s.slots[a].kind, s.slots[b].kind) {
             (Kind::Dynamic, Kind::Dynamic) => s.join(a as u32, b as u32),
             (Kind::Driven, _) => s.slots[b].is_driven = true,
@@ -1110,6 +1220,20 @@ fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
         }
     }
     s.solved.sort_unstable();
+    s.joined.clear();
+    for (i, tie) in own.joints.iter().enumerate() {
+        let Some((_, bodies)) = tie.joint else {
+            continue;
+        };
+        let of = bodies.map(index);
+        let is_absent = of.iter().any(|b| s.slots[*b].kind == Kind::Absent);
+        let is_live = |b: &&usize| s.slots[**b].kind == Kind::Dynamic && s.slots[**b].is_live;
+        if let Some(b) = of.iter().find(is_live).filter(|_| !is_absent) {
+            let root = s.root(*b as u32);
+            s.joined.push((root, i as u32));
+        }
+    }
+    s.joined.sort_unstable();
 }
 
 /// Moves each island, and the kinematic bodies.
@@ -1121,6 +1245,7 @@ fn solve_islands(
     dt: f32,
 ) {
     let mut pairs = s.solved.iter().peekable();
+    let mut joined = s.joined.iter().peekable();
     for island in s.bodies.chunk_by(|a, b| a.0 == b.0) {
         let root = island[0].0;
         s.island.clear();
@@ -1156,19 +1281,8 @@ fn solve_islands(
         while let Some((_, i)) = pairs.next_if(|p| p.0 == root) {
             let pair = &own.pairs[*i as usize];
             let bodies = pair.bodies.map(|h| {
-                let slot = &mut s.slots[index(h)];
-                match slot.kind {
-                    Kind::Dynamic => slot.place.1,
-                    Kind::Driven => {
-                        if slot.place.0 != root {
-                            slot.place = (root, s.island.len() as u32);
-                            s.island.push(driven(&st.bodies, h, dt));
-                            s.kicks.push(Kick::default());
-                        }
-                        slot.place.1
-                    }
-                    Kind::Still | Kind::Absent => 0,
-                }
+                let of = &mut (&mut s.slots[..], &mut s.island, &mut s.kicks);
+                place_in(st, root, h, dt, of)
             });
             for held in pair.held.iter().filter(|h| h.manifold.count > 0) {
                 s.manifolds.push(Manifold {
@@ -1176,6 +1290,21 @@ fn solve_islands(
                     ..held.manifold
                 });
             }
+        }
+        s.joints.clear();
+        let first_joint = joined.clone();
+        while let Some((_, i)) = joined.next_if(|j| j.0 == root) {
+            let tie = &own.joints[*i as usize];
+            let joint = tie.joint.and_then(|(h, _)| st.impulse_joints.get(h));
+            let Some(joint) = joint else {
+                continue;
+            };
+            let bodies = [joint.body1(), joint.body2()].map(|h| {
+                let of = &mut (&mut s.slots[..], &mut s.island, &mut s.kicks);
+                place_in(st, root, h, dt, of)
+            });
+            s.joints
+                .push(solver_joint(st, joint, bodies, &s.island, tie.hold));
         }
         solve::spread(
             &mut s.island,
@@ -1185,7 +1314,19 @@ fn solve_islands(
             dt,
             &mut s.rests,
         );
-        solve(settings, dt, &mut s.island, &mut s.manifolds, &mut s.solver);
+        solve(
+            settings,
+            dt,
+            &mut s.island,
+            &mut s.manifolds,
+            &mut s.joints,
+            &mut s.solver,
+        );
+        // `note_joints` left only those that the backend has.
+        for ((_, i), joint) in first_joint.zip(&s.joints) {
+            let tie = &mut own.joints[*i as usize];
+            (tie.hold, tie.total) = (joint.held, joint.total);
+        }
         let mut solved = s.manifolds.iter();
         for (_, i) in first.take_while(|p| p.0 == root) {
             let held = own.pairs[*i as usize].held.iter_mut();
@@ -1212,6 +1353,73 @@ fn solve_islands(
             rb.set_linvel(v3(body.linear), false);
             rb.set_angvel(v3(body.angular), false);
         }
+    }
+}
+
+/// The place of body `h` in the island of `root`, where a moving kinematic body is given one when it has none yet.
+fn place_in(
+    st: &State,
+    root: u32,
+    h: Body,
+    dt: f32,
+    (slots, island, kicks): &mut (&mut [Slot], &mut Vec<solve::Body>, &mut Vec<Kick>),
+) -> u32 {
+    let slot = &mut slots[index(h)];
+    match slot.kind {
+        Kind::Dynamic => slot.place.1,
+        Kind::Driven => {
+            if slot.place.0 != root {
+                slot.place = (root, island.len() as u32);
+                island.push(driven(&st.bodies, h, dt));
+                kicks.push(Kick::default());
+            }
+            slot.place.1
+        }
+        Kind::Still | Kind::Absent => 0,
+    }
+}
+
+/// A joint between two of the `island`, as the solver has it.
+fn solver_joint(
+    st: &State,
+    joint: &rp::ImpulseJoint,
+    bodies: [u32; 2],
+    island: &[solve::Body],
+    held: Hold,
+) -> solve::Joint {
+    let data = &joint.data;
+    let ends = [
+        (joint.body1(), data.local_frame1, bodies[0]),
+        (joint.body2(), data.local_frame2, bodies[1]),
+    ];
+    let ends = ends.map(|(h, local, of)| {
+        let at = st.bodies.get(h).map(|rb| *rb.position());
+        let frame = at.unwrap_or_default() * local;
+        let arm = m3(frame.translation) - island[of as usize].centre;
+        (arm, mquat(frame.rotation))
+    });
+    let bit = |mask: rp::JointAxesMask, way: usize| mask.bits() & (1 << way) != 0;
+    let is_rope = bit(data.coupled_axes, 0);
+    solve::Joint {
+        bodies,
+        arms: ends.map(|e| e.0),
+        frames: ends.map(|e| e.1),
+        locked: std::array::from_fn(|way| bit(data.locked_axes, way)),
+        stops: std::array::from_fn(|way| {
+            let limits = &data.limits[way];
+            (bit(data.limit_axes, way) && !(is_rope && way < 3)).then_some([limits.min, limits.max])
+        }),
+        rope: is_rope.then_some(data.limits[0].max),
+        motors: std::array::from_fn(|axis| {
+            let motor = &data.motors[axis + 3];
+            bit(data.motor_axes, axis + 3).then_some(Motor {
+                target: motor.target_pos,
+                stiffness: motor.stiffness,
+                damping: motor.damping,
+            })
+        }),
+        held,
+        total: [Vec3::ZERO; 2],
     }
 }
 

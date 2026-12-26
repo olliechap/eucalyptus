@@ -11,6 +11,7 @@ use crate::narrow::{
 };
 
 mod free;
+mod joints;
 mod odd;
 mod rest;
 mod slopes;
@@ -96,6 +97,7 @@ struct World {
     /// By the two bodies.
     known: BTreeMap<[usize; 2], Known>,
     manifolds: Vec<Manifold>,
+    joints: Vec<Joint>,
     scratch: Scratch,
     finder: Finder,
 }
@@ -111,6 +113,7 @@ impl World {
             ahead: AHEAD,
             known: BTreeMap::new(),
             manifolds: Vec::new(),
+            joints: Vec::new(),
             scratch: Scratch::default(),
             finder: Finder::new(),
         }
@@ -303,6 +306,7 @@ impl World {
             DT,
             &mut self.bodies,
             &mut self.manifolds,
+            &mut self.joints,
             &mut self.scratch,
         );
         let mut solved = self.manifolds.iter();

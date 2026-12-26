@@ -279,6 +279,8 @@ struct TakenCollider {
 pub(super) struct TakenJoint {
     data: rp::GenericJoint,
     impulses: rapier3d::math::SpatialVector,
+    /// What the in-house step keeps of it.
+    hold: crate::solve::Held,
     meta: JointMeta,
     origin: WorldPos,
 }
@@ -288,7 +290,9 @@ impl PhysicsWorld {
     fn take_joint(&mut self, joint: JointHandle) -> Option<TakenJoint> {
         let meta = self.state.joint_meta.remove(&joint)?;
         let j = self.state.impulse_joints.remove(raw_joint(joint), false)?;
+        let own = self.state.own.as_mut();
         Some(TakenJoint {
+            hold: own.map_or_else(Default::default, |own| own.take_joint(raw_joint(joint))),
             data: j.data,
             impulses: j.impulses,
             meta,
@@ -316,6 +320,9 @@ impl PhysicsWorld {
         let raw = joints.insert(raw_body(a), raw_body(b), j.data, false);
         if let Some(new) = joints.get_mut(raw, false) {
             new.impulses = j.impulses;
+        }
+        if let Some(own) = &mut self.state.own {
+            own.put_joint(raw, [raw_body(a), raw_body(b)], j.hold);
         }
         let h = joint_handle(raw);
         self.state.joint_meta.insert(h, j.meta);
