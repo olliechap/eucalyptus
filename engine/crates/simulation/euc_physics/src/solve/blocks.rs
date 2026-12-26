@@ -258,6 +258,8 @@ fn length(v: [F; 2]) -> F {
 #[derive(Clone, Copy)]
 struct Hold {
     rate: F,
+    /// How much faster for each metre past [`DEEP`].
+    deep: F,
     most: F,
     mass: F,
     give: F,
@@ -548,9 +550,10 @@ impl Block {
             let mut is_hard = F::ZERO;
             for p in &mut self.points[..self.count] {
                 let is_open = p.gap.above(F::ZERO);
+                let deep = hold.deep * (p.gap + F::all(DEEP)).min(F::ZERO);
                 let want = is_open.pick(
                     waits.pick(F::ZERO, p.gap * per_second),
-                    (hold.rate * p.gap).max(-hold.most),
+                    (hold.rate * p.gap + deep).max(-hold.most),
                 );
                 let mass = p.mass * is_open.pick(F::ONE, hold.mass);
                 let was = p.impulse;
@@ -751,6 +754,8 @@ pub(super) struct Blocks {
     order: Vec<Order>,
     /// The colours that each body has, a bit each: of those with another that moves, and of those with one that does not.
     used: Vec<[u64; 2]>,
+    /// The first of the blocks of those with one that does not.
+    ground: usize,
 }
 
 impl Blocks {
@@ -781,6 +786,7 @@ impl Blocks {
         }
         self.order.sort_unstable();
         self.blocks.clear();
+        self.ground = 0;
         for rows in self.order.chunk_by(|a, b| a.colour == b.colour) {
             // Those of the last colour may share a body.
             let lanes = if rows[0].colour % (FULL + 1) == FULL {
@@ -796,6 +802,9 @@ impl Blocks {
                     block.fill(manifolds, bodies, motions);
                 }
             }
+            if rows[0].colour <= FULL {
+                self.ground = self.blocks.len();
+            }
         }
     }
 
@@ -809,14 +818,20 @@ impl Blocks {
     pub fn push_out(&mut self, speeds: &mut [Speed], soft: Soft, most: f32, rate: f32) {
         let hold = Hold {
             rate: F::all(soft.rate),
+            deep: F::ZERO,
             most: F::all(most),
             mass: F::all(soft.mass),
             give: F::all(soft.give),
             waits: !Mask::ALL,
         };
-        for block in &mut self.blocks {
+        let ground = Hold {
+            deep: F::all(DEEP_RATE),
+            ..hold
+        };
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            let hold = if i < self.ground { &hold } else { &ground };
             let mut two = block.take(speeds);
-            block.press(&mut two, F::all(rate), &hold);
+            block.press(&mut two, F::all(rate), hold);
             block.rub(&mut two);
             block.put(speeds, &two);
         }
@@ -826,6 +841,7 @@ impl Blocks {
     pub fn hold(&mut self, speeds: &mut [Speed], rate: f32) {
         let hold = Hold {
             rate: F::ZERO,
+            deep: F::ZERO,
             most: F::ZERO,
             mass: F::ONE,
             give: F::ZERO,
@@ -872,6 +888,11 @@ const FULL: u32 = 63;
 /// How much farther than the nearest point another may be, in metres, and still say where a patch that was
 /// not pressed yet has its middle.
 const NEAR: f32 = 1e-3;
+
+/// Overlaps with the ground deeper than this, in metres, are pushed out faster, by [`DEEP_RATE`] a second of what is past it. What rests is
+/// never so deep. The spring that lets a stack lie still would leave a corner that a blow drove 6 cm into the ground there for half a second.
+const DEEP: f32 = 0.02;
+const DEEP_RATE: f32 = 10.0;
 
 /// How often one pass goes over the points of a patch at most, and the change of speed, in metres per second, under
 /// which once is enough.

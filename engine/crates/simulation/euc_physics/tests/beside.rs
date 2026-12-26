@@ -670,8 +670,8 @@ fn boxes_stay_on_rough_tiles(is_mesh: bool, fall: Fall) {
         "of {} boxes {fall:?} {whole} sink in one piece, {tiles} in tiles",
         ROOMS.count() * 12
     );
-    // Of 7,200 loaded boxes in other rooms 14 sink in tiles and 3 in one piece (`reviews/phys69-ruling.md`).
-    let spared = if matches!(fall, Fall::Loaded) { 2 } else { 0 };
+    // Of 14,400 loaded boxes 2 sink in tiles and none in one piece (PHYS-73).
+    let spared = usize::from(matches!(fall, Fall::Loaded));
     assert!(
         tiles <= whole + spared,
         "{tiles} sink in tiles, {whole} in one"

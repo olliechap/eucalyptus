@@ -2391,7 +2391,7 @@ table says; for overlaps and tiles PHYS-69; for the default backend and its numb
 |---|---|---|---|---|
 | PHYS-11a | P4 | M | PHYS-09d, PHYS-10d, PHYS-10e | Sweeps in the in-house step |
 | PHYS-11b | P4 | M | PHYS-10d, PHYS-10e | D6 joints, and hulls from bare points without the backend |
-| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71 | What a person accepts before the in-house step is the default, and the switch |
+| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | What a person accepts before the in-house step is the default, and the switch |
 | PHYS-68 | P4 | M | PHYS-11a, PHYS-11b | Bounces, chains and joints that gain no energy, and loads that brake no motor |
 | PHYS-69 | P4 | M | PHYS-68 | Bodies at rest and in motion on tiles, meshes and moving ground |
 | PHYS-70 | P4 | S | PHYS-11a | What sweeps left: allocations, one deeper tick, height fields from below |
@@ -2493,7 +2493,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71 | todo |
+| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | todo |
 
 **Scope.** The switch, and what a person accepts before it turns (`reviews/physics-vehicles-recut-ruling.md`, 2).
 - *The feel.* The whole vehicle suite runs on both backends and its feel goldens are recorded again. The default changes only when a person approves the feel.
@@ -2611,7 +2611,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
   | Thrown, before | 5 | 6 | 4 | 3 | 0 |
   | Thrown | 1 | 3 | 1 | 0 | 0 |
 
-  They are up to 13 cm deep. All but one come out by themselves within half a second, that one stays 3.7 cm in, and none falls through. Loaded boxes are where this step is still behind the backend: PHYS-11c has a person accept that or mends it first.
+  They are up to 13 cm deep. All but one come out by themselves within half a second, that one stays 3.7 cm in, and none falls through. Loaded boxes were where this step was still behind the backend: PHYS-73 mended it.
 - Over flush slabs and meshes 4 m long without friction, a box that turns on the spot at up to 40 rad/s keeps its spin, and of boxes, cylinders, capsules and hulls that tumble at up to 12 m/s none of 200 a row is pushed along the ground by over 0.02 m/s.
 - Boxes at rest, all 72 rows of `beside`: none sinks lower than before PHYS-09d by over 1 mm, and all sleep. One sank 16 mm.
 - `bench_tiles_step`, now on the in-house step, 1,000 bodies that each lie over a border: 26.2 ms for 52.6 before, 9.5 on one field. So a border costs a body 17 µs for 44, and one that rests much less. `bench_city_step` is as it was: 18.3 ms.
@@ -6006,5 +6006,34 @@ and an island with one joint is never cut, so one ragdoll in a heap of thousands
 
 **Gates.** By turns on one machine and on one core, no slower than the backend: `bench_city_step`, with ragdolls and without, and `bench_heap_step` of 1,000 and 4,000. No change of bits without a test of the spread of what sleeps
 (`what_carries_a_load_on_joints_sleeps`, `ragdoll_pile_settles`).
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-73 What a blow drives into the ground comes out soon
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-69 | review |
+
+**Scope.** Left by PHYS-69: of 7,200 boxes on rough tiles with a load of five times their weight let fall on them, 14 were over 3 cm deep for ten ticks or more on the in-house step, and none on the backend's.
+
+**What it was.** Not that more go in. Of 14,400 such boxes 76 went over 3 cm in and 3 over 8 on the in-house step, 794 and 28 on the backend's: a heavy box that strikes one which lies nearly still turns it so fast that a corner goes in within the tick.
+But they came out slowly. The spring of a contact is soft and well damped so that stacks lie still, and gives back 4% of an overlap in a tick, so 6 cm took half a second.
+
+**As built.** An overlap with the ground, or anything that is not moved, that is over 2 cm deep is pushed out faster by 10 a second for what is past the 2 cm, and never faster than 3 m/s as before (`DEEP` and `DEEP_RATE` in `src/solve/blocks.rs`). What rests is never so deep.
+- *Not between moving bodies*: with that too, heaps gained 0.11% of their energy in a tick, over the bar of 0.1%.
+- *Not from 1 cm on*: no box of 57,600 stayed in then, but a hull passed through a sheet 1 cm thick, pushed out on the far side, and a box in a hundred gained 1.9% of its energy as it was lifted.
+- *Not looked farther ahead* for bodies that something is about to strike. It would mend why they go in, and make contacts that are never met.
+
+**Measured.** Release, 14,400 boxes a row, over 3 cm deep for ten ticks or more:
+
+| | Before | Now | Backend |
+|---|---|---|---|
+| Loaded, tiles | 23 | 2 | 0 |
+| Loaded, one field | | 0 | |
+| Loaded, tiles of meshes | | 1 | |
+| Let fall, tiles | | 0 | |
+
+**Tests.** `tests/beside.rs`: the two tests of loaded boxes allow one of 1,800 more in tiles than in one piece, for two before. The golden hash of `the_same_heap_gives_the_same_bits` went from `6061d668` to `f12ba18d`: its heap comes down hard enough to be over 2 cm in.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

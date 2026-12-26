@@ -100,5 +100,5 @@ fn the_same_heap_gives_the_same_bits() {
     };
     let hash = run();
     assert_eq!(hash, run());
-    assert_eq!(hash, "6061d668165c7038f69a8b327a150ac6");
+    assert_eq!(hash, "f12ba18de9fdc42b220ce4826bc6f628");
 }
