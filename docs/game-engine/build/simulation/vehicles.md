@@ -1912,7 +1912,7 @@ its mass has the rider in it, that the rpm is the cadence and that some 550 W is
 | The same: the handlebars in a tick, once settled | 2 degrees | 0.32 degrees |
 | Bicycle: circle at a crawl | 3 m | 2.33 m |
 | Bicycle: braked turns, sideslip | 20 degrees | 11.9 / 12.8 degrees; none of 36 falls |
-| Bicycle: stands for 60 s on 10 degrees | 1 degree, 1 cm | 0.2 degrees, 1.9 mm at the tested heading; misses at others, see below |
+| Bicycle: stands for 60 s on 10 degrees | 1 degree, 1 cm | 0.2 degrees, 1.9 mm at the tested heading; the others hold since VEH-28 |
 | Bicycle: kicks | no fall | leans 7.1 / 7.7 degrees at most, nobody thrown |
 | Bicycle, VEH-10's rows: flips on rolling ground and terrain; a jump; a wall; left moving | as VEH-10's | hold |
 | The same: braked turns on ice | fallen within 0.5 s of 45 degrees | none of 36 falls or is held up |
@@ -1930,7 +1930,7 @@ its mass has the rider in it, that the rpm is the cadence and that some 550 W is
 | From the net state after 1 s: bicycle; speedboat; jet ski | 5 cm | 6 mm; 7 mm; 5 mm |
 | Full step; Reduced, µs, on a shared cloud machine | reported | bicycle 6.0; 2.3. Speedboat 2.4, jet ski 2.3 with the water |
 
-The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met but one: it does not stand braked on every slope.
+The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met but one, which VEH-28 closed since: it did not stand braked on every slope.
 
 **How near the edge the bicycle is.** Each of 17 of its numbers was changed by 5 % either way, and every bicycle test run: 25 of the 34 changes pass all of them. No change
 misses a target. Those that fail:
@@ -1977,7 +1977,7 @@ merged tree with cargo-deny and cargo-vet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-27 | review |
+| P5 | S | VEH-27 | done |
 
 **Goal.** A two-wheeler with its brakes on stays where it stands, whichever way it faces. The example bicycle rolls away on 16 degrees (VEH-27, "Open miss").
 
@@ -1989,10 +1989,11 @@ steeper ones. Every other row of VEH-10 and VEH-27 holds. Before the P5 gate (`r
 
 **Spec.** Two-wheelers, boats and aircraft.
 
-**Built.** All 256 cases hold, from 68 missed, and the test runs on every check. Four faults, all in the rider (`src/lean.rs`):
+**Built.** All 256 cases hold, from 66 missed, and the test runs on every check. Four faults, all in the rider (`src/lean.rs`):
 
 - **Brakes the wrong way round.** The rider rationed the brakes as if the vehicle always rolled ahead, most on the front wheel. Rolling back, or held with its nose up a slope, it is the rear
-  wheel that is loaded. Which way it is comes from the speed along the nose, and below 0.3 m/s from the slope it stands on.
+  wheel that is loaded. Which way it is comes from the speed along the nose and from the slope: on level ground it is sure from 0.3 m/s. The steeper it
+  rides up, the faster it has to go before the slope counts for nothing: 1.33 m/s on 20 degrees, and below 1.03 m/s there the brakes load the rear.
 - **Over backwards.** With the front wheel off the ground on its way back, the brakes ease as the nose rises (`lift_rad`, `look_s`), as the throttle did already.
 - **The slope's push.** It was taken as if the tyres carried none of the weight. On 20 degrees that is an eighth too much, and it was all of the motorbike's miss.
 - **The tyres' push.** The rider knows it by how each tyre is bent, at an even load, for a state from the network says no more. Standing, what the slope and the tyres leave over is taken as misjudged,
@@ -2003,7 +2004,19 @@ The bicycle's rear brake is 110 N m, was 33: held with its nose up a slope, the 
 
 Tried and dropped: going by how far each spring is pressed in the step. The rider then answers every bounce, and `a_bicycle_leans_over_kerbs_and_drops` fails.
 
-**How it stands.** Set down on 20 degrees with its nose straight up, the bicycle slides back 0.4 m in the first two seconds and holds from there. The test measures from then on.
+**How it stands.** Set down on 20 degrees with its nose straight up, the bicycle slides back 0.4 m in the first two seconds and holds from there. The test measures from then on. The limits, as the Decision Maker measured them:
+
+- **20 degrees is the bicycle's edge.** Of 64 cases on 22 degrees (16 headings, both tyres, Full and Reduced) 12 miss, and on 20 degrees 8 miss with 0.9 of the brake and 12 with 0.8. The
+  motorbike holds 25 degrees in all 64, and misses 8 on 30.
+- **Rolling back aslant.** Nose up a slope of 20 degrees and 30 degrees off straight, the bicycle swings round when it brakes fully: after 0.3, 0.8 and 1.5 s of rolling back it leans 14.7, 20.6
+  and 30.8 degrees, where it leant 5.9, 2.2 and 3.0, and does not fall. After 0.3 s it stops within 1.0 m, where it took 7.6 m or more. With 0.2 of the brake for 15 s, 45 degrees off, 8 of 12 fall
+  after a long roll back, where none did. Straight down it is far better: 1.96 m and it holds, where it rolled on.
+- **Sloping carriers.** Across a deck of 20 degrees that speeds up sideways at 2 m/s², the bicycle leans 4.1 degrees, was 1.8, and the motorbike 1.8, was 1.5. Once the deck runs steadily they lean less than before.
+- **A light brake held while pulling away** bites harder. On 5 degrees with 0.3 throttle and 0.2 brake the motorbike goes 0.75 m in 4 s, was 4.1 m. Dropping `/ ahead.abs().max(0.1)` in
+  `brakes_and_pulls` gives most of it back, and puts the motorbike on a turntable, rounded, at 50.15 mm against 50: a follow-up.
+- **A thin margin.** `a_parked_vehicle_rides_along`, rounded on every tick, slides 40 mm for the motorbike, was 14, against 50. It moves between 4 and 70 mm with any small change, with no trend.
+
+Approved by the Decision Maker (`reviews/veh25-ruling.md`).
 
 ### VEH-26 The city's tick in its budget
 

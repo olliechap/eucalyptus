@@ -21,12 +21,13 @@ use crate::{AssistMask, DamageEffects, SeatRole, VehicleDesc, VehicleInput};
 const G: f32 = 9.81;
 /// Slower than this along its nose, the way a wheel goes is no angle to go by.
 const LEAST_WAY_MPS: f32 = 1.0;
-/// Slower than this, the slope it stands on begins to say which way brakes push a two-wheeler, and a
-/// slope this steep, as a sine, says it alone where it stands.
+/// Which way brakes push a two-wheeler: its speed over the first, less the sine of the slope its nose
+/// points up over the second. On level ground this speed alone says it, and where it stands a slope this
+/// steep does. Up 20 degrees the slope still counts at up to 1.33 m/s.
 const STANDS_MPS: f32 = 0.3;
 const STANDS_SLOPE: f32 = 0.1;
-/// The most that the rider misjudges the tyres' push across by, as a share of what the
-/// slope takes in all.
+/// The most that the rider misjudges the tyres' push across by, as a share of what the slope
+/// takes in all. Measured with the example bicycle and motorbike.
 const MISJUDGED: f32 = 0.35;
 
 /// Whether somebody holds a two-wheeler up.

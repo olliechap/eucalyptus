@@ -60,7 +60,7 @@
 
 **Done (the rest of the launch vehicle list, VEH-27, done).** A bicycle, a speedboat and a jet ski, each tuned to targets written before it was. The bicycle's rider pedals with an electric engine over seven gears, so pedalling has no code of its own; the jet ski has no rudder and hardly steers without throttle. Nobody has driven them.
 
-**In review (VEH-28).** A two-wheeler with its brakes on stays where it stands on slopes up to 20 degrees, whichever way it faces. The rider brakes the wheel that is loaded, the rear one of a vehicle that rolls back.
+**Done (parking on a slope, VEH-28, done).** A two-wheeler with its brakes on stays where it stands on slopes up to 20 degrees, whichever way it faces. The rider brakes the wheel that is loaded, the rear one of a vehicle that rolls back. The bicycle's edge is 20 degrees, the motorbike's over 25; a bicycle that rolls back aslant swings round when it brakes.
 
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 

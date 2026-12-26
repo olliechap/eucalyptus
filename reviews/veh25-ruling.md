@@ -110,3 +110,25 @@ degrees with both brakes on it rolls away backwards. The rider rations the brake
 2. File a work package before the P5 gate: a two-wheeler standing braked, 5 to 20 degrees, eight headings, both tyres, Full and Reduced, within 1 cm and 1 degree. Its test is added now, ignored, and names it.
 
 Both are in; the package is VEH-28.
+
+## VEH-28, two-wheelers that stand braked on any slope (2026-12-26)
+
+Decision Maker, delegated; on `570dd6e5b`. **Approved with fixes.** `done` once the five are in, without a second review, and `xtask ci --affected --test-jobs 4` passes on the merged tree with
+cargo-deny and cargo-vet.
+
+1. The comment on `STANDS_MPS` and the notes said that the slope counts only below 0.3 m/s. Up 20 degrees it counts up to 1.33 m/s. The formula stays.
+2. 66 cases missed before, not 68.
+3. VEH-27's row of 10 degrees and its "every target" sentence say that VEH-28 closed the miss.
+4. The limits go in "Built": the bicycle's edge at 20 degrees, rolling back aslant, sloping carriers that speed up, a light brake held while pulling away. What got worse is accepted.
+5. Status in the build spec, the module spec and `progress.md`.
+
+**The three constants stay in code.** `STANDS_MPS` and `STANDS_SLOPE` say which way the vehicle goes, as `LEAST_WAY_MPS` does; half and double of each pass the lean tests. `MISJUDGED` bounds the
+error of the rider's own estimate. A two-wheeler that needs its own value makes it a field of `LeanDesc`.
+
+**The bicycle's rear brake of 110 N m is right.** Holding 89 kg on 20 degrees by the rear wheel takes about 102 N m. Stopping distances on the level and downhill are the same as with 33.
+
+**Optional.** Drop the division by `ahead` in `brakes_and_pulls`; a test that rolls back 0.3 s and brakes; the bicycle in `a_parked_vehicle_rides_along`; say that `MISJUDGED` was measured.
+
+**Not checked.** The affected gate, clippy, cargo-deny, cargo-vet, a real client and server, dynamic carriers on a slope, other two-wheelers, burst tyres and wet ground on slopes, the cost of a step, the feel.
+
+**Fixed, all five.** Of the optional ones, the comment on `MISJUDGED`.
