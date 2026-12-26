@@ -18,27 +18,32 @@
 //! **Joints** go before the contacts in every pass, so that what a chain pulls does not leave a body in the ground.
 //! They are pulled together as softly, but stiffer.
 //!
-//! **Order.** Contacts are solved in the order they are given, those with fixed bodies after the others so
+//! **Order.** Contacts are solved by colour (`blocks.rs`), those with fixed bodies after the others so
 //! that the ground has the last word. The same input gives the same bits, and nothing here uses a function
 //! whose bits differ from machine to machine.
 
 use euc_math::{Quat, Vec3};
 
+mod blocks;
 mod contact;
 mod joint;
 mod motion;
 #[cfg(feature = "test-faults")]
 pub mod probe;
+mod push;
 mod rest;
+mod spin;
 mod ties;
+mod wide;
 
 pub(crate) use contact::{Manifold, Point, Round};
 pub(crate) use joint::{Held, Joint, Motor};
 pub(crate) use motion::Body;
 pub(crate) use rest::{spread, Kick, Rests};
 
-use contact::Row;
+use blocks::Blocks;
 use motion::{Motion, Speed};
+use spin::Spins;
 use ties::{Grip, Ties};
 
 /// How the solver works, the same for every body.
@@ -108,11 +113,12 @@ impl Default for Settings {
 #[derive(Default)]
 pub(crate) struct Scratch {
     motions: Vec<Motion>,
+    spins: Spins,
     speeds: Vec<Speed>,
     /// The speeds as a substep began, and with what forces and lasting contacts then brought.
     began: Vec<Speed>,
     brought: Vec<Speed>,
-    rows: Vec<Row>,
+    blocks: Blocks,
     ties: Ties,
 }
 
@@ -158,33 +164,28 @@ pub(crate) fn solve(
 ) {
     let Scratch {
         motions,
+        spins,
         speeds,
         began,
         brought,
-        rows,
+        blocks,
         ties,
     } = scratch;
     let h = dt / settings.substeps.max(1) as f32;
     ties.brace(joints, bodies, h);
     motions.clear();
     motions.extend(bodies.iter().map(Motion::new));
+    // And one more, for the lanes that have no body.
+    motions.push(Motion::new(&Body::default()));
+    spins.begin(bodies, h);
     speeds.clear();
     speeds.extend(bodies.iter().map(|b| Speed {
         linear: b.linear,
         angular: b.angular,
     }));
+    speeds.push(Speed::NONE);
     ties.begin(joints, bodies, motions, h, settings.joint_brake);
-    // Those between moving bodies, then those with a fixed one.
-    rows.clear();
-    for with_fixed in [false, true] {
-        for (i, manifold) in manifolds.iter().enumerate() {
-            let is_fixed = manifold.bodies.map(|b| bodies[b as usize].is_fixed());
-            if manifold.count > 0 && is_fixed != [true; 2] && is_fixed.contains(&true) == with_fixed
-            {
-                rows.push(Row::new(i, manifold, bodies, motions));
-            }
-        }
-    }
+    blocks.begin(manifolds, bodies, motions);
     let soft = Soft::new(settings.stiffness, settings.damping, settings.sag, h);
     let taut = Soft::new(
         settings.joint_stiffness,
@@ -214,45 +215,26 @@ pub(crate) fn solve(
         }
         ties.warm_start(speeds);
         ties.note();
-        for row in rows.iter() {
-            row.warm_start(speeds);
-        }
+        blocks.warm_start(speeds);
         brought.clone_from(speeds);
         ties.pass(speeds, &pull, h);
-        for row in rows.iter_mut() {
-            row.push_out(speeds, soft, settings.push_speed, 1.0 / h);
-        }
+        blocks.push_out(speeds, soft, settings.push_speed, 1.0 / h);
         ties.calm(bodies, speeds);
-        for ((body, motion), speed) in bodies.iter().zip(motions.iter_mut()).zip(speeds.iter_mut())
-        {
-            motion.go(speed, body, h);
-        }
+        spins.go(speeds, motions, h);
         ties.look(joints, motions);
-        for row in rows.iter_mut() {
-            row.look(motions);
-        }
+        blocks.look(motions);
         for _ in 0..passes {
             ties.pass(speeds, &hold, h);
-            for row in rows.iter_mut() {
-                row.hold(speeds, 1.0 / h);
-            }
+            blocks.hold(speeds, 1.0 / h);
         }
         ties.calm(bodies, speeds);
-        for row in rows.iter_mut() {
-            row.tally(settings.knock_speed, began, brought);
-        }
+        blocks.tally(settings.knock_speed, began, brought);
         ties.tally();
     }
-    for row in rows.iter_mut() {
-        row.bounce(speeds, settings.bounce_speed);
-    }
-    for row in rows.iter() {
-        row.store(&mut manifolds[row.manifold]);
-    }
+    blocks.bounce(speeds, settings.bounce_speed);
+    blocks.store(manifolds);
     ties.store(joints);
-    for ((body, motion), speed) in bodies.iter_mut().zip(motions.iter()).zip(speeds.iter()) {
-        motion.store(speed, body);
-    }
+    spins.store(speeds, bodies);
     ties.release(bodies);
 }
 

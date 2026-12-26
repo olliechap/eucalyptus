@@ -504,6 +504,27 @@ fn random_worlds_go_on() {
     assert!(worst.0 < 2_000.0, "{worst:?}");
 }
 
+/// The same worlds on the backend's step, which games use, do not stop it. Seed 75 did, with "entered unreachable code"
+/// in the backend's `interaction_groups.rs` (PHYS-64).
+#[test]
+fn random_worlds_do_not_stop_the_backend() {
+    let jobs = JobSystem::new(0);
+    for seed in (0..some(200, 4)).chain([75]) {
+        let regions = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+        let desc = PhysicsWorldDesc {
+            in_house_detection: false,
+            in_house_step: false,
+            regions: (seed % 3 == 0).then_some(regions),
+            ..desc(if seed % 5 == 0 { 0.0 } else { -9.81 })
+        };
+        let mut w = PhysicsWorld::new(desc).unwrap();
+        let mut game = Game::new(&mut w, seed);
+        for _ in 0..300 {
+            game.step(&mut w, &jobs);
+        }
+    }
+}
+
 /// What hits a ragdoll throws its limbs about as fast as it came, and no faster.
 #[test]
 fn a_blow_does_not_fling_limbs() {

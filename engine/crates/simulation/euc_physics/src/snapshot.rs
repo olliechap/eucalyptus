@@ -3,19 +3,28 @@
 //!
 //! A body-state snapshot holds, per body, its pose, velocities, sleep state and sleep timer, its
 //! kinematic target, and how a kinematic body moved in the last step; and the joints between the
-//! bodies it keeps. It restores onto a world that still has those bodies and joints. The
-//! solver's contact cache (warm-start impulses) is not part of it, and a restore leaves the
+//! bodies it keeps. It restores onto a world that still has those bodies and joints.
+//!
+//! On the backend's step the solver's contact cache (warm-start impulses) is not part of it, and a restore leaves the
 //! world's current contacts in place. Kinematic bodies, and bodies with no contact in the
 //! resimulated ticks, resimulate bit for bit. Awake bodies in contact do not: they can differ
 //! from the first run by about a millimetre over 16 ticks, and by how much depends on the world's
 //! state when the snapshot is restored. The full in-memory snapshot
 //! ([`PhysicsWorld::snapshot`](crate::PhysicsWorld::snapshot)) keeps everything, contacts
-//! included, and is the bit-exact rollback. A later format version may add the contact cache as
-//! an optional section; a reader of that version will still read versions 1 and 2.
+//! included, and is the bit-exact rollback.
+//!
+//! On the in-house step (PHYS-10e) it has the contacts and what the joints hold too ([`kept`]), so awake bodies in contact
+//! resimulate bit for bit as well, whatever the world's state when it is restored. The bodies it leaves out must do
+//! what they did, and with regions no body may have gone to another one since: its handles there are new.
 //!
 //! Version 2 (PHYS-06a) adds each body's [`RegionId`] after the kinds, and is what a world with
 //! a region grid writes; a world without one writes version 1, byte for byte as before, and a
 //! version 1 file reads with every body in region `(0, 0)`.
+//!
+//! Version 3 (PHYS-10e) is what a world on the in-house step writes: a byte after the counts says whether regions follow the
+//! kinds, and what the step keeps follows the joints.
+
+pub(crate) mod kept;
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 
@@ -25,9 +34,9 @@ use crate::types::{BodyHandle, BodyKind, JointHandle, PhysicsError};
 
 /// The binary format's first four bytes.
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"MPSN";
-/// The newest binary format version this build writes and reads. It also reads version 1, and
-/// writes it for a world without a region grid.
-pub const SNAPSHOT_VERSION: u16 = 2;
+/// The newest binary format version this build writes and reads, for a world on the in-house step. It also reads versions 1
+/// and 2, and writes them for other worlds, without a region grid and with one.
+pub const SNAPSHOT_VERSION: u16 = 3;
 /// The header's length: magic, version, layout, tick and the two counts.
 const HEADER_LEN: usize = 30;
 /// The most bodies one binary snapshot may hold.
@@ -97,6 +106,8 @@ pub(crate) struct BodyStates {
     pub joints: Vec<JointHandle>,
     /// Taken from a world with a region grid: written as version 2.
     pub regioned: bool,
+    /// What the in-house step keeps of them: written as version 3.
+    pub kept: Option<kept::Kept>,
 }
 
 fn kind_code(kind: BodyKind) -> u8 {
@@ -116,10 +127,10 @@ fn corrupt(what: impl Into<String>) -> PhysicsError {
 pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut Vec<u8>) {
     let n = states.bodies.len();
     let moves = states.bodies.iter().filter(|s| s.moved.is_some()).count();
-    let (version, per_body) = if states.regioned {
-        (2u16, 103)
-    } else {
-        (1, 95)
+    let (version, per_body) = match (&states.kept, states.regioned) {
+        (Some(_), _) => (SNAPSHOT_VERSION, 103),
+        (None, true) => (2, 103),
+        (None, false) => (1, 95),
     };
     out.reserve(HEADER_LEN + n * per_body + moves * 64 + states.joints.len() * 8);
     out.extend_from_slice(&SNAPSHOT_MAGIC);
@@ -128,6 +139,9 @@ pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut 
     out.extend_from_slice(&tick.to_le_bytes());
     out.extend_from_slice(&(n as u32).to_le_bytes());
     out.extend_from_slice(&(states.joints.len() as u32).to_le_bytes());
+    if states.kept.is_some() {
+        out.push(u8::from(states.regioned));
+    }
     let b = &states.bodies;
     let f = |out: &mut Vec<u8>, v: f32| out.extend_from_slice(&v.to_le_bytes());
     let v3 = |out: &mut Vec<u8>, v: Vec3| {
@@ -191,6 +205,9 @@ pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut 
     for j in &states.joints {
         out.extend_from_slice(&j.to_bits().to_le_bytes());
     }
+    if let Some(kept) = &states.kept {
+        kept::write(kept, out);
+    }
 }
 
 struct Reader<'a> {
@@ -199,6 +216,11 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    /// How many bytes are left.
+    fn rest(&self) -> usize {
+        self.data.len() - self.at
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8], PhysicsError> {
         let s = self
             .data
@@ -304,23 +326,32 @@ pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, Phy
     out.bodies.clear();
     out.joints.clear();
     out.regioned = false;
+    let mut last = out.kept.take();
     let mut r = Reader { data, at: 0 };
     if r.take(4)? != SNAPSHOT_MAGIC {
         return Err(corrupt("not a physics snapshot: the magic is not MPSN"));
     }
-    let regioned = match r.u16()? {
-        1 => false,
+    let version = r.u16()?;
+    let mut regioned = match version {
+        1 | SNAPSHOT_VERSION => false,
         2 => true,
         _ => return Err(PhysicsError::SnapshotMismatch),
     };
-    let per_body: usize = if regioned { 103 } else { 95 };
     let layout = r.u64()?;
     let tick = r.u64()?;
     let n = r.u32()? as usize;
     let joints = r.u32()? as usize;
-    // Each body takes at least 95 bytes (103 in version 2) and each joint 8, so counts the
+    if version == SNAPSHOT_VERSION {
+        regioned = match r.u8()? {
+            0 => false,
+            1 => true,
+            _ => return Err(corrupt("a region flag is not 0 or 1")),
+        };
+    }
+    let per_body: usize = if regioned { 103 } else { 95 };
+    // Each body takes at least 95 bytes (103 with regions) and each joint 8, so counts the
     // data cannot hold are refused before anything is allocated for them.
-    let rest = data.len() - r.at;
+    let rest = r.rest();
     if n > MAX_SNAPSHOT_BODIES
         || n.saturating_mul(per_body)
             .saturating_add(joints.saturating_mul(8))
@@ -419,11 +450,11 @@ pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, Phy
     if out.joints.windows(2).any(|w| w[0] >= w[1]) {
         return Err(corrupt("joint handles are not in strictly rising order"));
     }
-    if r.at != data.len() {
-        return Err(corrupt(format!(
-            "{} bytes follow the last joint",
-            data.len() - r.at
-        )));
+    if version == SNAPSHOT_VERSION {
+        kept::read(&mut r, out.kept.insert(last.take().unwrap_or_default()))?;
+    }
+    if r.rest() != 0 {
+        return Err(corrupt(format!("{} bytes are left over", r.rest())));
     }
     out.regioned = regioned;
     Ok(Header { layout, tick })

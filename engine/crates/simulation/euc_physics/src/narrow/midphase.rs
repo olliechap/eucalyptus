@@ -68,6 +68,19 @@ impl Patch {
         patch
     }
 
+    /// With up to four points.
+    pub fn new(normal: euc_math::Vec3, points: &[PatchPoint]) -> Patch {
+        let mut patch = Patch {
+            normal,
+            ..Patch::default()
+        };
+        for (to, point) in patch.points.iter_mut().zip(points) {
+            *to = *point;
+            patch.count += 1;
+        }
+        patch
+    }
+
     /// One to four points, in the order of their parts and features.
     pub fn points(&self) -> &[PatchPoint] {
         &self.points[..usize::from(self.count)]
