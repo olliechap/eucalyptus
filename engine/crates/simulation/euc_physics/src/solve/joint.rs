@@ -162,6 +162,19 @@ pub(super) struct Lock {
 const SPENT: f32 = 1e6;
 
 impl Lock {
+    /// How much too fast the bodies may go, by itself and for each unit that it pushes, when what is off is to be mended as
+    /// `grip` has it.
+    pub fn asks(&self, grip: &Grip) -> (f32, f32) {
+        match self.is_spring {
+            true if self.is_spent => (0.0, 0.0),
+            true => (self.pull * self.began - self.speed, self.slack),
+            false => {
+                let mend = (grip.rate * self.off).clamp(-grip.push_speed, grip.push_speed);
+                (mend, self.slack)
+            }
+        }
+    }
+
     /// How it gives way in the solve.
     pub fn gives(&self) -> f32 {
         match self.is_spent {
@@ -242,6 +255,9 @@ pub(super) struct Row {
     brake_rate: f32,
     /// The two directions that it acts about: those square to the load.
     brake_axes: [Vec3; 2],
+    /// How easily the two bodies turn, and what of a turning it takes for that and its rate.
+    brake_ease: f32,
+    brake_mass: f32,
     /// Each body's inverse inertia.
     turns: [Sym; 2],
     /// Whether any of its springs has a most that it pushes.
@@ -410,8 +426,11 @@ impl Row {
         let turn = (arms[1] - joint.arms[1]) - (arms[0] - joint.arms[0]);
         let apart = self.apart + (b.moved - a.moved) + turn;
         self.turns = moving.map(|m| m.inverse_inertia);
+        let ease = self.turns.iter().map(Sym::trace).sum();
+        self.brake_ease = ease;
+        self.brake_mass = inverse(ease + inverse(self.brake_rate));
         if self.stop_count > 0 && joint.locked[3..] == [false; 3] {
-            self.drag_mass = inverse(self.turns.iter().map(Sym::trace).sum());
+            self.drag_mass = inverse(ease);
         }
         let frames = [a.turn * joint.frames[0], b.turn * joint.frames[1]];
         let out = |v: Vec3| turned(frames[0], v);
@@ -624,7 +643,12 @@ impl Row {
         let mut more = [0.0; WAYS];
         let count = stops.len();
         let rounds = if count > 1 { ROUNDS } else { 1 };
+        let mut same = 0;
         for i in (0..rounds).flat_map(|_| 0..count) {
+            // Once none changes, none will.
+            if same == count {
+                break;
+            }
             let own = stops[i].with[i];
             let mass = inverse(own);
             let was = stops[i].impulse;
@@ -659,6 +683,11 @@ impl Row {
             if low < f32::INFINITY {
                 now = to(low, 1.0).max(now);
             }
+            if now == was {
+                same += 1;
+                continue;
+            }
+            same = 0;
             stops[i].impulse = now;
             more[i] += now - was;
             for (speed, stop) in speed.iter_mut().zip(stops.iter()) {
@@ -686,9 +715,8 @@ impl Row {
             // Solved together and not step by step: a push that comes a little more each time lags behind the turning that it
             // is to stop, and drives it.
             let was = self.brake;
-            let ease: f32 = self.turns.iter().map(Sym::trace).sum();
             let turning = (two[1][1] - two[0][1]).vec();
-            let now = (was * ease - turning) * inverse(ease + inverse(self.brake_rate));
+            let now = (was * self.brake_ease - turning) * self.brake_mass;
             let [u, v] = self.brake_axes;
             self.brake = u * now.dot(u) + v * now.dot(v);
             self.twist(two, self.brake - was);
@@ -712,33 +740,6 @@ impl Row {
     fn twist(&self, [a, b]: &mut [Wrench; 2], impulse: Vec3) {
         a[1] -= F::xyz(self.turns[0].times(impulse));
         b[1] += F::xyz(self.turns[1].times(impulse));
-    }
-
-    /// Sets `more` to how much too slow the bodies go in each way that is shut or sprung, when what is off is to be mended as
-    /// `grip` has it.
-    pub fn wrong(&self, speeds: &[Wrench], grip: &Grip, more: &mut [f32]) {
-        let two = self.bodies.map(|b| speeds[b]);
-        for (lock, more) in self.locks().iter().zip(more) {
-            let off = match lock.is_spring {
-                true if lock.is_spent => -lock.push.speed(&two),
-                true => lock.pull * lock.began + lock.slack * lock.impulse - lock.speed,
-                false => {
-                    let mend = (grip.rate * lock.off).clamp(-grip.push_speed, grip.push_speed);
-                    mend + lock.slack * lock.impulse
-                }
-            };
-            *more = -(lock.push.speed(&two) + off);
-        }
-    }
-
-    /// Pushes by `more` in each of the same ways.
-    pub fn give(&mut self, speeds: &mut [Wrench], more: &[f32]) {
-        let mut two = self.bodies.map(|b| speeds[b]);
-        for (lock, more) in self.locks[..self.lock_count].iter_mut().zip(more) {
-            lock.impulse += more;
-            lock.push.give(&mut two, *more);
-        }
-        self.put(speeds, two);
     }
 
     /// Ends a substep: adds what was pushed in it to the tick's.

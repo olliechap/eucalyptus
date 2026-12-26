@@ -25,7 +25,7 @@ use super::joint::{Joint, Row, WAYS};
 use super::limit::{FASTEST, WHIRL};
 use super::motion::{Body, Motion, Speed};
 use super::push::{add, dot, Push, Wrench, NOTHING};
-use super::wide::F;
+use super::wide::{F, LANES};
 use super::{inverse, turned, Soft};
 
 /// What pushes and turns make of a body that joints hold: its inverse mass and inertia, and what they do to each
@@ -33,20 +33,42 @@ use super::{inverse, turned, Soft};
 #[derive(Clone, Copy, Default)]
 struct Ease([Wrench; WAYS]);
 
+/// What a push makes of a body by itself: its inverse mass along each axis and the columns of its inverse inertia.
+#[derive(Clone, Copy, Default)]
+struct Own {
+    mass: F,
+    inertia: [F; 3],
+}
+
+impl Own {
+    fn new(motion: &Motion) -> Own {
+        Own {
+            mass: F::xyz(motion.inverse_mass),
+            inertia: motion.inverse_inertia.0.map(F::xyz),
+        }
+    }
+
+    #[inline(always)]
+    fn times(&self, [push, turn]: &Wrench) -> Wrench {
+        let ([a, b, c], [x, y, z, _]) = (self.inertia, turn.0);
+        let turns = a * F::all(x) + b * F::all(y) + c * F::all(z);
+        [self.mass * *push, turns]
+    }
+}
+
 fn parts(v: &Wrench) -> [f32; WAYS] {
     let [[a, b, c, _], [d, e, f, _]] = v.map(|v| v.0);
     [a, b, c, d, e, f]
 }
 
 impl Ease {
-    fn new(motion: &Motion) -> Ease {
-        let m = motion.inverse_mass;
-        let moves = |v| [F::xyz(v), F::ZERO];
-        let turns = |i: usize| [F::ZERO, F::xyz(motion.inverse_inertia.0[i])];
+    fn new(own: &Own) -> Ease {
+        let moves = |v| [own.mass * F::xyz(v), F::ZERO];
+        let turns = |i: usize| [F::ZERO, own.inertia[i]];
         Ease([
-            moves(Vec3::X * m.x),
-            moves(Vec3::Y * m.y),
-            moves(Vec3::Z * m.z),
+            moves(Vec3::X),
+            moves(Vec3::Y),
+            moves(Vec3::Z),
             turns(0),
             turns(1),
             turns(2),
@@ -141,6 +163,52 @@ impl Factor {
     }
 }
 
+/// The most pushes there are room for, in blocks of lanes.
+const BLOCKS: usize = MOST / LANES;
+
+/// The inverse of what a [`Factor`] took apart, by columns. It is gone through many times for each that it is made.
+#[derive(Default)]
+struct Inverse([[F; BLOCKS]; MOST]);
+
+impl Inverse {
+    fn of(&mut self, factor: &Factor, count: usize) {
+        for (i, column) in self.0[..count].iter_mut().enumerate() {
+            let mut v = [0.0; MOST];
+            v[i] = 1.0;
+            factor.solve(&mut v[..count]);
+            let (lanes, _) = v.as_chunks::<LANES>();
+            for (to, of) in column.iter_mut().zip(lanes) {
+                *to = F(*of);
+            }
+        }
+    }
+
+    /// What it makes of `v`, in its place.
+    #[inline(always)]
+    fn solve(&self, v: &mut [f32; MOST], count: usize) {
+        match count.div_ceil(LANES) {
+            1 => self.solve_in::<1>(v, count),
+            2 => self.solve_in::<2>(v, count),
+            _ => self.solve_in::<BLOCKS>(v, count),
+        }
+    }
+
+    #[inline(always)]
+    fn solve_in<const N: usize>(&self, v: &mut [f32; MOST], count: usize) {
+        let mut out = [F::ZERO; N];
+        for (column, by) in self.0[..count].iter().zip(&*v) {
+            let by = F::all(*by);
+            for (out, column) in out.iter_mut().zip(column) {
+                *out += *column * by;
+            }
+        }
+        let (lanes, _) = v.as_chunks_mut::<LANES>();
+        for (to, out) in lanes.iter_mut().zip(out) {
+            *to = out.0;
+        }
+    }
+}
+
 /// How hard a pass holds.
 #[derive(Clone, Copy)]
 pub(super) struct Grip {
@@ -184,8 +252,15 @@ struct Link {
     slack: [f32; MOST],
     /// The slack of those that are locks.
     soft: [f32; MOST],
-    /// What each makes of the first body, held by what was taken away before.
-    moves: [Wrench; MOST],
+    /// The inverse of `factor`, and what the first body, held by what was taken away before, does for each speed that is asked
+    /// of them. How much less they push for each push on that body is the same.
+    inverse: Inverse,
+    lifts: [Wrench; MOST],
+    /// How much too fast the bodies may go in each way, by itself and for each unit that is pushed there.
+    asks: [f32; MOST],
+    gives: [f32; MOST],
+    /// What each pushes, during a pass.
+    impulses: [f32; MOST],
     /// What it is to push more, on the way there.
     more: [f32; MOST],
 }
@@ -264,7 +339,7 @@ pub(super) struct Ties {
     // For each body.
     left: Vec<Left>,
     /// What pushes make of it, by itself and with what was taken away before.
-    free: Vec<Ease>,
+    free: Vec<Own>,
     eases: Vec<Ease>,
     changes: Vec<Wrench>,
     pulls: Vec<f32>,
@@ -316,7 +391,7 @@ impl Link {
         order: &[([usize; 2], usize)],
         rows: &mut [Row],
         eases: &mut [Ease],
-        free: &[Ease],
+        free: &[Own],
     ) {
         let bodies = self.bodies;
         let n = self.count;
@@ -346,15 +421,23 @@ impl Link {
             self.stand_alone(order, rows, free);
             return;
         }
+        let mut moves = [NOTHING; MOST];
         take_apart(
             &self.pushes[..n],
             [&self.own, &self.slack, &self.soft],
             &bodies.map(|b| eases[b]),
             &mut self.factor,
-            [&mut self.moves, &mut [NOTHING; MOST]],
+            [&mut moves, &mut [NOTHING; MOST]],
         );
+        self.inverse.of(&self.factor, n);
+        for (lift, column) in self.lifts[..n].iter_mut().zip(&self.inverse.0) {
+            *lift = NOTHING;
+            for (moves, by) in moves[..n].iter().zip(column.iter().flat_map(|c| c.0)) {
+                add(lift, moves, by);
+            }
+        }
         let ease = &mut eases[bodies[0]];
-        let mut held = self.moves;
+        let mut held = moves;
         for i in 0..n {
             for j in 0..i {
                 let was = held[j];
@@ -366,12 +449,12 @@ impl Link {
 
     /// Works out how its bodies go for each push, and for each stop, when nothing else holds them. That is left until a stop has
     /// something to do.
-    fn stand_alone(&mut self, order: &[([usize; 2], usize)], rows: &mut [Row], free: &[Ease]) {
+    fn stand_alone(&mut self, order: &[([usize; 2], usize)], rows: &mut [Row], free: &[Own]) {
         if self.is_alone {
             return;
         }
         self.is_alone = true;
-        let free = self.bodies.map(|b| free[b]);
+        let free = self.bodies.map(|b| Ease::new(&free[b]));
         let mut moves = [[NOTHING; MOST]; 2];
         let [first, second] = &mut moves;
         take_apart(
@@ -421,75 +504,95 @@ impl Link {
         }
     }
 
-    /// Sets `more` to how much too slow the bodies go in each way, when what is off is to be mended as `grip` has it.
-    fn wrong(
-        &mut self,
-        order: &[([usize; 2], usize)],
-        rows: &[Row],
-        speeds: &[Wrench],
-        grip: &Grip,
-    ) {
-        let mut more = &mut self.more[..];
+    /// Reads what the joints ask for, when what is off is to be mended as `grip` has it, and what they push.
+    fn load(&mut self, order: &[([usize; 2], usize)], rows: &[Row], grip: &Grip) {
+        let rows = order[self.rows.clone()].iter().map(|(_, row)| &rows[*row]);
+        for (i, lock) in rows.flat_map(Row::locks).enumerate() {
+            (self.asks[i], self.gives[i]) = lock.asks(grip);
+            self.impulses[i] = lock.impulse;
+        }
+    }
+
+    /// Writes what they push.
+    fn unload(&self, order: &[([usize; 2], usize)], rows: &mut [Row]) {
+        let mut impulses = self.impulses.iter();
         for (_, row) in &order[self.rows.clone()] {
-            let row = &rows[*row];
-            let (these, rest) = more.split_at_mut(row.locks().len());
-            row.wrong(speeds, grip, these);
-            more = rest;
+            for (lock, impulse) in rows[*row].locks_mut().iter_mut().zip(&mut impulses) {
+                lock.impulse = *impulse;
+            }
+        }
+    }
+
+    /// Sets `more` to how much too slow the bodies would be in each way if they stood still.
+    #[inline(always)]
+    fn ask(&mut self) {
+        for i in 0..self.count {
+            self.more[i] = -(self.asks[i] + self.gives[i] * self.impulses[i]);
+        }
+    }
+
+    /// The same as they go.
+    fn wrong(&mut self, speeds: &[Wrench]) {
+        self.ask();
+        let [a, b] = self.bodies.map(|b| speeds[b]);
+        for (more, push) in self.more[..self.count].iter_mut().zip(&self.pushes) {
+            *more -= dot(&push[0], &a) + dot(&push[1], &b);
         }
     }
 
     /// Pushes by `more`.
-    fn give(&self, order: &[([usize; 2], usize)], rows: &mut [Row], speeds: &mut [Wrench]) {
-        let mut more = &self.more[..];
-        for (_, row) in &order[self.rows.clone()] {
-            let row = &mut rows[*row];
-            let (these, rest) = more.split_at(row.locks().len());
-            row.give(speeds, these);
-            more = rest;
+    fn give(&mut self, free: &[Own], speeds: &mut [Wrench]) {
+        let mut pushed = [NOTHING; 2];
+        for (i, push) in self.pushes[..self.count].iter().enumerate() {
+            self.impulses[i] += self.more[i];
+            for (pushed, push) in pushed.iter_mut().zip(push) {
+                add(pushed, push, self.more[i]);
+            }
         }
+        for (b, pushed) in self.bodies.iter().zip(&pushed) {
+            add(&mut speeds[*b], &free[*b].times(pushed), 1.0);
+        }
+    }
+
+    /// Makes its own locks hold, whatever the others do.
+    fn hold_alone(&mut self, free: &[Own], speeds: &mut [Wrench]) {
+        self.wrong(speeds);
+        self.alone.solve(&mut self.more[..self.count]);
+        self.give(free, speeds);
     }
 }
 
-/// Solves the tree for the speeds that its links' `more` has, and leaves in it what they are to push. Leaves in `changes` all that
-/// they push each body.
+/// Solves the tree for the speeds that its links' `more` has, less how fast `changes` has the bodies go, and leaves in it what they are to
+/// push. Leaves in `changes` all that they push each body.
 fn hang(tree: &mut [Link], tied: &[u32], changes: &mut [Wrench]) {
-    let clear = |changes: &mut [Wrench]| {
-        for b in tied {
-            changes[*b as usize] = NOTHING;
-        }
-    };
-    clear(changes);
     // From the ends in: what each would push if it were the last, and what that makes of the body that stays.
     for link in tree.iter_mut() {
-        let done = link.bodies.map(|b| changes[b]);
-        for (more, push) in link.more[..link.count].iter_mut().zip(&link.pushes) {
-            *more -= dot(&push[0], &done[0]) + dot(&push[1], &done[1]);
+        let [mut stays, goes] = link.bodies.map(|b| changes[b]);
+        let n = link.count;
+        let mut lifted = NOTHING;
+        for ((more, push), lift) in link.more[..n].iter_mut().zip(&link.pushes).zip(&link.lifts) {
+            *more -= dot(&push[0], &stays) + dot(&push[1], &goes);
+            add(&mut lifted, lift, *more);
         }
-        link.factor.solve(&mut link.more[..link.count]);
-        let change = &mut changes[link.bodies[0]];
-        for (moves, more) in link.moves[..link.count].iter().zip(link.more) {
-            add(change, moves, more);
-        }
+        add(&mut stays, &lifted, 1.0);
+        changes[link.bodies[0]] = stays;
+        link.inverse.solve(&mut link.more, n);
     }
     // And back: less what those farther in push. The changes are pushes now.
-    clear(changes);
+    for b in tied {
+        changes[*b as usize] = NOTHING;
+    }
     for link in tree.iter_mut().rev() {
-        let pushed = changes[link.bodies[0]];
-        let mut less = [0.0; MOST];
-        for (less, moves) in less.iter_mut().zip(&link.moves[..link.count]) {
-            *less = dot(moves, &pushed);
+        let [mut stays, mut goes] = link.bodies.map(|b| changes[b]);
+        let pushed = stays;
+        let pushes = link.pushes.iter().zip(&link.lifts);
+        for (more, (push, lift)) in link.more[..link.count].iter_mut().zip(pushes) {
+            *more -= dot(lift, &pushed);
+            add(&mut stays, &push[0], *more);
+            add(&mut goes, &push[1], *more);
         }
-        link.factor.solve(&mut less[..link.count]);
-        for ((more, less), push) in link.more[..link.count]
-            .iter_mut()
-            .zip(less)
-            .zip(&link.pushes)
-        {
-            *more -= less;
-            for (b, push) in link.bodies.iter().zip(push) {
-                add(&mut changes[*b], push, *more);
-            }
-        }
+        changes[link.bodies[0]] = stays;
+        changes[link.bodies[1]] = goes;
     }
 }
 
@@ -594,7 +697,7 @@ impl Ties {
         self.tied.dedup();
         self.now.resize(bodies.len(), NOTHING);
         self.eases.resize(bodies.len(), Ease::default());
-        self.free.resize(bodies.len(), Ease::default());
+        self.free.resize(bodies.len(), Own::default());
         self.changes.resize(bodies.len(), NOTHING);
         for (i, (two, row)) in self.order.iter().enumerate() {
             let count = self.rows[*row].locks().len();
@@ -686,7 +789,7 @@ impl Ties {
     /// Works out what the joints make of their bodies as they are now.
     fn factor(&mut self, motions: &[Motion]) {
         for b in self.tied.iter().map(|b| *b as usize) {
-            self.free[b] = Ease::new(&motions[b]);
+            self.free[b] = Own::new(&motions[b]);
         }
         self.weigh();
     }
@@ -694,7 +797,7 @@ impl Ties {
     /// The same, for bodies that did not move.
     fn weigh(&mut self) {
         for b in self.tied.iter().map(|b| *b as usize) {
-            self.eases[b] = self.free[b];
+            self.eases[b] = Ease::new(&self.free[b]);
         }
         for link in &mut self.links {
             link.factor(&self.order, &mut self.rows, &mut self.eases, &self.free);
@@ -735,6 +838,9 @@ impl Ties {
                         *more -= dot(&push[side], &goes);
                     }
                 }
+            }
+            for b in &self.tied {
+                self.changes[*b as usize] = NOTHING;
             }
             hang(tree, &self.tied, &mut self.changes);
             for (b, push) in bodies.iter().zip(&push) {
@@ -841,13 +947,23 @@ impl Ties {
     }
 
     fn pass_now(&mut self, grip: &Grip, h: f32) {
+        for link in &mut self.links {
+            link.load(&self.order, &self.rows, grip);
+        }
+        self.pass_loaded(grip, h);
+        for link in &self.links {
+            link.unload(&self.order, &mut self.rows);
+        }
+    }
+
+    fn pass_loaded(&mut self, grip: &Grip, h: f32) {
         // A stop is solved for how its joint's locks hold it, so they must hold before it, and again before the next joint's.
         for row in &mut self.rows {
             row.rub(&mut self.now, grip.friction);
         }
         let mut is_held = false;
         if self.rows.iter().any(|r| !r.stops().is_empty()) {
-            self.hold(grip);
+            self.hold();
             is_held = true;
             for link in &mut self.links {
                 for (_, row) in &self.order[link.rows.clone()] {
@@ -857,19 +973,15 @@ impl Ties {
                     is_held = false;
                     link.stand_alone(&self.order, &mut self.rows, &self.free);
                     self.rows[*row].stop(&mut self.now, grip, h);
-                    link.wrong(&self.order, &self.rows, &self.now, grip);
-                    link.alone.solve(&mut link.more[..link.count]);
-                    link.give(&self.order, &mut self.rows, &mut self.now);
+                    link.hold_alone(&self.free, &mut self.now);
                 }
             }
         }
         for link in &mut self.links[..self.first] {
-            link.wrong(&self.order, &self.rows, &self.now, grip);
-            link.alone.solve(&mut link.more[..link.count]);
-            link.give(&self.order, &mut self.rows, &mut self.now);
+            link.hold_alone(&self.free, &mut self.now);
         }
         if !is_held || self.first > 0 {
-            self.hold(grip);
+            self.hold();
         }
         let loops = &mut self.links[self.first..self.loops];
         if loops.is_empty() {
@@ -877,7 +989,7 @@ impl Ties {
         }
         let mut more = &mut self.closed.more[..];
         for link in loops.iter_mut() {
-            link.wrong(&self.order, &self.rows, &self.now, grip);
+            link.wrong(&self.now);
             let (these, rest) = more.split_at_mut(link.count);
             these.copy_from_slice(&link.more[..link.count]);
             more = rest;
@@ -887,21 +999,29 @@ impl Ties {
         for link in loops {
             let (these, rest) = more.split_at(link.count);
             link.more[..link.count].copy_from_slice(these);
-            link.give(&self.order, &mut self.rows, &mut self.now);
+            link.give(&self.free, &mut self.now);
             more = rest;
         }
-        self.hold(grip);
+        self.hold();
     }
 
     /// Solves the tree.
-    fn hold(&mut self, grip: &Grip) {
+    fn hold(&mut self) {
         let tree = &mut self.links[self.loops..];
         for link in tree.iter_mut() {
-            link.wrong(&self.order, &self.rows, &self.now, grip);
+            link.ask();
+        }
+        for b in self.tied.iter().map(|b| *b as usize) {
+            self.changes[b] = self.now[b];
         }
         hang(tree, &self.tied, &mut self.changes);
-        for link in tree.iter() {
-            link.give(&self.order, &mut self.rows, &mut self.now);
+        for link in tree.iter_mut() {
+            for (impulse, more) in link.impulses[..link.count].iter_mut().zip(&link.more) {
+                *impulse += more;
+            }
+        }
+        for b in self.tied.iter().map(|b| *b as usize) {
+            add(&mut self.now[b], &self.free[b].times(&self.changes[b]), 1.0);
         }
     }
 
