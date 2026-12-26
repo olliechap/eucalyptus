@@ -43,12 +43,12 @@ use euc_replication::{
     NetClass, NetReplicate, Owner, RegistryError, ReplicationRegistryBuilder, ViewPoint,
 };
 use euc_vehicles::{
-    agreement_hash, repair_vehicle, rolling_wheels, show_vehicle, CarriedGround, ChassisKinematics,
-    DamageEffects, DamagePhase, ExternalVehicle, Fidelity, GearRequest, SeatRole, SurfaceGripTable,
-    Vehicle, VehicleDamage, VehicleDesc, VehicleError, VehicleEvent, VehicleFocus, VehicleInput,
-    VehicleLod, VehicleModel, VehicleModels, VehicleNetState, VehicleRules, VehicleSettings,
-    VehicleShown, VehicleStepper, VehicleTelemetry, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD,
-    TELEMETRY,
+    agreement_hash, repair_vehicle, rolling_wheels, show_vehicle, velocity_on_waking,
+    CarriedGround, ChassisKinematics, DamageEffects, DamagePhase, ExternalVehicle, Fidelity,
+    GearRequest, SeatRole, SurfaceGripTable, Vehicle, VehicleDamage, VehicleDesc, VehicleError,
+    VehicleEvent, VehicleFocus, VehicleInput, VehicleLod, VehicleModel, VehicleModels,
+    VehicleNetState, VehicleRules, VehicleSettings, VehicleShown, VehicleStepper, VehicleTelemetry,
+    Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, TELEMETRY,
 };
 
 use crate::vehicle_mirror::{
@@ -533,8 +533,12 @@ fn chassis_of(world: &World, vehicle: Entity) -> Option<ChassisKinematics> {
     let physics = world.resource::<PhysicsWorld>()?;
     if let Some(body) = physics.body_of(vehicle)
         && let Some((position, rotation)) = physics.body_pose(body)
-        && let Some((linear, angular)) = physics.body_velocity(body)
+        && let Some((mut linear, mut angular)) = physics.body_velocity(body)
     {
+        // A client steps one that sleeps here.
+        if let Some(parked) = velocity_on_waking(world, vehicle) {
+            (linear, angular) = (parked.linear, parked.angular);
+        }
         return Some(ChassisKinematics {
             position,
             rotation,

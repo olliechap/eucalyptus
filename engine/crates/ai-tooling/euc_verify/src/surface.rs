@@ -35,8 +35,10 @@ pub const CLIENT: &str = "verify.surface_contract";
 /// Something an example needs opened before it runs: when the example's `arg` is a string that
 /// starts with `prefix`, the gate first calls `tool` with `args` on the same registry. A fresh
 /// registry numbers what it opens from 1, so `session_open` returns the `s1` the examples name.
+/// Fixtures run in the order given, for the tools whose names start with `serves` (empty for all).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fixture {
+    pub serves: &'static str,
     pub arg: &'static str,
     pub prefix: &'static str,
     pub tool: &'static str,
@@ -368,11 +370,12 @@ pub fn run_example(
 ) -> Outcome {
     let ctx = CallContext::new(CLIENT);
     for fixture in fixtures {
-        let wanted = example
-            .args
-            .get(fixture.arg)
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.starts_with(fixture.prefix));
+        let wanted = tool.name.starts_with(fixture.serves)
+            && example
+                .args
+                .get(fixture.arg)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.starts_with(fixture.prefix));
         // A fixture never runs before the tool it stands for (`session_open "s1"` opens s1).
         if !wanted || fixture.tool == tool.name {
             continue;
@@ -538,6 +541,7 @@ mod tests {
 
     fn fixtures() -> Vec<Fixture> {
         vec![Fixture {
+            serves: "",
             arg: "session",
             prefix: "s",
             tool: "fake_open",
@@ -611,6 +615,7 @@ mod tests {
         // No fixture: fake_count still runs (the fake ignores the session), but a refused
         // fixture is reported as one.
         let refusing = vec![Fixture {
+            serves: "",
             arg: "session",
             prefix: "s",
             tool: "fake_missing",

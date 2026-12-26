@@ -20,6 +20,7 @@ use euc_math::{det, Vec3};
 
 use crate::desc::{sample_curve, AssistDesc, AxleDesc, TyreParams, MAX_WHEELS};
 use crate::tyre_models::{brush_share, FULL_SLIDE};
+use crate::wheels::within;
 use crate::{AssistMask, DamageEffects, VehicleDesc, VehicleInput};
 
 /// Slower than this along the vehicle or a wheel, a slip is measured as if at this speed: a
@@ -29,7 +30,7 @@ pub(crate) const LEAST_ASSISTED_MPS: f32 = 2.0;
 /// Turns a tyre's stiffness by its load into one by acceleration: what vehicles are laid out for.
 const STANDARD_GRAVITY: f32 = 9.81;
 /// Air at sea level and 15 °C, in kg/m³.
-const AIR_DENSITY: f32 = 1.225;
+pub(crate) const AIR_DENSITY: f32 = 1.225;
 
 /// The assists that work in this step.
 pub(crate) fn switched_on(
@@ -43,6 +44,7 @@ pub(crate) fn switched_on(
         esc: desc.esc && allowed.esc,
         steering: desc.steering && allowed.steering,
         countersteer: desc.countersteer && allowed.countersteer,
+        balance: desc.balance > 0.0 && allowed.balance,
     })
 }
 
@@ -71,6 +73,16 @@ pub(crate) struct Stability {
 }
 
 impl Stability {
+    /// Of a vehicle that hardly moves.
+    pub fn at_rest(damage: &DamageEffects) -> Self {
+        Self {
+            lock: damage.steering(),
+            misaligned_rad: damage.misaligned_rad(),
+            throttle: 1.0,
+            ..Self::default()
+        }
+    }
+
     /// `linear` and `angular` are the motion of the centre of mass in the chassis' frame, and
     /// `expected_rad_s` what the last step answered; `grips` is what each axle last stood on.
     #[allow(clippy::too_many_arguments)]
@@ -102,7 +114,7 @@ impl Stability {
         let rear = desc.axles.iter().map(|axle| axle.position[2]);
         let slip = out.way(desc, rear.fold(f32::NEG_INFINITY, f32::max));
         let free = desc.assists.stability_slip_rad;
-        out.slide_rad = slip - slip.clamp(-free, free);
+        out.slide_rad = slip - within(slip, -free, free);
         if on.esc {
             let sliding = (desc.assists.stability_gain * out.slide_rad.abs()).min(1.0);
             out.throttle = 1.0 - sliding;
@@ -112,7 +124,7 @@ impl Stability {
             let follows = dt / (dt + lag);
             let most = turning.most_rad_s2 * out.least_grip(desc) * dt;
             out.expected_rad_s =
-                expected_rad_s + ((asked - expected_rad_s) * follows).clamp(-most, most);
+                expected_rad_s + within((asked - expected_rad_s) * follows, -most, most);
             let over = (out.yaw_rad_s - out.expected_rad_s) * out.yaw_rad_s.signum();
             // While the steer still asks for something else than it has by now, as in a change of
             // direction, how much is only an estimate.
@@ -157,7 +169,7 @@ impl Stability {
         if on.steering && axle.max_steer_rad != 0.0 && self.ahead_mps > LEAST_ASSISTED_MPS {
             let way = self.way(desc, axle.position[2]);
             let most = most_slip_angle(&axle.wheel.tyre, self.grips[index]);
-            angle = angle.clamp(way - most, way + most);
+            angle = within(angle, way - most, way + most);
         }
         angle
     }
@@ -178,7 +190,7 @@ impl Stability {
             };
         }
         let (off, lock) = (self.off(axle), axle.max_steer_rad.abs() * self.lock);
-        angle.clamp(off - lock, off + lock)
+        within(angle, off - lock, off + lock)
     }
 
     /// True for a wheel the stability assist brakes: ahead of the centre of mass, on the outside of
@@ -265,7 +277,7 @@ impl Turning {
 }
 
 /// The slip angle from which a tyre holds no more.
-fn most_slip_angle(tyre: &TyreParams, grip: f32) -> f32 {
+pub(crate) fn most_slip_angle(tyre: &TyreParams, grip: f32) -> f32 {
     det::atan2(
         FULL_SLIDE * tyre.peak_mu * grip * tyre.nominal_load_n,
         tyre.cornering_stiffness,
@@ -320,7 +332,7 @@ pub(crate) fn air(
         let way = velocity * (1.0 / speed);
         let across = (up - way * up.dot(way)).normalize_or_zero();
         let size = pressed * sample_curve(&aero.lift_by_speed, onto) * onto * onto * dt;
-        let size = size.clamp(-most, most);
+        let size = within(size, -most, most);
         lift = across * size;
         against = against.max(size * size / (most + (most * most - size * size).sqrt()));
     }

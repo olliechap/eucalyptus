@@ -3,7 +3,7 @@
 
 use euc_diagnostics::{MetricDesc, Metrics};
 use euc_ecs::{Component, Entity, QueryState, Resource, World};
-use euc_math::{Vec3, WorldPos};
+use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
     BodyHandle, Collider, OverlapHit, PhysicsWorld, QueryFilter, Ray, SurfaceType, Velocity,
     WorldTransform,
@@ -11,6 +11,7 @@ use euc_physics::{
 use serde::{Deserialize, Serialize};
 
 use crate::follow::{eased, place_on, Follow};
+use crate::lean::lean_for;
 use crate::plugin::{KeptCollider, KeptWheels, Pairing};
 use crate::ride::{mounts, settled};
 use crate::{
@@ -35,6 +36,19 @@ const STILL: f32 = 0.1;
 const STILL_S: f32 = 1.0;
 /// The least cosine to upright at which a vehicle is not lying on its side.
 pub(crate) const UPRIGHT: f32 = 0.7;
+
+/// Whether a vehicle is about as upright as it goes: a two-wheeler that turns leans.
+pub(crate) fn is_upright(model: &VehicleModel, turn: Quat, velocity: &Velocity) -> bool {
+    let mut calls_for = Vec3::Y;
+    if model.desc().class.is_two_wheeler() {
+        let nose = turn.rotate(-Vec3::Z);
+        let across = -velocity.angular.y * velocity.linear.dot(nose);
+        let lean = lean_for(across, model.desc().lean.most_rad);
+        let right = nose.cross(Vec3::Y).normalize_or_zero();
+        calls_for = Vec3::Y * det::cos(lean) + right * det::sin(lean);
+    }
+    turn.rotate(Vec3::Y).dot(calls_for) >= UPRIGHT
+}
 
 /// Hands a vehicle's [`Vehicle::fidelity`] to `vehicles.lod`: Full near a [`VehicleFocus`], Reduced
 /// further out, and Kinematic along its [`KinematicPath`] beyond. Without this component the
@@ -594,7 +608,9 @@ fn may_leave(world: &World, entity: Entity, vehicle: &Vehicle, lod: &VehicleLod)
             return None;
         }
         let lost = DamageEffects::in_world(world, entity, model).lost_wheels();
-        if at.rotation.rotate(Vec3::Y).y < UPRIGHT
+        let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
+        if wheels.has_fallen()
+            || !is_upright(model, at.rotation, &velocity)
             || wheels.grounded() + lost < model.desc().wheel_count()
         {
             return None;

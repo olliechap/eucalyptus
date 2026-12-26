@@ -25,10 +25,12 @@ const HALF: Vec3 = Vec3::new(4.0, 0.4, 7.0);
 /// Where the bed's middle is, and its top is the floor's height above it.
 const X: f64 = 60.0;
 
-/// A flat bed, big enough to stand on.
-fn bed() -> VehicleDesc {
+const DECK: AssetId = AssetId(0x1_0000_0000_0000_000a);
+
+/// A flat bed, big enough to stand on, and one to drive on.
+fn bed(half: Vec3) -> VehicleDesc {
     let mut desc = cars::car();
-    desc.chassis.half_extents_m = [HALF.x, HALF.y, HALF.z];
+    desc.chassis.half_extents_m = [half.x, half.y, half.z];
     desc.chassis.com_offset = [0.0; 3];
     desc
 }
@@ -36,11 +38,13 @@ fn bed() -> VehicleDesc {
 fn bed_stage(world: &mut World) {
     stage(world);
     let models = world.resource_mut::<VehicleModels>().unwrap();
-    models.insert(BED, VehicleModel::new(bed()).unwrap());
+    models.insert(BED, VehicleModel::new(bed(HALF)).unwrap());
+    let half = Vec3::new(35.0, HALF.y, 35.0);
+    models.insert(DECK, VehicleModel::new(bed(half)).unwrap());
 }
 
-/// Where a bed is after some seconds: how far along, up and leaning.
-type Course = fn(f32) -> (Vec3, f32);
+/// Where a bed is after some seconds: how far along and up, and how it is turned.
+type Course = fn(f32) -> (Vec3, Quat);
 
 /// Up to speed within a second and on at that.
 fn ramp(t: f32, speed: f32) -> f32 {
@@ -51,28 +55,34 @@ fn ramp(t: f32, speed: f32) -> f32 {
     }
 }
 
-fn lift(t: f32) -> (Vec3, f32) {
-    (Vec3::new(0.0, ramp(t, 3.0), 0.0), 0.0)
+fn lift(t: f32) -> (Vec3, Quat) {
+    (Vec3::new(0.0, ramp(t, 3.0), 0.0), Quat::IDENTITY)
 }
 
-fn truck(t: f32) -> (Vec3, f32) {
-    (Vec3::new(0.0, 0.0, -ramp(t / 5.0, 15.0) * 5.0), 0.0)
+fn truck(t: f32) -> (Vec3, Quat) {
+    let along = -ramp(t / 5.0, 15.0) * 5.0;
+    (Vec3::new(0.0, 0.0, along), Quat::IDENTITY)
 }
 
-fn raft(t: f32) -> (Vec3, f32) {
+fn raft(t: f32) -> (Vec3, Quat) {
     let ease = (t / 4.0).min(1.0);
     (
         Vec3::new(0.0, 0.3 * ease * (1.3 * t).sin(), -ramp(t, 4.0)),
-        0.06 * ease * (0.9 * t).sin(),
+        Quat::from_axis_angle(Vec3::Z, 0.06 * ease * (0.9 * t).sin()),
     )
 }
 
+fn turntable(t: f32) -> (Vec3, Quat) {
+    let turned = Quat::from_axis_angle(Vec3::Y, ramp(t, 0.4));
+    (Vec3::ZERO, turned)
+}
+
 /// The bed and a car on it. The server's game moves the bed by its place alone.
-fn carried(world: &mut World, reg: &ReplicationRegistry, course: Course) {
+fn carried(world: &mut World, reg: &ReplicationRegistry, model: AssetId, course: Course) {
     bed_stage(world);
     let class = reg.class("vehicle").unwrap();
     let start = at(X, f64::from(HALF.y) + 1.0, 0.0);
-    let bed = spawn_vehicle(world, &VehicleSpawn::at(BED, start)).unwrap();
+    let bed = spawn_vehicle(world, &VehicleSpawn::at(model, start)).unwrap();
     make_networked_vehicle(world, bed, class).unwrap();
     world.insert(bed, ExternalVehicle::Followed).unwrap();
     spawn_car(
@@ -83,12 +93,12 @@ fn carried(world: &mut World, reg: &ReplicationRegistry, course: Course) {
     );
     let mut ticks = 0u32;
     let pose = move |t: f32| {
-        let (moved, lean) = if t > 0.0 {
+        let (moved, turned) = if t > 0.0 {
             course(t)
         } else {
-            (Vec3::ZERO, 0.0)
+            (Vec3::ZERO, Quat::IDENTITY)
         };
-        (start.offset(moved), lean)
+        (start.offset(moved), turned)
     };
     world.add_system_before(
         LOD,
@@ -101,14 +111,15 @@ fn carried(world: &mut World, reg: &ReplicationRegistry, course: Course) {
             ticks += 1;
             // The players have their pawns and the driver its car by then.
             let t = ticks as f32 / 60.0 - 7.0;
-            let ((now, lean), (next, lean_next)) = (pose(t), pose(t + 1.0 / 60.0));
+            let ((now, turned), (next, turned_next)) = (pose(t), pose(t + 1.0 / 60.0));
+            let turns = turned_next * turned.inverse();
             let place = WorldTransform {
                 position: now,
-                rotation: Quat::from_axis_angle(Vec3::Z, lean),
+                rotation: turned,
             };
             let speed = Velocity {
                 linear: next.relative_to(now) * 60.0,
-                angular: Vec3::Z * ((lean_next - lean) * 60.0),
+                angular: Vec3::new(turns.x, turns.y, turns.z) * 120.0,
             };
             world.insert(bed, place).unwrap();
             world.insert(bed, speed).unwrap();
@@ -165,20 +176,60 @@ fn on_a_bed(
 
 #[test]
 fn a_lift_at_3_m_s_carries_a_driver() {
-    let corrections = on_a_bed("lift", |world, reg, _| carried(world, reg, lift));
+    let corrections = on_a_bed("lift", |world, reg, _| carried(world, reg, BED, lift));
     assert!(corrections.iter().all(|c| c.1 < 0.05));
 }
 
 #[test]
 fn a_bed_carries_a_driver() {
-    let corrections = on_a_bed("bed", |world, reg, _| carried(world, reg, truck));
+    let corrections = on_a_bed("bed", |world, reg, _| carried(world, reg, BED, truck));
     assert!(corrections.iter().all(|c| c.1 < 0.1));
 }
 
 #[test]
 fn a_raft_carries_a_driver() {
-    let corrections = on_a_bed("raft", |world, reg, _| carried(world, reg, raft));
+    let corrections = on_a_bed("raft", |world, reg, _| carried(world, reg, BED, raft));
     assert!(corrections.iter().all(|c| c.1 < 0.1));
+}
+
+/// On a deck that turns, the driver's assists go by how the car moves over it, on both sides.
+#[test]
+fn a_driver_goes_round_on_a_turntable() {
+    let setup = Setup {
+        server: |world, reg, _| carried(world, reg, DECK, turntable),
+        client: bed_stage,
+        ..driving(|_, t| match t {
+            0..540 => &["slot_0", "slot_2"],
+            540..600 => &["slot_1"],
+            600..720 => &["aim"],
+            _ => &["reload"],
+        })
+    };
+    let mut scene = Scene::with(1, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let car = vehicles(&mut scene.server_world.lock().unwrap())[1];
+    own(&scene, 0, car);
+    leave_pawn(&scene, 0);
+    let mut log = Log::default();
+    run(&mut scene, &mut log, car, 540);
+    let parked = std::mem::take(&mut log.corrections);
+    let from = server_tick(&scene);
+    run(&mut scene, &mut log, car, 300);
+    let went = log.server[&server_tick(&scene)].position();
+    let most = |all: &[(u64, f32)]| all.iter().fold(0.0f32, |m, c| m.max(c.1));
+    println!(
+        "turntable: parked {} corrections of {} m at most; driving {} of {} m, {:?} apart, to {went:?}",
+        parked.len(),
+        most(&parked),
+        log.corrections.len(),
+        most(&log.corrections),
+        log.apart(from),
+    );
+    let rides = at(X, 1.0 + 2.0 * f64::from(HALF.y) + RIDE_M, 0.0);
+    let off = went.relative_to(rides);
+    // It is still on the deck, and got somewhere.
+    assert!(off.y.abs() < 0.4 && off.length() > 10.0, "{off:?}");
+    assert!(most(&parked) < 0.01 && most(&log.corrections) < 0.05);
 }
 
 const TRUCK: AssetId = AssetId(0x1_0000_0000_0000_0009);

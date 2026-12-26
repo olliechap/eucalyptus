@@ -5,6 +5,7 @@
 //! writes every trace as a table and a summary, for a reviewer.
 
 mod drives;
+#[path = "../../src/manoeuvre/rig.rs"]
 mod rig;
 
 use std::fmt::Write as _;

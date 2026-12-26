@@ -21,8 +21,8 @@
 use euc_ecs::Component;
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery, SurfaceType,
-    WorldTransform,
+    BodyHandle, BodyMove, MaterialTable, PhysicsMaterialId, QueryFilter, Ray, SceneQuery,
+    SurfaceType, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,13 +30,15 @@ use crate::assists::{self, Stability};
 use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams, MAX_AXLES};
 use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
 use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
+use crate::lean::{Ridden, Rider};
 use crate::model::{vec3, VehicleModel};
-use crate::net::turned_by;
+use crate::net::{turn_of, turned_by};
 use crate::ride;
 use crate::tyre::{TyreContext, TyreModel};
 use crate::tyre_models::{friction_limit, normalised_slip, FULL_SLIDE};
 use crate::{
-    AssistMask, DamageEffects, Fidelity, SurfaceGripTable, TyreModelKind, VehicleInput, MAX_WHEELS,
+    AssistMask, CarriedGround, DamageEffects, Fidelity, SurfaceGripTable, TyreModelKind,
+    VehicleDesc, VehicleInput, MAX_WHEELS,
 };
 
 /// A hit whose surface is steeper than this against the suspension (its cosine) is a wall the
@@ -72,6 +74,9 @@ pub struct WheelState {
     pub steer_rad: f32,
     /// How far the suspension is compressed from its rest length.
     pub compression_m: f32,
+    /// How fast it was compressed since the last step.
+    #[serde(default)]
+    pub closing_mps: f32,
     /// What presses the wheel on the ground, along the ground's normal.
     pub load_n: f32,
     /// The tyre's force along the wheel and across it, in newtons: the mean over the step.
@@ -100,13 +105,33 @@ pub struct Wheels {
     pub(crate) expected_rad_s: f32,
     /// Where the chassis stood in the last step.
     pub(crate) last: Option<WorldTransform>,
+    /// How fast it moved and turned then.
+    #[serde(default)]
+    pub(crate) velocity: [[f32; 3]; 2],
     /// How long that step was: a Reduced vehicle's steps are two ticks long.
     pub(crate) step_s: f32,
     /// The dynamic bodies they stood on, and which wheel on which.
     pub(crate) stood: [Option<Stood>; MAX_STOOD],
     pub(crate) slots: Slots,
+    /// What most of them stood on, that may carry the vehicle along.
+    #[serde(default)]
+    pub(crate) under: Under,
     /// How much of each tyre's force along and across is trusted to be held there.
     pub(crate) braced: [[f32; 2]; MAX_WHEELS],
+    /// Of a two-wheeler: nobody holds it any more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) fallen: bool,
+}
+
+/// A vehicle's step looks for what carries it before it knows its contacts, so it goes by the last
+/// step's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Under {
+    /// There was no last step, or its state came over the network: the next one looks.
+    #[default]
+    Unknown,
+    Nothing,
+    On(BodyHandle),
 }
 
 impl Component for Wheels {}
@@ -122,6 +147,12 @@ impl Wheels {
         &self.drivetrain
     }
 
+    /// Whether this is a two-wheeler that nobody holds any more: it leant or slid too far, or was
+    /// hit too hard. It stays so until [`crate::stand_up_vehicle`] or [`crate::repair_vehicle`].
+    pub fn has_fallen(&self) -> bool {
+        self.fallen
+    }
+
     /// The dynamic body a wheel stood on in the last step.
     pub fn stood_on(&self, wheel: usize) -> Option<BodyHandle> {
         let slot = usize::from(*self.slots.get(wheel)?);
@@ -132,6 +163,13 @@ impl Wheels {
     /// The dynamic bodies they stood on.
     pub(crate) fn bodies(&self) -> impl Iterator<Item = BodyHandle> + '_ {
         self.stood.iter().flatten().map(|stood| stood.body)
+    }
+
+    /// Stops the wheels that hang in the air, of a vehicle that no longer steps.
+    pub(crate) fn stop_in_the_air(&mut self) {
+        for wheel in self.states.iter_mut().filter(|w| !w.grounded) {
+            wheel.spin_rad_s = 0.0;
+        }
     }
 
     /// Whether any wheel stood on a dynamic body.
@@ -274,6 +312,8 @@ pub struct ChassisForces {
     count: u8,
     impulses: [(Vec3, WorldPos); MAX_WHEELS + 1],
     grounds: [Option<BodyHandle>; MAX_WHEELS + 1],
+    /// How fast each wheel's suspension ran into its bump stop in this step; 0 where none did.
+    pub(crate) stops_mps: [f32; MAX_WHEELS],
 }
 
 impl ChassisForces {
@@ -304,13 +344,13 @@ impl ChassisForces {
 
 /// Where a wheel touches.
 pub(crate) struct Contact {
-    body: BodyHandle,
+    pub(crate) body: BodyHandle,
     pub compression_m: f32,
     /// From the chassis' origin, in world axes, in the wheel's middle plane.
     pub point: Vec3,
     normal: Vec3,
     /// How fast the ground itself moves there.
-    ground: Vec3,
+    pub ground: Vec3,
     pub surface: SurfaceType,
 }
 
@@ -324,6 +364,20 @@ pub(crate) struct Wheel<'a> {
     pub up: Vec3,
     /// Along the axle, to the right.
     pub across: Vec3,
+}
+
+/// `value` from `least` to `most`, as `f32::clamp`, but without its panic for bounds that an extreme
+/// description made NaN: what comes of those is dropped where the step's results are checked to be
+/// finite.
+#[inline]
+pub(crate) fn within(mut value: f32, least: f32, most: f32) -> f32 {
+    if value < least {
+        value = least;
+    }
+    if value > most {
+        value = most;
+    }
+    value
 }
 
 pub(crate) fn finite(v: Vec3) -> bool {
@@ -360,7 +414,7 @@ pub(crate) fn contact(
             return velocity;
         }
         ctx.query.body_move(body).map_or(Vec3::ZERO, |moved| {
-            moved.carry(point).relative_to(point) * (1.0 / ctx.tick_dt)
+            brought(&moved, point) * (1.0 / ctx.tick_dt)
         })
     };
     let surface = |material: PhysicsMaterialId| ctx.materials.get(material).surface;
@@ -470,6 +524,27 @@ fn suspension_force(
     let landed = held + (beyond + stiff * closing_mps) / (1.0 + stiff * dt / corner_kg);
     let falling = (beyond / held).min(1.0);
     (force + (landed - force) * falling).max(0.0)
+}
+
+/// Whether a place on the chassis that moved at `moved` since the last step went there by itself
+/// and was not put there. What stops it on the way, such as the ground that the chassis comes down
+/// on after its wheels, only slows it: it went no faster, and no faster down, than at one of the
+/// two ends.
+fn drove(moved: Vec3, then: Vec3, now: Vec3, up: Vec3) -> bool {
+    let down = |v: Vec3| -v.dot(up);
+    moved.length() <= then.length().max(now.length()) + LARGEST_DRIFT_MPS
+        && down(moved) <= down(then).max(down(now)) + LARGEST_DRIFT_MPS
+}
+
+/// How fast a wheel ran into its bump stop, from how fast its suspension closed over this step and
+/// over the last, and how fast it closes over the ground it stands on now.
+///
+/// After a fall, or up a ramp, that is the faster of the two: the springs have slowed the other
+/// already. A kerb is climbed within a tick or two, and where the ticks fall must not say how hard
+/// that was. So what the ground under the wheel does not explain counts on top.
+fn blow(closing_mps: f32, last_mps: f32, falls_mps: f32) -> f32 {
+    let (more, less) = (closing_mps.max(last_mps), closing_mps.min(last_mps));
+    more + (less - falls_mps.max(0.0)).max(0.0)
 }
 
 /// One wheel's tyre on the ground for one tick: everything about it that the substeps share.
@@ -615,6 +690,21 @@ impl<'a> Patch<'a> {
         }
     }
 
+    /// What the tyre gives along and across as it is bent, for each newton on it.
+    fn holding(&self, bend: [f32; 2]) -> [f32; 2] {
+        let slip = [0, 1].map(|k| bend[k] / self.relaxation_m[k]);
+        let ctx = TyreContext {
+            load_n: self.load_n,
+            slip_ratio: slip[0],
+            slip_angle: det::atan2(slip[1], 1.0),
+            surface_grip: self.grip,
+            camber: 0.0,
+            speed_mps: 0.0,
+        };
+        let forces = self.model.forces(self.params, &ctx);
+        [forces.fx, forces.fy].map(|f| f / self.load_n)
+    }
+
     /// How the tyre answers around `spin`.
     fn line(&self, bend: [f32; 2], spin: f32, h: f32) -> TyreLine {
         if self.limit_n <= 0.0 {
@@ -692,7 +782,7 @@ impl<'a> Patch<'a> {
         [0, 1].map(|k| {
             let speed = slides[k].abs() + 0.5 * bend[k].abs() / h.max(self.tick_dt);
             let most = self.corner_kg[k] * speed / self.dt;
-            force[k].clamp(holds[k].min(0.0) - most, holds[k].max(0.0) + most)
+            within(force[k], holds[k].min(0.0) - most, holds[k].max(0.0) + most)
         })
     }
 
@@ -719,7 +809,7 @@ struct Corner<'a> {
     slip: [f32; 2],
     skid: f32,
     slide_mps: f32,
-    /// Moment of inertia, and the most its brake and rolling resistance hold it with.
+    /// Moment of inertia, and the most its brake and its rolling resistance or bearings hold it with.
     inertia: f32,
     hold_nm: f32,
     /// The brake is on, and ABS may let it go.
@@ -755,45 +845,106 @@ impl Load {
             return full;
         };
         let most = 0.5 * gives.kg * lean_m.abs() / (dt * dt);
-        full.min(gives.held_n + (gives.own_n + bar_n.clamp(-most, most)).max(0.0))
+        full.min(gives.held_n + (gives.own_n + within(bar_n, -most, most)).max(0.0))
     }
 }
 
-/// How the dynamic body that most of a vehicle's wheels stood on moves, where the chassis' centre
-/// of mass is: a car that drives straight on a truck that turns is not sliding. What weighs less than
-/// the vehicle does not carry it: a sheet on a road jumps about under its wheels.
+/// What more than half of `grounded` wheels stand on.
+pub(crate) fn majority<T: Copy + PartialEq>(
+    on: impl Iterator<Item = T> + Clone,
+    grounded: usize,
+) -> Option<T> {
+    let mut each = on.clone();
+    each.find(|one| 2 * on.clone().filter(|other| other == one).count() > grounded)
+}
+
+/// Whether a body with this inverse mass along each axis carries a vehicle that stands on it.
+pub(crate) fn is_carrier(inverse_mass: Vec3, vehicle_kg: f32) -> bool {
+    let Vec3 { x, y, z } = inverse_mass;
+    x.max(y).max(z) <= 1.0 / vehicle_kg
+}
+
+/// How far a kinematic body brought its place that is at `point` now. How far it will take that is
+/// another way, as the body turns, and tyres that went by it would creep.
+fn brought(moved: &BodyMove, point: WorldPos) -> Vec3 {
+    let was = moved.turn.inverse().rotate(point.relative_to(moved.to));
+    point.relative_to(moved.from.offset(was))
+}
+
+/// The body that more than half of the wheels on the ground stand on.
+pub(crate) fn beneath(
+    ctx: &VehicleStepContext<'_>,
+    desc: &VehicleDesc,
+    chassis: &ChassisKinematics,
+) -> Option<BodyHandle> {
+    let turn = chassis.rotation;
+    let mut on = [const { None }; MAX_WHEELS];
+    for (index, (axle, mount)) in ride::mounts(desc).enumerate() {
+        if ctx.damage.is_lost(index) {
+            continue;
+        }
+        let axle = &desc.axles[axle];
+        let wheel = Wheel {
+            axle,
+            radius_m: ctx.damage.radius_m(index, &axle.wheel),
+            mount: turn.rotate(mount),
+            up: turn.rotate(Vec3::Y),
+            across: turn.rotate(Vec3::X),
+        };
+        on[index] = contact(ctx, Fidelity::Reduced, chassis, &wheel).map(|c| c.body);
+    }
+    majority(on.iter().flatten().copied(), on.iter().flatten().count())
+}
+
+/// How `body` moves at `at`, if it moves and carries a vehicle of this weight, and whether it is a
+/// dynamic body. What weighs less than the vehicle does not carry it: a sheet on a road
+/// jumps about under its wheels.
+pub(crate) fn carrier(
+    ctx: &VehicleStepContext<'_>,
+    body: BodyHandle,
+    at: WorldPos,
+    vehicle_kg: f32,
+) -> Option<(CarriedGround, bool)> {
+    let (ground, dynamic) = match ctx.ground.and_then(|ground| ground.goes(body)) {
+        Some((ground, inverse_mass)) => {
+            if !is_carrier(inverse_mass, vehicle_kg) {
+                return None;
+            }
+            (ground, true)
+        }
+        None => {
+            let moved = ctx.query.body_move(body)?;
+            let per_s = 1.0 / ctx.tick_dt;
+            let ground = CarriedGround {
+                body,
+                linear: brought(&moved, at) * per_s,
+                angular: turn_of(moved.turn) * per_s,
+                centre: at,
+            };
+            (ground, false)
+        }
+    };
+    (finite(ground.linear) && finite(ground.angular)).then_some((ground, dynamic))
+}
+
+/// How what carries the vehicle moves, where the chassis' centre of mass is: a car that drives
+/// straight on a truck that turns is not sliding.
 fn carrier_motion(
     ctx: &VehicleStepContext<'_>,
+    desc: &VehicleDesc,
     before: &Wheels,
+    chassis: &ChassisKinematics,
     com: WorldPos,
-    mass_kg: f32,
 ) -> (Vec3, Vec3) {
-    let still = (Vec3::ZERO, Vec3::ZERO);
-    let Some(ground) = ctx.ground.as_ref().filter(|_| before.on_moving_ground()) else {
-        return still;
+    let body = match before.under {
+        Under::Unknown => beneath(ctx, desc, chassis),
+        Under::Nothing => None,
+        Under::On(body) => Some(body),
     };
-    let wheels_on = |slot: usize| {
-        let slots = before.slots[..usize::from(before.count)].iter();
-        slots.filter(|s| usize::from(**s) == slot + 1).count()
-    };
-    // The first of those with as many.
-    let mut most = (0, None);
-    for (slot, stood) in before.stood.iter().enumerate() {
-        let on = wheels_on(slot);
-        if on > most.0 {
-            most = (on, *stood);
-        }
-    }
-    if 2 * most.0 <= before.grounded() {
-        return still;
-    }
-    most.1
-        .and_then(|stood| ground.motion(stood.body))
-        .filter(|motion| {
-            let Vec3 { x, y, z } = motion.inverse_mass;
-            x.max(y).max(z) <= 1.0 / mass_kg
+    body.and_then(|body| carrier(ctx, body, com, desc.chassis.mass_kg))
+        .map_or((Vec3::ZERO, Vec3::ZERO), |(ground, _)| {
+            (ground.velocity_at(com), ground.angular)
         })
-        .map_or(still, |motion| (motion.velocity_at(com), motion.angular))
 }
 
 /// Finds which of the contacts are on dynamic bodies that move, how those move there, and keeps
@@ -907,6 +1058,7 @@ pub fn step_vehicle(
             position: chassis.position,
             rotation: chassis.rotation,
         }),
+        velocity: [array(chassis.linear), array(chassis.angular)],
         step_s: ctx.dt,
         ..Wheels::default()
     };
@@ -968,12 +1120,52 @@ pub fn step_vehicle(
         }
     }
     let still = turn.inverse();
-    let (carried, turned) = carrier_motion(
-        ctx,
-        &before,
-        chassis.position.offset(com),
-        desc.chassis.mass_kg,
-    );
+    let (carried, turned) =
+        carrier_motion(ctx, desc, &before, chassis, chassis.position.offset(com));
+    let mut rider = if desc.class.is_two_wheeler() {
+        let weighs = desc.chassis.mass_kg * STANDARD_GRAVITY / wheel_count;
+        // From how each tyre is bent, as a vehicle that came by the network knows no more.
+        let holds = [0, 1].map(|k| {
+            let (axle, state) = (&desc.axles[k], &before.states[k]);
+            if !state.grounded || ctx.damage.is_lost(k) {
+                return [0.0; 2];
+            }
+            let radius = ctx.damage.radius_m(k, &axle.wheel);
+            let reach = axle.wheel.suspension.rest_length_m + radius;
+            let point = turn.rotate(vec3(axle.position)) - up * reach;
+            let ahead = turn.rotate(-Vec3::Z);
+            let across = ahead.cross(Vec3::Y).normalize_or_zero();
+            let kg = [ahead, across].map(|to| moved_kg(point, to) / wheel_count);
+            Patch::new(
+                ctx.tyres.model(),
+                &axle.wheel.tyre,
+                radius,
+                weighs,
+                grips[k],
+                [0.0; 2],
+                [0.0; 2],
+                true,
+                kg,
+                (ctx.dt, ctx.tick_dt),
+            )
+            .holding(state.deflection_m)
+        });
+        let ridden = Ridden {
+            desc,
+            line: model.driveline(),
+            damage: &ctx.damage,
+            on,
+            linear: chassis.linear - carried,
+            angular: chassis.angular - turned,
+            grips: [grips[0], grips[1]],
+            holds,
+            dt: ctx.dt,
+        };
+        Rider::new(&ridden, &mut input, chassis, &before)
+    } else {
+        Rider::default()
+    };
+    wheels.fallen = rider.fallen;
     let stability = Stability::new(
         desc,
         model.turning(),
@@ -1002,7 +1194,10 @@ pub fn step_vehicle(
     for (axle_index, axle) in desc.axles.iter().enumerate() {
         let count = axle.wheel_count();
         // To the right is a turn against +Y.
-        let steer_rad = stability.steer(desc, axle_index, on, input.steer);
+        let steer_rad = match rider.steer_rad.filter(|_| axle_index == 0) {
+            Some(angle) => angle,
+            None => stability.steer(desc, axle_index, on, input.steer),
+        };
         for state in &mut wheels.states[first..first + count] {
             state.steer_rad = steer_rad;
         }
@@ -1035,6 +1230,8 @@ pub fn step_vehicle(
         }
         first += count;
     }
+    let bodies = found.iter().flatten().map(|contact| contact.body);
+    wheels.under = majority(bodies.clone(), bodies.count()).map_or(Under::Nothing, Under::On);
     // What a wheel stands on may give way, by how many share it.
     let mut under = [None; MAX_WHEELS];
     if let Some(ground) = &ctx.ground {
@@ -1047,6 +1244,11 @@ pub fn step_vehicle(
             wheels,
             (&dampers, ctx.dt),
         );
+    }
+
+    if desc.class.is_two_wheeler() {
+        let normals = [0, 1].map(|k| found[k].as_ref().map(|contact| contact.normal));
+        rider.feel(desc, &mut input, chassis, normals);
     }
 
     first = 0;
@@ -1118,7 +1320,11 @@ pub fn step_vehicle(
                 }
                 false => input.brake,
             };
-            corner.hold_nm = brake * axle.brake_torque_nm * ctx.damage.brake(index);
+            let full_nm = match rider.brake_nm.filter(|_| !locked && axle_index < 2) {
+                Some(held) => held[axle_index],
+                None => brake * axle.brake_torque_nm,
+            };
+            corner.hold_nm = full_nm * ctx.damage.brake(index);
             corner.abs = on.abs && brake > 0.0 && !locked;
             spin[index] = if new {
                 -chassis.linear.dot(turn.rotate(Vec3::Z)) / radius
@@ -1126,6 +1332,7 @@ pub fn step_vehicle(
                 before.states[index].spin_rad_s
             };
             let Some((contact, speed, load)) = slot else {
+                corner.hold_nm += axle.wheel.runs_down_rad_s2 * axle.wheel.inertia;
                 continue;
             };
             let load = load.with_bar(if side == 0 { bar } else { -bar }, lean, ctx.dt);
@@ -1141,11 +1348,26 @@ pub fn step_vehicle(
                 let ground = carried.map_or(contact.ground, |by| by * (1.0 / since_s));
                 now.relative_to(from) * (1.0 / since_s) - ground
             });
+            let moved = went;
             let went = if (went - speed).length() <= LARGEST_DRIFT_MPS {
                 went
             } else {
                 speed
             };
+            let was = &before.states[index];
+            // A state from the network says that a wheel stood, not how deep in its spring.
+            let known = !was.grounded || was.compression_m > 0.0;
+            let [linear, angular] = before.velocity.map(vec3);
+            let then = linear + angular.cross(contact.point - com) - contact.ground;
+            if known && !new && drove(moved, then, speed, up) {
+                let falls = -speed.dot(n) / n.dot(up).max(GROUND_COSINE);
+                let closing = (contact.compression_m - was.compression_m) * (1.0 / since_s);
+                wheels.states[index].closing_mps = closing;
+                let stop_m = axle.wheel.suspension.travel_m;
+                if was.compression_m <= stop_m && contact.compression_m > stop_m {
+                    out.stops_mps[index] = blow(closing, was.closing_mps, falls);
+                }
+            }
             let grip = ctx.surfaces.get(contact.surface);
             // The table is cheaper than the formula it was baked from, and dearer than the brush.
             let tyre: &dyn TyreModel = match (fidelity, ctx.tyres) {
@@ -1253,6 +1475,7 @@ pub fn step_vehicle(
             spin_rad_s: *spin,
             steer_rad: state.steer_rad,
             compression_m: contact.compression_m,
+            closing_mps: state.closing_mps,
             load_n: load,
             force_n: force,
             slip: corner.slip,
@@ -1281,6 +1504,7 @@ pub fn step_vehicle(
         (moved_kg(pressure, through.normalize_or_zero()), per_kg),
         ctx.dt,
     );
+    rider.push(desc, chassis, &mut out, ctx.dt);
     if finite(air) && air != Vec3::ZERO {
         out.push(air, chassis.position.offset(pressure), None);
     }

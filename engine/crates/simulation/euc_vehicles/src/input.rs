@@ -29,6 +29,8 @@ pub struct AssistMask {
     pub esc: bool,
     pub steering: bool,
     pub countersteer: bool,
+    /// Two-wheelers: somebody holds it up. A parked one keeps it on, as its stand.
+    pub balance: bool,
 }
 
 impl AssistMask {
@@ -39,6 +41,7 @@ impl AssistMask {
         esc: true,
         steering: true,
         countersteer: true,
+        balance: true,
     };
     /// Every assist off.
     pub const NONE: Self = Self {
@@ -47,6 +50,7 @@ impl AssistMask {
         esc: false,
         steering: false,
         countersteer: false,
+        balance: false,
     };
 }
 

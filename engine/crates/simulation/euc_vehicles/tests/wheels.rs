@@ -18,6 +18,7 @@ use euc_vehicles::{
 
 const CAR: AssetId = AssetId(1);
 const CART: AssetId = AssetId(2);
+const BIKE: AssetId = AssetId(4);
 const TEST: AssetId = AssetId(3);
 const DT: f32 = 1.0 / 60.0;
 const G: f32 = 9.81;
@@ -803,13 +804,15 @@ fn crowd(workers: usize, ticks: usize) -> u64 {
         .unwrap();
     VehiclesPlugin.install(&mut world).unwrap();
     add_model(&mut world, CAR, bare_car());
+    add_model(&mut world, BIKE, examples::motorbike().unwrap());
     floor(&mut world);
     let mut rng = Rng::stream(0x7665_6833, StreamId(2));
     let mut cars = Vec::new();
     for i in 0..60 {
         let spot = at(f64::from(i % 10) * 4.0, 0.9, f64::from(i / 10) * 7.0);
         let v = Vec3::new(0.0, 0.0, -((rng.next_u32() % 20) as f32));
-        cars.push(spawn(&mut world, CAR, spot, Quat::IDENTITY, v));
+        let model = if i % 3 == 0 { BIKE } else { CAR };
+        cars.push(spawn(&mut world, model, spot, Quat::IDENTITY, v));
     }
     for tick in 0..ticks {
         for (i, car) in cars.iter().enumerate() {

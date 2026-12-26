@@ -1102,7 +1102,9 @@ xtask -- ci` (corrected by the plan ruling).
 | P4 | L | VEH-10 | todo |
 
 **Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode. A pawn
-seated in a networked vehicle has no body on any client: its capsule would push the car it sits in (VEH-17).
+seated in a networked vehicle has no body on any client: its capsule would push the car it sits in (VEH-17). The
+mount is `euc_gameplay::riding`'s (ANIM-25), and its blind feel test is here (`reviews/veh10-ruling.md`, A; as a vehicle:
+VEH-21). `RiderEjected` throws a motorbike's rider off, and `AssistMask::balance` is cleared for one left moving.
 
 **Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
 

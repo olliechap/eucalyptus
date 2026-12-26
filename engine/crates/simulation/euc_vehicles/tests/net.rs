@@ -35,6 +35,14 @@ fn hard(tick: usize) -> VehicleInput {
     }
 }
 
+fn every() -> [VehicleDesc; 3] {
+    [
+        examples::car().unwrap(),
+        examples::gravity_cart().unwrap(),
+        examples::motorbike().unwrap(),
+    ]
+}
+
 /// Speed the drive starts at: the cart has no engine to reach one with.
 fn start_mps(desc: &VehicleDesc) -> f32 {
     if desc.engine.is_some() {
@@ -50,6 +58,7 @@ fn a_drive_runs_again_bit_for_bit_from_any_tick() {
         (examples::car().unwrap(), Ground::Slabs),
         (examples::car().unwrap(), Ground::Rolling),
         (examples::gravity_cart().unwrap(), Ground::Rolling),
+        (examples::motorbike().unwrap(), Ground::Rolling),
     ] {
         let mut drive = Drive::new(&desc, ground, start_mps(&desc));
         let mut saved = Vec::new();
@@ -81,6 +90,8 @@ fn without(wheels: &Wheels, path: &[&str]) -> Wheels {
             (["*", rest @ ..], Value::Array(list)) => {
                 list.iter_mut().for_each(|v| clear(v, rest));
             }
+            // `fallen` is left out where it is false already.
+            (["fallen"], at) if at.get("fallen").is_none() => {}
             ([name, rest @ ..], at) => clear(at.get_mut(name).unwrap(), rest),
         }
     }
@@ -89,12 +100,15 @@ fn without(wheels: &Wheels, path: &[&str]) -> Wheels {
     serde_json::from_value(value).unwrap()
 }
 
-/// What a net state leaves out, a step does not read; what it carries, one does.
+/// What a net state leaves out, a step does not read; what it carries, one does. How fast a
+/// suspension closed is left out of it: that says what a bump stop does to a tyre, which is the
+/// server's to know, and moves nothing.
 #[test]
 fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
-    let found: [&[&str]; 10] = [
+    let found: [&[&str]; 12] = [
         &["states", "*", "steer_rad"],
         &["states", "*", "compression_m"],
+        &["states", "*", "closing_mps"],
         &["states", "*", "load_n"],
         &["states", "*", "force_n"],
         &["states", "*", "slip"],
@@ -103,8 +117,9 @@ fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
         &["states", "*", "point"],
         &["states", "*", "normal"],
         &["drivetrain", "load"],
+        &["velocity"],
     ];
-    let carried: [&[&str]; 11] = [
+    let carried: [&[&str]; 12] = [
         &["states", "*", "deflection_m"],
         &["states", "*", "spin_rad_s"],
         &["states", "*", "grounded"],
@@ -116,24 +131,35 @@ fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
         &["drivetrain", "clutch_nm"],
         &["expected_rad_s"],
         &["last", "position"],
+        &["fallen"],
     ];
-    let mut read = [false; 11];
-    // On ice, which only its surface tells from road.
-    let mut drive = Drive::new(&examples::car().unwrap(), Ground::Ice, 15.0);
-    for tick in 0..300 {
-        drive.step(hard(tick));
-        let input = hard(tick + 1);
-        let whole = drive.wheels();
-        let answer = |mut wheels: Wheels| (drive.step_alone(&input, &mut wheels), wheels);
-        let expected = answer(whole);
-        for path in found {
-            assert!(
-                answer(without(&whole, path)) == expected,
-                "tick {tick}: {path:?}"
-            );
-        }
-        for (read, path) in read.iter_mut().zip(carried) {
-            *read |= answer(without(&whole, path)) != expected;
+    let mut read = [false; 12];
+    for desc in [examples::car().unwrap(), examples::motorbike().unwrap()] {
+        // On ice, which only its surface tells from road.
+        let mut drive = Drive::new(&desc, Ground::Ice, 15.0);
+        for tick in 0..300 {
+            if tick == 250 {
+                drive.kick(1000.0, 0.4);
+            }
+            drive.step(hard(tick));
+            let input = hard(tick + 1);
+            let whole = drive.wheels();
+            let answer = |mut wheels: Wheels| {
+                let forces = drive.step_alone(&input, &mut wheels);
+                let moves = (forces.impulses().to_vec(), forces.grounds().to_vec());
+                (moves, without(&wheels, &["states", "*", "closing_mps"]))
+            };
+            let expected = answer(whole);
+            for path in found {
+                assert!(
+                    answer(without(&whole, path)) == expected,
+                    "{} at tick {tick}: {path:?}",
+                    desc.name
+                );
+            }
+            for (read, path) in read.iter_mut().zip(carried) {
+                *read |= answer(without(&whole, path)) != expected;
+            }
         }
     }
     for (read, path) in read.iter().zip(carried) {
@@ -145,7 +171,7 @@ fn a_step_reads_what_a_net_state_carries_and_nothing_else() {
 #[test]
 fn a_second_from_a_net_state_ends_where_the_server_does() {
     let mut worst = (0.0f32, 0.0f32);
-    for desc in [examples::car().unwrap(), examples::gravity_cart().unwrap()] {
+    for desc in every() {
         for tyres in TyreModelKind::ALL {
             for from in (30..300).step_by(45) {
                 let mut server = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
@@ -180,7 +206,7 @@ fn a_second_from_a_net_state_ends_where_the_server_does() {
 #[test]
 fn net_roundtrip_drift() {
     let mut worst = (0.0f32, 0.0f32);
-    for desc in [examples::car().unwrap(), examples::gravity_cart().unwrap()] {
+    for desc in every() {
         for tyres in TyreModelKind::ALL {
             for from in (0..300).step_by(50) {
                 let mut whole = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
@@ -209,10 +235,10 @@ fn net_roundtrip_drift() {
     assert!(worst.0 < 0.05 && worst.1 < 0.5, "{worst:?}");
 }
 
-/// Rounded on every tick for a minute, a parked car still holds a slope.
+/// Rounded on every tick for a minute, a parked vehicle still holds a slope.
 #[test]
 fn a_parked_vehicle_does_not_creep_on_rounded_state() {
-    for desc in [examples::car().unwrap(), examples::gravity_cart().unwrap()] {
+    for desc in every() {
         let mut drive = Drive::on_slope(&desc, 20.0);
         let parked = VehicleInput {
             brake: 1.0,
@@ -236,9 +262,15 @@ fn a_parked_vehicle_does_not_creep_on_rounded_state() {
 /// Every tick of a drive: its size, and that bytes and rounding give back the same state.
 #[test]
 fn a_net_state_is_small_and_whole() {
-    let car = examples::car().unwrap();
-    for ground in [Ground::Rolling, Ground::Ice, Ground::Patches] {
-        let mut drive = Drive::new(&car, ground, 15.0);
+    let (car, bike) = (examples::car().unwrap(), examples::motorbike().unwrap());
+    for (desc, ground, expected) in [
+        (&car, Ground::Rolling, (32, 34)),
+        (&car, Ground::Ice, (34, 36)),
+        (&car, Ground::Patches, (40, 42)),
+        (&bike, Ground::Rolling, (22, 24)),
+    ] {
+        let name = &desc.name;
+        let mut drive = Drive::new(desc, ground, 15.0);
         assert_eq!(drive.net_state(), VehicleNetState::default());
         assert_eq!(size(&drive.net_state()), 1, "nothing before the first step");
         let (mut largest, mut shifting) = (0, 0);
@@ -258,21 +290,65 @@ fn a_net_state_is_small_and_whole() {
             let again = VehicleNetState::pack(&drive.model, &chassis, DT, &unpacked);
             assert_eq!(again, net, "tick {tick}: rounding twice is rounding once");
         }
-        println!("car on {ground:?}: {largest} bytes, {shifting} in a shift");
-        let expected = match ground {
-            Ground::Ice => (34, 36),
-            Ground::Patches => (40, 42),
-            _ => (32, 34),
-        };
-        assert_eq!((largest, shifting), expected, "{ground:?}");
+        println!("{name} on {ground:?}: {largest} bytes, {shifting} in a shift");
+        assert_eq!((largest, shifting), expected, "{name} on {ground:?}");
         assert!(shifting <= 48, "the hard limit");
     }
+}
+
+/// A motorbike that moves, but by less than a step of the drift, in the finer form of that.
+#[test]
+fn a_crawl_takes_two_bits_more() {
+    let mut drive = Drive::on_slope(&examples::motorbike().unwrap(), 20.0);
+    let mut largest = [0, 0];
+    for tick in 0..240 {
+        drive.step(VehicleInput {
+            brake: 1.0,
+            handbrake: true,
+            gear_request: match tick {
+                120 => GearRequest::Set(1),
+                150 => GearRequest::Set(2),
+                _ => GearRequest::None,
+            },
+            ..VehicleInput::default()
+        });
+        let net = drive.net_state();
+        if format!("{net:?}").contains("Crawl(") {
+            let shifts = drive.wheels().drivetrain().shift_left_s > 0.0;
+            let largest = &mut largest[usize::from(shifts)];
+            *largest = size(&net).max(*largest);
+        }
+    }
+    assert_eq!(largest, [23, 25]);
+}
+
+/// Whether nobody holds it any more is the last bit of a two-wheeler's count.
+#[test]
+fn a_fallen_motorbike_is_fallen_over_the_network() {
+    let mut drive = Drive::new(&examples::motorbike().unwrap(), Ground::Slabs, 15.0);
+    for tick in 0..10 {
+        drive.step(hard(tick));
+    }
+    drive.kick(1000.0, 0.4);
+    for tick in 10..90 {
+        drive.step(hard(tick));
+    }
+    assert!(drive.wheels().has_fallen());
+    let lies = drive.net_state();
+    let mut bytes = Vec::new();
+    lies.to_bytes(&mut bytes);
+    assert_eq!(VehicleNetState::from_bytes(&bytes).unwrap(), lies);
+    let held = without(&drive.wheels(), &["fallen"]);
+    let held = VehicleNetState::pack(&drive.model, &drive.chassis(), DT, &held);
+    assert!(!lies.is_near(&held));
+    drive.round_trip();
+    assert!(drive.wheels().has_fallen());
 }
 
 /// A landing bends the tyres and compresses the springs further than any driving does.
 #[test]
 fn a_landing_survives_rounding() {
-    for desc in [examples::car().unwrap(), examples::gravity_cart().unwrap()] {
+    for desc in every() {
         for (tyres, height) in TyreModelKind::ALL.map(|t| [(t, 0.5), (t, 1.0)]).concat() {
             let mut whole = Drive::new(&desc, Ground::Rolling, start_mps(&desc));
             let mut rounded = Drive::new(&desc, Ground::Rolling, start_mps(&desc));

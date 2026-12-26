@@ -10,7 +10,13 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `vehicles_*` agent surface over a host's headless sessions (VEH-11): tools builds only.
+# `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
 euc_diagnostics = { workspace = true }
 euc_ecs = { workspace = true }
 euc_math = { workspace = true }

@@ -1751,6 +1751,7 @@ dependencies = [
  "euc_tilemap",
  "euc_transport",
  "euc_ui",
+ "euc_vehicles",
  "euc_verify",
  "euc_verify_harness",
  "euc_verify_scenes",
@@ -3019,6 +3020,7 @@ dependencies = [
 name = "euc_vehicles"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_diagnostics",
  "euc_ecs",
