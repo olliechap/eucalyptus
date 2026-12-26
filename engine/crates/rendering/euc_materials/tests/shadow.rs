@@ -11,8 +11,9 @@ use euc_lighting::{
 };
 use euc_materials::material::ALPHA_CUTOFF;
 use euc_materials::{
-    leaf_shading_model, standard_material, MaterialDomain, MaterialFeature, MaterialRuntime,
-    MaterialSettings, ParameterValue, PbrAlphaMode, PbrMaterialData, SharedRuntime,
+    leaf_shading_model, standard_material, MaterialDomain, MaterialFeature, MaterialInstance,
+    MaterialRuntime, MaterialSettings, ParameterValue, PbrAlphaMode, PbrMaterialData,
+    SharedRuntime,
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
@@ -189,6 +190,31 @@ fn masked_surfaces_cast_cut_out_shadows() {
         kept_shadow < unshadowed * 0.5,
         "alpha 0.3 over cutoff 0.2 casts a shadow: {kept_shadow} of {unshadowed}"
     );
+}
+
+/// `Material::fog` and an instance's own value reach the scene (ENV-45), where the fog passes
+/// look for a material that asks for less than all of it.
+#[test]
+fn a_materials_fog_reaches_the_scene_and_an_instance_overrides_it() {
+    let Some(mut s) = Scene::new() else {
+        return;
+    };
+    let runtime = s.runtime.clone();
+    let mut rt = runtime.lock().unwrap();
+    let mut half = standard_material(MaterialDomain::Surface);
+    half.name = "half_fog".into();
+    half.fog = 0.5;
+    rt.add_material(half).unwrap();
+    assert!(!s.r.scene().has_material_fog());
+
+    let mut full = MaterialInstance::new("full", "half_fog");
+    full.fog = Some(1.0);
+    rt.add_instance(s.r.scene_mut(), full).unwrap();
+    assert!(!s.r.scene().has_material_fog(), "the instance takes it all");
+
+    let own = MaterialInstance::new("own", "half_fog");
+    rt.add_instance(s.r.scene_mut(), own).unwrap();
+    assert!(s.r.scene().has_material_fog(), "the material takes half");
 }
 
 /// Lit luminance of one leaf 3 m up, seen from above and from below, with the sun above it.

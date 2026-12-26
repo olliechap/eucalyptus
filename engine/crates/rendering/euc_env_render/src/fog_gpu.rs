@@ -39,6 +39,7 @@ use crate::fog::{
     FogMedia, FogShape, FogVolume, FroxelGrid, FOG_HISTORY_WEIGHT, FOG_NOISE_PERIOD,
     FOG_REJECT_FLOOR, FOG_REJECT_RATIO, MAX_FOG_VOLUMES,
 };
+use crate::fog_share::FOG_SHARE_WGSL;
 
 const TEXTURE_3D: BindingType = BindingType::SampledTexture {
     sample: euc_rhi::SampleKind::Float { filterable: true },
@@ -631,6 +632,7 @@ fn cs_fog_integrate(@builtin(global_invocation_id) id: vec3<u32>) {
 const FOG_APPLY_WGSL: &str = r#"
 @group(1) @binding(0) var depth_tex: texture_depth_2d;
 @group(1) @binding(1) var<uniform> fog: FogUniform;
+@group(1) @binding(2) var fog_share_tex: texture_2d<f32>;
 
 @fragment
 fn fs_fog_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
@@ -651,7 +653,11 @@ fn fs_fog_apply(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(a, a, a, 1.0);
     }
     // Premultiplied: the fog's light over what of the scene gets through.
-    return vec4<f32>(f.rgb, 1.0 - f.a);
+    let out = vec4<f32>(f.rgb, 1.0 - f.a);
+    if (depth > 0.0) {
+        return out * fog_share(vec2<i32>(pos.xy));
+    }
+    return out;
 }
 "#;
 
@@ -785,14 +791,18 @@ impl FogGpu {
         let apply_layout = layout(
             "env.fog_apply",
             ShaderStages::FRAGMENT,
-            &[BindingType::DEPTH_2D, BindingType::UniformBuffer],
+            &[
+                BindingType::DEPTH_2D,
+                BindingType::UniformBuffer,
+                BindingType::TEXTURE_2D_UNFILTERED,
+            ],
         )?;
         let apply_fog_layout = device.create_bind_group_layout(&BindGroupLayoutDesc::new(
             "env.fog_apply.forward",
             forward_fog_layout_entries(ShaderStages::FRAGMENT),
         ))?;
         let source = format!(
-            "{VIEW_WGSL}{FULLSCREEN_WGSL}{FOG_COMMON_WGSL}{FORWARD_FOG_WGSL}{FOG_APPLY_WGSL}"
+            "{VIEW_WGSL}{FULLSCREEN_WGSL}{FOG_COMMON_WGSL}{FORWARD_FOG_WGSL}{FOG_SHARE_WGSL}{FOG_APPLY_WGSL}"
         );
         let mut desc =
             GraphicsPipelineDesc::new("env.fog_apply", ctx.shaders.stage(&source, "vs_fullscreen"));

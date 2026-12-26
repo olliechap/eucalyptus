@@ -73,7 +73,7 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Built (a bus's speed, KERN-52, review).** `AudioEngine::set_bus_speed(bus, speed)` (0.0625 to 4, or 0 to hold them silent where they are) plays every voice on a bus, and on the buses under it, slower and lower or faster and higher, multiplied down the tree; a virtual voice keeps the same slowed time. The game client sets it on the buses a game lists in `SlowsWithGame::sound_buses`.
 
-**Built (sound a game makes itself, AUD-27, review).** `AudioEngine::load_live_sound` takes samples as the game makes them, and `load_sound_source` plays a `SoundSource`, which is where a decoder for another format goes. The cook still reads WAV only (AUD-28).
+**Built (sound a game makes itself, AUD-27, review).** `AudioEngine::load_live_sound` takes samples as the game makes them, and `load_sound_source` plays a `SoundSource`, which is where a decoder for another format goes. The cook reads WAV, FLAC, Ogg Vorbis and MP3 (AUD-28, review).
 
 **Built (sound on real devices, AUD-29 to AUD-31, review).** `Audio::idle` sends the device what each frame played, which the client had left out. `OutputHost` opens a device with the speakers and rate it has, and follows to the next when one goes away. Streams refill on a thread of the engine's own while a device plays, so music goes on through slow frames; a page has no such thread. Tested over a stand-in device only.
 
@@ -486,7 +486,7 @@ A regression that pushes the 256-frame callback over 4.5 ms, or the game side ov
 | `rustfft` | latest stable | 0 | Partitioned HRTF convolution | Fine at 64 voices if partitions stay 64 samples | Keep |
 | Wwise, FMOD, `kira`, `fundsp` | — | Reference | Event model, buses, music. Not linked | Commercial SDKs, or not real-time and not our voice counts | Do not depend. The `.msnd` schema is the authoring model |
 
-Source import (WAV in-house; FLAC, Ogg Vorbis, MP3 and AIFF through `symphonia`, MPL-2.0, unmodified, asset pipeline only) is the asset pipeline's. No GPL in the process. Opus (libopus, BSD-3-Clause) is wrapped by `euc_audio_codec`, which does not re-export its types.
+Source import (WAV in-house; FLAC, Ogg Vorbis and MP3 through `symphonia`, MPL-2.0, unmodified, asset pipeline only) is the asset pipeline's. No GPL in the process. Opus (libopus, BSD-3-Clause) is wrapped by `euc_audio_codec`, which does not re-export its types.
 
 ## Everything needed to be fully operational
 

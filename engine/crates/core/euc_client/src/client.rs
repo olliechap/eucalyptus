@@ -578,6 +578,7 @@ impl OpenWindow {
         #[cfg(not(target_arch = "wasm32"))]
         {
             client.tries = tries;
+            client.report_adapter();
         }
         client.screen_reader = screen_reader;
         // A preset the player picks from here on outranks the late recommendation (SET-15).
@@ -2754,6 +2755,16 @@ impl Client {
         self.frame_checks.pending()
     }
 
+    /// The graphics adapters that could not run the game, so another is in use: the one of
+    /// `renderer().device().info()` (KERN-60). Empty on nearly every computer, and always in a
+    /// browser. An adapter that failed once and then drew for a while is not in it.
+    pub fn failed_adapters(&self) -> Vec<FailedAdapter> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.tries.failed_beside(self.renderer.device().info());
+        #[cfg(target_arch = "wasm32")]
+        Vec::new()
+    }
+
     /// The device loss the client last recovered from, once: the game reloads its content
     /// when this returns one.
     pub fn take_device_lost(&mut self) -> Option<DeviceLost> {
@@ -2786,6 +2797,15 @@ impl Client {
             None => None,
         };
         Some(DeviceLost { info, report })
+    }
+
+    /// Says which adapter is in use once another one failed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn report_adapter(&self) {
+        if !self.failed_adapters().is_empty() {
+            let used = adapter_name(self.renderer.device().info());
+            report!("{}: using {used}", self.program);
+        }
     }
 
     /// Recovers from a lost device off the web: [`Client::begin_recovery`], a new device made
@@ -2845,6 +2865,7 @@ impl Client {
                 Ok(swapchain) => {
                     self.window = Some(WindowParts { window, swapchain });
                     self.device_lost = Some(lost);
+                    self.report_adapter();
                     return Ok(());
                 }
                 Err(e) => {
@@ -3214,6 +3235,23 @@ pub(crate) fn lost_reason(device: &Device) -> String {
     )
 }
 
+/// A graphics adapter that could not run the game ([`Client::failed_adapters`]). It prints as its
+/// name, its API and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedAdapter {
+    pub name: String,
+    /// The same card through another graphics API is another adapter.
+    pub backend: euc_rhi::BackendKind,
+    /// The last failure, as the driver or the engine put it: for a log, not for the player.
+    pub error: String,
+}
+
+impl std::fmt::Display for FailedAdapter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({}): {}", self.name, self.backend.name(), self.error)
+    }
+}
+
 /// An adapter for the log: its name and API.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn adapter_name(info: &euc_rhi::AdapterInfo) -> String {
@@ -3244,6 +3282,13 @@ pub(crate) fn window_device(
     for info in tries.order(ranked, most) {
         match instance.create_device(info.id, &desc) {
             Ok(device) => {
+                // It decides how long a first start takes there (RHI-55).
+                if info.backend == euc_rhi::BackendKind::Dx12 {
+                    report!(
+                        "{program}: Direct3D 12 shaders are compiled by {}",
+                        instance.dx12_compiler()
+                    );
+                }
                 if prefer.kind().is_some_and(|kind| kind != info.backend) {
                     report!(
                         "{program}: the graphics API asked for did not start; using {}",

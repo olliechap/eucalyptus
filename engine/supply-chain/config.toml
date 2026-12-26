@@ -1658,6 +1658,11 @@ criteria = "safe-to-deploy"
 version = "0.4.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.regex-lite]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
 [[exemptions.regex-syntax]]
 version = "0.8.11"
 criteria = "safe-to-deploy"
@@ -1925,6 +1930,46 @@ criteria = "safe-to-deploy"
 [[exemptions.swash]]
 version = "0.2.10"
 criteria = "safe-to-deploy"
+
+[[exemptions.symphonia]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-bundle-flac]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-bundle-mp3]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-codec-vorbis]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-common]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-core]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-format-ogg]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
+
+[[exemptions.symphonia-metadata]]
+version = "0.6.1"
+criteria = "safe-to-deploy"
+notes = "new: reviews/engine-feedback-7-ruling.md"
 
 [[exemptions.syn]]
 version = "2.0.119"

@@ -9,16 +9,16 @@
 use std::sync::{Arc, Mutex};
 
 use euc_env_render::{
-    composite, fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky, DistanceFog,
-    EnvironmentFeature, EnvironmentHandle, FogReference, FogSettings, HeightFog, SkyBrightness,
-    SkyGradient, Sun, SKY_FOG_PASS,
+    composite, fog_amount_ray, fog_inscatter, sky_ambient, sky_radiance, AnalyticSky,
+    AtmosphereSky, DistanceFog, EnvironmentFeature, EnvironmentHandle, FogMedia, FogReference,
+    FogSettings, HeightFog, SkyBrightness, SkyGradient, Sun, SKY_FOG_PASS,
 };
 use euc_lighting::{LightDesc, LightingFeature, SkyLight};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_renderer::{
-    BuildContext, FrameInput, GeometryId, InsertionPoint, InstanceDesc, MaterialParams, MeshData,
-    PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer, RendererDesc,
-    TextureRead, TextureWrite, View, ViewId, SCENE_HDR,
+    BuildContext, FrameInput, GeometryId, InsertionPoint, InstanceDesc, MaterialId, MaterialParams,
+    MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer,
+    RendererDesc, TextureRead, TextureWrite, View, ViewId, SCENE_HDR,
 };
 use euc_rhi::{Device, Format, Texture, TextureDesc, TextureRegion, TextureUsage};
 use euc_verify::image::{flip, Image, DEFAULT_PPD};
@@ -170,7 +170,7 @@ impl Rig {
         })
     }
 
-    fn add_box(&mut self, center: Vec3, size: Vec3) {
+    fn add_box(&mut self, center: Vec3, size: Vec3) -> MaterialId {
         let scene = self.r.scene_mut();
         let material = scene.add_material(MaterialParams::default());
         let mut desc = InstanceDesc::new(
@@ -180,6 +180,7 @@ impl Rig {
         desc.scale = size;
         desc.material = material;
         scene.spawn(desc).expect("instance");
+        material
     }
 
     fn render(&mut self, view: &View) -> Vec<[f32; 4]> {
@@ -482,6 +483,63 @@ fn camera_fog_and_distance_haze_match_the_cpu_model() {
     let got = image[(32 * SIZE + 32) as usize][1] / fog_inscatter(&sky, &sun, &clear, dir)[1];
     assert!((got - want).abs() < 0.01, "capped: {got} vs {want}");
     assert!(want < fog.amount(5.0, dir.y, 300.0 / -dir.z) - 0.1);
+}
+
+/// ENV-45: a material's share of the fog, with each kind of fog. The scene under it is black,
+/// so what is drawn is the fog alone.
+#[test]
+fn a_material_takes_its_share_of_every_kind_of_fog() {
+    let Some(mut rig) = Rig::new(true, None) else {
+        return;
+    };
+    let fog = FogSettings {
+        height_fog: HeightFog {
+            density: 0.004,
+            height: 0.0,
+        },
+        ..FogSettings::default()
+    };
+    // Two walls side by side, 200 m ahead, with the sky over them.
+    let left = rig.add_box(Vec3::new(-100.0, 0.0, -200.0), Vec3::new(198.0, 60.0, 1.0));
+    rig.add_box(Vec3::new(100.0, 0.0, -200.0), Vec3::new(198.0, 60.0, 1.0));
+    let view = camera(at(0.0, 5.0, 0.0), at(0.0, 5.0, -1.0));
+    let pixel = |x: u32, y: u32| (y * SIZE + x) as usize;
+    let (near_left, near_right, sky) = (pixel(12, 32), pixel(52, 32), pixel(12, 2));
+    for kind in ["analytic", "atmosphere", "froxel"] {
+        rig.env.set_fog(fog);
+        rig.env
+            .set_atmosphere((kind == "atmosphere").then(AtmosphereSky::default));
+        rig.env.set_fog_media((kind == "froxel").then(|| FogMedia {
+            density: 0.01,
+            ..FogMedia::default()
+        }));
+        let render = |rig: &mut Rig, share: f32| {
+            rig.r.scene_mut().set_material_fog(left, share).unwrap();
+            rig.render(&view)
+        };
+        let all = render(&mut rig, 1.0);
+        assert!(all[near_left][2] > 0.0, "{kind}: no fog to see");
+        for share in [0.0, 0.25] {
+            let some = render(&mut rig, share);
+            // Far off, the froxel fog wavers a few percent from frame to frame whatever the share.
+            let far = if kind == "froxel" { 0.1 } else { 0.01 };
+            for (what, at, share, within) in [
+                ("the wall", near_left, share, 0.01),
+                ("the other wall", near_right, 1.0, 0.01),
+                ("the sky", sky, 1.0, far),
+            ] {
+                for c in 0..3 {
+                    let (got, want) = (some[at][c], all[at][c] * share);
+                    assert!(
+                        (got - want).abs() <= all[at][c] * within,
+                        "{kind} at {share}, {what}: {got}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+    let nan = rig.r.scene_mut().set_material_fog(left, f32::NAN);
+    assert!(nan.is_ok() && !rig.r.scene().has_material_fog());
 }
 
 #[test]

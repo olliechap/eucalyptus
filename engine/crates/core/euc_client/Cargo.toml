@@ -146,6 +146,8 @@ wasm-bindgen-test = { workspace = true }
 
 # The native tests: none of these builds for wasm32, and the browser tests need none of them.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# audio.rs loads and cooks a music set of FLAC, Ogg and MP3 files (AUD-28).
+euc_asset_pipeline = { workspace = true, features = ["sounds"] }
 # gi_scene.rs cooks a scene's fields and cards with the lighting baker's mesh processor (LGT-50).
 euc_lighting_bake = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).

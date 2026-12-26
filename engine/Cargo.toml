@@ -485,5 +485,9 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
 gltf = { version = "1.4", default-features = false, features = ["extras", "names", "utils"] }
 exr = { version = "1.74", default-features = false }
+# Reads FLAC, Ogg Vorbis and MP3 sources (AUD-28), MPL-2.0 unmodified and only in
+# euc_asset_pipeline. The `opt-simd` features stay off, so a file reads to the same samples on
+# processors with and without AVX.
+symphonia = { version = "0.6", default-features = false, features = ["flac", "mp3", "ogg", "vorbis"] }
 ufbx = "0.11"
 meshopt = "0.6"

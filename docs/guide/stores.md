@@ -53,11 +53,19 @@ for event in news {
 | Unlock an achievement | `store.unlock_achievement("ACH_FIRST_WIN")` |
 | Keep a file in the cloud | `write_cloud_file`, `read_cloud_file`, `delete_cloud_file`; names are lower case |
 | Post a score | `post_score("Best wave", 31)`; the board keeps each player's best |
+| Keep details with a score | `post_score_with("Best wave", 31, &[kills, seconds])`, up to 64 whole numbers; read them in `ScoreEntry::details` |
+| A new board each day | `declare_board("daily-2026-12-26", ScoreOrder::HighestFirst, ScoreDisplay::Number)`, then post to it |
+| Open the store page | `open_overlay(OverlayPage::Store(app_id))`; also `Achievements` and `Friends` |
 | Read a page of a board | `read_scores("Best wave", ScorePage::Ranks { first: 1, count: 20 })`, or `AroundPlayer`, `Friends` |
 
-A leaderboard and its order are made on the Steamworks site; `LocalStore::with_board` gives the stand-in the same
-order. Steam limits how often a game may post, so post at the end of a run, not on every kill. What `LocalStore`
+Make a leaderboard on the Steamworks site, or let the game make it with `declare_board` before it first uses it. A
+board that exists on Steam keeps the order it has; `LocalStore` goes by the last order it was given. Steam lists a board that a game made on its community pages only once you give
+it a Community Name on the site. `LocalStore::with_board` gives the stand-in an order too. Steam takes 10 scores in 10
+minutes from a player, so post at the end of a run, not on every kill. What `LocalStore`
 keeps is never sent to Steam later.
+
+`open_overlay` fails with `Refused` when the player has the overlay off, and `LocalStore` has none (`Unsupported`), so
+keep a web link to fall back on.
 
 ## Or let Steam copy the saves folder
 

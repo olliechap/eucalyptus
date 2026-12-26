@@ -738,6 +738,7 @@ struct InstanceEntry {
     keep_normal: bool,
     /// The light that passes to the far side, 0 to 1.
     light_through: f32,
+    fog: f32,
     values: ParameterBlock,
     warnings: Vec<String>,
     bound: Option<Bound>,
@@ -2282,6 +2283,7 @@ impl MaterialRuntime {
                 two_sided: resolved.two_sided,
                 keep_normal: resolved.keep_normal,
                 light_through: resolved.light_through,
+                fog: resolved.fog,
                 values: resolved.values,
                 warnings: resolved.warnings,
                 bound: None,
@@ -2455,6 +2457,7 @@ impl MaterialRuntime {
             entry.two_sided = resolved.two_sided;
             entry.keep_normal = resolved.keep_normal;
             entry.light_through = resolved.light_through;
+            entry.fog = resolved.fog;
             entry.values = resolved.values;
             entry.warnings = resolved.warnings;
             entry.dirty = true;
@@ -4392,6 +4395,9 @@ impl MaterialRuntime {
         if wanted != flags {
             scene.set_material_flags(id, wanted)?;
         }
+        // The renderer's fallback surface takes the same fog while this one compiles.
+        let fog = self.instances.get(name).map_or(1.0, |entry| entry.fog);
+        scene.set_material_fog(id, if deferred { fog } else { 1.0 })?;
         if let Some(entry) = self.instances.get_mut(name) {
             entry.dirty = false;
         }

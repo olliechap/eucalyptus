@@ -287,7 +287,9 @@ A desktop game starts on the best adapter the computer has, and goes on to the n
 `--backend vulkan` (or `dx12`, `metal`, `gl`) puts one API first, `ClientDesc::backend` does it in code, and a game
 that lists `rhi.api` among its settings rows lets the player choose. On Windows, a `dxcompiler.dll` beside the
 executable (1.8.2502 or later, from Microsoft's DirectXShaderCompiler releases) makes Direct3D 12 compile its
-shaders with the newer compiler; without it Windows' own is used (RHI-51).
+shaders with the newer compiler; without it Windows' own is used (RHI-51). Only that folder is looked in, and the
+game's log says which compiler it was. `Client::failed_adapters()` lists the adapters that could not run the game, so
+it can tell the player that it is on a slower one.
 
 ## Screenshots after play
 

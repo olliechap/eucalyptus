@@ -12,7 +12,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use euc_platform::steam::{SteamDesc, SteamStart, SteamStore};
 use euc_platform::{
-    PlatformServices, PostedScore, ScorePage, ServiceError, ServiceEvent, StoreKind,
+    OverlayPage, PlatformServices, PostedScore, ScoreDisplay, ScoreOrder, ScorePage, ServiceError,
+    ServiceEvent, StoreKind, MAX_SCORE_DETAILS,
 };
 
 const NO_CLIENT: i32 = 1;
@@ -22,6 +23,7 @@ const WRONG_SIZE: i32 = 4;
 const CALL_FAILS: i32 = 5;
 const NOT_STORED: i32 = 6;
 const NO_INTERFACE: i32 = 7;
+const NO_OVERLAY: i32 = 8;
 
 fn build(name: &str, flags: &[&str]) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -74,6 +76,16 @@ impl Switches {
         type Say = unsafe extern "C" fn(i32, i32, i32, i32);
         // SAFETY: the fake declares `fake_say` with four `i32`s.
         unsafe { self.0.get::<Say>(b"fake_say").unwrap()(id, first, second, size) }
+    }
+
+    /// The overlay pages asked for and the boards made.
+    fn seen(&self) -> String {
+        type Seen = unsafe extern "C" fn(*mut u8, usize) -> usize;
+        let mut out = vec![0; 1024];
+        // SAFETY: the fake declares `fake_seen`, which writes at most the bytes it is given.
+        let n = unsafe { self.0.get::<Seen>(b"fake_seen").unwrap()(out.as_mut_ptr(), out.len()) };
+        out.truncate(n);
+        String::from_utf8(out).unwrap()
     }
 
     fn count(&self, which: i32) -> i32 {
@@ -200,6 +212,62 @@ fn a_player_unlocks_saves_and_posts() {
     }
     drop(s);
     assert_eq!(fake.count(0), 0, "Steam was shut down once");
+}
+
+#[test]
+fn a_daily_board_is_made_and_keeps_details_with_a_score() {
+    let (_turn, fake) = turn(0);
+    let mut s = start();
+    s.declare_board(
+        "Daily 7",
+        ScoreOrder::LowestFirst,
+        ScoreDisplay::Milliseconds,
+    )
+    .unwrap();
+    assert_eq!(fake.seen(), "[] {}", "nothing is made until it is used");
+    let most: Vec<i32> = (0..MAX_SCORE_DETAILS as i32).map(|n| n - 9).collect();
+    s.post_score_with("Daily 7", 10, &most).unwrap();
+    s.post_score_with("Daily 7", 5, &[1]).unwrap();
+    pump(&mut s);
+    assert_eq!(fake.seen(), "[] {\"Daily 7\": (1, 3)}");
+    s.read_scores("Daily 7", ScorePage::Friends).unwrap();
+    let events = pump(&mut s);
+    let [ServiceEvent::Scores {
+        result: Ok(rows), ..
+    }] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert!(rows[0].details.is_empty());
+    assert_eq!(rows[1].details, most, "those of the score that was kept");
+    assert_eq!(
+        s.post_score_with("Daily 7", 11, &[0; MAX_SCORE_DETAILS + 1]),
+        Err(ServiceError::TooManyDetails(MAX_SCORE_DETAILS + 1))
+    );
+}
+
+#[test]
+fn the_overlay_opens_at_a_page_or_says_it_cannot() {
+    let (_turn, fake) = turn(0);
+    let mut s = start();
+    for page in [
+        OverlayPage::Store(570),
+        OverlayPage::Achievements,
+        OverlayPage::Friends,
+    ] {
+        s.open_overlay(page).unwrap();
+    }
+    let pages = r#"["store 570 0", "achievements", "friends"] {}"#;
+    assert_eq!(fake.seen(), pages);
+    drop(s);
+
+    fake.set(NO_OVERLAY);
+    let mut s = start();
+    assert!(matches!(
+        s.open_overlay(OverlayPage::Store(570)),
+        Err(ServiceError::Refused(_))
+    ));
+    assert_eq!(fake.seen(), "[] {}");
 }
 
 #[test]

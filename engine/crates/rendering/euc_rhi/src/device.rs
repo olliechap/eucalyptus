@@ -188,14 +188,66 @@ impl Default for DeviceDesc {
     }
 }
 
+/// What compiles shaders for Direct3D 12 (RHI-55). It is most of what a first start costs there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Dx12Compiler {
+    /// `D3DCompile`, which every Windows has.
+    D3dCompile,
+    /// Microsoft's newer compiler, from the `dxcompiler.dll` at this full path.
+    Dxc(String),
+}
+
+impl Dx12Compiler {
+    /// The newer compiler's file name.
+    pub const DXC_FILE: &'static str = "dxcompiler.dll";
+
+    /// The newer compiler when its file is in `dir`, the program's own folder. It is looked for
+    /// nowhere else: by its bare name Windows would also take one from the player's PATH.
+    fn in_folder(dir: Option<&std::path::Path>) -> Self {
+        dir.map(|dir| dir.join(Self::DXC_FILE))
+            .filter(|path| path.is_absolute() && path.is_file())
+            .and_then(|path| path.to_str().map(|p| Self::Dxc(p.to_string())))
+            .unwrap_or(Self::D3dCompile)
+    }
+
+    fn beside_program() -> Self {
+        let program = std::env::current_exe().ok();
+        Self::in_folder(program.as_deref().and_then(|p| p.parent()))
+    }
+
+    fn to_wgpu(&self) -> wgpu::Dx12Compiler {
+        match self {
+            Self::D3dCompile => wgpu::Dx12Compiler::Fxc,
+            Self::Dxc(path) => wgpu::Dx12Compiler::DynamicDxc {
+                dxc_path: path.clone(),
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for Dx12Compiler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::D3dCompile => f.write_str("D3DCompile"),
+            Self::Dxc(path) => f.write_str(path),
+        }
+    }
+}
+
 /// The backend instance and the adapters it found.
 pub struct Instance {
     raw: wgpu::Instance,
     adapters: Vec<wgpu::Adapter>,
+    dx12_compiler: Dx12Compiler,
 }
 
-fn raw_instance_desc(desc: &InstanceDesc, backends: wgpu::Backends) -> wgpu::InstanceDescriptor {
+fn raw_instance_desc(
+    desc: &InstanceDesc,
+    backends: wgpu::Backends,
+    dx12_compiler: &Dx12Compiler,
+) -> wgpu::InstanceDescriptor {
     let mut raw_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    raw_desc.backend_options.dx12.shader_compiler = dx12_compiler.to_wgpu();
     raw_desc.backends = backends;
     if desc.api_validation {
         raw_desc.flags |= wgpu::InstanceFlags::VALIDATION | wgpu::InstanceFlags::DEBUG;
@@ -207,9 +259,34 @@ impl Instance {
     /// Creates the instance and lists adapters. In a browser (wasm32) `Auto` is WebGL2 here:
     /// only [`Instance::new_async`] can ask `navigator.gpu` for WebGPU.
     pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError> {
-        let raw = wgpu::Instance::new(raw_instance_desc(desc, desc.backend.backends()));
-        let adapters = pollster::block_on(raw.enumerate_adapters(desc.backend.backends()));
-        Ok(Instance { raw, adapters })
+        let backends = desc.backend.backends();
+        let open = |compiler: Dx12Compiler| {
+            let raw = wgpu::Instance::new(raw_instance_desc(desc, backends, &compiler));
+            let adapters = pollster::block_on(raw.enumerate_adapters(backends));
+            Instance {
+                raw,
+                adapters,
+                dx12_compiler: compiler,
+            }
+        };
+        let instance = open(Dx12Compiler::beside_program());
+        // A `dxcompiler.dll` that does not load takes all of Direct3D 12 with it.
+        if cfg!(windows)
+            && instance.dx12_compiler != Dx12Compiler::D3dCompile
+            && backends.contains(wgpu::Backends::DX12)
+            && !instance
+                .adapters
+                .iter()
+                .any(|a| a.get_info().backend == wgpu::Backend::Dx12)
+        {
+            return Ok(open(Dx12Compiler::D3dCompile));
+        }
+        Ok(instance)
+    }
+
+    /// What compiles this instance's Direct3D 12 shaders; it says nothing about other APIs.
+    pub fn dx12_compiler(&self) -> &Dx12Compiler {
+        &self.dx12_compiler
     }
 
     /// Creates the instance and lists its adapters without blocking. Off the web it is
@@ -225,18 +302,29 @@ impl Instance {
     #[cfg(target_arch = "wasm32")]
     pub async fn new_async(desc: &InstanceDesc) -> Result<Instance, RhiError> {
         let backends = desc.backend.browser_backends();
+        // Not used on a page.
+        let dx12_compiler = Dx12Compiler::D3dCompile;
         // Drops WebGPU when `navigator.gpu` is missing or gives no adapter, as Chrome does on
         // Linux without a supported driver.
         // `BrowserWebGpu` asks for WebGPU alone, without the detection that would drop it.
         let raw = if desc.backend == BackendPreference::BrowserWebGpu {
-            wgpu::Instance::new(raw_instance_desc(desc, backends))
+            wgpu::Instance::new(raw_instance_desc(desc, backends, &dx12_compiler))
         } else {
-            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(desc, backends)).await
+            wgpu::util::new_instance_with_webgpu_detection(raw_instance_desc(
+                desc,
+                backends,
+                &dx12_compiler,
+            ))
+            .await
         };
         // WebGPU lists the adapter `navigator.gpu.requestAdapter()` gives; WebGL2 lists none
         // before a surface exists.
         let adapters = raw.enumerate_adapters(backends).await;
-        Ok(Instance { raw, adapters })
+        Ok(Instance {
+            raw,
+            adapters,
+            dx12_compiler,
+        })
     }
 
     /// Every adapter, in the order [`AdapterId`] numbers them.
@@ -3692,6 +3780,30 @@ mod browser_tests {
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(BackendPreference::Auto.backends(), wgpu::Backends::all());
         assert_eq!(BackendPreference::Gl.backends(), wgpu::Backends::GL);
+    }
+
+    #[test]
+    fn the_newer_d3d12_compiler_is_taken_only_from_the_programs_folder() {
+        let dir = std::env::temp_dir().join(format!("euc_dxc_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(Dx12Compiler::DXC_FILE);
+        assert_eq!(
+            Dx12Compiler::in_folder(Some(&dir)),
+            Dx12Compiler::D3dCompile
+        );
+        std::fs::write(&file, b"").unwrap();
+        let found = Dx12Compiler::in_folder(Some(&dir));
+        assert_eq!(found, Dx12Compiler::Dxc(file.display().to_string()));
+        // Its full path is what Windows is asked for, never the bare name.
+        assert!(matches!(
+            found.to_wgpu(),
+            wgpu::Dx12Compiler::DynamicDxc { dxc_path } if std::path::Path::new(&dxc_path) == file
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+        for nowhere in [None, Some(std::path::Path::new(""))] {
+            let without = Dx12Compiler::in_folder(nowhere);
+            assert_eq!(without.to_wgpu(), wgpu::Dx12Compiler::Fxc);
+        }
     }
 
     #[test]

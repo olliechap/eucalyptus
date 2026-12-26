@@ -6,6 +6,8 @@
 
 use euc_rhi::{AdapterInfo, BackendKind};
 
+use crate::FailedAdapter;
+
 /// Frames drawn on a device before its adapter counts as one that works. A device lost sooner
 /// counts against its adapter; one lost later is made again on it, as before.
 pub(crate) const PROVEN_FRAMES: u32 = 120;
@@ -75,16 +77,33 @@ impl Tries {
         left
     }
 
+    /// The adapters that failed, without the one in use: one that has not drawn for long since
+    /// it failed counts still, and a computer with no other goes on with it.
+    pub fn failed_beside(&self, used: &AdapterInfo) -> Vec<FailedAdapter> {
+        let used = Key::of(used);
+        let mut others = self.clone();
+        others.failed.retain(|(k, ..)| *k != used);
+        others.failed()
+    }
+
+    /// The adapters that failed, for a message.
+    fn failed(&self) -> Vec<FailedAdapter> {
+        self.failed
+            .iter()
+            .map(|(key, _, error)| FailedAdapter {
+                name: key.name.clone(),
+                backend: key.backend,
+                error: error.clone(),
+            })
+            .collect()
+    }
+
     /// What to say when no adapter is left.
     pub fn error(&self) -> String {
         if self.failed.is_empty() {
             return "no GPU adapter can draw to the window".into();
         }
-        let each: Vec<String> = self
-            .failed
-            .iter()
-            .map(|(key, _, error)| format!("{} ({}): {error}", key.name, key.backend.name()))
-            .collect();
+        let each: Vec<String> = self.failed().iter().map(ToString::to_string).collect();
         format!("no GPU adapter could start the game: {}", each.join("; "))
     }
 }
@@ -133,6 +152,12 @@ mod tests {
         later.fail(&all[1], "lost");
         later.worked(&all[1]);
         assert_eq!(shown(&later.order(all.clone(), 2)), shown(&all[1..]));
+        let failed = tries.failed();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].to_string(), "card (d3d12): Parent device is lost");
+        // The only adapter there is, used again after it failed, is not one that failed.
+        assert!(tries.failed_beside(&all[0]).is_empty());
+        assert_eq!(tries.failed_beside(&all[1]), failed);
         tries.fail(&all[1], "no memory");
         tries.fail(&all[2], "refused");
         assert!(tries.order(all, 1).is_empty());

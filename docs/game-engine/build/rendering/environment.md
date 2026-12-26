@@ -4560,11 +4560,38 @@ before.
 **Built (review).** `DistanceFog::max_opacity` (0 to 1, 1 at first): the most of the picture the fog may
 cover, however far. It holds for the haze over the sky too, and for the CPU's copy of the same sum.
 
-**Not built.** Leaving one object out of the fog. The proposal offered either, and the limit does what
-the game asked. An object left out would need a mark that every pass which fogs can read.
+**Not built here.** Leaving one object out of the fog: ENV-45.
 
 **Tests.** The fog tests of `sky.rs`, and a fogged frame on the GPU against the CPU's sum.
 
 **Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md).
+
+### ENV-45 A material's share of the fog
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | ENV-44, MAT-01 | review |
+
+**Goal.** From a game's feedback list, the second half of entry 3: some objects stay clear in fog that hides the rest.
+
+**Built (review).**
+- `Material::fog`, and `MaterialInstance::fog` to override it: 1 takes all of the fog, as before, and 0 none.
+  `Scene::set_material_fog` is the same for a game that fills the material table itself.
+- The distance and height fog, the atmosphere's haze and the froxel fog all follow it.
+- The scene's material table holds it, so moving it costs one small upload. The first material that asks for less
+  than 1 turns on one full-screen pass, which writes each pixel's share to an 8-bit texture; with none, the fog
+  passes read a white texel and draw as they did.
+
+**Limits.** Impostors, terrain, foliage and far-off merged meshes take all of the fog, so give a distant landmark that
+must stay clear a mesh of its own. Transparent materials are not covered: they are fogged where they are drawn. A
+cloud in front of the object still covers it, and water in front of it takes all of the fog, the object's reflection
+included.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-7-ruling.md`.
+
+**Tests.** `a_material_takes_its_share_of_every_kind_of_fog` in `euc_env_render`, on the GPU;
+`a_materials_fog_reaches_the_scene_and_an_instance_overrides_it` in `euc_materials`.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md).

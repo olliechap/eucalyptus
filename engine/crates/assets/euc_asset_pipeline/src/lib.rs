@@ -48,6 +48,7 @@ mod raster;
 mod scene_import;
 mod settings;
 pub mod sheet_manifest;
+mod sound_import;
 pub mod sprite_sheet;
 mod texture;
 mod vt_cook;
@@ -139,6 +140,7 @@ pub use sheet_manifest::{
     ManifestLayout, ManifestMark, ManifestMode, SheetManifest, MAX_SHEET_MANIFEST_BYTES,
     MSHEET_IMPORTER_VERSION, SHEET_MANIFEST_FORMAT,
 };
+pub use sound_import::decode_sound;
 pub use sprite_sheet::{
     import_sprite_sheet, ClipEvent, ClipIr, ClipMode, MarkShape, SheetClip, SheetFrame,
     SheetLayout, SheetMark, SpriteSheetIr, MAX_SHEET_FRAMES, MAX_SHEET_JSON_BYTES, MAX_SHEET_MARKS,
@@ -501,7 +503,7 @@ impl AssetKind {
     ];
 
     /// The kind for a file this pipeline imports: `.png`, `.jpg`, `.exr`, `.ktx2`, `.wav`,
-    /// `.gltf`, `.glb`, `.fbx`, `.obj` or `.ron`. Other
+    /// `.flac`, `.ogg`, `.mp3`, `.gltf`, `.glb`, `.fbx`, `.obj` or `.ron`. Other
     /// formats a project lists, such as quests or terrain tiles, have an [`AssetFormat`] but no
     /// import kind, so code that imports by kind never meets them.
     pub fn of(path: &Path) -> Option<Self> {
@@ -580,10 +582,16 @@ pub enum AssetFormat {
     TileChunks,
     /// `.mloc`: one locale's cooked strings (`MLOC`, ui-runtime), packed as it is (UI-34).
     LocTable,
+    /// `.flac` (AUD-28).
+    Flac,
+    /// `.ogg`: Ogg Vorbis (AUD-28).
+    Ogg,
+    /// `.mp3` (AUD-28).
+    Mp3,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 27] = [
+    pub const ALL: [AssetFormat; 30] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -611,6 +619,9 @@ impl AssetFormat {
         AssetFormat::VoxelBaked,
         AssetFormat::TileChunks,
         AssetFormat::LocTable,
+        AssetFormat::Flac,
+        AssetFormat::Ogg,
+        AssetFormat::Mp3,
     ];
 
     /// The format for a file's extension, ignoring case. `.sheet.json` is a sprite sheet, and
@@ -663,6 +674,9 @@ impl AssetFormat {
             AssetFormat::VoxelBaked => "voxbaked",
             AssetFormat::TileChunks => "tilechunks",
             AssetFormat::LocTable => "mloc",
+            AssetFormat::Flac => "flac",
+            AssetFormat::Ogg => "ogg",
+            AssetFormat::Mp3 => "mp3",
         }
     }
 
@@ -672,7 +686,9 @@ impl AssetFormat {
             AssetFormat::Png | AssetFormat::Exr | AssetFormat::Jpeg | AssetFormat::Ktx2 => {
                 AssetKind::Image
             }
-            AssetFormat::Wav => AssetKind::Audio,
+            AssetFormat::Wav | AssetFormat::Flac | AssetFormat::Ogg | AssetFormat::Mp3 => {
+                AssetKind::Audio
+            }
             AssetFormat::Gltf | AssetFormat::Glb | AssetFormat::Fbx | AssetFormat::Obj => {
                 AssetKind::Mesh
             }
@@ -686,6 +702,9 @@ impl AssetFormat {
             self,
             AssetFormat::Png
                 | AssetFormat::Wav
+                | AssetFormat::Flac
+                | AssetFormat::Ogg
+                | AssetFormat::Mp3
                 | AssetFormat::Gltf
                 | AssetFormat::Ron
                 | AssetFormat::Glb
@@ -743,6 +762,9 @@ impl AssetFormat {
             AssetFormat::VoxelBaked => "Baked voxel field",
             AssetFormat::TileChunks => "Chunked tilemap",
             AssetFormat::LocTable => "String table",
+            AssetFormat::Flac => "FLAC audio",
+            AssetFormat::Ogg => "Ogg Vorbis audio",
+            AssetFormat::Mp3 => "MP3 audio",
         }
     }
 }

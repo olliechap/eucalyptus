@@ -27,6 +27,7 @@ use crate::capture::{
     SKY_PREFILTER_SAMPLES,
 };
 use crate::clouds_gpu::cloud_sky_map_wgsl;
+use crate::fog_share::FOG_SHARE_WGSL;
 use crate::sky::SUN_DISC_MAX_NITS;
 
 // `CAPTURE_MAIN_WGSL` is written for workgroups of 64 (its shared array and first stride).
@@ -585,6 +586,7 @@ const COMPOSITE_WGSL: &str = r#"
 @group(1) @binding(6) var sky_lut: texture_2d<f32>;
 @group(1) @binding(7) var aerial_tex: texture_3d<f32>;
 @group(1) @binding(8) var lut_samp: sampler;
+@group(1) @binding(9) var fog_share_tex: texture_2d<f32>;
 "#;
 
 /// The sky's light without the discs, which the sky pass and the sky light capture share:
@@ -755,7 +757,7 @@ fn fs_env_atmo(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     // Premultiplied: the air's light, then the fog's, over what is left of the surface's.
     let keep = ap.a * (1.0 - f);
-    return vec4<f32>(ap.rgb * (1.0 - f) + atmo_fog_color(dir) * f, 1.0 - keep);
+    return vec4<f32>(ap.rgb * (1.0 - f) + atmo_fog_color(dir) * f, 1.0 - keep) * fog_share(p);
 }
 "#;
 
@@ -1333,11 +1335,12 @@ impl AtmosphereGpu {
                 BindingType::TEXTURE_2D,
                 TEXTURE_3D,
                 LINEAR,
+                BindingType::TEXTURE_2D_UNFILTERED,
             ],
         )?;
         let source = format!(
             "{VIEW_WGSL}{FULLSCREEN_WGSL}{consts}{ENV_PARAMS_WGSL}{ATMO_CORE_WGSL}{COMPOSITE_WGSL}\
-             {ENV_FOG_WGSL}{ATMO_TRANSMITTANCE_WGSL}{SKY_LIGHT_WGSL}{COMPOSITE_MAIN_WGSL}"
+             {FOG_SHARE_WGSL}{ENV_FOG_WGSL}{ATMO_TRANSMITTANCE_WGSL}{SKY_LIGHT_WGSL}{COMPOSITE_MAIN_WGSL}"
         );
         let mut desc = GraphicsPipelineDesc::new(
             "env.sky_atmosphere",

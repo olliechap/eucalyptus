@@ -48,6 +48,7 @@ world.post.update(|stack| stack.bloom.intensity = 0.05);
 |---|---|
 | The sky's colours | `AnalyticSky::gradient`. It also colours the fog |
 | Fog that never hides what is far | `DistanceFog::max_opacity`: 0.8 leaves a fifth of a tower's colour, however far |
+| One object that stays clear in the fog | `Material::fog`, or `MaterialInstance::fog` for one instance: 0 takes none of it, 1 all. Give the object a mesh of its own: impostors, terrain, foliage and transparent materials take all of it |
 | How bright the sky is drawn, or how much it lights the scene, on its own | `AnalyticSky::brightness`, `ambient` |
 | A sky worked out from the air, for a day that passes | `EnvironmentHandle::set_atmosphere`, with `set_sky_inputs`; `euc_weather` keeps the clock |
 | Clouds | `EnvironmentHandle::set_clouds` |

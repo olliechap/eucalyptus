@@ -2137,6 +2137,64 @@ fn short_sounds_stay_pcm() {
     );
 }
 
+/// The same sound as a WAV, FLAC, Ogg and MP3 file (AUD-28) cooks to media of one length, and a
+/// loose file loads the same way. The FLAC's cooked bytes are the WAV's.
+#[cfg(sounds)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn every_sound_format_cooks_and_loads_loose() {
+    let project = Project::new("audio-formats");
+    let files: [(&str, &[u8]); 4] = [
+        (
+            "sounds/a.wav",
+            include_bytes!("../tests/fixtures/sounds/two_tones.wav"),
+        ),
+        (
+            "sounds/b.flac",
+            include_bytes!("../tests/fixtures/sounds/two_tones.flac"),
+        ),
+        (
+            "sounds/c.ogg",
+            include_bytes!("../tests/fixtures/sounds/two_tones.ogg"),
+        ),
+        (
+            "sounds/d.MP3",
+            include_bytes!("../tests/fixtures/sounds/two_tones.mp3"),
+        ),
+    ];
+    for (path, bytes) in files {
+        project.write(path, bytes);
+    }
+    let cook = |project: &Project| {
+        let (cooker, mut db) = (project.cooker(), project.db());
+        cooker
+            .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
+            .unwrap()
+    };
+    let report = cook(&project);
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let loose =
+        crate::content::Content::open(crate::content::ContentSource::Folder(project.content()))
+            .unwrap();
+    for (path, _) in files {
+        let format = cooked_format(&report, path);
+        assert_eq!(
+            (format.sample_rate, format.channels, format.frames),
+            (44_100, 2, 4_410),
+            "{path}"
+        );
+        assert_eq!(loose.sound(path).unwrap().samples.len(), 8_820, "{path}");
+    }
+    assert_eq!(
+        artifact(&report, "sounds/a.wav").bytes,
+        artifact(&report, "sounds/b.flac").bytes
+    );
+    // A damaged file fails to cook, and the error names it.
+    project.write("sounds/c.ogg", &files[2].1[..3_000]);
+    let errors = format!("{:?}", cook(&project).errors());
+    assert!(errors.contains("sounds/c.ogg"), "{errors}");
+}
+
 /// `snd.cook_opus: false` (AUD-12): long sounds cook to IMA ADPCM, and an asset that asks for
 /// Opus fails to cook with a message naming the setting. Runs with and without `opus`.
 #[test]

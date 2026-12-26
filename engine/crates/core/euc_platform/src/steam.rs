@@ -21,7 +21,7 @@
 //!
 //! **Unverified**, because Valve's public pages do not state it: the callback ids; the packing of
 //! the answers (4 bytes on Linux and macOS, 8 on Windows); `InitFlat`'s result numbers other than
-//! 0; and which SDK releases export the accessors in [`SUPPORTED`]. The tests run against a fake
+//! 0; that 0 is the store overlay's "only show the page"; and which SDK releases export the accessors in [`SUPPORTED`]. The tests run against a fake
 //! library built from the same reading. This has never run against Steam: PLAT-46 lists the
 //! person checks.
 
@@ -32,8 +32,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::services::{
-    cloud_name, cloud_size, service_name, PlatformServices, PostedScore, ScoreEntry, ScorePage,
-    ServiceError, ServiceEvent, ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES, MAX_SCORE_ENTRIES,
+    cloud_name, cloud_size, score_details, service_name, OverlayPage, PlatformServices,
+    PostedScore, ScoreDisplay, ScoreEntry, ScoreOrder, ScorePage, ServiceError, ServiceEvent,
+    ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES, MAX_SCORE_DETAILS, MAX_SCORE_ENTRIES,
 };
 
 /// The interface versions this module calls. A library without them is refused.
@@ -121,16 +122,24 @@ enum Ask {
     },
 }
 
-#[derive(Clone, Copy)]
 enum BoardAsk {
     Post {
         request: ServiceRequest,
         score: i32,
+        details: Vec<i32>,
     },
     Read {
         request: ServiceRequest,
         page: ScorePage,
     },
+}
+
+/// A score waiting its turn.
+struct Upload {
+    request: ServiceRequest,
+    board: u64,
+    score: i32,
+    details: Vec<i32>,
 }
 
 impl Ask {
@@ -151,9 +160,11 @@ pub struct SteamStore {
     player: u64,
     /// Boards already found, by name.
     boards: Vec<(String, u64)>,
+    /// How to make the boards that may be missing.
+    declared: Vec<(String, ScoreOrder, ScoreDisplay)>,
     pending: Vec<Pending>,
     /// Steam takes one upload at a time, so the rest wait here.
-    uploads: VecDeque<(ServiceRequest, u64, i32)>,
+    uploads: VecDeque<Upload>,
     uploading: bool,
     /// An achievement changed since Steam last took them to its servers.
     unsaved: bool,
@@ -207,6 +218,7 @@ impl SteamStore {
             api,
             player,
             boards: Vec::new(),
+            declared: Vec::new(),
             pending: Vec::new(),
             uploads: VecDeque::new(),
             uploading: false,
@@ -228,7 +240,15 @@ impl SteamStore {
             self.on_board(id, then);
             return Ok(());
         }
-        let call = self.api.find_board(&c_name(board)?);
+        let name = c_name(board)?;
+        let call = match self
+            .declared
+            .iter()
+            .find(|(declared, ..)| declared == board)
+        {
+            Some(&(_, order, display)) => self.api.find_or_make_board(&name, order, display),
+            None => self.api.find_board(&name),
+        };
         let ask = Ask::Find {
             board: board.into(),
             then,
@@ -242,8 +262,17 @@ impl SteamStore {
 
     fn on_board(&mut self, board: u64, then: BoardAsk) {
         match then {
-            BoardAsk::Post { request, score } => {
-                self.uploads.push_back((request, board, score));
+            BoardAsk::Post {
+                request,
+                score,
+                details,
+            } => {
+                self.uploads.push_back(Upload {
+                    request,
+                    board,
+                    score,
+                    details,
+                });
                 self.next_upload();
             }
             BoardAsk::Read { request, page } => {
@@ -260,11 +289,13 @@ impl SteamStore {
 
     fn next_upload(&mut self) {
         while !self.uploading {
-            let Some((request, board, score)) = self.uploads.pop_front() else {
+            let Some(next) = self.uploads.pop_front() else {
                 return;
             };
-            let call = self.api.upload(board, score);
-            let ask = Ask::Upload { request };
+            let call = self.api.upload(next.board, next.score, &next.details);
+            let ask = Ask::Upload {
+                request: next.request,
+            };
             if call == 0 {
                 self.fail(ask, ServiceError::Refused("the score"));
             } else {
@@ -359,16 +390,20 @@ impl SteamStore {
                 let count = count.clamp(0, MAX_SCORE_ENTRIES as i32);
                 let mut page = Vec::with_capacity(count as usize);
                 for index in 0..count {
-                    let Some(entry) = self.api.score_entry(entries, index) else {
+                    let mut details = [0; MAX_SCORE_DETAILS];
+                    let Some(entry) = self.api.score_entry(entries, index, &mut details) else {
                         self.fail(ask, ServiceError::Refused("a leaderboard entry"));
                         return;
                     };
                     let who = entry.u64_at(layout::ENTRY_PLAYER);
+                    let kept = entry.i32_at(layout::ENTRY_DETAILS);
+                    let kept = kept.clamp(0, MAX_SCORE_DETAILS as i32) as usize;
                     page.push(ScoreEntry {
                         rank: u32::try_from(entry.i32_at(layout::ENTRY_RANK)).unwrap_or(0),
                         score: entry.i32_at(layout::ENTRY_SCORE),
                         name: self.api.name_of(who),
                         is_player: who == self.player,
+                        details: details[..kept].to_vec(),
                     });
                 }
                 self.events.push(ServiceEvent::Scores {
@@ -495,11 +530,45 @@ impl PlatformServices for SteamStore {
         }
     }
 
-    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError> {
+    fn declare_board(
+        &mut self,
+        board: &str,
+        order: ScoreOrder,
+        display: ScoreDisplay,
+    ) -> Result<(), ServiceError> {
         let board = service_name(board)?;
+        self.declared.retain(|(name, ..)| name != board);
+        self.declared.push((board.into(), order, display));
+        Ok(())
+    }
+
+    fn post_score_with(
+        &mut self,
+        board: &str,
+        score: i32,
+        details: &[i32],
+    ) -> Result<ServiceRequest, ServiceError> {
+        let board = service_name(board)?;
+        let details = score_details(details)?.to_vec();
         let request = self.request();
-        self.with_board(board, BoardAsk::Post { request, score })?;
+        self.with_board(
+            board,
+            BoardAsk::Post {
+                request,
+                score,
+                details,
+            },
+        )?;
         Ok(request)
+    }
+
+    fn open_overlay(&mut self, page: OverlayPage) -> Result<(), ServiceError> {
+        // Without one Steam does nothing and says nothing.
+        if !self.api.overlay_enabled() {
+            return Err(ServiceError::Refused("the overlay is not running"));
+        }
+        self.api.open_overlay(page);
+        Ok(())
     }
 
     fn read_scores(
@@ -565,6 +634,7 @@ mod layout {
     pub const ENTRY_PLAYER: usize = 0;
     pub const ENTRY_RANK: usize = 8;
     pub const ENTRY_SCORE: usize = 12;
+    pub const ENTRY_DETAILS: usize = 16;
 
     // The sizes the public bindings give for each packing.
     const _: () = assert!(FOUND_SIZE == if PACK == 8 { 16 } else { 12 });
@@ -692,6 +762,9 @@ mod raw {
         app_id = "SteamAPI_ISteamUtils_GetAppID": fn(This) -> u32;
         own_name = "SteamAPI_ISteamFriends_GetPersonaName": fn(This) -> *const c_char;
         name_of = "SteamAPI_ISteamFriends_GetFriendPersonaName": fn(This, u64) -> *const c_char;
+        overlay_enabled = "SteamAPI_ISteamUtils_IsOverlayEnabled": fn(This) -> CBool;
+        overlay = "SteamAPI_ISteamFriends_ActivateGameOverlay": fn(This, *const c_char);
+        overlay_store = "SteamAPI_ISteamFriends_ActivateGameOverlayToStore": fn(This, u32, i32);
         get_achievement = "SteamAPI_ISteamUserStats_GetAchievement":
             fn(This, *const c_char, *mut CBool) -> CBool;
         set_achievement = "SteamAPI_ISteamUserStats_SetAchievement":
@@ -700,6 +773,8 @@ mod raw {
             fn(This, *const c_char) -> CBool;
         store_stats = "SteamAPI_ISteamUserStats_StoreStats": fn(This) -> CBool;
         find_board = "SteamAPI_ISteamUserStats_FindLeaderboard": fn(This, *const c_char) -> u64;
+        find_or_make_board = "SteamAPI_ISteamUserStats_FindOrCreateLeaderboard":
+            fn(This, *const c_char, i32, i32) -> u64;
         upload = "SteamAPI_ISteamUserStats_UploadLeaderboardScore":
             fn(This, u64, i32, i32, *const i32, i32) -> u64;
         download = "SteamAPI_ISteamUserStats_DownloadLeaderboardEntries":
@@ -939,17 +1014,65 @@ mod raw {
             unsafe { (self.f.find_board)(self.user_stats, name.as_ptr()) }
         }
 
-        pub fn upload(&self, board: u64, score: i32) -> u64 {
+        pub fn find_or_make_board(
+            &self,
+            name: &CStr,
+            order: ScoreOrder,
+            display: ScoreDisplay,
+        ) -> u64 {
+            let order = match order {
+                ScoreOrder::LowestFirst => 1,
+                ScoreOrder::HighestFirst => 2,
+            };
+            let display = match display {
+                ScoreDisplay::Number => 1,
+                ScoreDisplay::Seconds => 2,
+                ScoreDisplay::Milliseconds => 3,
+            };
+            // SAFETY: a live interface, a zero-ended name and plain numbers.
+            unsafe { (self.f.find_or_make_board)(self.user_stats, name.as_ptr(), order, display) }
+        }
+
+        pub fn overlay_enabled(&self) -> bool {
+            // SAFETY: a call on a live interface.
+            unsafe { (self.f.overlay_enabled)(self.utils) != 0 }
+        }
+
+        pub fn open_overlay(&self, page: OverlayPage) {
+            /// `EOverlayToStoreFlag`'s "none": show the page and add nothing to the cart.
+            const ONLY_SHOW: i32 = 0;
+            let dialog = match page {
+                OverlayPage::Store(app) => {
+                    // SAFETY: a live interface and plain numbers.
+                    unsafe { (self.f.overlay_store)(self.friends, app, ONLY_SHOW) };
+                    return;
+                }
+                OverlayPage::Achievements => c"achievements",
+                OverlayPage::Friends => c"friends",
+            };
+            // SAFETY: a live interface and a zero-ended name that lives for good.
+            unsafe { (self.f.overlay)(self.friends, dialog.as_ptr()) }
+        }
+
+        /// `details` holds at most [`MAX_SCORE_DETAILS`].
+        pub fn upload(&self, board: u64, score: i32, details: &[i32]) -> u64 {
             const KEEP_BEST: i32 = 1;
-            // SAFETY: a live interface; the details are optional, and none are given.
+            let details = &details[..details.len().min(MAX_SCORE_DETAILS)];
+            let at = if details.is_empty() {
+                std::ptr::null()
+            } else {
+                details.as_ptr()
+            };
+            // SAFETY: a live interface; the details are as many numbers as it is told, or null
+            // and none, and are read before it returns.
             unsafe {
                 (self.f.upload)(
                     self.user_stats,
                     board,
                     KEEP_BEST,
                     score,
-                    std::ptr::null(),
-                    0,
+                    at,
+                    details.len() as i32,
                 )
             }
         }
@@ -972,18 +1095,23 @@ mod raw {
             unsafe { (self.f.download)(self.user_stats, board, kind, start, end) }
         }
 
-        pub fn score_entry(&self, entries: u64, index: i32) -> Option<Answer> {
+        pub fn score_entry(
+            &self,
+            entries: u64,
+            index: i32,
+            details: &mut [i32; MAX_SCORE_DETAILS],
+        ) -> Option<Answer> {
             let mut entry = Answer([0; Answer::LEN]);
-            // SAFETY: the entry is 28 or 32 bytes by the packing and the buffer 64; no room for
-            // details is given, so none are written.
+            // SAFETY: the entry is 28 or 32 bytes by the packing and the buffer 64; the details
+            // have room for as many numbers as it is told.
             let ok = unsafe {
                 (self.f.entry)(
                     self.user_stats,
                     entries,
                     index,
                     entry.0.as_mut_ptr().cast(),
-                    std::ptr::null_mut(),
-                    0,
+                    details.as_mut_ptr(),
+                    MAX_SCORE_DETAILS as i32,
                 )
             };
             (ok != 0).then_some(entry)

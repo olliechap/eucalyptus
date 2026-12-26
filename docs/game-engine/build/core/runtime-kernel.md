@@ -3150,3 +3150,23 @@ virtual display: closed while opening, and the bar seen.
 **Before `done`.** A first start on a Windows computer.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).
+
+### KERN-60 A game can read which adapters failed
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | KERN-58, PLAT-49 | review |
+
+**Goal.** From a game's feedback list, entry 26: a player whose game moved to a slower adapter was told nothing by it.
+
+**Built (review).** `Client::failed_adapters()` lists each adapter that could not run the game, with its API and what
+it said (`FailedAdapter`). The log ends that story with "using" and the adapter in use, at the start and after a
+device lost later. The adapter in use is never in the list, one that draws 120 frames leaves it, and a page's list is always empty.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-7-ruling.md`.
+
+**Tests.** `adapters.rs`'s unit tests.
+
+**Before `done`.** KERN-58's run on Windows or Wine, reading the list as well.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).

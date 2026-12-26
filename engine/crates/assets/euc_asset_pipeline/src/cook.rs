@@ -56,7 +56,7 @@ use crate::vt_cook::{
 };
 use crate::Bc7Quality;
 use crate::{
-    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav, is_ktx2,
+    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_sound, decode_texture, is_ktx2,
     scan_all_files, AssetError, AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
     MSHEET_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
@@ -510,6 +510,9 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
         AssetFormat::Ktx2 => Some((types::TEXTURE, "ktx2", IMAGE_IMPORTER_VERSION)),
         AssetFormat::Obj => Some((types::SCENE, "obj", OBJ_IMPORTER_VERSION)),
         AssetFormat::Wav => Some((types::AUDIO, "wav", AUDIO_IMPORTER_VERSION)),
+        AssetFormat::Flac => Some((types::AUDIO, "flac", AUDIO_IMPORTER_VERSION)),
+        AssetFormat::Ogg => Some((types::AUDIO, "ogg", AUDIO_IMPORTER_VERSION)),
+        AssetFormat::Mp3 => Some((types::AUDIO, "mp3", AUDIO_IMPORTER_VERSION)),
         AssetFormat::Ron => Some((types::DATA, "ron", DATA_IMPORTER_VERSION)),
         AssetFormat::SpriteSheet => Some((
             types::SPRITE_SHEET,
@@ -1801,13 +1804,16 @@ fn host_math_collider() -> String {
 }
 
 /// What an audio step's output depends on beyond its source and importer settings
-/// ([`crate::audio_cook::audio_output_key`]): `PerHost` only for a sound that may cook to Opus.
+/// ([`crate::audio_cook::audio_output_key`]): `PerHost` only for a sound that may cook to Opus or
+/// is read from Ogg Vorbis or MP3.
 /// Empty for every other type, whose keys these never touch.
 fn audio_key(ctx: &Ctx, job: &Job) -> String {
     if job.type_id != types::AUDIO {
         return String::new();
     }
+    let format = AssetFormat::of(Path::new(&job.path)).unwrap_or(AssetFormat::Wav);
     crate::audio_cook::audio_output_key(Some(&job.importer), &ctx.opus)
+        + &crate::sound_import::sound_import_key(format)
 }
 
 /// Whether `cook.verify_sample_pct` picks this source, by a hash of its id so the same
@@ -2095,7 +2101,8 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
             }
         }
         types::AUDIO => {
-            let wav = decode_wav(&job.bytes)?;
+            let format = AssetFormat::of(Path::new(&job.path)).unwrap_or(AssetFormat::Wav);
+            let wav = decode_sound(format, &job.bytes)?;
             let frames = wav.samples.len() as f64 / f64::from(wav.channels.max(1));
             metrics.push((
                 metrics::AUDIO_SECONDS.into(),
