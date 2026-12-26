@@ -7,6 +7,7 @@
 //! world.
 
 mod close_in;
+mod turns;
 
 pub use close_in::box_slots;
 
@@ -16,7 +17,9 @@ use euc_reflect::Reflect;
 use serde::{Deserialize, Serialize};
 
 use crate::wheels::within;
-use crate::{ChassisKinematics, GearRequest, VehicleCapabilities, VehicleDesc, VehicleInput};
+use crate::{
+    AxleDesc, ChassisKinematics, GearRequest, VehicleCapabilities, VehicleDesc, VehicleInput,
+};
 
 const G: f32 = 9.81;
 /// The hardest that anything a chaser drives behind is taken to brake.
@@ -231,8 +234,13 @@ pub struct Pursuit<'a> {
     /// The way the chaser may drive on, in the order of travel, from at or behind it. Its end is a
     /// place to stop, unless the quarry is nearer. Empty, it may drive anywhere.
     ///
-    /// When the quarry turns round, hand it over in the other order. The chaser then turns round too,
-    /// but it does not yet keep to its way as it does so (VEH-31).
+    /// When the quarry turns round, hand it over in the other order. The chaser then comes round too: it
+    /// slows down first, and where the way is too narrow to do it in one it goes ahead and back by
+    /// turns. It leaves a way that is not 1 m or so wider than it is long by what is missing. A
+    /// two-wheeler cannot back: a motorbike needs a way of 7 m, and stands before what is ahead of it.
+    /// Shut in, either says so with [`PursuitState::is_stuck`]. Of several beside each other the one
+    /// that is further on goes first. Whoever holds the quarry's side as it turns off the way is pushed
+    /// off with it.
     ///
     /// One that comes the other way where there is no room for two it stands for: whether they touch
     /// is then up to the other.
@@ -259,6 +267,13 @@ pub struct PursuitState {
     side: i8,
     /// How long it is still to push.
     pushes_s: f32,
+    /// Which way it turns round, and whether it backs or goes straight as it does.
+    turns: i8,
+    turns_back: bool,
+    turns_not: bool,
+    /// How far round it got so, and how long it has got no further.
+    turned: f32,
+    turned_s: f32,
     stuck: bool,
     lost: bool,
     /// Where the quarry was at last, and how fast it went.
@@ -268,6 +283,11 @@ pub struct PursuitState {
 impl Component for PursuitState {}
 
 impl PursuitState {
+    fn does_not_turn(&mut self) {
+        (self.turns, self.turns_back, self.turns_not) = (0, false, false);
+        (self.turned, self.turned_s) = (0.0, 0.0);
+    }
+
     /// It does not get away, or something that stands keeps it from getting on: it backs out, or waits
     /// if it cannot or if there is no way round.
     pub fn is_stuck(&self) -> bool {
@@ -534,9 +554,30 @@ impl<'a> Driver<'a> {
         (within(bend, -most, most), speed)
     }
 
+    /// The axle that steers the most.
+    fn steered(&self) -> Option<&AxleDesc> {
+        let axles = self.chaser.desc.axles.iter();
+        let most = axles.max_by(|a, b| a.max_steer_rad.abs().total_cmp(&b.max_steer_rad.abs()));
+        most.filter(|axle| axle.max_steer_rad.abs() > 1e-3)
+    }
+
+    /// How far behind its middle those wheels are that do not steer. Where all do, as far as the ones
+    /// that steer are ahead of it.
+    fn base_m(&self) -> f32 {
+        let axles = &self.chaser.desc.axles;
+        let still = axles.iter().filter(|axle| axle.max_steer_rad == 0.0);
+        let (sum, count) = still.fold((0.0, 0.0f32), |(sum, n), axle| {
+            (sum + axle.position[2], n + 1.0)
+        });
+        if count > 0.0 {
+            sum / count
+        } else {
+            self.steered().map_or(0.0, |axle| -axle.position[2])
+        }
+    }
+
     /// The steer that takes a bend.
     fn steers(&self, bend: f32) -> f32 {
-        let desc = self.chaser.desc;
         if self.two_wheeler {
             // The rider's steer is a share of the tightest that the ground and the lock allow.
             let tightest = (1.0 / self.tightest_m)
@@ -544,26 +585,11 @@ impl<'a> Driver<'a> {
                 .max(1e-4);
             return bend / tightest;
         }
-        let steered = desc
-            .axles
-            .iter()
-            .max_by(|a, b| a.max_steer_rad.abs().total_cmp(&b.max_steer_rad.abs()));
-        let Some(axle) = steered.filter(|axle| axle.max_steer_rad.abs() > 1e-3) else {
+        let Some(axle) = self.steered() else {
             return 0.0;
         };
         // Round the middle of those that do not steer.
-        let (sum, count) = desc
-            .axles
-            .iter()
-            .filter(|axle| axle.max_steer_rad == 0.0)
-            .fold((0.0, 0.0f32), |(sum, n), axle| {
-                (sum + axle.position[2], n + 1.0)
-            });
-        let base = if count > 0.0 {
-            sum / count - axle.position[2]
-        } else {
-            -2.0 * axle.position[2]
-        };
+        let base = self.base_m() - axle.position[2];
         // Fast, its tyres slip, and it turns less than its wheels point: he makes up for it.
         let turns = self.yaws / self.speed.max(1.0);
         let moves = ((self.speed - SLIPS_MPS) / SLIPS_MPS).clamp(0.0, 1.0);
@@ -661,6 +687,7 @@ struct Stretch {
 }
 
 /// The way a chaser may drive on, from its own place: as much of it as it sees.
+#[derive(Clone, Copy)]
 struct Way {
     stretches: [Stretch; SEES],
     count: usize,
@@ -752,6 +779,35 @@ impl Way {
             along += long;
         }
         Some(way)
+    }
+
+    /// The part of it that is within so far of a place on it, and straight on back from where it begins.
+    fn around(&self, along: f32, by: f32) -> Self {
+        let mut near = Self {
+            stretches: [Stretch::default(); SEES],
+            count: 0,
+            goes_on: self.goes_on,
+        };
+        if let Some(first) = self.stretches().next().filter(|_| along < by) {
+            let long = by + first.from.length();
+            near.stretches[0] = Stretch {
+                from: first.from - first.way * long,
+                long,
+                begins: -long,
+                half: [first.half[0]; 2],
+                ..*first
+            };
+            near.count = 1;
+        }
+        for stretch in self.stretches() {
+            let within =
+                stretch.begins + stretch.long >= along - by && stretch.begins <= along + by;
+            if within && near.count < SEES {
+                near.stretches[near.count] = *stretch;
+                near.count += 1;
+            }
+        }
+        near
     }
 
     fn stretches(&self) -> impl Iterator<Item = &Stretch> {
@@ -1150,6 +1206,15 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     let Some(here) = line.nearest(Vec2::ZERO) else {
         return stops;
     };
+    if let Line::Way(way) = &line {
+        if let Some(input) =
+            turns::comes_round(&driver, way, &here, neighbours().chain([*seen]), state, dt)
+        {
+            return input;
+        }
+    } else {
+        state.does_not_turn();
+    }
     let on_way = matches!(line, Line::Way(_));
     let begins_beside = !quarry.lost && is_beside(&driver, seen);
     let wish = match goal {
@@ -1216,7 +1281,18 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
         ..*seen
     });
     let bodies = bodies.filter_map(steady).chain(quarry_too);
-    let close = keeps_clear(&driver, bodies, &line, &here, &mut wish);
+    let close = keeps_clear(
+        &driver,
+        bodies,
+        &line,
+        &here,
+        &mut wish,
+        if on_way {
+            seen.goes.dot(here.way).max(0.0)
+        } else {
+            f32::INFINITY
+        },
+    );
     let straight_to = wish.keeps && !passes && !on_way;
     let point = if close.nose_first {
         Some(driver.own.ahead * driver.looks_m())
@@ -1523,6 +1599,7 @@ fn keeps_clear(
     line: &Line<'_>,
     here: &Place,
     wish: &mut Wish,
+    slows: f32,
 ) -> Close {
     let tuning = &driver.tuning;
     let own = driver.own;
@@ -1703,7 +1780,9 @@ fn keeps_clear(
         let mut speed = if b.goes < -COMES_MPS && b.from < edges.0 && b.to > edges.1 {
             driver.stands_before(gap, -b.goes)
         } else {
-            driver.safe_behind(gap, tuning.side_gap_m, b.goes, b.steady)
+            // A mate slows down as the quarry does.
+            let goes = if b.steady { b.goes.min(slows) } else { b.goes };
+            driver.safe_behind(gap, tuning.side_gap_m, goes, b.steady)
         };
         if passes {
             swings_out |= speed < SWINGS_MPS && !b.misses;

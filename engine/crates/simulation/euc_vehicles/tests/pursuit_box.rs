@@ -693,3 +693,144 @@ fn shares_out_the_places() {
     assert_eq!(out, [None, None]);
     box_slots(&quarry, &[], &mut []);
 }
+
+/// The quarry turns round in a way that four hold it on, and they are given it in the other order.
+#[test]
+fn come_round_with_the_quarry() {
+    let car = examples::car().unwrap();
+    let mut cases = Vec::new();
+    for half in [5.0f32, 7.0] {
+        for speed in [8.0f32, 12.0] {
+            for turns_s in [2.0f32, 6.0] {
+                cases.extend([-1.0f32, 1.0].map(|side| (half, speed, turns_s, side)));
+            }
+        }
+    }
+    let found = seeds(cases.len() as u64, |k| {
+        let (half, speed, turns_s, side) = cases[k as usize];
+        let track = Track::new(&[(900.0, 0.0)]);
+        let mut chase = Chase::new((&car, speed), (&car, speed), 15.0, BRUSH, 1e6);
+        chase.widens();
+        let mut cars = vec![0];
+        cars.extend([22.0, 29.0, 36.0].map(|z| chase.joins(&car, 0.0, z, speed)));
+        let way = track.way(half);
+        let mut back = way.clone();
+        back.reverse();
+        chase.corridor = way.clone();
+        let mut states = [PursuitState::default(); 4];
+        let mut slots = [None; 4];
+        let mut meets: Vec<_> = (0..16).map(|_| Touches::new()).collect();
+        // The quarry goes after a ghost, back the way it came.
+        let (mut flees, mut turned) = (PursuitState::default(), false);
+        // How far off the way one gets, and how much of it by itself: not as another pushes it.
+        let (mut off, mut own) = (0.0f32, 0.0f32);
+        let (mut pushed, mut free_s) = ([0.0f32; 4], [1.0f32; 4]);
+        // Which of them were round, and when the last was.
+        let (mut round, mut round_s) = ([false; 4], None);
+        for tick in 0..1800 {
+            let now = tick as f32 * DT;
+            let quarry = chase.body(1);
+            chase.known = Some(quarry);
+            let nose = quarry.motion.rotation.rotate(-Vec3::Z).z;
+            if nose.abs() > 0.3 {
+                chase.corridor = if nose > 0.0 { &back } else { &way }.clone();
+            }
+            let bodies: Vec<_> = cars.iter().map(|car| chase.body(*car)).collect();
+            box_slots(&quarry, &bodies, &mut slots);
+            for k in 0..4 {
+                let others = (0..4).filter(|other| *other != k);
+                let others: Vec<_> = others
+                    .map(|k| Neighbour {
+                        body: bodies[k],
+                        slot: slots[k],
+                    })
+                    .collect();
+                let goal = slots[k].map_or(PursuitGoal::Follow, PursuitGoal::Box);
+                let input = chase.driver_for(cars[k], chase.able, goal, &others, &mut states[k]);
+                *chase.world.get_mut(chase.cars[cars[k]].0).unwrap() = input;
+            }
+            turned |= nose > 0.9;
+            let input = if now < turns_s {
+                holds(&chase, speed, 0.0)
+            } else if !turned {
+                holds(&chase, 6.0, side)
+            } else {
+                let telemetry = chase.telemetry(1);
+                let mut ghost = quarry;
+                ghost.motion.position = ghost.motion.position.offset(Vec3::Z * 20.0);
+                ghost.motion.position.0.x = 0.0;
+                ghost.motion.linear = Vec3::Z * speed;
+                let flight = Pursuit {
+                    chaser: Chaser {
+                        desc: chase.cars[1].1.desc(),
+                        able: chase.able,
+                        motion: quarry.motion,
+                        gear: telemetry.gear,
+                        shifting: telemetry.shifting,
+                    },
+                    quarry: Quarry {
+                        body: ghost,
+                        seen_s_ago: 0.0,
+                    },
+                    goal: PursuitGoal::Follow,
+                    corridor: &[],
+                    neighbours: &[],
+                    tuning: &chase.tuning,
+                };
+                pursue(&flight, &mut flees, DT)
+            };
+            *chase.world.get_mut(chase.cars[1].0).unwrap() = input;
+            chase.world.run_schedule();
+            let at: Vec<_> = cars.iter().map(|car| chase.body(*car)).collect();
+            for k in 0..4 {
+                round[k] |= at[k].motion.rotation.rotate(-Vec3::Z).z > 0.95;
+                let beyond = track.off(&at[k]) - half;
+                let others = (0..4).filter(|other| *other != k).map(|other| at[other]);
+                let touched = others
+                    .chain([chase.body(1)])
+                    .any(|other| apart(&at[k], &other) <= TOUCHES_M);
+                free_s[k] = if touched { 0.0 } else { free_s[k] + DT };
+                if free_s[k] < 1.0 {
+                    pushed[k] = pushed[k].max(beyond);
+                }
+                (off, own) = (off.max(beyond), own.max(beyond - pushed[k]));
+                for other in 0..k {
+                    let came = (bodies[k].motion.linear - bodies[other].motion.linear).length();
+                    meets[k * 4 + other].sees(apart(&at[k], &at[other]), came);
+                }
+            }
+            if round == [true; 4] {
+                round_s = round_s.or(Some(now));
+            }
+        }
+        let quarry = chase.body(1);
+        let near = cars.iter().map(|car| apart(&chase.body(*car), &quarry));
+        let near = near.fold(f32::INFINITY, f32::min);
+        (
+            (off, own),
+            most(meets.into_iter().flat_map(|touches| touches.came)),
+            near,
+            quarry.motion.linear.length(),
+            round_s,
+        )
+    });
+    let (mut bad, mut pushed, mut away, mut there) = (0, 0, 0, 0);
+    for ((half, speed, turns_s, side), ((off, own), mates, near, goes, round)) in
+        cases.iter().zip(&found)
+    {
+        println!(
+            "way {half} at {speed}, turns {side} after {turns_s} s: {off:.2} m past the edge, \
+             {own:.2} by itself, \
+             mates {mates:.1} m/s, ends {near:.1} m from one that goes {goes:.1}, all round after {round:.1?}"
+        );
+        bad += usize::from(*own > 1.0 || *mates > 9.0 || *off > 6.5);
+        pushed += usize::from(*off > 1.0);
+        // It got away from them, and they went after it.
+        if *goes > 3.0 {
+            away += 1;
+            there += usize::from(round.is_some());
+        }
+    }
+    println!("{pushed} pushed off, {there} of {away} are all round");
+    assert!(bad == 0 && pushed <= 2 && away >= 9 && there + 1 >= away);
+}

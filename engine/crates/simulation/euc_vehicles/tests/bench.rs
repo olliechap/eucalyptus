@@ -181,7 +181,8 @@ fn bench_predict_path() {
 }
 
 /// A call of a chaser's driver on a way of 32 points with 8 neighbours (VEH-24), and on longer ones with
-/// more (VEH-30).
+/// more (VEH-30). They all go the same way. The last of the goals is Follow for one that turns round, on
+/// the way in the other order (VEH-31).
 #[test]
 #[ignore = "a benchmark"]
 fn bench_pursue() {
@@ -206,9 +207,10 @@ fn bench_pursue() {
         ("get_ahead", PursuitGoal::GetAhead),
         ("box", PursuitGoal::Box(BoxSlot::Left)),
         ("stop", PursuitGoal::Stop),
+        ("turn", PursuitGoal::Follow),
     ];
     for (points, bends, others) in [(32, 0.02, 8), (49, 0.01, 20), (400, 0.0, 40)] {
-        let corridor: Vec<_> = (0..points)
+        let mut corridor: Vec<_> = (0..points)
             .map(|k| WayPoint {
                 at: place(bends * f64::from(k * k), 10.0 - 5.0 * f64::from(k)),
                 half_width_m: 5.0,
@@ -226,12 +228,17 @@ fn bench_pursue() {
             .collect();
         for (name, goal) in goals {
             let mut state = PursuitState::default();
+            let mut motion = body(0.0, 0.0).motion;
+            if name == "turn" {
+                corridor.reverse();
+                motion.linear = Vec3::new(0.0, 0.0, -3.0);
+            }
             let samples = time(10_000, || {
                 let pursuit = Pursuit {
                     chaser: Chaser {
                         desc: model.desc(),
                         able,
-                        motion: body(0.0, 0.0).motion,
+                        motion,
                         gear: 2,
                         shifting: false,
                     },

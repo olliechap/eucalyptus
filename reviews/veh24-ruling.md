@@ -98,3 +98,17 @@ Decision Maker (delegated), 2026-12-26, on `3858f20e3`: **approved as `done` onc
 **Accepted:** the time of a call as a bench without an assertion; the quarry of `pushes_for_a_while_and_keeps_to_its_side`, which now goes along the way; an own part of 6.3 m/s over 100 seeds, against the bound of 5 on 20. No bound of VEH-24 or VEH-29 is loosened.
 **Noted:** a chaser stands for one that fills the way by itself, not for two side by side.
 **Not checked:** Fixes 1 and 2 with other vehicles on two lanes; Magic Formula tyres, ice and slopes in the new rows.
+
+# VEH-31 Code review
+
+Decision Maker (delegated), 2026-12-26, before the merge: **approved as `done` once five fixes are in, with their tests.** They are.
+
+1. A chaser that cannot come round never said so: shut in on a way of 10 m it changed gear 114 times in 40 s. It is stuck when its nose gains nothing for 5 s.
+2. A two-wheeler rode into what it was told of. It leaves the way sooner than that, and stands before it where it can do neither.
+3. It left a way that begins at it or 10 m behind it, by up to 10.1 m. It takes the way to go straight on back from there.
+4. The test of four did not check that they come round: now all four within 30 s in at least 9 of the 10 runs in which the quarry gets away, and at most 2 of 16 over 1 m off, none over 6.5 m.
+5. The specs and the rustdoc say what is left. The jam of two that turn beside each other, a nice-to-have, is gone too: whoever is further on goes first, and it is 10 of 10. This rule came after the review.
+
+**Accepted:** that a chaser that the quarry shoves off the way does not count as leaving it, with the bound of 4 on the whole; in bends 3 of 54 by at most 0.56 m, with no room left for the next change; the truck at 24.3 s of 25, and about 26 s from other starts; the time of a call.
+**Not checked:** Magic Formula tyres, ice, slopes, Reduced, several trucks together.
+**`done` when:** `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.

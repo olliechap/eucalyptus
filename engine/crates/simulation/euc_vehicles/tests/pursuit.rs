@@ -872,6 +872,30 @@ fn minds_what_comes_round_a_hairpin() {
     assert_eq!(side(true), Some(0));
 }
 
+/// What it was about on one way it does not go on with on another.
+#[test]
+fn begins_anew_on_another_way() {
+    let mut turns = PursuitState::default();
+    let at = |state: &mut PursuitState, way: &'static [(f32, f32)]| {
+        asks(Vec3::ZERO, state, |p| {
+            let point = |(x, z): &(f32, f32)| WayPoint {
+                at: pos(*x, 0.0, *z),
+                half_width_m: 5.0,
+            };
+            p.corridor = Box::leak(way.iter().map(point).collect());
+            p.neighbours = &[];
+            p.chaser.motion = north(0.0, 0.0, 0.0);
+        })
+    };
+    let back = at(&mut turns, &[(0.0, -100.0), (0.0, 100.0)]);
+    assert!(back.steer.abs() == 1.0);
+    at(&mut turns, &[]);
+    // It goes to the north-east.
+    let aside = &[(-70.0, 70.0), (70.0, -70.0)];
+    let anew = at(&mut PursuitState::default(), aside);
+    assert_eq!(at(&mut turns, aside), anew);
+}
+
 /// A quarry on the far leg of a hairpin is ahead of the chaser, though it is level with it.
 #[test]
 fn does_not_fall_in_with_one_that_is_round_a_hairpin() {
