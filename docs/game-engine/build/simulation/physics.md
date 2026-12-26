@@ -2152,6 +2152,8 @@ A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 | `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-11c |
 | `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-11c |
 | `euc_vehicles`: `a_parked_vehicle_rides_along`, `a_landing_survives_rounding` | Rounding by a millimetre a tick wanders: 59 mm for 50, where the backend has 55 from other starts. A cart that bounces off its landing touches down with one wheel a tick sooner or not: 19 of 120 heights turn it by over 0.2 degrees, 5 on the backend | PHYS-11c, by the feel |
+| `euc_vehicles`: `net_roundtrip_drift`, since VEH-25's vehicles | One of its runs, the SUV from its 100th tick, ends 79 mm and 0.73 degrees off when rounded each tick, for bounds of 50 and 0.5. All others end within 9 mm, as on the backend | PHYS-11c, by the feel |
+| `euc_vehicles`, `hull`: `the_brake_drives_astern_and_an_idle_engine_does_not_creep`, since VEH-13 | A boat afloat with its engine idling goes 24 cm in a minute for a bound of 5. The backend's goes 6 mm. Nothing touches it | PHYS-11c |
 | `destruction_bulk`: `pieces_fly_over_a_region_edge` | Since PHYS-10d three pieces come to rest as a stack, the top one at 1.25 m for a bound of 1. All sleep | PHYS-11c, the test |
 | `beside`, in release only: `boxes_come_to_rest_on_a_floor_in_one_batch` | A box sinks 16 mm | PHYS-11c |
 | `beside`, in release only: `boxes_stay_on_rough_tiles_of_fields` | 20 boxes of 1,800 sink in tiles and 17 in one field, none on the backend | PHYS-11c |
