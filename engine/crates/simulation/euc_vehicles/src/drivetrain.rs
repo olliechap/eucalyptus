@@ -859,7 +859,7 @@ fn propeller(
 }
 
 /// How fast the propeller of a vehicle that also has wheels turns: with the engine, which the wheels
-/// hold.
+/// hold, and the other way round in reverse gear. It does not load the engine.
 pub(crate) fn propeller_beside_wheels(
     line: &Driveline,
     desc: &VehicleDesc,
@@ -868,7 +868,10 @@ pub(crate) fn propeller_beside_wheels(
     state: &Drivetrain,
 ) -> Propeller {
     match &line.motor {
-        Some(motor) => propeller(desc, motor, throttle, works, state),
+        Some(motor) => {
+            let way = if state.gear < 0 { -throttle } else { throttle };
+            propeller(desc, motor, way, works, state)
+        }
         None => by_throttle(throttle),
     }
 }

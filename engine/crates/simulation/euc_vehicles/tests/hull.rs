@@ -13,9 +13,9 @@ use euc_physics::{
 };
 use euc_vehicles::{
     capabilities, damage_vehicle, examples, predict_vehicle, repair_vehicle, spawn_vehicle,
-    BuoyancyPoint, DamageEffects, Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleFocus,
-    VehicleInput, VehicleLod, VehicleModel, VehicleModels, VehicleNetState, VehicleSpawn,
-    VehicleTelemetry, VehicleWater, VehiclesPlugin, Wheels, MAX_HULL_M, MAX_POINT_M3,
+    BuoyancyPoint, DamageEffects, Fidelity, GearRequest, KinematicPath, Vehicle, VehicleDesc,
+    VehicleFocus, VehicleInput, VehicleLod, VehicleModel, VehicleModels, VehicleNetState,
+    VehicleSpawn, VehicleTelemetry, VehicleWater, VehiclesPlugin, Wheels, MAX_HULL_M, MAX_POINT_M3,
 };
 
 const MODEL: AssetId = AssetId(1);
@@ -1021,4 +1021,34 @@ fn a_car_with_a_hull_swims() {
         car.telemetry().thrust_n
     );
     assert!(car.telemetry().speed_mps > 1.0 && car.y() > -1.5);
+}
+
+#[test]
+fn reverse_gear_drives_a_swimming_car_astern() {
+    let mut desc = examples::car().unwrap();
+    let mut hull = boat().hull.unwrap();
+    for point in &mut hull.buoyancy_points {
+        point.volume_m3 *= 1.5;
+    }
+    hull.max_thrust_n = 20_000.0;
+    desc.hull = Some(hull);
+    let points = desc.engine.as_ref().unwrap().torque_curve.iter();
+    let (x, y) = points.fold((0.0f32, 0.0f32), |(x, y), p| (x.max(p.x), y.max(p.y)));
+    let most_w = x * y * std::f32::consts::PI / 30.0;
+    let mut car = Boat::new(&desc);
+    let reverse = VehicleInput {
+        gear_request: GearRequest::Set(-1),
+        ..throttle(1.0, 0.0)
+    };
+    for _ in 0..600 {
+        car.step(reverse);
+        let now = car.telemetry();
+        assert!(now.thrust_n * now.speed_mps < 1.01 * most_w);
+    }
+    let now = car.telemetry();
+    println!(
+        "{} m/s, {} N in gear {}",
+        now.speed_mps, now.thrust_n, now.gear
+    );
+    assert!(now.speed_mps < -1.0 && now.thrust_n < 0.0);
 }

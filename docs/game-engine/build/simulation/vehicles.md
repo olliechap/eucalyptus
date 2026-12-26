@@ -1588,7 +1588,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | VEH-09, ENV-02 | review |
+| P5 | L | VEH-09, ENV-02 | done |
 
 **Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
 400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25). The plan was approved by the Decision Maker
@@ -1625,7 +1625,8 @@ with 16 conditions before the code (`reviews/veh13-ruling.md`).
    Out of the water neither works and the engine races. A hull without an engine is
    pushed by the throttle itself, and with no shaft its power has no limit. The assists
    for wheels do not reach the propeller.
-9. **A hull on another class.** The engine of a car with a hull drives its wheels, and its propeller turns with it.
+9. **A hull on another class.** The engine of a car with a hull drives its wheels, and its propeller turns with it,
+   astern in reverse gear. The propeller does not load that engine, so wheels and propeller may each take its full power.
 10. **Damage.** The `Hull` component's function is the share of its buoyancy a hull keeps. The example boat sinks at 0 health. A
     repair rights an overturned boat at its waterline, or refuses where there is no water to float on.
 11. **At a distance.** A Kinematic boat follows its path at the height and trim it floats at. A Reduced one runs the same
@@ -1678,6 +1679,9 @@ thrust were tuned to its targets.
 | `bench_boat_kinematic`: the example boat on its path | (a car: 0.2 µs, 0.3 hard) | 0.27 µs |
 
 Not in it: spray and wake (VFX), haul by the wake of another boat, sails, submarines, `vehicles_run_manoeuvre` for boats (it still refuses them).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-26): `reviews/veh13-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** Two-wheelers, boats and aircraft; Task slicing step 10.
 

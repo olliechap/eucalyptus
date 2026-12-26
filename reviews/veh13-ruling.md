@@ -32,3 +32,20 @@ tree with cargo-deny and cargo-vet.
 
 Also: a boat's capabilities; `bench_boat` at 12 µs, 20 hard, a miss reported for VER-20 and not loosened; what a hull on
 another class does. Moored boats that never sleep are accepted, documented. VEH-23 is size M.
+
+## Code review for `done`
+
+Decision Maker (delegated), 2026-12-26. First look, on `9da3b9fe5`: conditions 7 and 9 not met, 8 in part; seven fixes
+named. Second look, on `a4bde7a31`: **approved for `done`**, with one small fix, without coming back.
+
+1. Thrust is held to the engine's power at that moment, ahead, astern, at part throttle, worn, and in a car that swims.
+2. Planing lift was along the hull's up axis and added energy. It is now a skew term of the solve: square to the motion at the
+   end of the step, so it does no work. 600 random hulls gained at most 0.0093 %. No cap on `planing_lift` is needed.
+3. A description that validated could hang or panic on a lake. `has_water` saturates, hulls over 1 km and points over 1,000,000 m3
+   are refused, and `immersed` is finite. 1,500 random extreme descriptions gave no fault.
+4. The tests for creep, course, waking and repeats measure what they say, and the docs give the one 1 cm correction with loss.
+5. Last fix: a swimming car in reverse gear was driven ahead. Reverse gear now drives it astern, and the docs say that its
+   propeller does not load its engine.
+
+`done` holds on `xtask ci --affected --test-jobs 4` passing on the merged tree. If it fails in anything VEH-13 touches, the
+package returns to `review`. VEH-23 stands as size M. VEH-24 and VEH-25 are outlines, each to be expanded before it starts.
