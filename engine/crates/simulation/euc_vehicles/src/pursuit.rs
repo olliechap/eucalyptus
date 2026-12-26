@@ -23,6 +23,18 @@ const FEET_S: f32 = 0.35;
 const ROLLS_MPS2: f32 = 1.0;
 /// The nearest point to steer for.
 const LEAST_LOOK_M: f32 = 4.0;
+/// How long a car takes to turn as it is steered.
+const ANSWERS_S: f32 = 0.1;
+/// How many side gaps more there are to what it passes, where there is room.
+const PASSES_WIDE: f32 = 1.5;
+/// From here on, and in full at twice the speed, he makes up for how his tyres slip.
+const SLIPS_MPS: f32 = 5.0;
+/// How far aside he steers for each metre ahead.
+const SLANTS: f32 = 0.3;
+/// Whoever wants to go no faster than so many times what counts as stuck cannot be.
+const GOES_ON: f32 = 2.0;
+/// And whoever gets faster by so much of it, in the time that it takes to be stuck, is not.
+const GETS_FASTER: f32 = 0.1;
 /// Over this height between two bodies' middles, less what they are high, one passes the other.
 const CLEAR_ABOVE_M: f32 = 1.0;
 
@@ -63,7 +75,8 @@ pub enum PursuitGoal {
     /// Stay behind it, by [`PursuitTuning::gap_m`] and [`PursuitTuning::gap_s`].
     #[default]
     Follow,
-    /// Pass it, and stay in front of it by [`PursuitTuning::gap_m`].
+    /// Pass it, and stay in front of it by [`PursuitTuning::gap_m`]. For one chaser of a quarry at a
+    /// time: several would all want the same place, and may touch on the way there.
     GetAhead,
 }
 
@@ -80,13 +93,16 @@ pub struct WayPoint {
 #[reflect(path = "euc_vehicles::PursuitTuning")]
 #[serde(default)]
 pub struct PursuitTuning {
-    /// From the chaser's nose to the quarry's tail when both stand.
+    /// From the chaser's nose to the quarry's tail when both stand. Nearer than half of it the driver
+    /// brakes as for a hit, and half of it in front of the quarry he counts as past it.
     #[reflect(hint(unit = "m"))]
     pub gap_m: f32,
-    /// And so much more by their speed.
+    /// And so much more by their speed. It is also how long the driver takes to close what is left to
+    /// that gap, 1 s at least. He counts on a quarry that brakes at 10 m/s² at most.
     #[reflect(hint(unit = "s"))]
     pub gap_s: f32,
-    /// To what it passes, on either side.
+    /// To what it passes, on either side, and to the edge of its way. Past a quarry up to two and a
+    /// half times that, where there is room.
     #[reflect(hint(unit = "m"))]
     pub side_gap_m: f32,
     /// How much of what the vehicle can brake and hold across the driver uses. To avoid a hit he may
@@ -99,7 +115,8 @@ pub struct PursuitTuning {
     /// How far ahead the driver steers for.
     #[reflect(hint(unit = "s"))]
     pub look_s: f32,
-    /// Slower than this for this long, with the throttle down, it is stuck.
+    /// Slower than this for this long, and no faster by the end of it, it is stuck, if the driver
+    /// wants to go more than twice as fast.
     #[reflect(hint(unit = "m/s"))]
     pub stuck_mps: f32,
     #[reflect(hint(unit = "s"))]
@@ -154,6 +171,9 @@ pub struct Pursuit<'a> {
     pub goal: PursuitGoal,
     /// The way the chaser may drive on, in the order of travel, from at or behind it. Its end is a
     /// place to stop, unless the quarry is nearer. Empty, it may drive anywhere.
+    ///
+    /// Of a long one the driver sees the 44 stretches from where he is on, and more as he goes: at
+    /// 5 m from point to point that is 220 m, enough to brake in from any speed.
     pub corridor: &'a [WayPoint],
     /// What else to keep clear of: other chasers, traffic, wrecks. Not the quarry.
     pub neighbours: &'a [Body],
@@ -163,9 +183,11 @@ pub struct Pursuit<'a> {
 /// What a chaser's driver keeps from tick to tick. One for each chaser, and a new one for each chase.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PursuitState {
-    /// How long it has not got away, and how long it is still to back out.
+    /// How long it has got no faster, and how long it is still to back out.
     slow_s: f32,
     backs_s: f32,
+    /// The fastest it went since then.
+    best_mps: f32,
     /// The side it passes on: -1 left, 1 right, 0 none yet.
     side: i8,
     stuck: bool,
@@ -277,6 +299,18 @@ struct Driver<'a> {
 struct Aim {
     point: Vec2,
     speed: f32,
+    /// How his line turns to the right. Where it takes a tighter bend than that to come back to it he
+    /// runs wide, and slows down.
+    turns: f32,
+}
+
+/// What the driver wants: so far to the right of his line, and the speed.
+#[derive(Clone, Copy)]
+struct Wish {
+    right: f32,
+    speed: f32,
+    /// He goes on to his line, not aside of it.
+    keeps: bool,
 }
 
 impl<'a> Driver<'a> {
@@ -326,7 +360,9 @@ impl<'a> Driver<'a> {
     }
 
     fn looks_m(&self) -> f32 {
-        ((self.tuning.look_s + 2.0 * self.leans_s()) * self.speed.max(0.0)).max(LEAST_LOOK_M)
+        // A long one that steers for a point nearer than its own length swings from lock to lock.
+        let least = LEAST_LOOK_M.max(2.0 * self.own.half.y);
+        ((self.tuning.look_s + 2.0 * self.leans_s()) * self.speed.max(0.0)).max(least)
     }
 
     /// The speed from which it can brake to another's behind which it drives, `gap` away, should that
@@ -348,15 +384,16 @@ impl<'a> Driver<'a> {
     }
 
     /// The bend to a point, to the right, for each metre, and the speed it can be taken at.
-    fn bend(&self, point: Vec2) -> (f32, f32) {
+    fn bend(&self, aim: &Aim) -> (f32, f32) {
+        let point = aim.point;
         let far = point.length();
         let Some(way) = unit(point) else {
             return (0.0, f32::INFINITY);
         };
         let (along, across) = (way.dot(self.own.ahead), way.dot(right_of(self.own.ahead)));
-        // Where it points by the time that it answers.
-        let lags = 0.1 + 1.5 * self.leans_s();
-        let off = det::atan2(across, along) - self.yaws * lags;
+        // Where it points by the time that it answers, beside how its line turns. A rider who did so would weave: he leans first.
+        let lags = if self.two_wheeler { 0.0 } else { ANSWERS_S };
+        let off = det::atan2(across, along) - (self.yaws - self.speed * aim.turns) * lags;
         let off = within(
             off,
             -std::f32::consts::FRAC_PI_2,
@@ -364,7 +401,8 @@ impl<'a> Driver<'a> {
         );
         let bend = 2.0 * det::sin(off) / far.min(self.looks_m()).max(0.5);
         let fast = self.speed * self.speed;
-        let most = (1.0 / self.tightest_m).min(self.holds() / fast.max(0.01));
+        // The speed leaves some of the grip, and that is what he corrects with.
+        let most = (1.0 / self.tightest_m).min(self.across / fast.max(0.01));
         // A point to the side or behind is come round to on a circle, taken as fast as it holds. One
         // nearer to ahead than 60 degrees is steered for at any speed.
         let round = if along <= 0.0 {
@@ -375,6 +413,9 @@ impl<'a> Driver<'a> {
         let round = (self.holds() * round.max(1.5 * self.tightest_m)).sqrt();
         let speed = if along < 0.5 {
             round / (1.0 - 2.0 * along.max(0.0))
+        } else if bend * aim.turns > 0.0 {
+            let bend = bend.abs().min(2.0 * aim.turns.abs());
+            (self.holds() / bend.max(1e-6)).sqrt()
         } else {
             f32::INFINITY
         };
@@ -413,7 +454,7 @@ impl<'a> Driver<'a> {
         };
         // Fast, its tyres slip, and it turns less than its wheels point: he makes up for it.
         let turns = self.yaws / self.speed.max(1.0);
-        let moves = ((self.speed - 1.0) / LEAST_LOOK_M).clamp(0.0, 1.0);
+        let moves = ((self.speed - SLIPS_MPS) / SLIPS_MPS).clamp(0.0, 1.0);
         let bend = bend + moves * (bend - turns);
         det::atan2(base * bend, 1.0) / axle.max_steer_rad
     }
@@ -466,15 +507,17 @@ impl<'a> Driver<'a> {
         }
     }
 
-    fn drives(&self, aim: Aim) -> VehicleInput {
-        let (bend, most) = self.bend(aim.point);
+    /// The input, and the speed that he wants.
+    fn drives(&self, aim: Aim) -> (VehicleInput, f32) {
+        let (bend, most) = self.bend(&aim);
         let mut input = VehicleInput {
             steer: self.steers(bend),
             gear_request: self.shifts(),
             ..VehicleInput::default()
         };
-        self.feet(aim.speed.min(most), &mut input);
-        input.sanitised()
+        let speed = aim.speed.min(most);
+        self.feet(speed, &mut input);
+        (input.sanitised(), speed)
     }
 
     /// Whether anything is so near behind that it cannot back out.
@@ -490,10 +533,27 @@ impl<'a> Driver<'a> {
     }
 }
 
-/// The way a chaser may drive on, from its own place.
-struct Way<'a> {
-    points: &'a [WayPoint],
-    from: WorldPos,
+/// How many stretches of its way the chaser sees at once, and how many of them behind it.
+const SEES: usize = 48;
+const SEES_BEHIND: usize = 4;
+
+/// Between two points of the way: from where, which way, how long, how far along it begins, and how
+/// wide it is at both ends.
+#[derive(Clone, Copy, Default)]
+struct Stretch {
+    from: Vec2,
+    way: Vec2,
+    long: f32,
+    begins: f32,
+    half: [f32; 2],
+}
+
+/// The way a chaser may drive on, from its own place: as much of it as it sees.
+struct Way {
+    stretches: [Stretch; SEES],
+    count: usize,
+    /// It goes on after them.
+    goes_on: bool,
 }
 
 /// A place along the way: how far from its beginning, how far to the right of its middle, which way
@@ -507,42 +567,83 @@ struct Place {
     middle: Vec2,
 }
 
-impl<'a> Way<'a> {
+impl Stretch {
+    fn place(&self, on: f32) -> Place {
+        Place {
+            along: self.begins + on,
+            right: 0.0,
+            way: self.way,
+            half: self.half[0] + (self.half[1] - self.half[0]) * on / self.long,
+            middle: self.from + self.way * on,
+        }
+    }
+}
+
+impl Way {
     /// `None` for no way at all, which leaves the chaser to drive anywhere.
-    fn new(points: &'a [WayPoint], from: WorldPos) -> Option<Self> {
+    fn new(points: &[WayPoint], from: WorldPos) -> Option<Self> {
         if points.is_empty() {
             return None;
         }
-        let whole = points.iter().take_while(|point| {
+        let at = |point: &WayPoint| {
             let at = flat(point.at.relative_to(from));
-            at.length_squared().is_finite() && point.half_width_m.is_finite()
-        });
-        Some(Self {
-            points: &points[..whole.count()],
-            from,
-        })
-    }
-
-    /// Its stretches: from where, which way, how long, how far along it begins, and how wide it is at
-    /// both ends.
-    fn stretches(&self) -> impl Iterator<Item = (Vec2, Vec2, f32, f32, [f32; 2])> + '_ {
+            (at.length_squared().is_finite() && point.half_width_m.is_finite())
+                .then_some((at, point.half_width_m.max(0.0)))
+        };
+        // Of a long one, from a little behind the stretch that is nearest.
+        let mut first = 0;
+        if points.len() > SEES + 1 {
+            let mut least = f32::INFINITY;
+            for (k, pair) in points.windows(2).enumerate() {
+                let (Some((a, _)), Some((b, _))) = (at(&pair[0]), at(&pair[1])) else {
+                    break;
+                };
+                let by = b - a;
+                let on = within(-a.dot(by) / by.length_squared().max(1e-6), 0.0, 1.0);
+                let off = (a + by * on).length_squared();
+                if off < least {
+                    (first, least) = (k, off);
+                }
+            }
+            first = first.saturating_sub(SEES_BEHIND);
+        }
+        let mut way = Self {
+            stretches: [Stretch::default(); SEES],
+            count: 0,
+            goes_on: false,
+        };
         let mut along = 0.0;
-        let mut points = self.points.iter().map(|point| {
-            let at = flat(point.at.relative_to(self.from));
-            (at, point.half_width_m.max(0.0))
-        });
+        let mut points = points[first..].iter().map_while(at);
         let mut last = points.next();
-        points.filter_map(move |to| {
-            let from = last.replace(to)?;
-            let (by, begins) = (to.0 - from.0, along);
+        for to in points {
+            let Some(from) = last.replace(to) else {
+                break;
+            };
+            let by = to.0 - from.0;
             let long = by.length();
             // Two points in one place are one.
             if long <= 1e-3 || !long.is_finite() {
-                return None;
+                continue;
             }
+            if way.count == SEES {
+                way.goes_on = true;
+                break;
+            }
+            way.stretches[way.count] = Stretch {
+                from: from.0,
+                way: by * (1.0 / long),
+                long,
+                begins: along,
+                half: [from.1, to.1],
+            };
+            way.count += 1;
             along += long;
-            Some((from.0, by * (1.0 / long), long, begins, [from.1, to.1]))
-        })
+        }
+        Some(way)
+    }
+
+    fn stretches(&self) -> impl Iterator<Item = &Stretch> {
+        self.stretches[..self.count].iter()
     }
 
     /// Where a point is nearest to the way.
@@ -550,23 +651,17 @@ impl<'a> Way<'a> {
         let mut best = None;
         let mut least = f32::INFINITY;
         for stretch in self.stretches() {
-            let (from, way, long, ..) = stretch;
-            let on = within((point - from).dot(way), 0.0, long);
-            let off = (point - (from + way * on)).length_squared();
+            let on = within((point - stretch.from).dot(stretch.way), 0.0, stretch.long);
+            let off = (point - (stretch.from + stretch.way * on)).length_squared();
             if off < least {
                 least = off;
                 best = Some((stretch, on));
             }
         }
-        best.map(|((from, way, long, begins, wide), on)| {
-            let middle = from + way * on;
-            Place {
-                along: begins + on,
-                right: (point - middle).dot(right_of(way)),
-                way,
-                half: wide[0] + (wide[1] - wide[0]) * on / long,
-                middle,
-            }
+        best.map(|(stretch, on)| {
+            let mut place = stretch.place(on);
+            place.right = (point - place.middle).dot(right_of(place.way));
+            place
         })
     }
 
@@ -575,20 +670,11 @@ impl<'a> Way<'a> {
         let mut last = None;
         for stretch in self.stretches() {
             last = Some(stretch);
-            if along <= stretch.3 + stretch.2 {
+            if along <= stretch.begins + stretch.long {
                 break;
             }
         }
-        last.map(|(from, way, long, begins, wide)| {
-            let on = within(along - begins, 0.0, long);
-            Place {
-                along: begins + on,
-                right: 0.0,
-                way,
-                half: wide[0] + (wide[1] - wide[0]) * on / long,
-                middle: from + way * on,
-            }
-        })
+        last.map(|stretch| stretch.place(within(along - stretch.begins, 0.0, stretch.long)))
     }
 
     /// The point to steer for: as far ahead as can be seen without cutting a corner by more than the
@@ -608,11 +694,11 @@ impl<'a> Way<'a> {
             };
             let mut between = self
                 .stretches()
-                .take_while(|(_, _, _, begins, _)| *begins < to.along)
-                .filter(|(_, _, _, begins, _)| *begins > here.along);
-            let cuts = between.any(|(from, _, _, _, wide)| {
-                let spare = (0.5 * (wide[0] - half)).max(0.2);
-                (from.dot(right_of(chord)) + off).abs() > spare
+                .take_while(|stretch| stretch.begins < to.along)
+                .filter(|stretch| stretch.begins > here.along);
+            let cuts = between.any(|stretch| {
+                let spare = (0.5 * (stretch.half[0] - half)).max(0.2);
+                (stretch.from.dot(right_of(chord)) + off).abs() > spare
             });
             if !cuts || looks <= LEAST_LOOK_M {
                 break;
@@ -630,7 +716,8 @@ impl<'a> Way<'a> {
         let mut ends = 0.0;
         // His feet are late by so much.
         let late = driver.speed.max(0.0) * FEET_S;
-        for (_, way, long, begins, wide) in self.stretches() {
+        for stretch in self.stretches() {
+            let (way, long, begins) = (stretch.way, stretch.long, stretch.begins);
             ends = begins + long;
             if let Some((was, before_m)) = before {
                 // The cosine and the sine of half the turn.
@@ -644,7 +731,7 @@ impl<'a> Way<'a> {
                     // The rounding that both stretches have room for and that the way is wide enough
                     // to cut the corner by.
                     let room = 0.5 * before_m.min(long) * cos / sin;
-                    let spare = 0.5 * (wide[0] - driver.own.half.x).max(0.2);
+                    let spare = 0.5 * (stretch.half[0] - driver.own.half.x).max(0.2);
                     let radius = room.min(spare * cos / (1.0 - cos)).max(driver.tightest_m);
                     let far =
                         (begins - (radius * sin / cos).min(0.5 * before_m) - here.along - late)
@@ -654,15 +741,113 @@ impl<'a> Way<'a> {
             }
             before = Some((way, long));
         }
-        let left = ends - here.along - driver.own.half.y - driver.tuning.side_gap_m;
+        if self.goes_on {
+            return most;
+        }
+        let left = ends
+            - here.along
+            - driver.own.half.y
+            - driver.tuning.side_gap_m
+            - driver.speed.max(0.0) * (FEET_S + ANSWERS_S);
         most.min((2.0 * brakes * left.max(0.0)).sqrt())
+    }
+}
+
+/// What the chaser drives along: how far along it and how far to the right of it anything is.
+enum Line<'a> {
+    Way(&'a Way),
+    /// Through a point, straight on.
+    Straight(Vec2, Vec2),
+    /// Through a point, that way there, and round by so much to the right for each metre.
+    Round(Vec2, Vec2, f32),
+}
+
+impl Line<'_> {
+    /// `None` only for a way that has no length.
+    fn nearest(&self, point: Vec2) -> Option<Place> {
+        let on = |from: Vec2, way: Vec2| {
+            let along = (point - from).dot(way);
+            Place {
+                along,
+                right: (point - from).dot(right_of(way)),
+                way,
+                half: f32::INFINITY,
+                middle: from + way * along,
+            }
+        };
+        match *self {
+            Self::Way(way) => way.nearest(point),
+            Self::Straight(from, way) => Some(on(from, way)),
+            Self::Round(from, way, turns) => {
+                let radius = 1.0 / turns;
+                let centre = from + right_of(way) * radius;
+                let Some(out) = unit(point - centre) else {
+                    return Some(on(from, way));
+                };
+                let across = out * -radius.signum();
+                let there = right_of(across) * -1.0;
+                let middle = centre - across * radius;
+                Some(Place {
+                    along: det::atan2(there.dot(right_of(way)), there.dot(way)) * radius,
+                    right: (point - middle).dot(across),
+                    way: there,
+                    half: f32::INFINITY,
+                    middle,
+                })
+            }
+        }
+    }
+
+    /// How much it turns to the right for each metre, over so far from a place.
+    fn turns(&self, from: &Place, over: f32) -> f32 {
+        match *self {
+            Self::Way(way) => way.place(from.along + over).map_or(0.0, |to| {
+                det::atan2(to.way.dot(right_of(from.way)), to.way.dot(from.way)) / over
+            }),
+            Self::Straight(..) => 0.0,
+            Self::Round(_, _, turns) => turns,
+        }
+    }
+
+    /// The point to steer for from `here`, so far to the right of the line.
+    fn point(&self, driver: &Driver<'_>, here: &Place, right: f32) -> Option<Vec2> {
+        match *self {
+            Self::Way(way) => way.point(driver, here, right),
+            Self::Straight(..) => {
+                Some(here.middle + here.way * driver.looks_m() + right_of(here.way) * right)
+            }
+            Self::Round(_, _, turns) => {
+                let turned = within(driver.looks_m() * turns, -1.5, 1.5);
+                let (sin, cos) = (det::sin(turned), det::cos(turned));
+                let (way, across) = (here.way, right_of(here.way));
+                let radius = 1.0 / turns;
+                let middle = here.middle + way * (sin * radius) + across * ((1.0 - cos) * radius);
+                Some(middle + (across * cos - way * sin) * right)
+            }
+        }
     }
 }
 
 /// The quarry as the chaser takes it to be now.
 struct Known {
     seen: Seen,
+    /// How fast it turns to the right.
+    yaws: f32,
     lost: bool,
+}
+
+impl Known {
+    /// Its line, on which it goes on as it does.
+    fn line<'a>(&self) -> Line<'a> {
+        let goes = self.seen.goes.length();
+        match unit(self.seen.goes).filter(|_| goes > 1.0) {
+            Some(way) if (self.yaws / goes).abs() > 1e-3 => {
+                Line::Round(self.seen.at, way, within(self.yaws / goes, -0.2, 0.2))
+            }
+            Some(way) => Line::Straight(self.seen.at, way),
+            None => Line::Straight(self.seen.at, self.seen.ahead),
+        }
+    }
 }
 
 /// Carries what was last seen on by its speed and its turn.
@@ -692,8 +877,13 @@ fn carry_on(quarry: &Quarry, tuning: &PursuitTuning, from: WorldPos) -> Option<K
     if lost {
         seen.goes = Vec2::ZERO;
     }
-    (seen.at.length_squared().is_finite() && seen.goes.length_squared().is_finite())
-        .then_some(Known { seen, lost })
+    (seen.at.length_squared().is_finite() && seen.goes.length_squared().is_finite()).then_some(
+        Known {
+            seen,
+            yaws: -quarry.body.motion.angular.y,
+            lost,
+        },
+    )
 }
 
 /// The input that takes a chaser on: behind its quarry or ahead of it, on the way that it is given,
@@ -772,6 +962,7 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
                 };
                 Known {
                     seen,
+                    yaws: 0.0,
                     lost: state.lost,
                 }
             }
@@ -786,30 +977,57 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     };
     let neighbours = || pursuit.neighbours.iter().filter_map(near);
 
-    let way = Way::new(pursuit.corridor, from);
-    let here = match &way {
-        Some(way) => match way.nearest(Vec2::ZERO) {
-            Some(here) => Some((way, here)),
-            // A way of one point ends where it begins.
-            None => return stops,
-        },
-        None => None,
+    // A way of one point ends where it begins.
+    let goal = match pursuit.goal {
+        PursuitGoal::GetAhead if !quarry.lost => PursuitGoal::GetAhead,
+        _ => PursuitGoal::Follow,
     };
-    let mut aim = match pursuit.goal {
-        PursuitGoal::GetAhead if !quarry.lost => {
-            gets_ahead(&driver, &quarry.seen, here, &mut state.side)
-        }
+    let seen = &quarry.seen;
+    // Where it may drive anywhere, it goes by the quarry's own line.
+    let way = Way::new(pursuit.corridor, from);
+    let line = way.as_ref().map_or_else(|| quarry.line(), Line::Way);
+    let Some(here) = line.nearest(Vec2::ZERO) else {
+        return stops;
+    };
+    let on_way = matches!(line, Line::Way(_));
+    let wish = match goal {
+        PursuitGoal::GetAhead => gets_ahead(&driver, seen, &line, &here, &mut state.side),
         _ => None,
+    };
+    let passes = wish.is_some();
+    let mut wish =
+        wish.unwrap_or_else(|| follows(&driver, &quarry, on_way.then_some((&line, &here))));
+    // Or, where it is not behind it on that, by the line to it.
+    let behind = here.along < 0.0
+        && here.right.abs() < -here.along
+        && here.way.dot(unit(seen.goes).unwrap_or(here.way * -1.0)) > 0.5;
+    let (line, here) = if on_way || passes || behind {
+        (line, here)
+    } else {
+        let to = Line::Straight(Vec2::ZERO, unit(seen.at).unwrap_or(driver.own.ahead));
+        let here = to.nearest(Vec2::ZERO).unwrap_or(here);
+        (to, here)
+    };
+    if let Line::Way(way) = &line {
+        wish.speed = wish.speed.min(way.speed(&driver, &here));
     }
-    .unwrap_or_else(|| follows(&driver, &quarry, here));
-    if let Some((way, here)) = here {
-        aim.speed = aim.speed.min(way.speed(&driver, &here));
-    }
-    keeps_clear(&driver, neighbours(), here.map(|(_, here)| here), &mut aim);
+    let bodies = neighbours().chain(passes.then_some(*seen));
+    keeps_clear(&driver, bodies, &line, &here, &mut wish);
+    let straight_to = wish.keeps && !passes && !on_way;
+    let point = if straight_to {
+        Some(seen.at)
+    } else {
+        line.point(&driver, &here, wish.right)
+    };
+    let aim = Aim {
+        point: point.unwrap_or(Vec2::ZERO),
+        speed: wish.speed,
+        turns: line.turns(&here, driver.looks_m()),
+    };
 
-    let mut input = driver.drives(aim);
-    backs_out(&driver, state, &mut input, dt, || {
-        driver.blocked_behind(neighbours().chain([quarry.seen]))
+    let (mut input, wants) = driver.drives(aim);
+    backs_out(&driver, state, &mut input, wants, dt, || {
+        driver.blocked_behind(neighbours().chain([*seen]))
     });
     input
 }
@@ -825,11 +1043,12 @@ pub fn drive_towards(
     let aim = Aim {
         point: flat(point.relative_to(chaser.motion.position)),
         speed: speed_mps,
+        turns: 0.0,
     };
     let driver = Driver::new(chaser, tuning)
         .filter(|_| aim.point.length_squared().is_finite() && speed_mps.is_finite());
     match driver {
-        Some(driver) => driver.drives(aim),
+        Some(driver) => driver.drives(aim).0,
         None => VehicleInput {
             brake: 1.0,
             ..VehicleInput::default()
@@ -838,173 +1057,274 @@ pub fn drive_towards(
 }
 
 /// Behind the quarry, or to where it was lost.
-fn follows(driver: &Driver<'_>, quarry: &Known, here: Option<(&Way<'_>, Place)>) -> Aim {
+fn follows(driver: &Driver<'_>, quarry: &Known, on: Option<(&Line<'_>, &Place)>) -> Wish {
     let (tuning, seen) = (&driver.tuning, &quarry.seen);
     let to = unit(seen.at).unwrap_or(driver.own.ahead);
     let (mut far, mut goes) = (seen.at.length(), seen.goes.dot(to));
     let mut ends = [to, to];
-    let mut point = seen.at;
-    if let Some((way, here)) = here {
-        if let Some(there) = way.nearest(seen.at) {
-            // Round a bend it is further than it looks. Off the way, or as good as beside it, not.
-            let along = there.along - here.along;
-            if along > far || seen.at.dot(here.way) < 0.0 {
-                far = along;
-                goes = seen.goes.dot(there.way);
-                ends = [here.way, there.way];
-            }
+    if let Some((there, here)) = on.and_then(|(line, here)| Some((line.nearest(seen.at)?, here))) {
+        // Round a bend it is further than it looks. Off the way, or as good as beside it, not.
+        let along = there.along - here.along;
+        if along > far || seen.at.dot(here.way) < 0.0 {
+            far = along;
+            goes = seen.goes.dot(there.way);
+            ends = [here.way, there.way];
         }
-        point = way.point(driver, &here, 0.0).unwrap_or(point);
     }
-    if quarry.lost {
+    let speed = if quarry.lost {
         // To the place itself.
-        return Aim {
-            point,
-            speed: if far < 1.0 {
-                0.0
-            } else {
-                driver.closes(far, 0.0)
-            },
-        };
+        if far < 1.0 {
+            0.0
+        } else {
+            driver.closes(far, 0.0)
+        }
+    } else {
+        let gap = far - driver.own.reach(ends[0]) - seen.reach(ends[1]);
+        let asked = tuning.gap_m + tuning.gap_s * goes.max(0.0);
+        driver
+            .closes(gap - asked, goes)
+            .min(driver.safe(gap, 0.5 * tuning.gap_m, goes))
+    };
+    Wish {
+        right: 0.0,
+        speed,
+        keeps: true,
     }
-    let gap = far - driver.own.reach(ends[0]) - seen.reach(ends[1]);
-    let asked = tuning.gap_m + tuning.gap_s * goes.max(0.0);
-    let speed = driver
-        .closes(gap - asked, goes)
-        .min(driver.safe(gap, 0.5 * tuning.gap_m, goes));
-    Aim { point, speed }
 }
 
 /// Past the quarry and in front of it; `None` where there is no room to pass.
 fn gets_ahead(
     driver: &Driver<'_>,
     quarry: &Seen,
-    here: Option<(&Way<'_>, Place)>,
+    line: &Line<'_>,
+    here: &Place,
     side: &mut i8,
-) -> Option<Aim> {
+) -> Option<Wish> {
     let tuning = &driver.tuning;
-    let there = here.and_then(|(way, _)| way.nearest(quarry.at));
-    let way = match there {
-        Some(there) => there.way,
-        None => unit(quarry.goes)
-            .filter(|_| quarry.goes.length() > 1.0)
-            .unwrap_or(quarry.ahead),
-    };
-    let across = right_of(way);
-    // How far ahead of the quarry the chaser is, and how far to the right of it.
-    let (ahead, right) = match (here, there) {
-        (Some((_, here)), Some(there)) => (here.along - there.along, here.right - there.right),
-        _ => (-quarry.at.dot(way), -quarry.at.dot(across)),
-    };
-    let long = driver.own.reach(way) + quarry.reach(way);
+    let there = line.nearest(quarry.at)?;
+    let (way, across) = (there.way, right_of(there.way));
+    // How far ahead of the quarry the chaser is.
+    let ahead = here.along - there.along;
+    let long = driver.own.reach(here.way) + quarry.reach(way);
     let beside = driver.own.half.x + quarry.reach(across);
-    let passed = ahead > long + 0.5 * tuning.gap_m;
-    let mut off = 0.0;
-    if !passed {
-        let needs = 2.0 * (driver.own.half.x + tuning.side_gap_m);
-        let room = |to: f32| {
-            there.map_or(f32::INFINITY, |there| {
-                there.half - to * there.right - quarry.reach(across)
-            })
-        };
-        if *side == 0 || room(f32::from(*side)) < needs {
-            let [left_m, right_m] = [room(-1.0), room(1.0)];
-            let to_right = if left_m == right_m {
-                right > 0.0
-            } else {
-                right_m > left_m
-            };
-            *side = if to_right { 1 } else { -1 };
-        }
-        if room(f32::from(*side)) < needs && ahead < -long {
-            *side = 0;
-            return None;
-        }
-        off = f32::from(*side) * (beside + tuning.side_gap_m);
-    } else {
-        *side = 0;
-    }
     let goes = quarry.goes.dot(way);
     let mut speed = driver.closes(long + tuning.gap_m - ahead, goes);
-    if ahead < 0.0 && right.abs() < beside + 0.5 * tuning.side_gap_m {
-        speed = speed.min(driver.safe(-ahead - long, tuning.side_gap_m, goes));
+    if ahead > long + 0.5 * tuning.gap_m {
+        *side = 0;
+        return Some(Wish {
+            right: 0.0,
+            speed,
+            keeps: true,
+        });
     }
-    let point = match (here, there) {
-        (Some((way, here)), Some(there)) => {
-            let right = if passed { 0.0 } else { there.right + off };
-            way.point(driver, &here, right)?
+    // As far as the pass goes on.
+    let looks = driver.looks_m();
+    let turns = [1.0, 2.0, 4.0]
+        .map(|k| line.turns(&there, k * looks))
+        .into_iter()
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0);
+    let needs = 2.0 * (driver.own.half.x + tuning.side_gap_m);
+    let room = |to: f32| there.half - to * there.right - quarry.reach(across);
+    let [left_m, right_m] = [room(-1.0), room(1.0)];
+    if *side == 0 || room(f32::from(*side)) < needs {
+        let to_right = if left_m == right_m {
+            here.right > there.right
+        } else {
+            right_m > left_m
+        };
+        *side = if to_right { 1 } else { -1 };
+    }
+    let to = f32::from(*side);
+    if room(to) < needs && ahead < -long {
+        *side = 0;
+        return None;
+    }
+    // Wide of it where there is room, for should it turn towards the chaser, that takes time to answer.
+    let spare = 0.5 * (room(to) - needs).max(0.0);
+    let off = to * (beside + tuning.side_gap_m + spare.min(PASSES_WIDE * tuning.side_gap_m));
+    // Its own bend, beside the line.
+    if turns.abs() > 1e-4 {
+        for right in [there.right + off, here.right] {
+            let radius = (1.0 / turns - right).abs().max(driver.tightest_m);
+            speed = speed.min((driver.holds() * radius).sqrt());
         }
-        _ => quarry.at + way * (ahead + driver.looks_m()) + across * off,
-    };
-    Some(Aim { point, speed })
+    }
+    Some(Wish {
+        right: there.right + off,
+        speed,
+        keeps: false,
+    })
+}
+
+/// The most of what is near that the driver minds at once.
+const MINDS: usize = 12;
+
+/// What is in the way: until the chaser meets it, and from where to where it then is, to the right.
+#[derive(Clone, Copy)]
+struct Blocks {
+    meets_s: f32,
+    from: f32,
+    to: f32,
+    gap: f32,
+    goes: f32,
+    /// From middle to middle where they touch.
+    beside: f32,
+    right: f32,
 }
 
 /// Steers beside whatever is in the way, and slows down behind it.
 fn keeps_clear(
     driver: &Driver<'_>,
-    neighbours: impl Iterator<Item = Seen>,
-    here: Option<Place>,
-    aim: &mut Aim,
+    bodies: impl Iterator<Item = Seen>,
+    line: &Line<'_>,
+    here: &Place,
+    wish: &mut Wish,
 ) {
     let tuning = &driver.tuning;
-    let Some(way) = unit(aim.point) else {
-        return;
-    };
-    let across = right_of(way);
+    let own = driver.own;
     // As far ahead as it takes to stop.
-    let soon = driver.speed.max(0.0) / driver.brakes_with() + tuning.look_s;
-    let mut nearest = f32::INFINITY;
-    for other in neighbours {
-        let (ahead, right) = (other.at.dot(way), other.at.dot(across));
-        let gap = ahead - other.reach(way) - driver.own.reach(way);
-        let beside = other.reach(across) + driver.own.reach(across);
-        if ahead <= 0.0 {
+    let soon = driver.speed.max(0.0) / driver.brakes_with() + 2.0 * tuning.look_s;
+    // Standing behind it he still means to go on.
+    let speed = driver.speed.max(
+        wish.speed
+            .min(driver.speed + driver.brakes_with() * tuning.look_s),
+    );
+    let sways = own.goes.dot(right_of(here.way));
+    let reach = own.reach(right_of(here.way));
+    let spare = (here.half - reach - tuning.side_gap_m).max(0.0);
+    // To the right of where it is now, as all that follows.
+    let edges = (-spare - here.right, spare - here.right);
+    let (mut least, mut most) = edges;
+    let mut blocks = [None::<Blocks>; MINDS];
+    let mut count = 0;
+    for other in bodies {
+        if other.at.length()
+            > 10.0 + 2.0 * (other.half.x + other.half.y) + soon * (speed + other.goes.length())
+        {
             continue;
         }
-        let goes = other.goes - driver.own.goes;
-        let closes = -goes.dot(way);
-        let meets = if gap <= 0.0 {
-            0.0
-        } else if closes > 0.1 {
+        let Some(there) = line.nearest(other.at) else {
+            continue;
+        };
+        let across = right_of(there.way);
+        let ahead = there.along - here.along;
+        let right = there.right - here.right;
+        let long = own.reach(here.way) + other.reach(there.way);
+        let beside = own.reach(right_of(here.way)) + other.reach(across);
+        let needs = beside + tuning.side_gap_m;
+        let (goes, drifts) = (other.goes.dot(there.way), other.goes.dot(across));
+        if ahead.abs() < long {
+            // Beside it: not across its line, and whoever is behind gives way.
+            if right > 0.0 {
+                most = most.min(right - needs);
+            } else {
+                least = least.max(right + needs);
+            }
+            let nears = (sways - drifts) * right.signum();
+            let left = right.abs() - beside;
+            if ahead > 0.0 && left - nears.max(0.0) * tuning.look_s < 0.25 * tuning.side_gap_m {
+                wish.speed = wish.speed.min(driver.safe(0.0, 0.0, goes));
+            }
+            continue;
+        }
+        let gap = ahead - long;
+        if gap < 0.0 {
+            continue;
+        }
+        let closes = speed - goes;
+        let meets_s = if closes > 0.1 {
             gap / closes
         } else {
             f32::INFINITY
         };
-        if right.abs() < beside + 0.5 * tuning.side_gap_m && gap > -driver.own.half.y {
-            let other = other.goes.dot(way);
-            aim.speed = aim.speed.min(driver.safe(gap, tuning.side_gap_m, other));
-        }
-        if meets > soon || gap > nearest {
-            continue;
-        }
-        let then = right + goes.dot(across) * meets;
-        let needs = beside + tuning.side_gap_m;
-        if then.abs() < needs {
-            nearest = gap;
-            // By the side on which it is not.
-            let mut to = if then > 0.0 {
-                then - needs
-            } else {
-                then + needs
-            };
-            if let Some(here) = here {
-                let spare = (here.half - driver.own.half.x).max(0.0);
-                let most = |side: f32| spare - side * here.right;
-                if to.signum() * to > most(to.signum()) {
-                    let other = if then > 0.0 {
-                        then + needs
-                    } else {
-                        then - needs
-                    };
-                    if other.signum() * other > most(other.signum()) {
-                        continue;
-                    }
-                    to = other;
-                }
-            }
-            aim.point = way * ahead.max(LEAST_LOOK_M) + across * to;
+        let leaves_s = if closes > 0.1 {
+            (ahead + long) / closes
+        } else {
+            f32::INFINITY
+        };
+        let [a, b] = [meets_s.min(soon), leaves_s.min(soon)].map(|t| right + drifts * t);
+        let found = Blocks {
+            meets_s,
+            from: a.min(b) - needs,
+            to: a.max(b) + needs,
+            gap,
+            goes,
+            beside,
+            right,
+        };
+        if count < MINDS {
+            blocks[count] = Some(found);
+            count += 1;
+        } else if let Some(last) = blocks
+            .iter_mut()
+            .flatten()
+            .max_by(|a, b| a.meets_s.total_cmp(&b.meets_s))
+            .filter(|last| last.meets_s > meets_s)
+        {
+            *last = found;
         }
     }
+    let wanted = wish.right - here.right;
+    if least > most {
+        // No room between what is beside it, or beside that: in the middle of it, but on the way.
+        let middle = within(0.5 * (least + most), edges.0, edges.1);
+        (least, most) = (middle, middle);
+    }
+    let soonest = || blocks.iter().flatten().filter(|b| b.meets_s < soon);
+    // How far aside of one it still has to go, and how long that takes.
+    let aside = |b: &Blocks, takes: f32| {
+        let off = if takes > b.right { b.right } else { -b.right };
+        let aside = (off + b.beside).max(0.0);
+        aside + 0.5 * tuning.side_gap_m.min(aside)
+    };
+    let takes_s = |aside: f32| {
+        let swings = (aside / driver.holds().max(0.1)).sqrt();
+        2.0 * (swings + driver.leans_s()) + swings.min(tuning.look_s)
+    };
+    // Past everything on one side or the other: the nearest to where it wants to be and to where it is,
+    // and not across what it meets before it is over.
+    let mut takes = within(wanted, least, most);
+    let mut clear = false;
+    let mut least_cost = f32::INFINITY;
+    let sides = soonest().flat_map(|b| [b.from, b.to]);
+    for right in [takes].into_iter().chain(sides) {
+        if right < least - 0.01 || right > most + 0.01 {
+            continue;
+        }
+        if soonest().any(|b| right > b.from + 1e-3 && right < b.to - 1e-3) {
+            continue;
+        }
+        let late = soonest().any(|b| {
+            let aside = aside(b, right);
+            aside > 0.0 && takes_s(aside) > b.meets_s
+        });
+        let cost = (right - wanted).abs() + right.abs() + if late { 1e3 } else { 0.0 };
+        if cost < least_cost {
+            (takes, least_cost, clear) = (right, cost, true);
+        }
+    }
+    for b in blocks.iter().flatten() {
+        let aside = aside(b, takes);
+        let passes = clear && b.meets_s < soon;
+        if aside <= 0.0 || passes && takes_s(aside) < b.meets_s {
+            continue;
+        }
+        // Room to swing out in.
+        let swings = if passes {
+            (2.0 * driver.tightest_m * aside).sqrt()
+        } else {
+            0.0
+        };
+        let left = tuning.side_gap_m.max(swings);
+        wish.speed = wish.speed.min(driver.safe(b.gap, left, b.goes));
+    }
+    if (takes - wanted).abs() > 0.01 {
+        wish.keeps = false;
+    }
+    // Aside at a slant, not across the way.
+    let slants = SLANTS * driver.looks_m();
+    wish.right = here.right + within(takes, -slants, slants);
 }
 
 /// Notices that it does not get away, and backs out with the wheels the other way.
@@ -1012,6 +1332,7 @@ fn backs_out(
     driver: &Driver<'_>,
     state: &mut PursuitState,
     input: &mut VehicleInput,
+    wants: f32,
     dt: f32,
     blocked: impl Fn() -> bool,
 ) {
@@ -1041,12 +1362,18 @@ fn backs_out(
         }
     }
     let in_gear = chaser.desc.gearbox.is_none() || chaser.gear > 0 && !chaser.shifting;
-    if input.throttle > 0.0 && driver.speed.abs() < tuning.stuck_mps {
-        if in_gear {
+    let goes_on = wants > GOES_ON * tuning.stuck_mps;
+    if goes_on && input.throttle > 0.0 && driver.speed.abs() < tuning.stuck_mps {
+        // Slowly on ice, but it gets away.
+        if driver.speed > state.best_mps + GETS_FASTER * tuning.stuck_mps {
+            state.best_mps = driver.speed;
+            state.slow_s = 0.0;
+        } else if in_gear {
             state.slow_s = (state.slow_s + dt).min(tuning.stuck_s);
         }
     } else {
         state.slow_s = 0.0;
+        state.best_mps = 0.0;
         state.stuck = false;
     }
     if state.slow_s >= tuning.stuck_s {

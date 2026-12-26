@@ -1765,7 +1765,7 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 - `Body { motion, half_extents_m }` is a box, for the quarry and for each neighbour. A neighbour that is clear above or below is left out.
 - `PursuitGoal` has `Follow` and `GetAhead`, and is `#[non_exhaustive]`.
 - The corridor is a list of points of the middle of the way, each with its half width, in the order of travel, from at or behind the chaser. Its end is a place to stop, unless the quarry is nearer. Where it
-  is too narrow to pass, the chaser waits behind. No points: it may drive anywhere.
+  is too narrow to pass, the chaser waits behind. No points: it may drive anywhere. Of a long corridor the driver sees 48 stretches at a time, 4 of them behind it.
 - `PursuitState` is a component that `VehiclesPlugin` registers, so snapshots hold it; it is not replicated. `is_stuck()` and `has_lost()` tell the caller to find another way or to get off.
 - `PursuitTuning`: every field is public, defaulted and brought into range. `gap_m` 5, `gap_s` 1.0, `side_gap_m` 0.6, `share_of_grip` 0.8 (for driving; to avoid a hit it may use all its brakes), `forgets_s` 3, `look_s` 0.6,
   `stuck_mps` 1, `stuck_s` 1, `back_out_s` 1.2.
@@ -1775,14 +1775,17 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 **How it works.**
 
 1. **Where the quarry will be.** Its place is carried on by its speed and turn for as long as it was not seen, up to `forgets_s`; past that the chaser drives to where that ends and stops there.
-2. **The place to be.** Follow: behind it by `gap_m` and `gap_s` of its speed. Get ahead: past it on the side with more room, then in front.
-3. **Steering.** Pure pursuit to a point `look_s` ahead on the way there, no tighter than `max_lateral_g` holds at that speed times `share_of_grip`. A two-wheeler's steer asks for the same bend.
+2. **The place to be.** Follow: behind it by `gap_m` and `gap_s` of its speed. Get ahead: past it on the side with more room, up to 2.5 `side_gap_m` clear of it where there is room, then in front. One chaser at a time.
+3. **Steering.** Pure pursuit to a point `look_s` ahead on the way there, and no nearer than the vehicle is long. Speeds are chosen with `share_of_grip` of what holds; the steering may use all of it, so that something
+   is left to correct with. In a bend that needs a tighter turn than the way has, it runs wide, and slows down. A two-wheeler's steer asks for the same bend.
 4. **Speed.** The fastest from which it can still brake to the quarry's speed at that place, if the quarry brakes at 10 m/s², and to what each bend of the corridor allows. The brake and the throttle never together.
-5. **Keeping clear** of the neighbours, the quarry and the corridor's edges: the point is pushed aside, and the speed held.
+5. **Keeping clear** of the neighbours, the quarry and the corridor's edges. Everything is placed along a line and beside it: the corridor, or the quarry's own line where there is none. What the chaser meets before
+   it could stop takes up a piece of the width at the time when they meet; it goes to the nearest free place beside those pieces, and brakes where it cannot get there in time. It does not steer into what is beside
+   it, and whoever is behind gives way. It minds the 12 it meets soonest.
 6. **Gears.** By road speed for a manual gearbox; out of neutral, and out of reverse once it has backed out.
-7. **Stuck.** Slower than `stuck_mps` for `stuck_s` with the throttle down: it backs out for `back_out_s` with the wheels the other way, or waits if it has no reverse.
+7. **Stuck.** Slower than `stuck_mps` for `stuck_s` with the throttle down, no faster by the end of it, and wanting more than twice `stuck_mps`: it backs out for `back_out_s` with the wheels the other way, or waits if it has no reverse.
 
-**Tests.** `tests/pursuit.rs`. Both tyre models, flat slabs, the example car as quarry on the brush with its assists on, unless said. The gap is between the nearest ends of the two boxes.
+**Tests.** `tests/pursuit.rs` and, at the limits, `tests/pursuit_ways.rs`. Both tyre models, flat slabs, the example car as quarry on the brush with its assists on, unless said. The gap is between the nearest ends of the two boxes.
 
 | What | Bound |
 |---|---|
@@ -1803,6 +1806,19 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 | Ice, with `able` at 0.2; then dry to ice with `able` renewed after 0.5 s | sideslip under 15 degrees, no contact |
 | A neighbour on a bridge 6 m above | same input to the bit |
 | Everything moved 150 km from the origin | the same input within 1e-3 |
+| Half a metre beside the line of a quarry that goes straight on, all seven wheeled examples from 3 to 30 m/s | after 10 s: steer moves under 0.05 a tick, within 0.3 m of the line |
+| A bend of 60 m radius 150 m long, and ways that wind at 30 and 15 m; left and right; car, truck, motorbike; way 7.8 m wide | every corner on the way |
+| Get ahead in left and right bends of 40, 80 and 160 m, quarry at 8 and 12 m/s, open and on ways 10 and 14 m wide; past one that is driven in a bend and a slalom | no contact, on the way; at least 60 of the 180 pass |
+| A quarry that crawls at 0.2 to 2 m/s; a start from rest on ice | never stuck, never in reverse |
+| The end of the way, from 8 and 15 m/s, both goals | the nose stops before it, by 3 m at most |
+| Another comes at 12 m/s, up to 1.5 m beside the chaser's line; open and on ways 10 and 14 m wide | no contact, on the way |
+| Three followers abreast and loose, ways 8, 10 and 12 m wide, straight and in bends | no contact, on the way |
+| A wreck on its line, with a quarry that goes straight on | 0.1 m clear; back at its gap |
+| Unseen for 2.8 s in a bend of 40 m | within 0.5 m of where it would be had it seen it |
+| A manual gearbox to 25 m/s and down to 4 | up and down without hunting |
+| Nose at a wall and another at its tail | stays, and says that it is stuck |
+| `share_of_grip` 0.4 against 0.8 | under three quarters as hard, across and in braking |
+| A way of 401 points | never slows for what it does not see yet; stops at its end |
 | Extremes and NaN in every number, then a good tick | finite and in range; the good tick is as if the bad one had not been. NaN in the chaser: brake, wheels straight. In a neighbour: left out. In the quarry: as unseen |
 | Twice, and from a serialised state halfway | same bits |
 | Allocations; a call with 8 neighbours and 32 points | 0; 1 µs, 3 hard |
@@ -1811,24 +1827,29 @@ A miss is reported with its number, never loosened. A bound that proves impossib
 
 **Change.** `src/pursuit.rs` (new), `src/lib.rs`, `src/plugin.rs`, `tests/pursuit.rs` (new), rows in `tests/bench.rs` and `tests/wheels_alloc.rs`; the module spec's AI interface; `progress.md`.
 
-**Built.** As above. Every bound is met but the time of a call. Both numbers are for the brush and the Magic Formula where they differ.
+**Built.** As above. Every bound is met but the time of a call. Where the brush and the Magic Formula differ, the worse of the two is given.
 
 | What | Measured |
 |---|---|
-| Follow, caught up from 20 m/s; from rest | 5.7 s; 13.0 s. Four seconds later within 0.40 m, the slalom included |
-| At Reduced; on rolling ground | 5.4; 5.3 s, then within 0.4 m |
-| Hatchback, sports car, SUV: caught up; off four seconds later | 6.0, 2.9, 5.7 s; 0.83, 0.71, 1.06 m |
-| Truck; motorbike; bicycle | 10.9 s, 1.09 m; 11.1 s, 3.30 m; 17.2 s, 2.01 m |
+| Follow, caught up from 20 m/s; from rest | 5.7 s; 13.0 s, then within 2.9 m |
+| At Reduced; on rolling ground | 5.4; 5.3 s |
+| Hatchback, sports car, SUV; truck; motorbike; bicycle: caught up | 6.0, 2.9, 5.7; 10.9; 11.1; 17.2 s |
 | The quarry brakes with all it has: the nearest, from 0.6 of the top speed | car 4.95 (30 m/s), hatchback 5.06, sports car 4.73, SUV 3.70, truck 4.50, motorbike 1.56, bicycle 4.64 m |
-| Get ahead: 10 m wide; 4 m | in front after 4.7 s, 0.53 m clear, stays 9.0 m ahead; stays behind |
-| Bend of 15 m: round; one corner | 1.85 m from a wall, 9.8 m/s at least; 0.69 m, 4.8 m/s |
-| A quarry that passes the other way | on its course 2.7 s after, sideslip 17 degrees |
+| Steady hands, all examples and speeds | 0.001 a tick, 0.05 m off its line |
+| Get ahead: 10 m wide; 4 m | in front after 4.7 s, 1.07 m clear, stays 9.0 m ahead; stays behind |
+| Get ahead in bends (brush) | 162 of 180 in front at the end, 0.67 m clear at the nearest; past one that is driven 0.33 m |
+| Long and winding bends | 1.03 m from the edge at the nearest |
+| Bend of 15 m between walls: round; one corner | 2.45 m from a wall, 9.2 m/s at least; 0.96 m, 4.5 m/s |
+| A quarry that passes the other way | on its course 2.7 s after, sideslip 16 degrees |
 | It stands; it backs | the chaser stands at 4.21 to 4.43 m, and stays there |
-| Unseen for 1 s in a bend; for good | the gap is never 3 m off; stands 0.26 m off |
-| Nose against a wall; the motorbike | under way after 3.4 s; waits and says so |
-| Ice; dry to ice | sideslip 0.4 degrees, 14.8 m at the nearest |
-| A wreck in the way | 2.9 m clear of it |
-| A call with 8 neighbours and 32 points | **1.19 µs**, over the target of 1, under the 3 of the hard limit; 0 allocations. On a shared cloud machine |
+| Unseen for 1 s in a bend; for 2.8 s; for good | the gap is never 3 m off; 0.18 m off; stands 0.26 m off |
+| Nose against a wall; the motorbike | under way after 3.6 s; waits and says so |
+| Ice; dry to ice | sideslip 0.3 degrees, 14.8 m at the nearest |
+| The end of the way | 0.06 to 0.61 m before it |
+| Oncoming; three followers; a wreck | 0.58; 0.51; 0.59 m clear at the least |
+| A call with 8 neighbours and 32 points | **1.65 µs** to follow, **1.81** to get ahead: over the target of 1, under the 3 of the hard limit; 0 allocations. On a shared cloud machine |
+
+The first review found the driver unsound outside the cases first tested, and asked for ten fixes (`reviews/veh24-ruling.md`). Each part of the driver was then broken on purpose, 18 ways in all, and each of them fails a test.
 
 **Differences from the plan.**
 

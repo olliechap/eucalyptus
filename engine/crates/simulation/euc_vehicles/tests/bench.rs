@@ -180,7 +180,6 @@ fn bench_predict_path() {
     record("euc_vehicles::bench_capabilities", "µs", &samples);
 }
 
-/// The same with every wheel on a body that moves, against [`bench_car_level`].
 /// A call of a chaser's driver on a way of 32 points with 8 neighbours (VEH-24).
 #[test]
 #[ignore = "a benchmark"]
@@ -241,6 +240,7 @@ fn bench_pursue() {
     }
 }
 
+/// The same with every wheel on a body that moves, against [`bench_car_level`].
 #[test]
 #[ignore = "a benchmark"]
 fn bench_car_moving_ground() {

@@ -889,19 +889,19 @@
     "euc_vehicles::PursuitTuning": {
       "fields": [
         {
-          "doc": "From the chaser's nose to the quarry's tail when both stand.",
+          "doc": "From the chaser's nose to the quarry's tail when both stand. Nearer than half of it the driver brakes as for a hit, and half of it in front of the quarry he counts as past it.",
           "name": "gap_m",
           "type": "f32",
           "unit": "m"
         },
         {
-          "doc": "And so much more by their speed.",
+          "doc": "And so much more by their speed. It is also how long the driver takes to close what is left to that gap, 1 s at least. He counts on a quarry that brakes at 10 m/s² at most.",
           "name": "gap_s",
           "type": "f32",
           "unit": "s"
         },
         {
-          "doc": "To what it passes, on either side.",
+          "doc": "To what it passes, on either side, and to the edge of its way. Past a quarry up to two and a half times that, where there is room.",
           "name": "side_gap_m",
           "type": "f32",
           "unit": "m"
@@ -926,7 +926,7 @@
           "unit": "s"
         },
         {
-          "doc": "Slower than this for this long, with the throttle down, it is stuck.",
+          "doc": "Slower than this for this long, and no faster by the end of it, it is stuck, if the driver wants to go more than twice as fast.",
           "name": "stuck_mps",
           "type": "f32",
           "unit": "m/s"
