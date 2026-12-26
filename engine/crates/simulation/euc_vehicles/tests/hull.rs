@@ -286,6 +286,10 @@ fn a_boat_floats_at_its_waterline() {
                 boat.velocity().linear.length()
             );
             assert!(off.abs() < 0.005, "{name}");
+            if name == "speedboat" || name == "jet ski" {
+                let trim = boat.pitch();
+                assert!((0.0..3.0).contains(&trim), "{name} trims by {trim}");
+            }
             assert!(settled < if gravity > 5.0 { 10.0 } else { 20.0 }, "{name}");
             assert!(left < 2, "{name}");
         }
@@ -310,6 +314,8 @@ fn a_boat_rides_a_swell() {
 
 struct Sprint {
     top_mps: f32,
+    /// The hardest over half a second.
+    pull_mps2: f32,
     /// To the speed of the example's sprint.
     took: f32,
     draught: f32,
@@ -321,6 +327,7 @@ fn sprint(desc: &VehicleDesc, to_kmh: f32) -> (Boat, Sprint) {
     boat.run(VehicleInput::default(), 3.0);
     let rest = boat.telemetry().immersed;
     let (mut took, mut power_w) = (f32::INFINITY, 0.0f32);
+    let mut speeds = Vec::new();
     for tick in 0..1800 {
         boat.step(throttle(1.0, 0.0));
         let now = boat.telemetry();
@@ -328,8 +335,11 @@ fn sprint(desc: &VehicleDesc, to_kmh: f32) -> (Boat, Sprint) {
             took = tick as f32 * DT;
         }
         power_w = power_w.max(now.thrust_n * now.speed_mps);
+        speeds.push(now.speed_mps);
     }
+    let pulls = speeds.windows(31).map(|w| (w[30] - w[0]) / (30.0 * DT));
     let sprint = Sprint {
+        pull_mps2: pulls.fold(0.0, f32::max),
         top_mps: boat.telemetry().speed_mps,
         took,
         draught: boat.telemetry().immersed / rest,
@@ -389,6 +399,18 @@ fn the_example_hulls_meet_their_targets() {
         let says = capabilities(&boat.model, &DamageEffects::default(), 1.0);
         println!("{says:?}");
         assert!((says.max_speed_mps / run.top_mps - 1.0).abs() < 0.1);
+        let off = says.max_accel_mps2 / run.pull_mps2 - 1.0;
+        println!(
+            "pulls {:.2} m/s2, off by {:.1} %",
+            run.pull_mps2,
+            100.0 * off
+        );
+        if example.desc.name == "example_boat" {
+            // An open miss (VEH-13): it says more than the boat does.
+            assert!((off - 0.29).abs() < 0.02, "{off}");
+        } else {
+            assert!(off.abs() < 0.1, "{off}");
+        }
     }
 }
 

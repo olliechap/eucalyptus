@@ -292,9 +292,15 @@ fn every_example_answers_with_numbers() {
         println!("{name}: {says:?}");
         if model.desc().class == VehicleClass::Boat {
             // Water has no grip to turn or brake on, so a boat's rudder and its astern are not here.
-            // `hull.rs` drives each to its top speed.
-            assert!((14.0..27.0).contains(&says.max_speed_mps), "{says:?}");
-            assert!((2.0..8.0).contains(&says.max_accel_mps2), "{says:?}");
+            // `hull.rs` drives each.
+            let (speed, accel) = match name {
+                "boat" => (14.0..18.0, 2.0..5.0),
+                "speedboat" => (23.0..27.0, 4.0..5.0),
+                "jet_ski" => (23.5..28.0, 6.0..8.0),
+                _ => panic!("{name} has no range"),
+            };
+            assert!(speed.contains(&says.max_speed_mps), "{says:?}");
+            assert!(accel.contains(&says.max_accel_mps2), "{says:?}");
             assert_eq!((says.max_lateral_g, says.min_turn_radius_m), (0.0, None));
         } else {
             assert!(

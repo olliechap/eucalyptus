@@ -450,6 +450,15 @@ fn it_brakes_in_a_turn() {
     println!("on the road it slides {worst:.1} degrees at most");
 }
 
+/// Whether it goes on for over half a second past 45 degrees of lean or of slide.
+fn is_held_up(ride: &Ride) -> bool {
+    let past = |now: &Now| now.slide.abs() > 45.0 || now.lean.abs() > 45.0;
+    ride.log.iter().position(past).is_some_and(|tick| {
+        let by = (tick + 30).min(ride.log.len() - 1);
+        !ride.log[by].fallen
+    })
+}
+
 /// It may fall there, but it is not held up while it slides sideways.
 #[test]
 fn it_brakes_in_a_turn_on_ice() {
@@ -462,11 +471,7 @@ fn it_brakes_in_a_turn_on_ice() {
         Ground::Ice,
         |ride, what| {
             fell += usize::from(ride.has_fallen());
-            let past = |now: &Now| now.slide.abs() > 45.0 || now.lean.abs() > 45.0;
-            if let Some(tick) = ride.log.iter().position(past) {
-                let by = (tick + 30).min(ride.log.len() - 1);
-                assert!(ride.log[by].fallen, "{what}: held up from tick {tick}");
-            }
+            assert!(!is_held_up(ride), "{what}");
         },
     );
     println!("{fell} of 36 fell");
@@ -524,7 +529,32 @@ fn a_client_does_not_decide_a_hit() {
     assert!(hit && ride.ejected.is_empty());
 }
 
-/// Up a kerb, along a table and down its edge, at half and at full steer.
+/// Up a kerb, along a table and down its edge.
+fn over_a_kerb(mut ride: Ride, height: f32, speed: f32, steer: f32) -> Ride {
+    ride.steer(steer, 60);
+    // Across its way, half a second on.
+    let (at, goes) = (ride.drive.chassis().position.0, ride.drive.chassis().linear);
+    let middle = Vec3::new(at.x as f32 + 0.5 * goes.x, 0.0, at.z as f32 + 0.5 * goes.z);
+    let half = Vec3::new(3.0, height, 3.0);
+    ride.drive.block(middle, half);
+    ride.log.clear();
+    ride.steer(steer, 180);
+    let rose = most(&ride.log, |n| n.height_m) - ride.log[0].height_m;
+    let end = &ride.log[150..];
+    println!(
+        "{height} m at {speed} m/s, steer {steer}: at most {:.1} degrees, slides {:.1}; then \
+         {:.1}, {:.1}; rose {rose:.3} m, fell {}",
+        most(&ride.log, |n| n.lean),
+        most(&ride.log, |n| n.slide),
+        most(end, |n| n.lean),
+        most(end, |n| n.slide),
+        ride.has_fallen()
+    );
+    assert!(rose > 0.02);
+    ride
+}
+
+/// At half and at full steer.
 #[test]
 fn it_leans_over_kerbs_and_drops() {
     for (height, speed, steer) in [
@@ -533,27 +563,10 @@ fn it_leans_over_kerbs_and_drops() {
         (0.1, 12.0, 0.5),
         (0.1, 20.0, 0.5),
     ] {
-        let mut ride = Ride::new(Ground::Slabs, Fidelity::Full, speed);
-        ride.steer(steer, 60);
-        // Across its way, half a second on.
-        let (at, goes) = (ride.drive.chassis().position.0, ride.drive.chassis().linear);
-        let middle = Vec3::new(at.x as f32 + 0.5 * goes.x, 0.0, at.z as f32 + 0.5 * goes.z);
-        let half = Vec3::new(3.0, height, 3.0);
-        ride.drive.block(middle, half);
-        ride.log.clear();
-        ride.steer(steer, 180);
-        let rose = most(&ride.log, |n| n.height_m) - ride.log[0].height_m;
-        let end = &ride.log[150..];
-        println!(
-            "{height} m at {speed} m/s, steer {steer}: at most {:.1} degrees, slides {:.1}; then \
-             {:.1}, {:.1}; rose {rose:.3} m",
-            most(&ride.log, |n| n.lean),
-            most(&ride.log, |n| n.slide),
-            most(end, |n| n.lean),
-            most(end, |n| n.slide)
-        );
-        assert!(!ride.has_fallen() && rose > 0.02);
-        assert!(most(end, |n| n.slide) < 10.0);
+        let ride = Ride::new(Ground::Slabs, Fidelity::Full, speed);
+        let ride = over_a_kerb(ride, height, speed, steer);
+        assert!(!ride.has_fallen());
+        assert!(most(&ride.log[150..], |n| n.slide) < 10.0);
     }
 }
 
@@ -609,7 +622,11 @@ fn with_parts() -> VehicleDesc {
 /// Nobody holds one that is left moving: it rolls on, falls over and throws nobody off.
 #[test]
 fn one_that_is_left_moving_falls_over() {
-    let mut ride = Ride::new(Ground::Slabs, Fidelity::Full, 10.0);
+    falls_when_left(&examples::motorbike().unwrap(), 10.0);
+}
+
+fn falls_when_left(desc: &VehicleDesc, speed: f32) {
+    let mut ride = Ride::on(desc, Ground::Slabs, Fidelity::Full, speed);
     ride.hold = None;
     let left = VehicleInput {
         assists_override: Some(AssistMask {
@@ -885,19 +902,158 @@ fn a_bicycle_takes_a_kick() {
 }
 
 /// Down a hill it goes faster than the legs take it, and full brakes over bumps leave little on the
-/// rear wheel.
+/// rear wheel. It must not fall; the lean's bound was set after it was measured, as a guard.
 #[test]
 fn a_bicycle_brakes_from_a_descent() {
     for tyres in TyreModelKind::ALL {
-        for speed in [13.0, 15.0, 17.0, 20.0] {
-            let mut ride = Ride::with(&bicycle(), tyres, Ground::Rolling, Fidelity::Full, speed);
-            ride.hold = None;
-            for _ in 0..240 {
-                ride.step(input(0.0, 1.0));
+        for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+            for speed in [13.0, 15.0, 17.0, 20.0] {
+                for back in [0.0, 1.5, 3.0, 5.0] {
+                    let mut drive = Drive::new(&bicycle(), Ground::Rolling, speed);
+                    drive.tyres(tyres);
+                    drive.start_back(back);
+                    let mut ride = Ride::from(drive, fidelity, speed);
+                    ride.hold = None;
+                    ride.go(input(0.0, 1.0), 240);
+                    let deepest = most(&ride.log, |n| n.lean);
+                    println!(
+                        "{tyres:?} {fidelity:?}: braked from {speed} m/s, {back} m back: leans \
+                         {deepest:.1} degrees at most"
+                    );
+                    assert!(!ride.has_fallen() && deepest < 10.0);
+                }
             }
-            let deepest = most(&ride.log, |n| n.lean);
-            println!("{tyres:?}: braked from {speed} m/s: leans {deepest:.1} degrees at most");
-            assert!(!ride.has_fallen() && deepest < 10.0);
         }
     }
+}
+
+/// At every speed, not only where it was tuned: the handlebars do not jump, and it holds its turn.
+#[test]
+fn a_bicycle_is_steady_at_every_speed() {
+    let (mut hardest, mut least) = (0.0f32, f32::INFINITY);
+    for tyres in TyreModelKind::ALL {
+        for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+            for quarter in 16..=44 {
+                let speed = quarter as f32 * 0.25;
+                let mut drive = Drive::new(&bicycle(), Ground::Slabs, speed);
+                drive.tyres(tyres);
+                drive.start_back(100.0);
+                let mut ride = Ride::from(drive, fidelity, speed);
+                for steer in [1.0, -1.0] {
+                    ride.log.clear();
+                    ride.steer(steer, 120);
+                    let settled = &ride.log[SETTLED..];
+                    let jumps = settled.windows(2).map(|w| (w[1].steer - w[0].steer).abs());
+                    let jump = jumps.fold(0.0, f32::max);
+                    let across = settled.iter().map(|n| n.yaw_rad_s.abs() * n.speed / G);
+                    let across = across.fold(f32::INFINITY, f32::min);
+                    let what = format!("{tyres:?} {fidelity:?} {speed} m/s, steer {steer}");
+                    let off = |n: &Now| (n.lean - steer * aim(&bicycle(), n.speed)).abs();
+                    let off = settled.iter().map(off).fold(0.0, f32::max);
+                    assert!(!ride.has_fallen() && off < 3.0, "{what}: {off}");
+                    assert!(jump < 2.0, "{what}: the handlebars jump {jump} degrees");
+                    hardest = hardest.max(jump);
+                    if speed >= 8.0 {
+                        assert!(across >= 0.45, "{what}: {across} g");
+                        least = least.min(across);
+                    }
+                }
+            }
+        }
+    }
+    println!("the handlebars move {hardest:.2} degrees a tick at most; {least:.3} g at least");
+}
+
+// VEH-10's other rows.
+
+#[test]
+fn a_bicycle_turns_and_flips_off_the_road() {
+    for tyres in TyreModelKind::ALL {
+        for ground in [Ground::Rolling, Ground::Terrain] {
+            for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+                for speed in BICYCLE_SPEEDS {
+                    turn_and_flip(&bicycle(), tyres, ground, fidelity, speed);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bicycle_brakes_in_a_turn_on_ice() {
+    for tyres in TyreModelKind::ALL {
+        let (mut fell, mut held) = (0, 0);
+        braked_turns(
+            &bicycle(),
+            tyres,
+            &BICYCLE_SPEEDS,
+            Ground::Ice,
+            |ride, what| {
+                fell += usize::from(ride.has_fallen());
+                if is_held_up(ride) {
+                    println!("{tyres:?}: held up at {what}");
+                    held += 1;
+                }
+            },
+        );
+        println!("{tyres:?}: {fell} of 36 fell, {held} held up");
+        assert_eq!(held, 0);
+    }
+}
+
+#[test]
+fn a_bicycle_leans_over_kerbs_and_drops() {
+    let mut fell = Vec::new();
+    for tyres in TyreModelKind::ALL {
+        for (height, speed, steer) in [
+            (0.05, 6.0, 0.5),
+            (0.05, 11.0, 1.0),
+            (0.1, 6.0, 0.5),
+            (0.1, 11.0, 0.5),
+        ] {
+            let ride = Ride::with(&bicycle(), tyres, Ground::Slabs, Fidelity::Full, speed);
+            let ride = over_a_kerb(ride, height, speed, steer);
+            if ride.has_fallen() || most(&ride.log[150..], |n| n.slide) >= 10.0 {
+                fell.push((tyres, height, speed, steer));
+            }
+        }
+    }
+    assert!(fell.is_empty(), "{fell:?}");
+}
+
+#[test]
+fn a_bicycle_jumps() {
+    for tyres in TyreModelKind::ALL {
+        for steer in [0.0, 0.1] {
+            let mut ride = Ride::with(&bicycle(), tyres, Ground::Slabs, Fidelity::Full, 11.0);
+            ride.steer(steer, 60);
+            ride.drive.lift(1.0);
+            ride.log.clear();
+            ride.steer(steer, 180);
+            let flew = ride.unloaded_s(0).min(ride.unloaded_s(1));
+            let deepest = most(&ride.log, |n| n.lean);
+            println!("{tyres:?}, steer {steer}: flew {flew:.2} s, at most {deepest:.1} degrees");
+            assert!(flew > 0.3 && !ride.has_fallen());
+            assert!(most(&ride.log[150..], |n| n.slide) < 5.0);
+        }
+    }
+}
+
+#[test]
+fn a_wall_throws_a_cyclist_off() {
+    for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+        let mut ride = Ride::on(&bicycle(), Ground::Slabs, fidelity, 11.0);
+        let ahead = ride.drive.chassis().position.0.z as f32 - 10.0;
+        let half = Vec3::new(5.0, 2.0, 1.0);
+        ride.drive.block(Vec3::new(0.0, 2.0, ahead), half);
+        ride.steer(0.0, 300);
+        println!("{fidelity:?}: {:?}", ride.ejected);
+        assert_eq!(ride.ejected.len(), 1);
+        assert!((ride.ejected[0].z + 11.0).abs() < 1.0);
+    }
+}
+
+#[test]
+fn a_bicycle_left_moving_falls_over() {
+    falls_when_left(&bicycle(), 8.0);
 }

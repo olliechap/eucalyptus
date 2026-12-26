@@ -1869,7 +1869,7 @@ tree with cargo-deny and cargo-vet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-25 | review |
+| P5 | M | VEH-25 | done |
 
 **Goal.** VEH-25's, for three that are not on four wheels. Its plan is ruled with it.
 
@@ -1904,35 +1904,60 @@ its mass has the rider in it, that the rpm is the cadence and that some 550 W is
 
 **Built.** As above; no field was missing and no engine code changed but the list of examples. The bicycle is ridden on both tyre models.
 
-| | Target or bound | Brush / Magic Formula, or the two sides |
+| | Target or bound | Brush / Magic Formula, or both sides |
 |---|---|---|
-| Bicycle: 0 to 30 km/h; top speed | 8 s; 42 km/h | 8.18 / 8.17 s; 42.0 / 42.0 km/h |
-| Bicycle: 30 to 0 km/h | 7.5 m; 0.3 s | 7.77 / 7.76 m; no wheel leaves the ground |
-| Bicycle: flips, worst of four speeds, Full and Reduced | 3 degrees; 0.45 g | 2.3 / 2.6 degrees; 0.532 / 0.512 g |
-| Bicycle: circle at a crawl | 3 m | 2.31 m |
-| Bicycle: braked turns, sideslip | 20 degrees | 14.5 / 18.3 degrees; none of 36 falls |
-| Bicycle: stands; kicks | 1 degree, 1 cm; no fall | 0.2 degrees, 1.3 mm; leans 8.8 degrees at most, nobody thrown |
+| Bicycle: 0 to 30 km/h; top speed | 8 s; 42 km/h | 8.20 / 8.20 s; 42.0 / 42.0 km/h |
+| Bicycle: 30 to 0 km/h | 7.5 m; 0.3 s | 7.69 / 7.68 m; no wheel leaves the ground |
+| Bicycle: full steer and flips at 29 speeds from 4 to 11 m/s, Full and Reduced | 3 degrees; 0.45 g from 8 m/s; no fall | within 3 degrees; 0.542 g at least |
+| The same: the handlebars in a tick, once settled | 2 degrees | 0.32 degrees |
+| Bicycle: circle at a crawl | 3 m | 2.33 m |
+| Bicycle: braked turns, sideslip | 20 degrees | 11.9 / 12.8 degrees; none of 36 falls |
+| Bicycle: stands for 60 s on 10 degrees | 1 degree, 1 cm | 0.2 degrees, 1.9 mm |
+| Bicycle: kicks | no fall | leans 7.1 / 7.7 degrees at most, nobody thrown |
+| Bicycle, VEH-10's rows: flips on rolling ground and terrain; a jump; a wall; left moving | as VEH-10's | hold |
+| The same: braked turns on ice | fallen within 0.5 s of 45 degrees | none of 36 falls or is held up |
+| The same: kerbs of 5 and 10 cm at 6 and 11 m/s | no fall | none; see below |
 | Speedboat: top speed; 0 to 60 km/h | 90 km/h; 6 s | 90.0 km/h; 5.93 s |
-| Speedboat: half round; heel | 9 s; 25 degrees | 9.10 s to either side; 2.2 degrees |
-| Jet ski: top speed; 0 to 50 km/h | 95 km/h; 3.0 s | 95.7 km/h; 3.02 s |
-| Jet ski: half round; heel | 5 s; 25 degrees | 5.03 s to either side; 4.3 degrees |
+| Speedboat: half round; heel | 9 s; 25 degrees | 9.10 s; 2.2 degrees |
+| Jet ski: top speed; 0 to 50 km/h | 95 km/h; 3.0 s | 95.9 km/h; 2.97 s |
+| Jet ski: half round; heel | 5 s; 25 degrees | 4.95 s; 6.8 degrees |
 | Jet ski: coasting at full rudder, 5 s | 15 degrees | 0.0 degrees |
-| Wind sea, most heel: speedboat; jet ski | least cosine 0.5 | 15 degrees; 13 degrees, cosine 0.97 |
-| `max_speed_mps` against the drive: bicycle; speedboat; jet ski | 10 % | 1.6 %; -3.6 %; -7.5 % |
-| Path over 2 s, worst: bicycle on five grounds; speedboat and jet ski on a swell | 1 m | 0.81 m, swerving over strips of ice; under 1 mm and 2 mm |
-| From the net state after 1 s: bicycle; speedboat; jet ski | 5 cm | 13 mm; 7 mm; 4 mm |
-| Full step; Reduced, µs, on a shared cloud machine | reported | bicycle 5.0; 2.2. Speedboat 2.4, jet ski 2.3 with the water |
+| Trim at rest: speedboat; jet ski | 0 to 3 degrees nose up | 0.6; 0.3 degrees |
+| Wind sea, most heel: speedboat; jet ski | least cosine 0.5 | 15; 29 degrees, cosine 0.87 |
+| `max_speed_mps` against the drive: bicycle; speedboat; jet ski | 10 % | 1.6 %; -3.6 %; -6.9 % |
+| `max_accel_mps2`, the same | 10 % | 5.7 %; 9.5 %; 9.6 % |
+| Path over 2 s, worst: bicycle; speedboat and jet ski on a swell | 1 m | 0.33 m; 1 mm |
+| From the net state after 1 s: bicycle; speedboat; jet ski | 5 cm | 6 mm; 7 mm; 5 mm |
+| Full step; Reduced, µs, on a shared cloud machine | reported | bicycle 6.0; 2.3. Speedboat 2.4, jet ski 2.3 with the water |
 
-The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met; nothing misses.
+The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met.
+
+**How near the edge the bicycle is.** Each of 17 of its numbers was changed by 5 % either way, and every bicycle test run: 25 of the 34 changes pass all of them. No change
+misses a target. Those that fail:
+
+- The kerb of 5 cm at 11 m/s and full steer, a bump at the most that the ground holds: `pace_rad_s`, `turn_share` and `peak_mu` either way, and less `follow`. Expect a fall there from a game that tunes it.
+- `pace_rad_s` 5 % lower: the handlebars or the turn at some speed.
+- `slow_mps` 5 % higher: one braked turn on ice slides past 45 degrees below that speed, where the slide does not fell it.
+- `keep_rear` 5 % lower: braking from 20 m/s on rolling ground leans it over 10 degrees or fells it.
+
+**Open miss, the bicycle parked on 20 degrees.** It creeps 19 mm in a minute and leans by 0.8 degrees; the motorbike's bound there is 1 cm (VEH-10), and the bicycle's own row
+asks for 10 degrees, where it holds. Its brakes hold: the rider's balancing moves it. In 20 pairs of `couple_share` and `spring_n_per_m` none held it there and kept the other rows.
+
+**Open miss, the example boat's (VEH-13).** `capabilities` says it pulls 3.89 m/s², and it does 3.00, for the drag of its hull grows as it starts. Found here, pinned in `tests/hull.rs`.
 
 **Found on the way.**
 
-- **A descent.** With 0.22 of its weight kept on the rear wheel (`keep_rear`), the bicycle met every row above and fell under full brakes from 17 m/s on rolling
-  ground, faster than its legs take it and not in any row. It keeps 0.32 now, and stops in 7.8 m and not in 7.5. `a_bicycle_brakes_from_a_descent` brakes from 13 to 20 m/s:
-  it leans 4.5 / 7.6 degrees at most.
-- **A steep park.** Its brakes hold it on 20 degrees by the rear one: 25 N m there let it creep 0.9 m in a minute, 33 let it creep 1 mm.
-- **The hulls' height** differs between Reduced and Full by up to 9 cm for the jet ski, for it trims once it has speed. No tick has a jump over 2 cm.
+- **Handlebars that jumped.** The first tuning met every row at the four speeds of the plan, and at Reduced on the Magic Formula its handlebars jumped by up to 23 degrees a tick
+  at nearly every speed between them. The review found it. The tyres are the same front and rear now, and `a_bicycle_is_steady_at_every_speed` rides all 29 speeds.
+- **A descent.** With 0.22 of its weight kept on the rear wheel (`keep_rear`), the bicycle met the rows of the plan and fell under full brakes from 17 m/s on rolling
+  ground, faster than its legs take it. It keeps 0.3 now. `a_bicycle_brakes_from_a_descent` brakes from 13 to 20 m/s from four places, at Full and Reduced: it leans 3.2 degrees at most.
+- **A steep park.** What stops it sliding down 20 degrees is the rear brake: 25 N m there let it creep 0.9 m in a minute with its state rounded on every tick, 33 let it creep 5 mm.
+- **The jet ski's nose.** It floated 2.5 degrees nose down, its mass ahead of its buoyancy. More of its volume is in the bow now, and its heave drag is lower, so what
+  `capabilities` says stays within 10 % of what it does.
 - **Path prediction** is checked for the bicycle at 6 and 11 m/s, not at the 20 and 35 m/s of the others, which it cannot reach.
+
+**Done** by delegated review (Decision Maker, 2026-12-26, `reviews/veh25-ruling.md`), its six fixes in, on condition that `xtask ci --affected --test-jobs 4` passes on the
+merged tree with cargo-deny and cargo-vet.
 
 **Not checked.** Nobody has driven them. The step costs are one run on a shared machine.
 

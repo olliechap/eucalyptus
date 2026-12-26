@@ -69,3 +69,34 @@ cart's traces are the same to the byte.
 - **Net state.** Right, and no larger. Nothing else read `left` as never 0; rest, telemetry and gameplay's mirror read the unpacked state or the bytes whole.
 - **Descriptions.** Plausible and usable, but for fixes 1 and 5. The rear tyres are stiffer than the front beyond what a tyre gives, as the example car's are.
 - **Full step.** SUV 12.4 µs and truck 13.7, measured again: over the 10 µs target, under the 15 µs limit. Accepted, for VER-20.
+
+## Review of VEH-27, 2026-12-26
+
+Decision Maker (delegated), on `431612124`: **approved with required fixes; `done` without a second review once fixes 1 to 6 are in**, no bound is loosened, every suite
+passes, the specs and `progress.md` agree, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet. A new miss other than those named in
+fixes 3 and 4 comes back to the Decision Maker. The speedboat is accepted as it is.
+
+**What was wrong with the bicycle.** At Reduced on the Magic Formula its handlebars jumped up to 23 degrees from one tick to the next, at 28 of 29 speeds from 4 to 11 m/s. The
+0.512 g at 8 m/s was luck: of 81 speeds from 7 to 11 m/s, 61 held under 0.45 g. Its front tyre was 1.55 times as stiff as the same tyre at the rear.
+
+**Required.**
+
+1. Tune the bicycle again, with the same tyre front and rear. A set of numbers was given to start from.
+2. Test turns and flips from 4 to 11 m/s in steps of 0.25, both tyres, Full and Reduced: once settled the steering moves under 2 degrees a tick, and 0.45 g holds from 8 m/s.
+   Report changes of 5 % in the build spec.
+3. VEH-10's other rows for the bicycle: flips on rolling ground and terrain; braked turns on ice; kerbs while leaning; a jump; a wall; one left moving. Misses are reported.
+4. The jet ski floated 2.5 degrees nose down. Between level and 3 degrees nose up, with a test.
+5. `tests/capabilities.rs`: a range for each hull, the boat's as before. `max_accel_mps2` within 10 % for the two new hulls; the old boat's is an open miss.
+6. Correct "Built" after the tuning.
+
+**Ruled.**
+
+- **Path at 6 and 11 m/s**: accepted; it covers the bicycle's range.
+- **The circle begun at 0.4 of the grip**: accepted. It is where the search starts, not a bound.
+- **A hull's height after a change of fidelity, for the boat only**: accepted, as condition 14 says. The check of 2 cm a tick covers every hull.
+- **Descent, 10 degrees of lean**: accepted as a guard; its comment says that it was set after measuring. The bound is no fall, also at Reduced and from four starting places.
+
+**Not confirmed.** The full gate, the ignored path battery, and the feel: nobody has driven them.
+
+**Fixed, all six.** The implementer's report is VEH-27's "Built". The tuning began at the numbers given, with `ease_rear` 0.9 and `slow_mps` 2.45, which cured the one braked turn on ice
+that they missed. The jet ski was trimmed by its buoyancy, not by its centre of mass, so neither its top speed nor what is said of it misses.
