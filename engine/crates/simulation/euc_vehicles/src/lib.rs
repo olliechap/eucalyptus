@@ -34,6 +34,9 @@
 //! feels it ([`DamageEffects`]): an engine that pulls less, steering that pulls to one side, a tyre
 //! that bursts, a wheel that comes off.
 //!
+//! [`pursue`] is the driver of a vehicle that chases another: it gives the input that follows it or
+//! gets ahead of it, from what the caller says the driver knows.
+//!
 //! This is a shared crate: a dedicated server links it. It names no rendering, windowing or
 //! audio crate, and reads no wall clock.
 
@@ -67,6 +70,7 @@ mod net;
 mod path;
 mod planner;
 mod plugin;
+mod pursuit;
 mod repair;
 mod rest;
 mod ride;
@@ -112,6 +116,10 @@ pub use planner::{predict_path, predict_vehicle};
 pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
     SIMULATE, TELEMETRY,
+};
+pub use pursuit::{
+    box_slots, drive_towards, pursue, Body, BoxSlot, Chaser, Neighbour, Pursuit, PursuitGoal,
+    PursuitState, PursuitTuning, Quarry, WayPoint,
 };
 pub use repair::{repair_vehicle, stand_up_vehicle};
 pub use rest::velocity_on_waking;

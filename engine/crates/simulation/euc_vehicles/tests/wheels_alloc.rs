@@ -14,9 +14,11 @@ use euc_physics::{
     SimJobs, WorldTransform,
 };
 use euc_vehicles::{
-    examples, predict_path, push_vehicles, step_vehicle, AssistMask, ChassisKinematics,
-    DamageEffects, Fidelity, GearRequest, MovingGround, StepWater, SurfaceGripTable, TyreModelKind,
-    VehicleDesc, VehicleInput, VehicleModel, VehicleStepContext, Wheels,
+    capabilities, examples, predict_path, pursue, push_vehicles, step_vehicle, AssistMask, Body,
+    BoxSlot, Chaser, ChassisKinematics, DamageEffects, Fidelity, GearRequest, MovingGround,
+    Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, StepWater,
+    SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel, VehicleStepContext,
+    WayPoint, Wheels,
 };
 
 #[global_allocator]
@@ -38,6 +40,68 @@ fn main() {
     for desc in [examples::boat(), examples::speedboat(), examples::jet_ski()] {
         boat(desc.unwrap());
     }
+    chase(&car);
+}
+
+/// A chaser's driver, with a way of 32 points and 8 neighbours (VEH-24).
+fn chase(car: &VehicleDesc) {
+    let model = VehicleModel::new(car.clone()).unwrap();
+    let place = |x: f64, z: f64| WorldPos(DVec3::new(x, 0.6, z));
+    let body = |x: f64, z: f64| Body {
+        motion: ChassisKinematics {
+            position: place(x, z),
+            rotation: Quat::IDENTITY,
+            linear: Vec3::new(0.0, 0.0, -15.0),
+            angular: Vec3::ZERO,
+            body: None,
+        },
+        half_extents_m: car.chassis.half_extents_m,
+    };
+    let corridor: Vec<_> = (0..32)
+        .map(|k| WayPoint {
+            at: place(0.02 * f64::from(k * k), 10.0 - 5.0 * f64::from(k)),
+            half_width_m: 5.0,
+        })
+        .collect();
+    let neighbours: Vec<Neighbour> = (0..8)
+        .map(|k| body(2.0, -12.0 * f64::from(k)).into())
+        .collect();
+    let tuning = PursuitTuning::default();
+    let mut state = PursuitState::default();
+    let able = capabilities(&model, &DamageEffects::default(), 1.0);
+    let before = GLOBAL.report().allocations;
+    for tick in 0..200 {
+        let pursuit = Pursuit {
+            chaser: Chaser {
+                desc: car,
+                able,
+                motion: body(0.0, 0.0).motion,
+                gear: 2,
+                shifting: false,
+            },
+            quarry: Quarry {
+                body: body(1.0, -40.0),
+                seen_s_ago: tick as f32 * 0.02,
+            },
+            goal: [
+                PursuitGoal::Follow,
+                PursuitGoal::GetAhead,
+                PursuitGoal::Stop,
+                PursuitGoal::Box(BoxSlot::Left),
+            ][tick % 4],
+            corridor: &corridor,
+            neighbours: &neighbours,
+            tuning: &tuning,
+        };
+        let input = pursue(&pursuit, &mut state, 1.0 / 60.0);
+        assert!(input.throttle + input.brake <= 1.0);
+    }
+    let after = GLOBAL.report().allocations;
+    println!(
+        "wheels_alloc: {} allocations in 200 calls of pursue",
+        after - before
+    );
+    assert_eq!(after - before, 0);
 }
 
 /// An example hull (VEH-13, VEH-27) on waves.

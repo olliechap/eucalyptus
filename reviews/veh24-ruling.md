@@ -20,3 +20,56 @@ pure functions, no system, no new crate edge; behaviour has no vehicles edge and
 14. `done` by delegated review of each package, once each condition has its test, the specs and `progress.md` agree, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
 
 **Not checked.** The bounds of 10 are estimates. Those of 11 and 12 come from a crude driver, 8 seeds for Box, the brush alone with the assists off. The cost of a call, two-wheelers, trucks, ice, slopes and Reduced were not tried.
+
+# VEH-24 Code review
+
+Decision Maker (delegated), 2026-12-26, on `4e26f2bab`: **approved with fixes; not `done` until a second, short review of them.** The interface, the split, the crate boundary and the state stay as they are. The driver was not
+sound outside the tested cases.
+
+1. Two-wheelers weaved for ever (steer up to 0.74 a tick) and spoilt their braking by it.
+2. It ran up to 8.2 m off long bends: it could steer no tighter than the bend its speed was chosen for.
+3. Getting ahead in a left bend it drove into the quarry.
+4. Behind a crawling quarry, and in a start on ice, it took itself for stuck and backed out.
+5. It stopped up to 8.4 m past the end of its way.
+6. It hit oncoming traffic, and followers touched on a way. Several chasers told to get ahead at once may still touch: allowed until VEH-29, if the documentation says one at a time.
+7. Eight parts of the driver could be broken without a test failing. Each needs one that does.
+8. What `gap_s`, `gap_m` and the 10 m/s² also decide must be said on those fields.
+9. A comment in `tests/bench.rs` had moved to the wrong bench.
+10. "Every bound is met" was not true, and is corrected.
+
+**Accepted:** the time of a call as an open miss, no more work asked while it is under the hard limit of 3 µs; all five differences from the plan.
+**`done` when:** the fixes are in, each with a test that fails without it; the second review; `xtask ci --affected --test-jobs 4` on the merged tree with cargo-deny and cargo-vet.
+
+# VEH-24 Second code review
+
+Decision Maker (delegated), 2026-12-26, on `6ef9cd35d`: **the rewrite is approved as the base; not `done` until A to D are in, each with a test that fails without it.** No third full review if the bounds are met. A bound that proves
+impossible comes back.
+
+- **A.** It gets out from behind something that stands: from where Follow leaves it, on open ground and on a way 10 m wide, in front within 20 s and without a touch; from nearer, past it, or `is_stuck()` within `stuck_s` and a second.
+- **B.** Get ahead with oncoming traffic: 240 runs, no contact, at least 200 in front.
+- **C.** Following traffic that brakes: 126 runs, no contact.
+- **D.** At least 140 of the 180 passes in bends; a test of crossing traffic; a test for each part that could be broken unnoticed, or the part removed; the claim that each broken part fails a test corrected, with which they were; the cost
+  of `corridor` and `neighbours`, and that Follow begins behind, in the rustdoc; rows for A, B and C.
+
+**Accepted:** the time of a call as an open miss, under 3 µs in the bench. **Filed as VEH-30:** what the review found beyond these. Several chasers told to get ahead at once may touch until VEH-29.
+**`done` when:** A to D are in, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
+
+# VEH-29 Code review
+
+Decision Maker (delegated), 2026-12-26, on `d9ea09682`: **approved with fixes.** The interface, the split into `close_in.rs` and the way of boxing stay. No third review if the bounds are met.
+
+1. In bends the chasers left their way, in 10 of 54 boxes by up to 5.1 m, for they used all of the grip. On a way they keep `share_of_grip`. Bound: Stop 0 of 54 until the quarry stands; Box at most 3 of 54, none by over 1 m, 40 held.
+2. The places swapped sides when the quarry backed or went against the way.
+3. `is_stuck()`, the backing out and a push outlived what they were for.
+4. After a lost quarry the grip and the slant of a box stayed.
+5. `box_slots` cost 4.3 µs and no one had said so. Bound: 1.5 µs, with a row in the bench.
+6. Chasers hit each other on the way from behind, 15 of 99 touches at over 5 m/s, and no one had said so. A row, a floor and a line in the rustdoc.
+7. Five parts could be broken without a test failing: each gets one or goes.
+8. The rustdoc says what a game sees of the grip, the 3 m, one place each, the 2.5 s and the speed across.
+
+**Bounds replaced.** The closing speed in the box: the chaser's own part, against the quarry's course 0.6 s before, at most `most_ram_mps` plus 1 m/s, with the floor on the whole beside it. Stop at 25 m/s without assists: with hands
+of up to 0.08 of the lock, alone 0 of 20 and chased at least 16; the old row is reported.
+**Accepted:** leaning at once; all of the grip on open ground; the constants of `close_in.rs` as private, for they are technique and `most_ram_mps` is the behaviour number; 1.7 µs a call as an open miss under the hard 3; an equal car and
+three cars from behind, 25 m/s with the assists on and the truck, as reported. **To VEH-30:** those, chasers that meet, a quarry that turns round on a way.
+**Not checked:** ice, slopes and Reduced; trucks that box; a quarry seen late; real walls.
+**`done` when:** 1 to 8 are in with their tests, the specs and `progress.md` agree, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
