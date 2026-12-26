@@ -131,6 +131,16 @@ impl RegionGrid {
         let m = SEAM_MARGIN_M;
         p.0.x >= min.0.x - m && p.0.x < max.0.x + m && p.0.z >= min.0.z - m && p.0.z < max.0.z + m
     }
+
+    /// Whether these bounds reach the region's core widened by [`SEAM_MARGIN_M`] on x and z.
+    pub(crate) fn margin_touches(&self, r: RegionId, min: WorldPos, max: WorldPos) -> bool {
+        let (lo, hi) = self.bounds(r);
+        let m = SEAM_MARGIN_M;
+        max.0.x >= lo.0.x - m
+            && min.0.x < hi.0.x + m
+            && max.0.z >= lo.0.z - m
+            && min.0.z < hi.0.z + m
+    }
 }
 
 /// Engine-side handle slots: an index and a generation per entry, as the backend's arenas hand

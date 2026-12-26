@@ -10,14 +10,18 @@
 //!    core, is simulated in one region: the one that holds every member's centre, or else the
 //!    first whose core and margin fit them all of the region the member with the lowest handle
 //!    is in, that member's home and each other member's home ([`PhysicsWorld::settle_seams`]).
-//!    When none fits, the group is split. A kinematic body joins a group by a joint only, and a
+//!    When none fits, it is in the one that holds most of it now, or once that is a margin further
+//!    from holding it than the best of their homes, in that home (PHYS-53). Only a group that reaches further than a
+//!    region's frame does, about 7 km, is split at the edges. A kinematic body joins a group by a joint only, and a
 //!    static body never: it stays in its region whatever is joined to it.
 //! 2. **Transfers.** Members in another region move there with their colliders and joints
 //!    ([`PhysicsWorld::transfer`]). The pose is re-based once, through `f64`.
 //! 3. **Ghosts.** Each region that will step gets kinematic copies of its neighbours' dynamic
 //!    bodies near the edge, detected but never solved, solid copies of their kinematic bodies
 //!    wherever its own bodies can meet them, and solid copies of the loose static bodies that
-//!    reach into it, as a static batch already has, or that a joint in it holds on to.
+//!    reach into it, as a static batch already has, or that a joint in it holds on to. Where a
+//!    region's bodies are past its margin it has copies of the loose statics and batches there too
+//!    ([`Far`]).
 //!
 //! Because a pair is linked before the step in which its bodies can meet, both are in one region
 //! when they do; a contact is solved by exactly one region. After the step the regions' contact
@@ -171,10 +175,48 @@ pub(super) struct SeamState {
     pub(super) statics: BTreeSet<BodyHandle>,
     /// Regions made since the last step, which have no copies of static bodies yet.
     pub(super) made: BTreeSet<RegionId>,
+    /// Where each region's bodies are past its margin, if any are.
+    pub(super) far: BTreeMap<RegionId, Far>,
     pub(super) transfers: u64,
     pub(super) groups: u32,
     pub(super) splits: u32,
     pub(super) ghosts: u32,
+}
+
+/// The squares, [`FAR_CELL_M`] wide, that one region's dynamic bodies reach past its margin, each
+/// with the last tick one did. What is static there is copied into the region as well.
+#[derive(Clone, Default)]
+pub(super) struct Far(BTreeMap<(i32, i32), u64>);
+
+/// `p`'s x and z.
+fn flat(p: WorldPos) -> [f64; 2] {
+    [p.0.x, p.0.z]
+}
+
+const FAR_CELL_M: f64 = 64.0;
+
+/// The farthest on x and z that a group too large for the margin may reach from its region's
+/// origin. The rest of [`WorldPos::MAX_LOCAL_RANGE`] is for its height.
+const FAR_LIMIT_M: f64 = 3_500.0;
+
+impl Far {
+    /// The columns and rows between two points, each its x and z.
+    fn cells(min: [f64; 2], max: [f64; 2]) -> [std::ops::RangeInclusive<i32>; 2] {
+        let cell = |v: f64| (v / FAR_CELL_M).floor() as i32;
+        [0, 1].map(|k| cell(min[k])..=cell(max[k]))
+    }
+
+    pub(super) fn len(&self) -> u32 {
+        self.0.len() as u32
+    }
+
+    /// Whether these bounds touch any of it.
+    pub(super) fn touches(&self, min: WorldPos, max: WorldPos) -> bool {
+        let [x, z] = Self::cells(flat(min), flat(max));
+        self.0
+            .keys()
+            .any(|(cx, cz)| x.contains(cx) && z.contains(cz))
+    }
 }
 
 /// A moving body close enough to an edge to matter to another region.
@@ -202,6 +244,8 @@ struct Near {
 #[derive(Default)]
 pub(super) struct SeamScratch {
     near: Vec<Near>,
+    /// The squares under bodies that reach far into another region, sorted.
+    reached: Vec<(i32, i32)>,
     /// Every kinematic body, near an edge or not, for its copies.
     movers: Vec<Near>,
     /// How far each region's own dynamic bodies can reach past its core this tick, for the
@@ -235,6 +279,21 @@ struct WorldBox {
     lo: [f64; 3],
     hi: [f64; 3],
     layer: CollisionLayer,
+}
+
+/// Whether any of one body's boxes meets any of another's, on layers that collide or, for a
+/// subset step, on any.
+fn any_meet(
+    ours: &[WorldBox],
+    theirs: &[WorldBox],
+    matrix: &CollisionMatrix,
+    any_layer: bool,
+) -> bool {
+    let meets = |p: &WorldBox, q: &WorldBox| {
+        (0..3).all(|k| p.lo[k] <= q.hi[k] && q.lo[k] <= p.hi[k])
+            && (any_layer || matrix.collides(p.layer, q.layer))
+    };
+    ours.iter().any(|p| theirs.iter().any(|q| meets(p, q)))
 }
 
 /// A ghost to have in region `to`, and how its body moves.
@@ -638,38 +697,19 @@ impl Grid {
     }
 
     /// Brings one loose static body's copies in the other regions up to date: one in every
-    /// region whose core plus margin its bounds reach, or that has a joint to it. A joint held
+    /// region whose core plus margin its bounds reach, or whose bodies past that are near it, or
+    /// that has a joint to it. A joint held
     /// by a copy goes to the new one.
     fn sync_static(&mut self, body: BodyHandle, only: Option<RegionId>) {
         let route = self.maps.bodies.get(body.index(), body.generation());
-        let bounds = route.and_then(|r| {
-            let w = self.regions.get(&r.region)?;
-            let rb = w.state.bodies.get(raw_body(r.inner))?;
-            let mut out: Option<Aabb> = None;
-            for c in rb
-                .colliders()
-                .iter()
-                .filter_map(|c| w.state.colliders.get(*c))
-            {
-                let b = c.shape().compute_aabb(&w.parent_pose(c));
-                out = Some(out.map_or(b, |o| o.merged(&b)));
-            }
-            out.map(|b| (r.region, w.world_pos(b.mins), w.world_pos(b.maxs)))
-        });
+        let bounds = route.and_then(|r| Some((r.region, self.static_bounds(r)?)));
         let ids: Vec<RegionId> = match only {
             Some(id) => vec![id],
             None => self.regions.keys().copied().collect(),
         };
         for id in ids {
-            let reaches = bounds.is_some_and(|(home, min, max)| {
-                let (lo, hi) = self.grid.bounds(id);
-                let m = SEAM_MARGIN_M;
-                home != id
-                    && max.0.x >= lo.0.x - m
-                    && min.0.x < hi.0.x + m
-                    && max.0.z >= lo.0.z - m
-                    && min.0.z < hi.0.z + m
-            });
+            let reaches = bounds
+                .is_some_and(|(home, (min, max))| home != id && self.copies_static(id, min, max));
             let pinned = {
                 let joints = &self.maps.joints;
                 let mut of = joints.of_body(body);
@@ -731,10 +771,55 @@ impl Grid {
         }
     }
 
-    /// The moving bodies near an edge or outside their region's core, in handle order.
+    /// The moving bodies near an edge or outside their region's core, in handle order, and then
+    /// those further in that a dynamic body from outside their region can reach.
     fn find_near(&self, s: &mut SeamScratch, dt: f32, listed: Option<&[BodyHandle]>) {
         s.near.clear();
         s.movers.clear();
+        let gap = self.find_near_in(s, dt, listed, false);
+        let half = self.grid.size_m / 2.0;
+        // How far past its region's core a body reaches: not past the nearest of those left out, with small bodies
+        // that are no further out than an edge.
+        let past = |n: &Near| {
+            let from = self.regions[&n.route.region].desc.origin;
+            let [a, b] = [flat(n.at), flat(from)];
+            (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) + n.reach - half
+        };
+        s.reached.clear();
+        for n in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
+            if past(n) > gap {
+                s.reached.extend(self.squares(n));
+            }
+        }
+        if !s.reached.is_empty() {
+            s.reached.sort_unstable();
+            s.reached.dedup();
+            self.find_near_in(s, dt, listed, true);
+        }
+    }
+
+    /// The squares, [`FAR_CELL_M`] wide, that a body is over with the way ahead of it: no more of that than the margin,
+    /// however fast it goes, and none out of its region's frame.
+    fn squares(&self, n: &Near) -> impl Iterator<Item = (i32, i32)> + use<> {
+        let region = self.body_region(n.body).unwrap_or(n.route.region);
+        let (o, at) = (flat(self.grid.origin(region)), flat(n.at));
+        let reach = n.radius + f64::from(n.motion).min(SEAM_MARGIN_M);
+        let range = f64::from(WorldPos::MAX_LOCAL_RANGE);
+        let end = |by: f64| [0, 1].map(|k| (at[k] + by).clamp(o[k] - range, o[k] + range));
+        let [x, z] = Far::cells(end(-reach), end(reach));
+        x.flat_map(move |x| z.clone().map(move |z| (x, z)))
+    }
+
+    /// [`Grid::find_near`]'s bodies at an edge, or with `further` its others that are over the squares in `s.reached`.
+    /// Gives the least way from a dynamic body that it left out to the edge of its region.
+    fn find_near_in(
+        &self,
+        s: &mut SeamScratch,
+        dt: f32,
+        listed: Option<&[BodyHandle]>,
+        further: bool,
+    ) -> f64 {
+        let mut gap = f64::INFINITY;
         let half = self.grid.size_m / 2.0;
         for (id, w) in &self.regions {
             let gravity = w.desc.gravity.length();
@@ -760,10 +845,13 @@ impl Grid {
                 } + margin;
                 let kinematic = meta.kind == BodyKind::Kinematic;
                 // Far from every edge, whatever it does this tick.
-                if !kinematic
+                let inside = !kinematic
                     && over + radius.max(SEAM_MARGIN_M) < half
-                    && over + radius + f64::from(motion) < half
-                {
+                    && over + radius + f64::from(motion) < half;
+                if inside && !further {
+                    gap = gap.min(half - over - radius - f64::from(motion));
+                }
+                if inside != further {
                     continue;
                 }
                 let Some(body) = self.maps.handles.body(*id, *inner) else {
@@ -792,6 +880,13 @@ impl Grid {
                     active: w.is_active(*inner, meta.kind),
                     cell: (0, 0),
                 };
+                if further
+                    && !self
+                        .squares(&n)
+                        .any(|c| s.reached.binary_search(&c).is_ok())
+                {
+                    continue;
+                }
                 if kinematic {
                     s.movers.push(n);
                 }
@@ -800,6 +895,7 @@ impl Grid {
                 }
             }
         }
+        gap
     }
 
     /// `n`'s collider boxes over the coming tick, in world space: its solid colliders, or for a
@@ -840,8 +936,8 @@ impl Grid {
     /// ways round and sorted. A kinematic body links nothing by touch: its copies are solid.
     /// Two bodies each wholly inside its own region's core cannot, so one of each pair is a crosser.
     /// Two sleeping bodies are not linked: they were in one region when they last moved together, or
-    /// are apart. A pair left asleep across a cut is linked the tick after one of them is struck, so
-    /// that one may move for a tick into the other first (PHYS-53).
+    /// are apart. A group cut at its edges can leave a pair asleep in two regions, and so can a restore of one of the two alone. Such a pair is
+    /// linked the tick after one of them is struck by a third, or in the same tick when the caller wakes one.
     fn find_links(&self, s: &mut SeamScratch, matrix: &CollisionMatrix, subset: bool) {
         s.links.clear();
         s.crossers.clear();
@@ -891,11 +987,7 @@ impl Grid {
                         boxed = true;
                     }
                     self.boxes(b, subset, theirs);
-                    let meets = |p: &WorldBox, q: &WorldBox| {
-                        (0..3).all(|k| p.lo[k] <= q.hi[k] && q.lo[k] <= p.hi[k])
-                            && (subset || matrix.collides(p.layer, q.layer))
-                    };
-                    if ours.iter().any(|p| theirs.iter().any(|q| meets(p, q))) {
+                    if any_meet(ours, theirs, matrix, subset) {
                         s.links.push((a.body, b.body));
                         s.links.push((b.body, a.body));
                     }
@@ -903,6 +995,52 @@ impl Grid {
             }
         }
         s.links.sort_unstable();
+    }
+
+    /// Links each body about to leave a region with those there that it can meet in the coming tick and that do
+    /// not go where it goes, and says whether there were any. Two bodies of one region that are
+    /// not in contact yet are not linked by [`Grid::find_links`], since one step finds and
+    /// solves their contact, unless one of them leaves.
+    fn find_partings(&self, s: &mut SeamScratch, matrix: &CollisionMatrix, subset: bool) -> bool {
+        if s.moves.is_empty() {
+            return false;
+        }
+        let goes = |b: BodyHandle| {
+            let i = s.moves.binary_search_by_key(&b, |m| m.0).ok()?;
+            Some(s.moves[i].1)
+        };
+        let before = s.links.len();
+        let [ours, theirs] = &mut s.boxes;
+        for a in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
+            let Some(to) = goes(a.body) else {
+                continue;
+            };
+            self.boxes(a, subset, ours);
+            for dx in -1..=1 {
+                let (x, z) = (a.cell.0 + dx, a.cell.1);
+                let from = s.near.partition_point(|n| n.cell < (x, z - 1));
+                for b in s.near[from..].iter().take_while(|n| n.cell <= (x, z + 1)) {
+                    if a.route.region != b.route.region
+                        || b.kind != BodyKind::Dynamic
+                        || a.body == b.body
+                        || !(a.active || b.active)
+                        || a.at.distance(b.at) > a.reach + b.reach
+                        || goes(b.body) == Some(to)
+                    {
+                        continue;
+                    }
+                    self.boxes(b, subset, theirs);
+                    if any_meet(ours, theirs, matrix, subset) {
+                        s.links.push((a.body, b.body));
+                        s.links.push((b.body, a.body));
+                    }
+                }
+            }
+        }
+        // Linked bodies are in one group, which goes to one region, or is cut and then linked already.
+        s.links.sort_unstable();
+        s.links.dedup();
+        s.links.len() > before
     }
 
     fn member(&self, body: BodyHandle) -> Option<(Member, BodyRoute)> {
@@ -1094,7 +1232,7 @@ impl Grid {
                 }
                 last = Some(r);
             }
-            if let Some(owner) = owner {
+            if let Some(owner) = owner.or_else(|| self.stretched(group)) {
                 moves.extend(group.iter().map(|m| (m.body, owner)));
             } else {
                 split = self.split_group(group, moves);
@@ -1117,6 +1255,134 @@ impl Grid {
         if subset && (split || at > before) {
             forced.extend(group.iter().map(|m| m.body));
         }
+    }
+
+    /// The region for a group that no region's margin holds: the one with most of its bodies now, so
+    /// few move, unless a home of one of them would have it a margin less far out. `None` if it
+    /// reaches further than a region's frame does.
+    fn stretched(&self, group: &[Member]) -> Option<RegionId> {
+        let (mut lo, mut hi) = (flat(group[0].at), flat(group[0].at));
+        let mut count: BTreeMap<RegionId, usize> = BTreeMap::new();
+        let mut homes = BTreeSet::new();
+        for m in group {
+            for (k, v) in flat(m.at).into_iter().enumerate() {
+                (lo[k], hi[k]) = (lo[k].min(v), hi[k].max(v));
+            }
+            *count.entry(m.region).or_default() += 1;
+            homes.insert(m.home);
+        }
+        let out = |r: RegionId| {
+            let (min, max) = self.grid.bounds(r);
+            let (min, max) = (flat(min), flat(max));
+            let side = |k: usize| (min[k] - lo[k]).max(hi[k] - max[k]);
+            side(0).max(side(1))
+        };
+        // The first of equals, both times.
+        let most = count
+            .iter()
+            .rev()
+            .max_by_key(|(_, n)| **n)
+            .map(|(r, _)| *r)?;
+        let least = homes
+            .into_iter()
+            .min_by(|a, b| out(*a).total_cmp(&out(*b)))?;
+        let region = if out(most) <= out(least) + SEAM_MARGIN_M {
+            most
+        } else {
+            least
+        };
+        let o = flat(self.grid.origin(region));
+        let far = [0, 1].map(|k| (hi[k] - o[k]).max(o[k] - lo[k]));
+        (far[0] * far[0] + far[1] * far[1] <= FAR_LIMIT_M * FAR_LIMIT_M).then_some(region)
+    }
+
+    /// Notes where each region's dynamic bodies are past its margin, and brings its copies of
+    /// what is static there up to date where that changed. A square stays for `keep` ticks after
+    /// the last body has left it, so a restore finds the copies its contacts were with.
+    fn sync_far(&mut self, s: &SeamScratch, tick: u64, keep: u64) {
+        let mut changed: BTreeSet<RegionId> = BTreeSet::new();
+        for n in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
+            let Some(region) = self.body_region(n.body) else {
+                continue;
+            };
+            let reach = n.radius + f64::from(n.motion).min(SEAM_MARGIN_M);
+            if self.outside(region, n.at) + reach <= SEAM_MARGIN_M {
+                continue;
+            }
+            let squares = self.squares(n);
+            let far = self.seams.far.entry(region).or_default();
+            for cell in squares {
+                if far.0.insert(cell, tick).is_none() {
+                    changed.insert(region);
+                }
+            }
+        }
+        self.seams.far.retain(|region, far| {
+            let before = far.0.len();
+            far.0.retain(|_, last| last.saturating_add(keep) >= tick);
+            if far.0.len() != before {
+                changed.insert(*region);
+            }
+            !far.0.is_empty()
+        });
+        for region in changed {
+            self.sync_far_statics(region);
+        }
+    }
+
+    /// Copies into `region` what is static under its far bodies, and drops what no longer is.
+    fn sync_far_statics(&mut self, region: RegionId) {
+        let Some(world) = self.regions.get(&region) else {
+            return;
+        };
+        let ghosts = &world.state.seam.ghosts;
+        let mut stale: Vec<BodyHandle> = Vec::new();
+        for (id, w) in self.regions.iter().filter(|(id, _)| **id != region) {
+            let of = &w.state.body_meta;
+            for (inner, _) in of.iter().filter(|(_, m)| m.kind == BodyKind::Static) {
+                let Some(body) = self.maps.handles.body(*id, *inner) else {
+                    continue;
+                };
+                let route = BodyRoute {
+                    region: *id,
+                    inner: *inner,
+                };
+                let wanted = self
+                    .static_bounds(route)
+                    .is_some_and(|(min, max)| self.copies_static(region, min, max));
+                // A copy that a joint holds stays, and `sync_static` knows it.
+                if wanted != ghosts.contains_key(&body) {
+                    stale.push(body);
+                }
+            }
+        }
+        for body in stale {
+            self.sync_static(body, Some(region));
+        }
+        self.sync_far_batches(region);
+    }
+
+    /// A static body's bounds in the world; `None` without colliders.
+    fn static_bounds(&self, r: BodyRoute) -> Option<(WorldPos, WorldPos)> {
+        let w = self.regions.get(&r.region)?;
+        let rb = w.state.bodies.get(raw_body(r.inner))?;
+        let mut out: Option<Aabb> = None;
+        for c in rb
+            .colliders()
+            .iter()
+            .filter_map(|c| w.state.colliders.get(*c))
+        {
+            let b = c.shape().compute_aabb(&w.parent_pose(c));
+            out = Some(out.map_or(b, |o| o.merged(&b)));
+        }
+        out.map(|b| (w.world_pos(b.mins), w.world_pos(b.maxs)))
+    }
+
+    /// Whether region `id` has a copy of a static of another region with these bounds: one in
+    /// its core and margin, or where its bodies are past that.
+    fn copies_static(&self, id: RegionId, min: WorldPos, max: WorldPos) -> bool {
+        self.grid.margin_touches(id, min, max)
+            || self.seams.far.get(&id).is_some_and(|f| f.touches(min, max))
     }
 
     /// Cuts a group too large for one region at the edges: each body goes to the region holding
@@ -1790,14 +2056,20 @@ impl PhysicsWorld {
     /// documentation's three parts). `listed` for a subset step.
     pub(super) fn settle_seams(&mut self, dt: f32, listed: Option<&[BodyHandle]>) {
         let matrix = self.desc.matrix.clone();
+        let (tick, keep) = (self.state.tick, u64::from(self.desc.rewind_ticks).max(60));
         let g = self.grid.as_deref_mut().expect("grid world");
         let mut s = std::mem::take(&mut g.scratch);
         g.find_near(&mut s, dt, listed);
         g.find_links(&mut s, &matrix, listed.is_some());
         g.find_moves(&mut s, &matrix, listed.is_some());
+        // Every round adds a link, and there are only so many pairs.
+        while g.find_partings(&mut s, &matrix, listed.is_some()) {
+            g.find_moves(&mut s, &matrix, listed.is_some());
+        }
         self.transfer(&s.moves);
         let g = self.grid.as_deref_mut().expect("grid world");
         g.sync_statics();
+        g.sync_far(&s, tick, keep);
         for w in g.regions.values_mut() {
             w.subset.here.clear();
             w.subset.forced.clear();
@@ -1853,6 +2125,7 @@ impl PhysicsWorld {
             .map(|(id, _)| *id)
             .collect();
         for id in empty {
+            g.seams.far.remove(&id);
             if let Some(mut w) = g.regions.remove(&id) {
                 self.geometry_changes.append(&mut w.geometry_changes);
                 // A dropped region's buffer stays for its window: its past bodies and removed

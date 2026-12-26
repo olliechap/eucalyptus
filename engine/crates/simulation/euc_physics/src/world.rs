@@ -362,16 +362,20 @@ pub struct PhysicsStats {
     pub regions: u32,
     /// Regions the last step stepped (PHYS-06a).
     pub regions_active: u32,
-    /// Bodies outside their region's core and seam margin: only bodies held together by joints
-    /// that reach further than the margin (PHYS-06e), or a body teleported since the last step.
+    /// Bodies outside their region's core and seam margin: of a group that no region's margin
+    /// holds (PHYS-53), or teleported since the last step.
     pub beyond_margin: u32,
+    /// Squares of 64 m past their region's margin that such bodies are over, or were in the last
+    /// second or the rewind window: the region has copies of what is static there (PHYS-53).
+    pub far_squares: u32,
     /// Bodies moved to another region at the start of a step since the world was made
     /// (PHYS-06e); 0 for a world without a grid, as are the three counts below.
     pub transfers: u64,
     /// Groups in the last step whose bodies touch or are joined and sit across a region edge,
     /// each simulated in one region.
     pub seam_groups: u32,
-    /// Of those, the groups too large for one region's margin, cut at the edge for the step.
+    /// Of those, the groups that reach further than a region's frame does, about 7 km, cut at the
+    /// edge for the step.
     pub split_groups: u32,
     /// Kinematic copies of a neighbour's bodies in the regions the last step stepped.
     pub ghosts: u32,

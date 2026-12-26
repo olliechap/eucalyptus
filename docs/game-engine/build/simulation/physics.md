@@ -2101,7 +2101,7 @@ tree and kept in handle order, contacts from the kernel, each lost point's impul
 whole island at a time with the time and speeds the backend has. Events, impacts, full snapshots (bit for bit), sensors,
 held and kinematic bodies, wakes, regions and seam groups as now. PHYS-57's rule stays: a gap is measured to an endless plane, and only that rule knows where the shape ends. A `Ccd::Swept` body
 is stepped as the others until PHYS-11, with the contacts found ahead of it and no sweep. A world
-with joints is refused until PHYS-10c. Its islands leave room for one to be solved across two regions (PHYS-53).
+with joints is refused until PHYS-10c.
 From PHYS-10a's review (`reviews/phys10a-ruling.md`, "For PHYS-10b"): impulses, `drag` and `twist` scaled when a substep's length
 changes; six substeps at 60 Hz and three at 128 in this step, with `physics.substeps` the backend's until PHYS-11; velocity
 along a locked axis set to 0; `Point::round` filled in from the shapes, as the tests' `Form::round` does; explicit masses over
@@ -2798,6 +2798,9 @@ Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (
 **Scope.** A body frozen while awake leaves the solver's active list at once (it costs about 0.26 us a
 step until then, PHYS-13a). `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
 LOD is client-only and cosmetic; authoritative freezing uses counts.
+
+From `reviews/phys53-ruling.md`: when the bodies of a group past its region's margin come to a new 64 m square, the step works out the bounds of every loose
+static (`sync_far_statics`), 6.7 ms with 40,000. Keep those bounds, or an index of them, and measure frozen debris together with such a group.
 
 **Spec.** Evolution path v2.
 
@@ -4703,7 +4706,7 @@ bit those of the view as it was built before.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-10c | todo |
+| P5 | L | PHYS-10c | review |
 
 **Scope.** Filed by `reviews/phys06e-ruling.md`, 3. A group of touching bodies that fits no region's
 core plus the 64 m margin is cut at the edge, and contacts between two dynamic bodies across the cut
@@ -4718,6 +4721,48 @@ Also: of two touching bodies left asleep in different regions, one that is struc
 the other before they are linked (`reviews/physics-vehicles-ruling-2.md`, A1).
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) ("The group rule" and its limits); PHYS-06e.
+
+**As built.** Not as the scope says: no island is solved across two regions. The group is kept whole instead, whatever its
+size, and the ground goes to it (`src/world/seams.rs`, `stretched`, `sync_far`). An island is one system of equations, so two regions
+that solve it take turns or guess, on a frame each; one region gives what a world without regions gives. It also works on the
+backend's step, which is the default, and joined clusters already worked so.
+- *Which region.* The one with most of the group now, unless a member's home would have it at least 64 m less far out. So a long train
+  that crosses region after region moves as a whole about once a region.
+- *The ground.* 64 m squares for each region, of those its dynamic bodies are over past the margin, each with the tick it was last used
+  (`Far`). When a square comes or goes, loose statics and batches are looked through, and only copies that are missing or not
+  wanted change. A batch is copied as it is now, less the parts that are gone. A batch that comes later goes where squares are, too.
+- *Squares stay* for 60 ticks or the rewind window, so a body on their edge does not make and drop copies, and a restore finds the
+  ground that the contacts in its snapshot were with.
+- *A body is given ground no further ahead than 64 m a tick,* however fast it is.
+- *What is still cut* is a group over 3,500 m from its region's origin on x–z. `split_groups` counts those, and the texts say so.
+- *What stands deep in another region.* A body was looked at for links only within 64 m of its region's edge, or with its own bounds
+  over it. A chain that lies over the whole of a region met crates in the middle of it as copies that are only detected, and
+  two slabs 100 m long could sink into each other over an edge, on both steps before this too. Now a body is looked at wherever one
+  from outside its region reaches (`find_near`, `reached`). With no body that reaches so far nothing more is done.
+- *A body that leaves.* A ball that touched a chain is in the chain's region. When it lost touch it was sent home, even when another part of
+  the chain was about to hit it, and that hit was seen and not solved. A body about to leave is now linked with what it can meet where it is,
+  and the groups are worked out again until nothing new is found (`find_partings`). So two bodies that meet are in one region, as the
+  module says.
+- *The struck sleeper* (A1). A cut left such pairs, and there is none now short of that limit. A body-state restore of one body
+  alone can still leave a pair asleep in two regions. One that its caller strikes is awake before the step and is linked in it. One that a third body
+  strikes is linked a tick later, as before, which is accepted.
+- `PhysicsStats::far_squares` is new.
+
+**Tests** (`tests/seams.rs`, on both steps). `a_group_past_the_margin_stays_whole`, `loads_on_a_group_past_the_margin_stand_as_without_regions`
+(in place of the two that held the old limit), `a_chain_longer_than_the_margin_rests_on_the_ground_along_it` (on a loose floor and on batches),
+`bodies_that_overlap_are_in_one_region` (fails without `find_partings`), `a_far_body_meets_what_is_deep_in_another_region` (fails without the second look), `loads_at_the_end_of_a_frame_stand` (a row 6.6 km long),
+`a_far_part_of_a_chain_follows_changes_to_the_ground`, `copies_under_far_bodies_go_when_they_have_gone`, `a_group_past_a_frames_range_is_cut`,
+`a_struck_slab_of_a_sleeping_row_moves_its_neighbour`, `groups_past_the_margin_are_deterministic` (workers, full snapshot),
+`a_chain_past_the_margin_rewinds_and_steps_in_part` (in-house, bit for bit).
+
+**Cost** (`bench_seam_train`, release, a shared cloud machine). A joined train 200 m long at 40 m/s along 2 km of cells of 1,000 static boxes,
+on 256 m regions: a step is 0.132 ms in the middle, 0.117 with no regions, and the worst of 2,562 is 0.78 ms, 0.41 with none; on the
+in-house step 0.377 and 0.374, worst 2.41 and 0.57. The worst are steps that copy a cell or move the train to its next region. From the review: a strip of
+3,300 crates 330 m long takes 31.6 ms, 28.4 with no regions and 38.5 before this. Each time a square comes or goes the bounds of every loose static are
+worked out: 6.7 ms with 40,000 of them. PHYS-13b, whose frozen debris is loose statics, mends that.
+
+**Reviewed** by the Decision Maker, 2026-12-26 (`reviews/phys53-ruling.md`): the other way of doing it is accepted, and the package approved with
+three changes, all made. Vehicle and destruction gates may rely on groups past the margin, up to 3,500 m from their region's origin.
 
 ### PHYS-54 A crossing copies only the handle maps it changes
 

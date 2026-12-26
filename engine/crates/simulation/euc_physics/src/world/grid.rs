@@ -22,7 +22,7 @@
 //! (PHYS-06e).
 
 use super::seams::kept::keep_regions;
-use super::seams::{RawEvents, SeamScratch, SeamState};
+use super::seams::{Far, RawEvents, SeamScratch, SeamState};
 use super::*;
 use crate::query_regions::{RegionPart, RegionParts};
 use crate::region::{HandleMaps, Slots};
@@ -244,6 +244,73 @@ fn region_world(
 }
 
 impl Grid {
+    /// The neighbours of a batch's home region that always have a copy of it.
+    fn margins_on(
+        &self,
+        home: RegionId,
+        min: WorldPos,
+        max: WorldPos,
+    ) -> impl Iterator<Item = RegionId> {
+        let grid = self.grid;
+        (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
+            .map(move |(dx, dz)| RegionId {
+                x: home.x.saturating_add(dx),
+                z: home.z.saturating_add(dz),
+            })
+            .filter(move |id| *id != home && grid.margin_touches(*id, min, max))
+    }
+
+    /// Copies the static batches under `region`'s far bodies into it, as they are now in their
+    /// home regions, and drops the copies of those that no longer are.
+    pub(super) fn sync_far_batches(&mut self, region: RegionId) {
+        let far = self.seams.far.get(&region);
+        let mut change: Vec<(StaticBatchId, Option<PreparedStaticBatch>)> = Vec::new();
+        for (id, placed) in self.maps.batches.iter() {
+            let home = placed[0];
+            if home.0 == region {
+                continue;
+            }
+            let Some(rec) = self.region(home.0).state.batches.get(&home.1) else {
+                continue;
+            };
+            let (min, max) = rec.batch.bounds();
+            let has = placed.iter().any(|(r, _)| *r == region);
+            let wanted = far.is_some_and(|f| f.touches(min, max));
+            if wanted && !has {
+                change.push((*id, Some(rec.batch.clone())));
+            } else if has && !wanted && !self.margins_on(home.0, min, max).any(|r| r == region) {
+                change.push((*id, None));
+            }
+        }
+        for (id, batch) in change {
+            let mut placed = self.maps.batches.get(&id).cloned().unwrap_or_default();
+            match batch {
+                Some(batch) => {
+                    let gone = self.region(placed[0].0).batch_parts_gone(placed[0].1);
+                    let w = self.region_mut(region);
+                    match w.insert_batch_here(&batch, true) {
+                        Ok(inner) => {
+                            w.take_batch_parts(inner, &gone);
+                            placed.push((region, inner));
+                        }
+                        Err(e) => {
+                            tracing::warn!("no static batch under bodies past the margin: {e}");
+                            continue;
+                        }
+                    }
+                }
+                None => {
+                    let at = placed.iter().position(|(r, _)| *r == region);
+                    let (_, inner) = placed.remove(at.expect("placed there"));
+                    let _ = self.region_mut(region).remove_batch_here(inner, false);
+                }
+            }
+            self.region_mut(region).state.seam.unsettled = true;
+            self.maps.batches.insert(id, placed);
+        }
+    }
+
     pub(super) fn new(grid: RegionGrid, shapes: Option<Arc<Shapes>>) -> Self {
         Self {
             grid,
@@ -399,6 +466,7 @@ impl Grid {
             transfers: self.seams.transfers,
             seam_groups: self.seams.groups,
             split_groups: self.seams.splits,
+            far_squares: self.seams.far.values().map(Far::len).sum(),
             ghosts: self.seams.ghosts,
             ..PhysicsStats::default()
         };
@@ -619,7 +687,8 @@ impl PhysicsWorld {
     }
 
     /// A batch goes into its home region, and as a ghost (backend colliders, no query leaf)
-    /// into each neighbour whose core plus margin its bounds reach, so contacts on either side
+    /// into each neighbour whose core plus margin its bounds reach, and each region with bodies
+    /// near it past that, so contacts on either side
     /// of a seam see it. Queries see it through the home region, whose query bounds hold it.
     pub(super) fn grid_insert_static_batch(
         &mut self,
@@ -636,24 +705,11 @@ impl PhysicsWorld {
         let home = batch.0.home;
         let (min, max) = batch.bounds();
         let mut targets = vec![home];
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                let id = RegionId {
-                    x: home.x.saturating_add(dx),
-                    z: home.z.saturating_add(dz),
-                };
-                if id == home {
-                    continue;
-                }
-                let (lo, hi) = g.grid.bounds(id);
-                let m = crate::region::SEAM_MARGIN_M;
-                let reaches = max.0.x >= lo.0.x - m
-                    && min.0.x < hi.0.x + m
-                    && max.0.z >= lo.0.z - m
-                    && min.0.z < hi.0.z + m;
-                if reaches {
-                    targets.push(id);
-                }
+        targets.extend(g.margins_on(home, min, max));
+        // And under bodies that are past their region's margin.
+        for (id, far) in &g.seams.far {
+            if !targets.contains(id) && far.touches(min, max) {
+                targets.push(*id);
             }
         }
         let mut made: Vec<(RegionId, StaticBatchId)> = Vec::with_capacity(targets.len());
