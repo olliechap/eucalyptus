@@ -104,6 +104,7 @@ fn scaled_model(id: u8) -> ShadingModelDesc {
         name: format!("test{id}"),
         uses_metallic_slot: true,
         param_bits: 0,
+        lit_from_behind: false,
         extra_gbuffer_bytes: 0,
         wgsl: format!(
             "fn test{id}_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, \

@@ -73,6 +73,14 @@ mod reads;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod reads_uring;
+// The store a game runs under (PLAT-46): the interface, the local stand-in, and Steam.
+mod services;
+#[cfg(all(
+    feature = "steam",
+    target_pointer_width = "64",
+    any(windows, target_os = "linux", target_os = "macos")
+))]
+pub mod steam;
 mod stop;
 mod storage;
 pub mod time;
@@ -103,9 +111,9 @@ pub use display::{
 pub use entropy::{entropy_seed, try_entropy_seed, EntropyError};
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
-    HapticsCommand, PadAxis, PadButton, PadTriggerEffect, PointerKind, RawInput, RawInputDesc,
-    RawInputEvent, RawInputKind, RingStats, Side, TouchPhase, IME_TEXT_RING, INPUT_RING_KEY,
-    MOUSE_RAW_KEY, RING_GROWTH,
+    HapticsCommand, PadAxis, PadButton, PadMake, PadTriggerEffect, PointerKind, RawInput,
+    RawInputDesc, RawInputEvent, RawInputKind, RingStats, Side, TouchPhase, IME_TEXT_RING,
+    INPUT_RING_KEY, MOUSE_RAW_KEY, RING_GROWTH,
 };
 pub use keys::KeyCode;
 pub use locale::preferred_locales;
@@ -124,6 +132,11 @@ pub use raw_mouse::{
 pub use reads::{
     native_available, ReadBackendChoice, ReadBackendKind, ReadCompletion, ReadError, ReadOp,
     ReadQueue,
+};
+pub use services::{
+    LocalStore, PlatformServices, PostedScore, ScoreEntry, ScoreOrder, ScorePage, ServiceError,
+    ServiceEvent, ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES, MAX_SCORE_ENTRIES,
+    MAX_SERVICE_NAME,
 };
 pub use stop::{install_stop_signals, stop_requested, StopSignal};
 pub use storage::{

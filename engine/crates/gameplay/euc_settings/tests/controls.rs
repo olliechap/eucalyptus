@@ -306,3 +306,59 @@ fn the_controls_page_draws_the_rows_and_sends_rebinds() {
         Some("Space")
     );
 }
+
+/// SET-23: a game that asks for two gamepad slots shows both, and each rebinds on its own.
+#[test]
+fn a_second_pad_button_has_a_slot_of_its_own() {
+    use euc_platform::{PadButton, PadMake};
+    let mut map = ActionMap::new(&[JUMP, FIRE]);
+    let pad = |action: InputAction, button| {
+        Binding::new(action.id, Control::Gamepad(button), Trigger::Pressed)
+    };
+    map.push_context(
+        InputContext::new("play", 0)
+            .bind(pad(JUMP, PadButton::South))
+            .bind(pad(JUMP, PadButton::LeftShoulder))
+            .bind(pad(FIRE, PadButton::West)),
+    );
+    let desc = PlayerSettingsDesc::rows(&["input.look.invert_y"]).with_gamepad_slots(2);
+    let mut settings = PlayerSettings::open(desc, None).0;
+    settings.pad_make = PadMake::Xbox;
+    let shown = |settings: &PlayerSettings, map: &ActionMap| -> Vec<_> {
+        settings.binding_rows(map, P0, &[JUMP.id])[0]
+            .cells
+            .iter()
+            .map(|c| c.text.clone())
+            .collect()
+    };
+    let raw = |s: &str| TextSource::Raw(s.into());
+    let cells = shown(&settings, &map);
+    assert_eq!(cells.len(), 4, "two keyboard slots and two gamepad slots");
+    assert_eq!(cells[2..], [raw("A"), raw("LB")]);
+
+    let second = BindingSlot {
+        action: JUMP.id,
+        family: DeviceFamily::Gamepad,
+        slot: 1,
+    };
+    settings.start_rebind(&mut map, P0, second).unwrap();
+    for pressed in [true, false] {
+        let button = PadButton::RightShoulder;
+        let event = RawInputEvent {
+            device: DeviceId::FIRST_PAD,
+            t_ns: 50 * MS,
+            kind: RawInputKind::PadButton { button, pressed },
+        };
+        map.process(P0, &[event], 51 * MS);
+    }
+    assert_eq!(
+        settings.poll_rebind(&map).unwrap(),
+        Some(RebindProgress::Bound(Control::Gamepad(
+            PadButton::RightShoulder
+        )))
+    );
+    assert_eq!(shown(&settings, &map)[2..], [raw("A"), raw("RB")]);
+    let saved = &settings.store.profile().bindings;
+    assert_eq!(saved.gamepad.len(), 1);
+    assert_eq!(saved.gamepad[0].slot, 1);
+}

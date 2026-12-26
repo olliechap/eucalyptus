@@ -141,6 +141,7 @@ fn gyro_and_flick_stick_turn_the_tick_and_the_camera() {
             rumble: false,
             motion: false,
             handheld: false,
+            make: euc_platform::PadMake::default(),
         },
     ));
     let motion = |t_ns, yaw_rate: f32| RawInputEvent {
@@ -271,6 +272,7 @@ fn a_gamepad_frame_gets_assist_only_while_moving_or_looking() {
             rumble: false,
             motion: false,
             handheld: false,
+            make: euc_platform::PadMake::default(),
         },
     ));
     let axis = |t_ns, axis, value| RawInputEvent {

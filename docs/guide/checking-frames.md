@@ -52,6 +52,17 @@ every frame: call `client.render` as usual, and skip costly drawing-only work wh
 `client.draws_this_frame()` is false. GPU particles move on only in drawn frames; add
 `--shot-warm all` to film those.
 
+## Hear a run
+
+`--hear out.wav@10` plays the first ten seconds offscreen, with no sound card needed, and saves what the player
+would hear. It goes with `--replay` and with `--shot PATH@N`.
+
+## When a scene file is missing
+
+In development a file that is not there is drawn as a magenta box, with a warning in the log. In tests use
+`client.content.require_scene(path)?`, which fails with the path, or turn the boxes off for everything with
+`client.content.set_placeholders(false)`.
+
 ## An isometric frame on the CPU
 
 An `IsoFrame` is drawn on the CPU, so a test can draw one with no GPU and read

@@ -108,6 +108,11 @@ fn mat_unpack_normal_rg(texel: vec2<f32>, strength: f32) -> vec3<f32> {
     return normalize(vec3<f32>(xy * strength, z));
 }
 
+// Whether back faces keep the mesh's normal (`MaterialInstance::keep_normal`): header.y bit 8.
+fn mat_keeps_normal() -> bool {
+    return (u_mat.header.y & 256u) != 0u;
+}
+
 // Tangent-space normal to world space. With a stored tangent (xyz, bitangent sign in w) the
 // frame is the mesh's: the bitangent is `cross(n, t) * w`, glTF's convention, so +Y in the map
 // points where V decreases. Without one the frame comes from the surface's screen differences
@@ -209,7 +214,9 @@ fn mat_gbuffer(px: MatPixel, m: MaterialOutput, n: vec3<f32>) -> MatGBufferOut {
     // Alpha carries the material occlusion (euc_renderer::deferred's layout).
     out.albedo = vec4<f32>(base, occlusion);
     out.normal_material = vec4<f32>(oct_encode(n), clamp(m.roughness, 0.0, 1.0), clamp(m.metallic, 0.0, 1.0));
-    out.emissive = vec4<f32>(emissive, 0.0);
+    // Alpha is the model word: 0 is the standard model, and a material that lets light through
+    // has its own ready in the header.
+    out.emissive = vec4<f32>(emissive, f32(u_mat.header.w));
     let cur = px.cur_clip.xy / px.cur_clip.w;
     let prev = px.prev_clip.xy / px.prev_clip.w;
     out.motion = (cur - prev) * vec2<f32>(0.5, -0.5);
@@ -306,7 +313,7 @@ fn vs_material_skinned(
 fn mat_surface(in: MatVsOut, front: bool) -> SurfaceContext {
     var s: SurfaceContext;
     var n = normalize(in.normal);
-    if (!front) {
+    if (!front && !mat_keeps_normal()) {
         n = -n;
     }
     s.uv = in.uv;
@@ -341,7 +348,7 @@ fn mat_pixel(in: MatVsOut, front: bool) -> MatPixel {
     px.cur_clip = in.cur_clip;
     px.prev_clip = in.prev_clip;
     px.tangent = in.tangent;
-    px.front = front;
+    px.front = front || mat_keeps_normal();
     px.color = in.color;
     return px;
 }
@@ -402,7 +409,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
         u_view.prev_view_proj * vec4<f32>(v2.prev_world, 1.0),
     );
     r.px.tangent = vis_interp4(b, v0.tangent, v1.tangent, v2.tangent);
-    r.px.front = front;
+    r.px.front = front || mat_keeps_normal();
     r.px.color = vis_interp4(b, v0.color, v1.color, v2.color);
     var s: SurfaceContext;
     s.world_position = vis_interp3(b, v0.world, v1.world, v2.world);
@@ -426,7 +433,7 @@ fn mat_resolve(pos: vec4<f32>) -> MatResolved {
     s.uv1_dx = vis_interp2(gx, v0.uv1, v1.uv1, v2.uv1);
     s.uv1_dy = vis_interp2(gy, v0.uv1, v1.uv1, v2.uv1);
     var n = normalize(vis_interp3(b, v0.normal, v1.normal, v2.normal));
-    if (!front) {
+    if (!front && !mat_keeps_normal()) {
         n = -n;
     }
     s.normal = n;
@@ -499,7 +506,7 @@ fn mat_card_two_sided() -> bool {
 fn mat_card_surface(in: MatCardVsOut, facing: bool) -> SurfaceContext {
     var s: SurfaceContext;
     var n = normalize(in.normal);
-    if (!facing) {
+    if (!facing && !mat_keeps_normal()) {
         n = -n;
     }
     s.uv = in.uv;
@@ -1289,6 +1296,11 @@ struct MatUiInstance {
     @location(4) color2: vec4<f32>,
     @location(5) params: vec4<f32>,
     @location(6) occluder: vec4<f32>,
+    // The rounded clips in force, x, y, w, h each, and their radii in `clip_radii.xy`; a radius
+    // of 0 is no clip.
+    @location(7) clip_a: vec4<f32>,
+    @location(8) clip_b: vec4<f32>,
+    @location(9) clip_radii: vec4<f32>,
 };
 
 struct MatUiVsOut {
@@ -1298,7 +1310,20 @@ struct MatUiVsOut {
     @location(1) uv: vec2<f32>,
     // The tint, linear, straight alpha.
     @location(2) @interpolate(flat) color: vec4<f32>,
+    @location(3) @interpolate(flat) clip_a: vec4<f32>,
+    @location(4) @interpolate(flat) clip_b: vec4<f32>,
+    @location(5) @interpolate(flat) clip_radii: vec4<f32>,
 };
+
+// How much of the pixel at `p` a rounded clip lets through: one pixel of anti-aliasing.
+fn mat_ui_clip(r: vec4<f32>, radius: f32, p: vec2<f32>) -> f32 {
+    if (radius <= 0.0) {
+        return 1.0;
+    }
+    let q = abs(p - r.xy - r.zw * 0.5) - r.zw * 0.5 + vec2<f32>(radius);
+    let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    return clamp(0.5 - d, 0.0, 1.0);
+}
 
 fn mat_ui_linear(c: f32) -> f32 {
     if (c <= 0.04045) {
@@ -1342,6 +1367,9 @@ fn vs_material_ui(@builtin(vertex_index) index: u32, inst: MatUiInstance) -> Mat
         mat_ui_linear(inst.color.b),
         inst.color.a,
     );
+    out.clip_a = inst.clip_a;
+    out.clip_b = inst.clip_b;
+    out.clip_radii = inst.clip_radii;
     return out;
 }
 
@@ -1370,7 +1398,8 @@ fn fs_material_ui(in: MatUiVsOut) -> @location(0) vec4<f32> {
     if ((u_mat.header.y & 1u) != 0u) {
         base = mat_bin_color(u_mat.header.z);
     }
-    return mat_ui_shade(base, m.opacity);
+    let clip = mat_ui_clip(in.clip_a, in.clip_radii.x, in.px) * mat_ui_clip(in.clip_b, in.clip_radii.y, in.px);
+    return mat_ui_shade(base, clamp(m.opacity, 0.0, 1.0) * clip);
 }
 "#;
 

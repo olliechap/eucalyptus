@@ -54,6 +54,68 @@ pub enum DeviceKind {
     Gamepad,
 }
 
+/// Who made a pad, for the letters and pictures its buttons carry (PLAT-45). [`PadButton`] names
+/// a button by place, and `South` is A on one pad, Cross on another and B on a third.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PadMake {
+    /// Not known, or not a pad.
+    #[default]
+    Generic,
+    /// Xbox 360, One and Series pads, and the many that present themselves as one.
+    Xbox,
+    /// DualShock and DualSense.
+    PlayStation,
+    /// Switch Pro and Joy-Con: A is to the east and B to the south.
+    Nintendo,
+    /// Steam Deck and Steam Controller, lettered as an Xbox pad is.
+    Steam,
+}
+
+impl PadMake {
+    /// The make a USB vendor id tells. Other makers' pads are [`PadMake::Generic`].
+    pub fn from_vendor(vendor: u16) -> Self {
+        match vendor {
+            0x045E => Self::Xbox,
+            0x054C => Self::PlayStation,
+            0x057E => Self::Nintendo,
+            0x28DE => Self::Steam,
+            _ => Self::Generic,
+        }
+    }
+
+    /// The make a device's name tells: SDL's and the OS's names, and a browser's pad ids, which
+    /// carry the vendor (`Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)`,
+    /// `054c-0ce6-Wireless Controller`).
+    pub fn from_name(name: &str) -> Self {
+        let name = name.to_ascii_lowercase();
+        let hex = |s: &str| u16::from_str_radix(s.get(..4)?, 16).ok();
+        let vendor = match name.split_once("vendor: ") {
+            Some((_, rest)) => hex(rest),
+            // `vvvv-pppp-name`.
+            None => (name.as_bytes().get(4) == Some(&b'-')
+                && name.as_bytes().get(9) == Some(&b'-'))
+            .then(|| hex(&name))
+            .flatten(),
+        };
+        let told = vendor.map(Self::from_vendor).unwrap_or_default();
+        if told != Self::Generic {
+            return told;
+        }
+        let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+        if has(&["xbox", "x-box", "xinput"]) {
+            Self::Xbox
+        } else if has(&["dualsense", "dualshock", "playstation", "ps3", "ps4", "ps5"]) {
+            Self::PlayStation
+        } else if has(&["nintendo", "switch", "joy-con"]) {
+            Self::Nintendo
+        } else if has(&["steam deck", "steam controller"]) {
+            Self::Steam
+        } else {
+            Self::Generic
+        }
+    }
+}
+
 /// What a backend or a test knows about a device when it connects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceDesc {
@@ -69,6 +131,8 @@ pub struct DeviceDesc {
     pub motion: bool,
     /// A handheld's built-in controls (Steam Deck), for `input.gyro.mode` automatic.
     pub handheld: bool,
+    /// Who made the pad, for its button letters and pictures.
+    pub make: PadMake,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +146,8 @@ pub struct DeviceInfo {
     pub motion: bool,
     /// A handheld's built-in controls (Steam Deck), for `input.gyro.mode` automatic.
     pub handheld: bool,
+    /// Who made the pad, for its button letters and pictures.
+    pub make: PadMake,
 }
 
 /// Hot-plug notifications, drained with [`RawInput::drain_device_events`].
@@ -597,6 +663,7 @@ impl RawInput {
                     rumble: false,
                     motion: false,
                     handheld: false,
+                    make: PadMake::default(),
                 },
             );
         }
@@ -1250,6 +1317,7 @@ impl RawInput {
             rumble: desc.rumble,
             motion: desc.motion,
             handheld: desc.handheld,
+            make: desc.make,
         };
         self.devices.insert(id, info.clone());
         self.device_events.push(DeviceEvent::Added(info));
@@ -1504,6 +1572,7 @@ pub(crate) mod tests {
             rumble: true,
             motion: true,
             handheld: false,
+            make: PadMake::default(),
         }
     }
 
@@ -2564,5 +2633,29 @@ pub(crate) mod tests {
             crate::raw_mouse::MouseBackend::Window => assert!(input.raw_mouse_error().is_some()),
             _ => assert!(input.raw_mouse_error().is_none()),
         }
+    }
+
+    #[test]
+    fn a_pads_make_is_told_by_its_name_or_its_vendor() {
+        for (name, make) in [
+            ("Xbox Series X Controller", PadMake::Xbox),
+            ("DualSense Wireless Controller", PadMake::PlayStation),
+            ("PS4 Controller", PadMake::PlayStation),
+            ("Nintendo Switch Pro Controller", PadMake::Nintendo),
+            ("Steam Deck", PadMake::Steam),
+            // A browser's ids: the vendor tells where the name does not.
+            (
+                "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)",
+                PadMake::PlayStation,
+            ),
+            ("057e-2009-Pro Controller", PadMake::Nintendo),
+            ("Wireless Controller", PadMake::Generic),
+            ("Vendor: 05", PadMake::Generic),
+            ("", PadMake::Generic),
+            ("\u{e9}\u{e9}\u{e9}-\u{e9}\u{e9}-x", PadMake::Generic),
+        ] {
+            assert_eq!(PadMake::from_name(name), make, "{name:?}");
+        }
+        assert_eq!(PadMake::from_vendor(0x046D), PadMake::Generic);
     }
 }

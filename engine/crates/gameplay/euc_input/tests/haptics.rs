@@ -34,6 +34,7 @@ fn pads(n: usize) -> (RawInput, DeviceManager, Vec<DeviceId>) {
                 rumble: true,
                 motion: false,
                 handheld: false,
+                make: euc_platform::PadMake::default(),
             })
         })
         .collect();

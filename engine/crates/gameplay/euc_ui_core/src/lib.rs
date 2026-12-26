@@ -22,6 +22,7 @@ pub mod loc;
 pub mod narration;
 pub mod raster;
 pub mod reactive;
+pub mod shape;
 pub mod style;
 pub mod text;
 pub mod tree;

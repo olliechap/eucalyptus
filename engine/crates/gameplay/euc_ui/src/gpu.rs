@@ -6,7 +6,8 @@
 //! screen layer that is rewritten only when that layer's draw list changes. Shapes are signed-distance boxes and discs with
 //! the same one pixel of anti-aliasing as [`crate::Canvas`], arcs are signed-distance bands with
 //! round ends, glyphs read the coverage atlas, glyph shadows sum a tent of atlas taps, images
-//! read their own textures, and clip rectangles are tested per pixel in the shader.
+//! read their own textures, a polygon is one quad a triangle, and clips are tested per pixel in
+//! the shader.
 //! Images are uploaded only when they change, and of an atlas page only the box that changed.
 //!
 //! Colours in the draw list are straight-alpha sRGB. On an sRGB or float target the shader
@@ -37,6 +38,7 @@ use crate::draw::{
     DrawList, ImageId, ImageStore, UiImage,
 };
 use crate::geom::{Color, Rect};
+use crate::shape::{gradient_axis, image_lod, triangulate, Clip, Triangle, ROUND_CLIPS};
 use crate::text::GlyphAtlas;
 use crate::tree::{ScreenLayer, UiTree};
 
@@ -63,8 +65,8 @@ fn shader_for(depth_loads: bool) -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// Bytes per instance: seven `vec4<f32>`.
-pub const INSTANCE_BYTES: u64 = 112;
+/// Bytes per instance: ten `vec4<f32>`.
+pub const INSTANCE_BYTES: u64 = 160;
 
 const KIND_RECT: f32 = 0.0;
 const KIND_ROUNDED: f32 = 1.0;
@@ -81,6 +83,13 @@ const KIND_BOX_SHADOW: f32 = 9.0;
 const KIND_MATERIAL: f32 = 10.0;
 /// A glyph from its distance field (UI-10).
 const KIND_FIELD_GLYPH: f32 = 11.0;
+/// UI-46.
+const KIND_GRADIENT: f32 = 12.0;
+/// One triangle of a polygon (UI-46).
+const KIND_TRIANGLE: f32 = 13.0;
+
+/// An image's smooth level when it has none: read nearest.
+const NEAREST: f32 = -1.0;
 
 static NEXT_RENDERER: AtomicUsize = AtomicUsize::new(1);
 
@@ -327,12 +336,12 @@ pub fn layout_descs() -> [BindGroupLayoutDesc; 3] {
     ]
 }
 
-/// The instance buffer: one [`INSTANCE_BYTES`] instance a quad, seven `Float32x4`.
+/// The instance buffer: one [`INSTANCE_BYTES`] instance a quad, ten `Float32x4`.
 pub fn instance_layout() -> VertexBufferLayout {
     VertexBufferLayout {
         stride: INSTANCE_BYTES,
         step: VertexStepMode::Instance,
-        attributes: (0..7)
+        attributes: (0..10)
             .map(|i| VertexAttribute {
                 location: i,
                 format: VertexFormat::Float32x4,
@@ -471,6 +480,7 @@ struct ImageTexture {
     texture: Texture,
     width: u32,
     height: u32,
+    levels: u32,
 }
 
 /// Draws UI frames with the RHI for one target format.
@@ -496,7 +506,7 @@ pub struct UiRenderer {
     groups: HashMap<(Option<u16>, Option<u32>), BindGroup>,
     layers: [LayerInstances; LAYERS],
     bytes: Vec<u8>,
-    clips: Vec<Rect>,
+    clips: Vec<Clip>,
     open: Vec<OpenBatch>,
     /// Linear white on a float target, from the paper white; 1.0 elsewhere.
     white: f32,
@@ -996,39 +1006,46 @@ impl UiRenderer {
             return Ok(false);
         }
         let mut created = false;
-        let same = self
-            .images
-            .get(&id.0)
-            .is_some_and(|t| t.width == image.width && t.height == image.height);
+        let same = self.images.get(&id.0).is_some_and(|t| {
+            t.width == image.width && t.height == image.height && t.levels == image.levels()
+        });
         if !same {
             if let Some(old) = self.images.remove(&id.0) {
                 self.device.destroy_texture(old.texture);
                 self.clear_groups();
             }
-            let texture = self.device.create_texture(&TextureDesc::d2(
-                "euc_ui.image",
-                image.width,
-                image.height,
-                Format::Rgba8Unorm,
-                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-            ))?;
+            let texture = self.device.create_texture(
+                &TextureDesc::d2(
+                    "euc_ui.image",
+                    image.width,
+                    image.height,
+                    Format::Rgba8Unorm,
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+                )
+                .with_mips(image.levels() as u16),
+            )?;
             self.images.insert(
                 id.0,
                 ImageTexture {
                     texture,
                     width: image.width,
                     height: image.height,
+                    levels: image.levels(),
                 },
             );
             created = true;
         }
         if let Some(t) = self.images.get(&id.0) {
-            self.device.write_texture(
-                t.texture,
-                &TextureRegion::full(image.width, image.height),
-                &image.rgba[..texels],
-                None,
-            )?;
+            for mip in 0..image.levels() {
+                let (width, height, pixels) = image.level(mip as usize);
+                let region = TextureRegion {
+                    mip,
+                    ..TextureRegion::full(width, height)
+                };
+                let bytes = width as usize * height as usize * 4;
+                self.device
+                    .write_texture(t.texture, &region, &pixels[..bytes], None)?;
+            }
         }
         self.stats.image_uploads += 1;
         Ok(created)
@@ -1056,11 +1073,11 @@ impl UiRenderer {
         self.bytes.clear();
         self.open.clear();
         self.clips.clear();
-        self.clips.push(NO_CLIP);
+        self.clips.push(Clip::new(NO_CLIP));
         let mut count = 0_u32;
         let mut occluder = [0.0_f32; 4];
         for cmd in &list.cmds {
-            let clip = self.clips.last().copied().unwrap_or(NO_CLIP);
+            let clip = self.clips.last().copied().unwrap_or(Clip::new(NO_CLIP));
             match cmd {
                 DrawCmd::Occlude(o) => {
                     occluder = match o {
@@ -1073,6 +1090,10 @@ impl UiRenderer {
                     self.clips.push(clip.intersect(*rect));
                     continue;
                 }
+                DrawCmd::PushRoundedClip { rect, radius } => {
+                    self.clips.push(clip.rounded(*rect, *radius));
+                    continue;
+                }
                 DrawCmd::PopClip => {
                     if self.clips.len() > 1 {
                         self.clips.pop();
@@ -1081,48 +1102,20 @@ impl UiRenderer {
                 }
                 _ => {}
             }
-            let Some(quad) = self.quad(cmd) else {
+            if let DrawCmd::Polygon { points, color } = cmd {
+                for triangle in triangulate(points) {
+                    self.add_quad(
+                        &triangle_quad(&triangle, *color),
+                        &clip,
+                        occluder,
+                        &mut count,
+                    );
+                }
                 continue;
-            };
-            let region = clip.intersect(quad.area);
-            if region.is_empty() {
-                continue;
             }
-            let fits = self.open.last().is_some_and(|b| {
-                (quad.page.is_none() || b.page.is_none() || b.page == quad.page)
-                    && (quad.image.is_none() || b.image.is_none() || b.image == quad.image)
-                    && b.material == quad.material
-            });
-            if !fits {
-                self.open.push(OpenBatch {
-                    first: count,
-                    count: 0,
-                    page: None,
-                    image: None,
-                    material: quad.material,
-                });
+            if let Some(quad) = self.quad(cmd) {
+                self.add_quad(&quad, &clip, occluder, &mut count);
             }
-            if let Some(batch) = self.open.last_mut() {
-                batch.count += 1;
-                batch.page = batch.page.or(quad.page);
-                batch.image = batch.image.or(quad.image);
-            }
-            let region = [region.x, region.y, region.right(), region.bottom()];
-            let c = quad.color;
-            let c2 = quad.color2;
-            for v in quad
-                .a
-                .into_iter()
-                .chain(quad.b)
-                .chain(region)
-                .chain([c.r, c.g, c.b, c.a])
-                .chain([c2.r, c2.g, c2.b, c2.a])
-                .chain(quad.params)
-                .chain(occluder)
-            {
-                self.bytes.extend(v.to_le_bytes());
-            }
-            count += 1;
         }
 
         let mut batches = std::mem::take(&mut self.layers[layer].batches);
@@ -1168,6 +1161,66 @@ impl UiRenderer {
         Ok(())
     }
 
+    /// Adds one instance to the layer being built, in the open batch or a new one, unless the
+    /// clip leaves nothing of it.
+    fn add_quad(&mut self, quad: &Quad, clip: &Clip, occluder: [f32; 4], count: &mut u32) {
+        let region = clip.rect.intersect(quad.area);
+        if region.is_empty() {
+            return;
+        }
+        let fits = self.open.last().is_some_and(|b| {
+            (quad.page.is_none() || b.page.is_none() || b.page == quad.page)
+                && (quad.image.is_none() || b.image.is_none() || b.image == quad.image)
+                && b.material == quad.material
+        });
+        if !fits {
+            self.open.push(OpenBatch {
+                first: *count,
+                count: 0,
+                page: None,
+                image: None,
+                material: quad.material,
+            });
+        }
+        if let Some(batch) = self.open.last_mut() {
+            batch.count += 1;
+            batch.page = batch.page.or(quad.page);
+            batch.image = batch.image.or(quad.image);
+        }
+        let region = [region.x, region.y, region.right(), region.bottom()];
+        let c = quad.color;
+        let c2 = quad.color2;
+        let mut rounds = [[0.0_f32; 4]; ROUND_CLIPS];
+        let mut radii = [0.0, 0.0, quad.smooth, 0.0];
+        for (i, (r, radius)) in clip.rounds().enumerate() {
+            rounds[i] = [r.x, r.y, r.w, r.h];
+            radii[i] = radius;
+        }
+        for v in quad
+            .a
+            .into_iter()
+            .chain(quad.b)
+            .chain(region)
+            .chain([c.r, c.g, c.b, c.a])
+            .chain([c2.r, c2.g, c2.b, c2.a])
+            .chain(quad.params)
+            .chain(occluder)
+            .chain(rounds.into_iter().flatten())
+            .chain(radii)
+        {
+            self.bytes.extend(v.to_le_bytes());
+        }
+        *count += 1;
+    }
+
+    /// The level a mipped image is read at, or [`NEAREST`].
+    fn smooth_level(&self, image: ImageId, rect: Rect, uv: Rect) -> f32 {
+        match self.images.get(&image.0) {
+            Some(t) if t.levels > 1 => image_lod(t.width, t.height, t.levels, rect, uv),
+            _ => NEAREST,
+        }
+    }
+
     fn group(&mut self, page: Option<u16>, image: Option<u32>) -> Result<BindGroup, UiRenderError> {
         if let Some(group) = self.groups.get(&(page, image)) {
             return Ok(*group);
@@ -1204,6 +1257,7 @@ impl UiRenderer {
                 page: None,
                 image: None,
                 material: None,
+                smooth: NEAREST,
             },
             DrawCmd::RoundedRect {
                 rect,
@@ -1225,6 +1279,7 @@ impl UiRenderer {
                     page: None,
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::BoxShadow {
@@ -1247,6 +1302,7 @@ impl UiRenderer {
                 page: None,
                 image: None,
                 material: None,
+                smooth: NEAREST,
             },
             DrawCmd::Circle {
                 center,
@@ -1265,6 +1321,7 @@ impl UiRenderer {
                     page: None,
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::Glyph {
@@ -1287,6 +1344,7 @@ impl UiRenderer {
                     page: Some(*page),
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::FieldGlyph {
@@ -1311,6 +1369,7 @@ impl UiRenderer {
                     page: Some(*page),
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::GlyphShadow {
@@ -1334,6 +1393,7 @@ impl UiRenderer {
                     page: Some(*page),
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::Arc {
@@ -1359,6 +1419,7 @@ impl UiRenderer {
                     page: None,
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::Image {
@@ -1376,10 +1437,11 @@ impl UiRenderer {
                     b: rect4(uv),
                     color: *tint,
                     color2: Color::TRANSPARENT,
-                    params: [KIND_IMAGE, 0.0, 0.0, 0.0],
+                    params: [KIND_IMAGE, self.smooth_level(*image, *rect, *uv), 0.0, 0.0],
                     page: None,
                     image: Some(image.0),
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::Line {
@@ -1401,6 +1463,7 @@ impl UiRenderer {
                     page: None,
                     image: None,
                     material: None,
+                    smooth: NEAREST,
                 }
             }
             DrawCmd::TurnedImage {
@@ -1430,6 +1493,7 @@ impl UiRenderer {
                     page: None,
                     image: Some(image.0),
                     material: None,
+                    smooth: self.smooth_level(*image, *rect, *uv),
                 }
             }
             // With materials, the quad its material draws; without, its tint.
@@ -1453,6 +1517,7 @@ impl UiRenderer {
                         page: None,
                         image: None,
                         material: Some(*material),
+                        smooth: NEAREST,
                     }
                 } else {
                     Quad {
@@ -1465,10 +1530,45 @@ impl UiRenderer {
                         page: None,
                         image: None,
                         material: None,
+                        smooth: NEAREST,
                     }
                 }
             }
-            DrawCmd::PushClip(_) | DrawCmd::PopClip | DrawCmd::Occlude(_) => return None,
+            DrawCmd::Gradient {
+                rect,
+                radius,
+                from,
+                to,
+                direction,
+            } => {
+                if rect.w <= 0.0 || rect.h <= 0.0 {
+                    return None;
+                }
+                let axis = gradient_axis(*rect, *direction);
+                Quad {
+                    area: *rect,
+                    a: rect4(rect),
+                    b: [axis.0, axis.1, 0.0, 0.0],
+                    color: *from,
+                    color2: *to,
+                    params: [
+                        KIND_GRADIENT,
+                        radius.clamp(0.0, rect.w.min(rect.h) * 0.5),
+                        0.0,
+                        0.0,
+                    ],
+                    page: None,
+                    image: None,
+                    material: None,
+                    smooth: NEAREST,
+                }
+            }
+            // A polygon is several quads: `rebuild` makes them.
+            DrawCmd::Polygon { .. }
+            | DrawCmd::PushClip(_)
+            | DrawCmd::PushRoundedClip { .. }
+            | DrawCmd::PopClip
+            | DrawCmd::Occlude(_) => return None,
         })
     }
 }
@@ -1515,6 +1615,26 @@ struct Quad {
     image: Option<u32>,
     /// A material quad's material.
     material: Option<u32>,
+    /// The level a mipped image is read at, or [`NEAREST`].
+    smooth: f32,
+}
+
+/// The instance for one triangle of a polygon.
+fn triangle_quad(t: &Triangle, color: Color) -> Quad {
+    let [a, b, c] = t.points;
+    let shows = t.outer.map(|o| f32::from(u8::from(o)));
+    Quad {
+        area: t.area(),
+        a: [a.0, a.1, b.0, b.1],
+        b: [c.0, c.1, 0.0, 0.0],
+        color,
+        color2: Color::TRANSPARENT,
+        params: [KIND_TRIANGLE, shows[0], shows[1], shows[2]],
+        page: None,
+        image: None,
+        material: None,
+        smooth: NEAREST,
+    }
 }
 
 fn linear(c: f32) -> f32 {

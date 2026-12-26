@@ -2583,8 +2583,9 @@ mod tests {
     /// render-rectangle helpers. REND-35 changed it again, and every static mesh module's: the
     /// vertex gained an RGBA colour (location 5) carried to the pixel stage. REND-59 changed it
     /// again, and every module's: the view block gained the near and sight fades, and the mesh
-    /// pixel stages drop faded pixels.
-    const STANDARD_OPAQUE_HASH: &str = "ContentHash(917527848646472088)";
+    /// pixel stages drop faded pixels. REND-66 and MAT-25 changed it again: see
+    /// `STANDARD_HASHES_BEFORE_VT`.
+    const STANDARD_OPAQUE_HASH: &str = "ContentHash(4851558184392409367)";
 
     fn options(variant: ShaderVariant) -> CompileOptions {
         CompileOptions {
@@ -3845,11 +3846,12 @@ mod tests {
     /// LGT-56 changed the translucent one, on purpose, with every module that reads the forward
     /// light (the sky's reflection spreads by roughness): it was 1954117857619770797.
     /// REND-59 changed them again with every module (the view block gained the view's fades).
+    /// REND-66 and MAT-25 changed them again with every module: see `STANDARD_HASHES_BEFORE_VT`.
     const VT_HASHES_REND_41: [&str; 4] = [
-        "Surface Raster ContentHash(1049280237084125091)",
-        "Surface Resolve ContentHash(12463159673448771617)",
-        "Masked Raster ContentHash(8408352058468937519)",
-        "Translucent Raster ContentHash(2523297120004044851)",
+        "Surface Raster ContentHash(9660453025941897120)",
+        "Surface Resolve ContentHash(4312577586215764018)",
+        "Masked Raster ContentHash(4418031074341916322)",
+        "Translucent Raster ContentHash(9861509391920246666)",
     ];
 
     /// Recorded on `main` at `f99f2c5`, before REND-39 (`standard_modules_hash_as_before_virtual_textures`).
@@ -3864,19 +3866,24 @@ mod tests {
     /// 2142105916575439894.
     /// REND-59 changed all twelve, on purpose: every module holds the view block, which gained
     /// the near and sight fades.
+    /// REND-66, MAT-25 and UI-46 changed all twelve, on purpose. Every module gained the lens
+    /// shift's `view_lens` and `view_centred` (particle and translucent ones use it) and the
+    /// material header's `mat_keeps_normal`; surface ones (opaque, masked, translucent) write its model
+    /// word in the emissive target's alpha and can keep a back face's normal; the UI one clips
+    /// to rounded corners. A diff of the twelve modules before and after shows nothing else.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
-        "standard.opaque Raster ContentHash(917527848646472088)",
-        "standard.opaque Resolve ContentHash(17497664129784187041)",
-        "standard.masked Raster ContentHash(3649093703447984174)",
-        "standard.translucent Raster ContentHash(7977376752783035253)",
-        "standard.decal Raster ContentHash(4806611152146054979)",
-        "standard.particle Raster ContentHash(2062787065705106344)",
-        "standard.particle_flipbook Raster ContentHash(16068763429235149729)",
-        "standard.post Raster ContentHash(2682341116832959494)",
-        "standard.ui Raster ContentHash(15894349340635507603)",
-        "standard.volume Raster ContentHash(10043503575386178335)",
-        "standard.foliage Raster ContentHash(12731373662043506438)",
-        "standard.terrain Raster ContentHash(13172040983027712563)",
+        "standard.opaque Raster ContentHash(4851558184392409367)",
+        "standard.opaque Resolve ContentHash(10851228329411148978)",
+        "standard.masked Raster ContentHash(15354622243955037053)",
+        "standard.translucent Raster ContentHash(8663099208869889656)",
+        "standard.decal Raster ContentHash(5454806281589366971)",
+        "standard.particle Raster ContentHash(8861660273712260576)",
+        "standard.particle_flipbook Raster ContentHash(3059640991818364889)",
+        "standard.post Raster ContentHash(3858334359480215664)",
+        "standard.ui Raster ContentHash(7153226559036862813)",
+        "standard.volume Raster ContentHash(16077330712902400683)",
+        "standard.foliage Raster ContentHash(5713767471136691348)",
+        "standard.terrain Raster ContentHash(5396310197115702833)",
     ];
 
     #[test]

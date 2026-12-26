@@ -130,6 +130,8 @@
 
 **Review (shapes from code, REND-60).** `MeshData::cylinder`, `cone`, `tapered_cylinder`, `tube` and `rounded_box` make closed shapes with normals, UVs and tangents, and `colored` gives one a vertex colour. `MeshData::append` adds one mesh to another at a place; `MeshJoiner` joins still shapes by key (the material) and block of the map into `JoinedMesh`es, whose `spawn` and `JoinedInstance::despawn` put them in the scene and take them out.
 
+**Built (cards, changing meshes, lens shift, REND-64 to REND-66, review).** `CardFeature` draws hundreds of small pictures from atlases in the world, in as few draws as their order allows. `GpuScene::update_mesh` writes new vertices over a mesh with the same counts; motion inside it has no motion vector yet (REND-67). `View::with_lens_shift` moves the picture up to half a screen without turning the camera, in the projection every pass reads.
+
 ## Purpose and scope
 
 The renderer turns the simulated world into frames. It owns the per-frame **render graph** (the DAG

@@ -159,6 +159,7 @@ where
     let (mut client, mut game) = start_game(Client::headless(desc)?, make)?;
     let result = loop {
         match frame(&mut client, &mut game) {
+            Ok(true) if let Some(e) = client.take_hear_error() => break Err(e),
             Ok(true) if client.frame_shots_done() => break Ok(()),
             // A shot's frame went by without a draw: fail rather than spin, or shoot a later
             // frame than the one asked for.
@@ -180,6 +181,15 @@ where
             client.frame_index(),
             shot.frame,
             shot.path.display()
+        )),
+        (result, _) => result,
+    };
+    let result = match (result, client.pending_hear()) {
+        (Ok(()), Some(hear)) => Err(format!(
+            "the game stopped at frame {} before {} s of sound were heard ({})",
+            client.frame_index(),
+            hear.seconds,
+            hear.path.display()
         )),
         (result, _) => result,
     };

@@ -1304,6 +1304,26 @@ fn a_lost_first_frame_keeps_the_marker() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
+/// A machine whose best adapter fails tries it first at every launch (KERN-58): lost before it
+/// presents, it must not replace what the adapter that works keeps in the shared file.
+#[test]
+fn a_device_lost_before_its_first_frame_leaves_the_cache_file_alone() {
+    let path = cache_file("never_drew");
+    let Some(failing) = cached_device(&path) else {
+        return;
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"the working adapter's").unwrap();
+    let library = ShaderLibrary::new();
+    failing
+        .pipeline_cache()
+        .prewarm(&cached_pipelines(&library), &library);
+    failing.simulate_loss("the driver refused a shader");
+    drop(failing);
+    assert_eq!(std::fs::read(&path).unwrap(), b"the working adapter's");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
 #[test]
 fn the_marker_clears_on_the_first_frames_fence() {
     let Some(path) = cache_with_blob("first_frame_fence") else {

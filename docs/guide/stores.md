@@ -1,0 +1,71 @@
+# Stores: achievements, cloud saves and scores
+
+`euc_platform::PlatformServices` is one interface to the store a game was bought from. `LocalStore` is the
+stand-in: it keeps everything on the player's computer, so the game runs the same code with no store.
+`steam::SteamStore` talks to Steam.
+
+**The Steam side has been tested against a fake library only; it has never run against Steam (PLAT-46).** Try it
+with your own app id early, and tell the engine team what you find.
+
+## Set it up
+
+1. Get the Steamworks SDK from Valve under your own agreement. Take the library for each system from its
+   redistributable files: `steam_api64.dll`, `libsteam_api.so` or `libsteam_api.dylib`. Do not commit it to a public
+   repository, and never send it to the engine's.
+2. Depend on `euc_platform` with `features = ["steam"]` in the client crate only. A server must not have it.
+3. Put the library beside the executable, and into packages with the packager's `--runtime`.
+
+```rust
+use euc_platform::steam::{SteamDesc, SteamStart, SteamStore};
+use euc_platform::{LocalStore, PlatformServices, ServiceEvent};
+
+let store: Box<dyn PlatformServices> = match SteamStore::start(&SteamDesc::new(MY_APP_ID)) {
+    Ok(SteamStart::Ready(steam)) => steam,
+    // Steam is starting the game again: leave now.
+    Ok(SteamStart::RestartingThroughSteam) => return Ok(()),
+    Err(e) => {
+        eprintln!("playing without Steam: {e}");
+        Box::new(LocalStore::for_app("my-game")?)
+    }
+};
+```
+
+While developing, set `restart_through_steam: false`, and tell Steam the app id yourself with a `steam_appid.txt` in
+the folder you run from. The engine never writes or ships that file, and neither should your package.
+
+## Each frame
+
+```rust
+let mut news = Vec::new();
+store.pump(&mut news);
+for event in news {
+    match event {
+        ServiceEvent::Overlay { open } => game.pause(open),
+        ServiceEvent::ScorePosted { result, .. } => { /* Ok(posted) or Err(why) */ }
+        ServiceEvent::Scores { request, result } => { /* a page of the board */ }
+        _ => {}
+    }
+}
+```
+
+| Need | Use |
+|---|---|
+| Unlock an achievement | `store.unlock_achievement("ACH_FIRST_WIN")` |
+| Keep a file in the cloud | `write_cloud_file`, `read_cloud_file`, `delete_cloud_file`; names are lower case |
+| Post a score | `post_score("Best wave", 31)`; the board keeps each player's best |
+| Read a page of a board | `read_scores("Best wave", ScorePage::Ranks { first: 1, count: 20 })`, or `AroundPlayer`, `Friends` |
+
+A leaderboard and its order are made on the Steamworks site; `LocalStore::with_board` gives the stand-in the same
+order. Steam limits how often a game may post, so post at the end of a run, not on every kill. What `LocalStore`
+keeps is never sent to Steam later.
+
+## Or let Steam copy the saves folder
+
+Steam's Auto-Cloud can copy your save files with no code. `known_dir(app, KnownDir::Saves)` lies under folders it
+can watch: `%APPDATA%/<app>/Saves` on Windows, `~/Library/Application Support/<app>/Saves` on macOS and
+`~/.local/share/<app>/saves` on Linux, with a small s. Set each up on the Steamworks site. Use Auto-Cloud or cloud
+files for a given save, not both. `LocalStore` keeps its own files outside that folder.
+
+## Not built yet
+
+Sign-in tokens, add-on checks and presence text (PLAT-47), and Steam's on-screen keyboard (UI-49).

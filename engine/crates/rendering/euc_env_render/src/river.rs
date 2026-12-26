@@ -900,7 +900,7 @@ pub(crate) fn river_uniform(
         ],
         [ox, oz, steep, rise_m as f32],
         lane(look.absorption_per_m, look.roughness),
-        lane(look.scattering_per_m, 0.0),
+        lane(look.scattering_per_m, look.underside),
         lane(into.absorption_per_m, into.roughness),
         lane(into.scattering_per_m, into.sky),
         [strength as f32, enters_m as f32, width as f32, set_steep],

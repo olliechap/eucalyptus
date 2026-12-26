@@ -281,6 +281,14 @@ facing a sunset is warmer than one facing away. Before, two flat colours lit eve
 made against an older engine looks slightly different. `AnalyticSky { directional_ambient: false, .. }`
 gives the old light back.
 
+## Which graphics API
+
+A desktop game starts on the best adapter the computer has, and goes on to the next when one cannot start.
+`--backend vulkan` (or `dx12`, `metal`, `gl`) puts one API first, `ClientDesc::backend` does it in code, and a game
+that lists `rhi.api` among its settings rows lets the player choose. On Windows, a `dxcompiler.dll` beside the
+executable (1.8.2502 or later, from Microsoft's DirectXShaderCompiler releases) makes Direct3D 12 compile its
+shaders with the newer compiler; without it Windows' own is used (RHI-51).
+
 ## Screenshots after play
 
 `ClientArgs` gives every game's window these flags (`euc_client::CLIENT_USAGE`):
@@ -289,6 +297,7 @@ gives the old light back.
 - `--shot PATH --shot-at N`, or `--shot PATH@N`: frame `N` of an offscreen run, counting from 0. Frames step 1/60 s apart, so the same frame shows the same thing every run. Repeat `--shot` with its own `@N` for several shots in one run; the run ends after the last.
 - `--film DIR@FROM-TO/EVERY`: every `EVERY`th frame from `FROM` to `TO`, saved as `DIR/frame_00120.png` and so on (leave out `/EVERY` for each one). The game plays every frame but draws only each picture's and the 8 before it, so a long run is quick without a GPU.
 - `--shot-warm N`: how many frames to draw before each shot or picture; `all` draws every one, which `--shot` does by itself. GPU particles move on only in drawn frames, so film those with `all`.
+- `--hear FILE.wav@SECONDS`: the first seconds of sound an offscreen run plays, up to 300, saved as a WAV. The run ends when it is saved.
 - `--record FILE.mrec`: save this run's input when it stops, such as while you play to a state in a window.
 - `--replay FILE.mrec`: feed that recording from frame 0, one sample a frame, so the game reaches the same state without an autopilot of its own.
 

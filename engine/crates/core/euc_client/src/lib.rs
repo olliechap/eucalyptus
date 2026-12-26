@@ -64,6 +64,8 @@ macro_rules! report {
     }};
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+mod adapters;
 mod args;
 mod audio;
 #[cfg(feature = "world")]
@@ -111,15 +113,15 @@ mod touch_canvas;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-pub use args::{parse_size, ClientArgs, CLIENT_USAGE};
-pub use audio::{bank_media, Audio};
+pub use args::{parse_size, ClientArgs, CLIENT_USAGE, MAX_HEAR_S};
+pub use audio::{bank_media, Audio, HearShot};
 #[cfg(feature = "world")]
 pub use character_poses::{
     install_character_poses, write_character_poses, CharacterPoseScratch, CHARACTER_POSES,
 };
 pub use client::{
     running_release, Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsListener,
-    SettingsStep, FILM_WARM, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
+    SettingsStep, UiBlend, FILM_WARM, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
 pub use content::{
     content_pin, content_source, content_source_from, packaged_content, parse_content_digests,

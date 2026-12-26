@@ -685,6 +685,7 @@ fn slot_model() -> euc_renderer::ShadingModelDesc {
         name: "test3".into(),
         uses_metallic_slot: true,
         param_bits: 0,
+        lit_from_behind: false,
         extra_gbuffer_bytes: 0,
         wgsl: "fn test3_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, \
                roughness: f32, slot: f32, param: u32) -> vec3<f32> { return vec3<f32>(0.0); }"

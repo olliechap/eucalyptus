@@ -1274,6 +1274,42 @@ impl GpuScene {
         Ok(())
     }
 
+    /// Writes new vertices into an uploaded mesh, as often as every frame (REND-65): a bent arm,
+    /// a whip, a ribbon. Every instance that draws it changes shape. `mesh` must have as many
+    /// vertices and indices as before and the same layout; pass normals, or they are computed.
+    ///
+    /// Bounds, culling and shadows follow. Motion vectors do not: they hold only the
+    /// instance's own movement, so a part that moves fast inside the mesh takes a little more
+    /// smear from temporal antialiasing than a skinned one.
+    pub fn update_mesh(
+        &mut self,
+        device: &Device,
+        handle: MeshHandle,
+        mesh: &crate::mesh::MeshData,
+    ) -> Result<(), RenderError> {
+        let drawn: Vec<u32> = (0..self.slots.len() as u32)
+            .filter(|&slot| {
+                let geometry = match self.slots[slot as usize].kind {
+                    SlotKind::Compact(record) => record.geometry(),
+                    SlotKind::Full(part) => part.geometry,
+                };
+                self.meshes
+                    .geometry(geometry)
+                    .is_some_and(|g| g.lods.iter().any(|(m, _)| *m == handle))
+            })
+            .collect();
+        for &slot in &drawn {
+            self.room_to_promote(slot)?;
+        }
+        self.meshes.rewrite(device, handle, mesh)?;
+        for slot in drawn {
+            let at = self.full_index(slot);
+            self.full[at].changed = self.frames;
+            self.mark(slot);
+        }
+        Ok(())
+    }
+
     /// The `FLAG_*` bits of an instance.
     pub fn flags(&self, id: InstanceId) -> Option<u32> {
         Some(match self.slots[self.slot(id)? as usize].kind {

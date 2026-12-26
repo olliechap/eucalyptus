@@ -49,6 +49,7 @@ fn added(id: DeviceId) -> DeviceEvent {
         rumble: true,
         motion: false,
         handheld: false,
+        make: euc_platform::PadMake::default(),
     })
 }
 
@@ -254,6 +255,7 @@ fn haptics_reach_both_pads() {
                 rumble: true,
                 motion: false,
                 handheld: false,
+                make: euc_platform::PadMake::default(),
             })
         })
         .collect();

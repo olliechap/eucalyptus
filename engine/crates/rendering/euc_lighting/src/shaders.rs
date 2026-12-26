@@ -803,7 +803,7 @@ fn capture_mask(p: vec3<f32>) -> vec2<u32> {
         return vec2<u32>(0xffffffffu);
     }
     let q = (u_view.view_m * vec4<f32>(p, 1.0)).xyz;
-    let f = refl_froxel(q, vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), u_view.viewport.xy,
+    let f = refl_froxel(view_centred(q), vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), u_view.viewport.xy,
         lighting_captures.froxels, lighting_captures.froxel_maths);
     let at = lighting_captures.counts.z + 2u * f;
     if (at + 1u >= arrayLength(&froxel_lights)) {
@@ -1334,7 +1334,7 @@ fn build_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
         let d = select(depth.x, depth.y, i == 1u);
         for (var j = 0u; j < 4u; j = j + 1u) {
             let n = vec2<f32>(select(x0, x1, (j & 1u) != 0u), select(y0, y1, (j & 2u) != 0u));
-            var v = n / vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]);
+            var v = (n - view_lens()) / vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]);
             if (is_perspective()) {
                 v = v * d;
             }
@@ -1432,7 +1432,7 @@ fn write_capture_mask(f: u32, x0: f32, x1: f32, y0: f32, y1: f32, depth: vec2<f3
         let d = select(dn, df, i == 1u);
         for (var j = 0u; j < 4u; j = j + 1u) {
             let n = vec2<f32>(select(nx.x, nx.y, (j & 1u) != 0u), select(ny.x, ny.y, (j & 2u) != 0u));
-            var v = n / vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]);
+            var v = (n - view_lens()) / vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]);
             if (is_perspective()) {
                 v = v * d;
             }
@@ -2238,7 +2238,7 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
         d = near * exp(s / cluster.z);
     }
     let ndc = vec2<f32>(px.x / size.x * 2.0 - 1.0, 1.0 - px.y / size.y * 2.0);
-    var vxy = ndc / scale;
+    var vxy = (ndc - view_lens()) / scale;
     var width = cell * 2.0 / (size.x * scale.x);
     if (perspective) {
         vxy = vxy * d;
@@ -2645,7 +2645,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         let l = -light.dir.xyz;
         var shadow = 1.0;
         if (light.color.w > 0.5) {
-            shadow = sun_shadow(p, n, l, d, phi);
+            shadow = sun_shadow(p, shadow_side(model, n, l), l, d, phi);
         }
         if (i == 0u && (flags & FLAG_SUN_CONTACT) != 0u && shadow > 0.0 && dot(n, l) > 0.0) {
             if (!plane_ready) {
@@ -2739,7 +2739,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
         if (attenuation <= 0.0) {
             continue;
         }
-        var shadow = local_shadow(slot, p, n, l, dist, phi) * lightmap_mask(lm_lights, lm_mask, slot + 1u);
+        var shadow = local_shadow(slot, p, shadow_side(model, n, l), l, dist, phi) * lightmap_mask(lm_lights, lm_mask, slot + 1u);
         let mapped = slot < arrayLength(&shadow_slots) && shadow_slots[min(slot, arrayLength(&shadow_slots) - 1u)] != 0u;
         if ((flags & FLAG_LOCAL_CONTACT) != 0u && light.cone.w > 0.5 && mapped && shadow > 0.0 && dot(n, l) > 0.0) {
             let len = min(lighting.sun_bias.z, 0.95 * dist);
@@ -4192,6 +4192,14 @@ pub const MODEL_RESOURCE_BINDING: u32 = 8;
 pub fn shading_models_wgsl(models: &euc_renderer::ShadingModelTable) -> String {
     use std::fmt::Write as _;
     let mut out = models.metallic_wgsl();
+    let _ = writeln!(
+        out,
+        "// The normal a light's shadow is looked up with: a model lit from behind takes the \
+         side the light is on.\nfn shadow_side(model: u32, n: vec3<f32>, l: vec3<f32>) -> \
+         vec3<f32> {{\n    let behind = (({}u >> model) & 1u) != 0u && dot(n, l) < 0.0;\n    \
+         return select(n, -n, behind);\n}}",
+        models.lit_from_behind_mask()
+    );
     for (k, resource) in models.resources().enumerate() {
         let _ = writeln!(
             out,

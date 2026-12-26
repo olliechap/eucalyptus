@@ -1081,3 +1081,19 @@ Still open:
 4. RNG, noise and quantiser outputs never change without a person approving the new goldens.
 5. No heap allocation in math functions except spline construction.
 6. Every approximation has a documented, tested error bound.
+
+### MATH-16 A rotation from three axes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | MATH-15 | review |
+
+**Goal.** From a game's feedback list, entry 6. Each game wrote its own turn from a right, an up and a forward to a quaternion.
+
+**Built (review).** `Quat::from_basis(x, y, z)`, for three unit axes at right angles. The renderer's own
+copy now calls it.
+
+**Tests.** `euc_math`'s quaternion tests: it undoes `Quat::rotate` for turns about every axis, half turns
+included.
+
+**Spec.** [math.md](../../modules/core/math.md).

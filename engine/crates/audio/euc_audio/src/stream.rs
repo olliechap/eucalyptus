@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::codec::{open_decoder_held, OpusGate, StreamDecoder};
 use crate::ring::{channel, ring_slots, Producer};
-use crate::rt::StreamReader;
+use crate::rt::{StreamReader, StreamSource};
 use crate::AudioError;
 
 /// Frames decoded per call into the scratch buffer.
@@ -54,11 +54,11 @@ impl StreamFeed {
         self.bytes
     }
 
-    /// A stream of `bytes` from frame `start`, and the audio thread's end of it. It is filled
+    /// A stream of `source` from frame `start`, and the audio thread's end of it. It is filled
     /// before this returns when `fill_now`; otherwise by its first claimed refill.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
-        bytes: &Arc<[u8]>,
+        source: &StreamSource,
         start: u64,
         looping: bool,
         loop_start: u64,
@@ -66,7 +66,10 @@ impl StreamFeed {
         gate: Option<&OpusGate>,
         fill_now: bool,
     ) -> Result<(Arc<Self>, StreamReader), AudioError> {
-        let mut decoder = open_decoder_held(Arc::clone(bytes), gate)?;
+        let mut decoder = match source {
+            StreamSource::Encoded(bytes) => open_decoder_held(Arc::clone(bytes), gate)?,
+            StreamSource::Made(made) => made.decoder(),
+        };
         let format = decoder.format();
         decoder.seek(start)?;
         let target_frames = ring_frames(format.sample_rate, buffer_ms);
@@ -181,6 +184,7 @@ mod tests {
             let media: Arc<[u8]> = encode_media(MediaCodec::Pcm16, &pcm, channels, rate)
                 .unwrap()
                 .into();
+            let media = StreamSource::Encoded(media);
             let (feed, _reader) =
                 StreamFeed::open(&media, 0, false, 0, buffer_ms, None, true).unwrap();
             let fill = feed.fill.lock().unwrap();

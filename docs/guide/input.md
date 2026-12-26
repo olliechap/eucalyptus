@@ -118,6 +118,16 @@ phone's vibration, with nothing more to do (INPUT-23): the browsers on Android b
 have it, Safari and Firefox do not. A phone's motor is only on or off, so a weaker rumble is on for
 less of the time; judge short, strong cues on a real phone. `input.haptics.vibration` scales both.
 
+## Letters and pictures for each pad
+
+`InputGlyphs` follows the pad in the player's hands: a label is A on an Xbox pad, Cross on a PlayStation one and
+B on a Nintendo one. `client.input.pad_make()` says which. Give a `GlyphSet` a `make: "playstation"` (or `xbox`,
+`nintendo`, `steam`) for pictures of that pad; a set with no make serves the rest. A pad behind Steam Input shows
+as an Xbox pad, so offer a "button pictures" option that calls `InputGlyphs::set_make`.
+
+The Settings screen shows one pad button for each action.
+`PlayerSettingsDesc::with_gamepad_slots(2)` shows two, each changed on its own.
+
 ## Touch
 
 | Need | Use |

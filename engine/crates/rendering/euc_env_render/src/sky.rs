@@ -446,6 +446,9 @@ pub struct DistanceFog {
     pub density: f32,
     /// Elevation in degrees above which the sky has no haze.
     pub sky_fade_deg: f32,
+    /// The most the haze hides, however far away: 0 none, 1 (the default) everything. Below 1
+    /// far hills keep some of their own colour instead of turning into flat cut-outs.
+    pub max_opacity: f32,
 }
 
 impl Default for DistanceFog {
@@ -456,6 +459,7 @@ impl Default for DistanceFog {
             start_m: 200.0,
             density: 0.0005,
             sky_fade_deg: 15.0,
+            max_opacity: 1.0,
         }
     }
 }
@@ -468,13 +472,19 @@ impl DistanceFog {
             start_m: finite(self.start_m, 0.0).max(0.0),
             density: finite(self.density, 0.0).max(0.0),
             sky_fade_deg: finite(self.sky_fade_deg, 15.0).clamp(0.1, 90.0),
+            max_opacity: finite(self.max_opacity, 1.0).clamp(0.0, 1.0),
         }
     }
 
     /// Optical depth over `distance` metres toward a surface.
     pub fn optical_depth(&self, distance: f32) -> f32 {
         let c = self.cleaned();
-        c.density * (distance.max(0.0) - c.start_m).max(0.0)
+        (c.density * (distance.max(0.0) - c.start_m).max(0.0)).min(c.max_depth())
+    }
+
+    /// The optical depth that hides `max_opacity`; very large where that is everything.
+    pub(crate) fn max_depth(&self) -> f32 {
+        (-(1.0 - self.max_opacity.clamp(0.0, 1.0)).ln()).clamp(0.0, 1e6)
     }
 
     /// Optical depth toward the sky at `sky_distance` metres along a ray with unit direction
@@ -1046,6 +1056,7 @@ mod tests {
             start_m: 150.0,
             density: 0.002,
             sky_fade_deg: 15.0,
+            max_opacity: 1.0,
         };
         let fog = FogSettings {
             height_fog: HeightFog {
@@ -1076,11 +1087,25 @@ mod tests {
         let out = composite(&sky, &sun, &fog, 2.0, Vec3::X, Some((lit, 650.0)));
         let colour = fog_inscatter(&sky, &sun, &fog, Vec3::X);
         assert!((out[1] - colour[1] * far).abs() < 1e-2 * colour[1]);
+        // The most it hides holds however far away, over land and sky.
+        let clear = DistanceFog {
+            max_opacity: 0.4,
+            ..haze
+        };
+        assert_eq!(clear.optical_depth(200.0), haze.optical_depth(200.0));
+        for depth in [
+            clear.optical_depth(600.0),
+            clear.optical_depth(60_000.0),
+            clear.sky_optical_depth(60_000.0, 0.0),
+        ] {
+            assert!((1.0 - (-depth).exp() - 0.4).abs() < 1e-5, "{depth}");
+        }
         // Broken values add nothing.
         let broken = DistanceFog {
             start_m: f32::NAN,
             density: f32::NAN,
             sky_fade_deg: f32::NAN,
+            max_opacity: f32::NAN,
         };
         assert_eq!(broken.optical_depth(1000.0), 0.0);
         assert_eq!(broken.sky_optical_depth(2000.0, 0.0), 0.0);

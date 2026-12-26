@@ -19,6 +19,9 @@ first key, click or touch. Do not open a device or an `AudioContext` yourself.
 | Softer chip music: a sine whistle with glide and vibrato, a saw through a resonant low-pass, a triangle bass, a woodblock | `ChipEvent::Voice(Some(SoftVoice::..))` on a track (song version 2; version 1 still loads), then notes as on a pulse channel; `ChipSynth::set_soft_voice` for effects made in code |
 | Sound that stops while a browser tab is hidden | Nothing: the client pauses sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) |
 | Long sounds in a 2D game without Opus | Set `snd.cook_opus: false`; long sounds cook to IMA ADPCM ([games.md](../games.md#2d-games)) |
+| Samples you already have in memory | `engine.load_media(name, samples, channels, rate)` |
+| Sound made as the game plays: a synth, voices, a stream | `engine.load_live_sound(name, channels, rate, room_ms)` gives a `LiveSound`; `push` samples from any one thread, keep `queued()` above a few frames, `close()` at the end. It is silent when it runs dry |
+| A file format the engine does not read | Write a `SoundSource` (give samples, seek) and `engine.load_sound_source(name, format, open)`; it decodes off the audio thread. The cook itself reads WAV only (AUD-28) |
 
 ```rust
 let chime = client.audio.as_mut().and_then(|audio| {

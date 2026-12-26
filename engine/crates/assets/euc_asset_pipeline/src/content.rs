@@ -742,7 +742,8 @@ impl Content {
     }
 
     /// A scene with its meshes, materials, textures, skins and clips. With placeholders on, a
-    /// missing or broken scene is a magenta unit box ([`placeholder_scene`]).
+    /// missing or broken scene is a magenta unit box ([`placeholder_scene`]), which has no
+    /// skin or clips; [`Self::require_scene`] fails instead.
     pub fn scene(&self, path: &str) -> Result<SceneIr, AssetError> {
         let loaded = self.load_scene(path);
         self.fall_back(
@@ -753,6 +754,13 @@ impl Content {
             loaded,
             || placeholder_scene(&stem(path)),
         )
+    }
+
+    /// As [`Self::scene`], but a missing or broken scene is an error naming `path` even with
+    /// placeholders on: for a file the game can't go on without, such as a character whose
+    /// skin and clips it reads next.
+    pub fn require_scene(&self, path: &str) -> Result<SceneIr, AssetError> {
+        self.load_scene(path)
     }
 
     fn load_scene(&self, path: &str) -> Result<SceneIr, AssetError> {

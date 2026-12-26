@@ -13,7 +13,7 @@
 use euc_math::{Vec3, WorldPos};
 use euc_renderer::{GpuScene, MaskedShadowDraw, Projection, View, ViewId};
 
-use crate::shadow::{facing, slice_sphere, Caster, ShadowMap};
+use crate::shadow::{facing, lens_spread, slice_sphere, Caster, ShadowMap};
 
 /// How shadow maps keep their still casters (`r.shadow.keep_*`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,8 +182,8 @@ pub struct KeptCascade {
 fn turning_sphere(main: &View, near: f32, far: f32) -> (WorldPos, f32) {
     match main.projection {
         Projection::Perspective { fov_y, .. } => {
-            let (ty, aspect) = ((fov_y * 0.5).tan(), main.aspect());
-            let r = far * (1.0 + ty * ty * (1.0 + aspect * aspect)).sqrt();
+            let ty = (fov_y * 0.5).tan();
+            let r = far * (1.0 + ty * ty * lens_spread(main)).sqrt();
             (main.position, r)
         }
         Projection::Orthographic { .. } => {

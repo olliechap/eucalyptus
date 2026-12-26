@@ -104,7 +104,7 @@ pub use frame_record::{
     InputFrameRecorder, InputFrameRecording, InputSource, RecordingDiff, RecordingSource,
     MREC_FRAMES_VERSION,
 };
-pub use glyphs::{glyph_label, Glyph, GlyphSet, InputGlyphs};
+pub use glyphs::{glyph_label, glyph_label_for, Glyph, GlyphSet, InputGlyphs};
 pub use gyro::{
     space_rates, FlickStick, GyroCalibration, GyroLook, GyroMode, GyroSettings, GyroSpace,
     CALIBRATION_RESET_SECS, CALIBRATION_STILL_SECS, FLICK_THRESHOLD, GYRO_AIM_ONLY_KEY,

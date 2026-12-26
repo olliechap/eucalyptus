@@ -4,10 +4,13 @@ use std::path::PathBuf;
 
 use euc_reflect::settings::{Resolved, SettingValue};
 
+use crate::device::BackendPreference;
 use crate::swapchain::PresentMode;
 
 /// `rhi.present_mode`: fifo, mailbox, immediate, vrr or low_latency.
 pub const PRESENT_MODE: &str = "rhi.present_mode";
+/// `rhi.api`: the graphics API to start on: auto, vulkan, d3d12, metal or gl (RHI-50).
+pub const API: &str = "rhi.api";
 /// `rhi.max_frames_in_flight`: 1 to 3 frames the CPU may record ahead.
 pub const MAX_FRAMES_IN_FLIGHT: &str = "rhi.max_frames_in_flight";
 /// `rhi.validate`: the engine's own recording checks (barriers, states, push constants).
@@ -51,6 +54,8 @@ pub fn pso_cache_file(lookup: &dyn Fn(&str) -> Option<SettingValue>, app: &str) 
 /// RHI settings with their defaults from `rhi.settings.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RhiSettings {
+    /// `rhi.api`: the API whose adapters are tried first.
+    pub api: BackendPreference,
     pub present_mode: PresentMode,
     pub max_frames_in_flight: u8,
     /// `rhi.validate`. Unset, it is on in debug builds and off in release, as the setting's help
@@ -90,6 +95,7 @@ impl LowLatencyMode {
 impl Default for RhiSettings {
     fn default() -> Self {
         Self {
+            api: BackendPreference::Auto,
             present_mode: PresentMode::Vrr,
             max_frames_in_flight: 2,
             validate: cfg!(debug_assertions),
@@ -105,6 +111,13 @@ impl RhiSettings {
     /// Reads every key through `lookup`; missing or malformed values keep the default.
     pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
         let mut out = Self::default();
+        if let Some(api) = lookup(API)
+            .as_ref()
+            .and_then(SettingValue::as_str)
+            .and_then(BackendPreference::parse)
+        {
+            out.api = api;
+        }
         if let Some(mode) = lookup(PRESENT_MODE)
             .as_ref()
             .and_then(SettingValue::as_str)

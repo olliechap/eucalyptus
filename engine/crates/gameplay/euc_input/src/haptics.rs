@@ -592,6 +592,7 @@ mod tests {
             rumble: true,
             motion: false,
             handheld: false,
+            make: euc_platform::PadMake::default(),
         });
         let mut devices = DeviceManager::new();
         let mut events = Vec::new();

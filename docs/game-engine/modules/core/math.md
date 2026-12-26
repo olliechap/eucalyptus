@@ -60,6 +60,8 @@
 
 **`det::pow_f64` (TRAN-36, done).** `det::pow_f64` and `soft::pow64`, the `f64` form of strict-mode `pow` with the same special cases, for the transport conditioner's seeded jitter.
 
+**Built (a rotation from three axes, MATH-16, review).** `Quat::from_basis(x, y, z)`.
+
 ## Purpose and scope
 
 `euc_math` is the shared numeric vocabulary of the engine: vectors, matrices, quaternions,

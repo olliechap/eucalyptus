@@ -395,3 +395,28 @@ fn slerp_strict_is_slerp_in_strict_mode() {
     assert_eq!(runs.len(), 2);
     assert_eq!(runs[0], runs[1]);
 }
+
+#[test]
+fn from_basis_gives_back_the_rotation_its_axes_came_from() {
+    // Half turns about each axis reach the branches where `w` is near 0.
+    let axes = [
+        Vec3::X,
+        Vec3::Y,
+        Vec3::Z,
+        Vec3::new(1.0, 2.0, -0.5),
+        Vec3::new(-0.3, 0.2, 1.0),
+    ];
+    for axis in axes {
+        for turn in [0.0, 0.4, 1.9, std::f32::consts::PI, 4.0, 6.0] {
+            let want = Quat::from_axis_angle(axis, turn);
+            let got = Quat::from_basis(
+                want.rotate(Vec3::X),
+                want.rotate(Vec3::Y),
+                want.rotate(Vec3::Z),
+            );
+            assert!(got.is_normalized());
+            assert!(got.dot(want).abs() > 1.0 - 1e-5, "{axis:?} {turn}");
+        }
+    }
+    assert_eq!(Quat::from_basis(Vec3::X, Vec3::Y, Vec3::Z), Quat::IDENTITY);
+}

@@ -2,10 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+use euc_rhi::BackendPreference;
+
+use crate::audio::HearShot;
 use crate::client::{ClientDesc, FrameShot, FILM_WARM};
 
 /// What `--help` says about the flags [`ClientArgs::take`] reads.
-pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--shot-warm N|all] [--film DIR@FROM-TO[/EVERY]] [--replay FILE.mrec] [--record FILE.mrec]";
+pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--backend auto|vulkan|dx12|metal|gl] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--shot-warm N|all] [--film DIR@FROM-TO[/EVERY]] [--hear FILE.wav@SECONDS] [--replay FILE.mrec] [--record FILE.mrec]";
+
+/// The longest `--hear`, in seconds: its samples are kept in memory until it is saved.
+pub const MAX_HEAR_S: f32 = 300.0;
 
 /// The most pictures one `--film` may take, so a mistyped range does not fill a disk.
 const MAX_FILM: u64 = 10_000;
@@ -14,6 +20,8 @@ const MAX_FILM: u64 = 10_000;
 ///
 /// - `--size WxH` opens a window of that size instead of the player's display settings.
 /// - `--silent` plays no sound.
+/// - `--backend NAME` starts on that graphics API's adapter instead of the one `rhi.api` names,
+///   and on the next best when it is missing or cannot start.
 /// - `--shot PATH` alone asks for one settled screenshot drawn offscreen and saved to `PATH`,
 ///   after which the game quits. What the shot shows is the game's to decide;
 ///   [`crate::EmptyScene`] shows its scene.
@@ -39,6 +47,8 @@ const MAX_FILM: u64 = 10_000;
 pub struct ClientArgs {
     pub size: Option<(u32, u32)>,
     pub silent: bool,
+    /// `--backend`: the graphics API to start on.
+    pub backend: Option<BackendPreference>,
     /// A lone `--shot PATH` without a frame: the game's own settled shot.
     pub shot: Option<PathBuf>,
     /// Shots the client takes at given frames, in frame order.
@@ -47,6 +57,8 @@ pub struct ClientArgs {
     pub shot_scale: Option<f32>,
     /// `--shot-warm`, or a film's own: the frames drawn before each shot, or every frame.
     pub shot_warm: Option<u32>,
+    /// `--hear`: the first seconds of sound the run plays, saved as a WAV.
+    pub hear: Option<HearShot>,
     pub replay: Option<PathBuf>,
     pub record: Option<PathBuf>,
 }
@@ -65,12 +77,14 @@ impl ClientArgs {
             let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
             match arg.as_str() {
                 "--silent" => out.silent = true,
+                "--backend" => out.backend = Some(parse_backend(&value("--backend")?)?),
                 "--shot" => shots.push(parse_shot(&value("--shot")?)?),
                 "--shot-at" => shot_at = Some(parse_frame(&value("--shot-at")?)?),
                 "--shot-scale" => out.shot_scale = Some(parse_scale(&value("--shot-scale")?)?),
                 "--shot-warm" => warm = Some(parse_warm(&value("--shot-warm")?)?),
                 "--film" => film.extend(parse_film(&value("--film")?)?),
                 "--size" => out.size = Some(parse_size(&value("--size")?)?),
+                "--hear" => out.hear = Some(parse_hear(&value("--hear")?)?),
                 "--replay" => out.replay = Some(PathBuf::from(value("--replay")?)),
                 "--record" => out.record = Some(PathBuf::from(value("--record")?)),
                 _ => rest.push(arg),
@@ -97,6 +111,9 @@ impl ClientArgs {
         }
         if warm.is_some() && shots.is_empty() && film.is_empty() {
             return Err("--shot-warm needs a --shot PATH@FRAME or a --film".into());
+        }
+        if out.hear.is_some() && out.shot.is_some() {
+            return Err("--hear beside a shot needs the shot's frame: --shot PATH@FRAME".into());
         }
         if out.shot.is_none() {
             out.shots = shots
@@ -126,11 +143,15 @@ impl ClientArgs {
             desc.display = false;
         }
         desc.silent |= self.silent;
-        if self.shot.is_some() || !self.shots.is_empty() {
+        if self.backend.is_some() {
+            desc.backend = self.backend;
+        }
+        if self.shot.is_some() || !self.shots.is_empty() || self.hear.is_some() {
             desc.offscreen = true;
             desc.display = false;
         }
         desc.shots = self.shots.clone();
+        desc.hear = self.hear.clone();
         desc.shot_warm = self.shot_warm;
         if let Some(scale) = self.shot_scale {
             desc.shot_scale = Some(scale);
@@ -138,6 +159,27 @@ impl ClientArgs {
         desc.replay = self.replay.clone();
         desc.record = self.record.clone();
     }
+}
+
+fn parse_backend(text: &str) -> Result<BackendPreference, String> {
+    BackendPreference::parse(text)
+        .ok_or_else(|| format!("--backend is auto, vulkan, dx12, metal or gl, not {text:?}"))
+}
+
+/// `FILE.wav@SECONDS`.
+fn parse_hear(text: &str) -> Result<HearShot, String> {
+    let bad = || {
+        format!("--hear is FILE.wav@SECONDS, with above 0 to {MAX_HEAR_S} seconds, not {text:?}")
+    };
+    let (path, seconds) = text.rsplit_once('@').ok_or_else(bad)?;
+    let seconds: f32 = seconds.parse().map_err(|_| bad())?;
+    if path.is_empty() || !(seconds > 0.0 && seconds <= MAX_HEAR_S) {
+        return Err(bad());
+    }
+    Ok(HearShot {
+        path: PathBuf::from(path),
+        seconds,
+    })
 }
 
 /// `PATH` or `PATH@FRAME`. Only digits after the last `@` make a frame, so a path with an `@`
@@ -318,6 +360,32 @@ mod tests {
     }
 
     #[test]
+    fn hearing_a_run_parses() {
+        let (args, rest) =
+            ClientArgs::take(strings(&["--hear", "out/a@b.wav@2.5", "--x"])).unwrap();
+        assert_eq!(rest, strings(&["--x"]));
+        let mut desc = ClientDesc::new("Lift Shaft", "lift-shaft");
+        args.apply(&mut desc);
+        assert!(desc.offscreen && !desc.display);
+        let want = HearShot {
+            path: PathBuf::from("out/a@b.wav"),
+            seconds: 2.5,
+        };
+        assert_eq!(desc.hear, Some(want));
+        for bad in [
+            &["--hear", "a.wav"][..],
+            &["--hear", "a.wav@0"],
+            &["--hear", "a.wav@NaN"],
+            &["--hear", "a.wav@301"],
+            &["--hear", "@3"],
+            &["--hear", "a.wav@3", "--shot", "a.png"],
+        ] {
+            assert!(ClientArgs::take(strings(bad)).is_err(), "{bad:?}");
+        }
+        ClientArgs::take(strings(&["--hear", "a.wav@3", "--shot", "a.png@9"])).unwrap();
+    }
+
+    #[test]
     fn a_film_is_a_run_of_shots() {
         let at = |path: &str, frame| FrameShot {
             path: PathBuf::from(path),
@@ -389,5 +457,20 @@ mod tests {
         assert_eq!(desc.shot_scale, Some(1.0));
         args.apply(&mut desc);
         assert_eq!(desc.shot_scale, Some(0.67));
+    }
+
+    #[test]
+    fn a_backend_is_named_or_refused() {
+        let (args, rest) = ClientArgs::take(strings(&["--backend", "dx12", "x"])).unwrap();
+        assert_eq!(args.backend, Some(BackendPreference::Dx12));
+        assert_eq!(rest, ["x"]);
+        let mut desc = ClientDesc::new("game", "Game");
+        args.apply(&mut desc);
+        assert_eq!(desc.backend, Some(BackendPreference::Dx12));
+        // No flag leaves what the game set.
+        ClientArgs::default().apply(&mut desc);
+        assert_eq!(desc.backend, Some(BackendPreference::Dx12));
+        assert!(ClientArgs::take(strings(&["--backend", "directx"])).is_err());
+        assert!(ClientArgs::take(strings(&["--backend"])).is_err());
     }
 }

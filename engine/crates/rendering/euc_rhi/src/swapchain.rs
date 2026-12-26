@@ -76,8 +76,13 @@ impl PresentMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwapchainDesc {
     pub extent: [u32; 2],
-    /// `None` picks an sRGB format.
+    /// `None` picks an sRGB format, or a plain one with [`Self::plain`].
     pub format: Option<Format>,
+    /// With no `format`, pick an 8-bit format that stores the values written as they are,
+    /// instead of an sRGB one that encodes them. What is drawn must then be encoded already, and
+    /// blending mixes the encoded values, as design tools do. A surface without one gets what
+    /// `false` gets; [`Swapchain::format`] says which.
+    pub plain: bool,
     pub present_mode: PresentMode,
     /// Frames queued for present, 1 to 3.
     pub max_frame_latency: u8,
@@ -93,6 +98,7 @@ impl SwapchainDesc {
         Self {
             extent,
             format: None,
+            plain: false,
             present_mode: PresentMode::default(),
             max_frame_latency: 2,
             readable: false,
@@ -152,6 +158,15 @@ pub struct Swapchain {
     latency: u8,
 }
 
+/// The first 8-bit format of `formats` that stores what is written as it is.
+fn plain_format(formats: &[wgpu::TextureFormat]) -> Option<wgpu::TextureFormat> {
+    use wgpu::TextureFormat as F;
+    formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, F::Bgra8Unorm | F::Rgba8Unorm) && Format::from_wgpu(*f).is_some())
+}
+
 /// The sRGB view format to draw `raw` through, when `wants_srgb`, `raw` is linear and no sRGB
 /// format is among the surface's `formats` (a browser's WebGPU canvas offers only linear ones,
 /// and takes their sRGB forms as view formats).
@@ -196,7 +211,11 @@ impl Swapchain {
                 "the adapter cannot present to this surface".into(),
             ));
         }
-        let wanted = desc.format.map(Format::to_wgpu);
+        let wanted = match desc.format {
+            Some(format) => Some(format.to_wgpu()),
+            None if desc.plain => plain_format(&caps.formats),
+            None => None,
+        };
         let raw_format = wanted
             .filter(|f| caps.formats.contains(f))
             .or_else(|| {
@@ -215,7 +234,7 @@ impl Swapchain {
         // A surface with no sRGB format (a browser's WebGPU canvas) is drawn through an sRGB
         // view of its linear one when no format was asked for, so it shows what an sRGB
         // surface shows (VER-40 found a WebGPU page drawn too dark).
-        let view_format = srgb_view(raw_format, desc.format.is_none(), &caps.formats);
+        let view_format = srgb_view(raw_format, wanted.is_none(), &caps.formats);
         // Its views are made in this format, so a surface whose formats the RHI cannot name is
         // refused rather than labelled with one it does not have.
         let format = Format::from_wgpu(view_format.unwrap_or(raw_format)).ok_or_else(|| {
@@ -408,6 +427,14 @@ mod tests {
             None
         );
         assert_eq!(srgb_view(F::Rgba16Float, true, &[F::Rgba16Float]), None);
+    }
+
+    #[test]
+    fn a_plain_swapchain_skips_the_srgb_formats() {
+        use wgpu::TextureFormat as F;
+        let desktop = [F::Bgra8UnormSrgb, F::Bgra8Unorm, F::Rgba16Float];
+        assert_eq!(plain_format(&desktop), Some(F::Bgra8Unorm));
+        assert_eq!(plain_format(&[F::Rgba8UnormSrgb, F::Rgba16Float]), None);
     }
 
     #[test]

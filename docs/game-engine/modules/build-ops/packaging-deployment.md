@@ -429,7 +429,7 @@ P1 only checks the sideload archive round-trip, not the 80 GB row. That row is v
 | `blake3` | 1.x | 0 | Chunk and manifest hashes | None at this size | Keep. Same hash family as `ContentHash` |
 | `zip` | latest stable | 0 | `.mmod` container | Not used for the game image | Keep for mods only |
 | `oci-spec` | latest stable | 1 | Write the server image manifest and layers | No registry client | Wrap it. Pushing the image uses the registry HTTP API in a small adapter, not a general Docker library |
-| Steamworks / EOS / console SDKs | vendor current | 0, process-isolated | Store upload and console package import | Proprietary, licence forbids casual redistribution, APIs churn | Adapters behind `StoreUploader`. They are not workspace dependencies of runtime crates. Human approval before each SDK bump |
+| Steamworks / EOS / console SDKs | vendor current | 0, process-isolated for upload and import; run-time store calls are in-process, through a library the game supplies (PLAT-46) | Store upload and console package import; achievements, cloud files and scores while the game runs | Proprietary, licence forbids casual redistribution, APIs churn | Adapters behind `StoreUploader`. They are not workspace dependencies of runtime crates. Human approval before each SDK bump |
 | `zstd` | matching io-streaming | 0 | Optional compression of the patch plan and of loose sideload archives | Game bytes are already compressed inside `.mpak` | Do not compress chunk payloads again |
 
 GPL store tools and console SDKs stay outside the Cargo graph (invoked as external programs).

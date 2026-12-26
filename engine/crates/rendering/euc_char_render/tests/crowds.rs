@@ -1022,3 +1022,34 @@ fn a_crowd_member_fades_by_the_view_only_with_its_flags() {
     ));
     assert_eq!(rig.device.take_validation_errors(), Vec::new());
 }
+
+/// A game that knows its crowd's bounds gives them: every clip then has that sphere, and one
+/// that holds nothing is refused.
+#[test]
+fn a_crowd_mesh_can_bring_its_own_bounds() {
+    let Some(mut rig) = rig() else {
+        return;
+    };
+    let atlas_id = rig.crowds.add_atlas(&rig.device, atlas()).unwrap();
+    let mut add = |bounds| {
+        let scene = rig.r.scene_mut();
+        rig.crowds
+            .add_mesh_with_bounds(&rig.device, scene, &bar(), atlas_id, bounds)
+    };
+    for bad in [
+        (Vec3::ZERO, 0.0),
+        (Vec3::ZERO, f32::NAN),
+        (Vec3::new(f32::INFINITY, 0.0, 0.0), 1.0),
+    ] {
+        assert!(add(Some(bad)).is_err(), "{bad:?}");
+    }
+    let crowd = add(Some((Vec3::new(0.0, 1.0, 0.0), 2.5))).unwrap();
+    let desc = CrowdDesc::new(crowd, rig.material, at(0.0, 0.0, 0.0));
+    let id = rig.crowds.spawn(rig.r.scene_mut(), desc).unwrap();
+    for clip in [None, Some(CrowdClip(0)), Some(CrowdClip(1))] {
+        rig.crowds.set_frame(id, clip, 0.0).unwrap();
+        let (center, radius) = rig.crowds.bounds(rig.r.scene(), id).unwrap();
+        assert!((center - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-5);
+        assert!((radius - 2.5).abs() < 1e-5, "{clip:?}: {radius}");
+    }
+}

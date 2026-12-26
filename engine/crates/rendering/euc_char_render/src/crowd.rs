@@ -1100,6 +1100,22 @@ impl Crowds {
         mesh: &MeshData,
         atlas: CrowdAtlasId,
     ) -> Result<CrowdMeshId, CharacterError> {
+        self.add_mesh_with_bounds(device, scene, mesh, atlas, None)
+    }
+
+    /// As [`Self::add_mesh`], with bounds the caller already has: one model-space sphere, centre
+    /// and radius in metres, that holds the mesh at every frame of every clip and in the bind
+    /// pose. It skips skinning every vertex at every frame, which is most of the time a large
+    /// atlas takes to add. A sphere too small makes members vanish at the edge of the view.
+    /// `None` works the spheres out, one a clip.
+    pub fn add_mesh_with_bounds(
+        &self,
+        device: &Device,
+        scene: &mut GpuScene,
+        mesh: &MeshData,
+        atlas: CrowdAtlasId,
+        bounds: Option<(Vec3, f32)>,
+    ) -> Result<CrowdMeshId, CharacterError> {
         if !mesh.is_skinned() {
             return Err(CharacterError::NotSkinned);
         }
@@ -1119,7 +1135,20 @@ impl Crowds {
                 mesh.parts().len()
             ))));
         }
-        let spheres = clip_spheres(&texture, mesh);
+        let spheres = match bounds {
+            Some((center, radius)) => {
+                let finite = [center.x, center.y, center.z, radius]
+                    .iter()
+                    .all(|v| v.is_finite());
+                if !finite || radius <= 0.0 {
+                    return Err(CharacterError::Render(RenderError::BadMesh(
+                        "a crowd mesh's bounds must be finite with a radius above 0".into(),
+                    )));
+                }
+                vec![(center, radius); texture.clips().len() + 1]
+            }
+            None => clip_spheres(&texture, mesh),
+        };
         let handle = scene.meshes_mut().upload(device, mesh)?;
         let geometry = scene.meshes_mut().single(handle)?;
         let range = scene

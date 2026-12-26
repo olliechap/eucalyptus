@@ -86,6 +86,10 @@
 
 **Known (the validation layer's own race on llvmpipe, RHI-40, done).** GPU test binaries crashed in the gate about one full run in three, inside `libVkLayer_khronos_validation` 1.3.275. That layer's global dispatch map has no lock, so one test's instance or device creation or drop races another test's Vulkan call in the same process (Vulkan-ValidationLayers#4391). With the layer off, `client_2d` ran 1,800 times without a crash; with it on, it crashed 4 times in 3,300. The CTS crash in the attribution loop has the same shape: frame 0 is in the layer, and another thread is in `vkCreateDevice` and `Instance::new`. Nothing in the RHI changes. `xtask ci` runs tests one at a time on a layer older than 1.4.304 (build-system, BUILD-44 and RHI-40), and a newer layer in the gate container returns them to parallel. Findings: `ci-logs/p4m/rhi40/findings.md`.
 
+**Built (a plain swapchain, RHI-49, review).** `SwapchainDesc::plain` asks for a surface format without the sRGB conversion.
+
+**Built (the graphics API asked for, RHI-50, review).** `rhi.api` and `Instance::adapters_for_surface` put one API's adapters first and keep the rest to fall back on. The newer Direct3D 12 shader compiler is used when `dxcompiler.dll` is beside the game (RHI-51).
+
 ## Purpose and scope
 
 The RHI (render hardware interface) is the only crate family that talks to a graphics API. It
@@ -742,6 +746,7 @@ its fallback draws and per-pipeline message work as natively.
 
 | CVar | Default | Meaning |
 |---|---|---|
+| `rhi.api` | `auto` | `auto`, `vulkan`, `d3d12`, `metal`, `gl` |
 | `rhi.backend` | `auto` | `auto`, `wgpu`, `vulkan`, `d3d12`, `metal`, `null` |
 | `rhi.validate` | `true` in debug, `false` in release | Enable our validation layer |
 | `rhi.validate_bindless_gpu` | `false` | GPU-side bindless index checks (slow) |

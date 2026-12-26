@@ -74,6 +74,8 @@
 
 **Built (a free mouse's edge look, PLAT-43, review).** `EdgeLook::turn` gives the degrees a second a free cursor turns the view: 0 in the middle half, rising to `input.mouse.edge_look_speed` at the edge. The client pushes it as `MouseMove` counts at the player's sensitivity, so `Control::MouseDelta`, the late latch and recordings take it as mouse motion.
 
+**Built (letters and pictures by the pad's make, INPUT-25, review).** `glyph_label_for`, `GlyphSet::make`, `DeviceManager::last_make` and `InputGlyphs::set_make`.
+
 ## Purpose and scope
 
 `euc_input` turns raw device events from [platform](../core/platform.md) into the game-level

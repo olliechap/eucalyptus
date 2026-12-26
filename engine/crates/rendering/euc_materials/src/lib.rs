@@ -66,6 +66,7 @@ pub mod decal;
 pub mod feature;
 pub mod foliage;
 pub mod graph;
+pub mod leaf;
 pub mod library;
 pub mod material;
 pub mod mips;
@@ -104,6 +105,7 @@ pub use graph::{
     PinRef, ShadingModelId, StaticSwitchDecl, TerrainMap, ValueType, GRAPH_VERSION,
     SURFACE_OUTPUTS,
 };
+pub use leaf::{leaf_shading_model, LEAF_MODEL_ID};
 pub use library::{
     resolve_chain, MaterialLibrary, MaterialPermutations, PermutationCompile, PermutationReport,
     ResolvedInstance,

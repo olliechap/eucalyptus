@@ -44,13 +44,15 @@ use euc_settings::{
     ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
-use euc_ui::{A11yTracker, ReactiveCx, UiFrameOutput, UiTree, SCREEN_READER_KEY};
+use euc_ui::{A11yTracker, ReactiveCx, Rect, UiFrameOutput, UiTree, SCREEN_READER_KEY};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::window::{CursorGrabMode, Fullscreen};
 
-use crate::audio::Audio;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::adapters::{Tries, PROVEN_FRAMES};
+use crate::audio::{Audio, HearShot, Hearing};
 use crate::features::{check_pipeline, Features};
 use crate::input::FIXED_STEP_NS;
 use crate::input::{Input, InputDesc, PLAYER};
@@ -180,6 +182,14 @@ pub struct ClientDesc {
     /// default, draws every frame. `--shot-warm` sets it, and `--film` sets
     /// [`FILM_WARM`] (KERN-51).
     pub shot_warm: Option<u32>,
+    /// The graphics API a window starts on (`--backend`), over the player's `rhi.api`. Either way
+    /// the client goes on to the next adapter when the first is missing or cannot start
+    /// (KERN-58). `None` leaves it to the setting. A page and [`Client::headless`] ignore it.
+    pub backend: Option<euc_rhi::BackendPreference>,
+    /// Records what the first seconds of an offscreen run play, as a WAV (`--hear`, KERN-57).
+    /// The run steps 1/60 s a frame, as one with [`ClientDesc::shots`] does, draws only what
+    /// its shots need, and ends once the sound and the shots are saved.
+    pub hear: Option<HearShot>,
     /// A recorded input session (`.mrec`) fed in from frame 0 ([`Input::replay`]).
     pub replay: Option<PathBuf>,
     /// Where to save this run's input as a recording when it stops.
@@ -222,6 +232,24 @@ pub struct ClientDesc {
     /// once, and the game's prompt to turn the phone stays the fallback. Off by default; a
     /// native window ignores it.
     pub lock_landscape: bool,
+    /// How see-through UI mixes with what is under it. [`UiBlend::Linear`] by
+    /// default.
+    pub ui_blend: UiBlend,
+}
+
+/// How a see-through colour mixes with what is under it on the finished picture: the UI, the
+/// overlay and text edges. The 3D world, bloom and translucent surfaces always mix in linear
+/// light, before the picture is encoded for the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UiBlend {
+    /// In linear light, as light itself adds up. Black at 80% over a bright picture looks
+    /// lighter than the same panel in a design tool.
+    #[default]
+    Linear,
+    /// On the sRGB values, as CSS, Figma and Photoshop do by default, so a panel's opacity
+    /// can be copied from a design as it is. Not with the pixel canvas
+    /// ([`ClientDesc::two_d`], [`ClientDesc::two_d_with_world`]), which stays linear.
+    Srgb,
 }
 
 impl ClientDesc {
@@ -253,6 +281,8 @@ impl ClientDesc {
             },
             shots: Vec::new(),
             shot_warm: None,
+            backend: None,
+            hear: None,
             replay: None,
             record: None,
             shot_scale: Some(1.0),
@@ -266,6 +296,7 @@ impl ClientDesc {
             pause_when_hidden: true,
             canvas_context_menu: false,
             lock_landscape: false,
+            ui_blend: UiBlend::Linear,
         }
     }
 
@@ -306,6 +337,10 @@ pub struct Camera {
     /// How things close to the camera, or between it and the player, fade (REND-59). The
     /// default fades nothing.
     pub fade: ViewFade,
+    /// Moves the picture by these fractions of the screen, right and down, without turning the
+    /// camera: `[0.2, 0.0]` puts what it looks at a fifth of the screen right of the middle,
+    /// beside a menu, with straight lines kept straight. Half a screen at most.
+    pub shift: [f32; 2],
 }
 
 impl Camera {
@@ -315,12 +350,19 @@ impl Camera {
             rotation,
             fov_y,
             fade: ViewFade::default(),
+            shift: [0.0; 2],
         }
     }
 
     /// The same camera, fading what opted in as `fade` says.
     pub fn with_fade(mut self, fade: ViewFade) -> Self {
         self.fade = fade;
+        self
+    }
+
+    /// The same camera with its picture moved by `shift` ([`Camera::shift`]).
+    pub fn with_shift(mut self, shift: [f32; 2]) -> Self {
+        self.shift = shift;
         self
     }
 
@@ -389,25 +431,33 @@ pub(crate) struct OpenWindow {
     screen_reader: ScreenReaderBridge,
 }
 
+/// What a client draws with, made on one device.
+struct Graphics {
+    device: Device,
+    swapchain: Swapchain,
+    renderer: Renderer,
+    features: Features,
+    gpu_facts: Option<PendingFacts>,
+    #[cfg(feature = "world")]
+    warmup: Option<euc_package::prewarm::LaunchWarmup>,
+    #[cfg(feature = "world")]
+    warmup_bar: Option<euc_package::prewarm::WarmupBar>,
+}
+
 impl OpenWindow {
-    /// The rest of [`Client::open`] on the window's `device` and `surface`: the first launch's
-    /// quality pick, the swapchain, the PSO warm-up, the renderer and its features, input, the
-    /// game's content and sound.
-    pub(crate) fn open_on(
-        self,
-        device: Device,
-        surface: euc_rhi::Surface,
-    ) -> Result<Client, String> {
+    /// Everything that draws, on the window's `device` and `surface`: the first launch's quality
+    /// pick, the swapchain, the PSO warm-up, the renderer and its features. A device lost on the
+    /// way is an error, so the client can try another adapter.
+    fn graphics(&mut self, device: Device, surface: euc_rhi::Surface) -> Result<Graphics, String> {
         let OpenWindow {
             desc,
             program,
-            mut settings,
-            first_launch,
+            settings,
             window,
-            screen_reader,
+            ..
         } = self;
         let mut gpu_facts = None;
-        if first_launch {
+        if self.first_launch {
             let facts = page_phone_facts(&device).or_else(|| device_facts(&device));
             // Without facts there is no recommended preset; say why, never silently (#907 C2).
             // A page cannot wait for the timed pass, so it times it over the next frames and
@@ -429,20 +479,69 @@ impl OpenWindow {
         let mut swapchain = window_swapchain(
             &device,
             surface,
-            &window,
+            window,
             &|k| settings.value(k),
             desc.frame_checks,
+            plain_output(desc),
         )?;
         // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
         // the swapchain on a first launch; a 2D client has no materials.
         #[cfg(feature = "world")]
         let (warmup, warmup_bar) =
-            launch_warmup(&program, &device, &mut swapchain, desc.warmup_overlay);
-        let output_format = swapchain.format();
+            launch_warmup(program, &device, &mut swapchain, desc.warmup_overlay);
+        let (renderer, features) = renderer_on(&device, swapchain.format(), desc)?;
+        if device.is_lost() {
+            return Err(lost_reason(&device));
+        }
+        Ok(Graphics {
+            device,
+            swapchain,
+            renderer,
+            features,
+            gpu_facts,
+            #[cfg(feature = "world")]
+            warmup,
+            #[cfg(feature = "world")]
+            warmup_bar,
+        })
+    }
+
+    /// The rest of [`Client::open`] once its graphics are made: input, the game's content and
+    /// sound.
+    fn open_with(
+        self,
+        graphics: Graphics,
+        process: Process,
+        #[cfg(not(target_arch = "wasm32"))] tries: Tries,
+    ) -> Result<Client, String> {
+        let OpenWindow {
+            desc,
+            settings,
+            window,
+            screen_reader,
+            ..
+        } = self;
+        let Graphics {
+            device,
+            swapchain,
+            renderer,
+            features,
+            gpu_facts,
+            #[cfg(feature = "world")]
+            warmup,
+            #[cfg(feature = "world")]
+            warmup_bar,
+        } = graphics;
         let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
-        let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
+        let drawn = (renderer, features);
+        let mut client = Client::finish(desc, settings, process, &device, drawn, Some(parts))?;
         client.gpu_facts = gpu_facts;
+        // What failed at the start still counts if this device is lost later.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            client.tries = tries;
+        }
         client.screen_reader = screen_reader;
         // A preset the player picks from here on outranks the late recommendation (SET-15).
         client.gpu_since = client.settings.quality_edits();
@@ -458,12 +557,14 @@ impl OpenWindow {
 
     /// Awaits the window's GPU device on the page, then opens the client on it (RHI-33).
     #[cfg(target_arch = "wasm32")]
-    pub(crate) async fn open_on_page(self) -> Result<Client, String> {
+    pub(crate) async fn open_on_page(mut self) -> Result<Client, String> {
         let (device, surface) =
             window_device_async(&self.program, &self.window, &|k| self.settings.value(k)).await?;
         crate::web::info(&crate::web::backend_line(device.info().backend));
         crate::web::info(&crate::web::adapter_line(device.info()).await);
-        self.open_on(device, surface)
+        let process = start_process(&self.desc, &self.settings);
+        let graphics = self.graphics(device, surface)?;
+        self.open_with(graphics, process)
     }
 }
 
@@ -563,6 +664,8 @@ pub struct Client {
     /// Frame shots still to take, in frame order, and whether any were asked for.
     shots: Vec<FrameShot>,
     frame_shots: bool,
+    /// Why the run's sound could not be recorded.
+    hear_error: Option<String>,
     /// [`ClientDesc::shot_warm`].
     shot_warm: Option<u32>,
     /// Where this run's input recording goes when it stops.
@@ -580,6 +683,13 @@ pub struct Client {
     #[cfg(not(target_arch = "wasm32"))]
     watchdog: Option<euc_platform::Watchdog>,
     device_lost: Option<DeviceLost>,
+    /// Frames drawn on the device in use, for [`PROVEN_FRAMES`].
+    frames_on_device: u32,
+    /// [`ClientDesc::backend`], and the adapters that failed (KERN-58).
+    #[cfg(not(target_arch = "wasm32"))]
+    backend: Option<euc_rhi::BackendPreference>,
+    #[cfg(not(target_arch = "wasm32"))]
+    tries: Tries,
     /// A page's recovery while its new device is on its way (RHI-34).
     #[cfg(target_arch = "wasm32")]
     page_recovery: Option<PageRecovery>,
@@ -601,6 +711,12 @@ pub struct Client {
     capture: Option<CaptureSession>,
     /// The frame checks [`Client::check_frame`] asked for (VER-40).
     frame_checks: crate::frame_check::FrameChecks,
+    /// Whether the picture is stored without sRGB encoding, so UI mixes the encoded values.
+    plain_output: bool,
+    /// The text box the game draws outside a UI tree ([`Client::set_text_box`]).
+    game_text_box: Option<Rect>,
+    /// The text box the window was last told of.
+    text_box: Option<Rect>,
     /// Since when the renderer has not been ready (REND-47), in [`now_ns`] nanoseconds, and
     /// whether the wait has been reported.
     unready_since: Option<u64>,
@@ -762,14 +878,33 @@ impl Client {
     /// input, the game's content and sound.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open(event_loop: &ActiveEventLoop, desc: ClientDesc) -> Result<Self, String> {
-        let open = Self::open_window(event_loop, desc)?;
-        let (device, surface) =
-            window_device(&open.program, &open.window, &|k| open.settings.value(k))?;
-        open.open_on(device, surface)
+        let mut open = Self::open_window(event_loop, desc)?;
+        let process = start_process(&open.desc, &open.settings);
+        let mut tries = Tries::default();
+        let graphics = loop {
+            let settings = &open.settings;
+            let (device, surface) = window_device(
+                &open.program,
+                &open.window,
+                &|k| settings.value(k),
+                open.desc.backend,
+                &mut tries,
+                1,
+            )?;
+            let info = device.info().clone();
+            match open.graphics(device, surface) {
+                Ok(graphics) => break graphics,
+                Err(e) => {
+                    report!("{}: {}: {e}", open.program, adapter_name(&info));
+                    tries.fail(&info, &e);
+                }
+            }
+        };
+        open.open_with(graphics, process, tries)
     }
 
     /// The first half of [`Client::open`]: the player's settings and the window. A page awaits
-    /// its GPU device after this, then calls [`OpenWindow::open_on`] (RHI-33).
+    /// its GPU device after this, then calls [`OpenWindow::open_on_page`] (RHI-33).
     pub(crate) fn open_window(
         event_loop: &ActiveEventLoop,
         desc: ClientDesc,
@@ -873,55 +1008,31 @@ impl Client {
         let (settings, _) = PlayerSettings::open(desc.settings.clone(), None);
         let device =
             Device::headless_with(&device_desc(&desc.program, None)).map_err(|e| e.to_string())?;
-        let output_format = RendererDesc::default().output_format;
-        Self::finish(desc, settings, &device, output_format, None)
+        let process = start_process(&desc, &settings);
+        let output_format = if plain_output(&desc) {
+            euc_rhi::Format::Rgba8Unorm
+        } else {
+            RendererDesc::default().output_format
+        };
+        let drawn = renderer_on(&device, output_format, &desc)?;
+        Self::finish(desc, settings, process, &device, drawn, None)
     }
 
     fn finish(
         desc: ClientDesc,
         settings: PlayerSettings,
+        process: Process,
         device: &Device,
-        output_format: euc_rhi::Format,
+        (renderer, features): (Renderer, Features),
         window: Option<WindowParts>,
     ) -> Result<Self, String> {
+        let plain_output = plain_output(&desc);
         let program = desc.program;
-        // Before anything can report: crash reports, the hang watchdog and telemetry all name
-        // the installed manifest's release (PKG-14).
-        if let Some(release) = running_release() {
-            euc_diagnostics::set_release_id(release.to_hex());
-        }
-        let crash_base = if desc.offscreen {
-            None
-        } else {
-            known_dir(&program, KnownDir::Logs).ok()
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let watchdog = crash_base
-            .as_deref()
-            .and_then(|base| start_crash_handling(&desc.kernel, base, &program));
-        // `math.strict` needs a restart, so it is applied once, here, before any simulation.
-        euc_math::apply_settings(desc.strict_math);
-        configure_memory(&program, &desc.budget_profiles, &|k| settings.value(k));
-        euc_math::assert_fp_environment();
-        let mut renderer = Renderer::new(
-            device,
-            RendererDesc {
-                output_format,
-                settings: RendererSettings {
-                    pipeline: desc.pipeline,
-                    ..RendererSettings::default()
-                },
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
-        // Offscreen shots draw at the shot scale whatever the settings and the GPU's speed.
-        #[cfg(feature = "world")]
-        if desc.offscreen
-            && let Some(world) = &features.world
-        {
-            world.post.force_render_scale(desc.shot_scale);
-        }
+        let Process {
+            crash_base,
+            #[cfg(not(target_arch = "wasm32"))]
+            watchdog,
+        } = process;
         let mut input = Input::new(desc.input, !desc.offscreen, |k| settings.value(k));
         if let Some(path) = &desc.replay {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -980,6 +1091,17 @@ impl Client {
                 None
             }
         };
+        let mut audio = audio;
+        let mut hear_error = None;
+        let hears = desc.hear.is_some();
+        if let Some(shot) = desc.hear.filter(|_| desc.offscreen) {
+            match &mut audio {
+                Some(audio) => audio.hear = Some(Hearing::new(shot)),
+                None => {
+                    hear_error = Some(format!("--hear {}: no sound", shot.path.display()));
+                }
+            }
+        }
         let low_latency = Arc::new(FallbackLatency::for_device(device));
         low_latency.set_enabled(RhiSettings::from_lookup(&|k| settings.value(k)).low_latency_on());
         let mut latency = LatencyLog::new();
@@ -1045,6 +1167,11 @@ impl Client {
             #[cfg(not(target_arch = "wasm32"))]
             watchdog,
             device_lost: None,
+            frames_on_device: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            backend: desc.backend,
+            #[cfg(not(target_arch = "wasm32"))]
+            tries: Tries::default(),
             #[cfg(target_arch = "wasm32")]
             page_recovery: None,
             #[cfg(feature = "world")]
@@ -1063,6 +1190,9 @@ impl Client {
             overlay: Overlay::new(&desc.overlay),
             capture: None,
             frame_checks: crate::frame_check::FrameChecks::new(desc.frame_checks),
+            plain_output,
+            game_text_box: None,
+            text_box: None,
             unready_since: None,
             unready_said: false,
             frame_error: None,
@@ -1077,7 +1207,8 @@ impl Client {
             a11y_requests: Vec::new(),
             narration: Narration::new(!desc.offscreen),
             frames: 0,
-            frame_shots: desc.offscreen && !desc.shots.is_empty(),
+            frame_shots: desc.offscreen && (!desc.shots.is_empty() || hears),
+            hear_error,
             shots: desc.shots,
             shot_warm: desc.shot_warm,
             record: desc.record,
@@ -1256,6 +1387,11 @@ impl Client {
             self.rank_gpu(facts.as_ref());
         }
         let family = self.input.family();
+        // The Controls page names a pad's buttons as the last pad used does, also while the
+        // player is back on the keyboard.
+        if family == euc_input::DeviceFamily::Gamepad {
+            self.settings.pad_make = self.input.pad_make();
+        }
         forward_settings(
             &mut self.settings,
             &self.monitors,
@@ -1398,7 +1534,44 @@ impl Client {
         }
         self.narration.update(ui);
         self.features.ui.submit(ui);
+        self.show_text_box(ui.text_input_area().or(self.game_text_box));
         out
+    }
+
+    /// Tells the system that the player is typing in a box the game draws itself, outside a UI
+    /// tree: `area` is the box in pixels of the picture, and `None` ends it. The window then
+    /// takes composed text (Japanese, Chinese, accents), opens the touch keyboard where the
+    /// system has one, and puts its suggestions beside the box. The typed text comes in the
+    /// frame's `UiFrameInput::text`. A widget of the game's own in a [`UiTree`] needs no call:
+    /// it returns true from `Widget::accepts_text` and [`Client::update_ui`] does this while it
+    /// has focus. A page on a phone does not open the phone's keyboard.
+    pub fn set_text_box(&mut self, area: Option<Rect>) {
+        self.game_text_box = area;
+        self.show_text_box(area);
+    }
+
+    /// The text box the player is typing in, as the window was last told: a focused text widget
+    /// of the tree [`Client::update_ui`] updates, or [`Client::set_text_box`]'s.
+    pub fn text_box(&self) -> Option<Rect> {
+        self.text_box
+    }
+
+    fn show_text_box(&mut self, area: Option<Rect>) {
+        if self.text_box == area {
+            return;
+        }
+        self.text_box = area;
+        if let Some(parts) = &self.window {
+            let pixels = area.map(|r| {
+                (
+                    r.x.round() as i32,
+                    r.y.round() as i32,
+                    r.w.max(1.0).round() as u32,
+                    r.h.max(1.0).round() as u32,
+                )
+            });
+            euc_platform::set_text_input(&parts.window, area.is_some(), pixels);
+        }
     }
 
     /// Passes a window event to the screen-reader bridge (UI-12), before anything else sees it.
@@ -1532,7 +1705,18 @@ impl Client {
 
     /// Whether the frame shots asked for are all taken: an offscreen run then ends.
     pub fn frame_shots_done(&self) -> bool {
-        self.frame_shots && self.shots.is_empty()
+        self.frame_shots && self.shots.is_empty() && self.pending_hear().is_none()
+    }
+
+    /// The sound recording not saved yet ([`ClientDesc::hear`]), for a run that ended before it.
+    pub fn pending_hear(&self) -> Option<&HearShot> {
+        let hear = self.audio.as_ref()?.hear.as_ref()?;
+        Some(&hear.shot)
+    }
+
+    /// Why [`ClientDesc::hear`]'s recording could not be made, once.
+    pub fn take_hear_error(&mut self) -> Option<String> {
+        self.hear_error.take()
     }
 
     /// The first frame shot not taken yet, for a run that ended before it.
@@ -1549,15 +1733,15 @@ impl Client {
     }
 
     /// Whether [`Client::render`] draws the frame being played. False only on an offscreen run
-    /// with frame shots and a [`ClientDesc::shot_warm`], for a frame too far from the next shot
-    /// to show in it. A game may skip its own drawing work on such a frame, but not its
-    /// simulation.
+    /// with frame shots or a sound recording: for a frame after the last shot, and, with a
+    /// [`ClientDesc::shot_warm`], one too far from the next shot to show in it. A game may
+    /// skip its own drawing work on such a frame, but not its simulation.
     pub fn draws_this_frame(&self) -> bool {
         match (self.frame_shots, self.shot_warm, self.shots.first()) {
             (true, Some(warm), Some(shot)) => {
                 shot.frame <= self.frame_index().saturating_add(u64::from(warm))
             }
-            (true, Some(_), None) => false,
+            (true, _, None) => false,
             _ => true,
         }
     }
@@ -1601,6 +1785,9 @@ impl Client {
         }
         if let (Some(dt), Some(audio)) = (self.frame_dt.take(), &mut self.audio) {
             audio.idle(dt);
+            if let Err(e) = audio.save_heard() {
+                self.hear_error = Some(e);
+            }
         }
         // Before the memory frame ends, so its levels count this frame's charge.
         self.staging_telemetry
@@ -2215,10 +2402,10 @@ impl Client {
         }
         #[cfg(feature = "world")]
         self.stream_textures(camera);
+        if capture.is_none() && !self.draws_this_frame() {
+            return Ok(());
+        }
         if capture.is_none() && self.shot_warm.is_some() && self.frame_shots {
-            if !self.draws_this_frame() {
-                return Ok(());
-            }
             // The frames that were not drawn took no time, so materials may still compile.
             self.features.wait_for_materials();
         }
@@ -2226,6 +2413,12 @@ impl Client {
         if self.renderer.device().is_lost() {
             self.recover_device()?;
             return Ok(());
+        }
+        self.frames_on_device = self.frames_on_device.saturating_add(1);
+        // It works after all: an early loss long ago does not count towards giving up.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.frames_on_device == PROVEN_FRAMES {
+            self.tries.worked(self.renderer.device().info());
         }
         drawn
     }
@@ -2329,6 +2522,7 @@ impl Client {
                     View::perspective(OFFSCREEN_VIEW, camera.position, camera.fov_y, w, h);
                 warm.rotation = camera.rotation;
                 warm.fade = camera.fade;
+                warm.lens_shift = camera.shift;
                 let result = self.renderer.render(&FrameInput {
                     views: std::slice::from_ref(&warm),
                     time: self.time,
@@ -2345,6 +2539,7 @@ impl Client {
         let mut view = View::perspective(WINDOW_VIEW, camera.position, camera.fov_y, w, h);
         view.rotation = camera.rotation;
         view.fade = camera.fade;
+        view.lens_shift = camera.shift;
         let time = self.time;
         let offscreen = self.offscreen;
         match self.window.as_mut().filter(|_| !offscreen) {
@@ -2473,29 +2668,63 @@ impl Client {
         let Some(lost) = self.begin_recovery() else {
             return Ok(());
         };
-        let settings = &self.settings;
-        let lookup = |k: &str| settings.value(k);
-        let (device, output_format) = match self.window.take() {
-            Some(WindowParts { window, swapchain }) => {
-                // The old surface goes before the new one is made from the same window.
-                drop(swapchain);
-                let (device, surface) = window_device(&self.program, &window, &lookup)?;
-                let readable = self.frame_checks.enabled();
-                let swapchain = window_swapchain(&device, surface, &window, &lookup, readable)?;
-                let format = swapchain.format();
-                self.window = Some(WindowParts { window, swapchain });
-                (device, format)
-            }
-            None => {
-                // As at start, a headless client keeps its pipelines in memory: two recovering
-                // in one process must not share the program's pipeline cache file.
-                let device = Device::headless_with(&device_desc(&self.program, None))
-                    .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
-                (device, self.renderer.output_format())
-            }
-        };
+        // Lost before it drew much: the adapter may not run the game at all, so another goes
+        // first. One that drew for a while is asked again first.
+        if self.frames_on_device < PROVEN_FRAMES {
+            self.tries.fail(old.info(), &lost.info.summary(old.label()));
+        }
         drop(old);
-        self.finish_recovery(device, output_format, lost)
+        let Some(WindowParts { window, swapchain }) = self.window.take() else {
+            // As at start, a headless client keeps its pipelines in memory: two recovering
+            // in one process must not share the program's pipeline cache file.
+            let device = Device::headless_with(&device_desc(&self.program, None))
+                .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
+            let format = self.renderer.output_format();
+            return self.finish_recovery(device, format, lost);
+        };
+        // The old surface goes before the new one is made from the same window.
+        drop(swapchain);
+        loop {
+            let settings = &self.settings;
+            let lookup = |k: &str| settings.value(k);
+            let (device, surface) = window_device(
+                &self.program,
+                &window,
+                &lookup,
+                self.backend,
+                &mut self.tries,
+                2,
+            )
+            .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
+            let info = device.info().clone();
+            let readable = self.frame_checks.enabled();
+            let made = window_swapchain(
+                &device,
+                surface,
+                &window,
+                &lookup,
+                readable,
+                self.plain_output,
+            )
+            .and_then(|swapchain| {
+                self.rebuild(&device, swapchain.format())?;
+                if device.is_lost() {
+                    return Err(lost_reason(&device));
+                }
+                Ok(swapchain)
+            });
+            match made {
+                Ok(swapchain) => {
+                    self.window = Some(WindowParts { window, swapchain });
+                    self.device_lost = Some(lost);
+                    return Ok(());
+                }
+                Err(e) => {
+                    report!("{}: {}: {e}", self.program, adapter_name(&info));
+                    self.tries.fail(&info, &e);
+                }
+            }
+        }
     }
 
     /// Recovers from a lost device on a page (RHI-34): [`Client::begin_recovery`], then a
@@ -2576,7 +2805,14 @@ impl Client {
         let settings = &self.settings;
         let lookup = |k: &str| settings.value(k);
         let readable = self.frame_checks.enabled();
-        let swapchain = window_swapchain(&device, surface, &window, &lookup, readable)?;
+        let swapchain = window_swapchain(
+            &device,
+            surface,
+            &window,
+            &lookup,
+            readable,
+            self.plain_output,
+        )?;
         let format = swapchain.format();
         self.window = Some(WindowParts { window, swapchain });
         self.finish_recovery(device, format, lost)?;
@@ -2586,17 +2822,23 @@ impl Client {
         Ok(())
     }
 
-    /// The second half of a recovery, once the new device exists: the renderer and features on
-    /// it, the canvas's textures uploaded again, and the loss kept for
-    /// [`Client::take_device_lost`].
+    /// The second half of a recovery, once the new device exists: [`Client::rebuild`], and the
+    /// loss kept for [`Client::take_device_lost`].
     fn finish_recovery(
         &mut self,
         device: Device,
         output_format: euc_rhi::Format,
         lost: DeviceLost,
     ) -> Result<(), String> {
+        self.rebuild(&device, output_format)?;
+        self.device_lost = Some(lost);
+        Ok(())
+    }
+
+    /// The renderer and features on a new device, and the canvas's textures uploaded again.
+    fn rebuild(&mut self, device: &Device, output_format: euc_rhi::Format) -> Result<(), String> {
         let mut renderer = Renderer::new(
-            &device,
+            device,
             RendererDesc {
                 output_format,
                 settings: RendererSettings {
@@ -2620,13 +2862,13 @@ impl Client {
             canvas.reupload_all();
         }
         self.renderer = renderer;
-        let low_latency = Arc::new(FallbackLatency::for_device(&device));
+        let low_latency = Arc::new(FallbackLatency::for_device(device));
         low_latency.set_enabled(self.low_latency.enabled());
         self.latency.set_pacing_hook(Some(low_latency.clone()));
         self.low_latency = low_latency;
         self.quality = None;
         self.apply_settings();
-        self.device_lost = Some(lost);
+        self.frames_on_device = 0;
         Ok(())
     }
 
@@ -2738,25 +2980,122 @@ impl Client {
     }
 }
 
+/// What the process sets up once before a client's renderer, whatever adapter it ends up on.
+struct Process {
+    crash_base: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    watchdog: Option<euc_platform::Watchdog>,
+}
+
+/// Crash reports, the hang watchdog, strict maths and the memory budgets.
+fn start_process(desc: &ClientDesc, settings: &PlayerSettings) -> Process {
+    let program = &desc.program;
+    // Before anything can report: crash reports, the hang watchdog and telemetry all name
+    // the installed manifest's release (PKG-14).
+    if let Some(release) = running_release() {
+        euc_diagnostics::set_release_id(release.to_hex());
+    }
+    let crash_base = if desc.offscreen {
+        None
+    } else {
+        known_dir(program, KnownDir::Logs).ok()
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let watchdog = crash_base
+        .as_deref()
+        .and_then(|base| start_crash_handling(&desc.kernel, base, program));
+    // `math.strict` needs a restart, so it is applied once, here, before any simulation.
+    euc_math::apply_settings(desc.strict_math);
+    configure_memory(program, &desc.budget_profiles, &|k| settings.value(k));
+    euc_math::assert_fp_environment();
+    Process {
+        crash_base,
+        #[cfg(not(target_arch = "wasm32"))]
+        watchdog,
+    }
+}
+
+/// The renderer and the standard features `desc` asks for, on `device`.
+fn renderer_on(
+    device: &Device,
+    output_format: euc_rhi::Format,
+    desc: &ClientDesc,
+) -> Result<(Renderer, Features), String> {
+    let mut renderer = Renderer::new(
+        device,
+        RendererDesc {
+            output_format,
+            settings: RendererSettings {
+                pipeline: desc.pipeline,
+                ..RendererSettings::default()
+            },
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let features = Features::add(&mut renderer, desc.pipeline, desc.canvas)?;
+    // Offscreen shots draw at the shot scale whatever the settings and the GPU's speed.
+    #[cfg(feature = "world")]
+    if desc.offscreen
+        && let Some(world) = &features.world
+    {
+        world.post.force_render_scale(desc.shot_scale);
+    }
+    Ok((renderer, features))
+}
+
+/// Why `device` was lost, in one line.
+fn lost_reason(device: &Device) -> String {
+    device.lost_info().map_or_else(
+        || "GPU device lost".into(),
+        |info| info.summary(device.label()),
+    )
+}
+
+/// An adapter for the log: its name and API.
+#[cfg(not(target_arch = "wasm32"))]
+fn adapter_name(info: &euc_rhi::AdapterInfo) -> String {
+    format!("{} ({})", info.name, info.backend.name())
+}
+
 /// A device for `window` on the adapter that can draw to it, with the surface it draws to. It
 /// waits for the device, which a page cannot do, so it is native only (RHI-34).
+///
+/// The API is `backend`, or the player's `rhi.api`. An adapter that gives no device is added to
+/// `tries` and the next is asked; one that failed `most` times is not asked again (KERN-58).
 #[cfg(not(target_arch = "wasm32"))]
 fn window_device(
     program: &str,
     window: &Arc<Window>,
     lookup: SettingLookup<'_>,
+    backend: Option<euc_rhi::BackendPreference>,
+    tries: &mut Tries,
+    most: u32,
 ) -> Result<(Device, euc_rhi::Surface), String> {
-    let mut instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
+    let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
     let surface = instance
         .create_surface(Arc::clone(window))
         .map_err(|e| e.to_string())?;
-    let adapter = instance
-        .adapter_for_surface(&surface)
-        .ok_or("no GPU adapter can draw to the window")?;
-    let device = instance
-        .create_device(adapter, &device_desc(program, Some(lookup)))
-        .map_err(|e| e.to_string())?;
-    Ok((device, surface))
+    let prefer = backend.unwrap_or_else(|| RhiSettings::from_lookup(lookup).api);
+    let ranked = instance.adapters_for_surface(&surface, prefer);
+    let desc = device_desc(program, Some(lookup));
+    for info in tries.order(ranked, most) {
+        match instance.create_device(info.id, &desc) {
+            Ok(device) => {
+                if prefer.kind().is_some_and(|kind| kind != info.backend) {
+                    report!(
+                        "{program}: the graphics API asked for did not start; using {}",
+                        adapter_name(&info)
+                    );
+                }
+                return Ok((device, surface));
+            }
+            Err(e) => {
+                report!("{program}: {}: {e}", adapter_name(&info));
+                tries.fail(&info, &e.to_string());
+            }
+        }
+    }
+    Err(tries.error())
 }
 
 /// The graphics API a page asks for: WebGPU when `navigator.gpu` gives an adapter, WebGL2
@@ -2885,6 +3224,22 @@ fn draw_boot_warmup(
     }
 }
 
+/// Whether the output keeps the values written as they are ([`UiBlend::Srgb`]). The pixel canvas
+/// writes linear values, so a client that has one keeps an sRGB output.
+fn plain_output(desc: &ClientDesc) -> bool {
+    if desc.ui_blend == UiBlend::Linear {
+        return false;
+    }
+    let canvas = desc.canvas || desc.pipeline == PipelineKind::Forward2d;
+    if canvas {
+        report!(
+            "{}: the UI mixes in linear light: UiBlend::Srgb does not go with the pixel canvas",
+            desc.program
+        );
+    }
+    !canvas
+}
+
 /// The window's swapchain at its drawing size ([`Client::size`]), in the player's present mode,
 /// readable on a page when the game checks its frames (`frame_checks`, VER-40).
 fn window_swapchain(
@@ -2893,10 +3248,12 @@ fn window_swapchain(
     window: &Window,
     lookup: SettingLookup<'_>,
     frame_checks: bool,
+    plain: bool,
 ) -> Result<Swapchain, String> {
     // A page's cap on pixels (`plat.max_pixel_ratio`) reaches the swapchain on its first frame.
     let size = window_drawing_size(window, 0.0, device.caps().max_texture_dimension_2d);
     let mut desc = SwapchainDesc::new(size);
+    desc.plain = plain;
     desc.present_mode = RhiSettings::from_lookup(lookup).present_mode;
     // A page reads its own frames back for the browser smoke's frame check (VER-40).
     desc.readable = frame_checks && cfg!(target_arch = "wasm32");

@@ -103,6 +103,8 @@
 
 **Built (a phone's vibration, INPUT-23, review).** `RawInput::vibrate(pattern_ms)` calls the page's `navigator.vibrate` where there is one and keeps the last 64 patterns in `sent_vibrations`; natively it only keeps them.
 
+**Built (stores while the game runs, PLAT-46, review).** `PlatformServices` with `LocalStore` on every platform, and `steam::SteamStore` behind the `steam` feature: achievements, cloud files, scores and the overlay. Tested against a fake library only; never run against Steam. Token, entitlement and presence are PLAT-47. **`PadMake`** (PLAT-45, review) says who made a pad.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs
@@ -323,7 +325,6 @@ impl Platform {
     pub fn system_settings(&self) -> SystemSettings;
     pub fn accessibility_hints(&self) -> AccessibilityHints;
     pub fn register_crash_hook(&self, hook: CrashHook) -> CrashHookId;
-    pub fn services(&self) -> &PlatformServices;
     pub fn heartbeat(&self);                // called by the kernel each frame
 }
 
@@ -458,12 +459,24 @@ impl PlatformFs {
 }
 
 // ---------- Store and console services (per backend) ----------
-pub struct PlatformServices { /* backend SDK session; desktop without a store returns Unsupported */ }
-impl PlatformServices {
-    pub fn sign_in_token(&self) -> Result<Vec<u8>, PlatformError>;          // opaque; online-services verifies it
-    pub fn unlock_achievement(&self, platform_id: &str) -> Result<(), PlatformError>;
-    pub fn check_entitlement(&self, platform_id: &str) -> Result<bool, PlatformError>;
-    pub fn set_presence(&self, text: &str) -> Result<(), PlatformError>;
+/// One per process, used from one thread, pumped once a frame. `LocalStore` serves achievements,
+/// cloud files and scores with no store; `steam::SteamStore` (the `steam` feature) serves them on Steam.
+pub trait PlatformServices {
+    fn kind(&self) -> StoreKind;
+    fn player_name(&self) -> String;
+    fn pump(&mut self, out: &mut Vec<ServiceEvent>);       // answers, and the overlay opening and closing
+    fn unlock_achievement(&mut self, name: &str) -> Result<(), ServiceError>;
+    fn has_achievement(&mut self, name: &str) -> Result<bool, ServiceError>;
+    fn clear_achievement(&mut self, name: &str) -> Result<(), ServiceError>;
+    fn write_cloud_file(&mut self, name: &str, data: &[u8]) -> Result<(), ServiceError>;
+    fn read_cloud_file(&mut self, name: &str) -> Result<Option<Vec<u8>>, ServiceError>;
+    fn delete_cloud_file(&mut self, name: &str) -> Result<bool, ServiceError>;
+    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError>;
+    fn read_scores(&mut self, board: &str, page: ScorePage) -> Result<ServiceRequest, ServiceError>;
+    // `Unsupported` everywhere until PLAT-47.
+    fn sign_in_token(&mut self) -> Result<Vec<u8>, ServiceError>;          // opaque; online-services verifies it
+    fn check_entitlement(&mut self, id: &str) -> Result<bool, ServiceError>;
+    fn set_presence(&mut self, text: &str) -> Result<(), ServiceError>;
 }
 
 pub struct ReadOp { pub file: FileId, pub offset: u64, pub len: u32, pub buf: IoBuffer, pub user: u64 }

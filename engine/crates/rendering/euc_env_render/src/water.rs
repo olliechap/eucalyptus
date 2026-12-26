@@ -52,6 +52,10 @@ pub struct WaterLook {
     pub scattering_per_m: [f32; 3],
     /// Perceptual roughness of the surface; ripples too small for a pixel add to it.
     pub roughness: f32,
+    /// How much of the light coming down on the surface shows through it from below, spread evenly
+    /// and in the water's own colour, 0 to 1 (ENV-43). What an eye under water sees above it past
+    /// the bright circle overhead; 0 leaves only the light the deep water scatters, which is dark.
+    pub underside: f32,
     pub ripples: Ripples,
     /// How much of what the water mirrors is the sky, 0 to 1. The rest is lighting's ambient
     /// light where the water is, so 0 suits a pool indoors.
@@ -59,6 +63,9 @@ pub struct WaterLook {
     /// Whether the body is drawn. Queries answer for it either way.
     pub visible: bool,
 }
+
+/// [`WaterLook::underside`] of every look the engine gives.
+pub(crate) const UNDERSIDE: f32 = 0.1;
 
 impl WaterLook {
     /// A lake: green-grey, 4 m clear, in a light breeze.
@@ -104,6 +111,7 @@ impl WaterLook {
             absorption_per_m: std::array::from_fn(|i| extinction[i] * (1.0 - color[i])),
             scattering_per_m: std::array::from_fn(|i| extinction[i] * color[i]),
             roughness: 0.05,
+            underside: UNDERSIDE,
             ripples: Ripples {
                 slope: 0.05,
                 length_m: 2.0,
@@ -130,6 +138,7 @@ impl WaterLook {
             absorption_per_m: self.absorption_per_m.map(clean),
             scattering_per_m: self.scattering_per_m.map(clean),
             roughness: clean(self.roughness).clamp(0.02, 1.0),
+            underside: clean(self.underside).min(1.0),
             ripples: Ripples {
                 slope: clean(self.ripples.slope).min(0.2),
                 length_m: clean(self.ripples.length_m).clamp(0.05, 1_000.0),
@@ -893,7 +902,7 @@ pub(crate) fn body_uniform(
             0.0,
         ],
         [ar, ag, ab, look.roughness],
-        [sr, sg, sb, 0.0],
+        [sr, sg, sb, look.underside],
     ];
     debug_assert_eq!(lanes.len(), BODY_HEAD_VECS);
     lanes.extend(ripples.iter().map(|w| w.phase));
@@ -1329,11 +1338,13 @@ mod tests {
             },
             sky: 2.0,
             visible: true,
+            underside: 3.0,
         };
         let clean = odd.cleaned();
         assert_eq!(clean.absorption_per_m, [0.0, 0.0, 0.5]);
         assert_eq!(clean.scattering_per_m, [0.0, 0.1, 0.0]);
         assert_eq!((clean.roughness, clean.sky), (1.0, 1.0));
+        assert_eq!(clean.underside, 1.0);
         assert_eq!((clean.ripples.slope, clean.ripples.length_m), (0.2, 0.05));
         assert_eq!(clean.ripples.toward, Vec2::X);
     }

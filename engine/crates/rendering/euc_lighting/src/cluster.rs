@@ -118,6 +118,8 @@ pub struct ClusterView {
     pub height: u32,
     /// `proj[0][0]` and `proj[1][1]`.
     pub scale: [f32; 2],
+    /// [`View::lens_ndc`].
+    pub lens: [f32; 2],
     pub orthographic: bool,
     pub view: euc_renderer::Mat4,
 }
@@ -129,6 +131,7 @@ impl ClusterView {
             width: view.width,
             height: view.height,
             scale: [proj.at(0, 0), proj.at(1, 1)],
+            lens: view.lens_ndc(),
             orthographic: matches!(view.projection, Projection::Orthographic { .. }),
             view: view.view_matrix(origin),
         }
@@ -190,6 +193,7 @@ impl ClusterView {
         let mut hi = Vec3::new(f32::MIN, f32::MIN, -dn);
         for d in [dn, df] {
             for (nx, ny) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                let (nx, ny) = (nx - self.lens[0], ny - self.lens[1]);
                 let (vx, vy) = if self.orthographic {
                     (nx / self.scale[0], ny / self.scale[1])
                 } else {

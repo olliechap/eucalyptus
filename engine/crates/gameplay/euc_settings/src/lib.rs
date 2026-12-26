@@ -93,7 +93,7 @@ pub use auto_quality::{
 };
 pub use controls::{
     BindingCell, BindingRow, BindingSlot, RebindProgress, BINDINGS_LOCK_KEY, GAMEPAD_SLOTS,
-    KEYBOARD_SLOTS,
+    KEYBOARD_SLOTS, MAX_GAMEPAD_SLOTS,
 };
 pub use document::{
     LoadReport, MachineSettings, ProbeCache, ProfileSettings, MACHINE_FILE, PROFILE_FILE,

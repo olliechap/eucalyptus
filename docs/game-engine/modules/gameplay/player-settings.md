@@ -66,6 +66,8 @@ The reference GPU lands in High with half again of headroom (High ends at 8 ms),
 
 **Done (automatic quality steps, SET-21, review).** With `settings.auto_quality` (on at Phone) the client takes the steps of a `QualityLadder` one at a time while frames run slow, judged by frame intervals, and gives them back slowly. The engine has a standard list; a game sets its own with `Client::set_quality_ladder`, including steps that are only a name it acts on. The steps are a layer over the player's settings and are never saved. Once a step is taken, a game past 1.4 times its target's frame time takes the next after one slow second instead of two, and Phone aims for 45 frames a second where the other presets aim for 60 (SET-22, review).
 
+**Built (more pad slots, SET-23, review).** `PlayerSettingsDesc::with_gamepad_slots` shows up to four pad buttons an action, each rebound on its own, in the letters of the player's pad.
+
 ## Purpose and scope
 
 `euc_settings` is the player's saved configuration and the rules for applying it. Rendering,

@@ -5123,3 +5123,18 @@ Still open:
 1. Characters go through the standard material and lighting paths; no private lighting.
 2. Every skinning path has a CPU reference within tolerance.
 3. Silhouettes stay readable: LOD changes never shrink a silhouette past the table's limit.
+
+### CHAR-46 A crowd mesh with bounds of its own
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | CHAR-38 | review |
+
+**Goal.** From a game's feedback list, entry 5. A crowd's baked animation moves its vertices far outside the still mesh, so people vanished at the screen's edge. The game padded the mesh with stray points.
+
+**Built (review).** `Crowds::add_mesh_with_bounds(device, scene, mesh, atlas, Some((centre, radius)))`
+takes the sphere the game knows its animation stays in. `None`, and `add_mesh`, work it out as before.
+
+**Tests.** `a_crowd_mesh_can_bring_its_own_bounds` in `euc_char_render`'s `tests/crowds.rs`.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md).

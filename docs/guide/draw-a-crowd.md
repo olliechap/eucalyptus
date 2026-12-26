@@ -21,6 +21,10 @@ Far members draw as geometry's impostors: `Crowds::use_impostors` with geometry'
 `set_impostor` per mesh, baked from `crowd_posed_mesh`. `r.char.lod2_cap` limits the bodies drawn
 at once; members dissolve between forms (`r.char.crowd_fade_pct`, `r.char.crowd_switch_frames`).
 
+When the animation carries people far from the still mesh and they vanish at the screen's edge, or you baked the
+atlas yourself and know its size, use `Crowds::add_mesh_with_bounds` with the centre and radius everything
+stays inside.
+
 ## Looks
 
 A crowd mesh takes a variant table (`CrowdVariantTable`, RON): outfits, and rows of an outfit and

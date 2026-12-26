@@ -98,6 +98,7 @@ fn raw_recordings() -> Vec<Vec<u8>> {
                         rumble: true,
                         motion: true,
                         handheld: false,
+                        make: euc_platform::PadMake::default(),
                     }),
                     DeviceEvent::Removed(DeviceId(9)),
                 ],
