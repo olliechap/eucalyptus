@@ -62,7 +62,9 @@
 
 **Done (parking on a slope, VEH-28, done).** A two-wheeler with its brakes on stays where it stands on slopes up to 20 degrees, whichever way it faces. The rider brakes the wheel that is loaded, the rear one of a vehicle that rolls back. The bicycle's edge is 20 degrees, the motorbike's over 25; a bicycle that rolls back aslant swings round when it brakes.
 
-**Done (pursuit: follow and get ahead, VEH-24, done).** `pursue` drives a chaser behind a vehicle or past it: from what the caller says it knows, on the way it is given, clear of what is near, for every wheeled description without a tuning of its own. It carries an unseen quarry on, shifts by hand, and backs out where it is stuck. `drive_towards` is its lower half. Boxing in and stopping are VEH-29; what it does not handle yet is VEH-30.
+**Done (pursuit: follow and get ahead, VEH-24, done).** `pursue` drives a chaser behind a vehicle or past it: from what the caller says it knows, on the way it is given, clear of what is near, for every wheeled description without a tuning of its own. It carries an unseen quarry on, shifts by hand, and backs out where it is stuck. `drive_towards` is its lower half. What it does not handle yet is VEH-30.
+
+**Done (pursuit: box in and stop, VEH-29, done).** `PursuitGoal::Box` holds a vehicle between up to four chasers until it stands, `box_slots` shares out the places round it, and `PursuitGoal::Stop` spins it from beside its tail. `most_ram_mps` says how fast they come at it, 0 for no touch; a two-wheeler never rams. A quarry that swerves meets them faster, and chasers that come from behind may hit each other: the numbers are in the build spec, the work in VEH-30.
 
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 

@@ -10,9 +10,9 @@ use euc_physics::{
 };
 use euc_vehicles::{
     capabilities, examples, pursue, spawn_vehicle, Body, Chaser, ChassisKinematics, DamageEffects,
-    Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, SurfaceGripTable, TyreModelKind,
-    VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
-    VehicleSpawn, VehicleTelemetry, VehiclesPlugin, WayPoint,
+    Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, SurfaceGripTable,
+    TyreModelKind, VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel, VehicleModels,
+    VehicleSettings, VehicleSpawn, VehicleTelemetry, VehiclesPlugin, WayPoint,
 };
 
 use super::support::{self, DT};
@@ -234,6 +234,19 @@ impl Chase {
         neighbours: &[Body],
         state: &mut PursuitState,
     ) -> VehicleInput {
+        let neighbours: Vec<Neighbour> = neighbours.iter().map(|b| (*b).into()).collect();
+        self.driver_for(car, able, self.goal, &neighbours, state)
+    }
+
+    /// The same, with a goal of its own, and neighbours that may hold the quarry too.
+    pub fn driver_for(
+        &self,
+        car: usize,
+        able: VehicleCapabilities,
+        goal: PursuitGoal,
+        neighbours: &[Neighbour],
+        state: &mut PursuitState,
+    ) -> VehicleInput {
         let telemetry = self.telemetry(car);
         let pursuit = Pursuit {
             chaser: Chaser {
@@ -247,7 +260,7 @@ impl Chase {
                 body: self.known.unwrap(),
                 seen_s_ago: self.unseen_s,
             },
-            goal: self.goal,
+            goal,
             corridor: &self.corridor,
             neighbours,
             tuning: &self.tuning,
@@ -271,6 +284,19 @@ impl Chase {
         let vehicle = spawn_vehicle(&mut self.world, &spawn).unwrap();
         self.cars.push((vehicle, model));
         self.cars.len() - 1
+    }
+
+    /// Level ground for 2 km to all sides.
+    pub fn widens(&mut self) {
+        for (x, z, half_x, half_z) in [
+            (-1150.0, -1050.0, 1000.0, 1350.0),
+            (1150.0, -1050.0, 1000.0, 1350.0),
+            (0.0, -3400.0, 2150.0, 1000.0),
+            (0.0, 1350.0, 2150.0, 1000.0),
+        ] {
+            let half = Vec3::new(half_x, 1.0, half_z);
+            block(&mut self.world, pos(x, -1.0, z), half, Quat::IDENTITY, 0);
+        }
     }
 
     /// Takes the second car away: what is chased is a ghost from then on.

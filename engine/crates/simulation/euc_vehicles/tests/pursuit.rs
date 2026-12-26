@@ -7,9 +7,9 @@ mod support;
 use chase::*;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_vehicles::{
-    capabilities, drive_towards, examples, pursue, Body, Chaser, ChassisKinematics, DamageEffects,
-    Fidelity, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, TyreModelKind, Vehicle,
-    VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel, WayPoint,
+    capabilities, drive_towards, examples, pursue, Body, BoxSlot, Chaser, ChassisKinematics,
+    DamageEffects, Fidelity, Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry,
+    TyreModelKind, Vehicle, VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel, WayPoint,
 };
 use support::DT;
 
@@ -604,10 +604,10 @@ fn asks(by: Vec3, state: &mut PursuitState, change: impl FnOnce(&mut Pursuit<'_>
         at: place(-0.05 * z, z),
         half_width_m: 5.0,
     });
-    let neighbours = [Body {
+    let neighbours = [Neighbour::from(Body {
         motion: moving(place(1.0, -18.0), 8.0),
         half_extents_m,
-    }];
+    })];
     let mut pursuit = Pursuit {
         chaser: Chaser {
             desc: model.desc(),
@@ -634,7 +634,7 @@ fn asks(by: Vec3, state: &mut PursuitState, change: impl FnOnce(&mut Pursuit<'_>
 
 #[test]
 fn is_the_same_far_from_the_origin_and_under_a_bridge() {
-    for goal in [PursuitGoal::Follow, PursuitGoal::GetAhead] {
+    for goal in GOALS {
         let near = asks(Vec3::ZERO, &mut PursuitState::default(), |p| p.goal = goal);
         let by = Vec3::new(150_000.0, 0.0, -150_000.0);
         let far = asks(by, &mut PursuitState::default(), |p| p.goal = goal);
@@ -651,13 +651,214 @@ fn is_the_same_far_from_the_origin_and_under_a_bridge() {
     });
     let under = asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
         let mut over = p.neighbours[0];
-        over.motion.position = over.motion.position.offset(Vec3::Y * 6.0);
+        over.body.motion.position = over.body.motion.position.offset(Vec3::Y * 6.0);
         p.neighbours = Box::leak(Box::new([over]));
     });
     let beside = asks(Vec3::ZERO, &mut PursuitState::default(), |_| ());
     assert_eq!(alone, under);
     assert_ne!(alone, beside);
 }
+
+#[test]
+fn pushes_for_a_while_and_keeps_to_its_side() {
+    // Beside its tail, and then further behind it.
+    let half = examples::car().unwrap().chassis.half_extents_m;
+    let at = |state: &mut PursuitState, ahead: f32| {
+        asks(Vec3::ZERO, state, |p| {
+            let (way, right) = (Vec3::new(-0.2, 0.0, -0.98), Vec3::new(0.98, 0.0, -0.2));
+            let to = way * (2.0 * half[2] + ahead) - right * (2.0 * half[0] + 0.5);
+            p.goal = PursuitGoal::Stop;
+            (p.corridor, p.neighbours) = (&[], &[]);
+            p.quarry.body.motion = p.chaser.motion;
+            p.quarry.body.motion.position = p.chaser.motion.position.offset(to);
+            p.quarry.seen_s_ago = 0.0;
+        })
+    };
+    let mut state = PursuitState::default();
+    at(&mut state, -0.6);
+    let fresh = at(&mut PursuitState::default(), 3.0);
+    assert_ne!(at(&mut state, 3.0), fresh);
+    for _ in 0..180 {
+        at(&mut state, 3.0);
+    }
+    assert_eq!(at(&mut state, 3.0), fresh);
+    // One that may not touch it goes to its own side or follows.
+    let side = |goal: PursuitGoal| {
+        let tuning = PursuitTuning {
+            most_ram_mps: 0.0,
+            ..PursuitTuning::default()
+        };
+        asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
+            let motion = &mut p.quarry.body.motion;
+            motion.position = motion.position.offset(Vec3::X * 2.0);
+            p.goal = goal;
+            p.neighbours = &[];
+            p.tuning = Box::leak(Box::new(tuning));
+        })
+    };
+    let follows = side(PursuitGoal::Follow);
+    assert_eq!(side(PursuitGoal::Box(BoxSlot::Right)), follows);
+    assert_ne!(side(PursuitGoal::Box(BoxSlot::Left)), follows);
+}
+
+/// One call for a chaser that stands where `at` is, a quarry that goes `goes` of 5 m/s along -Z with its
+/// nose that way or, if it is `turned`, against it, on a way along -Z or on open ground. The second of
+/// `turned` is the chaser's nose.
+fn holds_it(
+    at: Vec3,
+    goes: f32,
+    turned: [bool; 2],
+    on_way: bool,
+    slot: BoxSlot,
+    ram: f32,
+) -> VehicleInput {
+    let tuning = PursuitTuning {
+        most_ram_mps: ram,
+        ..PursuitTuning::default()
+    };
+    let corridor = [100.0, 0.0, -100.0].map(|z| WayPoint {
+        at: pos(0.0, 0.0, z),
+        half_width_m: 9.0,
+    });
+    asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
+        let [turn, own] = turned.map(|turned| {
+            let by = if turned { std::f32::consts::PI } else { 0.0 };
+            Quat::from_axis_angle(Vec3::Y, by)
+        });
+        let motion = ChassisKinematics {
+            position: pos(0.0, 0.6, 0.0),
+            rotation: turn,
+            linear: Vec3::new(0.0, 0.0, -5.0 * goes),
+            angular: Vec3::ZERO,
+            body: None,
+        };
+        p.quarry.body.motion = motion;
+        p.quarry.seen_s_ago = 0.0;
+        p.chaser.motion = ChassisKinematics {
+            position: motion.position.offset(at),
+            rotation: own,
+            // One that does not face as the quarry does goes on along -Z.
+            linear: if turn == own {
+                motion.linear
+            } else {
+                Vec3::new(0.0, 0.0, -5.0)
+            },
+            ..motion
+        };
+        p.goal = PursuitGoal::Box(slot);
+        p.neighbours = &[];
+        p.corridor = if on_way {
+            Box::leak(Box::new(corridor))
+        } else {
+            &[]
+        };
+        p.tuning = Box::leak(Box::new(tuning));
+    })
+}
+
+#[test]
+fn keeps_its_place_when_the_quarry_backs_or_comes_against_the_way() {
+    let half = examples::car().unwrap().chassis.half_extents_m;
+    let (beside, long) = (2.0 * half[0] + 0.1, 2.0 * half[2] + 0.4);
+    // Forwards, backing, and against the way, on which a chaser goes as it leads.
+    for (goes, turned) in [(1.0, false), (-1.0, false), (1.0, true), (-0.18, false)] {
+        for on_way in [false, true] {
+            // The nose and the right of the quarry, along -Z and to +X.
+            let nose = if turned { -1.0 } else { 1.0 };
+            let goes = if turned { -goes } else { goes };
+            for (slot, right, ahead) in [
+                (BoxSlot::Ahead, 0.0, long),
+                (BoxSlot::Behind, 0.0, -long),
+                (BoxSlot::Left, -beside, 0.0),
+                (BoxSlot::Right, beside, 0.0),
+            ] {
+                let at = Vec3::new(right * nose, 0.0, -ahead * nose);
+                let steer =
+                    holds_it(at, goes, [turned, turned && !on_way], on_way, slot, 4.0).steer;
+                println!("goes {goes} turned {turned} way {on_way} {slot:?}: {steer:.2}");
+                // It leans a little on what it is beside; to cross over takes most of the lock.
+                assert!(steer.abs() < 0.4 && (right != 0.0 || steer.abs() < 0.05));
+            }
+        }
+    }
+    // From far behind one that goes backwards along -Z, and from there without a touch: its left is to
+    // the right.
+    for ram in [4.0, 0.0] {
+        for on_way in [false, true] {
+            let at = Vec3::new(0.0, 0.0, 20.0);
+            let [left, right] = [BoxSlot::Left, BoxSlot::Right]
+                .map(|slot| holds_it(at, 1.0, [true, false], on_way, slot, ram).steer);
+            println!("ram {ram} way {on_way}: left {left:.2}, right {right:.2}");
+            assert!(left > 0.01 && right < -0.01);
+        }
+    }
+}
+
+#[test]
+fn follows_a_quarry_that_it_has_lost() {
+    for on_way in [false, true] {
+        for goal in GOALS {
+            let lost = |goal: PursuitGoal| {
+                asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
+                    (p.goal, p.quarry.seen_s_ago) = (goal, 5.0);
+                    if !on_way {
+                        p.corridor = &[];
+                    }
+                })
+            };
+            assert_eq!(lost(goal), lost(PursuitGoal::Follow), "{goal:?}");
+        }
+    }
+}
+
+#[test]
+fn keeps_nothing_of_what_it_did_before() {
+    let half = examples::car().unwrap().chassis.half_extents_m;
+    let state = |change: &[(&str, serde_json::Value)]| -> PursuitState {
+        let mut kept = serde_json::to_value(PursuitState::default()).unwrap();
+        for (name, value) in change {
+            kept[*name] = value.clone();
+        }
+        serde_json::from_value(kept).unwrap()
+    };
+    let at = |state: &mut PursuitState, goal: PursuitGoal, x: f32, ahead: f32| {
+        asks(Vec3::ZERO, state, |p| {
+            p.chaser.motion.rotation = Quat::IDENTITY;
+            p.chaser.motion.linear = Vec3::new(0.0, 0.0, -10.0);
+            p.chaser.motion.angular = Vec3::ZERO;
+            p.quarry.body.motion = p.chaser.motion;
+            let to = Vec3::new(-x, 0.0, ahead);
+            p.quarry.body.motion.position = p.chaser.motion.position.offset(to);
+            p.quarry.seen_s_ago = 0.0;
+            (p.goal, p.corridor, p.neighbours) = (goal, &[], &[]);
+        })
+    };
+    // Whoever touches the quarry is not stuck.
+    let behind = PursuitGoal::Box(BoxSlot::Behind);
+    let mut stuck = state(&[("stuck", true.into()), ("backs_s", 1.0.into())]);
+    at(&mut stuck, behind, 0.0, -2.0 * half[2] - 0.2);
+    assert!(!stuck.is_stuck());
+    assert_eq!(serde_json::to_value(stuck).unwrap()["backs_s"], 0.0);
+    // Another goal ends a push.
+    let mut pushed = state(&[("pushes_s", 2.0.into())]);
+    at(&mut pushed, PursuitGoal::GetAhead, 0.0, -20.0);
+    assert_eq!(serde_json::to_value(pushed).unwrap()["pushes_s"], 0.0);
+    // Once ahead of it, it chooses its side anew.
+    let ahead = PursuitGoal::Box(BoxSlot::Ahead);
+    let mut passed = state(&[("side", (-1).into())]);
+    at(&mut passed, ahead, 0.0, 2.0 * half[2] + 5.0);
+    assert_eq!(serde_json::to_value(passed).unwrap()["side"], 0);
+}
+
+const GOALS: [PursuitGoal; 7] = [
+    PursuitGoal::Follow,
+    PursuitGoal::GetAhead,
+    PursuitGoal::Stop,
+    PursuitGoal::Box(BoxSlot::Ahead),
+    PursuitGoal::Box(BoxSlot::Behind),
+    PursuitGoal::Box(BoxSlot::Left),
+    PursuitGoal::Box(BoxSlot::Right),
+];
 
 const EXTREMES: [f32; 8] = [
     f32::NAN,
@@ -691,13 +892,13 @@ fn takes_any_number() {
         |p, v| p.chaser.motion.rotation.w = v,
         |p, v| {
             let mut body = p.neighbours[0];
-            body.motion.position.0.z = f64::from(v);
+            body.body.motion.position.0.z = f64::from(v);
             p.neighbours = Box::leak(Box::new([body]));
         },
         |p, v| {
             let mut body = p.neighbours[0];
-            body.motion.linear.z = v;
-            body.half_extents_m[0] = v;
+            body.body.motion.linear.z = v;
+            body.body.half_extents_m[0] = v;
             p.neighbours = Box::leak(Box::new([body]));
         },
         |p, v| {
@@ -726,11 +927,12 @@ fn takes_any_number() {
                 share_of_grip: v,
                 forgets_s: v,
                 stuck_s: v,
+                most_ram_mps: v,
                 ..PursuitTuning::default()
             }));
         },
     ];
-    for goal in [PursuitGoal::Follow, PursuitGoal::GetAhead] {
+    for goal in GOALS {
         let mut state = PursuitState::default();
         asks(Vec3::ZERO, &mut state, |p| p.goal = goal);
         let good = asks(Vec3::ZERO, &mut state.clone(), |p| p.goal = goal);
@@ -775,9 +977,9 @@ fn takes_any_number() {
 
 #[test]
 fn is_the_same_twice_and_from_a_saved_state() {
-    let run = |saves: bool| {
+    let run = |goal: PursuitGoal, saves: bool| {
         let mut chase = Chase::cars([10.0, 15.0], 30.0, TyreModelKind::Brush);
-        chase.goal = PursuitGoal::GetAhead;
+        chase.goal = goal;
         let mut inputs = Vec::new();
         for tick in 0..600 {
             if saves && tick % 50 == 0 {
@@ -796,8 +998,10 @@ fn is_the_same_twice_and_from_a_saved_state() {
         }
         inputs
     };
-    let once = run(false);
-    assert!(once == run(false) && once == run(true));
+    for goal in [PursuitGoal::GetAhead, PursuitGoal::Stop] {
+        let once = run(goal, false);
+        assert!(once == run(goal, false) && once == run(goal, true));
+    }
 }
 
 /// `drive_towards` alone: round four corners of a square, at the speed asked for.

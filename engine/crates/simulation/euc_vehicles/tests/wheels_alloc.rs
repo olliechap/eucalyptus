@@ -15,9 +15,10 @@ use euc_physics::{
 };
 use euc_vehicles::{
     capabilities, examples, predict_path, pursue, push_vehicles, step_vehicle, AssistMask, Body,
-    Chaser, ChassisKinematics, DamageEffects, Fidelity, GearRequest, MovingGround, Pursuit,
-    PursuitGoal, PursuitState, PursuitTuning, Quarry, StepWater, SurfaceGripTable, TyreModelKind,
-    VehicleDesc, VehicleInput, VehicleModel, VehicleStepContext, WayPoint, Wheels,
+    BoxSlot, Chaser, ChassisKinematics, DamageEffects, Fidelity, GearRequest, MovingGround,
+    Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, StepWater,
+    SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel, VehicleStepContext,
+    WayPoint, Wheels,
 };
 
 #[global_allocator]
@@ -62,7 +63,9 @@ fn chase(car: &VehicleDesc) {
             half_width_m: 5.0,
         })
         .collect();
-    let neighbours: Vec<_> = (0..8).map(|k| body(2.0, -12.0 * f64::from(k))).collect();
+    let neighbours: Vec<Neighbour> = (0..8)
+        .map(|k| body(2.0, -12.0 * f64::from(k)).into())
+        .collect();
     let tuning = PursuitTuning::default();
     let mut state = PursuitState::default();
     let able = capabilities(&model, &DamageEffects::default(), 1.0);
@@ -80,7 +83,12 @@ fn chase(car: &VehicleDesc) {
                 body: body(1.0, -40.0),
                 seen_s_ago: tick as f32 * 0.02,
             },
-            goal: [PursuitGoal::Follow, PursuitGoal::GetAhead][tick % 2],
+            goal: [
+                PursuitGoal::Follow,
+                PursuitGoal::GetAhead,
+                PursuitGoal::Stop,
+                PursuitGoal::Box(BoxSlot::Left),
+            ][tick % 4],
             corridor: &corridor,
             neighbours: &neighbours,
             tuning: &tuning,

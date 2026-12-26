@@ -6,6 +6,10 @@
 //! Everything is worked out on the level, from the chaser's place, so it is the same anywhere in the
 //! world.
 
+mod close_in;
+
+pub use close_in::box_slots;
+
 use euc_ecs::Component;
 use euc_math::{det, DVec3, Vec2, Vec3, WorldPos};
 use euc_reflect::Reflect;
@@ -83,6 +87,44 @@ pub enum PursuitGoal {
     /// Pass it, and stay in front of it by [`PursuitTuning::gap_m`]. For one chaser of a quarry at a
     /// time: several would all want the same place, and may touch on the way there.
     GetAhead,
+    /// Hold it from one side, with others at the other sides, until it stands. [`box_slots`] says who
+    /// goes where, as its nose points. Each comes up to its place at a distance and leans on the quarry
+    /// once it is within 3 m of it, the one ahead with its brakes. A two-wheeler keeps alongside and
+    /// does not touch it. Whoever has a side for which the way is too narrow falls in behind.
+    ///
+    /// Never give two the same place: those that hold a quarry do not keep clear of each other. Nor
+    /// do they always miss each other on the way there: from behind, some touch at over 5 m/s.
+    ///
+    /// With [`PursuitTuning::most_ram_mps`] 0 a chaser goes where it would, for this and to stop it,
+    /// but keeps clear of the quarry.
+    Box(BoxSlot),
+    /// Push its tail aside, so that it spins. One push lasts 2.5 s, and then it comes up again. A
+    /// two-wheeler keeps alongside instead. For one chaser at a time.
+    Stop,
+}
+
+/// Where a chaser goes that holds the quarry with others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::BoxSlot")]
+pub enum BoxSlot {
+    Ahead,
+    Behind,
+    Left,
+    Right,
+}
+
+/// What else to keep clear of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Neighbour {
+    pub body: Body,
+    /// Its place, if it holds the same quarry.
+    pub slot: Option<BoxSlot>,
+}
+
+impl From<Body> for Neighbour {
+    fn from(body: Body) -> Self {
+        Self { body, slot: None }
+    }
 }
 
 /// A point of the middle of the way that a chaser may drive on.
@@ -111,7 +153,8 @@ pub struct PursuitTuning {
     #[reflect(hint(unit = "m"))]
     pub side_gap_m: f32,
     /// How much of what the vehicle can brake and hold across the driver uses. To avoid a hit he may
-    /// use all of the brakes.
+    /// use all of the brakes. Whoever boxes the quarry in or stops it uses all there is where no way
+    /// is given, whatever this says.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub share_of_grip: f32,
     /// How long after it was last seen the quarry is taken to have gone on as it did.
@@ -129,6 +172,10 @@ pub struct PursuitTuning {
     /// How long it then backs out.
     #[reflect(hint(unit = "s"))]
     pub back_out_s: f32,
+    /// How fast the driver comes at the quarry's side to push it or to lean on it: across only, not
+    /// along. One that swerves towards him meets him faster. At 0 he does not touch it.
+    #[reflect(hint(unit = "m/s"))]
+    pub most_ram_mps: f32,
 }
 
 impl Default for PursuitTuning {
@@ -143,6 +190,7 @@ impl Default for PursuitTuning {
             stuck_mps: 1.0,
             stuck_s: 1.0,
             back_out_s: 1.2,
+            most_ram_mps: 4.0,
         }
     }
 }
@@ -164,6 +212,7 @@ impl PursuitTuning {
             stuck_mps: held(self.stuck_mps, or.stuck_mps, 0.0, 10.0),
             stuck_s: held(self.stuck_s, or.stuck_s, 0.1, 60.0),
             back_out_s: held(self.back_out_s, or.back_out_s, 0.0, 60.0),
+            most_ram_mps: held(self.most_ram_mps, or.most_ram_mps, 0.0, 30.0),
         }
     }
 }
@@ -183,7 +232,7 @@ pub struct Pursuit<'a> {
     pub corridor: &'a [WayPoint],
     /// What else to keep clear of: other chasers, traffic, wrecks. Not the quarry.
     /// The driver minds the 12 that he meets soonest; hand him those near him.
-    pub neighbours: &'a [Body],
+    pub neighbours: &'a [Neighbour],
     pub tuning: &'a PursuitTuning,
 }
 
@@ -197,6 +246,8 @@ pub struct PursuitState {
     best_mps: f32,
     /// The side it passes on: -1 left, 1 right, 0 none yet.
     side: i8,
+    /// How long it is still to push.
+    pushes_s: f32,
     stuck: bool,
     lost: bool,
     /// Where the quarry was at last, and how fast it went.
@@ -260,6 +311,8 @@ struct Seen {
     goes: Vec2,
     ahead: Vec2,
     half: Vec2,
+    /// The driver does not count on it to brake hard: one that he is about to touch, or a mate.
+    steady: bool,
 }
 
 impl Seen {
@@ -277,6 +330,7 @@ impl Seen {
             goes: flat(motion.linear),
             ahead,
             half: Vec2::new(x.max(0.0), z.max(0.0)),
+            steady: false,
         })
     }
 
@@ -300,6 +354,8 @@ struct Driver<'a> {
     across: f32,
     tightest_m: f32,
     two_wheeler: bool,
+    /// The steepest that he goes aside at.
+    slants: f32,
 }
 
 /// What the driver has settled on: a point to steer for, from the chaser, and the speed.
@@ -346,12 +402,18 @@ impl<'a> Driver<'a> {
                 .unwrap_or(1e3)
                 .max(0.5),
             two_wheeler: chaser.desc.class.is_two_wheeler(),
+            slants: SLANTS,
         })
     }
 
     /// The brakes and the ground across that he uses.
     fn brakes_with(&self) -> f32 {
         self.brakes * self.tuning.share_of_grip
+    }
+
+    /// Whether it may touch the quarry at all.
+    fn rams(&self) -> bool {
+        self.tuning.most_ram_mps > 0.0 && !self.two_wheeler
     }
 
     fn holds(&self) -> f32 {
@@ -382,6 +444,15 @@ impl<'a> Driver<'a> {
         (room + other * other * (brakes / HARDEST_BRAKES_MPS2).min(1.0))
             .max(0.0)
             .sqrt()
+    }
+
+    /// The same behind any other.
+    fn safe_behind(&self, gap: f32, left: f32, other: f32, steady: bool) -> f32 {
+        if steady {
+            other.max(0.0) + (2.0 * self.brakes_with() * (gap - left).max(0.0)).sqrt()
+        } else {
+            self.safe(gap, left, other)
+        }
     }
 
     /// The speed to close `off` metres in with, on another that goes at `other`.
@@ -853,6 +924,13 @@ impl Known {
             None => Line::Straight(self.seen.at, self.seen.ahead),
         }
     }
+
+    /// Straight on, however it turns now, and the way that its nose points where it backs.
+    fn straight<'a>(&self) -> Line<'a> {
+        let on = |way: &Vec2| self.seen.goes.length() > 1.0 && way.dot(self.seen.ahead) > 0.0;
+        let way = unit(self.seen.goes).filter(on);
+        Line::Straight(self.seen.at, way.unwrap_or(self.seen.ahead))
+    }
 }
 
 /// Carries what was last seen on by its speed and its turn.
@@ -941,9 +1019,8 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
         return stops;
     };
     let dt = within(if dt.is_finite() { dt } else { 0.0 }, 0.0, 0.1);
-    let tuning = &driver.tuning;
     let from = pursuit.chaser.motion.position;
-    let quarry = match carry_on(&pursuit.quarry, tuning, from) {
+    let quarry = match carry_on(&pursuit.quarry, &driver.tuning, from) {
         Some(known) => {
             let [x, y] = [known.seen.goes.x, known.seen.goes.y];
             let at = from
@@ -964,6 +1041,7 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
                     goes,
                     ahead,
                     half: driver.own.half,
+                    steady: false,
                 };
                 Known {
                     seen,
@@ -980,17 +1058,43 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
         let clear = up - height - body.half_extents_m[1] > CLEAR_ABOVE_M;
         Seen::new(body, from).filter(|_| !clear)
     };
-    let neighbours = || pursuit.neighbours.iter().filter_map(near);
+    let neighbours = || pursuit.neighbours.iter().filter_map(|n| near(&n.body));
 
     // A way of one point ends where it begins.
-    let goal = match pursuit.goal {
-        PursuitGoal::GetAhead if !quarry.lost => PursuitGoal::GetAhead,
-        _ => PursuitGoal::Follow,
+    let goal = if quarry.lost {
+        PursuitGoal::Follow
+    } else {
+        pursuit.goal
     };
     let seen = &quarry.seen;
     // Where it may drive anywhere, it goes by the quarry's own line.
     let way = Way::new(pursuit.corridor, from);
-    let line = way.as_ref().map_or_else(|| quarry.line(), Line::Way);
+    let boxes = driver.rams() && matches!(goal, PursuitGoal::Box(_) | PursuitGoal::Stop);
+    let mut driver = driver;
+    if boxes {
+        driver.slants = close_in::slants(goal);
+        if way.is_none() {
+            // All of the grip: what flees does not spare it either.
+            driver.tuning.share_of_grip = 1.0;
+        }
+    }
+    // A push ends with whatever else he does.
+    let pushes_s = std::mem::take(&mut state.pushes_s);
+    let far = (boxes && way.is_none())
+        .then(|| close_in::from_afar(&driver, seen, goal))
+        .flatten();
+    let line = way.as_ref().map_or_else(
+        || {
+            if let Some(to) = far {
+                Line::Straight(Vec2::ZERO, unit(to).unwrap_or(driver.own.ahead))
+            } else if boxes {
+                quarry.straight()
+            } else {
+                quarry.line()
+            }
+        },
+        Line::Way,
+    );
     let Some(here) = line.nearest(Vec2::ZERO) else {
         return stops;
     };
@@ -998,9 +1102,31 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     let wish = match goal {
         PursuitGoal::GetAhead => {
             gets_ahead(&driver, seen, &line, &here, neighbours(), &mut state.side)
+                .map(|wish| (wish, Touch::Not))
         }
-        _ => None,
+        PursuitGoal::Box(_) | PursuitGoal::Stop if !boxes => {
+            let side = &mut state.side;
+            close_in::keeps_by(&driver, seen, &line, &here, goal, neighbours(), side)
+                .map(|wish| (wish, Touch::Not))
+        }
+        PursuitGoal::Box(_) | PursuitGoal::Stop if far.is_some() => {
+            let to = far.unwrap_or(Vec2::ZERO);
+            let wish = Wish {
+                right: 0.0,
+                speed: driver.closes(to.length(), seen.goes.length()),
+                keeps: false,
+            };
+            Some((wish, Touch::Not))
+        }
+        PursuitGoal::Box(_) | PursuitGoal::Stop => {
+            let push = (pushes_s, dt);
+            close_in::closes_in(&driver, seen, &line, &here, goal, neighbours(), state, push)
+        }
+        PursuitGoal::Follow => None,
     };
+    let touch = wish.as_ref().map_or(Touch::Not, |(_, touch)| *touch);
+    let touches = touch != Touch::Not;
+    let wish = wish.map(|(wish, _)| wish);
     let passes = wish.is_some();
     let mut wish =
         wish.unwrap_or_else(|| follows(&driver, &quarry, on_way.then_some((&line, &here))));
@@ -1019,8 +1145,21 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
         wish.speed = wish.speed.min(way.speed(&driver, &here));
     }
     // One that gives a pass up beside the quarry keeps clear of it too.
-    let gives_up = goal == PursuitGoal::GetAhead && !passes;
-    let bodies = neighbours().chain((passes || gives_up).then_some(*seen));
+    let minds = goal != PursuitGoal::Follow && !touches;
+    let mates = |n: &&Neighbour| !(touches && n.slot.is_some());
+    let bodies = pursuit.neighbours.iter().filter(mates);
+    let steady = |n: &Neighbour| {
+        let seen = near(&n.body)?;
+        Some(Seen {
+            steady: boxes && n.slot.is_some(),
+            ..seen
+        })
+    };
+    let quarry_too = minds.then_some(Seen {
+        steady: boxes,
+        ..*seen
+    });
+    let bodies = bodies.filter_map(steady).chain(quarry_too);
     let close = keeps_clear(&driver, bodies, &line, &here, &mut wish);
     let straight_to = wish.keeps && !passes && !on_way;
     let point = if close.nose_first {
@@ -1037,6 +1176,15 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     };
 
     let (mut input, wants) = driver.drives(aim);
+    if touches {
+        if touch == Touch::Brakes {
+            (input.throttle, input.brake) = (0.0, 1.0);
+        }
+        // Whoever pushes is not stuck.
+        (state.slow_s, state.best_mps, state.backs_s) = (0.0, 0.0, 0.0);
+        state.stuck = false;
+        return input;
+    }
     backs_out(&driver, state, &mut input, wants, close, dt, || {
         driver.blocked_behind(neighbours().chain([*seen]))
     });
@@ -1209,7 +1357,20 @@ struct Blocks {
     beside: f32,
     right: f32,
     misses: bool,
+    steady: bool,
 }
+
+/// What a chaser that closes in does about the quarry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touch {
+    Not,
+    Pushes,
+    /// Leans on it with all of the brakes.
+    Brakes,
+}
+
+/// How much faster than a mate he may go beside it, in m/s.
+const MATES_MPS: f32 = 7.0;
 
 /// What something that stands close by means for the driver.
 #[derive(Clone, Copy, Default)]
@@ -1268,7 +1429,11 @@ fn keeps_clear(
         let long = own.reach(here.way) + other.reach(there.way);
         let beside = reach + other.reach(across);
         let needs = beside + tuning.side_gap_m;
-        let (goes, drifts) = (other.goes.dot(there.way), other.goes.dot(across));
+        let (mut goes, drifts) = (other.goes.dot(there.way), other.goes.dot(across));
+        // One that he does not hang back from he keeps up with, also while it goes aside.
+        if other.steady && goes > drifts.abs() {
+            goes = other.goes.length();
+        }
         // One that stands is missed by whoever only goes on the way that its nose points.
         let points = right_of(own.ahead);
         let stands = goes.abs() < tuning.stuck_mps;
@@ -1287,6 +1452,8 @@ fn keeps_clear(
             if stands && clears > 0.0 && !misses(0.5) {
                 close.nose_first = true;
             }
+            // Beside a mate that does the same he does not hang back.
+            let on = if other.steady { MATES_MPS } else { 0.0 };
             // As long as it takes him to drop back from one that goes along with him.
             let drops_s = if goes > drifts.abs() {
                 (2.0 * (long - ahead) / driver.brakes_with()).sqrt() + FEET_S
@@ -1295,7 +1462,9 @@ fn keeps_clear(
             };
             if ahead > 0.0 && left - nears.max(0.0) * drops_s < 0.25 * tuning.side_gap_m {
                 let slowly = if misses(0.2) { SWINGS_MPS } else { 0.0 };
-                let speed = driver.safe(ahead - long, 0.0, goes).max(slowly);
+                let speed = driver
+                    .safe_behind(ahead - long, 0.0, goes + on, other.steady)
+                    .max(slowly);
                 if stands && speed == 0.0 && wish.speed > GOES_ON * tuning.stuck_mps {
                     (close.holds, close.round) = (true, true);
                 }
@@ -1328,6 +1497,7 @@ fn keeps_clear(
             beside,
             right,
             misses: misses(0.5),
+            steady: other.steady,
         };
         if count < MINDS {
             blocks[count] = Some(found);
@@ -1384,8 +1554,9 @@ fn keeps_clear(
             continue;
         }
         // His feet are late.
-        let gap = b.gap - driver.speed.max(0.0) * FEET_S;
-        let mut speed = driver.safe(gap, tuning.side_gap_m, b.goes);
+        let lags = if b.steady { b.goes } else { 0.0 };
+        let gap = b.gap - (driver.speed - lags).max(0.0) * FEET_S;
+        let mut speed = driver.safe_behind(gap, tuning.side_gap_m, b.goes, b.steady);
         if passes {
             swings_out |= speed < SWINGS_MPS && !b.misses;
             if b.misses {
@@ -1409,7 +1580,7 @@ fn keeps_clear(
         + if swings_out {
             looks * takes.signum()
         } else {
-            within(takes, -SLANTS * looks, SLANTS * looks)
+            within(takes, -driver.slants * looks, driver.slants * looks)
         };
     close
 }

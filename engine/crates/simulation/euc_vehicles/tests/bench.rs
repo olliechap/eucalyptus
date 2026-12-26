@@ -21,13 +21,13 @@ use euc_physics::{
     SYNC_IN,
 };
 use euc_vehicles::{
-    capabilities, examples, predict_vehicle, pursue, spawn_vehicle, step_vehicle,
-    vehicle_capabilities, Body, BuoyancyPoint, Chaser, ChassisKinematics, DamageEffects, Fidelity,
-    KinematicPath, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, StepWater,
-    SurfaceGripTable, Vehicle, VehicleClass, VehicleDesc, VehicleFocus, VehicleInput, VehicleLod,
-    VehicleLodStats, VehicleModel, VehicleModels, VehicleNetState, VehicleSettings, VehicleSpawn,
-    VehicleStepContext, VehicleTelemetry, VehiclesPlugin, WayPoint, Wheels, CHASSIS, DAMAGE,
-    FOLLOW, LOD, SIMULATE, TELEMETRY,
+    box_slots, capabilities, examples, predict_vehicle, pursue, spawn_vehicle, step_vehicle,
+    vehicle_capabilities, Body, BoxSlot, BuoyancyPoint, Chaser, ChassisKinematics, DamageEffects,
+    Fidelity, KinematicPath, Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry,
+    StepWater, SurfaceGripTable, Vehicle, VehicleClass, VehicleDesc, VehicleFocus, VehicleInput,
+    VehicleLod, VehicleLodStats, VehicleModel, VehicleModels, VehicleNetState, VehicleSettings,
+    VehicleSpawn, VehicleStepContext, VehicleTelemetry, VehiclesPlugin, WayPoint, Wheels, CHASSIS,
+    DAMAGE, FOLLOW, LOD, SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
@@ -204,7 +204,9 @@ fn bench_pursue() {
             half_width_m: 5.0,
         })
         .collect();
-    let neighbours: Vec<_> = (0..8).map(|k| body(2.0, -12.0 * f64::from(k))).collect();
+    let neighbours: Vec<Neighbour> = (0..8)
+        .map(|k| body(2.0, -12.0 * f64::from(k)).into())
+        .collect();
     let tuning = PursuitTuning::default();
     let able = capabilities(&model, &DamageEffects::default(), 1.0);
     for (bench, goal) in [
@@ -213,6 +215,11 @@ fn bench_pursue() {
             "euc_vehicles::bench_pursue_get_ahead",
             PursuitGoal::GetAhead,
         ),
+        (
+            "euc_vehicles::bench_pursue_box",
+            PursuitGoal::Box(BoxSlot::Left),
+        ),
+        ("euc_vehicles::bench_pursue_stop", PursuitGoal::Stop),
     ] {
         let mut state = PursuitState::default();
         let samples = time(10_000, || {
@@ -238,6 +245,15 @@ fn bench_pursue() {
         });
         record(bench, "µs", &samples);
     }
+    let chasers: Vec<Body> = (0..8)
+        .map(|k| body(f64::from((k * 7) % 11) - 5.0, 8.0 + 3.0 * f64::from(k)))
+        .collect();
+    let (quarry, mut slots) = (body(0.0, 0.0), [None; 8]);
+    let samples = time(10_000, || {
+        let (quarry, chasers) = std::hint::black_box((&quarry, &chasers));
+        box_slots(quarry, chasers, std::hint::black_box(&mut slots));
+    });
+    record("euc_vehicles::bench_box_slots", "µs", &samples);
 }
 
 /// The same with every wheel on a body that moves, against [`bench_car_level`].

@@ -1763,7 +1763,7 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 - `Pursuit`: a `Chaser` (its description, its `VehicleCapabilities`, `ChassisKinematics`, `gear` and `shifting` as `VehicleTelemetry` has them), a `Quarry` (a `Body` and `seen_s_ago`: what the
   chaser knows, not what is true), a `PursuitGoal`, the corridor, the neighbours and the `PursuitTuning`.
 - `Body { motion, half_extents_m }` is a box, for the quarry and for each neighbour. A neighbour that is clear above or below is left out.
-- `PursuitGoal` has `Follow` and `GetAhead`, and is `#[non_exhaustive]`.
+- `PursuitGoal` has `Follow` and `GetAhead`, with VEH-29 `Box` and `Stop`, and is `#[non_exhaustive]`.
 - The corridor is a list of points of the middle of the way, each with its half width, in the order of travel, from at or behind the chaser. Its end is a place to stop, unless the quarry is nearer. Where it
   is too narrow to pass, the chaser waits behind. No points: it may drive anywhere. Of a long corridor the driver sees 48 stretches at a time, 4 of them behind it.
 - `PursuitState` is a component that `VehiclesPlugin` registers, so snapshots hold it; it is not replicated. `is_stuck()` and `has_lost()` tell the caller to find another way or to get off.
@@ -1884,12 +1884,12 @@ over, minding more than one, and the edges of what is beside it. Each of them fa
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-24 | todo |
+| P5 | M | VEH-24 | done |
 
 **Goal.** Several chasers hold a vehicle between them until it stands, or one pushes it off its way. `reviews/veh24-ruling.md`, conditions 6, 7, 11 and 12.
 
 **Scope.** `PursuitGoal::Box(BoxSlot)` (ahead, behind, left, right) and `PursuitGoal::Stop`; `box_slots(quarry, chasers, out)`, which gives the four nearest chasers a slot and the rest none, reads the last
-assignment from `out` and changes it only to save more than 2 m; `slot: Option<BoxSlot>` on a neighbour, for the box closes once every neighbour with a slot is near; `most_ram_mps` 4 in `PursuitTuning`, the closing speed
+assignment from `out` and changes it only to save more than 2 m; `slot: Option<BoxSlot>` on a neighbour, for those that box it in do not keep clear of each other; `most_ram_mps` 4 in `PursuitTuning`, the closing speed
 of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and never rams.
 
 **Tests.** Random steering: up to 0.3 of the lock, held 0.4 to 1.6 s. Success of Stop is a sideslip over 60 degrees or under 3 m/s, never the heading, and the quarry alone must succeed in 0 of 20.
@@ -1898,14 +1898,54 @@ of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and ne
 |---|---|
 | Stop, car on car at 15 m/s, assists on, 20 seeds | 14 of 20 in 20 s |
 | The same with the quarry's ESC and counter-steer off | 17 of 20 |
-| Stop at 25 m/s, assists off; assists on | 12 of 20; reported |
+| Stop at 25 m/s, assists off, hands up to 0.08 of the lock; hands up to 0.3; assists on | 16 of 20; reported; reported |
 | A quarry that holds straight; SUV, sports car and truck as chaser | reported |
-| Closing speed across at the first touch of each push, Stop and Box | at most `most_ram_mps` plus 1 m/s |
+| Closing speed across at the first touch of each push: Stop at 15 m/s; in the box the chaser's own part, against the quarry's course 0.6 s before | at most `most_ram_mps` plus 1 m/s |
+| The whole closing speed in the box; two chasers that meet | floors: a tenth over 5 m/s and none over 9; a fifth over 5 and none over 15 |
+| Bends of 40, 80 and 160 m on ways 8, 10 and 14 m wide, 8 to 15 m/s, left and right, quarry driven along them; 54 runs each | Stop: none leaves the way until the quarry stands. Box: at most 3 leave it, by 1 m at most, and 40 held |
+| The quarry forwards, backing and against the way, a chaser in each of the four places | it does not steer for another |
+| `box_slots` with 8 chasers | 1.5 µs |
 | Box, four example cars round a hatchback at full throttle that steers at random, from 15 m/s, each within 3 m of its slot | under 1 m/s in 15 s and held 5 s, 18 of 20 |
 | The same, all from 15 to 25 m behind | the same in 30 s, 16 of 20 |
 | An equal car as quarry, from behind; three cars; a way too narrow for the side slots | reported; the side cars fall in behind, no wall touched |
 
-**Change.** `src/pursuit.rs`, `tests/pursuit.rs`.
+**How it works.** `src/pursuit/close_in.rs`.
+
+1. **From afar**, on open ground and more than 9 m behind its place, the chaser drives to where the quarry will be, not along its line, which swings with each of its turns.
+2. **A slot.** It comes up to 1.8 m off its place, or 2 m beside it, and once it is within 3 m of the place it leans on the quarry: from the sides gently, from behind to a touch, and ahead with 2 m/s less and then with all its brakes.
+3. **Stop.** It comes up with its nose 0.6 m past the tail and half a metre beside it, and then steers across it for 2.5 s. If that does not spin the quarry it comes up again.
+4. **Sideways** it asks for at most `most_ram_mps`. What it touches with it does not keep clear of, nor of the others that have a slot. Where no way is given it uses all of its grip.
+5. **Without a touch** (a two-wheeler, or `most_ram_mps` 0) it passes the quarry as Get ahead does, as far as its place.
+
+**Results.** `tests/pursuit_box.rs`, 2026-12-26, 20 seeds each. A push is a touch after half a second without one.
+
+| What | Result |
+|---|---|
+| Stop at 15 m/s, assists on; ESC and counter-steer off | 17 of 20; 18 of 20; the quarry alone 0; fastest push 3.2 and 4.0 m/s |
+| Stop at 25 m/s, assists off, calm hands; hands up to 0.3 | 20 of 20, alone 0; 20 of 20, but alone too, so that one says nothing |
+| Stop at 25 m/s, assists on | 7 of 20, alone 0; fastest 9.6 m/s |
+| Holds straight; SUV, sports car, truck; the Magic Formula tyres, 15 m/s | after 7.7 s; 18, 18, 13; 18 of 20; the truck's fastest push 7.6 m/s |
+
+| Box | Held | Pushes over 5 m/s, fastest | Own part | Mates over 5 m/s, fastest |
+|---|---|---|---|---|
+| From beside | 20 of 20 | 0 of 71, 2.8 | 1.4 | 0 of 45, 2.3 |
+| From behind | 17 of 20 | 9 of 145, 7.7 | 4.1 | 15 of 99, 14.0 |
+| An equal car, from beside; from behind | 20; 7 | 0 of 80, 2.8; 25 of 127, 11.4 | 1.6; 5.5 | 0 of 57, 1.9; 12 of 80, 8.9 |
+| Three cars, from beside; from behind | 18; 7 | 2 of 64, 8.9; 17 of 135, 11.0 | 4.7; 5.5 | 1 of 41, 5.1; 6 of 71, 7.0 |
+| Magic Formula tyres, from beside; from behind | 20; 14 | 0 of 70, 2.8; 7 of 139, 8.3 | 1.4; 4.7 | 0 of 46, 2.3; 13 of 106, 9.2 |
+
+| What | Result |
+|---|---|
+| Bends | Stop: 0 of 54 off the way until the quarry stands, 2 after. Box: 3 of 54, by 0.5 m at most, 43 held |
+| Ways 5 and 6.4 m wide | the side cars fall in behind, no wall touched |
+| Motorbike, and a car with `most_ram_mps` 0, all five goals, from 15 m behind and in front, quarry in a slalom | no contact |
+| A call with 8 neighbours and 32 points; `box_slots` with 8 | 1.7 µs, 0 allocations; 0.7 µs |
+
+**Differences from the plan**, all by the Decision Maker's review (`reviews/veh24-ruling.md`). A chaser leans on the quarry as soon as it is in its own place, not once every other is near its own: waiting for all, 0 or 1 of 20 from behind
+were held. `share_of_grip` does not count for a chaser that touches on open ground. The bound on the closing speed in the box is on the chaser's own part: the quarry swerves into some of them. Stop at 25 m/s with the assists off is asked
+with calm hands, for with the others the quarry spins by itself. What is left is VEH-30's.
+
+**Change.** `src/pursuit.rs`, `src/pursuit/close_in.rs` (new), `src/schema.rs`, `tests/pursuit_box.rs` (new), `tests/pursuit.rs`, rows in `tests/bench.rs` and `tests/wheels_alloc.rs`.
 
 **Spec.** Evolution path v1 (P5); population's law response.
 
@@ -1925,8 +1965,12 @@ of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and ne
 - An oncoming vehicle where there is no free lane.
 - Narrow and fast passes, and a quarry that weaves after it was passed.
 - The time of a call with long ways and many neighbours: 3.6 to 3.8 µs with 49 points and 20 neighbours, 2.8 to 3.0 with 400 points and none, 6.0 to 6.2 with 400 and 40.
+- Holding an equal car, or with three cars, from behind: 7 of 20 each.
+- Chasers that meet each other at over 5 m/s on their way to box a quarry in: 15 of 99 touches, at most 14 m/s.
+- A quarry that turns round on a way while it is boxed in.
+- The truck's fast pushes: at most 7.6 m/s.
 
-**Tests.** A row for each in `tests/pursuit_ways.rs` and `tests/bench.rs`. No bound of VEH-24 is loosened.
+**Tests.** A row for each in `tests/pursuit_ways.rs`, `tests/pursuit_box.rs` and `tests/bench.rs`. No bound of VEH-24 or VEH-29 is loosened.
 
 **Change.** `src/pursuit.rs`, its tests.
 

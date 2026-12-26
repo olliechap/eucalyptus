@@ -118,8 +118,8 @@ pub use plugin::{
     SIMULATE, TELEMETRY,
 };
 pub use pursuit::{
-    drive_towards, pursue, Body, Chaser, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry,
-    WayPoint,
+    box_slots, drive_towards, pursue, Body, BoxSlot, Chaser, Neighbour, Pursuit, PursuitGoal,
+    PursuitState, PursuitTuning, Quarry, WayPoint,
 };
 pub use repair::{repair_vehicle, stand_up_vehicle};
 pub use rest::velocity_on_waking;

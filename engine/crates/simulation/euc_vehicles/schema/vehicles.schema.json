@@ -173,6 +173,28 @@
       "kind": "struct",
       "name": "AxleDesc"
     },
+    "euc_vehicles::BoxSlot": {
+      "kind": "enum",
+      "name": "BoxSlot",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Ahead"
+        },
+        {
+          "fields": [],
+          "name": "Behind"
+        },
+        {
+          "fields": [],
+          "name": "Left"
+        },
+        {
+          "fields": [],
+          "name": "Right"
+        }
+      ]
+    },
     "euc_vehicles::BumpStopDamageDesc": {
       "fields": [
         {
@@ -883,6 +905,19 @@
         {
           "fields": [],
           "name": "GetAhead"
+        },
+        {
+          "fields": [
+            {
+              "name": "0",
+              "type": "BoxSlot"
+            }
+          ],
+          "name": "Box"
+        },
+        {
+          "fields": [],
+          "name": "Stop"
         }
       ]
     },
@@ -907,7 +942,7 @@
           "unit": "m"
         },
         {
-          "doc": "How much of what the vehicle can brake and hold across the driver uses. To avoid a hit he may use all of the brakes.",
+          "doc": "How much of what the vehicle can brake and hold across the driver uses. To avoid a hit he may use all of the brakes. Whoever boxes the quarry in or stops it uses all there is where no way is given, whatever this says.",
           "max": 1.0,
           "min": 0.0,
           "name": "share_of_grip",
@@ -941,6 +976,12 @@
           "name": "back_out_s",
           "type": "f32",
           "unit": "s"
+        },
+        {
+          "doc": "How fast the driver comes at the quarry's side to push it or to lean on it: across only, not along. One that swerves towards him meets him faster. At 0 he does not touch it.",
+          "name": "most_ram_mps",
+          "type": "f32",
+          "unit": "m/s"
         }
       ],
       "kind": "struct",
