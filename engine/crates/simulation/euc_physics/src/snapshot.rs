@@ -13,7 +13,7 @@
 //! ([`PhysicsWorld::snapshot`](crate::PhysicsWorld::snapshot)) keeps everything, contacts
 //! included, and is the bit-exact rollback.
 //!
-//! On the in-house step (PHYS-10e) it has the contacts and what the joints hold too ([`kept`]), so awake bodies in contact
+//! On the in-house step (PHYS-10e) it has the contacts and what the joints hold too (`kept`), so awake bodies in contact
 //! resimulate bit for bit as well, whatever the world's state when it is restored. The bodies it leaves out must do
 //! what they did, and with regions no body may have gone to another one since: its handles there are new.
 //!
