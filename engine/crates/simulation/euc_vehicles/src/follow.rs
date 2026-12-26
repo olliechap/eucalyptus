@@ -390,11 +390,7 @@ impl FollowSystem {
             if let Some(stance) = &stance
                 && let Some((at, path, follow, had)) = moving.get_mut(world, *entity)
             {
-                let (next, velocity) = go(stance, path, follow, at, had, true, dt);
-                *at = next;
-                if *had != velocity {
-                    *had = velocity;
-                }
+                (*at, *had) = go(stance, path, follow, at, had, true, dt);
                 continue;
             }
             if world.get::<KinematicPath>(*entity).is_none() {

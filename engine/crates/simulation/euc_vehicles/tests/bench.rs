@@ -25,7 +25,7 @@ use euc_vehicles::{
     ChassisKinematics, DamageEffects, Fidelity, KinematicPath, StepWater, SurfaceGripTable,
     Vehicle, VehicleFocus, VehicleInput, VehicleLod, VehicleLodStats, VehicleModel, VehicleModels,
     VehicleNetState, VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry,
-    VehiclesPlugin, Wheels, CHASSIS, FOLLOW, LOD, SIMULATE, TELEMETRY,
+    VehiclesPlugin, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
@@ -248,7 +248,7 @@ fn bench_vehicle_resim() {
 }
 
 /// The vehicles' systems.
-const SYSTEMS: [&str; 5] = [LOD, CHASSIS, FOLLOW, SIMULATE, TELEMETRY];
+const SYSTEMS: [&str; 6] = [LOD, CHASSIS, FOLLOW, SIMULATE, TELEMETRY, DAMAGE];
 
 /// Runs a tick and says how many microseconds each of `systems` took.
 fn tick<const N: usize>(traffic: &mut Traffic, z: f32, systems: [&str; N]) -> [f64; N] {
@@ -274,7 +274,7 @@ fn traffic(bench: &str, stream: Stream, mesh: bool, workers: usize) {
         traffic.tick(middle(tick));
     }
     assert!(traffic.is_split(stream), "{:?}", stats(&traffic));
-    let (mut along, mut parts) = (Vec::new(), [0.0; 5]);
+    let (mut along, mut parts) = (Vec::new(), [0.0; SYSTEMS.len()]);
     for at in 240..600 {
         let took = tick(&mut traffic, middle(at), SYSTEMS);
         along.push(took.iter().sum());

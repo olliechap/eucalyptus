@@ -722,7 +722,7 @@ impl ChassisSystem {
 }
 
 /// Vehicles one job steps.
-const VEHICLES_PER_JOB: usize = 4;
+const VEHICLES_PER_JOB: usize = 8;
 
 /// One vehicle's step: what it reads, copied out of the world, and what it answers.
 struct Work {

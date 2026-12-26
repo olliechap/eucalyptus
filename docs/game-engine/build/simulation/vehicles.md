@@ -1689,7 +1689,7 @@ the pull request must pass on the merged tree. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-09, VEH-18 | review |
+| P5 | M | VEH-09, VEH-18 | done |
 
 **Scope.** `bench_city_traffic_400`: 48 Full, 150 Reduced and 202 Kinematic vehicles on a height field and on a mesh, driving along and with a
 player who jumps, in 0.5 ms a tick (1.0 hard) with 4 workers, and what it takes to get there. No allocation in a steady tick; the split holds.
@@ -1701,37 +1701,46 @@ player who jumps, in 0.5 ms a tick (1.0 hard) with 4 workers, and what it takes 
 2. `vehicles.follow` moves a vehicle that already follows its path in place, by one query. The rest (new on its path,
    just given one, without a velocity yet) go the longer way through the same function, `go`.
 3. `vehicles.simulate` puts entities in order before it collects what their steps need, not after: those records are 4 kB each.
-4. A job steps 4 vehicles, not 8, which spreads Full and Reduced ones more evenly.
 
-No result changes: forces are applied in entity order as before, and every trace is the same to the byte.
+No result changes. The review ran the old code and the new through the same 3,180 ticks of 120 cars and motorbikes, with 0, 3 and 4
+workers: paths taken and given, components removed, vehicles stepped from outside, despawned and spawned, models removed and
+reloaded, teleports and crippling damage. Every tick's world and physics hash and all 1,674 events in order are the same. Boats and
+an outside `VehicleStepper` were not in it. The traces of the handling tests are the same too, but they reach neither
+`vehicles.follow` nor `vehicles.lod`.
 
 **Tests.** The stream of traffic (`tests/support/traffic.rs`) takes its size: `SANDBOX` is P4's 150 cars, `CITY` P5's 400 in 20 lanes.
 
 | What | Bound | Measured |
 |---|---|---|
-| `tests/lod_alloc.rs`, 400 cars, some damaged and one burning: allocations of the vehicles' systems in 240 ticks without a change | 0 | 0 |
+| `tests/lod_alloc.rs`, 400 cars, some damaged and one burning: allocations of the vehicles' systems in 240 ticks without a change. The job pool's own are not counted, as in VEH-09 | 0 | 0 |
 | The same: 48 Full and 150 Reduced on each of those ticks, at most 4 waiting to give their body up | holds | holds |
 | Reduced cars that step every other tick, driving along (the bench) | | 150 of 150 |
 | Every trace of the handling tests | same bytes | 151 of 151 |
 
 | `bench_city_traffic_400`, 4 workers, all vehicle systems, 3 runs | Before | Now | Budget |
 |---|---|---|---|
-| Height field, driving along: mean | 0.95 ms | **0.83 to 0.88 ms** | 0.5, 1.0 hard |
-| Mesh, driving along: mean | 1.01 to 1.07 | **0.84 to 0.92** | 0.5, 1.0 hard |
-| Height field, the player jumps 120 m every 40 ticks: mean | 1.41 to 1.43 | **1.24 to 1.30** | 0.5, **1.0 hard** |
-| Mesh, the player jumps: mean | 1.56 to 1.67 | **1.32 to 1.41** | 0.5, **1.0 hard** |
-| Worst tick, driving along; jumping | | 1.10 to 2.39; 1.69 to 2.38 | **1.0 hard** |
-| 1 worker, driving along: mean, height field; mesh | 1.06; 1.16 to 1.18 | 0.94 to 0.95; 1.00 to 1.02 | |
+| Height field, driving along: mean | 0.95 ms | **0.75 to 0.81 ms** | 0.5, 1.0 hard |
+| Mesh, driving along: mean | 1.01 to 1.07 | **0.78 to 0.90** | 0.5, 1.0 hard |
+| Height field, the player jumps 120 m every 40 ticks: mean | 1.41 to 1.43 | **1.12 to 1.19** | 0.5, **1.0 hard** |
+| Mesh, the player jumps: mean | 1.56 to 1.67 | **1.25 to 1.32** | 0.5, **1.0 hard** |
+| Worst tick, driving along; jumping | | 0.94 to 1.70; 1.42 to 1.86 | **1.0 hard** |
+| 1 worker, driving along: mean, height field; mesh | 1.06; 1.16 to 1.18 | 0.84 to 0.89; 0.89 to 0.95 | |
 
-**Misses, none loosened, for VER-20 to settle on the reference machine.** Measured on a shared cloud machine (Xeon at 2.3 GHz,
-4 virtual processors, load average 1.1 to 1.3).
+"Now" includes `vehicles.damage` (5 to 6 µs), which "Before" did not time. Both are from a shared cloud machine (Xeon at 2.3 GHz, 4 virtual
+processors, load average 1.3 for "Now"), whose speed changes from hour to hour: earlier runs of the new code gave 0.83 to 0.92 ms driving along.
 
-- The 0.5 ms target is missed everywhere, by about 0.35 ms driving along.
-- The hard limit holds on average driving along. It is missed on average while the player jumps, and by the worst tick in every run.
-- A loop of arithmetic alone runs only 2.7 times as fast with 4 workers here, so the step (about 0.45 ms of the total) cannot
-  gain what it would on 4 real cores. About 0.4 ms is serial: collecting and applying, physics' first query of the
-  tick, and the four other systems (about 0.17 ms). A machine must be quicker on one core too to meet 0.5 ms.
-- Not tried: collecting for the step on the workers, which needs the world readable from several threads.
+**Misses, none loosened.** VER-20 has the run on the reference machine, and VEH-26 what is left to do.
+
+- The 0.5 ms target is missed everywhere, by 0.25 to 0.4 ms driving along.
+- The hard limit holds on average driving along. It is missed on average while the player jumps, and by the worst tick in nearly every run.
+- **The workers are asleep when the step begins.** With 4 workers the step alone is 1.9 to 2.3 times as fast as with none, where four separate copies
+  of the program at once get at least 3.4 times the work done on the same machine. The first jobs of the first four threads begin some 35, 70, 110 and
+  135 µs after the call: the pool parks between ticks (KERN-11e).
+- Serial work in `vehicles.simulate` is about 65 µs for physics' first query of the tick, 100 for collecting and 40 for applying; the
+  other systems take about 190.
+
+**Review.** Approved for `done` by the Decision Maker with six fixes, all in: `reviews/veh23-ruling.md`. `done` holds on the merge check
+that the pull request must pass on the merged tree.
 
 **Spec.** Performance budgets; Verification.
 
@@ -1756,6 +1765,18 @@ stop it. Who gives chase and how hard is population's and the game's.
 traces. Which vehicles a game has stays the game's (module rule 2). Trailers and aircraft are VEH-15's.
 
 **Spec.** Everything needed to be fully operational.
+
+### VEH-26 The city's tick in its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-23, KERN-11e | todo |
+
+**Scope.** `bench_city_traffic_400` within VEH-23's bound, unchanged: 0.5 ms a tick, 1.0 hard, the worst tick and the jumping player included. Workers
+that are awake when the step begins; collecting for the step on the workers; physics' first query of the tick; why a tick with a jumping player costs
+half as much again, and less of it. Before the P5 gate (`reviews/veh23-ruling.md`, R6).
+
+**Spec.** Performance budgets.
 
 ### VEH-14 Session-scale networking
 
