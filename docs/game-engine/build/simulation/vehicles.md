@@ -1591,7 +1591,7 @@ Still open:
 | P5 | L | VEH-09, ENV-02 | done |
 
 **Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
-400 vehicles (VEH-23), pursuit (VEH-24, VEH-29) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
+400 vehicles (VEH-23), pursuit (VEH-24, VEH-29, VEH-30) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
 with 16 conditions before the code (`reviews/veh13-ruling.md`).
 
 **How it works** (`src/hull.rs`).
@@ -1748,7 +1748,7 @@ that the pull request must pass on the merged tree.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-11, VEH-25 | review |
+| P5 | M | VEH-11, VEH-25 | done |
 
 **Goal.** Whoever drives a chaser (a police car, a rival, a guard on a motorbike) asks one function for the `VehicleInput` that follows another vehicle or gets ahead of it, for any wheeled
 description, without a tuning of its own. Boxing in and stopping are VEH-29. Approved with conditions by the Decision Maker (`reviews/veh24-ruling.md`); this section has them in it.
@@ -1775,7 +1775,8 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 **How it works.**
 
 1. **Where the quarry will be.** Its place is carried on by its speed and turn for as long as it was not seen, up to `forgets_s`; past that the chaser drives to where that ends and stops there.
-2. **The place to be.** Follow: behind it by `gap_m` and `gap_s` of its speed. Get ahead: past it on the side with more room, up to 2.5 `side_gap_m` clear of it where there is room, then in front. One chaser at a time.
+2. **The place to be.** Follow: behind it by `gap_m` and `gap_s` of its speed. Get ahead: past it on the side with more room, up to 2.5 `side_gap_m` clear of it where there is room, then in front, on its line. It gives the pass up, and drops back,
+   while something comes the other way that it would meet before it is back in line. One chaser at a time.
 3. **Steering.** Pure pursuit to a point `look_s` ahead on the way there, and no nearer than the vehicle is long. Speeds are chosen with `share_of_grip` of what holds; the steering may use all of it, so that something
    is left to correct with. In a bend that needs a tighter turn than the way has, it runs wide, and slows down. A two-wheeler's steer asks for the same bend.
 4. **Speed.** The fastest from which it can still brake to the quarry's speed at that place, if the quarry brakes at 10 m/s², and to what each bend of the corridor allows. The brake and the throttle never together.
@@ -1808,12 +1809,18 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 | Everything moved 150 km from the origin | the same input within 1e-3 |
 | Half a metre beside the line of a quarry that goes straight on, all seven wheeled examples from 3 to 30 m/s | after 10 s: steer moves under 0.05 a tick, within 0.3 m of the line |
 | A bend of 60 m radius 150 m long, and ways that wind at 30 and 15 m; left and right; car, truck, motorbike; way 7.8 m wide | every corner on the way |
-| Get ahead in left and right bends of 40, 80 and 160 m, quarry at 8 and 12 m/s, open and on ways 10 and 14 m wide; past one that is driven in a bend and a slalom | no contact, on the way; at least 60 of the 180 pass |
+| Get ahead in left and right bends of 40, 80 and 160 m, quarry at 8 and 12 m/s, open and on ways 10 and 14 m wide; past one that is driven in a bend and a slalom | no contact, on the way; at least 140 of the 180 pass |
 | A quarry that crawls at 0.2 to 2 m/s; a start from rest on ice | never stuck, never in reverse |
 | The end of the way, from 8 and 15 m/s, both goals | the nose stops before it, by 3 m at most |
 | Another comes at 12 m/s, up to 1.5 m beside the chaser's line; open and on ways 10 and 14 m wide | no contact, on the way |
 | Three followers abreast and loose, ways 8, 10 and 12 m wide, straight and in bends | no contact, on the way |
 | A wreck on its line, with a quarry that goes straight on | 0.1 m clear; back at its gap |
+| A. Behind a quarry that has stopped, from where Follow leaves it, then to get ahead; five vehicles, open and on ways 10 and 16 m wide | in front in 20 s, no contact |
+| From rest, 0.7 to 8 m behind something that stands, both goals; car, truck, motorbike | past it, or it says that it is stuck within `stuck_s` and a second of standing; no contact |
+| B. Get ahead on a road of two lanes with another that comes the other way; 240 runs | no contact; at least 200 in front, and those back in lane |
+| C. Follow behind a neighbour that brakes at 4, 6 or 8 m/s², from 15 and 20 m behind, ways 4.4, 6 and 7 m wide; all seven wheeled examples, 126 runs | no contact |
+| Beside another that comes over, on a way 6 m wide; giving a pass up from beside the quarry, oncoming from 40 m | drops back, no contact |
+| Another crosses its way; 144 runs | hits at most 10: a floor, not a promise |
 | Unseen for 2.8 s in a bend of 40 m | within 0.5 m of where it would be had it seen it |
 | A manual gearbox to 25 m/s and down to 4 | up and down without hunting |
 | Nose at a wall and another at its tail | stays, and says that it is stuck |
@@ -1839,17 +1846,27 @@ A miss is reported with its number, never loosened. A bound that proves impossib
 | Get ahead: 10 m wide; 4 m | in front after 4.7 s, 1.07 m clear, stays 9.0 m ahead; stays behind |
 | Get ahead in bends (brush) | 162 of 180 in front at the end, 0.67 m clear at the nearest; past one that is driven 0.33 m |
 | Long and winding bends | 1.03 m from the edge at the nearest |
-| Bend of 15 m between walls: round; one corner | 2.45 m from a wall, 9.2 m/s at least; 0.96 m, 4.5 m/s |
+| Bend of 15 m between walls: round; one corner | 2.51 m from a wall, 9.2 m/s at least; 0.34 m, 5.3 m/s |
 | A quarry that passes the other way | on its course 2.7 s after, sideslip 16 degrees |
 | It stands; it backs | the chaser stands at 4.21 to 4.43 m, and stays there |
 | Unseen for 1 s in a bend; for 2.8 s; for good | the gap is never 3 m off; 0.18 m off; stands 0.26 m off |
 | Nose against a wall; the motorbike | under way after 3.6 s; waits and says so |
 | Ice; dry to ice | sideslip 0.3 degrees, 14.8 m at the nearest |
 | The end of the way | 0.06 to 0.61 m before it |
+| A. From behind a quarry that has stopped; from nearer | in front after 3.7 to 10.1 s; past it, but the motorbike from 2 m and less, which stands and says so |
+| B. Two lanes with oncoming traffic | 0 of 240 touch, 240 in front |
+| C. Behind traffic that brakes | 0 of 126 touch |
+| Another comes over beside it; a pass given up | 0.02 m (SUV) and 0.20 m (truck) clear at the least; 0.09 m (truck). With the other from 30 m the truck touches it |
+| Another crosses its way | 8 of 144 hit |
 | Oncoming; three followers; a wreck | 0.58; 0.51; 0.59 m clear at the least |
-| A call with 8 neighbours and 32 points | **1.65 µs** to follow, **1.81** to get ahead: over the target of 1, under the 3 of the hard limit; 0 allocations. On a shared cloud machine |
+| A call with 8 neighbours and 32 points | **1.57 µs** to follow, **2.38** to get ahead: over the target of 1, under the 3 of the hard limit; 0 allocations. On a shared cloud machine |
 
-The first review found the driver unsound outside the cases first tested, and asked for ten fixes (`reviews/veh24-ruling.md`). Each part of the driver was then broken on purpose, 18 ways in all, and each of them fails a test.
+The first review asked for ten fixes and the second for three more, A to C above (`reviews/veh24-ruling.md`). Then parts of the driver were broken on purpose, one at a time, 22 ways: late feet behind something, late feet at the end
+of a way, yielding to what is beside and for how long, keeping clear of the quarry in a pass given up, no pass with something oncoming, back on its line after a pass, nose first and not swinging out from a standstill, stuck while
+something holds it, narrower when slow, a rider's own answer time, all the grip for steering, its own bend beside the line, the two limits of being stuck, side drift of others, slip in a bend, passing wide, how slanted it changes
+over, minding more than one, and the edges of what is beside it. Each of them fails a test. Four parts that no test noticed did nothing and were removed.
+
+**Known limits.** They are VEH-30: some traffic that crosses, an oncoming vehicle with no free lane, a way that narrows during a pass, Follow begun beside or in front of the quarry.
 
 **Differences from the plan.**
 
@@ -1889,6 +1906,29 @@ of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and ne
 | An equal car as quarry, from behind; three cars; a way too narrow for the side slots | reported; the side cars fall in behind, no wall touched |
 
 **Change.** `src/pursuit.rs`, `tests/pursuit.rs`.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-30 Pursuit: the known limits
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-24, VEH-29 | todo |
+
+**Goal.** What the reviews of VEH-24 found and left for later is handled, or shown to be impossible for the vehicle.
+
+**Scope.** Each with a bound set before the work starts, by the Decision Maker:
+
+- Follow begun beside or in front of the quarry.
+- A way that narrows during a pass.
+- Traffic that crosses: 8 of the 144 runs of VEH-24's test still hit it, most of them with a truck in the wider search of the review.
+- An oncoming vehicle where there is no free lane.
+- Narrow and fast passes, and a quarry that weaves after it was passed.
+- The time of a call with long ways and many neighbours: 3.6 to 3.8 µs with 49 points and 20 neighbours, 2.8 to 3.0 with 400 points and none, 6.0 to 6.2 with 400 and 40.
+
+**Tests.** A row for each in `tests/pursuit_ways.rs` and `tests/bench.rs`. No bound of VEH-24 is loosened.
+
+**Change.** `src/pursuit.rs`, its tests.
 
 **Spec.** Evolution path v1 (P5); population's law response.
 

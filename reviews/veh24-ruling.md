@@ -39,3 +39,17 @@ sound outside the tested cases.
 
 **Accepted:** the time of a call as an open miss, no more work asked while it is under the hard limit of 3 µs; all five differences from the plan.
 **`done` when:** the fixes are in, each with a test that fails without it; the second review; `xtask ci --affected --test-jobs 4` on the merged tree with cargo-deny and cargo-vet.
+
+# VEH-24 Second code review
+
+Decision Maker (delegated), 2026-12-26, on `6ef9cd35d`: **the rewrite is approved as the base; not `done` until A to D are in, each with a test that fails without it.** No third full review if the bounds are met. A bound that proves
+impossible comes back.
+
+- **A.** It gets out from behind something that stands: from where Follow leaves it, on open ground and on a way 10 m wide, in front within 20 s and without a touch; from nearer, past it, or `is_stuck()` within `stuck_s` and a second.
+- **B.** Get ahead with oncoming traffic: 240 runs, no contact, at least 200 in front.
+- **C.** Following traffic that brakes: 126 runs, no contact.
+- **D.** At least 140 of the 180 passes in bends; a test of crossing traffic; a test for each part that could be broken unnoticed, or the part removed; the claim that each broken part fails a test corrected, with which they were; the cost
+  of `corridor` and `neighbours`, and that Follow begins behind, in the rustdoc; rows for A, B and C.
+
+**Accepted:** the time of a call as an open miss, under 3 µs in the bench. **Filed as VEH-30:** what the review found beyond these. Several chasers told to get ahead at once may touch until VEH-29.
+**`done` when:** A to D are in, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.

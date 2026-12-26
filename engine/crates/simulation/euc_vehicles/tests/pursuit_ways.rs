@@ -9,7 +9,7 @@ use chase::*;
 use euc_math::{Quat, Vec3};
 use euc_vehicles::{
     capabilities, examples, Body, DamageEffects, GearRequest, PursuitGoal, PursuitState,
-    TyreModelKind, VehicleDesc, VehicleModel, WayPoint,
+    TyreModelKind, VehicleDesc, VehicleInput, VehicleModel, WayPoint,
 };
 use support::DT;
 
@@ -88,7 +88,7 @@ fn bends(side: f32) -> [(&'static str, Track); 3] {
     let winds = |radius: f32, long: f32| {
         let turn = side / radius;
         let mut to = vec![(40.0, 0.0), (0.5 * long, turn)];
-        for k in 0..6 {
+        for k in 0..12 {
             to.push((long, if k % 2 == 0 { -turn } else { turn }));
         }
         to.push((60.0, 0.0));
@@ -111,7 +111,9 @@ fn stays_on_its_way_through_long_and_winding_bends() {
         for (name, desc) in some(&["car", "truck", "motorbike"]) {
             for side in [-1.0, 1.0] {
                 for (bend, track) in bends(side) {
-                    let mut chase = alone(&desc, 15.0, 30.0, tyres);
+                    // As fast as it goes.
+                    let speed = (0.8 * top_speed(&desc)).min(30.0);
+                    let mut chase = alone(&desc, speed, 60.0, tyres);
                     chase.corridor = track.way(3.9);
                     let (mut wide, mut slow, mut took) = (0.0f32, f32::INFINITY, f32::INFINITY);
                     let ends = track.0.len() as f32 - 100.0;
@@ -190,7 +192,7 @@ fn passes_in_a_bend_or_stays_behind() {
     }
     println!("{passed} passed it");
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
-    assert!(passed >= 60);
+    assert!(passed >= 140);
 }
 
 /// Past one that is driven, in a steady bend and in a slalom.
@@ -577,4 +579,278 @@ fn drives_a_way_of_many_points() {
     let left = 700.0 + chase.at(0).z;
     println!("never under {slowest:.1} m/s, stands {left:.1} m from the end");
     assert!(slowest > 18.0 && left > 2.1 && left < 5.0 && chase.speed(0) < 0.2);
+}
+
+/// Follows until both stand, and then is to get ahead. And from rest, too near to a wreck to simply
+/// drive round it: it gets past, or says that it does not.
+#[test]
+fn gets_out_from_behind_what_stands() {
+    let mut bad = Vec::new();
+    let car = examples::car().unwrap();
+    for (name, desc) in some(&["car", "sports car", "suv", "truck", "motorbike"]) {
+        for half in [0.0f32, 5.0, 8.0] {
+            let track = Track::new(&[(900.0, 0.0)]);
+            let mut chase =
+                Chase::new((&desc, 12.0), (&car, 12.0), 25.0, TyreModelKind::Brush, 1e6);
+            if half > 0.0 {
+                chase.corridor = track.way(half);
+            }
+            let mut took = f32::INFINITY;
+            for tick in 0..2100 {
+                let now = tick as f32 * DT;
+                if now > 15.0 {
+                    chase.goal = PursuitGoal::GetAhead;
+                }
+                let input = if now < 4.0 {
+                    holds(&chase, 12.0, 0.0)
+                } else {
+                    VehicleInput {
+                        brake: 1.0,
+                        ..VehicleInput::default()
+                    }
+                };
+                chase.step(input);
+                let reach = desc.chassis.half_extents_m[2] + 2.1;
+                if chase.at(1).z - chase.at(0).z > reach && took == f32::INFINITY {
+                    took = now - 15.0;
+                }
+            }
+            println!(
+                "{name} way {half}: in front after {took:.1} s, nearest {:.2}",
+                chase.nearest
+            );
+            if took > 20.0 || chase.nearest <= 0.0 {
+                bad.push((name, half, 0.0, took, chase.nearest));
+            }
+        }
+    }
+    for (name, desc) in some(&["car", "truck", "motorbike"]) {
+        for half in [0.0f32, 5.0, 8.0] {
+            for gap in [0.7f32, 1.0, 2.0, 3.0, 5.0, 8.0] {
+                for goal in [PursuitGoal::Follow, PursuitGoal::GetAhead] {
+                    let behind = desc.chassis.half_extents_m[2] + 2.1 + gap;
+                    let track = Track::new(&[(900.0, 0.0)]);
+                    let mut chase = alone(&desc, 0.0, behind, TyreModelKind::Brush);
+                    chase.goal = goal;
+                    if half > 0.0 {
+                        chase.corridor = track.way(half);
+                    }
+                    let wreck = track.body(0.0, 0.0, 0.0, CAR);
+                    if goal == PursuitGoal::Follow {
+                        chase.neighbours = vec![wreck];
+                    }
+                    let (mut says, mut near) = (f32::INFINITY, f32::INFINITY);
+                    let mut stood = 0.0;
+                    for tick in 0..1800 {
+                        let now = tick as f32 * DT;
+                        chase.ghost = Some(if goal == PursuitGoal::Follow {
+                            track.body(20.0 + 10.0 * now, 0.0, 10.0, CAR)
+                        } else {
+                            wreck
+                        });
+                        chase.step_alone();
+                        // From when it stands.
+                        if chase.speed(0) > chase.tuning.stuck_mps {
+                            stood = now;
+                        }
+                        if chase.state.is_stuck() {
+                            says = says.min(now - stood);
+                        }
+                        near = near.min(apart(&chase.body(0), &wreck));
+                    }
+                    let past = -chase.at(0).z > 4.0;
+                    println!("{goal:?} {name} way {half} from {gap} m: past it {past}, stuck after {says:.1} s, {near:.2} m from it");
+                    if near <= 0.0 || !past && says > chase.tuning.stuck_s + 1.0 {
+                        bad.push((name, half, gap, says, near));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+}
+
+/// On a road of two lanes, everybody in his own, it passes when nothing comes.
+#[test]
+fn does_not_pass_into_what_comes_towards_it() {
+    let (mut bad, mut runs, mut passed) = (Vec::new(), 0, 0);
+    for (name, desc) in some(&["car", "sports car", "suv", "truck", "motorbike"]) {
+        for half in [3.5f32, 4.0] {
+            for speed in [10.0f32, 15.0] {
+                for k in 0..12 {
+                    let starts = 50.0 + 15.0 * k as f32;
+                    let track = Track::new(&[(1500.0, 0.0)]);
+                    let mut chase = alone(&desc, 12.0, 20.0, TyreModelKind::Brush);
+                    chase.goal = PursuitGoal::GetAhead;
+                    chase.corridor = track.way(half);
+                    let mut near = f32::INFINITY;
+                    for tick in 0..1650 {
+                        let now = tick as f32 * DT;
+                        chase.ghost = Some(track.body(12.0 * now, 0.5 * half, 12.0, CAR));
+                        let mut comes = track.body(starts - speed * now, -0.5 * half, 0.0, CAR);
+                        comes.motion.linear = Vec3::Z * speed;
+                        comes.motion.rotation =
+                            Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI);
+                        chase.neighbours = vec![comes];
+                        chase.step_alone();
+                        near = near.min(apart(&chase.body(0), &comes));
+                    }
+                    runs += 1;
+                    let ahead = -chase.at(0).z - 330.0 > 4.0;
+                    passed += i32::from(ahead);
+                    // In the quarry's lane, not between the two.
+                    let lane = chase.at(0).x > 0.25 * half;
+                    if near <= 0.0 || chase.nearest <= 0.0 || ahead && !lane {
+                        bad.push((
+                            name,
+                            half,
+                            speed,
+                            starts,
+                            near,
+                            chase.nearest,
+                            chase.at(0).x,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    println!("{passed} of {runs} in front");
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+    assert!(passed >= 200);
+}
+
+/// Behind traffic that brakes, on a way too narrow to go round it or just wide enough.
+#[test]
+fn keeps_its_distance_from_traffic_that_brakes() {
+    let mut bad = Vec::new();
+    for (name, desc) in wheeled() {
+        for half in [2.2f32, 3.0, 3.5] {
+            for brakes in [4.0f32, 6.0, 8.0] {
+                for from in [15.0f32, 20.0] {
+                    let speed = if name == "bicycle" { 6.0 } else { 15.0 };
+                    let track = Track::new(&[(900.0, 0.0)]);
+                    let mut chase = alone(&desc, speed, from, TyreModelKind::Brush);
+                    chase.corridor = track.way(half);
+                    let (mut along, mut goes, mut near) = (0.0f32, speed, f32::INFINITY);
+                    let mut hit = 0.0f32;
+                    for tick in 0..1200 {
+                        let now = tick as f32 * DT;
+                        if now > 8.0 {
+                            goes = (goes - brakes * DT).max(0.0);
+                        }
+                        along += goes * DT;
+                        chase.ghost = Some(track.body(40.0 + speed * now, 0.0, speed, CAR));
+                        let other = track.body(along, 0.0, goes, CAR);
+                        chase.neighbours = vec![other];
+                        chase.step_alone();
+                        near = near.min(apart(&chase.body(0), &other));
+                        if near <= 0.0 && hit == 0.0 {
+                            hit = chase.speed(0) - goes;
+                        }
+                    }
+                    println!("{name} way {half} brakes {brakes} from {from}: {near:.2} m from it");
+                    if near <= 0.0 {
+                        bad.push((name, half, brakes, from, hit));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
+}
+
+/// Another crosses its way at 60 m, sooner or later. Some it still hits: a floor, not a promise.
+#[test]
+fn minds_what_crosses_its_way() {
+    let (mut runs, mut hits) = (0, 0);
+    for (name, desc) in some(&["car", "truck", "motorbike"]) {
+        for half in [0.0f32, 5.0] {
+            for speed in [6.0f32, 12.0] {
+                for k in 0..12 {
+                    let from = speed * (2.0 + 0.6 * k as f32);
+                    let track = Track::new(&[(900.0, 0.0)]);
+                    let mut chase = alone(&desc, 15.0, 28.0, TyreModelKind::Brush);
+                    if half > 0.0 {
+                        chase.corridor = track.way(half);
+                    }
+                    let mut near = f32::INFINITY;
+                    for tick in 0..900 {
+                        let now = tick as f32 * DT;
+                        chase.ghost = Some(track.body(15.0 * now, 0.0, 15.0, CAR));
+                        let mut other = track.body(60.0, 0.0, 0.0, CAR);
+                        other.motion.position = pos(speed * now - from, 0.6, -60.0);
+                        other.motion.linear = Vec3::X * speed;
+                        other.motion.rotation =
+                            Quat::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_2);
+                        chase.neighbours = vec![other];
+                        chase.step_alone();
+                        near = near.min(apart(&chase.body(0), &other));
+                    }
+                    runs += 1;
+                    if near <= 0.0 {
+                        hits += 1;
+                        println!("{name} way {half} at {speed}, {k}: hit");
+                    }
+                }
+            }
+        }
+    }
+    println!("{hits} of {runs} hit");
+    assert!(hits <= 10);
+}
+
+/// Beside another that comes over to its side, with no room to give, it drops back. So it does beside
+/// its quarry, where it gives up a pass because something comes the other way.
+#[test]
+fn drops_back_where_there_is_no_room_beside() {
+    let mut bad = Vec::new();
+    for (name, desc) in some(&["car", "suv", "truck", "motorbike"]) {
+        for ahead in [1.5f32, 3.0] {
+            let track = Track::new(&[(900.0, 0.0)]);
+            let mut chase = alone(&desc, 12.0, 0.0, TyreModelKind::Brush);
+            chase.corridor = track.way(3.0);
+            let mut near = f32::INFINITY;
+            for tick in 0..900 {
+                let now = tick as f32 * DT;
+                let right = 2.4 - 2.4 * ((now - 1.0) / 5.0).clamp(0.0, 1.0);
+                let mut other = track.body(ahead + 12.0 * now, right, 12.0, CAR);
+                if right > 0.0 && now > 1.0 {
+                    other.motion.linear.x = -0.48;
+                }
+                chase.neighbours = vec![other];
+                chase.ghost = Some(track.body(30.0 + 12.0 * now, 0.0, 12.0, CAR));
+                chase.step_alone();
+                near = near.min(apart(&chase.body(0), &other));
+            }
+            println!("{name} {ahead} behind: {near:.2} m from it");
+            if near <= 0.0 {
+                bad.push((name, ahead, near));
+            }
+        }
+        for starts in [40.0f32, 50.0, 60.0, 80.0] {
+            let track = Track::new(&[(900.0, 0.0)]);
+            let mut chase = alone(&desc, 12.0, 0.0, TyreModelKind::Brush);
+            chase.goal = PursuitGoal::GetAhead;
+            chase.corridor = track.way(3.5);
+            let mut near = f32::INFINITY;
+            for tick in 0..900 {
+                let now = tick as f32 * DT;
+                chase.ghost = Some(track.body(2.0 + 12.0 * now, 2.4, 12.0, CAR));
+                let mut comes = track.body(starts - 12.0 * now, -2.5, 0.0, CAR);
+                comes.motion.linear = Vec3::Z * 12.0;
+                chase.neighbours = vec![comes];
+                chase.step_alone();
+                near = near.min(apart(&chase.body(0), &comes));
+            }
+            println!(
+                "{name} {starts}: {near:.2} m, {:.2} from the quarry",
+                chase.nearest
+            );
+            if near <= 0.0 || chase.nearest <= 0.1 {
+                bad.push((name, starts, near.min(chase.nearest)));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
