@@ -445,6 +445,12 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         const CHILD: &str = "EUC_PADS_CHILD";
         if std::env::var_os(CHILD).is_some() {
+            // A shell starts a background command with SIGINT ignored, and SDL leaves an ignored
+            // signal alone, so both start here as a game started by hand has them.
+            for signal in [libc::SIGTERM, libc::SIGINT] {
+                // SAFETY: the default action installs no code of ours.
+                unsafe { libc::signal(signal, libc::SIG_DFL) };
+            }
             let _link = start(64).expect("SDL starts");
             eprintln!("pads ready");
             std::thread::sleep(Duration::from_secs(60));
