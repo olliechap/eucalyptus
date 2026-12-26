@@ -511,3 +511,44 @@ fn joints_go_on_bit_for_bit() {
     w.restore(&snapshot).unwrap();
     assert_eq!(hashes(&mut w), then);
 }
+
+/// Heaps, ragdolls and a moving platform come out the same on any number of workers, in a warm world and in a new one.
+#[test]
+fn any_number_of_workers_gives_the_same_bits() {
+    let desc = humanoid();
+    let hashes = |workers: usize| -> Vec<u64> {
+        let jobs = JobSystem::new(workers);
+        let mut w = world(true);
+        floor(&mut w);
+        for i in 0..240 {
+            let (heap, level) = (i / 6, (i % 6) as f32);
+            let (x, z) = ((heap % 8) as f32 * 2.0, (heap / 8) as f32 * 2.0);
+            let place = at(x + 0.05 * level, 0.3 + 0.55 * level, z);
+            cube(&mut w, place, vec3(0.3, 0.25, 0.3), 10.0);
+        }
+        for i in 0..6 {
+            let poses = placed(&desc, 0.5 * i as f64, 0.2 + 0.4 * i as f64, -3.0, i as f32);
+            w.spawn_ragdoll(&desc, &poses, &[]).unwrap();
+        }
+        let lift = BodyDesc {
+            kind: BodyKind::Kinematic,
+            ..BodyDesc::dynamic(at(4.0, -0.2, 4.0))
+        };
+        let lift = w.create_body(&lift).unwrap();
+        let slab = ColliderDesc::new(ShapeRef::cuboid(vec3(5.0, 0.25, 5.0)));
+        w.attach_collider(lift, &slab).unwrap();
+        let step = |tick| {
+            let up = at(4.0, -0.2 + 0.005 * tick as f32, 4.0);
+            w.set_kinematic_target(lift, up, Quat::IDENTITY).unwrap();
+            w.step(&jobs, DT);
+            w.state_hash()
+        };
+        (0..if cfg!(debug_assertions) { 40 } else { 200 })
+            .map(step)
+            .collect()
+    };
+    let alone = hashes(0);
+    for workers in [1, 2, 4] {
+        assert_eq!(hashes(workers), alone, "{workers} workers");
+    }
+}

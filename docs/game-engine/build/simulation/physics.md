@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [simulation/physics.md](../../modules/simulation/physics.md) |
-| Crates | `euc_physics` (L2, over rapier3d 0.36); `euc_physics_format` and `euc_physics_cook` (L0, PHYS-04); `euc_physics_simd` is specified, not built |
+| Crates | `euc_physics` (L2, over rapier3d 0.36); `euc_physics_format` and `euc_physics_cook` (L0, PHYS-04); `euc_physics_simd` was specified and is not needed (PHYS-10d) |
 | Level now | v1 |
 | Next level | v1 gaps (M1), projectiles, cooking and ragdolls for the 3D slice (P3a), rewind for netcode (P3b), in-house v2 (P4 to P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -2279,7 +2279,7 @@ and tests, all made.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-10c | todo |
+| P4 | L | PHYS-10c | review |
 
 **Scope.** Contacts and joints coloured so that no two of a colour share a body, solved 8 or 4 wide in a new crate
 `euc_physics_simd` (`unsafe` allowed there only), islands as jobs, and those over 1,024 bodies by colour. Detection by pairs as jobs too.
@@ -2287,6 +2287,45 @@ and tests, all made.
 **Gates.** The scalar and SIMD paths bit-identical in deterministic mode, and the same bits on 0, 1, 2 and 4 workers. Miri on the
 scalar path. `bench_city_step` no slower than the backend's on one machine, which PHYS-11 needs before the default changes. PHYS-10a's
 `bench_solve` too, from 12.4 ms against the backend's 3.6 to 5.8.
+
+**As built.**
+- *Four lanes without `unsafe`* (`src/solve/wide.rs`). Lanes are plain arrays of four `f32`, as cloth's are (`src/cloth/solve.rs`), which the compiler turns into
+  vector instructions of whatever it builds for. No instruction set is named, so there is no second path to hold to the first, no crate `euc_physics_simd` and nothing for Miri.
+  Rust fuses no products of its own accord, so the bits are the same whatever the width of the machine.
+- *Contacts* are coloured within their island and solved four manifolds at a time (`src/solve/blocks.rs`). Those with a fixed body have colours of their own and come last, so the ground has
+  the last word. What finds no free colour of 63, as a hundred things on one tray do, is solved one by one. No lane looks at another and a colour goes by what is in the
+  island alone, so an island comes out the same whichever others are solved with it, and islands without joints can be solved many at a time.
+- *Joints* are not coloured. An island's are solved together, from the ends of its tree in and back (PHYS-10c), and one waits for the next. Each push works on both bodies in vectors
+  (`src/solve/push.rs`), and a joint none of whose limits is near skips them.
+- *Bodies turn* four at a time (`src/solve/spin.rs`).
+- *Jobs.* Pairs find their contacts in jobs of 64, then one pass in order gives the events and wakes. Islands are solved in shares of about 128 bodies, one with joints alone, and stored one after another. Each job borrows its working memory
+  and gives it back (`src/pool.rs`).
+- *A pair that has hardly moved keeps its contacts*: by under 0.1 mm and a thousandth of a radian since they were found, not since the last tick, so it cannot creep. The gaps follow what it did move.
+- *Bodies with one piece of ground under them* are left out when what lies beside a contact is looked for (PHYS-09d).
+- *The golden hash* went from `711f4e69` to `6061d668`: contacts are solved in another order.
+
+**Not built.** An island of over 1,024 bodies solved by colour over many cores: PHYS-65.
+
+**Tests.** `src/solve/tests/blocks.rs`: eleven heaps of every form come out bit for bit the same solved together, in two halves and each alone; a tray with a hundred boxes, more than there are colours, lies still.
+`tests/joints.rs`, `any_number_of_workers_gives_the_same_bits`: heaps, ragdolls and a lift on 0, 1, 2 and 4 workers. `tests/solve_alloc.rs` and `tests/detection_alloc.rs` as before.
+Two bounds of `tests/step.rs` were made wider, as what they hold is chance: of 60 cylinders dropped near the steep fast one half are at most 1.2 mm deep and one is 38, and of 14 rolled on a mesh near the fast one, one hops 3.1 mm. Both were so before this package.
+
+**Cost.** Release, a cloud Xeon at 2.3 GHz with four cores, medians, ms a step:
+
+| `bench_city_step` | Backend, which uses one core | In-house, one core | In-house, four cores |
+|---|---|---|---|
+| With 50 ragdolls, 2,490 awake | 8.6 | 17.9, from 29 | 6.8 |
+| Without them, 2,040 awake | 6.1 | 10.6, from 19 | 4.5 |
+
+| | Backend | Before | Now |
+|---|---|---|---|
+| `bench_solve`, 2,520 boxes in pyramids, one core | 3.6 to 5.8 | 12.4 | 7.4 in one go, and 21 times 0.24 in shares as the step has it |
+| `bench_nested_step`, a warm step | 0.42 | | 0.78 |
+
+One island, boxes in a pit, all awake: 1,000 take 2.8 ms on one core and 1.9 on four for the backend's 1.8, and 4,000 take 12.1 and 11.6 for 8.1 (taken while other programs ran). There four cores only help to find
+the contacts: PHYS-65.
+
+On one core the city's step is contacts found 6.0 ms, islands with joints 5.7, without 3.2, and the backend's tree 0.8.
 
 **Spec.** Task slicing step 12; "SIMD".
 
@@ -4659,7 +4698,7 @@ row at 20,000 bodies, and `bench_region_queries` must not get slower.
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
 2. rapier types never appear in the public API or in cooked formats.
 3. Queries run on snapshots and never block the step.
-4. `unsafe` only in `euc_physics_simd`.
+4. No `unsafe`.
 5. `euc_physics` never depends on `euc_physics_cook`; cooked data reaches it as `.mphys` bytes.
 
 ### PHYS-55 Exact ball sweeps and rays on large shapes
@@ -5437,5 +5476,19 @@ games use today, so a game can stop its server with it. Find which change makes 
 while its other is static or kinematic) and keep it from the backend while it lasts.
 
 **Tests.** The smallest world that does it, and `random_worlds_go_on` of `tests/joints_random.rs` on the backend's step too, as far as not stopping goes.
+
+**Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-65 One big island over many cores, and the step on one core
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-10d | todo |
+
+**Scope.** Left by PHYS-10d. An island is solved by one core, so a heap of thousands of bodies that all touch gains nothing from more. Solve one of over 1,024 bodies by colour in
+jobs, with no `unsafe`: each job works out its blocks' new speeds and one pass writes them. Then the step on one core, where contacts found and ragdolls' joints are
+most of it.
+
+**Tests.** The same bits on 0, 1, 2 and 4 workers for a heap of 4,000. A bench of that heap beside the backend's.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.

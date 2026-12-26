@@ -36,6 +36,7 @@ pub mod faults;
 mod local_frame;
 mod narrow;
 pub mod planar;
+mod pool;
 mod query;
 mod query_regions;
 mod ragdoll;

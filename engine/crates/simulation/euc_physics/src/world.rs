@@ -2389,12 +2389,11 @@ impl PhysicsWorld {
             self.lent(|w| w.grid_step(jobs, dt));
             return;
         }
-        let _ = jobs;
         let dt = self.tick_dt(dt);
         self.state.seam.unsettled = false;
         self.rested.clear();
         self.update_swept_ccd(None);
-        let collector = self.advance(dt);
+        let collector = self.advance(jobs, dt);
         self.release_held();
         self.events.clear();
         self.collect_events(collector, None);
@@ -2448,7 +2447,6 @@ impl PhysicsWorld {
         if self.grid.is_some() {
             return self.lent(|w| w.grid_step_subset(jobs, dt, bodies));
         }
-        let _ = jobs;
         let mut scratch = std::mem::take(&mut self.subset);
         let checked = self.check_subset(bodies, &mut scratch.listed);
         if checked.is_ok() {
@@ -2458,7 +2456,7 @@ impl PhysicsWorld {
             self.choose_proxies(dt, &mut scratch);
             self.swap_in(&mut scratch);
             self.update_swept_ccd(Some(&scratch.listed));
-            let collector = self.advance(dt);
+            let collector = self.advance(jobs, dt);
             self.release_held();
             self.check_left_alone(&scratch);
             self.swap_out(&scratch);
@@ -2613,7 +2611,7 @@ impl PhysicsWorld {
     }
 
     /// Takes one tick, advances the tick and records kinematic moves.
-    fn advance(&mut self, dt: f32) -> Collector {
+    fn advance(&mut self, jobs: &JobSystem, dt: f32) -> Collector {
         self.state.params.dt = dt;
         let kinematic: Vec<(BodyHandle, Vector, Quat)> = self
             .state
@@ -2626,7 +2624,7 @@ impl PhysicsWorld {
             })
             .collect();
         let collector = if self.desc.steps_in_house() {
-            self.advance_in_house(dt)
+            self.advance_in_house(jobs, dt)
         } else {
             self.advance_backend(dt)
         };
@@ -2669,9 +2667,9 @@ impl PhysicsWorld {
             d.look_around(
                 &st.params,
                 &st.broad_phase,
-                &st.bodies,
-                &st.colliders,
+                (&st.bodies, &st.colliders),
                 &st.impulse_joints,
+                |_| true,
                 |a, b| hooks.layers_meet(Some(a), Some(b)),
             );
         }

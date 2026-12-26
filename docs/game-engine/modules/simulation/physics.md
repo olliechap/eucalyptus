@@ -14,7 +14,7 @@
 |---|---|
 | Group | simulation |
 | Layer | L2 Engine services |
-| Crate(s) | `euc_physics` (runtime, L2), `euc_physics_format` (L0: the cooked collider format `.mphys`, read by the runtime and written by the cook), `euc_physics_cook` (L0: collider cooking over parry3d for the asset pipeline, tools and run-time cooking; the runtime never depends on it), `euc_world_physics` (L3: static colliders streamed with world partition's cells; physics never depends on it), `euc_physics_simd` (SIMD solver and query kernels; one of the crates allowed `unsafe`) |
+| Crate(s) | `euc_physics` (runtime, L2), `euc_physics_format` (L0: the cooked collider format `.mphys`, read by the runtime and written by the cook), `euc_physics_cook` (L0: collider cooking over parry3d for the asset pipeline, tools and run-time cooking; the runtime never depends on it), `euc_world_physics` (L3: static colliders streamed with world partition's cells; physics never depends on it) |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [ecs](../core/ecs.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [vehicles](vehicles.md), [destruction](destruction.md), [animation](animation.md), [terrain-foliage](../world/terrain-foliage.md), [vfx](../rendering/vfx.md), [character-rendering](../rendering/character-rendering.md) (cloth `positions()`), [audio-engine](../audio/audio-engine.md) (via `AcousticQuery` adapter), [navigation](../game-ai/navigation.md), [behavior](../game-ai/behavior.md), [gameplay-framework](../gameplay/gameplay-framework.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md), [anti-cheat](../networking/anti-cheat.md) |
 | Phase first needed | P1 (stub: planar collisions), P2 (v1), v2 by P4, v3 by P7 |
@@ -182,6 +182,8 @@
 
 **Built (joints in the in-house step, PHYS-10c, review).** Every kind of joint, with limits, ragdoll drives and breaking. Joints that contradict each other pull their bodies at each other, and what that would speed up without end is stopped at 500 m/s. The joints of an island are solved together and exactly in each pass, loops among them (`src/solve/ties.rs`), so a chain of 20 with 100 times a link's mass on it stretches by under 0.02%, and what hangs from a chain needs no more passes. A heap of 30 ragdolls falls asleep in 5 s for half of the ways of dropping it and in 9 for all of 330; on the backend one in five never does. The breaking force and torque are what the joint carried through the whole tick; the backend's step takes its last substep's, a quarter of it. The build spec has the limits.
 
+**Built (speed, PHYS-10d, review).** The in-house solver works on four contacts and four bodies at a time, in plain arrays that the compiler makes vectors of, without `unsafe`. Pairs and islands run as jobs, with the same bits on any number of workers. A city of 2,490 awake bodies, 50 ragdolls among them, takes 6.8 ms a step over four cores and 17.9 on one, where the backend, which uses one, takes 8.6. A single island is solved by one core; big ones over many are PHYS-65.
+
 **Done (destruction bulk API, PHYS-13a, done).** `replace_static_with_compound` swaps a static collider for its chunks, and `replace_statics_with_compounds` many at once. The static may be a loose collider or one part of a static batch, whose other parts stay as they are. `detach_children` and `detach_groups` let chunks go as new bodies, `remove_children` takes them away, and `create_bodies` and `destroy_bodies` make and remove many bodies in one call. `freeze_to_count` turns the least important bodies static until a count is left, sleeping ones first, and `unfreeze_bodies` lets a count go again; no clock decides either. Every call is checked whole first, and a refusal changes nothing. New bodies start in the region their position is in. Rewound views see the wall as it stood at the view time, and full snapshots hold broken batches. `PreparedStaticBatch::prepare_part_removal` does a batch's first cut ahead of time on any thread. A cut costs what its chunks cost, not what is loaded: about 0.06 ms for 40 chunks, 0.11 ms on a region edge, over the 0.075 ms hard limit there, as are 200 chunks let go (build spec); a cell's first cut costs more unless its batch is marked destructible, and one not prepared warns in development builds. Debris LOD is PHYS-13b; destruction does not use this yet (DEST-04). A batch marked `destructible` when it is prepared goes in as the pieces a cut needs, so its first cut costs what a later one does and wakes only what is near; its insert costs 0.036 ms for 5,000 parts where an unmarked one costs 0.016 (PHYS-56, review).
 
 **Built (static colliders stream with their cells, PHYS-06c, review).** A new client and server crate, `euc_world_physics` (L3), joins physics to world partition; neither knows of the other. Its `StaticCollidersKind` is the `static_colliders` payload kind. When a cell is staged it copies the payload to a background job on the world's `SimJobs`, which decodes the `MPSB`, checks it is that cell's and prepares its batches for the world's own regions and origin; the cell spawns nothing until the job has ended (`CellPayloadKind::staged_ready`). Activation inserts the batches, deactivation removes them, and a data layer's come and go with the layer. A cell given up before then inserts nothing, and a job frees the batches of one that goes. The tick thread copies the payload's bytes and inserts the batch, about 0.03 ms for 5,000 colliders; one that waits on the same pool can be given a prepare job to run meanwhile, until waits take jobs by priority (KERN-11d). A pool with no workers, or in an ordered mode, prepares on the spot, so a test or a replay goes live on the same tick every run; with workers the tick depends on the job, as it does on the reads. `grid_for(&GridDesc, region_size_m)` lays the region grid over the cells from the world's low corner and refuses a size that is not a whole number of leaf cells or that `RegionGrid::new` refuses; `align_regions` puts it in a `PhysicsWorldDesc`. A cell's colliders go in as a batch per region, by where each one's middle is, measured from that region's origin. The cook is given the region size (`physics.region_size_m` in the project's `config/physics.ron`): a triangle mesh that reaches more than the 64 m margin past its region is cut along the regions' edges, and any other shape that does is refused with its object's guid (PHYS-61). A world loaded with a smaller region size than it was cooked for can fail a cell, and the reason says to cook it again. The `StreamedColliders` resource lists each active cell's batches, their memory, and any the world refused.
@@ -244,7 +246,7 @@ Two hard requirements shape the design and distinguish it from off-the-shelf eng
 5. **Broadphase**: per region, a static incremental BVH (SAH-built, refit on change) plus a dynamic tree or multi-SAP for moving bodies; pair cache with add/remove events.
 6. **Narrowphase**: GJK/EPA for convex pairs, SAT for box-box, specialised fast paths, mesh/heightfield midphase via BVH traversal, contact manifold reduction to 4 points, persistent manifolds with warm starting.
 7. **Island builder**: union-find over contact and joint graph each tick; islands become solver jobs; sleeping per island with hysteresis.
-8. **TGS rigid solver**: substepped temporal Gauss-Seidel with soft constraints (Box2D v3 / "Solver2D" style), relaxation pass, restitution pass; SIMD-batched (4/8-wide) via graph colouring in `euc_physics_simd`.
+8. **TGS rigid solver**: substepped temporal Gauss-Seidel with soft constraints (Box2D v3 / "Solver2D" style), relaxation pass, restitution pass; four manifolds at a time via graph colouring (PHYS-10d).
 9. **Joint library**: fixed, revolute, prismatic, spherical, distance and D6 with limits, motors/drives, breakable thresholds that emit `CollisionEvent::JointBroken`.
 10. **CCD**: speculative contacts for all dynamics plus time-of-impact sweeps (conservative advancement) for bodies flagged `Ccd::Swept` (bullets as bodies, vehicles above 30 m/s).
 11. **Character-controller primitives**: `move_and_slide` (capsule sweep, iterative slide, step-up/down, slope limit, ground probe, depenetration, platform velocity inheritance); stateless functions plus a `KinematicCharacter` component, used by gameplay's `CharacterMovement` and by netcode re-simulation.
@@ -356,7 +358,7 @@ flowchart LR
 | Broadphase | One job per region, dynamic tree refit parallel by subtree | Pair diff produces sorted add/remove lists |
 | Narrowphase | Pair batches of 256 per job | Manifolds stored in a pair-indexed SoA cache |
 | Islands | Union-find serial per region (fast, < 0.2 ms for 20k bodies), islands then sorted by lowest handle | Large islands (> 1,024 bodies, e.g. debris piles) are split into graph-coloured batches for parallel solving |
-| Solve | One job per island or colour batch | SIMD 8-wide constraint rows |
+| Solve | One job per island or colour batch | Rows four lanes wide |
 | Cloth | One job per cloth instance | Runs after rigid solve, collides against final rigid poses |
 | Sync out | Parallel over awake bodies | Writes `Transform` (as `WorldPos` + rotation) and `Velocity`; emits events in sorted order |
 
@@ -390,7 +392,7 @@ iteration counts per scene.
 - **Joints**: rows built from the D6 description; limits are unilateral rows; drives are soft
   velocity/position targets; breakage compares accumulated impulse per tick against thresholds.
 - **SIMD**: constraints in an island are graph-coloured so no two constraints in a colour share a
-  body; each colour is processed 8-wide (AVX2) or 4-wide (NEON/SSE) in `euc_physics_simd`.
+  body; each colour is processed four lanes wide, in plain arrays that the compiler makes vectors of (PHYS-10d).
 - **Mass ratios**: soft constraints plus substeps tolerate 1:100 mass ratios (vehicle vs crate);
   articulated ragdolls use a reduced-coordinate option (Featherstone) in v3 for > 1:1000 ratios.
 
@@ -1002,7 +1004,7 @@ around the bootstrap backend).
 - **Editor tools**: collider preview and edit in asset viewer, physics material and collision matrix editors, ragdoll setup tool with limit visualisation, simulation scrubber (record N ticks, scrub, inspect contacts), "drop object here" PIE tool.
 - **Debug overlay**: active bodies, islands, pairs, solver time, top-10 most expensive islands with their location.
 - **Docs**: rustdoc with examples on every public item; `AGENT.md` with the invariants below.
-- **CI**: unit, property, determinism, perf gates; Miri on `euc_physics_simd` scalar fallbacks; loom on query-snapshot publication.
+- **CI**: unit, property, determinism, perf gates; loom on query-snapshot publication.
 - **Runtime dependencies**: kernel jobs, ECS `Tick` schedule ordering (physics after gameplay intent, before animation post-physics and netcode record), memory budgets.
 
 ### Definition of done (v1, P2)
@@ -1052,7 +1054,7 @@ meshing support (bodies handed between shards).
 9. **Ragdoll builder** with animation's ragdoll blending task. Gate: ragdoll pile stability.
 10. **v2 broadphase and regions** (static BVH subtrees, dynamic tree, seams). One agent per sub-part; lead agent integrates. Gate: seam property test, cell insert budget.
 11. **v2 narrowphase** (GJK/EPA/SAT/specialised pairs, manifolds). Gate: shape-matrix tests against `parry3d` oracle.
-12. **v2 TGS solver** (scalar first, then SIMD in `euc_physics_simd`). Gate: stability suite, Miri on scalar fallback, bit-identical scalar vs SIMD in deterministic mode per platform.
+12. **v2 TGS solver** (scalar first, then four lanes wide). Gate: stability suite, and bit-identical whatever else is solved with an island and on any number of workers.
 13. **CCD (speculative + swept)**. Gate: tunnelling suite.
 14. **XPBD cloth**. Gate: cloth gallery golden, perf.
 15. **Agent surface and debug draw**. Gate: contract tests.
@@ -1074,7 +1076,7 @@ meshing support (bodies handed between shards).
 5. Rewind never mutates live state.
 6. No third-party physics type appears in the public API.
 7. NaN/inf from content or network input is rejected at the boundary with `PhysicsError`, never propagated into the solver.
-8. `unsafe` only in `euc_physics_simd`, each block with `// SAFETY:` and a Miri-tested scalar twin.
+8. No `unsafe` (PHYS-10d needed none).
 
 ### Known traps for agents
 
@@ -1132,7 +1134,7 @@ from a capture id alone.
 - **Bootstrap backend lock-in.** v1 behaviour (friction feel, character tuning) differs from v2. Mitigation: golden feel tests (character trajectories, vehicle skid curves) recorded in P2 and re-approved on switch; both backends runnable side by side.
 - **Region seams.** Stacks or joints straddling a seam can jitter. Mitigation: 64 m ghost margin; joints force both bodies into one region; seam stress test in CI.
 - **Rewind memory at 128 Hz.** 33 slots × 150 players × ~20 hitbox shapes is small (~3 MB of poses; with every interval tree cached about 6 to 7 MB), but adding vehicles and cover pieces grows it. Mitigation: `hit_relevant` opt-in with a count budget (≤ 6,000 colliders per slot) and metric.
-- **Determinism with SIMD across CPUs.** AVX2 vs AVX-512 builds differ. Mitigation: fixed SIMD width per shipped platform; servers and clients of one platform use the same build.
+- **Determinism with SIMD across CPUs.** Lanes are four wide on every machine and no product is fused, so builds do not differ (PHYS-10d).
 - **Debris explosions** blowing the budget. Mitigation: debris LOD (sleep, freeze to static, despawn) driven by [destruction](destruction.md) when `euc.physics.step` exceeds target for 3 ticks.
 - **GPU cloth ownership.** Solver kernels here, dispatch in rendering. Open question: does the compute pass live in `euc_char_render` or a physics-owned render feature? Current lean: character-rendering registers it; physics provides WGSL/Slang kernels as data.
 - **Decomposition quality**: parry's V-HACD is the 2.x/3 algorithm. Mitigation: the corpus check and the triggers in the PHYS-04 decision record (4.6).
