@@ -140,6 +140,13 @@ impl Touching {
         new
     }
 
+    /// The same, and a pair that is there takes these sides.
+    fn put(&mut self, pair: Pair, sides: [Side; 2]) {
+        if self.pairs.insert(pair, sides).is_none() {
+            self.turned.insert((pair.1, pair.0));
+        }
+    }
+
     fn remove(&mut self, pair: Pair) -> Option<[Side; 2]> {
         self.turned.remove(&(pair.1, pair.0));
         self.pairs.remove(&pair)

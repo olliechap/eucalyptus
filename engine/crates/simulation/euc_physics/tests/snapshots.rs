@@ -495,6 +495,64 @@ fn bench_snapshot_restore() {
     });
 }
 
+/// The same with 2,000 boxes in stacks of four, all awake, without regions and over the corner of four: what touches is in the
+/// snapshots of the in-house step.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_snapshot_restore_in_contact() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let grid = RegionGrid::new(wp(-128.0, 0.0, -128.0), 128.0).unwrap();
+    for (regions, name) in [(None, "in_contact"), (Some(grid), "in_contact_in_regions")] {
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+            regions,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let floor = world
+            .create_body(&BodyDesc::fixed(wp(0.0, -0.5, 0.0)))
+            .unwrap();
+        let slab = ShapeRef::cuboid(Vec3::new(60.0, 0.5, 60.0));
+        world
+            .attach_collider(floor, &ColliderDesc::new(slab))
+            .unwrap();
+        for i in 0..2_000 {
+            let (x, z) = (f64::from(i / 4 % 25), f64::from(i / 100));
+            let body = BodyDesc {
+                can_sleep: false,
+                ..BodyDesc::dynamic(wp(
+                    (x - 12.0) * 2.0,
+                    0.4 + 0.8 * f64::from(i % 4),
+                    (z - 10.0) * 2.0,
+                ))
+            };
+            let body = world.create_body(&body).unwrap();
+            let cube = ShapeRef::cuboid(Vec3::new(0.4, 0.4, 0.4));
+            world
+                .attach_collider(body, &ColliderDesc::new(cube))
+                .unwrap();
+        }
+        let jobs = JobSystem::new(0);
+        let filter = PhysicsSnapshotFilter::moving();
+        (0..30).for_each(|_| world.step(&jobs, 1.0 / 60.0));
+        let earlier = world.snapshot_filtered(&filter).unwrap();
+        (0..10).for_each(|_| world.step(&jobs, 1.0 / 60.0));
+        let later = world.snapshot_filtered(&filter).unwrap();
+        let mut snapshot = PhysicsSnapshot::default();
+        let mut flip = false;
+        measure(
+            &format!("euc_physics::bench_snapshot_restore_{name}"),
+            || {
+                world
+                    .snapshot_filtered_into(&filter, &mut snapshot)
+                    .unwrap();
+                flip = !flip;
+                world.restore(if flip { &earlier } else { &later }).unwrap();
+                snapshot.tick()
+            },
+        );
+    }
+}
+
 /// The same through the binary format, as a replay or repro bundle would: this tick's states
 /// written, and another tick's read back and restored.
 #[test]

@@ -54,7 +54,9 @@ impl State {
                 continue;
             };
             for c in rb.colliders() {
-                pairs.extend(own.places_of(*c));
+                let [first, second] = own.places_of(*c);
+                pairs.extend(first.map(|i| i as u32));
+                pairs.extend(own.turned[second].iter().map(|(_, i)| *i));
             }
             let attached = self.impulse_joints.attached_joints(raw);
             joints.extend(attached.map(|(_, _, h, _)| joint_handle(h)));
@@ -242,16 +244,17 @@ impl State {
 impl Own {
     /// Forgets what these colliders touch, as if the tree had just found it.
     pub(in crate::world) fn forget(&mut self, colliders: impl Iterator<Item = Collider>) {
-        for i in colliders
-            .flat_map(|c| self.places_of(c))
-            .collect::<Vec<_>>()
-        {
-            self.pairs[i as usize].forget();
+        for c in colliders {
+            let [first, second] = self.places_of(c);
+            self.pairs[first].iter_mut().for_each(Pair::forget);
+            for (_, i) in &self.turned[second] {
+                self.pairs[*i as usize].forget();
+            }
         }
     }
 
-    /// The places in `pairs` of those with `c`.
-    fn places_of(&self, c: Collider) -> Vec<u32> {
+    /// Where those with `c` are: as the first in `pairs`, and as the second in `turned`.
+    fn places_of(&self, c: Collider) -> [std::ops::Range<usize>; 2] {
         let first = self.pairs.partition_point(|p| key(p.colliders[0]) < key(c));
         let as_first = self.pairs[first..]
             .iter()
@@ -261,10 +264,8 @@ impl Own {
         let as_second = self.turned[second..]
             .iter()
             .take_while(|(b, _)| *b == c)
-            .map(|(_, i)| *i);
-        (first as u32..(first + as_first) as u32)
-            .chain(as_second)
-            .collect()
+            .count();
+        [first..first + as_first, second..second + as_second]
     }
 
     /// Has a body wake in the next step it is in.
