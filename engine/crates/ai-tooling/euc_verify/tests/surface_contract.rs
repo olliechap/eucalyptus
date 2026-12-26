@@ -17,21 +17,38 @@ fn repo() -> PathBuf {
 }
 
 /// What the examples name and a fresh registry opens first: `s1` and `n1` are the first session
-/// and network simulation a registry opens. The narrative examples' `m1` has no fixture: a
+/// and network simulation a registry opens, and `0v1` the first entity, which the vehicle tools'
+/// examples need to be a vehicle that has had its first tick. The narrative examples' `m1` has no fixture: a
 /// mission run needs a mission, which an empty project does not have.
 fn fixtures() -> Vec<Fixture> {
     vec![
         Fixture {
+            serves: "",
             arg: "session",
             prefix: "s",
             tool: "session_open",
             args: json!({}),
         },
         Fixture {
+            serves: "",
             arg: "session",
             prefix: "n",
             tool: "netsim_open",
             args: json!({"clients": 4, "seed": 7}),
+        },
+        Fixture {
+            serves: "vehicles_",
+            arg: "entity",
+            prefix: "0v1",
+            tool: "vehicles_spawn",
+            args: json!({"session": "s1", "desc": "car", "at": [0.0, 0.6, 0.0]}),
+        },
+        Fixture {
+            serves: "vehicles_",
+            arg: "entity",
+            prefix: "0v1",
+            tool: "session_step",
+            args: json!({"session": "s1", "ticks": 1}),
         },
     ]
 }
