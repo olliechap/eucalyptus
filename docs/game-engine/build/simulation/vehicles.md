@@ -1591,7 +1591,7 @@ Still open:
 | P5 | L | VEH-09, ENV-02 | done |
 
 **Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
-400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
+400 vehicles (VEH-23), pursuit (VEH-24, VEH-29) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
 with 16 conditions before the code (`reviews/veh13-ruling.md`).
 
 **How it works** (`src/hull.rs`).
@@ -1744,14 +1744,103 @@ that the pull request must pass on the merged tree.
 
 **Spec.** Performance budgets; Verification.
 
-### VEH-24 Pursuit
+### VEH-24 Pursuit: follow and get ahead
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-11, VEH-25 | todo |
+| P5 | M | VEH-11, VEH-25 | doing |
 
-**Scope.** An outline: expand it first. Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
-stop it. Who gives chase and how hard is population's and the game's.
+**Goal.** Whoever drives a chaser (a police car, a rival, a guard on a motorbike) asks one function for the `VehicleInput` that follows another vehicle or gets ahead of it, for any wheeled
+description, without a tuning of its own. Boxing in and stopping are VEH-29. Approved with conditions by the Decision Maker (`reviews/veh24-ruling.md`); this section has them in it.
+
+**Not in it.** Who gives chase, with how many and how hard, sirens, search and roadblocks (POP-07 and the game); perception (BEH-05), the driver task and its request (BEH-12), routes (NAV-06); an agent
+tool, turning in three points in a narrow way, boats, mounts and aircraft. No system, and nothing that writes `VehicleInput` into a world: gameplay does that (GAME-19). No new crate edge.
+
+**Read first.** `src/input.rs`, `src/capabilities.rs`, `src/manoeuvre/rig.rs` (a driver's hands and gear shifts; it stays as it is, the traces depend on it), `src/assists.rs`, `src/lean.rs`, NAV-06's `RoutePoint`.
+
+**Interface.** `src/pursuit.rs`, plain functions on plain data, so a server, a client and a tool give the same answer. `pursue(&Pursuit<'_>, &mut PursuitState, dt) -> VehicleInput`.
+
+- `Pursuit`: a `Chaser` (its description, its `VehicleCapabilities`, `ChassisKinematics`, `gear` and `shifting` as `VehicleTelemetry` has them), a `Quarry` (a `Body` and `seen_s_ago`: what the
+  chaser knows, not what is true), a `PursuitGoal`, the corridor, the neighbours and the `PursuitTuning`.
+- `Body { motion, half_extents_m }` is a box, for the quarry and for each neighbour. A neighbour that is clear above or below is left out.
+- `PursuitGoal` has `Follow` and `GetAhead`, and is `#[non_exhaustive]`.
+- The corridor is a list of points of the middle of the way, each with its half width, in the order of travel, from at or behind the chaser. Its end is a place to stop, unless the quarry is nearer. Where it
+  is too narrow to pass, the chaser waits behind. No points: it may drive anywhere.
+- `PursuitState` is a component that `VehiclesPlugin` registers, so snapshots hold it; it is not replicated. `is_stuck()` and `has_lost()` tell the caller to find another way or to get off.
+- `PursuitTuning`: every field is public, defaulted and brought into range. `gap_m` 5, `gap_s` 1.0, `side_gap_m` 0.6, `share_of_grip` 0.8 (for driving; to avoid a hit it may use all its brakes), `forgets_s` 3, `look_s` 0.6,
+  `stuck_mps` 1, `stuck_s` 1, `back_out_s` 1.2.
+- `drive_towards(&Chaser, point, speed_mps, &PursuitTuning) -> VehicleInput` is its lower half, without state: what turns behaviour's `DriveRequest` into an input.
+- `able` costs about 21 µs. The caller keeps it, and renews it on damage, on a change of ground or twice a second.
+
+**How it works.**
+
+1. **Where the quarry will be.** Its place is carried on by its speed and turn for as long as it was not seen, up to `forgets_s`; past that the chaser drives to where that ends and stops there.
+2. **The place to be.** Follow: behind it by `gap_m` and `gap_s` of its speed. Get ahead: past it on the side with more room, then in front.
+3. **Steering.** Pure pursuit to a point `look_s` ahead on the way there, no tighter than `max_lateral_g` holds at that speed times `share_of_grip`. A two-wheeler's steer asks for the same bend.
+4. **Speed.** The fastest from which it can still brake to the quarry's speed at that place, if the quarry brakes at 10 m/s², and to what each bend of the corridor allows. The brake and the throttle never together.
+5. **Keeping clear** of the neighbours, the quarry and the corridor's edges: the point is pushed aside, and the speed held.
+6. **Gears.** By road speed for a manual gearbox; out of neutral, and out of reverse once it has backed out.
+7. **Stuck.** Slower than `stuck_mps` for `stuck_s` with the throttle down: it backs out for `back_out_s` with the wheels the other way, or waits if it has no reverse.
+
+**Tests.** `tests/pursuit.rs`. Both tyre models, flat slabs, the example car as quarry on the brush with its assists on, unless said. The gap is between the nearest ends of the two boxes.
+
+| What | Bound |
+|---|---|
+| Follow, quarry at 20 m/s, 60 m behind, chaser at 20 m/s; then from rest | caught up in 10 s; 20 s. Then within 3 m of the asked gap, straight and in a slalom, no contact |
+| The same at Reduced, and on rolling ground | within 5 m, no contact |
+| Hatchback, sports car, SUV, truck, motorbike and bicycle as chaser, at 0.6 of the slower one's top speed | caught up in 15 s, truck 25, bicycle 40; within 5 m; no contact, fall or roll |
+| Each of those: the quarry brakes with all it has, from that speed; the car also from 30 m/s | no contact |
+| The cart, which has no engine | finite input, holds its line, brakes; no chase asked |
+| Steady Follow on the straight for 20 s | steer moves under 0.05 a tick; at most one change between throttle and brake a second |
+| Get ahead, quarry at 15 m/s, from 15 m behind, way 10 m wide | in front in 8 s and for 5 s after; no contact; both on the way |
+| The same, way 4 m wide | stays behind, no contact |
+| Bend of 90 degrees, 15 m radius in the middle, 8 m wide, walls, entered at 20 m/s | no wall touched; never under 9 m/s |
+| The same bend given as one sharp corner | no wall touched; speed reported |
+| Quarry passes the other way at 15 m/s, open ground | chaser within 20 degrees of its course in 8 s |
+| Quarry stands; quarry reverses at the chaser at 3 m/s | stops at the gap; the chaser is never the one that drives into it |
+| Unseen for 1 s in a bend; never seen again | gap back in 5 s; stands within 3 m of where the carried-on way ends |
+| Nose against a wall, quarry behind | car under way in 6 s, in a forward gear; motorbike waits and says it is stuck |
+| Ice, with `able` at 0.2; then dry to ice with `able` renewed after 0.5 s | sideslip under 15 degrees, no contact |
+| A neighbour on a bridge 6 m above | same input to the bit |
+| Everything moved 150 km from the origin | the same input within 1e-3 |
+| Extremes and NaN in every number, then a good tick | finite and in range; the good tick is as if the bad one had not been. NaN in the chaser: brake, wheels straight. In a neighbour: left out. In the quarry: as unseen |
+| Twice, and from a serialised state halfway | same bits |
+| Allocations; a call with 8 neighbours and 32 points | 0; 1 µs, 3 hard |
+
+A miss is reported with its number, never loosened. A bound that proves impossible on paper goes back to the Decision Maker first.
+
+**Change.** `src/pursuit.rs` (new), `src/lib.rs`, `src/plugin.rs`, `tests/pursuit.rs` (new), rows in `tests/bench.rs` and `tests/wheels_alloc.rs`; the module spec's AI interface; `progress.md`.
+
+**Done when.** Each bound has its test, the specs and `progress.md` agree, the Decision Maker has reviewed the code, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-29 Pursuit: box in and stop
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-24 | todo |
+
+**Goal.** Several chasers hold a vehicle between them until it stands, or one pushes it off its way. `reviews/veh24-ruling.md`, conditions 6, 7, 11 and 12.
+
+**Scope.** `PursuitGoal::Box(BoxSlot)` (ahead, behind, left, right) and `PursuitGoal::Stop`; `box_slots(quarry, chasers, out)`, which gives the four nearest chasers a slot and the rest none, reads the last
+assignment from `out` and changes it only to save more than 2 m; `slot: Option<BoxSlot>` on a neighbour, for the box closes once every neighbour with a slot is near; `most_ram_mps` 4 in `PursuitTuning`, the closing speed
+of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and never rams.
+
+**Tests.** Random steering: up to 0.3 of the lock, held 0.4 to 1.6 s. Success of Stop is a sideslip over 60 degrees or under 3 m/s, never the heading, and the quarry alone must succeed in 0 of 20.
+
+| What | Bound |
+|---|---|
+| Stop, car on car at 15 m/s, assists on, 20 seeds | 14 of 20 in 20 s |
+| The same with the quarry's ESC and counter-steer off | 17 of 20 |
+| Stop at 25 m/s, assists off; assists on | 12 of 20; reported |
+| A quarry that holds straight; SUV, sports car and truck as chaser | reported |
+| Closing speed across at the first touch of each push, Stop and Box | at most `most_ram_mps` plus 1 m/s |
+| Box, four example cars round a hatchback at full throttle that steers at random, from 15 m/s, each within 3 m of its slot | under 1 m/s in 15 s and held 5 s, 18 of 20 |
+| The same, all from 15 to 25 m behind | the same in 30 s, 16 of 20 |
+| An equal car as quarry, from behind; three cars; a way too narrow for the side slots | reported; the side cars fall in behind, no wall touched |
+
+**Change.** `src/pursuit.rs`, `tests/pursuit.rs`.
 
 **Spec.** Evolution path v1 (P5); population's law response.
 

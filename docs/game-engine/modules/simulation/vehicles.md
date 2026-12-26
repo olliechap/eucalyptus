@@ -92,7 +92,7 @@ Targets that drive the design:
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
 - Fidelity LOD: full, reduced (raycast wheels, simplified drivetrain) and kinematic-on-rails (traffic far away / off-screen).
-- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (top speed, acceleration, braking, max lateral g, turn radius) that gameplay and population read for planners.
+- AI driving interface: `VehicleInput` written by gameplay-framework from behaviour's `Drive` request, plus a `VehicleCapabilities` query (top speed, acceleration, braking, max lateral g, turn radius) that gameplay and population read for planners. For a chase `pursue` gives the `VehicleInput` from what the chaser knows (VEH-24, VEH-29): population says who chases and how, behaviour asks for it, gameplay calls it and writes the input.
 - Network: `VehicleNetState` compression, deterministic re-simulation hook, remote smoothing hints.
 - Telemetry outputs: RPM, load, gear, wheel slip, skid intensity, surface types, impact events, for audio/VFX/UI/haptics.
 - Enter/exit seats, seat anchor points, camera rig hints (exposed as data; camera logic lives in gameplay).
