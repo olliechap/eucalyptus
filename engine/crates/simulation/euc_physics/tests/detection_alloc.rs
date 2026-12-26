@@ -1,4 +1,4 @@
-//! PHYS-09c: once warm, a step with in-house detection allocates no more than one with the backend's, on
+//! PHYS-09c, PHYS-10b: once warm, a step with in-house detection, or all in-house, allocates no more than the backend's, on
 //! bodies that move every tick, over a floor of one mesh and over two side by side (PHYS-09d). Its own test binary without libtest's harness, so nothing else allocates
 //! while the counting allocator counts.
 
@@ -10,13 +10,14 @@ use euc_physics::*;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
-/// The allocations of 60 warm steps on a floor of so many meshes.
-fn allocations(in_house: bool, floors: usize) -> u64 {
+/// The allocations of 60 warm steps on a floor of so many meshes, with detection in-house, or the whole step.
+fn allocations([detection, step]: [bool; 2], floors: usize) -> u64 {
     let jobs = JobSystem::new(0);
     let mut w = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
         rewind_ticks: 0,
-        in_house_detection: in_house,
+        in_house_detection: detection,
+        in_house_step: step,
         ..PhysicsWorldDesc::default()
     })
     .unwrap();
@@ -88,8 +89,9 @@ fn allocations(in_house: bool, floors: usize) -> u64 {
 
 fn main() {
     for floors in [1, 2] {
-        let [backend, in_house] = [false, true].map(|in_house| allocations(in_house, floors));
-        println!("detection_alloc: on {floors} floors 60 warm steps allocate {in_house} times, with the backend's detection {backend}");
-        assert!(in_house <= backend);
+        let kinds = [[false; 2], [true, false], [true; 2]];
+        let [backend, detection, step] = kinds.map(|kind| allocations(kind, floors));
+        println!("detection_alloc: on {floors} floors 60 warm steps allocate {detection} times with in-house detection, {step} all in-house and {backend} with the backend");
+        assert!(detection <= backend && step <= backend);
     }
 }

@@ -1,6 +1,6 @@
 //! The module spec's client step (`bench_city_step`): a city block's worth of bodies stepped with the
-//! backend's contact detection and with the in-house kernel's (PHYS-09c), and the nested round bodies whose
-//! overlaps are the kernel's dearest. Run with `--release -- --ignored --nocapture`. The two worlds'
+//! backend's contact detection, with the in-house kernel's (PHYS-09c) and all in-house (PHYS-10b), and the nested round bodies whose
+//! overlaps are the kernel's dearest. Run with `--release -- --ignored --nocapture`. The worlds'
 //! samples are interleaved, so a busy host slows both alike.
 
 use euc_kernel::JobSystem;
@@ -21,12 +21,27 @@ fn at(x: f32, y: f32, z: f32) -> WorldPos {
     WorldPos(DVec3::new(x.into(), y.into(), z.into()))
 }
 
-fn world(in_house: bool, gravity: f32) -> PhysicsWorld {
+/// How much of a step is in-house: nothing, the contact detection (PHYS-09c), or all of it (PHYS-10b).
+#[derive(Clone, Copy, PartialEq)]
+enum InHouse {
+    Nothing,
+    Detection,
+    Step,
+}
+
+const ALL: [(InHouse, &str); 3] = [
+    (InHouse::Nothing, "backend"),
+    (InHouse::Detection, "in_house"),
+    (InHouse::Step, "whole_step"),
+];
+
+fn world(in_house: InHouse, gravity: f32) -> PhysicsWorld {
     PhysicsWorld::new(PhysicsWorldDesc {
         gravity: Vec3::new(0.0, gravity, 0.0),
         deterministic: true,
         rewind_ticks: 0,
-        in_house_detection: in_house,
+        in_house_detection: in_house != InHouse::Nothing,
+        in_house_step: in_house == InHouse::Step,
         ..PhysicsWorldDesc::default()
     })
     .unwrap()
@@ -123,7 +138,8 @@ struct City {
 }
 
 /// 2,000 awake things in heaps of four, 300 stacks of three asleep, 50 ragdolls and 40 cars.
-fn city(w: &mut PhysicsWorld) -> City {
+/// `dolls` says whether the ragdolls are there.
+fn city(w: &mut PhysicsWorld, dolls: bool) -> City {
     ground(w);
     for i in 0..2_000 {
         let (heap, level) = (i / 4, (i % 4) as f32);
@@ -143,7 +159,7 @@ fn city(w: &mut PhysicsWorld) -> City {
         add(w, &BodyDesc::dynamic(p), thing(0));
     }
     let doll = humanoid();
-    let dolls = (0..50).map(|i| {
+    let dolls = (0..if dolls { 50 } else { 0 }).map(|i| {
         let (col, row) = (f64::from(i % 25), f64::from(i / 25));
         let poses = placed(
             &doll,
@@ -200,16 +216,16 @@ fn median(v: &[f64]) -> f64 {
     v[v.len() / 2]
 }
 
-/// Steps two worlds in turn and gives each one's milliseconds a step.
-fn compare<S>(
-    worlds: &mut [(PhysicsWorld, S); 2],
+/// Steps the worlds in turn and gives each one's milliseconds a step.
+fn compare<S, const N: usize>(
+    worlds: &mut [(PhysicsWorld, S); N],
     drive: impl Fn(&mut PhysicsWorld, &mut S),
-) -> [Vec<f64>; 2] {
+) -> [Vec<f64>; N] {
     let jobs = JobSystem::new(0);
-    let mut ms = [const { Vec::new() }; 2];
+    let mut ms = [const { Vec::new() }; N];
     for round in 0..sample_count() {
-        for k in 0..2 {
-            let k = (k + round) % 2;
+        for k in 0..N {
+            let k = (k + round) % N;
             let (w, s) = &mut worlds[k];
             // Wall time measures the step; it never steers the simulation.
             #[allow(clippy::disallowed_methods)]
@@ -231,30 +247,48 @@ fn compare<S>(
 fn bench_city_step() {
     let _alone = exclusive();
     let jobs = JobSystem::new(0);
-    let mut worlds = [false, true].map(|in_house| {
+    let made = |in_house, dolls| {
         let mut w = world(in_house, -9.81);
-        let city = city(&mut w);
+        let city = city(&mut w, dolls);
         for _ in 0..120 {
             drive(&mut w, &city);
             w.step(&jobs, DT);
         }
         (w, city)
-    });
-    let ms = compare(&mut worlds, |w, city| drive(w, city));
-    for (k, name) in ["backend", "in_house"].iter().enumerate() {
-        let stats = worlds[k].0.stats();
+    };
+    report("city", &mut ALL.map(|(h, _)| made(h, true)));
+    report("city_no_dolls", &mut ALL.map(|(h, _)| made(h, false)));
+}
+
+fn report(what: &str, worlds: &mut [(PhysicsWorld, City); ALL.len()]) {
+    let ms = compare(worlds, |w, city| drive(w, city));
+    for (((w, _), ms), (_, name)) in worlds.iter().zip(&ms).zip(ALL) {
+        let stats = w.stats();
         println!(
-            "ROW city {name}: {:.3} ms a step; {} awake, {} asleep, {} unproven",
-            median(&ms[k]),
+            "ROW {what} {name}: {:.3} ms a step; {} awake, {} asleep, {} unproven",
+            median(ms),
             stats.dynamic - stats.sleeping,
             stats.sleeping,
             stats.unproven_pushes,
         );
-        record(
-            &format!("euc_physics::bench_city_step_{name}"),
-            "ms",
-            &ms[k],
-        );
+        // What a rollback keeps of each tick.
+        let kept: Vec<f64> = (0..10)
+            .map(|_| {
+                #[allow(clippy::disallowed_methods)]
+                let started = std::time::Instant::now();
+                let kept = std::hint::black_box(w.snapshot());
+                #[allow(clippy::disallowed_methods)]
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                drop(kept);
+                ms
+            })
+            .collect();
+        println!("ROW {what} {name}: {:.3} ms a snapshot", median(&kept));
+        let bench = match what {
+            "city" => format!("euc_physics::bench_city_step_{name}"),
+            _ => format!("euc_physics::bench_{what}_step_{name}"),
+        };
+        record(&bench, "ms", ms);
     }
 }
 
@@ -272,7 +306,7 @@ fn bench_tiles_step() {
     let heights: Vec<f32> = (0..side * side).map(|_| 0.1 * rng.f32()).collect();
     let half = (TILES * CELLS) as f32 * 0.5;
     let mut worlds = [1, TILES].map(|tiles| {
-        let mut w = world(true, -9.81);
+        let mut w = world(InHouse::Detection, -9.81);
         let cells = CELLS * TILES / tiles;
         let across = cells as f32;
         for (i, k) in (0..tiles).flat_map(|i| (0..tiles).map(move |k| (i, k))) {
@@ -338,7 +372,7 @@ fn bench_nested_step() {
             w.set_velocity(*b, Vec3::ZERO, Vec3::ZERO).unwrap();
         }
     };
-    let build = |in_house: bool, rng: &mut Rng| {
+    let build = |in_house, rng: &mut Rng| {
         let mut w = world(in_house, 0.0);
         let bodies: Vec<_> = (0..20)
             .map(|i| {
@@ -350,7 +384,7 @@ fn bench_nested_step() {
         place(&mut w, &bodies, rng);
         (w, bodies)
     };
-    for (in_house, name) in [(false, "backend"), (true, "in_house")] {
+    for (in_house, name) in ALL {
         let mut rng = Rng::stream(9, StreamId(2));
         let (mut cold, mut warm) = (Vec::new(), Vec::new());
         for _ in 0..sample_count().min(40) {
