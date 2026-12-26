@@ -33,6 +33,11 @@ type Body = rp::RigidBodyHandle;
 
 /// The least cosine between two patches' normals for the impulses of one to go to the other.
 const FACES: f32 = 0.9;
+/// How many times as long as the last substep one may be for the impulses to grow with it. Part of them pushes overlaps
+/// out, which are no smaller after a tick of next to no time.
+const LONGER: f32 = 8.0;
+/// A push of over twice the last tick's is a blow. As the square.
+const BLOW: f32 = 4.0;
 /// How far a point may have moved, in metres, and still be the one of the same name. A feature of a mesh may be at one
 /// end of a barrel now and have been at its middle.
 const SAME: f32 = 0.02;
@@ -74,6 +79,8 @@ struct Known {
     pose: Pose,
     /// Its velocity and turning, by which one that the game has pushed since is told.
     speed: [Vec3; 2],
+    /// How much the game had added to its velocity before the last step, squared.
+    kicked: f32,
     colliders: usize,
     /// Asleep and at rest, rather than on its way there.
     is_settled: bool,
@@ -183,6 +190,7 @@ impl Own {
         if let Some(known) = self.known.get_mut(index(body)) {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
+            known.kicked = 0.0;
         }
     }
 
@@ -743,7 +751,7 @@ impl PhysicsWorld {
         };
         let substep = dt / substeps as f32;
         if own.substep > 0.0 && own.substep != substep {
-            own.scale(substep / own.substep);
+            own.scale((substep / own.substep).min(LONGER));
         }
         own.substep = substep;
         find_contacts(st, &mut own, &mut s, &hooks, &detector, events);
@@ -839,6 +847,7 @@ fn note_changes(
                     pose: Pose::IDENTITY,
                     speed: [Vec3::ZERO; 2],
                     colliders: 0,
+                    kicked: 0.0,
                     is_settled: false,
                     is_moved: false,
                 },
@@ -851,6 +860,7 @@ fn note_changes(
             known.colliders = usize::MAX;
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
+            known.kicked = 0.0;
         }
         let is_changed = known.colliders != rb.colliders().len() || known.pose != *rb.position();
         if is_changed {
@@ -1130,11 +1140,16 @@ fn solve_islands(
                 (body.linear, body.angular) = (Vec3::ZERO, Vec3::ZERO);
             }
             s.slots[index(*h)].place = (root, s.island.len() as u32);
-            let [linear, angular] = own.known[index(*h)].speed;
+            let known = &mut own.known[index(*h)];
+            let [linear, angular] = known.speed;
+            let linear = body.linear - linear;
+            let size = linear.dot(linear);
             s.kicks.push(Kick {
-                linear: body.linear - linear,
+                linear,
                 angular: body.angular - angular,
+                is_blow: size > BLOW * known.kicked,
             });
+            known.kicked = size;
             s.island.push(body);
         }
         let first = pairs.clone();
@@ -1166,7 +1181,7 @@ fn solve_islands(
             &mut s.island,
             &s.kicks,
             &s.manifolds,
-            settings.gravity,
+            settings,
             dt,
             &mut s.rests,
         );
@@ -1250,6 +1265,7 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
         if s.slots[i].kind == Kind::Dynamic {
             known.is_settled = !s.slots[root].has[2];
             if known.is_settled {
+                known.kicked = 0.0;
                 rb.sleep();
             }
         }

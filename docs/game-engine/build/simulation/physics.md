@@ -2072,6 +2072,7 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
   tower leans 54 mm and the heavy box sinks past its 1 cm. The tests' `World::touch` does it and PHYS-10b must.
 - *A knock has its own speed*, `knock_speed` 0.6 m/s, apart from `bounce_speed`. At any number from 0.2 to 1, up to one heap in
   a hundred gains 0.1 to 0.3% of its energy in one tick.
+- *An impulse too small to invert is none*, since PHYS-10b. What a wall pushes a slow ball with dies away to 6e-40 N s, and its inverse, infinite, stopped the step.
 - *The golden hash* changed once, from `ccf99290` to `711f4e69`, for the review's changes 1 to 5.
 - *No Miri.* There is no `unsafe` in it. PHYS-10d's scalar path runs it.
 
@@ -2128,19 +2129,22 @@ meaning unless `in_house_detection` is on. `EUC_PHYSICS_STEP=in-house` turns bot
 - *What the game pushes into the ground is a force.* A game pushes by an impulse before each tick, as a car's wheels do. At once that is a knock, which
   no contact may expect again. A stack with 30 boxes' weight pushed on it each tick fell over, a 5 kg sheet under a
   car's wheels sank 40 mm into the road, and a car resting on three wheels and a corner rocked for good. So where what a body rests on holds it against the push and
-  its weight, worked out for that body alone with all else standing still, the push works through the whole tick (`solve::spread`). Any other
-  moves its body at once, as before.
+  its weight, worked out for that body alone with all else standing still, the push works through the whole tick (`solve::spread`). A push
+  that moves its body acts at once, as before. So does a blow, over twice the last tick's push, that drives a body against another that may move and
+  bounces, for a force does not bounce: a struck ball would keep half of what it should pass on.
+- *Impulses grow by 8 times at most* when a tick is longer than the last. Part of them pushes overlaps out, and after a tick of a microsecond a stack was thrown.
 - *Masses over 1e30 kg are refused* by every world. A velocity that is not finite is set to 0 before the solver has it.
 - *Joints are refused* with `InvalidDesc` until PHYS-10c.
 - *No sweeps until PHYS-11, for any body.* The backend sweeps every fast dynamic body against what stands still, not only those with `Ccd::Swept`. Here a contact is
   found 0.5 m ahead at most, so a body faster than 30 m/s can go through a wall: a ball at 60 m/s does. Slower ones too are over 2 cm deep in a wall more often:
   in `nothing_goes_deeper_into_a_wall_than_it_did` at 20 m/s in 0.9% of a body's ticks against 0.25%.
 
-**Tests.** `tests/step.rs`, 20 of them: askew towers, stacks under loads and bricks sleep and stay; spinning bodies, tipping cylinders and landing
+**Tests.** `tests/step.rs`, 25 of them: askew towers, stacks under loads and bricks sleep and stay; spinning bodies, tipping cylinders and landing
 balls gain nothing; round bodies roll on slabs, tiles, meshes and each other, as the first of the pair and as the second; a sheet under a rolling load; a push that
-moves a body is not put off; what wakes and what does not; platforms; events once each; full snapshots go on bit for bit, with and without regions, on 0
-and 3 workers; ticks of uneven length; what is refused. Towers of twenty lean by up to 26 mm in their first two seconds, then straighten; asleep on the way they stay leaning by up to 16 mm,
-so the bound is 20 mm, where PHYS-10a's is 10 on its own towers. A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
+moves a body is not put off; a struck ball passes the blow on, and a bouncy stack stands under a load; a ball that rolls slowly to a wall lies there; a tiny tick throws nothing; what wakes and what does not; platforms; events once each; full snapshots go on bit for bit, with and without regions, on 0
+and 3 workers; ticks of uneven length; what is refused. Towers of twenty, askew and
+exactly straight, are within 10 mm of where they stood at 10 s when kept awake, 5.5 at worst. They sway before that, and may fall asleep as they do: then up to 31 mm, for a bound of 40.
+A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 
 **The older suites on the new step.** All of both crates run on it. These differ:
 
@@ -2176,8 +2180,12 @@ detection, its solver graph and its solver together, is about 5.3 ms. A warm ste
 It is behind the switch, and PHYS-10d has to win it back.
 
 **Known limits.** Kinematic bodies that stand still do not join islands. The backend's own list of changed bodies grows by a handle for each body made, for nothing here empties it (PHYS-10e).
-A cylinder rolling over a mesh at 100 rad/s hops by up to 1 mm. A light body between two heavy ones that move gives way, as in the ignored
+A cylinder rolling over a mesh at 100 rad/s hops by up to 1 mm. One hard blow
+on a stack makes its top jump: 6 cm at 10 m/s. A push off centre on a box that slides loses up to 6% of its friction. A blow under 1 m/s between
+touching balls does not bounce. A light body between two heavy ones that move gives way, as in the ignored
 `a_light_plank_on_what_moves_carries_a_car`: 41 mm for 10 (PHYS-11).
+
+**Reviewed.** `reviews/phys10b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. The two rows in `ci/code-pins/allow.ron` are approved there too.
 
 **Spec.** Task slicing step 12; "Step pipeline".
 

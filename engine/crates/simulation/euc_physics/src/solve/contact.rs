@@ -450,7 +450,9 @@ impl Row {
         }
         let most = self.friction * turning;
         let was = self.twist;
-        self.twist = (was - self.twist_mass * self.about.speed(two)).clamp(-most, most);
+        // Not `clamp`, which panics where `most` is not a number.
+        let twist = was - self.twist_mass * self.about.speed(two);
+        self.twist = twist.max(-most).min(most);
         self.about.give(two, &self.light, self.twist - was);
     }
 

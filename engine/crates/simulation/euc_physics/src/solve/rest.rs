@@ -4,18 +4,22 @@
 //! once that is a knock. A stack that is knocked anew every tick gives way, a sheet under a wheel sinks, for no contact
 //! may expect a knock again, and a car that rests on its wheels and one corner rocks for good. So a push that leaves
 //! its body where it is works over the whole tick instead.
+//!
+//! A blow against a body that may move and bounces is left alone, since a force does not bounce.
 
 use euc_math::Vec3;
 
 use super::contact::Manifold;
 use super::motion::{Body, Motion, Speed};
-use super::{each, inverse};
+use super::{each, inverse, Settings};
 
 /// What the game has added to a body's velocity since the last tick.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Kick {
     pub linear: Vec3,
     pub angular: Vec3,
+    /// Whether it is far more than it was the tick before.
+    pub is_blow: bool,
 }
 
 /// A body that was kicked.
@@ -29,6 +33,9 @@ struct Kicked {
     given: f32,
     left: f32,
     is_pressed: bool,
+    is_blow: bool,
+    /// Whether the blow drives it against what may move and bounces.
+    is_struck: bool,
 }
 
 /// What one point does to one body: how hard it pushes along the normal, and across it.
@@ -60,7 +67,7 @@ pub(crate) fn spread(
     bodies: &mut [Body],
     kicks: &[Kick],
     manifolds: &[Manifold],
-    gravity: Vec3,
+    settings: &Settings,
     dt: f32,
     s: &mut Rests,
 ) {
@@ -77,7 +84,7 @@ pub(crate) fn spread(
             linear: k.linear,
             angular: k.angular,
         };
-        motion.push(&mut speed, b, gravity, dt);
+        motion.push(&mut speed, b, settings.gravity, dt);
         s.kicked.push(Kicked {
             centre: b.centre,
             motion,
@@ -85,6 +92,8 @@ pub(crate) fn spread(
             given: speed.linear.dot(speed.linear),
             left: 0.0,
             is_pressed: false,
+            is_blow: k.is_blow,
+            is_struck: false,
         });
     }
     if s.kicked.is_empty() {
@@ -94,6 +103,17 @@ pub(crate) fn spread(
         for p in m.points[..m.count].iter().filter(|p| p.impulse > 0.0) {
             k.is_pressed = true;
             k.given = k.given.max(k.fast(p.place));
+        }
+    });
+    s.each(manifolds, |k, m, out, _| {
+        if m.restitution == 0.0 || m.bodies.iter().any(|b| bodies[*b as usize].is_fixed()) {
+            return;
+        }
+        for p in m.points[..m.count]
+            .iter()
+            .filter(|p| p.impulse > 0.0 || p.gap <= 0.0)
+        {
+            k.is_struck |= k.is_blow && k.at(p.place).dot(out) < -settings.bounce_speed;
         }
     });
     s.holds.clear();
@@ -113,7 +133,7 @@ pub(crate) fn spread(
         let Some(k) = s.kicked.get(*of as usize) else {
             continue;
         };
-        if k.is_pressed && k.left <= k.given * LEFT {
+        if k.is_pressed && !k.is_struck && k.left <= k.given * LEFT {
             b.linear -= kick.linear;
             b.angular -= kick.angular;
             (b.push, b.spin) = (kick.linear * (1.0 / dt), kick.angular * (1.0 / dt));

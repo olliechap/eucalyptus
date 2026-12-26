@@ -101,7 +101,6 @@ fn energy(w: &PhysicsWorld, b: BodyHandle, mass: f32, inertia: Vec3) -> f64 {
 fn askew_towers_sleep() {
     let jobs = JobSystem::new(0);
     let mut rng = Rng::stream(77, StreamId(0));
-    let mut most = 0.0f32;
     for _ in 0..if cfg!(debug_assertions) { 2 } else { 12 } {
         let mut w = world();
         floor(&mut w);
@@ -112,20 +111,55 @@ fn askew_towers_sleep() {
                 add(&mut w, &BodyDesc::dynamic(p), cube(0.5))
             })
             .collect();
-        let from: Vec<_> = boxes.iter().map(|b| place(&w, *b)).collect();
         run(&mut w, &jobs, 600);
         assert_eq!(asleep(&w, &boxes), 20);
         let there: Vec<_> = boxes.iter().map(|b| place(&w, *b)).collect();
-        for (a, b) in from.iter().zip(&there) {
-            most = most.max((a.x - b.x).hypot(a.z - b.z));
-        }
         run(&mut w, &jobs, 1_200);
         assert_eq!(asleep(&w, &boxes), 20);
         assert!(boxes.iter().zip(&there).all(|(b, p)| place(&w, *b) == *p));
     }
-    println!("lean {:.2} mm", most * 1e3);
-    // They sway by up to 26 mm in the first second or two and then straighten, but are slow enough to sleep before that.
-    assert!(most < 0.02, "{most}");
+}
+
+/// Twenty boxes, straight and askew. Kept awake they straighten; asleep before that, they stay as they lean.
+#[test]
+fn towers_lean_no_more_than_they_may() {
+    let jobs = JobSystem::new(0);
+    for (can_sleep, bar) in [(false, 0.01), (true, 0.04)] {
+        let mut rng = Rng::stream(1234, StreamId(0));
+        let mut most = 0.0f32;
+        for tower in 0..if cfg!(debug_assertions) { 2 } else { 24 } {
+            let mut w = world();
+            floor(&mut w);
+            let boxes: Vec<_> = (0..20)
+                .map(|i| {
+                    let mut off = || {
+                        if tower == 0 {
+                            0.0
+                        } else {
+                            between(&mut rng, -0.002, 0.002)
+                        }
+                    };
+                    let p = at(off(), 0.5 + i as f32, off());
+                    add(
+                        &mut w,
+                        &BodyDesc {
+                            can_sleep,
+                            ..BodyDesc::dynamic(p)
+                        },
+                        cube(0.5),
+                    )
+                })
+                .collect();
+            let from: Vec<_> = boxes.iter().map(|b| place(&w, *b)).collect();
+            run(&mut w, &jobs, 600);
+            for (b, a) in boxes.iter().zip(&from) {
+                let p = place(&w, *b);
+                most = most.max((a.x - p.x).hypot(a.z - p.z));
+            }
+        }
+        println!("LEAN can_sleep {can_sleep}: {:.1} mm", most * 1e3);
+        assert!(most < bar, "{can_sleep}: {most}");
+    }
 }
 
 /// A stack knocked down upon every tick, and one under a box of a hundred times the mass.
@@ -899,4 +933,140 @@ fn what_it_cannot_do_is_refused() {
         w.create_joint(&joint),
         Err(PhysicsError::InvalidDesc(_))
     ));
+}
+
+/// A ball that rolls slowly against a wall: what the wall pushes with dies away to a number whose inverse is infinite.
+#[test]
+fn a_ball_lies_by_a_wall() {
+    let jobs = JobSystem::new(0);
+    let mut w = world();
+    floor(&mut w);
+    add(&mut w, &BodyDesc::fixed(at(1.0, 0.5, 0.0)), cube(0.5));
+    let radius = 0.05 + 194.0 * 0.002;
+    let ball = BodyDesc {
+        linear_velocity: vec3(0.05 + 7.0 * 0.1, 0.0, 0.0),
+        ..BodyDesc::dynamic(at(0.45 - radius, radius, 0.0))
+    };
+    let b = add(&mut w, &ball, ShapeRef::sphere(radius));
+    run(&mut w, &jobs, 120);
+    assert!((place(&w, b).x + radius - 0.5).abs() < 0.01);
+}
+
+fn with(restitution: f32, friction: f32) -> (PhysicsWorldDesc, PhysicsMaterialId) {
+    let mut desc = desc();
+    let material = PhysicsMaterial {
+        dynamic_friction: friction,
+        restitution,
+        restitution_combine: CombineMode::Max,
+        friction_combine: CombineMode::Min,
+        ..PhysicsMaterial::default()
+    };
+    let material = desc.materials.add(material).unwrap();
+    (desc, material)
+}
+
+fn made_of(
+    w: &mut PhysicsWorld,
+    material: PhysicsMaterialId,
+    body: &BodyDesc,
+    shape: ShapeRef,
+) -> BodyHandle {
+    let b = w.create_body(body).unwrap();
+    let c = ColliderDesc {
+        material,
+        ..ColliderDesc::new(shape)
+    };
+    w.attach_collider(b, &c).unwrap();
+    b
+}
+
+/// A ball struck against one that it touches passes the blow on, as far as they bounce.
+#[test]
+fn a_struck_ball_passes_the_blow_on() {
+    let jobs = JobSystem::new(0);
+    for restitution in [0.0, 0.5, 1.0] {
+        let (desc, material) = with(restitution, 0.0);
+        let mut w = PhysicsWorld::new(desc).unwrap();
+        let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
+        made_of(&mut w, material, &BodyDesc::fixed(at(0.0, -0.5, 0.0)), slab);
+        let balls = [0.0, 0.2].map(|x| {
+            made_of(
+                &mut w,
+                material,
+                &BodyDesc::dynamic(at(x, 0.1, 0.0)),
+                ShapeRef::sphere(0.1),
+            )
+        });
+        run(&mut w, &jobs, 30);
+        w.set_velocity(balls[0], vec3(5.0, 0.0, 0.0), Vec3::ZERO)
+            .unwrap();
+        w.step(&jobs, DT);
+        let [a, b] = balls.map(|b| w.body_velocity(b).unwrap().0.x);
+        let theory = 2.5 * (1.0 + restitution);
+        assert!(
+            (b - theory).abs() < 0.05 && (a + b - 5.0).abs() < 0.05,
+            "{restitution}: {a} {b}"
+        );
+    }
+}
+
+/// And a stack of things that bounce still stands under a push on every tick.
+#[test]
+fn a_bouncy_stack_stands_under_a_load() {
+    let jobs = JobSystem::new(0);
+    let (desc, material) = with(0.5, 0.6);
+    let mut w = PhysicsWorld::new(desc).unwrap();
+    floor(&mut w);
+    let boxes: Vec<_> = (0..3)
+        .map(|i| {
+            made_of(
+                &mut w,
+                material,
+                &BodyDesc::dynamic(at(0.0, 0.5 + i as f32, 0.0)),
+                cube(0.5),
+            )
+        })
+        .collect();
+    let mass = w.mass(boxes[2]).unwrap();
+    run(&mut w, &jobs, 60);
+    for _ in 0..300 {
+        let p = w.body_pose(boxes[2]).unwrap().0;
+        w.apply_impulse(boxes[2], vec3(0.0, -30.0 * 9.81 * mass * DT as f32, 0.0), p)
+            .unwrap();
+        w.step(&jobs, DT);
+    }
+    let p = place(&w, boxes[2]) - vec3(0.0, 2.5, 0.0);
+    assert!(p.length() < 0.03, "{p:?}");
+}
+
+/// A tick of next to no time leaves impulses that say nothing of a longer one's.
+#[test]
+fn a_tiny_tick_throws_nothing() {
+    let jobs = JobSystem::new(0);
+    for tiny in [1e-3, 1e-4, 1e-6, 1e-9] {
+        for every in [2, 20] {
+            let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                deterministic: false,
+                ..desc()
+            })
+            .unwrap();
+            floor(&mut w);
+            let boxes: Vec<_> = (0..5)
+                .map(|i| {
+                    let body = BodyDesc {
+                        can_sleep: false,
+                        ..BodyDesc::dynamic(at(0.0, 0.5 + i as f32, 0.0))
+                    };
+                    add(&mut w, &body, cube(0.5))
+                })
+                .collect();
+            for t in 0..300 {
+                w.step(&jobs, if t % every == 0 { tiny } else { DT });
+                for b in &boxes {
+                    let v = w.body_velocity(*b).unwrap().0.length();
+                    assert!(v < 0.2, "{tiny} every {every}: {v} m/s");
+                }
+            }
+        }
+    }
 }

@@ -185,9 +185,9 @@ pub(crate) fn solve(
     }
 }
 
-/// 1 over `x`, or 0 for nothing.
+/// 1 over `x`, or 0 for nothing and for what is so small that it would be infinite.
 fn inverse(x: f32) -> f32 {
-    if x > 0.0 {
+    if x >= f32::MIN_POSITIVE {
         1.0 / x
     } else {
         0.0
