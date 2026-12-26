@@ -100,3 +100,13 @@ fixes 3 and 4 comes back to the Decision Maker. The speedboat is accepted as it 
 
 **Fixed, all six.** The implementer's report is VEH-27's "Built". The tuning began at the numbers given, with `ease_rear` 0.9 and `slow_mps` 2.45, which cured the one braked turn on ice
 that they missed. The jet ski was trimmed by its buoyancy, not by its centre of mass, so neither its top speed nor what is said of it misses.
+
+**Second ruling, on the parked bicycle, 2026-12-26** (Decision Maker, delegated; on `eaa2dbce2`). **Accepted as an open miss; VEH-27 may be `done` once 1 and 2 are in.** The cause is
+VEH-10's rider code, and the first tuning had it too. The miss is wider than was reported: on 20 degrees it shuffles for some seconds, sleeps and stays put; 16 degrees is worse at the
+tested heading, 36 mm and 2.4 degrees; the row of 10 degrees holds only at the tested heading, and nose uphill and aslant it moves 32 mm and leans 2.9 degrees; straight uphill on 16
+degrees with both brakes on it rolls away backwards. The rider rations the brakes, so stronger ones change nothing.
+
+1. Correct "Open miss", the row of 10 degrees and "Every target is met". The shipped `couple_share` lies outside the grid that was searched; say so.
+2. File a work package before the P5 gate: a two-wheeler standing braked, 5 to 20 degrees, eight headings, both tyres, Full and Reduced, within 1 cm and 1 degree. Its test is added now, ignored, and names it.
+
+Both are in; the package is VEH-28.

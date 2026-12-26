@@ -1912,7 +1912,7 @@ its mass has the rider in it, that the rpm is the cadence and that some 550 W is
 | The same: the handlebars in a tick, once settled | 2 degrees | 0.32 degrees |
 | Bicycle: circle at a crawl | 3 m | 2.33 m |
 | Bicycle: braked turns, sideslip | 20 degrees | 11.9 / 12.8 degrees; none of 36 falls |
-| Bicycle: stands for 60 s on 10 degrees | 1 degree, 1 cm | 0.2 degrees, 1.9 mm |
+| Bicycle: stands for 60 s on 10 degrees | 1 degree, 1 cm | 0.2 degrees, 1.9 mm at the tested heading; misses at others, see below |
 | Bicycle: kicks | no fall | leans 7.1 / 7.7 degrees at most, nobody thrown |
 | Bicycle, VEH-10's rows: flips on rolling ground and terrain; a jump; a wall; left moving | as VEH-10's | hold |
 | The same: braked turns on ice | fallen within 0.5 s of 45 degrees | none of 36 falls or is held up |
@@ -1930,7 +1930,7 @@ its mass has the rider in it, that the rpm is the cadence and that some 550 W is
 | From the net state after 1 s: bicycle; speedboat; jet ski | 5 cm | 6 mm; 7 mm; 5 mm |
 | Full step; Reduced, µs, on a shared cloud machine | reported | bicycle 6.0; 2.3. Speedboat 2.4, jet ski 2.3 with the water |
 
-The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met.
+The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met but one: it does not stand braked on every slope.
 
 **How near the edge the bicycle is.** Each of 17 of its numbers was changed by 5 % either way, and every bicycle test run: 25 of the 34 changes pass all of them. No change
 misses a target. Those that fail:
@@ -1940,8 +1940,18 @@ misses a target. Those that fail:
 - `slow_mps` 5 % higher: one braked turn on ice slides past 45 degrees below that speed, where the slide does not fell it.
 - `keep_rear` 5 % lower: braking from 20 m/s on rolling ground leans it over 10 degrees or fells it.
 
-**Open miss, the bicycle parked on 20 degrees.** It creeps 19 mm in a minute and leans by 0.8 degrees; the motorbike's bound there is 1 cm (VEH-10), and the bicycle's own row
-asks for 10 degrees, where it holds. Its brakes hold: the rider's balancing moves it. In 20 pairs of `couple_share` and `spring_n_per_m` none held it there and kept the other rows.
+**Open miss, a bicycle that stands braked on a slope (VEH-28).** The row of 10 degrees holds at the heading of its test. `two_wheelers_stand_braked_on_any_slope`, ignored until VEH-28,
+stands it for a minute at eight headings, on both tyres, at Full and Reduced:
+
+| Slope | The bicycle misses | The motorbike misses |
+|---|---|---|
+| 5 degrees | none of 32 | none of 32 |
+| 10 degrees | 2, both nose uphill and aslant on the Magic Formula: 14 mm. The Decision Maker saw 32 mm and 2.9 degrees at another such heading | none |
+| 16 and 20 degrees | 28 of 32 on each: at the worst it rolls away and falls | none on 16; 8 on 20: 1.5 degrees of lean, 1 mm |
+
+Where it does stand, it shuffles for some seconds, sleeps and stays put. The cause is the rider's code from VEH-10, which rations the brakes, so stronger ones change nothing; the first tuning had it
+too. No description cured it: of 20 pairs of `couple_share` (0.45 to 0.65; the one shipped is 0.77) and `spring_n_per_m`, none held 20 degrees at one heading and kept the other rows.
+Accepted as an open miss by the Decision Maker.
 
 **Open miss, the example boat's (VEH-13).** `capabilities` says it pulls 3.89 m/s², and it does 3.00, for the drag of its hull grows as it starts. Found here, pinned in `tests/hull.rs`.
 
@@ -1956,12 +1966,28 @@ asks for 10 degrees, where it holds. Its brakes hold: the rider's balancing move
   `capabilities` says stays within 10 % of what it does.
 - **Path prediction** is checked for the bicycle at 6 and 11 m/s, not at the 20 and 35 m/s of the others, which it cannot reach.
 
-**Done** by delegated review (Decision Maker, 2026-12-26, `reviews/veh25-ruling.md`), its six fixes in, on condition that `xtask ci --affected --test-jobs 4` passes on the
+**Done** by delegated review (Decision Maker, 2026-12-26, `reviews/veh25-ruling.md`), its six fixes and a second ruling on the slopes in, on condition that `xtask ci --affected --test-jobs 4` passes on the
 merged tree with cargo-deny and cargo-vet.
 
 **Not checked.** Nobody has driven them. The step costs are one run on a shared machine.
 
 **Spec.** Everything needed to be fully operational.
+
+### VEH-28 Two-wheelers that stand braked on any slope
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-27 | todo |
+
+**Goal.** A two-wheeler with its brakes on stays where it stands, whichever way it faces. The example bicycle rolls away on 16 degrees (VEH-27, "Open miss").
+
+**Scope.** On 5, 10, 16 and 20 degrees at eight headings, both tyre models, Full and Reduced, for a minute: within 1 cm and 1 degree. The test is written,
+`two_wheelers_stand_braked_on_any_slope` in `tests/lean.rs`, and takes off its `ignore`. A lead: full brakes below 0.3 m/s met the row of 10 degrees at five headings and did not cure
+steeper ones. Every other row of VEH-10 and VEH-27 holds. Before the P5 gate (`reviews/veh25-ruling.md`).
+
+**Change.** `src/lean.rs`, `tests/lean.rs`.
+
+**Spec.** Two-wheelers, boats and aircraft.
 
 ### VEH-26 The city's tick in its budget
 

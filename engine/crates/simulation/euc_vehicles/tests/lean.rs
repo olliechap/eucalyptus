@@ -867,6 +867,53 @@ fn a_bicycle_stands() {
     stands(&bicycle(), 10.0);
 }
 
+/// VEH-28's bound: a braked two-wheeler stays where it stands, whichever way it faces.
+#[test]
+#[ignore = "an open miss, VEH-28: it shuffles, and rolls back down a steep slope"]
+fn two_wheelers_stand_braked_on_any_slope() {
+    let parked = VehicleInput {
+        brake: 1.0,
+        handbrake: true,
+        ..VehicleInput::default()
+    };
+    let mut missed = Vec::new();
+    for desc in [examples::motorbike().unwrap(), bicycle()] {
+        for (tyres, fidelity) in TyreModelKind::ALL
+            .into_iter()
+            .flat_map(|t| [Fidelity::Full, Fidelity::Reduced].map(|f| (t, f)))
+        {
+            for slope in [5.0, 10.0, 16.0, 20.0] {
+                for eighth in 0..8 {
+                    let heading = 45.0 * eighth as f32;
+                    let mut drive = Drive::on_slope_heading(&desc, slope, heading);
+                    drive.tyres(tyres);
+                    drive.fidelity(fidelity);
+                    for _ in 0..120 {
+                        drive.step(parked);
+                    }
+                    let from = drive.chassis().position;
+                    let mut lean = 0.0f32;
+                    for _ in 0..3600 {
+                        drive.step(parked);
+                        lean = lean.max(now(&drive).lean.abs());
+                    }
+                    let crept = drive.chassis().position.relative_to(from).length();
+                    if lean >= 1.0 || crept >= 0.01 {
+                        println!(
+                            "{} {tyres:?} {fidelity:?}, {slope} degrees, heading {heading}: leans \
+                             {lean:.1} degrees, moves {:.0} mm",
+                            desc.name,
+                            1e3 * crept
+                        );
+                        missed.push((slope, heading));
+                    }
+                }
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{} of 256", missed.len());
+}
+
 #[test]
 fn a_bicycle_brakes_in_a_turn() {
     for tyres in TyreModelKind::ALL {

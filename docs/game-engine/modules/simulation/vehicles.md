@@ -58,7 +58,7 @@
 
 **Done (the launch vehicle list on wheels, VEH-25, done).** Four more neutral descriptions to start a vehicle from: a front-driven hatchback, a rear-driven sports car, an all-wheel-driven SUV and a lorry of 18 t on three axles. Each is tuned to targets written before it was, on both tyre models, and passes the car's scripted traces but for a few narrow misses that the build spec lists: the hatchback's and the SUV's slalom over a road of tilted seams is up to 1.6 points under its speed bound. The network state no longer loses a gear asked for as a shift ends.
 
-**Done (the rest of the launch vehicle list, VEH-27, done).** A bicycle, a speedboat and a jet ski, each tuned to targets written before it was, all of which it meets. The bicycle's rider pedals with an electric engine over seven gears, so pedalling has no code of its own; the jet ski has no rudder and hardly steers without throttle. Nobody has driven them.
+**Done (the rest of the launch vehicle list, VEH-27, done).** A bicycle, a speedboat and a jet ski, each tuned to targets written before it was. One is not met: the bicycle does not stand braked on every slope, and rolls away on 16 degrees (VEH-28). The bicycle's rider pedals with an electric engine over seven gears, so pedalling has no code of its own; the jet ski has no rudder and hardly steers without throttle. Nobody has driven them.
 
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
