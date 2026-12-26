@@ -2,6 +2,7 @@
 //! and burning vehicles among them (VEH-12), and what a change allocates is printed. Its own test binary without libtest's harness, and physics without
 //! workers, so nothing else allocates while the counter runs.
 
+mod support;
 #[path = "support/traffic.rs"]
 mod traffic;
 
@@ -134,4 +135,35 @@ fn main() {
     );
     assert!(quiet.0 > 100 && changed.0 > 50);
     assert_eq!(quiet.1, 0);
+    asleep();
+}
+
+/// Nor for a vehicle that sleeps (VEH-18).
+fn asleep() {
+    let desc = euc_vehicles::examples::car().unwrap();
+    let mut drive = support::Drive::new(&desc, support::Ground::Slabs, 0.0);
+    drive.world.remove_resource::<SimJobs>();
+    let probe = |name| SystemDesc {
+        name,
+        reads: &[],
+        writes: &[],
+    };
+    let world = &mut drive.world;
+    world.add_system_between(SYNC_IN, SIMULATE, probe("probe.simulate"), |world| {
+        std::hint::black_box(world.resource::<PhysicsWorld>().unwrap().query());
+        count(true);
+    });
+    world.add_system_between(SIMULATE, STEP, probe("probe.simulated"), |_| count(false));
+    let input = euc_vehicles::VehicleInput {
+        handbrake: true,
+        ..Default::default()
+    };
+    (0..200).for_each(|_| drive.step(input));
+    let physics = drive.world.resource::<PhysicsWorld>().unwrap();
+    assert_eq!(physics.is_sleeping(drive.body()), Some(true));
+    OWN.store(0, Ordering::Relaxed);
+    (0..60).for_each(|_| drive.step(input));
+    let own = OWN.load(Ordering::Relaxed);
+    println!("lod_alloc: {own} allocations in 60 ticks asleep");
+    assert_eq!(own, 0);
 }

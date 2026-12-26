@@ -329,6 +329,8 @@ const GEAR_BITS: u32 = 6;
 const PEDAL_BITS: u32 = 3;
 const COUNT_BITS: u32 = 5;
 const WHEEL_BITS: u32 = 3;
+/// The one count of wheels that says more: whether the vehicle fell.
+const TWO_WHEELS: usize = 2;
 /// The engine's range as a share of its redline, a wheel's slip from locked, and the lowest gear.
 const MOST_ENGINE: f32 = 1.25;
 const MOST_SLIP: f32 = 2.5;
@@ -355,6 +357,8 @@ pub struct ShownState {
     pub throttle: f32,
     pub brake: f32,
     pub count: u8,
+    /// On the wire only for two wheels.
+    pub fallen: bool,
     pub skid: [f32; MAX_WHEELS],
     pub slip: [f32; MAX_WHEELS],
 }
@@ -427,6 +431,7 @@ impl ShownState {
             throttle: pedal(shown.throttle),
             brake: pedal(shown.brake),
             count: count as u8,
+            fallen: shown.fallen && count == TWO_WHEELS,
             ..Self::default()
         };
         for (index, wheel) in shown.wheels[..count].iter().enumerate() {
@@ -444,6 +449,7 @@ impl ShownState {
             gear: self.gear,
             throttle: self.throttle,
             brake: self.brake,
+            fallen: self.fallen,
             ..VehicleShown::default()
         };
         for (index, wheel) in out.wheels.iter_mut().enumerate() {
@@ -462,6 +468,7 @@ impl NetCodec for ShownState {
         + GEAR_BITS
         + 2 * PEDAL_BITS
         + COUNT_BITS
+        + 1
         + 2 * WHEEL_BITS * MAX_WHEELS as u32;
 
     fn encode(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
@@ -480,6 +487,9 @@ impl NetCodec for ShownState {
             w.write_bits(steps(pedal, 0.0, 1.0, PEDAL_BITS), PEDAL_BITS)?;
         }
         w.write_bits(count as u64, COUNT_BITS)?;
+        if count == TWO_WHEELS {
+            w.write_bool(self.fallen)?;
+        }
         for (skid, slip) in self.skid.iter().zip(&self.slip).take(count) {
             w.write_bits(steps(*skid, 0.0, 1.0, WHEEL_BITS), WHEEL_BITS)?;
             w.write_bits(slip_step(*slip), WHEEL_BITS)?;
@@ -501,6 +511,9 @@ impl NetCodec for ShownState {
         let count = usize::from(out.count);
         if count > MAX_WHEELS {
             return Err(BitError::OutOfRange);
+        }
+        if count == TWO_WHEELS {
+            out.fallen = r.read_bool()?;
         }
         for (skid, slip) in out.skid.iter_mut().zip(&mut out.slip).take(count) {
             *skid = from_steps(r.read_bits(WHEEL_BITS)?, 0.0, 1.0, WHEEL_BITS);
@@ -573,12 +586,12 @@ pub struct NetVehicleRules {
     #[net(range = 1..=16)]
     pub substeps: u8,
     /// The assists that a driver may use: a bit each, in the order of [`AssistMask`]'s fields.
-    #[net(range = 0..=31)]
+    #[net(range = 0..=63)]
     pub assists: u8,
     /// In 255ths.
     pub wetness: u8,
     pub overrides: bool,
-    #[net(range = 0..=31)]
+    #[net(range = 0..=63)]
     pub override_with: u8,
 }
 
@@ -591,8 +604,9 @@ fn assist_bits(mask: AssistMask) -> u8 {
         esc,
         steering,
         countersteer,
+        balance,
     } = mask;
-    [abs, tcs, esc, steering, countersteer]
+    [abs, tcs, esc, steering, countersteer, balance]
         .into_iter()
         .enumerate()
         .fold(0, |bits, (index, on)| bits | u8::from(on) << index)
@@ -606,6 +620,7 @@ fn assists(bits: u8) -> AssistMask {
         esc: on(2),
         steering: on(3),
         countersteer: on(4),
+        balance: on(5),
     }
 }
 
@@ -730,6 +745,7 @@ mod tests {
                 gear: (random.next() % 8) as i8 - 1,
                 throttle: random.within(1.0).abs(),
                 brake: random.within(1.0).abs(),
+                fallen: true,
                 ..VehicleShown::default()
             };
             for wheel in &mut shown.wheels {
@@ -740,6 +756,7 @@ mod tests {
             assert_eq!(wire(&kept), kept);
             let seen = kept.load();
             assert_eq!(seen.gear, shown.gear);
+            assert_eq!(seen.fallen, wheels == TWO_WHEELS);
             assert!((seen.steer - shown.steer).abs() < 0.005);
             assert!((seen.engine - shown.engine).abs() < 0.003);
             for (seen, shown) in seen.wheels.iter().zip(&shown.wheels).take(wheels) {

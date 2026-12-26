@@ -15,6 +15,7 @@
 //! | `ecs` | spawn, set, despawn, query, schedule inside a session | `world.read`, `world.write` |
 //! | `kernel` | a session's kernel: status, job stats, latency markers, plugins; pause, resume, step ticks or frames, tick rate, time scale | `world.read`, `session.manage` |
 //! | `physics` | a session's physics: stats, a raycast, a dump of every body; spawn a test body | `world.read`, `world.write` |
+//! | `vehicles` | a session's vehicles: list, spawn, hold an input, telemetry, capabilities, a predicted path, fidelity, damage, tune the description of a model; standard manoeuvres of a description in a world of their own; the module's invariants | `world.read`, `world.write` |
 //! | `env` | a session's time and weather: set it up, read and set the clock, weather at a point and by region, fronts, overrides, wind and wetness samples, fast-forward to a game time | `world.read`, `world.write`, `session.manage` |
 //! | `world` | a session's streamed world: generate one, place and drive streaming sources, pin regions, switch data layers, read cells, streaming stats, the state timeline and pop-ins, run until streaming settles | `world.read`, `world.write`, `session.manage` |
 //! | `light` | a session's lights, a tier's shadow and GI settings, lighting pass timings on this machine's GPU | `world.read` |
@@ -103,6 +104,7 @@ pub use euc_terrain_cook::TerrainSurface;
 pub use euc_tilemap::TilemapSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
+pub use euc_vehicles::VehiclesSurface;
 pub use euc_vfx::VfxSurface;
 pub use euc_voxel_bake::VoxelSurface;
 pub use euc_weather::EnvSurface;
@@ -326,6 +328,7 @@ fn with_surfaces_at(
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
     registry.register(AnimSurface::new(sessions.clone()))?;
+    registry.register(VehiclesSurface::new(sessions.clone()))?;
     // `light_bake` (LGT-35) bakes the project's cooked worlds through its cook cache.
     registry.register(
         LightSurface::new(sessions.clone()).with_baker(std::sync::Arc::new(

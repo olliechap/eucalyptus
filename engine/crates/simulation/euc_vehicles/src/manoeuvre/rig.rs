@@ -10,13 +10,20 @@ use euc_physics::{
     WorldTransform,
 };
 use euc_vehicles::{
-    spawn_vehicle, SurfaceGripTable, TyreModelKind, VehicleDesc, VehicleInput, VehicleModel,
-    VehicleModels, VehicleSettings, VehicleSpawn, VehiclesPlugin, WheelState, Wheels,
+    capabilities, spawn_vehicle, DamageEffects, GearRequest, SurfaceGripTable, TyreModelKind,
+    VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel, VehicleModels, VehicleSettings,
+    VehicleSpawn, VehiclesPlugin, WheelState, Wheels,
 };
 
 pub const DT: f32 = 1.0 / 60.0;
 pub const G: f32 = 9.81;
 const MODEL: AssetId = AssetId(1);
+/// From here on a vehicle lies on its side.
+const ON_ITS_SIDE_RAD: f32 = 1.0;
+/// A vehicle with no wheel on the ground for this long has left it.
+const OFF_THE_GROUND_S: f32 = 1.0;
+/// Physics' frame around the origin reaches 4,096 m.
+const FARTHEST_M: f32 = 3700.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ground {
@@ -52,6 +59,11 @@ pub struct Setup {
     pub noise: f32,
     /// Which noise.
     pub seed: u64,
+    /// How far to the right and behind the start there is level ground at least.
+    pub right_m: f32,
+    pub behind_m: f32,
+    /// Whether the drive ends where the driver can do no more ([`Rig::is_over`]).
+    pub gives_up: bool,
 }
 
 impl Setup {
@@ -63,6 +75,9 @@ impl Setup {
             pace: 1.0,
             noise: 0.0,
             seed: 1,
+            right_m: 250.0,
+            behind_m: 150.0,
+            gives_up: false,
         }
     }
 }
@@ -97,6 +112,12 @@ pub struct Sample {
     pub travel_m: [f32; 4],
     pub load_n: [f32; 4],
     pub side_n: [f32; 4],
+}
+
+impl Sample {
+    pub fn on_its_side(&self) -> bool {
+        self.roll.abs() > ON_ITS_SIDE_RAD || self.pitch.abs() > ON_ITS_SIDE_RAD
+    }
 }
 
 /// The mean of several drives, tick by tick, of what the vehicle's body does.
@@ -190,8 +211,11 @@ pub struct Rig {
     pub desc: VehicleDesc,
     pub samples: Vec<Sample>,
     setup: Setup,
+    can: VehicleCapabilities,
     bot: Bot,
     rng: Rng,
+    off_the_ground: usize,
+    over: bool,
 }
 
 fn world_pos(x: f32, y: f32, z: f32) -> WorldPos {
@@ -232,10 +256,10 @@ impl Rig {
             .unwrap(),
         );
         world.resource_mut::<VehicleSettings>().unwrap().tyre_model = setup.tyres;
-        world
-            .resource_mut::<VehicleModels>()
-            .unwrap()
-            .insert(MODEL, VehicleModel::new(desc.clone()).unwrap());
+        let model = VehicleModel::new(desc.clone()).unwrap();
+        let can = capabilities(&model, &DamageEffects::default(), setup.grip);
+        let models = world.resource_mut::<VehicleModels>().unwrap();
+        models.insert(MODEL, model);
         let tilt = Quat::from_axis_angle(Vec3::X, -slope);
         let mut rig = Self {
             vehicle: world.spawn(),
@@ -243,14 +267,19 @@ impl Rig {
             desc: desc.clone(),
             samples: Vec::new(),
             setup,
+            can,
             bot: Bot::default(),
             rng: Rng::stream(0x7665_6836, StreamId(setup.seed)),
+            off_the_ground: 0,
+            over: false,
         };
         if setup.ground == Ground::Seams && slope == 0.0 {
             rig.hills(length);
         } else if slope == 0.0 {
-            for z in -(length / 100.0).ceil() as i32 - 1..=1 {
-                for x in -1..=2 {
+            // Slabs of 100 m, the first with its middle at the start.
+            let last = |far: f32| (far / 100.0 - 0.5).ceil() as i32;
+            for z in -(length / 100.0).ceil() as i32 - 1..=last(setup.behind_m) {
+                for x in -1..=last(setup.right_m) {
                     rig.ground(100.0 * x as f32, 100.0 * z as f32, [100.0, 100.0], tilt);
                 }
             }
@@ -377,12 +406,64 @@ impl Rig {
             let part = self.rng.next_u32() as f32 / u32::MAX as f32;
             input.steer += self.setup.noise * (2.0 * part - 1.0);
         }
+        if input.gear_request == GearRequest::None {
+            input.gear_request = self.shift();
+        }
         *self.world.get_mut::<VehicleInput>(self.vehicle).unwrap() = input;
         let before = self.velocity();
         self.world.run_schedule();
         let sample = self.sample(&input.sanitised(), before);
         self.samples.push(sample);
+        self.off_the_ground = if sample.grounded == 0 {
+            self.off_the_ground + 1
+        } else {
+            0
+        };
+        // Not a number is too far as well.
+        let near = |m: f32| m.abs() < FARTHEST_M;
+        self.over |= sample.on_its_side()
+            || self.off_the_ground as f32 * DT > OFF_THE_GROUND_S
+            || !(near(sample.right_m) && near(sample.ahead_m) && near(sample.height_m));
         sample
+    }
+
+    /// The bot's clutch hand, where the gearbox does not shift by itself.
+    fn shift(&self) -> GearRequest {
+        let Some(gearbox) = self.desc.gearbox.as_ref().filter(|g| !g.automatic) else {
+            return GearRequest::None;
+        };
+        let Some(wheels) = self.world.get::<Wheels>(self.vehicle) else {
+            return GearRequest::None;
+        };
+        let train = wheels.drivetrain();
+        if train.shift_left_s > 0.0 {
+            return GearRequest::None;
+        }
+        // By how fast the road turns the engine: it is slow itself while the clutch slips.
+        let driven = self.desc.axles.iter().find(|axle| axle.drive_share > 0.0);
+        let radius = driven.map_or(0.3, |axle| axle.wheel.radius_m);
+        let turns = self.velocity().length() / radius * gearbox.final_drive;
+        let rpm = |gear: i8| {
+            let ratio = gearbox.ratios.get(gear.max(1) as usize - 1);
+            turns * ratio.copied().unwrap_or(0.0) * 60.0 / std::f32::consts::TAU
+        };
+        let last = gearbox.ratios.len() as i8;
+        if train.gear == 0 {
+            let above = (1..last).take_while(|gear| rpm(*gear) > 0.7 * gearbox.upshift_rpm);
+            GearRequest::Set(above.count() as i32 + 1)
+        } else if rpm(train.gear) > gearbox.upshift_rpm && train.gear < last {
+            GearRequest::Up
+        } else if rpm(train.gear) < gearbox.downshift_rpm && train.gear > 1 {
+            GearRequest::Down
+        } else {
+            GearRequest::None
+        }
+    }
+
+    /// True once the vehicle lay on its side, left the ground or came near physics' limit, if the
+    /// setup says that the driver gives up then.
+    pub fn is_over(&self) -> bool {
+        self.setup.gives_up && self.over
     }
 
     fn velocity(&self) -> Vec3 {
@@ -438,19 +519,46 @@ impl Rig {
 
     /// The bot's hands: the steer that keeps to a line.
     pub fn follow(&mut self, line: Line) -> f32 {
-        const LOOK_S: f32 = 0.21;
-        /// How quickly he wants to be back on the line, in rad/s.
-        const HASTE: f32 = 3.5;
+        // A two-wheeler has to lean before it turns: he looks further ahead, and takes his time.
+        let leans = self.desc.class.is_two_wheeler();
+        let look_s: f32 = if leans { 0.45 } else { 0.21 };
+        // How quickly he wants to be back on the line, in rad/s.
+        let haste: f32 = if leans { 1.8 } else { 3.5 };
         let now = self.now();
         let v = self.velocity();
         let speed = v.x.hypot(v.z).max(1.0);
-        let (right, ahead) = (now.right_m + v.x * LOOK_S, now.ahead_m - v.z * LOOK_S);
+        // How a two-wheeler turns is told by its lean, not by its front wheel's pull at it.
+        let yaws = if leans {
+            G * -now.roll.tan() / speed
+        } else {
+            now.yaw_rate
+        };
+        let (mut right, mut ahead) = (now.right_m + v.x * look_s, now.ahead_m - v.z * look_s);
+        if leans {
+            // So far ahead that the way there is bent.
+            let by = 0.5 * yaws * look_s * look_s;
+            (right, ahead) = (right - v.z * by, ahead - v.x * by);
+        }
         let (off, way, bend) = line.at(right, ahead);
         let turn = |a: f32| a.sin().atan2(a.cos());
-        let mut course = v.x.atan2(-v.z);
-        course = turn(course + now.yaw_rate * LOOK_S - way);
-        let wanted = bend - off * (HASTE / speed).powi(2) - 1.8 * HASTE / speed * course;
+        let course = turn(v.x.atan2(-v.z) + yaws * look_s - way);
+        let wanted = bend - off * (haste / speed).powi(2) - 1.8 * haste / speed * course;
         let base = self.desc.axles[1].position[2] - self.desc.axles[0].position[2];
+        if leans {
+            // Out of neutral the clutch drags at the rear wheel, which a leaned one slides on.
+            if self.samples.len() < 30 && now.speed > 1.0 {
+                return 0.0;
+            }
+            // Full steer is the tightest curve that the ground holds at this speed, or that the
+            // lock draws.
+            let by_lock = 1.0 / self.can.min_turn_radius_m.unwrap_or(10.0);
+            let tightest = by_lock
+                .min(self.can.max_lateral_g * G / (speed * speed))
+                .max(1e-4);
+            self.bot.turned += (wanted - yaws / speed) * DT;
+            self.bot.turned = self.bot.turned.clamp(-0.3 * tightest, 0.3 * tightest);
+            return (wanted + self.bot.turned) / tightest;
+        }
         self.bot.turned += 2.0 * base * (wanted - now.yaw_rate / speed) * DT;
         let lock = self.desc.axles[0].max_steer_rad;
         self.bot.turned = self.bot.turned.clamp(-0.5 * lock, 0.5 * lock);
@@ -468,10 +576,19 @@ impl Rig {
             let at = *self.world.get::<WorldTransform>(self.vehicle).unwrap();
             let [x, y, z] = self.desc.chassis.com_offset;
             let com = at.position.offset(at.rotation.rotate(Vec3::new(x, y, z)));
-            let push = self.velocity().normalize_or_zero() * (0.2 * self.desc.chassis.mass_kg);
+            let velocity = self.velocity();
+            // One that has turned across its way is held by how fast it goes, whichever way it
+            // points: by its nose it would seem too slow, and be pushed ever faster.
+            let off = if self.now().sideslip.abs() > std::f32::consts::FRAC_PI_4 {
+                speed - velocity.length()
+            } else {
+                off
+            };
+            let push = velocity.normalize_or_zero() * (0.2 * self.desc.chassis.mass_kg);
             let world = self.world.resource_mut::<PhysicsWorld>().unwrap();
             if let Some(body) = world.body_of(self.vehicle) {
-                world.apply_impulse(body, push * off, com).unwrap();
+                // Refused where an extreme description puts the centre of mass out of the world.
+                let _ = world.apply_impulse(body, push * off, com);
             }
             return;
         }
@@ -483,6 +600,9 @@ impl Rig {
     /// `seconds` along a line at a speed.
     pub fn cruise(&mut self, line: Line, speed: f32, seconds: f32) {
         for _ in 0..(seconds / DT) as usize {
+            if self.is_over() {
+                return;
+            }
             let mut input = VehicleInput {
                 steer: self.follow(line),
                 ..VehicleInput::default()

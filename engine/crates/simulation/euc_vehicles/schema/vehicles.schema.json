@@ -112,6 +112,11 @@
         {
           "name": "countersteer",
           "type": "bool"
+        },
+        {
+          "doc": "Two-wheelers: somebody holds it up. A parked one keeps it on, as its stand.",
+          "name": "balance",
+          "type": "bool"
         }
       ],
       "kind": "struct",
@@ -167,6 +172,24 @@
       ],
       "kind": "struct",
       "name": "AxleDesc"
+    },
+    "euc_vehicles::BumpStopDamageDesc": {
+      "fields": [
+        {
+          "doc": "The most that does nothing.",
+          "name": "harmless_mps",
+          "type": "f32",
+          "unit": "m/s"
+        },
+        {
+          "doc": "The least that takes all of its health.",
+          "name": "ruinous_mps",
+          "type": "f32",
+          "unit": "m/s"
+        }
+      ],
+      "kind": "struct",
+      "name": "BumpStopDamageDesc"
     },
     "euc_vehicles::BuoyancyPoint": {
       "fields": [
@@ -294,6 +317,11 @@
           "min": 0.0,
           "name": "function_at_zero",
           "type": "f32"
+        },
+        {
+          "doc": "What a kerb or a hard landing does to a wheel or a tyre, where its suspension runs into the bump stop. Without it, neither does anything.",
+          "name": "bump_stop",
+          "type": "Option<BumpStopDamageDesc>"
         }
       ],
       "kind": "struct",
@@ -619,6 +647,146 @@
       ],
       "kind": "struct",
       "name": "HullDesc"
+    },
+    "euc_vehicles::LeanDesc": {
+      "fields": [
+        {
+          "doc": "The deepest the rider leans it. A vehicle whose collider touches the ground before that scrapes, and is thrown up by it; nothing checks the shape for it.",
+          "name": "most_rad",
+          "type": "f32",
+          "unit": "rad"
+        },
+        {
+          "doc": "How fast what is missing of a lean is made up: about 4 over this is how long it takes.",
+          "name": "pace_rad_s",
+          "type": "f32",
+          "unit": "rad/s"
+        },
+        {
+          "doc": "The fastest it leans over. Thrown from side to side faster than about 3.5 rad/s, a vehicle leaves the ground.",
+          "name": "rate_rad_s",
+          "type": "f32",
+          "unit": "rad/s"
+        },
+        {
+          "doc": "How much harder, or softer, than the lean needs the tyres push across to change it. This is what countersteering is worth.",
+          "name": "counter_mps2",
+          "type": "f32",
+          "unit": "m/s²"
+        },
+        {
+          "doc": "How the handlebars go along with a front wheel that is pushed off its way: 0 holds them, 1 lets them follow it.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "follow",
+          "type": "f32"
+        },
+        {
+          "doc": "How far they are turned for each radian per second that the vehicle turns too slowly.",
+          "name": "steady_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "The most the rider's own weight does, as a share of the vehicle's weight times the height of its centre of mass, and the same in the air. 1 would lift a vehicle that lies flat.",
+          "name": "couple_share",
+          "type": "f32"
+        },
+        {
+          "name": "air_share",
+          "type": "f32"
+        },
+        {
+          "doc": "Slower than this `steer` is a share of the lock, and from twice this it is a share of the deepest turn.",
+          "name": "slow_mps",
+          "type": "f32",
+          "unit": "m/s"
+        },
+        {
+          "doc": "How much of the lock a turn leaves, at twice that speed and above, to balance with.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "spare_lock",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of what the ground holds the rider uses, and how much of that a turn takes at most: the rest keeps up its speed.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "grip_share",
+          "type": "f32"
+        },
+        {
+          "max": 1.0,
+          "min": 0.0,
+          "name": "turn_share",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of the most that would lift the wheel the rider leaves out: of the pull, for the front, and of the brakes, for the rear.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "keep_front",
+          "type": "f32"
+        },
+        {
+          "max": 1.0,
+          "min": 0.0,
+          "name": "keep_rear",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of the brakes a turn that uses all of the ground takes away beside that.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "ease_rear",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of a tyre's grip the rider steers by at most: near all of it the slip grows without giving more, and is not chased. Below 1.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "slip_share",
+          "type": "f32"
+        },
+        {
+          "doc": "How much of what the ground has left for the rear wheel the engine may hold it back with, off the throttle: a touch of throttle takes off the rest.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "coast_share",
+          "type": "f32"
+        },
+        {
+          "doc": "How far the nose may rise, over a bump or under full throttle, before the throttle is closed, and how far ahead the rider sees it coming.",
+          "name": "lift_rad",
+          "type": "f32",
+          "unit": "rad"
+        },
+        {
+          "name": "look_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "The rider lets go of a vehicle that leans further than this, and, above `slow_mps`, of one whose rear slides further to the side.",
+          "name": "fallen_rad",
+          "type": "f32",
+          "unit": "rad"
+        },
+        {
+          "name": "slide_rad",
+          "type": "f32",
+          "unit": "rad"
+        },
+        {
+          "doc": "A hit that changes the vehicle's speed by this throws the rider off.",
+          "name": "thrown_mps",
+          "type": "f32",
+          "unit": "m/s"
+        }
+      ],
+      "kind": "struct",
+      "name": "LeanDesc"
     },
     "euc_vehicles::LodDesc": {
       "fields": [
@@ -1017,6 +1185,10 @@
           "type": "AssistDesc"
         },
         {
+          "name": "lean",
+          "type": "LeanDesc"
+        },
+        {
           "name": "damage",
           "type": "DamageDesc"
         },
@@ -1144,6 +1316,12 @@
           "doc": "The rolling resistance of the bare rim, in place of the tyre's.",
           "name": "rim_rolling_resistance",
           "type": "f32"
+        },
+        {
+          "doc": "How fast it slows by its bearings while it hangs in the air, in rad/s². On the ground that is part of the rolling resistance.",
+          "name": "runs_down_rad_s2",
+          "type": "f32",
+          "unit": "rad/s²"
         }
       ],
       "kind": "struct",

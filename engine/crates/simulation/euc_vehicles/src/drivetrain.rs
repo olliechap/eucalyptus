@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::desc::{sample_curve, DiffKind, DiffLocation, GearboxDesc, MAX_WHEELS};
+use crate::wheels::within;
 use crate::{GearRequest, VehicleDesc, VehicleInput};
 
 const RAD_S_PER_RPM: f32 = std::f32::consts::PI / 30.0;
@@ -104,6 +105,68 @@ impl Driveline {
     pub fn redline_and_clutch(&self) -> Option<(f32, f32)> {
         let motor = self.motor.as_ref()?;
         Some((motor.redline, motor.clutch_nm))
+    }
+
+    /// What each wheel gets of the gearbox's torque.
+    pub fn shares(&self) -> &[f32; MAX_WHEELS] {
+        &self.shares
+    }
+
+    /// The most that comes out of the gearbox in a forward gear, from 1, with its output turning at
+    /// `output`, and the inertia of what turns with it there. `None` past the redline. An engine
+    /// slower than its clutch closes at is held at that speed by the clutch.
+    pub fn pull(&self, desc: &VehicleDesc, gear: i8, output: f32) -> Option<(f32, f32)> {
+        let motor = self.motor.as_ref()?;
+        let gearbox = desc.gearbox.as_ref();
+        let ratio = ratio(gearbox, gear);
+        let turns = output * ratio;
+        if ratio <= 0.0 || turns > motor.redline {
+            return None;
+        }
+        let slips = gearbox.is_some() && !motor.electric;
+        let state = Drivetrain {
+            engine_rad_s: if slips {
+                turns.max(motor.taken_up)
+            } else {
+                turns
+            },
+            ..Drivetrain::default()
+        };
+        let mut torque = full_torque(desc, &state);
+        if slips {
+            torque = torque.min(motor.clutch_nm);
+        }
+        Some((torque * ratio, motor.inertia * ratio * ratio))
+    }
+
+    /// How much of what it gives where its clutch closes an engine that has not got there gives.
+    pub fn slipping(&self, desc: &VehicleDesc, state: &Drivetrain) -> f32 {
+        let Some(motor) = &self.motor else { return 1.0 };
+        if motor.electric || state.engine_rad_s >= motor.taken_up {
+            return 1.0;
+        }
+        let closed = Drivetrain {
+            engine_rad_s: motor.taken_up,
+            ..Drivetrain::default()
+        };
+        let most = full_torque(desc, &closed);
+        if most > 0.0 {
+            (full_torque(desc, state) / most).clamp(0.1, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// What the engine holds the gearbox's output back with in a forward gear, its throttle closed
+    /// and the output turning at `output`: 0 at its idling speed and below, and in neutral.
+    pub fn held_back(&self, desc: &VehicleDesc, gear: i8, output: f32) -> f32 {
+        let Some(motor) = &self.motor else { return 0.0 };
+        let ratio = ratio(desc.gearbox.as_ref(), gear).max(0.0);
+        let turns = output * ratio;
+        if turns <= motor.idle {
+            return 0.0;
+        }
+        motor.brake_nm * (turns / motor.redline) * ratio
     }
 
     pub fn new(desc: &VehicleDesc) -> Self {
@@ -366,14 +429,14 @@ fn couple(
     stiffest: f32,
     mut gap: impl FnMut(f32) -> (f32, f32),
 ) -> f32 {
-    torque = torque.clamp(least, most);
+    torque = within(torque, least, most);
     for _ in 0..STEPS {
         let (apart, slope) = gap(torque);
         let slope = if slope > 0.0 { slope } else { stiffest };
         if slope <= 0.0 {
             break;
         }
-        let next = (torque - apart / slope).clamp(least, most);
+        let next = within(torque - apart / slope, least, most);
         if next == torque {
             break;
         }
@@ -684,7 +747,7 @@ impl<'a> DriveStep<'a> {
             } else {
                 motor.idle
             };
-            let new = (self.line.output(spin) * self.ratio).clamp(low, motor.redline);
+            let new = within(self.line.output(spin) * self.ratio, low, motor.redline);
             state.engine_rad_s += (new - state.engine_rad_s) * (h / state.shift_left_s).min(1.0);
             state.shift_left_s = (state.shift_left_s - h).max(0.0);
             if state.shift_left_s <= 0.0 {

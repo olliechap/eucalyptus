@@ -89,6 +89,36 @@ fn a_parked_car_is_taken_over() {
     }
 }
 
+/// One that sleeps, on the server and as its new driver first has it: it goes on as if it had not.
+#[test]
+fn a_sleeping_car_is_taken_over() {
+    fn later(_: usize, t: u64) -> &'static [&'static str] {
+        if t < 260 {
+            &[]
+        } else {
+            &["slot_1"]
+        }
+    }
+    let (mut scene, car) = ownerless(clean(50.0), driving(later));
+    scene.frames(200);
+    let sleeps = |scene: &Scene| {
+        let w = scene.server_world.lock().unwrap();
+        let physics = w.resource::<PhysicsWorld>().unwrap();
+        physics.is_sleeping(physics.body_of(car).unwrap())
+    };
+    assert_eq!(sleeps(&scene), Some(true));
+    own(&scene, 0, car);
+    let mut log = Log::default();
+    run(&mut scene, &mut log, car, 160);
+    let apart = now_apart(&mut scene, &mut log, 0, car);
+    println!("{:?}, {apart:?}", log.corrections);
+    assert_eq!(sleeps(&scene), Some(false));
+    assert!(fast(&scene, car) > 2.0);
+    assert!(log.corrections.len() <= 1, "{:?}", log.corrections);
+    assert!(log.corrections.iter().all(|c| c.1 < 0.005));
+    assert!(apart.0 < 0.005 && apart.1 < 0.05, "{apart:?}");
+}
+
 #[test]
 fn a_rolling_car_is_taken_over() {
     for latency in [0.0, 50.0] {

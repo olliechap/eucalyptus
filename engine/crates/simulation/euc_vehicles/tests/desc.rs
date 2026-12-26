@@ -79,6 +79,7 @@ fn schema_export_is_stable_and_complete() {
             "rotor",
             "wings",
             "assists",
+            "lean",
             "damage",
             "seats",
             "lod"
@@ -315,6 +316,27 @@ fn non_finite_numbers_are_refused_by_path() {
 type Case = (&'static str, fn(&mut VehicleDesc));
 
 #[test]
+fn validate_refuses_a_rider_that_cannot_ride() {
+    let motorbike = examples::motorbike().unwrap();
+    let cases: &[Case] = &[
+        ("axles[0].position[2]", |d| {
+            let [front, rear] = [0, 1].map(|k| d.axles[k].position);
+            (d.axles[0].position, d.axles[1].position) = (rear, front);
+        }),
+        ("lean.slip_share", |d| d.lean.slip_share = 1.0),
+        ("lean.slip_share", |d| d.lean.slip_share = 0.0),
+        ("lean.coast_share", |d| d.lean.coast_share = 1.1),
+        ("lean.fallen_rad", |d| d.lean.fallen_rad = 0.5),
+    ];
+    for (names, spoil) in cases {
+        let mut desc = motorbike.clone();
+        spoil(&mut desc);
+        let refused = desc.validate().unwrap_err().to_string();
+        assert!(refused.contains(names), "{refused}");
+    }
+}
+
+#[test]
 fn validate_names_the_field_it_refuses() {
     let cases: &[Case] = &[
         ("chassis.mass_kg", |d| d.chassis.mass_kg = -1.0),
@@ -334,6 +356,9 @@ fn validate_names_the_field_it_refuses() {
             d.damage.components.clear();
             d.engine = None;
             d.gearbox = None;
+        }),
+        ("axles[0].wheel.runs_down_rad_s2", |d| {
+            d.axles[0].wheel.runs_down_rad_s2 = -0.1
         }),
         ("axles[0].wheel.radius_m", |d| {
             d.axles[0].wheel.radius_m = 0.0
@@ -523,7 +548,9 @@ fn each_class_accepts_its_minimum() {
         match class {
             VehicleClass::Car | VehicleClass::Truck => desc.axles = vec![AxleDesc::default()],
             VehicleClass::Motorbike | VehicleClass::Bicycle => {
-                desc.axles = vec![single.clone(), single.clone()]
+                desc.axles = vec![single.clone(), single.clone()];
+                // The front wheel is ahead.
+                desc.axles[1].position[2] = 1.0;
             }
             VehicleClass::Boat => {
                 desc.hull = Some(HullDesc {

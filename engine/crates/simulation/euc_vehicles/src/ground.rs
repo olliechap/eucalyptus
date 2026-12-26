@@ -32,7 +32,8 @@ const FASTER_MPS: f32 = 1.0;
 /// without end.
 #[derive(Clone, Copy)]
 pub struct MovingGround<'a> {
-    physics: &'a PhysicsWorld,
+    /// `None`: nothing is pushed.
+    physics: Option<&'a PhysicsWorld>,
     /// How many wheels stood on each body after the last tick, in body order.
     stood: &'a [(BodyHandle, u32)],
     /// What something else moves, by body. With any of it, no body is pushed.
@@ -48,7 +49,7 @@ impl<'a> MovingGround<'a> {
     /// pushed.
     pub fn new(physics: &'a PhysicsWorld, stood: &'a [(BodyHandle, u32)]) -> Self {
         Self {
-            physics,
+            physics: Some(physics),
             stood,
             carried: None,
         }
@@ -58,7 +59,16 @@ impl<'a> MovingGround<'a> {
     /// those move that do. A wheel rolls on them as on a lift, and nothing is pushed.
     pub fn carried(physics: &'a PhysicsWorld, carried: &'a [CarriedGround]) -> Self {
         Self {
-            physics,
+            physics: Some(physics),
+            stood: &[],
+            carried: Some(carried),
+        }
+    }
+
+    /// The same without the physics world, which nothing carried asks.
+    pub(crate) fn still(carried: &'a [CarriedGround]) -> Self {
+        Self {
+            physics: None,
             stood: &[],
             carried: Some(carried),
         }
@@ -68,16 +78,31 @@ impl<'a> MovingGround<'a> {
     pub(crate) fn carries(&self, body: BodyHandle, point: WorldPos) -> Option<Vec3> {
         let carried = self.carried?;
         let at = carried.binary_search_by_key(&body, |c| c.body).ok()?;
-        let ground = &carried[at];
-        let velocity = ground.linear + ground.angular.cross(point.relative_to(ground.centre));
+        let velocity = carried[at].velocity_at(point);
         finite(velocity).then_some(velocity)
+    }
+
+    /// How a body moves, and its inverse mass along each axis: 0 for what something else moves.
+    pub(crate) fn goes(&self, body: BodyHandle) -> Option<(CarriedGround, Vec3)> {
+        if let Some(carried) = self.carried {
+            let at = carried.binary_search_by_key(&body, |c| c.body).ok()?;
+            return Some((carried[at], Vec3::ZERO));
+        }
+        let motion = self.motion(body)?;
+        let ground = CarriedGround {
+            body,
+            linear: motion.linear,
+            angular: motion.angular,
+            centre: motion.centre_of_mass,
+        };
+        Some((ground, motion.inverse_mass))
     }
 
     pub(crate) fn motion(&self, body: BodyHandle) -> Option<BodyMotion> {
         if self.carried.is_some() {
             return None;
         }
-        self.physics.body_motion(body)
+        self.physics?.body_motion(body)
     }
 
     pub(crate) fn stood_on(&self, body: BodyHandle) -> u32 {

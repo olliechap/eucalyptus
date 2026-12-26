@@ -43,6 +43,9 @@ mod region;
 mod rewind;
 pub mod serde_math;
 pub mod snapshot;
+// Nothing in the step calls it until PHYS-10b.
+#[cfg_attr(not(test), allow(dead_code))]
+mod solve;
 mod static_batch;
 mod tick_interp;
 mod types;
@@ -91,6 +94,9 @@ pub use snapshot::{
     BodySelection, BodyState, PhysicsSnapshotFilter, MAX_SNAPSHOT_BODIES, SNAPSHOT_MAGIC,
     SNAPSHOT_VERSION,
 };
+#[cfg(feature = "test-faults")]
+#[doc(hidden)]
+pub use solve::probe as solve_probe;
 pub use static_batch::PreparedStaticBatch;
 pub use tick_interp::{
     drawn_snaps, publish_tick_alpha, record_previous, register_tick_interpolation,

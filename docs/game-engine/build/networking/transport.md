@@ -2723,6 +2723,41 @@ review recorded. (3) `cargo test -p euc_tls --all-features` runs once on an Appl
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TRAN-48.
 
+### TRAN-51 The gateway flood test's junk reaches the handshake limiter
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TRAN-35 | review |
+
+**Scope.** Filed by the daily full check of 2026-12-25 (main `1cc1f0d1f`):
+`a_flooding_gateway_session_does_not_stall_another_sessions_join` failed with "the relayed client
+never joined (flood true)", then passed alone. It is not load. The flood's junk (`0x80`) reads as a
+`ConnectionRequest`, so it empties the flooder's bucket in TRAN-14's handshake limiter. The limiter
+has 256 buckets under a key random at bind, so the joiner shares that bucket in 1 bind of 256 and
+never joins. In 954 runs of the one test it happened 6 times.
+
+**Built.** The junk is now `Payload` packets for no connection, which the IO threads budget the same
+(they parse nothing) and the endpoint drops without the limiter; the test also asserts that no
+datagram was dropped by the limiter. No engine code, limit or step count changed. Checked: with both
+players on one IP, which forces the shared bucket, the old junk never joins and the new junk joins;
+with the trusted gateway's own budget key removed from `server_io`, the test still fails.
+
+**Spec.** [transport.md](../../modules/networking/transport.md); TRAN-14, TRAN-35.
+
+### TRAN-52 The gateway flood test counts paced steps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | TRAN-51 | todo |
+
+**Scope.** Filed with TRAN-51. The same test allows the flooded join `quiet.max(3)` steps, each paced
+by two 2 ms sleeps. On a busy machine an IO thread can miss a step, and the test fails with "4 steps, 2
+alone": 7 of 954 runs beside a build on four cores. Make a step wait for what it needs (the IO thread
+has taken the step's datagrams) instead of a fixed sleep, or run the program alone. Do not raise the
+limit (`reviews/build51-ruling.md` item 1).
+
+**Spec.** [transport.md](../../modules/networking/transport.md); TRAN-35.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

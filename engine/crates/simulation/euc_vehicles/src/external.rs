@@ -68,6 +68,12 @@ pub struct CarriedGround {
     pub centre: WorldPos,
 }
 
+impl CarriedGround {
+    pub(crate) fn velocity_at(&self, point: WorldPos) -> Vec3 {
+        self.linear + self.angular.cross(point.relative_to(self.centre))
+    }
+}
+
 /// Steps the vehicles it is told to, between two physics steps of a world that
 /// [`crate::SIMULATE`] does not step. Keep one: it allocates nothing once it has stepped as many.
 #[derive(Default)]
@@ -253,6 +259,8 @@ pub struct VehicleShown {
     pub gear: i8,
     pub throttle: f32,
     pub brake: f32,
+    /// [`VehicleTelemetry::fallen`].
+    pub fallen: bool,
     pub wheels: [ShownWheel; MAX_WHEELS],
 }
 
@@ -277,6 +285,7 @@ impl VehicleShown {
             gear: train.gear,
             throttle,
             brake,
+            fallen: wheels.has_fallen(),
             ..Self::default()
         };
         if let Some((redline, _)) = model.driveline().redline_and_clutch()

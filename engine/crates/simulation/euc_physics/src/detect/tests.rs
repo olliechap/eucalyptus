@@ -22,6 +22,7 @@ fn work() -> Work {
         scratch: Scratch::new(),
         old: Vec::new(),
         unnamed: Vec::new(),
+        beside: beside::Beside::default(),
     }
 }
 

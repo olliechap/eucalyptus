@@ -52,6 +52,10 @@ const FASTEST_YAW_RAD_S: f32 = 8.0;
 const DRIFT_RANGE: f32 = 1.26 * LARGEST_DRIFT_MPS;
 /// A chassis that went and turned slower than this since the last pose, in m/s and rad/s, stands.
 const STILL: f32 = 1e-3;
+/// Slower than this, in m/s, a two-wheeler crawls, in 2 bits more than a drift and its bends take: one step of the drift, or of a bend, is as much as
+/// its motion in a tick, and tyres that do not hear of that do not hold it. Its rider never quite
+/// rests, so it stands only below the least step of this.
+const CRAWL: f32 = 0.02;
 /// How much more than at its nominal load, on dry road, a tyre may hold and be bent. A bend past
 /// the range, as on ground that grips harder still, is held to it.
 const GRIP_ROOM: f32 = 1.5;
@@ -82,6 +86,18 @@ struct NetShift {
     asked: u8,
 }
 
+/// The motion since the last pose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NetMotion {
+    /// It stands still, as a parked vehicle does whose velocity holds the tick's share of gravity.
+    #[default]
+    Still,
+    /// How the centre of mass of a two-wheeler went, when that was slower than [`CRAWL`].
+    Crawl([i16; 3]),
+    /// By how much it differs from the chassis' velocity.
+    Drift(NetDrift),
+}
+
 /// Of the centre of mass, and of the turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct NetDrift {
@@ -104,7 +120,7 @@ struct NetWheel {
 ///
 /// [`Self::to_bytes`] and [`Self::from_bytes`] are its form on the wire: at most
 /// [`Self::MAX_BYTES`]. A car takes 32 on surface 0, 34 on another and 40 with each wheel on
-/// ground of its own, and 2 more in a shift.
+/// ground of its own, and 2 more in a shift. A two-wheeler takes 22, and 24 in a shift.
 ///
 /// It describes a vehicle that steps on every tick, as every predicted one does. A Reduced vehicle
 /// between the two halves of its step has an impulse yet to come that is not in it.
@@ -113,17 +129,23 @@ pub struct VehicleNetState {
     count: u8,
     /// False before a vehicle's first step: it then starts as a new one does.
     started: bool,
+    /// [`Wheels::has_fallen`]; on the wire only for two wheels.
+    fallen: bool,
     engine: i16,
     gear: i8,
     /// [`Drivetrain::clutch_nm`]; 0 in a shift, whose clutch is open.
     clutch: i16,
     shift: Option<NetShift>,
     expected_yaw: i16,
-    /// By how much the motion since the last pose differs from the chassis' velocity; `None` when
-    /// it stands still, as a parked vehicle does whose velocity holds the tick's share of gravity.
-    drift: Option<NetDrift>,
+    motion: NetMotion,
     wheels: [NetWheel; MAX_WHEELS],
 }
+
+/// The one count of wheels that says more: whether the vehicle fell.
+const TWO_WHEELS: u8 = 2;
+
+/// In place of a drift's first number, that a crawl follows: the one that no signed field holds.
+const CRAWLS: u64 = (1 << DRIFT_BITS) - 1;
 
 /// The largest whole number of a signed field.
 const fn top(bits: u32) -> i32 {
@@ -212,7 +234,7 @@ impl VehicleNetState {
         let train = ENGINE_BITS + GEAR_BITS + 1 + SHIFT_BITS + TORQUE_BITS + GEAR_BITS;
         let wheel = RIM_BITS + 1 + GROUND_BITS + 2 * STILL_BEND_BITS;
         // With no drift, its bends are the wide ones; that is the larger from five wheels on.
-        let bits = 1 + COUNT_BITS + train + YAW_BITS + 1 + 2;
+        let bits = 1 + COUNT_BITS + 1 + train + YAW_BITS + 1 + 2;
         (bits as usize + MAX_WHEELS * wheel as usize).div_ceil(8)
     };
 
@@ -226,6 +248,7 @@ impl VehicleNetState {
         let rim = NEAR_RIM_MPS / FASTEST_RIM_MPS * top(RIM_BITS) as f32;
         self.count == other.count
             && self.started == other.started
+            && self.fallen == other.fallen
             && self.gear == other.gear
             && shifts(self) == shifts(other)
             && near(self.engine, other.engine, engine)
@@ -254,6 +277,7 @@ impl VehicleNetState {
         }
         out.count = wheels.count;
         out.started = true;
+        out.fallen = wheels.fallen && wheels.count == TWO_WHEELS;
 
         let ranges = DriveRanges::new(model);
         let train = &wheels.drivetrain;
@@ -285,23 +309,31 @@ impl VehicleNetState {
         let then = last.position.offset(last.rotation.rotate(com));
         let went = now.relative_to(then) * (1.0 / dt);
         let turned = turn_of(chassis.rotation * last.rotation.inverse()) * (1.0 / dt);
-        if went.length() > STILL || turned.length() > STILL {
-            let (linear, angular) = (went - chassis.linear, turned - chassis.angular);
-            let rounded = |v: Vec3| [v.x, v.y, v.z].map(|v| round(v, DRIFT_RANGE, DRIFT_BITS));
-            let believed = linear.length() <= LARGEST_DRIFT_MPS && angular.length() <= DRIFT_RANGE;
-            out.drift = Some(if believed {
-                NetDrift {
-                    linear: rounded(linear),
-                    angular: rounded(angular),
-                }
+        let (linear, angular) = (went - chassis.linear, turned - chassis.angular);
+        let rounded = |v: Vec3, most| [v.x, v.y, v.z].map(|v| round(v, most, DRIFT_BITS));
+        let crawl = rounded(went, CRAWL);
+        let slow = went.length().max(turned.length());
+        out.motion = if out.count == TWO_WHEELS && slow < CRAWL {
+            let least = CRAWL / top(DRIFT_BITS) as f32;
+            if slow < 0.5 * least {
+                NetMotion::Still
             } else {
-                // Put elsewhere, or struck: past belief on the other side too.
-                NetDrift {
-                    linear: [top(DRIFT_BITS) as i16; 3],
-                    angular: [0; 3],
-                }
-            });
-        }
+                NetMotion::Crawl(crawl)
+            }
+        } else if slow <= STILL {
+            NetMotion::Still
+        } else if linear.length() <= LARGEST_DRIFT_MPS && angular.length() <= DRIFT_RANGE {
+            NetMotion::Drift(NetDrift {
+                linear: rounded(linear, DRIFT_RANGE),
+                angular: rounded(angular, DRIFT_RANGE),
+            })
+        } else {
+            // Put elsewhere, or struck: past belief on the other side too.
+            NetMotion::Drift(NetDrift {
+                linear: [top(DRIFT_BITS) as i16; 3],
+                angular: [0; 3],
+            })
+        };
 
         let (loads, bend_bits) = out.bend_scale();
         let mut first = 0;
@@ -360,6 +392,7 @@ impl VehicleNetState {
                 ..Drivetrain::default()
             },
             step_s: dt,
+            fallen: self.fallen,
             ..Wheels::default()
         };
         if let Some(shift) = &self.shift {
@@ -397,17 +430,24 @@ impl VehicleNetState {
 
     /// Where the chassis stood a tick before.
     fn last_pose(&self, com: Vec3, chassis: &ChassisKinematics, dt: f32) -> WorldTransform {
-        let Some(drift) = &self.drift else {
-            return WorldTransform {
-                position: chassis.position,
-                rotation: chassis.rotation,
-            };
+        let real = |v: [i16; 3], most| vec3(v.map(|v| value(v, most, DRIFT_BITS)));
+        let (went, turned) = match self.motion {
+            NetMotion::Still => {
+                return WorldTransform {
+                    position: chassis.position,
+                    rotation: chassis.rotation,
+                }
+            }
+            NetMotion::Crawl(went) => (real(went, CRAWL), Vec3::ZERO),
+            NetMotion::Drift(drift) => (
+                chassis.linear + real(drift.linear, DRIFT_RANGE),
+                real(drift.angular, DRIFT_RANGE),
+            ),
         };
-        let real = |v: [i16; 3]| vec3(v.map(|v| value(v, DRIFT_RANGE, DRIFT_BITS)));
-        let turn = turned_by((chassis.angular + real(drift.angular)) * dt);
+        let turn = turned_by((chassis.angular + turned) * dt);
         let rotation = (turn.inverse() * chassis.rotation).normalize_or_identity();
         let now = chassis.position.offset(chassis.rotation.rotate(com));
-        let then = now.offset((chassis.linear + real(drift.linear)) * -dt);
+        let then = now.offset(went * -dt);
         WorldTransform {
             position: then.offset(-rotation.rotate(com)),
             rotation,
@@ -416,9 +456,9 @@ impl VehicleNetState {
 
     /// The loads that set the bends' range, and their width.
     fn bend_scale(&self) -> (f32, u32) {
-        match self.drift {
-            Some(_) => (LANDING_LOADS, BEND_BITS),
-            None => (STANDING_LOADS, STILL_BEND_BITS),
+        match self.motion {
+            NetMotion::Drift(_) => (LANDING_LOADS, BEND_BITS),
+            _ => (STANDING_LOADS, STILL_BEND_BITS),
         }
     }
 
@@ -451,6 +491,9 @@ impl VehicleNetState {
             return Ok(());
         }
         w.write_bits(u64::from(self.count), COUNT_BITS)?;
+        if self.count == TWO_WHEELS {
+            w.write_bool(self.fallen)?;
+        }
         signed(w, self.engine, ENGINE_BITS)?;
         w.write_bits((i64::from(self.gear) + 1) as u64, GEAR_BITS)?;
         w.write_bool(self.shift.is_some())?;
@@ -463,10 +506,19 @@ impl VehicleNetState {
             None => signed(w, self.clutch, TORQUE_BITS)?,
         }
         signed(w, self.expected_yaw, YAW_BITS)?;
-        w.write_bool(self.drift.is_some())?;
-        if let Some(drift) = &self.drift {
-            for part in drift.linear.iter().chain(&drift.angular) {
-                signed(w, *part, DRIFT_BITS)?;
+        w.write_bool(self.motion != NetMotion::Still)?;
+        match &self.motion {
+            NetMotion::Still => {}
+            NetMotion::Crawl(went) => {
+                w.write_bits(CRAWLS, DRIFT_BITS)?;
+                for part in went {
+                    signed(w, *part, DRIFT_BITS)?;
+                }
+            }
+            NetMotion::Drift(drift) => {
+                for part in drift.linear.iter().chain(&drift.angular) {
+                    signed(w, *part, DRIFT_BITS)?;
+                }
             }
         }
         let same = self.same_ground();
@@ -518,6 +570,9 @@ impl VehicleNetState {
         if usize::from(out.count) > MAX_WHEELS {
             return Err(BitError::OutOfRange);
         }
+        if out.count == TWO_WHEELS {
+            out.fallen = r.read_bool()?;
+        }
         out.engine = read_signed(r, ENGINE_BITS)?;
         out.gear = r.read_bits(GEAR_BITS)? as i8 - 1;
         if r.read_bool()? {
@@ -534,10 +589,16 @@ impl VehicleNetState {
         }
         out.expected_yaw = read_signed(r, YAW_BITS)?;
         if r.read_bool()? {
-            let drift = out.drift.insert(NetDrift::default());
-            for part in drift.linear.iter_mut().chain(&mut drift.angular) {
-                *part = read_signed(r, DRIFT_BITS)?;
-            }
+            let first = r.read_bits(DRIFT_BITS)?;
+            out.motion = if first == CRAWLS && out.count == TWO_WHEELS {
+                NetMotion::Crawl(read_three(r)?)
+            } else {
+                let [y, z] = [read_signed(r, DRIFT_BITS)?, read_signed(r, DRIFT_BITS)?];
+                NetMotion::Drift(NetDrift {
+                    linear: [from_least(first, DRIFT_BITS)?, y, z],
+                    angular: read_three(r)?,
+                })
+            };
         }
         let same = if r.read_bool()? {
             Some(0)
@@ -570,7 +631,20 @@ fn signed(w: &mut BitWriter<'_>, value: i16, bits: u32) -> Result<(), BitError> 
 }
 
 fn read_signed(r: &mut BitReader<'_>, bits: u32) -> Result<i16, BitError> {
-    let value = r.read_bits(bits)? as i32 - top(bits);
+    let value = r.read_bits(bits)?;
+    from_least(value, bits)
+}
+
+fn read_three(r: &mut BitReader<'_>) -> Result<[i16; 3], BitError> {
+    let mut out = [0; 3];
+    for part in &mut out {
+        *part = read_signed(r, DRIFT_BITS)?;
+    }
+    Ok(out)
+}
+
+fn from_least(above: u64, bits: u32) -> Result<i16, BitError> {
+    let value = above as i32 - top(bits);
     // The width holds one number more than the range has.
     if value > top(bits) {
         return Err(BitError::OutOfRange);
@@ -599,16 +673,26 @@ mod tests {
             expected_yaw: ends(YAW_BITS)[1],
             ..VehicleNetState::default()
         };
-        for drift in [
-            None,
-            Some(NetDrift {
-                linear: [ends(DRIFT_BITS)[0]; 3],
-                angular: [ends(DRIFT_BITS)[1]; 3],
-            }),
+        for (count, motion) in [
+            (MAX_WHEELS as u8, NetMotion::Still),
+            (
+                TWO_WHEELS,
+                NetMotion::Crawl([ends(DRIFT_BITS)[0], ends(DRIFT_BITS)[1], 0]),
+            ),
+            (
+                MAX_WHEELS as u8,
+                NetMotion::Drift(NetDrift {
+                    linear: [ends(DRIFT_BITS)[0]; 3],
+                    angular: [ends(DRIFT_BITS)[1]; 3],
+                }),
+            ),
         ] {
-            state.drift = drift;
+            state.count = count;
+            state.motion = motion;
             let bend = ends(state.bend_scale().1);
-            for (index, wheel) in state.wheels.iter_mut().enumerate() {
+            state.wheels = Default::default();
+            let used = usize::from(count);
+            for (index, wheel) in state.wheels[..used].iter_mut().enumerate() {
                 *wheel = NetWheel {
                     rim: ends(RIM_BITS)[index % 2],
                     ground: Some(u16::MAX - index as u16),
@@ -620,6 +704,24 @@ mod tests {
             assert!(!bytes.is_empty() && bytes.len() <= VehicleNetState::MAX_BYTES);
             assert_eq!(VehicleNetState::from_bytes(&bytes), Ok(state));
         }
+    }
+
+    /// Only a two-wheeler crawls: for a car the same bits are no number.
+    #[test]
+    fn a_crawl_of_a_car_is_refused() {
+        let read = |count| {
+            let state = VehicleNetState {
+                count,
+                started: true,
+                motion: NetMotion::Crawl([1, 2, 3]),
+                ..VehicleNetState::default()
+            };
+            let mut bytes = Vec::new();
+            state.to_bytes(&mut bytes);
+            VehicleNetState::from_bytes(&bytes).map(|read| assert_eq!(read, state))
+        };
+        assert!(read(2).is_ok());
+        assert!(read(1).is_err() && read(4).is_err());
     }
 
     #[test]

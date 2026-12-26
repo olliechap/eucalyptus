@@ -287,6 +287,10 @@ pub struct WheelDesc {
     pub rim_radius_m: Option<f32>,
     /// The rolling resistance of the bare rim, in place of the tyre's.
     pub rim_rolling_resistance: f32,
+    /// How fast it slows by its bearings while it hangs in the air, in rad/s². On the ground that is
+    /// part of the rolling resistance.
+    #[reflect(hint(unit = "rad/s²"))]
+    pub runs_down_rad_s2: f32,
 }
 
 impl WheelDesc {
@@ -307,6 +311,7 @@ impl Default for WheelDesc {
             tyre: TyreParams::default(),
             rim_radius_m: None,
             rim_rolling_resistance: 0.1,
+            runs_down_rad_s2: 4.0,
         }
     }
 }
@@ -724,6 +729,171 @@ impl Default for AssistDesc {
     }
 }
 
+/// Two-wheelers: how the rider leans, balances and holds the vehicle, and when they let go of it.
+/// [`AssistDesc::balance`] says whether anybody does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::LeanDesc")]
+#[serde(default)]
+pub struct LeanDesc {
+    /// The deepest the rider leans it. A vehicle whose collider touches the ground before that
+    /// scrapes, and is thrown up by it; nothing checks the shape for it.
+    #[reflect(hint(unit = "rad"))]
+    pub most_rad: f32,
+    /// How fast what is missing of a lean is made up: about 4 over this is how long it takes.
+    #[reflect(hint(unit = "rad/s"))]
+    pub pace_rad_s: f32,
+    /// The fastest it leans over. Thrown from side to side faster than about 3.5 rad/s, a vehicle
+    /// leaves the ground.
+    #[reflect(hint(unit = "rad/s"))]
+    pub rate_rad_s: f32,
+    /// How much harder, or softer, than the lean needs the tyres push across to change it. This is
+    /// what countersteering is worth.
+    #[reflect(hint(unit = "m/s²"))]
+    pub counter_mps2: f32,
+    /// How the handlebars go along with a front wheel that is pushed off its way: 0 holds them, 1
+    /// lets them follow it.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub follow: f32,
+    /// How far they are turned for each radian per second that the vehicle turns too slowly.
+    #[reflect(hint(unit = "s"))]
+    pub steady_s: f32,
+    /// The most the rider's own weight does, as a share of the vehicle's weight times the height
+    /// of its centre of mass, and the same in the air. 1 would lift a vehicle that lies flat.
+    pub couple_share: f32,
+    pub air_share: f32,
+    /// Slower than this `steer` is a share of the lock, and from twice this it is a share of the
+    /// deepest turn.
+    #[reflect(hint(unit = "m/s"))]
+    pub slow_mps: f32,
+    /// How much of the lock a turn leaves, at twice that speed and above, to balance with.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub spare_lock: f32,
+    /// How much of what the ground holds the rider uses, and how much of that a turn takes at most:
+    /// the rest keeps up its speed.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub grip_share: f32,
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub turn_share: f32,
+    /// How much of the most that would lift the wheel the rider leaves out: of the pull, for the
+    /// front, and of the brakes, for the rear.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub keep_front: f32,
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub keep_rear: f32,
+    /// How much of the brakes a turn that uses all of the ground takes away beside that.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub ease_rear: f32,
+    /// How much of a tyre's grip the rider steers by at most: near all of it the slip grows without
+    /// giving more, and is not chased. Below 1.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub slip_share: f32,
+    /// How much of what the ground has left for the rear wheel the engine may hold it back with,
+    /// off the throttle: a touch of throttle takes off the rest.
+    #[reflect(hint(range(min = 0, max = 1)))]
+    pub coast_share: f32,
+    /// How far the nose may rise, over a bump or under full throttle, before the throttle is
+    /// closed, and how far ahead the rider sees it coming.
+    #[reflect(hint(unit = "rad"))]
+    pub lift_rad: f32,
+    #[reflect(hint(unit = "s"))]
+    pub look_s: f32,
+    /// The rider lets go of a vehicle that leans further than this, and, above `slow_mps`, of one
+    /// whose rear slides further to the side.
+    #[reflect(hint(unit = "rad"))]
+    pub fallen_rad: f32,
+    #[reflect(hint(unit = "rad"))]
+    pub slide_rad: f32,
+    /// A hit that changes the vehicle's speed by this throws the rider off.
+    #[reflect(hint(unit = "m/s"))]
+    pub thrown_mps: f32,
+}
+
+impl Default for LeanDesc {
+    fn default() -> Self {
+        Self {
+            most_rad: 0.85,
+            pace_rad_s: 6.0,
+            rate_rad_s: 2.0,
+            counter_mps2: 5.0,
+            follow: 0.3,
+            steady_s: 0.22,
+            couple_share: 0.8,
+            air_share: 0.1,
+            slow_mps: 3.0,
+            spare_lock: 0.4,
+            grip_share: 0.92,
+            turn_share: 0.95,
+            keep_front: 0.1,
+            keep_rear: 0.25,
+            ease_rear: 0.75,
+            slip_share: 0.8,
+            coast_share: 0.5,
+            lift_rad: 0.3,
+            look_s: 0.4,
+            fallen_rad: 1.2,
+            slide_rad: 0.6,
+            thrown_mps: 4.0,
+        }
+    }
+}
+
+/// The deepest lean and slide a rider can be asked to hold: a quarter turn has no tangent.
+const DEEPEST_LEAN_RAD: f32 = 1.4;
+
+impl LeanDesc {
+    fn validate(&self) -> Result<(), VehicleError> {
+        for (name, value) in [
+            ("most_rad", self.most_rad),
+            ("pace_rad_s", self.pace_rad_s),
+            ("rate_rad_s", self.rate_rad_s),
+            ("slow_mps", self.slow_mps),
+            ("grip_share", self.grip_share),
+            ("slip_share", self.slip_share),
+            ("lift_rad", self.lift_rad),
+            ("slide_rad", self.slide_rad),
+            ("thrown_mps", self.thrown_mps),
+        ] {
+            positive(&format!("lean.{name}"), value)?;
+        }
+        for (name, value) in [
+            ("counter_mps2", self.counter_mps2),
+            ("steady_s", self.steady_s),
+            ("look_s", self.look_s),
+        ] {
+            not_negative(&format!("lean.{name}"), value)?;
+        }
+        for (name, value) in [
+            ("follow", self.follow),
+            ("couple_share", self.couple_share),
+            ("air_share", self.air_share),
+            ("spare_lock", self.spare_lock),
+            ("grip_share", self.grip_share),
+            ("turn_share", self.turn_share),
+            ("keep_front", self.keep_front),
+            ("keep_rear", self.keep_rear),
+            ("ease_rear", self.ease_rear),
+            ("slip_share", self.slip_share),
+            ("coast_share", self.coast_share),
+        ] {
+            unit(&format!("lean.{name}"), value)?;
+        }
+        if self.slip_share >= 1.0 {
+            return invalid(format!(
+                "lean.slip_share is {}; it must be below 1",
+                self.slip_share
+            ));
+        }
+        if self.fallen_rad <= self.most_rad || self.fallen_rad > DEEPEST_LEAN_RAD {
+            return invalid(format!(
+                "lean.fallen_rad is {}; it must be above lean.most_rad ({}) and at most \
+                 {DEEPEST_LEAN_RAD}",
+                self.fallen_rad, self.most_rad
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The part of a vehicle a damage component stands for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::DamagePart")]
@@ -764,6 +934,40 @@ pub struct DamageComponentDesc {
     /// no grip at all.
     #[reflect(hint(range(min = 0, max = 1)))]
     pub function_at_zero: f32,
+    /// What a kerb or a hard landing does to a wheel or a tyre, where its suspension runs into the
+    /// bump stop. Without it, neither does anything.
+    pub bump_stop: Option<BumpStopDamageDesc>,
+}
+
+/// What a suspension that runs into its bump stop does to its wheel or tyre: a share of
+/// `max_health` that rises evenly between two speeds. A landing on level ground closes the
+/// suspension as fast as the vehicle falls, 4.4 m/s from 1 m up.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[reflect(path = "euc_vehicles::BumpStopDamageDesc")]
+#[serde(default)]
+pub struct BumpStopDamageDesc {
+    /// The most that does nothing.
+    #[reflect(hint(unit = "m/s"))]
+    pub harmless_mps: f32,
+    /// The least that takes all of its health.
+    #[reflect(hint(unit = "m/s"))]
+    pub ruinous_mps: f32,
+}
+
+impl Default for BumpStopDamageDesc {
+    fn default() -> Self {
+        Self {
+            harmless_mps: 5.5,
+            ruinous_mps: 6.2,
+        }
+    }
+}
+
+impl BumpStopDamageDesc {
+    /// The share of its health that a wheel loses.
+    pub(crate) fn lost(&self, mps: f32) -> f32 {
+        ((mps - self.harmless_mps) / (self.ruinous_mps - self.harmless_mps)).max(0.0)
+    }
 }
 
 impl Default for DamageComponentDesc {
@@ -777,6 +981,7 @@ impl Default for DamageComponentDesc {
             position: None,
             reach_m: 0.0,
             function_at_zero: 0.0,
+            bump_stop: None,
         }
     }
 }
@@ -880,6 +1085,7 @@ pub struct VehicleDesc {
     pub rotor: Option<RotorDesc>,
     pub wings: Vec<WingSurfaceDesc>,
     pub assists: AssistDesc,
+    pub lean: LeanDesc,
     pub damage: DamageDesc,
     pub seats: Vec<SeatDesc>,
     pub lod: LodDesc,
@@ -1069,6 +1275,14 @@ impl VehicleDesc {
                     self.axles[index].half_track_m, self.class
                 ));
             }
+            let [front, rear] = [0, 1].map(|k| self.axles[k].position[2]);
+            if front >= rear {
+                return invalid(format!(
+                    "axles[0].position[2] is {front}; class {:?} has its front wheel first, ahead of \
+                     (below) axles[1].position[2] ({rear})",
+                    self.class
+                ));
+            }
         }
         let mut drive_total = 0.0f32;
         for (index, axle) in self.axles.iter().enumerate() {
@@ -1100,6 +1314,10 @@ impl VehicleDesc {
             not_negative(
                 &format!("{at}.wheel.rim_rolling_resistance"),
                 wheel.rim_rolling_resistance,
+            )?;
+            not_negative(
+                &format!("{at}.wheel.runs_down_rad_s2"),
+                wheel.runs_down_rad_s2,
             )?;
 
             let suspension = &wheel.suspension;
@@ -1342,7 +1560,8 @@ impl VehicleDesc {
             "assists.stability_yaw_gain",
             self.assists.stability_yaw_gain,
         )?;
-        unit("assists.balance", self.assists.balance)
+        unit("assists.balance", self.assists.balance)?;
+        self.lean.validate()
     }
 
     fn validate_damage_and_seats(&self) -> Result<(), VehicleError> {
@@ -1401,6 +1620,18 @@ impl VehicleDesc {
                 &format!("{at}.function_at_zero"),
                 component.function_at_zero,
             )?;
+            if let Some(stop) = &component.bump_stop {
+                if !placed {
+                    return invalid(format!("{at}.bump_stop is for a wheel or a tyre"));
+                }
+                not_negative(&format!("{at}.bump_stop.harmless_mps"), stop.harmless_mps)?;
+                positive(&format!("{at}.bump_stop.ruinous_mps"), stop.ruinous_mps)?;
+                if stop.ruinous_mps <= stop.harmless_mps {
+                    return invalid(format!(
+                        "{at}.bump_stop.ruinous_mps must be more than harmless_mps"
+                    ));
+                }
+            }
         }
         not_negative("damage.explode_after_s", self.damage.explode_after_s)?;
         not_negative("damage.misalign_rad", self.damage.misalign_rad)?;

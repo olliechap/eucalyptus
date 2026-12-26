@@ -283,11 +283,22 @@ fn vector(len: usize) -> Value {
 pub struct TickRate(pub u32);
 impl Resource for TickRate {}
 
+/// What `session_restore` puts back.
+#[derive(Clone)]
+struct Snapshot {
+    name: String,
+    tick: u64,
+    /// The world's entities and components.
+    text: String,
+    /// The physics world, if there was one: bodies' speeds and contacts are in no component.
+    physics: Option<euc_physics::PhysicsSnapshot>,
+}
+
 pub(crate) struct Session {
     id: String,
     pub(crate) world: World,
     pub(crate) tick: u64,
-    snapshots: Vec<(String, u64, String)>,
+    snapshots: Vec<Snapshot>,
     next_snapshot: u32,
     pub(crate) kernel: SessionKernel,
     /// The session's `Session` settings (MCP-22): checked against the catalogue when the session
@@ -834,7 +845,7 @@ impl AgentSurface for SessionSurface {
             ToolDesc::new(
                 "session_snapshot",
                 "Snapshot a session",
-                "Saves the session's state in memory and returns a snapshot id for session_restore.",
+                "Saves the session's state in memory, its physics included, and returns a snapshot id for session_restore.",
                 Permission::SessionManage,
             )
             .output(serde_json::json!({"type": "object", "properties": {"bytes": {"type": "integer"}, "session": {"type": "string"}, "snapshot": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["bytes", "session", "snapshot", "tick"]}))
@@ -843,7 +854,7 @@ impl AgentSurface for SessionSurface {
             ToolDesc::new(
                 "session_restore",
                 "Restore a snapshot",
-                "Puts the session back to a snapshot: entities, components and tick.",
+                "Puts the session back to a snapshot: entities, components, physics and tick.",
                 Permission::SessionManage,
             )
             .example("Go back to a snapshot", serde_json::json!({"session": "s1", "snapshot": "snap1"}))
@@ -1084,25 +1095,34 @@ impl AgentSurface for SessionSurface {
                     session.snapshots.remove(0);
                 }
                 let bytes = text.len();
-                session
-                    .snapshots
-                    .push((snapshot.clone(), session.tick, text));
+                let physics = session.world.resource::<euc_physics::PhysicsWorld>();
+                session.snapshots.push(Snapshot {
+                    name: snapshot.clone(),
+                    tick: session.tick,
+                    text,
+                    physics: physics.map(euc_physics::PhysicsWorld::snapshot),
+                });
                 json!({ "session": id, "snapshot": snapshot, "tick": session.tick, "bytes": bytes })
             }
             "session_restore" => {
                 let id = args.required_str("session")?;
                 let wanted = args.required_str("snapshot")?;
                 let session = sessions.session(id)?;
-                let Some((_, tick, text)) = session
+                let Some(Snapshot {
+                    tick,
+                    text,
+                    physics,
+                    ..
+                }) = session
                     .snapshots
                     .iter()
-                    .find(|(name, ..)| name == wanted)
+                    .find(|snapshot| snapshot.name == wanted)
                     .cloned()
                 else {
                     let kept: Vec<&str> = session
                         .snapshots
                         .iter()
-                        .map(|(name, ..)| name.as_str())
+                        .map(|snapshot| snapshot.name.as_str())
                         .collect();
                     return Err(ToolError::not_found(
                         format!("snapshot `{wanted}`"),
@@ -1112,6 +1132,26 @@ impl AgentSurface for SessionSurface {
                         ),
                     ));
                 };
+                // First, for it may be refused, as after a change of tick rate, and then changes
+                // nothing. A snapshot from before the session had physics empties it: a body that
+                // stayed would be the next one's that has its entity.
+                if let Some(now) = session.world.resource_mut::<euc_physics::PhysicsWorld>() {
+                    let refused =
+                        |err: euc_physics::PhysicsError| ToolError::failed(err.to_string());
+                    if let Some(snapshot) = &physics {
+                        now.restore(snapshot).map_err(refused)?;
+                    } else {
+                        // The tools make no other kind; a netcode client's would not step alone.
+                        if now.step_mode() != euc_physics::StepMode::Full {
+                            return Err(ToolError::failed(
+                                "the snapshot is from before the session's physics, which \
+                                 something else steps",
+                            ));
+                        }
+                        *now =
+                            euc_physics::PhysicsWorld::new(now.desc().clone()).map_err(refused)?;
+                    }
+                }
                 session
                     .world
                     .restore_ron(&text)
