@@ -282,12 +282,12 @@ fn a_sleeping_pile_in_reach_raises_only_its_wakes() {
 #[test]
 fn a_restore_then_subset_uses_current_poses() {
     // The NETC-03 flow: restore the predicted body, then re-simulate. The ball's restored state
-    // is just above the sleeping pile, rising; its collider's cached pose is still far away.
+    // is 3 cm above the sleeping pile, rising; its collider's cached pose is still far away.
     let jobs = JobSystem::new(0);
     let mut s = settled(true);
     let far = s.world.body_pose(s.ball).unwrap();
     s.world
-        .teleport_body(s.ball, wp(0.0, 3.302, 0.0), Quat::IDENTITY)
+        .teleport_body(s.ball, wp(0.0, 3.33, 0.0), Quat::IDENTITY)
         .unwrap();
     s.world
         .set_velocity(s.ball, Vec3::new(0.0, 0.5, 0.0), Vec3::ZERO)
@@ -417,6 +417,107 @@ fn a_kinematic_body_reaching_a_sleeper_holds_it() {
             .unwrap();
         world.step_subset(&jobs, DT, &[]).unwrap();
         assert_eq!(states(&world, &boxes), before, "call {i}");
+    }
+}
+
+/// The world of the test with the in-house step on or off.
+fn world_on(in_house: bool) -> PhysicsWorld {
+    world_in(in_house, None)
+}
+
+/// The same, on a grid of 64 m regions with a corner here, or on none.
+fn world_in(in_house: bool, corner: Option<WorldPos>) -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+        deterministic: true,
+        in_house_detection: in_house,
+        in_house_step: in_house,
+        regions: corner.map(|at| RegionGrid::new(at, 64.0).unwrap()),
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    add(
+        &mut world,
+        BodyDesc::fixed(wp(0.0, -0.5, 0.0)),
+        ColliderDesc::new(ShapeRef::cuboid(Vec3::new(50.0, 0.5, 50.0))),
+    );
+    world
+}
+
+/// What wakes a body that a subset step holds wakes it in the next step, though many hold it in between: the box under it is
+/// gone, put elsewhere or pushed, or a joint of its is made or gone. In-house only: the backend moves one whose support is gone
+/// though it is not listed.
+#[test]
+fn what_is_held_wakes_in_the_next_step() {
+    let jobs = JobSystem::new(0);
+    let corners = [None, Some(wp(-30.0, 0.0, -30.0)), Some(wp(0.0, 0.0, 0.0))];
+    for (what, corner) in (0..5).flat_map(|i| corners.map(|c| (i, c))) {
+        let mut w = world_in(true, corner);
+        let low = add(&mut w, BodyDesc::dynamic(wp(0.0, 0.5, 0.0)), cube(0.5));
+        let high = add(&mut w, BodyDesc::dynamic(wp(0.0, 1.5, 0.0)), cube(0.5));
+        let far = add(&mut w, BodyDesc::dynamic(wp(20.0, 0.5, 0.0)), cube(0.5));
+        let post = add(&mut w, BodyDesc::fixed(wp(0.0, 8.0, 0.0)), cube(0.1));
+        let rope = JointDesc::new(post, Some(high), JointKind::Distance { max: 6.6 });
+        let old = w.create_joint(&rope).unwrap();
+        for _ in 0..300 {
+            w.step(&jobs, DT);
+        }
+        assert_eq!(w.is_sleeping(high), Some(true));
+        match what {
+            0 => w.destroy_body(low).unwrap(),
+            1 => w
+                .teleport_body(low, wp(10.0, 0.5, 0.0), Quat::IDENTITY)
+                .unwrap(),
+            2 => w.set_velocity(low, Vec3::X * 20.0, Vec3::ZERO).unwrap(),
+            3 => w.destroy_joint(old).unwrap(),
+            _ => {
+                let short = JointKind::Distance { max: 5.0 };
+                w.create_joint(&JointDesc::new(post, Some(high), short))
+                    .unwrap();
+            }
+        }
+        let before = states(&w, &[high])[0];
+        for _ in 0..5 {
+            w.step_subset(&jobs, DT, &[far]).unwrap();
+            let now = states(&w, &[high])[0];
+            assert_eq!(
+                (now.translation, now.rotation),
+                (before.translation, before.rotation)
+            );
+        }
+        w.step(&jobs, DT);
+        assert_eq!(w.is_sleeping(high), Some(false), "{what} {corner:?}");
+        for _ in 0..60 {
+            w.step(&jobs, DT);
+        }
+        let y = f64::from(states(&w, &[high])[0].translation.y);
+        let ends = [1.39..1.41, 1.39..1.41, 1.39..1.41, 1.49..1.51, 2.9..8.0][what].clone();
+        assert!(ends.contains(&y), "{what} {corner:?}: {y}");
+    }
+}
+
+/// A body that flies meets one that a subset step holds as a wall that stands still, whatever its velocity is.
+#[test]
+fn what_is_held_stands_still() {
+    let jobs = JobSystem::new(0);
+    for in_house in [false, true] {
+        for speed in [Vec3::ZERO, Vec3::X * 30.0, Vec3::X * -30.0] {
+            let mut w = world_on(in_house);
+            let of = |x: f64, v: Vec3| BodyDesc {
+                linear_velocity: v,
+                gravity_scale: 0.0,
+                ..BodyDesc::dynamic(wp(x, 5.0, 0.0))
+            };
+            let wall = add(&mut w, of(2.0, speed), cube(0.5));
+            let ball = ColliderDesc::new(ShapeRef::sphere(0.3));
+            let ball = add(&mut w, of(0.0, Vec3::X * 5.0), ball);
+            for _ in 0..40 {
+                w.step_subset(&jobs, DT, &[ball]).unwrap();
+            }
+            let at = states(&w, &[wall, ball]);
+            assert_eq!((at[0].translation.x, at[0].linvel), (2.0, speed));
+            let x = at[1].translation.x;
+            assert!((x - 1.2).abs() < 0.03, "{in_house} {speed:?}: {x}");
+        }
     }
 }
 

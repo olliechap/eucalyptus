@@ -22,10 +22,10 @@
 
 mod beside;
 
-pub(crate) use beside::{is_sent, note_unsent};
+pub(crate) use beside::{is_sent, note_unsent, Around};
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use euc_math::{Quat, Vec3};
 use rapier3d::math::{Pose, Vector};
@@ -46,6 +46,7 @@ use crate::cooked::CookedShapeRef;
 use crate::narrow::{
     contacts, Compound, FeatureId, Field, Hull, Mesh, Patch, Piece, Placement, Scratch, Shape,
 };
+use crate::pool::{Lent, Pool};
 use crate::solve::Round;
 use crate::types::PhysicsError;
 
@@ -499,7 +500,8 @@ struct Old {
     taken: bool,
 }
 
-struct Work {
+/// What one job needs to find contacts.
+pub(crate) struct Work {
     scratch: Scratch,
     old: Vec<Old>,
     /// The points that no point of last tick has the name of, by manifold and place in it.
@@ -507,11 +509,22 @@ struct Work {
     beside: beside::Beside,
 }
 
+impl Work {
+    fn new() -> Work {
+        Work {
+            scratch: Scratch::new(),
+            old: Vec::new(),
+            unnamed: Vec::new(),
+            beside: beside::Beside::default(),
+        }
+    }
+}
+
 /// The backend's query dispatcher for a world on in-house detection.
 pub(crate) struct Detector {
     shapes: Arc<Shapes>,
-    /// One thread steps a world.
-    work: Mutex<Work>,
+    around: RwLock<beside::Around>,
+    works: Pool<Work>,
 }
 
 pub(crate) type Manifold = ContactManifold<ContactManifoldData, ContactData>;
@@ -520,12 +533,8 @@ impl Detector {
     pub fn new(shapes: Arc<Shapes>) -> Detector {
         Detector {
             shapes,
-            work: Mutex::new(Work {
-                scratch: Scratch::new(),
-                old: Vec::new(),
-                unnamed: Vec::new(),
-                beside: beside::Beside::default(),
-            }),
+            around: RwLock::default(),
+            works: Pool::default(),
         }
     }
 
@@ -537,10 +546,19 @@ impl Detector {
         self.shapes.form(shape)
     }
 
+    pub fn work(&self) -> Lent<'_, Work> {
+        self.works.lend(Work::new)
+    }
+
     /// Where two shapes touch, the second at `pos12` from the first and all in the first's frame. `patches` are
     /// last tick's in and this one's out.
-    pub fn find(&self, forms: &[Form; 2], pos12: &Pose, prediction: f32, patches: &mut Vec<Patch>) {
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn find(
+        work: &mut Work,
+        forms: &[Form; 2],
+        pos12: &Pose,
+        prediction: f32,
+        patches: &mut Vec<Patch>,
+    ) {
         let [a, b] = [0, 1].map(|s| forms[s].shape());
         let there = placed(pos12);
         let found = contacts(
@@ -558,8 +576,9 @@ impl Detector {
 
     /// The overlaps parted since the world was made whose push may not have been the least there was.
     pub fn unproven(&self) -> u64 {
-        let work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        work.scratch.unproven().count
+        let mut count = 0;
+        self.works.each(|w| count += w.scratch.unproven().count);
+        count
     }
 }
 
@@ -694,7 +713,7 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for Dispatcher 
             }));
         }
         if let Some(pair) = workspace.as_mut().and_then(|w| w.0.downcast_mut::<Pair>()) {
-            let mut work = self.0.work.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut work = self.0.work();
             pair.update(pos12, prediction, manifolds, &mut work);
         }
         Ok(())

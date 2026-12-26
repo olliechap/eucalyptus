@@ -30,10 +30,15 @@ struct Ground {
 
 /// The ground near each awake body that has more than one piece of it near.
 #[derive(Default)]
-pub(super) struct Beside {
+pub(crate) struct Around {
     /// By body's collider: where its ground is in `ground`.
     bodies: Vec<(rp::ColliderHandle, [u32; 2])>,
     ground: Vec<Ground>,
+}
+
+/// What one job knows of that ground.
+#[derive(Default)]
+pub(super) struct Beside {
     /// What `memory` knows of each of `ground`.
     seen: Vec<Seen>,
     points: Vec<Vec3>,
@@ -93,28 +98,28 @@ fn is_elsewhere(c: &rp::Collider, bodies: &rp::RigidBodySet) -> bool {
 }
 
 impl Detector {
-    /// Lists the ground near each awake dynamic body, for the step about to be taken.
+    /// Lists the ground near each awake dynamic body, for the step about to be taken. `may_have` is whether a collider can have more
+    /// than one piece of it near.
     pub fn look_around(
         &self,
         params: &rp::IntegrationParameters,
         broad_phase: &rp::BroadPhaseBvh,
-        bodies: &rp::RigidBodySet,
-        colliders: &rp::ColliderSet,
+        (bodies, colliders): (&rp::RigidBodySet, &rp::ColliderSet),
         joints: &rp::ImpulseJointSet,
+        may_have: impl Fn(rp::ColliderHandle) -> bool,
         meets: impl Fn(&rp::Collider, &rp::Collider) -> bool,
     ) {
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        let Beside {
+        let mut around = self.around.write().unwrap_or_else(PoisonError::into_inner);
+        let Around {
             bodies: list,
             ground,
-            seen,
-            memory,
-            ..
-        } = &mut work.beside;
+        } = &mut *around;
         list.clear();
         ground.clear();
-        seen.clear();
-        memory.start();
+        self.works.each(|work| {
+            work.beside.seen.clear();
+            work.beside.memory.start();
+        });
         #[cfg(feature = "test-faults")]
         if crate::faults::seams_kept() {
             return;
@@ -129,7 +134,7 @@ impl Detector {
             if !body.is_dynamic() || body.is_sleeping() || !body.is_enabled() {
                 continue;
             }
-            for handle in body.colliders() {
+            for handle in body.colliders().iter().filter(|c| may_have(**c)) {
                 let Some(collider) = colliders.get(*handle).filter(|c| !c.is_sensor()) else {
                     continue;
                 };
@@ -171,7 +176,11 @@ impl Detector {
             }
         }
         list.sort_unstable_by_key(|(c, _)| key(*c));
-        seen.resize(ground.len(), Seen::default());
+    }
+
+    /// The ground that [`Detector::look_around`] listed.
+    pub fn around(&self) -> std::sync::RwLockReadGuard<'_, Around> {
+        self.around.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Drops the contacts of a manifold, before the solver has them, if other ground near the body makes
@@ -185,8 +194,10 @@ impl Detector {
         let ends = contacts
             .iter()
             .map(|c| ([m3(c.anchor1), m3(c.anchor2)], c.dist));
-        let Some((weighed, is_first)) = self.judge(pair, colliders, m3(*manifold.normal), ends)
-        else {
+        let (around, mut work) = (self.around(), self.work());
+        let normal = m3(*manifold.normal);
+        let judged = self.judge(&around, &mut work, pair, colliders, normal, ends);
+        let Some((weighed, is_first)) = judged else {
             return;
         };
         let toward = if is_first { 1.0 } else { -1.0 };
@@ -218,18 +229,21 @@ impl Detector {
     /// far those are apart. The answer's normal is from the ground to the body. `None` when nothing else is near.
     pub fn judge(
         &self,
+        around: &Around,
+        work: &mut Work,
         [first, second]: [rp::ColliderHandle; 2],
         colliders: &rp::ColliderSet,
         normal: Vec3,
         ends: impl Iterator<Item = ([Vec3; 2], f32)> + Clone,
     ) -> Option<(Weighed, bool)> {
-        let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let Work {
             scratch, beside, ..
-        } = &mut *work;
-        let Beside {
+        } = work;
+        let Around {
             bodies: list,
             ground,
+        } = around;
+        let Beside {
             seen,
             points,
             placed: kept,
@@ -243,6 +257,8 @@ impl Detector {
             _ => return None,
         };
         let range = range[0] as usize..range[1] as usize;
+        // A job that is new this tick has seen none of it.
+        seen.resize(ground.len(), Seen::default());
         let (ground, seen) = (&ground[range.clone()], &mut seen[range]);
         let own = ground
             .binary_search_by_key(&key(own), |g| key(g.collider))

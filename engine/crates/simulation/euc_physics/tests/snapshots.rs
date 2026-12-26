@@ -213,9 +213,10 @@ fn filtered_restore_resimulates_the_filtered_bodies_bit_identically() {
     assert_eq!(first, third, "the same snapshot read from bytes");
 }
 
-/// The limit of a body-state restore: an awake pile in contact keeps the world's current
+/// The limit of a body-state restore on the backend's step: an awake pile in contact keeps the world's current
 /// contacts, so its resimulation is close to the first run but not bit-identical. The full
 /// snapshot is, as `rollback_resimulates_bit_identically` (tests/world.rs) shows for an awake pile.
+/// The in-house step is exact from a body-state snapshot too (tests/replay.rs).
 #[test]
 fn an_awake_pile_in_contact_resimulates_within_a_bound() {
     let jobs = JobSystem::new(0);
@@ -290,9 +291,9 @@ fn hostile_bytes_never_panic() {
         PhysicsSnapshot::from_bytes(&longer),
         Err(PhysicsError::SnapshotCorrupt(_))
     ));
-    // Version 2 (PHYS-06a) is read too; 3 is from a newer build.
+    // Versions 1 to 3 are read; 4 is from a newer build.
     let mut newer = bytes.clone();
-    newer[4] = 3;
+    newer[4] = 4;
     assert_eq!(
         PhysicsSnapshot::from_bytes(&newer).err(),
         Some(PhysicsError::SnapshotMismatch)
@@ -301,7 +302,7 @@ fn hostile_bytes_never_panic() {
     huge[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(PhysicsSnapshot::from_bytes(&huge).is_err());
     // A NaN translation is refused.
-    let translations_at = 30 + 3 * 8 + 3;
+    let translations_at = 30 + usize::from(bytes[4] == 3) + 3 * 8 + 3;
     let mut nan = bytes.clone();
     nan[translations_at..translations_at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
     assert!(matches!(

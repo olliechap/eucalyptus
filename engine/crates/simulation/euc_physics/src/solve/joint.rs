@@ -12,9 +12,10 @@
 
 use euc_math::{det, Quat, Vec3};
 
-use super::contact::Push;
-use super::motion::{Body, Motion, Speed, Sym};
+use super::motion::{Body, Motion, Sym};
+use super::push::{Push, Wrench};
 use super::ties::Grip;
+use super::wide::F;
 use super::{inverse, turned};
 
 /// The ways one body moves against another: along the first frame's axes, then about them.
@@ -116,7 +117,6 @@ pub(super) struct Row {
     /// Which it is.
     joint: usize,
     pub bodies: [usize; 2],
-    pub light: [Vec3; 2],
     /// From the first body's place to the second's, as the tick began.
     apart: Vec3,
     locks: [Lock; WAYS],
@@ -191,7 +191,6 @@ impl Row {
         let mut row = Row {
             joint: i,
             bodies: index,
-            light: index.map(|b| motions[b].inverse_mass),
             apart: (centres[1] - centres[0]) + (joint.arms[1] - joint.arms[0]),
             locks: [Lock::default(); WAYS],
             lock_count: 0,
@@ -381,16 +380,16 @@ impl Row {
         (self.drag, self.brake) = (Vec3::ZERO, Vec3::ZERO);
     }
 
-    pub fn warm_start(&self, speeds: &mut [Speed]) {
+    pub fn warm_start(&self, speeds: &mut [Wrench]) {
         let mut two = self.bodies.map(|b| speeds[b]);
         for (push, impulse) in self.pushes() {
-            push.give(&mut two, &self.light, impulse);
+            push.give(&mut two, impulse);
         }
         self.twist(&mut two, self.drag + self.brake);
         self.put(speeds, two);
     }
 
-    fn put(&self, speeds: &mut [Speed], two: [Speed; 2]) {
+    fn put(&self, speeds: &mut [Wrench], two: [Wrench; 2]) {
         for (b, speed) in self.bodies.iter().zip(two) {
             speeds[*b] = speed;
         }
@@ -401,11 +400,17 @@ impl Row {
         self.locks_mut().iter_mut().for_each(|l| l.began = l.off);
     }
 
+    /// Whether no stop pushes, or would by how the bodies go now. A substep is `h` seconds.
+    pub fn is_idle(&self, speeds: &[Wrench], h: f32) -> bool {
+        let two = self.bodies.map(|b| speeds[b]);
+        self.stops().iter().all(|stop| {
+            let ([low, high], went) = (stop.gaps, stop.push.speed(&two) * h);
+            stop.impulse == 0.0 && low > 0.0 && high > 0.0 && -went <= low && went <= high
+        })
+    }
+
     /// Pushes back what is past a stop, and stops what would be. A substep is `h` seconds.
-    pub fn stop(&mut self, speeds: &mut [Speed], grip: &Grip, h: f32) {
-        if self.stop_count == 0 {
-            return;
-        }
+    pub fn stop(&mut self, speeds: &mut [Wrench], grip: &Grip, h: f32) {
         let mut two = self.bodies.map(|b| speeds[b]);
         let soft = grip.stop;
         let stops = &mut self.stops[..self.stop_count];
@@ -445,13 +450,13 @@ impl Row {
             }
         }
         for (stop, more) in stops.iter().zip(more) {
-            stop.push.give(&mut two, &self.light, more);
+            stop.push.give(&mut two, more);
         }
         self.put(speeds, two);
     }
 
     /// Friction against turning, by what the joint carries and by how hard the turning stops are pressed as yet.
-    pub fn rub(&mut self, speeds: &mut [Speed], friction: f32) {
+    pub fn rub(&mut self, speeds: &mut [Wrench], friction: f32) {
         if self.brake_rate == 0.0 && self.drag_mass == 0.0 {
             return;
         }
@@ -460,11 +465,11 @@ impl Row {
         self.put(speeds, two);
     }
 
-    fn rub_two(&mut self, two: &mut [Speed; 2], friction: f32) {
+    fn rub_two(&mut self, two: &mut [Wrench; 2], friction: f32) {
         if self.brake_rate > 0.0 {
             let ease: f32 = self.turns.iter().map(Sym::trace).sum();
             let was = self.brake;
-            let turning = two[1].angular - two[0].angular;
+            let turning = (two[1][1] - two[0][1]).vec();
             self.brake = (was * ease - turning) * inverse(ease + inverse(self.brake_rate));
             self.twist(two, self.brake - was);
         }
@@ -475,7 +480,7 @@ impl Row {
         let pressed: f32 = turning.map(|s| s.impulse.abs()).sum();
         let most = pressed * friction;
         let was = self.drag;
-        let mut now = was - (two[1].angular - two[0].angular) * self.drag_mass;
+        let mut now = was - ((two[1][1] - two[0][1]).vec()) * self.drag_mass;
         let size = now.length();
         if size > most {
             now *= most / size;
@@ -484,14 +489,14 @@ impl Row {
         self.twist(two, now - was);
     }
 
-    fn twist(&self, [a, b]: &mut [Speed; 2], impulse: Vec3) {
-        a.angular -= self.turns[0].times(impulse);
-        b.angular += self.turns[1].times(impulse);
+    fn twist(&self, [a, b]: &mut [Wrench; 2], impulse: Vec3) {
+        a[1] -= F::xyz(self.turns[0].times(impulse));
+        b[1] += F::xyz(self.turns[1].times(impulse));
     }
 
     /// Sets `more` to how much too slow the bodies go in each way that is shut or sprung, when what is off is to be mended as
     /// `grip` has it.
-    pub fn wrong(&self, speeds: &[Speed], grip: &Grip, more: &mut [f32]) {
+    pub fn wrong(&self, speeds: &[Wrench], grip: &Grip, more: &mut [f32]) {
         let two = self.bodies.map(|b| speeds[b]);
         for (lock, more) in self.locks().iter().zip(more) {
             let off = match lock.is_spring {
@@ -506,11 +511,11 @@ impl Row {
     }
 
     /// Pushes by `more` in each of the same ways.
-    pub fn give(&mut self, speeds: &mut [Speed], more: &[f32]) {
+    pub fn give(&mut self, speeds: &mut [Wrench], more: &[f32]) {
         let mut two = self.bodies.map(|b| speeds[b]);
         for (lock, more) in self.locks[..self.lock_count].iter_mut().zip(more) {
             lock.impulse += more;
-            lock.push.give(&mut two, &self.light, *more);
+            lock.push.give(&mut two, *more);
         }
         self.put(speeds, two);
     }
@@ -519,9 +524,10 @@ impl Row {
     pub fn tally(&mut self) {
         let mut sum = self.total;
         for (push, impulse) in self.pushes() {
-            sum[0] += push.along * impulse;
-            if push.along == Vec3::ZERO {
-                sum[1] += push.levers[1] * impulse;
+            let [along, lever] = push.on[1].map(F::vec);
+            sum[0] += along * impulse;
+            if push.is_twist() {
+                sum[1] += lever * impulse;
             }
         }
         sum[1] += self.drag + self.brake;

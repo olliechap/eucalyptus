@@ -6,6 +6,7 @@
 use euc_kernel::JobSystem;
 use euc_math::{DVec3, Transform, Vec3, WorldPos};
 use euc_physics::*;
+use euc_physics_format::{PartShape, StaticBatchData, StaticBatchPart};
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 
 /// An edge between two columns of 2,048 m regions, 150 km out, halfway along a region.
@@ -259,4 +260,114 @@ fn bench_seam_line_2k() {
         },
         |_, _| {},
     );
+}
+
+/// A joined train 200 m long that goes 1.5 km at 40 m/s over city cells of 1,000 static boxes each in one batch, on regions of
+/// 256 m: what each step takes in the middle and at the worst, with no regions and with. No region's margin holds the train, so
+/// the one it is in copies the cells under it as it goes (PHYS-53).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_seam_train() {
+    let _alone = exclusive();
+    let jobs = JobSystem::new(0);
+    for grid in [false, true] {
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            origin: at(0.0, 0.0, 0.0),
+            regions: grid.then(|| RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let mut cars = Vec::new();
+        for i in 0..40 {
+            let p = at(-300.0 + 5.0 * f64::from(i), 0.5, 32.0);
+            cars.push(add(&mut w, &awake(p), ShapeRef::sphere(0.5)));
+        }
+        let frame = |x| Transform {
+            translation: Vec3::new(x, 0.0, 0.0),
+            ..Transform::IDENTITY
+        };
+        for p in cars.windows(2) {
+            w.create_joint(&JointDesc {
+                frame_a: frame(2.5),
+                frame_b: frame(-2.5),
+                ..JointDesc::new(p[0], Some(p[1]), JointKind::Spherical)
+            })
+            .unwrap();
+        }
+        // One floor for all of it: over the joins of 64 m floors the backend throws a train this fast into the air.
+        let floor = ShapeRef::cuboid(Vec3::new(1_024.0, 0.5, 32.0));
+        add(&mut w, &BodyDesc::fixed(at(640.0, -0.5, 32.0)), floor);
+        for c in 0..32 {
+            let o = at(-352.0 + 64.0 * f64::from(c), 0.0, 32.0);
+            let part = |half: [f32; 3], translation| StaticBatchPart {
+                shape: PartShape::Cuboid(half),
+                translation,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                material: 0,
+                layer: 0,
+                user_tag: 0,
+            };
+            // Two blocks of boxes, one each side of the track.
+            let parts = (0..1_000u16).map(|i| {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                let [x, y, z] = [i / 2 % 25, i / 2 / 25 % 5, i / 2 / 125].map(f32::from);
+                part(
+                    [1.0, 1.0, 1.0],
+                    [2.4 * x - 29.0, 1.0 + 2.0 * y, side * (8.0 + 5.0 * z)],
+                )
+            });
+            let data = StaticBatchData {
+                origin: [o.0.x, o.0.y, o.0.z],
+                shapes: Vec::new(),
+                parts: parts.collect(),
+            };
+            let batch = match w.region_grid() {
+                Some(g) => PreparedStaticBatch::prepare(&data, Some(g)),
+                None => PreparedStaticBatch::prepare_at(&data, w.origin()),
+            };
+            w.insert_static_batch(&batch.unwrap()).unwrap();
+        }
+        let mut ms = Vec::new();
+        for _ in 0..2_600 {
+            for car in &cars {
+                let down = w.body_velocity(*car).unwrap().0.y;
+                w.set_velocity(*car, Vec3::new(40.0, down, 0.0), Vec3::ZERO)
+                    .unwrap();
+            }
+            // Wall time measures the step; it never steers the simulation.
+            #[allow(clippy::disallowed_methods)]
+            let started = std::time::Instant::now();
+            w.step(&jobs, DT);
+            // The same measurement.
+            #[allow(clippy::disallowed_methods)]
+            ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            let head = w.body_pose(cars[39]).unwrap().0;
+            if head.0.x - at(0.0, 0.0, 0.0).0.x > 1_600.0 {
+                break;
+            }
+        }
+        let mut sorted = ms.clone();
+        sorted.sort_by(f64::total_cmp);
+        let top = &sorted[sorted.len() - 6..];
+        assert!(ms.len() < 2_600, "the train gets there");
+        println!(
+            "ROW train, grid {grid}: {} steps, median {:.4} ms, most {top:.3?}; {:?}",
+            ms.len(),
+            median(&ms),
+            w.stats()
+        );
+        for car in &cars {
+            let y = w.body_pose(*car).unwrap().0 .0.y;
+            assert!((y - 0.5).abs() < 0.05, "the train is on the ground: {y}");
+        }
+        record(
+            &format!(
+                "euc_physics::bench_seam_train_{}",
+                if grid { "grid" } else { "one" }
+            ),
+            "ms",
+            &ms,
+        );
+    }
 }

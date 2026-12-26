@@ -721,8 +721,9 @@ pub struct JointDesc {
     pub frame_a: Transform,
     pub frame_b: Transform,
     pub kind: JointKind,
-    /// Newtons. The joint breaks when its linear force goes above this. For now it holds about four times as much, for the
-    /// backend's step looks at its last substep only, and a `Distance` joint does not break by force at all (PHYS-63).
+    /// Newtons. The joint breaks when its linear force goes above this. The backend's step tells what the joint bore in the last of
+    /// a tick's substeps and takes that for all of them, so a steady load is told right, but a blow as anything from
+    /// next to nothing to as many times too much as there are substeps, by where in the tick it falls.
     pub break_force: Option<f32>,
     /// Newton metres.
     pub break_torque: Option<f32>,

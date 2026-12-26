@@ -325,7 +325,7 @@ engine/
 │   │              euc_lighting + euc_lighting_bake,
 │   │              euc_env_render + euc_env_water, euc_env_render_cook,
 │   │              euc_post + euc_post_ml, euc_vfx + euc_vfx_graph)
-│   ├── simulation/(euc_physics + euc_physics_format + euc_physics_cook, euc_physics_simd, euc_vehicles,
+│   ├── simulation/(euc_physics + euc_physics_format + euc_physics_cook, euc_vehicles,
 │   │              euc_destruction + euc_destruction_cook, euc_animation)
 │   ├── audio/    (euc_audio, euc_audio_types, euc_audio_world)
 │   ├── game-ai/  (euc_nav + euc_nav_build, euc_behavior + euc_behavior_intent,
@@ -408,7 +408,7 @@ optional dependency that its `tools` feature alone turns on (MCP-16). Rule 5 is 
 ### 7.3 `unsafe` policy
 
 Allowed in: `euc_memory`, `euc_ecs`, `euc_kernel`, `euc_platform`, `euc_rhi*`, `euc_io`,
-`euc_audio` (real-time thread), `euc_physics_simd` (SIMD kernels), `euc_script` (host boundary).
+`euc_audio` (real-time thread), `euc_script` (host boundary).
 Everywhere else `#![forbid(unsafe_code)]`. Each `unsafe` block needs a `// SAFETY:` comment and a
 Miri or loom test.
 

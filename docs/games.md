@@ -382,6 +382,22 @@ client.on_settings_applied(move |get| feed.publish_from(get));
 The client then publishes at start and after every settings change, and the next frame draws the
 new shake (GAME-52). A game that applies settings itself calls `ShakeSettingsFeed::publish_resolved`.
 
+## Joints that break
+
+A joint breaks at the newtons of `JointDesc::break_force` and the newton metres of `break_torque`. Before PHYS-63 it
+read only a quarter of its load at the default four substeps (one part in as many as there are substeps, in general),
+a rope (`JointKind::Distance`) never broke by force, and a hinge at its limit or a welded arm told little of its load.
+When a game moves its pin past that:
+
+- To have a joint break where it did, give it **four times** the old number (the old number times the substeps).
+- For a rope, a hinge at its limit and a weld with a lever, the old number says nothing. Start from the load.
+
+What hangs still pulls by its mass times 9.81. What is caught in a fall pulls far more, about its mass times its speed
+over the tick: 10 kg that falls 1 to 1.4 m onto a rope, 98 N at rest, pulled 1,400 to 3,100 N. The backend's step reads
+such a blow in its last substep only, and tells anything from next to nothing to four times too much (as many times as
+there are substeps), by where in the tick it falls. So do not count on a joint to break, or to hold, at a given blow. A
+steady load is told right.
+
 ## Shipping builds
 
 A shipped binary keeps no folder of the machine that built it, and its crashes read as a

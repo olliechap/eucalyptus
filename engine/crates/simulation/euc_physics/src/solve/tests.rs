@@ -10,6 +10,7 @@ use crate::narrow::{
     contacts, Compound, Convex, Patch, Piece, Placement, Scratch as Finder, Shape,
 };
 
+mod blocks;
 mod free;
 mod joints;
 mod odd;

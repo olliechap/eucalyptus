@@ -29,10 +29,12 @@ enum InHouse {
     Step,
 }
 
-const ALL: [(InHouse, &str); 3] = [
-    (InHouse::Nothing, "backend"),
-    (InHouse::Detection, "in_house"),
-    (InHouse::Step, "whole_step"),
+/// Each with how many workers there are beside the caller. The backend's step uses none.
+const ALL: [(InHouse, usize, &str); 4] = [
+    (InHouse::Nothing, 0, "backend"),
+    (InHouse::Detection, 0, "in_house"),
+    (InHouse::Step, 0, "whole_step"),
+    (InHouse::Step, 3, "whole_step_4_cores"),
 ];
 
 fn world(in_house: InHouse, gravity: f32) -> PhysicsWorld {
@@ -219,9 +221,10 @@ fn median(v: &[f64]) -> f64 {
 /// Steps the worlds in turn and gives each one's milliseconds a step.
 fn compare<S, const N: usize>(
     worlds: &mut [(PhysicsWorld, S); N],
+    workers: [usize; N],
     drive: impl Fn(&mut PhysicsWorld, &mut S),
 ) -> [Vec<f64>; N] {
-    let jobs = JobSystem::new(0);
+    let jobs = workers.map(JobSystem::new);
     let mut ms = [const { Vec::new() }; N];
     for round in 0..sample_count() {
         for k in 0..N {
@@ -232,7 +235,7 @@ fn compare<S, const N: usize>(
             let started = std::time::Instant::now();
             for _ in 0..STEPS {
                 drive(w, s);
-                w.step(&jobs, DT);
+                w.step(&jobs[k], DT);
             }
             // The same measurement.
             #[allow(clippy::disallowed_methods)]
@@ -256,13 +259,13 @@ fn bench_city_step() {
         }
         (w, city)
     };
-    report("city", &mut ALL.map(|(h, _)| made(h, true)));
-    report("city_no_dolls", &mut ALL.map(|(h, _)| made(h, false)));
+    report("city", &mut ALL.map(|(h, ..)| made(h, true)));
+    report("city_no_dolls", &mut ALL.map(|(h, ..)| made(h, false)));
 }
 
 fn report(what: &str, worlds: &mut [(PhysicsWorld, City); ALL.len()]) {
-    let ms = compare(worlds, |w, city| drive(w, city));
-    for (((w, _), ms), (_, name)) in worlds.iter().zip(&ms).zip(ALL) {
+    let ms = compare(worlds, ALL.map(|a| a.1), |w, city| drive(w, city));
+    for (((w, _), ms), (.., name)) in worlds.iter().zip(&ms).zip(ALL) {
         let stats = w.stats();
         println!(
             "ROW {what} {name}: {:.3} ms a step; {} awake, {} asleep, {} unproven",
@@ -336,7 +339,7 @@ fn bench_tiles_step() {
         }
         (w, ())
     });
-    let ms = compare(&mut worlds, |_, ()| {});
+    let ms = compare(&mut worlds, [0; 2], |_, ()| {});
     for (ms, name) in ms.iter().zip(["one_field", "tiles"]) {
         println!("ROW {name}: {:.3} ms a step", median(ms));
         record(&format!("euc_physics::bench_tiles_step_{name}"), "ms", ms);
@@ -349,7 +352,6 @@ fn bench_tiles_step() {
 #[ignore = "a benchmark"]
 fn bench_nested_step() {
     let _alone = exclusive();
-    let jobs = JobSystem::new(0);
     let outer = ShapeRef::Cylinder {
         half_height: 1.0,
         radius: 0.5,
@@ -384,7 +386,8 @@ fn bench_nested_step() {
         place(&mut w, &bodies, rng);
         (w, bodies)
     };
-    for (in_house, name) in ALL {
+    for (in_house, workers, name) in ALL {
+        let jobs = JobSystem::new(workers);
         let mut rng = Rng::stream(9, StreamId(2));
         let (mut cold, mut warm) = (Vec::new(), Vec::new());
         for _ in 0..sample_count().min(40) {
