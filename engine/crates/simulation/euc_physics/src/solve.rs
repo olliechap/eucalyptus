@@ -218,6 +218,8 @@ pub(crate) fn solve(
         blocks.warm_start(speeds);
         brought.clone_from(speeds);
         ties.pass(speeds, &pull, h);
+        // Before what the bodies touch is given any of it.
+        ties.calm(bodies, speeds);
         blocks.push_out(speeds, soft, settings.push_speed, 1.0 / h);
         ties.calm(bodies, speeds);
         spins.go(speeds, motions, h);
@@ -225,6 +227,7 @@ pub(crate) fn solve(
         blocks.look(motions);
         for _ in 0..passes {
             ties.pass(speeds, &hold, h);
+            ties.calm(bodies, speeds);
             blocks.hold(speeds, 1.0 / h);
         }
         ties.calm(bodies, speeds);

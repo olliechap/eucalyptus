@@ -296,13 +296,15 @@ fn motors_turn_to_their_target() {
         let parts = [target.x, target.y, target.z];
         // About as damped as stops a swing.
         let inertia = 8.0 * 0.64 / 3.0;
-        t.tie([post, bar], Vec3::ZERO, BALL).motors = parts.map(|p| {
+        t.tie([post, bar], Vec3::ZERO, BALL).motors[3..].copy_from_slice(&parts.map(|p| {
             Some(Motor {
                 target: 2.0 * p.asin(),
+                speed: 0.0,
+                most: f32::MAX,
                 stiffness,
                 damping: 2.0 * (stiffness * inertia).sqrt(),
             })
-        });
+        }));
         for _ in 0..600 {
             t.step();
         }

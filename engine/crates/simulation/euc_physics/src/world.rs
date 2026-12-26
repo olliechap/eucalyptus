@@ -15,7 +15,6 @@ mod seams;
 mod step;
 
 pub use bulk::BodyParts;
-pub(crate) use drives::JointDrive;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -42,8 +41,8 @@ use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapsho
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd,
     CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
-    JointDesc, JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError,
-    PhysicsMaterialId, ShapeRef, StaticBatchId,
+    JointDesc, JointDrive, JointHandle, JointKind, LayerMask, MassProps, MaterialTable,
+    PhysicsError, PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -421,6 +420,11 @@ struct JointMeta {
     entity: Option<Entity>,
     break_force: Option<f32>,
     break_torque: Option<f32>,
+    /// Whether it is of a kind that takes a drive.
+    is_driven: bool,
+    /// The springs past the ends of its ways, along the axes and then about them: how often a second they swing and how damped.
+    /// The backend has no place for them.
+    springs: [Option<[f32; 2]>; 6],
 }
 
 /// Everything a snapshot restores. The backend sets are cloned as a whole.
@@ -2277,6 +2281,14 @@ impl PhysicsWorld {
                 entity: desc.entity,
                 break_force: desc.break_force,
                 break_torque: desc.break_torque,
+                is_driven: matches!(
+                    desc.kind,
+                    JointKind::D6(_) | JointKind::Spherical | JointKind::SphericalLimited { .. }
+                ),
+                springs: match &desc.kind {
+                    JointKind::D6(d6) => drives::springs(d6),
+                    _ => [None; 6],
+                },
             },
         );
         Ok(handle)
@@ -2313,14 +2325,7 @@ impl PhysicsWorld {
                 Ok(v3(n))
             }
         };
-        let limits_ok = |l: [f32; 2]| {
-            if l[0].is_finite() && l[1].is_finite() && l[0] <= l[1] {
-                Ok(l)
-            } else {
-                Err(PhysicsError::InvalidJoint(format!("limits are {l:?}")))
-            }
-        };
-        let joint: rp::GenericJoint = match desc.kind {
+        let joint: rp::GenericJoint = match &desc.kind {
             JointKind::Fixed => rp::FixedJointBuilder::new()
                 .local_frame1(pose(desc.frame_a.translation, ra))
                 .local_frame2(pose(desc.frame_b.translation, rb))
@@ -2328,22 +2333,22 @@ impl PhysicsWorld {
                 .build()
                 .into(),
             JointKind::Revolute { axis, limits } => {
-                let mut j = rp::RevoluteJointBuilder::new(axis_of(axis)?)
+                let mut j = rp::RevoluteJointBuilder::new(axis_of(*axis)?)
                     .local_anchor1(a)
                     .local_anchor2(b)
                     .contacts_enabled(desc.contacts_enabled);
                 if let Some(l) = limits {
-                    j = j.limits(limits_ok(l)?);
+                    j = j.limits(drives::limits_ok(*l)?);
                 }
                 j.build().into()
             }
             JointKind::Prismatic { axis, limits } => {
-                let mut j = rp::PrismaticJointBuilder::new(axis_of(axis)?)
+                let mut j = rp::PrismaticJointBuilder::new(axis_of(*axis)?)
                     .local_anchor1(a)
                     .local_anchor2(b)
                     .contacts_enabled(desc.contacts_enabled);
                 if let Some(l) = limits {
-                    j = j.limits(limits_ok(l)?);
+                    j = j.limits(drives::limits_ok(*l)?);
                 }
                 j.build().into()
             }
@@ -2360,22 +2365,32 @@ impl PhysicsWorld {
             } => rp::SphericalJointBuilder::new()
                 .local_frame1(pose(desc.frame_a.translation, ra))
                 .local_frame2(pose(desc.frame_b.translation, rb))
-                .limits(rp::JointAxis::AngX, limits_ok(twist)?)
-                .limits(rp::JointAxis::AngY, limits_ok(swing_y)?)
-                .limits(rp::JointAxis::AngZ, limits_ok(swing_z)?)
+                .limits(rp::JointAxis::AngX, drives::limits_ok(*twist)?)
+                .limits(rp::JointAxis::AngY, drives::limits_ok(*swing_y)?)
+                .limits(rp::JointAxis::AngZ, drives::limits_ok(*swing_z)?)
                 .contacts_enabled(desc.contacts_enabled)
                 .build()
                 .into(),
             JointKind::Distance { max } => {
-                if !(max.is_finite() && max > 0.0) {
+                if !(max.is_finite() && *max > 0.0) {
                     return Err(PhysicsError::InvalidJoint(format!("max distance is {max}")));
                 }
-                rp::RopeJointBuilder::new(max)
+                rp::RopeJointBuilder::new(*max)
                     .local_anchor1(a)
                     .local_anchor2(b)
                     .contacts_enabled(desc.contacts_enabled)
                     .build()
                     .into()
+            }
+            JointKind::D6(d6) => {
+                let mut j = drives::six_ways(d6)?;
+                j.local_frame1 = pose(desc.frame_a.translation, ra);
+                j.local_frame2 = pose(desc.frame_b.translation, rb);
+                j.contacts_enabled = desc.contacts_enabled;
+                if let Some(drive) = &d6.drive {
+                    drives::set(&mut j, Some(&drives::check(drive)?));
+                }
+                j
             }
         };
         Ok(joint)

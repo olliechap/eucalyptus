@@ -1735,7 +1735,7 @@ person for, delegated. The design passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | review |
+| P4 | L | PHYS-06e, PHYS-09a, PHYS-09b | done |
 
 **Scope.** The step's contacts come from PHYS-09a and PHYS-09b, per region, with persistent
 manifolds, behind an internal switch for tests and A/B runs. `physics.backend` keeps `rapier` as its
@@ -1745,7 +1745,7 @@ only live value until PHYS-10 and PHYS-11 land. Any dead-code allowance PHYS-09a
 - **Hulls.** `euc_physics` builds `narrow::Hull` once, at registration, shared by content hash: a cooked
   hull from its stored triangles, bare points from the hull the backend already built. A hull it refuses
   is refused at registration. PHYS-11b names a replacement for the backend's hull builder before the
-  backend goes.
+  backend goes (it did: parry's own).
 - **Warm start.** Last tick's normal is one extra seed direction for EPA, kept in the manifold and in full
   snapshots. A full restore gives the same bits. A warm answer is within 1e-6 m of a cold one, and for nested
   round pairs within 1e-5 m; the normals may differ. Points are matched by position when ids differ, and points already held are
@@ -1879,7 +1879,7 @@ warm step allocates no more than on the backend.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-09c | review |
+| P4 | M | PHYS-09c | done |
 
 **Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, B, ruling 2. PHYS-09b smooths the inner edges
 of one shape, and knows nothing of the collider beside it: flush boxes, two meshes side by side and terrain
@@ -2001,7 +2001,7 @@ the rest of the crate read. Its own body store and tree come later, if the numbe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09a, PHYS-09b | review |
+| P4 | L | PHYS-09a, PHYS-09b | done |
 
 **Goal.** One pure function that moves a set of bodies one tick under gravity and contacts, stably, so that stacks
 stand and fall asleep, whatever has the bodies and finds the contacts.
@@ -2094,7 +2094,7 @@ the backend's solver, about 20% of its city step.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09d, PHYS-10a | review |
+| P4 | L | PHYS-09d, PHYS-10a | done |
 
 **Scope.** `PhysicsWorld::advance` on PHYS-10a, behind an internal switch as PHYS-09c's is, with that switch on. Pairs from the backend's
 tree and kept in handle order, contacts from the kernel, each lost point's impulse shared among those near it (PHYS-10a), islands by union-find each tick in the order of their lowest handle, sleep a
@@ -2189,7 +2189,7 @@ touching balls does not bounce. A light body between two heavy ones that move gi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10b | review |
+| P4 | M | PHYS-10b | done |
 
 **Scope.** Rows for every `JointKind` there is, with limits, ragdoll drives, the breaking force and torque, contacts between joined
 bodies off or on, and joints to the world. Impulses kept from tick to tick and in full snapshots. D6 is PHYS-11b's.
@@ -2453,9 +2453,44 @@ In `seams.rs` `bodies_that_overlap_are_in_one_region` asks for 20 pairs met and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10d, PHYS-10e | todo |
+| P4 | M | PHYS-10d, PHYS-10e | review |
 
 **Scope.** D6 joints for ragdolls, props and off-road vehicles, on the in-house step. Name what builds hulls from bare points once the backend goes (PHYS-09c).
+
+**As built.** Provisional on: PHYS-10d and PHYS-10e (both `review`). `JointKind::D6(D6Desc)`: each way along and about the axes of `frame_a` is `Locked`, `Limited` or `Free`, on both steps. Shut and limited as a weld, hinge, slider, ball or limb is, it is that joint to the bit.
+- *Drive.* `JointDrive` has a spring, a damper and a greatest push for each way, a pose where the springs rest and a speed for the dampers; without stiffness one is a motor. `PhysicsWorld::set_joint_drive` changes it as a
+  game goes, wakes the bodies if it is another, and takes ball joints too. In a world of entities the `Joint`'s own drive does the same and the joint is not made anew. Ragdoll drives are built on it, with the same bits.
+- *A greatest push* is not a clamp after the solve, which would open the joints around it. A spring that asks for more is spent: it pushes its most, and the joints are solved again without it, up to four times a pass.
+- *Ends that give*, on the in-house step only. The backend has no place for them and holds them hard. Their stiffness is for the bodies' masses and mean inertias alone. By what the joint's locks and springs leave free it changed as
+  the bodies turned or a motor came to its most, and threw back up to 1,000 times the energy that came.
+- *Joints that cannot be kept* no longer reach what their bodies touch: a body that a joint flung was calmed only after the contacts had passed it on, and one of 200 random worlds had a body at 186 km/s.
+- `MPSN` version 3 keeps three numbers more for each joint. It changed before any release.
+
+- *A swivel*, one way that turns freely beside others that are limited or shut, has those measured by where its axis points, so that it turns round and round. The backend's step measures them by parts of the turn, and jams where one is limited and the other shut.
+
+**Limits.**
+- The other angles are the backend's, twice the arc tangent of a part of the turn over its `w`. Where two ways turn freely beside one that does not, that one means nothing near half a turn. A wheel that steers and spins is two joints.
+- *Energy.* Of 3,000 random joints with free ways of every kind 7 gain some, up to 23 times, and without drives 19, up to 3.6; on the backend's step 166, up to 574 times, and 56, up to 97. With no way over 2 m and none free beside one that is not:
+
+  | 20,000 random joints | In-house | Backend |
+  |---|---|---|
+  | With drives, two in three | 11 gain, up to 33 times | 797, up to 11,400 |
+  | None driven | 20, up to 256 | 8, up to 1.26 |
+
+  The worst slide up to 2 m on a way with all turning free: a light body tumbles with a heavy one far out on it, and mending what the joint is off by adds speed. Plain ball joints gain too, up to 3.5 times. The undriven case, where the backend does better, is PHYS-11c's.
+- *Slow motors fall asleep*, on both steps: one that wants 0.3 rad/s, or gains 2 rad/s² or less on its way, stops for good after half a second unless its bodies may not sleep.
+- *The brake eats motors*, on the in-house step only. 100 kg that hang 1 m under a motor of 30 Nm that wants 6 rad/s reach 2.0, on the backend 6.0; a hanging swivel at 3 rad/s stops after 1.1 rad. PHYS-10c's brake is by the load and acts on every turn. PHYS-11c's.
+
+**Hulls.** Once the backend goes, a hull from bare points is built by parry's `try_convex_hull`, called from `parry3d` itself and not through `rapier3d`, as `euc_physics_cook` does today. It is the code that builds them now, so no hull changes with the switch, and the shapes and queries of the engine's world
+are parry's as well: it goes only when they do. `euc_physics` then takes `parry3d` as a direct dependency at the version that is pinned already, and `deny.toml` says so.
+
+**Tests.** `tests/d6.rs`, on both steps: a weight's sag and swing on a spring; motors that spin up as their torque says, hold and give way; a chain of four driven joints at their most under 20 kg, never over 2 mm apart (130 mm on the backend's step); how far and how fast an end that gives throws a body
+back, against small steps of the same equation; a body held by its drive alone; the kinds there were, to the bit; a swivel that turns 100 rad; a motor too slow to stay awake; waking, regions, refusals, entities and files; restores and workers to the bit. `tests/joints_random.rs` has D6 joints among its joints that contradict each other and its worlds, and
+`boxes_on_a_d6_gain_nothing`: 3,000 joints with no way over 2 m and none that turns freely beside one that does not, none of which gains energy (of other seeds a few do, see above). `a_load_is_what_moves_the_body` has a driven D6, so one breaks as it should.
+
+**Cost.** None for worlds without D6 joints: `bench_city_step` 19.5 ms before and after, by turns.
+
+**Reviewed.** `reviews/phys11b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. It also rules that PHYS-09c, 09d, 10a, 10b and 10c are done, each merged after a clean full check.
 
 **Spec.** Task slicing step 13.
 
@@ -2467,6 +2502,8 @@ In `seams.rs` `bodies_that_overlap_are_in_one_region` asks for 20 pairs met and 
 
 **Scope.** What must be settled before the switch turns, and the switch. PHYS-10b's table of tests that differ. PHYS-57's harness of bodies turned aside, with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep, or left in where rims do not quite meet; boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
+
+And, from PHYS-11b (`reviews/phys11b-ruling.md`): whether the brake of PHYS-10c acts about the line of the load only or not on driven ways, for it eats a motor under a load; the energy that joints without drives gain, where the backend's gain less; and whether a limit's spring counts the arm that it is on.
 
 And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,
 `tests/ground.rs`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the car within 10 mm.

@@ -1584,12 +1584,12 @@ impl Work {
         for (_, i) in &s.joined[share.of(2)] {
             let tie = &own.joints[*i as usize];
             // `note_joints` left only those that the backend has.
-            let joint = tie.joint.and_then(|(h, _)| st.impulse_joints.get(h));
-            let Some(joint) = joint else {
+            let joint = tie.joint.map(|(h, _)| (h, st.impulse_joints.get(h)));
+            let Some((h, Some(joint))) = joint else {
                 continue;
             };
             let bodies = [joint.body1(), joint.body2()].map(|h| self.place(st, s.slots, h, dt));
-            let joint = solver_joint(st, joint, bodies, &self.bodies, tie.hold);
+            let joint = solver_joint(st, h, joint, bodies, &self.bodies, tie.hold);
             self.joints.push(joint);
         }
         solve::spread(
@@ -1775,6 +1775,7 @@ fn solve_islands(
 /// A joint between two of the `island`, as the solver has it.
 fn solver_joint(
     st: &State,
+    h: rp::ImpulseJointHandle,
     joint: &rp::ImpulseJoint,
     bodies: [u32; 2],
     island: &[solve::Body],
@@ -1793,6 +1794,7 @@ fn solver_joint(
     });
     let bit = |mask: rp::JointAxesMask, way: usize| mask.bits() & (1 << way) != 0;
     let is_rope = bit(data.coupled_axes, 0);
+    let meta = st.joint_meta.get(&joint_handle(h));
     solve::Joint {
         bodies,
         arms: ends.map(|e| e.0),
@@ -1803,12 +1805,15 @@ fn solver_joint(
             (bit(data.limit_axes, way) && !(is_rope && way < 3)).then_some([limits.min, limits.max])
         }),
         rope: is_rope.then_some(data.limits[0].max),
-        motors: std::array::from_fn(|axis| {
-            let motor = &data.motors[axis + 3];
-            bit(data.motor_axes, axis + 3).then_some(Motor {
+        springs: meta.map_or([None; 6], |m| m.springs),
+        motors: std::array::from_fn(|way| {
+            let motor = &data.motors[way];
+            bit(data.motor_axes, way).then_some(Motor {
                 target: motor.target_pos,
+                speed: motor.target_vel,
                 stiffness: motor.stiffness,
                 damping: motor.damping,
+                most: motor.max_force,
             })
         }),
         held,
