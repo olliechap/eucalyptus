@@ -16,7 +16,7 @@ use euc_vehicles::{
     damage_vehicle, DamageComponentId, DamagePhase, VehicleDamage, VehicleLodStats, DAMAGE, FOLLOW,
     LOD, SIMULATE, TELEMETRY,
 };
-use traffic::Traffic;
+use traffic::{Traffic, SANDBOX};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -111,7 +111,7 @@ fn main() {
             120.0
         };
         OWN.store(0, Ordering::Relaxed);
-        traffic.tick(Traffic::middle(15, tick) + jump);
+        traffic.tick(Traffic::middle(SANDBOX, tick) + jump);
         let own = OWN.load(Ordering::Relaxed);
         if tick == 60 {
             damage_some(&mut traffic.world);
@@ -123,7 +123,7 @@ fn main() {
         if stats.changes > 0 {
             changed = (changed.0 + u64::from(stats.changes), changed.1 + own);
         } else if tick < 480 {
-            assert!(traffic.is_split(), "{stats:?}");
+            assert!(traffic.is_split(SANDBOX), "{stats:?}");
             quiet = (quiet.0 + 1, quiet.1 + own);
             // Both ways of stepping are in the count.
             assert!(tick != 479 || traffic.steps_every_other_tick() >= 30);

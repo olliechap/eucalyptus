@@ -29,11 +29,18 @@ use euc_vehicles::{
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
-use traffic::Traffic;
+use traffic::{Stream, Traffic, SANDBOX};
 
 /// Ticks a client runs again after a correction.
 const TICKS: usize = 16;
 const ROUNDS: usize = 64;
+
+const CITY: Stream = Stream {
+    cars: 400,
+    lanes: 20,
+    full: 48,
+    reduced: 150,
+};
 
 fn driven(tick: usize) -> VehicleInput {
     VehicleInput {
@@ -262,21 +269,18 @@ fn tick<const N: usize>(traffic: &mut Traffic, z: f32, systems: [&str; N]) -> [f
     std::array::from_fn(|i| (after[i] - before[i]) as f64 / 1000.0)
 }
 
-/// 150 cars in ten lanes round a player: 32 Full, 60 Reduced and 58 Kinematic. Three quarters of
+/// Cars in lanes round a player. Three quarters of
 /// the time the player drives along with them; then they jump up and down the road, and vehicles
 /// get and lose bodies as fast as `vehicles.max_lod_changes_per_tick` lets them.
-fn traffic(mesh: bool, workers: usize) {
-    const CARS: usize = 150;
-    let mut traffic = Traffic::new(CARS, mesh, workers);
-    let settings = traffic.settings();
-    (settings.max_full, settings.max_reduced) = (32, 60);
-    let most = settings.max_lod_changes_per_tick;
-    let middle = |tick| Traffic::middle(CARS / 10, tick);
+fn traffic(bench: &str, stream: Stream, mesh: bool, workers: usize) {
+    let mut traffic = Traffic::of(stream, mesh, workers);
+    let most = traffic.settings().max_lod_changes_per_tick;
+    let middle = |tick| Traffic::middle(stream, tick);
     let stats = |t: &Traffic| *t.world.resource::<VehicleLodStats>().unwrap();
     for tick in 0..240 {
         traffic.tick(middle(tick));
     }
-    assert!(traffic.is_split(), "{:?}", stats(&traffic));
+    assert!(traffic.is_split(stream), "{:?}", stats(&traffic));
     let (mut along, mut parts) = (Vec::new(), [0.0; 5]);
     for at in 240..600 {
         let took = tick(&mut traffic, middle(at), SYSTEMS);
@@ -298,7 +302,8 @@ fn traffic(mesh: bool, workers: usize) {
     assert!(changing.len() > 20, "{} ticks of changes", changing.len());
     let ground = if mesh { "mesh" } else { "height field" };
     println!(
-        "{CARS} cars on a {ground}, {workers} workers; {calm} of 60 Reduced step every other tick:"
+        "{} cars on a {ground}, {workers} workers; {calm} of {} Reduced step every other tick:",
+        stream.cars, stream.reduced
     );
     for (what, samples) in [
         ("driving along", &along),
@@ -320,7 +325,7 @@ fn traffic(mesh: bool, workers: usize) {
     }
     println!("  mean of {SYSTEMS:?} driving along: {parts:.1?} us");
     if !mesh && workers == 4 {
-        record("euc_vehicles::bench_traffic_150", "µs", &along);
+        record(bench, "µs", &along);
     }
 }
 
@@ -329,7 +334,19 @@ fn traffic(mesh: bool, workers: usize) {
 fn bench_traffic_150() {
     let _alone = exclusive();
     for (mesh, workers) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
-        traffic(mesh, workers);
+        let bench = "euc_vehicles::bench_traffic_150";
+        traffic(bench, SANDBOX, mesh, workers);
+    }
+}
+
+/// A client of P5's dense city (VEH-23).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_city_traffic_400() {
+    let _alone = exclusive();
+    for (mesh, workers) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
+        let bench = "euc_vehicles::bench_city_traffic_400";
+        traffic(bench, CITY, mesh, workers);
     }
 }
 

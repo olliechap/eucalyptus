@@ -15,8 +15,7 @@ const CAR: AssetId = AssetId(1);
 const TILES: i32 = 8;
 const TILE_M: f32 = 100.0;
 const CELLS: usize = 40;
-/// Lanes along Z, how far apart they are and how far apart the cars in one.
-const LANES: usize = 10;
+/// How far apart the lanes along Z are, and the cars in one.
 const LANE_M: f32 = 7.0;
 const GAP_M: f32 = 20.0;
 /// Where the lanes begin, and how long they are.
@@ -58,6 +57,23 @@ fn tile(middle: (f32, f32), mesh: bool) -> ShapeRef {
     ShapeRef::TriMesh { vertices, indices }
 }
 
+/// How many cars a stream has, in how many lanes, and how many of them may be Full and Reduced.
+#[derive(Clone, Copy)]
+pub struct Stream {
+    pub cars: usize,
+    pub lanes: usize,
+    pub full: u32,
+    pub reduced: u32,
+}
+
+/// A client of P4's sandbox.
+pub const SANDBOX: Stream = Stream {
+    cars: 150,
+    lanes: 10,
+    full: 32,
+    reduced: 60,
+};
+
 pub struct Traffic {
     pub world: World,
 }
@@ -65,6 +81,17 @@ pub struct Traffic {
 impl Traffic {
     /// `count` cars at 15 m/s in ten lanes round a player who drives along with them.
     pub fn new(count: usize, mesh: bool, workers: usize) -> Self {
+        Self::in_lanes(count, 10, mesh, workers)
+    }
+
+    pub fn of(stream: Stream, mesh: bool, workers: usize) -> Self {
+        let mut traffic = Self::in_lanes(stream.cars, stream.lanes, mesh, workers);
+        let settings = traffic.settings();
+        (settings.max_full, settings.max_reduced) = (stream.full, stream.reduced);
+        traffic
+    }
+
+    fn in_lanes(count: usize, lanes: usize, mesh: bool, workers: usize) -> Self {
         let mut world = World::new(WorldDesc::default());
         world.insert_resource(SimJobs::new(workers));
         PhysicsPlugin::new(PhysicsWorldDesc::default())
@@ -86,13 +113,13 @@ impl Traffic {
             world.insert(entity, collider).unwrap();
         }
         for i in 0..count {
-            let (lane, place) = (i % LANES, i / LANES);
-            let x = (lane as f32 - 0.5 * LANES as f32) * LANE_M;
+            let (lane, place) = (i % lanes, i / lanes);
+            let x = (lane as f32 - 0.5 * lanes as f32) * LANE_M;
             let points: Vec<WorldPos> = (0..LANE_POINTS)
                 .map(|p| START_M - 0.5 * p as f32)
                 .map(|z| at(x, height(x, z), z))
                 .collect();
-            let ahead = 10.0 + lane as f32 + place as f32 * GAP_M;
+            let ahead = 10.0 + (lane % 10) as f32 + place as f32 * GAP_M;
             let path = KinematicPath::new(&points, SPEED)
                 .unwrap()
                 .starting_at(ahead);
@@ -124,10 +151,13 @@ impl Traffic {
         self.world.run_schedule();
     }
 
-    /// 32 Full, 60 Reduced and the rest Kinematic, but for the few that wait to give their body up.
-    pub fn is_split(&self) -> bool {
+    /// As many Full and Reduced as may be and the rest Kinematic, but for the few that wait to give
+    /// their body up.
+    pub fn is_split(&self, stream: Stream) -> bool {
         let stats = self.world.resource::<VehicleLodStats>().unwrap();
-        stats.full == 32 && stats.reduced == 60 + stats.over_reduced && stats.over_reduced <= 4
+        stats.full == stream.full
+            && stats.reduced == stream.reduced + stats.over_reduced
+            && stats.over_reduced <= 4
     }
 
     /// How many Reduced vehicles a tick left as they were: twice that step every other tick.
@@ -150,8 +180,9 @@ impl Traffic {
         2 * before.iter().zip(&after).filter(|(a, b)| a == b).count()
     }
 
-    /// Where the middle of `rows` rows of cars is, `ticks` in.
-    pub fn middle(rows: usize, ticks: usize) -> f32 {
+    /// Where the middle of a stream is, `ticks` in.
+    pub fn middle(stream: Stream, ticks: usize) -> f32 {
+        let rows = stream.cars / stream.lanes;
         START_M - 10.0 - 0.5 * rows as f32 * GAP_M - SPEED * ticks as f32 / 60.0
     }
 }
