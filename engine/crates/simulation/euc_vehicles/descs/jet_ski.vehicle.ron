@@ -1,0 +1,56 @@
+// A neutral jet ski of 370 kg with its rider of 80 kg on it: the mass has both in it. Only its jet steers it: it has
+// no rudder, so without throttle it hardly turns.
+(
+    name: "example_jet_ski",
+    class: Boat,
+    chassis: (
+        mass_kg: 450.0,
+        inertia: (260.0, 300.0, 65.0),
+        com_offset: (0.0, -0.1, 0.05),
+        half_extents_m: (0.55, 0.4, 1.55),
+    ),
+    engine: Some((
+        torque_curve: [(x: 1500.0, y: 80.0), (x: 5000.0, y: 130.0), (x: 7500.0, y: 140.0), (x: 8000.0, y: 125.0)],
+        idle_rpm: 1300.0,
+        redline_rpm: 8000.0,
+        inertia: 0.05,
+        engine_brake_nm: 12.0,
+    )),
+    aero: (drag_coefficient: 0.6, frontal_area_m2: 0.9),
+    hull: Some((
+        buoyancy_points: [
+            (position: (-0.3, -0.2, -1.1), volume_m3: 0.165),
+            (position: (0.3, -0.2, -1.1), volume_m3: 0.165),
+            (position: (-0.42, -0.2, 0.0), volume_m3: 0.2),
+            (position: (0.42, -0.2, 0.0), volume_m3: 0.2),
+            (position: (-0.42, -0.2, 1.1), volume_m3: 0.18),
+            (position: (0.42, -0.2, 1.1), volume_m3: 0.18),
+        ],
+        linear_drag: 80.0,
+        quadratic_drag: 24.8,
+        side_drag: 8.0,
+        heave_drag: 3000.0,
+        planing_speed_mps: 6.0,
+        planing_lift: 0.024,
+        max_thrust_n: 3150.0,
+        astern_share: 0.5,
+        propeller_position: (0.0, -0.45, 1.3),
+        max_rudder_rad: 0.36,
+        rudder_area_m2: 0.0,
+    )),
+    damage: (
+        components: [
+            (name: "engine", part: Engine),
+            (name: "hull", part: Hull, max_health: 200.0, function_at_zero: 0.2),
+        ],
+    ),
+    seats: [
+        (
+            name: "rider",
+            role: Driver,
+            position: (0.0, 0.5, 0.2),
+            exit_position: (-1.2, 0.2, 0.2),
+            camera_offset: (0.0, 1.4, 5.0),
+        ),
+    ],
+)
