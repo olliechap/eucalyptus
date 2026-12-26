@@ -734,7 +734,7 @@ impl Ties {
 
     pub fn warm_start(&mut self, speeds: &mut [Speed]) {
         self.read(speeds);
-        for row in &self.rows {
+        for row in &mut self.rows {
             row.warm_start(&mut self.now);
         }
         self.write(speeds);

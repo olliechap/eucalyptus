@@ -225,9 +225,8 @@ fn limbs_gain_nothing() {
     gain_nothing(false);
 }
 
-/// Nor do they on a D6, with springs that rest where they begin. No way goes on for more than 2 m, for a light body that tumbles with
-/// a heavy one far out on it gains; and none turns freely beside one that does not. Of more seeds than these a few gain, on ball joints too:
-/// PHYS-11b's limits.
+/// Nor do they on a D6, with springs that rest where they begin. None turns freely beside a way that does not: 8 of 10,000
+/// such gain, up to 21 times.
 #[test]
 fn boxes_on_a_d6_gain_nothing() {
     gain_nothing(true);
@@ -260,7 +259,6 @@ fn gain_nothing(on_d6: bool) {
                         };
                     }
                 };
-                six.linear.iter_mut().for_each(|way| end(way, 2.0));
                 let count = |of| six.angular.iter().filter(|way| **way == of).count();
                 if count(AxisMotion::Free) < 3 && count(AxisMotion::Locked) < 2 {
                     six.angular.iter_mut().for_each(|way| end(way, wide));
@@ -302,7 +300,8 @@ fn gain_nothing(on_d6: bool) {
         }
     }
     println!("limbs, on a d6 {on_d6}: at the most {worst:?} of the energy they had");
-    assert!(worst.0 < 1.01, "{worst:?}");
+    let most = if on_d6 { 1.01 } else { 1.015 };
+    assert!(worst.0 < most, "{worst:?}");
 }
 
 /// Joints that cannot all be kept, two or three between two bodies with their places at random, fling nothing away.

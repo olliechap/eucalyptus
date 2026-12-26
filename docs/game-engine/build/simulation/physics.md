@@ -2147,16 +2147,16 @@ A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 | Test | Why | Whose |
 |---|---|---|
 | `regions`: `no_grid_world_is_unchanged` | It has the backend's hashes | none |
-| `seams`: `seam_property_ballistic` | Its reference takes `physics.substeps`, 4, and the step six | PHYS-11c |
-| `beside`: `impacts_on_a_ridge_tell_what_was_given` | 841 ticks are told of and it wants 1,000. None tells too much | PHYS-11c, the test |
-| `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-11c |
-| `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-11c |
-| `euc_vehicles`: `a_parked_vehicle_rides_along`, `a_landing_survives_rounding` | Rounding by a millimetre a tick wanders: 59 mm for 50, where the backend has 55 from other starts. A cart that bounces off its landing touches down with one wheel a tick sooner or not: 19 of 120 heights turn it by over 0.2 degrees, 5 on the backend | PHYS-11c, by the feel |
-| `euc_vehicles`: `net_roundtrip_drift`, since VEH-25's vehicles | One of its runs, the SUV from its 100th tick, ends 79 mm and 0.73 degrees off when rounded each tick, for bounds of 50 and 0.5. All others end within 9 mm, as on the backend | PHYS-11c, by the feel |
-| `euc_vehicles`, `hull`: `the_brake_drives_astern_and_an_idle_engine_does_not_creep`, since VEH-13 | A boat afloat with its engine idling goes 24 cm in a minute for a bound of 5. The backend's goes 6 mm. Nothing touches it | PHYS-11c |
-| `destruction_bulk`: `pieces_fly_over_a_region_edge` | Since PHYS-10d three pieces come to rest as a stack, the top one at 1.25 m for a bound of 1. All sleep | PHYS-11c, the test |
-| `beside`, in release only: `boxes_come_to_rest_on_a_floor_in_one_batch` | A box sinks 16 mm | PHYS-11c |
-| `beside`, in release only: `boxes_stay_on_rough_tiles_of_fields` | 20 boxes of 1,800 sink in tiles and 17 in one field, none on the backend | PHYS-11c |
+| `seams`: `seam_property_ballistic` | Its reference takes `physics.substeps`, 4, and the step six | PHYS-71 |
+| `beside`: `impacts_on_a_ridge_tell_what_was_given` | 841 ticks are told of and it wants 1,000. None tells too much | PHYS-71, the test |
+| `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-69 |
+| `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-71 |
+| `euc_vehicles`: `a_parked_vehicle_rides_along`, `a_landing_survives_rounding` | Rounding by a millimetre a tick wanders: 59 mm for 50, where the backend has 55 from other starts. A cart that bounces off its landing touches down with one wheel a tick sooner or not: 19 of 120 heights turn it by over 0.2 degrees, 5 on the backend | PHYS-71, by the feel |
+| `euc_vehicles`: `net_roundtrip_drift`, since VEH-25's vehicles | One of its runs, the SUV from its 100th tick, ends 79 mm and 0.73 degrees off when rounded each tick, for bounds of 50 and 0.5. All others end within 9 mm, as on the backend | PHYS-71, by the feel |
+| `euc_vehicles`, `hull`: `the_brake_drives_astern_and_an_idle_engine_does_not_creep`, since VEH-13 | A boat afloat with its engine idling goes 24 cm in a minute for a bound of 5. The backend's goes 6 mm. Nothing touches it | PHYS-71 |
+| `destruction_bulk`: `pieces_fly_over_a_region_edge` | Since PHYS-10d three pieces come to rest as a stack, the top one at 1.25 m for a bound of 1. All sleep | PHYS-71, the test |
+| `beside`, in release only: `boxes_come_to_rest_on_a_floor_in_one_batch` | A box sinks 16 mm | PHYS-69 |
+| `beside`, in release only: `boxes_stay_on_rough_tiles_of_fields` | 20 boxes of 1,800 sink in tiles and 17 in one field, none on the backend | PHYS-69 |
 | `detection`: `it_is_off_by_default` | The environment turned it on | none |
 | `src`: `mpsn_v1_reads_as_region_zero`, `mpsn_v2_round_trips_region_ids`, `a_load_is_what_moves_the_body` | They are about the backend's snapshot versions and its joints' loads | none |
 
@@ -2219,7 +2219,7 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
   anew without their impulses (`Ties::calm`).
 - *Drives* are springs worked out for the substep's end, so none is too stiff.
 - *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
-- *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
+- *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s), except about its own line, and not at all on a joint with a drive about any of its turning ways (PHYS-68). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
   5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. In small swings a weight on a metre loses 7% of
   its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, so a lamp on a short rod is still in some ten seconds.
 - *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's for all of them
@@ -2395,14 +2395,20 @@ In 256 m regions the slide is 0.02 mm off after 100 ticks, for a bound of 0.1, w
 
 ### Swept CCD, D6 joints and the switch, split (was PHYS-11)
 
-Three things that do not wait for each other. Where a document names PHYS-11 for a test, a number or the default backend, it
-means PHYS-11c.
+Three things that do not wait for each other. Where a document names PHYS-11 for a test that differs, it means PHYS-71, or whose PHYS-10b's
+table says; for overlaps and tiles PHYS-69; for the default backend and its numbers PHYS-11c.
 
 | WP | Milestone | Size | Depends on | Covers |
 |---|---|---|---|---|
 | PHYS-11a | P4 | M | PHYS-09d, PHYS-10d, PHYS-10e | Sweeps in the in-house step |
 | PHYS-11b | P4 | M | PHYS-10d, PHYS-10e | D6 joints, and hulls from bare points without the backend |
-| PHYS-11c | P4 | L | PHYS-11a, PHYS-11b | What must be settled before the in-house step is the default, and the switch |
+| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71 | What a person accepts before the in-house step is the default, and the switch |
+| PHYS-68 | P4 | M | PHYS-11a, PHYS-11b | Bounces, chains and joints that gain no energy, and loads that brake no motor |
+| PHYS-69 | P4 | M | PHYS-68 | Bodies at rest and in motion on tiles, meshes and moving ground |
+| PHYS-70 | P4 | S | PHYS-11a | What sweeps left: allocations, one deeper tick, height fields from below |
+| PHYS-71 | P4 | M | PHYS-68 | Vehicles on the in-house step, and the tests that differ |
+
+PHYS-68 to 71 were split off PHYS-11c on 2026-12-26, so that each fault is mended and judged by itself and PHYS-11c is the switch.
 
 ### PHYS-11a Swept CCD
 
@@ -2428,7 +2434,7 @@ PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam
 
 **Numbers.** 61,440 bodies of eight kinds, the smallest of 4 mm, thrown at a sheet of 1 cm, a mesh or a field at 40, 90 and 250 m/s: 3 end behind it, all of them astride of it for a while. In `thrown_about`, bodies are thrown again and again at the thin walls of a room, half of the time while
 they are in one: of 302,400 body-ticks none ends behind a wall, for the backend's 210. One goes over 1 cm deeper for PHYS-57's rule, 2 cm, where the backend has 11, up to 41 cm; `reviews/seams-handling-ruling.md`, A1, allows none at the switch, so it
-is PHYS-11c's. Frictionless boxes and discs slide 150 m at up to 60 m/s over flat meshes, fields, tiles and batches within 2 m of what their speed says; on tiles under 20 times their weight, 145 m. Between two sheets at 15 to 90 degrees fewer bodies end outside than on the backend in every case tried, but not
+is PHYS-70's. Frictionless boxes and discs slide 150 m at up to 60 m/s over flat meshes, fields, tiles and batches within 2 m of what their speed says; on tiles under 20 times their weight, 145 m. Between two sheets at 15 to 90 degrees fewer bodies end outside than on the backend in every case tried, but not
 none: in a wedge of 15 degrees at 60 m/s 87 to 145 of 57,600 body-ticks, for 162 to 240. A wall that comes at 5 m/s lets nothing through; at 20 m/s and more many get behind it, on both steps, fewer here. A body smaller than the wall's way in a tick can too.
 
 A city block takes 18.6 ms on one core and 7.3 on four, 1 to 7% of it for sweeps, on a cloud VM. 1,024 boxes at 90 m/s over a field, all swept in every tick, take 0.88 ms a step for the backend's 0.45.
@@ -2477,9 +2483,9 @@ In `seams.rs` `bodies_that_overlap_are_in_one_region` asks for 20 pairs met and 
   | With drives, two in three | 11 gain, up to 33 times | 797, up to 11,400 |
   | None driven | 20, up to 256 | 8, up to 1.26 |
 
-  The worst slide up to 2 m on a way with all turning free: a light body tumbles with a heavy one far out on it, and mending what the joint is off by adds speed. Plain ball joints gain too, up to 3.5 times. The undriven case, where the backend does better, is PHYS-11c's.
+  The worst slide up to 2 m on a way with all turning free: a light body tumbles with a heavy one far out on it, and mending what the joint is off by adds speed. Plain ball joints gain too, up to 3.5 times. PHYS-68 mended all of these but the angles.
 - *Slow motors fall asleep*, on both steps: one that wants 0.3 rad/s, or gains 2 rad/s² or less on its way, stops for good after half a second unless its bodies may not sleep.
-- *The brake eats motors*, on the in-house step only. 100 kg that hang 1 m under a motor of 30 Nm that wants 6 rad/s reach 2.0, on the backend 6.0; a hanging swivel at 3 rad/s stops after 1.1 rad. PHYS-10c's brake is by the load and acts on every turn. PHYS-11c's.
+- *The brake eats motors*, on the in-house step only. 100 kg that hang 1 m under a motor of 30 Nm that wants 6 rad/s reach 2.0, on the backend 6.0; a hanging swivel at 3 rad/s stops after 1.1 rad. PHYS-10c's brake was by the load and acted on every turn. PHYS-68 mended it.
 
 **Hulls.** Once the backend goes, a hull from bare points is built by parry's `try_convex_hull`, called from `parry3d` itself and not through `rapier3d`, as `euc_physics_cook` does today. It is the code that builds them now, so no hull changes with the switch, and the shapes and queries of the engine's world
 are parry's as well: it goes only when they do. `euc_physics` then takes `parry3d` as a direct dependency at the version that is pinned already, and `deny.toml` says so.
@@ -2498,34 +2504,118 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-11a, PHYS-11b | todo |
+| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71 | todo |
 
-**Scope.** What must be settled before the switch turns, and the switch. PHYS-10b's table of tests that differ. PHYS-57's harness of bodies turned aside, with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep, or left in where rims do not quite meet; boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
-backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
-
-And, from PHYS-11b (`reviews/phys11b-ruling.md`): whether the brake of PHYS-10c acts about the line of the load only or not on driven ways, for it eats a motor under a load; the energy that joints without drives gain, where the backend's gain less; and whether a limit's spring counts the arm that it is on.
-
-And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,
-`tests/ground.rs`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the car within 10 mm.
-
-**From PHYS-09c** (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9).
-- From `reviews/phys10d-ruling.md`, 2: before the default turns, a person accepts the city's numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or
-  PHYS-65's one-core half goes first. Known losses to judge: 4,000 boxes in one island take 11.6 ms for 8.1, and a steep fast cylinder lands up to 52 mm deep.
-- From `reviews/phys10e-ruling.md`, before the default turns: `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
+**Scope.** The switch, and what a person accepts before it turns (`reviews/physics-vehicles-recut-ruling.md`, 2).
+- *The feel.* The whole vehicle suite runs on both backends and its feel goldens are recorded again. The default changes only when a person approves the feel.
+  How the brake and the friction of limits look is judged with it, and one speed limit is chosen for all bodies: 500 m/s for those on joints, 400 on the backend (`reviews/phys10c-ruling.md`).
+- *The city's step* (`reviews/phys10d-ruling.md`, 2; `reviews/phys09c-ruling.md`): a person accepts its numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or PHYS-65's one-core
+  half goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. Known losses to judge: 4,000 boxes in one island take 11.6 ms for 8.1.
+- *Going back in time* (`reviews/phys10e-ruling.md`): `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
   `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
   with regions, is added, and a person accepts its number.
-- The default does not change while the in-house city step is slower than the backend's on the same machine, unless
-  a person accepts the number.
-- Settle one by one the five tests that differ on in-house detection.
-- Close or bound the overlaps with a closed mesh that have no push, once sweeps keep bodies out.
-- One-sided meshes by the content's choice need a flag in the cooked format; file a package when content asks.
 
-**From PHYS-11a** (`reviews/phys11a-ruling.md`, 5 and 8 to 10), all before the default turns.
-- Bouncy boxes gain speed: with restitution 1 cubes thrown at 20 m/s reach many times that, 3.9 times with sweeps off, and with 0.95 twice. The backend stays within 1.15. The solver's restitution is the likely cause.
-- Chains of eight capsules thrown at a floor gain energy and come apart by metres, with sweeps or without; the backend's by 0.07 to 0.84 m.
-- A step with swept bodies allocates nothing, with fast bodies in `detection_alloc`.
-- The one body-tick that goes 2 cm deeper for PHYS-57's rule is closed or accepted.
-- Bodies pass up through a height field from below, which the backend mostly stops: say which is wanted.
+**Spec.** Task slicing step 13.
+
+### PHYS-68 What bounces or hangs on a joint gains no energy
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-11a, PHYS-11b | review |
+
+**Built.** Provisional on: PHYS-11a, PHYS-11b. All on the in-house step only, which stays off by default.
+- *Bounces.* A contact gave the speed that it met with back once at the end of the tick, point by point. A box that came down on one corner and then the next got both speeds back, and one thrown at 20 m/s in a room reached many times that.
+  Now a contact bounces in the substep in which it is closed. Its points add up the energy that they take, and give back the restitution's square of it and no more, all with the same share of what they pushed.
+  A contact that is still apart as the bodies have moved pushes nothing yet, or the bounce would begin before the wall. What was pressed already as the substep began does not bounce, or a stack would jump at each push.
+- *Joints' brake* (`joint_brake`, PHYS-10c). What it had pushed was given again at the start of each substep, and after a knock it lagged behind the turning that it was to stop, and drove it. This was why thrown chains came apart by metres,
+  and why bodies on joints that nothing drives gained energy (PHYS-11b's limits). It now begins with no more than it does for the turning there is.
+- *What it brakes.* Nothing about the line that the load hangs along, so a swivel turns on, and no joint with a drive about any of its turning ways: that has what its drive says.
+
+**Numbers.** Sixty bodies each in a closed room for 5 s, thrown at 5, 20 and 120 m/s, with restitution 0.8, 0.95 and 1 and friction 0, 0.3 and 1:
+
+| | Before | Now | Backend |
+|---|---|---|---|
+| The most energy that any cube had, for its first (balls 1.00 throughout, planks 1.007 now) | 9 million times | 1.00 | 13.8 |
+| Balls, restitution 1, no friction: all their energy after 5 s | 1.00 | 1.00 | 1.00 |
+| Cubes, the same, at 5, 20 and 120 m/s | 1.3, 9.6, 184,000 | 1.00, 0.97, 0.14 | 1.01, 0.23, 1.21 |
+
+| Twelve chains of eight capsules thrown at a floor, 5 to 150 m/s | Before | Now | Backend |
+|---|---|---|---|
+| The most that a joint is apart | 7.1 m | 0.56 m | 0.51 m |
+| The most energy that one tick gives, for the first | 1.27 | 0.0004 | 0.016 |
+
+| 10,000 random joints of two boxes: how many gain over 1%, and the most | Now | Backend |
+|---|---|---|
+| Ball joints | 0 | 17, 2.3 times |
+| Hinges and ball joints with limits | 1, by 1.02% | 0 |
+| D6, sliding as far as they like, none that turns freely beside a way that does not | 0 | 414, up to 11,400 times, with no slide over 2 m |
+
+**Limits.**
+- *Two free turns beside one that is not*: 8 of 10,000 such D6 joints still gain, up to 21 times. Their angles mean nothing near half a turn (PHYS-11b).
+- *A corner that turns into a wall at 120 m/s* loses more than its restitution says: a cube that rubs on nothing keeps 14% after 5 s of it.
+- Swings die away more slowly than they did where the brake did too much. A net of 7 by 7 with 100 kg dropped into it bounces for ten seconds, not five. In a chain of four motors at their most under 20 kg the joints are up to 7.6 mm
+  apart for 1.6 (130 on the backend).
+- *A drive of any strength switches the brake off.* A hanging bridge of 16 planks of 25 kg under 500 kg is still without drives. With a damper of 0.001 to 100 Nms on its hinges it trembles at 0.34 to 0.50 m/s and creeps 2 to 5 mm in 5 s
+  (the backend's at 0.62 to 0.68, and 38 to 45 mm).
+- *Heavy on light* goes deeper than before: a bouncy cube of 1 kg under one of 100 kg goes up to 85 mm into the floor for 35, and 21 for 5 at restitution 0.5 (116 and 97 on the backend).
+- *A box that lands a little askew*, by 0.03 to 0.1 rad with friction 0.3, comes back to about half the height that its restitution says, or 0.7 at restitution 1 (0.7 to 0.96 on the backend).
+- *Newton's cradle* works with gaps of 2 cm. With 1 mm or none the last ball leaves with 4.6 or 4.5 m/s of 5 and the first comes back at 1.2. The backend is exact at 1 mm and worse at none.
+- *Friction does not count the bounce's own push*, as on the backend: a ball at 20 m/s along and 5 down, friction 0.2, restitution 1, keeps 19.0 m/s along where Coulomb says 18.0.
+
+**Tests.** `tests/energy.rs`: what bounces, chains, a motor and a swivel under 100 kg, and a bouncy box under a plate (0.48 m/s at the most, 2,318 before). `boxes_on_a_d6_gain_nothing` lets its boxes slide as far as they like. Bounds that moved: `limbs_gain_nothing` 1.015 for 1.01,
+`a_spent_motor_keeps_its_joints` 10 mm for 2.5, `a_net_carries_a_load` looks after 10 s for 5, and `nothing_goes_deeper_into_a_wall_than_it_did` wants one tick turned aside at any of its speeds, not at each: at 5 m/s none is, now
+that nothing gains speed there. All other physics and vehicle tests, in release on both steps, fail only where PHYS-10b's table says so.
+
+**Cost.** None to see: `bench_city_step` 19.9 ms for 19.5, by one run.
+
+**Reviewed.** `reviews/phys68-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made.
+
+**Spec.** Task slicing step 13.
+
+### PHYS-69 Bodies on tiles, meshes and moving ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-68 | todo |
+
+**Scope.** On the in-house step, from PHYS-09c, 09d and 10d (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9; `reviews/phys09d-ruling.md`):
+- what a border of tiles costs a body, about 35 µs;
+- poses on tiles that are pushed far too deep, or left in where rims do not quite meet;
+- boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field, and the boxes that sink in `beside`;
+- kinematic ground beside static ground;
+- PHYS-09d's boxes at rest in its suite;
+- overlaps with a closed mesh that have no push, now that sweeps keep bodies out: closed or bounded;
+- a steep fast cylinder that lands up to 52 mm deep, and `a_heap_of_every_shape_settles`, which rocks for longer.
+
+One-sided meshes by the content's choice need a flag in the cooked format; file a package when content asks.
+
+**Spec.** Task slicing step 13.
+
+### PHYS-70 What sweeps left
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-11a | todo |
+
+**Scope.** From `reviews/phys11a-ruling.md`, 5, 9 and 10, and `reviews/seams-handling-ruling.md`, A1:
+- a step with swept bodies allocates nothing, with fast bodies in `detection_alloc`;
+- the one body-tick that goes 2 cm deeper for PHYS-57's rule is closed or accepted: with PHYS-57's harness of bodies turned aside none may be deeper by over 1 cm, at any speed;
+- bodies pass up through a height field from below, which the backend mostly stops: say which is wanted.
+
+**Spec.** Task slicing step 13.
+
+### PHYS-71 Vehicles on the in-house step, and the tests that differ
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-68 | todo |
+
+**Scope.**
+- PHYS-10b's table of tests that differ, one by one: the step is mended, or the test's own assumption is.
+- An idle boat that nothing touches creeps by 24 cm a minute, for 6 mm on the backend.
+- The ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`, `tests/ground.rs`, from VEH-16, `reviews/veh16-ruling.md`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the
+  car within 10 mm.
+- Whether a limit's spring counts the arm that it is on (`reviews/phys11b-ruling.md`).
 
 **Spec.** Task slicing step 13.
 

@@ -5,8 +5,8 @@
 //! **Soft step.** A tick is a few substeps. In each, velocities take in gravity and last substep's impulses,
 //! one pass over the contacts corrects them with a soft push out of overlaps, positions move, and a few more
 //! passes take the push's own speed away again. Many small steps of few passes converge far better than
-//! one step of many, and a soft push never throws what it parts. After the last substep, what bounces
-//! is given its speed back.
+//! one step of many, and a soft push never throws what it parts. Last in a substep, what bounces is given
+//! its share of the energy back that its contacts took in it, and no more, however it turned.
 //!
 //! **Gaps** are worked out again each substep from how the bodies have moved since the contacts were found.
 //! Bodies that are apart may close the gap within a substep and no more, so a contact found ahead of a fast
@@ -233,8 +233,8 @@ pub(crate) fn solve(
         ties.calm(bodies, speeds);
         blocks.tally(settings.knock_speed, began, brought);
         ties.tally();
+        blocks.bounce(speeds, settings.bounce_speed);
     }
-    blocks.bounce(speeds, settings.bounce_speed);
     blocks.store(manifolds);
     ties.store(joints);
     spins.store(speeds, bodies);

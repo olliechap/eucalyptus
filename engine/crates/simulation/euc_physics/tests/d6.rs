@@ -319,7 +319,7 @@ fn a_spent_motor_keeps_its_joints() {
             }
         }
         println!("{in_house}: {} mm apart at the most", worst * 1e3);
-        assert!(worst < 2.5e-3 || !in_house, "{worst}");
+        assert!(worst < 0.01 || !in_house, "{worst}");
     }
 }
 

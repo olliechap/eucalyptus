@@ -44,12 +44,12 @@ struct Normal {
     gap: F,
     /// How fast the bodies met here this substep.
     met: F,
-    /// What it pushed as the substep began, and in the whole of the one before.
+    /// What it pushed as the substep began, and in the whole of one that began without.
     began: F,
     last: F,
     most: F,
     total: F,
-    /// How fast the bodies came apart here, at the least, before anything held them.
+    /// How fast they met in that one.
     speed: F,
     /// How far from the middle it presses, for the twist.
     reach: F,
@@ -102,6 +102,8 @@ struct Block {
     /// Each body's inverse mass.
     light: [V; 2],
     restitution: F,
+    /// Twice the energy that the points took in this substep, if they bounce.
+    owed: F,
 }
 
 /// Two unit directions square to the unit `n` and each other, the same for the same `n`.
@@ -222,6 +224,8 @@ struct Hold {
     most: F,
     mass: F,
     give: F,
+    /// Whether what bounces is stopped here only if it met as it moved, for it is to bounce once it is there and not before.
+    waits: Mask,
 }
 
 impl Block {
@@ -252,6 +256,7 @@ impl Block {
             is_second: Mask::of([false; LANES]),
             light: [V::ZERO; 2],
             restitution: F::ZERO,
+            owed: F::ZERO,
         };
         for (lane, row) in rows.iter().enumerate() {
             let m = &manifolds[row.manifold as usize];
@@ -497,22 +502,34 @@ impl Block {
         // A hard knock is shared out among the points before friction sees it, or the first of them would spin the
         // body and send it off sideways.
         let mut is_on = Mask::ALL;
+        let bounces = self.restitution.above(F::ZERO);
+        let is_bouncy = bounces.any();
+        let waits = bounces & hold.waits;
         for _ in 0..SWEEPS {
             let mut is_hard = F::ZERO;
             for p in &mut self.points[..self.count] {
                 let is_open = p.gap.above(F::ZERO);
-                let want = is_open.pick(p.gap * per_second, (hold.rate * p.gap).max(-hold.most));
+                let want = is_open.pick(
+                    waits.pick(F::ZERO, p.gap * per_second),
+                    (hold.rate * p.gap).max(-hold.most),
+                );
                 let mass = p.mass * is_open.pick(F::ONE, hold.mass);
                 let was = p.impulse;
                 let give = is_open.pick(F::ZERO, hold.give) * was;
                 let speed = self.normal.speed(two) + p.lever.speed(two);
                 p.met = is_on.pick(p.met.min(speed), p.met);
                 let now = (was - mass * (speed + want) - give).max(F::ZERO);
-                p.impulse = is_on.pick(now, was);
+                let is_far = waits & is_open & !was.above(F::ZERO);
+                p.impulse = (is_on & !is_far).pick(now, was);
                 p.most = p.most.max(p.impulse);
                 let more = p.impulse - was;
                 self.normal.give(two, more);
                 p.lever.give(two, more);
+                if is_bouncy {
+                    let is_new = !p.began.above(F::ZERO);
+                    let took = more * (speed + self.normal.speed(two) + p.lever.speed(two));
+                    self.owed -= is_new.keep(took);
+                }
                 is_hard = is_hard.max(more.abs() - p.mass * F::all(HARD));
             }
             is_on = is_on & is_hard.above(F::ZERO);
@@ -566,32 +583,61 @@ impl Block {
             [minus(c, a), minus(d, b)]
         });
         for p in &mut self.points[..self.count] {
-            (p.total, p.last) = (p.total + p.impulse, p.impulse);
+            p.total += p.impulse;
+            let is_new = !p.began.above(F::ZERO);
+            p.last = is_new.keep(p.impulse);
             if let Some(brought) = &brought {
                 let own = (self.normal.speed(brought) + p.lever.speed(brought)).min(F::ZERO);
                 let is_knock = knock.above(p.met) & knock.above(p.met - own);
                 p.impulse = is_knock.pick(p.impulse.min(p.began), p.impulse);
             }
             p.began = p.impulse;
-            p.speed = p.speed.min(p.met);
+            p.speed = is_new.keep(p.met);
             p.met = F::ZERO;
         }
     }
 
-    /// Gives what met faster than `least` its share of that speed back.
+    /// Gives what met faster than `least` this substep back its share of the push that stopped it. All points of a patch
+    /// share alike, and get that share of the energy that they took and no more: how hard each was pushed is not
+    /// settled to the last and the bodies turned meanwhile, so the same push again could give more.
+    /// What was pressed already as the substep began does not bounce, or a stack would jump at every push on it.
     fn bounce(&mut self, speeds: &mut [Speed], least: f32) {
-        if !self.restitution.above(F::ZERO).any() {
+        let may = self.restitution.above(F::ZERO);
+        if !may.any() {
             return;
         }
-        let mut two = self.take(speeds);
+        let points = self.points[..self.count].iter();
+        let fastest = points.fold(F::ZERO, |most, p| most.max(-p.speed));
+        let does = fastest.at_least(F::all(least)) & may;
+        if does.any() {
+            self.give_back(speeds, does);
+        }
+        self.owed = F::ZERO;
+    }
+
+    fn give_back(&mut self, speeds: &mut [Speed], does: Mask) {
+        let was = self.take(speeds);
+        let mut two = was;
+        for p in &self.points[..self.count] {
+            self.normal.give(&mut two, p.last);
+            p.lever.give(&mut two, p.last);
+        }
+        let speed = |two: &Two| {
+            let points = self.points[..self.count].iter();
+            points.fold(F::ZERO, |all, p| {
+                all + p.last * (self.normal.speed(two) + p.lever.speed(two))
+            })
+        };
+        // A share `s` of the whole push gives `s * now + s * s * ease / 2`.
+        let now = speed(&was);
+        let ease = speed(&two) - now;
+        let most = self.restitution * self.restitution * self.owed.max(F::ZERO);
+        let root = (now * now + ease * most).max(F::ZERO).sqrt();
+        let share = (root - now).max(F::ZERO) * ease.inverse();
+        let mut two = was;
         for p in &mut self.points[..self.count] {
-            let is_met = F::all(-least).at_least(p.speed)
-                & p.most.above(F::ZERO)
-                & self.restitution.above(F::ZERO);
-            let speed = self.normal.speed(&two) + p.lever.speed(&two) + self.restitution * p.speed;
-            let push = is_met.keep((-p.mass * speed).max(-p.last));
+            let push = does.keep(share * p.last);
             p.total += push;
-            p.last += push;
             self.normal.give(&mut two, push);
             p.lever.give(&mut two, push);
         }
@@ -724,6 +770,7 @@ impl Blocks {
             most: F::all(most),
             mass: F::all(soft.mass),
             give: F::all(soft.give),
+            waits: !Mask::ALL,
         };
         for block in &mut self.blocks {
             let mut two = block.take(speeds);
@@ -740,6 +787,7 @@ impl Blocks {
             most: F::ZERO,
             mass: F::ONE,
             give: F::ZERO,
+            waits: Mask::ALL,
         };
         for block in &mut self.blocks {
             let mut two = block.take(speeds);
@@ -764,9 +812,11 @@ impl Blocks {
         }
     }
 
-    /// Gives what met faster than `least` its share of that speed back.
+    /// Gives what met faster than `least` this substep its share of the energy back.
     pub fn bounce(&mut self, speeds: &mut [Speed], least: f32) {
-        self.blocks.iter_mut().for_each(|b| b.bounce(speeds, least));
+        for block in &mut self.blocks {
+            block.bounce(speeds, least);
+        }
     }
 
     pub fn store(&self, manifolds: &mut [Manifold]) {

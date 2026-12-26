@@ -193,6 +193,8 @@ pub(super) struct Row {
     /// What the load on the joint has pushed against turning, and how much it does for each radian per second.
     brake: Vec3,
     brake_rate: f32,
+    /// The two directions that it acts about: those square to the load.
+    brake_axes: [Vec3; 2],
     /// Each body's inverse inertia.
     turns: [Sym; 2],
     /// Whether any of its springs has a most that it pushes.
@@ -278,6 +280,7 @@ impl Row {
             drag_mass: 0.0,
             brake: joint.held.brake,
             brake_rate: 0.0,
+            brake_axes: [Vec3::ZERO; 2],
             turns: [Sym::default(); 2],
             is_limited: false,
         };
@@ -326,9 +329,20 @@ impl Row {
             };
             row.stop_count += 1;
         }
-        if joint.locked[3..] != [true; 3] {
+        // A joint that is driven round has what its drive says and no more.
+        let is_driven = joint.motors[3..].iter().any(Option::is_some);
+        if joint.locked[3..] != [true; 3] && !is_driven {
             let [x, y, z, ..] = joint.held.locks;
             let push = turned(joint.frames[0], Vec3::new(x, y, z));
+            // Turning about the line that it hangs along moves no load.
+            let line = push.normalize_or_zero();
+            let aside = match line.x.abs() < 0.6 {
+                true => Vec3::X,
+                false => Vec3::Y,
+            };
+            let u = line.cross(aside).normalize_or_zero();
+            let v = line.cross(u);
+            row.brake_axes = [u, v];
             // How hard it pulls each body that can move straight, for each radian that one hangs askew.
             for (side, forward) in [(0, -1.0), (1, 1.0)] {
                 if !bodies[index[side]].is_fixed() {
@@ -491,8 +505,14 @@ impl Row {
         (self.drag, self.brake) = (Vec3::ZERO, Vec3::ZERO);
     }
 
-    pub fn warm_start(&self, speeds: &mut [Wrench]) {
+    pub fn warm_start(&mut self, speeds: &mut [Wrench]) {
         let mut two = self.bodies.map(|b| speeds[b]);
+        // What it does for the turning there is now is all that it may begin with. A brake that lags behind a turning drives it.
+        let turning = (two[1][1] - two[0][1]).vec();
+        self.brake = self.brake_axes.iter().fold(Vec3::ZERO, |all, axis| {
+            let most = -turning.dot(*axis) * self.brake_rate;
+            all + *axis * self.brake.dot(*axis).clamp(most.min(0.0), most.max(0.0))
+        });
         for (push, impulse) in self.pushes() {
             push.give(&mut two, impulse);
         }
@@ -625,10 +645,14 @@ impl Row {
 
     fn rub_two(&mut self, two: &mut [Wrench; 2], friction: f32) {
         if self.brake_rate > 0.0 {
-            let ease: f32 = self.turns.iter().map(Sym::trace).sum();
+            // Solved together and not step by step: a push that comes a little more each time lags behind the turning that it
+            // is to stop, and drives it.
             let was = self.brake;
+            let ease: f32 = self.turns.iter().map(Sym::trace).sum();
             let turning = (two[1][1] - two[0][1]).vec();
-            self.brake = (was * ease - turning) * inverse(ease + inverse(self.brake_rate));
+            let now = (was * ease - turning) * inverse(ease + inverse(self.brake_rate));
+            let [u, v] = self.brake_axes;
+            self.brake = u * now.dot(u) + v * now.dot(v);
             self.twist(two, self.brake - was);
         }
         if self.drag_mass == 0.0 {

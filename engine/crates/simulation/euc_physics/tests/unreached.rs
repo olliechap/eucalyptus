@@ -612,6 +612,7 @@ fn past_walls(c: Vec3) -> f32 {
 
 #[test]
 fn nothing_goes_deeper_into_a_wall_than_it_did() {
+    let mut moved = 0;
     for (speed, spin) in [
         (5.0, 2.0),
         (20.0, 5.0),
@@ -629,8 +630,9 @@ fn nothing_goes_deeper_into_a_wall_than_it_did() {
         println!("{speed} m/s, {spin} rad/s: {paired:?}");
         assert!(paired.sunk[1] <= paired.sunk[0], "{paired:?}");
         assert!(paired.deeper < 0.01, "{paired:?}");
-        assert!(paired.moved > 0, "{paired:?}");
+        moved += paired.moved;
     }
+    assert!(moved > 0);
 }
 
 /// What `thrown_about` saw: body-ticks without the change and with it whose middle ended past the

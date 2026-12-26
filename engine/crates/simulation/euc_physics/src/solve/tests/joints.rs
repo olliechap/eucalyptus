@@ -492,7 +492,7 @@ fn a_net_carries_a_load() {
             .cube(at - Vec3::Y * (0.2 + side), vec3(side, side, side));
         t.tie([knots[middle], weight], at, BALL);
         let mut most = 0.0f32;
-        for _ in 0..300 {
+        for _ in 0..600 {
             t.step();
             most = (0..t.ties.len())
                 .map(|i| t.apart(i).length())
