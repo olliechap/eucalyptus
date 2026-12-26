@@ -3737,4 +3737,49 @@ mod tests {
             euc_rhi::StagingDesc::default()
         );
     }
+
+    /// POST-40: the first capped frame makes the enlarger, later ones use it, and what a frame
+    /// draws into the smaller image fills the window's. It is also how `xtask web-storage` sees
+    /// `euc_rhi.enlarge`, since `euc_rhi`'s own tests are outside it.
+    #[test]
+    fn a_capped_frame_is_drawn_small_and_fills_the_window() {
+        use euc_rhi::{ColorAttachment, RenderPassDesc, TextureDesc, TextureUsage};
+
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let format = Format::Rgba8Unorm;
+        let window = device
+            .create_texture(&TextureDesc::d2(
+                "client.test.window",
+                8,
+                6,
+                format,
+                TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+            ))
+            .unwrap();
+        let mut enlarger = None;
+        let image = smaller_image(&mut enlarger, &device, format, [4, 3]).unwrap();
+        assert_eq!(
+            smaller_image(&mut enlarger, &device, format, [4, 3]).unwrap(),
+            image
+        );
+        device.submit_with("client.test.frame", |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "client.test.frame".into(),
+                color: vec![ColorAttachment::clear(image, [0.0, 1.0, 0.0, 1.0])],
+                ..RenderPassDesc::default()
+            });
+            encoder.end_render_pass();
+        });
+        enlarger.as_ref().unwrap().enlarge(window);
+        let rgba = device.read_texture_rgba8(window).unwrap();
+        assert_eq!(rgba.len(), 8 * 6 * 4);
+        assert!(rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [0, 255, 0, 255]));
+        device.destroy_texture(window);
+    }
 }
