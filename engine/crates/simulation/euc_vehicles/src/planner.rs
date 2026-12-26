@@ -262,7 +262,7 @@ fn predict(
     let mut body = Body {
         model,
         gravity,
-        falls: 0.5 + 0.5 / f32::from(physics.substeps.max(1)),
+        falls: 0.5 + 0.5 / physics.substeps_in_tick() as f32,
         on: carrier,
         now: *chassis,
     };

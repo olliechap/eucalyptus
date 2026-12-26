@@ -2147,14 +2147,6 @@ A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 | Test | Why | Whose |
 |---|---|---|
 | `regions`: `no_grid_world_is_unchanged` | It has the backend's hashes | none |
-| `seams`: `seam_property_ballistic` | Its reference takes `physics.substeps`, 4, and the step six | PHYS-71 |
-| `beside`: `impacts_on_a_ridge_tell_what_was_given` | 841 ticks are told of and it wants 1,000. None tells too much | PHYS-71, the test |
-| `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-69 |
-| `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-71 |
-| `euc_vehicles`: `a_parked_vehicle_rides_along`, `a_landing_survives_rounding` | Rounding by a millimetre a tick wanders: 59 mm for 50, where the backend has 55 from other starts. A cart that bounces off its landing touches down with one wheel a tick sooner or not: 19 of 120 heights turn it by over 0.2 degrees, 5 on the backend | PHYS-71, by the feel |
-| `euc_vehicles`: `net_roundtrip_drift`, since VEH-25's vehicles | One of its runs, the SUV from its 100th tick, ends 79 mm and 0.73 degrees off when rounded each tick, for bounds of 50 and 0.5. All others end within 9 mm, as on the backend | PHYS-71, by the feel |
-| `euc_vehicles`, `hull`: `the_brake_drives_astern_and_an_idle_engine_does_not_creep`, since VEH-13 | A boat afloat with its engine idling goes 24 cm in a minute for a bound of 5. The backend's goes 6 mm. Nothing touches it | PHYS-71 |
-| `destruction_bulk`: `pieces_fly_over_a_region_edge` | Since PHYS-10d three pieces come to rest as a stack, the top one at 1.25 m for a bound of 1. All sleep | PHYS-71, the test |
 | `beside`, in release only: `boxes_come_to_rest_on_a_floor_in_one_batch` | A box sinks 16 mm | PHYS-69 |
 | `beside`, in release only: `boxes_stay_on_rough_tiles_of_fields` | 20 boxes of 1,800 sink in tiles and 17 in one field, none on the backend | PHYS-69 |
 | `detection`: `it_is_off_by_default` | The environment turned it on | none |
@@ -2178,8 +2170,7 @@ It is behind the switch, and PHYS-10d has to win it back.
 **Known limits.** Kinematic bodies that stand still do not join islands.
 A cylinder rolling over a mesh at 100 rad/s hops by up to 3.1 mm. One of 0.1 m dropped on its rim at 0.3 rad from lying while it spins at 100 rad/s lands on its other end up to 52 mm deep: half under 1.2 mm, nine in ten under 14. One hard blow
 on a stack makes its top jump: 6 cm at 10 m/s. A push off centre on a box that slides loses up to 6% of its friction. A blow under 1 m/s between
-touching balls does not bounce. A light body between two heavy ones that move gives way, as in the ignored
-`a_light_plank_on_what_moves_carries_a_car`: 41 mm for 10 (PHYS-11).
+touching balls does not bounce. A light body between two heavy ones that move gives way a little: 4 mm under a parked car on a plank of 10 kg on a lift.
 
 **Reviewed.** `reviews/phys10b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. The two rows in `ci/code-pins/allow.ron` are approved there too.
 
@@ -2585,7 +2576,7 @@ that nothing gains speed there. All other physics and vehicle tests, in release 
 - kinematic ground beside static ground;
 - PHYS-09d's boxes at rest in its suite;
 - overlaps with a closed mesh that have no push, now that sweeps keep bodies out: closed or bounded;
-- a steep fast cylinder that lands up to 52 mm deep, and `a_heap_of_every_shape_settles`, which rocks for longer.
+- a steep fast cylinder that lands up to 52 mm deep.
 
 One-sided meshes by the content's choice need a flag in the cooked format; file a package when content asks.
 
@@ -2608,7 +2599,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68 | todo |
+| P4 | M | PHYS-68 | review |
 
 **Scope.**
 - PHYS-10b's table of tests that differ, one by one: the step is mended, or the test's own assumption is.
@@ -2616,6 +2607,32 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 - The ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`, `tests/ground.rs`, from VEH-16, `reviews/veh16-ruling.md`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the
   car within 10 mm.
 - Whether a limit's spring counts the arm that it is on (`reviews/phys11b-ruling.md`).
+
+**Built.**
+- *The boat was not the step's fault.* What a body meets in the air or in water in a tick is worked out for the substeps that the tick has. `euc_vehicles` took
+  `physics.substeps`, and the in-house step takes six. `PhysicsWorldDesc::substeps_in_tick` says how many there are, and the hull and the planner ask it.
+- *The plank holds.* At rest the car is 4 mm lower than it should be, for 173 on the backend, on a lift and on a truck. While the ground gathers speed the dampers feel it late on so light a plank (VEH-16), so the
+  car sinks 130 mm as that gathers 3 m/s in a second, and is up again within 10 mm 4 s later; on 50 kg 88 mm and 0.4 s. The test runs on the in-house step, bounds the squat at 150 mm and measures 10 from 4.5 s on.
+- *A limit's spring counts the arm* where all three straight ways are locked: how easily the two bodies turn apart about each axis while the joint holds them at that point and in the ways of turning that are locked, with the two frames in line.
+  So it is constant, and right however the arm lies: along the axis, square to it, or both, as on a hinge at the corner of a door. Two bodies alike that fold up together have none to add. What hangs on by other joints does not count.
+  A joint that is bent far where its limit is swings at another pace: two like bars, near half a turn, 1.9 times slower. Put the frames in line where the limit is. `an_arm_counts_in_how_an_end_gives` holds the swing to 4%.
+- *A body froze in its turning for a tick.* A joint that pulled with under 1e-38 (its rounding) took `1 / x` of that as nothing, and gave its body no turning at all for that tick. Found by the test above.
+- *Tests that differed.*
+
+| Test | Now |
+|---|---|
+| `seams`: `seam_property_ballistic` | Its reference takes the step's own substeps. The in-house step is held to under 0.3 of the drift and not to the bit: 3.1 mm for 11.2 |
+| `beside`: `impacts_on_a_ridge_tell_what_was_given` | Over 800 ticks are told of; it is 844, and 1,500 on the backend. None tells too much |
+| `detection`: `a_heap_of_every_shape_settles` | 17 s for 15. A dumb-bell on its round end rocks for longer, each swing smaller, and sleeps after 16 |
+| `destruction_bulk`: `pieces_fly_over_a_region_edge` | A piece may lie on two others, to 1.3 m |
+| `capabilities`: `a_car_with_a_burst_tyre` | Its known error is 0.169 in-house and 0.209 on the backend, each held |
+| `planner`: `a_parked_vehicle_rides_along` | Rounded each tick it may wander 70 mm for 50, on both: 59 in-house, 46 on the backend. Not rounded both hold 20 |
+| `net`: `a_landing_survives_rounding` | 2.0 degrees for the gravity cart in-house, 0.5 for all else: it bounces off its landing and touches down with one wheel a tick sooner or not. That is for this test's heights. Of 280 landings from 0.25 to 1.2 m six go over 0.5 in-house and two on the backend, by up to 3.6 and 3.7 |
+| `net`: `net_roundtrip_drift` | In-house one start may end over 50 mm or 0.5 degrees off, where the two end in different gears, and none over 0.1 m or 1 degree. The SUV's gearbox shifts up in one and not in the other, half a millimetre apart. Of its starts from tick 90 to 103 all but one do that, and end up to 110 mm off |
+
+**Left.** PHYS-11c judges by the feel whether players see the cart's landings or the SUV's shift when the server's state comes in. A band about the gearbox's threshold would be better, on either step: file it if a game shows it.
+
+**Reviewed.** `reviews/phys71-ruling.md` (Decision Maker, 2026-12-26): approved with six changes, all made.
 
 **Spec.** Task slicing step 13.
 

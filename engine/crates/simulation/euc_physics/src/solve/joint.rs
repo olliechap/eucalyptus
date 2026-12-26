@@ -89,6 +89,52 @@ pub(crate) struct Joint {
     pub total: [Vec3; 2],
 }
 
+impl Joint {
+    /// How easily the two bodies go apart in each way, from how easily each of them moves and turns. Where they are held at a
+    /// point, what lies out on an arm is moved as they turn, and counts: as it does with the two frames in line, so that it
+    /// does not change as they swing.
+    pub fn lightness(&self, of: [[f32; 2]; 2]) -> [f32; WAYS] {
+        let [[move_a, turn_a], [move_b, turn_b]] = of;
+        let [moves, turns] = [move_a + move_b, turn_a + turn_b];
+        let mut light = [moves, moves, moves, turns, turns, turns];
+        let is_held = self.locked[..3] == [true; 3];
+        if !is_held || self.springs[3..].iter().all(Option::is_none) {
+            return light;
+        }
+        let [a, b] = [0, 1].map(|i| turned(self.frames[i].inverse(), self.arms[i]));
+        // What a unit push in each way does in every other, of which those that are shut are then taken out.
+        let slips = a * turn_a + b * turn_b;
+        let gives = moves + a.dot(a) * turn_a + b.dot(b) * turn_b;
+        let mut does = [[0.0f32; WAYS]; WAYS];
+        for i in 0..3 {
+            let (along, across) = (axis(i), slips.cross(axis(i)));
+            for j in 0..3 {
+                let on = axis(j);
+                does[i][j] = gives * along.dot(on)
+                    - a.dot(along) * a.dot(on) * turn_a
+                    - b.dot(along) * b.dot(on) * turn_b;
+                does[3 + j][i] = across.dot(on);
+                does[i][3 + j] = across.dot(on);
+            }
+            does[3 + i][3 + i] = turns;
+        }
+        for shut in (0..WAYS).filter(|way| self.locked[*way]) {
+            let row = does[shut];
+            let by = inverse(row[shut]);
+            for other in &mut does {
+                let less = other[shut] * by;
+                for (x, of) in other.iter_mut().zip(row) {
+                    *x -= less * of;
+                }
+            }
+        }
+        for way in 3..WAYS {
+            light[way] = does[way][way].max(0.0);
+        }
+        light
+    }
+}
+
 /// A way that is shut, or that a spring turns.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Lock {
@@ -263,7 +309,7 @@ impl Row {
         motions: &[Motion],
         h: f32,
         brake: f32,
-        light: [f32; 2],
+        light: [f32; WAYS],
     ) -> Row {
         let index = joint.bodies.map(|b| b as usize);
         let centres = index.map(|b| bodies[b].centre);
@@ -321,8 +367,7 @@ impl Row {
                 way,
                 spring: joint.springs[way].map(|[swing, damping]| {
                     // On the way there it is not damped yet, and pushes only for how far it will be past it.
-                    let light = light[usize::from(way >= 3)];
-                    [damping, 0.0].map(|d| Bend::new(swing, d, light, h))
+                    [damping, 0.0].map(|d| Bend::new(swing, d, light[way], h))
                 }),
                 impulse: joint.held.stops[way],
                 ..Stop::default()

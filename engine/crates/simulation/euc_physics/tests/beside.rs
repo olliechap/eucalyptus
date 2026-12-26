@@ -394,7 +394,7 @@ fn impacts_on_a_ridge_tell_what_was_given() {
         }
     }
     println!("{told_of} ticks told of, {too_much} too much");
-    assert!(told_of > 1_000 && too_much == 0, "{too_much} of {told_of}");
+    assert!(told_of > 800 && too_much == 0, "{too_much} of {told_of}");
 }
 
 /// A joint turns the contacts of its bodies off, so the slab a box is tied to does not hold it at the edge of

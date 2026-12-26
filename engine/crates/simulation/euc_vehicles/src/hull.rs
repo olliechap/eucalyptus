@@ -81,7 +81,7 @@ impl<'a> StepWater<'a> {
             query,
             tick,
             gravity: physics.gravity,
-            substeps: u32::from(physics.substeps),
+            substeps: physics.substeps_in_tick(),
         }
     }
 }

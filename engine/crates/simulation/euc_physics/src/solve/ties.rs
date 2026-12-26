@@ -514,9 +514,11 @@ impl Ties {
             }
         }
         for (i, (body, pull)) in bodies.iter_mut().zip(&self.pulls).enumerate() {
-            let most = inverse(pull * h);
+            // The faintest of pulls has no `1 / x`, and asks for nothing.
+            let least = pull * h;
             let own = body.inverse_inertia;
-            if *pull > 0.0 && own.x.max(own.y).max(own.z) > most {
+            if own.x.max(own.y).max(own.z) * least > 1.0 {
+                let most = inverse(least);
                 self.braced.push((i as u32, own));
                 body.inverse_inertia = Vec3::new(own.x.min(most), own.y.min(most), own.z.min(most));
             }
@@ -563,7 +565,7 @@ impl Ties {
                 continue;
             }
             let light = joint.bodies.map(|b| self.lightness(&bodies[b as usize], b));
-            let light = [0, 1].map(|of| light[0][of] + light[1][of]);
+            let light = joint.lightness(light);
             let row = Row::new(i, joint, bodies, motions, h, brake, light);
             let [a, b] = row.bodies;
             let is_turned = is_fixed[0] || (!is_fixed[1] && b < a);

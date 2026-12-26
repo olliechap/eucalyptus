@@ -270,6 +270,15 @@ impl PhysicsWorldDesc {
         self.in_house_step && self.in_house_detection
     }
 
+    /// How many steps a tick is solved in, each of which adds its part of gravity. The step that is taken in-house has its own
+    /// number, for its stiffness is worked out for it.
+    pub fn substeps_in_tick(&self) -> u32 {
+        match self.steps_in_house() {
+            true => step::substeps(self.tick_dt()),
+            false => u32::from(self.substeps.max(1)),
+        }
+    }
+
     /// Seconds per tick.
     pub fn tick_dt(&self) -> f32 {
         1.0 / self.tick_hz as f32
@@ -3922,5 +3931,22 @@ mod tests {
         let bytes = out.to_bytes();
         out.read_bytes(&bytes).unwrap();
         assert_eq!(buffer(&out), first);
+    }
+
+    /// The backend takes the setting and the in-house step its own, which only a world that takes that step has.
+    #[test]
+    fn a_tick_says_how_many_substeps_it_has() {
+        let of = |tick_hz, in_house_detection, in_house_step| {
+            PhysicsWorldDesc {
+                tick_hz,
+                substeps: 5,
+                in_house_detection,
+                in_house_step,
+                ..PhysicsWorldDesc::default()
+            }
+            .substeps_in_tick()
+        };
+        assert_eq!([of(60, false, false), of(60, true, false)], [5, 5]);
+        assert_eq!([of(60, true, true), of(128, true, true)], [6, 3]);
     }
 }

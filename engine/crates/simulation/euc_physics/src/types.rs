@@ -725,9 +725,9 @@ pub enum AxisMotion {
         lo: f32,
         hi: f32,
         /// How stiff the spring past either end is, as how often a second the two bodies would swing on it freely: `(2πf)²` over
-        /// `1/m₁ + 1/m₂`, and about an axis the same with the mean of each body's moments of inertia. An arm does not count, and
-        /// a long one makes much of it: 10 kg with an inertia of 0.1 kg m², held 1 m out, swing ten times slower than this
-        /// says. 0 for an end that does not give. The backend's step holds every end hard.
+        /// `1/m₁ + 1/m₂`, and about an axis the same with the mean of each body's moments of inertia. Where all three straight ways
+        /// are locked, what each body has out on its arm counts too, as it does with the two frames in line, and so do the
+        /// locked ways of turning; what hangs on by other joints does not. 0 for an end that does not give. The backend's step holds every end hard.
         #[serde(default)]
         stiffness_hz: f32,
         /// That spring's damping: 1 for the least that stops a swing.

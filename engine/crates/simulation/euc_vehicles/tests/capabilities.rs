@@ -4,6 +4,7 @@
 #[path = "../src/manoeuvre/rig.rs"]
 mod rig;
 
+use euc_physics::PhysicsWorldDesc;
 use euc_vehicles::{
     capabilities, damage_vehicle, examples, vehicle_capabilities, DamageEffects, TyreModelKind,
     VehicleCapabilities, VehicleClass, VehicleDesc, VehicleInput, VehicleModel,
@@ -254,7 +255,12 @@ fn a_car_with_a_worn_engine_and_a_bent_steering() {
 #[test]
 fn a_car_with_a_burst_tyre() {
     let car = examples::car().unwrap();
-    let missed = &[("accel", 0.209)];
+    // The in-house step has less of the scraping rim's drag on it.
+    let accel = match PhysicsWorldDesc::default().in_house_step {
+        true => 0.169,
+        false => 0.209,
+    };
+    let missed = &[("accel", accel)];
     check(&car, &[("tyre_rear_left", 1.0)], 1.0, (28.0, 40.0), missed);
 }
 

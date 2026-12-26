@@ -61,7 +61,7 @@ const TURNED: f32 = 1e-3;
 const SUBSTEPS_PER_SECOND: f32 = 360.0;
 
 /// The substeps of a tick of `dt` seconds.
-fn substeps(dt: f32) -> u32 {
+pub(super) fn substeps(dt: f32) -> u32 {
     (dt * SUBSTEPS_PER_SECOND).round().max(2.0) as u32
 }
 

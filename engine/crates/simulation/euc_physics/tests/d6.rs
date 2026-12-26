@@ -376,6 +376,84 @@ fn an_end_gives_as_it_is_told() {
     }
 }
 
+/// About an axis too, with what lies out on an arm, about each axis for itself: against the world, and between two bodies that fold
+/// up together.
+#[test]
+fn an_arm_counts_in_how_an_end_gives() {
+    let ends = |damping: f32| AxisMotion::Limited {
+        lo: -0.05,
+        hi: 0.05,
+        stiffness_hz: 2.0,
+        damping,
+    };
+    let omega = std::f32::consts::TAU * 2.0;
+    // From each body to the joint, which is at the origin, with the masses and inertias. Two alike that fold up together have no
+    // arm to count, and a hinge need not be level with what hangs on it.
+    let (x, y, corner) = (Vec3::X, Vec3::Y, vec3(-1.0, 0.0, -1.0));
+    for (axis, [arm_a, arm_b], [a, b]) in [
+        (2, [-x, Vec3::ZERO], [(10.0, 1.0), (0.0, 0.0)]),
+        (0, [-x, Vec3::ZERO], [(10.0, 1.0), (0.0, 0.0)]),
+        (2, [corner, Vec3::ZERO], [(10.0, 1.0), (0.0, 0.0)]),
+        (2, [x * -0.5, x * 0.5], [(10.0, 1.0), (10.0, 1.0)]),
+        (2, [x * -0.5, x * 0.5], [(10.0, 1.0), (40.0, 8.0)]),
+        (2, [x, y], [(10.0, 0.1), (10.0, 0.1)]),
+    ] {
+        for damping in [0.0, 0.3] {
+            let mut w = world(true, 0.0);
+            let round = [Vec3::X, Vec3::Y, Vec3::Z][axis];
+            let mut angular = [LOCKED; 3];
+            angular[axis] = ends(damping);
+            let ((kg_a, turn_a), (kg_b, turn_b)) = (a, b);
+            let mut make = |arm: Vec3, kg: f32, inertia: f32| {
+                load(&mut w, at(-arm.x, -arm.y, -arm.z), kg, inertia)
+            };
+            let a = make(arm_a, kg_a, turn_a);
+            let b = (kg_b > 0.0).then(|| make(arm_b, kg_b, turn_b));
+            let [frame_a, frame_b] = [arm_a, arm_b].map(|translation| Transform {
+                translation,
+                ..Transform::IDENTITY
+            });
+            w.create_joint(&JointDesc {
+                frame_a,
+                frame_b,
+                ..JointDesc::new(a, b, six([LOCKED; 3], angular, None))
+            })
+            .unwrap();
+            // At 1 rad/s apart, with no speed and no turn of the two together about their middle.
+            match b {
+                None => w.set_velocity(a, -round.cross(arm_a), round).unwrap(),
+                Some(b) => {
+                    let all = kg_a + kg_b;
+                    let between = (arm_a - arm_b) * (kg_a * kg_b / all);
+                    let of_a = turn_a + between.dot(arm_a);
+                    let of_b = turn_b - between.dot(arm_b);
+                    let [turn_a, turn_b] = [of_b, -of_a].map(|of| round * (of / (of_a + of_b)));
+                    let apart = turn_a.cross(arm_a) - turn_b.cross(arm_b);
+                    w.set_velocity(a, apart * (-kg_b / all), turn_a).unwrap();
+                    w.set_velocity(b, apart * (kg_a / all), turn_b).unwrap();
+                }
+            }
+            let angle = |w: &PhysicsWorld| {
+                let of = |b| w.body_pose(b).unwrap().1;
+                let turn = b.map_or(Quat::IDENTITY, of).inverse() * of(a);
+                2.0 * vec3(turn.x, turn.y, turn.z).dot(round) * turn.w.signum()
+            };
+            let mut far = 0.0f32;
+            for _ in 0..45 {
+                run(&mut w, 1);
+                far = far.max(angle(&w).abs());
+            }
+            let most = swing(omega, damping).0;
+            println!(
+                "{axis} {arm_a:?} {arm_b:?} {damping}: {} mrad past of {}",
+                (far - 0.05) * 1e3,
+                most * 1e3
+            );
+            assert!((far - 0.05 - most).abs() < 0.04 * most, "{far} {most}");
+        }
+    }
+}
+
 /// How far a body goes past an end that it meets at 1 m/s, and with what speed it goes back at the most, worked out in small steps.
 fn swing(omega: f32, damping: f32) -> (f32, f32) {
     let (mut x, mut v, mut most, mut back) = (0.0f32, 1.0f32, 0.0f32, 0.0f32);
