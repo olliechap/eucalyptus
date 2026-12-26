@@ -10,8 +10,8 @@ use euc_physics::{
 };
 use euc_vehicles::{
     examples, predict_path, predict_vehicle, AssistMask, CarriedGround, ExternalVehicle, Fidelity,
-    GearRequest, MovingGround, SurfaceGripTable, TyreModelKind, Vehicle, VehicleDesc, VehicleInput,
-    VehicleRules, VehicleSettings, VehicleStepContext,
+    GearRequest, MovingGround, SurfaceGripTable, TyreModelKind, Vehicle, VehicleClass, VehicleDesc,
+    VehicleInput, VehicleRules, VehicleSettings, VehicleStepContext,
 };
 use support::{Drive, Ground, DT};
 
@@ -118,7 +118,7 @@ fn battery(name: &str, desc: &VehicleDesc, ground: Ground, speeds: &[f32]) -> f3
     worst
 }
 
-fn every() -> [(&'static str, VehicleDesc); 7] {
+fn every() -> [(&'static str, VehicleDesc); 8] {
     [
         ("motorbike", examples::motorbike().unwrap()),
         ("car", examples::car().unwrap()),
@@ -127,16 +127,26 @@ fn every() -> [(&'static str, VehicleDesc); 7] {
         ("sports car", examples::sports_car().unwrap()),
         ("suv", examples::suv().unwrap()),
         ("truck", examples::truck().unwrap()),
+        ("bicycle", examples::bicycle().unwrap()),
     ]
 }
 
-/// Every case: 280 of them.
+/// A bicycle's own: legs take it to 12 m/s.
+fn speeds<'a>(desc: &VehicleDesc, usual: &'a [f32]) -> &'a [f32] {
+    if desc.class == VehicleClass::Bicycle {
+        &[0.0, 6.0, 11.0]
+    } else {
+        usual
+    }
+}
+
+/// Every case.
 #[test]
 #[ignore = "takes a minute in debug; the tests below run the worst of it"]
 fn every_change_on_every_ground() {
     for (name, desc) in every() {
         for ground in GROUNDS {
-            let worst = battery(name, &desc, ground, &[0.0, 10.0, 20.0, 35.0]);
+            let worst = battery(name, &desc, ground, speeds(&desc, &[0.0, 10.0, 20.0, 35.0]));
             assert!(worst <= MOST_M, "{name} on {ground:?}: {worst} m off");
         }
     }
@@ -145,7 +155,7 @@ fn every_change_on_every_ground() {
 /// The speeds at which the predictions are worst.
 fn fast(ground: Ground) {
     for (name, desc) in every() {
-        let worst = battery(name, &desc, ground, &[20.0, 35.0]);
+        let worst = battery(name, &desc, ground, speeds(&desc, &[20.0, 35.0]));
         assert!(worst <= MOST_M, "{name} on {ground:?}: {worst} m off");
     }
 }

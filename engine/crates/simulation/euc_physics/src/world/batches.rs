@@ -326,6 +326,19 @@ impl PhysicsWorld {
         }
     }
 
+    /// The parts taken out of a batch that queries see here.
+    pub(super) fn batch_parts_gone(&self, id: StaticBatchId) -> Vec<u32> {
+        let Some(rec) = self.state.batches.get(&id) else {
+            return Vec::new();
+        };
+        let Some(tree) = rec.tree.as_ref().filter(|_| rec.taken.is_some()) else {
+            return Vec::new();
+        };
+        (0..rec.batch.parts())
+            .filter(|p| tree.find(rec.batch.part_collider(*p)).is_none())
+            .collect()
+    }
+
     fn remove_backend_collider(&mut self, c: rp::ColliderHandle) {
         let st = &mut self.state;
         st.colliders.remove(
