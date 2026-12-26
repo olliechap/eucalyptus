@@ -207,6 +207,8 @@ pub struct MaterialDraw {
 
 const BLOCK_ALIGN: u64 = 256;
 const DEBUG_BINS_FLAG: u32 = 1;
+/// Bit 8 of the header's flags: back faces keep the mesh's normal (`mat_keeps_normal`).
+const KEEP_NORMAL_FLAG: u32 = 256;
 /// Decal records and order entries the buffers start with; they double when full.
 const DECAL_START_CAPACITY: u32 = 256;
 
@@ -732,6 +734,10 @@ struct InstanceEntry {
     material: String,
     switches: BTreeMap<String, bool>,
     two_sided: bool,
+    /// Back faces keep the mesh's normal.
+    keep_normal: bool,
+    /// The light that passes to the far side, 0 to 1.
+    light_through: f32,
     values: ParameterBlock,
     warnings: Vec<String>,
     bound: Option<Bound>,
@@ -2274,6 +2280,8 @@ impl MaterialRuntime {
                 material: resolved.material,
                 switches: resolved.switches,
                 two_sided: resolved.two_sided,
+                keep_normal: resolved.keep_normal,
+                light_through: resolved.light_through,
                 values: resolved.values,
                 warnings: resolved.warnings,
                 bound: None,
@@ -2445,6 +2453,8 @@ impl MaterialRuntime {
             entry.material = resolved.material;
             entry.switches = resolved.switches;
             entry.two_sided = resolved.two_sided;
+            entry.keep_normal = resolved.keep_normal;
+            entry.light_through = resolved.light_through;
             entry.values = resolved.values;
             entry.warnings = resolved.warnings;
             entry.dirty = true;
@@ -3056,7 +3066,7 @@ impl MaterialRuntime {
         } else {
             0
         };
-        let bytes = self.block_bytes(MaterialId(0), 0, debug | options, &compiled, &values);
+        let bytes = self.block_bytes(MaterialId(0), 0, debug | options, 0, &compiled, &values);
         let size = bytes.len() as u64;
         let block = self
             .blocks
@@ -3306,7 +3316,7 @@ impl MaterialRuntime {
         } else {
             0
         };
-        let bytes = self.block_bytes(MaterialId(0), 0, debug, &compiled, &values);
+        let bytes = self.block_bytes(MaterialId(0), 0, debug, 0, &compiled, &values);
         let size = bytes.len() as u64;
         let block = self
             .blocks
@@ -3583,7 +3593,7 @@ impl MaterialRuntime {
         } else {
             0
         };
-        let bytes = self.block_bytes(MaterialId(0), 0, debug, &compiled, &values);
+        let bytes = self.block_bytes(MaterialId(0), 0, debug, 0, &compiled, &values);
         let size = bytes.len() as u64;
         let block = self
             .blocks
@@ -3800,7 +3810,7 @@ impl MaterialRuntime {
         } else {
             0
         };
-        let bytes = self.block_bytes(MaterialId(0), 0, debug, &compiled, &values);
+        let bytes = self.block_bytes(MaterialId(0), 0, debug, 0, &compiled, &values);
         let size = bytes.len() as u64;
         let block = self
             .blocks
@@ -4389,14 +4399,19 @@ impl MaterialRuntime {
     }
 
     /// The header flags of a material's blocks: debug bins, and a particle or translucent
-    /// material's options.
-    fn header_flags(&self, material: &str) -> u32 {
+    /// material's options, and whether back faces keep their normal.
+    fn header_flags(&self, entry: &InstanceEntry) -> u32 {
         let debug = if self.settings.debug_bins {
             DEBUG_BINS_FLAG
         } else {
             0
         };
-        let options = match self.materials.get(material) {
+        let keep = if entry.keep_normal {
+            KEEP_NORMAL_FLAG
+        } else {
+            0
+        };
+        let options = match self.materials.get(&entry.material) {
             Some(m) if m.material.graph.domain == MaterialDomain::Particle => {
                 option_bits(m.material.particle)
             }
@@ -4405,7 +4420,25 @@ impl MaterialRuntime {
             }
             _ => 0,
         };
-        debug | options
+        debug | keep | options
+    }
+
+    /// The model word a block's header gives its pixels: the leaf model for an instance that lets
+    /// light through, or 0 for the standard one. A graph that names a model of its own writes that.
+    fn header_model(&self, entry: &InstanceEntry) -> u32 {
+        let Some(m) = self.materials.get(&entry.material) else {
+            return 0;
+        };
+        let graph = &m.material.graph;
+        if graph.shading_model != ShadingModelId::STANDARD
+            || !matches!(
+                graph.domain,
+                MaterialDomain::Surface | MaterialDomain::Masked
+            )
+        {
+            return 0;
+        }
+        crate::leaf::leaf_model_word(entry.light_through)
     }
 
     fn block_bytes(
@@ -4413,11 +4446,12 @@ impl MaterialRuntime {
         id: MaterialId,
         bin: u32,
         flags: u32,
+        model: u32,
         compiled: &CompiledGraph,
         values: &ParameterBlock,
     ) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(64);
-        for word in [id.0, flags, bin, 0] {
+        for word in [id.0, flags, bin, model] {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
         let mut rows = compiled.layout.pack(values);
@@ -4437,8 +4471,9 @@ impl MaterialRuntime {
         let Some(bound) = &entry.bound else {
             return Ok(());
         };
-        let flags = self.header_flags(&entry.material);
-        let bytes = self.block_bytes(id, bin, flags, compiled, &entry.values);
+        let flags = self.header_flags(entry);
+        let model = self.header_model(entry);
+        let bytes = self.block_bytes(id, bin, flags, model, compiled, &entry.values);
         self.device
             .write_buffer(self.param_buffer, bound.block.offset, &bytes)?;
         self.next_write += 1;
@@ -4463,8 +4498,9 @@ impl MaterialRuntime {
         // The instance's old pipelines may now be unused.
         self.pso.touch();
         let values = self.instances[name].values.clone();
-        let flags = self.header_flags(&self.instances[name].material);
-        let bytes = self.block_bytes(id, bin, flags, compiled, &values);
+        let flags = self.header_flags(&self.instances[name]);
+        let model = self.header_model(&self.instances[name]);
+        let bytes = self.block_bytes(id, bin, flags, model, compiled, &values);
         let size = bytes.len() as u64;
         // Reuse the block when it is big enough.
         let old = self.instances[name]

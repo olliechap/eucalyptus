@@ -35,10 +35,16 @@ struct Instance {
     @location(4) color2: vec4<f32>,
     // Kind, then per kind: radius, inner radius, border width; a box shadow's radius and
     // standard deviation; a glyph shadow's blur; 1 for an arc that is a whole ring; a turned
-    // image's angle and pivot.
+    // image's angle and pivot (its smooth level is in `clip_radii.z`); an image's smooth level,
+    // negative for nearest; a polygon triangle's three sides, 1 for one that shows.
     @location(5) params: vec4<f32>,
     // `DrawCmd::Occlude`: anchor x, y, depth in metres, 1 when set.
     @location(6) occluder: vec4<f32>,
+    // The rounded clips in force, x, y, w, h each, and their radii in `clip_radii.xy`; a radius
+    // of 0 is no clip.
+    @location(7) clip_a: vec4<f32>,
+    @location(8) clip_b: vec4<f32>,
+    @location(9) clip_radii: vec4<f32>,
 }
 
 struct VsOut {
@@ -49,6 +55,9 @@ struct VsOut {
     @location(3) @interpolate(flat) color: vec4<f32>,
     @location(4) @interpolate(flat) color2: vec4<f32>,
     @location(5) @interpolate(flat) params: vec4<f32>,
+    @location(6) @interpolate(flat) clip_a: vec4<f32>,
+    @location(7) @interpolate(flat) clip_b: vec4<f32>,
+    @location(8) @interpolate(flat) clip_radii: vec4<f32>,
 }
 
 @vertex
@@ -78,6 +87,9 @@ fn vs(@builtin(vertex_index) index: u32, inst: Instance) -> VsOut {
     out.color = inst.color;
     out.color2 = inst.color2;
     out.params = inst.params;
+    out.clip_a = inst.clip_a;
+    out.clip_b = inst.clip_b;
+    out.clip_radii = inst.clip_radii;
     return out;
 }
 
@@ -253,6 +265,111 @@ fn arc_distance(d: vec2<f32>, radius: f32, width: f32, frame: vec4<f32>, full: b
     return abs(sqrt(qx * qx + qy * qy) - radius) - half_width;
 }
 
+// `shape::Clip::coverage`: what the rounded clips let through at a pixel centre.
+fn clip_coverage(in: VsOut, p: vec2<f32>) -> f32 {
+    var c = 1.0;
+    if in.clip_radii.x > 0.0 {
+        c = coverage(in.clip_a, in.clip_radii.x, p);
+    }
+    if in.clip_radii.y > 0.0 {
+        c = c * coverage(in.clip_b, in.clip_radii.y, p);
+    }
+    return c;
+}
+
+// `shape::dither`: interleaved gradient noise, half an 8-bit step either way.
+fn dither(p: vec2<f32>) -> f32 {
+    let f = fract(0.06711056 * p.x + 0.00583715 * p.y);
+    return (fract(52.982918 * f) - 0.5) / 255.0;
+}
+
+// `shape::gradient_color`: premultiplied between two colours along `axis`.
+fn gradient_color(r: vec4<f32>, axis: vec2<f32>, from_c: vec4<f32>, to_c: vec4<f32>, p: vec2<f32>) -> vec4<f32> {
+    let c = r.xy + r.zw * 0.5;
+    var t = 0.0;
+    if any(axis != vec2<f32>(0.0)) {
+        t = clamp(dot(p - c, axis) + 0.5, 0.0, 1.0);
+    }
+    let a = from_c.a + (to_c.a - from_c.a) * t;
+    if a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let n = dither(p);
+    let f = from_c.rgb * from_c.a;
+    let rgb = clamp((f + (to_c.rgb * to_c.a - f) * t) / a + n, vec3<f32>(0.0), vec3<f32>(1.0));
+    if a < 1.0 {
+        return vec4<f32>(rgb, clamp(a + n, 0.0, 1.0));
+    }
+    return vec4<f32>(rgb, a);
+}
+
+// `shape::Triangle::coverage` for the side from `a` to `b`: a side of the polygon gets one pixel
+// of anti-aliasing; on a cut each pixel belongs to one of the triangles beside it, which holds
+// because both do the same sums and differ only in sign.
+fn side_coverage(a: vec2<f32>, b: vec2<f32>, outer: bool, p: vec2<f32>) -> f32 {
+    let ahead = a.x < b.x || (a.x == b.x && a.y <= b.y);
+    let from_p = select(b, a, ahead);
+    let to_p = select(a, b, ahead);
+    let e = to_p - from_p;
+    let len = max(sqrt(e.x * e.x + e.y * e.y), 1.0e-6);
+    let s = (e.x * (p.y - from_p.y) - e.y * (p.x - from_p.x)) / len;
+    let d = select(-s, s, ahead);
+    if outer {
+        return clamp(d + 0.5, 0.0, 1.0);
+    }
+    if d < 0.0 || (d == 0.0 && !ahead) {
+        return 0.0;
+    }
+    return 1.0;
+}
+
+// `shape::bilinear`: one level, clamped to its edge, premultiplied.
+fn image_bilinear(level: i32, uv: vec2<f32>) -> vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(image, level));
+    let at = uv * vec2<f32>(dims) - vec2<f32>(0.5);
+    let f = floor(at);
+    let t = at - f;
+    let i = vec2<i32>(f);
+    let hi = dims - vec2<i32>(1);
+    let zero = vec2<i32>(0);
+    let a = textureLoad(image, clamp(i, zero, hi), level);
+    let b = textureLoad(image, clamp(i + vec2<i32>(1, 0), zero, hi), level);
+    let c = textureLoad(image, clamp(i + vec2<i32>(0, 1), zero, hi), level);
+    let d = textureLoad(image, clamp(i + vec2<i32>(1, 1), zero, hi), level);
+    let pa = vec4<f32>(a.rgb * a.a, a.a);
+    let pb = vec4<f32>(b.rgb * b.a, b.a);
+    let pc = vec4<f32>(c.rgb * c.a, c.a);
+    let pd = vec4<f32>(d.rgb * d.a, d.a);
+    let top = pa + (pb - pa) * t.x;
+    let bottom = pc + (pd - pc) * t.x;
+    return top + (bottom - top) * t.y;
+}
+
+// `shape::smooth_sample`: bilinear in the two levels either side of `lod`.
+fn image_smooth(uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    let base = floor(lod);
+    var c = image_bilinear(i32(base), uv);
+    if lod > base {
+        let next = image_bilinear(i32(base) + 1, uv);
+        c = c + (next - c) * (lod - base);
+    }
+    if c.a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(c.rgb / c.a, c.a);
+}
+
+// An image at `uv`: nearest, or, when `smooth_lod` is not negative, smooth at that level.
+fn image_at(uv: vec2<f32>, smooth_lod: f32) -> vec4<f32> {
+    if smooth_lod >= 0.0 {
+        return image_smooth(uv, smooth_lod);
+    }
+    let dims = vec2<i32>(textureDimensions(image));
+    let x = clamp(i32(floor(uv.x * f32(dims.x))), 0, dims.x - 1);
+    let y = clamp(i32(floor(uv.y * f32(dims.y))), 0, dims.y - 1);
+    return textureLoad(image, vec2<i32>(x, y), 0);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let p = in.pos.xy;
@@ -306,10 +423,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         case 4u: {
             let u = in.b.x + (p.x - in.a.x) / in.a.z * in.b.z;
             let v = in.b.y + (p.y - in.a.y) / in.a.w * in.b.w;
-            let dims = vec2<i32>(textureDimensions(image));
-            let x = clamp(i32(floor(u * f32(dims.x))), 0, dims.x - 1);
-            let y = clamp(i32(floor(v * f32(dims.y))), 0, dims.y - 1);
-            let t = textureLoad(image, vec2<i32>(x, y), 0);
+            let t = image_at(vec2<f32>(u, v), in.params.y);
             out = vec4<f32>(t.rgb * in.color.rgb, t.a * in.color.a);
         }
         case 5u: {
@@ -342,10 +456,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             if inside(in.a, q) {
                 let u = in.b.x + (q.x - in.a.x) / in.a.z * in.b.z;
                 let v = in.b.y + (q.y - in.a.y) / in.a.w * in.b.w;
-                let dims = vec2<i32>(textureDimensions(image));
-                let x = clamp(i32(floor(u * f32(dims.x))), 0, dims.x - 1);
-                let y = clamp(i32(floor(v * f32(dims.y))), 0, dims.y - 1);
-                let t = textureLoad(image, vec2<i32>(x, y), 0);
+                let t = image_at(vec2<f32>(u, v), in.clip_radii.z);
                 var cover = 1.0;
                 if in.color2.w > 0.5 {
                     cover = clamp(in.color2.z - length(p - in.color2.xy) + 0.5, 0.0, 1.0);
@@ -361,8 +472,19 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
             let c = field_coverage(in.a, in.b, in.params.y, in.params.z, p);
             out = vec4<f32>(in.color.rgb, in.color.a * c);
         }
+        case 12u: {
+            let c = gradient_color(in.a, in.b.xy, in.color, in.color2, p);
+            out = vec4<f32>(c.rgb, c.a * coverage(in.a, in.params.y, p));
+        }
+        case 13u: {
+            let c0 = side_coverage(in.a.xy, in.a.zw, in.params.y > 0.5, p);
+            let c1 = side_coverage(in.a.zw, in.b.xy, in.params.z > 0.5, p);
+            let c2 = side_coverage(in.b.xy, in.a.xy, in.params.w > 0.5, p);
+            out = vec4<f32>(in.color.rgb, in.color.a * min(c0, min(c1, c2)));
+        }
         default: {}
     }
+    out.a = out.a * clip_coverage(in, p);
     if out.a <= 0.0 {
         discard;
     }

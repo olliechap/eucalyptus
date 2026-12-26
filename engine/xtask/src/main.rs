@@ -22,6 +22,7 @@ mod hot;
 mod layers;
 mod loc_check;
 mod loc_cook;
+mod loc_lift;
 mod lockfile;
 mod manifest;
 mod mutants;
@@ -84,6 +85,7 @@ fn main() {
         Some("loc-keys") => loc_keys(args.collect()),
         Some("loc-check") => loc_check(args.collect()),
         Some("loc-cook") => loc_cook(args.collect()),
+        Some("loc-lift") => loc_lift(args.collect()),
         Some("check-hot-reload") => check_hot_reload(args.collect()),
         Some("codegen") => codegen(false),
         Some("hot-build") => hot_build(args.collect()),
@@ -153,6 +155,7 @@ fn main() {
             );
             eprintln!("       {}", loc_check::USAGE);
             eprintln!("       {}", loc_cook::USAGE);
+            eprintln!("       {}", loc_lift::USAGE);
             eprintln!("       cargo run -p xtask -- check-hot-reload [-p <crate>]...");
             eprintln!("       cargo run -p xtask -- codegen");
             eprintln!(
@@ -412,6 +415,42 @@ fn loc_keys(args: Vec<String>) {
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// `xtask loc-lift` (UI-47): moves literal UI text into the source string table.
+fn loc_lift(args: Vec<String>) {
+    let result = loc_lift::Args::parse(args).and_then(|args| {
+        let report = loc_lift::run(&args)?;
+        Ok((args, report))
+    });
+    match result {
+        Ok((args, report)) => {
+            for (id, text) in &report.strings {
+                println!("{id}: {text}");
+            }
+            for site in &report.left {
+                println!("left for you, built with format!: {site}");
+            }
+            for path in &report.wrote {
+                println!("wrote {}", path.display());
+            }
+            println!(
+                "loc lift: {} texts, {} ids, {} left{}",
+                report.lifted,
+                report.strings.len(),
+                report.left.len(),
+                if args.write {
+                    ""
+                } else {
+                    "; pass --write to change the files"
+                }
+            );
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
         }
     }
 }

@@ -144,6 +144,8 @@ struct WaterMedium {
     absorption: vec3<f32>,
     roughness: f32,
     scattering: vec3<f32>,
+    // The share of the light on the surface that shows through it from below.
+    underside: f32,
     // The water's own reflection fades in over this depth, in metres; 0 is all of it at once.
     shore_m: f32,
     // The share of the mirrored light that is the sky; the rest is lighting's ambient light.
@@ -938,6 +940,32 @@ fn water_scatter(p: vec3<f32>, down: f32, path: f32, pixel: vec2<f32>) -> vec3<f
     return out * medium.scattering;
 }
 
+// The light that comes down through the surface at `p` and leaves it below spread evenly, as waves
+// and foam spread it, in the colour deep water has.
+fn water_underside(p: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    if (medium.underside <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    let phi = fwd_ign(pixel, 3.0) * 2.0 * FWD_PI;
+    var light = fwd_ambient_irradiance(p, up);
+    let lights = min(fwd_light.counts.x, 4u);
+    for (var i = 0u; i < lights; i = i + 1u) {
+        let l = -fwd_light.dirs[i].dir.xyz;
+        if (l.y <= 0.0) {
+            continue;
+        }
+        var lit = l.y * (1.0 - fwd_env_brdf(vec3<f32>(WATER_F0), medium.roughness, l.y).x);
+        if (i == 0u) {
+            lit = lit * water_sun(p, up, l, fwd_view_distance(p), phi);
+        }
+        light = light + fwd_light.dirs[i].color.rgb * lit;
+    }
+    let share = medium.scattering / max(medium.absorption + medium.scattering, vec3<f32>(1e-7));
+    let hue = share / max(max(share.r, max(share.g, share.b)), 1e-7);
+    return light * hue * (medium.underside / FWD_PI);
+}
+
 struct WaterOut {
     @location(0) color: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -995,7 +1023,7 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
             }
         }
         let deep = water_scatter(p, clamp(-r.y, 0.0, 1.0), NO_BED_M, pos.xy);
-        color = through * (1.0 - fresnel) + deep * fresnel;
+        color = through * (1.0 - fresnel) + deep * fresnel + water_underside(p, pos.xy);
     }
     // Half floats end at 65504: dim the sun's glint whole, so it keeps its colour.
     color = color * min(1.0, WATER_MAX_NITS / max(max(color.x, max(color.y, color.z)), 1.0));
@@ -1020,7 +1048,7 @@ struct StillBody {
     ripple: vec4<f32>,
     // Absorption per metre, the surface's roughness.
     absorption: vec4<f32>,
-    // Scattering per metre.
+    // Scattering per metre, `WaterLook::underside`.
     scattering: vec4<f32>,
     // Each ripple's wavenumber along world x and z, its phase at the anchor, its wavenumber.
     waves: array<vec4<f32>, 16>,
@@ -1091,6 +1119,7 @@ fn fs_still(in: StillVertex) -> WaterOut {
     medium.absorption = absorption.rgb;
     medium.roughness = absorption.w;
     medium.scattering = still.bodies[in.body].scattering.rgb;
+    medium.underside = still.bodies[in.body].scattering.w;
     medium.shore_m = 0.02;
     medium.sky_share = place.w;
     medium.sky_from = still.counts.x;
@@ -1777,6 +1806,7 @@ impl Water {
                 absorption_per_m: look.absorption_per_m,
                 scattering_per_m: look.scattering_per_m,
                 roughness: look.roughness,
+                underside: look.underside,
                 ..WaterLook::river()
             };
             let [_, highest_m] = extent(sea);

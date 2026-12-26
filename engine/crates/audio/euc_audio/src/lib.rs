@@ -33,6 +33,7 @@ mod event;
 mod music;
 mod ring;
 mod rt;
+mod source;
 mod spatial;
 mod stream;
 
@@ -72,6 +73,7 @@ pub use music::{
     MusicTransition, Quantise, Stinger, TempoChange, TempoMap, MUSIC_SET_VERSION,
 };
 pub use rt::{AudioRenderer, BLOCK, MAX_BUSES};
+pub use source::{LiveSound, SoundSource, SourceFormat};
 pub use spatial::{
     apparent_spread_deg, doppler_pitch, pan, ChannelGains, EmitterPose, ListenerPose,
     OutputProfile, MAX_CHANNELS, SPEED_OF_SOUND_M_S,

@@ -10,6 +10,10 @@ use crate::draw::{
     ImageStore,
 };
 use crate::geom::{Color, Rect};
+use crate::shape::{
+    gradient_axis, gradient_color, image_lod, rounded_box_distance, smooth_sample, triangulate,
+    Clip,
+};
 use crate::text::GlyphAtlas;
 
 /// An RGBA8 image the rasteriser draws into. Alpha is straight (not premultiplied).
@@ -55,9 +59,9 @@ impl Canvas {
 
     /// Draws every command in order.
     pub fn draw(&mut self, list: &DrawList, atlas: &GlyphAtlas, images: &ImageStore) {
-        let mut clips = vec![self.full()];
+        let mut clips = vec![Clip::new(self.full())];
         for cmd in &list.cmds {
-            let clip = clips.last().copied().unwrap_or_else(|| self.full());
+            let clip = clips.last().copied().unwrap_or(Clip::new(self.full()));
             match cmd {
                 DrawCmd::Rect { rect, color } => self.fill(*rect, clip, |_, _| (*color, 1.0)),
                 // No materials here: the quad is its tint.
@@ -183,18 +187,18 @@ impl Canvas {
                     if rect.w <= 0.0 || rect.h <= 0.0 {
                         continue;
                     }
+                    let lod = image_lod(img.width, img.height, img.levels(), *rect, *uv);
                     self.fill(*rect, clip, |x, y| {
                         let u = uv.x + (x - rect.x) / rect.w * uv.w;
                         let v = uv.y + (y - rect.y) / rect.h * uv.h;
+                        if !img.mips.is_empty() {
+                            return tinted(smooth_sample(img, u, v, lod), *tint, 1.0);
+                        }
                         let t = img.texel(
                             (u * img.width as f32).floor() as i64,
                             (v * img.height as f32).floor() as i64,
                         );
-                        let c = Color::rgba8(t[0], t[1], t[2], t[3]);
-                        (
-                            Color::rgba(c.r * tint.r, c.g * tint.g, c.b * tint.b, 1.0),
-                            c.a * tint.a,
-                        )
+                        tinted(Color::rgba8(t[0], t[1], t[2], t[3]), *tint, 1.0)
                     });
                 }
                 DrawCmd::TurnedImage {
@@ -213,21 +217,21 @@ impl Canvas {
                         continue;
                     }
                     let area = turned_area(*rect, *pivot, *angle, *mask);
+                    let lod = image_lod(img.width, img.height, img.levels(), *rect, *uv);
                     self.fill(area, clip, |x, y| {
                         let Some(((u, v), cover)) =
                             turned_sample(*rect, *pivot, *angle, *uv, *mask, x, y)
                         else {
                             return (Color::TRANSPARENT, 0.0);
                         };
+                        if !img.mips.is_empty() {
+                            return tinted(smooth_sample(img, u, v, lod), *tint, cover);
+                        }
                         let t = img.texel(
                             (u * img.width as f32).floor() as i64,
                             (v * img.height as f32).floor() as i64,
                         );
-                        let c = Color::rgba8(t[0], t[1], t[2], t[3]);
-                        (
-                            Color::rgba(c.r * tint.r, c.g * tint.g, c.b * tint.b, 1.0),
-                            c.a * tint.a * cover,
-                        )
+                        tinted(Color::rgba8(t[0], t[1], t[2], t[3]), *tint, cover)
                     });
                 }
                 DrawCmd::Occlude(_) => {}
@@ -244,6 +248,29 @@ impl Canvas {
                         let d = line_distance(x, y, *from, *to, *width);
                         (*color, (0.5 - d).clamp(0.0, 1.0))
                     });
+                }
+                DrawCmd::Gradient {
+                    rect,
+                    radius,
+                    from,
+                    to,
+                    direction,
+                } => {
+                    let radius = radius.clamp(0.0, rect.w.min(rect.h).max(0.0) * 0.5);
+                    let axis = gradient_axis(*rect, *direction);
+                    self.fill(*rect, clip, |x, y| {
+                        let c = gradient_color(*rect, axis, *from, *to, x, y);
+                        let d = rounded_box_distance(*rect, radius, x, y);
+                        (c, (0.5 - d).clamp(0.0, 1.0))
+                    });
+                }
+                DrawCmd::Polygon { points, color } => {
+                    for t in triangulate(points) {
+                        self.fill(t.area(), clip, |x, y| (*color, t.coverage(x, y)));
+                    }
+                }
+                DrawCmd::PushRoundedClip { rect, radius } => {
+                    clips.push(clip.rounded(*rect, *radius));
                 }
                 DrawCmd::PushClip(rect) => clips.push(clip.intersect(*rect)),
                 DrawCmd::PopClip => {
@@ -274,9 +301,9 @@ impl Canvas {
 
     /// Blends `shade(px, py)` into every pixel of `area` inside `clip`. The closure gets the
     /// pixel centre and returns a colour and a coverage.
-    fn fill(&mut self, area: Rect, clip: Rect, mut shade: impl FnMut(f32, f32) -> (Color, f32)) {
-        let (x0, y0, x1, y1) = self.bounds(area, clip);
-        let clip_area = clip.intersect(area);
+    fn fill(&mut self, area: Rect, clip: Clip, mut shade: impl FnMut(f32, f32) -> (Color, f32)) {
+        let (x0, y0, x1, y1) = self.bounds(area, clip.rect);
+        let clip_area = clip.rect.intersect(area);
         for y in y0..y1 {
             for x in x0..x1 {
                 let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
@@ -284,6 +311,7 @@ impl Canvas {
                     continue;
                 }
                 let (color, coverage) = shade(cx, cy);
+                let coverage = coverage * clip.coverage(cx, cy);
                 if coverage > 0.0 {
                     let i = (y * self.width + x) as usize;
                     blend(&mut self.pixels[i], color, coverage);
@@ -295,7 +323,7 @@ impl Canvas {
     fn rounded(
         &mut self,
         rect: Rect,
-        clip: Rect,
+        clip: Clip,
         radius: f32,
         color: Color,
         border_width: f32,
@@ -326,13 +354,12 @@ impl Canvas {
     }
 }
 
-/// Signed distance from `(x, y)` to a rounded box: negative inside.
-fn rounded_box_distance(rect: Rect, radius: f32, x: f32, y: f32) -> f32 {
-    let (cx, cy) = rect.center();
-    let qx = (x - cx).abs() - rect.w * 0.5 + radius;
-    let qy = (y - cy).abs() - rect.h * 0.5 + radius;
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    outside + qx.max(qy).min(0.0) - radius
+/// An image's colour times a tint, as a colour and a coverage.
+fn tinted(c: Color, tint: Color, cover: f32) -> (Color, f32) {
+    (
+        Color::rgba(c.r * tint.r, c.g * tint.g, c.b * tint.b, 1.0),
+        c.a * tint.a * cover,
+    )
 }
 
 fn blend(dst: &mut [u8; 4], src: Color, coverage: f32) {

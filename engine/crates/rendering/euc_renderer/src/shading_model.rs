@@ -59,6 +59,10 @@ pub struct ShadingModelDesc {
     /// Bits of the model word's parameter the model uses, at most
     /// [`MODEL_PARAM_BITS`].
     pub param_bits: u8,
+    /// The model lights a surface from behind (`n·l` below 0), as a thin leaf does. The resolve
+    /// then looks up such a light's shadow from the side the light is on, so the surface does not
+    /// shadow itself.
+    pub lit_from_behind: bool,
     /// Bytes per pixel in the extended G-buffer target. Must be 0 until REND-15 builds it.
     pub extra_gbuffer_bytes: u8,
     /// WGSL defining [`Self::direct_entry`] (see the module docs).
@@ -132,6 +136,14 @@ impl ShadingModelTable {
         )
     }
 
+    /// Bit `id` set for the models lit from behind ([`ShadingModelDesc::lit_from_behind`]).
+    pub fn lit_from_behind_mask(&self) -> u32 {
+        self.models
+            .iter()
+            .filter(|m| m.lit_from_behind)
+            .fold(0, |mask, m| mask | 1 << m.id)
+    }
+
     /// Every model's resources, in id then declaration order.
     pub fn resources(&self) -> impl Iterator<Item = &ShadingModelResource> {
         self.models.iter().flat_map(|m| &m.resources)
@@ -148,6 +160,7 @@ mod tests {
             name: format!("m{id}"),
             uses_metallic_slot,
             param_bits: 4,
+            lit_from_behind: false,
             extra_gbuffer_bytes: 0,
             wgsl: String::new(),
             direct_entry: format!("m{id}_direct"),

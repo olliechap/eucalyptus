@@ -1,0 +1,145 @@
+//! Which GPU adapter a window starts on, and what to try when one fails (KERN-58).
+//!
+//! An adapter can look the best and still not run the engine: its driver refuses a shader while
+//! the pipelines are built, and the device is lost. [`Tries`] keeps what failed, so the client
+//! goes on to the next adapter, and gives up only when none is left.
+
+use euc_rhi::{AdapterInfo, BackendKind};
+
+/// Frames drawn on a device before its adapter counts as one that works. A device lost sooner
+/// counts against its adapter; one lost later is made again on it, as before.
+pub(crate) const PROVEN_FRAMES: u32 = 120;
+
+/// An adapter as a later instance finds it again: ids are given anew by each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Key {
+    backend: BackendKind,
+    vendor: u32,
+    device: u32,
+    name: String,
+}
+
+impl Key {
+    fn of(info: &AdapterInfo) -> Self {
+        Self {
+            backend: info.backend,
+            vendor: info.vendor_id,
+            device: info.device_id,
+            name: info.name.clone(),
+        }
+    }
+}
+
+/// The adapters that failed, each with how often and what the last failure said.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tries {
+    failed: Vec<(Key, u32, String)>,
+}
+
+impl Tries {
+    /// Notes that `info`'s adapter failed with `error`.
+    pub fn fail(&mut self, info: &AdapterInfo, error: &str) {
+        let key = Key::of(info);
+        match self.failed.iter_mut().find(|(k, ..)| *k == key) {
+            Some((_, times, last)) => {
+                *times += 1;
+                *last = error.to_string();
+            }
+            None => self.failed.push((key, 1, error.to_string())),
+        }
+    }
+
+    /// `info`'s adapter drew for a while: its failures are forgotten, and the others' are kept.
+    pub fn worked(&mut self, info: &AdapterInfo) {
+        let key = Key::of(info);
+        self.failed.retain(|(k, ..)| *k != key);
+    }
+
+    fn times(&self, info: &AdapterInfo) -> u32 {
+        let key = Key::of(info);
+        self.failed
+            .iter()
+            .find(|(k, ..)| *k == key)
+            .map_or(0, |(_, times, _)| *times)
+    }
+
+    /// `ranked`, best first, as they should be tried: those that never failed, then those that
+    /// failed fewer than `most` times. One that failed `most` times is left out.
+    pub fn order(&self, ranked: Vec<AdapterInfo>, most: u32) -> Vec<AdapterInfo> {
+        let mut left: Vec<_> = ranked
+            .into_iter()
+            .filter(|info| self.times(info) < most)
+            .collect();
+        // Stable, so the ranking holds within a count.
+        left.sort_by_key(|info| self.times(info));
+        left
+    }
+
+    /// What to say when no adapter is left.
+    pub fn error(&self) -> String {
+        if self.failed.is_empty() {
+            return "no GPU adapter can draw to the window".into();
+        }
+        let each: Vec<String> = self
+            .failed
+            .iter()
+            .map(|(key, _, error)| format!("{} ({}): {error}", key.name, key.backend.name()))
+            .collect();
+        format!("no GPU adapter could start the game: {}", each.join("; "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adapters() -> Option<Vec<AdapterInfo>> {
+        let device = euc_rhi::Device::headless_for_test()?;
+        let make = |name: &str, backend| AdapterInfo {
+            name: name.into(),
+            backend,
+            ..device.info().clone()
+        };
+        Some(vec![
+            make("card", BackendKind::Dx12),
+            make("card", BackendKind::Vulkan),
+            make("software", BackendKind::Vulkan),
+        ])
+    }
+
+    fn shown(list: &[AdapterInfo]) -> Vec<(&str, BackendKind)> {
+        list.iter().map(|i| (i.name.as_str(), i.backend)).collect()
+    }
+
+    #[test]
+    fn a_failed_adapter_goes_last_and_then_out() {
+        let Some(all) = adapters() else { return };
+        let mut tries = Tries::default();
+        assert_eq!(shown(&tries.order(all.clone(), 1)), shown(&all));
+        assert_eq!(tries.error(), "no GPU adapter can draw to the window");
+
+        // The same card through another API is another adapter.
+        tries.fail(&all[0], "Parent device is lost");
+        assert_eq!(shown(&tries.order(all.clone(), 1)), shown(&all[1..]));
+        let last = tries.order(all.clone(), 2);
+        assert_eq!(last[2], all[0]);
+        assert_eq!(last.len(), 3);
+
+        tries.fail(&all[0], "Parent device is lost");
+        assert_eq!(shown(&tries.order(all.clone(), 2)), shown(&all[1..]));
+
+        // One that drew for a while starts afresh; the one that never started stays out.
+        let mut later = tries.clone();
+        later.fail(&all[1], "lost");
+        later.worked(&all[1]);
+        assert_eq!(shown(&later.order(all.clone(), 2)), shown(&all[1..]));
+        tries.fail(&all[1], "no memory");
+        tries.fail(&all[2], "refused");
+        assert!(tries.order(all, 1).is_empty());
+        assert_eq!(
+            tries.error(),
+            "no GPU adapter could start the game: card (d3d12): Parent device is lost; \
+             card (vulkan): no memory; software (vulkan): refused"
+        );
+    }
+}

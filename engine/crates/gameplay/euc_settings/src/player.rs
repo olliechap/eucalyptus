@@ -95,6 +95,9 @@ pub struct PlayerSettingsDesc {
     /// take them, and player rows with no tiers start at them. Empty: every row starts at its
     /// default. See [`crate::SettingsStore::set_game_values`].
     pub game_values: GameValues,
+    /// Gamepad slots per action on the Controls page: 1 when 0, at most
+    /// [`crate::MAX_GAMEPAD_SLOTS`]. A game that binds two buttons to one action asks for 2 (SET-23).
+    pub gamepad_slots: u8,
 }
 
 impl PlayerSettingsDesc {
@@ -104,7 +107,14 @@ impl PlayerSettingsDesc {
             rows: rows.iter().map(|r| r.to_string()).collect(),
             modules: Vec::new(),
             game_values: GameValues::new(),
+            gamepad_slots: 0,
         }
+    }
+
+    /// Shows `slots` gamepad slots per action on the Controls page, each rebound on its own.
+    pub fn with_gamepad_slots(mut self, slots: u8) -> Self {
+        self.gamepad_slots = slots;
+        self
     }
 
     /// The game's saved values, usually from [`crate::game_values!`].
@@ -415,6 +425,10 @@ pub struct PlayerSettings {
     rows: Vec<String>,
     cvars: CVarRegistry,
     pub(crate) rebinding: Option<crate::controls::Rebinding>,
+    pub(crate) gamepad_slots: u8,
+    /// The make of the player's pad, for the letters the Controls page shows
+    /// (`InputRuntime`'s `devices.last_make`). The client keeps it.
+    pub pad_make: euc_platform::PadMake,
     display_hdr: bool,
     /// Rows the game does not show that their owners were given values for, by the Phone preset
     /// or an automatic quality step. A lock because reading a value adds to it.
@@ -440,6 +454,8 @@ impl PlayerSettings {
                 rows: desc.rows,
                 cvars: CVarRegistry::new(),
                 rebinding: None,
+                gamepad_slots: desc.gamepad_slots.clamp(1, crate::MAX_GAMEPAD_SLOTS),
+                pad_make: Default::default(),
                 display_hdr: false,
                 given: Default::default(),
             },

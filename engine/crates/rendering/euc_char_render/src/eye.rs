@@ -91,6 +91,7 @@ pub fn eye_shading_model() -> ShadingModelDesc {
         name: "eye".into(),
         uses_metallic_slot: true,
         param_bits: EYE_PARAM_BITS,
+        lit_from_behind: false,
         extra_gbuffer_bytes: 0,
         wgsl: EYE_WGSL.into(),
         direct_entry: "eye_direct".into(),

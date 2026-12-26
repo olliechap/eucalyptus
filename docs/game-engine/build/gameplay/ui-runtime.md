@@ -2399,3 +2399,74 @@ Start when a game has a list longer than UI-44's 1,024 rows.
 1. The CPU `Canvas` stays the reference; GPU output matches it within the stated tolerance.
 2. Only changed nodes restyle, relayout and repaint.
 3. Strings come from string tables by `LocKey`; no literal player-facing text in engine code.
+
+### UI-46 Gradients, polygons, rounded clips and image mips
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | UI-43 | review |
+
+**Goal.** From a game's feedback list, entry 12 and 14. A game's own drawing had boxes, discs and rings only, a scrolling panel cut square through its round corners, and a large icon drawn small shimmered.
+
+**Built (review).**
+- `DrawList::gradient` (and `DrawCmd::Gradient`, with round corners), `DrawList::polygon` for any simple
+  outline, a triangle included, and `DrawList::push_clip(rect, radius)` with `pop_clip`. Rounded clips
+  nest: what shows is inside them all.
+- `ImageStore::add_mipped` keeps smaller copies of an image, averaged in linear light, and blends between
+  them. `add` is unchanged and stays right for pixel art.
+- The CPU `Canvas` draws the same, so screenshots without a GPU match.
+
+**Tests.** `gradients_polygons_rounded_clips_and_mips_match_the_canvas` in `euc_ui`'s `tests/gpu.rs` (every
+pixel within 3 levels of the CPU's), and `shape.rs`'s and `raster.rs`'s unit tests.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).
+
+### UI-47 Lift raw text into a string table
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | UI-35 | review |
+
+**Goal.** From a game's feedback list, entry 7. A game written with `TextSource::Raw` everywhere had no tool to move its text to a string table.
+
+**Built (review).** `cargo run -p xtask -- loc-lift --rust <dir>... --strings <dir> [--source <locale>]
+[--prefix <id>] [--write]`. Each raw literal in the code becomes `TextSource::key(..)` with an id made
+from where it is and what it says, and its text goes to the source locale's table. Without `--write` it
+prints what it would do. Text with no letter in it stays. Text built with `format!` is listed and left,
+because its values need names. Tests are skipped.
+
+**Tests.** `loc_lift.rs`'s unit tests.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).
+
+### UI-48 Tell the system where a game's own text box is
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-04 | review |
+
+**Goal.** From a game's feedback list, entry 16. A game that draws its own text box had no way to tell the system where it is, so an input method's list of words opened elsewhere on the screen.
+
+**Built (review).** The client tells the window where the focused text widget is, every frame, by itself. A
+game that draws its own box calls `Client::set_text_box(Some(rect))` while it is open and `None` after.
+`Client::text_box()` says what is set. `FieldState` and `note_awaiting`, which the feedback asked about, are
+not about typing: they track the pictures large text is drawn from.
+
+**Not built.** A phone browser's keyboard still does not open (UI-49).
+
+**Tests.** `the_text_box_follows_focus_and_the_games_own` in `euc_client`.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).
+
+### UI-49 On-screen keyboards for text boxes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | UI-48, PLAT-46 | todo |
+
+**Scope.** Outline; expand before starting. Open a phone browser's keyboard for the text box UI-48 names, and
+Steam's keyboard on a handheld, and take what is typed.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).

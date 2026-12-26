@@ -173,6 +173,7 @@ fn fs_ocean(in: OceanVertex, @builtin(front_facing) above: bool) -> WaterOut {
     medium.absorption = ocean.absorption.rgb;
     medium.roughness = ocean.absorption.w;
     medium.scattering = ocean.scattering.rgb;
+    medium.underside = ocean.scattering.w;
     medium.sky_share = 1.0;
     medium.sky_from = ocean.counts.z;
     let s = ocean_at(in.q, dpdx(in.q), dpdy(in.q));

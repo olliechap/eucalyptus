@@ -3059,3 +3059,65 @@ passes; the three `reserve` tests together take 9 s under Miri. Native `euc_kern
 library tests in 0.6 s. Ruling: `reviews/validation-layer-ruling.md`, item 5.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (job system).
+
+### KERN-56 Mix the interface's see-through colours as paint programs do
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-49 | review |
+
+**Goal.** From a game's feedback list, entry 13. A panel at half opacity came out lighter than in the design, because the engine mixes in linear light.
+
+**Built (review).** `ClientDesc::ui_blend`: `UiBlend::Linear`, as before, or `UiBlend::Srgb`, which mixes the
+interface as paint programs and browsers do. The 3D world is still lit and mixed in linear light. A
+client with a pixel canvas keeps `Linear` and logs that it does.
+
+**Tests.** `see_through_ui_mixes_the_way_the_game_asks` in `euc_client`: black at 80% over white is 124 in one and 51 in the other.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).
+
+### KERN-57 Write what a game sounds like to a file
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | AUD-08 | review |
+
+**Goal.** From a game's feedback list, entry 19. `--shot` shows an agent a frame, and nothing let one check the sound.
+
+**Built (review).** `--hear FILE.wav@SECONDS`, up to 300, plays the game that long offscreen at 1/60 s a
+frame and writes the mix, then ends. It goes with `--replay` and `--shot`. `ClientDesc::hear` sets the same
+from code. `Client::take_hear_error()` says why a file was not written.
+
+**Tests.** `euc_client`'s `frame_shots` and the argument tests.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).
+
+### KERN-58 Start on another adapter when the first fails
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | RHI-50, KERN-34 | review |
+
+**Goal.** From a game's feedback list, entry 20. On a computer where the best adapter fails while its shaders are built, the client stopped with "Parent device is lost", though another adapter worked.
+
+**Built (review).**
+- `--backend auto|vulkan|dx12|metal|gl`, over the player's `rhi.api`; `ClientDesc::backend` from code.
+- An adapter that gives no device, or whose device is lost or fails while the swapchain, the renderer or
+  its features are made, is reported by name and the next is tried. When none is left the error names each and
+  what it said.
+- A device lost in its first 120 drawn frames counts against its adapter: the others go first, and an adapter
+  that failed twice is not asked again. One lost later is made again on the same adapter, as before.
+- An API asked for that is missing or cannot start is reported, and the game starts on another.
+- An adapter that draws 120 frames has its earlier failures forgotten, and a device lost before it presents
+  leaves the pipeline cache file as it was.
+- **Limit.** A device lost while the game itself is being made still ends the run: a game is made once.
+- Desktop windows only. A page keeps the browser's choice, and `Client::headless` takes the best adapter.
+
+**Tests.** `adapters.rs`'s and `args.rs`'s unit tests. By hand on Linux with Mesa: see the pull request.
+
+**Before `done`.** A Windows computer, and Wine, where the failure was seen: start with a Direct3D 12 adapter
+that cannot build the shaders and a Vulkan one that can.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).

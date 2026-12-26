@@ -154,6 +154,8 @@ Tests: the Foliage cases in `compile.rs` (`the_standard_foliage_material_compile
 
 **Resolve gradients under mips and anisotropy (MAT-23, done).** The resolve's analytic differences are the coarse ones: the forward differences at the 2 × 2 quad's top-left pixel on the triangle's plane, for all four pixels, as a raster takes implicit derivatives (its helper lanes extrapolate the same plane). With mips and anisotropy 1 this brings the resolve from albedo 5, occlusion 5 and normal 4.35e-2 of the raster to 3, 2 and 1.71e-2 on lavapipe. Under `r.mat.anisotropy` 8 the remaining gap on lavapipe (albedo 27, occlusion 9, normal 0.541) is the driver's: lavapipe lowers `textureSampleGrad` to an explicit-LOD sample (`lower_txd`), which llvmpipe never filters anisotropically, so its resolve under anisotropy 8 is its resolve under anisotropy 1 pixel for pixel and the gap is exactly the raster's own change from 1 to 8 (`lavapipe_resolves_gradient_samples_isotropically`). Devices that filter gradient samples anisotropically are held to the MAT-03 ceilings by `default_anisotropy_resolve_gap_is_pinned`; lavapipe keeps its measurement pinned. Resolve PSO hashes changed; raster ones did not.
 
+**Built (leaves, MAT-25, review).** `Material::keep_normal` lights both sides of a two-sided surface alike, and `Material::light_through` lets light from behind through, by a registered lighting model (`leaf_shading_model`). Area lights, the sky and bounced light treat a leaf as opaque (MAT-26).
+
 ## Purpose and scope
 
 This module owns everything between "an artist, designer or agent describes a surface" and "the

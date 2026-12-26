@@ -303,6 +303,12 @@ next multiple. Measured on a shared 4-vCPU container (slower than the reference 
 (`bench_water_batch_by_waves`). Keep to 12 or fewer unless a profile says you can afford more;
 many boats on a server multiply the cost.
 
+## The surface from below
+
+From under the water, the surface shows the sky through a round window and mirrors the water outside it. It
+glows a little in the water's own colour: `WaterLook::underside` and `OceanLook::underside`, 0 to 1 and 0.1 at
+first. Raise it for bright shallow water; 0 leaves the mirror black.
+
 ## Limits
 
 - **Only what is on the screen is mirrored** in lakes, pools and rivers, and nothing of the scene in the sea. Thick

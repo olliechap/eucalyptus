@@ -807,6 +807,7 @@ mod tests {
                 rumble: true,
                 motion: true,
                 handheld,
+                make: euc_platform::PadMake::Generic,
             })
         };
         let mut look = GyroLook::new(GyroSettings::default());

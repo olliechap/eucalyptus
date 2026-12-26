@@ -64,6 +64,18 @@ struct ViewUniforms {
 };
 @group(0) @binding(0) var<uniform> u_view: ViewUniforms;
 
+// How far the lens shift moves the picture, in normalised device coordinates: `View::lens_ndc`.
+fn view_lens() -> vec2<f32> {
+    return unpack2x16snorm(u_view.info.w);
+}
+
+// `q` in view space, moved so that a projection without the lens shift lands it where the view's
+// own does.
+fn view_centred(q: vec3<f32>) -> vec3<f32> {
+    let depth = select(1.0, -q.z, u_view.camera_pos.w != 0.0);
+    return vec3<f32>(q.xy + view_lens() * depth / vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), q.z);
+}
+
 // `FLAG_NEAR_FADE` and `FLAG_SIGHT_FADE`, in `instance_info.z`.
 const INSTANCE_NEAR_FADE: u32 = 16u;
 const INSTANCE_SIGHT_FADE: u32 = 32u;
@@ -2128,7 +2140,7 @@ fn fwd_capture_mask(p: vec3<f32>) -> vec2<u32> {
         return vec2<u32>(0xffffffffu);
     }
     let q = (u_view.view_m * vec4<f32>(p, 1.0)).xyz;
-    let f = refl_froxel(q, vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), u_view.viewport.xy,
+    let f = refl_froxel(view_centred(q), vec2<f32>(u_view.proj[0][0], u_view.proj[1][1]), u_view.viewport.xy,
         fwd_captures.froxels, fwd_captures.froxel_maths);
     let at = fwd_captures.counts.z + 2u * f;
     if (at + 1u >= arrayLength(&fwd_froxel_lights)) {

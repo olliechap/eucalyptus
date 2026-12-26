@@ -435,6 +435,7 @@ fn camera_fog_and_distance_haze_match_the_cpu_model() {
             start_m: 60.0,
             density: 0.003,
             sky_fade_deg: 15.0,
+            max_opacity: 1.0,
         }),
         ..FogSettings::default()
     };
@@ -464,6 +465,23 @@ fn camera_fog_and_distance_haze_match_the_cpu_model() {
         rel(centre[0], centre[1]) < 0.01 && centre[0] > 0.0,
         "the far wall is fogged alike from 5 m and 120 m: {centre:?}"
     );
+
+    // The haze stops at the most it may hide.
+    let clear = FogSettings {
+        distance: fog.distance.map(|d| DistanceFog {
+            max_opacity: 0.25,
+            ..d
+        }),
+        ..fog
+    };
+    rig.env.set_fog(clear);
+    let view = camera(at(0.0, 5.0, 0.0), at(0.0, 5.0, -1.0));
+    let image = rig.render(&view);
+    let dir = pixel_dir(&view, 32, 32);
+    let want = clear.amount(5.0, dir.y, 300.0 / -dir.z);
+    let got = image[(32 * SIZE + 32) as usize][1] / fog_inscatter(&sky, &sun, &clear, dir)[1];
+    assert!((got - want).abs() < 0.01, "capped: {got} vs {want}");
+    assert!(want < fog.amount(5.0, dir.y, 300.0 / -dir.z) - 0.1);
 }
 
 #[test]
@@ -1194,6 +1212,7 @@ fn sunset_and_haze_goldens() {
             start_m: 80.0,
             density: 0.004,
             sky_fade_deg: 15.0,
+            max_opacity: 1.0,
         }),
         ..FogSettings::default()
     });

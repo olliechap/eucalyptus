@@ -59,6 +59,31 @@ pub enum BackendPreference {
 }
 
 impl BackendPreference {
+    /// The API `rhi.api` and `--backend` name: `auto`, `vulkan`, `d3d12` (or `dx12`), `metal` or
+    /// `gl`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "auto" => Self::Auto,
+            "vulkan" => Self::Vulkan,
+            "d3d12" | "dx12" => Self::Dx12,
+            "metal" => Self::Metal,
+            "gl" => Self::Gl,
+            _ => return None,
+        })
+    }
+
+    /// The backend asked for by name, or `None` for [`Self::Auto`].
+    pub fn kind(self) -> Option<BackendKind> {
+        Some(match self {
+            Self::Auto => return None,
+            Self::Vulkan => BackendKind::Vulkan,
+            Self::Dx12 => BackendKind::Dx12,
+            Self::Metal => BackendKind::Metal,
+            Self::Gl => BackendKind::Gl,
+            Self::BrowserWebGpu => BackendKind::WebGpu,
+        })
+    }
+
     /// The backends the blocking [`Instance::new`] asks for.
     fn backends(self) -> wgpu::Backends {
         // In a browser build (wasm32) a blocking call draws with WebGL2 through wgpu-core. Its
@@ -290,19 +315,23 @@ impl Instance {
     /// The best listed adapter that can present to `surface`: hardware before software, native
     /// APIs before GL.
     fn rank_for_surface(&self, surface: &crate::Surface) -> Option<AdapterId> {
-        let infos = self.adapters();
-        let mut ranked: Vec<_> = infos
-            .iter()
-            .filter(|info| self.adapters[info.id.0 as usize].is_surface_supported(surface.raw()))
-            .collect();
-        ranked.sort_by_key(|info| {
-            (
-                info.device_type == DeviceType::Cpu,
-                info.backend == BackendKind::Gl,
-                info.id.0,
-            )
-        });
-        ranked.first().map(|info| info.id)
+        self.adapters_for_surface(surface, BackendPreference::Auto)
+            .first()
+            .map(|info| info.id)
+    }
+
+    /// Every listed adapter that can present to `surface`, best first: those of the API `prefer`
+    /// names, then the rest, each hardware before software and native APIs before GL. So a
+    /// caller whose first choice cannot start a device goes on down the list (RHI-50).
+    pub fn adapters_for_surface(
+        &self,
+        surface: &crate::Surface,
+        prefer: BackendPreference,
+    ) -> Vec<AdapterInfo> {
+        let mut found = self.adapters();
+        found.retain(|info| self.adapters[info.id.0 as usize].is_surface_supported(surface.raw()));
+        rank_adapters(&mut found, prefer);
+        found
     }
 
     pub fn create_device(&self, adapter: AdapterId, desc: &DeviceDesc) -> Result<Device, RhiError> {
@@ -346,6 +375,18 @@ impl Instance {
             .map(crate::Surface::new)
             .map_err(|err| RhiError::Surface(err.to_string()))
     }
+}
+
+/// Sorts `found` best first, for [`Instance::adapters_for_surface`].
+fn rank_adapters(found: &mut [AdapterInfo], prefer: BackendPreference) {
+    found.sort_by_key(|info| {
+        (
+            prefer.kind().is_some_and(|kind| info.backend != kind),
+            info.device_type == DeviceType::Cpu,
+            info.backend == BackendKind::Gl,
+            info.id.0,
+        )
+    });
 }
 
 /// Optional features the device turns on when the adapter has them.
@@ -3650,5 +3691,42 @@ mod browser_tests {
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(BackendPreference::Auto.backends(), wgpu::Backends::all());
         assert_eq!(BackendPreference::Gl.backends(), wgpu::Backends::GL);
+    }
+
+    #[test]
+    fn an_api_asked_for_goes_first_and_the_rest_stay_to_fall_back_on() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let make = |id, backend, device_type| AdapterInfo {
+            id: AdapterId(id),
+            backend,
+            device_type,
+            ..device.info().clone()
+        };
+        let mut found = vec![
+            make(0, BackendKind::Gl, DeviceType::Discrete),
+            make(1, BackendKind::Vulkan, DeviceType::Cpu),
+            make(2, BackendKind::Dx12, DeviceType::Discrete),
+            make(3, BackendKind::Vulkan, DeviceType::Integrated),
+        ];
+        let mut order = |prefer| {
+            rank_adapters(&mut found, prefer);
+            found.iter().map(|i| i.id.0).collect::<Vec<_>>()
+        };
+        assert_eq!(order(BackendPreference::Auto), [2, 3, 0, 1]);
+        assert_eq!(order(BackendPreference::Vulkan), [3, 1, 2, 0]);
+        assert_eq!(order(BackendPreference::Gl), [0, 2, 3, 1]);
+        // An API the machine has not got changes nothing.
+        assert_eq!(order(BackendPreference::Metal), [2, 3, 0, 1]);
+        for (name, api) in [
+            ("auto", BackendPreference::Auto),
+            ("vulkan", BackendPreference::Vulkan),
+            ("dx12", BackendPreference::Dx12),
+            ("d3d12", BackendPreference::Dx12),
+        ] {
+            assert_eq!(BackendPreference::parse(name), Some(api));
+        }
+        assert_eq!(BackendPreference::parse("directx"), None);
     }
 }

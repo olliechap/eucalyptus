@@ -5427,3 +5427,79 @@ yet. Filed by REND-61.
 3. Goldens on the software driver are the regression gate; a golden changes only with a reason in
    the PR.
 4. Game code reaches the renderer through features and handles, never its internals.
+
+### REND-64 Cards: many small pictures in the world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | REND-41 | review |
+
+**Goal.** From a game's feedback list, entry 8. Muzzle flashes, pickups, blood, tracers and health bars needed hundreds of small quads a frame, and the game drew each as a mesh with a material of its own.
+
+**Built (review).** `euc_renderer::CardFeature` draws `Card`s from `CardAtlas`es, instanced, as few draws
+as their order allows. A card has a place, a size, a turn, a facing (`CardFacing`: the camera, upright, a
+direction it stretches along, or a fixed rotation), a cell, a linear colour that may go past 1, and
+switches for adding, depth test and scene light. `Cards::set` replaces an atlas's list each frame. Cards
+of every atlas sort back to front together, with the scene's other transparent surfaces.
+The client has it on as `WorldFeatures::cards`.
+
+**Limits.** Cards cast no shadow, write no depth and
+no motion vector. `lit` takes one light level for the whole card, not a light for each pixel.
+
+**Tests.** `euc_renderer`'s `tests/cards.rs` (facing, turning, order, adding, light, depth) and the unit
+tests of `cards.rs`.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-65 Change a mesh's vertices each frame
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | REND-38 | review |
+
+**Goal.** From a game's feedback list, entry 9. A ribbon, a rope or a wobbling body had to be spawned again as a new mesh each frame.
+
+**Built (review).** `GpuScene::update_mesh(device, handle, &MeshData)` writes new vertices and indices
+over a mesh in place, bounds included. The counts must be those it was made with; another count is an
+error that leaves the mesh as it was. The instances, their materials and their order stay.
+
+**Limits.** Movement inside the mesh has no motion vector, so a fast one smears under temporal smoothing
+(REND-67). A mesh with coarser levels of its own keeps them as they were, so give it none.
+
+**Tests.** `a_rewritten_mesh_draws_its_new_shape_and_bounds` in `tests/cards.rs`.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-66 Lens shift
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | REND-59 | review |
+
+**Goal.** From a game's feedback list, entry 11. A character on a menu screen stood in the middle of the picture. Turning the camera to move them also turned the perspective.
+
+**Built (review).** `View::with_lens_shift([right, down])` and the client's `Camera::with_shift` move the
+picture by a fraction of the screen, up to half of it, without turning the camera. The shift is part of
+the projection every pass reads, so culling, shadows, water, sky, picking and temporal smoothing agree.
+
+**Tests.** `tests/lens_shift.rs` in `euc_lighting`: a lit, shadowed scene shifted by a tenth is the same
+picture moved.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-67 Motion vectors for a mesh that changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | REND-65 | todo |
+
+**Scope.** Outline; expand before starting. Keep the last frame's positions of a mesh `update_mesh` wrote, and
+give the motion pass both.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).

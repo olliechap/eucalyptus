@@ -337,6 +337,7 @@ fn haptics_intensity_and_dead_zones_reach_input() {
         rumble: true,
         motion: false,
         handheld: false,
+        make: euc_platform::PadMake::default(),
     });
     let mut input = InputRuntime::new(ActionMap::new(&[]));
     let now = input.now_ns();

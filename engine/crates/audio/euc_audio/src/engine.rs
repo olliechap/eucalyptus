@@ -22,6 +22,7 @@ use crate::rt::{
     AudioRenderer, GainMatrix, Media, RtCommand, RtEchoParams, RtEvent, RtShared, VoiceStart,
     MAX_BUSES,
 };
+use crate::source::{GameSource, LiveSound, SoundSource, SourceFormat};
 use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
@@ -916,6 +917,57 @@ impl AudioEngine {
         loop_start: usize,
     ) -> Result<MediaId, AudioError> {
         self.load_encoded(name, bytes.into(), true, loop_start)
+    }
+
+    /// Loads a sound the game makes as it plays, under a name banks refer to: `open` gives each
+    /// voice that plays it a [`SoundSource`] of its own, read ahead of the mixer as a streamed
+    /// file is ([`AudioEngine::load_media_streamed`], whose limits count these too). It plays
+    /// like any other media: [`AudioEngine::play_media`], or a bank event with a position,
+    /// buses and ducking.
+    pub fn load_sound_source(
+        &mut self,
+        name: &str,
+        format: SourceFormat,
+        open: impl Fn() -> Box<dyn SoundSource> + Send + Sync + 'static,
+    ) -> Result<MediaId, AudioError> {
+        self.load_made(name, GameSource::new(format, 0, open)?)
+    }
+
+    /// Loads a sound the game feeds: push samples into the [`LiveSound`] as they are made, and
+    /// play the media with one voice at a time, since voices share the queue. The queue holds
+    /// `room_ms` of sound, 1 second or so for samples made a frame at a time.
+    pub fn load_live_sound(
+        &mut self,
+        name: &str,
+        channels: usize,
+        sample_rate: u32,
+        room_ms: u32,
+    ) -> Result<(MediaId, LiveSound), AudioError> {
+        let format = SourceFormat {
+            channels,
+            sample_rate,
+            frames: None,
+        };
+        let room = (u64::from(sample_rate) * u64::from(room_ms) / 1000).max(1) as usize;
+        let bytes = room as u64 * channels as u64 * std::mem::size_of::<f32>() as u64;
+        // Refused before the queue is made: bad channels, and one over the budget.
+        let check = GameSource::new(format, bytes, || unreachable!("never opened"))?;
+        if self.media_bytes + self.stream_bytes() + check.bytes > self.config.memory_budget_bytes {
+            return Err(AudioError::BudgetExceeded);
+        }
+        let live = LiveSound::new(channels, room);
+        let feed = live.clone();
+        let source = GameSource::new(format, bytes, move || Box::new(feed.clone()))?;
+        Ok((self.load_made(name, source)?, live))
+    }
+
+    fn load_made(&mut self, name: &str, source: GameSource) -> Result<MediaId, AudioError> {
+        if let Some(old) = self.media_names.get(name).copied() {
+            self.unload_media(old);
+        }
+        let id = self.attach(Some(name), Media::made(source), false)?;
+        self.media_names.insert(name.to_string(), id);
+        Ok(id)
     }
 
     fn load_encoded(
@@ -2808,12 +2860,12 @@ impl AudioEngine {
             let mut stream = None;
             let buffer_ms = self.config.stream_buffer_ms;
             let streamed = self.media_ref(self.voices[i].media).and_then(|m| {
-                m.streamed().map(|bytes| {
+                m.streamed().map(|source| {
                     let ring = StreamFeed::bytes_for(m.channels(), m.sample_rate(), buffer_ms);
-                    (Arc::clone(bytes), m.loop_start() as u64, ring)
+                    (source.clone(), m.loop_start() as u64, ring)
                 })
             });
-            if let Some((bytes, loop_start, ring)) = streamed {
+            if let Some((source, loop_start, ring)) = streamed {
                 if streams >= usize::from(self.config.max_streams) {
                     continue;
                 }
@@ -2825,7 +2877,7 @@ impl AudioEngine {
                 let v = &self.voices[i];
                 let start = v.position.max(0.0).floor();
                 match StreamFeed::open(
-                    &bytes,
+                    &source,
                     start as u64,
                     v.looping,
                     loop_start,

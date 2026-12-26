@@ -128,6 +128,8 @@ Geometry drawn far out to stand in for the sky hides it. The scale is worked out
 
 **Gone views (REND-46, done).** `EnvFeature::forget_view` frees what the environment keeps for a view the renderer has not drawn for `VIEW_KEEP_FRAMES` (8) frames: the sky uniform `env.view<id>`, the atmosphere view tables, the cloud targets, its fog volumes and buffers, and the view's entries in the shared outputs maps. Since REND-50 (done) the fog has no clock of its own: a view absent from a frame keeps its fog through the grace, and only fog off frees it at once. Tests: `tests/fog.rs`, two views then one, three times, back to the one-view counts; `a_view_drawn_every_eighth_frame_keeps_its_fog` (no texture or buffer made per cycle, the same `FogOutputs` volumes); `fog_off_frees_the_fog_and_an_undrawn_view_keeps_it_through_the_grace` (ENV-29's test, changed).
 
+**Built (the underside of water, a fog limit, ENV-43 and ENV-44, review).** `WaterLook::underside` and `OceanLook::underside` give the surface the water's own colour from below, where it was black. `DistanceFog::max_opacity` limits how much fog covers, however far.
+
 ## Purpose and scope
 
 `euc_env_render` draws everything between the camera and the ground that is not an object: the

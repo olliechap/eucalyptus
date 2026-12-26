@@ -1474,8 +1474,12 @@ impl Drop for CacheInner {
         if let Some(marker) = marker.filter(|_| !std::thread::panicking() && !lost) {
             let _ = std::fs::remove_file(marker);
         }
+        // A device lost before it presented a frame has nothing worth keeping, and its adapter may
+        // be one the game falls back from: the file stays that of the adapter that works
+        // (KERN-58).
+        let never_drew = lost && !self.marked.load(Ordering::Relaxed);
         // Nothing can report a failure now; the next run starts from the old file.
-        if dirty {
+        if dirty && !never_drew {
             let _ = self.save();
         }
     }

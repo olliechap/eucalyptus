@@ -41,6 +41,10 @@ pub struct OceanLook {
     pub scattering_per_m: [f32; 3],
     /// Perceptual roughness of the surface; waves too small for a pixel add to it.
     pub roughness: f32,
+    /// How much of the light coming down on the surface shows through it from below, spread evenly
+    /// and in the water's own colour, 0 to 1 (ENV-43). What an eye under water sees above it past
+    /// the bright circle overhead; 0 leaves only the light the deep water scatters, which is dark.
+    pub underside: f32,
 }
 
 impl Default for OceanLook {
@@ -50,6 +54,7 @@ impl Default for OceanLook {
             absorption_per_m: [0.34, 0.0565, 0.0092],
             scattering_per_m: [0.002, 0.003, 0.004],
             roughness: 0.05,
+            underside: crate::water::UNDERSIDE,
         }
     }
 }
@@ -62,6 +67,7 @@ impl OceanLook {
             absorption_per_m: self.absorption_per_m.map(clean),
             scattering_per_m: self.scattering_per_m.map(clean),
             roughness: clean(self.roughness).clamp(0.02, 1.0),
+            underside: clean(self.underside).min(1.0),
         }
     }
 }
@@ -167,6 +173,7 @@ pub(crate) fn grid(view: &View, low: f64, high: f64, anchor: [f64; 2]) -> Option
     let right = axis(Vec3::new(1.0, 0.0, 0.0));
     let up = axis(Vec3::new(0.0, 1.0, 0.0));
     let forward = axis(Vec3::new(0.0, 0.0, -1.0));
+    let lens = view.lens_ndc().map(f64::from);
     // A little past the edges, for the sub-pixel jitter.
     let edge = |pixels: u32| 1.0 + 4.0 / f64::from(pixels.max(1));
     let tan_y = (f64::from(fov_y) * 0.5).tan();
@@ -181,7 +188,11 @@ pub(crate) fn grid(view: &View, low: f64, high: f64, anchor: [f64; 2]) -> Option
     let (low, high) = (low - eye.y, high - eye.y);
     let corner = |i: usize| {
         let side = |bit: usize| if i & bit != 0 { 1.0 } else { -1.0 };
-        let ray = add(add(forward, right, side(1) * tan[0]), up, side(2) * tan[1]);
+        let ray = add(
+            add(forward, right, (side(1) - lens[0]) * tan[0]),
+            up,
+            (side(2) - lens[1]) * tan[1],
+        );
         add(
             DVec3::new(0.0, 0.0, 0.0),
             ray,
@@ -312,7 +323,7 @@ pub(crate) fn ocean_uniform(
         ],
         [now.len() as u32, from.len() as u32, sky, 0].map(f32::from_bits),
         [ar, ag, ab, look.roughness],
-        [sr, sg, sb, 0.0],
+        [sr, sg, sb, look.underside],
     ];
     lanes.extend(corners.map(|[x, z, w]| [x as f32, z as f32, w as f32, 0.0]));
     debug_assert_eq!(lanes.len(), HEAD_VECS);
@@ -517,6 +528,7 @@ mod tests {
             absorption_per_m: [f32::NAN, -1.0, 0.5],
             scattering_per_m: [f32::INFINITY, 0.1, 0.0],
             roughness: f32::NAN,
+            underside: f32::NAN,
         };
         let clean = odd.cleaned();
         assert_eq!(clean.absorption_per_m, [0.0, 0.0, 0.5]);

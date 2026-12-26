@@ -369,6 +369,11 @@ pub fn check_server_builds(
     }
 }
 
+/// Features of shared crates that only a client may turn on: (crate, feature). They link no
+/// forbidden package, so [`FORBIDDEN`] cannot see them. `steam` opens the store's library
+/// (PLAT-46), which a dedicated server has no business with.
+const CLIENT_FEATURES: &[(&str, &str)] = &[("euc_platform", "steam")];
+
 /// Runs `cargo metadata` in the workspace and checks every shared and server crate, then the
 /// lean and browser builds, then the async-runtime rule. `Ok` carries the number of shared and
 /// server crates, of lean and browser builds, and of shared, server and client crates checked
@@ -1107,7 +1112,19 @@ pub fn check_metadata(json: &Value) -> Result<usize, String> {
         } else {
             BTreeSet::new()
         };
-        let parents = meta.closure(id, roots);
+        let (parents, enabled) = meta.walk(id, roots, false, Platforms::All, &[]);
+        for (found, features) in &enabled {
+            for (krate, feature) in CLIENT_FEATURES {
+                if meta.packages[found].name == *krate && features.contains(*feature) {
+                    errors.push(format!(
+                        "{} ({}) turns on {krate}/{feature}, which is for clients: {}",
+                        package.name,
+                        package.side.as_deref().unwrap_or_default(),
+                        meta.path(&parents, found).join(" -> ")
+                    ));
+                }
+            }
+        }
         for found in parents.keys() {
             if found == id {
                 continue;
@@ -2304,6 +2321,53 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// PLAT-46: a store is a client's. A server that turns it on, itself or through a crate it
+    /// uses, is refused; a client is not, nor is a test's own dependency.
+    #[test]
+    fn a_server_crate_that_turns_on_steam_is_refused() {
+        let check = |sim: &[&str], server: &[&str]| {
+            let mut fixture = Fixture::new();
+            let platform = json!({"default": [], "steam": []});
+            fixture
+                .add("euc_platform", Some("shared"), platform, &[], &[])
+                .add(
+                    "euc_sim",
+                    Some("shared"),
+                    json!({}),
+                    &[("euc_platform", false, false, sim)],
+                    &[],
+                )
+                .add(
+                    "game_server",
+                    Some("server"),
+                    json!({}),
+                    &[
+                        ("euc_sim", false, true, &[]),
+                        ("euc_platform", false, false, server),
+                    ],
+                    &[],
+                )
+                .add(
+                    "game",
+                    Some("client"),
+                    json!({}),
+                    &[("euc_platform", false, false, &["steam"])],
+                    &[],
+                )
+                .dev_dep("euc_platform", "euc_platform", false, &["steam"]);
+            check_metadata(&fixture.json())
+        };
+        assert_eq!(check(&[], &[]), Ok(3));
+        assert_eq!(
+            check(&[], &["steam"]).unwrap_err(),
+            "game_server (server) turns on euc_platform/steam, which is for clients: \
+             game_server -> euc_platform"
+        );
+        let err = check(&["steam"], &[]).unwrap_err();
+        assert!(err.contains("euc_sim (shared) turns on"), "{err}");
+        assert!(err.contains("game_server (server) turns on"), "{err}");
     }
 
     /// ONLN-18 C2: `euc_tls`'s optional `tokio` feature may be turned on by a service crate

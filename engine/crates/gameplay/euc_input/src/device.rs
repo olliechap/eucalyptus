@@ -8,15 +8,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use euc_platform::{DeviceEvent, DeviceId, DeviceKind, RawInputEvent};
+use euc_platform::{DeviceEvent, DeviceId, DeviceKind, PadMake, RawInputEvent};
 
 use crate::map::PlayerSlot;
 
-/// A player's last-used device kind changed.
+/// A player's last-used device kind changed, or the make of the pad they use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeviceKindChanged {
     pub player: PlayerSlot,
     pub kind: DeviceKind,
+    /// The pad's make; `Generic` for a keyboard or mouse.
+    pub make: PadMake,
 }
 
 /// Maps devices to local players.
@@ -24,8 +26,9 @@ pub struct DeviceKindChanged {
 pub struct DeviceManager {
     assignments: BTreeMap<DeviceId, PlayerSlot>,
     kinds: BTreeMap<DeviceId, DeviceKind>,
+    makes: BTreeMap<DeviceId, PadMake>,
     connected: BTreeMap<DeviceId, bool>,
-    last_kind: BTreeMap<PlayerSlot, DeviceKind>,
+    last_kind: BTreeMap<PlayerSlot, (DeviceKind, PadMake)>,
     changes: Vec<DeviceKindChanged>,
     /// Each player's copilot device, over its assignment (INPUT-22).
     copilots: BTreeMap<PlayerSlot, DeviceId>,
@@ -49,6 +52,7 @@ impl Default for DeviceManager {
         let mut manager = Self {
             assignments: BTreeMap::new(),
             kinds: BTreeMap::new(),
+            makes: BTreeMap::new(),
             connected: BTreeMap::new(),
             last_kind: BTreeMap::new(),
             changes: Vec::new(),
@@ -81,6 +85,7 @@ impl DeviceManager {
         match event {
             DeviceEvent::Added(info) => {
                 self.kinds.insert(info.id, info.kind);
+                self.makes.insert(info.id, info.make);
                 self.connected.insert(info.id, true);
                 if !self.assignments.contains_key(&info.id)
                     && let Some(player) = self.default_player
@@ -280,14 +285,22 @@ impl DeviceManager {
                 K::Key { .. } => DeviceKind::Keyboard,
                 _ => DeviceKind::Mouse,
             });
-        if self.last_kind.insert(player, kind) != Some(kind) {
-            self.changes.push(DeviceKindChanged { player, kind });
+        let make = self.makes.get(&event.device).copied().unwrap_or_default();
+        if self.last_kind.insert(player, (kind, make)) != Some((kind, make)) {
+            self.changes.push(DeviceKindChanged { player, kind, make });
         }
     }
 
     /// The device kind a player used last.
     pub fn last_kind(&self, player: PlayerSlot) -> Option<DeviceKind> {
-        self.last_kind.get(&player).copied()
+        self.last_kind.get(&player).map(|(kind, _)| *kind)
+    }
+
+    /// The make of the pad a player used last; `Generic` when that was not a pad.
+    pub fn last_make(&self, player: PlayerSlot) -> PadMake {
+        self.last_kind
+            .get(&player)
+            .map_or(PadMake::Generic, |(_, make)| *make)
     }
 
     /// Kind changes since the last call.
@@ -313,6 +326,7 @@ mod tests {
             rumble: true,
             motion: false,
             handheld: false,
+            make: euc_platform::PadMake::default(),
         }));
         assert_eq!(devices.pads_for(PlayerSlot(0)), [pad]);
         devices.note(&RawInputEvent {
@@ -328,7 +342,8 @@ mod tests {
             devices.drain_changes(),
             [DeviceKindChanged {
                 player: PlayerSlot(0),
-                kind: DeviceKind::Gamepad
+                kind: DeviceKind::Gamepad,
+                make: PadMake::Generic,
             }]
         );
         devices.handle(&DeviceEvent::Removed(pad));

@@ -3,7 +3,10 @@
 //! The UI does not depend on the renderer. A render feature (or the CPU rasteriser in
 //! [`crate::raster`]) reads these commands, the glyph atlas pages and the image store.
 
+use std::sync::Arc;
+
 use crate::geom::{Color, Rect};
+use crate::shape::mip_chain;
 
 /// An image the UI can draw. Images live in an [`ImageStore`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -125,8 +128,32 @@ pub enum DrawCmd {
         uv: Rect,
         tint: Color,
     },
+    /// A rectangle, with corners of `radius`, filled from one colour to another along
+    /// `direction` (`(0.0, 1.0)` is top to bottom, any length). The corners the direction points
+    /// from and to get the end colours, colours mix with premultiplied alpha, both as in CSS,
+    /// and a dither of half an 8-bit step hides the bands of a faint one (UI-46).
+    Gradient {
+        rect: Rect,
+        radius: f32,
+        from: Color,
+        to: Color,
+        direction: (f32, f32),
+    },
+    /// A filled polygon, convex or not, its points in order round it either way, with one pixel
+    /// of anti-aliasing on its sides. Its sides must not cross (UI-46).
+    Polygon {
+        points: Arc<[(f32, f32)]>,
+        color: Color,
+    },
     /// Intersects the clip rectangle with `rect` until the matching [`DrawCmd::PopClip`].
     PushClip(Rect),
+    /// As [`DrawCmd::PushClip`], with corners of `radius`, until the matching
+    /// [`DrawCmd::PopClip`]. Where more than [`crate::shape::ROUND_CLIPS`] nested clips cut the
+    /// same command's corners, the innermost do (UI-46).
+    PushRoundedClip {
+        rect: Rect,
+        radius: f32,
+    },
     PopClip,
     /// The commands after this belong to a point in the world until the next `Occlude`: when
     /// a renderer draws them after the 3D scene, it hides them where the scene's depth at the
@@ -273,6 +300,13 @@ impl DrawCmd {
             | DrawCmd::Material { rect, .. }
             | DrawCmd::Glyph { rect, .. }
             | DrawCmd::PushClip(rect) => *rect = p.rect(*rect),
+            DrawCmd::Gradient { rect, radius, .. } | DrawCmd::PushRoundedClip { rect, radius } => {
+                *rect = p.rect(*rect);
+                *radius *= s;
+            }
+            DrawCmd::Polygon { points, .. } => {
+                *points = points.iter().map(|&at| p.point(at)).collect();
+            }
             DrawCmd::RoundedRect {
                 rect,
                 radius,
@@ -349,6 +383,7 @@ impl DrawCmd {
             | DrawCmd::Circle { color, .. }
             | DrawCmd::Arc { color, .. }
             | DrawCmd::Line { color, .. }
+            | DrawCmd::Polygon { color, .. }
             | DrawCmd::Image { tint: color, .. }
             | DrawCmd::TurnedImage { tint: color, .. }
             | DrawCmd::Material { tint: color, .. } => *color = color.faded(k),
@@ -360,7 +395,14 @@ impl DrawCmd {
                 *color = color.faded(k);
                 *border_color = border_color.faded(k);
             }
-            DrawCmd::PushClip(_) | DrawCmd::PopClip | DrawCmd::Occlude(_) => {}
+            DrawCmd::Gradient { from, to, .. } => {
+                *from = from.faded(k);
+                *to = to.faded(k);
+            }
+            DrawCmd::PushClip(_)
+            | DrawCmd::PushRoundedClip { .. }
+            | DrawCmd::PopClip
+            | DrawCmd::Occlude(_) => {}
         }
         self
     }
@@ -422,6 +464,43 @@ impl DrawList {
         }
     }
 
+    /// A rectangle filled from one colour to another along `direction`: `(0.0, 1.0)` is top to
+    /// bottom, `(1.0, 0.0)` left to right. Push a [`DrawCmd::Gradient`] for rounded corners.
+    pub fn gradient(&mut self, rect: Rect, from: Color, to: Color, direction: (f32, f32)) {
+        if from.a > 0.0 || to.a > 0.0 {
+            self.push(DrawCmd::Gradient {
+                rect,
+                radius: 0.0,
+                from,
+                to,
+                direction,
+            });
+        }
+    }
+
+    /// A filled polygon: [`DrawCmd::Polygon`].
+    pub fn polygon(&mut self, points: &[(f32, f32)], color: Color) {
+        if points.len() >= 3 && color.a > 0.0 {
+            self.push(DrawCmd::Polygon {
+                points: points.into(),
+                color,
+            });
+        }
+    }
+
+    /// Clips what follows to `rect` with corners of `radius`, until [`DrawList::pop_clip`].
+    pub fn push_clip(&mut self, rect: Rect, radius: f32) {
+        self.push(if radius > 0.0 {
+            DrawCmd::PushRoundedClip { rect, radius }
+        } else {
+            DrawCmd::PushClip(rect)
+        });
+    }
+
+    pub fn pop_clip(&mut self) {
+        self.push(DrawCmd::PopClip);
+    }
+
     /// Counts commands of each kind: (shapes, glyphs and their shadows, images, clips).
     pub fn stats(&self) -> (usize, usize, usize, usize) {
         let mut out = (0, 0, 0, 0);
@@ -433,12 +512,14 @@ impl DrawList {
                 | DrawCmd::Circle { .. }
                 | DrawCmd::Arc { .. }
                 | DrawCmd::Line { .. }
+                | DrawCmd::Gradient { .. }
+                | DrawCmd::Polygon { .. }
                 | DrawCmd::Material { .. } => out.0 += 1,
                 DrawCmd::Glyph { .. }
                 | DrawCmd::GlyphShadow { .. }
                 | DrawCmd::FieldGlyph { .. } => out.1 += 1,
                 DrawCmd::Image { .. } | DrawCmd::TurnedImage { .. } => out.2 += 1,
-                DrawCmd::PushClip(_) => out.3 += 1,
+                DrawCmd::PushClip(_) | DrawCmd::PushRoundedClip { .. } => out.3 += 1,
                 DrawCmd::PopClip | DrawCmd::Occlude(_) => {}
             }
         }
@@ -691,9 +772,46 @@ pub struct UiImage {
     pub height: u32,
     /// Row-major RGBA8, `width * height * 4` bytes.
     pub rgba: Vec<u8>,
+    /// Its smaller versions, each half the last down to one pixel, when it was added with
+    /// [`ImageStore::add_mipped`]; empty otherwise.
+    pub mips: Vec<Vec<u8>>,
 }
 
 impl UiImage {
+    fn new(width: u32, height: u32, rgba: Vec<u8>, mipped: bool) -> Self {
+        let mips = if mipped {
+            mip_chain(width, height, &rgba)
+        } else {
+            Vec::new()
+        };
+        Self {
+            width,
+            height,
+            rgba,
+            mips,
+        }
+    }
+
+    /// Its versions, the full one included.
+    pub fn levels(&self) -> u32 {
+        self.mips.len() as u32 + 1
+    }
+
+    /// The width, height and pixels of a version, 0 being the full one and the last standing
+    /// in for any past it.
+    pub fn level(&self, level: usize) -> (u32, u32, &[u8]) {
+        let level = level.min(self.mips.len());
+        let pixels = match level {
+            0 => &self.rgba,
+            n => &self.mips[n - 1],
+        };
+        (
+            (self.width >> level).max(1),
+            (self.height >> level).max(1),
+            pixels,
+        )
+    }
+
     /// The texel at `(x, y)`, clamped to the edge.
     pub fn texel(&self, x: i64, y: i64) -> [u8; 4] {
         if self.width == 0 || self.height == 0 {
@@ -728,31 +846,39 @@ impl ImageStore {
 
     /// Adds an image. Returns `None` when the pixel data does not match the size.
     pub fn add(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> Option<ImageId> {
+        self.insert(width, height, rgba, false)
+    }
+
+    /// Adds an image with smaller versions of itself, which smooth it when it is drawn below
+    /// its own size (an icon painted at 256 pixels and shown at 40) and read it bilinearly at
+    /// every size. It takes a third more memory. Leave pixel art on [`ImageStore::add`]. An
+    /// image drawn in parts (`uv`) blends across the parts' edges as it shrinks, so keep a gap
+    /// between them (UI-46).
+    pub fn add_mipped(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> Option<ImageId> {
+        self.insert(width, height, rgba, true)
+    }
+
+    fn insert(&mut self, width: u32, height: u32, rgba: Vec<u8>, mipped: bool) -> Option<ImageId> {
         if rgba.len() != width as usize * height as usize * 4 {
             return None;
         }
-        self.images.push(UiImage {
-            width,
-            height,
-            rgba,
-        });
+        // An image with no pixels has no smaller versions.
+        let mipped = mipped && !rgba.is_empty();
+        self.images.push(UiImage::new(width, height, rgba, mipped));
         self.revision += 1;
         self.revisions.push(self.revision);
         Some(ImageId(self.images.len() as u32 - 1))
     }
 
-    /// Replaces an image's pixels (and size). Returns false for an unknown id or pixel data
+    /// Replaces an image's pixels (and size), with smaller versions if it had them. Returns false for an unknown id or pixel data
     /// that does not match the size.
     pub fn set(&mut self, id: ImageId, width: u32, height: u32, rgba: Vec<u8>) -> bool {
         let i = id.0 as usize;
         if i >= self.images.len() || rgba.len() != width as usize * height as usize * 4 {
             return false;
         }
-        self.images[i] = UiImage {
-            width,
-            height,
-            rgba,
-        };
+        let mipped = !self.images[i].mips.is_empty() && !rgba.is_empty();
+        self.images[i] = UiImage::new(width, height, rgba, mipped);
         self.revision += 1;
         self.revisions[i] = self.revision;
         true
@@ -868,7 +994,19 @@ mod tests {
                     uv: rect,
                     tint: color,
                 },
+                DrawCmd::Gradient {
+                    rect,
+                    radius: 1.0,
+                    from: color,
+                    to: color,
+                    direction: (0.0, 1.0),
+                },
+                DrawCmd::Polygon {
+                    points: Arc::from([(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)]),
+                    color,
+                },
                 DrawCmd::PushClip(rect),
+                DrawCmd::PushRoundedClip { rect, radius: 1.0 },
                 DrawCmd::PopClip,
                 DrawCmd::Occlude(None),
             ]

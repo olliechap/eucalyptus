@@ -12,6 +12,7 @@ use crate::codec::{decode_adpcm_block, media_data, media_format, MediaCodec, ADP
 use crate::cue::{HrtfParams, HRTF_DELAY_FRAMES};
 use crate::music::Level;
 use crate::ring::{Consumer, Producer};
+use crate::source::GameSource;
 use crate::spatial::{ChannelGains, MAX_CHANNELS};
 
 /// Frames rendered per inner block.
@@ -81,7 +82,7 @@ impl Media {
         let frames = usize::try_from(format.frames)
             .map_err(|_| crate::AudioError::Decode("media too long".into()))?;
         let data = match (streamed, format.codec) {
-            (true, _) => MediaData::Streamed(bytes),
+            (true, _) => MediaData::Streamed(StreamSource::Encoded(bytes)),
             (false, MediaCodec::ImaAdpcm) => MediaData::Adpcm(bytes),
             (false, _) => {
                 let (samples, _) = crate::codec::decode_media(&bytes)?;
@@ -97,10 +98,21 @@ impl Media {
         })
     }
 
-    /// The encoded bytes of streamed media.
-    pub(crate) fn streamed(&self) -> Option<&Arc<[u8]>> {
+    /// Media whose voices read a source the game makes (AUD-27).
+    pub(crate) fn made(source: GameSource) -> Self {
+        Self {
+            channels: source.format.channels,
+            sample_rate: source.format.sample_rate,
+            frames: usize::try_from(source.frames()).unwrap_or(usize::MAX),
+            loop_start: 0,
+            data: MediaData::Streamed(StreamSource::Made(Arc::new(source))),
+        }
+    }
+
+    /// What streamed media is read from.
+    pub(crate) fn streamed(&self) -> Option<&StreamSource> {
         match &self.data {
-            MediaData::Streamed(bytes) => Some(bytes),
+            MediaData::Streamed(source) => Some(source),
             _ => None,
         }
     }
@@ -135,7 +147,10 @@ impl Media {
     pub fn bytes(&self) -> u64 {
         match &self.data {
             MediaData::Pcm(samples) => (samples.len() * std::mem::size_of::<f32>()) as u64,
-            MediaData::Adpcm(bytes) | MediaData::Streamed(bytes) => bytes.len() as u64,
+            MediaData::Adpcm(bytes) | MediaData::Streamed(StreamSource::Encoded(bytes)) => {
+                bytes.len() as u64
+            }
+            MediaData::Streamed(StreamSource::Made(source)) => source.bytes,
         }
     }
 }
@@ -145,7 +160,16 @@ enum MediaData {
     Pcm(Box<[f32]>),
     /// Encoded media, header and all.
     Adpcm(Arc<[u8]>),
-    Streamed(Arc<[u8]>),
+    Streamed(StreamSource),
+}
+
+/// What a streamed voice's decoder reads.
+#[derive(Clone, Debug)]
+pub(crate) enum StreamSource {
+    /// Encoded media, header and all.
+    Encoded(Arc<[u8]>),
+    /// A source the game makes.
+    Made(Arc<GameSource>),
 }
 
 /// The audio thread's end of a stream: decoded frames, and whether the decoder has finished.

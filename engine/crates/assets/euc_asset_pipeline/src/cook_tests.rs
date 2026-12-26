@@ -1505,6 +1505,13 @@ fn missing_texture_gets_placeholder_in_dev() {
         served,
         ["gone.png", "props/nothing.gltf", "sounds/none.wav"]
     );
+    // A scene the game can't go on without fails by name, and serves no placeholder.
+    let missing = content.require_scene("props/nothing.gltf").unwrap_err();
+    assert!(
+        missing.to_string().contains("props/nothing.gltf"),
+        "{missing}"
+    );
+    assert_eq!(content.placeholders_served().len(), 3);
     // Calling the wrong method is still an error, and so is anything with placeholders off.
     assert!(content.texture("wall.gltf").is_err());
     let mut strict = crate::Content::open(crate::ContentSource::Folder(project.content())).unwrap();

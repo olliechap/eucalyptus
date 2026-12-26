@@ -13,7 +13,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::js_sys::{Array, Function, Object, Promise, Reflect};
 use web_sys::{Gamepad, GamepadButton, GamepadMappingType};
 
-use crate::input::{now_ns, DeviceDesc, DeviceKind, HapticsCommand};
+use crate::input::{now_ns, DeviceDesc, DeviceKind, HapticsCommand, PadMake};
 use crate::pad_map::{PadMsg, PollClock};
 use crate::pad_web_map::{
     ms_to_ns, web_haptics, web_serial, WebHaptics, WebPadMapper, WebPadSnapshot,
@@ -156,6 +156,7 @@ fn describe(pad: &Gamepad) -> DeviceDesc {
         rumble: actuator(pad).is_some_and(|a| offers_dual_rumble(&a)),
         motion: false,
         handheld: false,
+        make: PadMake::from_name(&id),
     }
 }
 

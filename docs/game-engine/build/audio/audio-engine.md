@@ -1099,3 +1099,37 @@ AUD-18 left for them, and the agent surface gains a tool to load and drive music
 1. The device thread never allocates, frees or locks; `tests/rt_alloc.rs` guards it.
 2. Servers never link the mixer or a device; they use `euc_audio_types`.
 3. Game music and sounds are game content.
+
+### AUD-27 Sound a game makes itself
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | AUD-08 | review |
+
+**Goal.** From a game's feedback list, entry 18. A game that makes its sound as it plays had to make all of it first, and could not bring a decoder of its own.
+
+**Built (review).**
+- `AudioEngine::load_live_sound(name, channels, rate, room_ms)` gives a `LiveSound`. The game pushes samples
+  into it from any one thread; `queued()` says how far ahead it is. When it runs dry it is silent, not
+  stopped, until `close()`.
+- `AudioEngine::load_sound_source(name, format, open)` plays a `SoundSource`, a small trait that gives
+  samples and can seek. It is decoded off the audio thread, as a long file is. A decoder for another file
+  format goes here.
+- Both are played, mixed and placed like any other sound.
+- Sound made whole was there before: `AudioEngine::load_media(name, samples, channels, rate)`.
+
+**Tests.** `euc_audio`'s tests of `source.rs`: samples pushed are the samples heard, across a dry spell and
+after a seek.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
+
+### AUD-28 Cook sound from FLAC, Ogg and MP3
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | AUD-12 | todo |
+
+**Scope.** Outline; expand before starting. The cook reads WAV only. Read other formats through `symphonia`,
+which AGENTS.md already allows in the importers.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).

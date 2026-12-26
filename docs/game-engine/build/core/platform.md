@@ -2627,3 +2627,68 @@ rules above stand.
 provisional there.
 
 **Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-45 Who made a pad
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-10 | review |
+
+**Goal.** From a game's feedback list, entry 15. See INPUT-25.
+
+**Built (review).** `PadMake` (`Xbox`, `PlayStation`, `Nintendo`, `Steam`, `Generic`) on `DeviceInfo::make`, from
+SDL's vendor id, or from the name where only a name is given, as in a browser.
+
+**Before `done`.** Real pads of each make, wired and wireless, and one behind Steam Input, which presents
+itself as an Xbox pad.
+
+**Tests.** `a_pads_make_is_told_by_its_name_or_its_vendor` in `euc_platform`.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-46 Stores while the game runs: a local stand-in and Steam
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | PLAT-02 | review |
+
+**Goal.** From a game's feedback list, entry 1. Nothing talked to Steam while a game ran.
+
+**Built (review).**
+- `PlatformServices`, one trait: achievements, cloud files, a leaderboard's scores, the player's name, and
+  news. `pump` is called once a frame and hands back `ServiceEvent`s, the overlay opening and closing among
+  them. The game decides whether to pause.
+- `LocalStore`, the stand-in, on every platform. It keeps its files outside the saves folder, and nothing in
+  it is sent to Steam later.
+- `steam::SteamStore`, behind the `steam` feature, off by default, 64-bit Windows, Linux and macOS. It opens
+  the library Valve ships, which the game's developer puts beside the executable. Nothing of Valve's is in
+  this repository. A missing library, client or licence, another version or another app id is a
+  `ServiceError`, never a panic.
+- `xtask check-server` refuses the feature in a shared or server crate.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** `reviews/plat46-steam-ruling.md`.
+
+**Tests.** `services.rs`'s unit tests, and `tests/steam.rs` over a fake library the test builds. Tested against
+a fake library only; never run against Steam. The callback ids, the packing of Steam's answers and which SDK
+releases carry the interface versions named in `steam::SUPPORTED` come from public sources that Valve's own
+pages do not confirm.
+
+**Still open:**
+- Person check: with app id 480 and the real library on Windows, Linux and macOS: start, unlock an
+  achievement, write and read a cloud file, post and read a score, open and close the overlay, and start
+  with Steam closed. Record SDK version and results.
+- Person check: review of the Steam module's `unsafe` and declarations (platform and packaging specs, Human
+  review required).
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-47 A store's sign-in token, add-ons and presence text
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | PLAT-46 | todo |
+
+**Scope.** Outline; expand before starting. `sign_in_token`, `check_entitlement` and `set_presence` on Steam. All
+three return `Unsupported` until then.
+
+**Spec.** [platform.md](../../modules/core/platform.md).

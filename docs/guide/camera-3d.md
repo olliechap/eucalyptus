@@ -58,6 +58,12 @@ somewhere, such as after a respawn.
 | Switch between cameras with a blend (a cutscene, a security camera, a vehicle) | A `ViewCandidate` on each entity with a `CameraView`, and the `ViewArbiter`, which picks one |
 | A fixed or scripted camera | Give `Client::render` your own `Camera::looking_at(eye, target, fov_y)` |
 
+## Put the subject to one side
+
+For a menu with a character beside it, shift the lens instead of turning the camera, so straight lines stay
+straight: `camera.with_shift([0.2, 0.0])` moves the picture a fifth of the screen to the right. Up to half a
+screen each way, right and down.
+
 ## Why the camera does not reach the simulation
 
 A `CameraRig` and its view are for drawing only. A shot is aimed with the tick's look, not the camera's,

@@ -260,6 +260,16 @@ pub struct Material {
     /// materials, whose cull state is fixed.
     #[serde(default)]
     pub two_sided: bool,
+    /// Back faces keep the mesh's normal instead of turning it to the eye, so both sides of a
+    /// leaf are lit the same. An instance may override it. Read with `two_sided`, by the
+    /// Surface, Masked and Translucent domains.
+    #[serde(default)]
+    pub keep_normal: bool,
+    /// How much light a thin surface lets through to its far side: 0 none, 1 as much as it
+    /// reflects ([`crate::leaf`]). An instance may override it. Surface and Masked domains with
+    /// the standard shading model only.
+    #[serde(default)]
+    pub light_through: f32,
     /// Decal domain only; ignored by other domains.
     #[serde(default)]
     pub decal: DecalOptions,
@@ -280,6 +290,8 @@ impl Material {
             name: name.into(),
             graph,
             two_sided: false,
+            keep_normal: false,
+            light_through: 0.0,
             decal: DecalOptions::default(),
             particle: ParticleOptions::default(),
             decal_receiver: DecalReceiver::default(),
@@ -329,6 +341,12 @@ pub struct MaterialInstance {
     /// Overrides the material's `two_sided`.
     #[serde(default)]
     pub two_sided: Option<bool>,
+    /// Overrides the material's `keep_normal`.
+    #[serde(default)]
+    pub keep_normal: Option<bool>,
+    /// Overrides the material's `light_through`.
+    #[serde(default)]
+    pub light_through: Option<f32>,
 }
 
 impl MaterialInstance {
@@ -396,6 +414,14 @@ pub struct PbrMaterialData {
     pub occlusion_uv_set: u32,
     pub alpha_mode: PbrAlphaMode,
     pub double_sided: bool,
+    /// With `double_sided`: the back keeps the mesh's normal, so a leaf is lit the same from
+    /// both sides.
+    #[serde(default)]
+    pub keep_normal: bool,
+    /// How much light passes through to the far side: 0 none, 1 as much as is reflected. Opaque
+    /// and masked materials only.
+    #[serde(default)]
+    pub light_through: f32,
 }
 
 impl Default for PbrMaterialData {
@@ -417,6 +443,8 @@ impl Default for PbrMaterialData {
             occlusion_uv_set: 0,
             alpha_mode: PbrAlphaMode::Opaque,
             double_sided: false,
+            keep_normal: false,
+            light_through: 0.0,
         }
     }
 }
@@ -451,6 +479,7 @@ impl PbrMaterialData {
         )?;
         finite("emissive", &self.emissive)?;
         finite("occlusion_strength", &[self.occlusion_strength])?;
+        finite("light_through", &[self.light_through])?;
         let texture = |name: &Option<String>, fallback: BuiltinTexture| {
             ParameterValue::Texture(match name {
                 Some(name) => TextureRef::Named(name.clone()),
@@ -502,6 +531,10 @@ impl PbrMaterialData {
             instance = instance.with(ALPHA_CUTOFF, ParameterValue::Float(cutoff.clamp(0.0, 1.0)));
         }
         instance.two_sided = Some(self.double_sided);
+        // Written only when asked for, so an instance over a leaf material keeps its parent's.
+        instance.keep_normal = self.keep_normal.then_some(true);
+        instance.light_through =
+            (self.light_through > 0.0).then_some(self.light_through.clamp(0.0, 1.0));
         Ok(instance)
     }
 }

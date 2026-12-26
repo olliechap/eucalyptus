@@ -26,9 +26,10 @@ use sdl3_sys::events::{
 };
 use sdl3_sys::gamepad::{
     SDL_CloseGamepad, SDL_Gamepad, SDL_GamepadAxis, SDL_GamepadButton, SDL_GamepadHasSensor,
-    SDL_GetGamepadName, SDL_GetGamepadPath, SDL_GetGamepadProduct, SDL_GetGamepadProperties,
-    SDL_GetGamepadSerial, SDL_GetGamepadVendor, SDL_OpenGamepad, SDL_RumbleGamepad,
-    SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
+    SDL_GamepadType, SDL_GetGamepadName, SDL_GetGamepadPath, SDL_GetGamepadProduct,
+    SDL_GetGamepadProperties, SDL_GetGamepadSerial, SDL_GetGamepadType, SDL_GetGamepadVendor,
+    SDL_OpenGamepad, SDL_RumbleGamepad, SDL_RumbleGamepadTriggers, SDL_SetGamepadSensorEnabled,
+    SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN,
 };
 use sdl3_sys::init::{SDL_Init, SDL_Quit, SDL_INIT_GAMEPAD, SDL_INIT_SENSOR};
 use sdl3_sys::joystick::SDL_JoystickID;
@@ -36,7 +37,7 @@ use sdl3_sys::properties::SDL_GetBooleanProperty;
 use sdl3_sys::sensor::{SDL_SensorType, SDL_SENSOR_ACCEL, SDL_SENSOR_GYRO};
 use sdl3_sys::timer::SDL_GetTicksNS;
 
-use crate::input::{now_ns, DeviceDesc, DeviceKind, HapticsCommand, RawInputKind};
+use crate::input::{now_ns, DeviceDesc, DeviceKind, HapticsCommand, PadMake, RawInputKind};
 use crate::pad_map::{
     haptics_call, pad_channel, pad_kind, HapticsCall, PadJoin, PadLink, PadMapper, PadMsg, PadSink,
     PollClock, SdlPadEvent, Sensor, SDL_AXES, SDL_BUTTONS,
@@ -322,7 +323,7 @@ fn open(instance: u32) -> Option<(OpenPad, DeviceDesc)> {
     }
     // SAFETY (this block): `pad` is open and owned by this thread; the strings SDL returns are
     // copied before the next SDL call.
-    let (name, serial, path, vendor, product, rumble, motion) = unsafe {
+    let (name, serial, path, vendor, product, rumble, motion, make) = unsafe {
         let name = sdl_string(SDL_GetGamepadName(pad)).unwrap_or_else(|| "Gamepad".into());
         let serial = sdl_string(SDL_GetGamepadSerial(pad));
         let path = sdl_string(SDL_GetGamepadPath(pad));
@@ -340,7 +341,19 @@ fn open(instance: u32) -> Option<(OpenPad, DeviceDesc)> {
                 motion |= on && sensor == SDL_SENSOR_GYRO;
             }
         }
-        (name, serial, path, vendor, product, rumble, motion)
+        // SDL knows clones by their ids, and what a Steam Input virtual pad stands for.
+        let make = match SDL_GetGamepadType(pad) {
+            SDL_GamepadType::XBOX360 | SDL_GamepadType::XBOXONE => PadMake::Xbox,
+            SDL_GamepadType::PS3 | SDL_GamepadType::PS4 | SDL_GamepadType::PS5 => {
+                PadMake::PlayStation
+            }
+            SDL_GamepadType::NINTENDO_SWITCH_PRO
+            | SDL_GamepadType::NINTENDO_SWITCH_JOYCON_LEFT
+            | SDL_GamepadType::NINTENDO_SWITCH_JOYCON_RIGHT
+            | SDL_GamepadType::NINTENDO_SWITCH_JOYCON_PAIR => PadMake::Nintendo,
+            _ => PadMake::from_vendor(vendor),
+        };
+        (name, serial, path, vendor, product, rumble, motion, make)
     };
     let kind = pad_kind(vendor, product);
     // A serial names the pad itself; otherwise its path and model, which a pad replugged into
@@ -360,6 +373,7 @@ fn open(instance: u32) -> Option<(OpenPad, DeviceDesc)> {
             rumble,
             motion,
             handheld: kind.handheld,
+            make,
         },
     ))
 }

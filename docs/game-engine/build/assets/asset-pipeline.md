@@ -4492,3 +4492,19 @@ sheets and sounds included.
 **Built (review).** As scoped. The `gltf` crate's `extras` feature is on, which adds no crate. Default morph
 weights (`mesh.weights`) are not imported and warn; morph tangents are not read, since
 `MorphTargetIr` holds positions and normals only. Ruling: `reviews/engine-feedback-ruling.md`.
+
+### APIPE-57 A missing scene file can be an error
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | — | review |
+
+**Goal.** From a game's feedback list, entry 2. A scene file that was not there came up as a placeholder box, so a wrong path passed the game's tests.
+
+**Built (review).** `Content::require_scene(path)` fails on a file that is missing or broken, whatever the
+placeholder setting. `Content::scene` still draws the magenta box in development, with a warning in the
+log; `set_placeholders(false)` turns that off for all files, and `placeholders_served()` counts them.
+
+**Tests.** `cook_tests.rs` in `euc_asset_pipeline`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md).

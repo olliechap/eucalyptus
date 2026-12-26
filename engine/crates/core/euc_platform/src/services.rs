@@ -1,0 +1,558 @@
+//! What a game asks of the store it was bought from while it runs: achievements, cloud files,
+//! leaderboards and the overlay (PLAT-46). [`PlatformServices`] is the one interface;
+//! [`LocalStore`] is the stand-in that keeps everything on this machine, so a game without a
+//! store runs the same code, and `steam::SteamStore` (the `steam` feature) talks to Steam.
+//!
+//! Call [`PlatformServices::pump`] once a frame. Slow answers (a posted score, a page of a
+//! leaderboard) and news (the overlay opened) come back from it as [`ServiceEvent`]s, for a local
+//! store too, so a game cannot come to depend on an answer arriving at once.
+
+use std::path::{Path, PathBuf};
+
+use crate::{known_dir, read_file, write_atomic, KnownDir, PlatformError};
+
+/// The most bytes one cloud file may hold: 100 MiB, Steam's limit for one write.
+pub const MAX_CLOUD_FILE_BYTES: usize = 100 << 20;
+/// The longest cloud file, achievement or leaderboard name, in bytes.
+pub const MAX_SERVICE_NAME: usize = 120;
+/// The most entries one [`ScorePage`] gives.
+pub const MAX_SCORE_ENTRIES: u32 = 100;
+
+/// Which store answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreKind {
+    /// [`LocalStore`]: this machine only.
+    Local,
+    Steam,
+}
+
+/// Why a store call failed. A store never panics: a game with no Steam client, no licence or a
+/// missing library gets one of these and chooses what to do.
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ServiceError {
+    /// This store does not have it.
+    #[error("this store has no {0}")]
+    Unsupported(&'static str),
+    /// The store's library is not there or the system could not load it.
+    #[error("the store library {path} did not load: {message}")]
+    Library { path: String, message: String },
+    /// The library is another version: it lacks these functions.
+    #[error("the store library {path} is not a version this engine supports ({supported}); it lacks {}", missing.join(", "))]
+    WrongVersion {
+        path: String,
+        supported: &'static str,
+        missing: Vec<String>,
+    },
+    /// The store's client program is not running, or the player is not signed in to it.
+    #[error("the store's client is not running: {0}")]
+    ClientNotRunning(String),
+    /// The store refused to start: the player has no licence, or the client is too old.
+    #[error("the store did not start: {0}")]
+    NotStarted(String),
+    /// The store says this is another game than the one set up.
+    #[error("the store runs app {found}, not {expected}")]
+    WrongApp { expected: u32, found: u32 },
+    /// One store at a time: the last one is still alive.
+    #[error("a store is already running in this process")]
+    AlreadyStarted,
+    /// A name with characters a store or a file system does not take.
+    #[error("{0:?} is not a name a store takes")]
+    BadName(String),
+    /// A cloud file with nothing in it, or over [`MAX_CLOUD_FILE_BYTES`].
+    #[error("a cloud file holds 1 byte to 100 MiB, not {0}")]
+    BadSize(usize),
+    /// The store has no such leaderboard.
+    #[error("the store has no leaderboard {0:?}")]
+    NoBoard(String),
+    /// The store said no and gives no reason.
+    #[error("the store refused: {0}")]
+    Refused(&'static str),
+    /// The store answered with something this engine does not understand.
+    #[error("the store's answer was not understood: {0}")]
+    BadAnswer(String),
+    /// The local store could not read or write its files.
+    #[error("{0}")]
+    Storage(String),
+}
+
+impl From<PlatformError> for ServiceError {
+    fn from(err: PlatformError) -> Self {
+        ServiceError::Storage(err.to_string())
+    }
+}
+
+/// Names one question to a store; its answer carries the same id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServiceRequest(pub u64);
+
+/// Which entries of a leaderboard to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScorePage {
+    /// `count` entries from rank `first` (1 is the best).
+    Ranks { first: u32, count: u32 },
+    /// The player's entry with up to this many above and below it.
+    AroundPlayer { above: u32, below: u32 },
+    /// The player and their friends.
+    Friends,
+}
+
+/// One line of a leaderboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoreEntry {
+    /// 1 is the best.
+    pub rank: u32,
+    pub score: i32,
+    /// The player's name as the store shows it. A store may still be fetching a stranger's name
+    /// and gives its own placeholder until then.
+    pub name: String,
+    /// The entry belongs to the player of this game.
+    pub is_player: bool,
+}
+
+/// Where the player's best score stands after a post.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PostedScore {
+    /// The score beat the player's earlier best and was kept.
+    pub improved: bool,
+    /// The player's rank now, when the store says it (it does when the score improved).
+    pub rank: Option<u32>,
+}
+
+/// What [`PlatformServices::pump`] hands back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceEvent {
+    /// The store's overlay opened or closed over the game. The game decides whether to pause.
+    Overlay { open: bool },
+    /// The answer to [`PlatformServices::post_score`].
+    ScorePosted {
+        request: ServiceRequest,
+        result: Result<PostedScore, ServiceError>,
+    },
+    /// The answer to [`PlatformServices::read_scores`], best first.
+    Scores {
+        request: ServiceRequest,
+        result: Result<Vec<ScoreEntry>, ServiceError>,
+    },
+    /// The store could not save achievements to its servers. Unlock again to try once more.
+    AchievementsNotSaved(ServiceError),
+    /// The store's client is closing; later calls will fail.
+    StoreClosing,
+}
+
+/// The store a game runs under. One per process, used from one thread and pumped once a frame;
+/// no call waits for a network.
+pub trait PlatformServices {
+    fn kind(&self) -> StoreKind;
+
+    /// The player's name as the store shows it.
+    fn player_name(&self) -> String;
+
+    /// Runs the store's work for this frame and appends what happened to `out`, in order.
+    fn pump(&mut self, out: &mut Vec<ServiceEvent>);
+
+    /// Unlocks the achievement the store knows as `name`. Unlocking it again does nothing.
+    fn unlock_achievement(&mut self, name: &str) -> Result<(), ServiceError>;
+
+    /// Whether the player has the achievement.
+    fn has_achievement(&mut self, name: &str) -> Result<bool, ServiceError>;
+
+    /// Takes an achievement back, for a developer's test menu.
+    fn clear_achievement(&mut self, name: &str) -> Result<(), ServiceError>;
+
+    /// Replaces the cloud file `name` with `data`. A name is lower-case letters, digits,
+    /// spaces and `-_./`, the same rule in every store.
+    fn write_cloud_file(&mut self, name: &str, data: &[u8]) -> Result<(), ServiceError>;
+
+    /// The cloud file `name`, or `None` when there is none.
+    fn read_cloud_file(&mut self, name: &str) -> Result<Option<Vec<u8>>, ServiceError>;
+
+    /// Deletes the cloud file `name`; `false` when there was none.
+    fn delete_cloud_file(&mut self, name: &str) -> Result<bool, ServiceError>;
+
+    /// Posts a score to `board`, which keeps each player's best. The answer is a
+    /// [`ServiceEvent::ScorePosted`].
+    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError>;
+
+    /// Reads a page of `board`. The answer is a [`ServiceEvent::Scores`].
+    fn read_scores(&mut self, board: &str, page: ScorePage)
+        -> Result<ServiceRequest, ServiceError>;
+
+    /// A token that proves who the player is to an online service. No store here gives one yet.
+    fn sign_in_token(&mut self) -> Result<Vec<u8>, ServiceError> {
+        Err(ServiceError::Unsupported("sign-in token"))
+    }
+
+    /// Whether the player owns the add-on `id`. No store here answers yet.
+    fn check_entitlement(&mut self, _id: &str) -> Result<bool, ServiceError> {
+        Err(ServiceError::Unsupported("entitlement check"))
+    }
+
+    /// Shows `text` beside the player's name to their friends. No store here does yet.
+    fn set_presence(&mut self, _text: &str) -> Result<(), ServiceError> {
+        Err(ServiceError::Unsupported("presence text"))
+    }
+}
+
+/// Checks a cloud file's name: every store and file system takes the same ones.
+pub(crate) fn cloud_name(name: &str) -> Result<&str, ServiceError> {
+    let chars = name
+        .bytes()
+        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b' ' | b'-' | b'_' | b'.' | b'/'));
+    let parts = name
+        .split('/')
+        .all(|p| !p.is_empty() && p != "." && p != "..");
+    if name.len() <= MAX_SERVICE_NAME && chars && parts {
+        Ok(name)
+    } else {
+        Err(ServiceError::BadName(name.into()))
+    }
+}
+
+/// Checks an achievement's or a leaderboard's name: printable, without a line break or a zero.
+pub(crate) fn service_name(name: &str) -> Result<&str, ServiceError> {
+    if name.is_empty() || name.len() > MAX_SERVICE_NAME || name.chars().any(char::is_control) {
+        Err(ServiceError::BadName(name.into()))
+    } else {
+        Ok(name)
+    }
+}
+
+pub(crate) fn cloud_size(data: &[u8]) -> Result<(), ServiceError> {
+    if data.is_empty() || data.len() > MAX_CLOUD_FILE_BYTES {
+        Err(ServiceError::BadSize(data.len()))
+    } else {
+        Ok(())
+    }
+}
+
+/// Which end of a [`LocalStore`] leaderboard is the best. A real store keeps this with the board.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScoreOrder {
+    #[default]
+    HighestFirst,
+    /// For times.
+    LowestFirst,
+}
+
+/// The stand-in for a store: achievements, cloud files and the player's own best scores, in a
+/// folder on this machine. Its leaderboards hold one entry, the player's. Nothing kept here is
+/// ever sent to a real store later.
+pub struct LocalStore {
+    dir: PathBuf,
+    player: String,
+    lowest_first: Vec<String>,
+    next: u64,
+    events: Vec<ServiceEvent>,
+}
+
+impl LocalStore {
+    /// The store of the application `app`, in `local_store` beside its saves folder. It is outside
+    /// [`KnownDir::Saves`], so a store's automatic cloud set up for the saves never copies it.
+    pub fn for_app(app: &str) -> Result<Self, ServiceError> {
+        let saves = known_dir(app, KnownDir::Saves)?;
+        let beside = saves.parent().unwrap_or(&saves);
+        Ok(Self::at(beside.join("local_store")))
+    }
+
+    /// A store in `dir`, which is made when something is first kept.
+    pub fn at(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            player: "Player".into(),
+            lowest_first: Vec::new(),
+            next: 0,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn with_player_name(mut self, name: impl Into<String>) -> Self {
+        self.player = name.into();
+        self
+    }
+
+    /// Which end of `board` is the best; a board not named here is highest first.
+    pub fn with_board(mut self, board: &str, order: ScoreOrder) -> Self {
+        self.lowest_first.retain(|b| b != board);
+        if order == ScoreOrder::LowestFirst {
+            self.lowest_first.push(board.into());
+        }
+        self
+    }
+
+    fn achievements_path(&self) -> PathBuf {
+        self.dir.join("achievements.txt")
+    }
+
+    fn achievements(&self) -> Result<Vec<String>, ServiceError> {
+        let bytes = read_if_there(&self.achievements_path())?.unwrap_or_default();
+        Ok(String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn keep_achievements(&self, names: &[String]) -> Result<(), ServiceError> {
+        let mut text = names.join("\n");
+        text.push('\n');
+        Ok(write_atomic(&self.achievements_path(), text.as_bytes())?)
+    }
+
+    /// One flat file per cloud file. `+` is in no name and stands for `/`; the prefix and the
+    /// ending keep a name from being one Windows reserves (`con`) or trims (a last dot).
+    fn cloud_path(&self, name: &str) -> PathBuf {
+        let flat = name.replace('/', "+");
+        self.dir.join("cloud").join(format!("f-{flat}.bin"))
+    }
+
+    /// A board's name can hold any character, so its file is named in hex.
+    fn board_path(&self, board: &str) -> PathBuf {
+        let hex: String = board.bytes().map(|b| format!("{b:02x}")).collect();
+        self.dir.join("scores").join(format!("{hex}.txt"))
+    }
+
+    fn best(&self, board: &str) -> Result<Option<i32>, ServiceError> {
+        let Some(bytes) = read_if_there(&self.board_path(board))? else {
+            return Ok(None);
+        };
+        // A damaged file counts as no score: the next post writes it whole again.
+        Ok(String::from_utf8_lossy(&bytes).trim().parse().ok())
+    }
+
+    fn keep_score(&self, board: &str, score: i32) -> Result<PostedScore, ServiceError> {
+        let lowest = self.lowest_first.iter().any(|b| b == board);
+        let improved =
+            self.best(board)?
+                .is_none_or(|best| if lowest { score < best } else { score > best });
+        if improved {
+            write_atomic(&self.board_path(board), score.to_string().as_bytes())?;
+        }
+        Ok(PostedScore {
+            improved,
+            rank: Some(1),
+        })
+    }
+
+    fn request(&mut self) -> ServiceRequest {
+        self.next += 1;
+        ServiceRequest(self.next)
+    }
+}
+
+/// A file's bytes, or `None` when it is not there.
+fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, ServiceError> {
+    match read_file(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        #[cfg(not(target_arch = "wasm32"))]
+        Err(err) if path.exists() => Err(err.into()),
+        Err(_) => Ok(None),
+    }
+}
+
+impl PlatformServices for LocalStore {
+    fn kind(&self) -> StoreKind {
+        StoreKind::Local
+    }
+
+    fn player_name(&self) -> String {
+        self.player.clone()
+    }
+
+    fn pump(&mut self, out: &mut Vec<ServiceEvent>) {
+        out.append(&mut self.events);
+    }
+
+    fn unlock_achievement(&mut self, name: &str) -> Result<(), ServiceError> {
+        let name = service_name(name)?;
+        let mut names = self.achievements()?;
+        if names.iter().any(|n| n == name) {
+            return Ok(());
+        }
+        names.push(name.into());
+        self.keep_achievements(&names)
+    }
+
+    fn has_achievement(&mut self, name: &str) -> Result<bool, ServiceError> {
+        let name = service_name(name)?;
+        Ok(self.achievements()?.iter().any(|n| n == name))
+    }
+
+    fn clear_achievement(&mut self, name: &str) -> Result<(), ServiceError> {
+        let name = service_name(name)?;
+        let mut names = self.achievements()?;
+        let before = names.len();
+        names.retain(|n| n != name);
+        if names.len() == before {
+            return Ok(());
+        }
+        self.keep_achievements(&names)
+    }
+
+    fn write_cloud_file(&mut self, name: &str, data: &[u8]) -> Result<(), ServiceError> {
+        cloud_size(data)?;
+        Ok(write_atomic(&self.cloud_path(cloud_name(name)?), data)?)
+    }
+
+    fn read_cloud_file(&mut self, name: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        // A deleted file is an empty one where the platform has no delete.
+        Ok(read_if_there(&self.cloud_path(cloud_name(name)?))?.filter(|b| !b.is_empty()))
+    }
+
+    fn delete_cloud_file(&mut self, name: &str) -> Result<bool, ServiceError> {
+        if self.read_cloud_file(name)?.is_none() {
+            return Ok(false);
+        }
+        let path = self.cloud_path(name);
+        #[cfg(not(target_arch = "wasm32"))]
+        std::fs::remove_file(&path).map_err(|e| PlatformError::io(&path, e))?;
+        #[cfg(target_arch = "wasm32")]
+        write_atomic(&path, &[])?;
+        Ok(true)
+    }
+
+    fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError> {
+        let board = service_name(board)?;
+        let result = self.keep_score(board, score);
+        let request = self.request();
+        self.events
+            .push(ServiceEvent::ScorePosted { request, result });
+        Ok(request)
+    }
+
+    fn read_scores(
+        &mut self,
+        board: &str,
+        page: ScorePage,
+    ) -> Result<ServiceRequest, ServiceError> {
+        let board = service_name(board)?;
+        let shows_first = match page {
+            ScorePage::Ranks { first, count } => first <= 1 && count > 0,
+            ScorePage::AroundPlayer { .. } | ScorePage::Friends => true,
+        };
+        let result = self.best(board).map(|best| {
+            best.filter(|_| shows_first)
+                .map(|score| ScoreEntry {
+                    rank: 1,
+                    score,
+                    name: self.player.clone(),
+                    is_player: true,
+                })
+                .into_iter()
+                .collect()
+        });
+        let request = self.request();
+        self.events.push(ServiceEvent::Scores { request, result });
+        Ok(request)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn store(name: &str) -> LocalStore {
+        let dir = std::env::temp_dir().join(format!("euc_services_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        LocalStore::at(dir).with_player_name("Ash")
+    }
+
+    #[test]
+    fn a_local_store_keeps_achievements_and_cloud_files() {
+        let mut s = store("keeps");
+        assert!(!s.has_achievement("ACH_FIRST").unwrap());
+        s.unlock_achievement("ACH_FIRST").unwrap();
+        s.unlock_achievement("ACH_FIRST").unwrap();
+        s.unlock_achievement("ACH_SECOND").unwrap();
+        s.clear_achievement("ACH_SECOND").unwrap();
+        s.write_cloud_file("runs/con", b"one").unwrap();
+        s.write_cloud_file("runs/con", b"two").unwrap();
+        // Another start of the game finds them.
+        let mut s = LocalStore::at(s.dir.clone());
+        assert_eq!(s.achievements().unwrap(), ["ACH_FIRST"]);
+        assert_eq!(s.read_cloud_file("runs/con").unwrap().unwrap(), b"two");
+        assert_eq!(s.read_cloud_file("runs").unwrap(), None);
+        assert!(s.delete_cloud_file("runs/con").unwrap());
+        assert!(!s.delete_cloud_file("runs/con").unwrap());
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_that_not_every_store_takes_is_refused() {
+        let mut s = store("names");
+        for bad in ["", "/a", "a/", "../a", "a//b", "A", "a\\b", "a+b", "a:b"] {
+            let refused = Err(ServiceError::BadName(bad.into()));
+            assert_eq!(s.write_cloud_file(bad, b"x"), refused, "{bad:?}");
+        }
+        assert_eq!(s.write_cloud_file("a", b""), Err(ServiceError::BadSize(0)));
+        assert!(s.unlock_achievement("two\nlines").is_err());
+        assert!(s.post_score(&"x".repeat(MAX_SERVICE_NAME + 1), 1).is_err());
+        assert!(!s.dir.exists());
+    }
+
+    #[test]
+    fn a_local_board_keeps_the_best_score_and_answers_on_the_next_pump() {
+        let mut s = store("scores").with_board("Fastest", ScoreOrder::LowestFirst);
+        let mut improved = |board: &str, score| {
+            let asked = s.post_score(board, score).unwrap();
+            let mut out = Vec::new();
+            s.pump(&mut out);
+            match out.as_slice() {
+                [ServiceEvent::ScorePosted {
+                    request,
+                    result: Ok(posted),
+                }] if *request == asked => posted.improved,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(improved("Kills", 10));
+        assert!(!improved("Kills", 9));
+        assert!(improved("Kills", 11));
+        assert!(improved("Fastest", 60));
+        assert!(!improved("Fastest", 61));
+        assert!(improved("Fastest", 59));
+
+        let mut read = |board: &str, page| {
+            s.read_scores(board, page).unwrap();
+            let mut out = Vec::new();
+            s.pump(&mut out);
+            match out.pop() {
+                Some(ServiceEvent::Scores { result, .. }) => result.unwrap(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let page = |first| ScorePage::Ranks { first, count: 10 };
+        let entries = read("Kills", page(1));
+        assert_eq!(entries.len(), 1);
+        assert_eq!((entries[0].score, entries[0].rank), (11, 1));
+        assert_eq!(entries[0].name, "Ash");
+        assert_eq!(read("Fastest", ScorePage::Friends)[0].score, 59);
+        assert!(read("Kills", page(2)).is_empty());
+        assert!(read("Nobody", page(1)).is_empty());
+        std::fs::remove_dir_all(&s.dir).unwrap();
+    }
+
+    #[test]
+    fn what_no_store_does_yet_says_so() {
+        let mut s = store("later");
+        assert!(matches!(
+            s.sign_in_token(),
+            Err(ServiceError::Unsupported(_))
+        ));
+        assert!(matches!(
+            s.check_entitlement("dlc"),
+            Err(ServiceError::Unsupported(_))
+        ));
+        assert!(matches!(
+            s.set_presence("In a run"),
+            Err(ServiceError::Unsupported(_))
+        ));
+    }
+
+    /// The folder is beside the saves, never inside them.
+    #[test]
+    fn the_local_store_is_outside_the_saves_folder() {
+        let store = LocalStore::for_app("Euc Services Test").unwrap();
+        let saves = known_dir("Euc Services Test", KnownDir::Saves).unwrap();
+        assert!(!store.dir.starts_with(&saves));
+        assert_eq!(store.dir.parent(), saves.parent());
+    }
+}

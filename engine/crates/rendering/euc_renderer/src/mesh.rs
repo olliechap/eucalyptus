@@ -443,6 +443,20 @@ pub struct Geometry {
     pub skinned: bool,
 }
 
+/// A sphere about the finest LOD's centre that encloses every LOD.
+fn lods_sphere(meshes: &[MeshEntry], lods: &[(MeshHandle, f32)]) -> (Vec3, f32) {
+    let of = |mesh: &MeshHandle| meshes[mesh.index as usize].sphere;
+    let Some(((first, _), rest)) = lods.split_first() else {
+        return (Vec3::ZERO, 0.0);
+    };
+    let (center, radius) = of(first);
+    let radius = rest.iter().fold(radius, |radius, (mesh, _)| {
+        let (c, r) = of(mesh);
+        radius.max((c - center).length() + r)
+    });
+    (center, radius)
+}
+
 /// Vertex, index and geometry-table buffers with their allocators.
 pub struct MeshPool {
     static_vertices: Buffer,
@@ -577,6 +591,56 @@ impl MeshPool {
         })
     }
 
+    /// Writes a mesh's vertices again where they lie: `mesh` must have as many vertices and
+    /// indices as the one uploaded, and the same layout. Normals are computed when missing.
+    /// [`crate::GpuScene::update_mesh`] calls this and tells the instances that draw it.
+    pub(crate) fn rewrite(
+        &mut self,
+        device: &Device,
+        handle: MeshHandle,
+        mesh: &MeshData,
+    ) -> Result<(), RenderError> {
+        mesh.validate()?;
+        let range = self
+            .range(handle)
+            .ok_or_else(|| RenderError::UnknownHandle(format!("mesh {handle:?}")))?;
+        let entry = &mut self.meshes[handle.index as usize];
+        let (vertices, indices) = (mesh.positions.len() as u32, mesh.indices.len() as u32);
+        if (vertices, indices, mesh.is_skinned())
+            != (entry.vertex_count, range.index_count, range.skinned)
+        {
+            return Err(RenderError::BadMesh(format!(
+                "an update keeps the mesh's shape in memory: it has {} vertices and {} indices \
+                 (skinned: {}), the update {vertices} and {indices} (skinned: {})",
+                entry.vertex_count,
+                range.index_count,
+                range.skinned,
+                mesh.is_skinned()
+            )));
+        }
+        entry.sphere = mesh.bounding_sphere();
+        let (buffer, stride) = if range.skinned {
+            (self.skinned_vertices, SKINNED_STRIDE)
+        } else {
+            (self.static_vertices, STATIC_STRIDE)
+        };
+        device.write_buffer(
+            buffer,
+            range.base_vertex as u64 * stride,
+            &mesh.vertex_bytes(),
+        )?;
+        let index_bytes: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        device.write_buffer(self.indices, range.first_index as u64 * 4, &index_bytes)?;
+        // Ranges stand, so draw lists keep; only the spheres follow.
+        for geometry in self.geometries.iter_mut().flatten() {
+            if geometry.lods.iter().any(|(m, _)| *m == handle) {
+                geometry.sphere = lods_sphere(&self.meshes, &geometry.lods);
+                self.geometry_dirty = true;
+            }
+        }
+        Ok(())
+    }
+
     /// Frees a mesh's ranges. Geometries that use it keep drawing nothing for that LOD.
     pub fn remove(&mut self, handle: MeshHandle) {
         let Some(entry) = self.meshes.get_mut(handle.index as usize) else {
@@ -616,9 +680,7 @@ impl MeshPool {
             )));
         }
         let mut skinned = None;
-        let mut center = Vec3::ZERO;
-        let mut radius: f32 = 0.0;
-        for (i, (mesh, _)) in lods.iter().enumerate() {
+        for (mesh, _) in lods {
             let range = self
                 .range(*mesh)
                 .ok_or_else(|| RenderError::UnknownHandle(format!("mesh {mesh:?}")))?;
@@ -628,17 +690,10 @@ impl MeshPool {
                 ));
             }
             skinned = Some(range.skinned);
-            let (c, r) = self.meshes[mesh.index as usize].sphere;
-            if i == 0 {
-                center = c;
-                radius = r;
-            } else {
-                radius = radius.max((c - center).length() + r);
-            }
         }
         let geometry = Geometry {
             lods: lods.to_vec(),
-            sphere: (center, radius),
+            sphere: lods_sphere(&self.meshes, lods),
             skinned: skinned.unwrap_or(false),
         };
         let slot = match self.geometries.iter().position(Option::is_none) {

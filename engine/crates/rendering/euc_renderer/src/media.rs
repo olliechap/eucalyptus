@@ -108,9 +108,15 @@ impl MediaGrid {
             c(y, self.jitter[1], view.height),
         );
         let p = view.projection_matrix();
+        let [lens_x, lens_y] = view.lens_ndc();
         let ndc_x = px / view.width.max(1) as f32 * 2.0 - 1.0;
         let ndc_y = 1.0 - py / view.height.max(1) as f32 * 2.0;
-        let local = Vec3::new(ndc_x / p.at(0, 0), ndc_y / p.at(1, 1), -1.0).normalize_or_zero();
+        let local = Vec3::new(
+            (ndc_x - lens_x) / p.at(0, 0),
+            (ndc_y - lens_y) / p.at(1, 1),
+            -1.0,
+        )
+        .normalize_or_zero();
         let dir = view.rotation.rotate(local);
         let cos = (-local.z).max(1e-4);
         let depth = self

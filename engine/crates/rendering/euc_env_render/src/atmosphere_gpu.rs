@@ -532,7 +532,7 @@ struct EnvParams {
     upper: vec4<f32>,
     lower: vec4<f32>,
     // Fog far distance in metres, debug view (0 off, 1 fog media, 2 fog in-scatter,
-    // 3 atmosphere LUTs), unused.
+    // 3 atmosphere LUTs), the most optical depth the distance haze reaches, unused.
     extra: vec4<f32>,
     // The analytic sky's gradient (`SkyGradient`): zenith rgb and 1 when on; horizon rgb and
     // the sun-side power; the sun-side horizon rgb and the falloff.
@@ -566,7 +566,7 @@ fn fog_depth(eye_y: f32, dir_y: f32, distance: f32) -> f32 {
 // haze at the sky distance, faded by elevation from all of it at the horizon to none at
 // `fog2.w` (a sine) and above, mirroring `DistanceFog::sky_optical_depth`.
 fn haze_depth(distance: f32, dir_y: f32, sky: bool) -> f32 {
-    var d = params.fog2.y * max(distance - params.fog2.z, 0.0);
+    var d = min(params.fog2.y * max(distance - params.fog2.z, 0.0), params.extra.z);
     if (sky) {
         let t = clamp(dir_y / max(params.fog2.w, 1e-4), 0.0, 1.0);
         d = d * (1.0 - t * t * (3.0 - 2.0 * t));

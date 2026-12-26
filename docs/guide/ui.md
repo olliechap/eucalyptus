@@ -246,6 +246,25 @@ let clicked = rows.key(&ui, command.node);
 `sync` builds a row only for a new key; update what is in a row that stays with `set_prop` or a
 signal.
 
+## Draw shapes of your own
+
+A widget that paints itself, or a game that fills a `DrawList`, has:
+
+| Need | Use |
+|---|---|
+| A fill from one colour to another | `list.gradient(rect, from, to, (0.0, 1.0))` for top to bottom; `DrawCmd::Gradient` for round corners |
+| A triangle, an arrow, any outline | `list.polygon(&points, color)` |
+| A panel whose contents stop at its round corners | `list.push_clip(rect, radius)` and `list.pop_clip()` |
+| A big picture drawn small without sparkling | `images.add_mipped(w, h, rgba)` in place of `add` |
+
+**See-through colours that match the design.** The engine mixes in linear light, so a black panel at 80% comes
+out lighter than in a design tool. Set `ClientDesc::ui_blend` to `UiBlend::Srgb` and the UI mixes as CSS does. The
+3D world is not changed. A game with a pixel canvas keeps the linear mix.
+
+**A text box of your own.** `euc_ui`'s text field tells the system where it is by itself, which is where an input
+method puts its list of words. For a box you draw yourself, call `client.set_text_box(Some(rect))` while it is
+open and `None` after. It does not open a phone's keyboard yet (UI-49).
+
 ## Translate my game's text
 
 Player-facing text comes from string tables by id (`TextSource::key("shop.title")`, or
@@ -367,6 +386,11 @@ Arabic need a font the game ships: Noto (OFL-1.1) is the recommendation. Noto CJ
 10 MB per weight per region and about 19 MB as the pan-CJK collection, so ship it only in a game
 that has those languages, from the game's own `content/`, and add it with
 `ui.text_system().add_font`. Arabic joins and runs right to left only once UI-32 lands (below).
+
+**A game written with raw text.** `cargo run -p xtask -- loc-lift --rust <game>/src --strings <game>/strings`
+lists every `TextSource::Raw("...")` in the code with the id it would get. Add `--write` to put the text in the
+source locale's table and the ids in the code. It leaves text built with `format!` for you, because its values
+need names.
 
 ## Make menus readable by screen readers
 

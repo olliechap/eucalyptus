@@ -4530,3 +4530,41 @@ the full-history run is at 0.0139 (bound 0.019). Ruling: `reviews/engine-feedbac
 
 Still open:
 - Person check: the re-blessed `masked_card.png` and `directional_ambient` on by default, both ruled by delegation (Decision Maker, 2026-12-23), for the owner to overrule.
+
+### ENV-43 The surface of water seen from below
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | ENV-08 | review |
+
+**Goal.** From a game's feedback list, entry 10. A camera under water looked up at black where the surface reflected and had nothing to reflect.
+
+**Built (review).** `WaterLook::underside` and `OceanLook::underside` (0 to 1, 0.1 at first): how much of
+the water's own scattered light, from the light coming down, the whole underside adds. 0 is the look
+before.
+
+**Tests.** `the_underside_of_water_has_its_own_colour` in `euc_env_render`'s `tests/water.rs`.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md).
+
+### ENV-44 Fog that never hides what is far
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | ENV-14 | review |
+
+**Goal.** From a game's feedback list, entry 3. A tower had to stay visible through thick fog. There was no way to limit the fog or to leave one object out of it.
+
+**Built (review).** `DistanceFog::max_opacity` (0 to 1, 1 at first): the most of the picture the fog may
+cover, however far. It holds for the haze over the sky too, and for the CPU's copy of the same sum.
+
+**Not built.** Leaving one object out of the fog. The proposal offered either, and the limit does what
+the game asked. An object left out would need a mark that every pass which fogs can read.
+
+**Tests.** The fog tests of `sky.rs`, and a fogged frame on the GPU against the CPU's sum.
+
+**Decided (the Decision Maker, 2026-12-25, not Ollie).** See `reviews/engine-feedback-5-ruling.md`.
+
+**Spec.** [environment.md](../../modules/rendering/environment.md).

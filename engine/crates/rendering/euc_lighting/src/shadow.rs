@@ -62,16 +62,23 @@ pub(crate) fn facing(forward: Vec3) -> Quat {
     look_rotation(Vec3::ZERO, forward, up)
 }
 
+/// The squared tangent from the view axis to the picture's farthest corner, over the squared
+/// tangent of half its height.
+pub(crate) fn lens_spread(main: &View) -> f32 {
+    let [x, y] = main.lens_ndc().map(|v| 1.0 + v.abs());
+    let x = main.aspect() * x;
+    y * y + x * x
+}
+
 /// The bounding sphere of the slice of `main` between view distances `near` and `far`, centred
 /// on the view axis; its radius does not change as the camera turns.
 pub fn slice_sphere(main: &View, origin: WorldPos, near: f32, far: f32) -> (Vec3, f32) {
     let eye = main.position.relative_to(origin);
     let forward = main.rotation.rotate(Vec3::FORWARD);
-    let aspect = main.aspect();
     match main.projection {
         Projection::Perspective { fov_y, .. } => {
             let ty = (fov_y * 0.5).tan();
-            let k2 = ty * ty * (1.0 + aspect * aspect);
+            let k2 = ty * ty * lens_spread(main);
             let mut zc = (far + near) * (1.0 + k2) * 0.5;
             if zc > far {
                 zc = far;
@@ -81,8 +88,10 @@ pub fn slice_sphere(main: &View, origin: WorldPos, near: f32, far: f32) -> (Vec3
             (eye + forward * zc, r)
         }
         Projection::Orthographic { height, .. } => {
+            let [x, y] = main.lens_ndc().map(|v| 1.0 + v.abs());
             let h = height * 0.5;
-            let w = h * aspect;
+            let w = h * main.aspect() * x;
+            let h = h * y;
             let half_depth = (far - near) * 0.5;
             (
                 eye + forward * (near + half_depth),
@@ -171,6 +180,7 @@ fn perspective_map(
         alloc_width: res,
         alloc_height: res,
         jitter: [0.0; 2],
+        lens_shift: [0.0; 2],
         target: Default::default(),
         fade: Default::default(),
     };

@@ -37,6 +37,7 @@ pub fn teeth_shading_model() -> ShadingModelDesc {
         name: "teeth".into(),
         uses_metallic_slot: false,
         param_bits: TEETH_PARAM_BITS,
+        lit_from_behind: false,
         extra_gbuffer_bytes: 0,
         wgsl: TEETH_WGSL.into(),
         direct_entry: "teeth_direct".into(),

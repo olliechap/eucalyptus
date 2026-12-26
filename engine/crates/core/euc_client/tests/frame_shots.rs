@@ -278,3 +278,62 @@ fn a_replayed_session_presses_on_the_same_frames() {
     assert!(log.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A steady tone from the first frame, and nothing drawn.
+struct Hum {
+    frames: Arc<Mutex<u64>>,
+    /// The frame it quits on.
+    quits: u64,
+}
+
+impl Game for Hum {
+    fn frame(&mut self, client: &mut Client) -> Result<bool, String> {
+        client.begin_frame();
+        assert!(!client.draws_this_frame(), "no shot, so nothing to draw");
+        let first = client.frame_index() == 0;
+        let audio = client.audio.as_mut().ok_or("no sound")?;
+        if first {
+            let id = audio
+                .engine
+                .load_media("hum", &[0.5; 4800], 1, 48_000)
+                .map_err(|e| e.to_string())?;
+            let master = audio.engine.master();
+            audio
+                .engine
+                .play_media(id, master, 1.0, true)
+                .map_err(|e| e.to_string())?;
+        }
+        audio.engine.update();
+        client.render_2d(None)?;
+        *self.frames.lock().unwrap() += 1;
+        Ok(client.frame_index() < self.quits)
+    }
+}
+
+#[test]
+fn a_run_without_a_sound_card_saves_what_it_played() {
+    let dir = temp("hear");
+    let path = dir.join("out/hum.wav");
+    let hear = format!("{}@0.5", path.display());
+    let hum = |quits| {
+        let frames: Arc<Mutex<u64>> = Arc::default();
+        let counted = Arc::clone(&frames);
+        let result = run(desc(&["--hear", &hear]), move |_| Ok(Hum { frames, quits }));
+        let frames = *counted.lock().unwrap();
+        (result, frames)
+    };
+    let (result, frames) = hum(1000);
+    result.unwrap();
+    // Half a second at 1/60 s a frame ends the run.
+    assert!((30..=31).contains(&frames), "{frames}");
+    let wav = std::fs::read(&path).unwrap();
+    // 16-bit stereo at 48 kHz after the 44 byte header.
+    assert_eq!(wav.len(), 44 + 24_000 * 4);
+    let sample = |i: usize| i16::from_le_bytes([wav[44 + i * 2], wav[45 + i * 2]]);
+    let loud = (0..48_000).filter(|&i| sample(i) > 10_000).count();
+    assert!(loud > 44_000, "{loud} of 48000 samples hum");
+    // A game that stops first fails the run and names the file.
+    let err = hum(5).0.unwrap_err();
+    assert!(err.contains("hum.wav") && err.contains("0.5 s"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
