@@ -10,14 +10,26 @@ mod traffic;
 
 use std::time::Instant;
 
-use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld, SYNC_IN};
+use euc_asset_db::AssetId;
+use euc_ecs::{Entity, World, WorldDesc};
+use euc_env_water::{
+    GerstnerWave, OceanSettings, OceanWaves, WaterBody, WaterBodyId, WaterShape, WaterWorld,
+};
+use euc_math::{DVec3, Vec2, WorldPos};
+use euc_physics::{
+    PhysicsPlugin, PhysicsSnapshotFilter, PhysicsWorld, PhysicsWorldDesc, QueryFilter, SimJobs,
+    SYNC_IN,
+};
 use euc_vehicles::{
-    examples, predict_vehicle, vehicle_capabilities, Fidelity, VehicleInput, VehicleLodStats,
-    VehicleNetState, Wheels, CHASSIS, FOLLOW, LOD, SIMULATE, TELEMETRY,
+    examples, predict_vehicle, spawn_vehicle, step_vehicle, vehicle_capabilities, BuoyancyPoint,
+    ChassisKinematics, DamageEffects, Fidelity, KinematicPath, StepWater, SurfaceGripTable,
+    Vehicle, VehicleFocus, VehicleInput, VehicleLod, VehicleLodStats, VehicleModel, VehicleModels,
+    VehicleNetState, VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry,
+    VehiclesPlugin, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
-use traffic::Traffic;
+use traffic::{Stream, Traffic, CITY, SANDBOX};
 
 /// Ticks a client runs again after a correction.
 const TICKS: usize = 16;
@@ -111,6 +123,29 @@ fn bench_motorbike_reduced() {
     let _alone = exclusive();
     let bench = "euc_vehicles::bench_motorbike_reduced";
     step_on(motorbike(), bench, Fidelity::Reduced);
+}
+
+/// The launch list's four on wheels (VEH-25), the truck with six.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_launch_list() {
+    let _alone = exclusive();
+    for desc in [
+        examples::hatchback(),
+        examples::sports_car(),
+        examples::suv(),
+        examples::truck(),
+    ] {
+        let desc = desc.unwrap();
+        for (fidelity, at) in [(Fidelity::Full, "full"), (Fidelity::Reduced, "reduced")] {
+            let mut drive = Drive::new(&desc, Ground::Rolling, 15.0);
+            for tick in 0..120 {
+                drive.step(driven(tick));
+            }
+            let name = desc.name.trim_start_matches("example_");
+            step_on(drive, &format!("euc_vehicles::bench_{name}_{at}"), fidelity);
+        }
+    }
 }
 
 /// Two seconds of a car's path in 60 steps of two ticks, and in 120 of one; and what it can do.
@@ -236,7 +271,7 @@ fn bench_vehicle_resim() {
 }
 
 /// The vehicles' systems.
-const SYSTEMS: [&str; 5] = [LOD, CHASSIS, FOLLOW, SIMULATE, TELEMETRY];
+const SYSTEMS: [&str; 6] = [LOD, CHASSIS, FOLLOW, SIMULATE, TELEMETRY, DAMAGE];
 
 /// Runs a tick and says how many microseconds each of `systems` took.
 fn tick<const N: usize>(traffic: &mut Traffic, z: f32, systems: [&str; N]) -> [f64; N] {
@@ -250,22 +285,19 @@ fn tick<const N: usize>(traffic: &mut Traffic, z: f32, systems: [&str; N]) -> [f
     std::array::from_fn(|i| (after[i] - before[i]) as f64 / 1000.0)
 }
 
-/// 150 cars in ten lanes round a player: 32 Full, 60 Reduced and 58 Kinematic. Three quarters of
+/// Cars in lanes round a player. Three quarters of
 /// the time the player drives along with them; then they jump up and down the road, and vehicles
 /// get and lose bodies as fast as `vehicles.max_lod_changes_per_tick` lets them.
-fn traffic(mesh: bool, workers: usize) {
-    const CARS: usize = 150;
-    let mut traffic = Traffic::new(CARS, mesh, workers);
-    let settings = traffic.settings();
-    (settings.max_full, settings.max_reduced) = (32, 60);
-    let most = settings.max_lod_changes_per_tick;
-    let middle = |tick| Traffic::middle(CARS / 10, tick);
+fn traffic(bench: &str, stream: Stream, mesh: bool, workers: usize) {
+    let mut traffic = Traffic::of(stream, mesh, workers);
+    let most = traffic.settings().max_lod_changes_per_tick;
+    let middle = |tick| Traffic::middle(stream, tick);
     let stats = |t: &Traffic| *t.world.resource::<VehicleLodStats>().unwrap();
     for tick in 0..240 {
         traffic.tick(middle(tick));
     }
-    assert!(traffic.is_split(), "{:?}", stats(&traffic));
-    let (mut along, mut parts) = (Vec::new(), [0.0; 5]);
+    assert!(traffic.is_split(stream), "{:?}", stats(&traffic));
+    let (mut along, mut parts) = (Vec::new(), [0.0; SYSTEMS.len()]);
     for at in 240..600 {
         let took = tick(&mut traffic, middle(at), SYSTEMS);
         along.push(took.iter().sum());
@@ -286,7 +318,8 @@ fn traffic(mesh: bool, workers: usize) {
     assert!(changing.len() > 20, "{} ticks of changes", changing.len());
     let ground = if mesh { "mesh" } else { "height field" };
     println!(
-        "{CARS} cars on a {ground}, {workers} workers; {calm} of 60 Reduced step every other tick:"
+        "{} cars on a {ground}, {workers} workers; {calm} of {} Reduced step every other tick:",
+        stream.cars, stream.reduced
     );
     for (what, samples) in [
         ("driving along", &along),
@@ -308,7 +341,7 @@ fn traffic(mesh: bool, workers: usize) {
     }
     println!("  mean of {SYSTEMS:?} driving along: {parts:.1?} us");
     if !mesh && workers == 4 {
-        record("euc_vehicles::bench_traffic_150", "µs", &along);
+        record(bench, "µs", &along);
     }
 }
 
@@ -317,7 +350,19 @@ fn traffic(mesh: bool, workers: usize) {
 fn bench_traffic_150() {
     let _alone = exclusive();
     for (mesh, workers) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
-        traffic(mesh, workers);
+        let bench = "euc_vehicles::bench_traffic_150";
+        traffic(bench, SANDBOX, mesh, workers);
+    }
+}
+
+/// A client of P5's dense city (VEH-23).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_city_traffic_400() {
+    let _alone = exclusive();
+    for (mesh, workers) in [(false, 1), (true, 1), (false, 4), (true, 4)] {
+        let bench = "euc_vehicles::bench_city_traffic_400";
+        traffic(bench, CITY, mesh, workers);
     }
 }
 
@@ -326,7 +371,7 @@ fn bench_traffic_150() {
 #[ignore = "a benchmark"]
 fn bench_car_kinematic() {
     let _alone = exclusive();
-    let mut traffic = Traffic::new(150, false, 0);
+    let mut traffic = Traffic::of(SANDBOX, false, 0);
     traffic.settings().max_full = 0;
     traffic.settings().max_reduced = 0;
     let samples: Vec<f64> = (0..600)
@@ -338,13 +383,161 @@ fn bench_car_kinematic() {
     record("euc_vehicles::bench_car_kinematic", "µs", &samples);
 }
 
+/// The example boat with every point in `by`, on an ocean of eight waves.
+fn harbour(by: usize, boats: usize) -> (World, Vec<Entity>, VehicleModel) {
+    let mut desc = examples::boat().unwrap();
+    let hull = desc.hull.as_mut().unwrap();
+    for point in std::mem::take(&mut hull.buoyancy_points) {
+        for part in 0..by {
+            let mut position = point.position;
+            position[2] += 1.2 * ((part as f32 + 0.5) / by as f32 - 0.5);
+            hull.buoyancy_points.push(BuoyancyPoint {
+                position,
+                volume_m3: point.volume_m3 / by as f32,
+                ..point
+            });
+        }
+    }
+    let waves = (0..8).map(|n| GerstnerWave {
+        direction: Vec2::new((0.2 * n as f32).sin(), (0.2 * n as f32).cos()),
+        wavelength_m: 60.0 / (n + 1) as f32,
+        amplitude_m: 0.4 / (n + 1) as f32,
+        chop_m: 0.3 / (n + 1) as f32,
+        phase_rad: n as f32,
+    });
+    let settings = OceanSettings {
+        waves: OceanWaves::Waves(waves.collect()),
+        ..OceanSettings::calm(0.0)
+    };
+    let mut water = WaterWorld::new(60).unwrap();
+    let ocean = WaterBody::new(WaterShape::Ocean);
+    water.insert(WaterBodyId(1), ocean).unwrap();
+    water.set_ocean(settings, 0, 0).unwrap();
+
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(SimJobs::new(0));
+    PhysicsPlugin::new(PhysicsWorldDesc::default())
+        .install(&mut world)
+        .unwrap();
+    VehiclesPlugin.install(&mut world).unwrap();
+    world.insert_resource(water);
+    let model = VehicleModel::new(desc).unwrap();
+    let models = world.resource_mut::<VehicleModels>().unwrap();
+    models.insert(AssetId(1), model.clone());
+    let boats = (0..boats)
+        .map(|n| {
+            let at = WorldPos(DVec3::new(12.0 * n as f64, 0.0, 0.0));
+            let boat = spawn_vehicle(&mut world, &VehicleSpawn::at(AssetId(1), at)).unwrap();
+            *world.get_mut::<VehicleInput>(boat).unwrap() = driven(0);
+            boat
+        })
+        .collect();
+    (world, boats, model)
+}
+
+fn boat_step(bench: &str, by: usize, fidelity: Fidelity) {
+    let (mut world, boats, model) = harbour(by, 1);
+    for _ in 0..120 {
+        world.run_schedule();
+    }
+    let boat = boats[0];
+    let wheels = *world.get::<Wheels>(boat).unwrap();
+    let telemetry = world.get::<VehicleTelemetry>(boat).unwrap();
+    assert!(telemetry.immersed > 0.1, "it is afloat");
+    let physics = world.resource::<PhysicsWorld>().unwrap();
+    let body = physics.body_of(boat).unwrap();
+    let (position, rotation) = physics.body_pose(body).unwrap();
+    let (linear, angular) = physics.body_velocity(body).unwrap();
+    let chassis = ChassisKinematics {
+        position,
+        rotation,
+        linear,
+        angular,
+        body: Some(body),
+    };
+    let settings = world.resource::<VehicleSettings>().unwrap();
+    let water = world.resource::<WaterWorld>().unwrap();
+    let desc = physics.desc();
+    let ctx = VehicleStepContext {
+        query: &physics.query(),
+        filter: QueryFilter::default(),
+        materials: &desc.materials,
+        surfaces: world.resource::<SurfaceGripTable>().unwrap(),
+        tyres: settings.tyre_model,
+        wetness: settings.wetness,
+        substeps: settings.substeps,
+        assists: settings.assists,
+        damage: DamageEffects::default(),
+        ground: None,
+        water: Some(StepWater::new(water, physics.tick(), desc)),
+        dt: desc.tick_dt(),
+        tick_dt: desc.tick_dt(),
+    };
+    let samples = time(300, || {
+        let mut wheels = wheels;
+        let input = driven(121);
+        let forces = step_vehicle(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
+        std::hint::black_box(forces);
+    });
+    record(bench, "µs", &samples);
+}
+
+/// A step with 64 points on an ocean, and the example's with its 8.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_boat() {
+    let _alone = exclusive();
+    boat_step("euc_vehicles::bench_boat", 8, Fidelity::Full);
+    boat_step("euc_vehicles::bench_boat_reduced", 8, Fidelity::Reduced);
+    boat_step("euc_vehicles::bench_boat_8_points", 1, Fidelity::Full);
+}
+
+/// What following its path on the waves costs a boat of 8 points a tick.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_boat_kinematic() {
+    const BOATS: usize = 100;
+    let _alone = exclusive();
+    let (mut world, boats, _) = harbour(1, BOATS);
+    for (n, boat) in boats.into_iter().enumerate() {
+        let points = [0.0, -400.0].map(|z| WorldPos(DVec3::new(12.0 * n as f64, 0.0, z)));
+        world
+            .insert(boat, KinematicPath::new(&points, 5.0).unwrap())
+            .unwrap();
+        world.insert(boat, VehicleLod::default()).unwrap();
+        world.get_mut::<Vehicle>(boat).unwrap().fidelity = Fidelity::Kinematic;
+    }
+    let settings = world.resource_mut::<VehicleSettings>().unwrap();
+    (settings.max_full, settings.max_reduced) = (0, 0);
+    let focus = world.resource_mut::<VehicleFocus>().unwrap();
+    focus.0.push(WorldPos(DVec3::new(0.0, 0.0, 0.0)));
+    let taken = |world: &World| {
+        let timings = world.system_timings();
+        timings.iter().find(|(name, _)| *name == FOLLOW).unwrap().1
+    };
+    for _ in 0..120 {
+        world.run_schedule();
+    }
+    let stats = *world.resource::<VehicleLodStats>().unwrap();
+    assert_eq!(stats.kinematic as usize, BOATS);
+    let samples: Vec<f64> = (0..300)
+        .map(|_| {
+            let before = taken(&world);
+            world.run_schedule();
+            (taken(&world) - before) as f64 / 1000.0 / BOATS as f64
+        })
+        .collect();
+    record("euc_vehicles::bench_boat_kinematic", "µs", &samples);
+}
+
 /// What a tick that gives one car its body costs over the tick before it, physics' making of the
 /// body included.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_promote() {
     let _alone = exclusive();
-    let mut traffic = Traffic::new(1, false, 0);
+    let one = Stream { cars: 1, ..SANDBOX };
+    let mut traffic = Traffic::of(one, false, 0);
     let mut samples = Vec::new();
     let mut before = 0.0;
     for at in 0..1200 {

@@ -66,6 +66,7 @@ fn carried(
         assists: AssistMask::NONE,
         damage: DamageEffects::default(),
         ground: None,
+        water: None,
         dt: DT,
         tick_dt: DT,
     };

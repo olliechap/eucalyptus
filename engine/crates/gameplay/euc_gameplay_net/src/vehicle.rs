@@ -48,7 +48,7 @@ use euc_vehicles::{
     GearRequest, SeatRole, SurfaceGripTable, Vehicle, VehicleDamage, VehicleDesc, VehicleError,
     VehicleEvent, VehicleFocus, VehicleInput, VehicleLod, VehicleModel, VehicleModels,
     VehicleNetState, VehicleRules, VehicleSettings, VehicleShown, VehicleStepper, VehicleTelemetry,
-    Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, TELEMETRY,
+    VehicleWater, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, TELEMETRY,
 };
 
 use crate::vehicle_mirror::{
@@ -480,6 +480,7 @@ fn settled_in_the_step(world: &World, own: Entity, proxy: Entity) -> bool {
 struct Agreements {
     surfaces: SurfaceGripTable,
     materials: Option<MaterialTable>,
+    sea: Option<f64>,
     models: BTreeMap<AssetId, (Arc<VehicleDesc>, u64)>,
 }
 
@@ -491,10 +492,18 @@ impl Agreements {
         let model = world.resource::<VehicleModels>()?.get(id)?;
         let surfaces = world.resource::<SurfaceGripTable>()?;
         let physics = world.resource::<PhysicsWorld>()?;
+        let water = world
+            .resource::<VehicleWater>()
+            .copied()
+            .unwrap_or_default();
         let materials = &physics.desc().materials;
-        if *surfaces != self.surfaces || self.materials.as_ref() != Some(materials) {
+        if *surfaces != self.surfaces
+            || self.materials.as_ref() != Some(materials)
+            || self.sea != water.sea_level_m
+        {
             self.models.clear();
             self.surfaces = surfaces.clone();
+            self.sea = water.sea_level_m;
             self.materials = Some(materials.clone());
         }
         if let Some((desc, hash)) = self.models.get(&id)
@@ -502,11 +511,18 @@ impl Agreements {
         {
             return Some(*hash);
         }
-        let hash = agreement_hash(model, surfaces, physics)
+        let hash = agreement_hash(model, surfaces, physics, &water)
             .inspect_err(|err| tracing::warn!("gameplay_net: vehicle model {id:?}: {err}"))
             .ok()?;
         self.models.insert(id, (Arc::clone(model.desc()), hash));
         Some(hash)
+    }
+}
+
+/// The step of this tick reads the water as it is at it, on the server and on every client.
+fn at_tick(world: &mut World, tick: u64) {
+    if let Some(water) = world.resource_mut::<VehicleWater>() {
+        water.tick = Some(tick);
     }
 }
 
@@ -704,6 +720,7 @@ struct Driven {
 
 impl Driven {
     fn drive(&mut self, world: &mut World, cx: &PredictionContext<'_>, intent: &NetVehicleIntent) {
+        at_tick(world, cx.tick);
         let query = self.query.get_or_insert_with(|| world.query_filtered());
         self.vehicles.clear();
         self.vehicles.extend(query.iter(world));
@@ -835,6 +852,7 @@ struct Driver {
 
 impl Driver {
     fn step(&mut self, world: &mut World, cx: &PredictionContext<'_>, intent: &NetVehicleIntent) {
+        at_tick(world, cx.tick);
         let vehicles = self.vehicles.get_or_insert_with(|| world.query_filtered());
         self.mine.clear();
         self.mine.extend(vehicles.iter(world));

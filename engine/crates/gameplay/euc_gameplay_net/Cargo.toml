@@ -48,6 +48,8 @@ euc_anticheat_integrity = { workspace = true }
 # tests/bot_fill.rs gives its fill bots brains (BEH-10).
 euc_behavior = { workspace = true }
 euc_kernel = { workspace = true }
+# tests/vehicle_boat.rs puts boats on a swell (VEH-13).
+euc_env_water = { workspace = true }
 # tests/visibility.rs reads the server's noises (GAME-42).
 euc_audio_types = { workspace = true }
 # The tests run on the harness the `tools` feature builds.

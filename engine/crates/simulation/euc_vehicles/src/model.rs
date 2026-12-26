@@ -10,16 +10,29 @@ use euc_math::Vec3;
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::assists::Turning;
-use crate::desc::{ChassisDesc, DamageDesc, DamagePart};
+use crate::desc::{ChassisDesc, DamageDesc, DamagePart, MAX_BUOYANCY_POINTS};
 use crate::drivetrain::Driveline;
 use crate::follow::Stance;
-use crate::ride::{ends, settled, stiffest};
+use crate::hull::floats;
+use crate::ride::{ends, settled, stiffest, Ride};
 use crate::{
     DamageComponentId, DamageEffects, LookupTyre, MagicFormulaTyre, VehicleDesc, VehicleError,
 };
 
 pub(crate) fn vec3(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
+}
+
+/// Water that stands at one height all over.
+const STILL: [Option<f32>; MAX_BUOYANCY_POINTS] = [Some(0.0); MAX_BUOYANCY_POINTS];
+
+/// How it stands at rest on level ground, or floats on level water if it has no wheels.
+fn ride(desc: &VehicleDesc) -> Ride {
+    let floats = || floats(desc, 1.0, &STILL);
+    (desc.wheel_count() == 0)
+        .then(floats)
+        .flatten()
+        .unwrap_or_else(|| settled(desc, &DamageEffects::default(), &[]).0)
 }
 
 /// The chassis body of a description. Every number that changes handling is the description's
@@ -127,7 +140,7 @@ impl VehicleModel {
             turning: Turning::new(&desc),
             stance: Stance::new(
                 ends(&desc),
-                settled(&desc, &DamageEffects::default(), &[]).0,
+                ride(&desc),
                 vec3(desc.chassis.com_offset),
                 desc.class.is_two_wheeler().then_some(desc.lean.most_rad),
             ),
@@ -143,6 +156,13 @@ impl VehicleModel {
 
     pub fn desc(&self) -> &Arc<VehicleDesc> {
         &self.desc
+    }
+
+    /// How high still water stands over the vehicle's origin where it floats at rest, whole and
+    /// trimmed as its points and its centre of mass have it. `None` for one without a hull, or one
+    /// that sinks.
+    pub fn waterline_m(&self) -> Option<f32> {
+        floats(&self.desc, 1.0, &STILL).map(|ride| -ride.height_m)
     }
 
     /// The body a vehicle of this model has at every fidelity but Kinematic.

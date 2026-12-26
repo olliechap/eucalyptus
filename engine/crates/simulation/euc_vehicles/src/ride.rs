@@ -162,7 +162,7 @@ pub(crate) fn settled(
 }
 
 /// `a * x = b`, by Cramer's rule.
-fn solve(a: [[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
+pub(crate) fn solve(a: [[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
     let determinant = |m: &[[f32; 3]; 3]| {
         let [r, s, t] = m.map(vec3);
         r.dot(s.cross(t))

@@ -6,8 +6,8 @@ water the player sees.
 
 ## A lake in ten lines
 
-`WaterWorld` holds the water: lakes, pools, rivers and a sea. Make it once and keep it with your game's
-state. Only the last line below is called every frame. You need no terrain, atmosphere, material or mesh.
+`WaterWorld` holds the water: lakes, pools, rivers and a sea. Make it once and insert it as a
+resource of the game's world, so that vehicles float on it too. Only the last line below is called every frame. You need no terrain, atmosphere, material or mesh.
 
 ```rust
 use euc_env_render::WaterLook;
@@ -229,6 +229,35 @@ world.sample_batch(&hull_points, tick, &mut out); // many points at once, the sa
 
 Ask for a hull's points with `sample_batch`: it does them 16 at a time and costs less a point
 than calling `sample` in a loop (about 120 ns against 200 ns here).
+
+### A boat in ten lines
+
+A vehicle with a `hull` floats on the world's water. Give the world its `WaterWorld` as a resource, and
+drive the boat like any vehicle:
+
+```rust
+let mut water = WaterWorld::new(60)?;                                   // physics' ticks a second
+water.insert(WaterBodyId(1), WaterBody::new(WaterShape::Ocean))?;
+world.insert_resource(water);                                           // vehicles read it here
+
+let boat = VehicleModel::new(examples::boat()?)?;
+let line = boat.waterline_m().unwrap_or(0.0);                           // still water over its origin
+world.resource_mut::<VehicleModels>().unwrap().insert(BOAT, boat);
+let at = WorldPos(DVec3::new(0.0, -f64::from(line), 0.0));
+let boat = spawn_vehicle(&mut world, &VehicleSpawn::at(BOAT, at))?;
+world.insert(boat, VehicleInput { throttle: 1.0, steer: 0.2, ..Default::default() })?;
+```
+
+- **Astern.** A held `brake` runs the propeller astern, where a car would only stop.
+- **No `WaterWorld`.** Boats float on a flat sea at `VehicleWater::sea_level_m`, 0 until you change it; `None` is no
+  water. With a `WaterWorld`, a place without a body is dry.
+- **The sea is under the land too.** An `Ocean` body has water at its level everywhere, so a car with a hull in
+  a dry valley below sea level floats.
+- **A network game** needs the same water on the server and on every client. `NetVehiclePlugin` sees to the tick.
+- **Your own hull.** `BuoyancyPoint::position` is the middle of an upright piece of the hull, `height_m` tall and
+  `volume_m3` large. Eight will do for a small boat; 64 is the most. The drags are totals for the whole hull,
+  so more points do not make it slower.
+- **Boats on water never sleep.** Far ones cost little if they have a `VehicleLod` and a `KinematicPath`.
 
 ## Drawing the sea
 

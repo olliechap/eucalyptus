@@ -492,6 +492,9 @@
         // splines (environment spec, Integration points; terrain spec, TERR-07; ENV-02).
         // Terrain never depends on water.
         ("euc_env_water", "euc_terrain"),
+        // Boats float on `WaterQuery`, from the server-safe water model (vehicles spec, Depends on;
+        // environment spec, Used by; VEH-13). Water never depends on vehicles.
+        ("euc_vehicles", "euc_env_water"),
         // Voxel meshes go to the renderer's mesh pool and draw with a pixel-art material (voxel
         // spec, Integration points).
         ("euc_voxel", "euc_renderer"),

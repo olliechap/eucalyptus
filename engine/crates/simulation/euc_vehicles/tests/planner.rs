@@ -118,11 +118,15 @@ fn battery(name: &str, desc: &VehicleDesc, ground: Ground, speeds: &[f32]) -> f3
     worst
 }
 
-fn every() -> [(&'static str, VehicleDesc); 3] {
+fn every() -> [(&'static str, VehicleDesc); 7] {
     [
         ("motorbike", examples::motorbike().unwrap()),
         ("car", examples::car().unwrap()),
         ("cart", examples::gravity_cart().unwrap()),
+        ("hatchback", examples::hatchback().unwrap()),
+        ("sports car", examples::sports_car().unwrap()),
+        ("suv", examples::suv().unwrap()),
+        ("truck", examples::truck().unwrap()),
     ]
 }
 
@@ -571,6 +575,7 @@ fn by_hand_on(
             Some(carried) => MovingGround::carried(physics, carried),
             None => MovingGround::new(physics, &[]),
         }),
+        water: None,
         dt: 2.0 * DT,
         tick_dt: DT,
     };

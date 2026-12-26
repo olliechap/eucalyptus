@@ -394,9 +394,12 @@ fn every_inverse_restores_the_description_exactly() {
         let first = s.ok("vehicles_list", json!({}))["vehicles"][0]["desc"].clone();
         let mut patches = vec![json!({}), json!({ "name": "other", "seats": [] })];
         if desc.engine.is_some() && desc.class.is_wheeled() {
+            let axles: serde_json::Map<String, Value> = (0..desc.axles.len())
+                .map(|axle| (axle.to_string(), json!({ "drive_share": 0.0 })))
+                .collect();
             patches.push(json!({
                 "engine": null, "gearbox": null, "differentials": [], "damage": { "components": [] },
-                "axles": { "0": { "drive_share": 0.0 }, "1": { "drive_share": 0.0 } }
+                "axles": axles
             }));
         }
         if !desc.differentials.is_empty() {

@@ -6,7 +6,7 @@ mod rig;
 
 use euc_vehicles::{
     capabilities, damage_vehicle, examples, vehicle_capabilities, DamageEffects, TyreModelKind,
-    VehicleCapabilities, VehicleDesc, VehicleInput, VehicleModel,
+    VehicleCapabilities, VehicleClass, VehicleDesc, VehicleInput, VehicleModel,
 };
 use rig::{Ground, Line, Rig, Sample, Setup, DT, G};
 
@@ -96,7 +96,12 @@ fn stop(desc: &VehicleDesc, damage: Damage, grip: f32, from: f32) -> f32 {
 /// The most a circle is held with, in g.
 fn across(desc: &VehicleDesc, damage: Damage, grip: f32, radius: f32) -> f32 {
     let line = Line::Circle(radius);
-    let mut speed = (0.5 * grip * G * radius).sqrt();
+    let from_g = if desc.class == VehicleClass::Truck {
+        0.45
+    } else {
+        0.5
+    };
+    let mut speed = (from_g * grip * G * radius).sqrt();
     let mut rig = Rig::new(desc, setup(grip), speed, 2.0 * radius, 0.0);
     hurt(&mut rig, damage);
     rig.cruise(line, speed, 6.0);
@@ -202,6 +207,29 @@ fn a_cart() {
 }
 
 #[test]
+fn a_hatchback() {
+    let desc = examples::hatchback().unwrap();
+    check(&desc, &[], 1.0, (28.0, 40.0), &[]);
+}
+
+#[test]
+fn a_sports_car() {
+    let desc = examples::sports_car().unwrap();
+    check(&desc, &[], 1.0, (28.0, 40.0), &[]);
+}
+
+#[test]
+fn an_suv() {
+    check(&examples::suv().unwrap(), &[], 1.0, (28.0, 40.0), &[]);
+}
+
+/// On a wide circle: on one of 40 m its three axles do not track, and it holds less.
+#[test]
+fn a_truck() {
+    check(&examples::truck().unwrap(), &[], 1.0, (22.0, 80.0), &[]);
+}
+
+#[test]
 fn a_motorbike() {
     let bike = examples::motorbike().unwrap();
     check(&bike, &[], 1.0, (28.0, 40.0), &[]);
@@ -256,7 +284,10 @@ fn every_example_answers_with_numbers() {
         let says = capabilities(&model, &DamageEffects::default(), 1.0);
         println!("{name}: {says:?}");
         if name == "boat" {
-            assert_eq!(says, VehicleCapabilities::default());
+            // Water has no grip to turn or brake on, so a boat's rudder and its astern are not here.
+            assert!((14.0..18.0).contains(&says.max_speed_mps), "{says:?}");
+            assert!((2.0..5.0).contains(&says.max_accel_mps2), "{says:?}");
+            assert_eq!((says.max_lateral_g, says.min_turn_radius_m), (0.0, None));
         } else {
             assert!(
                 says.max_decel_mps2 > 1.0 && says.max_lateral_g > 0.5,

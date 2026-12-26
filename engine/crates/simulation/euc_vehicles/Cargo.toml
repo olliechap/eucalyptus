@@ -22,6 +22,8 @@ euc_ecs = { workspace = true }
 euc_math = { workspace = true }
 # The chassis body, the wheels' scene queries and the job pool.
 euc_physics = { workspace = true }
+# The water a hull floats on: `WaterQuery` and its `WaterWorld` (ENV-02).
+euc_env_water = { workspace = true }
 euc_reflect = { workspace = true }
 euc_asset_db = { workspace = true }
 serde = { workspace = true }

@@ -16,6 +16,7 @@ use euc_ecs::{Entity, World};
 use euc_math::{det, Vec3, WorldPos};
 use euc_physics::{Collider, PhysicsWorld, PhysicsWorldDesc, QueryFilter, WorldTransform};
 
+use crate::hull::{StepWater, VehicleWater, WorldWater};
 use crate::model::vec3;
 use crate::net::turned_by;
 use crate::plugin::{pairs, Half, Pairing};
@@ -317,7 +318,11 @@ fn predict(
                 };
                 let (ctx, count) = if paired && both { (&two, 2) } else { (&one, 1) };
                 let (reduced, now) = (Fidelity::Reduced, &body.now);
-                let forces = step_vehicle(ctx, model, reduced, &input, now, &mut wheels);
+                let mut ctx = *ctx;
+                if let Some(water) = &mut ctx.water {
+                    water.tick += u64::from(index as u32 * ticks + tick);
+                }
+                let forces = step_vehicle(&ctx, model, reduced, &input, now, &mut wheels);
                 left = (body.pushed(&forces, 1.0 / count as f32), count);
                 // Asked for once.
                 input.gear_request = GearRequest::None;
@@ -394,6 +399,10 @@ fn predict_in(
     let desc = physics.desc();
     let tick_dt = desc.tick_dt();
     let query = physics.query();
+    let water = WorldWater::of(world, desc.tick_hz);
+    // The next step's: a tick that was written is the last one's.
+    let written = world.resource::<VehicleWater>().and_then(|w| w.tick);
+    let tick = written.map_or(physics.tick(), |tick| tick.saturating_add(1));
     let ctx = VehicleStepContext {
         query: &query,
         filter: QueryFilter::default()
@@ -406,6 +415,9 @@ fn predict_in(
         assists: rules.assists,
         damage: DamageEffects::in_world(world, vehicle, model),
         ground: Some(MovingGround::new(physics, &[])),
+        water: water
+            .as_ref()
+            .map(|water| StepWater::new(water, tick, desc)),
         dt: ticks as f32 * tick_dt,
         tick_dt,
     };

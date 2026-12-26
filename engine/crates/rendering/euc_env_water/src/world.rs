@@ -211,6 +211,9 @@ pub struct WaterWorld {
     cells: CellIndex,
 }
 
+/// One a world: vehicles float on it (`euc_vehicles`), and a game reads it there.
+impl euc_ecs::Resource for WaterWorld {}
+
 impl WaterWorld {
     /// An empty world whose ticks run at `tick_hz`, with a calm sea at level 0.
     pub fn new(tick_hz: u32) -> Result<WaterWorld, WaterError> {
@@ -736,7 +739,8 @@ impl WaterQuery for WaterWorld {
                 .bounds
                 .is_some_and(|b| b.intersects(*bounds))
         };
-        if (x1 - x0 + 1).saturating_mul(z1 - z0 + 1) > MAX_QUERY_CELLS {
+        let cells = |from: i64, to: i64| to.saturating_sub(from).saturating_add(1);
+        if cells(x0, x1).saturating_mul(cells(z0, z1)) > MAX_QUERY_CELLS {
             return (0..self.bodies.len() as u32).any(meets);
         }
         for cx in x0..=x1 {

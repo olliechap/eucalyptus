@@ -764,7 +764,7 @@ Formula). A bound not in this table is the starting bound of `reviews/physics-ve
 |---|---|---|
 | Motorbike 0 to 100, 100 to 0 km/h | 4.0 s, 45 m without lifting a wheel for good | VEH-10: 4.05 s, the front off for 0.22 s; 44.8 m, the rear off for 0.03 s |
 | Motorbike steady cornering | 45 degrees of lean, 1.0 g | VEH-10: 44.7 degrees, 1.04 g |
-| Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: nothing floats yet |
+| Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: 60.6 km/h, 6.0 s |
 
 **How each trace is measured, also written before.** 60 Hz; assists as the description has them; the
 manoeuvre starts after the vehicle settled. The bot is one fixed driver: it steers at a point ahead of
@@ -973,7 +973,7 @@ Choices and differences from the module spec and from the method above:
   `a_rolling_wheel_corners_as_its_tyre_says` has brake torques of its own.
   The last starts of `a_fast_chassis_passes_over_every_seam` keep the centre of mass the fault was found
   with.
-- The motorbike's targets are tests (VEH-10, `tests/lean.rs`), not traces; the boat has targets only (VEH-13).
+- The motorbike's targets are tests (VEH-10, `tests/lean.rs`), not traces; so are the boat's (VEH-13, `tests/hull.rs`).
 
 Still open:
 - The P4 blind feel test, which needs people: not run.
@@ -1283,7 +1283,7 @@ Still open:
   0.35 to 0.41 ms on the height field. The hard limit is not
   met here and is an open miss for VER-20.
 - Nothing publishes `VehicleLodStats` yet: the client that owns the world and the metrics does it once a tick.
-- The city's 400 vehicles are VEH-13's.
+- The city's 400 vehicles are measured in VEH-23. Its changes save this package's 150 cars about 0.05 ms a tick.
 - A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
 - A vehicle without wheels gets a body without a look for ground.
 
@@ -1579,28 +1579,348 @@ Still open:
   `a_lost_front_wheel_does_not_stop_a_car_dead`), which becomes the default with PHYS-11.
 - A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
   against the ground they stand on and its chassis is left to physics' friction. It sleeps after a second all the same (VEH-18).
-- Rotor and hull have health and no effect until their models exist.
+- Rotor has health and no effect until its model exists. A hull has one since VEH-13.
 - A burst over the network, while the driver's client runs its ticks again, is VEH-17's test.
 
 **Spec.** What to build, 13; Task slicing, 11.
 
-### VEH-13 Boats and 400 vehicles
+### VEH-13 Boats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | VEH-09, ENV-02 | todo |
+| P5 | L | VEH-09, ENV-02 | done |
 
-**Scope.** Boats on `WaterQuery` (floats at the waterline ±2 cm), the launch vehicle list, pursuit inputs,
-400 active vehicles. Clamp the water's speed relative to the hull before it pushes the hull, since a water
-level moved in 0 ticks (ENV-37) reads as its whole speed for one tick.
+**Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
+400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
+with 16 conditions before the code (`reviews/veh13-ruling.md`).
 
-**Spec.** Task slicing step 10; Evolution path v1 (P5).
+**How it works** (`src/hull.rs`).
+
+1. **Where the water comes from.** `VehicleStepContext::water` is an `Option<StepWater>`: a `&dyn WaterQuery`, the tick it is
+   asked at and gravity. In a world the plugin takes the `WaterWorld` resource; where that has no water, it is dry. Without a
+   `WaterWorld` there is a flat sea at `VehicleWater::sea_level_m`, 0 unless the game says otherwise; `None` is no water. A
+   `WaterWorld` that ticks at another rate than physics is asked at the last of its own ticks that has begun. Only the plugin
+   knows `WaterWorld`; the step knows the trait.
+2. **Which tick.** A step from tick `t` reads the water as it is at `t`: in `vehicles.simulate`, in `VehicleStepper`, in every
+   step of a predicted path, and once for both ticks of a Reduced step. `VehicleWater::tick` is the game's tick where that is
+   not physics' own count. `euc_gameplay_net` writes it before each step on the server, in a prediction and in a re-simulation.
+3. **Buoyancy.** Each point is an upright column with `position` at its middle: it is dry until water reaches `height_m / 2`
+   under that and full at `height_m / 2` over it. Its push is 1,000 kg/m3 times gravity times the volume under water.
+4. **Drag** by each point's speed through the water and its share of the hull under it. `linear_drag` and `quadratic_drag` are
+   totals for the whole hull along the keel, `side_drag` times as much across it, `heave_drag` against rising and sinking.
+   A point wholly under water rises and sinks against the drag along the keel.
+5. **All pushes at once.** What the points, the rudder and the lift do depends on the motion they change, so the step
+   solves the hull's motion at its end with all of them together (six equations in `f64`). No push turns a motion round,
+   64 points hold no harder than 8, and at rest the water carries the weight exactly. Every number is held finite.
+   `validate` refuses a hull whose parts are over 1 km from its origin or whose points are over 1 km tall or 1,000,000 m3.
+6. **The water's own speed** is held to `MAX_WATER_MPS`, 10 m/s, along the surface and apart from that up and down. A level moved
+   in 0 ticks lifts a hull by its height and not by its speed.
+7. **Planing.** Over `planing_speed_mps` ahead, each point gets the lift of the area it lies on the water with, by
+   the part of the speed's square that is over it and by how much of the point is under. The lift is square to the motion at
+   the end of the step, so it turns the motion and never adds to it. The boat rises and drags less.
+8. **Propeller and rudder.** The engine turns the propeller, whose load goes with the square of its speed and is the engine's
+   torque at the redline, where the thrust is `max_thrust_n`. Thrust times the propeller's speed through the water is
+   never more than the engine's power at that moment, damage included. **A held brake drives a boat astern**, at `astern_share`; a car's
+   only holds it. No throttle and no brake is no thrust. The thrust turns with the rudder, and `rudder_area_m2` steers a boat that coasts.
+   Out of the water neither works and the engine races. A hull without an engine is
+   pushed by the throttle itself, and with no shaft its power has no limit. The assists
+   for wheels do not reach the propeller.
+9. **A hull on another class.** The engine of a car with a hull drives its wheels, and its propeller turns with it,
+   astern in reverse gear. The propeller does not load that engine, so wheels and propeller may each take its full power.
+10. **Damage.** The `Hull` component's function is the share of its buoyancy a hull keeps. The example boat sinks at 0 health. A
+    repair rights an overturned boat at its waterline, or refuses where there is no water to float on.
+11. **At a distance.** A Kinematic boat follows its path at the height and trim it floats at. A Reduced one runs the same
+    step on every tick: a hull never takes the two-tick step, whose calm test knows wheels only.
+12. **Rest.** A hull that touches water does not sleep, since water moves without telling physics: moored boats cost
+    their step. One on dry land sleeps, and wakes on the tick water reaches it.
+13. **Network.** The state on the wire does not change. `sea_level_m` is in `agreement_hash`, so two sides with another sea
+    do not predict a vehicle.
+14. **What others read.** `VehicleTelemetry` gained `immersed`, `rudder_rad` and `thrust_n`. `VehicleModel::waterline_m` says
+    where still water stands. `capabilities` gives a boat's top speed and how hard it pulls away and goes astern; its cornering is 0
+    and its circle `None`, because the ground's grip gives neither. `docs/guide/water.md` has "A boat in ten lines".
+
+**Changed from the plan.** `propeller_rpm` is not in the telemetry: `engine_rpm` and `thrust_n` say it. The example boat's hull and
+thrust were tuned to its targets.
+
+**Tests** (`tests/hull.rs` where nothing else is named), with their bounds written before the code.
+
+| What | Bound | Measured |
+|---|---|---|
+| Still water, five boats (example, 64 points, loaded, light, wide), on Earth and in moon gravity: the settled origin against `waterline_m` | 2 cm | under 0.1 mm |
+| The same, dropped: settled; out of the water twice | 10 s; never | 0.6 to 1.1 s; never (moon: up to 3.3 s) |
+| Swell of 1 m at 8 s: the height against the waterline on the surface | 15 cm | 2 mm |
+| Example boat's top speed, 0 to 40 km/h | 60 km/h, 6 s, 5 % | 60.6 km/h, 6.00 s |
+| Thrust times speed, ahead, astern, at half throttle, with a worn engine and in a car that swims; hulls of 2,720, 8,000 and 20,000 N | the engine's 74.9 kW | 42 kW, and 75.0 where the limit holds |
+| Draught at top speed, of the draught at rest | 70 % | 43 % |
+| 10 s at top speed: heave, pitch; 30 s of course after a knock at the rudder | 5 cm, 2 degrees; 2 degrees | 0.4 mm, 0.005 degrees; 0.1 |
+| 8 against 64 points: top speed | 2 % | 0.4 % |
+| Full rudder at 40 km/h: half round, heel, the way it is steered | 8 s, 25 degrees | 4.9 s, 2.5 degrees |
+| Let go at 5, 15 and 30 m/s, pitched by up to 10 degrees, with lifts up to 40 times the example's and little drag: energy gained | 0.1 % | none |
+| Neither throttle nor brake for 60 s | 5 cm | 6 mm, as it settles |
+| With a 1.5 m/s river after 30 s | 5 % | 3.6 % |
+| A lake moved up 3 m in 0 ticks: the hull's speed upwards in a tick | 1 m/s | 0.82 |
+| Righted from a heel of 40 degrees; sinks at 0 hull health, floats at half; on dry land it falls or sleeps, and wakes for the water | | holds |
+| Full throttle in a wind sea for 60 s | finite, upright | 13 degrees of heel at most |
+| Hulls with extreme volumes, places, drags, thrusts and lifts, on a swell and on a lake | finite, or refused by name | holds |
+| 0 against 4 workers; again from a snapshot | same bits | holds |
+| From its net state, 1 s | 5 cm, 10 hard | 7.5 mm |
+| `predict_path` over 2 s on swell | 1 m | under 1 mm |
+| Kinematic, Reduced, Full and back, on still water and 1 m of swell | 2 cm, 0.2 m/s | 9 mm, 0.05 m/s |
+| Over the network on swell, 100 ms round trip, 10 % of packets lost (`euc_gameplay_net/tests/vehicle_boat.rs`) | corrections under 10 cm | one of 1 cm in 13 s |
+| The same after the server's boat is pushed 40 cm: 11 ticks run again | at most 3 corrections | 1, then 0.3 mm apart |
+| The same with the client's swell 0.2 radians late, to show that the test sees it | | a correction on every tick |
+| Allocations a tick (`tests/wheels_alloc.rs`) | 0 | 0 |
+| Every wheeled trace of the handling tests | same bytes | 151 of 151 |
+
+| Cost, on a shared cloud machine | Budget | Measured |
+|---|---|---|
+| `bench_boat`: 64 points on an ocean of 8 waves, Full | 12 µs, 20 hard | 10.8 µs (Reduced the same) |
+| `bench_boat_8_points`: the example boat | | 2.5 µs |
+| `bench_boat_kinematic`: the example boat on its path | (a car: 0.2 µs, 0.3 hard) | 0.27 µs |
+
+Not in it: spray and wake (VFX), haul by the wake of another boat, sails, submarines, `vehicles_run_manoeuvre` for boats (it still refuses them).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-26): `reviews/veh13-ruling.md`, on the merge check that
+the pull request must pass on the merged tree. Every dependency is `done`.
+
+**Spec.** Two-wheelers, boats and aircraft; Task slicing step 10.
+
+### VEH-23 400 vehicles in a city
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-09, VEH-18 | done |
+
+**Scope.** `bench_city_traffic_400`: 48 Full, 150 Reduced and 202 Kinematic vehicles on a height field and on a mesh, driving along and with a
+player who jumps, in 0.5 ms a tick (1.0 hard) with 4 workers, and what it takes to get there. No allocation in a steady tick; the split holds.
+
+**How it works.** The step was already spread over the workers. What this package makes cheaper is the serial work round it:
+
+1. `vehicles.chassis`, `vehicles.lod` and `vehicles.telemetry` read all they need of a vehicle with one query, where each used to
+   ask the world up to ten times for each vehicle. `vehicles.lod` decides from what it read, and looks again only at a vehicle it changes.
+2. `vehicles.follow` moves a vehicle that already follows its path in place, by one query. The rest (new on its path,
+   just given one, without a velocity yet) go the longer way through the same function, `go`.
+3. `vehicles.simulate` puts entities in order before it collects what their steps need, not after: those records are 4 kB each.
+
+No result changes. The review ran the old code and the new through the same 3,180 ticks of 120 cars and motorbikes, with 0, 3 and 4
+workers: paths taken and given, components removed, vehicles stepped from outside, despawned and spawned, models removed and
+reloaded, teleports and crippling damage. Every tick's world and physics hash and all 1,674 events in order are the same. Boats and
+an outside `VehicleStepper` were not in it. The traces of the handling tests are the same too, but they reach neither
+`vehicles.follow` nor `vehicles.lod`.
+
+**Tests.** The stream of traffic (`tests/support/traffic.rs`) takes its size: `SANDBOX` is P4's 150 cars, `CITY` P5's 400 in 20 lanes.
+
+| What | Bound | Measured |
+|---|---|---|
+| `tests/lod_alloc.rs`, 400 cars, some damaged and one burning: allocations of the vehicles' systems in 240 ticks without a change. The job pool's own are not counted, as in VEH-09 | 0 | 0 |
+| The same: 48 Full and 150 Reduced on each of those ticks, at most 4 waiting to give their body up | holds | holds |
+| Reduced cars that step every other tick, driving along (the bench) | | 150 of 150 |
+| Every trace of the handling tests | same bytes | 151 of 151 |
+
+| `bench_city_traffic_400`, 4 workers, all vehicle systems, 3 runs | Before | Now | Budget |
+|---|---|---|---|
+| Height field, driving along: mean | 0.95 ms | **0.75 to 0.81 ms** | 0.5, 1.0 hard |
+| Mesh, driving along: mean | 1.01 to 1.07 | **0.78 to 0.90** | 0.5, 1.0 hard |
+| Height field, the player jumps 120 m every 40 ticks: mean | 1.41 to 1.43 | **1.12 to 1.19** | 0.5, **1.0 hard** |
+| Mesh, the player jumps: mean | 1.56 to 1.67 | **1.25 to 1.32** | 0.5, **1.0 hard** |
+| Worst tick, driving along; jumping | | 0.94 to 1.70; 1.42 to 1.86 | **1.0 hard** |
+| 1 worker, driving along: mean, height field; mesh | 1.06; 1.16 to 1.18 | 0.84 to 0.89; 0.89 to 0.95 | |
+
+"Now" includes `vehicles.damage` (5 to 6 µs), which "Before" did not time. Both are from a shared cloud machine (Xeon at 2.3 GHz, 4 virtual
+processors, load average 1.3 for "Now"), whose speed changes from hour to hour: earlier runs of the new code gave 0.83 to 0.92 ms driving along.
+
+**Misses, none loosened.** VER-20 has the run on the reference machine, and VEH-26 what is left to do.
+
+- The 0.5 ms target is missed everywhere, by 0.25 to 0.4 ms driving along.
+- The hard limit holds on average driving along. It is missed on average while the player jumps, and by the worst tick in nearly every run.
+- **The workers are asleep when the step begins.** With 4 workers the step alone is 1.9 to 2.3 times as fast as with none, where four separate copies
+  of the program at once get at least 3.4 times the work done on the same machine. The first jobs of the first four threads begin some 35, 70, 110 and
+  135 µs after the call: the pool parks between ticks (KERN-11e).
+- Serial work in `vehicles.simulate` is about 65 µs for physics' first query of the tick, 100 for collecting and 40 for applying; the
+  other systems take about 190.
+
+**Review.** Approved for `done` by the Decision Maker with six fixes, all in: `reviews/veh23-ruling.md`. `done` holds on the merge check
+that the pull request must pass on the merged tree.
+
+**Spec.** Performance budgets; Verification.
+
+### VEH-24 Pursuit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-11, VEH-25 | todo |
+
+**Scope.** An outline: expand it first. Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
+stop it. Who gives chase and how hard is population's and the game's.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-25 The launch vehicle list: on four wheels and more
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-13 | done |
+
+**Goal.** A designer or an agent who starts a vehicle finds one of its kind to start from, tuned to numbers written before it was
+tuned. Seven neutral descriptions join the car (a saloon), the motorbike, the cart and the boat, which do not change: four here, three in
+VEH-27. The plan is approved with conditions by the Decision Maker (`reviews/veh25-ruling.md`); this section has them in it.
+
+| Description | What it is | Why it is in |
+|---|---|---|
+| `hatchback` | front-driven, 1,150 kg, 80 kW | the first with driven, steered wheels |
+| `sports_car` | rear-driven, 1,400 kg, 300 kW, tyres of peak 1.2, downforce | the most power for its weight |
+| `suv` | all four driven, 2,100 kg, 190 kW, long springs | drive split over axles, a high centre of mass |
+| `truck` | a rigid lorry of 18 t loaded on three axles, two driven, 260 kW diesel | six wheels, ten times a car's weight |
+
+Not in it: the truck's trailer and a light aircraft (VEH-15), a helicopter (unscheduled), meshes and sounds.
+
+**Design targets, written before any was tuned.** From each class and from paper. A target is met within 5 %, on both tyre models and both
+level grounds, as VEH-06's are.
+
+| | Hatchback | Sports car | SUV | Truck |
+|---|---|---|---|---|
+| Away from rest | 0 to 100 km/h in 10.5 s | 0 to 100 in 4.2 s | 0 to 100 in 8.0 s | 0 to 80 in 28 s |
+| Top speed, km/h, read after 70 s | 195 | 250, at the redline, after 45 s | 225 | 90, at the redline |
+| Stop | 100 to 0 in 41 m | 100 to 0 in 34 m | 100 to 0 in 43 m | 80 to 0 in 37 m |
+| Skid-pad, 40 m radius, begun at 0.6 g | 0.90 g | 1.10 g | 0.80 g | 0.58 g, begun at 0.35 g |
+| Understeer on the brush; roll, degrees a g | 3.0; 4.5 | 1.5; 2.5 | 3.0; 5.5 | 3.0; 5.0 |
+| Circle, up to | 0.8 g | 0.9 g | 0.7 g | 0.5 g |
+| Slalom; eased | 18 m at 57 km/h; 54 | 18 m at 62; 59 | 18 m at 52; 49 | 36 m at 60, cones passed by 1.45 m; none |
+| Step steer and turns, at | 80 km/h, 0.6 g | 80, 0.7 g | 80, 0.5 g | 60, 0.3 g |
+| Straight for 60 s, at | 130 km/h | 130 | 130 | 80 |
+
+**Bounds.** Every trace of VEH-06 with its bounds as they stand, at the speeds above, the 10 cm bump and the 1 m drop for the truck too. What is of the kind:
+
+- **Truck, step steer**: 90 % within 0.45 s, overshoot 15 %, settled within 1.2 s. Its slide in a turn is under 5 degrees.
+- **Truck, rollover**, in place of both dwells and the power slide: full steer in one tick held for 4 s, then the other way for 4 s, at 40, 60 and
+  80 km/h, with the assists on and off, at grip 1.0 and 1.1, on both tyres: the least cosine of its roll is 0.9.
+- **Power slide**: the hatchback and the SUV try the throttle, a lift, then the handbrake for up to 1 s. One of them passes 10 degrees and is
+  caught within 3 s.
+- **Truck, tilted seams**: its lowest slalom speed is at least 95 % of what it has at the same place driven straight, for the hill takes more than its 260 kW.
+- **Truck, `max_lateral_g`** is compared on a circle of 80 m, begun at 0.45 g.
+
+**For every example this package adds.** The description round-trips through RON and the cooked form; `capabilities` is within 10 % of what it does; `predict_path` is within
+1 m over 2 s; changes of fidelity within 2 cm and 0.2 m/s; from its net state after 1 s under 5 cm; the same bits at any worker count and again from a snapshot; no
+allocation in a steady tick; a Full step's cost is reported. No chassis box is nearer than 0.1 m to level ground at rest, for every wheeled
+example. The 48 bytes of net state hold for the truck on one surface; 56, with six grounds under it, is accepted and in the budget table.
+
+**Change.** `descs/*.vehicle.ron`, `src/examples.rs` (functions and `ALL`), `src/manoeuvre/rig.rs` and `tests/handling` (more than four wheels; what is a car's
+becomes a field of `Vehicle`; the car's and the cart's 151 traces stay the same to the byte), a table of the examples in the module spec and the
+tools' list of names. A field that is missing needs its own ruling. No constant in code.
+
+**Review.** The targets are committed before the descriptions. A miss is reported with its number and never loosened. Judged on traces, not driven by a person.
+
+**Built.** As above, but for what follows. `EUC_TRACES=<folder> cargo test --release -p euc_vehicles --test handling -- --ignored record`
+writes the traces. The car's and the cart's 148 and their 78 of small changes are the same to the byte as before. Brush / Magic Formula, on slabs:
+
+| | Hatchback | Sports car | SUV | Truck |
+|---|---|---|---|---|
+| Away from rest, s | 10.05 / 10.00 | 4.07 / 4.03 | 7.83 / 7.83 | 26.9 / 26.9 |
+| Top speed, km/h | 192 / 192 | 249 / 249 | 221 / 221 | 89.8 / 89.8 |
+| Stop, m | 41.4 / 40.4 | 32.8 / 32.3 | 43.8 / 43.3 | 37.1 / 36.7 |
+| Skid-pad, g | 0.913 / 0.890 | 1.098 / 1.063 | 0.828 / 0.808 | 0.576 / 0.566 |
+| Understeer, degrees a g | 2.92 / 2.90 | 1.50 / 1.32 | 2.92 / 2.89 | 3.05 / 2.92 |
+| Roll, degrees a g | 4.48 / 4.48 | 2.40 / 2.40 | 5.29 / 5.28 | 4.78 / 4.78 |
+| Slalom: nearest cone, m; lowest speed, % | 1.24 / 1.23; 95.4 / 95.4 | 1.19 / 1.17; 97.5 / 97.5 | 1.14 / 1.13; 96.6 / 96.8 | 1.68 / 1.66; 97.7 / 97.9 |
+| Step steer: 90 %, s; overshoot, % | 0.16 / 0.16; 6.8 / 4.5 | 0.17 / 0.17; 4.5 / 3.8 | 0.12 / 0.12; 7.9 / 6.5 | 0.40 / 0.38; 4.2 / 4.3 |
+| Braking in a turn on tilted seams: rise, % | 7.4 / 5.3 | 17.1 / 16.4 | 17.9 / 16.6 | 9.7 / 10.6 |
+| Power slide, degrees; caught in, s | 18.7 / 20.2 by handbrake; 0.53 / 0.58 | 12.6 / 12.9 by throttle; 0.35 / 0.37 | 15.7 / 18.1 by handbrake; 0.47 / 0.53 | rollover: least cosine 0.998 |
+| Full step; Reduced, µs, on a shared cloud machine | 7.7; 2.9 | 8.6; 3.6 | 12.4; 4.6 | 13.8; 4.1 |
+| Net state, bytes | as the car | as the car | as the car | 41 to 43; 54 to 56 on six grounds |
+
+**What misses.** None is loosened. All are accepted by the Decision Maker as reported (`reviews/veh25-ruling.md`); those of the first two rows are pinned in `missed` of `tests/handling/main.rs`.
+
+| | Value | Bound |
+|---|---|---|
+| Hatchback, slalom over the road of tilted seams: lowest speed | 93.4 / 93.9 % | 95 % |
+| SUV, the same | 94.8 / 94.8 % | 95 % |
+| Hatchback and SUV, throttle lifted in a turn, with less grip, more speed or unsteady hands: the yaw rate still rises from 1 s to 1.5 s after | by at most 0.20 and 0.45 % | 0 |
+| Sports car on the brush, the same turn, 5 % faster or with unsteady hands: yaw rate after 1.5 s | 105.8 and 106.1 % | 105 % |
+| SUV on the Magic Formula with 10 % less grip: understeer moves by | 10.008 % | 10 % |
+| Truck on the Magic Formula with 10 % less grip, and with 10 % more: understeer moves by | 15.3 and -10.4 % | 10 % |
+| Truck on the brush with 10 % more grip: skid-pad over the grip moves by | -10.6 % | 10 % |
+
+The first two are the trace that the car misses too (VEH-06), whose stability assist brakes a front wheel there; that it is the same here was not measured. The truck's understeer moves for
+its tyres are soft for their load, as a lorry's are, so 0.5 g is near its limit once the grip is less. Its skid-pad with more grip is held by the stability
+assist: 0.566 g with it, 0.618 without. A `stability_yaw_rad_s` of 0.06 cures that and breaks braking in a turn, 21 to 24 % against 20.
+
+The SUV's Full step and the truck's are over the 10 µs of the budget table's car and within its 15. **The Reduced steps of the sports car, the SUV and the
+truck are over the hard limit of 3 µs**, as the example car's is (3.8 on the same machine): an open miss for VER-20.
+
+**Found on the way.**
+
+- **A gear asked for as a shift ends was lost over the network.** `VehicleNetState` carried `Drivetrain::asked` only while a shift had time left, and the box
+  takes the request one tick after. A correction in that tick dropped it, and the two sides drove on in different gears. It is carried now, in the shift's own
+  bits, so nothing grows (`a_gear_asked_for_as_a_shift_ends_is_not_lost`).
+- **The truck's stability assist** at the default 0.1 rad of sideslip holds it to 0.54 g. Its description asks for 0.15, which gives the 0.576 g it has without the assist.
+- **The truck's centre of mass** is 1.17 m up, low for a loaded lorry, on purpose: it slides before it overturns, and the 0.998 above comes from that.
+- **The sports car's tyres** have a peak of 1.24, not 1.2: they lose grip under load, and 1.10 g on the skid-pad needs it.
+- **The cart's box** is 7 cm over the ground, as its description means it to be, so the check of 0.1 m asks 6 cm of it.
+- The gears are spaced as a gearbox's are, with steps that narrow, or stay within 3 %, towards the top; the descriptions' numbers are rounded to three figures, and the values above are of those.
+
+**Done** by delegated review (Decision Maker, 2026-12-26), its seven fixes in, on condition that `xtask ci --affected --test-jobs 4` passes on the merged
+tree with cargo-deny and cargo-vet.
+
+**Not checked.** Nobody has driven them. The step costs are one run on a shared machine.
+
+**Spec.** Everything needed to be fully operational.
+
+### VEH-27 The launch vehicle list: bicycle, speedboat, jet ski
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-25 | todo |
+
+**Goal.** VEH-25's, for three that are not on four wheels. Its plan is ruled with it.
+
+| Description | What it is | Why it is in |
+|---|---|---|
+| `bicycle` | 14 kg with a rider of 75 kg; the legs are an `electric` engine without engine brake, over a gearbox | pedalling without code of its own |
+| `speedboat` | 2,400 kg, 220 kW | a heavier, faster hull than the boat |
+| `jet_ski` | 370 kg with a rider of 80 kg, 110 kW, steered by its jet alone | hardly steers without throttle |
+
+Not in it: a rider who leans a jet ski.
+
+| | Target (within 5 %) or bound |
+|---|---|
+| Bicycle: 0 to 30 km/h; top speed on the level | 8 s; 42 km/h |
+| Bicycle: 30 to 0 km/h | 7.5 m, no wheel unloaded for over 0.3 s |
+| Bicycle: full steer and flips at 4, 6, 8 and 11 m/s, Full and Reduced | no fall; within 3 degrees of the aim after 1.5 s; at least 0.45 g held at 8 and 11 m/s |
+| Bicycle: circle at a crawl | at most 3 m in radius |
+| Bicycle: stands for 60 s, level and on 10 degrees | within 1 degree and 1 cm |
+| Bicycle: braked turns at 4, 6, 8 and 11 m/s, steer 0.3, 0.6, 1, brake 0.2, 0.5, 1 | no fall, sideslip under 20 degrees |
+| Bicycle: a kick of 90 N s 0.4 m up | neither falls nor throws its rider |
+| Speedboat: top speed; 0 to 60 km/h | 90 km/h; 6 s |
+| Speedboat: half round from 60 km/h at full throttle and rudder, both sides | 9 s; heel under 25 degrees |
+| Jet ski: top speed; 0 to 50 km/h | 95 km/h; 3.0 s |
+| Jet ski: half round from 40 km/h at full throttle | 5 s; heel under 25 degrees |
+| Jet ski: coasting, full rudder | at most 15 degrees round in 5 s |
+| Both hulls | VEH-13's still water, heave, course, no-thrust and worker rows, and its wind sea: 60 s at full throttle, least cosine of the roll 0.5 |
+
+What VEH-25 asks of every example holds here, but a hull's change of fidelity is judged by no jump over 2 cm in a tick, for a planing hull trims. The bicycle's description says that
+its mass has the rider in it, that the rpm is the cadence and that some 550 W is a strong rider's sprint.
+
+**Change.** Three descriptions, `src/examples.rs`, `tests/lean.rs`, `tests/hull.rs`.
+
+**Spec.** Everything needed to be fully operational.
+
+### VEH-26 The city's tick in its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-23, KERN-11e | todo |
+
+**Scope.** `bench_city_traffic_400` within VEH-23's bound, unchanged: 0.5 ms a tick, 1.0 hard, the worst tick and the jumping player included. Workers
+that are awake when the step begins; collecting for the step on the workers; physics' first query of the tick; why a tick with a jumping player costs
+half as much again, and less of it. Before the P5 gate (`reviews/veh23-ruling.md`, R6).
+
+**Spec.** Performance budgets.
 
 ### VEH-14 Session-scale networking
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13, VEH-17, VEH-21, PHYS-11 | todo |
+| P6 | L | VEH-13, VEH-23, VEH-17, VEH-21, PHYS-11 | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.
