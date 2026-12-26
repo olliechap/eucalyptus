@@ -1748,7 +1748,7 @@ that the pull request must pass on the merged tree.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-11, VEH-25 | doing |
+| P5 | M | VEH-11, VEH-25 | review |
 
 **Goal.** Whoever drives a chaser (a police car, a rival, a guard on a motorbike) asks one function for the `VehicleInput` that follows another vehicle or gets ahead of it, for any wheeled
 description, without a tuning of its own. Boxing in and stopping are VEH-29. Approved with conditions by the Decision Maker (`reviews/veh24-ruling.md`); this section has them in it.
@@ -1810,6 +1810,33 @@ tool, turning in three points in a narrow way, boats, mounts and aircraft. No sy
 A miss is reported with its number, never loosened. A bound that proves impossible on paper goes back to the Decision Maker first.
 
 **Change.** `src/pursuit.rs` (new), `src/lib.rs`, `src/plugin.rs`, `tests/pursuit.rs` (new), rows in `tests/bench.rs` and `tests/wheels_alloc.rs`; the module spec's AI interface; `progress.md`.
+
+**Built.** As above. Every bound is met but the time of a call. Both numbers are for the brush and the Magic Formula where they differ.
+
+| What | Measured |
+|---|---|
+| Follow, caught up from 20 m/s; from rest | 5.7 s; 13.0 s. Four seconds later within 0.40 m, the slalom included |
+| At Reduced; on rolling ground | 5.4; 5.3 s, then within 0.4 m |
+| Hatchback, sports car, SUV: caught up; off four seconds later | 6.0, 2.9, 5.7 s; 0.83, 0.71, 1.06 m |
+| Truck; motorbike; bicycle | 10.9 s, 1.09 m; 11.1 s, 3.30 m; 17.2 s, 2.01 m |
+| The quarry brakes with all it has: the nearest, from 0.6 of the top speed | car 4.95 (30 m/s), hatchback 5.06, sports car 4.73, SUV 3.70, truck 4.50, motorbike 1.56, bicycle 4.64 m |
+| Get ahead: 10 m wide; 4 m | in front after 4.7 s, 0.53 m clear, stays 9.0 m ahead; stays behind |
+| Bend of 15 m: round; one corner | 1.85 m from a wall, 9.8 m/s at least; 0.69 m, 4.8 m/s |
+| A quarry that passes the other way | on its course 2.7 s after, sideslip 17 degrees |
+| It stands; it backs | the chaser stands at 4.21 to 4.43 m, and stays there |
+| Unseen for 1 s in a bend; for good | the gap is never 3 m off; stands 0.26 m off |
+| Nose against a wall; the motorbike | under way after 3.4 s; waits and says so |
+| Ice; dry to ice | sideslip 0.4 degrees, 14.8 m at the nearest |
+| A wreck in the way | 2.9 m clear of it |
+| A call with 8 neighbours and 32 points | **1.19 µs**, over the target of 1, under the 3 of the hard limit; 0 allocations. On a shared cloud machine |
+
+**Differences from the plan.**
+
+- Both vehicles of a test stand in one world and so on one tyre model: on the Magic Formula the quarry is on it too, and not on the brush.
+- Contact is judged by the two boxes on the level, 5 cm apart at the least, which is stricter than a contact of physics.
+- The slalom is as hard across at every speed: 0.12 of the lock at 20 m/s, by the square of the speed at others. With 0.12 at 33 m/s the quarry itself slides.
+- The quarry of the bend, of the pass the other way and of the one that backs is a body that moves as told, for the chaser alone is under test.
+- He steers by how the vehicle turns too, not by its axles alone: in the bend it ran 2.5 m wide without.
 
 **Done when.** Each bound has its test, the specs and `progress.md` agree, the Decision Maker has reviewed the code, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
 

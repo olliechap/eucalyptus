@@ -872,6 +872,80 @@
       "kind": "struct",
       "name": "MagicFormulaParams"
     },
+    "euc_vehicles::PursuitGoal": {
+      "kind": "enum",
+      "name": "PursuitGoal",
+      "variants": [
+        {
+          "fields": [],
+          "name": "Follow"
+        },
+        {
+          "fields": [],
+          "name": "GetAhead"
+        }
+      ]
+    },
+    "euc_vehicles::PursuitTuning": {
+      "fields": [
+        {
+          "doc": "From the chaser's nose to the quarry's tail when both stand.",
+          "name": "gap_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "And so much more by their speed.",
+          "name": "gap_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "To what it passes, on either side.",
+          "name": "side_gap_m",
+          "type": "f32",
+          "unit": "m"
+        },
+        {
+          "doc": "How much of what the vehicle can brake and hold across the driver uses. To avoid a hit he may use all of the brakes.",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "share_of_grip",
+          "type": "f32"
+        },
+        {
+          "doc": "How long after it was last seen the quarry is taken to have gone on as it did.",
+          "name": "forgets_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "How far ahead the driver steers for.",
+          "name": "look_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "Slower than this for this long, with the throttle down, it is stuck.",
+          "name": "stuck_mps",
+          "type": "f32",
+          "unit": "m/s"
+        },
+        {
+          "name": "stuck_s",
+          "type": "f32",
+          "unit": "s"
+        },
+        {
+          "doc": "How long it then backs out.",
+          "name": "back_out_s",
+          "type": "f32",
+          "unit": "s"
+        }
+      ],
+      "kind": "struct",
+      "name": "PursuitTuning"
+    },
     "euc_vehicles::RotorDesc": {
       "fields": [
         {

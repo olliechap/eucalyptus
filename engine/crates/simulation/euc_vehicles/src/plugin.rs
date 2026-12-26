@@ -26,9 +26,9 @@ use crate::wheels::{
     step_vehicle, ChassisForces, ChassisKinematics, VehicleStepContext, Wheels, LARGEST_DRIFT_MPS,
 };
 use crate::{
-    AssistMask, DamageEffects, Fidelity, GearRequest, KinematicPath, SurfaceGripTable,
-    TyreModelKind, Vehicle, VehicleDamage, VehicleError, VehicleInput, VehicleModel, VehicleModels,
-    MAX_WHEELS,
+    AssistMask, DamageEffects, Fidelity, GearRequest, KinematicPath, PursuitState,
+    SurfaceGripTable, TyreModelKind, Vehicle, VehicleDamage, VehicleError, VehicleInput,
+    VehicleModel, VehicleModels, MAX_WHEELS,
 };
 
 /// Gives each vehicle the body its model and fidelity call for, before
@@ -253,6 +253,7 @@ impl VehiclesPlugin {
         world.register_reflected::<KinematicPath>("euc_vehicles::KinematicPath");
         world.register_reflected::<Follow>("euc_vehicles::Follow");
         world.register_reflected::<VehicleDamage>("euc_vehicles::VehicleDamage");
+        world.register_reflected::<PursuitState>("euc_vehicles::PursuitState");
         // Read out of the rest, so it adds nothing to a state's hash.
         world.register_reflected_cosmetic::<VehicleTelemetry>("euc_vehicles::VehicleTelemetry");
 

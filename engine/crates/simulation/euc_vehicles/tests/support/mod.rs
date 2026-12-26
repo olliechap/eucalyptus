@@ -437,7 +437,7 @@ fn level() -> ShapeRef {
     }
 }
 
-fn rolling((x, z): (f32, f32)) -> ShapeRef {
+pub fn rolling((x, z): (f32, f32)) -> ShapeRef {
     let wave = |at: f32, long: f32| 1.0 - (std::f32::consts::TAU * at / long).cos();
     let heights = (0..101 * 101)
         .map(|i| {

@@ -8,8 +8,9 @@ use crate::{
     AeroDesc, AssistDesc, AssistMask, AxleDesc, BumpStopDamageDesc, BuoyancyPoint, ChassisDesc,
     ControlAxis, CurvePoint, DamageComponentDesc, DamageDesc, DamagePart, DiffDesc, DiffKind,
     DiffLocation, EngineDesc, Fidelity, GearRequest, GearboxDesc, HullDesc, LeanDesc, LodDesc,
-    MagicFormulaParams, RotorDesc, SeatDesc, SeatRole, SurfaceGrip, SuspensionDesc, TyreModelKind,
-    TyreParams, Vehicle, VehicleClass, VehicleDesc, VehicleInput, WheelDesc, WingSurfaceDesc,
+    MagicFormulaParams, PursuitGoal, PursuitTuning, RotorDesc, SeatDesc, SeatRole, SurfaceGrip,
+    SuspensionDesc, TyreModelKind, TyreParams, Vehicle, VehicleClass, VehicleDesc, VehicleInput,
+    WheelDesc, WingSurfaceDesc,
 };
 
 /// The version of the schema document [`schema_json`] writes: its own layout, not the
@@ -17,7 +18,7 @@ use crate::{
 pub const SCHEMA_FORMAT: u32 = 1;
 
 /// How many reflected types this crate declares: what [`register_types`] adds.
-pub const SCHEMA_TYPES: usize = 36;
+pub const SCHEMA_TYPES: usize = 38;
 
 /// Registers every reflected type of this crate, so tools can find them by path.
 pub fn register_types(registry: &mut TypeRegistry) {
@@ -57,6 +58,8 @@ pub fn register_types(registry: &mut TypeRegistry) {
     registry.register::<Fidelity>();
     registry.register::<SurfaceGrip>();
     registry.register::<TyreModelKind>();
+    registry.register::<PursuitGoal>();
+    registry.register::<PursuitTuning>();
 }
 
 fn field_json(field: &FieldInfo) -> Json {
