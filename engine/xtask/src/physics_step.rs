@@ -15,7 +15,7 @@ pub const CRATES_VAR: &str = "EUC_CI_CRATES";
 pub const JOBS_VAR: &str = "EUC_CI_TEST_JOBS";
 
 /// What makes the tests' worlds take the in-house step (`euc_physics`' feature `test-faults`).
-const STEP: (&str, &str) = ("EUC_PHYSICS_STEP", "in-house");
+pub const STEP: (&str, &str) = ("EUC_PHYSICS_STEP", "in-house");
 
 /// `euc_physics` is among the packages of each, or its feature that reads [`STEP`] would be off in the others.
 const BOTH: [&str; 4] = ["-p", "euc_physics", "-p", "euc_vehicles"];

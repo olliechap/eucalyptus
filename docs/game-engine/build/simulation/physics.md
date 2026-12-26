@@ -38,9 +38,9 @@
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
 - Static colliders stream with world partition's cells (PHYS-06c, review).
-- **Missing:** cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
+- **Missing:** cooking, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
-  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 24 keys, 20 live.
+  surface. `physics.backend` defaults to `rapier`; `engine` is the in-house step (PHYS-11c), whose body-state snapshots have contacts too. Settings: 24 keys, 22 live.
 
 ## Work packages
 
@@ -2204,8 +2204,8 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
   two rocks for long: with 0.3 four heaps of ragdolls in 330 were awake after 9 s, and with 0.5 none.
   Angles are measured from the middle of the range, so a hinge's limits may be up to half a turn each way.
 - *Joints that cannot all be kept*, as an editor or a teleport makes them, are pulled together at 3 m/s at the most and give as they are off, up to 0.002 of the bodies' ease at 0.1 m or rad. Where that
-  is not enough and a body on a joint would pass both 500 m/s (5,000 rad/s) and what it had as the tick began, it keeps what it had and the joints of its island begin
-  anew without their impulses (`Ties::calm`).
+  is not enough and a body on a joint would pass both 400 m/s and what it had as the tick began, it keeps what it had and the joints of its island begin
+  anew without their impulses. One that would only turn faster than 1,000 rad/s is slowed to that, and its joints go on (`Ties::calm`; PHYS-11c).
 - *Drives* are springs worked out for the substep's end, so none is too stiff.
 - *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
 - *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s), except about its own line, and not at all on a joint with a drive about any of its turning ways (PHYS-68). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
@@ -2252,8 +2252,8 @@ bodies each: PHYS-10d's to make cheaper. What rests on a limb does not know what
 A chain whose links have a hundred-thousandth of its load comes apart. A ball joint put a hundred radians out of its limits turns for ever.
 Limits give along a chain under a load: ten links with ten times a link's mass at the end, limited to 0.1 rad each, bend by up to 0.5 (on the backend 1.96).
 A weld bears so much and no more: ten welded boxes of 20 cm bear 20 times a box's mass at their end and come down at 50, and twenty bear 10 and come down at 20.
-Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them; the backend holds every body to 400. Since PHYS-11c this step holds every body to 400 too. While that guard works, the joints of the
-whole island begin anew in each substep, and its limits hold several times worse. PHYS-11 chooses one limit for all bodies, and judges how the brake and the friction of limits look.
+Nothing speeds a body up past 400 m/s, gravity and engines among them, on either step (PHYS-11c). While that guard works, the joints of the
+whole island begin anew in each substep, and its limits hold several times worse. PHYS-74 judges how the brake and the friction of limits look.
 
 **Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made; approved at the second look with five more, to documents, a comment
 and tests, all made.
@@ -2502,7 +2502,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 **Built.**
 - *The setting.* `physics.backend: engine` turns the whole in-house step on, in `PhysicsWorldDesc::from_settings`, `apply_settings` and `apply_cvars`. `rapier` stays the default. `physics.substeps` is that backend's only.
 - *One speed limit* (`src/solve/limit.rs`): 400 m/s, as on the backend, and 1,000 rad/s, for every dynamic body, loose or on joints. A loose body is slowed in each substep before it is moved, and what the last bounce of a tick gave as the tick ends; its direction stays.
-  Bodies on joints had 500 m/s and 5,000 rad/s, and keep their guard. What begins a tick faster is slowed first, and bodies that joints tie together all by one share. Kinematic bodies and projectiles have no limit.
+  Bodies on joints had 500 m/s and 5,000 rad/s, and keep their guard for straight speeds; one that turns too fast is slowed and its joints go on, or a motor would throw its wheel off. What begins a tick faster is slowed first, and bodies that joints tie together all by one share. Kinematic bodies and projectiles have no limit.
 - *`MPSN` version 3 is fixed.* What the step keeps has a number of its own (1) and its length before it, and another number is refused with `SnapshotMismatch`: PHYS-67 and PHYS-72 may change it by raising the number. A snapshot fits a world of the same substeps in a tick, which the in-house step does not take from `physics.substeps`.
   Versions 1 and 2 are as they were to the byte.
 - *The gate.* `cargo run -p xtask -- test-physics-step`, a step of `xtask ci`, runs the suites of `euc_physics` and `euc_vehicles`, `prediction` of `euc_netcode` and `vehicle` of `euc_gameplay_net` once more on the in-house step, and `beside` and `unreached` in release. With `--affected` it runs what the change reaches.
@@ -2527,12 +2527,15 @@ back, against small steps of the same equation; a body held by its drive alone; 
 The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine): PHYS-67.
 
 **Limits.**
-- *A small thing that rolls fast slips.* A ball of 2 cm radius turns at 1,000 rad/s at 20 m/s, and is braked by what it rolls on above that. `round_bodies_roll` asks it for no more.
+- *A small thing that rolls fast slips.* A ball or wheel rolls no faster than 1,000 times its radius a second: 20 m/s for 2 cm, 5 for 5 mm. What is thrown faster slides and brakes down to that. `round_bodies_roll` asks for no more, and neither does a motor.
+- *A slider whose load passes 400 m/s*, as on a carrier that is fast already, leaves its line, by up to 0.9 m in a second.
 - *A client and a server on different steps* are let in: nothing compares the setting. In a drive of ten seconds the client was put right two or three times, by 2 cm at the most. To refuse it, or to send the choice, is NETC-59.
 
-**Tests.** `tests/limit.rs`: nothing goes over a limit by more than 0.1% after any step (loose, on joints, a ragdoll, pushed without end, struck, with and without regions); a body at 900 m/s and 3,000 rad/s goes on at the limits the same way; five links thrown at 600 stay within 0.08 mm of each other; a kinematic body goes as it is told.
+**Tests.** `tests/limit.rs`: nothing goes over a limit by more than 0.1% after any step (loose, on joints, a ragdoll, pushed without end, struck, with and without regions); a body at 900 m/s and 3,000 rad/s goes on at the limits the same way; five links thrown at 600 stay within 0.08 mm of each other; a kinematic body goes as it is told; wheels that a motor asks for 1,050 to 100,000 rad/s stay within 2% of their radius of their axles.
 `tests/sweep.rs` throws at 400 m/s too, and `at_the_speed_limit_none_goes_through` in `tests/unreached.rs` has none behind a wall. The golden hashes stand. `src/snapshot/by_hand.rs`: version 3 byte for byte, with regions and without, another number and a wrong length. `tests/physics.rs`: the setting, both ways.
 `a_client_on_the_other_step_is_let_in_and_corrected` in `euc_gameplay_net`.
+
+**Reviewed.** `reviews/phys11c-ruling.md` (Decision Maker, 2026-12-26): approved with four changes, all made: wheels at the limit, the environment of the gate, its approval, and texts. It approves the edit of `engine/ci/pre-merge.ron`.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- test-physics-step`; `cargo run -p xtask -- ci --affected`. This changes `engine/ci/`, so the check before its merge tests every crate.
 

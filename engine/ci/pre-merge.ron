@@ -59,7 +59,7 @@
         // The suites of euc_physics and euc_vehicles, rollback and driving over a link, once more on the physics step that
         // `physics.backend: engine` chooses, and the bodies beside walls in release (PHYS-11c). With --affected only what the
         // change reaches. xtask/src/physics_step.rs.
-        // Approved: reviews/phys11c-route-ruling.md, Decision Maker (delegated, 2026-12-26)
+        // Approved: reviews/phys11c-ruling.md, Decision Maker (delegated, 2026-12-26)
         (name: "test in-house physics step", step: Xtask(["test-physics-step"]), timeout_min: Some(120)),
         // TERR-18's gate: forest_dense's 2.1M foliage instances spawn in the compact layout, and the frame draws them within the device's storage binding (GEOM-30): visible > 0, draws <= 15, an empty validation log. Ignored in debug (about a minute of cook), so run here in release (TERR-34, GEOM-30; approved by qa-lead, delegated, reviews/terr34-scope-ruling.md C5 and reviews/p4w-pr1067-review.md C3).
         (name: "foliage forest_dense gate", step: Cargo(["test", "--release", "-p", "euc_terrain_render", "--test", "foliage", "--", "--ignored", "--exact", "forest_dense_whole_world", "--nocapture"]), timeout_min: Some(20)),

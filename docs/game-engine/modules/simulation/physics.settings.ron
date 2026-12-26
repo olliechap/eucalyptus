@@ -9,7 +9,7 @@
         (
             key: "physics.backend",
             name: "Physics backend",
-            help: "Which step moves the bodies. Built-in goes on bit for bit after a rollback, lets nothing fast through thin walls and is faster on four cores or more. On two cores it takes a little longer than Rapier, and on one core up to twice as long. Both sit behind the same API. A client and its server must run the same one.",
+            help: "Which step moves the bodies. Built-in goes on bit for bit after a rollback, lets hardly anything fast through thin walls and is faster on four cores. On two cores it takes a little longer than Rapier, and on one core up to twice as long. Both sit behind the same API. A client and its server must run the same one.",
             section: "World",
             kind: Choice([
                 (value: "rapier", name: "Rapier (bootstrap)"),
@@ -55,7 +55,7 @@
         (
             key: "physics.sim_workers",
             name: "Simulation workers",
-            help: "Job threads for the simulation's batches (projectile sweeps, batched raycasts) in a world with no app whose game supplies no pool. A game with an app runs physics on the app's pool, and this count does not apply. 0 picks one fewer than the machine's cores, at most 8. Results are identical at any count.",
+            help: "Job threads for the built-in physics step and the simulation's batches (projectile sweeps, batched raycasts) in a world with no app whose game supplies no pool. A game with an app runs physics on the app's pool, and this count does not apply. 0 picks one fewer than the machine's cores, at most 8. Results are identical at any count.",
             section: "World",
             kind: Int(min: 0, max: 64),
             default: 0,

@@ -41,6 +41,7 @@ mod wide;
 
 pub(crate) use contact::{Manifold, Point, Round};
 pub(crate) use joint::{Held, Joint, Motor};
+pub(crate) use limit::{FASTEST, WHIRL};
 pub(crate) use motion::Body;
 pub(crate) use rest::{spread, Kick, Rests};
 

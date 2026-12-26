@@ -1038,7 +1038,7 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.
-- **P4 (v2):** region islands and seams; moving a live world's origin; cooked BVHs and height-field quadtrees; D6 joints; swept CCD; vehicle hooks; the in-house backend (`physics.backend = engine` is not implemented; rapier is always used).
+- **P4 (v2):** region islands and seams; moving a live world's origin; cooked BVHs and height-field quadtrees; vehicle hooks; the in-house step as the default (PHYS-72, PHYS-74; `physics.backend: engine` chooses it, PHYS-11c).
 - **P5:** XPBD cloth (PHYS-12a, review), ragdoll drives (PHYS-12b, review), ragdolls on the in-house solver (PHYS-12c), destruction bulk API (PHYS-13a, review), debris at scale (PHYS-13b).
 - **P7 (v3):** articulations, GPU cloth and debris, cross-shard handoff.
 

@@ -235,3 +235,75 @@ fn a_kinematic_body_has_no_limit() {
         assert_eq!(w.body_pose(lift).unwrap().0, at);
     }
 }
+
+/// A wheel that a motor or the ground would turn faster than it may stays on its axle, and the car goes on.
+#[test]
+fn a_wheel_at_the_limit_stays_on() {
+    let jobs = JobSystem::new(0);
+    let about = |axle: AxisMotion| [AxisMotion::Locked, AxisMotion::Locked, axle];
+    // On the ground with wheels of 2 cm, and in the air with wheels of 30; `None` for no motor.
+    for (radius, height, speed, motor) in [
+        (0.02f32, 0.0f32, 30.0f32, None),
+        (0.02, 0.0, 0.0, Some((3000.0f32, 0.02f32))),
+        (0.3, 50.0, 0.0, Some((1050.0, 5e4))),
+        (0.3, 50.0, 0.0, Some((1e4, 5e4))),
+        (0.3, 50.0, 0.0, Some((1e5, 1e9))),
+    ] {
+        let mut w = world(if height > 0.0 { 0.0 } else { 9.81 }, None);
+        let floor = w.create_body(&BodyDesc::fixed(wp(0.0, -1.0, 0.0))).unwrap();
+        let slab = ShapeRef::cuboid(vec3(400.0, 1.0, 400.0));
+        w.attach_collider(floor, &ColliderDesc::new(slab)).unwrap();
+        let place = |v: Vec3| wp(v.x.into(), (height + v.y).into(), v.z.into());
+        let (way, half) = (Vec3::X * speed, vec3(5.0, 0.5, 2.0) * radius);
+        let at = place(Vec3::Y * (1.5 * radius));
+        let car = thrown(&mut w, at, ShapeRef::cuboid(half), way, Vec3::ZERO);
+        let mut wheels = Vec::new();
+        for (x, z) in [(4.0, 3.0), (4.0, -3.0), (-4.0, 3.0), (-4.0, -3.0)] {
+            let axle = vec3(x, -0.5, z) * radius;
+            let at = place(axle + Vec3::Y * (1.5 * radius));
+            let wheel = ShapeRef::sphere(radius);
+            let wheel = thrown(&mut w, at, wheel, way, Vec3::Z * (-speed / radius));
+            let drive = motor.map(|(turn, most)| JointDrive {
+                angular_velocity: Vec3::Z * -turn,
+                angular: [AxisDrive {
+                    stiffness: 0.0,
+                    damping: most * 50.0,
+                    max_force: Some(most),
+                }; 3],
+                ..JointDrive::default()
+            });
+            let kind = JointKind::D6(Box::new(D6Desc {
+                linear: [AxisMotion::Locked; 3],
+                angular: about(AxisMotion::Free),
+                drive,
+            }));
+            w.create_joint(&JointDesc {
+                frame_a: Transform {
+                    translation: axle,
+                    ..Transform::IDENTITY
+                },
+                ..JointDesc::new(car, Some(wheel), kind)
+            })
+            .unwrap();
+            wheels.push((wheel, axle));
+        }
+        let (mut off, mut most) = (0.0f32, 0.0f32);
+        for _ in 0..600 {
+            w.step(&jobs, DT);
+            let (at, turn) = w.body_pose(car).unwrap();
+            for (wheel, axle) in &wheels {
+                let axle = at.offset(turn.rotate(*axle));
+                off = off.max(w.body_pose(*wheel).unwrap().0.relative_to(axle).length());
+                most = most.max(fastest(&w, &[*wheel]));
+            }
+        }
+        let goes = w.body_velocity(car).unwrap().0.length();
+        println!(
+            "{radius} m, {motor:?}: {} mm off, {most} of the limit, {goes} m/s",
+            off * 1e3
+        );
+        assert!(most > 0.95 && most <= 1.001, "{most} of the limit");
+        assert!(off < 0.02 * radius, "{off} m off its axle");
+        assert!(height > 0.0 || goes > 19.0, "{goes} m/s");
+    }
+}

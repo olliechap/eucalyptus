@@ -1958,9 +1958,15 @@ fn solver_joint(
         springs: meta.map_or([None; 6], |m| m.springs),
         motors: std::array::from_fn(|way| {
             let motor = &data.motors[way];
+            // One that asked for more than a body may do would push for ever.
+            let most = if way < 3 {
+                solve::FASTEST
+            } else {
+                solve::WHIRL
+            };
             bit(data.motor_axes, way).then_some(Motor {
                 target: motor.target_pos,
-                speed: motor.target_vel,
+                speed: motor.target_vel.clamp(-most, most),
                 stiffness: motor.stiffness,
                 damping: motor.damping,
                 most: motor.max_force,

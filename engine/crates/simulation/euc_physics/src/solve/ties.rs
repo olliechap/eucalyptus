@@ -773,15 +773,19 @@ impl Ties {
     }
 
     /// Takes back what joints that cannot all be kept made of their bodies. Those that go faster than any body may, and
-    /// than as the tick began, go on as they did then, and every joint's pushes begin anew.
+    /// than as the tick began, go on as they did then, and every joint's pushes begin anew. One that only turns faster is
+    /// slowed to the most that it may, for a motor or the ground brings a wheel there and its axle is to hold it.
     pub fn calm(&mut self, bodies: &[Body], speeds: &mut [Speed]) {
         let mut is_wild = false;
         for b in self.tied.iter().map(|b| *b as usize) {
             let (body, speed) = (&bodies[b], &mut speeds[b]);
-            let is_calm = |now: Vec3, was: Vec3, most: f32| now.length() <= was.length().max(most);
-            if !is_calm(speed.linear, body.linear, FASTEST)
-                || !is_calm(speed.angular, body.angular, WHIRL)
-            {
+            let (most, size) = (body.angular.length().max(WHIRL), speed.angular.length());
+            if size > most {
+                speed.angular *= most / size;
+            }
+            let is_calm =
+                speed.linear.length() <= body.linear.length().max(FASTEST) && size.is_finite();
+            if !is_calm {
                 (speed.linear, speed.angular) = (body.linear, body.angular);
                 is_wild = true;
             }

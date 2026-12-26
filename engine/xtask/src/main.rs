@@ -1355,6 +1355,9 @@ fn ci(args: Vec<String>) {
             }
         };
         command.current_dir(&root);
+        // Which physics step is tested is the pipeline's to say.
+        command.env_remove(physics_step::STEP.0);
+        command.env_remove("EUC_PHYSICS_DETECTION");
         if require_gpu {
             command.env(gpu::REQUIRE_GPU_VAR, "1");
         }
