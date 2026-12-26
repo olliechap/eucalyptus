@@ -1,4 +1,5 @@
 // A neutral rigid lorry, loaded to 18 t: three axles, the two at the back driven.
+// Its centre of mass is 1.17 m up, low for a loaded lorry, so that it slides before it overturns.
 (
     name: "example_truck",
     class: Truck,

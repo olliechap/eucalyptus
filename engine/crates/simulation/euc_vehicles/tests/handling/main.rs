@@ -125,12 +125,8 @@ fn missed(vehicle: &Vehicle, tyres: TyreModelKind) -> &'static [(&'static str, &
         ("car", TyreModelKind::Brush) => &[("slalom", "lowest speed, % of asked")],
         // On the road over hills: 93.4 and 93.9.
         ("hatchback", _) => &[("slalom", "lowest speed, % of asked")],
-        // There too: 94.7 and 94.8, and the nearest cone at 1.099 m.
-        ("suv", TyreModelKind::Brush) => &[("slalom", "lowest speed, % of asked")],
-        ("suv", TyreModelKind::MagicFormula) => &[
-            ("slalom", "nearest pass of a cone, m"),
-            ("slalom", "lowest speed, % of asked"),
-        ],
+        // There too: 94.8.
+        ("suv", _) => &[("slalom", "lowest speed, % of asked")],
         _ => &[],
     }
 }

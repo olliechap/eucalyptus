@@ -415,6 +415,16 @@ fn a_gear_asked_for_as_a_shift_ends_is_not_lost() {
     let mut bytes = Vec::new();
     net.to_bytes(&mut bytes);
     assert_eq!(VehicleNetState::from_bytes(&bytes).unwrap(), net);
+    // Nothing left of a shift and no gear to take is no state: of the six bits of what is asked
+    // for, only clearing the one that is set is refused. They follow the start, the wheels' count,
+    // the engine, the gear, the shift's flag, what is left of it and its torque.
+    let asked = 1 + 5 + 14 + 6 + 1 + 10 + 10;
+    let refused = (asked..asked + 6).filter(|bit| {
+        let mut bytes = bytes.clone();
+        bytes[bit / 8] ^= 1 << (bit % 8);
+        VehicleNetState::from_bytes(&bytes).is_err()
+    });
+    assert_eq!(refused.collect::<Vec<_>>(), [asked]);
     drive.round_trip();
     assert_eq!(drive.wheels().drivetrain().asked, GearRequest::Up);
     drive.step(ask(GearRequest::None));

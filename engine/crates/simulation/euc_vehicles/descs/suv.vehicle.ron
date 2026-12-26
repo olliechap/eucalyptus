@@ -5,7 +5,7 @@
     class: Car,
     chassis: (
         mass_kg: 2100.0,
-        inertia: (3300.0, 3260.0, 900.0),
+        inertia: (3300.0, 3500.0, 900.0),
         com_offset: (0.0, -0.444, -0.073),
         half_extents_m: (0.97, 0.7, 2.4),
     ),
