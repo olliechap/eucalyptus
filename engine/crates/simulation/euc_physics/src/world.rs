@@ -10,6 +10,7 @@ mod bulk;
 mod bulk_grid;
 mod drives;
 mod grid;
+mod load;
 mod seams;
 mod step;
 
@@ -2502,7 +2503,8 @@ impl PhysicsWorld {
 
     /// Leaves the dynamic body the ECS sync creates for `entity` out of the step that follows,
     /// as if it were created after that step: it keeps its pose and velocity, and nothing
-    /// collides with it, until the next step. Until that next step starts, no scene query hits
+    /// collides with it, until the next step. Its joints hold nothing for that step, so what hangs
+    /// from it falls for a tick. Until that next step starts, no scene query hits
     /// it and no rewind slot records it ([`PhysicsWorld::is_held`]), so the tick ends as it
     /// would with the body not made yet; its pose and velocity can be read and set. Only a
     /// dynamic body is held. A request is used once, and one the next step finds unused (the
@@ -2531,7 +2533,8 @@ impl PhysicsWorld {
 
     /// Holds a dynamic body that already exists out of the step that follows, as
     /// [`PhysicsWorld::hold_first_step`] holds one the sync creates: the step does not move it
-    /// and nothing collides with it. From now until the step after that one starts, no scene
+    /// and nothing collides with it. Its joints hold nothing for that step, so what hangs from it
+    /// falls for a tick. From now until the step after that one starts, no scene
     /// query hits it and no rewind slot records it ([`PhysicsWorld::is_held`]); its pose and
     /// velocity can be read and set. Netcode's client uses it for a body its predicted tick
     /// makes, and when a re-simulation spawns again an entity whose body is still here
@@ -2653,6 +2656,7 @@ impl PhysicsWorld {
     }
 
     fn advance_backend(&mut self, dt: f32) -> Collector {
+        let off = self.turn_off_held_joints();
         let collector = Collector::default();
         let hooks = Hooks {
             matrix: &self.desc.matrix,
@@ -2688,7 +2692,34 @@ impl PhysicsWorld {
             &hooks,
             &collector,
         );
+        for joint in off {
+            if let Some(joint) = st.impulse_joints.get_mut(joint, false) {
+                joint.data.enabled = rp::JointEnabled::DisabledByAttachedBody;
+            }
+        }
         collector
+    }
+
+    /// The backend turns a joint off with a body that is held and on again with one that is let go or put in another region, in
+    /// whatever order it comes to them. So a joint could be on with a held body, which is not there: its other body was flung
+    /// about, or the solver panicked (PHYS-64). This keeps the joints of held bodies off through the step, and gives them, to be put back
+    /// after it.
+    fn turn_off_held_joints(&mut self) -> Vec<rp::ImpulseJointHandle> {
+        let joints = &mut self.state.impulse_joints;
+        let mut off = Vec::new();
+        // A full snapshot restored since may have it take part again: it is not told who is held.
+        let bodies = &self.state.bodies;
+        let is_off = |b: &&BodyHandle| bodies.get(raw_body(**b)).is_some_and(|b| !b.is_enabled());
+        for body in self.held.iter().filter(is_off) {
+            let of = joints.attached_joints(raw_body(*body));
+            off.extend(of.map(|(_, _, h, _)| h));
+        }
+        for joint in &off {
+            if let Some(joint) = joints.get_mut(*joint, false) {
+                joint.data.enabled = rp::JointEnabled::Disabled;
+            }
+        }
+        off
     }
 
     /// Sleep and wake events (only for `only` bodies when given), then publishing.
@@ -3197,10 +3228,11 @@ impl PhysicsWorld {
             };
             let [push, turn] = match &self.state.own {
                 Some(own) => own.joint_pushed(raw_joint(*h)),
-                None => {
-                    let i = joint.impulses;
-                    [Vec3::new(i[0], i[1], i[2]), Vec3::new(i[3], i[4], i[5])]
-                }
+                None => load::load(
+                    joint,
+                    &self.state.bodies,
+                    self.state.params.num_solver_iterations,
+                ),
             };
             let (force, torque) = (push.length() / dt, turn.length() / dt);
             if meta.break_force.is_some_and(|max| force > max)

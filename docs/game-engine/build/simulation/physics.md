@@ -2229,8 +2229,8 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
 - *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
   5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. In small swings a weight on a metre loses 7% of
   its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, so a lamp on a short rod is still in some ten seconds.
-- *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's impulse, a quarter of a tick's, so there a joint
-  holds four times what it says (PHYS-63).
+- *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's for all of them
+  (PHYS-63).
 - Joints go before contacts in each pass, and islands with joints have four passes for two. A joint wakes both its bodies when it is made, removed or moved, and what
   it pushed goes along to another region and into full snapshots.
 - *Tried and dropped*: giving contacts the mass of a limb with all that hangs on it. Heaps never slept.
@@ -5463,7 +5463,7 @@ updated.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-10c | todo |
+| P4 | S | PHYS-10c | review |
 
 **Scope.** Found by PHYS-10c's review. `break_joints` takes a joint's impulse from the backend and divides it by the tick, but the
 impulse is that of the last substep only. So a joint holds about four times the newtons and newton metres that it was given, and on the backend a
@@ -5473,13 +5473,31 @@ in-house step on, with a line for games in the guide. The doc of `JointDesc::bre
 
 **Tests.** `tests/joints.rs`: `joints_break_at_their_strength` on both steps, with a rope and a torque among them, at 1, 2, 4 and 8 substeps.
 
+**As built.** `src/world/load.rs`. The impulses times the substeps were not enough. Before the backend solves a joint it takes out of each way that the joint holds what the
+ways before it do already, and the impulse it tells is that of what is left: a welded arm with 98 N at half a metre told no torque, and a hinge at its limit told 3 N for 98.
+So the ways are made again as the backend makes them, with the masses and the places of its bodies, and what they did together is summed: the push on the second body, and the
+turn about where the joint is. Only joints that can break are looked at. It follows rapier3d 0.36's `joint_constraint_helper.rs`, so a new version of the backend means reading that
+file again; the test below fails if it has changed. What it does not see:
+
+- *When in a tick a blow falls*, for the backend keeps the last substep's impulse only, and that is taken for all of them. In the last one a blow counts as many times as there are
+  substeps, before it hardly at all. Of 200 falls of 10 kg by 1 to 1.4 m onto a rope at four substeps half were told as 0.06 times what they were or less, and one in ten as four times. The in-house step sums
+  them all. A steady load is told right.
+- *The ways are of where the bodies are after the tick*, not before. For two bodies that turn at up to 4 rad/s the load is within some 3% on average at 60 ticks a second.
+
+- *A body with an inertia of 0 about one or two axes* (`MassProps::Explicit` allows it), on a joint to a static or kinematic one. It can tell any torque, and breaks at nothing, as before.
+
+A joint whose bodies sleep bears nothing, as on the in-house step. For games: `docs/games.md`, "Joints that break".
+
+**Tests, as built.** The one above, with a weld, a hinge at its limit and a rope, all to 5%. `what_sleeps_does_not_break` on both steps. In `load.rs`: for 210 pairs of bodies on joints of seven kinds, thrown, driven and at their
+limits, the load is what changes the second body's momentum and turning, to 4%, in each of 160 ticks.
+
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 
 ### PHYS-64 A joint between two bodies that stand still stops the backend's step
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-10c | todo |
+| P4 | S | PHYS-10c | review |
 
 **Scope.** Found by PHYS-10c's review, in one of 200 random worlds on regions. The backend's solver panics at an `unreachable!()`
 (rapier3d 0.36.1, `interaction_groups.rs`) when it is given a joint both of whose bodies it takes for fixed. The world is seed 75 of
@@ -5488,6 +5506,18 @@ games use today, so a game can stop its server with it. Find which change makes 
 while its other is static or kinematic) and keep it from the backend while it lasts.
 
 **Tests.** The smallest world that does it, and `random_worlds_go_on` of `tests/joints_random.rs` on the backend's step too, as far as not stopping goes.
+
+**As built.** It was a body held out of a step (`hold_body` and `hold_first_step`: what netcode predicts, and a vehicle that is not there yet; not `step_subset`'s, which are kinematic and hold), and it did more than panic. The backend turns a joint off with a body that is held and on again with one that is let go or put
+in another region, in whatever order the bodies are listed. When the second came last, the joint was on with a body that was not there. The solver took what is in a place that is none
+of its own for that body's: in the smallest world the other body left at 77 m/s, and with a static one beside it the solver stopped. Now every joint of a held body is off
+for that step (`turn_off_held_joints`), and is given back after it as the backend had it.
+A body that a full snapshot restored since has put back into the step is not taken for held (PHYS-66).
+
+Seen and left: when a joint's first body is held in the first step of both bodies' lives, the second stands still for that one step.
+
+**Tests, as built.** `tests/joints.rs`: `a_held_body_holds_nothing`, all 64 patterns of holding two joined bodies over three steps, on both steps, and
+`a_body_held_as_it_goes_to_another_region_holds_nothing` and
+`a_restore_ends_a_hold`. `tests/joints_random.rs`: `random_worlds_do_not_stop_the_backend`, 200 worlds in release and seed 75. Seeds 0 to 599 were run once by hand.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
 
@@ -5505,3 +5535,17 @@ most of it.
 for that island. Look at `Stepper::works` as well, which keeps a working memory for each share for good, as large as the largest island that had its place.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-66 A full snapshot knows who is held
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-64 | todo |
+
+**Scope.** Found by PHYS-64's review. `PhysicsWorld::held`, the bodies that `hold_body` and `hold_first_step` keep out of the next step, is not in a full snapshot. One taken while a body is held
+and restored after the hold has ended leaves that body still for good, on both steps. Put the holds, and those that ended with the last step (`rested`), into full snapshots and take them
+from there on restore, with regions and without. Then `turn_off_held_joints` need not look whether a held body is off.
+
+**Tests.** `tests/joints.rs`: hold, snapshot, step, restore, 60 steps: the body moves as in the world that went on. On both steps, with regions and without.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci --affected`.

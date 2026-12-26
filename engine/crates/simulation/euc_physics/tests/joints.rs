@@ -156,41 +156,67 @@ fn every_kind_holds_what_it_should() {
     }
 }
 
-/// A weight breaks what is not as strong as it is heavy, and nothing else, and what breaks by its lever has a torque.
+/// A joint breaks at the force or torque that it was given, to 5%, on both steps and with any number of substeps.
 #[test]
 fn joints_break_at_their_strength() {
     let jobs = JobSystem::new(0);
-    // 10 kg half a metre out: 98.1 N and 49 Nm. The backend's step takes its last substep's impulse for the whole tick's, a
-    // quarter of it, so there joints hold about four times what they should.
-    for (force, torque, breaks) in [
-        (Some(103.0), None, false),
-        (Some(93.0), None, true),
-        (None, Some(51.5), false),
-        (None, Some(46.6), true),
+    // 10 kg half a metre out: 98.1 N and 49 Nm. On a rope and on a hinge at its limit as well.
+    let hinge = JointKind::Revolute {
+        axis: Vec3::Z,
+        limits: Some([0.0, 0.0]),
+    };
+    let rope = JointKind::Distance { max: 0.5 };
+    for (kind, force, torque, breaks) in [
+        (JointKind::Fixed, Some(103.0), None, false),
+        (JointKind::Fixed, Some(93.0), None, true),
+        (JointKind::Fixed, None, Some(51.5), false),
+        (JointKind::Fixed, None, Some(46.6), true),
+        (hinge.clone(), Some(103.0), None, false),
+        (hinge.clone(), Some(93.0), None, true),
+        (hinge.clone(), None, Some(51.5), false),
+        (hinge, None, Some(46.6), true),
+        (rope.clone(), Some(103.0), None, false),
+        (rope, Some(93.0), None, true),
     ] {
-        let mut w = world(true);
-        let weight = cube(&mut w, at(0.5, 5.0, 0.0), vec3(0.1, 0.1, 0.1), 10.0);
-        let entity = Entity::from_bits(1 << 32 | 7).unwrap();
-        let held = w
-            .create_joint(&JointDesc {
-                frame_a: moved(vec3(-0.5, 0.0, 0.0)),
-                frame_b: moved(vec3(0.0, 5.0, 0.0)),
-                break_force: force,
-                break_torque: torque,
-                entity: Some(entity),
-                ..JointDesc::new(weight, None, JointKind::Fixed)
+        for (in_house, substeps) in [(true, 4), (false, 1), (false, 2), (false, 4), (false, 8)] {
+            let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                deterministic: true,
+                in_house_detection: in_house,
+                in_house_step: in_house,
+                substeps,
+                ..PhysicsWorldDesc::default()
             })
             .unwrap();
-        let mut told = 0;
-        for _ in 0..60 {
-            w.step(&jobs, DT);
-            let broken = CollisionEvent::JointBroken { joint: entity };
-            told += w.events().iter().filter(|e| **e == broken).count();
+            // From the start the joint bears what it will, without a swing or a jerk.
+            let is_rope = matches!(kind, JointKind::Distance { .. });
+            let (from, arm) = if is_rope {
+                (at(0.0, 4.5, 0.0), Vec3::ZERO)
+            } else {
+                (at(0.5, 5.0, 0.0), vec3(-0.5, 0.0, 0.0))
+            };
+            let weight = cube(&mut w, from, vec3(0.1, 0.1, 0.1), 10.0);
+            let entity = Entity::from_bits(1 << 32 | 7).unwrap();
+            let held = w
+                .create_joint(&JointDesc {
+                    frame_a: moved(arm),
+                    frame_b: moved(vec3(0.0, 5.0, 0.0)),
+                    break_force: force,
+                    break_torque: torque,
+                    entity: Some(entity),
+                    ..JointDesc::new(weight, None, kind.clone())
+                })
+                .unwrap();
+            let mut told = 0;
+            for _ in 0..60 {
+                w.step(&jobs, DT);
+                let broken = CollisionEvent::JointBroken { joint: entity };
+                told += w.events().iter().filter(|e| **e == broken).count();
+            }
+            let case = format!("{kind:?} {force:?} {torque:?} {in_house} {substeps}");
+            assert_eq!(w.contains_joint(held), !breaks, "{case}");
+            assert_eq!(told, usize::from(breaks), "{case}");
+            assert_eq!(place(&w, weight).y < 4.0, breaks, "{case}");
         }
-        let case = format!("{force:?} {torque:?}");
-        assert_eq!(w.contains_joint(held), !breaks, "{case}");
-        assert_eq!(told, usize::from(breaks), "{case}");
-        assert_eq!(place(&w, weight).y < 4.0, breaks, "{case}");
     }
 }
 
@@ -198,11 +224,12 @@ fn joints_break_at_their_strength() {
 #[test]
 fn what_sleeps_does_not_break() {
     let jobs = JobSystem::new(0);
-    for tick in [0.01, 1e-3, 1e-4, 1e-6] {
+    let ticks = [0.01, 1e-3, 1e-4, 1e-6];
+    for (tick, in_house) in ticks.into_iter().flat_map(|t| [(t, true), (t, false)]) {
         let mut w = PhysicsWorld::new(PhysicsWorldDesc {
             deterministic: false,
-            in_house_detection: true,
-            in_house_step: true,
+            in_house_detection: in_house,
+            in_house_step: in_house,
             ..PhysicsWorldDesc::default()
         })
         .unwrap();
@@ -218,7 +245,7 @@ fn what_sleeps_does_not_break() {
         run(&mut w, &jobs, 300);
         assert_eq!(w.is_sleeping(lamp), Some(true));
         (0..5).for_each(|_| w.step(&jobs, tick));
-        assert!(w.contains_joint(held), "{tick}");
+        assert!(w.contains_joint(held), "{tick} {in_house}");
     }
 }
 
@@ -646,6 +673,120 @@ fn any_number_of_workers_gives_the_same_bits_on_tiles() {
         for workers in [1, 2, 4] {
             let same = run(workers, regions) == alone;
             assert!(same, "{workers} workers, regions {regions:?}");
+        }
+    }
+}
+
+/// Two bodies on a joint are held by turns, as a client holds what it predicts anew. A body whose partner is held falls as if
+/// there were no joint, on both steps (PHYS-64).
+#[test]
+fn a_held_body_holds_nothing() {
+    let jobs = JobSystem::new(0);
+    for in_house in [false, true] {
+        // Which are held in each of three steps, a bit for each.
+        for held in 0..64u32 {
+            let mut w = world(in_house);
+            let bodies = [0.0, 1.0].map(|x| cube(&mut w, at(x, 5.0, 0.0), Vec3::ONE * 0.2, 1.0));
+            let [a, b] = bodies;
+            let ball = JointDesc {
+                frame_a: moved(vec3(1.0, 0.0, 0.0)),
+                ..JointDesc::new(a, Some(b), JointKind::Spherical)
+            };
+            w.create_joint(&ball).unwrap();
+            w.step(&jobs, DT);
+            let mut speeds = bodies.map(|b| w.body_velocity(b).unwrap().0.y);
+            for step in 0..3 {
+                let is_held = [0, 1].map(|i| held >> (2 * step + i) & 1 == 1);
+                for i in 0..2 {
+                    if is_held[i] {
+                        w.hold_body(bodies[i]);
+                    } else {
+                        speeds[i] -= 9.81 * DT as f32;
+                    }
+                }
+                w.step(&jobs, DT);
+                if is_held == [false; 2] {
+                    // The joint shares out what they have.
+                    speeds = bodies.map(|b| w.body_velocity(b).unwrap().0.y);
+                    continue;
+                }
+                for i in 0..2 {
+                    let speed = w.body_velocity(bodies[i]).unwrap().0.y;
+                    let off = (speed - speeds[i]).abs();
+                    assert!(
+                        off < 1e-3,
+                        "{in_house} {held:06b} {step}: {speed} for {speeds:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A full snapshot from before a hold, restored before the step, ends the hold, and the joint is there again.
+#[test]
+fn a_restore_ends_a_hold() {
+    let jobs = JobSystem::new(0);
+    for (in_house, on_regions) in [(false, false), (false, true), (true, false), (true, true)] {
+        let grid = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            in_house_detection: in_house,
+            in_house_step: in_house,
+            regions: on_regions.then_some(grid),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let weight = cube(&mut w, at(1.0, 5.0, 0.0), Vec3::ONE * 0.2, 1.0);
+        let ball = JointDesc {
+            frame_a: moved(vec3(-1.0, 0.0, 0.0)),
+            frame_b: moved(vec3(0.0, 5.0, 0.0)),
+            ..JointDesc::new(weight, None, JointKind::Spherical)
+        };
+        w.create_joint(&ball).unwrap();
+        w.step(&jobs, DT);
+        let before = w.snapshot();
+        w.hold_body(weight);
+        w.restore(&before).unwrap();
+        run(&mut w, &jobs, 60);
+        let off = (place(&w, weight) - vec3(0.0, 5.0, 0.0)).length() - 1.0;
+        assert!(off.abs() < 0.01, "{in_house} {on_regions}: {off}");
+    }
+}
+
+/// What is held as a step puts the two in another region first holds nothing either.
+#[test]
+fn a_body_held_as_it_goes_to_another_region_holds_nothing() {
+    let jobs = JobSystem::new(0);
+    for in_house in [false, true] {
+        for held in 0..2 {
+            let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                deterministic: true,
+                in_house_detection: in_house,
+                in_house_step: in_house,
+                regions: Some(RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap()),
+                ..PhysicsWorldDesc::default()
+            })
+            .unwrap();
+            let bodies = [0.0, 1.0].map(|x| cube(&mut w, at(x, 5.0, 0.0), Vec3::ONE * 0.2, 1.0));
+            let ball = JointDesc {
+                frame_a: moved(vec3(1.0, 0.0, 0.0)),
+                ..JointDesc::new(bodies[0], Some(bodies[1]), JointKind::Spherical)
+            };
+            w.create_joint(&ball).unwrap();
+            w.step(&jobs, DT);
+            for (b, x) in bodies.into_iter().zip([200.0, 201.0]) {
+                w.teleport_body(b, at(x, 5.0, 0.0), Quat::IDENTITY).unwrap();
+            }
+            w.hold_body(bodies[held]);
+            let speed = |w: &PhysicsWorld| w.body_velocity(bodies[1 - held]).unwrap().0;
+            let before = speed(&w);
+            w.step(&jobs, DT);
+            let off = speed(&w) - before + Vec3::Y * (9.81 * DT as f32);
+            assert!(off.length() < 1e-3, "{in_house} {held}: {off:?}");
+            w.step(&jobs, DT);
+            let apart = place(&w, bodies[1]) - place(&w, bodies[0]);
+            assert!((apart.length() - 1.0).abs() < 0.01, "{apart:?}");
         }
     }
 }
