@@ -52,6 +52,8 @@
 
 **Done (parked vehicles sleep, VEH-18, done).** A vehicle that has not moved for a second, without throttle and on ground that stands still, sleeps: its body leaves physics' work and its wheels are held as they are, for one ray each a tick. An input, a touch, damage, another model or fidelity, and any change of the ground under a wheel wake it on the same tick, and it goes on as it stood, to within 0.3 mm. 100 parked cars take 210 µs a tick of the whole world against 450 awake, with 4 workers on a shared cloud machine. A vehicle on a dynamic or moving body stays awake. One that rolled over at speed sleeps once its wheels, which the bearings slow in the air, have run down (VEH-22, done).
 
+**Done (boats, VEH-13, in review).** A vehicle with a hull floats, planes and is driven on the world's water. `hull.rs`, a pure part of the step, asks `WaterQuery` once for all buoyancy points at the tick the step starts from, and solves the hull's motion at the end of the step together with buoyancy, drag, planing lift, propeller and rudder, so that nothing swings up and it rests at its waterline to under 0.1 mm. The plugin takes the `WaterWorld` resource, or a flat sea at `VehicleWater::sea_level_m`. A held brake drives a boat astern. A damaged hull keeps less of its buoyancy and sinks at the end. The example boat does 60.6 km/h and 0 to 40 in 6.0 s, and rides 1 m of swell to 2 mm. On such a swell a driver at 100 ms round trip with 10 % loss is not corrected. A step with 64 points takes 10.8 µs on a shared cloud machine and the example's 8 take 2.5; a boat on its path 0.27. Boats on water never sleep.
+
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
@@ -214,7 +216,10 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
   [animation](animation.md)/gameplay consume.
 - **Boats**: the hull is sampled at a grid of 8–64 buoyancy points (authored). Each point asks
   `WaterQuery` for surface height and flow velocity; submerged depth gives buoyancy (ρ g V) and
-  drag; planing lift above a speed threshold. Water samples are batched per vehicle per tick.
+  drag; planing lift above a speed threshold. Water samples are batched per vehicle per tick, and are
+  those of the tick the step starts from. A propeller at `propeller_position` pushes along the rudder;
+  a held brake runs it astern, unlike a car's. In a vehicle that also has wheels it turns with the
+  engine that drives them. Boats on water do not sleep, because water moves without a word to physics.
 - **Helicopters**: rotor disc thrust T = f(collective, air density, ground effect from a downward
   ray); cyclic tilts the thrust vector; tail rotor balances torque; casual-mode assist holds
   altitude and levels attitude with PID controllers.
@@ -403,7 +408,8 @@ pub struct VehicleStepContext<'a> {
     /// How long the step is, and how long a physics tick is: a Reduced step can cover two.
     pub dt: f32,
     pub tick_dt: f32,
-    // Boats (VEH-13) add `water: Option<&'a dyn WaterQuery>` and the tick it is sampled at.
+    /// The water a hull floats on: a `&dyn WaterQuery`, the tick to ask it at, and gravity.
+    pub water: Option<StepWater<'a>>,
 }
 
 /// Pure step for one vehicle; used by the normal tick system and by netcode re-simulation.
@@ -509,8 +515,8 @@ pub enum VehicleError {
 **Interface requests**
 
 - **`WaterQuery` (environment)**: resolved. The trait, its CPU model and `sample_batch` live in
-  the server-safe `euc_env_water`. Vehicles takes `Option<&dyn WaterQuery>`; boats fall back to a
-  flat sea level when no water data is loaded.
+  the server-safe `euc_env_water`. The step takes `Option<StepWater>`, a `&dyn WaterQuery` and its
+  tick; boats float on a flat sea (`VehicleWater::sea_level_m`) in a world without a `WaterWorld`.
 - **`SurfaceType` grip data (physics)**: physics' material table carries `SurfaceType`; vehicles
   keeps grip in its own `SurfaceGripTable` keyed by `SurfaceType`. No change to physics needed.
 
@@ -626,7 +632,7 @@ trailers at scale.
 
 ### Invariants to put in every prompt
 
-1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, the motion of the dynamic bodies under the wheels and how many wheels stand on each, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with boats the water and the tick.
+1. `step_vehicle` is pure: output depends only on (desc, state, input, chassis, query snapshot, the motion of the dynamic bodies under the wheels and how many wheels stand on each, dt, wetness, fidelity, damage effects, tyre model, substeps, assists, surface and material tables), and with a hull the water, the tick and gravity.
 2. All state needed to resume simulation is in `Wheels`, and in `VehicleNetState` within its rounding, plus chassis body state. `VehicleNetState` leaves out what held a dynamic body under a wheel.
 3. Wheel queries read the last published physics snapshot, and `MovingGround` the world between two steps, before any vehicle has pushed; never the live mid-step world.
 4. Forces are applied in entity order; no thread-order dependence.
@@ -700,5 +706,5 @@ iterate tuning to plausibility targets headlessly; humans approve feel.
 | VEH-D3 | Implicit drivetrain solve with torque-limited couplings | Stable with airborne or locked wheels | Explicit integration (needs tiny steps) |
 | VEH-D4 | Three fidelity LODs with stateful promotion | Hits 800-vehicle budget without pops | Single fidelity (too costly); despawn/respawn (visible pops) |
 | VEH-D5 | Pure `step_vehicle` and complete `VehicleNetState` | Prediction and replays require it | Hidden state in systems |
-| VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits | Avoids layer edges to time-weather and renderer | Direct dependency on `euc_weather` / renderer |
+| VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits. The step takes water as the `WaterQuery` trait; only the plugin reads the `WaterWorld` resource, and so links `euc_env_water`, `euc_weather` and `euc_terrain` (VEH-13; both server and layer checks pass) | Avoids layer edges to time-weather and renderer | Direct dependency on `euc_weather` / renderer |
 | VEH-D7 | Kinematic traffic follows caller-supplied `KinematicPath` | Vehicles stays independent of population and navigation | Vehicles reading `LaneGraph` (creates cycle with population) |

@@ -571,6 +571,7 @@ fn by_hand_on(
             Some(carried) => MovingGround::carried(physics, carried),
             None => MovingGround::new(physics, &[]),
         }),
+        water: None,
         dt: 2.0 * DT,
         tick_dt: DT,
     };

@@ -256,7 +256,10 @@ fn every_example_answers_with_numbers() {
         let says = capabilities(&model, &DamageEffects::default(), 1.0);
         println!("{name}: {says:?}");
         if name == "boat" {
-            assert_eq!(says, VehicleCapabilities::default());
+            // Water has no grip to turn or brake on, so a boat's rudder and its astern are not here.
+            assert!((14.0..18.0).contains(&says.max_speed_mps), "{says:?}");
+            assert!((2.0..5.0).contains(&says.max_accel_mps2), "{says:?}");
+            assert_eq!((says.max_lateral_g, says.min_turn_radius_m), (0.0, None));
         } else {
             assert!(
                 says.max_decel_mps2 > 1.0 && says.max_lateral_g > 0.5,

@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::assists::{Stability, AIR_DENSITY};
 use crate::desc::{DiffKind, DiffLocation, WheelDesc};
+use crate::drivetrain::propeller_at_full;
+use crate::hull::cruise;
 use crate::model::vec3;
 use crate::ride::mounts;
 use crate::tyre_models::{brush_share, friction_limit};
@@ -324,6 +326,16 @@ fn solve(mut rows: [[f32; 4]; 3]) -> [f32; 3] {
     })
 }
 
+/// The same three for a boat on still water: its speed, how it pulls away, and how its propeller
+/// stops it astern.
+fn afloat(model: &VehicleModel, damage: &DamageEffects) -> (f32, f32, f32) {
+    let desc = model.desc();
+    let turns = propeller_at_full(model.driveline(), desc, damage.engine());
+    let (speed, hardest) = cruise(desc, damage.hull(), turns);
+    let astern = desc.hull.as_ref().map_or(0.0, |hull| hull.astern_share);
+    (speed, hardest, hardest * astern)
+}
+
 /// The highest speed and the greatest acceleration by the vehicle's own engine.
 fn drive(model: &VehicleModel, stand: &Stand<'_>, works: f32) -> (f32, f32) {
     let desc = stand.desc;
@@ -483,7 +495,8 @@ fn turn_radius(stand: &Stand<'_>, damage: &DamageEffects, side: f32) -> Option<f
 
 /// What a vehicle of this model can do with its damage, on ground whose grip is `grip`: 1 is a dry
 /// road, and what [`crate::SurfaceGrip`] says anywhere else. A grip that is negative or not a number
-/// counts as 0.
+/// counts as 0. A boat has its speed, how it pulls away and how it stops astern, on still water; how
+/// it turns is not worked out, and reads 0 and `None`.
 ///
 /// It is worked out anew on each call, which takes some tens of microseconds. It changes only with
 /// its arguments, so a driver asks again when one of them does.
@@ -495,7 +508,13 @@ pub fn capabilities(
     let grip = if grip.is_finite() { grip.max(0.0) } else { 0.0 };
     let stand = Stand::new(model, damage, grip);
     if stand.corners().next().is_none() {
-        return VehicleCapabilities::default();
+        let (speed, accel, decel) = afloat(model, damage);
+        return VehicleCapabilities {
+            max_speed_mps: speed,
+            max_accel_mps2: accel,
+            max_decel_mps2: decel,
+            ..VehicleCapabilities::default()
+        };
     }
     let (max_speed_mps, max_accel_mps2) = drive(model, &stand, damage.engine());
     let turns = [1.0, -1.0].map(|side| turn_radius(&stand, damage, side));

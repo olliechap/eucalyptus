@@ -764,7 +764,7 @@ Formula). A bound not in this table is the starting bound of `reviews/physics-ve
 |---|---|---|
 | Motorbike 0 to 100, 100 to 0 km/h | 4.0 s, 45 m without lifting a wheel for good | VEH-10: 4.05 s, the front off for 0.22 s; 44.8 m, the rear off for 0.03 s |
 | Motorbike steady cornering | 45 degrees of lean, 1.0 g | VEH-10: 44.7 degrees, 1.04 g |
-| Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: nothing floats yet |
+| Boat top speed, 0 to 40 km/h | 60 km/h, 6 s | VEH-13: 60.6 km/h, 6.0 s |
 
 **How each trace is measured, also written before.** 60 Hz; assists as the description has them; the
 manoeuvre starts after the vehicle settled. The bot is one fixed driver: it steers at a point ahead of
@@ -973,7 +973,7 @@ Choices and differences from the module spec and from the method above:
   `a_rolling_wheel_corners_as_its_tyre_says` has brake torques of its own.
   The last starts of `a_fast_chassis_passes_over_every_seam` keep the centre of mass the fault was found
   with.
-- The motorbike's targets are tests (VEH-10, `tests/lean.rs`), not traces; the boat has targets only (VEH-13).
+- The motorbike's targets are tests (VEH-10, `tests/lean.rs`), not traces; so are the boat's (VEH-13, `tests/hull.rs`).
 
 Still open:
 - The P4 blind feel test, which needs people: not run.
@@ -1283,7 +1283,7 @@ Still open:
   0.35 to 0.41 ms on the height field. The hard limit is not
   met here and is an open miss for VER-20.
 - Nothing publishes `VehicleLodStats` yet: the client that owns the world and the metrics does it once a tick.
-- The city's 400 vehicles are VEH-13's.
+- The city's 400 vehicles are VEH-23's.
 - A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
 - A vehicle without wheels gets a body without a look for ground.
 
@@ -1579,28 +1579,142 @@ Still open:
   `a_lost_front_wheel_does_not_stop_a_car_dead`.
 - A car that lost a wheel lies on a corner of its chassis and crawls about 6 mm/s, since its other wheels hold it only
   against the ground they stand on and its chassis is left to physics' friction. It sleeps after a second all the same (VEH-18).
-- Rotor and hull have health and no effect until their models exist.
+- Rotor has health and no effect until its model exists. A hull has one since VEH-13.
 - A burst over the network, while the driver's client runs its ticks again, is VEH-17's test.
 
 **Spec.** What to build, 13; Task slicing, 11.
 
-### VEH-13 Boats and 400 vehicles
+### VEH-13 Boats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | VEH-09, ENV-02 | todo |
+| P5 | L | VEH-09, ENV-02 | review |
 
-**Scope.** Boats on `WaterQuery` (floats at the waterline ±2 cm), the launch vehicle list, pursuit inputs,
-400 active vehicles. Clamp the water's speed relative to the hull before it pushes the hull, since a water
-level moved in 0 ticks (ENV-37) reads as its whole speed for one tick.
+**Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
+400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25). The plan was approved by the Decision Maker
+with 16 conditions before the code (`reviews/veh13-ruling.md`).
 
-**Spec.** Task slicing step 10; Evolution path v1 (P5).
+**How it works** (`src/hull.rs`).
+
+1. **Where the water comes from.** `VehicleStepContext::water` is an `Option<StepWater>`: a `&dyn WaterQuery`, the tick it is
+   asked at and gravity. In a world the plugin takes the `WaterWorld` resource; where that has no water, it is dry. Without a
+   `WaterWorld` there is a flat sea at `VehicleWater::sea_level_m`, 0 unless the game says otherwise; `None` is no water. A
+   `WaterWorld` that ticks at another rate than physics is asked at the last of its own ticks that has begun. Only the plugin
+   knows `WaterWorld`; the step knows the trait.
+2. **Which tick.** A step from tick `t` reads the water as it is at `t`: in `vehicles.simulate`, in `VehicleStepper`, in every
+   step of a predicted path, and once for both ticks of a Reduced step. `VehicleWater::tick` is the game's tick where that is
+   not physics' own count. `euc_gameplay_net` writes it before each step on the server, in a prediction and in a re-simulation.
+3. **Buoyancy.** Each point is an upright column with `position` at its middle: it is dry until water reaches `height_m / 2`
+   under that and full at `height_m / 2` over it. Its push is 1,000 kg/m3 times gravity times the volume under water.
+4. **Drag** by each point's speed through the water and its share of the hull under it. `linear_drag` and `quadratic_drag` are
+   totals for the whole hull along the keel, `side_drag` times as much across it, `heave_drag` against rising and sinking.
+   A point wholly under water rises and sinks against the drag along the keel.
+5. **All pushes at once.** What the points, the rudder and the lift do depends on the motion they change, so the step
+   solves the hull's motion at its end with all of them together (a 6 by 6 Cholesky solve in `f64`). No push turns a motion round,
+   64 points hold no harder than 8, and at rest the water carries the weight exactly. Every number is held finite.
+6. **The water's own speed** is held to `MAX_WATER_MPS`, 10 m/s, along the surface and apart from that up and down. A level moved
+   in 0 ticks lifts a hull by its height and not by its speed.
+7. **Planing.** Over `planing_speed_mps` ahead, each point gets the lift of the area it lies on the water with, by
+   the part of the speed's square that is over it and by how much of the point is under. The boat rises and drags less.
+8. **Propeller and rudder.** The engine turns the propeller, whose load goes with the square of its speed and is the engine's
+   torque at the redline, where the thrust is `max_thrust_n`. **A held brake drives a boat astern**, at `astern_share`; a car's
+   only holds it. No throttle and no brake is no thrust. The thrust turns with the rudder, and `rudder_area_m2` steers a boat that coasts.
+   Out of the water neither works and the engine races. A hull without an engine is pushed by the throttle itself. The assists
+   for wheels do not reach the propeller.
+9. **A hull on another class.** The engine of a car with a hull drives its wheels, and its propeller turns with it.
+10. **Damage.** The `Hull` component's function is the share of its buoyancy a hull keeps. The example boat sinks at 0 health. A
+    repair rights an overturned boat at its waterline, or refuses where there is no water to float on.
+11. **At a distance.** A Kinematic boat follows its path at the height and trim it floats at. A Reduced one runs the same
+    step on every tick: a hull never takes the two-tick step, whose calm test knows wheels only.
+12. **Rest.** A hull that touches water does not sleep, since water moves without telling physics: moored boats cost
+    their step. One on dry land sleeps, and wakes on the tick water reaches it.
+13. **Network.** The state on the wire does not change. `sea_level_m` is in `agreement_hash`, so two sides with another sea
+    do not predict a vehicle.
+14. **What others read.** `VehicleTelemetry` gained `immersed`, `rudder_rad` and `thrust_n`. `VehicleModel::waterline_m` says
+    where still water stands. `capabilities` gives a boat's top speed and how hard it pulls away and goes astern; its cornering is 0
+    and its circle `None`, because the ground's grip gives neither. `docs/guide/water.md` has "A boat in ten lines".
+
+**Changed from the plan.** `propeller_rpm` is not in the telemetry: `engine_rpm` and `thrust_n` say it. The example boat's hull and
+thrust were tuned to its targets.
+
+**Tests** (`tests/hull.rs` where nothing else is named), with their bounds written before the code.
+
+| What | Bound | Measured |
+|---|---|---|
+| Still water, five boats (example, 64 points, loaded, light, wide), on Earth and in moon gravity: the settled origin against `waterline_m` | 2 cm | under 0.1 mm |
+| The same, dropped: settled; out of the water twice | 10 s; never | 0.6 to 1.1 s; never (moon: up to 3.3 s) |
+| Swell of 1 m at 8 s: the height against the waterline on the surface | 15 cm | 2 mm |
+| Example boat's top speed, 0 to 40 km/h | 60 km/h, 6 s, 5 % | 60.6 km/h, 6.00 s |
+| Thrust times speed | under the shaft's 75 kW | 46 kW |
+| Draught at top speed, of the draught at rest | 70 % | 43 % |
+| 10 s at top speed: heave, pitch; 30 s of course | 5 cm, 2 degrees; 2 degrees | 0.4 mm, 0.005 degrees; 0.00 |
+| 8 against 64 points: top speed | 2 % | 0.4 % |
+| Full rudder at 40 km/h: half round, heel, the way it is steered | 8 s, 25 degrees | 4.9 s, 2.5 degrees |
+| Let go at 5, 15 and 30 m/s without thrust: energy gained | none (5 J of rounding) | none |
+| Neither throttle nor brake for 60 s | 5 cm | 0 |
+| With a 1.5 m/s river after 30 s | 5 % | 3.6 % |
+| A lake moved up 3 m in 0 ticks: the hull's speed upwards in a tick | 1 m/s | 0.82 |
+| Righted from a heel of 40 degrees; sinks at 0 hull health, floats at half; on dry land it falls or sleeps, and wakes for the water | | holds |
+| Full throttle in a wind sea for 60 s | finite, upright | 13 degrees of heel at most |
+| Hulls with extreme volumes, drags and lifts | finite | holds |
+| 0 against 4 workers; again from a snapshot | same bits | holds |
+| From its net state, 1 s | 5 cm, 10 hard | 7.5 mm |
+| `predict_path` over 2 s on swell | 1 m | under 1 mm |
+| Kinematic, Reduced, Full and back, on still water and 1 m of swell | 2 cm, 0.2 m/s | 9 mm, 0.05 m/s |
+| Over the network on swell, 100 ms round trip, 10 % of packets lost (`euc_gameplay_net/tests/vehicle_boat.rs`) | corrections under 10 cm | none in 13 s |
+| The same after the server's boat is pushed 40 cm: 11 ticks run again | at most 3 corrections | 1, then 0.3 mm apart |
+| The same with the client's swell 0.2 radians late, to show that the test sees it | | a correction on every tick |
+| Allocations a tick (`tests/wheels_alloc.rs`) | 0 | 0 |
+| Every wheeled trace of the handling tests | same bytes | 151 of 151 |
+
+| Cost, on a shared cloud machine | Budget | Measured |
+|---|---|---|
+| `bench_boat`: 64 points on an ocean of 8 waves, Full | 12 µs, 20 hard | 10.8 µs (Reduced the same) |
+| `bench_boat_8_points`: the example boat | | 2.5 µs |
+| `bench_boat_kinematic`: the example boat on its path | (a car: 0.2 µs, 0.3 hard) | 0.27 µs |
+
+Not in it: spray and wake (VFX), haul by the wake of another boat, sails, submarines, `vehicles_run_manoeuvre` for boats (it still refuses them).
+
+**Spec.** Two-wheelers, boats and aircraft; Task slicing step 10.
+
+### VEH-23 400 vehicles in a city
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-09, VEH-18 | todo |
+
+**Scope.** `bench_city_traffic_400`: 48 Full, 150 Reduced and 202 Kinematic vehicles on a height field and on a mesh, driving along and with a
+player who jumps, in 0.5 ms a tick (1.0 hard) with 4 workers, and what it takes to get there. No allocation in a steady tick; the split holds.
+
+**Spec.** Performance budgets; Verification.
+
+### VEH-24 Pursuit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-11 | todo, outline: expand first |
+
+**Scope.** Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
+stop it. Who gives chase and how hard is population's and the game's.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-25 The launch vehicle list
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-13 | todo, outline: expand first |
+
+**Scope.** Neutral example descriptions of the classes the module spec's starter set names and the model can run, each with its targets and
+traces. Which vehicles a game has stays the game's (module rule 2). Trailers and aircraft are VEH-15's.
+
+**Spec.** Everything needed to be fully operational.
 
 ### VEH-14 Session-scale networking
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13, VEH-17, VEH-21, PHYS-11 | todo |
+| P6 | L | VEH-13, VEH-23, VEH-17, VEH-21, PHYS-11 | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.

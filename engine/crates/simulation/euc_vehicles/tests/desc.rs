@@ -557,6 +557,7 @@ fn each_class_accepts_its_minimum() {
                     buoyancy_points: vec![euc_vehicles::BuoyancyPoint {
                         position: [0.0; 3],
                         volume_m3: 1.0,
+                        ..Default::default()
                     }],
                     ..HullDesc::default()
                 })

@@ -529,14 +529,29 @@ impl Default for AeroDesc {
     }
 }
 
-/// One sample of a hull's volume.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+/// One sample of a hull's volume: an upright column of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::BuoyancyPoint")]
+#[serde(default)]
 pub struct BuoyancyPoint {
+    /// The middle of the column, half way up it.
     pub position: [f32; 3],
     /// The volume of hull this point stands for when fully under water.
     #[reflect(hint(unit = "m³"))]
     pub volume_m3: f32,
+    /// How tall the column is: it goes from dry to fully under water over this. Above 0.
+    #[reflect(hint(unit = "m"))]
+    pub height_m: f32,
+}
+
+impl Default for BuoyancyPoint {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            volume_m3: 0.0,
+            height_m: 0.5,
+        }
+    }
 }
 
 /// A boat's hull, propeller and rudder.
@@ -546,36 +561,57 @@ pub struct BuoyancyPoint {
 pub struct HullDesc {
     /// 1 to 64 points sampling the hull's volume.
     pub buoyancy_points: Vec<BuoyancyPoint>,
-    /// Drag per point in proportion to speed through the water.
+    /// Drag along the keel in proportion to the speed through the water, in N for each m/s, of the
+    /// whole hull when it is all under water. Each point has its share by its volume, and less the
+    /// less of it is under.
     pub linear_drag: f32,
-    /// Drag per point in proportion to the square of speed through the water.
+    /// The same in proportion to the square of the speed, in N for each (m/s)².
     pub quadratic_drag: f32,
-    /// The hull starts to plane above this speed.
+    /// How many times as much drags across the keel.
+    pub side_drag: f32,
+    /// What holds the whole hull back from rising and sinking where it stands out of the water, in N
+    /// for each m/s: the waves it makes. It ends the bobbing. What is all under water makes none, and
+    /// drags up and down as it does along the keel.
+    pub heave_drag: f32,
+    /// The hull starts to plane above this speed, ahead.
     #[reflect(hint(unit = "m/s"))]
     pub planing_speed_mps: f32,
-    /// Lift coefficient once planing.
+    /// Lift coefficient once planing, over the area that the points stand for (volume over height)
+    /// and by how much of them is under water. It grows with the square of the speed from 0 at
+    /// `planing_speed_mps`.
     pub planing_lift: f32,
-    /// Thrust at full throttle.
+    /// Thrust at full throttle, with the engine at its redline. It goes with the square of the
+    /// engine's speed.
     #[reflect(hint(unit = "N"))]
     pub max_thrust_n: f32,
-    /// Where the propeller pushes and the rudder turns.
+    /// How much of the thrust there is astern, which a boat's brake asks for.
+    pub astern_share: f32,
+    /// Where the propeller pushes and the rudder turns. Out of the water neither does anything.
     pub propeller_position: [f32; 3],
-    /// Rudder or thrust angle at full steer.
+    /// Rudder and thrust angle at full steer.
     #[reflect(hint(unit = "rad"))]
     pub max_rudder_rad: f32,
+    /// The rudder's own area, which steers a boat that goes without thrust. 0 for one that only its
+    /// thrust turns.
+    #[reflect(hint(unit = "m²"))]
+    pub rudder_area_m2: f32,
 }
 
 impl Default for HullDesc {
     fn default() -> Self {
         Self {
             buoyancy_points: Vec::new(),
-            linear_drag: 50.0,
-            quadratic_drag: 120.0,
-            planing_speed_mps: 8.0,
-            planing_lift: 0.4,
-            max_thrust_n: 6_000.0,
-            propeller_position: [0.0, -0.3, 2.0],
+            linear_drag: 200.0,
+            quadratic_drag: 60.0,
+            side_drag: 8.0,
+            heave_drag: 25_000.0,
+            planing_speed_mps: 6.0,
+            planing_lift: 0.04,
+            max_thrust_n: 3_000.0,
+            astern_share: 0.5,
+            propeller_position: [0.0, -0.6, 2.0],
             max_rudder_rad: 0.5,
+            rudder_area_m2: 0.03,
         }
     }
 }
@@ -1507,9 +1543,17 @@ impl VehicleDesc {
                         &format!("hull.buoyancy_points[{index}].volume_m3"),
                         point.volume_m3,
                     )?;
+                    positive(
+                        &format!("hull.buoyancy_points[{index}].height_m"),
+                        point.height_m,
+                    )?;
                 }
                 not_negative("hull.linear_drag", hull.linear_drag)?;
                 not_negative("hull.quadratic_drag", hull.quadratic_drag)?;
+                not_negative("hull.side_drag", hull.side_drag)?;
+                not_negative("hull.heave_drag", hull.heave_drag)?;
+                not_negative("hull.astern_share", hull.astern_share)?;
+                not_negative("hull.rudder_area_m2", hull.rudder_area_m2)?;
                 not_negative("hull.planing_speed_mps", hull.planing_speed_mps)?;
                 not_negative("hull.planing_lift", hull.planing_lift)?;
                 not_negative("hull.max_thrust_n", hull.max_thrust_n)?;

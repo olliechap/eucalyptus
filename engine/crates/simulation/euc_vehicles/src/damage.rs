@@ -118,6 +118,7 @@ pub struct DamageEffects {
     misaligned_rad: f32,
     tyre_grip: [f32; MAX_WHEELS],
     brake: [f32; MAX_WHEELS],
+    hull: f32,
     burst: u16,
     lost: u16,
 }
@@ -132,6 +133,7 @@ impl Default for DamageEffects {
             misaligned_rad: 0.0,
             tyre_grip: [1.0; MAX_WHEELS],
             brake: [1.0; MAX_WHEELS],
+            hull: 1.0,
             burst: 0,
             lost: 0,
         }
@@ -170,11 +172,9 @@ impl DamageEffects {
                         out.burst |= 1 << wheel;
                     }
                 }
-                // The rotor and the hull have nothing to weaken yet; the tank is in the phase.
-                DamagePart::Tyre(_)
-                | DamagePart::Rotor
-                | DamagePart::Hull
-                | DamagePart::FuelTank => {}
+                DamagePart::Hull => out.hull = out.hull.min(works),
+                // The rotor has nothing to weaken yet; the tank is in the phase.
+                DamagePart::Tyre(_) | DamagePart::Rotor | DamagePart::FuelTank => {}
             }
         }
         // Whatever its engine does at zero health, and if it has no health of its own.
@@ -203,6 +203,11 @@ impl DamageEffects {
     /// How much of the steering's lock is left, 0 to 1.
     pub fn steering(&self) -> f32 {
         self.lock
+    }
+
+    /// How much of a hull's buoyancy is left, 0 to 1. With too little it sinks.
+    pub fn hull(&self) -> f32 {
+        self.hull
     }
 
     /// How far to the right the steered wheels point with the steering straight.

@@ -388,6 +388,7 @@ impl Drive {
             assists: settings.assists,
             damage: self.effects(),
             ground: self.moving.then(|| MovingGround::new(physics, &[])),
+            water: None,
             dt: desc.tick_dt(),
             tick_dt: desc.tick_dt(),
         };

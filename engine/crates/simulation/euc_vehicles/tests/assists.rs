@@ -497,6 +497,7 @@ fn in_the_wind(desc: &VehicleDesc, linear: Vec3, angular: Vec3) -> Vec<(Vec3, Wo
         assists: AssistMask::ALL,
         damage: DamageEffects::default(),
         ground: None,
+        water: None,
         dt: DT,
         tick_dt: DT,
     };
@@ -629,6 +630,7 @@ fn a_step_with_the_assists_is_pure_and_finite() {
             assists: AssistMask::ALL,
             damage: DamageEffects::default(),
             ground: None,
+            water: None,
             dt: DT,
             tick_dt: DT,
         };

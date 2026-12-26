@@ -194,6 +194,7 @@
     "euc_vehicles::BuoyancyPoint": {
       "fields": [
         {
+          "doc": "The middle of the column, half way up it.",
           "name": "position",
           "type": "[f32;3]"
         },
@@ -202,6 +203,12 @@
           "name": "volume_m3",
           "type": "f32",
           "unit": "m³"
+        },
+        {
+          "doc": "How tall the column is: it goes from dry to fully under water over this. Above 0.",
+          "name": "height_m",
+          "type": "f32",
+          "unit": "m"
         }
       ],
       "kind": "struct",
@@ -607,42 +614,63 @@
           "type": "Vec<BuoyancyPoint>"
         },
         {
-          "doc": "Drag per point in proportion to speed through the water.",
+          "doc": "Drag along the keel in proportion to the speed through the water, in N for each m/s, of the whole hull when it is all under water. Each point has its share by its volume, and less the less of it is under.",
           "name": "linear_drag",
           "type": "f32"
         },
         {
-          "doc": "Drag per point in proportion to the square of speed through the water.",
+          "doc": "The same in proportion to the square of the speed, in N for each (m/s)².",
           "name": "quadratic_drag",
           "type": "f32"
         },
         {
-          "doc": "The hull starts to plane above this speed.",
+          "doc": "How many times as much drags across the keel.",
+          "name": "side_drag",
+          "type": "f32"
+        },
+        {
+          "doc": "What holds the whole hull back from rising and sinking where it stands out of the water, in N for each m/s: the waves it makes. It ends the bobbing. What is all under water makes none, and drags up and down as it does along the keel.",
+          "name": "heave_drag",
+          "type": "f32"
+        },
+        {
+          "doc": "The hull starts to plane above this speed, ahead.",
           "name": "planing_speed_mps",
           "type": "f32",
           "unit": "m/s"
         },
         {
-          "doc": "Lift coefficient once planing.",
+          "doc": "Lift coefficient once planing, over the area that the points stand for (volume over height) and by how much of them is under water. It grows with the square of the speed from 0 at `planing_speed_mps`.",
           "name": "planing_lift",
           "type": "f32"
         },
         {
-          "doc": "Thrust at full throttle.",
+          "doc": "Thrust at full throttle, with the engine at its redline. It goes with the square of the engine's speed.",
           "name": "max_thrust_n",
           "type": "f32",
           "unit": "N"
         },
         {
-          "doc": "Where the propeller pushes and the rudder turns.",
+          "doc": "How much of the thrust there is astern, which a boat's brake asks for.",
+          "name": "astern_share",
+          "type": "f32"
+        },
+        {
+          "doc": "Where the propeller pushes and the rudder turns. Out of the water neither does anything.",
           "name": "propeller_position",
           "type": "[f32;3]"
         },
         {
-          "doc": "Rudder or thrust angle at full steer.",
+          "doc": "Rudder and thrust angle at full steer.",
           "name": "max_rudder_rad",
           "type": "f32",
           "unit": "rad"
+        },
+        {
+          "doc": "The rudder's own area, which steers a boat that goes without thrust. 0 for one that only its thrust turns.",
+          "name": "rudder_area_m2",
+          "type": "f32",
+          "unit": "m²"
         }
       ],
       "kind": "struct",

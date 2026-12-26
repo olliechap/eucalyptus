@@ -28,8 +28,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::assists::{self, Stability};
 use crate::desc::{AxleDesc, ChassisDesc, SuspensionDesc, TyreParams, MAX_AXLES};
-use crate::drivetrain::{at_rest, cruising, Axis, DriveStep, Drivetrain};
+use crate::drivetrain::{
+    at_rest, cruising, propeller_beside_wheels, turn_propeller, Axis, DriveStep, Drivetrain,
+};
 use crate::ground::{pair_kg, MovingGround, Slots, Stood, Yielding, MAX_STOOD};
+use crate::hull::{Hull, HullState, StepWater};
 use crate::lean::{Ridden, Rider};
 use crate::model::{vec3, VehicleModel};
 use crate::net::{turn_of, turned_by};
@@ -121,6 +124,9 @@ pub struct Wheels {
     /// Of a two-wheeler: nobody holds it any more.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) fallen: bool,
+    /// Of a hull: what the last step made of it. The next does not read it.
+    #[serde(default, skip_serializing_if = "HullState::is_default")]
+    pub(crate) hull: HullState,
 }
 
 /// A vehicle's step looks for what carries it before it knows its contacts, so it goes by the last
@@ -300,25 +306,31 @@ pub struct VehicleStepContext<'a> {
     /// The dynamic bodies that move under a wheel and are pushed by it. `None`: each is ground that
     /// stands still.
     pub ground: Option<MovingGround<'a>>,
+    /// What a hull floats on; `None` for no water. Asked at the tick the step starts from, also by
+    /// a step that covers two.
+    pub water: Option<StepWater<'a>>,
     /// How long this step is: a tick, or the two that a Reduced vehicle's step covers.
     pub dt: f32,
     /// How long a tick of physics is, over which the snapshot says how far a body moves.
     pub tick_dt: f32,
 }
 
-/// One impulse per wheel on the ground, and the air's.
+/// The wheels', the air's, and the three that a hull's come to.
+const MAX_PUSHES: usize = MAX_WHEELS + 4;
+
+/// One impulse per wheel on the ground, the air's and the water's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChassisForces {
     count: u8,
-    impulses: [(Vec3, WorldPos); MAX_WHEELS + 1],
-    grounds: [Option<BodyHandle>; MAX_WHEELS + 1],
+    impulses: [(Vec3, WorldPos); MAX_PUSHES],
+    grounds: [Option<BodyHandle>; MAX_PUSHES],
     /// How fast each wheel's suspension ran into its bump stop in this step; 0 where none did.
     pub(crate) stops_mps: [f32; MAX_WHEELS],
 }
 
 impl ChassisForces {
     /// Each impulse in newton seconds and where on the chassis it acts: the wheels' in their
-    /// order, then the air's.
+    /// order, then the air's, then the water's: one, and two that cancel but for how they turn it.
     pub fn impulses(&self) -> &[(Vec3, WorldPos)] {
         &self.impulses[..usize::from(self.count)]
     }
@@ -339,6 +351,26 @@ impl ChassisForces {
         self.impulses[usize::from(self.count)] = (impulse, at);
         self.grounds[usize::from(self.count)] = ground;
         self.count += 1;
+    }
+
+    /// An impulse at the centre of mass, and a twist about it.
+    pub(crate) fn push_and_twist(&mut self, impulse: Vec3, twist: Vec3, centre: WorldPos) {
+        self.push(impulse, centre, None);
+        // Square to the twist, from the axis that is furthest from it.
+        let least = twist.x.abs().min(twist.y.abs()).min(twist.z.abs());
+        let from = if least == twist.x.abs() {
+            Vec3::X
+        } else if least == twist.y.abs() {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        let arm = twist.cross(from).normalize_or_zero();
+        let half = twist.cross(arm) * 0.5;
+        if arm != Vec3::ZERO && finite(half) {
+            self.push(half, centre.offset(arm), None);
+            self.push(-half, centre.offset(-arm), None);
+        }
     }
 }
 
@@ -1083,6 +1115,8 @@ pub fn step_vehicle(
         return out;
     }
     let mut input = input.sanitised();
+    // What turns the propeller: the brake runs it astern. The wheels' assists have no say in it.
+    let throttle = input.throttle - input.brake;
     let on = assists::switched_on(&desc.assists, ctx.assists, &input);
     let turn = chassis.rotation;
     let up = turn.rotate(Vec3::Y);
@@ -1432,17 +1466,35 @@ pub fn step_vehicle(
     }
 
     let mut drivetrain = before.drivetrain;
+    let hull = desc.hull.as_ref().map(|hull| Hull::new(ctx, hull, chassis));
+    let mut turns = 0.0;
     let (corners, spin) = (&mut corners[..count], &mut spin[..count]);
-    turn_wheels(
-        ctx,
-        model,
-        fidelity,
-        &input,
-        on.tcs,
-        corners,
-        spin,
-        &mut drivetrain,
-    );
+    if let Some(hull) = hull.as_ref().filter(|_| count == 0) {
+        turns = turn_propeller(
+            model.driveline(),
+            desc,
+            throttle,
+            ctx.damage.engine(),
+            hull.drives(),
+            &mut drivetrain,
+            ctx.dt,
+            ctx.substeps.clamp(1, MAX_SUBSTEPS),
+        );
+    } else {
+        turn_wheels(
+            ctx,
+            model,
+            fidelity,
+            &input,
+            on.tcs,
+            corners,
+            spin,
+            &mut drivetrain,
+        );
+        if hull.is_some() {
+            turns = propeller_beside_wheels(model.driveline(), throttle, &drivetrain);
+        }
+    }
     // Everything here is finite for a description that validates; an extreme one may still
     // overflow, and then nothing turns and the wheel does nothing (module invariant 6).
     if drivetrain.engine_rad_s.is_finite() && drivetrain.clutch_nm.is_finite() {
@@ -1507,6 +1559,9 @@ pub fn step_vehicle(
     rider.push(desc, chassis, &mut out, ctx.dt);
     if finite(air) && air != Vec3::ZERO {
         out.push(air, chassis.position.offset(pressure), None);
+    }
+    if let Some(hull) = &hull {
+        wheels.hull = hull.step(ctx, model, &input, chassis, turns, &mut out);
     }
     out
 }

@@ -85,6 +85,12 @@ pub struct VehicleTelemetry {
     pub lean_rad: f32,
     /// A two-wheeler lies, or is about to: [`Wheels::has_fallen`].
     pub fallen: bool,
+    /// How much of a hull's volume is under water, 0 to 1; 0 for a vehicle without one.
+    pub immersed: f32,
+    /// Where a hull's rudder stands, to the right.
+    pub rudder_rad: f32,
+    /// What its propeller pushes with, negative astern. 0 where the vehicle is only shown.
+    pub thrust_n: f32,
     pub damage: DamageSummary,
     count: u8,
     wheels: [WheelTelemetry; MAX_WHEELS],
@@ -153,6 +159,9 @@ impl VehicleTelemetry {
         out.throttle = world
             .get::<VehicleInput>(vehicle)
             .map_or(0.0, |input| input.sanitised().throttle);
+        out.immersed = wheels.hull.immersed;
+        out.rudder_rad = wheels.hull.rudder_rad;
+        out.thrust_n = wheels.hull.thrust_n;
         out.airborne = !wheels.states().is_empty() && wheels.grounded() == 0;
         out.count = wheels.states().len() as u8;
         for (out, wheel) in out.wheels.iter_mut().zip(wheels.states()) {

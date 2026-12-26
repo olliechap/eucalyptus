@@ -211,6 +211,9 @@ pub struct WaterWorld {
     cells: CellIndex,
 }
 
+/// One a world: vehicles float on it (`euc_vehicles`), and a game reads it there.
+impl euc_ecs::Resource for WaterWorld {}
+
 impl WaterWorld {
     /// An empty world whose ticks run at `tick_hz`, with a calm sea at level 0.
     pub fn new(tick_hz: u32) -> Result<WaterWorld, WaterError> {

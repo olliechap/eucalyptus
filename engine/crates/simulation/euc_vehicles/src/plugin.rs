@@ -16,6 +16,7 @@ use crate::damage::{DamageSystem, StopBlows};
 use crate::external::{CarriedGround, ExternalVehicle, VehicleRules};
 use crate::follow::{Follow, FollowSystem};
 use crate::ground::{push_vehicles, MovingGround};
+use crate::hull::{tick_of, StepWater, VehicleWater, WorldWater};
 use crate::lean::RiderMotions;
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
@@ -214,8 +215,8 @@ impl VehicleSettings {
 pub struct VehiclesPlugin;
 
 impl VehiclesPlugin {
-    /// Inserts [`VehicleModels`], [`SurfaceGripTable`], [`VehicleSettings`] and an empty
-    /// [`VehicleFocus`] unless the world has them, registers the components, and adds the systems. Install `PhysicsPlugin` first.
+    /// Inserts [`VehicleModels`], [`SurfaceGripTable`], [`VehicleSettings`], [`VehicleWater`] and an
+    /// empty [`VehicleFocus`] unless the world has them, registers the components, and adds the systems. Install `PhysicsPlugin` first.
     pub fn install(&self, world: &mut World) -> Result<(), VehicleError> {
         if world.resource::<PhysicsWorld>().is_none() {
             return Err(VehicleError::NoPhysics);
@@ -231,6 +232,9 @@ impl VehiclesPlugin {
         }
         if world.resource::<VehicleFocus>().is_none() {
             world.insert_resource(VehicleFocus::default());
+        }
+        if world.resource::<VehicleWater>().is_none() {
+            world.insert_resource(VehicleWater::default());
         }
         world.insert_resource(VehicleLodStats::default());
         world.insert_resource(NewBodies::default());
@@ -466,9 +470,10 @@ const SOFTEST_STEP: f32 = 0.6;
 const LONGEST_PAIRED_S: f32 = 1.0 / 59.0;
 
 /// Whether one step may cover two ticks of this length for a vehicle of this model. One that a
-/// rider balances falls within a few of them.
+/// rider balances falls within a few of them, and a hull is to be slammed by waves on any tick.
 pub(crate) fn pairs(model: &VehicleModel, tick_dt: f32) -> bool {
     !model.desc().class.is_two_wheeler()
+        && model.desc().hull.is_none()
         && tick_dt < LONGEST_PAIRED_S
         && model.stiffest() * 4.0 * tick_dt * tick_dt < SOFTEST_STEP
 }
@@ -1120,6 +1125,11 @@ impl SimulateSystem {
             Ground::Carried(carried) => Some(MovingGround::carried(physics, carried)),
         };
         let world_rules = VehicleRules::of(settings);
+        let water = WorldWater::of(world, desc.tick_hz);
+        let tick = tick_of(world, physics.tick());
+        let water = water
+            .as_ref()
+            .map(|water| StepWater::new(water, tick, desc));
         let step = |_: usize, part: &mut [Work]| {
             for work in part {
                 let rules = work.rules.unwrap_or(world_rules);
@@ -1134,6 +1144,7 @@ impl SimulateSystem {
                     assists: rules.assists,
                     damage: work.damage,
                     ground,
+                    water,
                     dt: if work.paired { 2.0 * tick_dt } else { tick_dt },
                     tick_dt,
                 };

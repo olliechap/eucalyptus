@@ -1,10 +1,13 @@
 //! Stepping wheels, their drivetrain, assists and air allocates nothing (VEH-03, VEH-05, VEH-06), at
 //! both fidelities and with either tyre model, on ground that stands still and on a body that moves
-//! (VEH-16), and a rider neither (VEH-10). Its own test binary without libtest's harness, and physics
+//! (VEH-16), and neither do a rider (VEH-10) and a hull on waves (VEH-13). Its own test binary without libtest's harness, and physics
 //! without workers, so nothing else allocates while the counter runs.
 
 use euc_ecs::{World, WorldDesc};
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_env_water::{
+    GerstnerWave, OceanSettings, OceanWaves, WaterBody, WaterBodyId, WaterShape, WaterWorld,
+};
+use euc_math::{DVec3, Quat, Vec2, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_physics::{
     Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef,
@@ -12,7 +15,7 @@ use euc_physics::{
 };
 use euc_vehicles::{
     examples, predict_path, push_vehicles, step_vehicle, AssistMask, ChassisKinematics,
-    DamageEffects, Fidelity, GearRequest, MovingGround, SurfaceGripTable, TyreModelKind,
+    DamageEffects, Fidelity, GearRequest, MovingGround, StepWater, SurfaceGripTable, TyreModelKind,
     VehicleDesc, VehicleInput, VehicleModel, VehicleStepContext, Wheels,
 };
 
@@ -25,6 +28,80 @@ fn main() {
     run_on(&car, 0.8, RigidBody::dynamic(), [1000, 800]);
     // Two tyres, the wind and the rider's two.
     run_on(&bike, 0.6, RigidBody::fixed(), [1000, 0]);
+    boat();
+}
+
+/// The example boat (VEH-13) on waves.
+fn boat() {
+    let wave = GerstnerWave {
+        direction: Vec2::new(0.0, 1.0),
+        wavelength_m: 40.0,
+        amplitude_m: 0.4,
+        chop_m: 0.2,
+        phase_rad: 0.0,
+    };
+    let ocean = OceanSettings {
+        waves: OceanWaves::Waves(vec![wave]),
+        ..OceanSettings::calm(0.0)
+    };
+    let mut water = WaterWorld::new(60).unwrap();
+    let body = WaterBody::new(WaterShape::Ocean);
+    water.insert(WaterBodyId(1), body).unwrap();
+    water.set_ocean(ocean, 0, 0).unwrap();
+    let desc = PhysicsWorldDesc::default();
+    let model = VehicleModel::new(examples::boat().unwrap()).unwrap();
+    let physics = PhysicsWorld::new(desc.clone()).unwrap();
+    let surfaces = SurfaceGripTable::default();
+    let input = VehicleInput {
+        throttle: 0.8,
+        steer: 0.3,
+        ..VehicleInput::default()
+    };
+    let mut wheels = Wheels::default();
+    let mut run = |ticks: u64| {
+        let mut ahead = 0.0f32;
+        for tick in 0..ticks {
+            let chassis = ChassisKinematics {
+                position: WorldPos(DVec3::new(0.0, -0.1, 0.0)),
+                rotation: Quat::IDENTITY,
+                linear: Vec3::new(0.2, -0.1, -(tick as f32) * 0.05),
+                angular: Vec3::new(0.0, 0.2, 0.0),
+                body: None,
+            };
+            let ctx = VehicleStepContext {
+                query: &physics.query(),
+                filter: QueryFilter::default(),
+                materials: &desc.materials,
+                surfaces: &surfaces,
+                tyres: TyreModelKind::Brush,
+                wetness: 0.0,
+                substeps: 4,
+                assists: AssistMask::ALL,
+                damage: DamageEffects::default(),
+                ground: None,
+                water: Some(StepWater::new(&water, tick, &desc)),
+                dt: 1.0 / 60.0,
+                tick_dt: 1.0 / 60.0,
+            };
+            let fidelity = [Fidelity::Full, Fidelity::Reduced][(tick / 2 % 2) as usize];
+            let forces = step_vehicle(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
+            assert!(!forces.impulses().is_empty());
+            for (impulse, _) in forces.impulses() {
+                ahead = ahead.max(-impulse.z);
+            }
+        }
+        ahead
+    };
+    run(8);
+    let before = GLOBAL.report().allocations;
+    let ahead = run(200);
+    let after = GLOBAL.report().allocations;
+    println!(
+        "wheels_alloc: {} allocations in 200 steps of a boat",
+        after - before
+    );
+    assert!(ahead > 10.0, "the propeller pushed: {ahead}");
+    assert_eq!(after - before, 0);
 }
 
 /// A chassis held `height` over the ground. `expected` is how many impulses 200 steps give, and how many times a wheel stands on a body that
@@ -81,6 +158,7 @@ fn run_on(desc: &VehicleDesc, height: f64, body: RigidBody, expected: [usize; 2]
                 assists: AssistMask::ALL,
                 damage: DamageEffects::default(),
                 ground: Some(MovingGround::new(physics, &shared)),
+                water: None,
                 dt: 1.0 / 60.0,
                 tick_dt: 1.0 / 60.0,
             };
@@ -132,6 +210,7 @@ fn run_on(desc: &VehicleDesc, height: f64, body: RigidBody, expected: [usize; 2]
             assists: AssistMask::ALL,
             damage: DamageEffects::default(),
             ground: Some(MovingGround::new(physics, &shared)),
+            water: None,
             dt: ticks / 60.0,
             tick_dt: 1.0 / 60.0,
         };

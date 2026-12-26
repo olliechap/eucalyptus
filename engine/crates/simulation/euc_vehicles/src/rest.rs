@@ -12,6 +12,7 @@ use euc_math::Vec3;
 use euc_physics::{BodyHandle, BodyKind, PhysicsWorld, Velocity};
 use serde::{Deserialize, Serialize};
 
+use crate::hull::is_wet;
 use crate::model::vec3;
 use crate::ride::mounts;
 use crate::wheels::{array, contact, Wheel, Wheels};
@@ -200,8 +201,13 @@ fn same_speed(was: [[f32; 3]; 2], is: [[f32; 3]; 2]) -> bool {
 }
 
 impl Resting<'_> {
-    /// What it would rest on here. Nothing where a wheel stands on ground that moves, or that can.
+    /// What it would rest on here. Nothing where a wheel stands on ground that moves, or that can,
+    /// and nothing for a hull that touches water.
     pub fn hold(&self) -> Option<Held> {
+        // Water moves without a word to physics.
+        if is_wet(self.ctx.water.as_ref(), self.model.desc(), self.chassis) {
+            return None;
+        }
         let mut ground = [None; MAX_WHEELS];
         let (desc, turn) = (self.model.desc(), self.chassis.rotation);
         for (index, ((axle, mount), slot)) in mounts(desc).zip(&mut ground).enumerate() {

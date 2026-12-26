@@ -11,9 +11,10 @@ use euc_physics::{
 use serde::{Deserialize, Serialize};
 
 use crate::follow::{eased, place_on, Follow};
+use crate::hull::{floats_at, tick_of, StepWater, WorldWater};
 use crate::lean::lean_for;
 use crate::plugin::{KeptCollider, KeptWheels, Pairing};
-use crate::ride::{mounts, settled};
+use crate::ride::{mounts, settled, Ride};
 use crate::{
     ChassisKinematics, DamageEffects, ExternalVehicle, Fidelity, KinematicPath, Vehicle,
     VehicleInput, VehicleModel, VehicleModels, VehicleSettings, Wheels, MAX_WHEELS,
@@ -30,6 +31,10 @@ pub(crate) const TOO_FAR_M: f32 = 0.3;
 const LIES_M: f32 = 0.1;
 /// Longer than this a vehicle does not ease: the ground changes under it faster than it can.
 const LONGEST_EASE_S: f32 = 2.0;
+/// How long a boat takes from its path onto the water as it is there. No further off than the
+/// second it is put on it: its path was drawn for another water.
+const FLOAT_S: f32 = 2.0;
+const TOO_FAR_AFLOAT_M: f32 = 3.0;
 /// Slower than this, in m/s and rad/s, for this long, a vehicle stands. At rest a body's velocity
 /// still holds a part of a tick's gravity.
 const STILL: f32 = 0.1;
@@ -321,7 +326,7 @@ impl LodSystem {
             if had == Fidelity::Kinematic {
                 if *wants == Fidelity::Kinematic {
                     lod.easing = 0;
-                    settle(world, *entity, None);
+                    settle(world, *entity, None, None);
                 } else if stats.changes < most && self.promote(world, *entity, vehicle, &mut lod) {
                     vehicle.fidelity = *wants;
                     stats.changes += 1;
@@ -390,7 +395,7 @@ impl LodSystem {
         });
         let Some(stand) = stand else {
             lod.easing = 0;
-            settle(world, entity, None);
+            settle(world, entity, None, None);
             return false;
         };
         // One that parked without a path stands on its springs already, and goes on as it was.
@@ -402,12 +407,27 @@ impl LodSystem {
             .iter()
             .fold(0.0f32, |most, off| most.max(off.abs()));
         let limit = (LONGEST_EASE_S / stand.dt) as u16;
-        if !parked && (SETTLED_M..=TOO_FAR_M).contains(&far) && lod.easing < limit {
+        if stand.floats && far <= TOO_FAR_AFLOAT_M && (far >= SETTLED_M || lod.easing > 0) {
+            // On the last tick it is where the water then has it, whatever that did meanwhile.
+            let left = ((FLOAT_S / stand.dt) as u16).saturating_sub(lod.easing);
+            if left > 0 {
+                lod.easing += 1;
+                let share = Some(1.0 / f32::from(left));
+                if world.get::<KinematicPath>(entity).is_some() {
+                    settle(world, entity, Some(stand.settle), share);
+                } else if let Some(at) = world.get_mut::<WorldTransform>(entity) {
+                    *at = eased(&stand.model.stance(), at, stand.settle, share, stand.dt);
+                }
+                return false;
+            }
+        }
+        if !parked && !stand.floats && (SETTLED_M..=TOO_FAR_M).contains(&far) && lod.easing < limit
+        {
             lod.easing += 1;
             if world.get::<KinematicPath>(entity).is_some() {
-                settle(world, entity, Some(stand.settle));
+                settle(world, entity, Some(stand.settle), None);
             } else if let Some(at) = world.get_mut::<WorldTransform>(entity) {
-                *at = eased(&stand.model.stance(), at, stand.settle, stand.dt);
+                *at = eased(&stand.model.stance(), at, stand.settle, None, stand.dt);
             }
             return false;
         }
@@ -487,6 +507,13 @@ pub(crate) fn stand(
 
     let half = desc.chassis.half_extents_m;
     let radius_m = crate::model::vec3(half).length();
+    let off = |ride: &Ride| {
+        let settle = [ride.height_m, ride.rear, ride.right];
+        (
+            settle,
+            [settle[0], settle[1] * half[2], settle[2] * half[0]],
+        )
+    };
     let taken = |(place, radius): &(WorldPos, f32)| {
         at.position.distance(*place) < f64::from(radius + radius_m)
     };
@@ -514,16 +541,19 @@ pub(crate) fn stand(
         return Err("something is in the way");
     }
 
+    let water = WorldWater::of(world, physics.desc().tick_hz);
+    let afloat = water.as_ref().filter(|_| desc.wheel_count() == 0);
+    let afloat = afloat.and_then(|water| {
+        let water = StepWater::new(water, tick_of(world, physics.tick()), physics.desc());
+        floats_at(&water, desc, damage.hull(), at.position, at.rotation)
+    });
     // What has lost a wheel falls to where it lies.
-    let (settle, off_m) = if desc.wheel_count() == 0 || damage.lost_wheels() > 0 {
+    let (settle, off_m) = if let Some(ride) = &afloat {
+        off(ride)
+    } else if desc.wheel_count() == 0 || damage.lost_wheels() > 0 {
         ([0.0; 3], [0.0; 3])
     } else {
-        let (ride, _) = settled(desc, damage, &ground[..desc.wheel_count()]);
-        let settle = [ride.height_m, ride.rear, ride.right];
-        (
-            settle,
-            [settle[0], settle[1] * half[2], settle[2] * half[0]],
-        )
+        off(&settled(desc, damage, &ground[..desc.wheel_count()]).0)
     };
     let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
     Ok(Stand {
@@ -536,6 +566,7 @@ pub(crate) fn stand(
             body: None,
         },
         wheels,
+        floats: afloat.is_some(),
         settle,
         off_m,
         radius_m,
@@ -549,7 +580,9 @@ pub(crate) struct Stand {
     pub chassis: ChassisKinematics,
     /// How far each wheel's spring is compressed there, and what it stands on.
     pub wheels: [(f32, SurfaceType); MAX_WHEELS],
-    /// How far the chassis is off its place on its springs: [`Follow::settle`], and in metres at
+    /// It has no wheels, and water that would carry it.
+    pub floats: bool,
+    /// How far the chassis is off its place on its springs, or on the water: [`Follow::settle`], and in metres at
     /// its ends.
     pub settle: [f32; 3],
     off_m: [f32; 3],
@@ -557,13 +590,14 @@ pub(crate) struct Stand {
     pub dt: f32,
 }
 
-fn settle(world: &mut World, entity: Entity, settle: Option<[f32; 3]>) {
+fn settle(world: &mut World, entity: Entity, settle: Option<[f32; 3]>, share: Option<f32>) {
     if world
         .get::<Follow>(entity)
-        .is_some_and(|f| f.settle != settle)
+        .is_some_and(|f| (f.settle, f.share) != (settle, share))
         && let Some(follow) = world.get_mut::<Follow>(entity)
     {
         follow.settle = settle;
+        follow.share = share;
     }
 }
 

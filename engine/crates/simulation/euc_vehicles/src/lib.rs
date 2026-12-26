@@ -52,6 +52,7 @@ mod error;
 mod external;
 mod follow;
 mod ground;
+mod hull;
 mod input;
 mod lean;
 mod lod;
@@ -101,6 +102,7 @@ pub use external::{
     VehicleRules, VehicleShown, VehicleStepper,
 };
 pub use ground::{push_vehicles, MovingGround, Pushed};
+pub use hull::{StepWater, VehicleWater, MAX_WATER_MPS, WATER_DENSITY};
 pub use input::{AssistMask, GearRequest, VehicleInput};
 pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};

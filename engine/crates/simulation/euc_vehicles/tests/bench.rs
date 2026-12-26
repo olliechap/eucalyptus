@@ -10,10 +10,22 @@ mod traffic;
 
 use std::time::Instant;
 
-use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld, SYNC_IN};
+use euc_asset_db::AssetId;
+use euc_ecs::{Entity, World, WorldDesc};
+use euc_env_water::{
+    GerstnerWave, OceanSettings, OceanWaves, WaterBody, WaterBodyId, WaterShape, WaterWorld,
+};
+use euc_math::{DVec3, Vec2, WorldPos};
+use euc_physics::{
+    PhysicsPlugin, PhysicsSnapshotFilter, PhysicsWorld, PhysicsWorldDesc, QueryFilter, SimJobs,
+    SYNC_IN,
+};
 use euc_vehicles::{
-    examples, predict_vehicle, vehicle_capabilities, Fidelity, VehicleInput, VehicleLodStats,
-    VehicleNetState, Wheels, CHASSIS, FOLLOW, LOD, SIMULATE, TELEMETRY,
+    examples, predict_vehicle, spawn_vehicle, step_vehicle, vehicle_capabilities, BuoyancyPoint,
+    ChassisKinematics, DamageEffects, Fidelity, KinematicPath, StepWater, SurfaceGripTable,
+    Vehicle, VehicleFocus, VehicleInput, VehicleLod, VehicleLodStats, VehicleModel, VehicleModels,
+    VehicleNetState, VehicleSettings, VehicleSpawn, VehicleStepContext, VehicleTelemetry,
+    VehiclesPlugin, Wheels, CHASSIS, FOLLOW, LOD, SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
@@ -336,6 +348,153 @@ fn bench_car_kinematic() {
         })
         .collect();
     record("euc_vehicles::bench_car_kinematic", "µs", &samples);
+}
+
+/// The example boat with every point in `by`, on an ocean of eight waves.
+fn harbour(by: usize, boats: usize) -> (World, Vec<Entity>, VehicleModel) {
+    let mut desc = examples::boat().unwrap();
+    let hull = desc.hull.as_mut().unwrap();
+    for point in std::mem::take(&mut hull.buoyancy_points) {
+        for part in 0..by {
+            let mut position = point.position;
+            position[2] += 1.2 * ((part as f32 + 0.5) / by as f32 - 0.5);
+            hull.buoyancy_points.push(BuoyancyPoint {
+                position,
+                volume_m3: point.volume_m3 / by as f32,
+                ..point
+            });
+        }
+    }
+    let waves = (0..8).map(|n| GerstnerWave {
+        direction: Vec2::new((0.2 * n as f32).sin(), (0.2 * n as f32).cos()),
+        wavelength_m: 60.0 / (n + 1) as f32,
+        amplitude_m: 0.4 / (n + 1) as f32,
+        chop_m: 0.3 / (n + 1) as f32,
+        phase_rad: n as f32,
+    });
+    let settings = OceanSettings {
+        waves: OceanWaves::Waves(waves.collect()),
+        ..OceanSettings::calm(0.0)
+    };
+    let mut water = WaterWorld::new(60).unwrap();
+    let ocean = WaterBody::new(WaterShape::Ocean);
+    water.insert(WaterBodyId(1), ocean).unwrap();
+    water.set_ocean(settings, 0, 0).unwrap();
+
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(SimJobs::new(0));
+    PhysicsPlugin::new(PhysicsWorldDesc::default())
+        .install(&mut world)
+        .unwrap();
+    VehiclesPlugin.install(&mut world).unwrap();
+    world.insert_resource(water);
+    let model = VehicleModel::new(desc).unwrap();
+    let models = world.resource_mut::<VehicleModels>().unwrap();
+    models.insert(AssetId(1), model.clone());
+    let boats = (0..boats)
+        .map(|n| {
+            let at = WorldPos(DVec3::new(12.0 * n as f64, 0.0, 0.0));
+            let boat = spawn_vehicle(&mut world, &VehicleSpawn::at(AssetId(1), at)).unwrap();
+            *world.get_mut::<VehicleInput>(boat).unwrap() = driven(0);
+            boat
+        })
+        .collect();
+    (world, boats, model)
+}
+
+fn boat_step(bench: &str, by: usize, fidelity: Fidelity) {
+    let (mut world, boats, model) = harbour(by, 1);
+    for _ in 0..120 {
+        world.run_schedule();
+    }
+    let boat = boats[0];
+    let wheels = *world.get::<Wheels>(boat).unwrap();
+    let telemetry = world.get::<VehicleTelemetry>(boat).unwrap();
+    assert!(telemetry.immersed > 0.1, "it is afloat");
+    let physics = world.resource::<PhysicsWorld>().unwrap();
+    let body = physics.body_of(boat).unwrap();
+    let (position, rotation) = physics.body_pose(body).unwrap();
+    let (linear, angular) = physics.body_velocity(body).unwrap();
+    let chassis = ChassisKinematics {
+        position,
+        rotation,
+        linear,
+        angular,
+        body: Some(body),
+    };
+    let settings = world.resource::<VehicleSettings>().unwrap();
+    let water = world.resource::<WaterWorld>().unwrap();
+    let desc = physics.desc();
+    let ctx = VehicleStepContext {
+        query: &physics.query(),
+        filter: QueryFilter::default(),
+        materials: &desc.materials,
+        surfaces: world.resource::<SurfaceGripTable>().unwrap(),
+        tyres: settings.tyre_model,
+        wetness: settings.wetness,
+        substeps: settings.substeps,
+        assists: settings.assists,
+        damage: DamageEffects::default(),
+        ground: None,
+        water: Some(StepWater::new(water, physics.tick(), desc)),
+        dt: desc.tick_dt(),
+        tick_dt: desc.tick_dt(),
+    };
+    let samples = time(300, || {
+        let mut wheels = wheels;
+        let input = driven(121);
+        let forces = step_vehicle(&ctx, &model, fidelity, &input, &chassis, &mut wheels);
+        std::hint::black_box(forces);
+    });
+    record(bench, "µs", &samples);
+}
+
+/// A step with 64 points on an ocean, and the example's with its 8.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_boat() {
+    let _alone = exclusive();
+    boat_step("euc_vehicles::bench_boat", 8, Fidelity::Full);
+    boat_step("euc_vehicles::bench_boat_reduced", 8, Fidelity::Reduced);
+    boat_step("euc_vehicles::bench_boat_8_points", 1, Fidelity::Full);
+}
+
+/// What following its path on the waves costs a boat of 8 points a tick.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_boat_kinematic() {
+    const BOATS: usize = 100;
+    let _alone = exclusive();
+    let (mut world, boats, _) = harbour(1, BOATS);
+    for (n, boat) in boats.into_iter().enumerate() {
+        let points = [0.0, -400.0].map(|z| WorldPos(DVec3::new(12.0 * n as f64, 0.0, z)));
+        world
+            .insert(boat, KinematicPath::new(&points, 5.0).unwrap())
+            .unwrap();
+        world.insert(boat, VehicleLod::default()).unwrap();
+        world.get_mut::<Vehicle>(boat).unwrap().fidelity = Fidelity::Kinematic;
+    }
+    let settings = world.resource_mut::<VehicleSettings>().unwrap();
+    (settings.max_full, settings.max_reduced) = (0, 0);
+    let focus = world.resource_mut::<VehicleFocus>().unwrap();
+    focus.0.push(WorldPos(DVec3::new(0.0, 0.0, 0.0)));
+    let taken = |world: &World| {
+        let timings = world.system_timings();
+        timings.iter().find(|(name, _)| *name == FOLLOW).unwrap().1
+    };
+    for _ in 0..120 {
+        world.run_schedule();
+    }
+    let stats = *world.resource::<VehicleLodStats>().unwrap();
+    assert_eq!(stats.kinematic as usize, BOATS);
+    let samples: Vec<f64> = (0..300)
+        .map(|_| {
+            let before = taken(&world);
+            world.run_schedule();
+            (taken(&world) - before) as f64 / 1000.0 / BOATS as f64
+        })
+        .collect();
+    record("euc_vehicles::bench_boat_kinematic", "µs", &samples);
 }
 
 /// What a tick that gives one car its body costs over the tick before it, physics' making of the

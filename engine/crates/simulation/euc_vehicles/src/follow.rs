@@ -53,6 +53,10 @@ pub(crate) struct Follow {
     /// About to get a body: by how much the chassis has yet to rise at its origin, and for each
     /// metre to its rear and to its right.
     pub settle: Option<[f32; 3]>,
+    /// The share of that this tick covers, for a hull that water carries up and down meanwhile:
+    /// all that is left on the last. Nothing for one that eases onto its springs.
+    #[serde(default)]
+    pub share: Option<f32>,
 }
 
 impl Component for Follow {}
@@ -183,6 +187,7 @@ impl Follow {
             taking_up: true,
             handing: true,
             settle: None,
+            share: None,
         })
     }
 
@@ -250,7 +255,7 @@ impl Follow {
         let Some(settle) = settle else { return };
         // Once it no longer settles, the offset it came to dies away.
         self.handing = true;
-        let (rise, tilt) = ease(stance, at, settle, dt);
+        let (rise, tilt) = ease(stance, at, settle, self.share, dt);
         self.offset[1] += rise;
         self.rate[1] = rise / dt;
         let turn = turn_of(turned_by(tilt) * turned_by(vec3(self.turn)));
@@ -260,7 +265,17 @@ impl Follow {
 }
 
 /// How much of `settle` a tick covers: how far the origin rises, and the turn of the chassis.
-fn ease(stance: &Stance, at: &WorldTransform, settle: [f32; 3], dt: f32) -> (f32, Vec3) {
+fn ease(
+    stance: &Stance,
+    at: &WorldTransform,
+    settle: [f32; 3],
+    share: Option<f32>,
+    dt: f32,
+) -> (f32, Vec3) {
+    if let Some(share) = share {
+        let tilt = Vec3::new(-settle[1], 0.0, settle[2]) * share;
+        return (settle[0] * share, at.rotation.rotate(tilt));
+    }
     let [front, rear] = stance.axles;
     // A vehicle with one axle has no length to go by.
     let reach = (0.5 * (rear - front)).max(0.1);
@@ -278,9 +293,10 @@ pub(crate) fn eased(
     stance: &Stance,
     at: &WorldTransform,
     settle: [f32; 3],
+    share: Option<f32>,
     dt: f32,
 ) -> WorldTransform {
-    let (rise, tilt) = ease(stance, at, settle, dt);
+    let (rise, tilt) = ease(stance, at, settle, share, dt);
     WorldTransform {
         position: at.position.offset(Vec3::Y * rise),
         rotation: (turned_by(tilt) * at.rotation).normalize_or_identity(),
