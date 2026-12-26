@@ -1591,7 +1591,7 @@ Still open:
 | P5 | L | VEH-09, ENV-02 | done |
 
 **Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
-400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25). The plan was approved by the Decision Maker
+400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
 with 16 conditions before the code (`reviews/veh13-ruling.md`).
 
 **How it works** (`src/hull.rs`).
@@ -1748,33 +1748,31 @@ that the pull request must pass on the merged tree.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-11 | todo |
+| P5 | M | VEH-11, VEH-25 | todo |
 
 **Scope.** An outline: expand it first. Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
 stop it. Who gives chase and how hard is population's and the game's.
 
 **Spec.** Evolution path v1 (P5); population's law response.
 
-### VEH-25 The launch vehicle list
+### VEH-25 The launch vehicle list: on four wheels and more
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P5 | M | VEH-13 | todo |
 
 **Goal.** A designer or an agent who starts a vehicle finds one of its kind to start from, tuned to numbers written before it was
-tuned. Seven neutral descriptions join the car (a saloon), the motorbike, the cart and the boat, which do not change.
+tuned. Seven neutral descriptions join the car (a saloon), the motorbike, the cart and the boat, which do not change: four here, three in
+VEH-27. The plan is approved with conditions by the Decision Maker (`reviews/veh25-ruling.md`); this section has them in it.
 
 | Description | What it is | Why it is in |
 |---|---|---|
-| `hatchback` | front-driven, 1,150 kg, 80 kW, manual box shifted by itself | the first with driven, steered wheels |
+| `hatchback` | front-driven, 1,150 kg, 80 kW | the first with driven, steered wheels |
 | `sports_car` | rear-driven, 1,400 kg, 300 kW, tyres of peak 1.2, downforce | the most power for its weight |
 | `suv` | all four driven, 2,100 kg, 190 kW, long springs | drive split over axles, a high centre of mass |
 | `truck` | a rigid lorry of 18 t loaded on three axles, two driven, 260 kW diesel | six wheels, ten times a car's weight |
-| `bicycle` | 14 kg with a rider of 75 kg; the legs are an `electric` engine without engine brake, over a gearbox | pedalling without code of its own |
-| `speedboat` | 2,400 kg, 220 kW | a heavier, faster hull than the boat |
-| `jet_ski` | 370 kg with a rider of 80 kg, 110 kW, steered by its jet alone | hardly steers without throttle |
 
-Not in it: the truck's trailer and a light aircraft (VEH-15), a helicopter (unscheduled), a rider who leans a jet ski, meshes and sounds.
+Not in it: the truck's trailer and a light aircraft (VEH-15), a helicopter (unscheduled), meshes and sounds.
 
 **Design targets, written before any was tuned.** From each class and from paper. A target is met within 5 %, on both tyre models and both
 level grounds, as VEH-06's are.
@@ -1782,38 +1780,74 @@ level grounds, as VEH-06's are.
 | | Hatchback | Sports car | SUV | Truck |
 |---|---|---|---|---|
 | Away from rest | 0 to 100 km/h in 10.5 s | 0 to 100 in 4.2 s | 0 to 100 in 8.0 s | 0 to 80 in 28 s |
-| Top speed, km/h | 195 | 250, at the redline | 225 | 90, at the redline |
+| Top speed, km/h, read after 70 s | 195 | 250, at the redline, after 45 s | 225 | 90, at the redline |
 | Stop | 100 to 0 in 41 m | 100 to 0 in 34 m | 100 to 0 in 43 m | 80 to 0 in 37 m |
-| Skid-pad, 40 m radius | 0.90 g | 1.10 g | 0.80 g | 0.58 g |
-| Understeer; roll, degrees a g | 3.0; 4.5 | 1.5; 2.5 | 3.0; 5.5 | bound: 1 to 6; 5.0 |
-| Slalom | 18 m at 57 km/h | 18 m at 64 | 18 m at 52 | 36 m at 45 |
+| Skid-pad, 40 m radius, begun at 0.6 g | 0.90 g | 1.10 g | 0.80 g | 0.58 g, begun at 0.35 g |
+| Understeer on the brush; roll, degrees a g | 3.0; 4.5 | 1.5; 2.5 | 3.0; 5.5 | 3.0; 5.0 |
+| Circle, up to | 0.8 g | 0.9 g | 0.7 g | 0.5 g |
+| Slalom; eased | 18 m at 57 km/h; 54 | 18 m at 62; 59 | 18 m at 52; 49 | 36 m at 60, cones passed by 1.45 m; none |
 | Step steer and turns, at | 80 km/h, 0.6 g | 80, 0.7 g | 80, 0.5 g | 60, 0.3 g |
 | Straight for 60 s, at | 130 km/h | 130 | 130 | 80 |
 
-| | Target or bound |
+**Bounds.** Every trace of VEH-06 with its bounds as they stand, at the speeds above, the 10 cm bump and the 1 m drop for the truck too. What is of the kind:
+
+- **Truck, step steer**: 90 % within 0.45 s, overshoot 15 %, settled within 1.2 s. Its slide in a turn is under 5 degrees.
+- **Truck, rollover**, in place of both dwells and the power slide: full steer in one tick held for 4 s, then the other way for 4 s, at 40, 60 and
+  80 km/h, with the assists on and off, at grip 1.0 and 1.1, on both tyres: the least cosine of its roll is 0.9.
+- **Power slide**: the hatchback and the SUV try the throttle, a lift, then the handbrake for up to 1 s. One of them passes 10 degrees and is
+  caught within 3 s.
+- **Truck, tilted seams**: its lowest slalom speed is at least 95 % of what it has at the same place driven straight, for the hill takes more than its 260 kW.
+- **Truck, `max_lateral_g`** is compared on a circle of 80 m, begun at 0.45 g.
+
+**For every example this package adds.** The description round-trips through RON and the cooked form; `capabilities` is within 10 % of what it does; `predict_path` is within
+1 m over 2 s; changes of fidelity within 2 cm and 0.2 m/s; from its net state after 1 s under 5 cm; the same bits at any worker count and again from a snapshot; no
+allocation in a steady tick; a Full step's cost is reported. No chassis box is nearer than 0.1 m to level ground at rest, for every wheeled
+example. The 48 bytes of net state hold for the truck on one surface; 56, with six grounds under it, is accepted and in the budget table.
+
+**Change.** `descs/*.vehicle.ron`, `src/examples.rs` (functions and `ALL`), `src/manoeuvre/rig.rs` and `tests/handling` (more than four wheels; what is a car's
+becomes a field of `Vehicle`; the car's and the cart's 151 traces stay the same to the byte), a table of the examples in the module spec and the
+tools' list of names. A field that is missing needs its own ruling. No constant in code.
+
+**Review.** The targets are committed before the descriptions. A miss is reported with its number and never loosened. Judged on traces, not driven by a person.
+
+**Spec.** Everything needed to be fully operational.
+
+### VEH-27 The launch vehicle list: bicycle, speedboat, jet ski
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-25 | todo |
+
+**Goal.** VEH-25's, for three that are not on four wheels. Its plan is ruled with it.
+
+| Description | What it is | Why it is in |
+|---|---|---|
+| `bicycle` | 14 kg with a rider of 75 kg; the legs are an `electric` engine without engine brake, over a gearbox | pedalling without code of its own |
+| `speedboat` | 2,400 kg, 220 kW | a heavier, faster hull than the boat |
+| `jet_ski` | 370 kg with a rider of 80 kg, 110 kW, steered by its jet alone | hardly steers without throttle |
+
+Not in it: a rider who leans a jet ski.
+
+| | Target (within 5 %) or bound |
 |---|---|
 | Bicycle: 0 to 30 km/h; top speed on the level | 8 s; 42 km/h |
 | Bicycle: 30 to 0 km/h | 7.5 m, no wheel unloaded for over 0.3 s |
-| Bicycle: full steer and flips at 4, 6, 8 and 11 m/s, Full and Reduced | no fall; within 3 degrees of the aim after 1.5 s |
+| Bicycle: full steer and flips at 4, 6, 8 and 11 m/s, Full and Reduced | no fall; within 3 degrees of the aim after 1.5 s; at least 0.45 g held at 8 and 11 m/s |
+| Bicycle: circle at a crawl | at most 3 m in radius |
+| Bicycle: stands for 60 s, level and on 10 degrees | within 1 degree and 1 cm |
+| Bicycle: braked turns at 4, 6, 8 and 11 m/s, steer 0.3, 0.6, 1, brake 0.2, 0.5, 1 | no fall, sideslip under 20 degrees |
+| Bicycle: a kick of 90 N s 0.4 m up | neither falls nor throws its rider |
 | Speedboat: top speed; 0 to 60 km/h | 90 km/h; 6 s |
-| Speedboat: half round at 60 km/h, full rudder | 9 s, heel under 25 degrees |
+| Speedboat: half round from 60 km/h at full throttle and rudder, both sides | 9 s; heel under 25 degrees |
 | Jet ski: top speed; 0 to 50 km/h | 95 km/h; 3.0 s |
-| Jet ski: half round at 40 km/h under power; the same coasting | 5 s; not half as far round in that time |
+| Jet ski: half round from 40 km/h at full throttle | 5 s; heel under 25 degrees |
+| Jet ski: coasting, full rudder | at most 15 degrees round in 5 s |
+| Both hulls | VEH-13's still water, heave, course, no-thrust and worker rows, and its wind sea: 60 s at full throttle, least cosine of the roll 0.5 |
 
-**Bounds that come with the kind.** The four on wheels: every trace of VEH-06 with its bounds as they stand, at the speeds above. Three of them change for
-the kind and are said here: `sine_with_dwell` is a car's test, so the truck does not run it; `power_slide` starts with the throttle on the sports
-car, and with a lift or the handbrake on the hatchback and the SUV, where not sliding past 10 degrees also passes; the truck's step steer is
-at 90 % within 0.6 s and settled within 2 s, its slide in a turn is under 5 degrees and no wheel of it leaves the ground at 0.4 g. The boats: VEH-13's still water, heave, course, no-thrust and worker rows.
+What VEH-25 asks of every example holds here, but a hull's change of fidelity is judged by no jump over 2 cm in a tick, for a planing hull trims. The bicycle's description says that
+its mass has the rider in it, that the rpm is the cadence and that some 550 W is a strong rider's sprint.
 
-**For all eleven.** The description round-trips through RON and the cooked form; `capabilities` is within 10 % of what it does; `predict_path` is within 1 m
-over 2 s; changes of fidelity within 2 cm and 0.2 m/s; from its net state after 1 s under 5 cm; the same bits at any worker count and again from a snapshot; no allocation in a steady
-tick; a Full step's cost is reported, the truck's with six wheels against the car's row.
-
-**Change.** `descs/*.vehicle.ron`, `src/examples.rs` (functions and `ALL`), `tests/handling` (what is a car's becomes a field of `Vehicle`; the
-car's and the cart's 151 traces stay the same to the byte), `tests/lean.rs`, `tests/hull.rs`, a table of the examples in the module spec and the
-tools' list of names. If a class cannot meet its targets with the fields there are, that is reported, and a new field needs its own ruling. No constant in code.
-
-**Review.** The targets are committed before the descriptions. A miss is reported with its number and never loosened. Judged on traces, not driven by a person.
+**Change.** Three descriptions, `src/examples.rs`, `tests/lean.rs`, `tests/hull.rs`.
 
 **Spec.** Everything needed to be fully operational.
 
