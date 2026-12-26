@@ -70,7 +70,7 @@ fn tiles() -> Compound {
 }
 
 /// `inner`, given in the frame of `outer`.
-fn within(outer: &Placement, inner: &Placement) -> Placement {
+pub(super) fn within(outer: &Placement, inner: &Placement) -> Placement {
     Placement {
         position: outer.position + outer.rotation.rotate(inner.position),
         rotation: outer.rotation * inner.rotation,
@@ -78,7 +78,7 @@ fn within(outer: &Placement, inner: &Placement) -> Placement {
 }
 
 /// How far `shape`, turned so, reaches below its own origin.
-fn depth_below(shape: &Convex<'_>, rotation: Quat) -> f32 {
+pub(super) fn depth_below(shape: &Convex<'_>, rotation: Quat) -> f32 {
     let place = Placement {
         position: Vec3::ZERO,
         rotation,
@@ -185,7 +185,7 @@ fn a_floor_in_pieces_is_as_smooth_as_a_slab() {
     assert!(failures.is_empty());
 }
 
-const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+pub(super) const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 
 fn normals(patches: &[Patch]) -> Vec<(Vec3, f32)> {
     patches
@@ -196,12 +196,16 @@ fn normals(patches: &[Patch]) -> Vec<(Vec3, f32)> {
 
 /// That `patches` push `ways`, each `(normal, gap)`, and no other way.
 fn assert_ways(patches: &[Patch], ways: &[(Vec3, f32)]) {
-    let got = normals(patches);
+    assert_these(&normals(patches), ways);
+}
+
+/// The same of contacts given as `(normal, gap)`.
+pub(super) fn assert_these(got: &[(Vec3, f32)], ways: &[(Vec3, f32)]) {
     for (n, gap) in ways {
         let there = |(m, g): &(Vec3, f32)| (*m - *n).length() < 1e-4 && (g - gap).abs() < 1e-5;
         assert!(got.iter().any(there), "{n:?} by {gap} is not in {got:?}");
     }
-    for (m, _) in &got {
+    for (m, _) in got {
         let asked = ways.iter().any(|(n, _)| (*m - *n).length() < 1e-4);
         assert!(asked, "{got:?} for {ways:?}");
     }

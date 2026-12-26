@@ -82,6 +82,13 @@ const ASKEW: V = v(0.754_877_666, 1.0, 0.569_840_291);
 const TOUCH: f64 = 1e-3;
 /// How far out of a contact a compound is searched for more of itself.
 const AHEAD: f64 = 0.1;
+/// How far the nearest place on the piece beside a push may go with the push, and across it, as the push goes
+/// [`AHEAD`], in metres. Beyond that the push goes into that piece or along it, not off it. Pieces placed in
+/// `f32` tens of metres off are flush to within the first; the second is a push 4e-5 rad off the flat.
+const INTO: f64 = 5e-4;
+const ALONG: f64 = 4e-6;
+/// Pushes nearer than this, as unit vectors apart, hold a body up alike: it stands on both.
+const LEAN: f64 = 0.02;
 /// A piece or triangle that stands this much proud of the one beside it, in metres, is still flush.
 const FLUSH: f64 = 1e-4;
 
@@ -123,7 +130,7 @@ pub(crate) struct Memory {
     near: [Vec<u32>; 3],
     found: Vec<Found>,
     order: Vec<u32>,
-    /// What [`Pass::is_cleared`] looks through: the contacts kept when it was last sorted, by normal, and
+    /// What [`Pass::cleared_by`] looks through: the contacts kept when it was last sorted, by normal, and
     /// those kept since.
     by_way: Vec<u32>,
     kept_ways: Vec<Way>,
@@ -141,6 +148,66 @@ pub(crate) struct Memory {
     passing: Option<([u32; 2], Closest)>,
     spare: Vec<Candidate>,
     patches: Vec<Patch>,
+}
+
+/// The nearest place to `p` on a triangle that has a face.
+fn nearest_on([a, b, c]: [V; 3], p: V) -> V {
+    let (ab, ac) = (b - a, c - a);
+    let out = ab.cross(ac);
+    // How much of each corner the place straight below `p` is made of; below 0 is beyond the side across.
+    let from = [(b, c - b), (c, a - c), (a, ab)];
+    let shares = from.map(|(q, side)| side.cross(p - q).dot(out));
+    if shares.iter().all(|s| *s >= 0.0) {
+        return p - out * ((p - a).dot(out) / out.dot(out));
+    }
+    let on_side = |(q, side): (V, V)| {
+        let along = (p - q).dot(side) / side.dot(side);
+        q + side * along.clamp(0.0, 1.0)
+    };
+    let sides = from.map(on_side);
+    let far = sides.map(|q| (p - q).dot(p - q));
+    let mut best = 0;
+    for i in 1..3 {
+        if far[i] < far[best] {
+            best = i;
+        }
+    }
+    sides[best]
+}
+
+/// How far `p` is from a part, and the nearest place on it, or `None` when that is over `within`. A place
+/// inside it is its own nearest.
+pub(super) fn nearest(
+    part: &Solid<'_>,
+    p: V,
+    within: f64,
+    polytope: &mut Polytope,
+) -> Option<(f64, V)> {
+    if !part.is_valid() {
+        return None;
+    }
+    if let Core::Triangle(corners) = part.core {
+        let on = part.at.point(nearest_on(corners, part.at.inv_point(p)));
+        let gap = (p - on).len() - part.radius;
+        return (gap <= within).then(|| match gap > 0.0 {
+            true => (gap, on + (p - on) * (part.radius / (gap + part.radius))),
+            false => (0.0, p),
+        });
+    }
+    let point = Solid {
+        core: Core::Point,
+        radius: 0.0,
+        at: Frame {
+            at: p,
+            ..Frame::IDENTITY
+        },
+    };
+    let c = closest(part, &point, within + part.radius, polytope)?;
+    let gap = c.gap - part.radius;
+    (gap <= within).then(|| match gap > 0.0 {
+        true => (gap, p - c.normal * gap),
+        false => (0.0, p),
+    })
 }
 
 /// Where `a` and `b` touch, with the points no more than `prediction` metres apart: a patch for each way
@@ -223,6 +290,13 @@ pub(crate) fn contacts<'m>(
     &scratch.composite.patches
 }
 
+impl Memory {
+    /// Patch `i` of the last [`contacts`].
+    pub(super) fn patch(&self, i: usize) -> Patch {
+        self.patches[i]
+    }
+}
+
 impl<'a> Shape<'a> {
     fn surface(&self) -> Option<Surface<'a>> {
         match *self {
@@ -233,7 +307,7 @@ impl<'a> Shape<'a> {
     }
 
     /// Part `i`, where `at` is the whole's frame.
-    fn solid(&self, i: u32, at: &Frame) -> Solid<'a> {
+    pub(super) fn solid(&self, i: u32, at: &Frame) -> Solid<'a> {
         match *self {
             Shape::Convex(c) => Solid::new(&c, *at),
             Shape::Compound(c) => c.solid(i, at),
@@ -245,6 +319,14 @@ impl<'a> Shape<'a> {
                     at: *at,
                 }
             }
+        }
+    }
+
+    /// How many parts a shape that a body can have is made of; a surface is not one.
+    pub(super) fn parts(&self) -> u32 {
+        match self {
+            Shape::Compound(c) => c.len() as u32,
+            _ => 1,
         }
     }
 
@@ -280,7 +362,7 @@ impl<'a> Shape<'a> {
     }
 
     /// The parts whose boxes meet `bounds`, a box in the pair's frame, in order.
-    fn near(&self, bounds: &Bounds, at: &Frame, out: &mut Vec<u32>) {
+    pub(super) fn near(&self, bounds: &Bounds, at: &Frame, out: &mut Vec<u32>) {
         out.clear();
         if matches!(self, Shape::Convex(_)) {
             out.push(0);
@@ -573,8 +655,29 @@ impl Pass<'_, '_> {
         })
     }
 
+    /// Straight out of the flat of a compound's piece that `f` leans least from, if that is less than
+    /// [`LEAN`] and pushes into no other piece.
+    fn upright(&mut self, f: &Found) -> Option<V> {
+        let mut best: Option<(f64, V)> = None;
+        for s in 0..2 {
+            let Shape::Compound(compound) = self.shapes[s] else {
+                continue;
+            };
+            let sign = if s == 0 { 1.0 } else { -1.0 };
+            let piece = compound.solid(f.parts[s], &self.frames[s]);
+            piece.each_flat(&mut |n| {
+                let off = (n * sign - f.normal).len();
+                if off < best.map_or(LEAN, |b| b.0) {
+                    best = Some((off, n * sign));
+                }
+            });
+        }
+        let normal = best?.1;
+        (!self.is_blocked(&Found { normal, ..*f })).then_some(normal)
+    }
+
     /// Whether a piece of compound `s` other than `own` meets it at `p`, on its surface, and is there
-    /// farther out along `out` than `p`.
+    /// in the way of a push from `p` along `out`.
     fn runs_into(&mut self, s: usize, own: u32, p: V, out: V) -> bool {
         let Shape::Compound(compound) = self.shapes[s] else {
             return false;
@@ -585,26 +688,18 @@ impl Pass<'_, '_> {
         let found = beside.iter().any(|j| {
             *j != own && {
                 let piece = compound.solid(*j, &self.frames[s]);
-                self.distance(&piece, p, TOUCH) <= TOUCH
-                    && self.distance(&piece, p + out * AHEAD, AHEAD) < AHEAD - 1e-10
+                let start = nearest(&piece, p, TOUCH, self.polytope);
+                start.is_some_and(|(_, from)| {
+                    let end = nearest(&piece, p + out * AHEAD, AHEAD + TOUCH, self.polytope);
+                    end.is_some_and(|(_, to)| {
+                        let into = (to - from).dot(out);
+                        into > INTO || (to - from - out * into).len() > ALONG
+                    })
+                })
             }
         });
         self.memory.near[2] = beside;
         found
-    }
-
-    /// How far a point is from a piece, or infinity when that is more than `within`.
-    fn distance(&mut self, piece: &Solid<'_>, p: V, within: f64) -> f64 {
-        let point = Solid {
-            core: Core::Point,
-            radius: 0.0,
-            at: Frame {
-                at: p,
-                ..Frame::IDENTITY
-            },
-        };
-        closest(piece, &point, within + piece.radius, self.polytope)
-            .map_or(f64::INFINITY, |c| c.gap - piece.radius)
     }
 
     /// Weighs the contacts that a neighbouring part may have made needless.
@@ -615,6 +710,10 @@ impl Pass<'_, '_> {
         for i in 0..self.memory.found.len() {
             let f = self.memory.found[i];
             if !f.turned && self.is_blocked(&f) {
+                if let Some(normal) = self.upright(&f) {
+                    self.memory.found[i].normal = normal;
+                    continue;
+                }
                 let f = &mut self.memory.found[i];
                 (f.turned, f.kept) = (true, false);
             }
@@ -637,7 +736,7 @@ impl Pass<'_, '_> {
         if self.shapes.iter().any(|s| s.surface().is_some()) {
             self.sort_kept();
             for i in &order {
-                if !self.is_cleared(*i as usize, true) {
+                if self.cleared_by(*i as usize, true).is_none() {
                     self.keep(*i);
                 }
             }
@@ -648,18 +747,32 @@ impl Pass<'_, '_> {
             order.retain(|i| !self.take_another_way(*i as usize, 2.0 * deepest + TOUCH));
             self.sort_kept();
             for i in &order {
-                if !self.is_cleared(*i as usize, false) {
+                if self.is_held_by(*i as usize, false) {
                     self.keep(*i);
                 }
             }
             self.sort_kept();
             for i in 0..self.memory.found.len() {
-                if self.memory.found[i].turned && self.is_cleared(i, true) {
+                if self.memory.found[i].turned && !self.is_held_by(i, true) {
                     self.memory.found[i].kept = false;
                 }
             }
         }
         self.memory.order = order;
+    }
+
+    /// Whether the body stands on contact `i` of a compound: nothing clears it, or only what pushes nearly the
+    /// same way. It then pushes that way itself: were it dropped, the body would tip to where it was, and back.
+    fn is_held_by(&mut self, i: usize, farther: bool) -> bool {
+        let Some(way) = self.cleared_by(i, farther) else {
+            return true;
+        };
+        let f = &mut self.memory.found[i];
+        let is_near = (way - f.normal).len() < LEAN;
+        if is_near {
+            f.normal = way;
+        }
+        is_near
     }
 
     /// Keeps contact `i` after all.
@@ -668,7 +781,7 @@ impl Pass<'_, '_> {
         self.memory.late.push(i);
     }
 
-    /// Sorts the kept contacts by their normals, for [`Self::is_cleared`].
+    /// Sorts the kept contacts by their normals, for [`Self::cleared_by`].
     fn sort_kept(&mut self) {
         let Memory {
             found,
@@ -706,7 +819,7 @@ impl Pass<'_, '_> {
     /// Whether another contact's push also clears the parts of contact `i`; `farther` asks for one that
     /// is less of a push and another way. Contacts with one normal differ only in how far they push, so
     /// each normal is looked along once.
-    fn is_cleared(&self, i: usize, farther: bool) -> bool {
+    fn cleared_by(&self, i: usize, farther: bool) -> Option<V> {
         let f = self.memory.found[i];
         let [a, b] = [0, 1].map(|s| self.shapes[s].solid(f.parts[s], &self.frames[s]));
         let above = if farther {
@@ -714,11 +827,16 @@ impl Pass<'_, '_> {
         } else {
             f64::NEG_INFINITY
         };
-        let is_other = |n: V| !farther || (n - f.normal).len() > SAME_WAY;
-        // The greatest gap whose push still clears these parts.
-        let most = |n: V| FLUSH - (push_along(&a, &b, n) + a.radius + b.radius);
+        let is_same_way = |n: V| (n - f.normal).len() <= SAME_WAY;
+        let is_other = |n: V| !farther || !is_same_way(n);
+        // The greatest gap whose push still clears these parts. Along one normal it has to clear them by
+        // more: a piece laid flush with another by rounding alone holds the body as well as that one does.
+        let most = |n: V| {
+            let flush = if is_same_way(n) { -FLUSH } else { FLUSH };
+            flush - (push_along(&a, &b, n) + a.radius + b.radius)
+        };
         let gap = |i: &u32| self.memory.found[*i as usize].gap;
-        self.memory.kept_ways.iter().any(|w| {
+        let way = self.memory.kept_ways.iter().find(|w| {
             let run = &self.memory.by_way[w.first as usize..(w.first + w.count) as usize];
             // From the least gap that is far enough; one dropped since they were sorted clears nothing.
             let mut enough = run[run.partition_point(|i| gap(i) <= above)..].iter();
@@ -726,9 +844,12 @@ impl Pass<'_, '_> {
                 && enough
                     .find(|i| self.is_kept(**i))
                     .is_some_and(|i| gap(i) <= most(w.normal))
-        }) || self.memory.late.iter().any(|i| {
-            let n = self.memory.found[*i as usize].normal;
-            gap(i) > above && is_other(n) && gap(i) <= most(n)
+        });
+        way.map(|w| w.normal).or_else(|| {
+            let late = self.memory.late.iter();
+            let found = late.map(|i| (gap(i), self.memory.found[*i as usize].normal));
+            let mut clear = found.filter(|(g, n)| *g > above && is_other(*n) && *g <= most(*n));
+            clear.next().map(|(_, n)| n)
         })
     }
 

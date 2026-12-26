@@ -17,6 +17,12 @@
 //! **Impulses.** A point takes the impulses of last tick's point of the same name, or failing that of the
 //! nearest one left within [`CARRY`] on either body: over the rim of a table, or from one triangle to the
 //! next, a point has another name in the same place.
+//!
+//! **Seams.** What lies beside the ground of a pair is in other pairs. `detect/beside.rs` has it (PHYS-09d).
+
+mod beside;
+
+pub(crate) use beside::{is_sent, note_unsent};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -468,6 +474,7 @@ struct Work {
     old: Vec<Old>,
     /// The points that no point of last tick has the name of, by manifold and place in it.
     unnamed: Vec<(u32, u32)>,
+    beside: beside::Beside,
 }
 
 /// The backend's query dispatcher for a world on in-house detection.
@@ -477,7 +484,7 @@ pub(crate) struct Detector {
     work: Mutex<Work>,
 }
 
-type Manifold = ContactManifold<ContactManifoldData, ContactData>;
+pub(crate) type Manifold = ContactManifold<ContactManifoldData, ContactData>;
 
 impl Detector {
     pub fn new(shapes: Arc<Shapes>) -> Detector {
@@ -487,6 +494,7 @@ impl Detector {
                 scratch: Scratch::new(),
                 old: Vec::new(),
                 unnamed: Vec::new(),
+                beside: beside::Beside::default(),
             }),
         }
     }
@@ -510,6 +518,9 @@ impl Pair {
         manifolds: &mut Vec<Manifold>,
         work: &mut Work,
     ) {
+        for manifold in manifolds.iter_mut() {
+            beside::forget(manifold);
+        }
         if self.asked == Some((*pos12, prediction)) {
             return;
         }

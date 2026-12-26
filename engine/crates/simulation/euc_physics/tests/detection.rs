@@ -112,6 +112,47 @@ fn heap(w: &mut PhysicsWorld) -> Vec<BodyHandle> {
         .collect()
 }
 
+/// Things that slide over the borders of terrain tiles and of slabs, each a body of its own (PHYS-09d).
+fn slide(w: &mut PhysicsWorld) -> Vec<BodyHandle> {
+    for i in 0..12 {
+        let middle = 2.0 * (i % 6) as f32 - 5.0;
+        let (shape, z, y) = if i < 6 {
+            let terrain = ShapeRef::HeightField {
+                rows: 5,
+                cols: 5,
+                heights: (0..25)
+                    .map(|k| 0.05 * (k % 5 % 4 / 2) as f32 + 0.02 * (k / 5) as f32)
+                    .collect(),
+                scale: Vec3::new(2.0, 1.0, 4.0),
+            };
+            (terrain, 2.0, 0.0)
+        } else {
+            (ShapeRef::cuboid(Vec3::new(1.0, 0.5, 2.0)), -2.0, -0.5)
+        };
+        add(
+            w,
+            &BodyDesc::fixed(at(middle, y, z)),
+            &[(Vec3::ZERO, shape)],
+        );
+    }
+    let shapes = [
+        ShapeRef::cuboid(Vec3::new(0.3, 0.2, 0.25)),
+        hull(0.3),
+        ShapeRef::Cylinder {
+            half_height: 0.2,
+            radius: 0.3,
+        },
+    ];
+    (0..36)
+        .map(|i| {
+            let (x, z) = ((i % 6) as f32 * 1.5 - 4.5, (i / 6) as f32 * 1.2 - 3.0);
+            let mut body = BodyDesc::dynamic(at(x, 0.4, z));
+            body.linear_velocity = Vec3::new(4.0 - 1.5 * (i % 6) as f32, 0.0, 0.0);
+            add(w, &body, &[(Vec3::ZERO, shapes[i % 3].clone())])
+        })
+        .collect()
+}
+
 fn hashes(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) -> Vec<u64> {
     (0..ticks)
         .map(|_| {
@@ -126,29 +167,31 @@ fn hashes(w: &mut PhysicsWorld, jobs: &JobSystem, ticks: usize) -> Vec<u64> {
 #[test]
 fn a_full_snapshot_goes_on_bit_for_bit() {
     let jobs = JobSystem::new(0);
-    for regions in [
-        None,
-        Some(RegionGrid::new(at(-125.0, 0.0, 0.0), 256.0).unwrap()),
-    ] {
-        let desc = PhysicsWorldDesc {
-            regions,
-            ..desc(true)
-        };
-        let mut w = PhysicsWorld::new(desc.clone()).unwrap();
-        heap(&mut w);
-        hashes(&mut w, &jobs, 50);
-        let snapshot = w.snapshot();
-        let then = hashes(&mut w, &jobs, 60);
-        w.restore(&snapshot).unwrap();
-        assert_eq!(hashes(&mut w, &jobs, 60), then);
-        // One with shapes of its own already, one that has never seen a shape, and the first is gone.
-        let mut others = [(); 2].map(|()| PhysicsWorld::new(desc.clone()).unwrap());
-        heap(&mut others[0]);
-        hashes(&mut others[0], &jobs, 7);
-        drop(w);
-        for other in &mut others {
-            other.restore(&snapshot).unwrap();
-            assert_eq!(hashes(other, &jobs, 60), then);
+    type Scene = fn(&mut PhysicsWorld) -> Vec<BodyHandle>;
+    let grid = RegionGrid::new(at(-125.0, 0.0, 0.0), 256.0).unwrap();
+    let scenes: [(Scene, usize); 3] = [(heap, 50), (slide, 12), (slide, 40)];
+    for (scene, ticks) in scenes {
+        for regions in [None, Some(grid)] {
+            let desc = PhysicsWorldDesc {
+                regions,
+                ..desc(true)
+            };
+            let mut w = PhysicsWorld::new(desc.clone()).unwrap();
+            scene(&mut w);
+            hashes(&mut w, &jobs, ticks);
+            let snapshot = w.snapshot();
+            let then = hashes(&mut w, &jobs, 60);
+            w.restore(&snapshot).unwrap();
+            assert_eq!(hashes(&mut w, &jobs, 60), then);
+            // One with shapes of its own already, one that has never seen a shape, and the first is gone.
+            let mut others = [(); 2].map(|()| PhysicsWorld::new(desc.clone()).unwrap());
+            scene(&mut others[0]);
+            hashes(&mut others[0], &jobs, 7);
+            drop(w);
+            for other in &mut others {
+                other.restore(&snapshot).unwrap();
+                assert_eq!(hashes(other, &jobs, 60), then);
+            }
         }
     }
 }

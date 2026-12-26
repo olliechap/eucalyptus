@@ -1,5 +1,5 @@
 //! PHYS-09c: once warm, a step with in-house detection allocates no more than one with the backend's, on
-//! bodies that move every tick. Its own test binary without libtest's harness, so nothing else allocates
+//! bodies that move every tick, over a floor of one mesh and over two side by side (PHYS-09d). Its own test binary without libtest's harness, so nothing else allocates
 //! while the counting allocator counts.
 
 use euc_kernel::JobSystem;
@@ -10,8 +10,8 @@ use euc_physics::*;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
-/// The allocations of 60 warm steps.
-fn allocations(in_house: bool) -> u64 {
+/// The allocations of 60 warm steps on a floor of so many meshes.
+fn allocations(in_house: bool, floors: usize) -> u64 {
     let jobs = JobSystem::new(0);
     let mut w = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
@@ -21,17 +21,21 @@ fn allocations(in_house: bool) -> u64 {
     })
     .unwrap();
     let at = |x: f32, y: f32, z: f32| WorldPos(DVec3::new(x.into(), y.into(), z.into()));
-    let floor = w.create_body(&BodyDesc::fixed(at(0.0, 0.0, 0.0))).unwrap();
     let side = 21;
-    let vertices = (0..side * side)
-        .map(|i| Vec3::new((i % side) as f32 - 10.0, 0.0, (i / side) as f32 - 10.0))
-        .collect();
-    let indices = (0..side * (side - 1))
-        .filter(|i| i % side != side - 1)
-        .flat_map(|i| [[i, i + side, i + 1], [i + 1, i + side, i + side + 1]])
-        .collect();
-    let mesh = ShapeRef::TriMesh { vertices, indices };
-    w.attach_collider(floor, &ColliderDesc::new(mesh)).unwrap();
+    for piece in 0..floors {
+        let wide = 20.0 / floors as f32;
+        let across = |i: u32| wide * (piece as f32 + (i % side) as f32 / 20.0) - 10.0;
+        let vertices = (0..side * side)
+            .map(|i| Vec3::new(across(i), 0.0, (i / side) as f32 - 10.0))
+            .collect();
+        let indices = (0..side * (side - 1))
+            .filter(|i| i % side != side - 1)
+            .flat_map(|i| [[i, i + side, i + 1], [i + 1, i + side, i + side + 1]])
+            .collect();
+        let mesh = ShapeRef::TriMesh { vertices, indices };
+        let floor = w.create_body(&BodyDesc::fixed(at(0.0, 0.0, 0.0))).unwrap();
+        w.attach_collider(floor, &ColliderDesc::new(mesh)).unwrap();
+    }
     let corners = (0..8).map(|i| {
         let s = |bit: u32| if i & bit == 0 { -0.2 } else { 0.2 };
         Vec3::new(s(1), s(2), s(4))
@@ -83,7 +87,9 @@ fn allocations(in_house: bool) -> u64 {
 }
 
 fn main() {
-    let [backend, in_house] = [false, true].map(allocations);
-    println!("detection_alloc: 60 warm steps allocate {in_house} times, with the backend's detection {backend}");
-    assert!(in_house <= backend);
+    for floors in [1, 2] {
+        let [backend, in_house] = [false, true].map(|in_house| allocations(in_house, floors));
+        println!("detection_alloc: on {floors} floors 60 warm steps allocate {in_house} times, with the backend's detection {backend}");
+        assert!(in_house <= backend);
+    }
 }

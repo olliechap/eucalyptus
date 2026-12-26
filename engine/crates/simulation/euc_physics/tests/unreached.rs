@@ -10,6 +10,8 @@ const DT: f64 = 1.0 / 60.0;
 /// Half of a car's box.
 const CAR: Vec3 = Vec3::new(0.9, 0.35, 2.2);
 const LANES: u32 = 60;
+/// The material of the cars that slide.
+const ICE: PhysicsMaterialId = PhysicsMaterialId(1);
 /// How often each body is thrown at each ground at each speed.
 const THROWS: u32 = 6;
 
@@ -46,6 +48,8 @@ enum Road {
     Meshes,
     /// One static batch.
     Batch,
+    /// A static batch each.
+    Batches,
     /// A height field each, 5 m to a cell along the road.
     Fields,
 }
@@ -60,7 +64,7 @@ fn lay(w: &mut PhysicsWorld, road: Road, seam: WorldPos, tilt: Quat, half_length
     let (up, ahead) = (tilt.rotate(Vec3::Y), tilt.rotate(-Vec3::Z));
     let half = Vec3::new(WIDE, 1.0, half_length);
     let middles = [-1.0f32, 1.0].map(|side| ahead * (half_length * side) - up);
-    if road == Road::Batch {
+    if matches!(road, Road::Batch | Road::Batches) {
         let part = |p: Vec3| StaticBatchPart {
             shape: PartShape::Cuboid([half.x, half.y, half.z]),
             translation: [p.x, p.y, p.z],
@@ -69,18 +73,21 @@ fn lay(w: &mut PhysicsWorld, road: Road, seam: WorldPos, tilt: Quat, half_length
             layer: 0,
             user_tag: 0,
         };
-        let data = StaticBatchData {
-            origin: [seam.0.x, seam.0.y, seam.0.z],
-            parts: middles.map(part).to_vec(),
-            ..StaticBatchData::default()
-        };
-        let batch = PreparedStaticBatch::prepare(&data, w.desc().regions.as_ref()).unwrap();
-        w.insert_static_batch(&batch).unwrap();
+        let parts = middles.map(part);
+        for parts in parts.chunks(if road == Road::Batch { 2 } else { 1 }) {
+            let data = StaticBatchData {
+                origin: [seam.0.x, seam.0.y, seam.0.z],
+                parts: parts.to_vec(),
+                ..StaticBatchData::default()
+            };
+            let batch = PreparedStaticBatch::prepare(&data, w.desc().regions.as_ref()).unwrap();
+            w.insert_static_batch(&batch).unwrap();
+        }
         return;
     }
     for p in middles {
         let (shape, p) = match road {
-            Road::Boxes | Road::Batch => (ShapeRef::cuboid(half), p),
+            Road::Boxes | Road::Batch | Road::Batches => (ShapeRef::cuboid(half), p),
             Road::Hulls => {
                 // One a lane, for the 10 m cap on a hull.
                 for lane in 0..LANES {
@@ -146,6 +153,29 @@ impl Pass {
         self.caught_in(world(Vec3::ZERO), WorldPos::ORIGIN)
     }
 
+    /// The same with the in-house detection, which knows what lies beside a road (PHYS-09d). With `slides`
+    /// a car lies on its belly on it, with its weight and no friction.
+    fn caught_in_house(self, slides: bool, regions: Option<RegionGrid>, seam: WorldPos) -> u32 {
+        let up = Quat::from_axis_angle(Vec3::X, self.degrees.to_radians()).rotate(Vec3::Y);
+        let mut materials = MaterialTable::new();
+        let ice = PhysicsMaterial {
+            dynamic_friction: 0.0,
+            friction_combine: CombineMode::Min,
+            ..PhysicsMaterial::default()
+        };
+        assert_eq!(materials.add(ice).unwrap(), ICE);
+        let w = PhysicsWorld::new(PhysicsWorldDesc {
+            gravity: up * if slides { -9.81 } else { 0.0 },
+            deterministic: true,
+            in_house_detection: true,
+            materials,
+            origin: seam,
+            regions,
+            ..PhysicsWorldDesc::default()
+        });
+        self.caught_in(w.unwrap(), seam)
+    }
+
     fn caught_in(self, mut w: PhysicsWorld, seam: WorldPos) -> u32 {
         let tilt = Quat::from_axis_angle(Vec3::X, self.degrees.to_radians());
         let (up, ahead) = (tilt.rotate(Vec3::Y), tilt.rotate(-Vec3::Z));
@@ -167,7 +197,13 @@ impl Pass {
                         points: corners(CAR),
                     }
                 };
-                add(&mut w, &body, shape)
+                let b = w.create_body(&body).unwrap();
+                let mut collider = ColliderDesc::new(shape);
+                if w.desc().gravity != Vec3::ZERO {
+                    collider.material = ICE;
+                }
+                w.attach_collider(b, &collider).unwrap();
+                b
             })
             .collect();
         let jobs = JobSystem::new(0);
@@ -221,6 +257,68 @@ fn a_fast_box_passes_over_every_seam() {
     }
 }
 
+/// What PHYS-57 leaves to PHYS-09d: a box so close to the road, or on it, that its motion does reach the
+/// side of the next slab.
+fn pass_near(road: Road) {
+    let heights = [
+        (0.0, true),
+        (0.0, false),
+        (0.005, false),
+        (0.01, false),
+        (0.019, false),
+    ];
+    let (mut before, mut after, mut all) = (0, 0, 0);
+    for pass in passes(road).step_by(5) {
+        for (height, slides) in heights {
+            let pass = Pass { height, ..pass };
+            let kept = faults::set_seams_kept(true);
+            before += pass.caught_in_house(slides, None, WorldPos::ORIGIN);
+            faults::set_seams_kept(false);
+            let caught = pass.caught_in_house(slides, None, WorldPos::ORIGIN);
+            faults::set_seams_kept(kept);
+            if caught > 0 {
+                println!("{pass:?}, slides {slides}: {caught} of {LANES}");
+            }
+            after += caught;
+            all += LANES;
+        }
+    }
+    println!("{road:?}: {before} caught before, {after} now, of {all}");
+    // The kernel knows all of a batch and of a field, and needs nothing beside them.
+    let alone = matches!(road, Road::Batch | Road::Fields);
+    assert!(after == 0 && (alone || before > 0), "{after} of {all}");
+}
+
+#[test]
+fn a_fast_box_near_boxes_passes_over_every_seam() {
+    pass_near(Road::Boxes);
+}
+
+#[test]
+fn a_fast_box_near_hulls_passes_over_every_seam() {
+    pass_near(Road::Hulls);
+}
+
+#[test]
+fn a_fast_box_near_meshes_passes_over_every_seam() {
+    pass_near(Road::Meshes);
+}
+
+#[test]
+fn a_fast_box_near_a_batch_passes_over_every_seam() {
+    pass_near(Road::Batch);
+}
+
+#[test]
+fn a_fast_box_near_two_batches_passes_over_every_seam() {
+    pass_near(Road::Batches);
+}
+
+#[test]
+fn a_fast_box_near_fields_passes_over_every_seam() {
+    pass_near(Road::Fields);
+}
+
 /// The proof is on the slabs' support points, whose numbers are as long as the slabs.
 #[test]
 fn a_slab_may_be_kilometres_long() {
@@ -261,6 +359,38 @@ fn a_seam_on_a_region_edge_is_passed_too() {
             assert_eq!(pass.caught_in(w.unwrap(), edge), 0, "{pass:?}");
         }
     }
+}
+
+/// The same with the in-house detection, on the road and just over it (PHYS-09d).
+#[test]
+fn a_seam_on_a_region_edge_is_passed_close_to_too() {
+    let edge = WorldPos(DVec3::new(1_024.0, 0.0, 73.0 * 2_048.0));
+    let grid = RegionGrid::new(WorldPos::ORIGIN, 2_048.0).unwrap();
+    let (mut before, mut after) = (0, 0);
+    for road in [Road::Boxes, Road::Batch, Road::Batches, Road::Fields] {
+        for (degrees, speed) in [(0.0, 60.0), (6.0, 36.7), (12.0, 80.0)] {
+            for (height, slides) in [(0.0, true), (0.0, false), (0.01, false)] {
+                let pass = Pass {
+                    road,
+                    degrees,
+                    speed,
+                    height,
+                    half_length: 30.0,
+                };
+                let kept = faults::set_seams_kept(true);
+                before += pass.caught_in_house(slides, Some(grid), edge);
+                faults::set_seams_kept(false);
+                let caught = pass.caught_in_house(slides, Some(grid), edge);
+                faults::set_seams_kept(kept);
+                if caught > 0 {
+                    println!("{pass:?}, slides {slides}: {caught} of {LANES}");
+                }
+                after += caught;
+            }
+        }
+    }
+    println!("{before} caught before, {after} now");
+    assert!(before > 0 && after == 0, "{after}");
 }
 
 /// A seeded generator (SplitMix64).

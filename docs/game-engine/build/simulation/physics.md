@@ -381,7 +381,7 @@ for listed bodies; no joint breaks, no rewind slot. Tests: 19 in `tests/step_sub
 against `bench_resim_window`'s 0.8 ms) and the stress `bench_step_subset` about 6.5–6.8 ms.
 
 Still open:
-- The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10
+- The stress bench is far over `bench_resim_window` because rapier steps every awake body; PHYS-10e
   owns solving only listed islands.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-20): `bench_step_subset` and `bench_step_subset_quiet` on the reference machine.
 
@@ -579,7 +579,7 @@ with `EUC_VERIFY_PERF_SAMPLES=301` over three runs: `bench_snapshot_restore` 0.1
 `bench_snapshot_restore_bytes`, the same two states through reused byte buffers, 0.50 to 0.74 ms
 (about 0.7 ms before); `bench_full_snapshot_restore` 1.05 to 1.15 ms (it clones the whole backend
 state, which this WP leaves alone). The rest of the changed-state cost is mostly `set_position`'s
-world mass-property update, which is backend work for the in-house solver (PHYS-10). Tests:
+world mass-property update, which is backend work for the in-house step (PHYS-10e). Tests:
 `the_binary_format_is_unchanged` (hand-written `MPSN` bytes, which the PHYS-07 code also reads and
 writes back unchanged), `into_variants_match_and_refuse_cleanly` and
 `snapshot_filtered_into_reuses_its_buffers`.
@@ -1355,7 +1355,7 @@ rewound rays by -4.9% to +0.8%.
 ### In-house narrowphase, split (was PHYS-09)
 
 PHYS-09 (P4, XL) was split on 2026-12-23 (`reviews/physics-vehicles-recut-ruling.md`, 4) into PHYS-09a,
-PHYS-09b and PHYS-09c. `MPSN` version 3, the warm-start section, moved to PHYS-10; the number stays
+PHYS-09b and PHYS-09c. `MPSN` version 3, the warm-start section, moved to PHYS-10e; the number stays
 reserved. The mover and scene queries do not switch over in any of the three.
 
 ### PHYS-09a Narrowphase kernel
@@ -1880,7 +1880,7 @@ warm step allocates no more than on the backend.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-09c | todo |
+| P4 | M | PHYS-09c | review |
 
 **Scope.** Filed by `reviews/exact-sweeps-midphase-ruling.md`, B, ruling 2. PHYS-09b smooths the inner edges
 of one shape, and knows nothing of the collider beside it: flush boxes, two meshes side by side and terrain
@@ -1900,38 +1900,273 @@ sliding on its belly, on all five kinds of road, tilted 0 to 20 degrees, at 20 t
 And, from VEH-12 (`reviews/veh12-ruling.md`), a car that slides on one corner of its chassis over a height field:
 the ignored `a_lost_front_wheel_does_not_stop_a_car_dead` (`euc_vehicles`, `tests/damage.rs`) runs and passes with the in-house detection on.
 
+**Built.** On in-house detection only, so behind the same switch; the backend's detection is untouched.
+
+- `src/narrow/beside.rs` weighs one contact of one piece of ground against the other pieces near the body: it keeps
+  it, drops it when another piece's contact clears the body of all it touches, or turns it to where the ground does
+  hold the body. The rule is PHYS-09b's: a push that goes along or into ground that meets it is a seam's.
+- A contact over 2 mm deep in a mesh or a field is never just dropped. It takes the least push that clears what it touched, or
+  what that one goes for in its turn, so a body that is in the ground is always pushed out.
+- A push within 0.02 rad of straight out of its own flat is set upright and keeps all its points, and none is dropped for
+  one that pushes nearly the same way. A body on pieces a little higher and lower than each other leans, and those
+  contacts are its feet. The same holds among the parts of one compound.
+- The rim of a mesh or a height field: a contact there is taken again from its triangle alone, and one deeper than
+  2 mm by the least push over the rim, between straight out of the one tile and of the other.
+- `src/detect/beside.rs`: before a step, the static colliders near each awake body are listed from the broad phase of
+  the last tick; a body with fewer than two is left alone. The solver's contacts are weighed as the backend hands
+  them over. Points that the solver is not given are marked in their manifold: impacts of the tick leave them out, and
+  the next look at the pair forgets their impulses. Snapshots have the marks, and nothing else is kept from tick to tick.
+- Ground whose contacts with the body a joint turns off is left out, and so is ground that moved since the last step.
+- In `src/narrow/midphase.rs`, for compounds: how far the ground beside moves with a push is asked for as distances, so a
+  piece that stands up to 0.5 mm proud is flush. Before, a flush floor in one batch caught 22 of 6,000 fast boxes, and
+  let up to 15 of 400 resting ones through. The leaning above changes what compounds give, and so the golden hash of
+  `composite_bits.rs`: 10 of its 1,200 cases.
+
+**Measured.** Release, on a cloud VM.
+
+- Fast boxes at 0 (sliding, and clear), 0.5, 1 and 1.9 cm, 0 to 20 degrees, 20 to 80 m/s, 6,000 starts a road:
+
+  | Road | Caught before | Now |
+  |---|---|---|
+  | boxes | 3,430 | 0 |
+  | hulls | 3,393 | 0 |
+  | meshes | 3,437 | 0 |
+  | one batch | 22 | 0 |
+  | two batches | 3,422 | 0 |
+  | fields | 0 | 0 |
+
+  On a region's edge, on boxes, batches and fields: 729 of 2,160 before, 0 now.
+- VEH-12's car without a front wheel loses at most 0.15 m/s in a tick; 13.5 on the backend's detection.
+- At rest: 200 boxes a row set down on 1 m pieces, of boxes, meshes, fields and one batch, with steps of 0 to 0.4 mm, in the
+  open, by a wall and in a corner, 72 rows. All sleep within 10 s, none creeps, and none sinks lower than on the
+  backend's detection by over 0.1 mm.
+- `bench_city_step`: 17.3 to 17.8 ms a step against 16.2 without this (8.8 on the backend's detection).
+- `bench_tiles_step`, the worst there is, 1,000 bodies that each lie over a border of terrain tiles: 54 ms against 19
+  without this and 16 on one field, about 35 µs a body on a border. A body on no border costs the look around only.
+
+**A deviation.** "Limit the search by place" (from PHYS-09c) was built, measured and taken out. A 10 m box on the
+bench's rough field took 0.81 to 2.3 ms with and without it, and on another field it was slower, as more patches were
+left. Instructions a step grow 2.78, 11.0 and 26.1 million for boxes 5, 10 and 15 m wide: 2.4 times for 2.25 times the
+area. So the work already grows about as the area does.
+
+**Limits.**
+- On tiles tilted by up to 0.03 rad, whose rims do not quite meet, 9 of 80,000 poses are left up to 11 mm deep where each
+  contact by itself would clear them (the review's count). For PHYS-11.
+- On rough tiles 1 shape of 72,000, up to 15 mm deep, is left 1.9 mm deep. A contact under 2 mm deep may still be dropped.
+- Terrain in four tiles against the same in one, 48,000 poses over a ridge, a valley, a slope and a saddle (16,000 each up to
+  1, 5 and 20 mm deep): 4 differ. Three are 1 to 5 mm too far on a saddle. One is a hull that is pushed 95 mm out along one
+  tile's face where 1 mm out of the other's would do. These are counts, not bounds: the review's
+  48,000 gave 8, three of them pushed 0.11 to 0.33 m too far. PHYS-11 mends or bounds them before the switch turns.
+- Uneven pieces up to 0.4 mm apart, 75,000 poses: 2 are held up to a few tenths of a millimetre off.
+- Of 90,000 poses on flat floors in pieces, 5 stand up to 0.7 mm lower than on a slab.
+- Contacts with a static collider that was made or moved since the last tick, and those of a body that wakes within a
+  tick, are not weighed until the next.
+- Kinematic ground and dynamic bodies are not ground here.
+- On in-house detection `nothing_goes_deeper_into_a_wall_than_it_did` joins PHYS-09c's list of tests that differ: it asks
+  that PHYS-57 moves something at every speed, and at 90 m/s nothing is left for it to move. Nothing goes deeper. PHYS-11's.
+
+**Reviewed.** `reviews/phys09d-ruling.md` (Decision Maker, 2026-12-25), sent back with six changes, then with
+one more, all made. Rows of resting boxes had up to 76 of 200 awake before the first; now none. The second was that boxes let
+fall on rough terrain in tiles sank in: with heights of 25 cm either way 12 of 1,800 were over 3 cm deep for 10 ticks or
+more, now none, as on one field. The hash is approved there too.
+
+**Tests.** `src/narrow/tests/seams.rs`: floors in separate boxes, hulls, meshes and fields against a slab, fast bodies, a
+step, a wall and a lip, terrain in tiles against one field, uneven pieces, and what is
+left on rough tiles clears the ground. `tests/unreached.rs`: the fast boxes above, on six roads and on
+a region's edge. `tests/beside.rs`: a box slides over the ridge of two tiles as over one field, to 4 mm, on a region's edge
+too, and is stopped by a step, a wall and a lip; boxes at rest, above; boxes on rough tiles of fields and of meshes; impacts tell no more than was given; ground that a
+body is tied to does not hold it. A debug build rests 40 boxes a row and lets 240 fall. `tests/detection.rs`: full snapshots with bodies that slide over borders.
+`tests/detection_alloc.rs`: no more allocations on two floors than on one. `euc_vehicles` `tests/damage.rs`: VEH-12's.
+
 **Spec.** Task slicing step 11.
 
-### PHYS-10 TGS solver
+### TGS solver, split (was PHYS-10)
+
+The solver itself first and alone, as the contact kernel was (PHYS-09a), then the step round it.
+
+**How the step stands without the backend's.** The backend's step finds the contacts and solves them in one call, and
+no hook lets another solver in between. Its collision-only step never sweeps, sleeps or knows of joints. But its tree
+(`BroadPhaseBvh::update`), its bodies and its colliders can each be used alone. So the in-house step takes the pairs from
+that tree and keeps pairs, contacts, islands and sleep itself, and the backend's sets stay as what queries, snapshots and
+the rest of the crate read. Its own body store and tree come later, if the numbers ask for them.
+
+| WP | Milestone | Size | Depends on | Covers |
+|---|---|---|---|---|
+| PHYS-10a | P4 | L | PHYS-09a, PHYS-09b | Contacts solved, as a pure function on plain data |
+| PHYS-10b | P4 | L | PHYS-09d, PHYS-10a | Pairs, islands, sleep and events: the whole step in-house, behind the switch |
+| PHYS-10c | P4 | M | PHYS-10b | Every joint of the API, drives and breaking |
+| PHYS-10d | P4 | L | PHYS-10c | Colours, SIMD and jobs |
+| PHYS-10e | P4 | M | PHYS-10c | `step_subset` by islands, and warm starts in body-state snapshots |
+
+### PHYS-10a Solver kernel
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-09c | todo |
+| P4 | L | PHYS-09a, PHYS-09b | review |
 
-**Scope.** Split this WP before it starts (README, sizes). Manifold warm-start state in an optional
-`MPSN` section (format version 3, moved here from PHYS-09), so a body-state restore is bit-exact in
-contact whatever the world's state at restore; a version 3 reader still reads versions 1 and 2. Scalar
-TGS soft-step solver, then SIMD in `euc_physics_simd` (allowed `unsafe`). Gate:
-stability suite; Miri on the scalar path; scalar and SIMD bit-identical in deterministic mode. `step_subset` solves only the islands of listed bodies, with statics and kinematic proxies, and `bench_step_subset` meets `bench_resim_window`'s physics share.
+**Goal.** One pure function that moves a set of bodies one tick under gravity and contacts, stably, so that stacks
+stand and fall asleep, whatever has the bodies and finds the contacts.
 
-**From PHYS-09c** (`reviews/phys09c-ruling.md`, 8 and 9).
-- `bench_city_step` and `bench_nested_step` on both detections, on one machine, before and after the solver, with
-  detection's share; and how much of the in-house step is the backend building its solver graph again each step.
-- A gate that stacks of four bodies of two bricks each fall asleep: about half do not on rapier's solver.
-- The time and size of a full snapshot with in-house detection, whose pairs keep their patches.
-- `pieces_fly_over_a_region_edge` (`tests/destruction_bulk.rs`) with in-house detection: a piece is still awake after 300
-  ticks (found again in PHYS-56's review).
+**Read first.** [physics.md](../../modules/simulation/physics.md): "Solver", "Determinism", "Stability" under Testing,
+and the anti-pattern on raising iteration counts. Box2D v3's soft step. `reviews/phys09c-ruling.md`, 8 and 9.
+
+**Change.** New files: `src/solve.rs`, `src/solve/` and `tests/solve_alloc.rs`. `lib.rs` names the module and its probe. Nothing
+in the step calls it.
+
+**API.** All crate-private, with no parry or rapier type in it: `solve(&Settings, dt, &mut [Body], &mut [Manifold], &mut
+Scratch)`. A `Body` has its centre of mass, rotation, velocities, inverse mass and inertia, damping and gravity scale. A
+`Manifold` has two bodies (or a body and fixed ground, which may move), a normal, up to four points with their gaps, friction,
+restitution, and the impulses of last tick in and of this one out. Contacts are solved in the order given.
+
+**Steps.**
+1. Each substep: velocities, warm start, one pass with soft bias, positions, two passes without bias. Then restitution
+   once, from the speed at which the bodies met.
+2. Gaps are worked out again each substep from how far the bodies have moved, not found again.
+3. A gap that is open lets the bodies close it within the substep and no more, so a contact found ahead is no wall.
+4. Friction in two directions that do not depend on how the body slides, so that impulses last from tick to tick, held to
+   the cone and not to a square. Plus friction against spinning about the normal, from the patch's own size.
+5. Contacts with fixed ground go last in each pass.
+6. Rotation by a body's own inertia, with the gyroscopic term solved so that it never adds energy.
+
+**Tests.** In `src/solve/tests/`, with a small world of the kernel's contacts and no other part of the crate:
+- stacks: 20 boxes drift under 1 cm sideways in 10 s and sink by under 2 cm, straight or each up to 2 mm off, those for 30 s
+  too; a pyramid of 91 stands; three boxes stand with the top one pressed at 100 times its weight;
+- of 200 stacks of four bodies of two bricks each, all come to rest (rapier's solver leaves about half rocking);
+- PHYS-09d's boxes at rest, in the open, by a wall and in a corner;
+- a box 100 times as heavy on a light one, sunk by under 1 cm;
+- a box on a slope holds below the friction angle and slides above it, at the acceleration theory gives, whichever way
+  the slope faces;
+- restitution 0, 0.5 and 1 from 5 m, to 2% of the height; a stack that does not bounce by itself;
+- momentum and angular momentum (to 1%) kept between free bodies, and energy never gained, over 32 random heaps and by
+  sticks that hit the floor spinning;
+- a spinning top and a long body turning about its middle axis: energy kept to 1% in 10 s, and never gained up to
+  10,000 rad/s;
+- bodies held to a plane rub as others do;
+- balls, cylinders on their side and capsules roll 5 s at their speed and on their line to 0.1% and sink under 0.1 mm, up to 1,500 rad/s;
+  balls that land spinning leave rolling at 2/7 of their rim's speed to 0.1%; balls thrown spinning gain nothing;
+- bits: the same twice, and a golden hash; nothing allocated once the scratch is made.
+
+**As built.** What differs from the plan, and why:
+- *Six substeps with two passes each, not four with one.* With one, what is left of the push out of overlaps rocks brick stacks and
+  bends a tower. Four substeps with four passes held one straight tower, but 13 of 60 with their boxes up to 2 mm off were
+  still moving after 10 s. Six with two take the same time, and none of 24 is; the worst leans 3.4 mm.
+- *Contacts that hold.* A soft contact is a spring, and 20 boxes on springs buckle: theory and the test agree. `sag` keeps 3% of
+  what such a spring gives under a lasting load. The tower then sinks 13 mm by its own weight, 106 mm on the backend's solver, and the
+  heavy box 7 mm, 35 mm on the backend's. The three numbers, `stiffness`, `damping` and `sag`, were found by trial, and the review
+  moved each on its own. The ground needs no stiffness of its own.
+- *A knock is not warm-started.* The push that stopped a hit used to begin the next substep, and threw bodies back and heaps
+  up to 0.5% over their energy. What forces and lasting contacts bring as a substep begins is no part of a knock, or a hard press
+  would never be warm-started and its stack would fall.
+- *Inertia turns with the body*, and the rows with it, once it has turned 0.02 radians. With the inertia of the tick's beginning a third of
+  the sticks spinning at 100 rad/s gained energy as they hit.
+- *Round bodies say how round they are.* A ball's contact stays under its centre as it turns, where a corner goes round with its
+  body. `Point::round` is the radius for a ball, a capsule and a cylinder on its side, and 0 for the rest. Without it a ball
+  at 10 m/s slowed to 2 in 5 s. A cylinder with one end pressed in
+  deeper lies tilted, so part of its spin is about the normal. Its twist is held about what of the normal is square to its
+  line of contact, or that part would be taken away and it would steer.
+- *A free body's energy is set right after each substep*, as Newton's steps do not find the way of one that turns by radians
+  at once.
+- *A hard knock goes over its patch's points again*, four times at most, or a box that met a wall head on at 30 m/s left it
+  sideways at 1 m/s.
+- *The caller carries every impulse on.* When a patch loses a point, its push has to go to the points near it: dropped, the
+  tower leans 54 mm and the heavy box sinks past its 1 cm. The tests' `World::touch` does it and PHYS-10b must.
+- *A knock has its own speed*, `knock_speed` 0.6 m/s, apart from `bounce_speed`. At any number from 0.2 to 1, up to one heap in
+  a hundred gains 0.1 to 0.3% of its energy in one tick.
+- *The golden hash* changed once, from `ccf99290` to `711f4e69`, for the review's changes 1 to 5.
+- *No Miri.* There is no `unsafe` in it. PHYS-10d's scalar path runs it.
+
+At 30 ticks a second a tower needs more than six substeps, and at 128 three do (`reviews/phys10a-ruling.md`).
+
+**Cost.** 2,520 boxes in pyramids with 4,725 patches, all awake: 12.4 ms a tick on one core of a 2.3 GHz cloud Xeon, where the
+backend's whole step takes 3.6 to 5.8 ms on the same scene. That is scalar code and more passes. PHYS-10d has to win it back.
+
+**Settings.** None yet. `physics.substeps` is the caller's.
+
+**Done when.** The tests pass with six substeps, and the cost of 2,500 bodies and their contacts is reported against
+the backend's solver, about 20% of its city step.
+
+**Review.** A solver, so a person's or the Decision Maker's review. That no test passes by a tuned number.
+`reviews/phys10a-ruling.md`.
 
 **Spec.** Task slicing step 12.
+
+### PHYS-10b The in-house step: pairs, islands, sleep and events
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-09d, PHYS-10a | todo |
+
+**Scope.** `PhysicsWorld::advance` on PHYS-10a, behind an internal switch as PHYS-09c's is, with that switch on. Pairs from the backend's
+tree and kept in handle order, contacts from the kernel, each lost point's impulse shared among those near it (PHYS-10a), islands by union-find each tick in the order of their lowest handle, sleep a
+whole island at a time with the time and speeds the backend has. Events, impacts, full snapshots (bit for bit), sensors,
+held and kinematic bodies, wakes, regions and seam groups as now. PHYS-57's rule stays: a gap is measured to an endless plane, and only that rule knows where the shape ends. A `Ccd::Swept` body
+is stepped as the others until PHYS-11, with the contacts found ahead of it and no sweep. A world
+with joints is refused until PHYS-10c. Its islands leave room for one to be solved across two regions (PHYS-53).
+From PHYS-10a's review (`reviews/phys10a-ruling.md`, "For PHYS-10b"): impulses, `drag` and `twist` scaled when a substep's length
+changes; six substeps at 60 Hz and three at 128 in this step, with `physics.substeps` the backend's until PHYS-11; velocity
+along a locked axis set to 0; `Point::round` filled in from the shapes, as the tests' `Form::round` does; explicit masses over
+1e30 kg refused, and no velocity that is not finite handed to the kernel; the old `total` cleared on patches that are not solved. If pairs, islands and sleep do not run by the
+middle of it, events, snapshots and regions are split off.
+
+**Gates.** The crate's suites on both steps, with each test that differs named and why, those for swept bodies too. PHYS-09d's `boxes_come_to_rest_*`.
+PHYS-10a's askew towers, press, spinning hits and heavy box through the world, asleep at 10 s and still at 30.
+Stacks of four bodies of two bricks each fall asleep, and `pieces_fly_over_a_region_edge` passes with them.
+`bench_city_step` and `bench_nested_step` on both, on one machine, with detection's share, and how much of the PHYS-09c step was the backend
+building its solver graph again. The time and size of a full snapshot.
+
+**Spec.** Task slicing step 12; "Step pipeline".
+
+### PHYS-10c Joints in the in-house solver
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-10b | todo |
+
+**Scope.** Rows for every `JointKind` there is, with limits, ragdoll drives, the breaking force and torque, contacts between joined
+bodies off or on, and joints to the world. Impulses kept from tick to tick and in full snapshots. D6 is PHYS-11's.
+
+**Gates.** `tests/ragdoll.rs`, `tests/ragdoll_drive.rs`, the joint tests of `tests/physics.rs` and all of `euc_vehicles` on both
+steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 times a link's mass stretches by under 1%.
+
+**Spec.** Task slicing step 12; "Solver", joints.
+
+### PHYS-10d Solver speed: colours, SIMD and jobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-10c | todo |
+
+**Scope.** Contacts and joints coloured so that no two of a colour share a body, solved 8 or 4 wide in a new crate
+`euc_physics_simd` (`unsafe` allowed there only), islands as jobs, and those over 1,024 bodies by colour. Detection by pairs as jobs too.
+
+**Gates.** The scalar and SIMD paths bit-identical in deterministic mode, and the same bits on 0, 1, 2 and 4 workers. Miri on the
+scalar path. `bench_city_step` no slower than the backend's on one machine, which PHYS-11 needs before the default changes. PHYS-10a's
+`bench_solve` too, from 12.4 ms against the backend's 3.6 to 5.8.
+
+**Spec.** Task slicing step 12; "SIMD".
+
+### PHYS-10e Subset steps by islands, and warm starts in snapshots
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-10c | todo |
+
+**Scope.** `step_subset` solves only the islands of the listed bodies, with statics and kinematic proxies. Warm-start state in an
+optional `MPSN` section (format version 3, moved here from PHYS-09), and the cost of a changed state's mass properties in a restore (PHYS-17), so a body-state restore is bit-exact in contact whatever the
+world's state at restore. A version 3 reader still reads versions 1 and 2.
+
+**Gates.** `tests/step_subset.rs` and `tests/snapshots.rs` on both steps. `bench_step_subset` meets `bench_resim_window`'s physics share.
+
+**Spec.** Task slicing step 12; "Networking".
 
 ### PHYS-11 Swept CCD and D6 joints
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-09d, PHYS-10 | todo |
+| P4 | L | PHYS-09d, PHYS-10d, PHYS-10e | todo |
 
 **Scope.** Speculative and swept CCD in the in-house solver; D6 joints for ragdolls, props and off-road
-vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Run the whole vehicle suite on both backends and record its feel goldens again; the default
+vehicles. Name what builds hulls from bare points once the backend goes (PHYS-09c). PHYS-57's gate (`tests/unreached.rs`, and `a_fast_chassis_passes_over_every_seam` of `euc_vehicles`) runs on it too, and so does its harness of bodies turned aside within a tick (`tests/unreached.rs`, `thrown_about`), with none deeper by over 1 cm allowed at any speed (`reviews/seams-handling-ruling.md`, A1). Before the switch turns (`reviews/phys09d-ruling.md`): what a border of tiles costs a body, about 35 µs; the poses on tiles that are pushed far too deep, or left in where rims do not quite meet; boxes under a load and at 12 m/s on rough tiles, where they still go a little deeper than on one field; kinematic ground beside static ground; the six tests that differ; and PHYS-09d's boxes at rest in its suite. Run the whole vehicle suite on both backends and record its feel goldens again; the default
 backend changes only when a person approves the feel (`reviews/physics-vehicles-recut-ruling.md`, 2).
 
 And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what_moves_carries_a_car` (`euc_vehicles`,
@@ -2317,7 +2552,7 @@ Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-13a, PHYS-10, PHYS-53 | todo |
+| P5 | M | PHYS-13a, PHYS-10d, PHYS-53 | todo |
 
 **Scope.** A body frozen while awake leaves the solver's active list at once (it costs about 0.26 us a
 step until then, PHYS-13a). `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
@@ -4227,7 +4462,7 @@ bit those of the view as it was built before.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-10 | todo |
+| P5 | L | PHYS-10c | todo |
 
 **Scope.** Filed by `reviews/phys06e-ruling.md`, 3. A group of touching bodies that fits no region's
 core plus the 64 m margin is cut at the edge, and contacts between two dynamic bodies across the cut

@@ -14,6 +14,7 @@ mod matrix;
 mod parry;
 mod points;
 mod reference;
+mod seams;
 mod warm;
 
 const TAU: f32 = std::f32::consts::TAU;
