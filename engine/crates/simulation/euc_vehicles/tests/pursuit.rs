@@ -691,6 +691,8 @@ fn pushes_for_a_while_and_keeps_to_its_side() {
         asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
             let motion = &mut p.quarry.body.motion;
             motion.position = motion.position.offset(Vec3::X * 2.0);
+            // Along the way: one that goes across it leaves no room on either side.
+            motion.linear = Vec3::new(0.75, 0.0, -15.0);
             p.goal = goal;
             p.neighbours = &[];
             p.tuning = Box::leak(Box::new(tuning));
@@ -792,6 +794,110 @@ fn keeps_its_place_when_the_quarry_backs_or_comes_against_the_way() {
             assert!(left > 0.01 && right < -0.01);
         }
     }
+}
+
+/// It minds what crosses only if the two would meet.
+#[test]
+fn goes_first_where_it_is_past_in_time() {
+    let with = |comes_in_s: Option<f32>| {
+        asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
+            let mut other = p.neighbours[0];
+            if let Some(comes_in_s) = comes_in_s {
+                // Across the way 20 m ahead of a chaser at 18 m/s, that is there after 1.1 s.
+                other.body.motion = ChassisKinematics {
+                    position: pos(1.0 - 8.0 * comes_in_s, 0.6, -20.0),
+                    rotation: Quat::from_axis_angle(Vec3::Y, -std::f32::consts::FRAC_PI_2),
+                    linear: Vec3::X * 8.0,
+                    angular: Vec3::ZERO,
+                    body: None,
+                };
+            }
+            p.neighbours = match comes_in_s {
+                Some(_) => Box::leak(Box::new([other])),
+                None => &[],
+            };
+            p.quarry.body.motion = moving(pos(4.0, 0.6, -80.0), 15.0);
+        })
+    };
+    let free = with(None);
+    assert!(free.throttle > 0.0);
+    assert!(with(Some(1.1)).brake > 0.0);
+    assert_eq!(with(Some(5.0)), free);
+}
+
+/// Its nose to the north, wherever it goes.
+fn north(x: f32, z: f32, speed: f32) -> ChassisKinematics {
+    ChassisKinematics {
+        position: pos(x, 0.6, z),
+        rotation: Quat::IDENTITY,
+        linear: Vec3::new(0.0, 0.0, -speed),
+        angular: Vec3::ZERO,
+        body: None,
+    }
+}
+
+/// One that comes on the far leg of a hairpin goes the same way over the ground as the chaser.
+#[test]
+fn minds_what_comes_round_a_hairpin() {
+    let side = |comes: bool| {
+        let mut state = PursuitState::default();
+        asks(Vec3::ZERO, &mut state, |p| {
+            let there = |x: f32, z: f32| WayPoint {
+                at: pos(x, 0.0, z),
+                half_width_m: 4.0,
+            };
+            let way = [
+                there(0.0, 20.0),
+                there(0.0, -40.0),
+                there(20.0, -40.0),
+                there(20.0, 200.0),
+            ];
+            p.goal = PursuitGoal::GetAhead;
+            p.corridor = Box::leak(Box::new(way));
+            p.chaser.motion = north(0.0, 0.0, 12.0);
+            p.quarry.body.motion = north(2.0, -12.0, 10.0);
+            p.quarry.seen_s_ago = 0.0;
+            // In the lane that the pass takes there, beside where the way comes back.
+            let mut other = p.neighbours[0];
+            other.body.motion = north(22.0, 10.0, 12.0);
+            p.neighbours = if comes {
+                Box::leak(Box::new([other]))
+            } else {
+                &[]
+            };
+        });
+        serde_json::to_value(state).unwrap()["side"].as_i64()
+    };
+    assert_eq!(side(false), Some(-1));
+    assert_eq!(side(true), Some(0));
+}
+
+/// A quarry on the far leg of a hairpin is ahead of the chaser, though it is level with it.
+#[test]
+fn does_not_fall_in_with_one_that_is_round_a_hairpin() {
+    let found = asks(Vec3::ZERO, &mut PursuitState::default(), |p| {
+        let there = |x: f32, z: f32| WayPoint {
+            at: pos(x, 0.0, z),
+            half_width_m: 4.0,
+        };
+        let way = [
+            there(0.0, 20.0),
+            there(0.0, -60.0),
+            there(20.0, -60.0),
+            there(20.0, 200.0),
+        ];
+        p.corridor = Box::leak(Box::new(way));
+        p.neighbours = &[];
+        p.chaser.motion = north(0.0, 0.0, 12.0);
+        p.quarry.seen_s_ago = 0.0;
+        // It goes south.
+        p.quarry.body.motion = north(20.0, -10.0, -12.0);
+        p.quarry.body.motion.rotation = Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI);
+    });
+    assert!(
+        found.throttle > 0.0 && found.steer.abs() < 0.01,
+        "{found:?}"
+    );
 }
 
 #[test]

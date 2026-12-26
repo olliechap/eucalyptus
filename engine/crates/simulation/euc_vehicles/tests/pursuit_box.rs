@@ -128,7 +128,7 @@ fn stops(
     alone: bool,
     tyres: TyreModelKind,
     hands_to: f32,
-) -> (f32, Vec<f32>) {
+) -> (f32, Vec<(f32, f32)>) {
     let car = examples::car().unwrap();
     let both = ((chaser, speed), (&car, speed));
     let mut chase = Chase::new(both.0, both.1, 15.0, tyres, 1e6);
@@ -136,6 +136,7 @@ fn stops(
     chase.goal = PursuitGoal::Stop;
     let mut hands = seed.map(Hands::new);
     let mut touches = Touches::new();
+    let mut courses = Vec::new();
     for tick in 0..1200 {
         let steer = hands.as_mut().map_or(0.0, Hands::steer) * (hands_to / 0.3);
         let input = VehicleInput {
@@ -146,7 +147,10 @@ fn stops(
             // The chaser is after itself, and so stands.
             chase.ghost = Some(chase.body(0));
         }
-        let before = closing(&chase.body(0), &chase.body(1));
+        let (own, quarry) = (chase.body(0), chase.body(1));
+        courses.push(quarry.motion.linear);
+        let course = courses[(tick + 1usize).saturating_sub(37)];
+        let before = (closing(&own, &quarry), own_part(&own, &quarry, course));
         chase.step(input);
         let body = chase.body(1);
         touches.sees(apart(&chase.body(0), &body), before);
@@ -179,7 +183,15 @@ fn spins_a_car_that_steers_at_random() {
                 stops(Some(seed), &car, speed, assists, alone, BRUSH, to)
             });
             let done = found.iter().filter(|(took, _)| *took < 20.0).count();
-            (done, most(found.into_iter().flat_map(|(_, fast)| fast)))
+            (
+                done,
+                most(
+                    found
+                        .into_iter()
+                        .flat_map(|(_, came)| came)
+                        .map(|(by, _)| by),
+                ),
+            )
         };
         let ((done, fastest), (itself, _)) = (run(false), run(true));
         println!("{speed} m/s, {what}: {done} of 20, alone {itself}, came at {fastest:.1} m/s");
@@ -207,9 +219,15 @@ fn spins_a_car_with_others() {
             stops(Some(seed), &desc, 15.0, None, false, tyres, 0.3)
         });
         let done = found.iter().filter(|(took, _)| *took < 20.0).count();
-        let fastest = most(found.into_iter().flat_map(|(_, fast)| fast));
-        println!("{name}: straight on {straight:.1} s, {done} of 20, came at {fastest:.1} m/s");
-        assert!(done > 0);
+        let came = || found.iter().flat_map(|(_, came)| came);
+        let fastest = most(came().map(|(by, _)| *by));
+        let own = most(came().map(|(_, own)| *own));
+        println!(
+            "{name}: straight on {straight:.1} s, {done} of 20, came at {fastest:.1} m/s, own part \
+             {own:.1}"
+        );
+        // Faster ones are the quarry's doing.
+        assert!(done > 0 && own <= PursuitTuning::default().most_ram_mps + 1.0);
     }
 }
 
@@ -460,8 +478,8 @@ fn holds_a_car_that_steers_at_random() {
         // has a floor, as the chasers have that meet each other.
         assert!(held.own_part() <= boxes.ram + 1.0);
         assert!(held.hard() * 10 <= held.touches.len() && held.fastest() < 9.0);
-        assert!(held.mates_hard() * 5 <= held.mates.len());
-        assert!(most(held.mates) < 15.0);
+        assert!(held.mates_hard() * 8 <= held.mates.len());
+        assert!(most(held.mates) < 9.0);
     }
 }
 

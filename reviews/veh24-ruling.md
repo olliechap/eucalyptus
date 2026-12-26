@@ -73,3 +73,28 @@ of up to 0.08 of the lock, alone 0 of 20 and chased at least 16; the old row is 
 three cars from behind, 25 m/s with the assists on and the truck, as reported. **To VEH-30:** those, chasers that meet, a quarry that turns round on a way.
 **Not checked:** ice, slopes and Reduced; trucks that box; a quarry seen late; real walls.
 **`done` when:** 1 to 8 are in with their tests, the specs and `progress.md` agree, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
+
+# VEH-30 Ruling on bounds
+
+Decision Maker (delegated), 2026-12-26, on `1b90a9398`, before the work: **approved, with turning round on a way split off as VEH-31.** The bounds are the table of VEH-30, and that of VEH-31, in the build spec.
+
+- **To be done, in this order:** traffic that crosses, a way that narrows, fast and narrow passes, one that comes where there is no free lane, Follow from beside or in front, chasers that meet, the time of a call.
+- **Permanent limits, for the rustdoc and the caller:** holding an equal car, or a quarry with three cars, from behind (send four, faster ones, or begin beside it); Follow in front of the quarry on a way too narrow to be passed on (ask for Get ahead); the truck's
+  fast pushes, which are the quarry's own swerves (new assertion on its own part).
+- **Not possible:** no contact with one that drives on where there is no room; there the chaser's own speed counts.
+- If the work outgrows size M, it is cut from the end, and what is cut comes back. No bound of VEH-24 or VEH-29 is loosened.
+
+**Not checked:** Magic Formula tyres, ice, slopes, Reduced; crossers that brake or come at a slant, two at once, crossing in bends.
+**`done` when:** every row has a test that fails without its fix, the rustdoc states the limits, the specs and `progress.md` agree, a short delegated review passes, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
+
+# VEH-30 Code review
+
+Decision Maker (delegated), 2026-12-26, on `3858f20e3`: **approved as `done` once three fixes are in, with their tests.** They are.
+
+1. Told to follow from in front in the quarry's lane, a chaser could go to the side that had no room, and then never fell in: 18 of 36 runs on ways 7 to 10 m wide. It takes the side that has room.
+2. A quarry on the far leg of a hairpin, level with the chaser but far ahead on the way, counted as beside. It goes by the way.
+3. The contacts between chasers round an equal car got harder, at most 16.9 m/s against 8.9. That row is reported, not bound; the build spec says it.
+
+**Accepted:** the time of a call as a bench without an assertion; the quarry of `pushes_for_a_while_and_keeps_to_its_side`, which now goes along the way; an own part of 6.3 m/s over 100 seeds, against the bound of 5 on 20. No bound of VEH-24 or VEH-29 is loosened.
+**Noted:** a chaser stands for one that fills the way by itself, not for two side by side.
+**Not checked:** Fixes 1 and 2 with other vehicles on two lanes; Magic Formula tyres, ice and slopes in the new rows.

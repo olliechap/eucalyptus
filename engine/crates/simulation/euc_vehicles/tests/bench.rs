@@ -180,7 +180,8 @@ fn bench_predict_path() {
     record("euc_vehicles::bench_capabilities", "µs", &samples);
 }
 
-/// A call of a chaser's driver on a way of 32 points with 8 neighbours (VEH-24).
+/// A call of a chaser's driver on a way of 32 points with 8 neighbours (VEH-24), and on longer ones with
+/// more (VEH-30).
 #[test]
 #[ignore = "a benchmark"]
 fn bench_pursue() {
@@ -198,52 +199,60 @@ fn bench_pursue() {
         },
         half_extents_m,
     };
-    let corridor: Vec<_> = (0..32)
-        .map(|k| WayPoint {
-            at: place(0.02 * f64::from(k * k), 10.0 - 5.0 * f64::from(k)),
-            half_width_m: 5.0,
-        })
-        .collect();
-    let neighbours: Vec<Neighbour> = (0..8)
-        .map(|k| body(2.0, -12.0 * f64::from(k)).into())
-        .collect();
     let tuning = PursuitTuning::default();
     let able = capabilities(&model, &DamageEffects::default(), 1.0);
-    for (bench, goal) in [
-        ("euc_vehicles::bench_pursue_follow", PursuitGoal::Follow),
-        (
-            "euc_vehicles::bench_pursue_get_ahead",
-            PursuitGoal::GetAhead,
-        ),
-        (
-            "euc_vehicles::bench_pursue_box",
-            PursuitGoal::Box(BoxSlot::Left),
-        ),
-        ("euc_vehicles::bench_pursue_stop", PursuitGoal::Stop),
-    ] {
-        let mut state = PursuitState::default();
-        let samples = time(10_000, || {
-            let pursuit = Pursuit {
-                chaser: Chaser {
-                    desc: model.desc(),
-                    able,
-                    motion: body(0.0, 0.0).motion,
-                    gear: 2,
-                    shifting: false,
-                },
-                quarry: Quarry {
-                    body: body(1.0, -40.0),
-                    seen_s_ago: 0.1,
-                },
-                goal,
-                corridor: &corridor,
-                neighbours: &neighbours,
-                tuning: &tuning,
+    let goals = [
+        ("follow", PursuitGoal::Follow),
+        ("get_ahead", PursuitGoal::GetAhead),
+        ("box", PursuitGoal::Box(BoxSlot::Left)),
+        ("stop", PursuitGoal::Stop),
+    ];
+    for (points, bends, others) in [(32, 0.02, 8), (49, 0.01, 20), (400, 0.0, 40)] {
+        let corridor: Vec<_> = (0..points)
+            .map(|k| WayPoint {
+                at: place(bends * f64::from(k * k), 10.0 - 5.0 * f64::from(k)),
+                half_width_m: 5.0,
+            })
+            .collect();
+        let neighbours: Vec<Neighbour> = (0..others)
+            .map(|k| match others {
+                8 => body(2.0, -12.0 * f64::from(k)).into(),
+                _ => body(
+                    2.0 * f64::from(k % 3) - 2.0,
+                    -12.0 * f64::from(k / 2) - 10.0,
+                )
+                .into(),
+            })
+            .collect();
+        for (name, goal) in goals {
+            let mut state = PursuitState::default();
+            let samples = time(10_000, || {
+                let pursuit = Pursuit {
+                    chaser: Chaser {
+                        desc: model.desc(),
+                        able,
+                        motion: body(0.0, 0.0).motion,
+                        gear: 2,
+                        shifting: false,
+                    },
+                    quarry: Quarry {
+                        body: body(1.0, -40.0),
+                        seen_s_ago: 0.1,
+                    },
+                    goal,
+                    corridor: &corridor,
+                    neighbours: &neighbours,
+                    tuning: &tuning,
+                };
+                let pursuit = std::hint::black_box(&pursuit);
+                std::hint::black_box(pursue(pursuit, &mut state, 1.0 / 60.0));
+            });
+            let bench = match points {
+                32 => format!("euc_vehicles::bench_pursue_{name}"),
+                _ => format!("euc_vehicles::bench_pursue_{name}_{points}_points_{others}_others"),
             };
-            let pursuit = std::hint::black_box(&pursuit);
-            std::hint::black_box(pursue(pursuit, &mut state, 1.0 / 60.0));
-        });
-        record(bench, "µs", &samples);
+            record(&bench, "µs", &samples);
+        }
     }
     let chasers: Vec<Body> = (0..8)
         .map(|k| body(f64::from((k * 7) % 11) - 5.0, 8.0 + 3.0 * f64::from(k)))
