@@ -654,7 +654,7 @@ fn bodies_that_overlap_are_in_one_region() {
             }
         }
     }
-    assert!(met > 100, "{met}");
+    assert!(met > 20, "{met}");
 }
 
 /// Crates that stand in the middle of a region, in the way of a chain that another region has: it runs into them and

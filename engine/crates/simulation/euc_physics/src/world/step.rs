@@ -16,7 +16,8 @@
 //! 4. **Islands.** Moving bodies that touch are one island, found anew each tick and solved in the order of their
 //!    lowest body ([`solve`]). A kinematic body joins nothing: it is in every island it touches. What the game pushed
 //!    into the ground since the last step works through the tick as a force ([`solve::spread`]).
-//! 5. **Sleep.** An island sleeps when each of its bodies has been slow enough for long enough, by the backend's
+//! 5. **Sweeps.** A body that went far for its size and into something solid is put back to where it met it ([`sweep`]).
+//! 6. **Sleep.** An island sleeps when each of its bodies has been slow enough for long enough, by the backend's
 //!    own measure, and no kinematic body moves against it. A sleeping body is not looked at, and its pairs keep
 //!    what they had. It wakes with its whole island.
 //!
@@ -26,6 +27,7 @@
 //! Events go out in the backend's form, so what turns them into the game's is the same for both steps.
 
 pub(super) mod kept;
+mod sweep;
 
 use rapier3d::prelude::CoefficientCombineRule;
 
@@ -208,6 +210,7 @@ pub(super) struct Stepper {
     works: Vec<Work>,
     findings: Pool<Finding>,
     near: Vec<u8>,
+    swept: sweep::Swept,
     /// Bodies held in this step that something woke.
     pub(super) roused: Vec<Body>,
 }
@@ -270,6 +273,9 @@ struct Work {
     joints: Vec<solve::Joint>,
     rests: solve::Rests,
     solver: solve::Scratch,
+    /// Where each of the dynamic ones ends the tick, `None` for one whose numbers are no longer finite.
+    ends: Vec<Option<Pose>>,
+    swept: sweep::Swept,
 }
 
 impl Stepper {
@@ -1013,7 +1019,8 @@ impl PhysicsWorld {
         find_islands(st, &own, &mut s);
         let forces = collector.forces.get_mut();
         let forces = forces.unwrap_or_else(PoisonError::into_inner);
-        solve_islands(st, &mut own, &mut s, jobs, &settings, dt);
+        solve_islands(st, &mut own, &mut s, jobs, &settings, &hooks);
+        sweep_bullets(st, &mut s, &hooks, events);
         for (_, i) in &s.solved {
             let force = own.pairs[*i as usize].force();
             if force.impulse >= self.desc.impact_impulse_threshold {
@@ -1536,8 +1543,9 @@ impl Work {
         s: &Shared,
         share: &Share,
         settings: &solve::Settings,
-        dt: f32,
+        hooks: &Hooks,
     ) {
+        let dt = hooks.dt;
         self.bodies.clear();
         self.kicks.clear();
         self.kicked.clear();
@@ -1600,6 +1608,26 @@ impl Work {
             &mut self.joints,
             &mut self.solver,
         );
+        let sweeper = sweep::Sweeper {
+            st,
+            slots: s.slots,
+            hooks,
+        };
+        self.swept.clear();
+        self.ends.clear();
+        for ((_, h), body) in s.bodies[share.of(0)].iter().zip(&mut self.bodies[1..]) {
+            let Some(rb) = st.bodies.get(*h).filter(|_| is_finite(body)) else {
+                self.ends.push(None);
+                continue;
+            };
+            let to = pose_of(rb, body);
+            let end = sweeper.end(*h, to, &mut self.swept);
+            if end != to {
+                let v = [body.linear, body.angular].map(v3);
+                [body.linear, body.angular] = sweeper.held_back(rb, &to, &end, v).map(m3);
+            }
+            self.ends.push(Some(end));
+        }
     }
 
     /// The place of body `h` in the share, where a moving kinematic body is given one when it has none yet.
@@ -1637,27 +1665,74 @@ impl Work {
                 held.manifold = *m;
             }
         }
-        let bodies = self.bodies[1..].iter().zip(&self.kicked);
-        for ((_, h), (body, kicked)) in s.bodies[share.of(0)].iter().zip(bodies) {
+        let bodies = self.bodies[1..].iter().zip(&self.kicked).zip(&self.ends);
+        for ((_, h), ((body, kicked), end)) in s.bodies[share.of(0)].iter().zip(bodies) {
             own.known[index(*h)].kicked = *kicked;
             let Some(rb) = st.bodies.get_mut(*h) else {
                 continue;
             };
-            if !is_finite(body) {
+            let Some(end) = end else {
                 rb.set_linvel(Vector::ZERO, false);
                 rb.set_angvel(Vector::ZERO, false);
                 continue;
-            }
-            let local = &rb.mass_properties().local_mprops;
-            let frame = local.principal_inertia_local_frame;
-            let rotation = crate::convert::rot(body.rotation) * frame.inverse();
-            let rotation = rotation.normalize();
-            let translation = v3(body.centre) - rotation * local.local_com;
-            rb.set_position(Pose::from_parts(translation, rotation), false);
+            };
+            rb.set_position(*end, false);
             rb.set_linvel(v3(body.linear), false);
             rb.set_angvel(v3(body.angular), false);
         }
     }
+}
+
+/// Where the solver has a dynamic body.
+fn pose_of(rb: &rp::RigidBody, body: &solve::Body) -> Pose {
+    let local = &rb.mass_properties().local_mprops;
+    let frame = local.principal_inertia_local_frame;
+    let rotation = crate::convert::rot(body.rotation) * frame.inverse();
+    let rotation = rotation.normalize();
+    let translation = v3(body.centre) - rotation * local.local_com;
+    Pose::from_parts(translation, rotation)
+}
+
+/// Sweeps the bodies that all others are to have ended the tick for, in the order of their handles, and tells of
+/// the sensors that any body passed through.
+fn sweep_bullets(
+    st: &mut State,
+    s: &mut Stepper,
+    hooks: &Hooks,
+    events: &mut Vec<rp::CollisionEvent>,
+) {
+    let mut by = std::mem::take(&mut s.swept);
+    by.clear();
+    for work in &s.works[..s.shares.len()] {
+        by.bullets.extend(&work.swept.bullets);
+        by.crossed.extend(&work.swept.crossed);
+    }
+    let mut bullets = std::mem::take(&mut by.bullets);
+    bullets.sort_unstable_by_key(|b| index(b.body));
+    // None is in another's way, so none waits for another.
+    for bullet in &bullets {
+        let sweeper = sweep::Sweeper {
+            st,
+            slots: &s.slots,
+            hooks,
+        };
+        let end = sweeper.bullet(*bullet, &mut by);
+        let rb = st.bodies.get(bullet.body).filter(|_| end != bullet.to);
+        let held = rb.map(|rb| sweeper.held_back(rb, &bullet.to, &end, [rb.linvel(), rb.angvel()]));
+        if let Some(([linear, angular], rb)) = held.zip(st.bodies.get_mut(bullet.body)) {
+            rb.set_position(end, false);
+            rb.set_linvel(linear, false);
+            rb.set_angvel(angular, false);
+        }
+    }
+    by.bullets = bullets;
+    by.crossed.sort_unstable_by_key(|pair| pair.map(key));
+    for [a, b] in &by.crossed {
+        let flags = rp::CollisionEventFlags::SENSOR;
+        events.push(rp::CollisionEvent::Started(*a, *b, flags));
+        events.push(rp::CollisionEvent::Stopped(*a, *b, flags));
+    }
+    s.swept = by;
 }
 
 /// Moves each island.
@@ -1667,7 +1742,7 @@ fn solve_islands(
     s: &mut Stepper,
     jobs: &JobSystem,
     settings: &solve::Settings,
-    dt: f32,
+    hooks: &Hooks,
 ) {
     share_out(s);
     // What sleeps is not judged by what its last tick pushed, which may have been of another length.
@@ -1688,7 +1763,7 @@ fn solve_islands(
         let (st, own, shares) = (&*st, &*own, &s.shares);
         jobs.parallel_chunks_mut(works, 1, |first, works| {
             for (work, share) in works.iter_mut().zip(&shares[first..]) {
-                work.solve(st, own, &shared, share, settings, dt);
+                work.solve(st, own, &shared, share, settings, hooks);
             }
         });
     }

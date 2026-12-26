@@ -1920,7 +1920,7 @@ half as much again, and less of it. Before the P5 gate (`reviews/veh23-ruling.md
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13, VEH-23, VEH-17, VEH-21, PHYS-11 | todo |
+| P6 | L | VEH-13, VEH-23, VEH-17, VEH-21, PHYS-11c | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.

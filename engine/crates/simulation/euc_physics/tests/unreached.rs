@@ -235,6 +235,12 @@ fn passes(road: Road) -> impl Iterator<Item = Pass> {
     })
 }
 
+/// Whether the step is the in-house one, whose kernel leaves the rule of PHYS-57 less to do: of a batch, a field or a small
+/// cell nothing at all.
+fn is_in_house() -> bool {
+    world(Vec3::ZERO).desc().in_house_step
+}
+
 #[test]
 fn a_fast_box_passes_over_every_seam() {
     use Road::*;
@@ -253,7 +259,10 @@ fn a_fast_box_passes_over_every_seam() {
             all += LANES;
         }
         println!("{road:?}: {before} caught before, {after} now, of {all}");
-        assert!(before > 0 && after == 0, "{road:?}: {after} of {all}");
+        assert!(
+            (before > 0 || is_in_house()) && after == 0,
+            "{road:?}: {after} of {all}"
+        );
     }
 }
 
@@ -691,7 +700,7 @@ fn a_body_turned_aside_within_a_tick_is_hardly_ever_deeper() {
     ] {
         let [boxes, mesh] =
             [false, true].map(|mesh| thrown_about(slowest, fastest, joined, mesh, 35));
-        assert!(boxes.paired.moved > 0 && mesh.paired.moved > 0);
+        assert!(is_in_house() || (boxes.paired.moved > 0 && mesh.paired.moved > 0));
         assert_eq!(mesh.paired.over, 0);
         let seen = boxes.paired.seen + mesh.paired.seen;
         assert!(boxes.paired.over * 100_000 <= most * seen);
@@ -970,7 +979,7 @@ fn nothing_goes_deeper_into_ground_in_small_cells_than_it_did() {
             println!("{row}");
             assert!(paired.sunk[1] <= paired.sunk[0], "{row}");
             assert!(paired.deeper < 0.01, "{row}");
-            assert!(paired.moved > 0, "{row}");
+            assert!(paired.moved > 0 || is_in_house(), "{row}");
         }
     }
 }
