@@ -3121,3 +3121,32 @@ from code. `Client::take_hear_error()` says why a file was not written.
 that cannot build the shaders and a Vulkan one that can.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).
+
+### KERN-59 The window answers while a client opens
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | KERN-58, RHI-52, PKG-19 | review |
+
+**Goal.** Entry 24. The window froze for several seconds at the first start, and the system offered to close the game.
+
+**Built (review).**
+- `euc_client::run` opens a native client step by step from its event loop. The package's warm-up walk and the
+  renderer's pipelines compile on other threads, and the window answers a close or a resize meanwhile.
+- A start that takes longer than 0.3 s shows a plain loading bar (`ClientDesc::loading_bar`, on by default), and
+  `ClientDesc::loading` is told how far it is, with the stage and the count.
+- `Client::open`, `Client::headless` and a device made again after a loss compile on several threads too, and return
+  when done.
+
+**Measured** (`third_person`, first run, 4 cores, Mesa's software Vulkan): the window was blocked for 6.8 s while
+starting; now start-up pipelines take 2.6 s, with the window answering mostly within 45 ms and 0.36 s at worst.
+
+**Limits.** Making the device, the first launch's quality pick and the game's own `make` still run on the window's
+thread, so a game that loads much in `make` still freezes. A page is unchanged: it settles over its first frames.
+
+**Tests.** `a_client_compiles_its_pipelines_on_other_threads`, and `loading.rs`'s unit tests. The window by hand under a
+virtual display: closed while opening, and the bar seen.
+
+**Before `done`.** A first start on a Windows computer.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).

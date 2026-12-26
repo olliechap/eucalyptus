@@ -94,7 +94,7 @@ impl SsipVoice {
     /// Logs the first failure, and only that one.
     fn warn(&mut self, what: &str) {
         if !std::mem::replace(&mut self.warned, true) {
-            eprintln!("speech: speech-dispatcher: {what}");
+            crate::report!("speech: speech-dispatcher: {what}");
         }
     }
 

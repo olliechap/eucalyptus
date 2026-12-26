@@ -251,6 +251,9 @@ impl WorldFeatures {
                 .register_shading_model(model)
                 .map_err(|e| e.to_string())?;
         }
+        // Published now rather than on the first frame, so lighting makes its resolve once, for
+        // these models, instead of again while the player waits for a picture (KERN-59).
+        materials.shading_models().publish(renderer.scene_mut());
         let runtime = materials.shared();
         renderer
             .add_feature(Box::new(MaterialFeature::new(runtime.clone())))

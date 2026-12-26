@@ -521,7 +521,7 @@ fn unrecorded_on_page(label: &str) {
         return;
     }
     said.push(label.to_string());
-    eprintln!(
+    euc_rhi::report!(
         "renderer: pipeline {label} made outside a feature's register, prepare or build is not held on a page"
     );
 }
@@ -1276,7 +1276,7 @@ impl DeferredGpu {
             match made {
                 Ok((lighting, debug)) => self.replacing = Some((generation, lighting, debug)),
                 Err(err) => {
-                    eprintln!("renderer: shading model pipelines: {err}");
+                    euc_rhi::report!("renderer: shading model pipelines: {err}");
                     (self.models, self.replacing) = (generation, None);
                 }
             }
@@ -1292,7 +1292,7 @@ impl DeferredGpu {
                 (self.models, self.replacing) = (generation, None);
             }
             (PipelineStatus::Failed, error) => {
-                eprintln!(
+                euc_rhi::report!(
                     "renderer: shading model pipelines: {}; the last ones stay",
                     error.unwrap_or_default()
                 );
@@ -1312,7 +1312,7 @@ impl DeferredGpu {
         ];
         let make = |label: &str, fragment: &str, polygon: PolygonMode| {
             debug_scene_pipelines(ctx.device, ctx.shaders, &layouts, label, fragment, polygon)
-                .inspect_err(|e| eprintln!("renderer: the {label} debug view is off: {e}"))
+                .inspect_err(|e| euc_rhi::report!("renderer: the {label} debug view is off: {e}"))
                 .ok()
         };
         match view {
@@ -1354,7 +1354,7 @@ impl DeferredGpu {
                 Ok::<_, RenderError>((pipeline, layout))
             })();
             self.timings = made
-                .inspect_err(|e| eprintln!("renderer: the GPU timings view is off: {e}"))
+                .inspect_err(|e| euc_rhi::report!("renderer: the GPU timings view is off: {e}"))
                 .ok();
         }
         self.timings
@@ -1826,7 +1826,7 @@ impl RenderFeature for DeferredFeature {
             let buffer = match written {
                 Ok(buffer) => buffer,
                 Err(e) => {
-                    eprintln!("renderer: GPU timings: {e}");
+                    euc_rhi::report!("renderer: GPU timings: {e}");
                     return;
                 }
             };

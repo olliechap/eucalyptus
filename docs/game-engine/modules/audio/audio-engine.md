@@ -75,6 +75,8 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Built (sound a game makes itself, AUD-27, review).** `AudioEngine::load_live_sound` takes samples as the game makes them, and `load_sound_source` plays a `SoundSource`, which is where a decoder for another format goes. The cook still reads WAV only (AUD-28).
 
+**Built (sound on real devices, AUD-29 to AUD-31, review).** `Audio::idle` sends the device what each frame played, which the client had left out. `OutputHost` opens a device with the speakers and rate it has, and follows to the next when one goes away. Streams refill on a thread of the engine's own while a device plays, so music goes on through slow frames; a page has no such thread. Tested over a stand-in device only.
+
 ## Purpose and scope
 
 `euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an

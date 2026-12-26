@@ -852,7 +852,7 @@ impl RenderFeature for Canvas2dFeature {
         if !self.warned_inks
             && frame.inks.iter().filter(|l| !l.stamps.is_empty()).count() > layers.len()
         {
-            eprintln!(
+            euc_rhi::report!(
                 "renderer: a canvas frame has more than {MAX_INK_LAYERS} ink layers; the rest are skipped"
             );
             self.warned_inks = true;

@@ -105,6 +105,8 @@
 
 **Built (stores while the game runs, PLAT-46, review).** `PlatformServices` with `LocalStore` on every platform, and `steam::SteamStore` behind the `steam` feature: achievements, cloud files, scores and the overlay. Tested against a fake library only; never run against Steam. Token, entitlement and presence are PLAT-47. **`PadMake`** (PLAT-45, review) says who made a pad.
 
+**Built (a log file, PLAT-49, and stop signals, PLAT-48, review).** `report!` sends what the engine reports to stderr, to `<program>.log` in the logs folder and to `ClientDesc::log_hook`. SDL no longer catches SIGTERM and SIGINT, so both end a Linux game that has gamepads.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

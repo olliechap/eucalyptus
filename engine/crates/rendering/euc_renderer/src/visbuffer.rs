@@ -684,7 +684,7 @@ impl RenderFeature for VisBufferFeature {
         let params = match self.write_params(device, view.id, [bins, bins, capacity, 0]) {
             Ok(params) => params,
             Err(e) => {
-                eprintln!("renderer: the visibility buffer is off this frame: {e}");
+                euc_rhi::report!("renderer: the visibility buffer is off this frame: {e}");
                 return;
             }
         };
@@ -695,7 +695,7 @@ impl RenderFeature for VisBufferFeature {
             let clusters = match self.write_clusters(device, view.id, &bytes) {
                 Ok(clusters) => clusters,
                 Err(e) => {
-                    eprintln!("renderer: the visibility buffer is off this frame: {e}");
+                    euc_rhi::report!("renderer: the visibility buffer is off this frame: {e}");
                     return;
                 }
             };

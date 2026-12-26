@@ -55,7 +55,7 @@ impl FileReads {
             ReadBackendChoice::Portable => Ok(Self::portable()),
             ReadBackendChoice::Auto => Ok(Arc::clone(AUTO.get_or_init(|| {
                 if let Err(why) = native_available() {
-                    eprintln!(
+                    euc_platform::report!(
                         "euc_io: io.backend = auto: reading with the portable backend ({why})"
                     );
                 }

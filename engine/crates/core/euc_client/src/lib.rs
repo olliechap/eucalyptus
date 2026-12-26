@@ -53,12 +53,12 @@
 
 #![forbid(unsafe_code)]
 
-/// Reports a problem the client goes on after: to stderr, or in a browser (wasm32), which has
-/// none, to the console.
+/// Reports a problem the client goes on after: to stderr, the run's log and the game's hook
+/// (`euc_platform::report!`), or in a browser (wasm32), which has none, to the console.
 macro_rules! report {
     ($($arg:tt)*) => {{
         #[cfg(not(target_arch = "wasm32"))]
-        eprintln!($($arg)*);
+        euc_platform::report!($($arg)*);
         #[cfg(target_arch = "wasm32")]
         $crate::web::warn(&format!($($arg)*));
     }};
@@ -77,6 +77,7 @@ mod crowd_frames;
 mod features;
 mod frame_check;
 mod input;
+mod loading;
 #[cfg(feature = "online")]
 mod lobby;
 mod narration;
@@ -86,6 +87,8 @@ mod net;
 mod net_web;
 #[cfg(feature = "online")]
 mod online_events;
+#[cfg(not(target_arch = "wasm32"))]
+mod opening;
 mod overlay;
 #[cfg(feature = "mono-font")]
 mod panel_sample;
@@ -139,6 +142,7 @@ pub use euc_platform::page::MouseLook;
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
+pub use loading::{LoadProgress, LoadStage, LoadingHook};
 #[cfg(feature = "online")]
 pub use lobby::{lobby_members, session_id, session_key, session_row};
 #[cfg(feature = "net")]

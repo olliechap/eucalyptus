@@ -1155,7 +1155,7 @@ impl VirtualTextureFeature {
                     BindingType::STORAGE_READ,
                 )],
             ))
-            .inspect_err(|e| eprintln!("renderer: the vt_residency view is off: {e}"))
+            .inspect_err(|e| euc_rhi::report!("renderer: the vt_residency view is off: {e}"))
             .ok()?;
         let source = residency_overlay_wgsl();
         let mut desc =
@@ -1164,7 +1164,7 @@ impl VirtualTextureFeature {
         desc.color_targets = vec![ColorTarget::new(ctx.output_format)];
         desc.layouts = vec![ctx.view_layout, layout];
         let pipeline = create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
-            .inspect_err(|e| eprintln!("renderer: the vt_residency view is off: {e}"))
+            .inspect_err(|e| euc_rhi::report!("renderer: the vt_residency view is off: {e}"))
             .ok()?;
         let overlay = ResidencyOverlay {
             format: ctx.output_format,
@@ -1282,7 +1282,7 @@ impl RenderFeature for VirtualTextureFeature {
         }
         if let Err(e) = self.run_prepare(ctx) {
             // Virtual textures stop; materials keep sampling what is resident.
-            eprintln!("renderer: virtual texturing stopped: {e}");
+            euc_rhi::report!("renderer: virtual texturing stopped: {e}");
             self.error = Some(e.to_string());
         }
         Ok(())

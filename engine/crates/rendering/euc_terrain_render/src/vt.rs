@@ -302,7 +302,7 @@ impl TerrainProducer {
                 need,
                 BufferUsage::STORAGE | BufferUsage::COPY_DST,
             ))
-            .inspect_err(|e| eprintln!("terrain: the virtual texture's pages: {e}"))
+            .inspect_err(|e| euc_rhi::report!("terrain: the virtual texture's pages: {e}"))
             .ok()?;
         self.pages = Some((buffer, need));
         Some(buffer)

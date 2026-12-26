@@ -62,16 +62,22 @@ struct ViewFlags {
 };
 
 // TAA's packed history length and lock (`TAA_AUX`'s green, and the colour history's alpha when
-// it has one; POST-22, POST-23): the history length n, a whole number from 1 to 127, plus half
-// the thin-feature lock, which steps by 1/8. So 16 * alpha is the integer 16 n + 8 lock, exact
-// in a half float (`taa_history_alpha` on the CPU).
+// it has one; POST-22, POST-23): the history length n in steps of `taa_history_step` (POST-39),
+// a whole number of them from 1 to 127, plus half the thin-feature lock, which steps by 1/8. So
+// 16 * alpha is the integer 16 n + 8 lock, exact in a half float (`taa_history_alpha` on the
+// CPU).
 fn taa_history_alpha(n: f32, lock: f32) -> f32 {
     return n + 0.5 * lock;
 }
 fn taa_history_code(alpha: f32) -> f32 {
     return round(max(alpha, 0.0) * 16.0);
 }
-// The history length of a packed value.
+// How many steps a frame of history is, for the longest history `most` (`r.post`'s
+// `max_history`): as fine as 127 steps allow, so the parts of a sample TAAU counts add up.
+fn taa_history_step(most: f32) -> f32 {
+    return max(floor(127.0 / max(most, 1.0)), 1.0);
+}
+// The history length of a packed value, in steps.
 fn taa_history_n(alpha: f32) -> f32 {
     return floor(taa_history_code(alpha) / 16.0);
 }
@@ -562,9 +568,15 @@ fn is_surface_feature(p: vec2<i32>, last: vec2<i32>) -> bool {
         || surface_ridge(surface_at(p - vec2<i32>(0, 1), last), c, surface_at(p + vec2<i32>(0, 1), last));
 }
 
-// Weight of a sample `d` pixels from where it is wanted: a Gaussian close to Blackman-Harris.
+// Weight of a sample `d` output pixels from where it is wanted: a Gaussian, a little wider than
+// Blackman-Harris (2.29). At half scale only one frame in four lands near an output pixel, and
+// with the narrower filter two pixels side by side on an edge met such different samples that the
+// edge showed as a row of dots (POST-39).
+const SAMPLE_FALLOFF: f32 = 1.5;
+// What the weights of samples one output pixel apart sum to: pi / SAMPLE_FALLOFF.
+const SAMPLE_AREA: f32 = 2.0943951;
 fn sample_weight(d: vec2<f32>) -> f32 {
-    return exp(-2.29 * dot(d, d));
+    return exp(-SAMPLE_FALLOFF * dot(d, d));
 }
 
 // Whether a surface at view distance `found` (last frame's closest depth here) is in this frame's
@@ -617,7 +629,6 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     let ratio = select(u_view.output.zw, vec2<f32>(1.0), at_render);
     var filtered = vec3<f32>(0.0);
     var filter_sum = 0.0;
-    var confidence = 0.0;
     let exposure = max(state.exposure, 1e-12);
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -636,7 +647,6 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
                 let w = sample_weight(d);
                 filtered = filtered + raw * w;
                 filter_sum = filter_sum + w;
-                confidence = max(confidence, w);
             }
             let c = to_ycocg(raw * exposure);
             m1 = m1 + c;
@@ -669,6 +679,7 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     }
     let prev_uv = uv - motion;
     var history = current;
+    let steps = taa_history_step(params.taa.y);
     var hist_len = 0.0;
     var lock = 0.0;
     var lock_motion = vec2<f32>(0.0);
@@ -729,7 +740,7 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
             }
         }
         if (visible) {
-            hist_len = taa_history_n(prev_alpha);
+            hist_len = taa_history_n(prev_alpha) / steps;
             let h = to_ycocg(sample_history(prev_uv, hist_size, hist_scale, at_render) * exposure);
             var clipped = clip_aabb(h, box_lo, box_hi);
             if (lock > 0.0 && !force_clip) {
@@ -741,11 +752,16 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
             lock = 0.0;
         }
     }
-    let n = min(hist_len + 1.0, params.taa.y);
-    var alpha = 1.0 / n;
-    if (scaled && hist_len > 0.0) {
-        // A sample far from this output pixel says less about it: lean on the history.
-        alpha = alpha * confidence;
+    // How much this frame's samples say about this output pixel: one frame's worth at native
+    // resolution, and under render scale the sum of their weights, scaled so that a frame counts
+    // the render scale on average (half at 0.5). The history length counts the same measure, so
+    // the history is the weighted mean of every sample so far (POST-39). Counting each frame
+    // whole kept the first frame's share large for good, and its far samples stayed as dots.
+    let said = select(1.0, filter_sum / (SAMPLE_AREA * ratio.x), scaled);
+    let n = min(hist_len + said, params.taa.y);
+    var alpha = 1.0;
+    if (hist_len > 0.0) {
+        alpha = said / n;
     }
     alpha = max(alpha, reactive);
     // Anti-flicker: weight samples brighter than white down by their exposed luminance.
@@ -767,7 +783,9 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     if ((view_flags.flags.x & 4u) != 0u) {
         stored = compact_round(stored);
     }
-    let packed = taa_history_alpha(n, next_lock);
+    // At least a step longer each frame, however far its samples were.
+    let length = clamp(max(round(n * steps), hist_len * steps + 1.0), 1.0, params.taa.y * steps);
+    let packed = taa_history_alpha(length, next_lock);
     var out: Resolved;
     out.color = vec4<f32>(stored, packed);
     out.aux = vec2<f32>(history_distance(depth), packed);
@@ -1122,7 +1140,7 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (params.tone.w == 1.0) {
         // The history length, decoded from TAA's packed alpha (`taa_history_alpha`). TAA keeps a
         // colour history with an alpha while this view is on (POST-23).
-        out = vec3<f32>(clamp(taa_history_n(texel.a) / max(params.taa.y, 1.0), 0.0, 1.0));
+        out = vec3<f32>(clamp(taa_history_n(texel.a) / (taa_history_step(params.taa.y) * max(params.taa.y, 1.0)), 0.0, 1.0));
     }
     // The output transform (`output::HdrOutput::encode`).
     if (params.tone.z > 1.5) {

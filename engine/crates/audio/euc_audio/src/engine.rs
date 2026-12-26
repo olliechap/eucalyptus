@@ -3,9 +3,11 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 use web_time::Instant;
 
 use euc_ecs::Entity;
+use euc_kernel::code_pin::Pinned;
 use euc_math::{Rng, StreamId, Vec2, Vec3};
 
 use crate::cue::{
@@ -17,6 +19,7 @@ use crate::event::{
     SoundEventId, SpatialMode, StealPolicy, SwitchId, VoicePriority,
 };
 use crate::music::{Action, Level, MusicSet, MusicState};
+use crate::output::{FeedLink, OutputHost, OutputStream};
 use crate::ring::{channel, Consumer, Producer};
 use crate::rt::{
     AudioRenderer, GainMatrix, Media, RtCommand, RtEchoParams, RtEvent, RtShared, VoiceStart,
@@ -26,7 +29,7 @@ use crate::source::{GameSource, LiveSound, SoundSource, SourceFormat};
 use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
-use crate::stream::StreamFeed;
+use crate::stream::{Refiller, StreamFeed};
 use crate::{
     db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance, BUS_SPEED_RANGE,
 };
@@ -338,43 +341,27 @@ pub(crate) enum Backend {
     /// The output waits for the player's first gesture (AUD-19): the engine keeps the renderer
     /// and mixes on the calling thread, as a headless engine does, until
     /// [`AudioEngine::user_gesture`] opens the output.
-    #[cfg_attr(not(feature = "device"), allow(dead_code))]
-    Held(HeldOutput),
-    #[cfg(feature = "device")]
-    Device(#[allow(dead_code)] crate::device::DeviceStream),
+    Held(AudioRenderer, HostRef),
+    /// A stream plays.
+    Playing(Playing),
+    /// The device went away (AUD-30): the engine looks for another each update, and mixes on
+    /// the calling thread meanwhile. The renderer is `None` until the old stream lets it go.
+    Lost(Option<AudioRenderer>, Option<FeedLink>, HostRef),
 }
 
-/// Opens a held engine's output: it gets the device side's end of the renderer's handoff and
-/// returns the backend that plays, or an error, after which the engine stays held.
-pub(crate) type OpenOutput = Box<dyn FnMut(RendererHandoff) -> Result<Backend, AudioError> + Send>;
+/// A host kept beside the pin on its code.
+type HostRef = Pinned<Box<dyn OutputHost>>;
 
-/// The renderer of an output that waits for a gesture, and how to open that output.
-pub(crate) struct HeldOutput {
-    renderer: AudioRenderer,
-    open: OpenOutput,
+/// A stream on an open device.
+pub(crate) struct Playing {
+    /// Dropped before the link takes the renderer back.
+    stream: Pinned<Box<dyn OutputStream>>,
+    link: FeedLink,
+    host: HostRef,
 }
 
-/// The device side's end of a held renderer: silence until the engine hands the renderer
-/// over, once the output has opened, then the renderer. Neither half locks or allocates.
-#[cfg_attr(not(feature = "device"), allow(dead_code))]
-pub(crate) struct RendererHandoff {
-    rx: Consumer<AudioRenderer>,
-    renderer: Option<AudioRenderer>,
-}
-
-impl RendererHandoff {
-    /// Renders into `out`, as [`AudioRenderer::process`] does once the renderer has arrived.
-    #[cfg_attr(not(feature = "device"), allow(dead_code))]
-    pub(crate) fn process(&mut self, out: &mut [f32]) {
-        if self.renderer.is_none() {
-            self.renderer = self.rx.pop();
-        }
-        match &mut self.renderer {
-            Some(renderer) => renderer.process(out),
-            None => out.fill(0.0),
-        }
-    }
-}
+/// The least time between two tries to open a device after one went away.
+const REOPEN_EVERY: Duration = Duration::from_secs(1);
 
 /// The open output, when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -471,6 +458,12 @@ pub struct AudioEngine {
     music_buses: Option<(BusId, BusId)>,
     /// Where stream refills run; `None` refills on the game thread in `update`.
     jobs: Option<Arc<euc_kernel::JobSystem>>,
+    /// Refills streams between frames while a device plays (AUD-31).
+    refiller: Option<Refiller>,
+    /// Whether the game paused the output ([`AudioEngine::set_output_paused`]).
+    paused: bool,
+    /// When a device was last opened, or last looked for after one went away.
+    opened_at: Option<Instant>,
 }
 
 /// A bus speed as it is played: 0 holds, and anything else is inside [`BUS_SPEED_RANGE`].
@@ -570,6 +563,9 @@ impl AudioEngine {
             music: MusicState::default(),
             music_buses: None,
             jobs: None,
+            refiller: None,
+            paused: false,
+            opened_at: None,
         };
         for (i, name) in STANDARD_BUSES.iter().enumerate() {
             let parent = if i == 0 { None } else { Some(BusId(0)) };
@@ -597,17 +593,106 @@ impl AudioEngine {
         self.output.as_ref().ok_or(AudioError::NoDevice)
     }
 
-    /// Holds `renderer` until the player's first gesture, when `open` opens the output.
-    #[cfg_attr(not(feature = "device"), allow(dead_code))]
-    pub(crate) fn hold_output(&mut self, renderer: AudioRenderer, open: OpenOutput) {
-        self.backend = Backend::Held(HeldOutput { renderer, open });
+    /// Plays on a device of `host`'s: a game's own output, or a test's stand-in.
+    /// [`AudioEngine::open_device`] plays on the system's. The mixer renders `config.output`'s
+    /// channels when the device has exactly that many, else stereo, which a device with more
+    /// speakers plays on its front pair and a device with one as the mean of both.
+    ///
+    /// When the device goes away the engine opens the next one the host finds, from
+    /// [`AudioEngine::update`], and sounds go on where they were. Until there is one,
+    /// [`AudioEngine::mixes_here`] is true.
+    pub fn open_host(config: AudioConfig, host: impl OutputHost) -> Result<Self, AudioError> {
+        let (mut engine, renderer, host) = Self::for_host(config, host)?;
+        engine.start_output(renderer, host, Backend::Held)?;
+        Ok(engine)
+    }
+
+    /// As [`AudioEngine::open_host`], but the output waits for the player's first gesture
+    /// ([`AudioEngine::user_gesture`]).
+    #[cfg_attr(not(any(test, feature = "device")), allow(dead_code))]
+    pub(crate) fn hold_host(
+        config: AudioConfig,
+        host: impl OutputHost,
+    ) -> Result<Self, AudioError> {
+        let (mut engine, renderer, host) = Self::for_host(config, host)?;
+        engine.backend = Backend::Held(renderer, host);
+        Ok(engine)
+    }
+
+    /// An engine for the device `host` finds, which [`Self::start_output`] opens.
+    fn for_host(
+        config: AudioConfig,
+        host: impl OutputHost,
+    ) -> Result<(Self, AudioRenderer, HostRef), AudioError> {
+        let host: Box<dyn OutputHost> = Box::new(host);
+        let pin = OutputHost::code_pin(&*host, "the audio engine's output host");
+        let mut host = Pinned::new(host, pin);
+        let info = host.find(&config)?;
+        let mut config = config;
+        if usize::from(info.channels) != config.output.channels() {
+            config.output = OutputProfile::Stereo;
+        }
+        let channels = config.output.channels();
+        let (mut engine, renderer) = Self::build(config, info.sample_rate, channels)?;
+        engine.output = Some(info);
+        Ok((engine, renderer, host))
+    }
+
+    /// Starts the device `host` found last (`self.output`) and gives it the renderer. An error
+    /// leaves the engine as `otherwise` makes it.
+    fn start_output(
+        &mut self,
+        renderer: AudioRenderer,
+        mut host: HostRef,
+        otherwise: fn(AudioRenderer, HostRef) -> Backend,
+    ) -> Result<(), AudioError> {
+        let Some(info) = &self.output else {
+            self.backend = otherwise(renderer, host);
+            return Err(AudioError::NoDevice);
+        };
+        let (mut link, feed) =
+            FeedLink::new(info, self.channels, self.config.sample_rate, &self.shared);
+        let stream = match host.start(feed) {
+            Ok(stream) => stream,
+            Err(e) => {
+                self.backend = otherwise(renderer, host);
+                return Err(e);
+            }
+        };
+        if self.paused {
+            let _ = stream.set_paused(true);
+        }
+        let pin = OutputStream::code_pin(&*stream, "the audio engine's output stream");
+        link.play(renderer);
+        self.backend = Backend::Playing(Playing {
+            stream: Pinned::new(stream, pin),
+            link,
+            host,
+        });
+        self.opened_at = Some(Instant::now());
+        if self.refiller.is_none() {
+            self.refiller = Refiller::start(self.config.stream_buffer_ms);
+        }
+        Ok(())
     }
 
     /// Whether the output waits for the player's first gesture (a browser's autoplay
     /// policy). Until then the engine mixes on the game thread into nothing, as a headless
     /// engine does, so voices play on silently and end.
     pub fn output_waiting(&self) -> bool {
-        matches!(self.backend, Backend::Held(_))
+        matches!(self.backend, Backend::Held(..))
+    }
+
+    /// Whether nothing else pulls samples now, so the caller must [`AudioEngine::mix`] each
+    /// frame's worth to keep sounds moving: a headless engine, an output that waits for a
+    /// gesture, or one whose device went away. While this is false, call
+    /// [`AudioEngine::update`] each frame instead.
+    pub fn mixes_here(&self) -> bool {
+        match &self.backend {
+            Backend::Headless(_) | Backend::Held(..) => true,
+            Backend::Lost(..) => !self.paused,
+            Backend::Split | Backend::Playing(_) => false,
+        }
     }
 
     /// The player pressed a key, clicked or touched: opens and starts an output that waited
@@ -615,21 +700,17 @@ impl AudioEngine {
     /// so a client can call it for every gesture. On an error the output keeps waiting and
     /// the next gesture tries again.
     pub fn user_gesture(&mut self) -> Result<(), AudioError> {
-        let Backend::Held(held) = &mut self.backend else {
-            #[cfg(feature = "device")]
-            if let Backend::Device(stream) = &self.backend {
-                return stream.resume();
-            }
+        if let Backend::Playing(playing) = &self.backend {
+            return playing.stream.resume();
+        }
+        if !self.output_waiting() {
             return Ok(());
+        }
+        let Backend::Held(renderer, host) = std::mem::replace(&mut self.backend, Backend::Split)
+        else {
+            unreachable!("the output waits");
         };
-        let (mut tx, rx) = channel(1);
-        let playing = (held.open)(RendererHandoff { rx, renderer: None })?;
-        let Backend::Held(held) = std::mem::replace(&mut self.backend, playing) else {
-            unreachable!("the backend was held above");
-        };
-        // The ring is new and has room, so the renderer always goes in.
-        let _ = tx.push(held.renderer);
-        Ok(())
+        self.start_output(renderer, host, Backend::Held)
     }
 
     /// Pauses the output device, or plays it again (PLAT-38: a browser page that is hidden).
@@ -637,12 +718,62 @@ impl AudioEngine {
     /// output plays again; a browser's audio context is suspended. An engine without a device
     /// (headless, split, or still waiting for a gesture) does nothing.
     pub fn set_output_paused(&mut self, paused: bool) -> Result<(), AudioError> {
-        #[cfg(feature = "device")]
-        if let Backend::Device(stream) = &self.backend {
-            return stream.set_paused(paused);
+        match &self.backend {
+            Backend::Playing(playing) => {
+                // Kept even when the device refuses: it may have just gone away, and the next
+                // one starts as the game last asked.
+                self.paused = paused;
+                playing.stream.set_paused(paused)?;
+            }
+            Backend::Lost(..) => self.paused = paused,
+            _ => {}
         }
-        let _ = paused;
         Ok(())
+    }
+
+    /// Opens the next device once the one that played has gone away (AUD-30).
+    fn follow_output(&mut self) {
+        if matches!(&self.backend, Backend::Playing(p) if p.link.is_lost()) {
+            let Backend::Playing(Playing { stream, link, host }) =
+                std::mem::replace(&mut self.backend, Backend::Split)
+            else {
+                unreachable!("a stream plays");
+            };
+            drop(stream);
+            self.output = None;
+            self.backend = Backend::Lost(link.take_back(), Some(link), host);
+        }
+        let Backend::Lost(renderer, link, _) = &mut self.backend else {
+            return;
+        };
+        if let (None, Some(link)) = (&renderer, &link) {
+            *renderer = link.take_back();
+        }
+        let due = self.opened_at.is_none_or(|at| at.elapsed() >= REOPEN_EVERY);
+        if renderer.is_none() || !due {
+            return;
+        }
+        self.opened_at = Some(Instant::now());
+        let Backend::Lost(Some(renderer), _, mut host) =
+            std::mem::replace(&mut self.backend, Backend::Split)
+        else {
+            unreachable!("the renderer is back");
+        };
+        let lost = |renderer, host| Backend::Lost(Some(renderer), None, host);
+        // A device that does not open is tried again, or the next one the host finds.
+        let opened = match host.find(&self.config) {
+            Ok(info) => {
+                self.output = Some(info);
+                self.start_output(renderer, host, lost).is_ok()
+            }
+            Err(_) => {
+                self.backend = lost(renderer, host);
+                false
+            }
+        };
+        if !opened {
+            self.output = None;
+        }
     }
 
     // ---------------------------------------------------------------- buses
@@ -1151,7 +1282,9 @@ impl AudioEngine {
         self.last_decode_error.as_deref()
     }
 
-    /// Runs stream refills on `jobs`. Without a job system they run in [`AudioEngine::update`].
+    /// Runs the stream refills [`AudioEngine::update`] starts on `jobs`, not in the call
+    /// itself. While a device plays, a thread of the engine's own refills streams too, so they
+    /// play on through slow frames.
     pub fn set_job_system(&mut self, jobs: Option<Arc<euc_kernel::JobSystem>>) {
         self.jobs = jobs;
     }
@@ -2220,6 +2353,7 @@ impl AudioEngine {
     /// Once a frame: reads what the audio thread reported, spatialises voices, picks the real
     /// ones, and sends the audio thread its commands.
     pub fn update(&mut self) {
+        self.follow_output();
         let now = self.now();
         let elapsed = now.saturating_sub(self.last_frame);
         self.last_frame = now;
@@ -2248,8 +2382,17 @@ impl AudioEngine {
         u64::from(self.config.sample_rate) / 10
     }
 
-    /// Queues a refill for every stream that has fallen behind.
+    #[cfg(test)]
+    pub(crate) fn first_feed(&self) -> Option<Arc<StreamFeed>> {
+        self.voices.iter().find_map(|v| v.stream.clone())
+    }
+
+    /// Queues a refill for every stream that has fallen behind, unless the engine's own thread
+    /// refills them: a job waiting behind a long one would keep that thread from it (AUD-31).
     fn refill_streams(&mut self) {
+        if self.refiller.is_some() {
+            return;
+        }
         let now = self.now();
         let mut first_fills = 0;
         for v in &self.voices {
@@ -2886,6 +3029,9 @@ impl AudioEngine {
                     v.music.is_none() || v.start_frame <= now + self.first_fill_lead(),
                 ) {
                     Ok(opened) => {
+                        if let Some(refiller) = &self.refiller {
+                            refiller.add(&opened.0);
+                        }
                         origin = start;
                         stream_bytes += opened.0.bytes();
                         stream = Some(opened);
@@ -2982,7 +3128,9 @@ impl AudioEngine {
     pub fn mix_into(&mut self, out: &mut [f32]) -> Result<(), AudioError> {
         self.update();
         match &mut self.backend {
-            Backend::Headless(renderer) | Backend::Held(HeldOutput { renderer, .. }) => {
+            Backend::Headless(renderer)
+            | Backend::Held(renderer, _)
+            | Backend::Lost(Some(renderer), ..) => {
                 renderer.process(out);
                 Ok(())
             }
@@ -3027,11 +3175,6 @@ impl AudioEngine {
             us => Some((us - 1) as f32 / 1000.0),
         };
         stats
-    }
-
-    #[cfg(feature = "device")]
-    pub(crate) fn shared(&self) -> &Arc<RtShared> {
-        &self.shared
     }
 }
 

@@ -228,3 +228,63 @@ fn a_kept_buffer_rewritten_between_submits_draws_each_frames_quad() {
     device.destroy_texture(atlas);
     no_errors(&device);
 }
+
+/// POST-40: a frame drawn small fills a larger target, blended between its pixels and opaque
+/// whatever the image's alpha, and its image is kept until its size changes.
+#[test]
+fn an_enlarger_fills_a_larger_target() {
+    let Some(device) = device() else { return };
+    let mut enlarger = Enlarger::new(&device, Format::Rgba8Unorm).unwrap();
+    let target = device
+        .create_texture(&TextureDesc::d2(
+            "cts.enlarge",
+            8,
+            4,
+            Format::Rgba8Unorm,
+            TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+        ))
+        .unwrap();
+    // Before the first image there is nothing to enlarge.
+    enlarger.enlarge(target);
+
+    let image = enlarger.image([2, 1]).unwrap();
+    assert_eq!(enlarger.image([2, 1]).unwrap(), image);
+    let paint = |image, color| {
+        device.submit_with("cts.enlarge.paint", |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "cts.enlarge.paint".into(),
+                color: vec![ColorAttachment::clear(image, [0.0, 0.0, 0.0, 0.0])],
+                ..RenderPassDesc::default()
+            });
+            encoder.set_scissor(1, 0, 1, 1);
+            sprites_over(&device, encoder, color);
+            encoder.end_render_pass();
+        });
+    };
+    paint(image, [1.0, 0.0, 0.0, 1.0]);
+    enlarger.enlarge(target);
+    let rgba = device.read_texture_rgba8(target).unwrap();
+    let row: Vec<u8> = (0..8).map(|x| pixel(&rgba, 8, x, 2)[0]).collect();
+    // The left pixel's half is black, the right one's red, blended between their centres.
+    assert_eq!(
+        (row[0], row[1], row[6], row[7]),
+        (0, 0, 255, 255),
+        "{row:?}"
+    );
+    assert!(row.is_sorted() && row[3] > 60 && row[4] < 195, "{row:?}");
+    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+
+    // Another size is another image.
+    assert_ne!(enlarger.image([4, 2]).unwrap(), image);
+    device.destroy_texture(target);
+}
+
+/// Draws [`red_draw`] tinted `color` in an open pass.
+fn sprites_over(device: &Device, encoder: &mut CommandEncoder, color: [f32; 4]) {
+    let mut draw = red_draw();
+    for vertex in &mut draw.vertices {
+        vertex.color = color;
+    }
+    let sprites = SpriteRenderer::new(device, Format::Rgba8Unorm).unwrap();
+    sprites.record(encoder, &draw).unwrap();
+}

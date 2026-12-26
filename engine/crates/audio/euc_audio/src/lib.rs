@@ -31,6 +31,7 @@ mod cue;
 mod engine;
 mod event;
 mod music;
+mod output;
 mod ring;
 mod rt;
 mod source;
@@ -72,6 +73,7 @@ pub use music::{
     MusicEnd, MusicLayer, MusicPosition, MusicSegment, MusicSet, MusicState, MusicStateDef,
     MusicTransition, Quantise, Stinger, TempoChange, TempoMap, MUSIC_SET_VERSION,
 };
+pub use output::{OutputFeed, OutputHost, OutputLost, OutputStream};
 pub use rt::{AudioRenderer, BLOCK, MAX_BUSES};
 pub use source::{LiveSound, SoundSource, SourceFormat};
 pub use spatial::{

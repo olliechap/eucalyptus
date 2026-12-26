@@ -34,12 +34,14 @@ mod binding;
 mod caps;
 mod command;
 mod device;
+mod enlarge;
 mod handle;
 mod latency;
 mod lost;
 mod page;
 mod pass_timer;
 mod pipeline;
+mod pipeline_batch;
 pub mod pipeline_core;
 mod placed;
 mod pso_disk;
@@ -97,6 +99,9 @@ pub use device::{
     TextureData, TextureReadback, TimestampReadback, REQUIRE_GPU_VAR, STORAGE_COUNT_LINE,
     WEBGPU_STORAGE_PER_STAGE, WEB_PROFILE_VAR, WEB_STORAGE_COUNT_VAR,
 };
+pub use enlarge::Enlarger;
+/// How the rendering crates say what went wrong when they go on (PLAT-49).
+pub use euc_platform::report;
 pub use handle::RawHandle;
 pub use latency::{
     FallbackLatency, GpuProgress, LatencyProvider, LatencyReport, PacingClock, SystemClock,
@@ -111,6 +116,7 @@ pub use pipeline::{
     RasterState, ShaderLibrary, ShaderStageRef, StableHasher, VertexAttribute, VertexBufferLayout,
     VertexFormat, VertexStepMode,
 };
+pub use pipeline_batch::PipelineBatch;
 pub use placed::{
     check_placement, AliasEvent, AliasTracker, Placed, Placement, RhiMemoryBudget, TransientHeap,
     PLACEMENT_ALIGNMENT,

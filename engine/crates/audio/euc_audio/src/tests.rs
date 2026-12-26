@@ -851,51 +851,235 @@ fn a_slow_round_halves_the_ray_budget_and_a_fast_one_restores_it() {
 
 // ---------------------------------------------------------------- outputs that wait (AUD-19)
 
-/// The fake output a held test engine opens: how often it opened, the device side's end of
-/// the renderer it was handed, and whether opening fails.
+/// A stand-in for the system's output devices: what it lists now, how often a stream started,
+/// the feed the last stream pulls from, and whether opening fails.
 #[derive(Clone, Default)]
-struct FakeOutput {
-    opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    handoff: std::sync::Arc<std::sync::Mutex<Option<crate::engine::RendererHandoff>>>,
-    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+struct FakeOutput(std::sync::Arc<std::sync::Mutex<FakeState>>);
+
+#[derive(Default)]
+struct FakeState {
+    /// Speakers and sample rate; `None` when nothing is plugged in.
+    device: Option<(u16, u32)>,
+    opened: usize,
+    feed: Option<crate::OutputFeed>,
+    fail: bool,
+    paused: bool,
 }
 
+struct FakeStream(FakeOutput);
+
 impl FakeOutput {
-    fn opened(&self) -> usize {
-        self.opened.load(std::sync::atomic::Ordering::SeqCst)
+    fn with(channels: u16, rate: u32) -> Self {
+        let fake = Self::default();
+        fake.state().device = Some((channels, rate));
+        fake
     }
 
-    /// Renders `frames` stereo frames on the fake device's side.
+    fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
+        self.0.lock().unwrap()
+    }
+
+    fn opened(&self) -> usize {
+        self.state().opened
+    }
+
+    /// Renders `frames` frames on the device's side, at its own channel count.
     fn render(&self, frames: usize) -> Vec<f32> {
-        let mut out = vec![0.0; frames * 2];
-        self.handoff
-            .lock()
-            .unwrap()
+        let mut state = self.state();
+        let mut out = vec![0.0; frames * usize::from(state.device.unwrap().0)];
+        state
+            .feed
             .as_mut()
-            .expect("the output opened")
+            .expect("a stream plays")
             .process(&mut out);
         out
+    }
+
+    /// The device goes away, and `next` is what the system has now.
+    fn unplug(&self, next: Option<(u16, u32)>) {
+        let mut state = self.state();
+        state.device = next;
+        state.feed.as_ref().expect("a stream plays").lost().set();
+    }
+}
+
+impl crate::OutputHost for FakeOutput {
+    fn find(&mut self, _: &AudioConfig) -> Result<OutputInfo, AudioError> {
+        let (channels, sample_rate) = self.state().device.ok_or(AudioError::NoDevice)?;
+        Ok(OutputInfo {
+            device: format!("{channels} speakers"),
+            sample_rate,
+            channels,
+            buffer_frames: None,
+        })
+    }
+
+    fn start(
+        &mut self,
+        feed: crate::OutputFeed,
+    ) -> Result<Box<dyn crate::OutputStream>, AudioError> {
+        let mut state = self.state();
+        if state.fail {
+            return Err(AudioError::Device("the page refused the context".into()));
+        }
+        state.opened += 1;
+        state.feed = Some(feed);
+        Ok(Box::new(FakeStream(self.clone())))
+    }
+}
+
+impl crate::OutputStream for FakeStream {
+    fn set_paused(&self, paused: bool) -> Result<(), AudioError> {
+        if self.0.state().device.is_none() {
+            return Err(AudioError::Device("it has gone".into()));
+        }
+        self.0.state().paused = paused;
+        Ok(())
+    }
+}
+
+impl Drop for FakeStream {
+    fn drop(&mut self) {
+        let feed = self.0.state().feed.take();
+        drop(feed);
     }
 }
 
 /// An engine that holds its output until a gesture, as a browser's does, over a fake output.
 fn held() -> (AudioEngine, FakeOutput) {
-    use std::sync::atomic::Ordering;
-    let (mut audio, renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
-    let fake = FakeOutput::default();
-    let output = fake.clone();
-    audio.hold_output(
-        renderer,
-        Box::new(move |handoff| {
-            if output.fail.load(Ordering::SeqCst) {
-                return Err(AudioError::Device("the page refused the context".into()));
-            }
-            output.opened.fetch_add(1, Ordering::SeqCst);
-            *output.handoff.lock().unwrap() = Some(handoff);
-            Ok(crate::engine::Backend::Split)
-        }),
-    );
+    let fake = FakeOutput::with(2, 48_000);
+    let audio = AudioEngine::hold_host(AudioConfig::default(), fake.clone()).unwrap();
     (audio, fake)
+}
+
+/// A steady 0.5 on the left and 0.25 on the right, playing for `seconds` on a device.
+fn steady(fake: &FakeOutput, seconds: usize) -> AudioEngine {
+    let mut audio = AudioEngine::open_host(AudioConfig::default(), fake.clone()).unwrap();
+    let samples = [0.5, 0.25].repeat(48_000 * seconds);
+    let id = audio.load_media("steady", &samples, 2, 48_000).unwrap();
+    audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    audio.update();
+    audio
+}
+
+#[test]
+fn a_device_plays_on_its_own_number_of_speakers() {
+    for speakers in [2, 4, 6, 8] {
+        let fake = FakeOutput::with(speakers, 48_000);
+        let audio = steady(&fake, 1);
+        assert!(!audio.mixes_here());
+        assert_eq!(audio.output_device().unwrap().channels, speakers);
+        assert_eq!(audio.channels(), 2);
+        let out = fake.render(100);
+        for frame in out.chunks(usize::from(speakers)) {
+            assert_eq!(frame[..2], [0.5, 0.25], "{speakers}");
+            assert!(frame[2..].iter().all(|s| *s == 0.0));
+        }
+    }
+    let fake = FakeOutput::with(1, 48_000);
+    let _audio = steady(&fake, 1);
+    assert_eq!(fake.render(3), [0.375; 3]);
+}
+
+#[test]
+fn a_device_that_goes_away_is_followed_by_the_next_and_the_sound_goes_on() {
+    let fake = FakeOutput::with(2, 48_000);
+    let mut audio = steady(&fake, 3);
+    let wait = std::time::Duration::from_millis(1_050);
+    std::thread::sleep(wait);
+    fake.render(480);
+    // The headphones come out; the speakers have six channels and another rate.
+    fake.unplug(Some((6, 44_100)));
+    audio.update();
+    assert_eq!(fake.opened(), 2);
+    let info = audio.output_device().unwrap();
+    assert_eq!((info.channels, info.sample_rate), (6, 44_100));
+    let out = fake.render(441);
+    let last = &out[440 * 6..];
+    assert!((last[0] - 0.5).abs() < 1e-4 && (last[1] - 0.25).abs() < 1e-4);
+    assert_eq!(last[2..], [0.0; 4]);
+    // 441 frames at 44 100 Hz are 480 of the mixer's, which renders 256 at a time.
+    let mixed = audio.stats().frames_rendered;
+    assert!((480 + 480..=480 + 768).contains(&mixed), "{mixed}");
+    // Nothing is left to play on: the engine mixes where it is asked, so time goes on.
+    audio.set_output_paused(true).unwrap();
+    fake.unplug(None);
+    // The stream that has just gone refuses, and what the game asked holds all the same.
+    assert!(audio.set_output_paused(false).is_err());
+    audio.update();
+    assert!(audio.output_device().is_err());
+    assert!(audio.mixes_here());
+    audio.set_output_paused(true).unwrap();
+    assert!(!audio.mixes_here(), "paused, voices hold");
+    audio.set_output_paused(false).unwrap();
+    assert!(audio.mixes_here());
+    assert_eq!(audio.mix(2), [0.5, 0.25, 0.5, 0.25]);
+    // Something is plugged in again.
+    fake.state().device = Some((2, 48_000));
+    std::thread::sleep(wait);
+    audio.update();
+    assert_eq!(fake.opened(), 3);
+    assert_eq!(fake.render(1), [0.5, 0.25]);
+}
+
+#[test]
+fn a_streamed_sound_plays_on_while_the_game_draws_nothing() {
+    struct Steady;
+    impl crate::SoundSource for Steady {
+        fn read(&mut self, out: &mut [f32]) -> usize {
+            out.fill(0.5);
+            out.len()
+        }
+        fn seek(&mut self, _: u64) {}
+    }
+    let fake = FakeOutput::with(2, 48_000);
+    let config = AudioConfig {
+        stream_buffer_ms: 100,
+        ..AudioConfig::default()
+    };
+    let mut audio = AudioEngine::open_host(config, fake.clone()).unwrap();
+    // A level loads on every worker of the job pool meanwhile.
+    let jobs = std::sync::Arc::new(euc_kernel::JobSystem::new(1));
+    audio.set_job_system(Some(std::sync::Arc::clone(&jobs)));
+    let (loaded, loading) = std::sync::mpsc::channel::<()>();
+    let level = jobs.spawn(
+        euc_kernel::JobDesc {
+            name: "a long load",
+            priority: euc_kernel::TaskPriority::High,
+            tag: euc_memory::MemTag::Audio,
+        },
+        move || {
+            let _ = loading.recv();
+        },
+    );
+    let format = crate::SourceFormat {
+        channels: 1,
+        sample_rate: 48_000,
+        frames: None,
+    };
+    let id = audio
+        .load_sound_source("music", format, || Box::new(Steady))
+        .unwrap();
+    audio.play_media(id, audio.master(), 1.0, true).unwrap();
+    audio.update();
+    // Six times what a stream keeps ready. A pass waits for the refill, up to 5 seconds, so a
+    // busy computer cannot fail it.
+    let feed = audio.first_feed().unwrap();
+    for pass in 0..12 {
+        // A slow frame every 200 ms, twice what is kept ready.
+        if pass % 4 == 3 {
+            audio.update();
+        }
+        let out = fake.render(2_400);
+        assert!(out.iter().all(|s| *s != 0.0), "pass {pass}");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while feed.lead_frames() < 2_400 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    assert_eq!(audio.stats().stream_underruns, 0);
+    drop(loaded);
+    level.wait();
 }
 
 #[test]
@@ -923,16 +1107,15 @@ fn a_held_output_waits_for_a_gesture_then_plays() {
 
 #[test]
 fn a_failed_open_keeps_the_output_waiting() {
-    use std::sync::atomic::Ordering;
     let (mut audio, output) = held();
-    output.fail.store(true, Ordering::SeqCst);
+    output.state().fail = true;
     assert!(matches!(audio.user_gesture(), Err(AudioError::Device(_))));
     assert!(audio.output_waiting());
     // The renderer is still the engine's: it mixes as before.
     audio.play(&[0.25], audio.master(), 1.0).unwrap();
     assert_eq!(audio.mix(1), vec![0.25, 0.25]);
     // The next gesture opens it.
-    output.fail.store(false, Ordering::SeqCst);
+    output.state().fail = false;
     audio.user_gesture().unwrap();
     assert_eq!(output.opened(), 1);
     assert!(!audio.output_waiting());

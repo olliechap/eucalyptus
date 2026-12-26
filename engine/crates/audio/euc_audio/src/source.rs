@@ -14,7 +14,8 @@ use crate::AudioError;
 const ENDLESS_FRAMES: u64 = 1 << 52;
 
 /// Makes the samples of one playing voice: a synthesiser, a decoder for a format of the game's
-/// own, a voice line put together from words. It runs on kernel jobs or the game thread, never
+/// own, a voice line put together from words. It runs on kernel jobs, the game thread or, while a
+/// device plays, the thread the engine keeps streams filled from, never
 /// on the audio device's thread, so it may allocate and take its time as long as it keeps ahead
 /// of [`crate::AudioConfig::stream_buffer_ms`].
 pub trait SoundSource: Send + 'static {

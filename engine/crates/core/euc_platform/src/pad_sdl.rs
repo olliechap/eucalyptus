@@ -146,6 +146,13 @@ fn run(mut sink: PadSink, opened: mpsc::Sender<Result<(), String>>) {
     unsafe {
         sdl3_sys::hints::SDL_SetHint(sdl3_sys::hints::SDL_HINT_JOYSTICK_THREAD, c"1".as_ptr());
     }
+    // SDL would catch SIGINT and SIGTERM and turn them into a quit event of its own, which
+    // nothing here reads, so Ctrl-C and a system shutdown would not end the game (PLAT-48).
+    // SAFETY: both strings are NUL-terminated literals; set before `SDL_Init` on the thread that
+    // will own SDL.
+    unsafe {
+        sdl3_sys::hints::SDL_SetHint(sdl3_sys::hints::SDL_HINT_NO_SIGNAL_HANDLERS, c"1".as_ptr());
+    }
     // SAFETY: called once on this thread, which owns SDL until `SDL_Quit` below; `SDL_OWNED`
     // keeps any other thread of the process from initialising it meanwhile.
     if !unsafe { SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_SENSOR) } {
@@ -427,5 +434,56 @@ mod tests {
         // Shut down cleanly: SDL can start again.
         let link = start(64).expect("SDL starts again after a clean shutdown");
         drop(link);
+    }
+
+    /// PLAT-48: Ctrl-C and SIGTERM end a process that has the pad thread running, as they end
+    /// one without it. The process is this test again, with `EUC_PADS_CHILD` set.
+    #[cfg(unix)]
+    #[test]
+    fn stop_signals_end_a_process_with_pads() {
+        use std::io::BufRead;
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "EUC_PADS_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            // A shell starts a background command with SIGINT ignored, and SDL leaves an ignored
+            // signal alone, so both start here as a game started by hand has them.
+            for signal in [libc::SIGTERM, libc::SIGINT] {
+                // SAFETY: the default action installs no code of ours.
+                unsafe { libc::signal(signal, libc::SIG_DFL) };
+            }
+            let _link = start(64).expect("SDL starts");
+            eprintln!("pads ready");
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["stop_signals_end_a_process_with_pads", "--nocapture"])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = std::io::BufReader::new(child.stderr.take().unwrap());
+            assert!(said
+                .lines()
+                .map_while(Result::ok)
+                .any(|line| line.contains("pads ready")));
+            // SAFETY: a signal to the child this test started and has not waited for.
+            assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, signal) }, 0);
+            let end = std::time::Instant::now() + Duration::from_secs(20);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() > end {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("still running 20 s after signal {signal}");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert_eq!(status.signal(), Some(signal), "{status:?}");
+        }
     }
 }

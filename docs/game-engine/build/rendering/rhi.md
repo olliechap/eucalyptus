@@ -3977,3 +3977,77 @@ frame, and that every engine shader compiles with it. Then decide, by a ruling, 
 version 1.8.2502 or later in every Windows package, with its licence notice.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-52 Pipelines built together on several threads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | RHI-05 | review |
+
+**Goal.** For KERN-59: a renderer asks for about a hundred pipelines while it is made, and each compiled on the calling
+thread.
+
+**Built (review).** `PipelineCache::batch(build)` runs `build` with its pipeline requests only queued, and gives back
+what it made with a `PipelineBatch`. Up to 8 threads compile them. `progress` says how far they are, and `finish` waits
+and names the first that failed. Asking for a pipeline of the batch to bind it waits for that one. A page keeps its own
+way.
+
+**Tests.** `pipeline_batch.rs`'s unit tests: compiled on the batch's threads and none in the caller, one asked for
+twice compiled once, a failure named, a dropped batch.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-53 New pipelines are saved while the game runs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-05, RHI-19 | review |
+
+**Goal.** Entry 25, in part. The pipeline cache file was written only when the game closed cleanly, so a game that was
+killed or crashed compiled everything again.
+
+**Built (review).** The cache saves itself on the compile thread about a second after new pipelines stop coming, and at
+least every ten seconds while they keep coming. It saves nothing before the first frame has drawn, or on a lost device,
+so the crash-loop guard and KERN-58's rule hold. While there is nothing to save, a frame pays one atomic load.
+
+**Not built.** On Direct3D 12 this file holds only the list of pipelines, not compiled shaders, so each launch
+compiles them again: RHI-54.
+
+**Tests.** `new_pipelines_are_saved_soon_after_the_first_frame` in the conformance suite.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-54 Keep Direct3D 12's compiled shaders on disk
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | RHI-50 | todo |
+
+**Goal.** The rest of entry 25. `wgpu` gives a driver cache on Vulkan only, so on Direct3D 12 every launch compiles every
+shader from its text.
+
+**Ruling (the Decision Maker, 2026-12-26, not Ollie).** Its own package, because it needs a Windows computer to test and a
+mistake could draw wrongly or crash the graphics driver. `reviews/engine-feedback-6-ruling.md`.
+
+**Scope.**
+- Write each shader's HLSL with the same `naga` that `wgpu` uses, compile it with the same compiler and arguments, and
+  load the result through `wgpu`'s `PASSTHROUGH_SHADERS`. The root signature stays `wgpu`'s.
+- The key holds the HLSL text, the entry point, the stage and shader model, every flag (debug and 16-bit types
+  included), and the compiler's kind and version.
+- A file of its own beside the `.mpso` one, with a magic number, a version, a checksum and a size cap, written
+  atomically. A bad file means compiling again.
+- Shader validation equal to `wgpu`'s comes first. Anything unusual takes `wgpu`'s normal path, and a setting turns the
+  cache off.
+- A test that fails when the `wgpu` version changes, until the register mapping has been checked again.
+- The `unsafe` code needs a safety ruling before it is written.
+
+**Why not a changed `wgpu`.** A `[patch.crates-io]` applies only in the top workspace, so a game's own would not get it
+(`reviews/wthr09-dlclose-ruling-2026-12-19.md`). An open request asks `wgpu` for the same: gfx-rs/wgpu issue 8526.
+
+**Tests, all on a real Windows computer.** The conformance suite and the render tests match with the cache on and off,
+for both compilers; a damaged file and a changed compiler recompile; the first and second launch times are recorded.
+It cannot go to `review` without them. See RHI-51 for the choice of compiler.
+
+**Out of scope.** Metal has the same gap.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).

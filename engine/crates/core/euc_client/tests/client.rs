@@ -90,6 +90,26 @@ fn band(rgba: &[u8], width: u32, rows: std::ops::Range<u32>) -> [f32; 3] {
     sum.map(|s| s / n)
 }
 
+/// KERN-59: the renderer's pipelines compile together on other threads while the client is made,
+/// so its thread waits for none of them, and the first frame does not make lighting again for
+/// the shading models of the characters and materials.
+#[test]
+fn a_client_compiles_its_pipelines_on_other_threads() {
+    let mut client = Client::headless_for_test(desc()).unwrap();
+    let blocking = |client: &Client| {
+        let stats = client.renderer.device().pipeline_cache().stats();
+        (stats.blocking_compiles, stats.background_compiles)
+    };
+    let (here, there) = blocking(&client);
+    assert_eq!(here, 0, "compiled on the client's own thread");
+    assert!(there > 90, "{there} compiled on the batch's threads");
+    let camera = Camera::new(WorldPos::ORIGIN, euc_math::Quat::IDENTITY, 1.0);
+    client.render(&camera, None).unwrap();
+    // The renderer's own lighting and debug view follow the models on the first frame; the
+    // lighting feature's resolves, the slowest of all, do not.
+    assert!(blocking(&client).0 <= 4, "{:?}", blocking(&client));
+}
+
 #[test]
 fn the_empty_scene_shows_a_lit_ground_under_a_sky_and_saves_a_shot() {
     let dir = temp("starter");
