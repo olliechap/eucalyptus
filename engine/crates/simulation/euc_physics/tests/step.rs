@@ -436,17 +436,35 @@ fn round_bodies_roll() {
                         0.0
                     };
                     assert!(v.z.abs() < across + speed * 1e-3, "{v:?}");
-                    // It hops a little from triangle to triangle, how far is chance: of 14 near these speeds one goes 3.1 mm up.
-                    let hop = if matches!(on, Ground::Mesh) {
-                        4e-3
-                    } else {
-                        1e-3
-                    };
+                    // A cylinder hops from triangle to triangle, as far as chance has it.
+                    let is_hopping = matches!((on, form), (Ground::Mesh, Round::Cylinder));
+                    let hop = if is_hopping { 4e-3 } else { 1e-3 };
                     assert!(low > -1e-3 && high < hop, "{low} {high}");
                 }
             }
         }
     }
+}
+
+/// How far cylinders hop on a mesh, at 40 speeds near 10 m/s.
+#[test]
+fn few_cylinders_hop_on_a_mesh() {
+    let jobs = JobSystem::new(0);
+    let mut hops = Vec::new();
+    for i in 0..40 {
+        let mut w = world();
+        ground(&mut w, Ground::Mesh);
+        let b = roll(&mut w, Round::Cylinder, 0.1, 9.5 + 0.025 * i as f32);
+        let mut high = 0.0f32;
+        for _ in 0..180 {
+            w.step(&jobs, DT);
+            high = high.max(place(&w, b).y - 0.1);
+        }
+        hops.push(high);
+    }
+    hops.sort_by(f32::total_cmp);
+    println!("{hops:?}");
+    assert!(hops[hops.len() / 2] < 1e-3 && hops[hops.len() - 1] < 4e-3);
 }
 
 /// A ball that lands spinning leaves rolling, at 2/7 of its rim's speed, wherever in a tick it lands.
@@ -483,10 +501,9 @@ fn spinning_balls_land_rolling() {
     assert!(worst < 1e-3);
 }
 
-/// A cylinder that tips from its rim on to its side and rocks, and ones that roll about as far from level as where
-/// they are no longer taken as on their side, gain nothing and do not jump.
-#[test]
-fn tipping_cylinders_gain_nothing() {
+/// A cylinder dropped on its rim, `tilt` from lying, that rolls at `speed` for 3 s: the most energy it gains in a tick, as a share,
+/// how far it jumps and how deep it goes.
+fn tip(tilt: f32, speed: f32) -> (f64, f32, f32) {
     let jobs = JobSystem::new(0);
     let (radius, half) = (0.1, 0.2);
     let shape = ShapeRef::Cylinder {
@@ -496,51 +513,91 @@ fn tipping_cylinders_gain_nothing() {
     let mass = 10.0;
     let across = mass * (3.0 * radius * radius + 4.0 * half * half) / 12.0;
     let inertia = vec3(across, mass * radius * radius / 2.0, across);
+    let mut w = world();
+    floor(&mut w);
+    let height = radius * tilt.cos() + half * tilt.sin();
+    let body = BodyDesc {
+        rotation: Quat::from_axis_angle(Vec3::X, QUARTER - tilt),
+        linear_velocity: vec3(speed, 0.0, 0.0),
+        angular_velocity: vec3(0.0, 0.0, -speed / radius),
+        mass: explicit(mass, inertia),
+        can_sleep: false,
+        ..BodyDesc::dynamic(at(0.0, height, 0.0))
+    };
+    let b = add(&mut w, &body, shape);
+    let first = energy(&w, b, mass, inertia);
+    let (mut last, mut most, mut jump, mut low) = (first, 0.0f64, 0.0f32, 0.0f32);
+    let mut before = [place(&w, b).y; 2];
+    for _ in 0..180 {
+        w.step(&jobs, DT);
+        let now = energy(&w, b, mass, inertia);
+        most = most.max((now - last) / first);
+        last = now;
+        // How far it rose beyond where it was going.
+        let y = place(&w, b).y;
+        jump = jump.max(y - before[1] - (before[1] - before[0]).max(0.0));
+        before = [before[1], y];
+        let up = w.body_pose(b).unwrap().1.rotate(Vec3::Y).y.abs();
+        low = low.min(y - half * up - radius * (1.0 - up * up).sqrt());
+    }
+    (most, jump, -low)
+}
+
+/// A cylinder that tips from its rim on to its side and rocks, and ones that roll about as far from level as where
+/// they are no longer taken as on their side, gain nothing and do not jump.
+#[test]
+fn tipping_cylinders_gain_nothing() {
     for tilt in [0.3f32, 0.1, 0.03, 0.012, 0.01, 0.008, 0.003] {
         for speed in [0.0, 3.0, 10.0] {
-            let mut w = world();
-            floor(&mut w);
-            let height = radius * tilt.cos() + half * tilt.sin();
-            let body = BodyDesc {
-                rotation: Quat::from_axis_angle(Vec3::X, QUARTER - tilt),
-                linear_velocity: vec3(speed, 0.0, 0.0),
-                angular_velocity: vec3(0.0, 0.0, -speed / radius),
-                mass: explicit(mass, inertia),
-                can_sleep: false,
-                ..BodyDesc::dynamic(at(0.0, height, 0.0))
-            };
-            let b = add(&mut w, &body, shape.clone());
-            let first = energy(&w, b, mass, inertia);
-            let (mut last, mut most, mut jump, mut low) = (first, 0.0f64, 0.0f32, 0.0f32);
-            let mut before = [place(&w, b).y; 2];
-            for _ in 0..180 {
-                w.step(&jobs, DT);
-                let now = energy(&w, b, mass, inertia);
-                most = most.max((now - last) / first);
-                last = now;
-                // How far it rose beyond where it was going.
-                let y = place(&w, b).y;
-                jump = jump.max(y - before[1] - (before[1] - before[0]).max(0.0));
-                before = [before[1], y];
-                let up = w.body_pose(b).unwrap().1.rotate(Vec3::Y).y.abs();
-                low = low.min(y - half * up - radius * (1.0 - up * up).sqrt());
-            }
+            let (most, jump, deep) = tip(tilt, speed);
             println!(
                 "tilted {tilt} at {speed} m/s: gained {most:.2e} in a tick, jumped {:.3} mm",
                 jump * 1e3
             );
-            // A steep one that spins fast lands on its other end with all of that speed, and how deep is chance: of 60 near
-            // this one half are under 1.2 mm deep and one is 38.
-            let deep = if tilt > 0.2 && speed > 5.0 {
-                0.04
-            } else {
-                2e-3
-            };
-            assert!(most < 1e-3 && low > -deep, "{most} {low}");
+            assert!(most < 1e-3, "{most}");
+            // How deep the steep fast one lands is the next test's.
+            assert!(deep < 2e-3 || (tilt == 0.3 && speed == 10.0), "{deep}");
             // A steeper one that spins is thrown up as its other end lands.
             assert!(tilt > 0.02 || jump < 1e-3, "{jump}");
         }
     }
+}
+
+/// A steep one that spins fast lands on its other end with all of that speed, and how deep is chance, so
+/// 40 are tried.
+#[test]
+fn few_steep_fast_cylinders_land_deep() {
+    let tilts = (0..40).map(|i| 0.27 + 0.0015 * i as f32);
+    let mut deep: Vec<f32> = tilts.map(|tilt| tip(tilt, 10.0).2).collect();
+    deep.sort_by(f32::total_cmp);
+    println!("{deep:?}");
+    let count = deep.len();
+    assert!(deep[count / 2] < 2e-3 && deep[count * 9 / 10 - 1] < 0.02 && deep[count - 1] < 0.06);
+}
+
+/// A box without friction slides off a table by 0.05 mm a tick. What a pair touched at is kept while it has hardly moved, but
+/// since it was found and not since the last tick, so the box tips once its middle is over the edge.
+#[test]
+fn what_creeps_is_looked_for_anew() {
+    let jobs = JobSystem::new(0);
+    let (desc, ice) = with(0.0, 0.0);
+    let mut w = PhysicsWorld::new(desc).unwrap();
+    let table = BodyDesc::fixed(at(-1.0, -0.5, 0.0));
+    made_of(&mut w, ice, &table, ShapeRef::cuboid(vec3(1.0, 0.5, 1.0)));
+    let body = BodyDesc {
+        can_sleep: false,
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        linear_velocity: vec3(0.003, 0.0, 0.0),
+        ..BodyDesc::dynamic(at(-0.01, 0.1, 0.0))
+    };
+    let b = made_of(&mut w, ice, &body, cube(0.1));
+    let tipped = (0..300).find(|_| {
+        w.step(&jobs, DT);
+        w.body_pose(b).unwrap().1.rotate(Vec3::X).y < -0.1
+    });
+    println!("tipped at {tipped:?}");
+    assert!(tipped.is_some_and(|tick| tick < 160), "{tipped:?}");
 }
 
 /// A box pushed over a stack of rollers' tops, and balls that roll on each other.

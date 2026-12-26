@@ -8,7 +8,8 @@
 //!    this left behind, and wakes what touched it.
 //! 2. **Pairs.** The tree is told where the moving colliders are, and gives the pairs that came and went. They are
 //!    kept in the order of their colliders' handles, so nothing depends on how the tree is laid out.
-//! 3. **Contacts.** Each pair with a moving side is asked for its patches ([`Detector::find`]), which the ground
+//! 3. **Contacts.** Each pair with a moving side is asked for its patches ([`Detector::find`]), or keeps those
+//!    it has if it has hardly moved since they were found. The ground
 //!    beside it and the bodies' way through the tick then thin out. Each patch takes last tick's impulses: a point
 //!    those of the same name, and what a lost point held is shared among those near it, so nothing that
 //!    carried weight is dropped at once.

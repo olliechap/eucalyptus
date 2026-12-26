@@ -18,7 +18,7 @@
 //! **Joints** go before the contacts in every pass, so that what a chain pulls does not leave a body in the ground.
 //! They are pulled together as softly, but stiffer.
 //!
-//! **Order.** Contacts are solved in the order they are given, those with fixed bodies after the others so
+//! **Order.** Contacts are solved by colour (`blocks.rs`), those with fixed bodies after the others so
 //! that the ground has the last word. The same input gives the same bits, and nothing here uses a function
 //! whose bits differ from machine to machine.
 

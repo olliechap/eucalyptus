@@ -356,9 +356,9 @@ flowchart LR
 |---|---|---|
 | Sync in | Parallel over changed `RigidBody`/`Collider` components (`Changed<T>`) | Structural adds/removes are batched; no per-body allocation |
 | Broadphase | One job per region, dynamic tree refit parallel by subtree | Pair diff produces sorted add/remove lists |
-| Narrowphase | Pair batches of 256 per job | Manifolds stored in a pair-indexed SoA cache |
-| Islands | Union-find serial per region (fast, < 0.2 ms for 20k bodies), islands then sorted by lowest handle | Large islands (> 1,024 bodies, e.g. debris piles) are split into graph-coloured batches for parallel solving |
-| Solve | One job per island or colour batch | Rows four lanes wide |
+| Narrowphase | Pair batches of 64 per job | Manifolds stored in a pair-indexed SoA cache |
+| Islands | Union-find serial per region (fast, < 0.2 ms for 20k bodies), islands then sorted by lowest handle | Large islands (> 1,024 bodies, e.g. debris piles) are to be split into graph-coloured batches for parallel solving (PHYS-65, not built) |
+| Solve | One job per share of about 128 bodies in whole islands | Rows four lanes wide |
 | Cloth | One job per cloth instance | Runs after rigid solve, collides against final rigid poses |
 | Sync out | Parallel over awake bodies | Writes `Transform` (as `WorldPos` + rotation) and `Velocity`; emits events in sorted order |
 
@@ -391,8 +391,7 @@ iteration counts per scene.
   torsional/rolling friction), restitution with velocity threshold.
 - **Joints**: rows built from the D6 description; limits are unilateral rows; drives are soft
   velocity/position targets; breakage compares accumulated impulse per tick against thresholds.
-- **SIMD**: constraints in an island are graph-coloured so no two constraints in a colour share a
-  body; each colour is processed four lanes wide, in plain arrays that the compiler makes vectors of (PHYS-10d).
+- **SIMD**: contacts in an island are graph-coloured so no two in a colour share a body (joints are not: an island's are solved together); each colour is processed four lanes wide, in plain arrays that the compiler makes vectors of (PHYS-10d).
 - **Mass ratios**: soft constraints plus substeps tolerate 1:100 mass ratios (vehicle vs crate);
   articulated ragdolls use a reduced-coordinate option (Featherstone) in v3 for > 1:1000 ratios.
 

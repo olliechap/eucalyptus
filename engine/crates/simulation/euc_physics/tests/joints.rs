@@ -5,7 +5,7 @@ mod humanoid;
 
 use euc_ecs::Entity;
 use euc_kernel::JobSystem;
-use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Rng, StreamId, Transform, Vec3, WorldPos};
 use euc_physics::*;
 use humanoid::{humanoid, placed};
 
@@ -550,5 +550,102 @@ fn any_number_of_workers_gives_the_same_bits() {
     let alone = hashes(0);
     for workers in [1, 2, 4] {
         assert_eq!(hashes(workers), alone, "{workers} workers");
+    }
+}
+
+/// The same with everything over the borders of rough tiles, where the ground beside a contact is weighed too, and with the
+/// world cut in regions. The events are the same as well.
+#[test]
+fn any_number_of_workers_gives_the_same_bits_on_tiles() {
+    const TILES: usize = 6;
+    const POINTS: usize = 9;
+    const WIDE: f32 = 4.0;
+    let doll = humanoid();
+    let middle = |i: usize| (i as f32 - (TILES - 1) as f32 * 0.5) * WIDE;
+    let run = |workers: usize, regions: Option<RegionGrid>| -> Vec<(u64, String)> {
+        let jobs = JobSystem::new(workers);
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            in_house_detection: true,
+            in_house_step: true,
+            regions,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        // Only what has an entity is told of.
+        let mut entities = (1..).map(|i| Entity::from_bits(1 << 32 | i));
+        let mut add = |w: &mut PhysicsWorld, body: &BodyDesc, shape: ShapeRef| {
+            let entity = entities.next().unwrap();
+            let b = w.create_body(&BodyDesc { entity, ..*body }).unwrap();
+            w.attach_collider(b, &ColliderDesc::new(shape)).unwrap();
+            b
+        };
+        for (i, k) in (0..TILES).flat_map(|i| (0..TILES).map(move |k| (i, k))) {
+            // As high on both sides of a border.
+            let height = |n: usize| {
+                let x = (i * (POINTS - 1) + n % POINTS) as f32;
+                let z = (k * (POINTS - 1) + n / POINTS) as f32;
+                0.12 * ((x * 1.7).sin() + (z * 2.3).cos())
+            };
+            let field = ShapeRef::HeightField {
+                rows: POINTS as u32,
+                cols: POINTS as u32,
+                heights: (0..POINTS * POINTS).map(height).collect(),
+                scale: vec3(WIDE, 1.0, WIDE),
+            };
+            add(
+                &mut w,
+                &BodyDesc::fixed(at(middle(i), 0.0, middle(k))),
+                field,
+            );
+        }
+        let mut rng = Rng::stream(1, StreamId(5));
+        for i in 0..240 {
+            let mut some = |low: f32, high: f32| low + (high - low) * rng.f32();
+            let place = at(some(-9.0, 9.0), some(0.6, 3.0), some(-9.0, 9.0));
+            let shape = match i % 5 {
+                0 => ShapeRef::sphere(some(0.1, 0.4)),
+                1 => ShapeRef::capsule(some(0.1, 0.4), some(0.1, 0.3)),
+                2 => ShapeRef::Cylinder {
+                    half_height: some(0.1, 0.5),
+                    radius: some(0.1, 0.4),
+                },
+                _ => ShapeRef::cuboid(vec3(some(0.1, 0.5), some(0.1, 0.5), some(0.1, 0.5))),
+            };
+            let body = BodyDesc {
+                linear_velocity: vec3(some(-6.0, 6.0), some(-3.0, 3.0), some(-6.0, 6.0)),
+                angular_velocity: vec3(some(-9.0, 9.0), some(-9.0, 9.0), some(-9.0, 9.0)),
+                ..BodyDesc::dynamic(place)
+            };
+            add(&mut w, &body, shape);
+        }
+        for i in 0..4 {
+            let poses = placed(&doll, 2.0 * i as f64 - 4.0, 1.5, -3.0, i as f32);
+            w.spawn_ragdoll(&doll, &poses, &[]).unwrap();
+        }
+        let lift = BodyDesc {
+            kind: BodyKind::Kinematic,
+            ..BodyDesc::dynamic(at(4.0, 0.0, 4.0))
+        };
+        let slab = ShapeRef::cuboid(vec3(3.0, 0.3, 3.0));
+        let lift = add(&mut w, &lift, slab);
+        let step = |tick| {
+            let up = at(4.0, 0.004 * tick as f32, 4.0);
+            w.set_kinematic_target(lift, up, Quat::IDENTITY).unwrap();
+            w.step(&jobs, DT);
+            (w.state_hash(), format!("{:?}", w.events()))
+        };
+        (0..if cfg!(debug_assertions) { 40 } else { 200 })
+            .map(step)
+            .collect()
+    };
+    let grid = RegionGrid::new(at(-64.0, 0.0, -64.0), 64.0).unwrap();
+    for regions in [None, Some(grid)] {
+        let alone = run(0, regions);
+        assert!(alone.iter().any(|(_, events)| events.len() > 100));
+        for workers in [1, 2, 4] {
+            let same = run(workers, regions) == alone;
+            assert!(same, "{workers} workers, regions {regions:?}");
+        }
     }
 }

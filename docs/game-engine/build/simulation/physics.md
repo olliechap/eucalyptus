@@ -2074,7 +2074,7 @@ restitution, and the impulses of last tick in and of this one out. Contacts are 
   a hundred gains 0.1 to 0.3% of its energy in one tick.
 - *An impulse too small to invert is none*, since PHYS-10b. What a wall pushes a slow ball with dies away to 6e-40 N s, and its inverse, infinite, stopped the step.
 - *The golden hash* changed once, from `ccf99290` to `711f4e69`, for the review's changes 1 to 5.
-- *No Miri.* There is no `unsafe` in it. PHYS-10d's scalar path runs it.
+- *No Miri.* There is no `unsafe` in it.
 
 At 30 ticks a second a tower needs more than six substeps, and at 128 three do (`reviews/phys10a-ruling.md`).
 
@@ -2111,7 +2111,7 @@ middle of it, events, snapshots and regions are split off.
 
 **Gates.** The crate's suites on both steps, with each test that differs named and why, those for swept bodies too. PHYS-09d's `boxes_come_to_rest_*`.
 PHYS-10a's askew towers, press, spinning hits and heavy box through the world, asleep at 10 s and still at 30.
-Stacks of four bodies of two bricks each fall asleep, and `pieces_fly_over_a_region_edge` passes with them.
+Stacks of four bodies of two bricks each fall asleep, as those of `pieces_fly_over_a_region_edge` do.
 `bench_city_step` and `bench_nested_step` on both, on one machine, with detection's share, and how much of the PHYS-09c step was the backend
 building its solver graph again. The time and size of a full snapshot.
 
@@ -2138,7 +2138,7 @@ meaning unless `in_house_detection` is on. `EUC_PHYSICS_STEP=in-house` turns bot
   found 0.5 m ahead at most, so a body faster than 30 m/s can go through a wall: a ball at 60 m/s does. Slower ones too are over 2 cm deep in a wall more often:
   in `nothing_goes_deeper_into_a_wall_than_it_did` at 20 m/s in 0.9% of a body's ticks against 0.25%.
 
-**Tests.** `tests/step.rs`, 25 of them: askew towers, stacks under loads and bricks sleep and stay; spinning bodies, tipping cylinders and landing
+**Tests.** `tests/step.rs`: askew towers, stacks under loads and bricks sleep and stay; spinning bodies, tipping cylinders and landing
 balls gain nothing; round bodies roll on slabs, tiles, meshes and each other, as the first of the pair and as the second; a sheet under a rolling load; a push that
 moves a body is not put off; a struck ball passes the blow on, and a bouncy stack stands under a load; a ball that rolls slowly to a wall lies there; a tiny tick throws nothing; what wakes and what does not; platforms; events once each; full snapshots go on bit for bit, with and without regions, on 0
 and 3 workers; ticks of uneven length; what is refused. Towers of twenty, askew and
@@ -2162,9 +2162,12 @@ A disc on its edge, 0.1 m by 4 cm, steers 3.3 degrees in 5 s at 1,000 rad/s.
 | `detection`: `a_heap_of_every_shape_settles` | A dumb-bell on its round end, and cylinders, rock longer. Each swing is smaller than the last | PHYS-11 |
 | `euc_vehicles`: `a_car_with_a_burst_tyre` | Its known error in acceleration is 17%, not 21: it scrapes less | PHYS-11 |
 | `euc_vehicles`: `a_parked_vehicle_rides_along`, `a_landing_survives_rounding` | Rounding by a millimetre a tick wanders: 59 mm for 50, where the backend has 55 from other starts. A cart that bounces off its landing touches down with one wheel a tick sooner or not: 19 of 120 heights turn it by over 0.2 degrees, 5 on the backend | PHYS-11, by the feel |
+| `destruction_bulk`: `pieces_fly_over_a_region_edge` | Since PHYS-10d three pieces come to rest as a stack, the top one at 1.25 m for a bound of 1. All sleep | PHYS-11, the test |
+| `beside`, in release only: `boxes_come_to_rest_on_a_floor_in_one_batch` | A box sinks 16 mm | PHYS-11 |
+| `beside`, in release only: `boxes_stay_on_rough_tiles_of_fields` | 20 boxes of 1,800 sink in tiles and 17 in one field, none on the backend | PHYS-11 |
 | `detection`: `it_is_off_by_default` | The environment turned it on | none |
 
-`boxes_come_to_rest_*` and `pieces_fly_over_a_region_edge` pass.
+
 
 **Cost.** Release, one core of a cloud Xeon, medians. The city without its 50 ragdolls, 2,040 bodies awake and 900 asleep:
 
@@ -2180,7 +2183,7 @@ detection, its solver graph and its solver together, is about 5.3 ms. A warm ste
 It is behind the switch, and PHYS-10d has to win it back.
 
 **Known limits.** Kinematic bodies that stand still do not join islands. The backend's own list of changed bodies grows by a handle for each body made, for nothing here empties it (PHYS-10e).
-A cylinder rolling over a mesh at 100 rad/s hops by up to 1 mm. One hard blow
+A cylinder rolling over a mesh at 100 rad/s hops by up to 3.1 mm. One of 0.1 m dropped on its rim at 0.3 rad from lying while it spins at 100 rad/s lands on its other end up to 52 mm deep: half under 1.2 mm, nine in ten under 14. One hard blow
 on a stack makes its top jump: 6 cm at 10 m/s. A push off centre on a box that slides loses up to 6% of its friction. A blow under 1 m/s between
 touching balls does not bounce. A light body between two heavy ones that move gives way, as in the ignored
 `a_light_plank_on_what_moves_carries_a_car`: 41 mm for 10 (PHYS-11).
@@ -2289,7 +2292,7 @@ scalar path. `bench_city_step` no slower than the backend's on one machine, whic
 `bench_solve` too, from 12.4 ms against the backend's 3.6 to 5.8.
 
 **As built.**
-- *Four lanes without `unsafe`* (`src/solve/wide.rs`). Lanes are plain arrays of four `f32`, as cloth's are (`src/cloth/solve.rs`), which the compiler turns into
+- *Four lanes without `unsafe`* (`src/solve/wide.rs`). Lanes are plain arrays of four `f32`, as cloth's are of eight (`src/cloth/solve.rs`), which the compiler turns into
   vector instructions of whatever it builds for. No instruction set is named, so there is no second path to hold to the first, no crate `euc_physics_simd` and nothing for Miri.
   Rust fuses no products of its own accord, so the bits are the same whatever the width of the machine.
 - *Contacts* are coloured within their island and solved four manifolds at a time (`src/solve/blocks.rs`). Those with a fixed body have colours of their own and come last, so the ground has
@@ -2307,25 +2310,30 @@ scalar path. `bench_city_step` no slower than the backend's on one machine, whic
 **Not built.** An island of over 1,024 bodies solved by colour over many cores: PHYS-65.
 
 **Tests.** `src/solve/tests/blocks.rs`: eleven heaps of every form come out bit for bit the same solved together, in two halves and each alone; a tray with a hundred boxes, more than there are colours, lies still.
-`tests/joints.rs`, `any_number_of_workers_gives_the_same_bits`: heaps, ragdolls and a lift on 0, 1, 2 and 4 workers. `tests/solve_alloc.rs` and `tests/detection_alloc.rs` as before.
-Two bounds of `tests/step.rs` were made wider, as what they hold is chance: of 60 cylinders dropped near the steep fast one half are at most 1.2 mm deep and one is 38, and of 14 rolled on a mesh near the fast one, one hops 3.1 mm. Both were so before this package.
+`tests/joints.rs`, `any_number_of_workers_gives_the_same_bits` and `..._on_tiles`: heaps, ragdolls and a lift on 0, 1, 2 and 4 workers, on one slab and over the borders of rough tiles, where events are compared too, with regions and without.
+`tests/step.rs`: a box that creeps off a table by 0.05 mm a tick tips (`what_creeps_is_looked_for_anew`), so kept contacts do not creep with it. How deep a steep fast cylinder lands and how far one hops on a mesh are chance, so 40 of each are tried
+(`few_steep_fast_cylinders_land_deep`, `few_cylinders_hop_on_a_mesh`). They were the same before this package. `tests/solve_alloc.rs` and `tests/detection_alloc.rs` as before.
 
 **Cost.** Release, a cloud Xeon at 2.3 GHz with four cores, medians, ms a step:
 
-| `bench_city_step` | Backend, which uses one core | In-house, one core | In-house, four cores |
-|---|---|---|---|
-| With 50 ragdolls, 2,490 awake | 8.6 | 17.9, from 29 | 6.8 |
-| Without them, 2,040 awake | 6.1 | 10.6, from 19 | 4.5 |
+| `bench_city_step` | Backend, which uses one core | In-house, one core | Two | Three | Four |
+|---|---|---|---|---|---|
+| With 50 ragdolls, 2,490 awake | 8.6 | 17.9, from 29 | 10.4 | 7.9 | 6.8 |
+| Without them, 2,040 awake | 6.1 | 10.6, from 19 | 6.6 | 5.2 | 4.5 |
+
+So the city's gate is met from three cores up. `bench_solve` misses its gate in one call and meets it in shares, as the step has it.
 
 | | Backend | Before | Now |
 |---|---|---|---|
-| `bench_solve`, 2,520 boxes in pyramids, one core | 3.6 to 5.8 | 12.4 | 7.4 in one go, and 21 times 0.24 in shares as the step has it |
+| `bench_solve`, 2,520 boxes in pyramids, one core | 3.6 to 5.8 | 12.4 | 7.4 in one call, 5.0 to 5.4 in 21 shares as the step has it |
 | `bench_nested_step`, a warm step | 0.42 | | 0.78 |
 
 One island, boxes in a pit, all awake: 1,000 take 2.8 ms on one core and 1.9 on four for the backend's 1.8, and 4,000 take 12.1 and 11.6 for 8.1 (taken while other programs ran). There four cores only help to find
 the contacts: PHYS-65.
 
 On one core the city's step is contacts found 6.0 ms, islands with joints 5.7, without 3.2, and the backend's tree 0.8.
+
+**Reviewed.** `reviews/phys10d-ruling.md` (Decision Maker, 2026-12-26): approved with seven changes to tests, documents and comments, all made.
 
 **Spec.** Task slicing step 12; "SIMD".
 
@@ -2338,6 +2346,8 @@ On one core the city's step is contacts found 6.0 ms, islands with joints 5.7, w
 **Scope.** `step_subset` solves only the islands of the listed bodies, with statics and kinematic proxies. Warm-start state in an
 optional `MPSN` section (format version 3, moved here from PHYS-09), and the cost of a changed state's mass properties in a restore (PHYS-17), so a body-state restore is bit-exact in contact whatever the
 world's state at restore. A version 3 reader still reads versions 1 and 2.
+
+From PHYS-10d's review: what a kept contact is depends on the pose it was found at, so the `MPSN` section carries that pose too, or a restored world and one that went on differ.
 
 **Gates.** `tests/step_subset.rs` and `tests/snapshots.rs` on both steps. `bench_step_subset` meets `bench_resim_window`'s physics share.
 
@@ -2357,6 +2367,8 @@ And, from VEH-16 (`reviews/veh16-ruling.md`): the ignored `a_light_plank_on_what
 `tests/ground.rs`) runs and passes: a plank of 10 kg between a car and a lift or a truck holds the car within 10 mm.
 
 **From PHYS-09c** (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9).
+- From `reviews/phys10d-ruling.md`, 2: before the default turns, a person accepts the city's numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or
+  PHYS-65's one-core half goes first. Known losses to judge: 4,000 boxes in one island take 11.6 ms for 8.1, and a steep fast cylinder lands up to 52 mm deep.
 - The default does not change while the in-house city step is slower than the backend's on the same machine, unless
   a person accepts the number.
 - Settle one by one the five tests that differ on in-house detection.
@@ -5489,6 +5501,7 @@ while its other is static or kinematic) and keep it from the backend while it la
 jobs, with no `unsafe`: each job works out its blocks' new speeds and one pass writes them. Then the step on one core, where contacts found and ragdolls' joints are
 most of it.
 
-**Tests.** The same bits on 0, 1, 2 and 4 workers for a heap of 4,000. A bench of that heap beside the backend's.
+**Gates.** 4,000 bodies in one island on four cores no slower than the backend's step. The goal for the city on one core is the backend's time too, 8.6 ms from 17.9. The same bits on 0, 1, 2 and 4 workers
+for that island. Look at `Stepper::works` as well, which keeps a working memory for each share for good, as large as the largest island that had its place.
 
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
