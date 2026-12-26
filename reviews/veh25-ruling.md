@@ -69,3 +69,66 @@ cart's traces are the same to the byte.
 - **Net state.** Right, and no larger. Nothing else read `left` as never 0; rest, telemetry and gameplay's mirror read the unpacked state or the bytes whole.
 - **Descriptions.** Plausible and usable, but for fixes 1 and 5. The rear tyres are stiffer than the front beyond what a tyre gives, as the example car's are.
 - **Full step.** SUV 12.4 µs and truck 13.7, measured again: over the 10 µs target, under the 15 µs limit. Accepted, for VER-20.
+
+## Review of VEH-27, 2026-12-26
+
+Decision Maker (delegated), on `431612124`: **approved with required fixes; `done` without a second review once fixes 1 to 6 are in**, no bound is loosened, every suite
+passes, the specs and `progress.md` agree, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet. A new miss other than those named in
+fixes 3 and 4 comes back to the Decision Maker. The speedboat is accepted as it is.
+
+**What was wrong with the bicycle.** At Reduced on the Magic Formula its handlebars jumped up to 23 degrees from one tick to the next, at 28 of 29 speeds from 4 to 11 m/s. The
+0.512 g at 8 m/s was luck: of 81 speeds from 7 to 11 m/s, 61 held under 0.45 g. Its front tyre was 1.55 times as stiff as the same tyre at the rear.
+
+**Required.**
+
+1. Tune the bicycle again, with the same tyre front and rear. A set of numbers was given to start from.
+2. Test turns and flips from 4 to 11 m/s in steps of 0.25, both tyres, Full and Reduced: once settled the steering moves under 2 degrees a tick, and 0.45 g holds from 8 m/s.
+   Report changes of 5 % in the build spec.
+3. VEH-10's other rows for the bicycle: flips on rolling ground and terrain; braked turns on ice; kerbs while leaning; a jump; a wall; one left moving. Misses are reported.
+4. The jet ski floated 2.5 degrees nose down. Between level and 3 degrees nose up, with a test.
+5. `tests/capabilities.rs`: a range for each hull, the boat's as before. `max_accel_mps2` within 10 % for the two new hulls; the old boat's is an open miss.
+6. Correct "Built" after the tuning.
+
+**Ruled.**
+
+- **Path at 6 and 11 m/s**: accepted; it covers the bicycle's range.
+- **The circle begun at 0.4 of the grip**: accepted. It is where the search starts, not a bound.
+- **A hull's height after a change of fidelity, for the boat only**: accepted, as condition 14 says. The check of 2 cm a tick covers every hull.
+- **Descent, 10 degrees of lean**: accepted as a guard; its comment says that it was set after measuring. The bound is no fall, also at Reduced and from four starting places.
+
+**Not confirmed.** The full gate, the ignored path battery, and the feel: nobody has driven them.
+
+**Fixed, all six.** The implementer's report is VEH-27's "Built". The tuning began at the numbers given, with `ease_rear` 0.9 and `slow_mps` 2.45, which cured the one braked turn on ice
+that they missed. The jet ski was trimmed by its buoyancy, not by its centre of mass, so neither its top speed nor what is said of it misses.
+
+**Second ruling, on the parked bicycle, 2026-12-26** (Decision Maker, delegated; on `eaa2dbce2`). **Accepted as an open miss; VEH-27 may be `done` once 1 and 2 are in.** The cause is
+VEH-10's rider code, and the first tuning had it too. The miss is wider than was reported: on 20 degrees it shuffles for some seconds, sleeps and stays put; 16 degrees is worse at the
+tested heading, 36 mm and 2.4 degrees; the row of 10 degrees holds only at the tested heading, and nose uphill and aslant it moves 32 mm and leans 2.9 degrees; straight uphill on 16
+degrees with both brakes on it rolls away backwards. The rider rations the brakes, so stronger ones change nothing.
+
+1. Correct "Open miss", the row of 10 degrees and "Every target is met". The shipped `couple_share` lies outside the grid that was searched; say so.
+2. File a work package before the P5 gate: a two-wheeler standing braked, 5 to 20 degrees, eight headings, both tyres, Full and Reduced, within 1 cm and 1 degree. Its test is added now, ignored, and names it.
+
+Both are in; the package is VEH-28.
+
+## VEH-28, two-wheelers that stand braked on any slope (2026-12-26)
+
+Decision Maker, delegated; on `570dd6e5b`. **Approved with fixes.** `done` once the five are in, without a second review, and `xtask ci --affected --test-jobs 4` passes on the merged tree with
+cargo-deny and cargo-vet.
+
+1. The comment on `STANDS_MPS` and the notes said that the slope counts only below 0.3 m/s. Up 20 degrees it counts up to 1.33 m/s. The formula stays.
+2. 66 cases missed before, not 68.
+3. VEH-27's row of 10 degrees and its "every target" sentence say that VEH-28 closed the miss.
+4. The limits go in "Built": the bicycle's edge at 20 degrees, rolling back aslant, sloping carriers that speed up, a light brake held while pulling away. What got worse is accepted.
+5. Status in the build spec, the module spec and `progress.md`.
+
+**The three constants stay in code.** `STANDS_MPS` and `STANDS_SLOPE` say which way the vehicle goes, as `LEAST_WAY_MPS` does; half and double of each pass the lean tests. `MISJUDGED` bounds the
+error of the rider's own estimate. A two-wheeler that needs its own value makes it a field of `LeanDesc`.
+
+**The bicycle's rear brake of 110 N m is right.** Holding 89 kg on 20 degrees by the rear wheel takes about 102 N m. Stopping distances on the level and downhill are the same as with 33.
+
+**Optional.** Drop the division by `ahead` in `brakes_and_pulls`; a test that rolls back 0.3 s and brakes; the bicycle in `a_parked_vehicle_rides_along`; say that `MISJUDGED` was measured.
+
+**Not checked.** The affected gate, clippy, cargo-deny, cargo-vet, a real client and server, dynamic carriers on a slope, other two-wheelers, burst tyres and wet ground on slopes, the cost of a step, the feel.
+
+**Fixed, all five.** Of the optional ones, the comment on `MISJUDGED`.
