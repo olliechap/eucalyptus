@@ -17,7 +17,7 @@ use crate::plugin::{KeptCollider, KeptWheels, Pairing};
 use crate::ride::{mounts, settled, Ride};
 use crate::{
     ChassisKinematics, DamageEffects, ExternalVehicle, Fidelity, KinematicPath, Vehicle,
-    VehicleInput, VehicleModel, VehicleModels, VehicleSettings, Wheels, MAX_WHEELS,
+    VehicleDamage, VehicleInput, VehicleModel, VehicleModels, VehicleSettings, Wheels, MAX_WHEELS,
 };
 
 /// How far above its suspension's top a wheel looks for ground from, and how far below.
@@ -156,12 +156,42 @@ struct Seen {
     slack: f32,
     limits: [f32; 2],
     wants: Fidelity,
+    lod: VehicleLod,
+    now: Now,
 }
+
+/// What a vehicle does, which decides little and is read with the rest of it.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    /// It has a body and stands still, without throttle.
+    still: bool,
+    /// It is on its path, too damaged to follow it.
+    crippled: bool,
+    /// It eases to where it would get its body.
+    eases: bool,
+}
+
+/// All that is read of each vehicle on every tick.
+type Parts = (
+    (Entity, &'static Vehicle, Option<&'static ExternalVehicle>),
+    (
+        Option<&'static VehicleLod>,
+        Option<&'static Wheels>,
+        Option<&'static WorldTransform>,
+        Option<&'static Velocity>,
+        Option<&'static VehicleInput>,
+    ),
+    (
+        Option<&'static KinematicPath>,
+        Option<&'static Follow>,
+        Option<&'static VehicleDamage>,
+    ),
+);
 
 /// The `vehicles.lod` system.
 #[derive(Default)]
 pub(crate) struct LodSystem {
-    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    vehicles: Option<QueryState<Parts>>,
     seen: Vec<Seen>,
     hits: Vec<OverlapHit>,
     /// The vehicles that got bodies this tick, which no query can see yet: where, and how large.
@@ -206,37 +236,47 @@ impl LodSystem {
         settings: &VehicleSettings,
         stats: &mut VehicleLodStats,
     ) {
-        let vehicles = self
-            .vehicles
-            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
+        let vehicles = self.vehicles.get_or_insert_with(|| world.query());
         self.seen.clear();
         self.carrying.clear();
         let focus = world.resource::<VehicleFocus>();
         let models = world.resource::<VehicleModels>();
-        for (entity, vehicle) in vehicles.iter(world) {
-            if let Some(wheels) = world.get::<Wheels>(entity) {
+        for (vehicle, own, follows) in vehicles.iter(world) {
+            let (entity, vehicle, external) = vehicle;
+            let (own_lod, wheels, at, velocity, input) = own;
+            let (path, follow, damage) = follows;
+            if let Some(wheels) = wheels {
                 self.carrying.extend(wheels.bodies());
             }
-            if world.get::<VehicleLod>(entity).is_none()
-                || world.get::<ExternalVehicle>(entity).is_some()
-            {
+            let Some(own_lod) = own_lod.filter(|_| external.is_none()) else {
                 match vehicle.fidelity {
                     Fidelity::Full => stats.full += 1,
                     Fidelity::Reduced => stats.reduced += 1,
                     Fidelity::Kinematic => stats.kinematic += 1,
                 }
                 continue;
-            }
-            let distance = world.get::<WorldTransform>(entity).map_or(f64::MAX, |at| {
+            };
+            let distance = at.map_or(f64::MAX, |at| {
                 let places = focus.map_or(&[][..], |focus| &focus.0);
                 places
                     .iter()
                     .map(|p| at.position.distance(*p))
                     .fold(f64::MAX, f64::min)
             });
-            let lod = models
-                .and_then(|models| models.get(vehicle.model))
-                .map(|model| &model.desc().lod);
+            let model = models.and_then(|models| models.get(vehicle.model));
+            let lod = model.map(|model| &model.desc().lod);
+            let on_path = vehicle.fidelity == Fidelity::Kinematic;
+            let now = Now {
+                still: !on_path
+                    && velocity.is_some_and(is_still)
+                    && input.is_none_or(|input| input.sanitised().throttle == 0.0),
+                crippled: on_path
+                    && path.is_some()
+                    && model.zip(damage).is_some_and(|(model, damage)| {
+                        DamageEffects::of(model.desc(), damage).is_crippled()
+                    }),
+                eases: on_path && follow.is_some_and(Follow::eases),
+            };
             let full = lod
                 .and_then(|lod| lod.full_distance_m)
                 .unwrap_or(settings.full_lod_distance_m);
@@ -250,6 +290,8 @@ impl LodSystem {
                 slack: lod.map_or(0.0, |lod| lod.hysteresis_m),
                 limits: [full, reduced.max(full)],
                 wants: Fidelity::Kinematic,
+                lod: *own_lod,
+                now,
             });
         }
     }
@@ -306,27 +348,28 @@ impl LodSystem {
                 entity,
                 vehicle,
                 wants,
+                lod: was,
+                now,
                 ..
             } = seen;
-            let mut lod = world
-                .get::<VehicleLod>(*entity)
-                .copied()
-                .unwrap_or_default();
-            let was = lod;
+            let was = *was;
+            let mut lod = was;
             let had = vehicle.fidelity;
             // One that was damaged on its path cannot follow it any more.
-            if *wants == Fidelity::Kinematic
-                && had == Fidelity::Kinematic
-                && world.get::<KinematicPath>(*entity).is_some()
-                && crippled(world, *entity, vehicle)
-            {
+            if *wants == Fidelity::Kinematic && now.crippled {
                 *wants = Fidelity::Reduced;
             }
-            count_still(world, *entity, had, &mut lod);
+            lod.still = if now.still {
+                lod.still.saturating_add(1)
+            } else {
+                0
+            };
             if had == Fidelity::Kinematic {
                 if *wants == Fidelity::Kinematic {
                     lod.easing = 0;
-                    settle(world, *entity, None, None);
+                    if now.eases {
+                        settle(world, *entity, None, None);
+                    }
                 } else if stats.changes < most && self.promote(world, *entity, vehicle, &mut lod) {
                     vehicle.fidelity = *wants;
                     stats.changes += 1;
@@ -603,20 +646,6 @@ fn settle(world: &mut World, entity: Entity, settle: Option<[f32; 3]>, share: Op
 
 pub(crate) fn is_still(velocity: &Velocity) -> bool {
     velocity.linear.length() < STILL && velocity.angular.length() < STILL
-}
-
-/// Counts the ticks a vehicle with a body has stood still, on its wheels and without throttle.
-fn count_still(world: &World, entity: Entity, fidelity: Fidelity, lod: &mut VehicleLod) {
-    let still = fidelity != Fidelity::Kinematic
-        && world.get::<Velocity>(entity).is_some_and(is_still)
-        && world
-            .get::<VehicleInput>(entity)
-            .is_none_or(|input| input.sanitised().throttle == 0.0);
-    lod.still = if still {
-        lod.still.saturating_add(1)
-    } else {
-        0
-    };
 }
 
 fn crippled(world: &World, entity: Entity, vehicle: &Vehicle) -> bool {

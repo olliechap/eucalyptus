@@ -367,10 +367,9 @@ impl Motion {
     /// the rest only turns it, so no pivot is 0. Nothing if the numbers overflowed.
     fn solve(self) -> Option<[Vec3; 2]> {
         let mut all = [[0.0f64; 6]; 6];
-        for row in 0..6 {
-            all[row][row] = self.by[row][row];
-            for column in 0..row {
-                let (by, turns) = (self.by[row][column], self.turns[row][column]);
+        for (row, (by, turns)) in self.by.iter().zip(&self.turns).enumerate() {
+            all[row][row] = by[row];
+            for (column, (by, turns)) in by.iter().zip(turns).enumerate().take(row) {
                 all[row][column] = by + turns;
                 all[column][row] = by - turns;
             }

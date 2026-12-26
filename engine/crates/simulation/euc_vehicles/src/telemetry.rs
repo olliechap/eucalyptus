@@ -4,6 +4,7 @@
 //! Audio, effects, the HUD, haptics and AI read these; this crate calls none of them, and the step
 //! reads nothing back, so telemetry can never change how a vehicle drives.
 
+use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, Event, QueryState, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
@@ -119,7 +120,11 @@ impl VehicleTelemetry {
             engine_load: shown.throttle,
             gear: shown.gear,
             throttle: shown.throttle,
-            lean_rad: leans(model, chassis.rotation),
+            lean_rad: if model.desc().class.is_two_wheeler() {
+                lean_of(chassis.rotation)
+            } else {
+                0.0
+            },
             fallen: shown.fallen,
             count: model.desc().wheel_count() as u8,
             ..Self::default()
@@ -130,24 +135,18 @@ impl VehicleTelemetry {
         &mut self.wheels
     }
 
-    fn of(world: &World, vehicle: Entity) -> Self {
+    fn of(parts: &Read<'_>) -> Self {
         let mut out = Self::default();
-        if let (Some(velocity), Some(at)) = (
-            world.get::<Velocity>(vehicle),
-            world.get::<WorldTransform>(vehicle),
-        ) {
+        if let (Some(velocity), Some(at)) = (parts.velocity, parts.at) {
             let speed = -velocity.linear.dot(at.rotation.rotate(Vec3::Z));
             if speed.is_finite() {
                 out.speed_mps = speed;
             }
         }
-        if let (Some(at), Some(model)) = (
-            world.get::<WorldTransform>(vehicle),
-            model_of(world, vehicle),
-        ) {
-            out.lean_rad = leans(model, at.rotation);
+        if let Some(at) = parts.at.filter(|_| parts.leans) {
+            out.lean_rad = lean_of(at.rotation);
         }
-        let Some(wheels) = world.get::<Wheels>(vehicle) else {
+        let Some(wheels) = parts.wheels else {
             return out;
         };
         out.fallen = wheels.has_fallen();
@@ -156,9 +155,7 @@ impl VehicleTelemetry {
         out.engine_load = train.load;
         out.gear = train.gear;
         out.shifting = train.shift_left_s > 0.0;
-        out.throttle = world
-            .get::<VehicleInput>(vehicle)
-            .map_or(0.0, |input| input.sanitised().throttle);
+        out.throttle = parts.input.map_or(0.0, |input| input.sanitised().throttle);
         out.immersed = wheels.hull.immersed;
         out.rudder_rad = wheels.hull.rudder_rad;
         out.thrust_n = wheels.hull.thrust_n;
@@ -169,6 +166,26 @@ impl VehicleTelemetry {
         }
         out
     }
+}
+
+/// What a vehicle's telemetry is made of.
+type Parts = (
+    (Entity, &'static Vehicle, &'static mut VehicleTelemetry),
+    (
+        Option<&'static Velocity>,
+        Option<&'static WorldTransform>,
+        Option<&'static Wheels>,
+        Option<&'static VehicleInput>,
+    ),
+);
+
+struct Read<'a> {
+    velocity: Option<&'a Velocity>,
+    at: Option<&'a WorldTransform>,
+    wheels: Option<&'a Wheels>,
+    input: Option<&'a VehicleInput>,
+    /// It is a two-wheeler.
+    leans: bool,
 }
 
 /// Something that happened to a vehicle. Like every event, it is read in the next run of the
@@ -220,10 +237,7 @@ fn model_of(world: &World, vehicle: Entity) -> Option<&VehicleModel> {
 }
 
 /// How far a two-wheeler turned like this leans to the right.
-fn leans(model: &VehicleModel, turn: Quat) -> f32 {
-    if !model.desc().class.is_two_wheeler() {
-        return 0.0;
-    }
+fn lean_of(turn: Quat) -> f32 {
     let (up, nose) = (turn.rotate(Vec3::Y), turn.rotate(-Vec3::Z));
     let right = nose.cross(Vec3::Y).normalize_or_zero();
     det::atan2(up.dot(right), up.y)
@@ -232,8 +246,10 @@ fn leans(model: &VehicleModel, turn: Quat) -> f32 {
 /// The `vehicles.telemetry` system.
 #[derive(Default)]
 pub(crate) struct TelemetrySystem {
-    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
-    entities: Vec<Entity>,
+    vehicles: Option<QueryState<Parts>>,
+    /// The models that lean.
+    leaning: Vec<AssetId>,
+    fell: Vec<Entity>,
     events: Vec<VehicleEvent>,
     /// Two-wheelers that were hit, and how hard: 1 is what throws a rider off.
     hits: Vec<(Entity, f32)>,
@@ -241,32 +257,34 @@ pub(crate) struct TelemetrySystem {
 
 impl TelemetrySystem {
     pub fn run(&mut self, world: &mut World) {
-        let vehicles = self
-            .vehicles
-            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
-        self.entities.clear();
-        self.entities
-            .extend(vehicles.iter(world).map(|(entity, _)| entity));
         self.throw(world);
-        for vehicle in &self.entities {
-            let now = VehicleTelemetry::of(world, *vehicle);
-            // One without a step this tick came as it is, out of a saved game or a message.
-            let motion = world
-                .resource::<RiderMotions>()
-                .and_then(|m| m.of(*vehicle));
-            if now.fallen
-                && let Some(velocity) = motion
-                && world
-                    .get::<VehicleTelemetry>(*vehicle)
-                    .is_some_and(|had| !had.fallen)
-            {
-                self.events.push(VehicleEvent::RiderEjected {
-                    vehicle: *vehicle,
-                    velocity,
-                });
+        let leans = |model: &VehicleModel| model.desc().class.is_two_wheeler();
+        self.leaning.clear();
+        if let Some(models) = world.resource::<VehicleModels>() {
+            let leaning = models.iter().filter(|(_, model)| leans(model));
+            self.leaning.extend(leaning.map(|(id, _)| id));
+        }
+        let vehicles = self.vehicles.get_or_insert_with(|| world.query());
+        for ((vehicle, what, had), (velocity, at, wheels, input)) in vehicles.iter_mut(world) {
+            let parts = Read {
+                velocity,
+                at,
+                wheels,
+                input,
+                leans: self.leaning.contains(&what.model),
+            };
+            let now = VehicleTelemetry::of(&parts);
+            if now.fallen && !had.fallen {
+                self.fell.push(vehicle);
             }
-            if let Some(telemetry) = world.get_mut::<VehicleTelemetry>(*vehicle) {
-                *telemetry = now;
+            *had = now;
+        }
+        for vehicle in self.fell.drain(..) {
+            // One without a step this tick came as it is, out of a saved game or a message.
+            let motions = world.resource::<RiderMotions>();
+            if let Some(velocity) = motions.and_then(|m| m.of(vehicle)) {
+                self.events
+                    .push(VehicleEvent::RiderEjected { vehicle, velocity });
             }
         }
         if let Some(motions) = world.resource_mut::<RiderMotions>() {

@@ -521,17 +521,33 @@ enum Change {
     Unfollow,
 }
 
+/// All that the system looks at of a vehicle, read at once: most ticks change nothing.
+type Parts = (
+    (Entity, &'static Vehicle, Option<&'static ExternalVehicle>),
+    (
+        Option<&'static VehicleTelemetry>,
+        Option<&'static VehicleDamage>,
+        Option<&'static Wheels>,
+        Option<&'static Pairing>,
+        Option<&'static Follow>,
+    ),
+    (
+        Option<&'static RigidBody>,
+        Option<&'static Collider>,
+        Option<&'static WorldTransform>,
+        Option<&'static Velocity>,
+    ),
+);
+
 #[derive(Default)]
 struct ChassisSystem {
-    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    vehicles: Option<QueryState<Parts>>,
     changes: Vec<(Entity, Change)>,
 }
 
 impl ChassisSystem {
     fn run(&mut self, world: &mut World) {
-        let vehicles = self
-            .vehicles
-            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
+        let vehicles = self.vehicles.get_or_insert_with(|| world.query());
         self.changes.clear();
         // How many Reduced vehicles step on even ticks, and how many on odd ones.
         let mut phases = [0u32; 2];
@@ -541,23 +557,20 @@ impl ChassisSystem {
             world.resource::<VehicleModels>(),
             world.resource::<PhysicsWorld>(),
         ) {
-            for (entity, vehicle) in vehicles.iter(world) {
-                if world.get::<VehicleTelemetry>(entity).is_none() {
+            for (vehicle, own, physical) in vehicles.iter(world) {
+                let (entity, vehicle, external) = vehicle;
+                let (telemetry, damage, wheels, pairing, follow) = own;
+                let (rigid, collider, at, velocity) = physical;
+                if telemetry.is_none() {
                     self.changes.push((entity, Change::Telemetry));
                 }
                 if let Some(model) = models.get(vehicle.model) {
-                    let had = world
-                        .get::<VehicleDamage>(entity)
-                        .map(VehicleDamage::layout);
+                    let had = damage.map(VehicleDamage::layout);
                     let named = !model.desc().damage.components.is_empty();
                     if had != named.then(|| model.damage_layout()) {
                         self.changes.push((entity, Change::Damage));
                     }
                 }
-                let rigid = world.get::<RigidBody>(entity);
-                let collider = world.get::<Collider>(entity);
-                let pairing = world.get::<Pairing>(entity);
-                let external = world.get::<ExternalVehicle>(entity).copied();
                 // What steps it from outside steps every tick.
                 let fidelity = match external {
                     Some(_) if pairing.is_none_or(|p| !p.waits()) => Fidelity::Full,
@@ -571,8 +584,7 @@ impl ChassisSystem {
                     (_, Some(_)) => self.changes.push((entity, Change::Unpair)),
                     (_, None) => {}
                 }
-                if vehicle.fidelity != Fidelity::Kinematic && world.get::<Follow>(entity).is_some()
-                {
+                if vehicle.fidelity != Fidelity::Kinematic && follow.is_some() {
                     self.changes.push((entity, Change::Unfollow));
                 }
                 if vehicle.fidelity == Fidelity::Kinematic {
@@ -585,26 +597,23 @@ impl ChassisSystem {
                 let Some(model) = models.get(vehicle.model) else {
                     continue;
                 };
-                let followed = external == Some(ExternalVehicle::Followed);
+                let followed = external == Some(&ExternalVehicle::Followed);
                 let new_rigid = rigid != Some(chassis_rigid(model, followed));
                 if new_rigid {
                     self.changes.push((entity, Change::Body));
                 }
                 if followed {
-                    if world.get::<Wheels>(entity).is_some() {
+                    if wheels.is_some() {
                         self.changes.push((entity, Change::NoWheels));
                     }
-                } else if world.get::<Wheels>(entity).is_none() {
+                } else if wheels.is_none() {
                     self.changes.push((entity, Change::Wheels));
                 }
                 if collider.map(|c| &c.shape) != Some(&model.collider().shape) {
                     self.changes.push((entity, Change::Shape));
                 }
-                if (new_rigid || physics.body_of(entity).is_none())
-                    && !followed
-                    && world.get::<WorldTransform>(entity).is_some()
-                {
-                    let velocity = world.get::<Velocity>(entity).copied().unwrap_or_default();
+                if (new_rigid || physics.body_of(entity).is_none()) && !followed && at.is_some() {
+                    let velocity = velocity.copied().unwrap_or_default();
                     started.push((entity, velocity));
                 }
             }
@@ -713,7 +722,7 @@ impl ChassisSystem {
 }
 
 /// Vehicles one job steps.
-const VEHICLES_PER_JOB: usize = 8;
+const VEHICLES_PER_JOB: usize = 4;
 
 /// One vehicle's step: what it reads, copied out of the world, and what it answers.
 struct Work {
@@ -772,7 +781,9 @@ pub(crate) enum Ground<'a> {
 
 #[derive(Default)]
 pub(crate) struct SimulateSystem {
-    vehicles: Option<QueryState<(Entity, &'static Vehicle)>>,
+    vehicles: Option<QueryState<(Entity, &'static Vehicle, Option<&'static ExternalVehicle>)>>,
+    /// Those it steps this tick, in entity order.
+    order: Vec<(Entity, Vehicle)>,
     work: Vec<Work>,
     between: Vec<Between>,
     /// How many wheels stood on each dynamic body after the last tick, in body order.
@@ -935,9 +946,6 @@ impl SimulateSystem {
         self.work.clear();
         self.between.clear();
         self.read(world, only);
-        // Whatever order the vehicles were stored in.
-        self.work.sort_unstable_by_key(|work| work.entity.to_bits());
-        self.between.sort_unstable_by_key(|b| b.entity.to_bits());
         self.count_stood();
         for between in &self.between {
             if let Some(pairing) = world.get_mut::<Pairing>(between.entity) {
@@ -1004,9 +1012,7 @@ impl SimulateSystem {
 
     /// Reads `only` these vehicles, or all that nothing else steps.
     fn read(&mut self, world: &mut World, only: Option<&[Entity]>) {
-        let vehicles = self
-            .vehicles
-            .get_or_insert_with(|| world.query::<(Entity, &'static Vehicle)>());
+        let vehicles = self.vehicles.get_or_insert_with(|| world.query());
         let (Some(models), Some(physics)) = (
             world.resource::<VehicleModels>(),
             world.resource::<PhysicsWorld>(),
@@ -1017,20 +1023,27 @@ impl SimulateSystem {
         let odd = physics.tick() & 1 == 1;
         // Something else decides what sleeps where it steps only some of the bodies.
         let sleeps = only.is_none() && physics.step_mode() == StepMode::Full;
-        for (entity, vehicle) in vehicles.iter(world) {
-            let mine = match only {
-                Some(only) => only
-                    .binary_search_by_key(&entity.to_bits(), |e| e.to_bits())
-                    .is_ok(),
-                None => world.get::<ExternalVehicle>(entity).is_none(),
-            };
-            if !mine {
-                continue;
-            }
+        // In entity order, whatever order they are stored in: what is read of them is large to sort.
+        self.order.clear();
+        self.order.extend(
+            vehicles
+                .iter(world)
+                .filter(|(_, vehicle, _)| vehicle.fidelity != Fidelity::Kinematic)
+                .filter(|(entity, _, external)| match only {
+                    Some(only) => only
+                        .binary_search_by_key(&entity.to_bits(), |e| e.to_bits())
+                        .is_ok(),
+                    None => external.is_none(),
+                })
+                .map(|(entity, vehicle, _)| (entity, *vehicle)),
+        );
+        self.order
+            .sort_unstable_by_key(|(entity, _)| entity.to_bits());
+        for &(entity, vehicle) in &self.order {
             let mut step = || {
                 let model = models.get(vehicle.model)?;
                 let body = physics.body_of(entity)?;
-                if vehicle.fidelity == Fidelity::Kinematic || physics.is_held_from_next_step(body) {
+                if physics.is_held_from_next_step(body) {
                     return None;
                 }
                 let (position, rotation) = physics.body_pose(body)?;

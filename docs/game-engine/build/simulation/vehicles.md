@@ -1283,7 +1283,7 @@ Still open:
   0.35 to 0.41 ms on the height field. The hard limit is not
   met here and is an open miss for VER-20.
 - Nothing publishes `VehicleLodStats` yet: the client that owns the world and the metrics does it once a tick.
-- The city's 400 vehicles are VEH-23's.
+- The city's 400 vehicles are measured in VEH-23. Its changes save this package's 150 cars about 0.05 ms a tick.
 - A car parked on a ferry that lies still can give its body up, and stays where it is when the ferry leaves.
 - A vehicle without wheels gets a body without a look for ground.
 
@@ -1689,10 +1689,49 @@ the pull request must pass on the merged tree. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-09, VEH-18 | todo |
+| P5 | M | VEH-09, VEH-18 | review |
 
 **Scope.** `bench_city_traffic_400`: 48 Full, 150 Reduced and 202 Kinematic vehicles on a height field and on a mesh, driving along and with a
 player who jumps, in 0.5 ms a tick (1.0 hard) with 4 workers, and what it takes to get there. No allocation in a steady tick; the split holds.
+
+**How it works.** The step was already spread over the workers. What this package makes cheaper is the serial work round it:
+
+1. `vehicles.chassis`, `vehicles.lod` and `vehicles.telemetry` read all they need of a vehicle with one query, where each used to
+   ask the world up to ten times for each vehicle. `vehicles.lod` decides from what it read, and looks again only at a vehicle it changes.
+2. `vehicles.follow` moves a vehicle that already follows its path in place, by one query. The rest (new on its path,
+   just given one, without a velocity yet) go the longer way through the same function, `go`.
+3. `vehicles.simulate` puts entities in order before it collects what their steps need, not after: those records are 4 kB each.
+4. A job steps 4 vehicles, not 8, which spreads Full and Reduced ones more evenly.
+
+No result changes: forces are applied in entity order as before, and every trace is the same to the byte.
+
+**Tests.** The stream of traffic (`tests/support/traffic.rs`) takes its size: `SANDBOX` is P4's 150 cars, `CITY` P5's 400 in 20 lanes.
+
+| What | Bound | Measured |
+|---|---|---|
+| `tests/lod_alloc.rs`, 400 cars, some damaged and one burning: allocations of the vehicles' systems in 240 ticks without a change | 0 | 0 |
+| The same: 48 Full and 150 Reduced on each of those ticks, at most 4 waiting to give their body up | holds | holds |
+| Reduced cars that step every other tick, driving along (the bench) | | 150 of 150 |
+| Every trace of the handling tests | same bytes | 151 of 151 |
+
+| `bench_city_traffic_400`, 4 workers, all vehicle systems, 3 runs | Before | Now | Budget |
+|---|---|---|---|
+| Height field, driving along: mean | 0.95 ms | **0.83 to 0.88 ms** | 0.5, 1.0 hard |
+| Mesh, driving along: mean | 1.01 to 1.07 | **0.84 to 0.92** | 0.5, 1.0 hard |
+| Height field, the player jumps 120 m every 40 ticks: mean | 1.41 to 1.43 | **1.24 to 1.30** | 0.5, **1.0 hard** |
+| Mesh, the player jumps: mean | 1.56 to 1.67 | **1.32 to 1.41** | 0.5, **1.0 hard** |
+| Worst tick, driving along; jumping | | 1.10 to 2.39; 1.69 to 2.38 | **1.0 hard** |
+| 1 worker, driving along: mean, height field; mesh | 1.06; 1.16 to 1.18 | 0.94 to 0.95; 1.00 to 1.02 | |
+
+**Misses, none loosened, for VER-20 to settle on the reference machine.** Measured on a shared cloud machine (Xeon at 2.3 GHz,
+4 virtual processors, load average 1.1 to 1.3).
+
+- The 0.5 ms target is missed everywhere, by about 0.35 ms driving along.
+- The hard limit holds on average driving along. It is missed on average while the player jumps, and by the worst tick in every run.
+- A loop of arithmetic alone runs only 2.7 times as fast with 4 workers here, so the step (about 0.45 ms of the total) cannot
+  gain what it would on 4 real cores. About 0.4 ms is serial: collecting and applying, physics' first query of the
+  tick, and the four other systems (about 0.17 ms). A machine must be quicker on one core too to meet 0.5 ms.
+- Not tried: collecting for the step on the workers, which needs the world readable from several threads.
 
 **Spec.** Performance budgets; Verification.
 

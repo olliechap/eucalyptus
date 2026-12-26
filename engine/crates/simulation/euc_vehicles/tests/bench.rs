@@ -29,18 +29,11 @@ use euc_vehicles::{
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
-use traffic::{Stream, Traffic, SANDBOX};
+use traffic::{Stream, Traffic, CITY, SANDBOX};
 
 /// Ticks a client runs again after a correction.
 const TICKS: usize = 16;
 const ROUNDS: usize = 64;
-
-const CITY: Stream = Stream {
-    cars: 400,
-    lanes: 20,
-    full: 48,
-    reduced: 150,
-};
 
 fn driven(tick: usize) -> VehicleInput {
     VehicleInput {
@@ -355,7 +348,7 @@ fn bench_city_traffic_400() {
 #[ignore = "a benchmark"]
 fn bench_car_kinematic() {
     let _alone = exclusive();
-    let mut traffic = Traffic::new(150, false, 0);
+    let mut traffic = Traffic::of(SANDBOX, false, 0);
     traffic.settings().max_full = 0;
     traffic.settings().max_reduced = 0;
     let samples: Vec<f64> = (0..600)
@@ -520,7 +513,8 @@ fn bench_boat_kinematic() {
 #[ignore = "a benchmark"]
 fn bench_promote() {
     let _alone = exclusive();
-    let mut traffic = Traffic::new(1, false, 0);
+    let one = Stream { cars: 1, ..SANDBOX };
+    let mut traffic = Traffic::of(one, false, 0);
     let mut samples = Vec::new();
     let mut before = 0.0;
     for at in 0..1200 {

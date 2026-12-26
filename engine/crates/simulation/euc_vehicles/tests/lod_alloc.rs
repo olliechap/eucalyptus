@@ -16,7 +16,7 @@ use euc_vehicles::{
     damage_vehicle, DamageComponentId, DamagePhase, VehicleDamage, VehicleLodStats, DAMAGE, FOLLOW,
     LOD, SIMULATE, TELEMETRY,
 };
-use traffic::{Traffic, SANDBOX};
+use traffic::{Stream, Traffic, CITY, SANDBOX};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -51,10 +51,10 @@ fn warm_physics(world: &mut World) {
 }
 
 /// Bends the steering of every fifth vehicle and wears its engine, and sets one on fire.
-fn damage_some(world: &mut World) {
+fn damage_some(world: &mut World, count: usize) {
     let mut vehicles = world.query::<(Entity, &'static VehicleDamage)>();
     let vehicles: Vec<Entity> = vehicles.iter(world).map(|(entity, _)| entity).collect();
-    assert_eq!(vehicles.len(), 150);
+    assert_eq!(vehicles.len(), count);
     for (index, vehicle) in vehicles.iter().enumerate().step_by(5) {
         for (component, amount) in [(0, 30.0), (5, 6.0)] {
             damage_vehicle(world, *vehicle, DamageComponentId(component), amount, None).unwrap();
@@ -79,9 +79,13 @@ fn damage_some(world: &mut World) {
 }
 
 fn main() {
-    let mut traffic = Traffic::new(150, false, 0);
-    let settings = traffic.settings();
-    (settings.max_full, settings.max_reduced) = (32, 60);
+    drives_past(SANDBOX);
+    drives_past(CITY);
+    asleep();
+}
+
+fn drives_past(stream: Stream) {
+    let mut traffic = Traffic::of(stream, false, 0);
     // The pool allocates twice a job and once a batch, even without workers: not what this counts.
     traffic.world.remove_resource::<SimJobs>();
     let probe = |name| SystemDesc {
@@ -111,10 +115,10 @@ fn main() {
             120.0
         };
         OWN.store(0, Ordering::Relaxed);
-        traffic.tick(Traffic::middle(SANDBOX, tick) + jump);
+        traffic.tick(Traffic::middle(stream, tick) + jump);
         let own = OWN.load(Ordering::Relaxed);
         if tick == 60 {
-            damage_some(&mut traffic.world);
+            damage_some(&mut traffic.world, stream.cars);
         }
         let stats = *traffic.world.resource::<VehicleLodStats>().unwrap();
         if tick < 240 {
@@ -123,19 +127,18 @@ fn main() {
         if stats.changes > 0 {
             changed = (changed.0 + u64::from(stats.changes), changed.1 + own);
         } else if tick < 480 {
-            assert!(traffic.is_split(SANDBOX), "{stats:?}");
+            assert!(traffic.is_split(stream), "{stats:?}");
             quiet = (quiet.0 + 1, quiet.1 + own);
             // Both ways of stepping are in the count.
-            assert!(tick != 479 || traffic.steps_every_other_tick() >= 30);
+            assert!(tick != 479 || traffic.steps_every_other_tick() * 2 >= stream.reduced as usize);
         }
     }
     println!(
-        "lod_alloc: {} allocations in {} ticks without a change; {} in {} changes",
-        quiet.1, quiet.0, changed.1, changed.0
+        "lod_alloc: {} cars: {} allocations in {} ticks without a change; {} in {} changes",
+        stream.cars, quiet.1, quiet.0, changed.1, changed.0
     );
     assert!(quiet.0 > 100 && changed.0 > 50);
     assert_eq!(quiet.1, 0);
-    asleep();
 }
 
 /// Nor for a vehicle that sleeps (VEH-18).

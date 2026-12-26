@@ -74,16 +74,19 @@ pub const SANDBOX: Stream = Stream {
     reduced: 60,
 };
 
+pub const CITY: Stream = Stream {
+    cars: 400,
+    lanes: 20,
+    full: 48,
+    reduced: 150,
+};
+
 pub struct Traffic {
     pub world: World,
 }
 
 impl Traffic {
-    /// `count` cars at 15 m/s in ten lanes round a player who drives along with them.
-    pub fn new(count: usize, mesh: bool, workers: usize) -> Self {
-        Self::in_lanes(count, 10, mesh, workers)
-    }
-
+    /// A stream at 15 m/s round a player who drives along with it.
     pub fn of(stream: Stream, mesh: bool, workers: usize) -> Self {
         let mut traffic = Self::in_lanes(stream.cars, stream.lanes, mesh, workers);
         let settings = traffic.settings();
