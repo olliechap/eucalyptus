@@ -1,0 +1,677 @@
+//! Pursuit: several chasers hold a vehicle between them, and one spins it (VEH-29).
+
+#[path = "support/chase.rs"]
+mod chase;
+mod support;
+
+use chase::*;
+use euc_math::Vec3;
+use euc_vehicles::{
+    box_slots, capabilities, examples, pursue, AssistMask, Body, BoxSlot, Chaser, DamageEffects,
+    Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, TyreModelKind,
+    VehicleDesc, VehicleInput,
+};
+use support::DT;
+
+/// The quarry's hands: up to 0.3 of the lock, held for 0.4 to 1.6 s.
+struct Hands {
+    seed: u64,
+    steer: f32,
+    left_s: f32,
+}
+
+impl Hands {
+    fn new(seed: u64) -> Self {
+        Self {
+            seed: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03,
+            steer: 0.0,
+            left_s: 0.0,
+        }
+    }
+
+    fn random(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn steer(&mut self) -> f32 {
+        self.left_s -= DT;
+        if self.left_s <= 0.0 {
+            self.steer = 0.6 * self.random() - 0.3;
+            self.left_s = 0.4 + 1.2 * self.random();
+        }
+        self.steer
+    }
+}
+
+/// Runs every seed on its own thread, four at a time.
+fn seeds<T: Send>(count: u64, run: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let mut found = Vec::new();
+    for first in (0..count).step_by(4) {
+        std::thread::scope(|scope| {
+            let run = &run;
+            let of = |seed| scope.spawn(move || run(seed));
+            let threads: Vec<_> = (first..count.min(first + 4)).map(of).collect();
+            found.extend(threads.into_iter().map(|t| t.join().unwrap()));
+        });
+    }
+    found
+}
+
+fn sideslip(body: &Body) -> f32 {
+    let local = body.motion.rotation.inverse().rotate(body.motion.linear);
+    local.x.atan2(-local.z).abs().to_degrees()
+}
+
+const BRUSH: TyreModelKind = TyreModelKind::Brush;
+/// Nearer than this two touch.
+const TOUCHES_M: f32 = 0.03;
+const MAGIC: TyreModelKind = TyreModelKind::MagicFormula;
+
+/// How fast two come together across the second's own nose.
+fn closing(a: &Body, b: &Body) -> f32 {
+    let off = b.motion.position.relative_to(a.motion.position);
+    let across = b.motion.rotation.rotate(Vec3::X);
+    let by = (a.motion.linear - b.motion.linear).dot(across);
+    by * off.dot(across).signum()
+}
+
+/// What touches the quarry, and how fast it came. Apart for half a second, it is a new push.
+struct Touches<T> {
+    apart_s: f32,
+    came: Vec<T>,
+}
+
+impl<T> Touches<T> {
+    fn new() -> Self {
+        Self {
+            apart_s: 1.0,
+            came: Vec::new(),
+        }
+    }
+
+    /// `before` is how fast it came before the step after which the two are `gap` apart.
+    fn sees(&mut self, gap: f32, before: T) {
+        if gap > TOUCHES_M {
+            self.apart_s += DT;
+            return;
+        }
+        if self.apart_s > 0.5 {
+            self.came.push(before);
+        }
+        self.apart_s = 0.0;
+    }
+}
+
+/// How much of it is the first's own doing: how fast it comes across the course that the second had
+/// 0.6 s before, `course`, which is as long as a driver looks ahead.
+fn own_part(a: &Body, b: &Body, course: Vec3) -> f32 {
+    let way = course * (1.0 / course.length().max(0.1));
+    let across = Vec3::new(-way.z, 0.0, way.x);
+    let off = b.motion.position.relative_to(a.motion.position);
+    (a.motion.linear - course).dot(across) * off.dot(across).signum()
+}
+
+fn most(all: impl IntoIterator<Item = f32>) -> f32 {
+    all.into_iter().fold(0.0, f32::max)
+}
+
+/// After how long an example car at `speed`, chased from 15 m behind, slides across or stands, and the
+/// touches. Its hands are the seed's, up to `hands_to` of the lock, or still without one.
+fn stops(
+    seed: Option<u64>,
+    chaser: &VehicleDesc,
+    speed: f32,
+    assists: Option<AssistMask>,
+    alone: bool,
+    tyres: TyreModelKind,
+    hands_to: f32,
+) -> (f32, Vec<f32>) {
+    let car = examples::car().unwrap();
+    let both = ((chaser, speed), (&car, speed));
+    let mut chase = Chase::new(both.0, both.1, 15.0, tyres, 1e6);
+    chase.widens();
+    chase.goal = PursuitGoal::Stop;
+    let mut hands = seed.map(Hands::new);
+    let mut touches = Touches::new();
+    for tick in 0..1200 {
+        let steer = hands.as_mut().map_or(0.0, Hands::steer) * (hands_to / 0.3);
+        let input = VehicleInput {
+            assists_override: assists,
+            ..holds(&chase, speed, steer)
+        };
+        if alone {
+            // The chaser is after itself, and so stands.
+            chase.ghost = Some(chase.body(0));
+        }
+        let before = closing(&chase.body(0), &chase.body(1));
+        chase.step(input);
+        let body = chase.body(1);
+        touches.sees(apart(&chase.body(0), &body), before);
+        if body.motion.linear.length() < 3.0 || sideslip(&body) > 60.0 {
+            return (tick as f32 * DT, touches.came);
+        }
+    }
+    (f32::INFINITY, touches.came)
+}
+
+#[test]
+fn spins_a_car_that_steers_at_random() {
+    let car = examples::car().unwrap();
+    let off = AssistMask {
+        esc: false,
+        countersteer: false,
+        ..AssistMask::ALL
+    };
+    // With the hands of the others, at 25 m/s and without assists the quarry spins by itself: reported.
+    let none = Some(AssistMask::default());
+    for (what, speed, assists, to, least) in [
+        ("assists on", 15.0, None, 0.3, 14),
+        ("esc and countersteer off", 15.0, Some(off), 0.3, 17),
+        ("assists off, calm hands", 25.0, none, 0.08, 16),
+        ("assists off", 25.0, none, 0.3, 0),
+        ("assists on", 25.0, None, 0.3, 0),
+    ] {
+        let run = |alone| {
+            let found = seeds(20, |seed| {
+                stops(Some(seed), &car, speed, assists, alone, BRUSH, to)
+            });
+            let done = found.iter().filter(|(took, _)| *took < 20.0).count();
+            (done, most(found.into_iter().flat_map(|(_, fast)| fast)))
+        };
+        let ((done, fastest), (itself, _)) = (run(false), run(true));
+        println!("{speed} m/s, {what}: {done} of 20, alone {itself}, came at {fastest:.1} m/s");
+        assert!(done >= least && (least == 0 || itself == 0));
+        if speed < 20.0 {
+            let ram = PursuitTuning::default().most_ram_mps;
+            assert!(fastest > 1.0 && fastest <= ram + 1.0);
+        }
+    }
+}
+
+/// One that holds straight, and others that push: reported.
+#[test]
+fn spins_a_car_with_others() {
+    for (name, desc, tyres) in [
+        ("car", examples::car(), BRUSH),
+        ("suv", examples::suv(), BRUSH),
+        ("sports car", examples::sports_car(), BRUSH),
+        ("truck", examples::truck(), BRUSH),
+        ("other tyres", examples::car(), MAGIC),
+    ] {
+        let desc = desc.unwrap();
+        let (straight, _) = stops(None, &desc, 15.0, None, false, tyres, 0.3);
+        let found = seeds(20, |seed| {
+            stops(Some(seed), &desc, 15.0, None, false, tyres, 0.3)
+        });
+        let done = found.iter().filter(|(took, _)| *took < 20.0).count();
+        let fastest = most(found.into_iter().flat_map(|(_, fast)| fast));
+        println!("{name}: straight on {straight:.1} s, {done} of 20, came at {fastest:.1} m/s");
+        assert!(done > 0);
+    }
+}
+
+/// How chasers box a quarry in that has its foot down.
+struct Boxes<'a> {
+    chaser: &'a VehicleDesc,
+    quarry: &'a VehicleDesc,
+    /// To its right and behind it.
+    from: &'a [(f32, f32)],
+    speed: f32,
+    /// The way and half its width, if there is one.
+    way: Option<(&'a Track, f32)>,
+    /// The quarry is driven along the way, not with its foot down.
+    drives: bool,
+    /// What a single chaser does in place of boxing it in.
+    goal: Option<PursuitGoal>,
+    ram: f32,
+    runs_s: f32,
+    tyres: TyreModelKind,
+}
+
+struct Boxed {
+    /// When it first went slower than 1 m/s, and whether it did for 5 s more.
+    stands_s: f32,
+    held: bool,
+    /// How fast each push came, and how much of that was the chaser's own part.
+    touches: Vec<(f32, f32)>,
+    /// How fast two chasers met.
+    mates: Vec<f32>,
+    /// The furthest that any corner of a chaser came from the middle of the way: until the quarry
+    /// stood, and in all.
+    off: [f32; 2],
+}
+
+/// Next to the places round it.
+const BESIDE: [(f32, f32); 4] = [(0.0, 5.5), (0.0, -5.5), (-3.0, 0.0), (3.0, 0.0)];
+/// All 15 to 25 m behind.
+const BEHIND: [(f32, f32); 4] = [(0.0, 15.0), (-3.0, 18.0), (3.0, 18.0), (0.0, 24.0)];
+
+impl Boxes<'_> {
+    fn run(&self, seed: Option<u64>) -> Boxed {
+        let (tyres, speed) = (self.tyres, self.speed);
+        let ((_, behind), rest) = self.from.split_first().unwrap();
+        let both = ((self.chaser, speed), (self.quarry, speed));
+        let mut chase = Chase::new(both.0, both.1, *behind, tyres, 1e6);
+        chase.widens();
+        if let Some((track, half)) = self.way {
+            chase.corridor = track.way(half);
+        }
+        chase.tuning.most_ram_mps = self.ram;
+        let mut cars = vec![0];
+        cars.extend(
+            rest.iter()
+                .map(|(x, z)| chase.joins(self.chaser, *x, *z, speed)),
+        );
+        let able = capabilities(&chase.cars[0].1, &DamageEffects::default(), 1.0);
+        let mut states = vec![PursuitState::default(); cars.len()];
+        let mut slots = vec![None; cars.len()];
+        let mut touches: Vec<_> = cars.iter().map(|_| Touches::new()).collect();
+        // By pairs, the lower number first.
+        let mut meets: Vec<_> = (0..cars.len() * cars.len())
+            .map(|_| Touches::new())
+            .collect();
+        let mut hands = seed.map(Hands::new);
+        let quarry_able = capabilities(&chase.cars[1].1, &DamageEffects::default(), 1.0);
+        let mut quarry_state = PursuitState::default();
+        let mut courses = Vec::new();
+        let mut found = Boxed {
+            stands_s: f32::INFINITY,
+            held: false,
+            touches: Vec::new(),
+            mates: Vec::new(),
+            off: [0.0; 2],
+        };
+        for tick in 0..(self.runs_s / DT) as usize {
+            let now = tick as f32 * DT;
+            let quarry = chase.body(1);
+            chase.known = Some(quarry);
+            courses.push(quarry.motion.linear);
+            let course = courses[(tick + 1).saturating_sub(37)];
+            let bodies: Vec<Body> = cars.iter().map(|car| chase.body(*car)).collect();
+            box_slots(&quarry, &bodies, &mut slots);
+            for (k, car) in cars.iter().enumerate() {
+                let others: Vec<Neighbour> = (0..cars.len())
+                    .filter(|other| *other != k)
+                    .map(|other| Neighbour {
+                        body: bodies[other],
+                        slot: slots[other],
+                    })
+                    .collect();
+                let boxes = slots[k].map_or(PursuitGoal::Follow, PursuitGoal::Box);
+                let goal = self.goal.unwrap_or(boxes);
+                let input = chase.driver_for(*car, able, goal, &others, &mut states[k]);
+                *chase.world.get_mut(chase.cars[*car].0).unwrap() = input;
+            }
+            let input = match self.way.filter(|_| self.drives) {
+                Some((track, _)) => {
+                    let telemetry = chase.telemetry(1);
+                    let along = 30.0 + speed * now;
+                    let goes_on = Pursuit {
+                        chaser: Chaser {
+                            desc: chase.cars[1].1.desc(),
+                            able: quarry_able,
+                            motion: quarry.motion,
+                            gear: telemetry.gear,
+                            shifting: telemetry.shifting,
+                        },
+                        quarry: Quarry {
+                            body: track.body(along, 0.0, speed, quarry.half_extents_m),
+                            seen_s_ago: 0.0,
+                        },
+                        goal: PursuitGoal::Follow,
+                        corridor: &chase.corridor,
+                        neighbours: &[],
+                        tuning: &PursuitTuning::default(),
+                    };
+                    pursue(&goes_on, &mut quarry_state, DT)
+                }
+                None => VehicleInput {
+                    throttle: 1.0,
+                    steer: hands.as_mut().map_or(0.0, Hands::steer),
+                    ..VehicleInput::default()
+                },
+            };
+            *chase.world.get_mut(chase.cars[1].0).unwrap() = input;
+            chase.world.run_schedule();
+            let after = chase.body(1);
+            let now_at: Vec<Body> = cars.iter().map(|car| chase.body(*car)).collect();
+            for (k, body) in now_at.iter().enumerate() {
+                let came = (
+                    closing(&bodies[k], &quarry),
+                    own_part(&bodies[k], &quarry, course),
+                );
+                touches[k].sees(apart(body, &after), came);
+                for other in 0..k {
+                    let by = bodies[k].motion.linear - bodies[other].motion.linear;
+                    let gap = apart(body, &now_at[other]);
+                    meets[k * cars.len() + other].sees(gap, by.length());
+                }
+                if let Some((track, _)) = self.way {
+                    let off = track.off(body);
+                    found.off[1] = found.off[1].max(off);
+                    if found.stands_s == f32::INFINITY {
+                        found.off[0] = found.off[0].max(off);
+                    }
+                }
+            }
+            let goes = after.motion.linear.length();
+            if goes < 1.0 && found.stands_s == f32::INFINITY {
+                (found.stands_s, found.held) = (now, true);
+            }
+            if now < found.stands_s + 5.0 {
+                found.held &= goes < 1.0;
+            } else if !self.drives {
+                break;
+            }
+        }
+        found.touches = touches.into_iter().flat_map(|t| t.came).collect();
+        found.mates = meets.into_iter().flat_map(|t| t.came).collect();
+        found
+    }
+}
+
+/// The usual box: four cars round a hatchback on open ground.
+fn boxes<'a>(
+    (chaser, quarry): (&'a VehicleDesc, &'a VehicleDesc),
+    from: &'a [(f32, f32)],
+    runs_s: f32,
+) -> Boxes<'a> {
+    Boxes {
+        chaser,
+        quarry,
+        from,
+        speed: 15.0,
+        way: None,
+        drives: false,
+        goal: None,
+        ram: 4.0,
+        runs_s,
+        tyres: BRUSH,
+    }
+}
+
+/// 20 of them.
+struct Held {
+    /// How many stand within the time and are held.
+    done: usize,
+    touches: Vec<(f32, f32)>,
+    mates: Vec<f32>,
+}
+
+impl Held {
+    fn new(boxes: &Boxes<'_>, within_s: f32) -> Self {
+        let found = seeds(20, |seed| boxes.run(Some(seed)));
+        let done = |found: &&Boxed| found.stands_s < within_s && found.held;
+        Self {
+            done: found.iter().filter(done).count(),
+            touches: found.iter().flat_map(|f| f.touches.clone()).collect(),
+            mates: found.into_iter().flat_map(|f| f.mates).collect(),
+        }
+    }
+
+    fn hard(&self) -> usize {
+        self.touches.iter().filter(|(by, _)| *by > 5.0).count()
+    }
+
+    fn fastest(&self) -> f32 {
+        most(self.touches.iter().map(|(by, _)| *by))
+    }
+
+    fn own_part(&self) -> f32 {
+        most(self.touches.iter().map(|(_, own)| *own))
+    }
+
+    fn mates_hard(&self) -> usize {
+        self.mates.iter().filter(|by| **by > 5.0).count()
+    }
+
+    fn says(&self, what: &str) {
+        println!(
+            "{what}: {} of 20; {} of {} pushes over 5 m/s, at most {:.1}, own part {:.1}; mates {} \
+             of {} over 5 m/s, at most {:.1}",
+            self.done,
+            self.hard(),
+            self.touches.len(),
+            self.fastest(),
+            self.own_part(),
+            self.mates_hard(),
+            self.mates.len(),
+            most(self.mates.iter().copied()),
+        );
+    }
+}
+
+#[test]
+fn holds_a_car_that_steers_at_random() {
+    let car = examples::car().unwrap();
+    let hatchback = examples::hatchback().unwrap();
+    for (what, from, within_s, least) in [
+        ("from beside", BESIDE, 15.0, 18),
+        ("from behind", BEHIND, 30.0, 16),
+    ] {
+        let boxes = boxes((&car, &hatchback), &from, within_s + 5.0);
+        let held = Held::new(&boxes, within_s);
+        held.says(what);
+        assert!(held.done >= least);
+        // What the chaser does itself. The rest is the quarry's, which swerves into some of them, and
+        // has a floor, as the chasers have that meet each other.
+        assert!(held.own_part() <= boxes.ram + 1.0);
+        assert!(held.hard() * 10 <= held.touches.len() && held.fastest() < 9.0);
+        assert!(held.mates_hard() * 5 <= held.mates.len());
+        assert!(most(held.mates) < 15.0);
+    }
+}
+
+/// An equal car, and three cars: reported.
+#[test]
+fn holds_others() {
+    let car = examples::car().unwrap();
+    let hatchback = examples::hatchback().unwrap();
+    for (what, quarry, from, count, tyres) in [
+        ("an equal car, from beside", &car, BESIDE, 4, BRUSH),
+        ("an equal car, from behind", &car, BEHIND, 4, BRUSH),
+        ("three cars, from beside", &hatchback, BESIDE, 3, BRUSH),
+        ("three cars, from behind", &hatchback, BEHIND, 3, BRUSH),
+        ("other tyres, from beside", &hatchback, BESIDE, 4, MAGIC),
+        ("other tyres, from behind", &hatchback, BEHIND, 4, MAGIC),
+    ] {
+        let boxes = Boxes {
+            tyres,
+            ..boxes((&car, quarry), &from[..count], 35.0)
+        };
+        Held::new(&boxes, 30.0).says(what);
+    }
+}
+
+/// Behind one that goes straight on it comes up until the two all but touch.
+#[test]
+fn comes_up_close_behind() {
+    let car = examples::car().unwrap();
+    let mut chase = Chase::new((&car, 15.0), (&car, 15.0), 15.0, BRUSH, 1e6);
+    chase.goal = PursuitGoal::Box(BoxSlot::Behind);
+    for _ in 0..900 {
+        chase.step(holds(&chase, 15.0, 0.0));
+    }
+    println!("ends {:.2} m behind", chase.gap());
+    assert!(chase.gap() < 1.0);
+}
+
+/// On a way too narrow for the sides these fall in behind, and none touches a wall.
+#[test]
+fn falls_in_behind_on_a_narrow_way() {
+    let car = examples::car().unwrap();
+    let hatchback = examples::hatchback().unwrap();
+    let straight = Track::new(&[(1200.0, 0.0)]);
+    let from = BEHIND.map(|(_, z)| (0.0, 2.0 * z - 15.0));
+    for half in [2.5f32, 3.2] {
+        let boxes = Boxes {
+            way: Some((&straight, half)),
+            ..boxes((&car, &hatchback), &from, 20.0)
+        };
+        let found = boxes.run(None);
+        let off = found.off[1];
+        println!(
+            "way {half}: {off:.2} m from the middle, {:?}",
+            found.touches
+        );
+        assert!(off < half);
+    }
+}
+
+/// In bends of 40 to 160 m, on ways 8 to 14 m wide, round a car that is driven along them.
+#[test]
+fn stays_on_its_way_in_bends() {
+    let car = examples::car().unwrap();
+    let mut all = Vec::new();
+    for half in [4.0f32, 5.0, 7.0] {
+        for radius in [40.0f32, 80.0, 160.0] {
+            for speed in [8.0f32, 12.0, 15.0] {
+                all.extend([-1.0f32, 1.0].map(|side| (half, radius, speed, side)));
+            }
+        }
+    }
+    let from = [15.0, 22.0, 29.0, 36.0].map(|z| (0.0, z));
+    let run = |count: usize, goal| {
+        seeds(all.len() as u64, |k| {
+            let (half, radius, speed, side) = all[k as usize];
+            let bends = [(60.0, 0.0), (radius * 1.5, side / radius), (700.0, 0.0)];
+            let track = Track::new(&bends);
+            let boxes = Boxes {
+                speed,
+                way: Some((&track, half)),
+                drives: true,
+                goal,
+                ..boxes((&car, &car), &from[..count], 25.0)
+            };
+            let found = boxes.run(None);
+            // Past the edge.
+            (found.off.map(|off| off - half), found.held)
+        })
+    };
+    let out = |found: &[([f32; 2], bool)], k: usize| {
+        let off = found
+            .iter()
+            .map(|(off, _)| off[k])
+            .filter(|off| *off > 0.05);
+        (off.clone().count(), most(off))
+    };
+    let stops = run(1, Some(PursuitGoal::Stop));
+    println!(
+        "stop: leaves its way {:?} before the quarry stands, {:?} in all",
+        out(&stops, 0),
+        out(&stops, 1)
+    );
+    assert_eq!(out(&stops, 0).0, 0);
+    let boxes = run(4, None);
+    let (left, far) = out(&boxes, 1);
+    let held = boxes.iter().filter(|(_, held)| *held).count();
+    println!("box: {left} of 54 leave their way, by {far:.2} m, {held} held");
+    assert!(left <= 3 && far <= 1.0 && held >= 40);
+}
+
+/// A two-wheeler keeps alongside and never touches. Nor does a car that is told not to.
+#[test]
+fn keeps_alongside_without_a_touch() {
+    let car = examples::car().unwrap();
+    let bike = examples::motorbike().unwrap();
+    let mut bad = Vec::new();
+    for (name, desc, ram, behind) in [
+        ("motorbike", &bike, 4.0, 15.0),
+        ("motorbike in front", &bike, 4.0, -15.0),
+        ("car", &car, 0.0, 15.0),
+        ("car in front", &car, 0.0, -15.0),
+    ] {
+        for goal in [
+            PursuitGoal::Stop,
+            PursuitGoal::Box(BoxSlot::Left),
+            PursuitGoal::Box(BoxSlot::Right),
+            PursuitGoal::Box(BoxSlot::Ahead),
+            PursuitGoal::Box(BoxSlot::Behind),
+        ] {
+            let mut chase = Chase::new((desc, 15.0), (&car, 15.0), behind, BRUSH, 1e6);
+            chase.widens();
+            chase.goal = goal;
+            chase.tuning.most_ram_mps = ram;
+            for tick in 0..1800 {
+                let input = holds(&chase, 15.0, slalom(tick, 15.0));
+                chase.step(input);
+                assert!(!lying(&chase), "{name} {goal:?} lies");
+            }
+            let to = chase.at(0) - chase.at(1);
+            println!(
+                "{name} {goal:?}: nearest {:.2}, ends at {:.1}, {:.1}",
+                chase.nearest, to.x, -to.z
+            );
+            // A car that may not touch it goes ahead of it, or follows it.
+            let in_place = match goal {
+                PursuitGoal::Box(BoxSlot::Ahead) if ram == 0.0 => -to.z > -3.0,
+                PursuitGoal::Box(BoxSlot::Behind) if ram == 0.0 => to.z > 8.0,
+                _ => to.z.abs() < 4.0 && chase.gap() < 3.0,
+            };
+            if chase.nearest <= TOUCHES_M || !in_place {
+                bad.push((name, goal, chase.nearest, to));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn shares_out_the_places() {
+    let track = Track::new(&[(900.0, 0.0)]);
+    let at = |x: f32, ahead: f32| track.body(ahead, x, 10.0, [0.9, 0.7, 2.1]);
+    let quarry = at(0.0, 0.0);
+    // Each has the nearest, the fifth none, and it does not matter in what order they are.
+    let near = [
+        at(0.0, -6.0),
+        at(3.0, 0.0),
+        at(0.0, 30.0),
+        at(-3.0, 0.0),
+        at(0.0, 6.0),
+    ];
+    let mut out = [None; 6];
+    out[5] = Some(BoxSlot::Ahead);
+    box_slots(&quarry, &near, &mut out);
+    use BoxSlot::*;
+    assert_eq!(
+        out,
+        [
+            Some(Behind),
+            Some(Right),
+            None,
+            Some(Left),
+            Some(Ahead),
+            None
+        ]
+    );
+    // They keep them until another share-out saves more than 2 m.
+    let mut two = [None; 2];
+    box_slots(&quarry, &[at(-1.0, -10.0), at(1.0, -9.0)], &mut two);
+    let had = two;
+    assert!(had.contains(&Some(Ahead)) && had.contains(&Some(Left)));
+    let swapped = |by: f32| {
+        let mut out = [Some(Ahead), Some(Left)];
+        box_slots(&quarry, &[at(-1.8, 0.0), at(-1.8 + by, 0.0)], &mut out);
+        out == [Some(Left), Some(Ahead)]
+    };
+    assert!(!swapped(0.5) && swapped(12.0));
+    // Too few have those ahead and beside it; one that is nowhere has none.
+    let mut three = [Some(Behind); 3];
+    box_slots(
+        &quarry,
+        &[at(0.0, 3.0), at(4.0, 0.0), at(-4.0, 0.0)],
+        &mut three,
+    );
+    assert_eq!(three, [Some(Ahead), Some(Right), Some(Left)]);
+    let mut nowhere = at(0.0, 0.0);
+    nowhere.motion.position.0.x = f64::NAN;
+    let mut out = [Some(Left); 2];
+    box_slots(&quarry, &[nowhere, at(0.0, 5.0)], &mut out);
+    assert_eq!(out, [None, Some(Ahead)]);
+    box_slots(&nowhere, &[quarry], &mut out);
+    assert_eq!(out, [None, None]);
+    box_slots(&quarry, &[], &mut []);
+}

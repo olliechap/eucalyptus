@@ -15,18 +15,19 @@ use euc_ecs::{Entity, World, WorldDesc};
 use euc_env_water::{
     GerstnerWave, OceanSettings, OceanWaves, WaterBody, WaterBodyId, WaterShape, WaterWorld,
 };
-use euc_math::{DVec3, Vec2, WorldPos};
+use euc_math::{DVec3, Quat, Vec2, Vec3, WorldPos};
 use euc_physics::{
     PhysicsPlugin, PhysicsSnapshotFilter, PhysicsWorld, PhysicsWorldDesc, QueryFilter, SimJobs,
     SYNC_IN,
 };
 use euc_vehicles::{
-    examples, predict_vehicle, spawn_vehicle, step_vehicle, vehicle_capabilities, BuoyancyPoint,
-    ChassisKinematics, DamageEffects, Fidelity, KinematicPath, StepWater, SurfaceGripTable,
-    Vehicle, VehicleClass, VehicleDesc, VehicleFocus, VehicleInput, VehicleLod, VehicleLodStats,
-    VehicleModel, VehicleModels, VehicleNetState, VehicleSettings, VehicleSpawn,
-    VehicleStepContext, VehicleTelemetry, VehiclesPlugin, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD,
-    SIMULATE, TELEMETRY,
+    box_slots, capabilities, examples, predict_vehicle, pursue, spawn_vehicle, step_vehicle,
+    vehicle_capabilities, Body, BoxSlot, BuoyancyPoint, Chaser, ChassisKinematics, DamageEffects,
+    Fidelity, KinematicPath, Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry,
+    StepWater, SurfaceGripTable, Vehicle, VehicleClass, VehicleDesc, VehicleFocus, VehicleInput,
+    VehicleLod, VehicleLodStats, VehicleModel, VehicleModels, VehicleNetState, VehicleSettings,
+    VehicleSpawn, VehicleStepContext, VehicleTelemetry, VehiclesPlugin, WayPoint, Wheels, CHASSIS,
+    DAMAGE, FOLLOW, LOD, SIMULATE, TELEMETRY,
 };
 use euc_verify_harness::bench::{exclusive, record, sample_count};
 use support::*;
@@ -177,6 +178,82 @@ fn bench_predict_path() {
         std::hint::black_box(vehicle_capabilities(&drive.world, drive.vehicle));
     });
     record("euc_vehicles::bench_capabilities", "µs", &samples);
+}
+
+/// A call of a chaser's driver on a way of 32 points with 8 neighbours (VEH-24).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_pursue() {
+    let _alone = exclusive();
+    let model = VehicleModel::new(examples::car().unwrap()).unwrap();
+    let half_extents_m = model.desc().chassis.half_extents_m;
+    let place = |x: f64, z: f64| WorldPos(DVec3::new(x, 0.6, z));
+    let body = |x: f64, z: f64| Body {
+        motion: ChassisKinematics {
+            position: place(x, z),
+            rotation: Quat::IDENTITY,
+            linear: Vec3::new(0.0, 0.0, -15.0),
+            angular: Vec3::ZERO,
+            body: None,
+        },
+        half_extents_m,
+    };
+    let corridor: Vec<_> = (0..32)
+        .map(|k| WayPoint {
+            at: place(0.02 * f64::from(k * k), 10.0 - 5.0 * f64::from(k)),
+            half_width_m: 5.0,
+        })
+        .collect();
+    let neighbours: Vec<Neighbour> = (0..8)
+        .map(|k| body(2.0, -12.0 * f64::from(k)).into())
+        .collect();
+    let tuning = PursuitTuning::default();
+    let able = capabilities(&model, &DamageEffects::default(), 1.0);
+    for (bench, goal) in [
+        ("euc_vehicles::bench_pursue_follow", PursuitGoal::Follow),
+        (
+            "euc_vehicles::bench_pursue_get_ahead",
+            PursuitGoal::GetAhead,
+        ),
+        (
+            "euc_vehicles::bench_pursue_box",
+            PursuitGoal::Box(BoxSlot::Left),
+        ),
+        ("euc_vehicles::bench_pursue_stop", PursuitGoal::Stop),
+    ] {
+        let mut state = PursuitState::default();
+        let samples = time(10_000, || {
+            let pursuit = Pursuit {
+                chaser: Chaser {
+                    desc: model.desc(),
+                    able,
+                    motion: body(0.0, 0.0).motion,
+                    gear: 2,
+                    shifting: false,
+                },
+                quarry: Quarry {
+                    body: body(1.0, -40.0),
+                    seen_s_ago: 0.1,
+                },
+                goal,
+                corridor: &corridor,
+                neighbours: &neighbours,
+                tuning: &tuning,
+            };
+            let pursuit = std::hint::black_box(&pursuit);
+            std::hint::black_box(pursue(pursuit, &mut state, 1.0 / 60.0));
+        });
+        record(bench, "µs", &samples);
+    }
+    let chasers: Vec<Body> = (0..8)
+        .map(|k| body(f64::from((k * 7) % 11) - 5.0, 8.0 + 3.0 * f64::from(k)))
+        .collect();
+    let (quarry, mut slots) = (body(0.0, 0.0), [None; 8]);
+    let samples = time(10_000, || {
+        let (quarry, chasers) = std::hint::black_box((&quarry, &chasers));
+        box_slots(quarry, chasers, std::hint::black_box(&mut slots));
+    });
+    record("euc_vehicles::bench_box_slots", "µs", &samples);
 }
 
 /// The same with every wheel on a body that moves, against [`bench_car_level`].
