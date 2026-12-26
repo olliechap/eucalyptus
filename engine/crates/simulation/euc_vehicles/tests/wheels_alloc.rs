@@ -32,11 +32,17 @@ fn main() {
     let truck = examples::truck().unwrap();
     run_on(&truck, 1.8, RigidBody::fixed(), [1400, 0]);
     run_on(&truck, 1.8, RigidBody::dynamic(), [1400, 1200]);
-    boat();
+    // A bicycle's, with an engine that is legs (VEH-27).
+    let bicycle = examples::bicycle().unwrap();
+    run_on(&bicycle, 0.95, RigidBody::fixed(), [1000, 0]);
+    for desc in [examples::boat(), examples::speedboat(), examples::jet_ski()] {
+        boat(desc.unwrap());
+    }
 }
 
-/// The example boat (VEH-13) on waves.
-fn boat() {
+/// An example hull (VEH-13, VEH-27) on waves.
+fn boat(hull: VehicleDesc) {
+    let name = hull.name.clone();
     let wave = GerstnerWave {
         direction: Vec2::new(0.0, 1.0),
         wavelength_m: 40.0,
@@ -53,7 +59,7 @@ fn boat() {
     water.insert(WaterBodyId(1), body).unwrap();
     water.set_ocean(ocean, 0, 0).unwrap();
     let desc = PhysicsWorldDesc::default();
-    let model = VehicleModel::new(examples::boat().unwrap()).unwrap();
+    let model = VehicleModel::new(hull).unwrap();
     let physics = PhysicsWorld::new(desc.clone()).unwrap();
     let surfaces = SurfaceGripTable::default();
     let input = VehicleInput {
@@ -101,7 +107,7 @@ fn boat() {
     let ahead = run(200);
     let after = GLOBAL.report().allocations;
     println!(
-        "wheels_alloc: {} allocations in 200 steps of a boat",
+        "wheels_alloc: {} allocations in 200 steps of {name}",
         after - before
     );
     assert!(ahead > 10.0, "the propeller pushed: {ahead}");

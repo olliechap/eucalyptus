@@ -5,8 +5,8 @@ mod support;
 
 use euc_physics::{PhysicsSnapshotFilter, PhysicsWorld};
 use euc_vehicles::{
-    examples, GearRequest, TyreModelKind, VehicleDesc, VehicleError, VehicleInput, VehicleModel,
-    VehicleNetState, Wheels,
+    examples, GearRequest, TyreModelKind, VehicleClass, VehicleDesc, VehicleError, VehicleInput,
+    VehicleModel, VehicleNetState, Wheels,
 };
 use serde_json::Value;
 use support::*;
@@ -35,7 +35,7 @@ fn hard(tick: usize) -> VehicleInput {
     }
 }
 
-fn every() -> [VehicleDesc; 7] {
+fn every() -> [VehicleDesc; 8] {
     [
         examples::car().unwrap(),
         examples::gravity_cart().unwrap(),
@@ -44,12 +44,13 @@ fn every() -> [VehicleDesc; 7] {
         examples::sports_car().unwrap(),
         examples::suv().unwrap(),
         examples::truck().unwrap(),
+        examples::bicycle().unwrap(),
     ]
 }
 
-/// Speed the drive starts at: the cart has no engine to reach one with.
+/// Speed the drive starts at: the cart has no engine to reach one with, and legs reach less.
 fn start_mps(desc: &VehicleDesc) -> f32 {
-    if desc.engine.is_some() {
+    if desc.engine.is_some() && desc.class != VehicleClass::Bicycle {
         15.0
     } else {
         8.0
@@ -67,6 +68,7 @@ fn a_drive_runs_again_bit_for_bit_from_any_tick() {
         (examples::sports_car().unwrap(), Ground::Slabs),
         (examples::suv().unwrap(), Ground::Rolling),
         (examples::truck().unwrap(), Ground::Rolling),
+        (examples::bicycle().unwrap(), Ground::Rolling),
     ] {
         let mut drive = Drive::new(&desc, ground, start_mps(&desc));
         let mut saved = Vec::new();
@@ -271,18 +273,19 @@ fn a_parked_vehicle_does_not_creep_on_rounded_state() {
 #[test]
 fn a_net_state_is_small_and_whole() {
     let (car, bike) = (examples::car().unwrap(), examples::motorbike().unwrap());
-    let truck = examples::truck().unwrap();
+    let (truck, bicycle) = (examples::truck().unwrap(), examples::bicycle().unwrap());
     for (desc, ground, expected) in [
         (&car, Ground::Rolling, (32, 34)),
         (&car, Ground::Ice, (34, 36)),
         (&car, Ground::Patches, (40, 42)),
         (&bike, Ground::Rolling, (22, 24)),
+        (&bicycle, Ground::Rolling, (22, 24)),
         (&truck, Ground::Rolling, (41, 43)),
         // Six wheels on grounds of their own: over the limit, and accepted (VEH-25).
         (&truck, Ground::Patches, (54, 56)),
     ] {
         let name = &desc.name;
-        let mut drive = Drive::new(desc, ground, 15.0);
+        let mut drive = Drive::new(desc, ground, start_mps(desc));
         assert_eq!(drive.net_state(), VehicleNetState::default());
         assert_eq!(size(&drive.net_state()), 1, "nothing before the first step");
         let (mut largest, mut shifting) = (0, 0);

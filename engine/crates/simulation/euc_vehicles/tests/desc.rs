@@ -221,6 +221,16 @@ fn examples_parse_and_validate() {
     let boat = examples::boat().unwrap();
     assert_eq!(boat.hull.as_ref().unwrap().buoyancy_points.len(), 8);
     assert!(boat.axles.is_empty());
+
+    // Legs that pull from rest, over gears (VEH-27).
+    let bicycle = examples::bicycle().unwrap();
+    assert_eq!(bicycle.class, VehicleClass::Bicycle);
+    assert!(bicycle.engine.as_ref().unwrap().electric);
+    assert_eq!(bicycle.gearbox.as_ref().unwrap().ratios.len(), 7);
+    // A jet ski has no rudder: its jet steers.
+    let area = |desc: VehicleDesc| desc.hull.unwrap().rudder_area_m2;
+    assert!(area(examples::speedboat().unwrap()) > 0.0);
+    assert_eq!(area(examples::jet_ski().unwrap()), 0.0);
 }
 
 /// The front of every example is −Z, the engine's forward (VEH-02).
@@ -234,6 +244,7 @@ fn examples_face_the_engines_forward() {
         examples::sports_car(),
         examples::suv(),
         examples::truck(),
+        examples::bicycle(),
     ] {
         let desc = desc.unwrap();
         assert!(desc.axles[0].position[2] < 0.0, "{}", desc.name);
@@ -242,8 +253,12 @@ fn examples_face_the_engines_forward() {
         // The camera looks from behind.
         assert!(desc.seats[0].camera_offset[2] > 0.0, "{}", desc.name);
     }
-    let boat = examples::boat().unwrap();
-    assert!(boat.hull.unwrap().propeller_position[2] > 0.0);
+    for boat in [examples::boat(), examples::speedboat(), examples::jet_ski()] {
+        let boat = boat.unwrap();
+        let hull = boat.hull.unwrap();
+        assert!(hull.propeller_position[2] > 0.0, "{}", boat.name);
+        assert!(boat.seats[0].camera_offset[2] > 0.0, "{}", boat.name);
+    }
 }
 
 #[test]

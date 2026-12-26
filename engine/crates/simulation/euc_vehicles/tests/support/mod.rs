@@ -183,16 +183,27 @@ impl Drive {
 
     /// At rest on a slope that falls ahead of it and to its side.
     pub fn on_slope(desc: &VehicleDesc, degrees: f32) -> Self {
-        let (mut world, model) = Self::empty(desc);
         let axis = Vec3::new(-1.0, 0.0, -0.5);
         let tilt = Quat::from_axis_angle(axis, degrees.to_radians());
+        Self::on_tilted(desc, tilt, Quat::IDENTITY)
+    }
+
+    /// On a slope with the nose turned from straight down it by `heading`, in degrees.
+    pub fn on_slope_heading(desc: &VehicleDesc, degrees: f32, heading: f32) -> Self {
+        let tilt = Quat::from_axis_angle(-Vec3::X, degrees.to_radians());
+        let turn = Quat::from_axis_angle(Vec3::Y, heading.to_radians());
+        Self::on_tilted(desc, tilt, turn)
+    }
+
+    fn on_tilted(desc: &VehicleDesc, tilt: Quat, turn: Quat) -> Self {
+        let (mut world, model) = Self::empty(desc);
         let place = WorldTransform {
             position: WorldPos::ORIGIN.offset(tilt.rotate(-Vec3::Y)),
             rotation: tilt,
         };
         let shape = ShapeRef::cuboid(Vec3::new(10.0, 1.0, 10.0));
         solid(&mut world, place, shape, PhysicsMaterialId(0));
-        Self::spawned(world, model, tilt, 0.0)
+        Self::spawned(world, model, tilt * turn, 0.0)
     }
 
     pub fn tyres(&mut self, tyres: TyreModelKind) {

@@ -1424,9 +1424,10 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-17, POP-07 | todo |
+| P5 | M | GAME-17, POP-07, VEH-24, VEH-29 | todo |
 
-**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale. When
+**Scope.** Spawn selection, crime and wanted heat, the NPC pawn bridge at city scale,
+which maps behaviour's chase request to a `PursuitGoal`, calls `euc_vehicles::pursue` and writes the `VehicleInput`. When
 expanding, read the 2D recommendations record (`reviews/2d-engine-recommendations-decision.md` on
 the project mount) for a game-side reference of wanted levels.
 

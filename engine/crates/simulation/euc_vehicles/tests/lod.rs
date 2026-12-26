@@ -22,6 +22,7 @@ const HATCHBACK: AssetId = AssetId(4);
 const SPORTS_CAR: AssetId = AssetId(5);
 const SUV: AssetId = AssetId(6);
 const TRUCK: AssetId = AssetId(7);
+const BICYCLE: AssetId = AssetId(8);
 const DT: f32 = 1.0 / 60.0;
 
 fn world_of(workers: usize) -> World {
@@ -47,6 +48,7 @@ fn world_at(workers: usize, rate: u32) -> World {
         (SPORTS_CAR, examples::sports_car()),
         (SUV, examples::suv()),
         (TRUCK, examples::truck()),
+        (BICYCLE, examples::bicycle()),
     ] {
         models.insert(id, VehicleModel::new(desc.unwrap()).unwrap());
     }
@@ -193,7 +195,7 @@ impl Lap {
         let input = self.world.get_mut::<VehicleInput>(self.vehicle).unwrap();
         let base = if model == TRUCK { 5.2 } else { 2.6 };
         input.steer = ((base * bend).atan() / locks).clamp(-1.0, 1.0);
-        if model == BIKE {
+        if model == BIKE || model == BICYCLE {
             // A rider's hands ask for a lean: full steer is about 1 g.
             input.steer = (speed * speed * bend / 9.81).clamp(-1.0, 1.0);
         }
@@ -266,6 +268,7 @@ fn nobody_sees_the_fidelity_change() {
         (SPORTS_CAR, 14.0),
         (SUV, 14.0),
         (TRUCK, 11.0),
+        (BICYCLE, 8.0),
     ] {
         let mut lap = Lap::new(model, speed, 0);
         let mut seen = std::collections::BTreeMap::new();

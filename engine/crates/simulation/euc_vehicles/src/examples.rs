@@ -21,14 +21,23 @@ pub const SPORTS_CAR_RON: &str = include_str!("../descs/sports_car.vehicle.ron")
 pub const SUV_RON: &str = include_str!("../descs/suv.vehicle.ron");
 /// A rigid lorry of 18 t on three axles, the two at the back driven.
 pub const TRUCK_RON: &str = include_str!("../descs/truck.vehicle.ron");
+/// A road bicycle with its rider, whose legs are its engine.
+pub const BICYCLE_RON: &str = include_str!("../descs/bicycle.vehicle.ron");
+/// A heavy, fast planing boat.
+pub const SPEEDBOAT_RON: &str = include_str!("../descs/speedboat.vehicle.ron");
+/// A jet ski with its rider, steered by its jet alone.
+pub const JET_SKI_RON: &str = include_str!("../descs/jet_ski.vehicle.ron");
 
 /// Every example, by file stem, in name order.
-pub const ALL: [(&str, &str); 8] = [
+pub const ALL: [(&str, &str); 11] = [
+    ("bicycle", BICYCLE_RON),
     ("boat", BOAT_RON),
     ("car", CAR_RON),
     ("gravity_cart", GRAVITY_CART_RON),
     ("hatchback", HATCHBACK_RON),
+    ("jet_ski", JET_SKI_RON),
     ("motorbike", MOTORBIKE_RON),
+    ("speedboat", SPEEDBOAT_RON),
     ("sports_car", SPORTS_CAR_RON),
     ("suv", SUV_RON),
     ("truck", TRUCK_RON),
@@ -72,4 +81,19 @@ pub fn suv() -> Result<VehicleDesc, VehicleError> {
 /// The example lorry, parsed and validated.
 pub fn truck() -> Result<VehicleDesc, VehicleError> {
     VehicleDesc::from_ron(TRUCK_RON)
+}
+
+/// The example bicycle, parsed and validated.
+pub fn bicycle() -> Result<VehicleDesc, VehicleError> {
+    VehicleDesc::from_ron(BICYCLE_RON)
+}
+
+/// The example speedboat, parsed and validated.
+pub fn speedboat() -> Result<VehicleDesc, VehicleError> {
+    VehicleDesc::from_ron(SPEEDBOAT_RON)
+}
+
+/// The example jet ski, parsed and validated.
+pub fn jet_ski() -> Result<VehicleDesc, VehicleError> {
+    VehicleDesc::from_ron(JET_SKI_RON)
 }

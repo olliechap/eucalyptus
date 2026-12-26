@@ -851,6 +851,7 @@ fn the_worker_count_does_not_change_the_ticks() {
         examples::sports_car().unwrap(),
         examples::suv().unwrap(),
         examples::truck().unwrap(),
+        examples::bicycle().unwrap(),
     ];
     for descs in [&[bike, bare_car(), bare_car()][..], &launch_list] {
         let one = crowd(descs, 0, ticks);

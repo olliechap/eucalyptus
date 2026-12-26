@@ -1,0 +1,63 @@
+// A neutral speedboat of 2.4 t with 220 kW: longer, heavier and faster than the example boat.
+(
+    name: "example_speedboat",
+    class: Boat,
+    chassis: (
+        mass_kg: 2400.0,
+        inertia: (7600.0, 8600.0, 1500.0),
+        com_offset: (0.0, -0.1, 0.5),
+        half_extents_m: (1.15, 0.65, 3.7),
+    ),
+    engine: Some((
+        torque_curve: [(x: 1000.0, y: 360.0), (x: 3500.0, y: 480.0), (x: 4600.0, y: 457.0), (x: 5200.0, y: 380.0)],
+        idle_rpm: 700.0,
+        redline_rpm: 5200.0,
+        inertia: 0.4,
+        engine_brake_nm: 45.0,
+    )),
+    aero: (drag_coefficient: 0.45, frontal_area_m2: 3.2),
+    hull: Some((
+        buoyancy_points: [
+            (position: (-0.75, -0.4, -2.9), volume_m3: 0.7),
+            (position: (0.75, -0.4, -2.9), volume_m3: 0.7),
+            (position: (-1.0, -0.4, -1.0), volume_m3: 1.1),
+            (position: (1.0, -0.4, -1.0), volume_m3: 1.1),
+            (position: (-1.0, -0.4, 1.0), volume_m3: 1.1),
+            (position: (1.0, -0.4, 1.0), volume_m3: 1.1),
+            (position: (-0.95, -0.4, 2.9), volume_m3: 1.0),
+            (position: (0.95, -0.4, 2.9), volume_m3: 1.0),
+        ],
+        linear_drag: 700.0,
+        quadratic_drag: 75.0,
+        side_drag: 8.0,
+        heave_drag: 60000.0,
+        planing_speed_mps: 8.0,
+        planing_lift: 0.025,
+        max_thrust_n: 10700.0,
+        astern_share: 0.5,
+        propeller_position: (0.0, -1.0, 3.6),
+        max_rudder_rad: 0.34,
+        rudder_area_m2: 0.05,
+    )),
+    damage: (
+        components: [
+            (name: "engine", part: Engine),
+            (name: "hull", part: Hull, max_health: 200.0, function_at_zero: 0.2),
+        ],
+    ),
+    seats: [
+        (
+            name: "helm",
+            role: Driver,
+            position: (0.4, 0.4, 0.2),
+            exit_position: (2.0, 0.2, 0.2),
+            camera_offset: (0.0, 2.4, 9.0),
+        ),
+        (
+            name: "passenger",
+            position: (-0.4, 0.4, 0.2),
+            exit_position: (-2.0, 0.2, 0.2),
+            camera_offset: (0.0, 2.4, 9.0),
+        ),
+    ],
+)

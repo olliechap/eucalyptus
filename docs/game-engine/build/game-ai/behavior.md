@@ -842,7 +842,8 @@ Recorded deviations, none changing the ruling's meaning:
 |---|---|---|---|
 | P5 | L | BEH-11 | todo |
 
-**Scope.** A GOAP planner with caching, smart objects, the driver task. Gate: GOAP property tests;
+**Scope.** A GOAP planner with caching, smart objects, the driver task, with a request of its own for a chase (behaviour cannot name `euc_vehicles`'
+`PursuitGoal`; gameplay maps it, GAME-19). Gate: GOAP property tests;
 plan bench. The civilian library's ambient actions at smart objects (sit, use), as utility options
 whose considerations read smart-object hints (deferred from BEH-11).
 

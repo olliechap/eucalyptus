@@ -1591,7 +1591,7 @@ Still open:
 | P5 | L | VEH-09, ENV-02 | done |
 
 **Scope.** A hull floats, planes and is driven on `WaterQuery`. The outline's other parts are packages of their own:
-400 vehicles (VEH-23), pursuit (VEH-24) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
+400 vehicles (VEH-23), pursuit (VEH-24, VEH-29) and the launch vehicle list (VEH-25, VEH-27). The plan was approved by the Decision Maker
 with 16 conditions before the code (`reviews/veh13-ruling.md`).
 
 **How it works** (`src/hull.rs`).
@@ -1744,14 +1744,103 @@ that the pull request must pass on the merged tree.
 
 **Spec.** Performance budgets; Verification.
 
-### VEH-24 Pursuit
+### VEH-24 Pursuit: follow and get ahead
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-11, VEH-25 | todo |
+| P5 | M | VEH-11, VEH-25 | doing |
 
-**Scope.** An outline: expand it first. Law-response pursuit inputs: from a chaser's state and what it knows of who it chases, a `VehicleInput` to follow, get ahead of, box in or
-stop it. Who gives chase and how hard is population's and the game's.
+**Goal.** Whoever drives a chaser (a police car, a rival, a guard on a motorbike) asks one function for the `VehicleInput` that follows another vehicle or gets ahead of it, for any wheeled
+description, without a tuning of its own. Boxing in and stopping are VEH-29. Approved with conditions by the Decision Maker (`reviews/veh24-ruling.md`); this section has them in it.
+
+**Not in it.** Who gives chase, with how many and how hard, sirens, search and roadblocks (POP-07 and the game); perception (BEH-05), the driver task and its request (BEH-12), routes (NAV-06); an agent
+tool, turning in three points in a narrow way, boats, mounts and aircraft. No system, and nothing that writes `VehicleInput` into a world: gameplay does that (GAME-19). No new crate edge.
+
+**Read first.** `src/input.rs`, `src/capabilities.rs`, `src/manoeuvre/rig.rs` (a driver's hands and gear shifts; it stays as it is, the traces depend on it), `src/assists.rs`, `src/lean.rs`, NAV-06's `RoutePoint`.
+
+**Interface.** `src/pursuit.rs`, plain functions on plain data, so a server, a client and a tool give the same answer. `pursue(&Pursuit<'_>, &mut PursuitState, dt) -> VehicleInput`.
+
+- `Pursuit`: a `Chaser` (its description, its `VehicleCapabilities`, `ChassisKinematics`, `gear` and `shifting` as `VehicleTelemetry` has them), a `Quarry` (a `Body` and `seen_s_ago`: what the
+  chaser knows, not what is true), a `PursuitGoal`, the corridor, the neighbours and the `PursuitTuning`.
+- `Body { motion, half_extents_m }` is a box, for the quarry and for each neighbour. A neighbour that is clear above or below is left out.
+- `PursuitGoal` has `Follow` and `GetAhead`, and is `#[non_exhaustive]`.
+- The corridor is a list of points of the middle of the way, each with its half width, in the order of travel, from at or behind the chaser. Its end is a place to stop, unless the quarry is nearer. Where it
+  is too narrow to pass, the chaser waits behind. No points: it may drive anywhere.
+- `PursuitState` is a component that `VehiclesPlugin` registers, so snapshots hold it; it is not replicated. `is_stuck()` and `has_lost()` tell the caller to find another way or to get off.
+- `PursuitTuning`: every field is public, defaulted and brought into range. `gap_m` 5, `gap_s` 1.0, `side_gap_m` 0.6, `share_of_grip` 0.8 (for driving; to avoid a hit it may use all its brakes), `forgets_s` 3, `look_s` 0.6,
+  `stuck_mps` 1, `stuck_s` 1, `back_out_s` 1.2.
+- `drive_towards(&Chaser, point, speed_mps, &PursuitTuning) -> VehicleInput` is its lower half, without state: what turns behaviour's `DriveRequest` into an input.
+- `able` costs about 21 µs. The caller keeps it, and renews it on damage, on a change of ground or twice a second.
+
+**How it works.**
+
+1. **Where the quarry will be.** Its place is carried on by its speed and turn for as long as it was not seen, up to `forgets_s`; past that the chaser drives to where that ends and stops there.
+2. **The place to be.** Follow: behind it by `gap_m` and `gap_s` of its speed. Get ahead: past it on the side with more room, then in front.
+3. **Steering.** Pure pursuit to a point `look_s` ahead on the way there, no tighter than `max_lateral_g` holds at that speed times `share_of_grip`. A two-wheeler's steer asks for the same bend.
+4. **Speed.** The fastest from which it can still brake to the quarry's speed at that place, if the quarry brakes at 10 m/s², and to what each bend of the corridor allows. The brake and the throttle never together.
+5. **Keeping clear** of the neighbours, the quarry and the corridor's edges: the point is pushed aside, and the speed held.
+6. **Gears.** By road speed for a manual gearbox; out of neutral, and out of reverse once it has backed out.
+7. **Stuck.** Slower than `stuck_mps` for `stuck_s` with the throttle down: it backs out for `back_out_s` with the wheels the other way, or waits if it has no reverse.
+
+**Tests.** `tests/pursuit.rs`. Both tyre models, flat slabs, the example car as quarry on the brush with its assists on, unless said. The gap is between the nearest ends of the two boxes.
+
+| What | Bound |
+|---|---|
+| Follow, quarry at 20 m/s, 60 m behind, chaser at 20 m/s; then from rest | caught up in 10 s; 20 s. Then within 3 m of the asked gap, straight and in a slalom, no contact |
+| The same at Reduced, and on rolling ground | within 5 m, no contact |
+| Hatchback, sports car, SUV, truck, motorbike and bicycle as chaser, at 0.6 of the slower one's top speed | caught up in 15 s, truck 25, bicycle 40; within 5 m; no contact, fall or roll |
+| Each of those: the quarry brakes with all it has, from that speed; the car also from 30 m/s | no contact |
+| The cart, which has no engine | finite input, holds its line, brakes; no chase asked |
+| Steady Follow on the straight for 20 s | steer moves under 0.05 a tick; at most one change between throttle and brake a second |
+| Get ahead, quarry at 15 m/s, from 15 m behind, way 10 m wide | in front in 8 s and for 5 s after; no contact; both on the way |
+| The same, way 4 m wide | stays behind, no contact |
+| Bend of 90 degrees, 15 m radius in the middle, 8 m wide, walls, entered at 20 m/s | no wall touched; never under 9 m/s |
+| The same bend given as one sharp corner | no wall touched; speed reported |
+| Quarry passes the other way at 15 m/s, open ground | chaser within 20 degrees of its course in 8 s |
+| Quarry stands; quarry reverses at the chaser at 3 m/s | stops at the gap; the chaser is never the one that drives into it |
+| Unseen for 1 s in a bend; never seen again | gap back in 5 s; stands within 3 m of where the carried-on way ends |
+| Nose against a wall, quarry behind | car under way in 6 s, in a forward gear; motorbike waits and says it is stuck |
+| Ice, with `able` at 0.2; then dry to ice with `able` renewed after 0.5 s | sideslip under 15 degrees, no contact |
+| A neighbour on a bridge 6 m above | same input to the bit |
+| Everything moved 150 km from the origin | the same input within 1e-3 |
+| Extremes and NaN in every number, then a good tick | finite and in range; the good tick is as if the bad one had not been. NaN in the chaser: brake, wheels straight. In a neighbour: left out. In the quarry: as unseen |
+| Twice, and from a serialised state halfway | same bits |
+| Allocations; a call with 8 neighbours and 32 points | 0; 1 µs, 3 hard |
+
+A miss is reported with its number, never loosened. A bound that proves impossible on paper goes back to the Decision Maker first.
+
+**Change.** `src/pursuit.rs` (new), `src/lib.rs`, `src/plugin.rs`, `tests/pursuit.rs` (new), rows in `tests/bench.rs` and `tests/wheels_alloc.rs`; the module spec's AI interface; `progress.md`.
+
+**Done when.** Each bound has its test, the specs and `progress.md` agree, the Decision Maker has reviewed the code, and `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-29 Pursuit: box in and stop
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-24 | todo |
+
+**Goal.** Several chasers hold a vehicle between them until it stands, or one pushes it off its way. `reviews/veh24-ruling.md`, conditions 6, 7, 11 and 12.
+
+**Scope.** `PursuitGoal::Box(BoxSlot)` (ahead, behind, left, right) and `PursuitGoal::Stop`; `box_slots(quarry, chasers, out)`, which gives the four nearest chasers a slot and the rest none, reads the last
+assignment from `out` and changes it only to save more than 2 m; `slot: Option<BoxSlot>` on a neighbour, for the box closes once every neighbour with a slot is near; `most_ram_mps` 4 in `PursuitTuning`, the closing speed
+of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and never rams.
+
+**Tests.** Random steering: up to 0.3 of the lock, held 0.4 to 1.6 s. Success of Stop is a sideslip over 60 degrees or under 3 m/s, never the heading, and the quarry alone must succeed in 0 of 20.
+
+| What | Bound |
+|---|---|
+| Stop, car on car at 15 m/s, assists on, 20 seeds | 14 of 20 in 20 s |
+| The same with the quarry's ESC and counter-steer off | 17 of 20 |
+| Stop at 25 m/s, assists off; assists on | 12 of 20; reported |
+| A quarry that holds straight; SUV, sports car and truck as chaser | reported |
+| Closing speed across at the first touch of each push, Stop and Box | at most `most_ram_mps` plus 1 m/s |
+| Box, four example cars round a hatchback at full throttle that steers at random, from 15 m/s, each within 3 m of its slot | under 1 m/s in 15 s and held 5 s, 18 of 20 |
+| The same, all from 15 to 25 m behind | the same in 30 s, 16 of 20 |
+| An equal car as quarry, from behind; three cars; a way too narrow for the side slots | reported; the side cars fall in behind, no wall touched |
+
+**Change.** `src/pursuit.rs`, `tests/pursuit.rs`.
 
 **Spec.** Evolution path v1 (P5); population's law response.
 
@@ -1869,7 +1958,7 @@ tree with cargo-deny and cargo-vet.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-25 | todo |
+| P5 | M | VEH-25 | done |
 
 **Goal.** VEH-25's, for three that are not on four wheels. Its plan is ruled with it.
 
@@ -1902,7 +1991,121 @@ its mass has the rider in it, that the rpm is the cadence and that some 550 W is
 
 **Change.** Three descriptions, `src/examples.rs`, `tests/lean.rs`, `tests/hull.rs`.
 
+**Built.** As above; no field was missing and no engine code changed but the list of examples. The bicycle is ridden on both tyre models.
+
+| | Target or bound | Brush / Magic Formula, or both sides |
+|---|---|---|
+| Bicycle: 0 to 30 km/h; top speed | 8 s; 42 km/h | 8.20 / 8.20 s; 42.0 / 42.0 km/h |
+| Bicycle: 30 to 0 km/h | 7.5 m; 0.3 s | 7.69 / 7.68 m; no wheel leaves the ground |
+| Bicycle: full steer and flips at 29 speeds from 4 to 11 m/s, Full and Reduced | 3 degrees; 0.45 g from 8 m/s; no fall | within 3 degrees; 0.542 g at least |
+| The same: the handlebars in a tick, once settled | 2 degrees | 0.32 degrees |
+| Bicycle: circle at a crawl | 3 m | 2.33 m |
+| Bicycle: braked turns, sideslip | 20 degrees | 11.9 / 12.8 degrees; none of 36 falls |
+| Bicycle: stands for 60 s on 10 degrees | 1 degree, 1 cm | 0.2 degrees, 1.9 mm at the tested heading; the others hold since VEH-28 |
+| Bicycle: kicks | no fall | leans 7.1 / 7.7 degrees at most, nobody thrown |
+| Bicycle, VEH-10's rows: flips on rolling ground and terrain; a jump; a wall; left moving | as VEH-10's | hold |
+| The same: braked turns on ice | fallen within 0.5 s of 45 degrees | none of 36 falls or is held up |
+| The same: kerbs of 5 and 10 cm at 6 and 11 m/s | no fall | none; see below |
+| Speedboat: top speed; 0 to 60 km/h | 90 km/h; 6 s | 90.0 km/h; 5.93 s |
+| Speedboat: half round; heel | 9 s; 25 degrees | 9.10 s; 2.2 degrees |
+| Jet ski: top speed; 0 to 50 km/h | 95 km/h; 3.0 s | 95.9 km/h; 2.97 s |
+| Jet ski: half round; heel | 5 s; 25 degrees | 4.95 s; 6.8 degrees |
+| Jet ski: coasting at full rudder, 5 s | 15 degrees | 0.0 degrees |
+| Trim at rest: speedboat; jet ski | 0 to 3 degrees nose up | 0.6; 0.3 degrees |
+| Wind sea, most heel: speedboat; jet ski | least cosine 0.5 | 15; 29 degrees, cosine 0.87 |
+| `max_speed_mps` against the drive: bicycle; speedboat; jet ski | 10 % | 1.6 %; -3.6 %; -6.9 % |
+| `max_accel_mps2`, the same | 10 % | 5.7 %; 9.5 %; 9.6 % |
+| Path over 2 s, worst: bicycle; speedboat and jet ski on a swell | 1 m | 0.33 m; 1 mm |
+| From the net state after 1 s: bicycle; speedboat; jet ski | 5 cm | 6 mm; 7 mm; 5 mm |
+| Full step; Reduced, µs, on a shared cloud machine | reported | bicycle 6.0; 2.3. Speedboat 2.4, jet ski 2.3 with the water |
+
+The bicycle's net state takes 22 to 24 bytes, as the motorbike's. Every target is met but one, which VEH-28 closed since: it did not stand braked on every slope.
+
+**How near the edge the bicycle is.** Each of 17 of its numbers was changed by 5 % either way, and every bicycle test run: 25 of the 34 changes pass all of them. No change
+misses a target. Those that fail:
+
+- The kerb of 5 cm at 11 m/s and full steer, a bump at the most that the ground holds: `pace_rad_s`, `turn_share` and `peak_mu` either way, and less `follow`. Expect a fall there from a game that tunes it.
+- `pace_rad_s` 5 % lower: the handlebars or the turn at some speed.
+- `slow_mps` 5 % higher: one braked turn on ice slides past 45 degrees below that speed, where the slide does not fell it.
+- `keep_rear` 5 % lower: braking from 20 m/s on rolling ground leans it over 10 degrees or fells it.
+
+**A miss, closed by VEH-28: a bicycle that stands braked on a slope.** The row of 10 degrees holds at the heading of its test. `two_wheelers_stand_braked_on_any_slope`, ignored until VEH-28,
+stands it for a minute at eight headings, on both tyres, at Full and Reduced:
+
+| Slope | The bicycle misses | The motorbike misses |
+|---|---|---|
+| 5 degrees | none of 32 | none of 32 |
+| 10 degrees | 2, both nose uphill and aslant on the Magic Formula: 14 mm. The Decision Maker saw 32 mm and 2.9 degrees at another such heading | none |
+| 16 and 20 degrees | 28 of 32 on each: at the worst it rolls away and falls | none on 16; 8 on 20: 1.5 degrees of lean, 1 mm |
+
+Where it does stand, it shuffles for some seconds, sleeps and stays put. The cause is the rider's code from VEH-10, which rations the brakes, so stronger ones change nothing; the first tuning had it
+too. No description cured it: of 20 pairs of `couple_share` (0.45 to 0.65; the one shipped is 0.77) and `spring_n_per_m`, none held 20 degrees at one heading and kept the other rows.
+Accepted as an open miss by the Decision Maker.
+
+**Open miss, the example boat's (VEH-13).** `capabilities` says it pulls 3.89 m/s², and it does 3.00, for the drag of its hull grows as it starts. Found here, pinned in `tests/hull.rs`.
+
+**Found on the way.**
+
+- **Handlebars that jumped.** The first tuning met every row at the four speeds of the plan, and at Reduced on the Magic Formula its handlebars jumped by up to 23 degrees a tick
+  at nearly every speed between them. The review found it. The tyres are the same front and rear now, and `a_bicycle_is_steady_at_every_speed` rides all 29 speeds.
+- **A descent.** With 0.22 of its weight kept on the rear wheel (`keep_rear`), the bicycle met the rows of the plan and fell under full brakes from 17 m/s on rolling
+  ground, faster than its legs take it. It keeps 0.3 now. `a_bicycle_brakes_from_a_descent` brakes from 13 to 20 m/s from four places, at Full and Reduced: it leans 3.2 degrees at most.
+- **A steep park.** What stops it sliding down 20 degrees is the rear brake: 25 N m there let it creep 0.9 m in a minute with its state rounded on every tick, 33 let it creep 5 mm.
+- **The jet ski's nose.** It floated 2.5 degrees nose down, its mass ahead of its buoyancy. More of its volume is in the bow now, and its heave drag is lower, so what
+  `capabilities` says stays within 10 % of what it does.
+- **Path prediction** is checked for the bicycle at 6 and 11 m/s, not at the 20 and 35 m/s of the others, which it cannot reach.
+
+**Done** by delegated review (Decision Maker, 2026-12-26, `reviews/veh25-ruling.md`), its six fixes and a second ruling on the slopes in, on condition that `xtask ci --affected --test-jobs 4` passes on the
+merged tree with cargo-deny and cargo-vet.
+
+**Not checked.** Nobody has driven them. The step costs are one run on a shared machine.
+
 **Spec.** Everything needed to be fully operational.
+
+### VEH-28 Two-wheelers that stand braked on any slope
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-27 | done |
+
+**Goal.** A two-wheeler with its brakes on stays where it stands, whichever way it faces. The example bicycle rolls away on 16 degrees (VEH-27, "Open miss").
+
+**Scope.** On 5, 10, 16 and 20 degrees at eight headings, both tyre models, Full and Reduced, for a minute: within 1 cm and 1 degree. The test is written,
+`two_wheelers_stand_braked_on_any_slope` in `tests/lean.rs`, and takes off its `ignore`. A lead: full brakes below 0.3 m/s met the row of 10 degrees at five headings and did not cure
+steeper ones. Every other row of VEH-10 and VEH-27 holds. Before the P5 gate (`reviews/veh25-ruling.md`).
+
+**Change.** `src/lean.rs`, `tests/lean.rs`.
+
+**Spec.** Two-wheelers, boats and aircraft.
+
+**Built.** All 256 cases hold, from 66 missed, and the test runs on every check. Four faults, all in the rider (`src/lean.rs`):
+
+- **Brakes the wrong way round.** The rider rationed the brakes as if the vehicle always rolled ahead, most on the front wheel. Rolling back, or held with its nose up a slope, it is the rear
+  wheel that is loaded. Which way it is comes from the speed along the nose and from the slope: on level ground it is sure from 0.3 m/s. The steeper it
+  rides up, the faster it has to go before the slope counts for nothing: 1.33 m/s on 20 degrees, and below 1.03 m/s there the brakes load the rear.
+- **Over backwards.** With the front wheel off the ground on its way back, the brakes ease as the nose rises (`lift_rad`, `look_s`), as the throttle did already.
+- **The slope's push.** It was taken as if the tyres carried none of the weight. On 20 degrees that is an eighth too much, and it was all of the motorbike's miss.
+- **The tyres' push.** The rider knows it by how each tyre is bent, at an even load, for a state from the network says no more. Standing, what the slope and the tyres leave over is taken as misjudged,
+  up to 0.35 of what the slope takes (0.3 to 0.45 all hold). It is bounded because a vehicle that stands on a truck that turns has a push left over that is real:
+  with no bound `a_parked_vehicle_rides_along` leant 3.9 degrees.
+
+The bicycle's rear brake is 110 N m, was 33: held with its nose up a slope, the rear wheel does nearly all of the braking. With 33, 28 cases still miss.
+
+Tried and dropped: going by how far each spring is pressed in the step. The rider then answers every bounce, and `a_bicycle_leans_over_kerbs_and_drops` fails.
+
+**How it stands.** Set down on 20 degrees with its nose straight up, the bicycle slides back 0.4 m in the first two seconds and holds from there. The test measures from then on. The limits, as the Decision Maker measured them:
+
+- **20 degrees is the bicycle's edge.** Of 64 cases on 22 degrees (16 headings, both tyres, Full and Reduced) 12 miss, and on 20 degrees 8 miss with 0.9 of the brake and 12 with 0.8. The
+  motorbike holds 25 degrees in all 64, and misses 8 on 30.
+- **Rolling back aslant.** Nose up a slope of 20 degrees and 30 degrees off straight, the bicycle swings round when it brakes fully: after 0.3, 0.8 and 1.5 s of rolling back it leans 14.7, 20.6
+  and 30.8 degrees, where it leant 5.9, 2.2 and 3.0, and does not fall. After 0.3 s it stops within 1.0 m, where it took 7.6 m or more. With 0.2 of the brake for 15 s, 45 degrees off, 8 of 12 fall
+  after a long roll back, where none did. Straight down it is far better: 1.96 m and it holds, where it rolled on.
+- **Sloping carriers.** Across a deck of 20 degrees that speeds up sideways at 2 m/s², the bicycle leans 4.1 degrees, was 1.8, and the motorbike 1.8, was 1.5. Once the deck runs steadily they lean less than before.
+- **A light brake held while pulling away** bites harder. On 5 degrees with 0.3 throttle and 0.2 brake the motorbike goes 0.75 m in 4 s, was 4.1 m. Dropping `/ ahead.abs().max(0.1)` in
+  `brakes_and_pulls` gives most of it back, and puts the motorbike on a turntable, rounded, at 50.15 mm against 50: a follow-up.
+- **A thin margin.** `a_parked_vehicle_rides_along`, rounded on every tick, slides 40 mm for the motorbike, was 14, against 50. It moves between 4 and 70 mm with any small change, with no trend.
+
+Approved by the Decision Maker (`reviews/veh25-ruling.md`).
 
 ### VEH-26 The city's tick in its budget
 
