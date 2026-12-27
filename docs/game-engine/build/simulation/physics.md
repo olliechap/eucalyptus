@@ -2692,7 +2692,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
   | Round | 333 | 507 | 101 to 129 |
   | Square | 456 | 814 | 76 |
 
-- *The deeper tick* was that same start, and not PHYS-57's rule. In 5.8 million body-ticks of PHYS-57's harness at 10 to 250 m/s one is over 1 cm deeper with the rule than without, 10 cm at over 90 m/s; before it was 9, and 8 were less deep. 3,104 end over 2 cm deep for 36,668 before and 87,505 on the backend, and no middle goes
+- *The deeper tick* was that same start, and not PHYS-57's rule. In 5.8 million body-ticks of PHYS-57's harness at 10 to 250 m/s one is over 1 cm deeper with the rule than without, 10 cm at over 90 m/s; before it was 9, and 8 were less deep. 3,104 end over 2 cm deep for 36,668 before and 87,505 on the backend, and no middle goes Of loose bodies at 60 to 90 m/s alone it is more: 6 in 1.7 million on this build, and 8 since PHYS-74.
   through a wall. The harness's own 302,400 have none deeper by 1 cm, and its test asks for that. The one is accepted.
 - *PHYS-11a's numbers now.* Of 61,440 bodies thrown at a thin sheet 3 end behind it, for 5 before. In a wedge of 15 degrees at 60 m/s 502 of 69,120 body-ticks are outside, for 1,260 before and 2,290 on the backend; in one of 30 degrees 9, for 112 and 2,246; in wider ones none. `bench_fast_boxes` is the same.
 - *Under a height field is the inside of the ground.* So the contacts have it (PHYS-09b), and a body that goes up from there comes out, no faster than it came: `a_body_leaves_the_ground_of_a_height_field_upwards`. Nothing lifts one that does not go up, or not fast enough: a game puts back what it finds below. A ceiling, as of a cave or a
@@ -6141,14 +6141,25 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
   What the pushes do is still worked out only then, but in every substep for an arm over 50 times longer than what its body is spread over (`FAR_OUT`). The city on one core takes 2.9% more instructions over 200 steps with all of this WP's changes, and 1.9% more over 520, for 3% allowed (33.12 to 34.09 and 75.77 to 77.21 thousand million). Times on this machine move by a tenth between runs.
 - *Friction goes by the push that is left* (`LITTLE` in `src/solve/blocks.rs`). A substep's last pass worked friction out before the push, so a knock that was stopped only then rubbed too little (0.22 for 0.30), and what was being pushed out rubbed too much (0.34 for 0.30, and four times too much between two cars). Where it is out by over 0.02 m/s, both are done once more (`a_knock_rubs_by_how_hard_it_is`).
   A knock that bounces still rubs too little: at a restitution of 0.5 the share is 0.20 to 0.21 for 0.30, for the bounce comes after the last friction. That is as it was before.
-- *What came back* (the second ruling). Two drivers who touch have limits of their own on the in-house step, since a client's led car is a wall and is met on the right tick (NETC-60). A chain thrown at 5 m/s may have over 0.3 of its energy left in one of 12 starts, and one thrown box in 1,800 may sink in tiles: both happen as often without the friction above.
-  Of 200 chains at 5 m/s 2 have over 0.3 left, 0.35 at the most, and the most gained in a tick is 0.024. From 90 m/s on, links part by over 0.75 m in some of 200, and before the friction above from 150 m/s on. Of 72,000 thrown boxes 9 sink, and 13 did.
-  A heap over the corner of four regions goes back to within 0.1 mm from tick 300 on, and to within 0.1 m from tick 100: of 150 heaps 5 and 24 are farther than 0.1 mm. From tick 300, 1 was before this WP and 3 half-way through it: too few to call a trend.
+- *What came back* (the second and the third ruling). These tests have other limits on the in-house step. All but the first fail by where they start: "without" is with the friction above turned off.
+
+| Test | Measured | Without | Limit before | Now |
+|---|---|---|---|---|
+| `a_racer_who_leans_on_another_is_not_stopped` | 16 starts: 0.28 m at the most | 0.27 m | 0.2 m | 0.3 m, in-house (NETC-60) |
+| the same, and the two others who touch: half a second after the last touch | 16 starts: 0.15 m, 0.77 degrees | 0.14 m, 0.76 degrees | 0.05 m, 0.5 degrees | 0.2 m and 1 degree, and the old limits half a second later, in-house |
+| `a_chain_thrown_at_a_floor_gains_nothing`, energy left at 5 m/s | 200 starts: over 0.3 in 2, 0.35 at the most | 1, 0.33 | 0.3 | second-worst of 12 under 0.3, worst under 0.5 |
+| `boxes_thrown_stay_on_rough_tiles_of_fields` | 72,000 boxes: 9 sink | 13 | as many in tiles as in one piece | one more |
+| `a_heap_on_a_corner_goes_back_closely` | 150 starts: 24 over 0.1 mm from tick 100, 5 from tick 300 | 3 from tick 300 | 0.1 mm from tick 100 | 0.1 mm from tick 300, 0.1 m from tick 100 |
+| `pieces_fly_over_a_region_edge` | 200 worlds: 28 awake past 300 ticks, 540 at the most, and 74 with a stack of four | none | 300 ticks, 1.3 m high | 600 ticks, 1.8 m, in-house |
+| `a_heap_of_every_shape_settles` | 60 starts: 7 with some awake after 18 s, up to 4 | 25, up to 6 | none | 4, that go under 3 cm in 10 s, in-house |
+| `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper`, loose at 60 to 90 m/s | 1.7 million body-ticks: 8 | 9 | none in 50,400 | 1, in-house |
+
+  Of 200 chains at 5 m/s the most gained in a tick is 0.024, and links part by over 0.75 m in none of 200 at up to 90 m/s, and at 150 m/s in 5, and in 2 without: chance. A heap over a corner was over 0.1 mm from tick 300 in 1 of 150 before this WP: 1, 3 and 5 are too few to call a trend.
 - *The switch*: `PhysicsWorldDesc::default()` and `physics.backend` say the in-house step, and `rapier` turns both parts off. `EUC_PHYSICS_STEP=backend` has the tests' worlds on the backend's.
   `xtask test-physics-step` runs the suites on that step, and `beside` and `unreached` in release on both.
 - *One recorded digest changed*, that of `the_same_heap_gives_the_same_bits`, by the friction above. No other did in `euc_physics` or `euc_vehicles`: those that step a world name their step.
 
-**The evidence.** `record` in `tests/joint_record.rs`, release. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, without the brake and with it as the solver has it.
+**The evidence.** `record` in `tests/joint_record.rs`, release, on the final code, as the instructions above are. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, without the brake and with it as the solver has it.
 
 | Swing | By | Half after, s | Left at 10 s | At 30 s |
 |---|---|---|---|---|
@@ -6169,16 +6180,16 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 
 | Limp ragdoll | In-house, median and most, rad | Over 0.25 | Backend | Without the friction, begun 1 mm aside |
 |---|---|---|---|---|
-| By a hand, hanging | 0.43, 0.45 | 20 | 0.45, 0.59 | 0.65, 0.84 |
-| By a hand, from 1 rad | 0.37, 0.41 | 20 | 0.37, 0.60 | 0.21, 0.61 |
-| By a foot | 1.22, 1.27 | 20 | 1.52, 2.54 | 0.21, 1.12 |
-| Hips 5 cm behind a ledge | 0.69, 2.73 | 19 | 1.65, 2.79 | 0.39, 1.18 |
-| Hips 25 cm behind it | 1.75, 3.05 | 20 | 1.92, 2.96 | 0.49, 1.58 |
-| On 10 degrees | 0.17, 0.22 | 0 | 0.19, 0.42 | 0.02, 0.19 |
-| On 20 degrees | 0.11, 0.30 | 5 | 0.26, 0.55 | 0.09, 0.33 |
-| On 30 degrees | 0.28, 0.57 | 15 | 1.49, 1.87 | 0.08, 0.29 |
+| By a hand, hanging | 0.43, 0.45 | 20 | 0.44, 0.58 | 0.19, 0.83 |
+| By a hand, from 1 rad | 0.36, 0.41 | 20 | 0.38, 0.58 | 0.16, 0.60 |
+| By a foot | 1.21, 1.21 | 20 | 1.53, 2.51 | 0.14, 1.07 |
+| Hips 5 cm behind a ledge | 0.70, 2.59 | 19 | 1.54, 2.85 | 0.70, 2.56 |
+| Hips 25 cm behind it | 1.74, 3.00 | 20 | 1.71, 2.99 | 0.65, 1.26 |
+| On 10 degrees | 0.18, 0.19 | 0 | 0.21, 0.44 | 0.04, 0.20 |
+| On 20 degrees | 0.12, 0.25 | 1 | 0.26, 0.52 | 0.08, 0.25 |
+| On 30 degrees | 0.24, 0.67 | 6 | 1.50, 1.82 | 0.09, 0.24 |
 
-  The bound of 0.25 rad is **missed**, and accepted: a limp body has no one place to end in, and the backend's step is farther off.
+  The bound of 0.25 rad is **missed**, and accepted: a limp body has no one place to end in, and the backend's step is as far off or farther.
 - *Handling*: 19 measures of the record miss their bars on the in-house step and 20 on the backend's, and the 19 are among the 20. The one more is the truck's skid pad on brush tyres at a grip of 1.1. So there is no new miss.
 - *Ceilings*: 0.42 ms apart, 1.36 in contact, 6.2 over the corner and 0.10 for 64, on a machine on which PHYS-11c's own build takes 0.43, 1.25, 5.9 and 0.10. Three of the four are over on this machine, and accepted: as shares of the day on which the ceilings were set they are 0.30, 1.03, 4.6 and 0.09, under all four.
 - *One core*: 1.51 times the backend in the city and 1.87 for a heap of 1,000, for 1.5: **missed**, and accepted for a default. `docs/guide/bodies.md` says who should choose `rapier`.
@@ -6202,6 +6213,9 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 
 It can be seen. Start with why an arm at its limit goes on for ever. It does not hold PHYS-74.
 Two of 576 heaps of 30 ragdolls (`a_heap_of_ragdolls_sleeps`, drops 1 and 451) come to rest only after 22.6 and 35.2 s. See whether it is the same fault.
+And see these, that PHYS-74's third ruling gave limits of their own on the in-house step:
+- a stack of four bricks, 2 m high, that a blast left standing sways at about 0.15 rad/s for up to 9 s before it sleeps (`pieces_fly_over_a_region_edge`: 28 of 200 worlds are awake past 5 s);
+- of a heap of every shape, boxes, hulls and dumb-bells are awake after 18 s in 7 of 60 starts, up to 4 in one, and go up to 12 mm in 10 s more (`a_heap_of_every_shape_settles`).
 
 **Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
 

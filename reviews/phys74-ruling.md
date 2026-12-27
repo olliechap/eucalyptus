@@ -220,3 +220,32 @@ Decision Maker (`claude-opus-5-6`), 2026-12-27. A delegated ruling, not the owne
 - The cause goes into PHYS-67's scope, which takes the bodies from the backend.
 
 **Status.** PHYS-74 may be marked `done` once these are in and "What turns it" holds, with check 5 as changed here. The owner is told that three bounds were loosened in-house, and why.
+
+# Third ruling: tests that fail by their start
+
+Decision Maker (`claude-opus-5-6`), 2026-12-27. Delegated, not the owner's own. I read `3f7c5b053` and ran nothing. The figures are the evidence's.
+
+**The in-house step stays the default.** New limits are for the in-house step only. The backend keeps its own.
+
+**F. Pieces that fly over a region's edge: approved.** 600 ticks, y under 1.8, your comment with the 200-world figures. PHYS-75 gains the stack of four that sways for up to 9 s.
+
+**G. A heap of every shape: approved** as proposed: at most 4 awake, none moving over 3 cm in 600 more ticks. `y > -0.95` stays for all, at both times. PHYS-75 gains the figures.
+
+**H. A body turned aside within a tick: approved.** 1 in that row, 0 in the others, for meshes and through walls. This replaces the "none" of `seams-handling-ruling.md`, A1.
+- PHYS-70 recorded one such tick in 5.8 million, at mixed speeds. Now it is 8 or 9 in 1.7 million. The mend is not the cause.
+- Run the same 1,728,000 on `20b75e86b`. At 2 or fewer, something since made it worse: file PHYS-78 (P5, S) to find it. At 3 or more, correct PHYS-70's text. Neither holds the switch.
+
+**I. A standing rule: approved, changed.** A limit may be set without coming back if all of these hold:
+1. At least 50 starts, or 20 times what the test sees, are measured on the final bits, mend off and on.
+2. On is no worse than off, or Fisher's exact test, one-sided, gives over 0.05.
+3. The limit is the tightest that fails by chance in at most 1 start in 100.
+4. The fault that the test was written for is turned on, or its recorded figure cited, and the limit fails for it.
+5. Test, figures, and old and new limits are listed in the build spec.
+
+These always come back: anything through a wall or floor, bit-for-bit or restore checks, energy gained, allocations, costs and network corrections. So does the sixth test under this rule. It ends when PHYS-74 is `done`. If the solver's bits change again, the figures are measured again.
+
+**Two gaps in `3f7c5b053`.**
+- It says that links part from 90 m/s with the mend and from 150 without. I was told that both were alike. Write both counts of 200 at 90 m/s. If on is worse by rule 2, it comes back.
+- Say whether `record` was run with the mend, and that the instruction count is of the final code.
+
+**Status.** `done` once these are in and "What turns it" holds. Tell the owner of every loosened limit.
