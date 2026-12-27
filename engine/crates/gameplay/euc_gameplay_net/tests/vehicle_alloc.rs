@@ -1,7 +1,7 @@
 //! VEH-17: `gameplay_net.vehicles` and `gameplay_net.vehicles_store` allocate nothing in steady
 //! state, on either side, in a tick predicted for the first time or simulated again.
 //!
-//! One client drives over a clean link. Probes bracket the two systems in the prediction lists, so
+//! One client drives, once with its pawn beside the car and once in its seat (GAME-73), over a clean link. Probes bracket the two systems in the prediction lists, so
 //! that only their own allocations are counted, not netcode's or the rest of the session's.
 //!
 //! Its own test binary without libtest's harness, so nothing else allocates on another thread
@@ -10,12 +10,14 @@
 #[path = "common/cars.rs"]
 mod cars;
 mod common;
+#[path = "common/rides.rs"]
+mod rides;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cars::*;
 use common::*;
-use euc_ecs::World;
+use euc_ecs::{Entity, World};
 use euc_gameplay_net::NetSide;
 use euc_math::Vec3;
 use euc_memory::CountingAllocator;
@@ -78,7 +80,23 @@ fn main() {
         anim_predict: Some(after),
         ..driving(drive)
     };
-    let (mut scene, car, mut log) = drive_alone(clean(50.0), setup);
+    let (scene, car, log) = drive_alone(clean(50.0), setup);
+    steady("beside it", scene, car, log);
+    let setup = Setup {
+        before_anim_predict: Some(before),
+        anim_predict: Some(after),
+        ..rides::riding_along(drive)
+    };
+    let ride = rides::Ride::new(1, clean(50.0), setup);
+    ride.server(|w| euc_gameplay::start_mount_on(w, ride.pawn(0), ride.car, 0))
+        .unwrap();
+    steady("in it", ride.scene, ride.car, Log::default());
+}
+
+fn steady(who: &str, mut scene: Scene, car: Entity, mut log: Log) {
+    for count in ROWS.iter().flatten() {
+        count.store(0, Ordering::Relaxed);
+    }
     run(&mut scene, &mut log, car, 60);
     let again = |scene: &Scene| {
         scene.clients[0]
@@ -100,9 +118,9 @@ fn main() {
     ARMED.store(false, Ordering::Relaxed);
     for (row, what) in ROWS.iter().zip(["server", "client", "client, again"]) {
         let [runs, used] = [0, 1].map(|i| row[i].load(Ordering::Relaxed));
-        println!("vehicle_alloc: {what}: {used} allocations in {runs} runs");
-        assert!(runs >= 100, "{what}: {runs}");
-        assert_eq!(used, 0, "{what}");
+        println!("vehicle_alloc: {who}, {what}: {used} allocations in {runs} runs");
+        assert!(runs >= 100, "{who}, {what}: {runs}");
+        assert_eq!(used, 0, "{who}, {what}");
     }
     assert_eq!(scene.rollbacks(0), corrected);
 }

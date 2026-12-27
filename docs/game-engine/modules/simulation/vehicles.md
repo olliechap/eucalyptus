@@ -42,6 +42,8 @@
 
 **Done (damage states, VEH-12, done).** A vehicle whose description names damage components has a `VehicleDamage`: each part's health, a phase (whole, burning, exploded) and the side the steering was struck on. `DamageEffects`, a pure function of the description and the damage, is what the step feels: a worn engine pulls less and a dead one never turns by itself, bent steering turns less far and pulls to the side it was struck on, a burst tyre rolls on its rim with less grip, a lost wheel hangs in the air. An undamaged vehicle's step is bit for bit what it was. `vehicles.damage` runs after the telemetry, takes health for each impact by its impulse, the component's threshold and its distance from the point struck, and counts a burning vehicle down to its explosion. `damage_vehicle` and `repair_vehicle` are the game's calls; a repair stands the vehicle on its wheels again, or refuses. `VehicleDamageNetState` is 2 bytes for the example car while it is whole and one more for each damaged part. The looks, the blast and injury to riders are the game's. A crash wears wheels and tyres. So does a kerb or a hard landing of a Full vehicle, by how fast its suspension runs into the bump stop, where the description's `bump_stop` says so (VEH-19, done).
 
+**Done (putting vehicles somewhere, GAME-74, review).** `place_vehicles` puts vehicles on a grid or back on a track, all or none: on their springs or afloat, at rest, upright, drawn as a cut, with their damage as it is. Refused where a wheel has no ground, a hull no water, or the chassis no room, and for one that follows a path, that a network steps, that exploded or lost a wheel.
+
 **Done (wheels on dynamic bodies, VEH-16, done).** A wheel feels how a dynamic body moves where it touches and pushes on it as hard as the body pushes back, so a car rides on a truck's bed, stands on a raft at the depth its weight gives it, and tips a plank. A push is bounded by the mass of the pair, so a light body is not thrown; what holds a light body up, a road under a plank, is seen from what the last push failed to move. A car carried by a truck that drives, turns and brakes shifts 39 mm. Two misses are open. A plank of 10 kg between a car and a lift or a truck does not hold the car, which is thrown about by up to 0.24 m even while they stand still, because physics' own contacts are soft there; from 20 kg it settles (PHYS-11). And while ground gathers speed upwards the car sinks further on a light plank than without: 93 mm against 29 at 3 m/s² on 50 kg. On ground that stands still a step is bit for bit what it was. On a kinematic body, such as a scripted lift or turntable, the assists too go by the speed over it, and a parked vehicle at Full stays put while it turns (VEH-20, done); a Reduced one creeps by some 2 cm/s.
 
 **Done (networked vehicles, VEH-17, done).** `NetVehiclePlugin` in `euc_gameplay_net`; this crate has no edge to netcode and offers it `ExternalVehicle` (somebody else steps or places the vehicle), `VehicleStepper` (the step for one tick, as `vehicles.simulate` takes it) and `agreement_hash`. The driver predicts at Full, the server corrects, the others see it move with its wheels, engine and lights. On a clean link of 100 ms round trip a driver is not corrected, but for one of up to 10 mm in about 2 % of drives, as the car brakes to a stop. A client gets 25 KB/s with 32 cars about and a budget of 24, and 35 KB/s without one, over the 32 KB/s hard limit. A window of 15 ticks with pawn and vehicle takes 0.64 ms. A crash between two players is put right by up to 1.5 m a round trip later. A chassis rounded on every tick for a second drifts 62 mm, over the 50 mm target; its owner gets it exact, and from one rounded state it drifts 13 mm.
@@ -131,7 +133,7 @@ Targets that drive the design:
 15. **AI driving interface**: `VehicleInput` from gameplay (it converts behaviour's `Drive` request; behaviour has no vehicles edge), `VehicleCapabilities` computed from desc and current damage, `predict_path(input_sequence, ticks)` cheap forward simulation for planners.
 16. **Network support**: `VehicleNetState` (compact, quantised), deterministic `step_vehicle` for re-simulation, extrapolation hints (velocity, angular velocity, steering) for remote interpolation.
 17. **Telemetry**: `VehicleTelemetry` component updated each tick for audio (RPM, load, throttle, gear, turbo, skid per wheel, surface), VFX (tyre smoke, sparks, wake spray), UI (speed, gear) and haptics (rumble from slip and kerbs).
-18. **Seats and occupants**: seat descriptors, enter/exit points, occupant entity relations (`Relation<SeatedIn>`), driver swap.
+18. **Seats and occupants**: seat descriptors, enter/exit points. Who sits where is gameplay's `Riding` (GAME-15).
 19. **Tuning tools**: editor panel with live telemetry graphs (slip curves, load, torque), skid-pad and lap test scenes, A/B comparison of desc versions, feel goldens.
 20. **Agent surface**, benchmark scenes and feel goldens.
 
@@ -477,12 +479,8 @@ pub enum VehicleEvent {
     CaughtFire { vehicle: Entity },
     Destroyed { vehicle: Entity },
     RiderEjected { vehicle: Entity, velocity: Vec3 },  // the driver's seat's, before the hit; gameplay knows who rides
-    OccupantChanged { vehicle: Entity, seat: u8, occupant: Option<Entity> },
 }
 impl Event for VehicleEvent {}
-
-pub struct SeatedIn;
-impl RelationKind for SeatedIn { const ON_DESPAWN: DespawnPolicy = DespawnPolicy::Orphan; }
 
 pub struct VehiclesPlugin;
 impl EnginePlugin for VehiclesPlugin { /* components, systems in VehicleSet, cvars, agent surface */ }
@@ -531,7 +529,7 @@ pub enum VehicleError {
 | [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, LOD control, `VehicleCapabilities` |
 | [behavior](../game-ai/behavior.md) | — (no crate edge: its driver task emits a `Drive` request in `BrainActions`; gameplay turns it into `VehicleInput`; behavior is not a direct `VehicleInput` writer) | — |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: navigation reads no `VehicleCapabilities`; the caller's `LaneCost` carries the vehicle footprint and turn radius |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `SeatedIn` relation, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — (no crate edge; gameplay registers vehicle components as `PredictedComponent`) | Pure `step_vehicle`, `VehicleNetState` pack/unpack, extrapolation hints |
 | [replication](../networking/replication.md) | — (no crate edge) | `VehicleNetState` as bytes, which gameplay's mirror carries |
 | [world-partition](../world/world-partition.md) | — | Vehicle velocity, which gameplay copies into `StreamingSource` for predictive look-ahead (no crate edge) |
@@ -601,8 +599,8 @@ here is reference models and test data, not code.
 
 ### Definition of done (v1, P4)
 
-- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic); the ridden mount is `euc_gameplay::riding` (GAME-15).
-- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the motorbike passes the blind feel test (≥ 4/5), and `euc_gameplay::riding`'s mount passes its own (GAME-15).
+- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic); the ridden mount is `euc_gameplay::riding` (ANIM-25), and one gets into the others by GAME-15.
+- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the motorbike passes the blind feel test (≥ 4/5), and `euc_gameplay::riding`'s mount passes its own (GAME-76).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
 - [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: VEH-17, done).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.

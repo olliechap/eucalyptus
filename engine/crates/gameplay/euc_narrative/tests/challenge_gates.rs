@@ -201,6 +201,17 @@ fn leaving_or_staying_inside_is_not_a_crossing() {
 }
 
 #[test]
+fn a_lap_of_one_gate_is_one_lap_a_pass() {
+    for i in 0..64 {
+        let x = -4.9 + 0.153 * f64::from(i);
+        let mut src = source(vec![cylinder([0.0; 3], 5.0, 3.0)]);
+        src.laps = 3;
+        assert_eq!(one_tick(&src, [x, 0.0, 9.0], [0.1, 0.0, -0.3]).len(), 1);
+        assert_eq!(one_tick(&src, [x, 0.0, 9.0], [0.1, 0.0, -9.0]).len(), 1);
+    }
+}
+
+#[test]
 fn a_segment_ending_inside_is_judged_as_before() {
     // NARR-08's case: outside to inside, the first point inside. The arithmetic is unchanged.
     let src = source(vec![cylinder([0.0, 0.0, 0.0], R, H)]);

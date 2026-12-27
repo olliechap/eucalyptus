@@ -507,6 +507,49 @@ fn the_leash_warns_then_fails() {
 }
 
 #[test]
+fn a_racer_that_is_moved_takes_nothing_on_the_way() {
+    let mut src = sprint(3);
+    src.leash = Some(Leash {
+        distance_m: 150.0,
+        grace_s: 1.0,
+    });
+    let mut r = run(&src, 1);
+    // Before the first tick there is nothing to move, and nothing breaks.
+    r.moved(0, wp(0.0, 5.0)).unwrap();
+    drive(&mut r, 1, |_, _| wp(0.0, 5.0));
+    while r.phase() == RunPhase::Countdown {
+        drive(&mut r, 1, |_, _| wp(0.0, 5.0));
+    }
+    r.moved(0, wp(0.0, -350.0)).unwrap();
+    let events = drive(&mut r, 1, |_, _| wp(0.0, -350.0));
+    assert!(gates_taken(&events, 0).is_empty());
+    assert!(r.route(0).is_empty());
+    assert_eq!((r.last_gate(0), r.next_gate(0)), (None, Some(0)));
+    assert!(events.contains(&ChallengeEvent::LeashWarning { slot: 0 }));
+    // Its leash starts anew: 9 ticks and 8 are not one second.
+    drive(&mut r, 8, |_, _| wp(0.0, -350.0));
+    r.moved(0, wp(0.0, -351.0)).unwrap();
+    drive(&mut r, 8, |_, _| wp(0.0, -351.0));
+    assert_eq!(r.status(0), Some(RacerStatus::Racing));
+    r.moved(0, wp(0.0, -90.0)).unwrap();
+    let events = drive(&mut r, 1, |_, _| wp(0.0, -110.0));
+    assert_eq!(gates_taken(&events, 0), [0], "from there on it counts");
+    assert_eq!((r.last_gate(0), r.route(0)), (Some(0), &[0][..]));
+    // What is no place, no slot or a ghost's is refused.
+    assert!(r.moved(0, wp(f64::NAN, 0.0)).is_err());
+    assert!(r.moved(1, wp(0.0, 0.0)).is_err());
+    assert_eq!((r.last_gate(1), r.route(1)), (None, &[][..]));
+    let mut recorded = run(&src, 1);
+    recorded.record_ghost(0).unwrap();
+    drive(&mut recorded, 3, |_, _| wp(0.0, 5.0));
+    let ghost = recorded.ghost(0).unwrap();
+    let mut raced = run(&src, 2);
+    raced.race_ghost(1, Arc::new(ghost)).unwrap();
+    assert!(raced.is_ghost(1) && !raced.is_ghost(0));
+    assert!(raced.moved(1, wp(0.0, 0.0)).is_err());
+}
+
+#[test]
 fn a_game_rule_fails_a_racer() {
     let mut r = run(&sprint(2), 1);
     drive(&mut r, 5, |_, t| wp(0.0, -10.0 * t as f64 + 5.0));

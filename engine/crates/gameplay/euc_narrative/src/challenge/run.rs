@@ -16,7 +16,7 @@ pub(super) mod saving;
 
 pub use saving::CHALLENGE_RUN_VERSION;
 
-use super::ghost::{self, Ghost};
+use super::ghost::{self, Ghost, GhostMove};
 use super::{
     dot, lerp, sub, v3, Challenge, ChallengeResult, GateOrder, RacerResult, ResultStatus, Scoring,
     WinCondition, MAX_RACERS, V3,
@@ -183,6 +183,7 @@ struct RacerState {
 struct Recording {
     slot: u16,
     frames: Vec<[i64; 3]>,
+    moves: Vec<GhostMove>,
     /// Still recording: the racer has not stopped racing.
     live: bool,
 }
@@ -316,6 +317,7 @@ impl ChallengeRun {
         self.recordings.push(Recording {
             slot,
             frames: Vec::new(),
+            moves: Vec::new(),
             live: true,
         });
         Ok(())
@@ -330,6 +332,7 @@ impl ChallengeRun {
             self.tick_hz,
             slot,
             r.frames.clone(),
+            r.moves.clone(),
         )
         .ok()
     }
@@ -357,6 +360,11 @@ impl ChallengeRun {
         self.inputs.clear();
         self.inputs.extend(positions.iter().map(|p| v3(*p)));
         for (slot, g) in &self.ghosts {
+            if let Some(from) = g.moved_before(self.frame) {
+                let racer = &mut self.racers[usize::from(*slot)];
+                racer.last = racer.last.map(|_| from);
+                racer.leash_since = None;
+            }
             if let Some(p) = g.position(self.frame) {
                 self.inputs[usize::from(*slot)] = v3(p);
             }
@@ -416,6 +424,55 @@ impl ChallengeRun {
         let racer = self.racers.get(usize::from(slot))?;
         let limit = self.limit?.plus(racer.bonus);
         Some(RaceTime(limit.0.saturating_sub(self.elapsed().0)))
+    }
+
+    /// Whether `slot` is a ghost's ([`Self::race_ghost`]).
+    pub fn is_ghost(&self, slot: u16) -> bool {
+        self.ghosts.iter().any(|(ghost, _)| *ghost == slot)
+    }
+
+    /// The gate `slot` took last, over all its laps.
+    pub fn last_gate(&self, slot: u16) -> Option<u32> {
+        self.route(slot).last().copied()
+    }
+
+    /// The gates `slot` took, in turn, over all its laps.
+    pub fn route(&self, slot: u16) -> &[u32] {
+        self.racers
+            .get(usize::from(slot))
+            .map_or(&[], |racer| &racer.route)
+    }
+
+    /// The game put `slot` at `position`, a respawn or a reset: its next segment starts there, so
+    /// that it takes no gate and no pickup on the way, and its leash starts anew. Its ghost, when
+    /// it records one, keeps the move. Refuses a slot that a ghost races, and a position that is
+    /// not finite.
+    pub fn moved(&mut self, slot: u16, position: WorldPos) -> Result<(), NarrativeError> {
+        let p = position.0;
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(NarrativeError::Invalid("a position is not finite".into()));
+        }
+        if self.is_ghost(slot) {
+            return Err(NarrativeError::Invalid(format!("slot {slot} is a ghost")));
+        }
+        let Some(racer) = self.racers.get_mut(usize::from(slot)) else {
+            return Err(NarrativeError::Invalid(format!("no slot {slot}")));
+        };
+        let mut to = v3(position);
+        let recording = self.recordings.iter_mut().find(|r| r.slot == slot);
+        if let Some(r) = recording.filter(|r| r.live && r.frames.len() < super::MAX_GHOST_FRAMES) {
+            let q = ghost::snap(to);
+            to = ghost::unsnap(q);
+            // Before the first tick there is no segment yet.
+            if racer.last.is_some() {
+                let frame = r.frames.len() as u32;
+                r.moves.retain(|m| m.frame != frame);
+                r.moves.push(GhostMove { frame, to: q });
+            }
+        }
+        racer.last = racer.last.map(|_| to);
+        racer.leash_since = None;
+        Ok(())
     }
 
     /// The gate `slot` is heading for: the next in order (the nearest of them at a branch), or
@@ -574,11 +631,14 @@ impl ChallengeRun {
             GateOrder::Sequential => {
                 let mut from = 0.0;
                 let mut at = a;
+                // A straight way takes a gate once; a lap of one gate has it next again.
+                let mut taken = None;
                 loop {
                     // The candidate this segment crosses first; a tie goes to the earlier named.
                     let mut best: Option<(f64, u32)> = None;
                     for &g in candidates(&challenge, self.racers[slot].from) {
-                        if let Some(f) = gates[g as usize].crossing(at, b)
+                        if taken != Some(g)
+                            && let Some(f) = gates[g as usize].crossing(at, b)
                             && best.is_none_or(|(bf, _)| f < bf)
                         {
                             best = Some((f, g));
@@ -593,6 +653,7 @@ impl ChallengeRun {
                     }
                     at = lerp(a, b, t);
                     from = t;
+                    taken = Some(next);
                     if !self.take(slot, next, time_at(t)) {
                         break;
                     }

@@ -449,6 +449,7 @@ impl ChallengeRun {
                 self.tick_hz,
                 rec.slot,
                 rec.frames.clone(),
+                rec.moves.clone(),
             )
             // A recording stops growing at the ghost's limit.
             .expect("a recording holds at most MAX_GHOST_FRAMES frames");
@@ -564,6 +565,7 @@ impl ChallengeRun {
             run.recordings.push(Recording {
                 slot,
                 frames: frames.to_vec(),
+                moves: ghost.move_list().to_vec(),
                 live,
             });
         }

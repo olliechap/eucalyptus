@@ -13,6 +13,8 @@ ships = true
 [features]
 # The `narrative_*` agent surface (NARR-06): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# Races with pawns and vehicles (GAME-74): a game without vehicles leaves it off and links none.
+race = ["dep:euc_physics", "dep:euc_vehicles", "euc_gameplay/vehicles"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -26,10 +28,12 @@ euc_ecs = { workspace = true }
 # The journal saves through gameplay's SaveParticipant (NARR-03).
 euc_gameplay = { workspace = true }
 euc_math = { workspace = true }
+euc_physics = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 # The journal's wire form and its replicated entity (NARR-07).
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
+euc_vehicles = { workspace = true, optional = true }
 # Sequences and challenges as streaming sources (NARR-08); a downward edge to L3.
 euc_world = { workspace = true }
 serde = { workspace = true }
@@ -40,11 +44,13 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# tests/race.rs seats pawns, which `anim.mounts` carries (GAME-74).
+euc_animation = { workspace = true }
 # bench_sequence (NARR-05).
 euc_verify_harness = { workspace = true }
 euc_agent_surface = { workspace = true, features = ["host"] }
-# tests/challenge_tools.rs calls the `narrative_*` tools the `tools` feature builds (NARR-16).
-euc_narrative = { path = ".", features = ["tools"] }
+# tests/race.rs runs races, and tests/challenge_tools.rs calls the `narrative_*` tools the `tools` feature builds (NARR-16).
+euc_narrative = { path = ".", features = ["tools", "race"] }
 serde_json = { workspace = true }
 # tests/journal_net_alloc.rs counts allocations (NARR-07), as do the fuzz targets (VER-07).
 euc_memory = { workspace = true }

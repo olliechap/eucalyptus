@@ -68,6 +68,9 @@ pub struct QueryFilter {
     /// not static (NETC-07). A projectile swept in a shooter's past sweeps the live world with
     /// this, and the rewound view for the rest.
     pub skip_rewound: bool,
+    /// Leave out everything on a body that is not static: whatever moves, or may (GAME-77). A camera that flies
+    /// through a scene with this is stopped by the level and not by a car that drives over it.
+    pub static_only: bool,
     /// Only this body's colliders, when set.
     pub only: Option<BodyHandle>,
     /// The query is a character's own ([`Self::as_character`]). `None`, the default, sees every character: a shot, a
@@ -93,6 +96,7 @@ impl Default for QueryFilter {
             solids: true,
             any_tags: 0,
             skip_rewound: false,
+            static_only: false,
             only: None,
             character: None,
         }
@@ -131,6 +135,12 @@ impl QueryFilter {
     /// See [`Self::skip_rewound`].
     pub fn skip_rewound(mut self) -> Self {
         self.skip_rewound = true;
+        self
+    }
+
+    /// See [`Self::static_only`].
+    pub fn static_only(mut self) -> Self {
+        self.static_only = true;
         self
     }
 
@@ -175,6 +185,9 @@ impl QueryFilter {
             return false;
         }
         if self.skip_rewound && e.hit_relevant && e.kind != BodyKind::Static {
+            return false;
+        }
+        if self.static_only && e.kind != BodyKind::Static {
             return false;
         }
         if self.only.is_some_and(|b| b != e.body) {
