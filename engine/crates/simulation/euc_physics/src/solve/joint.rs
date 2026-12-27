@@ -533,6 +533,18 @@ impl Row {
         }
     }
 
+    /// Goes on with what is off as the bodies went, at `speeds` for `h` seconds, when they hardly turned.
+    pub fn slide(&mut self, speeds: &[Wrench], h: f32) {
+        let two = self.bodies.map(|b| speeds[b]);
+        for lock in &mut self.locks[..self.lock_count] {
+            lock.off += lock.push.speed(&two) * h;
+        }
+        for stop in &mut self.stops[..self.stop_count] {
+            let went = stop.push.speed(&two) * h;
+            stop.gaps = [stop.gaps[0] + went, stop.gaps[1] - went];
+        }
+    }
+
     pub fn locks(&self) -> &[Lock] {
         &self.locks[..self.lock_count]
     }

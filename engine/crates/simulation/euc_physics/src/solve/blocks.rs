@@ -754,10 +754,11 @@ impl Block {
 /// How far out along the normal the surface of each body is from what is under it, by the normals `seen` by the bodies.
 #[inline(always)]
 fn under_seen(seen: [V; 2], round: &Rounds) -> [F; 2] {
-    [0, 1].map(|i| {
+    let out = |i: usize| {
         let (n, axis) = (seen[i], round.axis[i]);
         (n - axis * axis.dot(n)).unit().dot(n) * round.radius[i]
-    })
+    };
+    [out(0), out(1)]
 }
 
 impl Rounds {

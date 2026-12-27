@@ -55,8 +55,8 @@ const PAIRS: usize = 64;
 /// Islands without joints are solved together until they have this many bodies.
 const TOGETHER: usize = 128;
 /// How far one of a pair may go and turn beside the other, in metres and radians, before their contacts are looked for anew.
-const MOVED: f32 = 1e-3;
-const TURNED: f32 = 1e-2;
+const MOVED: f32 = 1e-4;
+const TURNED: f32 = 1e-3;
 /// The substeps in a second: six in a tick at 60 Hz, three at 128.
 const SUBSTEPS_PER_SECOND: f32 = 360.0;
 

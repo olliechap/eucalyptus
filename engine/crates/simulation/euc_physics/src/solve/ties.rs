@@ -19,7 +19,7 @@
 
 use std::ops::Range;
 
-use euc_math::Vec3;
+use euc_math::{Quat, Vec3};
 
 use super::joint::{Joint, Row, WAYS};
 use super::limit::{FASTEST, WHIRL};
@@ -122,6 +122,11 @@ const CLOSED: usize = 48;
 /// The least share of its own ease that a stop is solved with. Under it the locks have shut its way, or the body hangs far
 /// from the joint: then it takes more passes, and does not push without end.
 const SHUT: f32 = 1e-2;
+
+/// The cosine of half the angle, 0.002 radians, by which a body of an island turns before what its joints' pushes do is worked out again.
+/// Until then what is off changes as those pushes see the bodies go. Not where joints make loops: a net that is stretched flat gives by
+/// what its links lean.
+const ASKEW: f32 = 0.999_999_5;
 
 impl Factor {
     /// Takes `with` apart. `own` is each push's ease before any joint held its bodies.
@@ -340,6 +345,8 @@ pub(super) struct Ties {
     left: Vec<Left>,
     /// What pushes make of it, by itself and with what was taken away before.
     free: Vec<Own>,
+    /// How each had turned when that was worked out.
+    seen: Vec<Quat>,
     eases: Vec<Ease>,
     changes: Vec<Wrench>,
     pulls: Vec<f32>,
@@ -698,6 +705,7 @@ impl Ties {
         self.now.resize(bodies.len(), NOTHING);
         self.eases.resize(bodies.len(), Ease::default());
         self.free.resize(bodies.len(), Own::default());
+        self.seen.resize(bodies.len(), Quat::IDENTITY);
         self.changes.resize(bodies.len(), NOTHING);
         for (i, (two, row)) in self.order.iter().enumerate() {
             let count = self.rows[*row].locks().len();
@@ -790,6 +798,7 @@ impl Ties {
     fn factor(&mut self, motions: &[Motion]) {
         for b in self.tied.iter().map(|b| *b as usize) {
             self.free[b] = Own::new(&motions[b]);
+            self.seen[b] = motions[b].turn;
         }
         self.weigh();
     }
@@ -906,9 +915,18 @@ impl Ties {
         self.rows.iter_mut().for_each(Row::begin);
     }
 
-    /// Works out again what is off, from where the bodies are.
-    pub fn look(&mut self, joints: &[Joint], motions: &[Motion]) {
+    /// Works out again what is off, from where the bodies are. They got there at `speeds` in a substep of `h` seconds.
+    pub fn look(&mut self, joints: &[Joint], motions: &[Motion], speeds: &[Speed], h: f32) {
         if self.rows.is_empty() {
+            return;
+        }
+        let mut tied = self.tied.iter().map(|b| *b as usize);
+        let is_askew = tied.any(|b| self.seen[b].dot(motions[b].turn).abs() < ASKEW);
+        if !is_askew && !self.has_loops() {
+            self.read(speeds);
+            for row in &mut self.rows {
+                row.slide(&self.now, h);
+            }
             return;
         }
         for row in &mut self.rows {

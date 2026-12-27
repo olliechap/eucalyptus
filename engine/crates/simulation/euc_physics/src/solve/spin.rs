@@ -89,7 +89,13 @@ impl Four {
         let half = self.half;
         let mut mid = start;
         let mut is_on = self.is_free;
-        for _ in 0..NEWTON {
+        for i in 0..NEWTON {
+            if i == SLOW_NEWTON {
+                is_on = is_on & start.dot(start).above(F::all(SLOW * SLOW));
+                if !is_on.any() {
+                    break;
+                }
+            }
             // What is off in `mid = start + half * (mid.y mid.z, mid.z mid.x, mid.x mid.y)`, and how that changes.
             let twos = V {
                 x: mid.y * mid.z,
@@ -256,5 +262,7 @@ impl Spins {
 /// The cosine of half the angle, 0.02 radians, by which a body turns before its inertia is worked out again.
 const TURNED: f32 = 0.99995;
 
-/// How many of Newton's steps [`Four::middle`] takes. Two are enough for 50 radians a second.
+/// How many of Newton's steps [`Four::middle`] takes, and how many for a body that turns slower than `SLOW`, in radians a second.
 const NEWTON: u32 = 3;
+const SLOW_NEWTON: u32 = 2;
+const SLOW: f32 = 30.0;

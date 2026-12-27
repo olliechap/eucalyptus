@@ -251,7 +251,7 @@ pub(crate) fn solve(
         blocks.push_out(speeds, soft, settings.push_speed, 1.0 / h);
         ties.calm(bodies, speeds);
         spins.go(speeds, motions, h);
-        ties.look(joints, motions);
+        ties.look(joints, motions, speeds, h);
         blocks.look(motions);
         for pass in 1..=passes {
             let may_end = !joints.is_empty() && !ties.has_loops() && pass < passes;
