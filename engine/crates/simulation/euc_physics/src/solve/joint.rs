@@ -356,9 +356,9 @@ impl Row {
         (self.brake, self.brake_rate) = (joint.held.brake, 0.0);
         self.brake_axes = [Vec3::ZERO; 2];
         self.is_limited = false;
-        // As far out as the bodies are their places are rounded.
+        // Far out the bodies' places are rounded by more.
         let far = centres.map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
-        let near = NEAR + (far[0] + far[1]) * f32::EPSILON;
+        let near = NEAR.max((far[0] + far[1]) * f32::EPSILON);
         // The turning ones first: what is left of a push at the end of an arm once those have had theirs is all of its
         // own, and none of it is lost to rounding.
         for way in [3, 4, 5, 0, 1, 2] {
