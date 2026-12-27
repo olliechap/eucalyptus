@@ -130,6 +130,8 @@ pub struct BuildContext<'a> {
     pub features: &'a [&'static str],
     /// Resources the enabled features declare [`UseKind::Create`] on ([`RenderFeature::uses`]).
     pub created: &'a [&'static str],
+    /// Resources the enabled features declare [`UseKind::Read`] on, sorted.
+    pub read: &'a [&'static str],
     /// This view's translucency queue (REND-14). A feature that submits to it declares
     /// [`UseKind::Modify`] on [`crate::translucency::TRANSLUCENT_QUEUE`] at
     /// [`InsertionPoint::Translucency`], so it builds before the renderer's translucency feature
@@ -146,6 +148,12 @@ impl BuildContext<'_> {
     /// agree before any builds on who makes it this frame.
     pub fn creates(&self, resource: &str) -> bool {
         self.created.contains(&resource)
+    }
+
+    /// True when an enabled feature declares that it reads `resource`, so its maker can leave out
+    /// what nobody asked for.
+    pub fn reads(&self, resource: &str) -> bool {
+        self.read.binary_search(&resource).is_ok()
     }
 }
 

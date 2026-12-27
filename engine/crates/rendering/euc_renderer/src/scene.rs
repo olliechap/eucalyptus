@@ -2,7 +2,7 @@
 //! incrementally. Only instances that changed since the last upload are written, coalesced into
 //! contiguous ranges.
 //!
-//! Group 1 of every scene pass (see [`crate::shaders::SCENE_WGSL`], whose accessors are the only
+//! Group 1 of every scene pass (see [`crate::shaders::USER_FLAGS_WGSL`], whose accessors are the only
 //! readers of the per-instance data). It is three storage buffers, visible to every stage, so a
 //! pass keeps five of WebGPU's eight a stage for its own (REND-48, [`SCENE_STORAGE_BUFFERS`]):
 //!
@@ -69,6 +69,17 @@ pub const FLAG_NO_DECALS: u32 = 4;
 /// scene sets it from the transform on spawn and in `set_transform`; [`GpuScene::set_flags`]
 /// cannot set or clear it.
 pub const FLAG_MIRRORED: u32 = 8;
+/// Instance flag kept for the game (REND-69): the engine never sets it and never reads it, so a
+/// game's own shaders and passes give it a meaning. The same bit on a material
+/// ([`GpuScene::set_material_user_flags`]) marks every instance that wears it; in a shader,
+/// `user_flags(slot)` ([`crate::shaders::USER_FLAGS_WGSL`]) is both together.
+pub const FLAG_USER_0: u32 = 512;
+/// The second instance flag kept for the game: see [`FLAG_USER_0`].
+pub const FLAG_USER_1: u32 = 1024;
+/// The third and last instance flag kept for the game: see [`FLAG_USER_0`].
+pub const FLAG_USER_2: u32 = 2048;
+/// Every flag kept for the game.
+pub const FLAG_USER_ALL: u32 = FLAG_USER_0 | FLAG_USER_1 | FLAG_USER_2;
 /// Bytes per material entry.
 pub const MATERIAL_STRIDE: u64 = 48;
 /// Material flag: a render feature (a material graph in `euc_materials`) draws this material's
@@ -747,6 +758,25 @@ impl GpuScene {
             self.material_revision += 1;
         }
         Ok(())
+    }
+
+    /// Sets the game's own flags ([`FLAG_USER_0`] to [`FLAG_USER_2`]) on a material, for every
+    /// instance that wears it. Other bits are ignored, and the material's own flags stay. A change
+    /// remakes the table that draws are sorted by, so flag instances for what changes often.
+    pub fn set_material_user_flags(
+        &mut self,
+        id: MaterialId,
+        flags: u32,
+    ) -> Result<(), RenderError> {
+        let own = self.material_flags(id) & !FLAG_USER_ALL;
+        self.set_material_flags(id, own | (flags & FLAG_USER_ALL))
+    }
+
+    /// Sets the game's own flags ([`FLAG_USER_0`] to [`FLAG_USER_2`]) on an instance, whatever its
+    /// others are. Other bits are ignored. A model's parts are set one by one.
+    pub fn set_user_flags(&mut self, id: InstanceId, flags: u32) -> Result<(), RenderError> {
+        let was = self.flags(id).unwrap_or(0) & !FLAG_USER_ALL;
+        self.set_flags(id, was | (flags & FLAG_USER_ALL))
     }
 
     /// A material's `MATERIAL_FLAG_*` bits, or 0 for an unknown material.
@@ -2469,8 +2499,9 @@ mod tests {
             let prefix = format!("const {name}: u32 = ");
             let line = crate::shaders::SCENE_WGSL
                 .lines()
+                .chain(crate::shaders::USER_FLAGS_WGSL.lines())
                 .find_map(|l| l.trim().strip_prefix(prefix.as_str()))
-                .unwrap_or_else(|| panic!("{name} is not in SCENE_WGSL"));
+                .unwrap_or_else(|| panic!("{name} is not in the WGSL"));
             line.trim_end_matches("u;").parse().unwrap()
         };
         assert_eq!(
@@ -2487,6 +2518,49 @@ mod tests {
         assert_eq!(constant("INSTANCE_NO_DECALS"), FLAG_NO_DECALS);
         assert_eq!(constant("INSTANCE_MIRRORED"), FLAG_MIRRORED);
         assert_eq!(constant("MATERIAL_TRANSLUCENT"), MATERIAL_FLAG_TRANSLUCENT);
+        assert_eq!(constant("INSTANCE_USER_0"), FLAG_USER_0);
+        assert_eq!(constant("INSTANCE_USER_1"), FLAG_USER_1);
+        assert_eq!(constant("INSTANCE_USER_2"), FLAG_USER_2);
+    }
+
+    #[test]
+    fn the_games_flags_are_the_engines_nowhere_and_leave_its_own_alone() {
+        let engine = FLAG_CAST_SHADOW
+            | FLAG_HIDDEN
+            | FLAG_NO_DECALS
+            | FLAG_MIRRORED
+            | crate::FLAG_NEAR_FADE
+            | crate::FLAG_SIGHT_FADE
+            | MATERIAL_FLAG_FEATURE_DRAWN
+            | MATERIAL_FLAG_RESOLVED
+            | MATERIAL_FLAG_TWO_SIDED
+            | MATERIAL_FLAG_NO_DECALS
+            | MATERIAL_FLAG_NO_DECAL_NORMALS
+            | MATERIAL_FLAG_TRANSLUCENT;
+        assert_eq!(FLAG_USER_ALL & engine, 0);
+        // They fit a static instance's packed record, so setting one never costs a full one.
+        assert_eq!(FLAG_USER_ALL & !crate::static_instance::STATIC_FLAG_MASK, 0);
+
+        let Some((_device, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let a = scene.spawn(InstanceDesc::new(geometry, at(0.0))).unwrap();
+        scene.set_user_flags(a, FLAG_USER_1 | FLAG_HIDDEN).unwrap();
+        assert_eq!(scene.flags(a), Some(FLAG_CAST_SHADOW | FLAG_USER_1));
+        scene.set_user_flags(a, 0).unwrap();
+        assert_eq!(scene.flags(a), Some(FLAG_CAST_SHADOW));
+        let m = scene.add_material(MaterialParams::default());
+        scene
+            .set_material_flags(m, MATERIAL_FLAG_TWO_SIDED)
+            .unwrap();
+        scene
+            .set_material_user_flags(m, FLAG_USER_2 | MATERIAL_FLAG_TRANSLUCENT)
+            .unwrap();
+        assert_eq!(
+            scene.material_flags(m),
+            MATERIAL_FLAG_TWO_SIDED | FLAG_USER_2
+        );
+        assert!(scene.set_material_user_flags(MaterialId(99), 0).is_err());
     }
 
     #[test]

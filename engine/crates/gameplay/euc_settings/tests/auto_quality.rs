@@ -65,9 +65,9 @@ fn a_phone_passes_over_steps_it_has_already_taken() {
     let mut q = AutoQuality::default();
     q.refresh(&values);
     slow(&mut q, 3);
-    // Contact shadows, reflections and ambient occlusion are off on Phone already.
+    // What the first four lower is off or as low on Phone already.
     assert!(q.is_on("shadow distance"));
-    assert_eq!(q.level(), 3);
+    assert_eq!(q.level(), 5);
     assert_eq!(
         q.value(&values, "r.shadow.distance_m"),
         Some(SettingValue::Int(24))
@@ -76,6 +76,44 @@ fn a_phone_passes_over_steps_it_has_already_taken() {
         q.value(&values, "r.shadow.cascades"),
         values.get("r.shadow.cascades")
     );
+}
+
+#[test]
+fn the_first_three_steps_leave_a_view_to_the_short_lighting_program() {
+    for tier in Tier::ALL {
+        let s = open(&[], tier);
+        let values = s.values();
+        let mut q = AutoQuality::default();
+        q.refresh(&values);
+        while q.level() < 3 {
+            slow(&mut q, 1);
+        }
+        let text = |key| match q.value(&values, key).or_else(|| values.in_force(key)) {
+            Some(SettingValue::Text(t)) => t,
+            other => panic!("{key}: {other:?}"),
+        };
+        assert_eq!(text("r.gi.method"), "baked", "{tier:?}");
+        assert_eq!(text("r.gi.reflections"), "probes", "{tier:?}");
+        assert_eq!(text("r.gi.ao"), "off", "{tier:?}");
+    }
+}
+
+#[test]
+fn a_step_the_engine_would_make_nothing_of_is_passed_over() {
+    let s = open(&[], Tier::High);
+    let values = s.values();
+    let ladder = QualityLadder::new([
+        QualityStep::new("resolution").times("r.post.drs_min_scale", 0.85),
+        QualityStep::new("glow").off("r.post.bloom"),
+    ]);
+    let mut q = AutoQuality::new(ladder);
+    // An upscaler that takes no less than half, which is where the setting is.
+    q.refresh_with(&values, &|key, value| match value.as_f64() {
+        Some(v) if key == "r.post.drs_min_scale" => SettingValue::Float(v.max(0.5)),
+        _ => value,
+    });
+    slow(&mut q, 3);
+    assert_eq!(q.level(), 2, "straight to the glow");
 }
 
 #[test]

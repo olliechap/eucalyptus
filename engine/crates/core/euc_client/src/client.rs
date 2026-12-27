@@ -41,8 +41,8 @@ use euc_rhi::{
 };
 use euc_settings::{
     renderer_tier, start_device_facts, AutoQuality, FrameCap, FrameTime, Page, PendingFacts,
-    PlayerSettings, PlayerSettingsDesc, QualityLadder, RebindProgress, ScreenCommand, ScreenEffect,
-    ScreenState,
+    PlayerSettings, PlayerSettingsDesc, QualityLadder, QualityNote, RebindProgress, ScreenCommand,
+    ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use euc_ui::{A11yTracker, ReactiveCx, Rect, UiFrameOutput, UiTree, SCREEN_READER_KEY};
@@ -112,6 +112,10 @@ const LOG_DIR_KEY: &str = "diag.log_dir";
 /// The materials' draws in a frame past which the client says so (REND-68).
 #[cfg(feature = "world")]
 const MANY_MATERIAL_DRAWS: u64 = 4_000;
+
+/// Frames after a settings change before [`Client::tell_lighting`] looks at the view.
+#[cfg(feature = "world")]
+const LIGHTING_SETTLES: u64 = 8;
 
 /// How long a client waits for its renderer's pipelines before it says so (REND-47).
 const UNREADY_REPORT_NS: u64 = 10_000_000_000;
@@ -834,6 +838,15 @@ pub struct Client {
     enlarger: Option<Enlarger>,
     /// [`PlayerSettings::quality_edits`] when automatic quality last started from the preset.
     auto_edits: u64,
+    /// The frame of the GPU times automatic quality last counted.
+    #[cfg(feature = "world")]
+    pace_frame: u64,
+    /// The frame from which the lighting program in use is worth a look, after the settings
+    /// changed, and what the log last said of it ([`Client::tell_lighting`]).
+    #[cfg(feature = "world")]
+    lighting_due: Option<u64>,
+    #[cfg(feature = "world")]
+    lighting_told: Option<u32>,
     /// When the last frame began, in ns.
     frame_began: Option<u64>,
     /// The window's screen readers (UI-12): inactive offscreen, headless, with
@@ -1315,6 +1328,12 @@ impl Client {
             max_output_height: 0,
             enlarger: None,
             auto_edits: 0,
+            #[cfg(feature = "world")]
+            pace_frame: 0,
+            #[cfg(feature = "world")]
+            lighting_due: None,
+            #[cfg(feature = "world")]
+            lighting_told: None,
             frame_began: None,
             screen_reader: ScreenReaderBridge::inactive(),
             a11y: A11yTracker::new(),
@@ -1476,6 +1495,8 @@ impl Client {
         self.frames += 1;
         #[cfg(feature = "world")]
         self.warn_of_material_draws();
+        #[cfg(feature = "world")]
+        self.tell_lighting();
         // The last frame ended here: merge what every thread recorded in it (DIAG-09).
         self.overlay.metrics().merge();
         if let Some(play) = &mut self.play {
@@ -2043,22 +2064,22 @@ impl Client {
     /// (UI scale, subtitles) from [`Client::settings`] when it needs them.
     pub fn apply_settings(&mut self) {
         let tier = self.settings.quality();
-        // A quality the player changed starts automatic quality again from it.
+        // A preset the player chose starts automatic quality again from it; any other change keeps
+        // the steps taken (SET-26).
         let edits = self.settings.quality_edits();
         let values = self.settings.values();
-        let auto = AutoQuality::wanted(&values);
-        self.auto_target_s =
-            auto.then(|| AutoQuality::target_s(&values, self.settings.refresh_hz(&self.monitors)));
-        if !auto || self.auto_edits != edits {
+        let auto_on = AutoQuality::wanted(&values);
+        self.auto_target_s = auto_on
+            .then(|| AutoQuality::target_s(&values, self.settings.refresh_hz(&self.monitors)));
+        if !auto_on || self.quality != Some(tier) {
             self.auto_quality.reset();
-            self.auto_edits = edits;
+        } else if self.auto_edits != edits {
+            self.auto_quality.settings_changed();
         }
+        self.auto_edits = edits;
         if self.quality != Some(tier) {
             self.renderer.set_quality(renderer_tier(tier));
             self.quality = Some(tier);
-        }
-        if auto {
-            self.auto_quality.refresh(&values);
         }
         let (settings, auto) = (&self.settings, &self.auto_quality);
         let value = |k: &str| auto.value(&values, k);
@@ -2124,6 +2145,46 @@ impl Client {
         for listener in &mut self.settings_listeners {
             listener(&value);
         }
+        #[cfg(feature = "world")]
+        {
+            if let Some(world) = &self.features.world {
+                world.post.time_gpu_pace(auto_on);
+            }
+            self.lighting_due = Some(self.frames + LIGHTING_SETTLES);
+        }
+        // Last, since it asks what the features made of the settings.
+        if auto_on {
+            self.refresh_auto_quality();
+        }
+    }
+
+    /// Finds automatic quality's steps that change something, by what post makes of the render
+    /// scale (SET-26): no lower than the upscaler takes, and under dynamic resolution only by its
+    /// lowest scale, since the picture of a slow frame is there already.
+    fn refresh_auto_quality(&mut self) {
+        let values = self.settings.values();
+        #[cfg(feature = "world")]
+        if let Some(world) = &self.features.world {
+            let on = |k: &str| values.in_force(k).and_then(|v| v.as_bool()) == Some(true);
+            let drs = on(euc_post::drs::DRS);
+            let steers = drs && self.renderer.device().caps().timestamps_in_encoders;
+            let floor = f64::from(world.post.lowest_scale());
+            // With no GPU times to steer by, dynamic resolution stays at the fixed scale held
+            // between its bounds, so a step changes something by any of the three.
+            let effective = |key: &str, value: SettingValue| {
+                let used = match key {
+                    euc_post::stack::SCALE | euc_post::drs::DRS_MAX_SCALE if steers => false,
+                    euc_post::drs::DRS_MIN_SCALE | euc_post::drs::DRS_MAX_SCALE => drs,
+                    euc_post::stack::SCALE => true,
+                    _ => return value,
+                };
+                let scale = value.as_f64().unwrap_or(1.0).max(floor);
+                SettingValue::Float(if used { scale } else { 1.0 })
+            };
+            self.auto_quality.refresh_with(&values, &effective);
+            return;
+        }
+        self.auto_quality.refresh(&values);
     }
 
     /// Gives automatic quality (`settings.auto_quality`, SET-21) this game's own steps in place
@@ -2169,6 +2230,18 @@ impl Client {
             .is_some_and(|w| w.post.drs_at_floor());
         #[cfg(not(feature = "world"))]
         let resolution_at_floor = false;
+        #[cfg(feature = "world")]
+        if let Some(world) = &self.features.world
+            && let Some(pace) = world.post.gpu_pace()
+            && pace.frame != self.pace_frame
+        {
+            self.pace_frame = pace.frame;
+            self.auto_quality.gpu(euc_settings::GpuPace {
+                frame_ms: pace.frame_ms,
+                fixed_ms: pace.fixed_ms,
+                work: pace.work,
+            });
+        }
         self.record_frame_time(FrameTime {
             interval_s: seconds(now.saturating_sub(last)) as f32,
             target_s,
@@ -2179,22 +2252,33 @@ impl Client {
     /// Judges one frame's time for automatic quality. The client does this each frame; a test or
     /// a benchmark may feed times of its own.
     pub fn record_frame_time(&mut self, frame: FrameTime) {
-        let Some(level) = self.auto_quality.frame(frame) else {
+        let level = self.auto_quality.frame(frame);
+        if let Some(note) = self.auto_quality.take_note() {
+            let found = match note {
+                QualityNote::ChipSlowed(times) => format!(
+                    "the graphics chip runs {times:.1} times slower than at its best, so the \
+                     steps are kept"
+                ),
+                QualityNote::NoHelp => "the steps did not make frames faster, so they are given \
+                                        back one at a time"
+                    .into(),
+                QualityNote::Helped => {
+                    "giving a step back made frames slower, so the steps are kept".into()
+                }
+            };
+            report!("{}: automatic quality: {found}", self.program);
+        }
+        let Some(level) = level else {
             return;
         };
         let taken = self.auto_quality.taken();
         report!(
-            "{}: automatic quality: step {level} of {}{}{}",
+            "{}: automatic quality: step {level} of {}{}",
             self.program,
             self.auto_quality.ladder().steps.len(),
             taken
                 .last()
-                .map_or(String::new(), |s| format!(" ({})", s.name)),
-            if self.auto_quality.resting() {
-                ", the steps did not make frames faster"
-            } else {
-                ""
-            }
+                .map_or(String::new(), |s| format!(" ({})", s.name))
         );
         self.apply_settings();
     }
@@ -2874,6 +2958,37 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// Says which of the lighting's two programs the view got, and what kept it from the short one
+    /// (SET-25): once the settings have taken hold, and only when it is not what was said last.
+    #[cfg(feature = "world")]
+    fn tell_lighting(&mut self) {
+        if self.lighting_due.is_none_or(|due| self.frames < due)
+            || !self.renderer.last_report().pending_features.is_empty()
+        {
+            return;
+        }
+        let Some(world) = &self.features.world else {
+            return;
+        };
+        let stats = world.lighting.stats();
+        // No lit view yet, such as behind a menu: look again next frame.
+        if stats.froxels == 0 {
+            return;
+        }
+        self.lighting_due = None;
+        if self.lighting_told == Some(stats.whole_for) {
+            return;
+        }
+        self.lighting_told = Some(stats.whole_for);
+        let reasons = stats.whole_reasons();
+        let found = if reasons.is_empty() {
+            "the short program".into()
+        } else {
+            format!("the whole program, for {}", reasons.join(", "))
+        };
+        report!("{}: lighting: {found}", self.program);
     }
 
     /// Says once when the materials' own draws alone would slow a computer's CPU (REND-68). Looks

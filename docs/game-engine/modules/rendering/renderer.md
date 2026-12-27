@@ -134,6 +134,8 @@
 
 **Built (draws sorted by material, REND-68, review).** `MaterialSort` (`material_sort.rs`) sorts the draw lists by material in three compute passes, so a feature that draws one material at a time records that material's draws and not the scene's. `DrawTemplate::declare_sorted` gives them to a pass. The saved `r.pipeline` chooses between `deferred` and `visbuffer`; `VisBuffer` or `Forward2d` named in the game's `ClientDesc` wins.
 
+**Built (the game's own flags and a window's size, REND-69 and REND-70, review).** `FLAG_USER_0` to `FLAG_USER_2` are instance and material flags the engine never uses; `user_flags(slot)` reads them in WGSL. `texture_desc` describes textures from outside the graph, such as a window's.
+
 ## Purpose and scope
 
 The renderer turns the simulated world into frames. It owns the per-frame **render graph** (the DAG

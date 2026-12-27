@@ -175,6 +175,21 @@ fn prev_render_uv(uv: vec2<f32>) -> vec2<f32> {
 }
 "#;
 
+/// Reads the flags kept for the game (REND-69). Include it after [`SCENE_WGSL`], in which it is not:
+/// that text is in every material's module, and a change to it means cooking them all again.
+pub const USER_FLAGS_WGSL: &str = r#"
+// `FLAG_USER_0` to `FLAG_USER_2`: the flags kept for the game, on instances and materials alike.
+const INSTANCE_USER_0: u32 = 512u;
+const INSTANCE_USER_1: u32 = 1024u;
+const INSTANCE_USER_2: u32 = 2048u;
+
+// The game's flags of the instance in `slot`: its own, and those of the material it wears.
+fn user_flags(slot: u32) -> u32 {
+    let flags = instance_flags(slot) | material_flags(instance_material(slot));
+    return flags & (INSTANCE_USER_0 | INSTANCE_USER_1 | INSTANCE_USER_2);
+}
+"#;
+
 /// Group 1: the GPU scene ([`crate::scene`]), plus helpers for transforms and skinning.
 pub const SCENE_WGSL: &str = r#"
 struct GeometryEntry {

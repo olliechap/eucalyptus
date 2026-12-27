@@ -163,8 +163,7 @@ pops.show(&mut cx, &view, reduced_motion, |p| project(p)); // as for project_mar
   important look last: when two add up, the later one's look stays.
 - Numbers past `ProjectionDesc::fade_end_m` (50 m unless you set it) are not drawn.
 - `PopDesc::occluded` hides numbers behind the scene, only on `ScreenLayer::World` and not on WebGL2.
-- In your own style for them, keep the `text-shadow` blur to a tenth of the `font-size`; a wider one is
-  cut off square.
+- Under large text a `text-shadow` blurs by at most a tenth of the `font-size`; a wider one looks the same.
 - `ui.numbers.max` caps how many show: `PopDesc::with_settings`, and `NumberPops::set_max` when it
   changes.
 
