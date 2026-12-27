@@ -4,13 +4,18 @@ use euc_animation::AnimationPlugin;
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, ExecutorMode, World, WorldDesc};
 use euc_gameplay::{
-    bail_out, seats_of, spawn_player, start_mount, ControllerKind, GameplayPlugin, MountRefusal,
-    MovementParams, PlayerId, RidePhase, SeatFit, VEHICLE_SEATS,
+    bail_out, seats_of, spawn_player, start_mount, ControllerKind, GameplayPlugin, Mountable,
+    MovementParams, PlayerId, RidePhase, Riding, SeatFit, VEHICLE_SEATS,
 };
 use euc_gameplay_net::harness::{self, vehicle_intent};
-use euc_gameplay_net::{make_networked_vehicle, NetSide, NetVehiclePlugin, HAND_OVER_VEHICLES};
+use euc_gameplay_net::{
+    make_networked, make_networked_vehicle, NetSide, NetVehiclePlugin, HAND_OVER_VEHICLES,
+};
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_physics::{Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, WorldTransform};
+use euc_physics::{
+    Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, Velocity, WorldTransform,
+};
+use euc_replication::{NetEntity, NetId};
 use euc_vehicles::{
     examples, spawn_vehicle, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn,
     VehiclesPlugin,
@@ -20,6 +25,10 @@ const CAR: AssetId = AssetId(1);
 
 /// A car, and a pawn at its door, in a deterministic world.
 fn car_and_pawn(networked: bool) -> (World, Entity, Entity) {
+    world_with(networked, true)
+}
+
+fn world_with(networked: bool, animation: bool) -> (World, Entity, Entity) {
     let at = |x, y| WorldPos(DVec3::new(x, y, 0.0));
     let mut world = World::new(WorldDesc::default());
     world.set_executor(ExecutorMode::Deterministic);
@@ -37,7 +46,9 @@ fn car_and_pawn(networked: bool) -> (World, Entity, Entity) {
         assert!(world.system_names().any(|n| n == HAND_OVER_VEHICLES));
     }
     assert!(world.system_names().any(|n| n == VEHICLE_SEATS));
-    AnimationPlugin::default().install(&mut world);
+    if animation {
+        AnimationPlugin::default().install(&mut world);
+    }
     let floor = world.spawn();
     world
         .insert(floor, WorldTransform::at(at(0.0, -1.0)))
@@ -88,11 +99,37 @@ fn a_network_s_systems_beside_it_change_no_drive() {
     assert_eq!(alone, drive(true));
 }
 
+/// GAME-73: a networked vehicle takes a pawn by gameplay's own seats, and is driven by it.
 #[test]
-fn a_vehicle_takes_nobody_from_the_moment_it_is_networked() {
+fn a_networked_vehicle_takes_a_driver() {
     let (mut world, pawn, car) = car_and_pawn(true);
     let registry = harness::registry(&mut World::new(WorldDesc::default()));
     make_networked_vehicle(&mut world, car, registry.class("prop").unwrap()).unwrap();
-    let on = start_mount(&mut world, pawn, car);
-    assert_eq!(on, Err(MountRefusal::Predicted));
+    assert_eq!(start_mount(&mut world, pawn, car), Ok(RidePhase::Seated));
+}
+
+/// A server without `AnimationPlugin` puts riders on their seats itself.
+#[test]
+fn a_server_without_animation_seats_them_too() {
+    let (mut world, pawn, car) = world_with(true, false);
+    let registry = harness::registry(&mut World::new(WorldDesc::default()));
+    make_networked_vehicle(&mut world, car, registry.class("prop").unwrap()).unwrap();
+    world
+        .insert(car, NetId(NetEntity::new(7, 0).unwrap()))
+        .unwrap();
+    make_networked(&mut world, pawn, registry.class("pawn").unwrap()).unwrap();
+    assert_eq!(start_mount(&mut world, pawn, car), Ok(RidePhase::Seated));
+    world.get_mut::<Velocity>(car).unwrap().linear = Vec3::new(0.0, 0.0, -8.0);
+    for _ in 0..30 {
+        world.run_schedule();
+    }
+    let seat = world.get::<Mountable>(car).unwrap().seats[0].offset;
+    let place = |e| *world.get::<WorldTransform>(e).unwrap();
+    let (on, is) = (place(car), place(pawn));
+    let want = on.position.offset(on.rotation.rotate(seat.translation));
+    assert!(on.position.relative_to(WorldPos::ORIGIN).length() > 0.5);
+    assert!(is.position.relative_to(want).length() < 1e-4);
+    bail_out(&mut world, pawn).unwrap();
+    world.run_schedule();
+    assert!(world.get::<Riding>(pawn).is_none());
 }

@@ -439,6 +439,10 @@ pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Optio
             .insert(pawn, euc_netcode::NetTeleport::default())
             .ok()?;
     }
+    // Likewise who sits where.
+    if world.get::<crate::NetSeat>(pawn).is_none() {
+        world.insert(pawn, crate::NetSeat::default()).ok()?;
+    }
     if stepped_by_prediction(world, pawn) {
         world.insert(pawn, ExternalStep).ok()?;
     }
@@ -509,6 +513,11 @@ fn probe_ground(
 /// A predicted pawn's pose and capsule (NETC-42): a led remote pawn stops where it meets it.
 /// Pawns are moved by queries and carry no collider while predicted.
 pub(crate) fn own_pawn(world: &World, e: Entity) -> Option<(WorldTransform, Collider, f32)> {
+    // Whoever sits in a vehicle is met with it: seen as one who stands there, a pawn at 30 m/s
+    // would stop every vehicle whose newest state is behind it.
+    if crate::ride::is_seated(world, e) {
+        return None;
+    }
     world.get::<NetPawn>(e)?;
     let wt = *world.get::<WorldTransform>(e)?;
     let params = world.get::<MovementParams>(e)?;
@@ -561,6 +570,18 @@ fn step_pawns(
             let _ = world.insert(e, s);
         }
         let (params, before) = step_params(world, e, default_params, server);
+        if crate::ride::hold(world, e, frame_intent.actions.fire) {
+            sit(
+                world,
+                e,
+                &pawn,
+                &motion,
+                &params,
+                frame_intent,
+                (dt, server),
+            );
+            continue;
+        }
         let body = world.resource::<PhysicsWorld>().and_then(|p| p.body_of(e));
         let filter = params.pawn_filter(body);
         let mut m = load_movement(&pawn, Some(&motion), &params);
@@ -625,6 +646,30 @@ fn step_pawns(
             let _ = world.insert(e, s);
         }
     }
+}
+
+/// A tick of a pawn that sits in a vehicle (GAME-73): its place is its seat's, its stance and its
+/// movement stand still, and its sprint meter fills as it does offline.
+fn sit(
+    world: &mut World,
+    e: Entity,
+    pawn: &NetPawn,
+    motion: &NetPawnMotion,
+    params: &MovementParams,
+    intent: MoveIntent,
+    (dt, server): (f32, bool),
+) {
+    let m = load_movement(pawn, Some(motion), params);
+    if let Some(mut s) = sprint_of(world, e, server) {
+        s.gate(&m, &intent, dt);
+        let _ = world.insert(e, NetSprint::capture(&s.meter));
+        let _ = world.insert(e, s);
+    }
+    // On the server gameplay's rider has the vehicle's velocity; a client's has none.
+    if !server && world.get::<CharacterMovement>(e).is_some() {
+        let _ = world.insert(e, m);
+    }
+    let _ = world.insert(e, PawnInput(intent));
 }
 
 /// The sprint meter a predicted pawn steps with this tick (GAME-53), or `None` for a pawn
@@ -785,8 +830,12 @@ fn hand_over(world: &mut World) {
     crate::weapon::hand_over_weapons(world);
 }
 
-/// Writes `pawn`'s mirrors from its gameplay components, each only when it changed.
+/// Writes `pawn`'s mirrors from its gameplay components, each only when it changed. Those of a pawn
+/// in a vehicle stand still.
 pub(crate) fn publish_mirrors(world: &mut World, pawn: Entity) {
+    if crate::ride::is_held(world, pawn) {
+        return;
+    }
     let (Some(m), Some(t)) = (
         world.get::<CharacterMovement>(pawn).cloned(),
         world.get::<WorldTransform>(pawn).copied(),
@@ -924,6 +973,9 @@ fn follow_pawns(world: &mut World) {
             }
         }
         let fresh = world.get::<CharacterMovement>(e).is_none();
+        if fresh && crate::ride::waits(world, e) {
+            continue;
+        }
         if fresh {
             let params = world
                 .get::<NetMovementParams>(e)

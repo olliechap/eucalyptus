@@ -65,8 +65,9 @@
 //!
 //! - Vehicles (VEH-17): [`NetVehiclePlugin`], a plugin of its own, and [`make_networked_vehicle`].
 //!   The player in whose hands a vehicle is predicts it with `euc_vehicles`' own step; everybody
-//!   else sees its chassis interpolated and its telemetry as the driver's. The game spawns the
-//!   vehicle, seats the driver and gives the vehicle an `Owner`.
+//!   else sees its chassis interpolated and its telemetry as the driver's. A player's
+//!   pawn gets in and out by `use` (GAME-73, [`NetSeat`]), and whoever takes the wheel is given the
+//!   vehicle; or the game gives it an `Owner` itself.
 //!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
@@ -97,6 +98,7 @@ pub use outcome::SwingImpactProbe;
 mod plugin;
 mod projectile;
 mod record;
+mod ride;
 mod riders;
 mod seats;
 mod sight;
@@ -124,6 +126,9 @@ pub use plugin::{
 pub use projectile::{NetProjectile, NetProjectileClass, NetProjectileSpec};
 pub use record::{
     mark_discontinuity, MotionDiscontinuity, RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,
+};
+pub use ride::{
+    NetSeat, NetSeatFit, FOLLOW_RIDES, PLACE_RIDER, PLACE_RIDERS, SYNC_RIDES, SYNC_RIDES_LATE,
 };
 pub use riders::{NetRiderSeat, FOLLOW_SEATS, PUBLISH_SEATS};
 pub use seats::{

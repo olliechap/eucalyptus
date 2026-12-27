@@ -11,7 +11,8 @@
 //! - [`drive_seated`] writes the `VehicleInput` of each vehicle from the frame of the player who
 //!   sits at its wheel, and [`control_mode`] says which controls a player's pawn needs.
 //!
-//! A vehicle that a network steps takes no riders yet: seats over the network are GAME-73. A
+//! Over a network the server does all this for its pawns, and prediction writes the driver's input
+//! ([`drive_seated`] leaves those alone); `euc_gameplay_net` tells the clients (GAME-73). A
 //! [`crate::SaveGame`] keeps who sits where, but not a vehicle's handbrake.
 
 use euc_ecs::{Component, Entity, QueryState, World};
@@ -99,16 +100,34 @@ pub fn seats_of(desc: &VehicleDesc, fit: &SeatFit) -> Mountable {
     }
 }
 
-/// On a vehicle that a network steps: nobody gets in (GAME-73). `euc_gameplay_net` puts it on
-/// the server's; a client's have their `ExternalVehicle`.
+/// On a vehicle whose riders the network knows of, on its server: predicted pawns may get in.
+/// `euc_gameplay_net` puts it there. A client's vehicles have their `ExternalVehicle` and take
+/// nobody: the server is asked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NetworkedSeats;
+pub struct NetworkedSeats {
+    /// The game gave the vehicle to a player itself. Its wheel is not to be had by getting in; its
+    /// other seats are.
+    pub wheel_is_given: bool,
+}
 
 impl Component for NetworkedSeats {}
 
-pub(crate) fn networked(world: &World, vehicle: Entity) -> bool {
+fn networked(world: &World, vehicle: Entity) -> bool {
+    followed(world, vehicle) || world.get::<NetworkedSeats>(vehicle).is_some()
+}
+
+/// On a client: the server says who sits in it.
+pub(crate) fn followed(world: &World, vehicle: Entity) -> bool {
     world.get::<ExternalVehicle>(vehicle).is_some()
-        || world.get::<NetworkedSeats>(vehicle).is_some()
+}
+
+pub(crate) fn seats_online(world: &World, vehicle: Entity) -> bool {
+    networked(world, vehicle) && !followed(world, vehicle)
+}
+
+pub(crate) fn wheel_is_given(world: &World, vehicle: Entity) -> bool {
+    let seats = world.get::<NetworkedSeats>(vehicle);
+    seats.is_some_and(|seats| seats.wheel_is_given)
 }
 
 fn desc_of(world: &World, vehicle: Entity) -> Option<&VehicleDesc> {
@@ -124,7 +143,7 @@ fn has_fallen(world: &World, vehicle: Entity) -> bool {
 pub(crate) fn refusal(world: &World, vehicle: Entity) -> Option<MountRefusal> {
     world.get::<Vehicle>(vehicle)?;
     let damage = world.get::<VehicleDamage>(vehicle);
-    if networked(world, vehicle) {
+    if followed(world, vehicle) {
         Some(MountRefusal::Predicted)
     } else if has_fallen(world, vehicle)
         || damage.is_some_and(|d| d.phase() == DamagePhase::Exploded)
@@ -227,7 +246,7 @@ impl VehicleSeats {
         let at_wheel = riders.filter(|riding| drives(world, riding));
         self.driven.extend(at_wheel.map(|riding| riding.mount));
         self.driven.retain(|vehicle| {
-            world.get::<Vehicle>(*vehicle).is_some() && !networked(world, *vehicle)
+            world.get::<Vehicle>(*vehicle).is_some() && !followed(world, *vehicle)
         });
         self.driven
             .sort_unstable_by_key(|vehicle| vehicle.to_bits());
@@ -245,8 +264,8 @@ impl VehicleSeats {
         self.left
             .sort_unstable_by_key(|(vehicle, _)| vehicle.to_bits());
         for (vehicle, wheel) in &self.left {
-            if networked(world, *vehicle) {
-                // The network's now, with its input.
+            if followed(world, *vehicle) {
+                // The server's now, with its input.
                 let _ = world.remove::<AtTheWheel>(*vehicle);
                 continue;
             }

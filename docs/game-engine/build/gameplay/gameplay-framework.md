@@ -1154,13 +1154,33 @@ race starts GAME-74, photo mode GAME-75, the replay viewer GAME-77, and the blin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | GAME-15, VEH-17, ANIM-26 | todo |
+| P4m | L | GAME-15, VEH-17, ANIM-26 | review |
 
-**Scope.** Split from GAME-15. The server decides who sits where from the player's own `use`; the driver gets the vehicle's `Owner`, and gives it back when they get out. A seat mirror on the pawn names vehicle and seat. While seated a pawn's `NetPawn` stands still
-and both sides put the pawn on the seat, so that it costs nothing on the wire and corrects nothing; it is drawn with the vehicle's `VisualOffset`. It has no body on any client: its capsule would push the car it sits in (VEH-17). `bail_out`, thrown riders and a disconnect at the wheel.
+**Goal.** Online, a player gets into a networked vehicle with their own `use`, drives or rides along, changes seat and gets out, and everybody sees it, with no new wire cost while seated and no corrections because of the seat. Two pull requests: `DrawnOn`, then the rest. Ruling: `reviews/game73-ruling.md`.
 
-Its plan must cover (`reviews/game15-ruling.md`): the server pawn's real `WorldTransform` is on the seat, and interest, lag compensation and anti-cheat use that or the vehicle's history, never the still `NetPawn`; getting out is a marked teleport for remote clients;
-a late joiner, or a pawn that arrives before its vehicle, must not see it standing at the old place; the driver's pawn is placed after the predicted vehicle step, in re-simulation too.
+**Built.**
+
+1. **`euc_physics::DrawnOn`.** An entity drawn at a fixed place in another one's drawn frame, whatever smoothing, lead or interpolation that has. `drawn_transform` and `drawn_snaps` honour it, four deep; a target that is gone or a cycle falls back to the entity's own. Presentation only: not hashed, saved or reflected.
+2. **`NetSeat`** (`ride.rs`): vehicle, seat, whether the weapon is safe, and whether the pawn left to be somewhere else. On every networked pawn from the start, so that it is in the spawn and in prediction's history at every tick.
+3. **Server.** `gameplay_net.sync_rides` after `gameplay.vehicle_seats`, and again after the tick's uses and respawns, writes it from `Riding`. Getting in: the pawn's mirrors stand still, `External`, at rest. Getting out: the mirrors are written from where gameplay put it, and it is marked as teleported. `ByTheSeat` on a vehicle remembers whom the seats gave it to, so that an owner the game set is never taken; it outlives the hand-back until `gameplay_net.hand_over_vehicles` has read it, which leaves the parked input as it is.
+4. **Pawn step.** A seated pawn does not move. It is placed on the seat before the step and after physics, also when a tick is simulated again. No trigger, a burst ends, and a held trigger stays dead until it is let go on foot.
+5. **Clients.** `gameplay_net.follow_rides` gives vehicles their `Mountable` from the model and `NetSeatFit`, takes the riders' bodies away, gives them a `Riding` (`euc_gameplay::follow_ride`) and draws them by `DrawnOn`. A pawn first seen seated gets nothing until its vehicle and model are here.
+6. **`euc_gameplay`.** `NetworkedSeats { wheel_is_given }` no longer refuses; a client's vehicle does. The camera's shoulder is probed where a rider is drawn, not where it is simulated.
+
+**Limits.** From a standing car, with the throttle held through getting in and out, a client draws it at most 0.25 m from the server's while the wheel changes hands (50 and 100 ms each way, 5% loss), and nothing drives it afterwards. At speed the difference is prediction's ordinary lead: about 2 m for who jumps out at 14 m/s.
+
+**Not in it.** Predicted getting in; montages in and out online; weapons from a seat (GAME-78); players on skeleton mounts (GAME-72); races online; a player's request to bail out or change seat (the game's own message).
+
+**Spec.** Item 16; vehicles' item 18.
+
+### GAME-78 Weapons from a vehicle's seat
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-73, GAME-39 | todo |
+
+**Scope.** Filed by `reviews/game73-ruling.md`. Offline a seated pawn's weapon fires as on foot; online it has no trigger. Settle both: which seats may shoot (the `VehicleDesc` or the game says), from where and within what angles, and whom the shot passes (its own vehicle and riders).
+Online, a passenger's shot is judged from the vehicle as the shooter's client drew it, about 100 ms back, and a driver's from the predicted one; the rewind must take the seat along. Its plan goes to a networking review.
 
 ### GAME-74 Race starts
 

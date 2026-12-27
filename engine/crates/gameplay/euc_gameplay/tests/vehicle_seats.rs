@@ -13,16 +13,17 @@ use euc_gameplay::camera::{
 };
 use euc_gameplay::harness::{wp, GreyboxBuilder};
 use euc_gameplay::*;
-use euc_input::ControlMode;
+use euc_input::*;
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef, SimJobs,
     TickAlpha, Velocity, WorldTransform,
 };
+use euc_platform::{DeviceId, KeyCode, RawInputEvent, RawInputKind};
 use euc_reflect::LocKey;
 use euc_vehicles::{
-    examples, spawn_vehicle, AssistMask, SeatRole, VehicleDesc, VehicleEvent, VehicleInput,
-    VehicleModel, VehicleModels, VehicleSpawn, VehiclesPlugin, Wheels,
+    examples, spawn_vehicle, AssistMask, ExternalVehicle, SeatRole, VehicleDesc, VehicleEvent,
+    VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, VehiclesPlugin, Wheels,
 };
 
 const MODEL: AssetId = AssetId(1);
@@ -851,33 +852,90 @@ fn off_a_boat_one_swims_or_stands_on_the_dock() {
     }
 }
 
+/// GAME-73: a server's networked vehicle takes riders, but not at a wheel that the game gave away;
+/// a client's takes nobody by itself.
 #[test]
-fn a_network_s_vehicles_and_a_world_without_animation_take_nobody() {
+fn a_server_s_vehicle_takes_riders_and_a_client_s_does_not() {
     let desc = examples::car().unwrap();
     let mut scene = Scene::new(&desc, &road());
     let pawn = scene.pawn(scene.door(0));
     scene.steps(5);
     let vehicle = scene.vehicle;
-    scene.world.insert(vehicle, NetworkedSeats).unwrap();
-    let on = start_mount(&mut scene.world, pawn, vehicle);
-    assert_eq!(on, Err(MountRefusal::Predicted));
-
-    // One that the network took with somebody at the wheel: its input is the network's.
-    scene.world.remove::<NetworkedSeats>(vehicle).unwrap();
-    scene.seat(pawn, 0);
-    scene.world.insert(vehicle, NetworkedSeats).unwrap();
-    let theirs = VehicleInput {
-        steer: 0.25,
-        ..VehicleInput::default()
+    let given = NetworkedSeats {
+        wheel_is_given: true,
     };
-    scene.input(theirs);
+    scene.world.insert(vehicle, given).unwrap();
+    let wheel = start_mount_on(&mut scene.world, pawn, vehicle, 0);
+    assert_eq!(wheel, Err(MountRefusal::SeatTaken));
+    let on = start_mount(&mut scene.world, pawn, vehicle);
+    assert_eq!(on, Ok(RidePhase::Seated));
+    let (_, seat) = seat_of(&scene.world, pawn).unwrap();
+    assert_eq!(seat, SeatRole::Passenger);
+    bail_out(&mut scene.world, pawn).unwrap();
+
+    let free = NetworkedSeats::default();
+    scene.world.insert(vehicle, free).unwrap();
+    scene.steps(2);
+    scene.seat(pawn, 0);
     scene.steps(2);
     request_dismount(&mut scene.world, pawn, None).unwrap();
     scene.steps(5);
     assert_eq!(scene.phase(pawn), None);
-    let input = *scene.world.get::<VehicleInput>(vehicle).unwrap();
-    assert_eq!(input, theirs);
+    let input = scene.world.get::<VehicleInput>(vehicle).unwrap();
+    assert!(input.handbrake, "{input:?}");
 
+    let theirs = ExternalVehicle::Followed;
+    scene.world.insert(vehicle, theirs).unwrap();
+    let on = start_mount(&mut scene.world, pawn, vehicle);
+    assert_eq!(on, Err(MountRefusal::Predicted));
+    // Its server answers the same press: here it is no refusal.
+    request_use(&mut scene.world, pawn, vehicle);
+    scene.steps(1);
+    assert!(scene.world.read_events::<Interacted>().is_empty());
+}
+
+/// The driver's keys drive the car, but not one that the network steps: that has them already.
+#[test]
+fn drive_seated_leaves_a_network_s_vehicle_alone() {
+    let mut map = ActionMap::new(&driving_actions());
+    let player = PlayerSlot(0);
+    ControlModes::default().set(&mut map, player, ControlMode::Driving);
+    let mut frames = InputFrameAssembler::from_map(&map, 8).unwrap();
+    let intent = VehicleIntent::new(frames.clone());
+    let key = RawInputKind::Key {
+        key: KeyCode::W,
+        pressed: true,
+        repeat: false,
+    };
+    let press = RawInputEvent {
+        device: DeviceId::KEYBOARD,
+        t_ns: 1000,
+        kind: key,
+    };
+    map.process(player, &[press], 16_000_000);
+    frames.observe(&map, player, 16_000_000);
+    let frame = frames.assemble(player, 0, 0, 16_000_000);
+
+    let mut scene = Scene::new(&examples::car().unwrap(), &road());
+    let pawn = scene.pawn(scene.door(0));
+    scene.steps(5);
+    scene.seat(pawn, 0);
+    let vehicle = scene.vehicle;
+    for networked in [true, false] {
+        if networked {
+            let seats = NetworkedSeats::default();
+            scene.world.insert(vehicle, seats).unwrap();
+        } else {
+            scene.world.remove::<NetworkedSeats>(vehicle).unwrap();
+        }
+        drive_seated(&mut scene.world, &intent, &[(pawn, &frame)]);
+        let input = scene.world.get::<VehicleInput>(vehicle).unwrap();
+        assert_eq!(input.throttle > 0.5, !networked, "{input:?}");
+    }
+}
+
+#[test]
+fn a_world_without_animation_seats_nobody() {
     let mut world = World::new(WorldDesc::default());
     let physics = PhysicsPlugin::new(PhysicsWorldDesc::default());
     physics.install(&mut world).unwrap();
@@ -895,6 +953,7 @@ fn a_network_s_vehicles_and_a_world_without_animation_take_nobody() {
     let mount = world.spawn();
     let at = WorldTransform::at(wp(2.0, 0.0, 0.0));
     world.insert(mount, at).unwrap();
+    let desc = examples::car().unwrap();
     let seats = seats_of(&desc, &SeatFit::default());
     world.insert(mount, seats).unwrap();
     let on = start_mount(&mut world, pawn, mount);

@@ -335,6 +335,11 @@ pub fn run_interaction(world: &mut World) {
     };
     pending.sort_by_key(|r| (r.target.to_bits(), r.user.to_bits()));
     for UseRequest { user, target } in pending {
+        // On a client: its server answers the same press.
+        #[cfg(feature = "vehicles")]
+        if crate::vehicle_seats::followed(world, target) {
+            continue;
+        }
         let outcome = handle(world, user, target);
         world.send_event(Interacted {
             user,

@@ -42,8 +42,21 @@ impl Component for NetViewKind {}
 /// the server ahead of the client's swap, so the policy widens its sideways margin by
 /// [`view_side`] instead.
 fn view_of(world: &World, pawn: Entity) -> Option<ViewPoint> {
-    let eye = eye_of(world, pawn)?;
     let look = look_of(world, pawn).unwrap_or(Vec3::ZERO);
+    // From a seat, as its camera does (GAME-73).
+    if let Some((pivot, eye, distance)) = euc_gameplay::seat_view(world, pawn) {
+        let position = match world.get::<NetViewKind>(pawn).copied().unwrap_or_default() {
+            NetViewKind::FirstPerson => eye,
+            NetViewKind::ThirdPerson { follow_distance_m } => {
+                pivot.offset(look * -distance.unwrap_or(follow_distance_m).max(0.0))
+            }
+        };
+        return Some(ViewPoint {
+            position,
+            direction: look,
+        });
+    }
+    let eye = eye_of(world, pawn)?;
     let position = match world.get::<NetViewKind>(pawn).copied().unwrap_or_default() {
         NetViewKind::FirstPerson => eye,
         NetViewKind::ThirdPerson { follow_distance_m } => {

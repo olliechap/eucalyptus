@@ -63,6 +63,13 @@ pub(crate) fn seat_frame(world: &World, pawn: Entity) -> Option<SeatFrame> {
     })
 }
 
+/// What the camera of `pawn`'s player frames while it sits on a seat with a camera of its own: the
+/// point it turns round in third person, the eye in first, and the distance it keeps when that is
+/// the seat's to say. A server looks from there for its player (GAME-73).
+pub fn seat_view(world: &World, pawn: Entity) -> Option<(WorldPos, WorldPos, Option<f32>)> {
+    seat_frame(world, pawn).map(|seat| (seat.pivot, seat.eye, seat.distance))
+}
+
 /// Something else took a seated `pawn`, a respawn; `gameplay.riders` stands it up next tick.
 fn taken_off(world: &World, pawn: Entity) -> bool {
     world.get::<Riding>(pawn).is_some()
@@ -78,6 +85,8 @@ struct RigSeat {
     seat: Option<(Entity, u8)>,
     /// The mount's `drawn_snaps`.
     snaps: u32,
+    /// The pawn's own.
+    own: u32,
     last: Framed,
     /// Where the mount was drawn, or the pawn's own shoulder when it sat on none, and how fast it
     /// went: what it framed last is carried on with it.
@@ -116,6 +125,7 @@ pub(crate) fn ease(
     }
     let seat = follow.seat.map(|seat| (seat.mount, seat.seat));
     let snaps = seat.map_or(0, |(mount, _)| drawn_snaps(world, mount));
+    let own_snaps = drawn_snaps(world, follow.target);
     let place = follow.seat.map_or(follow.standing.shoulder, |seat| seat.at);
     let now = Framed {
         pivot: follow.pose.shoulder,
@@ -125,6 +135,7 @@ pub(crate) fn ease(
     let before = had.unwrap_or(RigSeat {
         seat: None,
         snaps,
+        own: own_snaps,
         last: Framed {
             pivot: follow.standing.shoulder,
             eye: follow.standing.eye,
@@ -140,6 +151,7 @@ pub(crate) fn ease(
     let mut next = RigSeat {
         seat,
         snaps,
+        own: own_snaps,
         place,
         velocity: follow.motion.velocity,
         ..before
@@ -148,7 +160,9 @@ pub(crate) fn ease(
     let put_elsewhere = left.is_some_and(|mount| {
         world.get::<Mountable>(mount).is_some() && drawn_snaps(world, mount) != before.snaps
     });
-    if put_elsewhere || (left.is_some() && taken_off(world, follow.target)) {
+    // Off its seat to somewhere else, as the server said.
+    let gone = left.is_some() && seat.is_none() && own_snaps != before.own;
+    if put_elsewhere || gone || (left.is_some() && taken_off(world, follow.target)) {
         rig.cut();
     }
     if !rig.started {

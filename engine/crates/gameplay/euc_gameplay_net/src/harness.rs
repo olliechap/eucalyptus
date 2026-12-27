@@ -61,6 +61,7 @@ pub fn actions() -> ActionMap {
         InputAction::button("slot_0"),
         InputAction::button("slot_1"),
         InputAction::button("slot_2"),
+        InputAction::button("use"),
     ])
 }
 

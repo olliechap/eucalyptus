@@ -1151,7 +1151,7 @@ fn bad_calls_say_so_and_change_nothing() {
     let refused = try_(t, run(&near, 2), &[driver, foot], &rules);
     assert_eq!(refused, RaceError::NoPlace(foot));
     // A network's, and one that climbs.
-    track.world.insert(car, NetworkedSeats).unwrap();
+    track.world.insert(car, NetworkedSeats::default()).unwrap();
     let refused = try_(&mut track, two(), &[foot, driver], &rules);
     assert_eq!(refused, RaceError::Networked(car));
     let sits = track.world.get::<Riding>(driver).unwrap().clone();

@@ -798,7 +798,7 @@ fn step_weapons_with(
         let active = world
             .get::<NetLoadout>(pawn)
             .is_some_and(|l| l.active == binding.slot);
-        let actions = if active {
+        let mut actions = if active {
             world
                 .get::<PawnInput>(pawn)
                 .map(|i| i.0.actions)
@@ -806,6 +806,11 @@ fn step_weapons_with(
         } else {
             PawnActions::default()
         };
+        // Nobody shoots from a vehicle (GAME-73). A reload and a cooldown go on.
+        if crate::ride::is_safe(world, pawn) {
+            (actions.fire, actions.aim) = (false, false);
+            w.burst_left = 0;
+        }
         let reserve = reserve_for(world, pawn, def);
         step_weapon(&mut w, def, actions, reserve, &clock, &mut step);
         let mut server_shot: Option<ShotView> = None;

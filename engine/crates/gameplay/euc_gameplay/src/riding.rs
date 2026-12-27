@@ -34,7 +34,9 @@
 //!
 //! Riding is saved with the pawn ([`crate::PawnSave::riding`]): a load seats the rider again.
 //! [`seat_at_once`] does the same for a mount that was put somewhere else.
-//! Predicted riders and mounts are refused: replicated mounts are ANIM-26. Everything here runs
+//! Predicted riders and mounts are refused (replicated mounts are ANIM-26), but for the seats of a
+//! networked vehicle, on its server (GAME-73). A client gives the riders it is told of their
+//! [`Riding`] with [`follow_ride`]. Everything here runs
 //! on the fixed tick in entity order; angles go through `euc_math::det`.
 
 use euc_animation::{
@@ -325,6 +327,70 @@ impl Riding {
     }
 }
 
+/// On a client's rider: its [`Riding`] says what the server decided, and nothing here acts on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FollowedRide;
+
+impl Component for FollowedRide {}
+
+/// Seats a client's `rider` on `seat` of `mount`, because its server did. It gets the [`Riding`]
+/// that [`crate::seat_of`], the controls and the camera go by, and [`Mounted`] is sent. Its capsule
+/// and its place are the caller's. False when `mount` has no such seat here.
+pub fn follow_ride(world: &mut World, rider: Entity, mount: Entity, seat: u8) -> bool {
+    let Some(mountable) = world.get::<Mountable>(mount) else {
+        return false;
+    };
+    let Some(to) = mountable.seat(seat).cloned() else {
+        return false;
+    };
+    let same = |r: &Riding| r.mount == mount && r.seat == seat;
+    if world.get::<Riding>(rider).is_some_and(same) {
+        return true;
+    }
+    let riding = Riding {
+        mount,
+        seat,
+        phase: RidePhase::Seated,
+        capsule: None,
+        body: None,
+        start: None,
+        mount_frame: None,
+        exits: Vec::new(),
+        dismount_montage: None,
+        exit: None,
+        thrown: false,
+        by_use: false,
+        last_use: false,
+        on_entity: to.on_entity.then_some(to),
+        stood_on: None,
+    };
+    if world.insert(rider, riding).is_err() || world.insert(rider, FollowedRide).is_err() {
+        return false;
+    }
+    world.send_event(Mounted { rider, mount, seat });
+    true
+}
+
+/// Ends what [`follow_ride`] began, and sends [`Dismounted`] with the place `rider` is at. Nothing
+/// happens to any other ride.
+pub fn end_followed_ride(world: &mut World, rider: Entity) {
+    if world.get::<FollowedRide>(rider).is_none() {
+        return;
+    }
+    let _ = world.remove::<FollowedRide>(rider);
+    let mount = world.get::<Riding>(rider).map(|r| r.mount);
+    let _ = world.remove::<Riding>(rider);
+    let at = world.get::<WorldTransform>(rider).map(|t| t.position);
+    if let (Some(mount), Some(at)) = (mount, at) {
+        world.send_event(Dismounted {
+            rider,
+            mount,
+            at,
+            thrown: false,
+        });
+    }
+}
+
 /// A rider sat down on `seat` of `mount`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mounted {
@@ -385,6 +451,34 @@ fn predicted(world: &World, e: Entity) -> bool {
         || world
             .get::<AnimGraphInstance>(e)
             .is_some_and(|i| i.is_driven() || i.is_predicted())
+}
+
+/// Whether prediction, or the network, keeps `rider` off `mount`.
+fn kept_off(world: &World, rider: Entity, mount: Entity) -> bool {
+    !seats_online(world, mount) && (predicted(world, rider) || predicted(world, mount))
+}
+
+/// A networked vehicle on its server, whose seats a player's pawn takes over the network.
+fn seats_online(world: &World, mount: Entity) -> bool {
+    #[cfg(feature = "vehicles")]
+    return crate::vehicle_seats::seats_online(world, mount);
+    #[cfg(not(feature = "vehicles"))]
+    {
+        let _ = (world, mount);
+        false
+    }
+}
+
+/// Whether `seat` of `mount` is not to be had: the wheel of a vehicle that the game gave to
+/// somebody itself.
+fn closed(world: &World, mount: Entity, seat: &MountSeat) -> bool {
+    #[cfg(feature = "vehicles")]
+    return seat.drives && crate::vehicle_seats::wheel_is_given(world, mount);
+    #[cfg(not(feature = "vehicles"))]
+    {
+        let _ = (world, mount, seat);
+        false
+    }
 }
 
 fn dead(world: &World, mount: Entity) -> bool {
@@ -541,9 +635,10 @@ fn choose_seat(
     riders: &[(Entity, u8)],
     at: Option<&WorldTransform>,
     feet: WorldPos,
+    closed: impl Fn(&MountSeat) -> bool + Clone,
 ) -> Option<u8> {
     let seats = mountable.seats.iter().zip(0..u8::MAX);
-    let mut free = seats.filter(|(_, i)| !taken(riders, *i));
+    let mut free = seats.filter(|(seat, i)| !taken(riders, *i) && !closed(seat));
     if mountable.driver_first
         && let Some((_, driver)) = free.clone().find(|(seat, _)| seat.drives)
     {
@@ -598,6 +693,11 @@ pub fn start_mount_on(
     mount_seat(world, rider, mount, Some(seat))
 }
 
+/// Whether something puts riders on `mount`'s own frame: `anim.mounts`, or the network.
+fn carries(world: &World, mount: Entity) -> bool {
+    seats_online(world, mount) || world.system_names().any(|n| n == euc_animation::MOUNTS)
+}
+
 fn mount_seat(
     world: &mut World,
     rider: Entity,
@@ -613,7 +713,7 @@ fn mount_seat(
     if world.get::<Riding>(rider).is_some() || world.get::<WarpedMove>(rider).is_some() {
         return Err(MountRefusal::Busy);
     }
-    if predicted(world, rider) || predicted(world, mount) {
+    if kept_off(world, rider, mount) {
         return Err(MountRefusal::Predicted);
     }
     let Some(mountable) = world.get::<Mountable>(mount).cloned() else {
@@ -633,8 +733,16 @@ fn mount_seat(
     let mount_at = world.get::<WorldTransform>(mount).copied();
     let index = match asked {
         Some(asked) if mountable.seat(asked).is_none() => return Err(MountRefusal::NoSeat),
-        Some(asked) => Some(asked).filter(|asked| !taken(&riders, *asked)),
-        None => choose_seat(&mountable, &riders, mount_at.as_ref(), t.position),
+        Some(asked) => {
+            let shut = |seat| closed(world, mount, seat);
+            Some(asked).filter(|asked| {
+                !taken(&riders, *asked) && !mountable.seat(*asked).is_some_and(shut)
+            })
+        }
+        None => {
+            let shut = |seat: &MountSeat| closed(world, mount, seat);
+            choose_seat(&mountable, &riders, mount_at.as_ref(), t.position, shut)
+        }
     };
     let Some(index) = index else {
         return Err(MountRefusal::SeatTaken);
@@ -644,7 +752,7 @@ fn mount_seat(
         return Err(MountRefusal::NoSeat);
     };
     // Nothing would put the rider on a seat that has no skeleton.
-    if seat.on_entity && !world.system_names().any(|n| n == euc_animation::MOUNTS) {
+    if seat.on_entity && !carries(world, mount) {
         return Err(MountRefusal::NoSeat);
     }
     let stood_on = world
@@ -727,7 +835,7 @@ pub fn change_seat(world: &mut World, rider: Entity, seat: u8) -> Result<(), Mou
     let Some(to) = mountable.seat(seat) else {
         return Err(MountRefusal::NoSeat);
     };
-    if taken(&riders_of(world, mount), seat) {
+    if taken(&riders_of(world, mount), seat) || closed(world, mount, to) {
         return Err(MountRefusal::SeatTaken);
     }
     if seat_target(world, rider, mount, to).is_none() {
@@ -935,6 +1043,9 @@ pub fn bail_out(world: &mut World, rider: Entity) -> Result<(), DismountRefusal>
 /// no more, and `gameplay.riders` tries again each tick. One that was getting on goes back.
 #[cfg_attr(not(feature = "vehicles"), allow(dead_code))]
 pub(crate) fn throw_off(world: &mut World, rider: Entity, velocity: Vec3) {
+    if world.get::<FollowedRide>(rider).is_some() {
+        return;
+    }
     let Some(riding) = world.get_mut::<Riding>(rider) else {
         return;
     };
@@ -1306,7 +1417,7 @@ fn leave_lost_seat(world: &mut World, rider: Entity, mount: Entity) {
 /// `gameplay.riders`: see [`RIDERS`].
 pub(crate) fn riders(world: &mut World) {
     let mut list: Vec<Entity> = world.query::<Entity>().iter(world).collect();
-    list.retain(|e| world.get::<Riding>(*e).is_some());
+    list.retain(|e| world.get::<Riding>(*e).is_some() && world.get::<FollowedRide>(*e).is_none());
     list.sort_by_key(|e| e.to_bits());
     for rider in list {
         let Some(mut riding) = world.get::<Riding>(rider).cloned() else {
@@ -1480,11 +1591,11 @@ pub fn may_sit(world: &World, rider: Entity, mount: Entity, seat: u8) -> Result<
     if world.get::<CharacterMovement>(rider).is_none() {
         return Err(MountRefusal::NoPawn);
     }
-    if predicted(world, rider) || predicted(world, mount) {
+    if kept_off(world, rider, mount) {
         return Err(MountRefusal::Predicted);
     }
     #[cfg(feature = "vehicles")]
-    if crate::vehicle_seats::networked(world, mount) {
+    if crate::vehicle_seats::followed(world, mount) {
         return Err(MountRefusal::Predicted);
     }
     let mountable = world.get::<Mountable>(mount);
@@ -1492,7 +1603,7 @@ pub fn may_sit(world: &World, rider: Entity, mount: Entity, seat: u8) -> Result<
         return Err(MountRefusal::NotMountable);
     };
     let to = mountable.seat(seat).ok_or(MountRefusal::NoSeat)?;
-    let carried = !to.on_entity || world.system_names().any(|n| n == euc_animation::MOUNTS);
+    let carried = !to.on_entity || carries(world, mount);
     if !carried || seat_target(world, rider, mount, to).is_none() {
         return Err(MountRefusal::NoSeat);
     }

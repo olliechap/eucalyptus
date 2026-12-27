@@ -702,10 +702,22 @@ pub(crate) fn follow_pose(
             .map(|previous| (*previous, alpha.max(0.0))),
         _ => None,
     };
+    // The camera frames the pawn where it is drawn (NETC-15, REND-17): netcode's smoothing
+    // offset and the blend between ticks move the shoulder and eye with the drawn pawn. Shots
+    // still leave from the simulated eye (`eye_of`).
+    let drawn = euc_physics::drawn_transform(world, target)
+        .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
+    // One drawn on something, a vehicle on a client, may be far from where it is simulated: its
+    // shoulder has room, or not, where it is drawn.
+    let (feet, drawn_shoulder) = if world.get::<euc_physics::DrawnOn>(target).is_some() {
+        (t.position.offset(drawn), Vec3::ZERO)
+    } else {
+        (t.position, drawn)
+    };
     let (pose, eye, aim) = match previous {
         // The tick's own values: today's path.
         None => {
-            let pose = shoulder_pose(query, &filter, &aim_rig, &stance, t.position, yaw, crouched);
+            let pose = shoulder_pose(query, &filter, &aim_rig, &stance, feet, yaw, crouched);
             // A pawn looks from its one eye, the one its shots leave; anything else from the
             // rig's.
             let eye = if world.get::<Pawn>(target).is_some() {
@@ -730,7 +742,7 @@ pub(crate) fn follow_pose(
                 ..stance
             };
             let pose = crate::aim::shoulder_pose_dropped(
-                query, &filter, &aim_rig, &between, t.position, yaw, drop,
+                query, &filter, &aim_rig, &between, feet, yaw, drop,
             );
             let height = if world.get::<Pawn>(target).is_some() {
                 world
@@ -745,11 +757,6 @@ pub(crate) fn follow_pose(
             (pose, eye, between.aim_t())
         }
     };
-    // The camera frames the pawn where it is drawn (NETC-15, REND-17): netcode's smoothing
-    // offset and the blend between ticks move the shoulder and eye with the drawn pawn. Shots
-    // still leave from the simulated eye (`eye_of`).
-    let drawn = euc_physics::drawn_transform(world, target)
-        .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
     // A pawn's own motion; anything else followed (a vehicle) has its body's speed and no feet.
     let (velocity, grounded) = match world.get::<CharacterMovement>(target) {
         Some(movement) => (movement.velocity, movement.grounded),
@@ -760,7 +767,7 @@ pub(crate) fn follow_pose(
         }
     };
     let standing = CameraPose {
-        shoulder: pose.shoulder.offset(drawn),
+        shoulder: pose.shoulder.offset(drawn_shoulder),
         eye: eye.offset(drawn),
         yaw,
         pitch,

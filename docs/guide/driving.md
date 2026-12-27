@@ -65,7 +65,6 @@ on their seats.
 - **Hold to get in.** With `hold_secs` above 0, a `use` that is held on after getting out counts again and gets back in.
 - **A race** puts everybody on a grid and holds them until "go": [Races](races.md).
 - **Bots** get in by `start_mount`, and then write the car's `VehicleInput` themselves.
-- **Not over the network yet.** A vehicle that `NetVehiclePlugin` steps takes nobody (GAME-73).
 
 ## Each tick
 
@@ -123,6 +122,20 @@ A computer driver writes `VehicleInput` itself: its brake only brakes, and it as
 Give the same `VehicleIntent` to `euc_gameplay_net::NetVehiclePlugin` (as `NetVehicleIntent`) on the server and on every
 client. It calls `read_for` on both sides. Nothing sends the bindings or `backs`: sides that differ in them correct
 each other all the time.
+
+Seats work as they do on one machine. On the server, give the vehicle its `seats_of` and its `Interactable`, call
+`make_networked_vehicle`, and give each pawn its `Interactor`. A player's own `use` then gets them in and out, and
+whoever takes the wheel drives.
+
+- **The server answers.** Nothing happens on the player's screen until the server has said so: one round trip. Then the pawn is drawn on its way onto the seat for 0.2 seconds. A montage in or out is not played online.
+- **The wheel gives the vehicle away.** The driver's `Owner` goes on the vehicle, and is taken back when they get out, change seat or are thrown off. A vehicle that you gave an `Owner` yourself stays that player's: everybody can ride along, and nobody takes its wheel by getting in.
+- **A player who leaves the game** must lose their pawn: at the disconnect, despawn it or take its `Owner` off. Its controls are then let go in the same tick, and the car rolls out. Until you do, it drives on with the last buttons they held.
+- **Clients make the seats themselves**, from the vehicle's model. With a `SeatFit` of your own, insert `NetSeatFit(fit)` on every client.
+- **A prompt on the client** needs the `Interactable` there too: insert it as the vehicle arrives. A client's `use` on it does nothing by itself.
+- **Changing seat and jumping out at speed** are for the server: send a message of your own, and call `change_seat` or `bail_out` there.
+- **Who sits where** is the same on a client: `seat_of`, `riders_of`, `control_mode`, `Mounted` and `Dismounted`.
+- **No shooting from a seat online.** From getting in on, a pawn's weapon has no trigger, and a trigger held through getting out counts again once it was let go. A reload goes on. On one machine a seated pawn can shoot (GAME-78 settles both).
+- **Animals and other mounts with a skeleton** take no player's pawn online yet (GAME-72), and races are not run online.
 
 ## How it sounds
 
@@ -240,5 +253,5 @@ placed.update(&world, &mut audio.engine, frame_s);
 
 ## Not built yet
 
-Seats over the network (GAME-73), aircraft, steering wheels with force feedback, an engine
+Aircraft, steering wheels with force feedback, an engine
 played from one recorded sweep (AUD-35).

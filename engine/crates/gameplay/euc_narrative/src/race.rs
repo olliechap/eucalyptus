@@ -10,8 +10,8 @@
 //!   names [`FALSE_START`], [`WRECK`], [`LEFT`] and [`GONE`]. A game's own rules are its own
 //!   `run.fail`.
 //!
-//! A race is not saved, but its run is: [`resume_race`] goes on after a load. Races over the
-//! network are GAME-73's.
+//! A race is not saved, but its run is: [`resume_race`] goes on after a load. A race
+//! runs on one machine: it takes no networked vehicle.
 
 use euc_ecs::{Entity, Resource, ScheduleLabel, SystemDesc, World};
 use euc_gameplay::{
