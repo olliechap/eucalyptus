@@ -1044,13 +1044,9 @@ CHAR-36 and PHYS-12a (both merged to `main`, at `review`); PHYS-12a's VER-20 tim
 **Still open:**
 - Hard edges inside a garment are drawn smooth, since the authored edge is not kept.
 - A tight fold shades in steps as wide as the mesh's cells: normals are per vertex.
-- The change to the skinned mesh past `Near` is a cut (CHAR-48).
 - `Skinning::bounds` is one sphere around body and garment, so a cape blown far out makes a
   character's sphere large and its culling loose. `classify` measures its distance to that sphere's
   centre, so the garment also shifts that distance and can change the character's level of detail.
-- Pins are skinned linearly (the ruling's D2). On a character skinned with dual quaternions, set for its
-  mesh or by the live setting `geo.skinning_method`, pins weighted to several joints leave the body, by
-  up to 88 mm measured with a joint at 90 degrees (CHAR-48).
 - The look of a garment in motion is checked in CHAR-41, and a real-GPU run is VER-23's.
 - The shading model is CHAR-44; the part that follows the thread is CHAR-49.
 
@@ -5229,7 +5225,7 @@ through all of them grows with the square of the garment. Binding took, in relea
   too, and `a_lighter_mesh_wears_the_garment` binds one that `simplify_mesh` made.
 - What is left over keeps its length where a joint's scale has grown the garment.
 
-**Still open.** Past `Near` the change to the skinned mesh is still a cut: CHAR-48.
+**Still open.** Nothing: the cut to the skinned mesh past `Near` is CHAR-48's, built.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
@@ -5434,7 +5430,7 @@ change of the character's own material reached only its first part.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-42 | todo |
+| P5 | M | CHAR-42 | review |
 
 **Goal.** A cape does not jump when its character walks out of cloth range, and its collar stays on the
 shoulders of a character skinned with dual quaternions. Split from CHAR-42 by
@@ -5503,6 +5499,17 @@ impl CharacterCloth {
 under `EUC_RHI_WEB_PROFILE=1`, and the merge check pass.
 
 **Review.** An agent who did not write it opens eight frames of a caped character walking through the band.
+
+**Built.** As planned, with `Skinning::palette_rows`, which copies the palette a character is drawn with this frame.
+- `ClothUse::skinning` carries the method, so a garment no frame has drawn yet has its pins skinned linearly until
+  the tick after its first frame (`pins_follow_the_characters_method`, in `euc_client`).
+- A warm frame in the stretch is held to no allocation as CHAR-42's change of mesh is, by
+  `changing_mesh_makes_no_room`, for the reason given there. The palette goes into a list the store keeps.
+- The other tests are in `euc_geometry/tests/skinning.rs`, `src/lod.rs` and `tests/cloth_lods.rs`. The farthest a
+  vertex moved in a frame of `walking_away_moves_no_vertex_far` is 11.3 mm, of 12.2 allowed.
+- The look check's pictures come from `easing_shots_for_the_look_check` (`EUC_CAPE_SHOTS=<dir>`).
+- A morph target moves a skinned garment and not a simulated one, so one that has morphs still changes by the
+  morph's reach where the skinned mesh takes over.
 
 **Still open.** A character pushed out of `Near` by the caps, not by distance, still cuts: more than 64
 characters near the camera.

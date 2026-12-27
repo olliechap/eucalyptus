@@ -6,8 +6,9 @@
 use std::sync::{Arc, Mutex};
 
 use euc_geometry::{
-    skin_normal_dq, skin_point_dq, skin_tangent, skin_tangent_dq, MorphTarget, MorphTargets,
-    SkinSource, SkinWeights, SkinnedVertex, Skinning, SkinningFeature, SkinningMethod, SKIN_PASS,
+    skin_normal_dq, skin_point_dq, skin_tangent, skin_tangent_dq, skin_vertex_rows, MorphTarget,
+    MorphTargets, SkinSource, SkinWeights, SkinnedVertex, Skinning, SkinningFeature,
+    SkinningMethod, SKIN_PASS,
 };
 use euc_math::{DVec3, Quat, Transform, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
@@ -359,6 +360,77 @@ fn compute_skinning_matches_vertex_skinning() {
         report.passes
     );
     assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// The CPU's skin from palette rows (CHAR-48) is the pass's, by both methods.
+#[test]
+fn cpu_rows_match_the_pass() {
+    let Some(mut s) = setup(None) else {
+        return;
+    };
+    let device = s.r.device().clone();
+    let mut rows = vec![[0.0; 12]];
+    s.skinning.palette_rows(s.instance, &mut rows);
+    assert_eq!(rows, Vec::<[f32; 12]>::new(), "the bind pose has none");
+    let mut apart = 0.0f32;
+    for angle in [0.5, 1.4, 3.0] {
+        let mut both = Vec::new();
+        for method in [SkinningMethod::Linear, SkinningMethod::DualQuat] {
+            s.skinning.set_method(method);
+            s.skinning
+                .set_pose(s.r.scene_mut(), s.instance, &matrices(&pose(angle)))
+                .unwrap();
+            frame(&mut s.r);
+            s.skinning.palette_rows(s.instance, &mut rows);
+            assert_eq!(rows.len(), 2);
+            let drawn = s.skinning.read(&device, s.instance).unwrap();
+            for (i, got) in drawn.iter().enumerate() {
+                let bind = SkinnedVertex {
+                    position: s.mesh.positions[i],
+                    normal: s.mesh.normals[i],
+                    uv: s.mesh.uvs[i],
+                    previous: s.mesh.positions[i],
+                    tangent: s.mesh.tangents[i],
+                };
+                let (joints, weights) = (s.mesh.joints[i], s.mesh.weights[i]);
+                let [p, n, t] = skin_vertex_rows(&bind, joints, weights, &rows, method);
+                let why = format!("{method:?} at {angle}, vertex {i}");
+                assert!(near(got.position, v3(p), 1e-4), "{why}: {got:?} {p:?}");
+                assert!(near(got.normal, v3(n), 1e-4), "{why}: {got:?} {n:?}");
+                let [x, y, z, _] = got.tangent;
+                assert!(near([x, y, z], v3(t), 1e-4), "{why}: {got:?} {t:?}");
+            }
+            both.push(drawn);
+        }
+        for (a, b) in both[0].iter().zip(&both[1]) {
+            let off = |k: usize| (a.position[k] - b.position[k]).abs();
+            apart = apart.max(off(0)).max(off(1)).max(off(2));
+        }
+    }
+    assert!(apart > 0.02, "the methods differ: {apart} m");
+    // What the pass leaves alone: no weight, and a joint past the palette.
+    let vertex = SkinnedVertex {
+        position: [1.0, 2.0, 3.0],
+        normal: [0.0, 1.0, 0.0],
+        uv: [0.0; 2],
+        previous: [0.0; 3],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    };
+    for method in [SkinningMethod::Linear, SkinningMethod::DualQuat] {
+        let bind = skin_vertex_rows(&vertex, [0; 4], [0.0; 4], &rows, method);
+        assert_eq!(
+            bind.map(v3),
+            [[1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]
+        );
+    }
+    let lost = skin_vertex_rows(
+        &vertex,
+        [9; 4],
+        [1.0, 0.0, 0.0, 0.0],
+        &rows,
+        SkinningMethod::DualQuat,
+    );
+    assert_eq!(v3(lost[0]), vertex.position);
 }
 
 #[test]

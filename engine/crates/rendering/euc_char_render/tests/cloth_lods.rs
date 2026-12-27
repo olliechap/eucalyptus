@@ -1,5 +1,6 @@
 //! CHAR-42: a garment on a character's lighter mesh follows the one simulation, made from the full
-//! mesh. How a vertex is bound and placed is tested in `src/cloth.rs`; these draw.
+//! mesh. CHAR-48: near the end of the near LOD it eases into the skinned mesh, and its pins are
+//! skinned as the body is. How a vertex is bound and placed is tested in `src/cloth.rs`; these draw.
 
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use euc_char_render::{
     CharacterCloth, CharacterClothDesc, CharacterDesc, CharacterError, CharacterFeature,
     CharacterId, CharacterLodChain, CharacterLods, CharacterMeshId, CharacterPose, Characters,
     ClothLodMesh, ClothPart, ClothPose, ClothStats, SkinnedCharacter, SkinnedVertex,
+    SkinningMethod,
 };
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
@@ -145,8 +147,13 @@ impl Rig {
     }
 
     fn draw(&mut self) {
+        self.draw_from(3.0);
+    }
+
+    /// A frame from `z` metres in front of the cape's side.
+    fn draw_from(&mut self, z: f64) {
         let at = |x, y, z| WorldPos(DVec3::new(x, y, z));
-        let view = View::perspective(ViewId(0), at(0.5, 1.25, 3.0), 1.0, 32, 32)
+        let view = View::perspective(ViewId(0), at(0.5, 1.25, z), 1.0, 32, 32)
             .looking_at(at(0.0, 1.0, 0.0));
         let views = &[view];
         self.r.render(&FrameInput { views, time: 0.0 }).unwrap();
@@ -160,12 +167,12 @@ impl Rig {
     }
 
     fn stats(&self) -> (u32, u32) {
-        let ClothStats { drawn, skinned } = self.characters.cloth_stats();
+        let ClothStats { drawn, skinned, .. } = self.characters.cloth_stats();
         (drawn, skinned)
     }
 }
 
-fn pose(rows: &Rows) -> ClothPose<'_> {
+fn pose(rows: &[[f32; 12]]) -> ClothPose<'_> {
     ClothPose {
         position: WorldPos::ORIGIN,
         rotation: Quat::IDENTITY,
@@ -340,6 +347,165 @@ fn every_drawn_vertex_is_in_the_bounds() {
     println!("bounds {radius} m, drawn to {drawn}, simulated to {simulated}");
     assert!(drawn <= radius);
     assert!(drawn > simulated, "it is outside the simulated one");
+}
+
+/// A cape blown off its place, held in that shape while the camera backs away 1 cm a frame
+/// through the end of the near LOD.
+#[test]
+fn walking_away_moves_no_vertex_far() {
+    const EDGE: f32 = 5.0;
+    let Some(mut rig) = Rig::new(figure(LIGHT, 1.0, 0.0)) else {
+        return;
+    };
+    let id = rig.spawn();
+    let rows = aside(0.0);
+    let mut cape = CharacterCloth::new(rig.part(), &desc(), &pose(&rows)).unwrap();
+    let skinned: Vec<Vec3> = figure(LIGHT, 1.0, 0.0).positions[BODY as usize..]
+        .iter()
+        .map(|p| v3(*p))
+        .collect();
+    let off = |shape: &[Vec3]| {
+        shape
+            .iter()
+            .zip(&skinned)
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0.0, f32::max)
+    };
+    let light = |cape: &CharacterCloth| -> Vec<Vec3> {
+        (0..skinned.len())
+            .map(|i| cape.positions()[full_vertex(i)])
+            .collect()
+    };
+    for _ in 0..240 {
+        cape.step(&pose(&rows), DT, v(0.0, 0.0, 6.0), &[]).unwrap();
+        if off(&light(&cape)) > 0.4 {
+            break;
+        }
+    }
+    cape.hold();
+    let blown = off(&light(&cape));
+    assert!((0.4..0.5).contains(&blown), "{blown} m off its place");
+    rig.characters.set_lod_chain(CharacterLodChain {
+        distances_m: [0.5, EDGE, 200.0],
+        ..CharacterLodChain::default()
+    });
+    rig.characters.set_cloth(id, Some((&cape, 1.0))).unwrap();
+    rig.characters
+        .set_pose_rows(rig.r.scene_mut(), id, &rows)
+        .unwrap();
+    let most = 1.5 * blown * 0.01 / (0.1 * EDGE) + 1e-4;
+    let (mut last, mut counts) = (Vec::<Vec3>::new(), [0u32; 3]);
+    let (mut first, mut farthest) = (Vec::new(), 0.0f32);
+    for k in 0..140 {
+        rig.draw_from(3.6 + f64::from(k) * 0.01);
+        let stats = rig.characters.cloth_stats();
+        assert_eq!(stats.drawn + stats.skinned, 1);
+        counts[if stats.eased == 1 {
+            1
+        } else {
+            2 * stats.skinned as usize
+        }] += 1;
+        let cape = rig.cape(id);
+        let now: Vec<Vec3> = cape.iter().map(|v| v3(v.position)).collect();
+        for v in &cape {
+            let length = v3(v.normal).length();
+            assert!((length - 1.0).abs() < 1e-5, "frame {k}: {length}");
+        }
+        for (i, (a, b)) in now.iter().zip(&last).enumerate() {
+            let step = (*a - *b).length();
+            assert!(
+                step <= most,
+                "frame {k}, vertex {i}: {step} m; the most is {most}"
+            );
+            farthest = farthest.max(step);
+        }
+        if k == 0 {
+            first = now.clone();
+        }
+        last = now;
+    }
+    println!("whole, eased, skinned frames: {counts:?}; {farthest} m a frame, of {most}");
+    assert!(counts.iter().all(|n| *n > 10), "{counts:?}");
+    // The control: without the easing one frame would make the whole of this change.
+    assert!(off(&first) > 0.3 && off(&last) < 1e-5);
+}
+
+#[test]
+fn up_close_nothing_changes() {
+    let mut frames = Vec::new();
+    // The same frame well inside a table that ends soon and one that does not.
+    for edge in [5.0, 1000.0] {
+        let Some(mut rig) = Rig::new(figure(LIGHT, 1.0, 0.0)) else {
+            return;
+        };
+        let id = rig.spawn();
+        let mut cape = CharacterCloth::new(rig.part(), &desc(), &pose(&aside(0.0))).unwrap();
+        rig.characters.set_lod_chain(CharacterLodChain {
+            distances_m: [0.5, edge, 2000.0],
+            ..CharacterLodChain::default()
+        });
+        let mut words = Vec::new();
+        for k in 0..12 {
+            let rows = swing(&mut cape, k);
+            rig.frame(id, &cape, &rows);
+            let stats = rig.characters.cloth_stats();
+            assert_eq!((stats.drawn, stats.eased), (1, 0));
+            for v in rig.cape(id) {
+                let floats = [v.position, v.normal, v.previous].concat();
+                words.extend(floats.iter().chain(&v.tangent).map(|f| f.to_bits()));
+            }
+        }
+        frames.push(words);
+    }
+    assert_eq!(frames[0], frames[1]);
+}
+
+/// Pins with half their weight on a joint turned 90 degrees, 0.25 m from its axis.
+#[test]
+fn pins_stay_on_a_dual_quaternion_body() {
+    let mut data = figure(FULL, 1.0, 0.0);
+    for i in BODY..BODY + FULL.0 {
+        data.joints[i as usize] = [0, 1, 0, 0];
+        data.weights[i as usize] = [0.5, 0.5, 0.0, 0.0];
+    }
+    let Some(mut rig) = Rig::new(figure(LIGHT, 1.0, 0.0)) else {
+        return;
+    };
+    let device = rig.r.device().clone();
+    let mesh = rig
+        .characters
+        .add_mesh(&device, rig.r.scene_mut(), &data)
+        .unwrap();
+    rig.characters
+        .set_mesh_skinning(mesh, Some(SkinningMethod::DualQuat))
+        .unwrap();
+    let character = CharacterDesc::new(mesh, rig.material, WorldPos::ORIGIN);
+    let id = rig.characters.spawn(rig.r.scene_mut(), character).unwrap();
+    // About the x axis through (0, 1.5, 0): y goes to z and z to -y.
+    let bent = [
+        IDENTITY,
+        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 1.5, 0.0, 1.0, 0.0, -1.5],
+    ];
+    rig.characters
+        .set_pose_rows(rig.r.scene_mut(), id, &bent)
+        .unwrap();
+    rig.draw();
+    let body = rig.characters.read_skinned(&device, id).unwrap();
+    let part = rig.characters.cloth_part(mesh, &data, CAPE).unwrap();
+    let mut cape = CharacterCloth::new(part, &desc(), &pose(&bent)).unwrap();
+    for (method, on) in [
+        (SkinningMethod::DualQuat, true),
+        (SkinningMethod::Linear, false),
+    ] {
+        cape.set_skinning(method);
+        cape.step(&pose(&bent), DT, Vec3::ZERO, &[]).unwrap();
+        for i in 0..FULL.0 as usize {
+            let off = cape.positions()[i] - v3(body[BODY as usize + i].position);
+            let off = off.length();
+            assert_eq!(off <= 1e-4, on, "{method:?}, pin {i}: {off} m");
+            assert!(on || off > 0.05, "pin {i}: {off} m");
+        }
+    }
 }
 
 #[test]

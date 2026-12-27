@@ -24,7 +24,7 @@ use euc_animation::{
 };
 use euc_char_render::{
     CharacterCloth, CharacterClothDesc, CharacterError, Characters, ClothPart, ClothPose, ClothUse,
-    CrowdFrame, SkinnedCharacter,
+    CrowdFrame, SkinnedCharacter, SkinningMethod,
 };
 use euc_ecs::{
     Component, Entity, IntoSystem, QueryState, Resource, ScheduleLabel, With, Without, World,
@@ -165,6 +165,8 @@ struct Job {
     rows: Vec<[f32; 12]>,
     colliders: Vec<ClothCollider>,
     wind: Vec3,
+    /// How the character is skinned, and so its garment's pins.
+    skinning: SkinningMethod,
     /// Simulate it, and not only carry it.
     step: bool,
     /// It did not get here by moving: carry it before it is stepped.
@@ -185,6 +187,7 @@ impl Job {
             scale: self.scale,
             rows: &self.rows,
         };
+        cloth.set_skinning(self.skinning);
         let mut work = || {
             if self.carry || !self.step {
                 cloth.teleport(&pose)?;
@@ -302,12 +305,12 @@ impl Scratch {
         }
     }
 
-    /// Whether the last prepared frame drew characters but could not have drawn `entity`'s
-    /// garment.
-    fn unseen(&self, entity: Entity) -> bool {
+    /// How the last prepared frame used `entity`'s garment; `None` before one had it.
+    fn last_use(&self, entity: Entity) -> Option<ClothUse> {
         self.uses
             .binary_search_by_key(&entity.to_bits(), |u| u.entity.to_bits())
-            .is_ok_and(|at| !self.uses[at].shown)
+            .ok()
+            .map(|at| self.uses[at])
     }
 
     /// Copies what `entity`'s garment needs from the world.
@@ -319,7 +322,7 @@ impl Scratch {
         ) else {
             return;
         };
-        let step = !self.unseen(entity);
+        let used = self.last_use(entity);
         let at = transform_of(world, entity);
         let snaps = drawn_snaps(world, entity);
         let new = !self.jobs.contains_key(&entity.to_bits());
@@ -330,7 +333,8 @@ impl Scratch {
             || job.position.distance(at.position) > CLOTH_CARRY_DISTANCE_M;
         job.tick = self.tick;
         job.snaps = snaps;
-        job.step = step;
+        job.step = used.is_none_or(|u| u.shown);
+        job.skinning = used.map(|u| u.skinning).unwrap_or_default();
         job.position = at.position;
         job.rotation = at.rotation;
         job.scale = character.scale;

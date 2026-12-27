@@ -15,7 +15,10 @@ use euc_animation::{
     model_placement_of, AnimClip, AnimGraphInstance, MotionClip, MotionDatabase, MotionDbDesc,
     MotionGoal, MotionMatchConfig, MotionMatcher, Pose, SkinningPalette,
 };
-use euc_char_render::{CharacterCloth, CharacterPose, ClothPose, ClothUse, CrowdFrame};
+use euc_char_render::{
+    skin_vertex_rows, CharacterCloth, CharacterMeshId, CharacterPose, Characters, ClothPart,
+    ClothPose, ClothUse, CrowdFrame, SkinnedVertex, SkinningMethod,
+};
 use euc_client::{
     install_character_cloth, wear_garment, CharacterClothStats, ClothBody, ClothCapsule,
     ClothQualityFeed, CHARACTER_CLOTH,
@@ -24,7 +27,7 @@ use euc_ecs::{Entity, ScheduleLabel, World};
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use euc_physics::{publish_tick_alpha, ClothQuality, PreviousTransform, WorldTransform};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::{FrameInput, View, ViewId};
+use euc_renderer::{FrameInput, MaterialId, View, ViewId};
 use euc_weather::{WindField, WindProfile};
 
 /// The rows of the entity's pose at the last tick, in model space.
@@ -107,6 +110,57 @@ fn the_cape_follows_the_ticks_pose() {
     }
     assert!(apart > 1e-3, "the drawn pose is {apart} m from the tick's");
     assert_eq!(stage.counts(), (1, 0, 0), "{:?}", stage.stats());
+}
+
+/// The tick skins the pins as the last frame skinned the character (CHAR-48).
+#[test]
+fn pins_follow_the_characters_method() {
+    let Some(mut figure) = Figure::new() else {
+        return;
+    };
+    let method = SkinningMethod::DualQuat;
+    let set = figure
+        .characters
+        .set_mesh_skinning(figure.mesh, Some(method));
+    set.unwrap();
+    let mut stage = Stage::new(&figure.characters, Some(1));
+    let entity = stage.caped(&figure, WorldPos::ORIGIN);
+    stage.set_speed(entity, 3.0);
+    let mut apart = 0.0f32;
+    for tick in 0..40 {
+        stage.walk(entity, 3.0 * DT);
+        let rows = tick_rows(&stage.world, entity);
+        let first = figure.part.vertices().start as usize;
+        let mine: Vec<Vec3> = (first..first + COLUMNS as usize)
+            .map(|i| {
+                let (data, p) = (&figure.data, figure.data.positions[i]);
+                let bind = SkinnedVertex {
+                    position: p,
+                    normal: data.normals[i],
+                    uv: [0.0; 2],
+                    previous: p,
+                    tangent: [0.0; 4],
+                };
+                skin_vertex_rows(&bind, data.joints[i], data.weights[i], &rows, method)[0]
+            })
+            .collect();
+        let cape = stage.cape(entity);
+        // Linear until a frame has drawn it.
+        let expected = if tick == 0 {
+            pins(&figure, &rows)
+        } else {
+            mine.clone()
+        };
+        assert_eq!(pinned(&cape), expected, "tick {tick}");
+        apart = apart.max(farthest(&mine, &pins(&figure, &rows)));
+        if tick == 0 {
+            publish_tick_alpha(&mut stage.world, 1.0, 0, 0);
+            stage.world.run_label(ScheduleLabel::Extract);
+            let at = stage.world.get::<WorldTransform>(entity).unwrap().position;
+            frame(&mut figure, &stage.world, at, true);
+        }
+    }
+    assert!(apart > 1e-4, "the two methods differ by {apart} m");
 }
 
 /// A wind along z with no gusts: with the figure when positive, in its face when negative.
@@ -576,74 +630,156 @@ const SHOTS: [(&str, i32, Option<i32>, Act); 6] = [
     }),
 ];
 
+/// The size of a picture of the look check, and how many a strip holds.
+const W: usize = 420;
+const H: usize = 420;
+const PICTURES: usize = 8;
+
+/// The scene the look check's pictures are of: a floor in the sun, and the meshes and paints.
+struct ShotScene {
+    client: euc_client::Client,
+    characters: Characters,
+    mesh: CharacterMeshId,
+    /// The body alone, 3 mm fatter.
+    over: CharacterMeshId,
+    red: MaterialId,
+    grey: MaterialId,
+    part: Arc<ClothPart>,
+}
+
+impl ShotScene {
+    fn new() -> Self {
+        use euc_renderer::InstanceDesc;
+
+        let mut desc = euc_client::ClientDesc::new("Cape", "cape");
+        (desc.width, desc.height) = (W as u32, H as u32);
+        let mut client = euc_client::Client::headless_for_test(desc).unwrap();
+        let features = client.features.world().unwrap().clone();
+        let mut paint = |name: &str, colour: [f32; 3]| {
+            let data = euc_materials::PbrMaterialData {
+                name: name.into(),
+                base_color: [colour[0], colour[1], colour[2], 1.0],
+                metallic: 0.0,
+                roughness: 0.75,
+                double_sided: true,
+                ..euc_materials::PbrMaterialData::default()
+            };
+            let instance = data.to_instance().unwrap();
+            let mut runtime = features.materials.lock().unwrap();
+            let scene = client.renderer.scene_mut();
+            runtime.add_instance(scene, instance).unwrap()
+        };
+        let red = paint("cape", [0.45, 0.03, 0.03]);
+        let (grey, floor) = (paint("body", [0.3; 3]), paint("floor", [0.35; 3]));
+        let device = client.renderer.device().clone();
+        let characters = features.characters.clone();
+        let (figure, body) = (cape::figure(), cape::body_mesh(0.003));
+        let scene = client.renderer.scene_mut();
+        let mesh = characters.add_mesh(&device, scene, &figure).unwrap();
+        let over = characters.add_mesh(&device, scene, &body).unwrap();
+        let cube = scene
+            .meshes_mut()
+            .upload(&device, &euc_renderer::MeshData::cube(0.5))
+            .unwrap();
+        let mut ground =
+            InstanceDesc::new(scene.meshes_mut().single(cube).unwrap(), at(0.0, -0.5, 0.0));
+        ground.scale = Vec3::new(200.0, 1.0, 200.0);
+        ground.material = floor;
+        scene.spawn(ground).unwrap();
+        let sun = Vec3::new(0.55, -0.7, 0.5).normalize_or_zero();
+        let sun = euc_lighting::LightDesc::directional(sun, 60_000.0);
+        features.lighting.set_light(1, sun);
+        let part = characters.cloth_part(mesh, &figure, 1).unwrap();
+        Self {
+            client,
+            characters,
+            mesh,
+            over,
+            red,
+            grey,
+            part,
+        }
+    }
+
+    /// Draws a frame of `stage` with `entity` in the middle of `camera`'s picture.
+    fn draw(
+        &mut self,
+        stage: &mut Stage,
+        entity: Entity,
+        shell: Entity,
+        camera: &euc_client::Camera,
+    ) {
+        publish_tick_alpha(&mut stage.world, 1.0, 0, 0);
+        stage.world.run_label(ScheduleLabel::Extract);
+        let at = *stage.world.get::<WorldTransform>(entity).unwrap();
+        let pose = stage.world.get::<CharacterPose>(entity).unwrap().clone();
+        stage.world.insert(shell, at).unwrap();
+        stage.world.insert(shell, pose).unwrap();
+        self.client.renderer.extract(&stage.world);
+        self.client.time += DT;
+        self.client.render(camera, None).unwrap();
+    }
+
+    /// The caped figure at `p`, with its fatter body over it.
+    fn cast(&self, stage: &mut Stage, p: WorldPos) -> [Entity; 2] {
+        let entity = stage.spawn(self.mesh, self.red, p);
+        let worn = ClothBody::new(capsules());
+        let desc = cape_desc(&self.part);
+        wear_garment(&mut stage.world, entity, &self.part, &desc, worn).unwrap();
+        let shell = stage.world.spawn();
+        let drawn = euc_char_render::SkinnedCharacter::new(self.over, self.grey);
+        stage.world.insert(shell, drawn).unwrap();
+        [entity, shell]
+    }
+
+    /// Copies the last frame into picture `column` of `strip`.
+    fn copy(&self, strip: &mut [u8], column: usize) {
+        let (_, _, rgba) = self.client.capture().unwrap();
+        for y in 0..H {
+            let to = (y * W * PICTURES + column * W) * 4;
+            let from = y * W * 4;
+            strip[to..to + W * 4].copy_from_slice(&rgba[from..from + W * 4]);
+        }
+    }
+
+    /// The next shot's world has none of this one's characters.
+    fn clear(&mut self) {
+        let empty = World::new(euc_ecs::WorldDesc::default());
+        self.client.renderer.extract(&empty);
+    }
+}
+
+/// The folder the look check's pictures go in; `None` when nobody asked for them.
+fn shots_folder() -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("EUC_CAPE_SHOTS")?);
+    std::fs::create_dir_all(&dir).unwrap();
+    Some(dir)
+}
+
+fn write_strip(path: &std::path::Path, strip: &[u8]) {
+    let (w, h) = ((W * PICTURES) as u32, H as u32);
+    let png = euc_asset_pipeline::encode_png(w, h, strip).unwrap();
+    std::fs::write(path, png).unwrap();
+}
+
 /// Not a check of its own: with `EUC_CAPE_SHOTS=<dir>` it writes the pictures the look check
 /// opens: for each shot a strip of eight frames from behind and one from the side, turned so the
 /// cape is not edge-on, and for the lively ones a strip of eight ticks in a row. The body is drawn
 /// 3 mm fatter over itself in grey, so a cape that crosses it is cut.
 #[test]
 fn shots_for_the_look_check() {
-    use euc_client::{Camera, Client, ClientDesc};
-    use euc_renderer::InstanceDesc;
+    use euc_client::Camera;
 
-    const W: usize = 420;
-    const H: usize = 420;
-    const PICTURES: usize = 8;
-    let Some(dir) = std::env::var_os("EUC_CAPE_SHOTS").map(std::path::PathBuf::from) else {
-        return;
-    };
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut desc = ClientDesc::new("Cape", "cape");
-    (desc.width, desc.height) = (W as u32, H as u32);
-    let mut client = Client::headless_for_test(desc).unwrap();
-    let features = client.features.world().unwrap().clone();
-    let mut paint = |name: &str, colour: [f32; 3]| {
-        let data = euc_materials::PbrMaterialData {
-            name: name.into(),
-            base_color: [colour[0], colour[1], colour[2], 1.0],
-            metallic: 0.0,
-            roughness: 0.75,
-            double_sided: true,
-            ..euc_materials::PbrMaterialData::default()
-        };
-        let instance = data.to_instance().unwrap();
-        let mut runtime = features.materials.lock().unwrap();
-        let scene = client.renderer.scene_mut();
-        runtime.add_instance(scene, instance).unwrap()
-    };
-    let red = paint("cape", [0.45, 0.03, 0.03]);
-    let (grey, floor) = (paint("body", [0.3; 3]), paint("floor", [0.35; 3]));
-    let device = client.renderer.device().clone();
-    let characters = features.characters.clone();
-    let (figure, body) = (cape::figure(), cape::body_mesh(0.003));
-    let scene = client.renderer.scene_mut();
-    let mesh = characters.add_mesh(&device, scene, &figure).unwrap();
-    let over = characters.add_mesh(&device, scene, &body).unwrap();
-    let cube = scene
-        .meshes_mut()
-        .upload(&device, &euc_renderer::MeshData::cube(0.5))
-        .unwrap();
-    let mut ground =
-        InstanceDesc::new(scene.meshes_mut().single(cube).unwrap(), at(0.0, -0.5, 0.0));
-    ground.scale = Vec3::new(200.0, 1.0, 200.0);
-    ground.material = floor;
-    scene.spawn(ground).unwrap();
-    let sun = Vec3::new(0.55, -0.7, 0.5).normalize_or_zero();
-    let sun = euc_lighting::LightDesc::directional(sun, 60_000.0);
-    features.lighting.set_light(1, sun);
-    let part = characters.cloth_part(mesh, &figure, 1).unwrap();
-
+    let Some(dir) = shots_folder() else { return };
+    let mut scene = ShotScene::new();
     for (name, apart, in_a_row, act) in SHOTS {
         for (side, eye) in [
             ("behind", Vec3::new(-0.7, 2.6, -3.3)),
             ("side", Vec3::new(-2.9, 2.5, -1.9)),
         ] {
-            let mut stage = Stage::new(&characters, Some(2));
-            let entity = stage.spawn(mesh, red, at(0.0, f64::from(act(-90).3), 0.0));
-            let worn = ClothBody::new(capsules());
-            wear_garment(&mut stage.world, entity, &part, &cape_desc(&part), worn).unwrap();
-            let shell = stage.world.spawn();
-            let drawn = euc_char_render::SkinnedCharacter::new(over, grey);
-            stage.world.insert(shell, drawn).unwrap();
+            let mut stage = Stage::new(&scene.characters, Some(2));
+            let start = at(0.0, f64::from(act(-90).3), 0.0);
+            let [entity, shell] = scene.cast(&mut stage, start);
             // The second is of ticks in a row.
             let mut strips = [vec![0u8; W * PICTURES * H * 4], Vec::new()];
             let in_a_row = in_a_row.filter(|_| side == "side");
@@ -664,13 +800,7 @@ fn shots_for_the_look_check() {
                 if t < -20 {
                     continue;
                 }
-                publish_tick_alpha(&mut stage.world, 1.0, 0, 0);
-                stage.world.run_label(ScheduleLabel::Extract);
                 let at = *stage.world.get::<WorldTransform>(entity).unwrap();
-                let pose = stage.world.get::<CharacterPose>(entity).unwrap().clone();
-                stage.world.insert(shell, at).unwrap();
-                stage.world.insert(shell, pose).unwrap();
-                client.renderer.extract(&stage.world);
                 let mut target = at.position.offset(Vec3::new(0.0, 0.95, 0.0));
                 target.0.y = 0.95 + 0.6 * f64::from(height);
                 let camera = Camera::looking_at(
@@ -678,8 +808,7 @@ fn shots_for_the_look_check() {
                     target,
                     0.75,
                 );
-                client.time += DT;
-                client.render(&camera, None).unwrap();
+                scene.draw(&mut stage, entity, shell, &camera);
                 let spaced = (t >= 0 && t % apart == 0).then_some(t / apart);
                 let row = in_a_row.map(|first| t - first);
                 for (strip, picture) in strips.iter_mut().zip([spaced, row]) {
@@ -689,27 +818,71 @@ fn shots_for_the_look_check() {
                     else {
                         continue;
                     };
-                    let (_, _, rgba) = client.capture().unwrap();
-                    for y in 0..H {
-                        let to = (y * W * PICTURES + column * W) * 4;
-                        let from = y * W * 4;
-                        strip[to..to + W * 4].copy_from_slice(&rgba[from..from + W * 4]);
-                    }
+                    scene.copy(strip, column);
                 }
             }
             assert_eq!(stage.counts(), (1, 0, 0), "{:?}", stage.stats());
             for (strip, file) in strips.iter().zip([side, "ticks"]) {
                 if !strip.is_empty() {
-                    let (w, h) = ((W * PICTURES) as u32, H as u32);
-                    let png = euc_asset_pipeline::encode_png(w, h, strip).unwrap();
-                    std::fs::write(dir.join(format!("{name}_{file}.png")), png).unwrap();
+                    write_strip(&dir.join(format!("{name}_{file}.png")), strip);
                 }
             }
-            // The next shot's world has none of this one's characters.
-            client
-                .renderer
-                .extract(&World::new(euc_ecs::WorldDesc::default()));
+            scene.clear();
         }
+    }
+}
+
+/// With `EUC_CAPE_SHOTS=<dir>`, the pictures of CHAR-48's look check: a caped figure runs away from
+/// a camera that stands still, through the stretch where its cape eases into the skinned mesh.
+/// Eight frames, each 0.1 m farther than the last, the first before it and the last after.
+#[test]
+fn easing_shots_for_the_look_check() {
+    use euc_client::Camera;
+
+    let Some(dir) = shots_folder() else { return };
+    let mut scene = ShotScene::new();
+    let chain = euc_char_render::CharacterLodChain {
+        distances_m: [0.5, 5.0, 200.0],
+        ..scene.characters.lod_chain()
+    };
+    scene.characters.set_lod_chain(chain);
+    for (name, eye) in [
+        ("behind", Vec3::new(-0.9, 1.9, 0.0)),
+        ("side", Vec3::new(-4.6, 1.9, 1.0)),
+    ] {
+        let mut stage = Stage::new(&scene.characters, Some(2));
+        let [entity, shell] = scene.cast(&mut stage, at(0.0, 0.0, 0.0));
+        stage.set_speed(entity, 3.0);
+        let eye = at(0.0, 0.0, 0.0).offset(eye);
+        let (mut strip, mut taken) = (vec![0u8; W * PICTURES * H * 4], 0);
+        let mut shares = Vec::new();
+        // It is drawn from 2 m before the stretch on, so what the frames accumulate is settled.
+        for _ in 0..600 {
+            stage.walk(entity, 3.0 * DT);
+            let p = stage.world.get::<WorldTransform>(entity).unwrap().position;
+            let target = p.offset(Vec3::new(0.0, 0.95, 0.0));
+            let camera = Camera::looking_at(eye, target, 0.75);
+            scene.draw(&mut stage, entity, shell, &camera);
+            let stats = scene.characters.cloth_stats();
+            shares.push((stats.drawn, stats.eased, stats.skinned));
+            // The stretch is 4 m to 4.5 m, as far as a 60 degree view would show it.
+            let wide = 30f32.to_radians().tan();
+            let away = target.relative_to(eye).length() * 0.375f32.tan() / wide;
+            if away > 3.9 + 0.1 * taken as f32 {
+                println!(
+                    "{name} picture {taken}: {away:.2} m, {:?}",
+                    shares[shares.len() - 1]
+                );
+                scene.copy(&mut strip, taken);
+                taken += 1;
+                if taken == PICTURES {
+                    break;
+                }
+            }
+        }
+        assert_eq!(taken, PICTURES);
+        write_strip(&dir.join(format!("easing_{name}.png")), &strip);
+        scene.clear();
     }
 }
 

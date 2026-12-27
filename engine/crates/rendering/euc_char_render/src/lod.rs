@@ -124,6 +124,28 @@ impl CharacterLodChain {
         row[column]
     }
 
+    /// How much of a garment is the simulation's at screen-size `distance` (CHAR-48): 1 up to 0.8
+    /// of the distance where `tier`'s row of the table leaves the near LOD, 0 from 0.9 of it, and
+    /// smooth between, so it is the skinned mesh before the LOD drops it. It is gone before the
+    /// distance at which [`LOD_HYSTERESIS`] lets a character come back to the near LOD, too.
+    pub fn cloth_share(&self, tier: CharacterTier, distance: f32) -> f32 {
+        let edge = match tier {
+            CharacterTier::Active => self.distances_m[1],
+            CharacterTier::Reduced => self.distances_m[0],
+            CharacterTier::Player => self.distances_m[2],
+            CharacterTier::Minimal => return 0.0,
+        };
+        let (whole, gone) = (0.8 * edge, 0.9 * edge);
+        if distance.is_nan() || distance >= gone {
+            0.0
+        } else if distance <= whole {
+            1.0
+        } else {
+            let t = (gone - distance) / (gone - whole);
+            t * t * (3.0 - 2.0 * t)
+        }
+    }
+
     /// LODs for `characters`, given as `(tier, screen-size distance)`, in the same order. The
     /// table's hero picks over [`Self::hero_cap`] drop to the near LOD, and the near ones over
     /// [`Self::near_cap`] to the crowd LOD: players keep the finer LOD first, then the nearest;
@@ -302,6 +324,43 @@ mod tests {
             |a: f32, b: f32| one.assign_from(&[(active, a, Some(Hero)), (active, b, Some(Near))]);
         assert_eq!(pair(5.0, 4.9), [Hero, Near]);
         assert_eq!(pair(5.0, 4.0), [Near, Hero]);
+    }
+
+    /// A garment is all skinned mesh wherever the LOD could draw it as one, either way across the
+    /// edge.
+    #[test]
+    fn the_share_ends_before_the_lod_does() {
+        let chain = CharacterLodChain::default();
+        for (tier, edge) in [
+            (CharacterTier::Active, 25.0f32),
+            (CharacterTier::Reduced, 8.0),
+            (CharacterTier::Player, 80.0),
+        ] {
+            let mut last = 1.0;
+            for k in 0..=1200u16 {
+                let distance = edge * f32::from(k) * 0.001;
+                let share = chain.cloth_share(tier, distance);
+                assert!((0.0..=1.0).contains(&share) && share <= last, "{distance}");
+                last = share;
+                if share > 0.0 {
+                    for from in [None, Some(CharacterLod::Near), Some(CharacterLod::Crowd)] {
+                        let lod = chain.classify_from(tier, distance, from);
+                        assert!(lod <= CharacterLod::Near, "{tier:?} at {distance}: {lod:?}");
+                    }
+                }
+            }
+            assert_eq!(chain.cloth_share(tier, 0.8 * edge), 1.0);
+            assert_eq!(chain.cloth_share(tier, 0.9 * edge), 0.0);
+            let middle = chain.cloth_share(tier, 0.85 * edge);
+            assert!((middle - 0.5).abs() < 1e-3, "{middle}");
+            assert_eq!(chain.cloth_share(tier, f32::NAN), 0.0);
+        }
+        assert_eq!(chain.cloth_share(CharacterTier::Minimal, 0.0), 0.0);
+        let none = CharacterLodChain {
+            distances_m: [0.0; 3],
+            ..chain
+        };
+        assert_eq!(none.cloth_share(CharacterTier::Active, 0.0), 0.0);
     }
 
     #[test]

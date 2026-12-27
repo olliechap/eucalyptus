@@ -101,8 +101,8 @@ pub use crowd::{
     CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_SKIN_WGSL, MAX_CROWD_PARTS,
 };
 pub use euc_geometry::{
-    morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
-    PassTimings, SkinWeights, Skinning, SkinningMethod,
+    morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, skin_vertex_rows,
+    MorphTarget, MorphTargets, PassTimings, SkinWeights, Skinning, SkinningMethod,
 };
 pub use eye::{
     eye_shading_model, iris_mask, EyeProfile, CORNEA_IOR, EYE_F0, EYE_IRIS_NORM, EYE_MODEL_ID,

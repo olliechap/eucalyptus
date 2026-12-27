@@ -215,8 +215,8 @@ fn the_rangers_cape_fits() {
 | It does not move | `CharacterClothStats` counts what the last tick did and names the first garment refused. A character's scale must be the same on every axis |
 
 Only the body holds a garment: the ground and walls do not. A garment nobody sees is carried along and not
-simulated. Far away, past the near level of detail, it is drawn as the artist posed it. On a server, install
-none of this.
+simulated. Over the last tenth or two of the near level of detail it eases into the shape the artist posed, and past
+that it is drawn so. On a server, install none of this.
 
 ## How pawns meet
 

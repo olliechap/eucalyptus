@@ -457,6 +457,8 @@ struct CharacterEntry {
     blob: Option<BlobShadow>,
     /// What the last frame picked at [`Self::lod`]; `None` before its first.
     last_lod: Option<CharacterLod>,
+    /// How much of its garment is the simulation's this frame ([`CharacterLodChain::cloth_share`]).
+    cloth_share: f32,
     /// Index of the mesh it is drawn from; `None` until a frame that sees it picks a LOD, when
     /// its mesh has more than one to pick from.
     drawn: Option<usize>,
@@ -938,6 +940,7 @@ impl Characters {
                 normal_map: None,
                 blob: None,
                 last_lod: None,
+                cloth_share: 1.0,
                 drawn,
             },
         );
@@ -1632,6 +1635,7 @@ fn classify(
             }
             _ => 0.0,
         };
+        entry.cloth_share = state.chain.cloth_share(entry.tier, distance);
         if entry.seen {
             seen.push((entry.tier, distance, entry.last_lod));
         } else {

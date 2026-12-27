@@ -16,7 +16,9 @@
 //!   [`CharacterLod::Near`], from the mesh the garment was made from, their normals and tangents
 //!   are rebuilt ([`ClothPart::rebuild`]) and they go into geometry's skinned vertex buffer in
 //!   place of the skinned ones (`Skinning::set_deformed`), so every view and shadow map draws
-//!   them. Any other frame skins the garment like the rest of the mesh.
+//!   them. Any other frame skins the garment like the rest of the mesh, and over the last stretch
+//!   of the near LOD it eases from one to the other ([`crate::CharacterLodChain::cloth_share`],
+//!   CHAR-48).
 //! - **On a lighter mesh** ([`crate::CharacterLods`]) that the part was given
 //!   ([`Characters::cloth_part_with_lods`], CHAR-42), each vertex of that mesh's garment follows the
 //!   nearest point of the full one's triangles, bound once in the bind pose. There is one simulation,
@@ -38,7 +40,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use euc_ecs::{Component, Entity, QueryState, Without, World};
-use euc_geometry::{SkinnedVertex, Skinning};
+use euc_geometry::{skin_vertex_rows, SkinnedVertex, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     ClothAttachment, ClothCollider, ClothDesc, ClothMesh, ClothSim, PhysicsError, TickAlpha,
@@ -82,6 +84,8 @@ struct Surface {
     /// Its first vertex in the mesh. Every index below counts from it.
     first: u32,
     triangles: Vec<[u32; 3]>,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
     /// The first vertex at each vertex's position.
     weld: Vec<u32>,
     /// The first vertex of each vertex's normal group: those at one position whose authored
@@ -129,8 +133,6 @@ const MAX_FOLLOW: f32 = 0.1;
 pub struct ClothPart {
     surface: Surface,
     bind: Vec<Vec3>,
-    joints: Vec<[u16; 4]>,
-    weights: Vec<[f32; 4]>,
     /// The garment in the character's lighter meshes.
     lods: Vec<LodSurface>,
     /// The farthest a vertex of a lighter mesh lies from the full garment's triangles.
@@ -218,6 +220,8 @@ impl Surface {
                 .iter()
                 .map(|t| t.map(|i| i - first))
                 .collect(),
+            joints: data.joints[run.clone()].to_vec(),
+            weights: data.weights[run].to_vec(),
             weld,
             group,
             authored,
@@ -227,6 +231,47 @@ impl Surface {
 
     fn vertices(&self) -> Range<u32> {
         self.first..self.first + self.authored.len() as u32
+    }
+
+    /// Position, normal and tangent of vertex `i` where `rows` skins it, by the pass's rules.
+    fn skin(&self, i: usize, rows: &[[f32; 12]], method: SkinningMethod) -> [Vec3; 3] {
+        let (joints, weights) = (self.joints[i], self.weights[i]);
+        skin_vertex_rows(&self.authored[i], joints, weights, rows, method)
+    }
+
+    /// Takes `out`, rebuilt from the simulation, toward where `rows` skins it: `share` of it stays
+    /// the simulation's. No rows are the bind pose. Allocates nothing.
+    fn ease(
+        &self,
+        rows: &[[f32; 12]],
+        method: SkinningMethod,
+        share: f32,
+        still: bool,
+        out: &mut [SkinnedVertex],
+    ) {
+        for (i, v) in out.iter_mut().enumerate() {
+            let [x, y, z, sign] = v.tangent;
+            let to = if rows.is_empty() {
+                let at = &self.authored[i];
+                let [x, y, z, _] = at.tangent;
+                [v3(at.position), v3(at.normal), Vec3::new(x, y, z)]
+            } else {
+                self.skin(i, rows, method)
+            };
+            let mix = |from: Vec3, to: Vec3| to.lerp(from, share);
+            v.position = a3(mix(v3(v.position), to[0]));
+            if still {
+                v.previous = v.position;
+            }
+            if let Some(n) = unit(mix(v3(v.normal), to[1])) {
+                v.normal = a3(n);
+            }
+            if self.tangents
+                && let Some(t) = unit(mix(Vec3::new(x, y, z), to[2]))
+            {
+                v.tangent = [t.x, t.y, t.z, sign];
+            }
+        }
     }
 
     /// [`ClothPart::rebuild`].
@@ -295,13 +340,9 @@ impl Surface {
 }
 
 impl ClothPart {
-    fn new(surface: Surface, data: &MeshData) -> Self {
-        let run = surface.vertices();
-        let run = run.start as usize..run.end as usize;
+    fn new(surface: Surface) -> Self {
         Self {
             bind: surface.authored.iter().map(|v| v3(v.position)).collect(),
-            joints: data.joints[run.clone()].to_vec(),
-            weights: data.weights[run].to_vec(),
             surface,
             lods: Vec::new(),
             reach: 0.0,
@@ -398,24 +439,6 @@ impl ClothPart {
     /// Does nothing unless both lists have one entry for each of [`Self::vertices`].
     pub fn rebuild(&self, positions: &[Vec3], still: bool, out: &mut [SkinnedVertex]) {
         self.surface.rebuild(positions, still, out);
-    }
-
-    /// Where `rows` skins vertex `i`, linearly, by the skinning pass's rules.
-    fn skin(&self, i: usize, rows: &[[f32; 12]]) -> Vec3 {
-        let (p, w) = (self.bind[i], self.weights[i]);
-        let sum = w[0] + w[1] + w[2] + w[3];
-        if sum <= 1e-6 {
-            return p;
-        }
-        let mut out = Vec3::ZERO;
-        for (joint, w) in self.joints[i].iter().zip(w) {
-            let Some(r) = rows.get(*joint as usize).filter(|_| w != 0.0) else {
-                continue;
-            };
-            let row = |k: usize| r[k] * p.x + r[k + 1] * p.y + r[k + 2] * p.z + r[k + 3];
-            out += Vec3::new(row(0), row(4), row(8)) * (w / sum);
-        }
-        out
     }
 }
 
@@ -590,10 +613,9 @@ pub struct CharacterClothDesc {
     /// Vertices of the character's mesh, inside the part, that stay where the skeleton puts them.
     /// Vertices at one place move as one: they follow the first of them named here.
     ///
-    /// They are skinned linearly, whatever the character's skinning method is. On a character
-    /// skinned with dual quaternions ([`Characters::set_mesh_skinning`], or the live setting
-    /// `geo.skinning_method`) a pin weighted to several joints leaves the body where those joints
-    /// turn apart, by up to 88 mm measured at 90 degrees. A pin on one rigid joint stays on it.
+    /// They are skinned as [`CharacterCloth::set_skinning`] says, which should be the character's
+    /// own method: with another one a pin weighted to several joints leaves the body where those
+    /// joints turn apart, by up to 88 mm measured at 90 degrees.
     pub pinned: Vec<u32>,
     /// How the cloth behaves. Its mesh, position, rotation and attachments are filled in.
     pub cloth: ClothDesc,
@@ -685,6 +707,8 @@ fn rigid(x: Vec3, y: Vec3) -> Option<Quat> {
 pub struct CharacterCloth {
     part: Arc<ClothPart>,
     anchor: u16,
+    /// How the pins are skinned.
+    skinning: SkinningMethod,
     sim: ClothSim,
     /// The part's vertex each of the simulation's attachments holds.
     pins: Vec<u32>,
@@ -745,7 +769,12 @@ impl CharacterCloth {
                 .iter()
                 .map(|&i| ClothAttachment {
                     vertex: i,
-                    target: Some(frame.local(part.skin(i as usize, pose.rows))),
+                    target: Some(
+                        frame.local(
+                            part.surface
+                                .skin(i as usize, pose.rows, SkinningMethod::Linear)[0],
+                        ),
+                    ),
                 })
                 .collect(),
             ..desc.cloth.clone()
@@ -753,6 +782,7 @@ impl CharacterCloth {
         let mut out = Self {
             sim: ClothSim::new(&cloth).map_err(refused)?,
             anchor: desc.anchor,
+            skinning: SkinningMethod::Linear,
             skinned: vec![Vec3::ZERO; pins.len()],
             pins,
             held,
@@ -774,6 +804,12 @@ impl CharacterCloth {
     /// The part it is the cloth of.
     pub fn part(&self) -> &Arc<ClothPart> {
         &self.part
+    }
+
+    /// How the pins are skinned from the next tick on: the character's own method, which
+    /// [`ClothUse::skinning`] tells. Linear until set.
+    pub fn set_skinning(&mut self, method: SkinningMethod) {
+        self.skinning = method;
     }
 
     /// Steps the cloth by `dt` seconds to `pose`: once a tick, after the rigid step, with the
@@ -854,7 +890,8 @@ impl CharacterCloth {
     fn aim(&mut self, pose: &ClothPose<'_>) -> Result<Frame, CharacterError> {
         let frame = Frame::new(pose, self.anchor)?;
         for (at, &i) in self.skinned.iter_mut().zip(&self.pins) {
-            *at = self.part.skin(i as usize, pose.rows);
+            let surface = &self.part.surface;
+            [*at, _, _] = surface.skin(i as usize, pose.rows, self.skinning);
         }
         for (k, at) in self.skinned.iter().enumerate() {
             self.sim
@@ -895,8 +932,11 @@ impl CharacterCloth {
 /// Garments of the characters some view saw in the last prepared frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClothStats {
-    /// Drawn where the simulation put them.
+    /// Drawn where the simulation put them, or on the way from there to the skinned mesh.
     pub drawn: u32,
+    /// Of those, the ones on the way: near the end of the near LOD
+    /// ([`crate::CharacterLodChain::cloth_share`]).
+    pub eased: u32,
     /// Skinned with the rest of the character: it was too far for cloth or drawn from a mesh the
     /// garment is not on ([`ClothPart::draws`]), a position was not finite, or another feature had prepared the
     /// shared skinning pass first ([`Characters::with_skinning`]).
@@ -911,6 +951,8 @@ pub struct ClothUse {
     pub entity: Entity,
     /// A view or shadow map saw the character, at a LOD and from a mesh that draw its garment.
     pub shown: bool,
+    /// How the character is skinned, for [`CharacterCloth::set_skinning`].
+    pub skinning: SkinningMethod,
 }
 
 /// A character's garment as it is drawn.
@@ -955,8 +997,15 @@ impl Garment {
     }
 
     /// Fills `vertices` as the garment is on `mesh`, and gives its first vertex there; `None` when
-    /// it is not on it. Allocates nothing, whichever mesh the last frame drew.
-    fn shape(&mut self, mesh: CharacterMeshId, still: bool) -> Option<u32> {
+    /// it is not on it. With `ease`, a share below 1, the character's palette and its method, the
+    /// garment is that much the simulation's and the rest the skinned mesh's. Allocates nothing,
+    /// whichever mesh the last frame drew.
+    fn shape(
+        &mut self,
+        mesh: CharacterMeshId,
+        still: bool,
+        ease: Option<(f32, &[[f32; 12]], SkinningMethod)>,
+    ) -> Option<u32> {
         let (surface, follow) = self.part.on(mesh)?;
         // Another mesh's vertices are no motion of the cloth's own.
         let changed = self.mesh != mesh;
@@ -972,7 +1021,11 @@ impl Garment {
             }
             None => &self.positions,
         };
-        surface.rebuild(positions, still || changed, &mut self.vertices);
+        let still = still || changed;
+        surface.rebuild(positions, still, &mut self.vertices);
+        if let Some((share, rows, method)) = ease {
+            surface.ease(rows, method, share, still, &mut self.vertices);
+        }
         Some(surface.first)
     }
 }
@@ -998,6 +1051,8 @@ pub(super) struct ClothStore {
     garments: BTreeMap<u32, Garment>,
     extract: Extract,
     stats: ClothStats,
+    /// The palette of the garment being eased.
+    rows: Vec<[f32; 12]>,
 }
 
 impl ClothStore {
@@ -1118,7 +1173,10 @@ pub(super) fn draw(state: &mut State, frame: u64) {
     let (characters, skinning) = (&state.characters, &state.skinning);
     let late = skinning.prepared(frame);
     let ClothStore {
-        garments, stats, ..
+        garments,
+        stats,
+        rows,
+        ..
     } = &mut state.cloth;
     *stats = ClothStats::default();
     garments.retain(|id, _| characters.contains_key(id));
@@ -1129,18 +1187,25 @@ pub(super) fn draw(state: &mut State, frame: u64) {
             continue;
         };
         let still = std::mem::take(&mut garment.still) || !was_drawn;
-        let near = matches!(c.lod, CharacterLod::Hero | CharacterLod::Near);
+        let near = matches!(c.lod, CharacterLod::Hero | CharacterLod::Near) && c.cloth_share > 0.0;
         let drawn = c.drawn.map(|mesh| CharacterMeshId(mesh as u32));
         let on = drawn.filter(|m| near && garment.part.draws(*m));
         garment.shown = on.is_some();
         let ready = on.filter(|_| !late && garment.finite);
-        if let Some(first) = ready.and_then(|mesh| garment.shape(mesh, still)) {
+        let eased = c.cloth_share < 1.0;
+        let ease = (eased && ready.is_some()).then(|| {
+            skinning.palette_rows(c.instance, rows);
+            let method = skinning.instance_method(c.instance).unwrap_or_default();
+            (c.cloth_share, rows.as_slice(), method)
+        });
+        if let Some(first) = ready.and_then(|mesh| garment.shape(mesh, still, ease)) {
             garment.drawn = skinning
                 .set_deformed(c.instance, first, &garment.vertices)
                 .is_ok();
         }
         if garment.drawn {
             stats.drawn += 1;
+            stats.eased += u32::from(eased);
         } else {
             stats.skinned += 1;
         }
@@ -1176,7 +1241,7 @@ impl Characters {
         part: u32,
         lods: &[ClothLodMesh<'_>],
     ) -> Result<Arc<ClothPart>, CharacterError> {
-        let mut out = ClothPart::new(self.cloth_surface(mesh, data, part)?, data);
+        let mut out = ClothPart::new(self.cloth_surface(mesh, data, part)?);
         for lod in lods {
             if out.draws(lod.mesh) {
                 return invalid(format!("character mesh {} is given twice", lod.mesh.0));
@@ -1256,9 +1321,15 @@ impl Characters {
     pub fn cloth_uses(&self, out: &mut Vec<ClothUse>) {
         out.clear();
         let guard = self.lock();
-        out.extend(guard.cloth.garments.values().filter_map(|g| {
-            let shown = g.shown;
-            g.entity.map(|entity| ClothUse { entity, shown })
+        let state = &*guard;
+        out.extend(state.cloth.garments.iter().filter_map(|(id, g)| {
+            let method = |c: &super::CharacterEntry| state.skinning.instance_method(c.instance);
+            let skinning = state.characters.get(id).and_then(method);
+            g.entity.map(|entity| ClothUse {
+                entity,
+                shown: g.shown,
+                skinning: skinning.unwrap_or_default(),
+            })
         }));
         drop(guard);
         out.sort_unstable_by_key(|u| u.entity.to_bits());
@@ -1312,7 +1383,7 @@ mod tests {
 
     /// `full` with `lod` bound to it.
     fn bound(full: &MeshData, lod: &MeshData) -> ClothPart {
-        let mut part = ClothPart::new(surface(0, full), full);
+        let mut part = ClothPart::new(surface(0, full));
         part.follow(surface(1, lod)).unwrap();
         part
     }
@@ -1439,7 +1510,7 @@ mod tests {
     #[test]
     fn the_search_misses_nothing() {
         let full = sheet((9, 17), [0.0; 2], 0.0, false);
-        let mut part = ClothPart::new(surface(0, &full), &full);
+        let mut part = ClothPart::new(surface(0, &full));
         for p in &mut part.bind {
             p.z = 0.08 * (p.y * 11.0).sin() * (p.x * 9.0).cos();
         }
@@ -1465,7 +1536,7 @@ mod tests {
     #[test]
     fn changing_mesh_makes_no_room() {
         let full = sheet((9, 17), [0.0; 2], 0.0, false);
-        let mut part = ClothPart::new(surface(0, &full), &full);
+        let mut part = ClothPart::new(surface(0, &full));
         let lods = [(5, 9), (12, 20)].map(|grid| sheet(grid, [0.0; 2], 0.0, false));
         for (mesh, lod) in (1..).zip(&lods) {
             part.follow(surface(mesh, lod)).unwrap();
@@ -1479,13 +1550,16 @@ mod tests {
             (at, g.vertices.capacity(), g.placed.capacity())
         };
         let start = room(&garment);
-        for mesh in [0, 1, 2, 0, 2, 1, 1, 0] {
-            assert_eq!(garment.shape(CharacterMeshId(mesh), false), Some(0));
+        let rows = [[1.0, 0.0, 0.0, 0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]];
+        for (k, mesh) in [0, 1, 2, 0, 2, 1, 1, 0].into_iter().enumerate() {
+            let rows = rows.as_slice();
+            let ease = (k % 3 != 0).then_some((0.5, rows, SkinningMethod::DualQuat));
+            assert_eq!(garment.shape(CharacterMeshId(mesh), false, ease), Some(0));
             let vertices = [&full, &lods[0], &lods[1]][mesh as usize].positions.len();
             assert_eq!(garment.vertices.len(), vertices);
             assert_eq!(room(&garment), start, "mesh {mesh}");
         }
-        assert_eq!(garment.shape(CharacterMeshId(3), false), None);
+        assert_eq!(garment.shape(CharacterMeshId(3), false, None), None);
     }
 
     /// What binding a lighter mesh costs once at load, printed.

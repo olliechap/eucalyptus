@@ -1051,6 +1051,20 @@ impl Skinning {
         Ok(())
     }
 
+    /// Replaces `out` with the palette last given to [`Self::set_pose`], as affine rows: three rows
+    /// of four per joint, row-major. Empty for an instance in its bind pose.
+    pub fn palette_rows(&self, instance: InstanceId, out: &mut Vec<[f32; 12]>) {
+        out.clear();
+        let state = self.lock();
+        if let Some(at) = state.index.get(&instance) {
+            let rows = |m: &Mat4| {
+                let cols = m.to_cols_array();
+                std::array::from_fn(|k| cols[k % 4][k / 4])
+            };
+            out.extend(state.entries[*at].palette.iter().map(rows));
+        }
+    }
+
     /// What `instance` is skinned from.
     pub fn source(&self, instance: InstanceId) -> Option<SkinSource> {
         let state = self.lock();
@@ -1839,6 +1853,119 @@ pub fn skin_tangent_dq(tangent: Vec3, joints: &[Transform], weights: SkinWeights
         Some((r, _, _)) => qrotate(r, tangent).normalize_or_zero(),
         None => tangent,
     }
+}
+
+/// A joint's rotation without its scale, its mean scale and its translation, from its affine rows:
+/// the pass's `rigid`.
+fn rigid_row(r: &[f32; 12]) -> Transform {
+    let column = |c: usize| Vec3::new(r[c], r[c + 4], r[c + 8]).length();
+    let s = (column(0) + column(1) + column(2)) / 3.0;
+    let k = if s > 1e-12 { 1.0 / s } else { 0.0 };
+    let m = |row: usize, c: usize| r[row * 4 + c] * k;
+    let trace = m(0, 0) + m(1, 1) + m(2, 2);
+    let [x, y, z, w] = if trace > 0.0 {
+        let t = (trace + 1.0).sqrt() * 2.0;
+        [
+            (m(2, 1) - m(1, 2)) / t,
+            (m(0, 2) - m(2, 0)) / t,
+            (m(1, 0) - m(0, 1)) / t,
+            0.25 * t,
+        ]
+    } else if m(0, 0) > m(1, 1) && m(0, 0) > m(2, 2) {
+        let t = (1.0 + m(0, 0) - m(1, 1) - m(2, 2)).sqrt() * 2.0;
+        [
+            0.25 * t,
+            (m(0, 1) + m(1, 0)) / t,
+            (m(0, 2) + m(2, 0)) / t,
+            (m(2, 1) - m(1, 2)) / t,
+        ]
+    } else if m(1, 1) > m(2, 2) {
+        let t = (1.0 + m(1, 1) - m(0, 0) - m(2, 2)).sqrt() * 2.0;
+        [
+            (m(0, 1) + m(1, 0)) / t,
+            0.25 * t,
+            (m(1, 2) + m(2, 1)) / t,
+            (m(0, 2) - m(2, 0)) / t,
+        ]
+    } else {
+        let t = (1.0 + m(2, 2) - m(0, 0) - m(1, 1)).sqrt() * 2.0;
+        [
+            (m(0, 2) + m(2, 0)) / t,
+            (m(1, 2) + m(2, 1)) / t,
+            0.25 * t,
+            (m(1, 0) - m(0, 1)) / t,
+        ]
+    };
+    Transform {
+        translation: Vec3::new(r[3], r[7], r[11]),
+        rotation: Quat { x, y, z, w },
+        scale: Vec3::new(s, s, s),
+    }
+}
+
+/// Position, normal and tangent of one vertex skinned on the CPU from joint rows (three rows of
+/// four, row-major), by the pass's rules for `method`: weights are normalised by their sum, a joint
+/// `rows` lacks is skipped, a vertex without weight stays at its bind place, and a normal or a
+/// tangent of no length stays the bind one. Morph targets are not applied.
+pub fn skin_vertex_rows(
+    vertex: &SkinnedVertex,
+    joints: [u16; 4],
+    weights: [f32; 4],
+    rows: &[[f32; 12]],
+    method: SkinningMethod,
+) -> [Vec3; 3] {
+    let [px, py, pz] = vertex.position;
+    let [nx, ny, nz] = vertex.normal;
+    let [tx, ty, tz, _] = vertex.tangent;
+    let (p, n, t) = (
+        Vec3::new(px, py, pz),
+        Vec3::new(nx, ny, nz),
+        Vec3::new(tx, ty, tz),
+    );
+    let sum = weights[0] + weights[1] + weights[2] + weights[3];
+    let unit_or = |v: Vec3, bind: Vec3| {
+        let len = v.length();
+        if len > 1e-12 {
+            v / len
+        } else {
+            bind
+        }
+    };
+    if sum <= 1e-6 {
+        return [p, unit_or(n, n), unit_or(t, t)];
+    }
+    let used = |k: usize| rows.get(joints[k] as usize).filter(|_| weights[k] != 0.0);
+    let (position, normal, tangent) = match method {
+        SkinningMethod::Linear => {
+            let (mut position, mut normal, mut tangent) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+            for (k, weight) in weights.iter().enumerate() {
+                let Some(r) = used(k) else { continue };
+                let w = weight / sum;
+                let point = |i: usize| r[i] * p.x + r[i + 1] * p.y + r[i + 2] * p.z + r[i + 3];
+                let along = |i: usize| r[i] * t.x + r[i + 1] * t.y + r[i + 2] * t.z;
+                position += Vec3::new(point(0), point(4), point(8)) * w;
+                tangent += Vec3::new(along(0), along(4), along(8)) * w;
+                // The inverse transpose, up to scale.
+                let column = |c: usize| Vec3::new(r[c], r[c + 4], r[c + 8]);
+                let (c0, c1, c2) = (column(0), column(1), column(2));
+                let m = c1.cross(c2) * n.x + c2.cross(c0) * n.y + c0.cross(c1) * n.z;
+                let volume = c0.dot(c1.cross(c2));
+                let sign = if volume == 0.0 { 0.0 } else { volume.signum() };
+                normal += m * (sign * w);
+            }
+            (position, normal, tangent)
+        }
+        SkinningMethod::DualQuat => {
+            // The four joints it names, those `rows` lacks out of the list's range.
+            let four = std::array::from_fn(|k| used(k).map_or(Transform::IDENTITY, rigid_row));
+            let joints = std::array::from_fn(|k| used(k).map_or(u16::MAX, |_| k as u16));
+            match dq_blend(&four as &[Transform; 4], SkinWeights { joints, weights }) {
+                Some((r, offset, s)) => (qrotate(r, p * s) + offset, qrotate(r, n), qrotate(r, t)),
+                None => (p, n, t),
+            }
+        }
+    };
+    [position, unit_or(normal, n), unit_or(tangent, t)]
 }
 
 #[cfg(test)]
