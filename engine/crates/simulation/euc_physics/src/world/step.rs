@@ -146,6 +146,8 @@ struct Pair {
     asked: Option<(Pose, f32)>,
     /// The middle and the radius of the smaller of the two shapes, in its own frame, and which it is.
     small: (Vec3, f32, usize),
+    /// How far each shape goes from where its collider is.
+    extents: [f32; 2],
     /// The bodies' centres of mass then.
     centres: [Vec3; 2],
     /// In the first's frame.
@@ -736,6 +738,26 @@ impl Hooks<'_> {
             .then(|| self.prediction.max(way.length() + turned))
     }
 
+    /// Whether nothing of a pair goes farther in the tick than contacts are looked for at the least, by less than
+    /// [`Hooks::ahead`] takes to tell. `extents` is how far each shape goes from where its collider is.
+    fn is_slow(
+        &self,
+        colliders: [&rp::Collider; 2],
+        bodies: [&rp::RigidBody; 2],
+        extents: [f32; 2],
+    ) -> bool {
+        let fastest = [0, 1].map(|i| {
+            let (c, rb) = (colliders[i], bodies[i]);
+            let turn = rb.angvel().length();
+            if turn == 0.0 {
+                return rb.linvel().length();
+            }
+            let off = c.position().translation - rb.center_of_mass();
+            rb.linvel().length() + turn * (off.length() + extents[i])
+        });
+        (fastest[0] + fastest[1]) * self.dt < self.prediction
+    }
+
     /// Finds where a pair of solid colliders touches, or may within the tick. A body that `stands` stays where it is,
     /// whatever its velocity.
     fn touch(&self, pair: &mut Pair, stands: [bool; 2], st: &State, by: &mut Finder) {
@@ -753,9 +775,13 @@ impl Hooks<'_> {
             let is_second = b.radius() < a.radius();
             let small = if is_second { &b } else { &a };
             pair.small = (m3(small.center()), small.radius(), usize::from(is_second));
+            pair.extents = [a, b].map(|ball| ball.center().length() + ball.radius());
         }
-        let (Some(forms), Some(ahead)) = (&pair.forms, self.ahead([c1, c2], [rb1, rb2], stands))
-        else {
+        let ahead = match pair.asked.is_some() && self.is_slow([c1, c2], [rb1, rb2], pair.extents) {
+            true => Some(self.prediction),
+            false => self.ahead([c1, c2], [rb1, rb2], stands),
+        };
+        let (Some(forms), Some(ahead)) = (&pair.forms, ahead) else {
             pair.asked = None;
             pair.patches.clear();
             pair.held.clear();
@@ -957,6 +983,37 @@ impl Hooks<'_> {
     }
 }
 
+impl Held {
+    /// Gives the points of a patch what they had last tick, if all that pressed are still held.
+    fn takes(&mut self, was: &Held) -> bool {
+        let (now, then) = (&mut self.manifold, &was.manifold);
+        let mut to = [None; 4];
+        for (k, w) in then.points[..then.count].iter().enumerate() {
+            if w.impulse != 0.0 {
+                to[k] = self.of[..now.count].iter().position(|of| *of == was.of[k]);
+                if to[k].is_none() {
+                    return false;
+                }
+            }
+        }
+        if now.normal.dot(then.normal) <= FACES {
+            return false;
+        }
+        let mut is_pressed = false;
+        for (w, to) in then.points.iter().zip(to) {
+            if let Some(to) = to {
+                now.points[to].impulse += w.impulse;
+                is_pressed = true;
+            }
+        }
+        if is_pressed {
+            now.drag += then.drag;
+            now.twist += then.twist;
+        }
+        true
+    }
+}
+
 impl Pair {
     /// One that the tree has just found.
     fn new(pair: [Collider; 2], colliders: &rp::ColliderSet) -> Option<Pair> {
@@ -980,6 +1037,7 @@ impl Pair {
             forms: None,
             asked: None,
             small: (Vec3::ZERO, 0.0, 0),
+            extents: [0.0; 2],
             centres: [Vec3::ZERO; 2],
             patches: Vec::new(),
             held: Vec::new(),
@@ -991,7 +1049,10 @@ impl Pair {
     /// has. With `is_kept` the patches are the same as then, and not in `s`.
     fn carry(&mut self, s: &mut Finding, is_kept: bool, moved: [Vec3; 2]) {
         let then = if is_kept { &self.patches } else { &s.patches };
-        for (old, was) in then.iter().zip(&s.held) {
+        for (i, (old, was)) in then.iter().zip(&s.held).enumerate() {
+            if is_kept && self.held[i].takes(was) {
+                continue;
+            }
             let was_at = |k: usize| &old.points()[usize::from(was.of[k])];
             s.sums.clear();
             s.sums.resize(self.held.len(), 0.0);
