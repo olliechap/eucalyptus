@@ -1386,6 +1386,41 @@ impl PhysicsWorld {
         self.rewind.as_ref()
     }
 
+    /// Has the newest rewind slot hold `body`'s hit-relevant colliders where they are once what
+    /// carries the body has moved them from `from` to `to`, two poses of the carrier. For a body
+    /// that is posed before the step on another that the step moves (a hit zone of somebody in a
+    /// car): it was recorded where the carrier was a tick ago. The live body stays. Whether a
+    /// collider was in the slot. Call it in the tick that recorded, before anything looks at the slot.
+    pub fn carry_recorded(
+        &mut self,
+        body: BodyHandle,
+        from: (WorldPos, Quat),
+        to: (WorldPos, Quat),
+    ) -> bool {
+        let Some(buf) = self.rewind.as_mut() else {
+            return false;
+        };
+        // By the body's own list: a search through every collider would be made for each of many
+        // hit zones, every tick.
+        let (state, body, region) = match self.grid.as_deref() {
+            Some(grid) => {
+                let Some((id, inner)) = grid.route(body) else {
+                    return false;
+                };
+                (&grid.region(id).state, inner, Some(id))
+            }
+            None => (&self.state, body, None),
+        };
+        let Some(rigid) = state.bodies.get(raw_body(body)) else {
+            return false;
+        };
+        let mut any = false;
+        for raw in rigid.colliders() {
+            any |= buf.carry(region, collider_handle(*raw), from, to);
+        }
+        any
+    }
+
     /// Records a rewind slot for the next tick without stepping, for timing recording alone.
     #[cfg(test)]
     pub(crate) fn record_rewind_next(&mut self) {
@@ -2248,16 +2283,21 @@ impl PhysicsWorld {
         self.state.collider_meta.get(&collider).map(|m| m.body)
     }
 
+    /// The colliders of `body`, in their handles' order.
     pub fn colliders_of(&self, body: BodyHandle) -> Vec<ColliderHandle> {
-        if let Some(g) = self.grid.as_deref() {
-            return g.colliders_of(body);
-        }
-        self.state
-            .collider_meta
-            .iter()
-            .filter(|(_, m)| m.body == body)
-            .map(|(h, _)| *h)
-            .collect()
+        let mut out = match self.grid.as_deref() {
+            Some(g) => g.colliders_of(body),
+            // By the body's own list, not by a search through every collider there is.
+            None => {
+                let rigid = self.state.bodies.get(raw_body(body));
+                let all = rigid.into_iter().flat_map(|b| b.colliders());
+                all.map(|c| collider_handle(*c))
+                    .filter(|h| self.state.collider_meta.contains_key(h))
+                    .collect()
+            }
+        };
+        out.sort_unstable();
+        out
     }
 
     /// Whether the collider is recorded for rewound hit checks.

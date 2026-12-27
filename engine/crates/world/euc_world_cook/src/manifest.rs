@@ -373,6 +373,57 @@ impl ManifestBuilder {
         Ok((interiors, portals))
     }
 
+    /// A builder that holds what `manifest` lists, to change it and write it again: untouched, it
+    /// gives the same bytes back (TERR-43).
+    pub fn from_manifest<B: AsRef<[u8]>>(manifest: &WorldManifest<B>) -> Self {
+        let mut builder = Self::new(*manifest.grid());
+        builder.layers = manifest.layers().collect();
+        for cell in manifest.cells() {
+            let entry = CellEntry {
+                flags: cell.flags,
+                height: Some((cell.min_y, cell.max_y)),
+                bad_height: false,
+                payloads: manifest.payloads(&cell).collect(),
+                deps: manifest.dependencies(&cell).collect(),
+            };
+            builder.cells.insert(cell.id, entry);
+        }
+        for interior in manifest.interiors() {
+            let entry = InteriorEntry {
+                bounds: vec![interior.bounds],
+                payloads: manifest.interior_payloads(&interior).collect(),
+                deps: manifest.interior_dependencies(&interior).collect(),
+            };
+            builder.interiors.insert(interior.id, entry);
+        }
+        for portal in manifest.portals() {
+            builder.portals.insert(portal.id, vec![portal]);
+        }
+        builder
+    }
+
+    /// Takes every cell's payloads of `kind` out, base and layers', and the cells that held
+    /// nothing else. Returns them.
+    pub fn take_payloads(&mut self, kind: u64) -> Vec<(CellId, PayloadRecord)> {
+        let mut taken = Vec::new();
+        self.cells.retain(|cell, entry| {
+            let before = taken.len();
+            entry.payloads.retain(|payload| {
+                let stays = payload.kind != kind;
+                if !stays {
+                    taken.push((*cell, *payload));
+                }
+                stays
+            });
+            let empty = entry.payloads.is_empty()
+                && entry.deps.is_empty()
+                && entry.flags == 0
+                && entry.height.is_none_or(|height| height == (0.0, 0.0));
+            taken.len() == before || !empty
+        });
+        taken
+    }
+
     /// Declares a data layer. Adding the same layer again with the same values is fine.
     pub fn add_layer(&mut self, layer: ManifestLayer) -> &mut Self {
         self.layers.push(layer);

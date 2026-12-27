@@ -9,6 +9,10 @@
 //! A run's plan (its final table and its values' columns) is kept in the table the entity
 //! starts in. The first insert walks the tables the single inserts would, so the tables, their
 //! order (which queries iterate in) and the edges are the same ones.
+//!
+//! [`SpawnCommands::spawn_batch`](crate::SpawnCommands::spawn_batch) stores many bundles of one
+//! type on new entities (ECS-46). Where the whole bundle is one run, the plan is looked up and
+//! each column found and reserved once for all of them.
 
 use std::any::TypeId;
 use std::ops::Range;
@@ -21,13 +25,27 @@ use crate::{Component, EcsError, Entity, World};
 pub trait Bundle: sealed::Store + Send + 'static {}
 
 pub(crate) mod sealed {
-    use super::{EcsError, Entity, World};
+    use super::{EcsError, Entity, PlanSlot, Slot, World};
 
-    pub trait Store {
+    pub trait Store: Sized {
+        /// How many components it has.
+        const PARTS: usize;
         /// Inserts every component in order. After a refusal the rest are dropped, or, with
         /// `keep_going`, still inserted; the first refusal is returned.
         fn store(self, world: &mut World, entity: Entity, keep_going: bool)
             -> Result<(), EcsError>;
+
+        /// Moves every bundle of `rows` to the end of its columns.
+        fn push_rows(rows: impl Iterator<Item = Self>, into: Columns<'_>);
+    }
+
+    /// Where [`Store::push_rows`] puts `count` bundles, added and changed at `stamp`: `plan` has
+    /// the column in `slots` of each component, all of them different.
+    pub struct Columns<'a> {
+        pub(crate) slots: &'a mut [Slot],
+        pub(crate) plan: &'a [PlanSlot],
+        pub(crate) count: usize,
+        pub(crate) stamp: u32,
     }
 }
 
@@ -93,10 +111,12 @@ impl<T: Component> Part for Option<T> {
 }
 
 macro_rules! bundle {
-    ($($part:ident),+) => {
+    ($($part:ident $value:ident),+) => {
         impl<$($part: Component),+> Bundle for ($($part,)+) {}
 
         impl<$($part: Component),+> sealed::Store for ($($part,)+) {
+            const PARTS: usize = [$(stringify!($part)),+].len();
+
             #[allow(non_snake_case)]
             fn store(
                 self,
@@ -109,22 +129,36 @@ macro_rules! bundle {
                 let mut parts = [$(&mut $part as &mut dyn Part),+];
                 world.insert_parts(entity, TypeId::of::<Self>(), &mut parts, keep_going)
             }
+
+            #[allow(non_snake_case)]
+            fn push_rows(rows: impl Iterator<Item = Self>, into: sealed::Columns<'_>) {
+                let mut at = [$({ let _ = stringify!($part); 0 }),+];
+                for (at, slot) in at.iter_mut().zip(into.plan) {
+                    *at = slot.at as usize;
+                }
+                let columns = into.slots.get_disjoint_mut(at).expect("a run names each type once");
+                let [$($part),+] = columns;
+                $(let $part = $part.grow::<$part>(into.count, into.stamp);)+
+                for ($($value,)+) in rows {
+                    $($part.push($value);)+
+                }
+            }
         }
     };
 }
 
-bundle!(A);
-bundle!(A, B);
-bundle!(A, B, C);
-bundle!(A, B, C, D);
-bundle!(A, B, C, D, E);
-bundle!(A, B, C, D, E, F);
-bundle!(A, B, C, D, E, F, G);
-bundle!(A, B, C, D, E, F, G, H);
-bundle!(A, B, C, D, E, F, G, H, I);
-bundle!(A, B, C, D, E, F, G, H, I, J);
-bundle!(A, B, C, D, E, F, G, H, I, J, K);
-bundle!(A, B, C, D, E, F, G, H, I, J, K, L);
+bundle!(A a);
+bundle!(A a, B b);
+bundle!(A a, B b, C c);
+bundle!(A a, B b, C c, D d);
+bundle!(A a, B b, C c, D d, E e);
+bundle!(A a, B b, C c, D d, E e, F f);
+bundle!(A a, B b, C c, D d, E e, F f, G g);
+bundle!(A a, B b, C c, D d, E e, F f, G g, H h);
+bundle!(A a, B b, C c, D d, E e, F f, G g, H h, I i);
+bundle!(A a, B b, C c, D d, E e, F f, G g, H h, I i, J j);
+bundle!(A a, B b, C c, D d, E e, F f, G g, H h, I i, J j, K k);
+bundle!(A a, B b, C c, D d, E e, F f, G g, H h, I i, J j, K k, L l);
 
 impl World {
     /// Inserts every component of `bundle`, a tuple of 1 to 12, on `entity`. The world ends as
@@ -151,6 +185,74 @@ impl World {
     /// ```
     pub fn insert_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B) -> Result<(), EcsError> {
         bundle.store(self, entity, false)
+    }
+
+    /// Inserts each of `bundles` on the entity at its place in `entities`, as
+    /// `Commands::insert_bundle` for each in turn does: the world ends the same (ECS-46). The
+    /// entities are all different.
+    pub(crate) fn insert_batch<B: Bundle>(&mut self, entities: &[Entity], bundles: Vec<B>) {
+        debug_assert_eq!(entities.len(), bundles.len());
+        let mut bundles = bundles.into_iter();
+        let mut left = entities;
+        while let Some((&entity, rest)) = left.split_first() {
+            let stored = self.push_batch(left, &mut bundles);
+            left = &left[stored..];
+            if stored == 0 {
+                // The first one makes the plan the rest go by; and any one a batch cannot take.
+                if let Some(bundle) = bundles.next() {
+                    let _ = bundle.store(self, entity, true);
+                }
+                left = rest;
+            }
+        }
+    }
+
+    /// Stores as many of `bundles` as it can in one go, on the first of `entities`: those alive
+    /// in the table without columns, when there is a plan that puts the whole bundle on a row of it
+    /// in one run. Nothing can observe a run between its rows, so all the rows go over first and
+    /// then the values. Returns how many it stored.
+    fn push_batch<B: Bundle>(
+        &mut self,
+        entities: &[Entity],
+        bundles: &mut std::vec::IntoIter<B>,
+    ) -> usize {
+        self.flush_reserved();
+        let alive_at = |world: &Self, entity| world.loc(entity).filter(|_| world.is_alive(entity));
+        let Some(first) = alive_at(self, entities[0]) else {
+            return 0;
+        };
+        let from = first.archetype as usize;
+        let table = &self.archetypes[from];
+        let Ok(at) = table.plan_at((TypeId::of::<B>(), 0)) else {
+            return 0;
+        };
+        let (to, end, _) = table.plan_target(at);
+        if end < B::PARTS || to == from || !table.signature.is_empty() {
+            return 0;
+        }
+        let count = entities
+            .iter()
+            .take_while(|&&entity| {
+                alive_at(self, entity).is_some_and(|loc| loc.archetype == first.archetype)
+            })
+            .count();
+        let stamp = self.stamp_now();
+        self.archetypes[to].entities.reserve(count);
+        for &entity in &entities[..count] {
+            let loc = self.loc(entity).expect("counted above");
+            let (source, target) = self.two_tables(from, to);
+            let (swapped, row) = source.move_entity(loc.row as usize, target);
+            self.moved_row(entity, loc, swapped, to, row);
+        }
+        let (source, target) = self.two_tables(from, to);
+        let into = sealed::Columns {
+            slots: target.parts_mut().1,
+            plan: source.plan_slots(at),
+            count,
+            stamp,
+        };
+        B::push_rows(bundles.take(count), into);
+        count
     }
 
     /// `parts` of the bundle type `bundle`, run by run.

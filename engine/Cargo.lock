@@ -2861,6 +2861,7 @@ dependencies = [
  "blake3",
  "euc_agent_surface",
  "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_compress",
  "euc_ddc",
  "euc_diagnostics",

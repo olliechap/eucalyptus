@@ -7,7 +7,7 @@ use euc_anticheat::{
 use euc_ecs::{Entity, ScheduleLabel, World, WorldDesc};
 use euc_kernel::{JobSystem, TickTime};
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_netcode::{HitResolved, HitTrace, HitVerdict, ShotClaim};
+use euc_netcode::{HitResolved, HitTrace, HitVerdict, ShotClaim, MAX_THROUGH};
 use euc_physics::*;
 use euc_replication::NetEntity;
 use euc_transport::ConnectionId;
@@ -95,6 +95,7 @@ impl Fixture {
                 end: wp(5.0, 0.0, 0.0),
                 shooter: self.shooter,
                 target: self.target,
+                through: [None; MAX_THROUGH],
                 layers,
             }),
         }
@@ -249,6 +250,53 @@ fn the_targets_own_hit_zones_do_not_block() {
     }
     let out = f.inspect(&mut sampler, 101, &[row]);
     assert_eq!(out.len(), 1, "{out:?}");
+}
+
+/// A shot from a vehicle's seat goes through the vehicle and whoever sits in it, more than a filter
+/// leaves out (GAME-78). What the trace does not name blocks.
+#[test]
+fn what_a_shot_from_a_seat_went_through_does_not_block() {
+    use euc_gameplay::{HitZone, HitZoneCollider};
+    let mut f = Fixture::new();
+    let solid = |f: &mut Fixture, e: Entity, x: f64, half: Vec3| {
+        let desc = BodyDesc {
+            entity: Some(e),
+            ..BodyDesc::new(BodyKind::Kinematic, wp(x, 0.0, 0.0))
+        };
+        let body = f.physics().create_body(&desc).unwrap();
+        let collider = ColliderDesc {
+            hit_relevant: true,
+            ..ColliderDesc::new(ShapeRef::cuboid(half))
+        };
+        f.physics().attach_collider(body, &collider).unwrap();
+    };
+    let car = f.world.spawn();
+    solid(&mut f, car, -2.0, Vec3::new(2.5, 1.0, 1.0));
+    let mut through = [None; MAX_THROUGH];
+    through[0] = Some(car);
+    for i in 0..5 {
+        let rider = f.world.spawn();
+        through[i + 1] = Some(rider);
+        for (up, zone) in [(0.0, HitZone::Body), (0.1, HitZone::Head)] {
+            let e = f.world.spawn();
+            let owner = HitZoneCollider { owner: rider, zone };
+            f.world.insert(e, owner).unwrap();
+            f.world.insert(e, euc_ecs::ChildOf(rider)).unwrap();
+            let x = -4.0 + f64::from(i as u32) + up;
+            solid(&mut f, e, x, Vec3::new(0.2, 0.2, 0.2));
+        }
+    }
+    f.step(10);
+    let mut sampler = LosSampler::new(1, 16);
+    let mut row = f.hit(5, confirmed(), LayerMask::ALL);
+    for (named, blocked) in [(6, 0), (5, 1), (0, 1)] {
+        let mut some = [None; MAX_THROUGH];
+        some[..named].copy_from_slice(&through[..named]);
+        row.trace.as_mut().unwrap().through = some;
+        let out = f.inspect(&mut sampler, 100, &[row]);
+        assert_eq!(out.len(), blocked, "{named}: {out:?}");
+    }
+    assert_eq!(sampler.stats().unviewable, 0);
 }
 
 /// A pawn parented under a group (a vehicle seat, a platform, a scene node) beside a wall in

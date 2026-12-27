@@ -572,6 +572,54 @@ fn rewound_ray_across_a_seam_hits_the_past_pose() {
     assert_eq!(sa.removed_cover, sb.removed_cover);
 }
 
+/// A record is carried along the same in both, also in the tick that its body crosses a seam.
+#[test]
+fn a_record_is_carried_along_across_a_seam() {
+    let jobs = JobSystem::new(0);
+    let mut p = Pair::new(32);
+    let hitbox = ColliderDesc {
+        hit_relevant: true,
+        ..ColliderDesc::new(ShapeRef::cuboid(Vec3::new(0.25, 0.25, 0.25)))
+    };
+    let (rider, collider) = p.add(
+        &BodyDesc::new(BodyKind::Kinematic, c(-2.0, 1.0, 0.0)),
+        &hitbox,
+    );
+    let one = p.one_body(rider);
+    let turned = Quat::from_axis_angle(Vec3::UP, 0.2);
+    let mut halves = 0;
+    for t in 1..=10u64 {
+        let x = -2.0 + 0.4 * t as f64;
+        let (was, is) = (c(x, 1.0, 0.0), c(x + 0.4, 1.0, 0.1));
+        p.grid
+            .set_kinematic_target(rider, was, Quat::IDENTITY)
+            .unwrap();
+        p.one
+            .set_kinematic_target(one, was, Quat::IDENTITY)
+            .unwrap();
+        p.step(&jobs);
+        for (world, body) in [(&mut p.grid, rider), (&mut p.one, one)] {
+            assert!(world.carry_recorded(body, (was, Quat::IDENTITY), (is, turned)));
+        }
+        let collider_one = p.one_collider(collider);
+        for (world, collider) in [(&p.grid, collider), (&p.one, collider_one)] {
+            let rewind = world.rewind().unwrap();
+            let newest = TickTime::new(rewind.newest_tick(), 0.0);
+            let (at, _) = rewind.pose_at(collider, newest).unwrap();
+            assert!(at.distance(is) < 1e-3, "tick {t}: {at:?}");
+        }
+        // On the way there too, over the seam as well.
+        let half = TickTime::new(p.one.rewind().unwrap().newest_tick() - 1, 0.5);
+        let at = |world: &PhysicsWorld, collider| world.rewind().unwrap().pose_at(collider, half);
+        if let Some((want, _)) = at(&p.one, collider_one) {
+            let (at, _) = at(&p.grid, collider).unwrap();
+            assert!(at.distance(want) < 1e-3, "tick {t}: {at:?}, not {want:?}");
+            halves += 1;
+        }
+    }
+    assert_eq!(halves, 9);
+}
+
 #[test]
 fn a_dropped_region_keeps_its_past_in_rewound_views() {
     let jobs = JobSystem::new(0);

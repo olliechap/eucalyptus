@@ -563,7 +563,7 @@ struct Group {
 }
 
 /// The index ranges of a mesh and the material index each is drawn with.
-fn submesh_ranges(mesh: &MeshIr) -> Vec<Submesh> {
+pub(crate) fn submesh_ranges(mesh: &MeshIr) -> Vec<Submesh> {
     if mesh.submeshes.is_empty() {
         vec![Submesh {
             first_index: 0,

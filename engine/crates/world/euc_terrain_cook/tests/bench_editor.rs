@@ -4,6 +4,9 @@
 //! - `bench_brush_stroke`: `TerrainDocument::apply` of a stroke of radius 50 m, 32 dabs along
 //!   40 m, on the hero tile (raise; `bench_brush_paint` paints, `bench_brush_dab` is one dab).
 //!   Row: ≤ 8 ms.
+//! - `bench_shelter_cell`: one leaf cell's shelter mask cooked past the cache (TERR-43), under a
+//!   roof of 20,000 triangles over the whole cell and 200 crowns, its tile and foliage list read
+//!   from the cache. No row: no spec gives it a number.
 //! - `bench_region_recook`: `TerrainDocument::recook` after one such stroke: the stale tiles and
 //!   foliage lists. Row: ≤ 1 s (VT invalidation is the render side's, not in it).
 //!
@@ -13,12 +16,19 @@
 // A wall-clock benchmark of editor work, never sim code.
 #![allow(clippy::disallowed_methods)]
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use euc_terrain::{FoliageInstances, Terrain};
+use euc_ddc::{DerivedDataCache, StepRunner};
+use euc_math::{DVec3, Quat, WorldPos};
+use euc_terrain::{FoliageInstances, FoliagePlacement, FoliageTier, FoliageType, Terrain};
 use euc_terrain_cook::forest::{forest_hero_document, FOREST_MEADOW};
-use euc_terrain_cook::{BrushOp, BrushStroke, StrokeSample, TerrainDocument, TerrainEdit};
+use euc_terrain_cook::{
+    BrushOp, BrushStroke, FoliageInputs, ShelterCanopy, ShelterInputs, ShelterMesh, SourceSet,
+    SourceTile, StrokeSample, TerrainCooker, TerrainDocument, TerrainEdit, TerrainStep,
+};
 use euc_verify_harness::bench;
+use euc_world::{CellId, GridDesc};
 
 const SAMPLES: usize = 20;
 
@@ -126,4 +136,78 @@ fn bench_region_recook() {
         cooked.0, cooked.1
     );
     doc.apply(edit).unwrap();
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_shelter_cell() {
+    let _alone = bench::exclusive();
+    let cell = CellId::new(0, 512, 512, 0).unwrap();
+    let hills = SourceTile::from_fn(cell, 129, |i, j| ((i * 7 + j * 3) % 40) as f32 * 0.02);
+    let sources = SourceSet::new(GridDesc::default(), vec![hills]).unwrap();
+    let at = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
+    let foliage = FoliageInputs {
+        types: vec![FoliageType::new("oak", FoliageTier::Persistent, 1.0)],
+        rules: Vec::new(),
+        seed: 1,
+        placements: (0..200)
+            .map(|n| FoliagePlacement {
+                type_index: 0,
+                position: at(
+                    f64::from(n % 20) * 6.4 + 3.0,
+                    0.0,
+                    f64::from(n / 20) * 12.0 + 5.0,
+                ),
+                rotation: Quat::IDENTITY,
+                scale: 1.0,
+            })
+            .collect(),
+        exclusions: Vec::new(),
+    };
+    // 100 by 100 quads, 1.28 m each, every other one a metre lower.
+    const SIDE: u32 = 100;
+    let roof = |height: f64| ShelterMesh {
+        id: 1,
+        positions: (0..=SIDE)
+            .flat_map(|z| (0..=SIDE).map(move |x| (x, z)))
+            .map(|(x, z)| {
+                let y = height - f64::from((x + z) % 2);
+                at(f64::from(x) * 1.28, y, f64::from(z) * 1.28)
+            })
+            .collect(),
+        indices: (0..SIDE)
+            .flat_map(|z| (0..SIDE).map(move |x| z * (SIDE + 1) + x))
+            .flat_map(|a| [a, a + 1, a + SIDE + 2, a, a + SIDE + 2, a + SIDE + 1])
+            .collect(),
+    };
+    let dir = std::env::temp_dir().join(format!("euc-shelter-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let runner = StepRunner::new(Arc::new(DerivedDataCache::open(&dir, 1 << 30).unwrap()));
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for n in 0..=SAMPLES {
+        // Another roof each time, so the mask alone is cooked again.
+        let inputs = ShelterInputs {
+            canopies: vec![ShelterCanopy {
+                type_index: 0,
+                radius_m: 4.0,
+                underside_m: 3.0,
+                cover: 0.5,
+            }],
+            meshes: vec![roof(9.0 + n as f64)],
+            layers: Vec::new(),
+        };
+        let cooker = TerrainCooker::new(&sources, &[], Some(&foliage), &runner)
+            .unwrap()
+            .with_shelter(&inputs)
+            .unwrap();
+        let started = Instant::now();
+        let cook = cooker.cook(None).unwrap();
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+        if n > 0 {
+            assert_eq!(cook.rebuilt, [(TerrainStep::Shelter, cell)]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    samples.remove(0);
+    bench::record("euc_terrain::bench_shelter_cell", "ms", &samples);
 }

@@ -207,6 +207,14 @@ pub struct StreamReport {
     pub max_activated_in_tick: u32,
     pub peak_resident_cells: u32,
     pub peak_in_flight_bytes: u64,
+    /// Most HLOD proxies resident at once, the bytes they held, and most stored bytes of proxy
+    /// reads in flight: a pinned teleport holds two places' (WPART-50).
+    #[serde(default)]
+    pub peak_resident_proxies: u32,
+    #[serde(default)]
+    pub peak_proxy_resident_bytes: u64,
+    #[serde(default)]
+    pub peak_proxy_in_flight_bytes: u64,
     pub peak_live_entities: u32,
     /// Live entities each time a lap ended (a `Path` route with more than one lap).
     pub lap_live_entities: Vec<u32>,
@@ -347,6 +355,12 @@ impl StreamReport {
                 self.max_teleport_wait_ticks, limits.max_teleport_wait_ticks
             ));
         }
+        if self.peak_proxy_resident_bytes > limits.max_proxy_resident_bytes {
+            fail(format!(
+                "{} bytes of proxies resident, limit {}",
+                self.peak_proxy_resident_bytes, limits.max_proxy_resident_bytes
+            ));
+        }
         if self.teleports_unready > 0 {
             fail(format!(
                 "{} teleports never became ready",
@@ -459,7 +473,16 @@ pub struct StreamLimits {
     /// interiors each on their own (WPART-48).
     #[serde(default = "target_deadline_hit_ratio")]
     pub min_deadline_hit_ratio: f64,
+    /// The resident payload row, which the proxies alone may not pass (WPART-50).
+    #[serde(default = "target_payload_bytes")]
+    pub max_proxy_resident_bytes: u64,
 }
+
+/// The resident payload row's target, and its hard limit.
+fn target_payload_bytes() -> u64 {
+    6_000_000_000
+}
+const HARD_PAYLOAD_BYTES: u64 = 8_000_000_000;
 
 /// The time-to-need row's target, and its hard limit.
 fn target_deadline_hit_ratio() -> f64 {
@@ -482,6 +505,7 @@ impl StreamLimits {
             max_interior_pop_ins_per_10_min: 0.0,
             max_interior_hole_ticks: 0,
             min_deadline_hit_ratio: target_deadline_hit_ratio(),
+            max_proxy_resident_bytes: target_payload_bytes(),
         }
     }
 
@@ -493,6 +517,7 @@ impl StreamLimits {
             max_teleport_wait_ticks: STREAM_TICK_HZ * 3,
             max_interior_pop_ins_per_10_min: 3.0,
             min_deadline_hit_ratio: HARD_DEADLINE_HIT_RATIO,
+            max_proxy_resident_bytes: HARD_PAYLOAD_BYTES,
             ..Self::target(activate_slice)
         }
     }
@@ -1008,6 +1033,13 @@ impl Run {
             report.max_activated_in_tick = report.max_activated_in_tick.max(activated);
             report.peak_resident_cells = report.peak_resident_cells.max(stats.resident);
             report.peak_in_flight_bytes = report.peak_in_flight_bytes.max(stats.in_flight_bytes);
+            report.peak_resident_proxies = report.peak_resident_proxies.max(stats.proxies_resident);
+            report.peak_proxy_resident_bytes = report
+                .peak_proxy_resident_bytes
+                .max(stats.proxy_resident_bytes);
+            report.peak_proxy_in_flight_bytes = report
+                .peak_proxy_in_flight_bytes
+                .max(stats.proxy_in_flight_bytes);
             report.peak_live_entities = report.peak_live_entities.max(stats.live_entities);
             let timing = &mut self.timing;
             timing
@@ -1134,6 +1166,9 @@ fn run_case_inner(
             max_activated_in_tick: 0,
             peak_resident_cells: 0,
             peak_in_flight_bytes: 0,
+            peak_resident_proxies: 0,
+            peak_proxy_resident_bytes: 0,
+            peak_proxy_in_flight_bytes: 0,
             peak_live_entities: 0,
             lap_live_entities: Vec::new(),
             lap_resident_cells: Vec::new(),

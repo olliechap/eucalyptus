@@ -535,6 +535,14 @@ fn a_world_files_interiors_and_portals_are_cooked() {
         (PortalKind::Opening, PORTAL_STARTS_SEALED, None)
     );
 
+    // The rooms and portals read back into a builder too (TERR-43).
+    assert_eq!(
+        euc_world_cook::ManifestBuilder::from_manifest(&manifest)
+            .finish()
+            .unwrap(),
+        *manifest_of(&files)
+    );
+
     // An interior with no meshes has no payload, and is valid.
     let (report, files) = cook(
         &project,

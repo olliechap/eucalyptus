@@ -90,8 +90,12 @@ fn target_colliders(
     out
 }
 
-/// Whether `target` had been in full cover from `eye` through the grace.
+/// Whether `target` had been in full cover from `eye` through the grace. A vehicle never is: the rule
+/// looks at the middle of each collider, and a hull is one, with its ends far out.
 pub(crate) fn in_cover(world: &World, now: &CoverNow, target: Entity, eye: WorldPos) -> bool {
+    if world.get::<crate::NetVehicle>(target).is_some() {
+        return false;
+    }
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return false;
     };

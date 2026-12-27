@@ -564,6 +564,8 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         stats.held = self.hlod.held().len() as u32;
         stats.proxies_resident = self.hlod.resident_count() as u32;
         stats.proxies_shown = self.hlod.shown().len() as u32;
+        stats.proxy_resident_bytes = self.hlod.resident_bytes();
+        stats.proxy_in_flight_bytes = self.hlod.in_flight_bytes();
         let proxies = self.hlod.counters();
         stats.late_proxies_now = self.hlod.late_proxies().count() as u32;
         stats.late_proxy_ticks = proxies.late_proxy_ticks;
@@ -681,8 +683,10 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
     /// or a fade lifts. It never blocks. A region with no content is ready.
     ///
     /// For bounds inside a pinned region the HLOD proxies in range of that region must be
-    /// resident too, except one whose read has failed (WPART-49). Nothing else reads proxies for a
-    /// place without a source, so without a pin they are not waited for.
+    /// resident too, except one whose read has failed (WPART-49). So must those in range of a source
+    /// in `bounds` as of the last `update`, and of a place in `bounds` a scripted source says it
+    /// will be at within its look-ahead: a cinematic waits here with its source and no pin
+    /// (WPART-50). Nothing reads proxies for a place with neither, so there they are not waited for.
     pub fn is_region_ready(&self, bounds: DAabb) -> bool {
         let mut interiors = Vec::new();
         self.portals.interiors_overlapping(bounds, &mut interiors);
@@ -708,6 +712,9 @@ impl<B: AsRef<[u8]>> WorldPartition<B> {
         }
         let manifest = self.streamer.manifest();
         let grid = manifest.grid();
+        if !self.hlod.sources_ready(bounds, grid) {
+            return false;
+        }
         for level in 0..grid.levels {
             // A cell's content reaches its loose bounds, half a cell past its edge.
             let pad = grid.cell_size_m(level) * 0.5;

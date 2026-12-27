@@ -12,7 +12,7 @@ use crate::graph::{DependencyGraph, EdgeKind, EdgeMask};
 use crate::id::{AssetId, ContentHash, UserId};
 use crate::meta::{
     check_content_path, content_write_target, meta_path_for, write_meta_under, DeclaredRef,
-    MetaFile, META_EXTENSION, META_FORMAT,
+    MetaFile, StagedMetas, META_EXTENSION, META_FORMAT,
 };
 use crate::provenance::{now_unix_ms, Origin, ProvenanceEntry};
 use crate::record::{metrics, types, AssetRecord, CookedEntry, ImporterMeta, MetadataMap};
@@ -1224,6 +1224,7 @@ pub struct NewAsset {
     pub provenance: Vec<ProvenanceEntry>,
 }
 
+#[derive(Clone)]
 enum Op {
     Create(AssetId, NewAsset),
     /// A create at a path whose sidecar the database had not read.
@@ -1274,6 +1275,9 @@ pub struct CommitInfo {
     /// `OnSave` results, when `assetdb.validate_on_save` is on.
     pub on_save: Option<ValidationReport>,
 }
+
+/// How often a commit starts over because a `.meta` was edited while it wrote its files.
+const COMMIT_TRIES: u32 = 4;
 
 /// A batch of `.meta` changes. Every op is checked before any file is written.
 pub struct WriteTxn<'a> {
@@ -1353,9 +1357,37 @@ impl WriteTxn<'_> {
     /// A `.meta` edited outside since the database read it is taken in first and the ops apply
     /// on top, so the edit is kept (ADB-17). When one cannot be read, or now names another
     /// asset, nothing is written and the error is [`AssetDbError::SidecarUnread`]. The files
-    /// are compared once, at the start: an edit made while a commit is writing is not seen.
+    /// are compared at the start and once more when the new ones are written in full beside their
+    /// places: an edit made in between is taken in and the commit starts again, up to four times,
+    /// after which it is an error and nothing has changed (ADB-18). What is left is an edit made
+    /// during the renames themselves, which is not seen.
     pub fn commit(self) -> Result<CommitInfo, AssetDbError> {
+        self.commit_with(&mut || {})
+    }
+
+    /// [`WriteTxn::commit`], with `written` called each time the temporary files are written and
+    /// nothing has been compared again yet: tests edit a sidecar there.
+    pub(crate) fn commit_with(self, written: &mut dyn FnMut()) -> Result<CommitInfo, AssetDbError> {
         let WriteTxn { db, ops } = self;
+        for _ in 1..COMMIT_TRIES {
+            if let Some(info) = Self::try_commit(db, ops.clone(), written)? {
+                return Ok(info);
+            }
+        }
+        Self::try_commit(db, ops, written)?.ok_or_else(|| {
+            AssetDbError::Io(format!(
+                "a .meta was edited during each of {COMMIT_TRIES} tries to commit; nothing was written"
+            ))
+        })
+    }
+
+    /// One try. `None`, with nothing changed on disk or in the index, when a `.meta` it would
+    /// replace or remove was edited while it wrote its temporary files.
+    fn try_commit(
+        db: &mut AssetDb,
+        ops: Vec<Op>,
+        written: &mut dyn FnMut(),
+    ) -> Result<Option<CommitInfo>, AssetDbError> {
         // Stage changed records so a failing op leaves the database as it was.
         let mut staged: BTreeMap<AssetId, Option<AssetRecord>> = BTreeMap::new();
         let mut staged_refs: BTreeMap<AssetId, Vec<DeclaredRef>> = BTreeMap::new();
@@ -1380,7 +1412,8 @@ impl WriteTxn<'_> {
                 return Err(err.clone());
             }
         }
-        db.take_edits(&ops.iter().map(Op::id).collect())?;
+        let ids: BTreeSet<AssetId> = ops.iter().map(Op::id).collect();
+        db.take_edits(&ids)?;
         for op in ops {
             let id = op.id();
             if let Op::Create(_, desc) = &op {
@@ -1528,34 +1561,45 @@ impl WriteTxn<'_> {
                     content_write_target(&root, &meta_path_for(&root.join(path)))?;
                 }
             }
+            // Every sidecar is written in full beside its place, which may take seconds for a
+            // large commit. Only then is each compared once more, so that what is left between
+            // the comparison and the change is renames (ADB-18).
+            let mut metas = StagedMetas::default();
+            for (id, record) in &staged {
+                if let Some(record) = record {
+                    let mut meta = db.meta_file(record);
+                    if let Some(refs) = staged_refs.get(id) {
+                        meta.references = refs.clone();
+                    }
+                    let path = record.source_path.clone().unwrap_or_default();
+                    metas.add(&meta, &root, &meta_path_for(&root.join(path)))?;
+                }
+            }
+            written();
+            if db.edited_since(&ids) || taken.iter().any(|path| db.has_unread_sidecar(path)) {
+                return Ok(None);
+            }
             for (_, from, to) in &moves {
                 let (from_abs, to_abs) = (root.join(from), root.join(to));
-                if let Some(parent) = to_abs.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|err| AssetDbError::Io(format!("{to}: {err}")))?;
-                }
                 if from_abs.is_file() {
-                    std::fs::rename(&from_abs, &to_abs)
+                    // Only where an asset ends up has a sidecar and so a folder by now: one moved
+                    // twice, or moved and then deleted, passes through a place that has neither.
+                    to_abs
+                        .parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| std::fs::rename(&from_abs, &to_abs))
                         .map_err(|err| AssetDbError::Io(format!("{from} -> {to}: {err}")))?;
                 }
-                let _ = std::fs::remove_file(meta_path_for(&from_abs));
             }
-            for (id, record) in &staged {
-                match record {
-                    Some(record) => {
-                        let mut meta = db.meta_file(record);
-                        if let Some(refs) = staged_refs.get(id) {
-                            meta.references = refs.clone();
-                        }
-                        let path = record.source_path.clone().unwrap_or_default();
-                        write_meta_under(&meta, &root, &meta_path_for(&root.join(path)))?;
-                        metas_written += 1;
-                    }
-                    None => {
-                        if let Some(path) = db.records.get(id).and_then(|r| r.source_path.clone()) {
-                            let _ = std::fs::remove_file(meta_path_for(&root.join(path)));
-                        }
-                    }
+            metas_written = metas.put()?;
+            // The old sidecars go once the new ones are in place. No new one is at an old path:
+            // that path is taken.
+            for (_, from, _) in &moves {
+                let _ = std::fs::remove_file(meta_path_for(&root.join(from)));
+            }
+            for id in staged.iter().filter(|(_, r)| r.is_none()).map(|(id, _)| id) {
+                if let Some(path) = db.records.get(id).and_then(|r| r.source_path.clone()) {
+                    let _ = std::fs::remove_file(meta_path_for(&root.join(path)));
                 }
             }
         }
@@ -1630,11 +1674,11 @@ impl WriteTxn<'_> {
         } else {
             None
         };
-        Ok(CommitInfo {
+        Ok(Some(CommitInfo {
             changed,
             metas_written,
             on_save,
-        })
+        }))
     }
 }
 

@@ -68,7 +68,7 @@ impl<T> TypedCol<T> {
     // its components are inserted one by one, does not allocate and zero a block each time.
 
     #[inline]
-    fn push(&mut self, value: T) {
+    pub(crate) fn push(&mut self, value: T) {
         // As in `get`: a constant, not `self.cap`, so the division is a multiply (ECS-45).
         let cap = const { chunk_capacity::<T>() };
         let at = self.len / cap;
@@ -225,6 +225,20 @@ impl Slot {
         self.typed_mut::<T>().push(value);
         self.changed.push(AtomicU32::new(stamp));
         self.added.push(stamp);
+    }
+
+    /// Adds the ticks of `count` new rows, added and changed at `stamp`, makes room for the
+    /// chunks of their values and gives the column to push those on, `count` of them (ECS-46).
+    pub(crate) fn grow<T: 'static>(&mut self, count: usize, stamp: u32) -> &mut TypedCol<T> {
+        let len = self.added.len() + count;
+        self.added.resize(len, stamp);
+        self.changed.resize_with(len, || AtomicU32::new(stamp));
+        let column = self.typed_mut::<T>();
+        let chunks = len.div_ceil(const { chunk_capacity::<T>() });
+        column
+            .chunks
+            .reserve(chunks.saturating_sub(column.chunks.len()));
+        column
     }
 
     /// Swaps `row`'s value with `value`, changed at `stamp`; its added tick is kept.
@@ -447,6 +461,11 @@ impl Archetype {
         (plan.to as usize, usize::from(plan.end), plan.replaces)
     }
 
+    /// Where plan `at` puts each component of its run.
+    pub(crate) fn plan_slots(&self, at: usize) -> &[PlanSlot] {
+        &self.plans[at].slots
+    }
+
     pub(crate) fn slot_index(&self, ty: TypeId) -> usize {
         self.signature.binary_search(&ty).expect("column")
     }
@@ -540,7 +559,7 @@ impl Archetype {
         (swapped, new_row, value.expect("column"))
     }
 
-    fn move_entity(&mut self, row: usize, to: &mut Archetype) -> (Option<Entity>, u32) {
+    pub(crate) fn move_entity(&mut self, row: usize, to: &mut Archetype) -> (Option<Entity>, u32) {
         to.entities.push(self.entities.swap_remove(row));
         // Whatever is in `row` now came from the end.
         (

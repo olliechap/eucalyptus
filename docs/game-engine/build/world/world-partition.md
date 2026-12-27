@@ -50,7 +50,8 @@ file can list interiors and portals, and `WorldStatics` draws the meshes inside 
 want of a cell or an interior is judged once against when a source was predicted to need it, and
 the streaming gates hold the time-to-need row (WPART-47 and WPART-48, review). Proxies are read ahead
 of a source and with a pinned region, and one in range and not resident is counted and held to the
-HLOD gap row (WPART-49, review). What a source sees
+HLOD gap row (WPART-49, review); each such read carries the tick it is needed by, and proxies' bytes
+are counted (WPART-50, review). What a source sees
 through portals decides which rooms are live at a distance and, from deep inside, which exterior
 cells stay in full (WPART-40, review). The
 module is first needed at P4, when the P4 game's 11 km × 11 km world frame has to stream with no
@@ -5239,9 +5240,9 @@ Still open:
 - A want past its deadline and not let go when a case ends is not judged. Its cell is a pop-in by then
   if the source has it in range.
 - Proxy reads carry no due tick, ahead of time or not, so a disk that orders by deadline reads them
-  after the cells: WPART-50.
+  after the cells: WPART-50 (review).
 - A cinematic's source that waits on `is_region_ready` without a pin (`euc_narrative`) does not wait
-  for proxies: WPART-50.
+  for proxies: WPART-50 (review).
 - `xtask ci` was not run for this WP.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-48.
@@ -5250,13 +5251,73 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | WPART-49 | todo |
+| P5 | S | WPART-49 | review |
 
-**Scope.** Filed by `reviews/p5/batch5-ruling.md`. Look-ahead proxy reads carry the tick they are
+**Goal.** Filed by `reviews/p5/batch5-ruling.md`. Look-ahead proxy reads carry the tick they are
 needed by. `StreamingStats` reports the proxy bytes resident and in flight, and the teleport case
 records its peak against the resident payload row. A cinematic that waits without a pin gets its
 proxies too. It comes before `world.hlod_atlas_px` ships above 0 (WPART-45): at 512 px an atlas adds
 about 1 MB a proxy.
+
+**Change.** `euc_world`: `src/hlod_runtime.rs`, `src/planner.rs` (when a source comes within a
+distance, or could turn to it), `src/partition.rs`, `src/stats.rs`. `euc_world_cook`:
+`world_stats` gives the two counts. `euc_verify_bots`: `src/streaming.rs`.
+
+**API.**
+
+```rust
+pub struct StreamingStats { /* + */ pub proxy_resident_bytes: u64, pub proxy_in_flight_bytes: u64 }
+impl HlodRuntime { pub fn resident_bytes(&self) -> u64; pub fn in_flight_bytes(&self) -> u64; }
+// Gauges: euc.world.proxy_resident_bytes, euc.world.proxy_inflight_bytes
+pub struct StreamReport { /* + */ pub peak_resident_proxies: u32, pub peak_proxy_resident_bytes: u64,
+                          pub peak_proxy_in_flight_bytes: u64 }
+pub struct StreamLimits { /* + */ pub max_proxy_resident_bytes: u64 } // 6 GB target, 8 GB hard
+```
+
+**Steps.**
+1. A read ahead is due at the earlier of two ticks: when its source's own motion model brings the
+   proxy into range, and when the source could be there had it turned straight to it. One in range
+   already is due a tick from now, so after the cells needed now. One only a pin asks for has no due
+   tick.
+2. Bytes are counted by proxy, mesh, descriptor and atlas together: in flight from the request until
+   the read ends, resident while held.
+3. `is_region_ready` also asks for the proxies in range of a source in the region, or of one of its
+   scripted look-ahead samples. A proxy whose read failed, or that memory pressure keeps from being
+   read, is not waited for.
+
+**Tests.** `tests/late_proxies.rs`: `a_proxy_read_ahead_is_due_when_the_source_brings_it_into_range`,
+`a_turn_margin_read_is_due_when_the_source_could_be_there`,
+`a_proxy_in_range_is_due_after_the_cells_needed_now_and_a_pinned_one_at_no_tick`,
+`the_bytes_of_proxies_are_counted_in_flight_and_resident`,
+`a_cinematic_that_waits_without_a_pin_waits_for_its_proxies`,
+`a_cinematic_does_not_wait_for_what_nothing_reads_or_has_failed`. The streaming cases check their
+proxy bytes against the row.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world -p euc_verify_bots -p euc_world_cook`; the streaming cases at
+full length in release.
+
+**Built (review).** As above. Provisional on: WPART-49 (`review`).
+
+**Measured.** Full length, release, 4-core cloud container. Peaks:
+
+| Case | Proxies resident | Their bytes | Bytes in flight |
+|---|---|---|---|
+| `drive_300` | 878 | 1,798,144 | 56,160 |
+| `fly_500` | 1,055 | 2,160,640 | 362,880 |
+| `teleport_random` | 1,104 | 2,260,992 | 1,045,440 |
+| `circuit` | 868 | 1,777,664 | 38,880 |
+| `interior_hop` | 84 | 172,032 | 0 |
+
+The generated proxies are about 2 KB each. At about 1.1 MB with a 512 px atlas, the teleport's 1,104
+would be about 1.2 GB, a fifth of the 6 GB row; WPART-45 measures it with real ones. No case has a
+late proxy or a missed deadline, and the longest teleport wait is still 15 ticks.
+
+Still open:
+- The row is for every payload; the check holds proxies alone to it, since the bots' disk is scripted
+  and keeps no residency report.
+- `xtask ci` was not run for this WP alone.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (Performance budgets); WPART-49.
 

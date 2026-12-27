@@ -445,6 +445,10 @@
         ("euc_terrain_cook", "euc_terrain"),
         ("euc_terrain_cook", "euc_world"),
         ("euc_terrain_cook", "euc_weather"),
+        // `eucalyptus-cook terrain shelter` reads the world file's placed meshes and adds to the
+        // manifest the world cook writes (TERR-43, reviews/terr43-ruling.md). Only under its
+        // `command` feature, which no dependent turns on; euc_world_cook never depends on terrain.
+        ("euc_terrain_cook", "euc_world_cook"),
         // The terrain feature draws euc_terrain's tiles, placed on euc_world's grid, as a render
         // feature of euc_renderer (terrain spec, Integration points; renderer spec, RenderFeature).
         // None of the three depends on it.

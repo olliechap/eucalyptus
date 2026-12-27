@@ -75,6 +75,7 @@ pub struct CookedEntry {
 
 /// The importer that reads a source, and its settings. Stored in the `.meta`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImporterMeta {
     pub name: String,
     pub version: u32,

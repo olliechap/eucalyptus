@@ -58,6 +58,8 @@ Built-in placeholders are made in code (`euc_asset_pipeline::placeholder`): a ma
 
 **Built (outside sidecar edits, ADB-17, review).** A commit compares the `.meta` of every asset it changes, moves or deletes with the record. One edited outside since the database read it is taken in first and the change goes on top, so the rest of the edit stays. The commit refuses with `AssetDbError::SidecarUnread`, writing nothing, when the file does not parse or now names another asset. `record_write`, a source-list import and source generation do the same through `AssetDb::adopt_sidecars`. `AssetDb::take_reimports` lists the sources whose importer or import settings an outside edit changed, or whose `.meta` now names another asset; `HotReload` cooks them and what depends on them again, and the database's own writes add none. A cook compares every sidecar too, so it uses edited settings in a process that watches nothing. The comparison took about 9 to 15 µs a file on the shared container.
 
+**Built (late and unknown sidecar edits, ADB-18, review).** A `.meta` with a field the database does not know is refused by the field's name instead of losing it at the next write; importer settings keep their own names. A commit writes its files under temporary names, compares every `.meta` with its record again and only then renames, so an edit made while it writes is taken in and the commit starts over, four times at most. A refused commit leaves no file behind. `AssetDb::keep_reimports` gives reimports back, and `HotReload::poll` does so when it fails.
+
 **Still to do.** Placeholders looked up through the database (by asset id rather than by content path), a placeholder plane and bark, semantic search, and the agent surface's `asset.create`, `asset.move`, `asset.set_tags`, `asset.merge`, `asset.fix_redirects`, `asset.closure`, `asset.licence_report` and `asset.schema`. No third-party batch in the repository waits for approval now.
 
 ## Purpose and scope
@@ -156,6 +158,9 @@ flowchart LR
 - **Derived data never goes in `.meta`.** Cooked hashes, extracted triangle counts and thumbnails
   live only in the index and the derived-data cache, keyed by `ContentHash`, so they never cause
   merge conflicts.
+- **Comments in a `.meta` are not kept.** The database writes the whole file from its record, so a
+  comment lasts until the next write. A field it does not know is refused by name, not dropped: put
+  notes in `tags` or beside the source.
 
 ### Identity rules
 

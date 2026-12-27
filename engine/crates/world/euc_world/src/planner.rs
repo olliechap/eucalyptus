@@ -359,6 +359,40 @@ fn time_to_reach(
     start + (end - start) * out
 }
 
+/// Ticks until `source`, at its look-ahead `samples`, is first predicted within `radius_m` and its
+/// spread of `bounds`; none when no sample after the first reaches it. Never later than the
+/// prediction. What a proxy read ahead is due by (WPART-50).
+pub(crate) fn ticks_to_come_within(
+    source: &PlannerSource,
+    config: &PlannerConfig,
+    samples: &[LookaheadSample],
+    bounds: DAabb,
+    radius_m: f64,
+) -> Option<u32> {
+    let pair = samples.windows(2).find(|pair| {
+        let reach = radius_m + f64::from(pair[1].spread_m);
+        ground_distance(pair[1].position, bounds) <= reach
+    })?;
+    let motion = Extrapolation::of(source, config);
+    let seconds = time_to_reach(source, motion.as_ref(), pair[0], pair[1], bounds, radius_m);
+    Some((seconds * f64::from(config.tick_hz.max(1))).floor() as u32)
+}
+
+/// Ticks until `source` could be `distance_m` from where it is, at its speed now and whichever
+/// way it turns; none when that is further than [`turn_margin_m`] (WPART-50).
+pub(crate) fn ticks_to_turn_to(
+    source: &PlannerSource,
+    config: &PlannerConfig,
+    distance_m: f64,
+) -> Option<u32> {
+    let motion = Extrapolation::of(source, config)?;
+    let (vx, vz) = motion.velocity;
+    let speed = (vx * vx + vz * vz).sqrt().min(motion.max_speed);
+    // Written so a NaN fails.
+    let within = speed > 0.0 && distance_m <= turn_margin_m(source, config);
+    within.then(|| (distance_m / speed * f64::from(config.tick_hz.max(1))).floor() as u32)
+}
+
 /// Collects every [`StreamingSource`] in `world` into `out` (cleared first). The planner's
 /// result does not depend on the order.
 pub fn gather_sources(world: &mut World, out: &mut Vec<PlannerSource>) {

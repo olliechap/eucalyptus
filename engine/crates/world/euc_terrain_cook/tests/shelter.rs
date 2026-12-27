@@ -14,8 +14,9 @@ use euc_terrain::{
     SplineRoad, TerrainLayerId,
 };
 use euc_terrain_cook::{
-    FoliageInputs, ShelterCanopy, ShelterInputs, ShelterLayer, ShelterMesh, SourceSet, SourceTile,
-    TerrainCook, TerrainCookError, TerrainCooker, TerrainStep,
+    FoliageInputs, ShelterCanopy, ShelterConflict, ShelterInputs, ShelterLayer, ShelterMesh,
+    ShelterState, SourceSet, SourceTile, TerrainCook, TerrainCookError, TerrainCooker,
+    TerrainDocument, TerrainStep,
 };
 use euc_weather::{ShelterKind, ShelterMap, ShelterMask};
 use euc_world::{CellId, CellPayloadKind, DataLayerId, GridDesc};
@@ -689,4 +690,109 @@ fn inputs_that_are_not_usable_are_refused() {
     assert!(refused(&inputs).contains("which is no mesh"));
     inputs.layers = vec![state(&[1]), state(&[])];
     assert!(refused(&inputs).contains("two states"));
+}
+
+/// TERR-43: two roofs over one spot, each taken away by its own layer, leave it dry in every mask
+/// when both are gone, and neither layer has one. The check finds it; houses side by side pass.
+#[test]
+fn layers_that_do_not_add_up_are_found() {
+    let sources = ground(2, |_, _| 0.0);
+    let scratch = Scratch::new("conflict");
+    let runner = scratch.runner();
+    let broken = |id: u32, hides: u64| ShelterLayer {
+        layer: DataLayerId(id),
+        hides: BTreeSet::from([hides]),
+        meshes: Vec::new(),
+    };
+    let run = |inputs: &ShelterInputs| {
+        let plain = || {
+            TerrainCooker::new(&sources, &[], None, &runner)
+                .unwrap()
+                .with_shelter(inputs)
+                .unwrap()
+        };
+        let checked = plain().with_shelter_check(BTreeMap::new());
+        let cook = checked.cook(None).unwrap();
+        // The check adds nothing to what is written.
+        let without = plain().cook(None).unwrap();
+        assert_eq!(without.shelter, cook.shelter);
+        assert_eq!(without.shelter_layers, cook.shelter_layers);
+        assert_eq!(without.shelter_conflicts, []);
+        assert_eq!(cook.cached + cook.rebuilt.len() as u32, without.cached + 1);
+        (cook.shelter_layers.len(), cook.shelter_conflicts)
+    };
+    let mut inputs = meshes(vec![
+        slab(1, [10.0, 20.0], [10.0, 20.0], 5.0),
+        slab(2, [10.0, 20.0], [10.0, 20.0], 9.0),
+    ]);
+    inputs.layers = vec![broken(7, 1), broken(4, 2)];
+    let conflict = ShelterConflict {
+        cell: cell(0, 0),
+        layers: vec![DataLayerId(4), DataLayerId(7)],
+        texels: 100,
+    };
+    assert_eq!(run(&inputs), (0, vec![conflict]));
+
+    inputs.meshes[1] = slab(2, [40.0, 50.0], [10.0, 20.0], 9.0);
+    assert_eq!(run(&inputs), (2, vec![]));
+}
+
+/// TERR-43: a document keeps its crowns and states, and gives the cook its inputs with the
+/// world's meshes.
+#[test]
+fn a_document_holds_what_shelters_its_ground() {
+    let sources = ground(1, |_, _| 0.0);
+    let foliage = trees(&[(60.0, 60.0, 1.0)]);
+    let mut doc = TerrainDocument::new(sources, Vec::new(), Vec::new(), Some(foliage)).unwrap();
+    let state = |layer: u32, hides: &[u64]| ShelterState {
+        layer: DataLayerId(layer),
+        hides: hides.iter().copied().collect(),
+    };
+    doc.set_shelter(vec![oak(0.5)], vec![state(3, &[1])])
+        .unwrap();
+    let inputs = doc.shelter_inputs([
+        (None, slab(1, [10.0, 20.0], [10.0, 20.0], 5.0)),
+        (
+            Some(DataLayerId(3)),
+            slab(2, [10.0, 12.0], [10.0, 20.0], 5.0),
+        ),
+        (
+            Some(DataLayerId(5)),
+            slab(3, [30.0, 40.0], [10.0, 20.0], 5.0),
+        ),
+    ]);
+    assert_eq!(inputs.canopies, doc.canopies());
+    assert_eq!(inputs.meshes.len(), 1);
+    let layers: Vec<_> = inputs
+        .layers
+        .iter()
+        .map(|l| (l.layer.0, l.hides.len(), l.meshes[0].id))
+        .collect();
+    assert_eq!(layers, [(3, 1, 2), (5, 0, 3)]);
+    let scratch = Scratch::new("document");
+    let cook = doc
+        .cooker(&scratch.runner())
+        .unwrap()
+        .with_shelter(&inputs)
+        .unwrap()
+        .cook(None)
+        .unwrap();
+    assert_eq!(cook.shelter_layers.len(), 2);
+
+    // Refused, and what it held stays.
+    for (canopies, states) in [
+        (vec![oak(0.5), oak(0.6)], vec![]),
+        (
+            vec![ShelterCanopy {
+                type_index: 2,
+                ..oak(0.5)
+            }],
+            vec![],
+        ),
+        (vec![], vec![state(1, &[]), state(1, &[2])]),
+    ] {
+        let err = doc.set_shelter(canopies, states).unwrap_err();
+        assert!(matches!(err, TerrainCookError::Shelter(_)), "{err}");
+    }
+    assert_eq!((doc.canopies().len(), doc.shelter_states().len()), (1, 1));
 }

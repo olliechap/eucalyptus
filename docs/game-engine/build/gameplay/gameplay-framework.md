@@ -1173,14 +1173,71 @@ race starts GAME-74, photo mode GAME-75, the replay viewer GAME-77, and the blin
 
 **Spec.** Item 16; vehicles' item 18.
 
+### GAME-80 Shots at vehicles and the people in them
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-73, NETC-20 | review |
+
+**Goal.** Online, a shot hits the vehicle, or whoever sits in it, where the shooter saw them. Filed by `reviews/game78-ruling.md`: a client's shot is judged in a rewound view, and a networked
+vehicle was not in one. So on the server shots went through every vehicle, and riders were a tick behind it.
+
+**Change.**
+1. `gameplay_net.hit_hulls` makes the collider of every networked vehicle `hit_relevant` on both sides, before the step. A collider that the game set itself too.
+2. A rider's hit zones are posed before the step, on a vehicle that the step then moves. `gameplay_net.place_riders` has the tick's rewind record hold them on it: `PhysicsWorld::carry_recorded`.
+3. On a client, `gameplay_net.place_riders` puts everybody seated whom it does not predict where the step left the vehicle's body. They had none, so they were one to four ticks ahead of their own hit zones, which were drawn, and traced, that far off.
+
+**Tests.** `euc_gameplay_net/tests/vehicle_shots.rs`: 24 shots each at a car that passes at up to 23 m/s and at its driver's head, at 0 and 50 ms each way and with 2 % loss: at least 95 % `Confirmed` for what was
+aimed at (measured: all); a rider's recorded zone within 2 cm of the seat on the recorded hull (measured: 0.03 mm; 0.38 m without the change). `euc_physics`: `a_record_is_carried_along_with_what_moved_it`, `a_record_is_carried_along_across_a_seam`. A hull stops a shot at who is behind it; with the cover rule on, a car with its middle behind a pillar is hit at its bonnet, by a rifle and by a rocket.
+
+**Not in it.** Shooting from a seat (GAME-78). NETC-07's cover rule for vehicles: it counts fixed geometry only as cover, and a networked vehicle as a target is never in cover.
+
+**Ruling and code review.** `reviews/game78-ruling.md`, "GAME-80".
+
 ### GAME-78 Weapons from a vehicle's seat
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-73, GAME-39 | todo |
+| P5 | L | GAME-73, GAME-39, GAME-80 | review |
 
-**Scope.** Filed by `reviews/game73-ruling.md`. Offline a seated pawn's weapon fires as on foot; online it has no trigger. Settle both: which seats may shoot (the `VehicleDesc` or the game says), from where and within what angles, and whom the shot passes (its own vehicle and riders).
-Online, a passenger's shot is judged from the vehicle as the shooter's client drew it, about 100 ms back, and a driver's from the predicted one; the rewind must take the seat along. Its plan goes to a networking review.
+**Goal.** Filed by `reviews/game73-ruling.md`. Offline a seated pawn's weapon fired as on foot; online it had no trigger. One rule for both: the seat says whether it may shoot and within what arc, and a shot passes the shooter's own vehicle and whoever sits in it.
+
+**Change.**
+1. `MountSeat::shoot`: `SeatShot::Free` (ridden animals and old rows), `Never`, or a `ShootArc` in the mount's frame. `SeatFit::driver_shoots` and `passengers_shoot` give a vehicle's seats theirs, `Never` by default.
+2. `may_shoot` is the trigger's rule: the arc, no shot while getting on or off, and none with a solid between the seat and the eye. Bodies that a server rewinds do not count as one. No melee from a seat on a mount's own frame.
+3. `ShotPasses` is what a shot goes through: from such a seat the shooter, the mount, what is attached to it, and who sits there. Hitscan, projectiles (which keep the mount they left), the aim's shoulder probe and the camera use it. It goes by a hit zone's owner, and has no limit on how many bodies.
+4. Online, for the length of the weapon's step a seated pawn's `WorldTransform` is the place its player saw. A driver's, and the host's, is the vehicle as it stands. A passenger's client takes it as drawn, keeps it for each predicted tick and uses the kept one when the tick is simulated again; the server takes the vehicle's recorded pose at the shot's view time. Nothing new is sent. A vehicle that is not on record then gives no shot, counted in `LagCompensationStats::seats_unseen`.
+5. `NetSeat::safe` ends on a seat that may shoot, once the trigger was let go.
+6. `HitTrace::through` tells anti-cheat what the shot went through (the vehicle and up to seven others), and its line of sight passes that too. With more on board there is no trace to sample, counted in `LagCompensationStats::untraced`.
+7. Whoever has just got out still sits there in what a player sees, and in the past that the server judges the shot in. `LeftSeat` keeps what a pawn left and when, and a shot whose view is older passes them too.
+8. `PhysicsWorld::colliders_of` goes by the body's own list, no longer through every collider.
+
+**Tests.** `euc_gameplay_weapons/tests/seats.rs` offline. `euc_gameplay_net/tests/seat_shots.rs`, from a car at 25 m/s at 0 and 50 ms each way and with 2 % loss: every claim `Confirmed` (24 of 24 and 22 of 22), and the place the shot left within 5 cm of the client's; the wheel left for a passenger's seat, a vehicle put elsewhere, the arc's edge with the trigger held, rockets, a late claim after the driver left, a driver who jumps out of the line of fire (six rifle shots and seven rockets hit them on the empty seat without item 7).
+
+**Limits.** The place agrees as well as the view time does. Where netcode moves that (a claim outside the band it believes, or a client's clock that was put forward between the frame on screen and the shot) the place moves with it, by what the car drove meanwhile: 0.1 to 0.5 m in 3 of the 171 shots, all confirmed. Somebody on foot has the same error in their targets. A shot that a client predicts from a seat the server has already moved it out of is judged from the new one. Somebody who got in after the time that the shooter saw is passed, though the shooter saw them outside. One who got out may be hit up to a snapshot before the shooter sees them outside. A driver whose client cannot predict the vehicle, as its model differs, sees none of their own shots, while the server fires them.
+
+**Not in it.** Projectiles with the vehicle's velocity (GAME-81); a turret; shooting from an animal online (GAME-72); a client's kick of the view.
+
+**Ruling and code review.** `reviews/game78-ruling.md`, "GAME-78".
+
+### GAME-81 Projectiles with the vehicle's speed
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | GAME-78 | review |
+
+**Goal.** Filed by `reviews/game78-ruling.md` (answer F). What is thrown or launched from a vehicle's seat can leave with the vehicle's own velocity.
+
+**Change.**
+1. `inherits` on `Delivery::Projectile`, from 0 to 1: the share of the seat's velocity that is added to the projectile's own, 0 by default, so that shots go where the reticle is.
+2. `seat_velocity` is the seat's, with the vehicle's turn; zero on foot and on a ridden animal.
+3. Online each side takes it as the shooter saw it. A client has the vehicle's sent velocity at the time it draws it, and the server the way between two recorded poses at the shot's view time. A tick across which the vehicle was put elsewhere (`RewindBuffer::put_at`) is not one.
+
+**Tests.** `a_grenade_leaves_with_the_vehicles_velocity` (alone; a car that turns, half a share, on foot) and `a_passengers_rockets_have_the_cars_velocity` (50 ms each way, a car with its centre of mass 0.5 m behind its origin: at most 0.08 m/s apart), and the same with the car put 2 m aside in every seventh tick.
+
+**Not in it.** What is fired on foot from a moving platform, or from an animal. An aim that leads for the player.
+
+**Code review.** `reviews/game81-review.md`.
 
 ### GAME-74 Race starts
 

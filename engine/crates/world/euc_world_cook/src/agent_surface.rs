@@ -377,6 +377,8 @@ fn stats_json(stats: &StreamingStats) -> Value {
         "held": stats.held,
         "proxies_resident": stats.proxies_resident,
         "proxies_shown": stats.proxies_shown,
+        "proxy_resident_bytes": stats.proxy_resident_bytes,
+        "proxy_in_flight_bytes": stats.proxy_in_flight_bytes,
         "live_entities": stats.live_entities,
         "cell_arenas": {
             "cells": stats.cell_arenas,

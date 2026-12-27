@@ -175,7 +175,11 @@ impl LosSampler {
             return Ok(None);
         }
         let mut filter = QueryFilter::default().layers(t.layers);
-        for e in [t.shooter, t.target] {
+        // A filter leaves out four bodies; the rest are passed over below.
+        for e in [Some(t.shooter), Some(t.target), t.through[0]]
+            .into_iter()
+            .flatten()
+        {
             if let Some(body) = physics.body_of(e) {
                 filter = filter.exclude_body(body);
             }
@@ -183,24 +187,25 @@ impl LosSampler {
         let ray = Ray::new(t.origin, d / len, len - END_SLACK_M);
         view.raycast_all(&ray, &filter, &mut self.hits);
         // A collider of the shooter or the target, or of one of their hit zones under them (a
-        // headshot past the target's own chest zone), never blocks.
-        let ends = [t.shooter, t.target];
+        // headshot past the target's own chest zone), never blocks. Nor does one of the vehicle that
+        // the shooter sat in, or of who else did.
+        let ends = |e: Entity| e == t.shooter || e == t.target || t.through.contains(&Some(e));
         let first = self
             .hits
             .iter()
-            .filter(|h| !h.entity.is_some_and(|e| under(world, e, ends)))
+            .filter(|h| !h.entity.is_some_and(|e| under(world, e, &ends)))
             .map(|h| h.distance)
             .fold(None, |a: Option<f32>, d| Some(a.map_or(d, |a| a.min(d))));
         Ok(first.map(|d| (d, len)))
     }
 }
 
-/// Whether `e` is one of `ends` or lies under one by `ChildOf` (at most 8 up): a pawn's own
+/// Whether `e` is an end of the line (`ends`) or lies under one by `ChildOf` (at most 8 up): a pawn's own
 /// collider or one of its hit zones. Only the path upward from `e` counts, so a wall that shares
 /// a group, a platform or a vehicle with the pawn is not skipped.
-fn under(world: &World, mut e: Entity, ends: [Entity; 2]) -> bool {
+fn under(world: &World, mut e: Entity, ends: &impl Fn(Entity) -> bool) -> bool {
     for _ in 0..=8 {
-        if ends.contains(&e) {
+        if ends(e) {
             return true;
         }
         match world.get::<ChildOf>(e) {

@@ -32,6 +32,11 @@ pub fn using(world: &mut World) {
 
 pub fn open_car(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
     using(world);
+    park_car(world, reg, pawns);
+}
+
+/// A car with seats, and pawns that may use it.
+pub fn park_car(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
     let vehicle = spawn_car(world, reg, at(30.0, RIDE_M, 0.0), 0.0);
     world
         .insert(vehicle, seats_of(&car(), &SeatFit::default()))

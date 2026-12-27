@@ -68,8 +68,8 @@ pub use plugin::{
 };
 pub use script_api::{register_script_api, time, wind};
 pub use shelter::{
-    ShelterKind, ShelterMap, ShelterMask, SHELTER_KIND, SHELTER_MAGIC, SHELTER_MAX_SIDE,
-    SHELTER_VERSION,
+    active_shelter, ShelterKind, ShelterMap, ShelterMask, SHELTER_KIND, SHELTER_MAGIC,
+    SHELTER_MAX_SIDE, SHELTER_VERSION,
 };
 pub use wetness::{
     SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WetnessSettings, EXPOSURE_CLASSES,

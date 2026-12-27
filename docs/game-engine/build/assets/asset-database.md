@@ -1053,7 +1053,7 @@ comparison is lost in the noise there.
 
 Still open:
 - A commit compares its files once, at its start. An edit made while it is writing is written over:
-  ADB-18.
+  ADB-18 (review).
 - A source renamed or removed outside with its `.meta` keeps its record until a refresh; a change to
   it before then writes a `.meta` at the old path, as it did before.
 - A cook leaves the reimports it covered for the next hot reload poll, which cooks them again from
@@ -1065,12 +1065,51 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ADB-17 | todo |
+| P5 | S | ADB-17 | review |
 
-**Scope.** Filed by `reviews/p5/batch5-ruling.md`. A `.meta` with a field the database does not know
+**Goal.** Filed by `reviews/p5/batch5-ruling.md`. A `.meta` with a field the database does not know
 is refused by the field's name, not read and lost at the next write. A commit writes its temporary
 files first, compares every `.meta` again, then renames. `HotReload::poll` keeps the reimports it did
 not finish when one fails. The spec says that comments in a `.meta` are not kept.
+
+**Change.** `euc_asset_db`: `src/meta.rs`, `src/record.rs`, `src/provenance.rs` (the file's types refuse
+unknown fields), `src/db.rs` (the commit), `src/db/adopt.rs`. `euc_asset_pipeline`:
+`src/hot_reload.rs`.
+
+**API.** `AssetDb::keep_reimports(ids)` gives back what `take_reimports` took and nobody finished.
+
+**Steps.**
+1. Every type of a `.meta` refuses a field it does not know, naming it. A newer `format` still says
+   that it is newer, and an importer's own settings stay free, since the importer checks them.
+2. A commit writes every file under a temporary name, compares each `.meta` with the record again,
+   then renames. An edit found by the second comparison starts the commit over from the edited file,
+   four times at most; a commit that never gets through writes nothing and says so.
+3. Temporary files, and folders made for them, are removed when a commit is refused.
+4. `HotReload::poll` gives every reimport back when the poll fails, so the next poll cooks them.
+
+**Tests.** `a_sidecar_with_an_unknown_field_is_refused_by_its_name`,
+`an_edit_during_a_commit_is_kept`, `a_commit_refused_during_its_writes_leaves_nothing_behind`;
+`euc_asset_pipeline`: `a_failed_poll_keeps_the_reimports_it_did_not_finish`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_asset_db -p euc_asset_pipeline`.
+
+**Built (review).** As above. Provisional on: ADB-17 (`review`).
+
+Choices made here, and why:
+- **A behaviour change: a `.meta` with a misspelled field that loaded before is now refused**, like one
+  that does not parse. Nothing is lost by it: the file stays as it is and the error names the field.
+- **A second edit starts over, it does not refuse.** The first comparison already takes an edit in and
+  puts the change on top; a later edit is no different.
+- **All the reimports go back, not only the failed one.** The ones that did cook are read from the
+  derived-data cache the next time.
+
+Still open:
+- Between the second comparison and the renames is still a gap, now with no write in it.
+- A failed poll loses the plain source changes it had seen, as before; the next edit or a refresh finds
+  them.
+- `xtask ci` was not run for this WP alone.
 
 **Spec.** [Sources of truth](../../modules/assets/asset-database.md#sources-of-truth); ADB-17.
 
