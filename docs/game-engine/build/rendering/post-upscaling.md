@@ -2844,7 +2844,8 @@ tighter bounds.
 **Ruling (the Decision Maker, an agent, on software Vulkan, 2026-12-26, not Ollie).** The look and the bounds:
 `reviews/engine-feedback-6-ruling.md`. Moving pictures were judged by the numbers alone.
 
-**Before `done`.** A person confirms the look and the bounds on a real GPU (VER-23).
+**Before `done`.** A person confirms the look and the bounds on a real GPU (VER-23). Trails behind moving things are
+POST-41.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
 
@@ -2871,5 +2872,41 @@ that run at the screen's full size, which `r.post.scale` does not reach.
 By hand under a virtual display: a 960 by 540 window at 270 draws 480 by 270 and fills the window.
 
 **Before `done`.** The frame time on a tablet with and without it.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-41 Far less of a dotted trail behind a moving thing under render scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | POST-39 | review |
+
+**Goal.** What entry 28 still asked for: with TAAU at 0.5 and 0.67, a walking figure left a dotted trail on the ground
+it had just uncovered.
+
+**Cause.** At half scale most output pixels get no sample of their own in a frame, so an uncovered pixel kept the
+figure's colour, or took the ground's history, which the figure had filled.
+
+**Built (review).** Under render scale the lock history holds each pixel's own motion, less the camera's part. A pixel
+drops its history when something that moved was drawn there last frame and what is there now stands still, and no
+longer takes a neighbour's motion when that neighbour moves otherwise. Native resolution draws what it drew.
+
+**Measured** (Mesa's software Vulkan; figures walking over patterned ground, against a 16 times supersample).
+
+| Scale | Mean FLIP | FSR 1 | Ghosted pixels |
+|---|---|---|---|
+| 0.5 | 0.0589 to 0.0330 | 0.0756 | 0.60% to 0.44% |
+| 0.67 | 0.0554 to 0.0360 | 0.0632 | 0.56% to 0.55% |
+
+The scores of thin wires, a camera pan and a moving wire are unchanged.
+
+**Limits.** Single bright dots remain on freshly uncovered ground, until its samples have filled in. The fine grid seen
+on a character's shoulders was not reproduced in the engine's scenes, so it may remain.
+
+**Tests.** `taau_leaves_no_trail_on_the_ground_a_walker_uncovers`, which the old shader fails.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** The look and the bounds: `reviews/engine-feedback-8-ruling.md`.
+
+**Before `done`.** With POST-39's (VER-23), a person looks at a walking character at 0.5 and 0.67 on a real GPU.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).

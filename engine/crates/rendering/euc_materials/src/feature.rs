@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::gbuffer_uses;
 use euc_renderer::deferred::{create_pipeline, GBUFFER_MODEL_WGSL};
+use euc_renderer::material_sort::MaterialSort;
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::vis::{vis_resolve_layout_desc, MATERIAL_BIN_STRIDE};
 use euc_renderer::{
@@ -108,6 +109,13 @@ pub struct MaterialFeature {
     vis_layout: Option<BindGroupLayout>,
     /// Resolve draws recorded in the current or last rendered frame; reset in `prepare`.
     resolved: Arc<AtomicU64>,
+    /// Sorts each view's draws by material, so a material records its own alone (REND-68).
+    /// `None` where the device cannot, or [`Self::without_sort`] says not to.
+    sort: Option<MaterialSort>,
+    sorts: bool,
+    /// Indirect draws the material pass has recorded, at the most, in the current or last
+    /// rendered frame; reset in `prepare`.
+    raster_draws: Arc<AtomicU64>,
     /// Group 2 of decal pipelines (`decal_layout_desc`).
     decal_layout: Option<BindGroupLayout>,
     /// The decal merge pipeline and its group 2.
@@ -130,6 +138,9 @@ impl MaterialFeature {
             gpu_timing_supported: false,
             vis_layout: None,
             resolved: Arc::new(AtomicU64::new(0)),
+            sort: None,
+            sorts: true,
+            raster_draws: Arc::new(AtomicU64::new(0)),
             decal_layout: None,
             merge: None,
             visbuffer: false,
@@ -143,6 +154,14 @@ impl MaterialFeature {
             .lock()
             .map(|runtime| runtime.decals())
             .unwrap_or_default()
+    }
+
+    /// Records every draw of the scene for each material, as a device that cannot sort them
+    /// does. For tests that compare the two.
+    #[doc(hidden)]
+    pub fn without_sort(mut self) -> Self {
+        self.sorts = false;
+        self
     }
 
     /// Times the material pass with GPU timestamps where the adapter writes them inside
@@ -236,6 +255,9 @@ impl RenderFeature for MaterialFeature {
         desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), merge_layout];
         let merge = create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         self.merge = Some((merge, merge_layout));
+        if self.sorts {
+            self.sort = MaterialSort::new(ctx)?;
+        }
         if self.timestamps {
             self.clock = PassClock::new(device);
             self.gpu_timing_supported = self.clock.is_some();
@@ -248,6 +270,7 @@ impl RenderFeature for MaterialFeature {
             clock.read(ctx.device);
         }
         self.resolved.store(0, Ordering::Relaxed);
+        self.raster_draws.store(0, Ordering::Relaxed);
         let mut runtime = self
             .runtime
             .lock()
@@ -256,34 +279,26 @@ impl RenderFeature for MaterialFeature {
         runtime.set_vt_residency(ctx.debug_view == DebugView::VtResidency);
         runtime
             .begin_frame(ctx.scene)
-            .map_err(|err| gpu_error(err.to_string()))
+            .map_err(|err| gpu_error(err.to_string()))?;
+        if let Some(sort) = &mut self.sort {
+            let materials = runtime.frame_draws().iter().map(|draw| draw.material);
+            sort.sync(ctx.device, ctx.scene, materials)?;
+        }
+        Ok(())
+    }
+
+    /// Frees the sort's tables (REND-52).
+    fn destroy(&mut self, device: &Device) {
+        if let Some(mut sort) = self.sort.take() {
+            sort.destroy(device);
+        }
     }
 
     fn build(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         self.follow_visbuffer(ctx);
-        if view.kind == ViewKind::Shadow || ctx.debug_view == DebugView::Overdraw {
-            return;
-        }
-        let (Some(pipelines), Some(vis_layout)) = (&self.pipelines, self.vis_layout) else {
-            return;
-        };
-        let (draws, resolve_on, decals, decal_buffers) = match self.runtime.lock() {
-            Ok(runtime) => (
-                runtime.frame_draws().to_vec(),
-                runtime.resolve_enabled(),
-                runtime.frame_decals().to_vec(),
-                runtime.decal_buffers(),
-            ),
-            Err(_) => return,
-        };
-        if !draws.is_empty() {
-            self.build_surfaces(draws, resolve_on, pipelines, vis_layout, graph, ctx);
-        }
-        if let Some(buffers) = decal_buffers
-            && !decals.is_empty()
-        {
-            self.build_decals(decals, buffers, pipelines.view_layout, graph, ctx);
-        }
+        let mut sort = self.sort.take();
+        self.build_with(sort.as_mut(), view, graph, ctx);
+        self.sort = sort;
     }
 
     fn settings(&self) -> &'static [&'static str] {
@@ -315,6 +330,11 @@ impl RenderFeature for MaterialFeature {
             ("compile_errors", c.compile_errors),
             ("param_bytes", c.param_bytes),
             ("resolved", self.resolved.load(Ordering::Relaxed)),
+            ("raster.draws", self.raster_draws.load(Ordering::Relaxed)),
+            (
+                "sort.tables",
+                self.sort.as_ref().map_or(0, MaterialSort::writes),
+            ),
             ("decals", u64::from(c.decals)),
             ("decals.drawn", u64::from(c.decals_drawn)),
             ("decals.pending", u64::from(c.decals_pending)),
@@ -361,9 +381,44 @@ impl MaterialFeature {
         }
     }
 
+    /// The passes of one view.
+    fn build_with(
+        &self,
+        sort: Option<&mut MaterialSort>,
+        view: &View,
+        graph: &mut RenderGraph,
+        ctx: &BuildContext<'_>,
+    ) {
+        if view.kind == ViewKind::Shadow || ctx.debug_view == DebugView::Overdraw {
+            return;
+        }
+        let (Some(pipelines), Some(vis_layout)) = (&self.pipelines, self.vis_layout) else {
+            return;
+        };
+        let (draws, resolve_on, decals, decal_buffers) = match self.runtime.lock() {
+            Ok(runtime) => (
+                runtime.frame_draws().to_vec(),
+                runtime.resolve_enabled(),
+                runtime.frame_decals().to_vec(),
+                runtime.decal_buffers(),
+            ),
+            Err(_) => return,
+        };
+        if !draws.is_empty() {
+            self.build_surfaces(sort, draws, resolve_on, pipelines, vis_layout, graph, ctx);
+        }
+        if let Some(buffers) = decal_buffers
+            && !decals.is_empty()
+        {
+            self.build_decals(decals, buffers, pipelines.view_layout, graph, ctx);
+        }
+    }
+
     /// `materials.gbuffer`: the resolve draws, then the raster draws.
+    #[allow(clippy::too_many_arguments)]
     fn build_surfaces(
         &self,
+        sort: Option<&mut MaterialSort>,
         draws: Vec<MaterialDraw>,
         resolve_on: bool,
         pipelines: &ScenePipelines,
@@ -377,6 +432,18 @@ impl MaterialFeature {
             && [VIS_CLUSTERS, MATERIAL_BINS, MATERIAL_TILES]
                 .iter()
                 .all(|name| graph.buffer(name).is_some());
+        let nothing = sort.as_ref().is_some_and(|sort| sort.nothing_to_draw());
+        // The draws of each material alone, for those the resolve leaves.
+        let table = match sort {
+            Some(sort) if draws.iter().any(|d| !resolve_mode || d.resolve.is_none()) => sort.build(
+                ctx.device,
+                graph,
+                ctx.scene.capacity(),
+                InsertionPoint::MaterialResolve,
+            ),
+            _ => None,
+        };
+        let raster_draws = self.raster_draws.clone();
         let template = DrawTemplate::new(ctx.scene, ctx.scene_group, pipelines);
         let meshes = ctx.scene.meshes();
         let mesh_buffers = [
@@ -395,6 +462,7 @@ impl MaterialFeature {
             PassKind::Raster,
             move |pass| {
                 let draw = template.declare(pass);
+                let sorted = table.map(|table| (template.declare_sorted(pass), table));
                 let targets = [
                     GBUFFER_ALBEDO,
                     GBUFFER_NORMAL,
@@ -492,9 +560,19 @@ impl MaterialFeature {
                                 resolved.fetch_add(1, Ordering::Relaxed);
                             }
                         }
-                        for item in draws.iter().filter(|d| !resolves(d)) {
+                        for item in draws.iter().filter(|d| !nothing && !resolves(d)) {
                             ctx.encoder.set_bind_group(3, item.bind_group);
-                            draw.record(ctx, item.pipelines);
+                            let recorded = match &sorted {
+                                Some((sorted, table)) => {
+                                    let runs = table.runs(item.material);
+                                    sorted.record_runs(ctx, item.pipelines, runs)
+                                }
+                                None => {
+                                    draw.record(ctx, item.pipelines);
+                                    draw.most_draws()
+                                }
+                            };
+                            raster_draws.fetch_add(u64::from(recorded), Ordering::Relaxed);
                         }
                         ctx.end_render_pass();
                     }

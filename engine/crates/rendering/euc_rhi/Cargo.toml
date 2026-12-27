@@ -31,6 +31,17 @@ thiserror = { workspace = true }
 serde_json = { workspace = true }
 # The compile thread's shutdown note (MAT-15).
 tracing = { workspace = true }
+# Hashes Direct3D 12's kept shaders where the decoder is fuzzed (RHI-54).
+blake3 = { workspace = true, optional = true }
+
+# Direct3D 12's compiled shaders, kept on disk (RHI-54, reviews/engine-feedback-8-ruling.md):
+# `naga`'s HLSL writer and the checks' settings `wgpu` uses, both reached at the versions `wgpu` 31
+# has, and `D3DCompile`'s types.
+[target.'cfg(windows)'.dependencies]
+blake3 = { workspace = true }
+naga = { workspace = true, features = ["hlsl-out"] }
+wgpu-naga-bridge = { workspace = true }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc", "Win32_System_LibraryLoader"] }
 
 # A browser build (wasm32): WebGPU, with WebGL2 where the browser has no WebGPU (RHI-33). The page
 # runs on one thread, so wgpu's web types count as `Send` and `Sync` there
@@ -43,12 +54,22 @@ wgpu = { workspace = true, features = ["webgl", "webgpu", "fragile-send-sync-non
 # The integration tests run a page's path (`Device::simulate_page`).
 euc_rhi = { path = ".", features = ["test-support"] }
 
+# The Direct3D 12 shader cache's text and file are tested on every desktop (RHI-54).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+blake3 = { workspace = true }
+naga = { workspace = true, features = ["hlsl-out"] }
+wgpu-naga-bridge = { workspace = true }
+
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
 
 # VER-59's crash test raises a signal.
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
+
+# The Direct3D 12 shader cache's tests read what wgpu compiles from its log (RHI-54).
+[target.'cfg(windows)'.dev-dependencies]
+log = { workspace = true }
 
 [[test]]
 name = "record_alloc"
@@ -60,7 +81,7 @@ harness = false
 
 [features]
 # The fuzz targets' entry points (`euc_rhi::fuzzing`); only `engine/fuzz` turns it on.
-fuzzing = []
+fuzzing = ["dep:blake3"]
 # `Device::simulate_page`: a native device that keeps a page's rules, for other crates' tests
 # (REND-47's K1). Turned on only under `[dev-dependencies]`; the layers check refuses it anywhere else.
 test-support = []

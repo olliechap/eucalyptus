@@ -19,9 +19,14 @@
 //!   `steamworks` crate's source, <https://docs.rs/steamworks>.
 //! - Callback ids: <https://wiki.facepunch.com/steamworks/CallbackType>.
 //!
+//! **Checked against the bindings generated from the SDK** (PLAT-51, 2026-12-26):
+//! `steamworks-sys` 0.13.0, <https://docs.rs/steamworks-sys/0.13.0>, has every accessor in
+//! [`SUPPORTED`], the same `InitFlat` result numbers, the same score upload, and packs an answer
+//! to 4 bytes on Linux. Valve says older interface versions keep working in a newer client.
+//!
 //! **Unverified**, because Valve's public pages do not state it: the callback ids; the packing of
-//! the answers (4 bytes on Linux and macOS, 8 on Windows); `InitFlat`'s result numbers other than
-//! 0; that 0 is the store overlay's "only show the page"; and which SDK releases export the accessors in [`SUPPORTED`]. The tests run against a fake
+//! the answers on Windows (8 bytes) and macOS (4); that 0 is the store overlay's "only show the page"; and
+//! that the newest SDK still exports the accessors in [`SUPPORTED`]. The tests run against a fake
 //! library built from the same reading. This has never run against Steam: PLAT-46 lists the
 //! person checks.
 
@@ -30,11 +35,13 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::services::{
     cloud_name, cloud_size, score_details, service_name, OverlayPage, PlatformServices,
-    PostedScore, ScoreDisplay, ScoreEntry, ScoreOrder, ScorePage, ServiceError, ServiceEvent,
-    ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES, MAX_SCORE_DETAILS, MAX_SCORE_ENTRIES,
+    PostedScore, ScoreDisplay, ScoreEntry, ScoreOrder, ScorePage, ScoresWaiting, ServiceError,
+    ServiceEvent, ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES, MAX_SCORE_DETAILS,
+    MAX_SCORE_ENTRIES,
 };
 
 /// The interface versions this module calls. A library without them is refused.
@@ -49,6 +56,11 @@ pub const LIBRARY_NAME: &str = if cfg!(windows) {
 } else {
     "libsteam_api.so"
 };
+
+/// Steam takes this many scores from one player in [`UPLOAD_WINDOW`]
+/// (<https://partner.steamgames.com/doc/api/ISteamUserStats#UploadLeaderboardScore>).
+const UPLOADS: usize = 10;
+const UPLOAD_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 /// One [`SteamStore`] at a time: Steam's own state is one per process.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -153,6 +165,38 @@ impl Ask {
     }
 }
 
+/// Keeps the uploads inside Steam's limit. Steam doesn't say whether its 10 minutes slide or start
+/// afresh; no more than ten in any 10 minutes is right for both.
+#[derive(Default)]
+struct UploadLimit {
+    /// When the last uploads went, oldest first, never more than [`UPLOADS`].
+    sent: VecDeque<Instant>,
+}
+
+impl UploadLimit {
+    /// How long until one more may go.
+    fn wait(&self, now: Instant) -> Duration {
+        if self.sent.len() < UPLOADS {
+            return Duration::ZERO;
+        }
+        UPLOAD_WINDOW.saturating_sub(now.saturating_duration_since(self.sent[0]))
+    }
+
+    fn sent(&mut self, now: Instant) {
+        if self.sent.len() == UPLOADS {
+            self.sent.pop_front();
+        }
+        self.sent.push_back(now);
+    }
+
+    /// The last upload was answered. Steam may have counted it at any moment until now.
+    fn answered(&mut self, now: Instant) {
+        if let Some(last) = self.sent.back_mut() {
+            *last = now;
+        }
+    }
+}
+
 /// Steam, started. Dropping it shuts Steam down. The library stays loaded until the process
 /// ends, because Steam's own threads may still be running in it.
 pub struct SteamStore {
@@ -166,6 +210,9 @@ pub struct SteamStore {
     /// Steam takes one upload at a time, so the rest wait here.
     uploads: VecDeque<Upload>,
     uploading: bool,
+    limit: UploadLimit,
+    /// Time the tests skipped.
+    skipped: Duration,
     /// An achievement changed since Steam last took them to its servers.
     unsaved: bool,
     next: u64,
@@ -222,11 +269,23 @@ impl SteamStore {
             pending: Vec::new(),
             uploads: VecDeque::new(),
             uploading: false,
+            limit: UploadLimit::default(),
+            skipped: Duration::ZERO,
             unsaved: false,
             next: 0,
             events: Vec::new(),
             _one_thread: PhantomData,
         })))
+    }
+
+    /// Acts as if `time` had passed, so a test need not wait for Steam's limit.
+    #[doc(hidden)]
+    pub fn skip_time(&mut self, time: Duration) {
+        self.skipped += time;
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + self.skipped
     }
 
     fn request(&mut self) -> ServiceRequest {
@@ -288,7 +347,7 @@ impl SteamStore {
     }
 
     fn next_upload(&mut self) {
-        while !self.uploading {
+        while !self.uploading && self.limit.wait(self.now()).is_zero() {
             let Some(next) = self.uploads.pop_front() else {
                 return;
             };
@@ -299,6 +358,7 @@ impl SteamStore {
             if call == 0 {
                 self.fail(ask, ServiceError::Refused("the score"));
             } else {
+                self.limit.sent(self.now());
                 self.uploading = true;
                 self.pending.push(Pending { call, ask });
             }
@@ -334,6 +394,7 @@ impl SteamStore {
         let upload = matches!(ask, Ask::Upload { .. });
         if upload {
             self.uploading = false;
+            self.limit.answered(self.now());
         }
         let want = ask.answer();
         if (id, size) != want {
@@ -465,6 +526,8 @@ impl PlatformServices for SteamStore {
             }
             self.api.free_message();
         }
+        // The limit may have run out since the last frame.
+        self.next_upload();
         out.append(&mut self.events);
     }
 
@@ -560,6 +623,15 @@ impl PlatformServices for SteamStore {
             },
         )?;
         Ok(request)
+    }
+
+    fn scores_waiting(&self) -> ScoresWaiting {
+        let count = self.uploads.len();
+        let next = match count {
+            0 => Duration::ZERO,
+            _ => self.limit.wait(self.now()),
+        };
+        ScoresWaiting { count, next }
     }
 
     fn open_overlay(&mut self, page: OverlayPage) -> Result<(), ServiceError> {

@@ -26,14 +26,16 @@
 //! overlay, reaches it through the `wgpu_*` interop calls on [`Device`], [`CommandEncoder`],
 //! [`CommandList`] and [`Swapchain`], with the `wgpu` re-exported here so the versions match.
 
-// Only `pso_disk::driver_cache` uses `unsafe` (loading wgpu's pipeline cache, RHI-05); it
-// allows it locally.
+// Only `pso_disk::driver_cache` (loading wgpu's pipeline cache, RHI-05) and, on Windows,
+// `dx12_shaders::compiler` (Direct3D 12's compiler and the shaders it made, RHI-54) use `unsafe`;
+// they allow it locally.
 #![deny(unsafe_code)]
 
 mod binding;
 mod caps;
 mod command;
 mod device;
+mod dx12_shaders;
 mod enlarge;
 mod handle;
 mod latency;
@@ -60,6 +62,19 @@ pub mod fuzzing {
     /// on a bug.
     pub fn decode_pso_cache(bytes: &[u8]) {
         crate::pso_disk::fuzz_decode(bytes);
+    }
+
+    /// Decodes `bytes` as a `.dxbc` file, as given and with its checksum put right. Panics only
+    /// on a bug.
+    #[cfg(any(feature = "fuzzing", not(target_family = "wasm")))]
+    pub fn decode_dx12_shaders(bytes: &[u8]) {
+        crate::dx12_shaders::file::fuzz_decode(bytes);
+    }
+
+    /// Its seed files, by name.
+    #[cfg(any(feature = "fuzzing", not(target_family = "wasm")))]
+    pub fn dx12_shader_seeds() -> Vec<(&'static str, Vec<u8>)> {
+        crate::dx12_shaders::file::fuzz_seeds()
     }
 
     /// The seed files, by name.
@@ -95,10 +110,12 @@ pub use command::{
 };
 pub use device::{
     gpu_required, web_profile_requested, web_storage_count_requested, BackendPreference, Buffer,
-    Device, DeviceDesc, Dx12Compiler, Instance, InstanceDesc, Readback, RhiMemoryReport, Sampler,
-    Texture, TextureData, TextureReadback, TimestampReadback, REQUIRE_GPU_VAR, STORAGE_COUNT_LINE,
-    WEBGPU_STORAGE_PER_STAGE, WEB_PROFILE_VAR, WEB_STORAGE_COUNT_VAR,
+    Device, DeviceDesc, Dx12Compiler, Instance, InstanceDesc, KeepDx12Shaders, Readback,
+    RhiMemoryReport, Sampler, Texture, TextureData, TextureReadback, TimestampReadback,
+    DX12_SHADERS_VAR, REQUIRE_GPU_VAR, STORAGE_COUNT_LINE, WEBGPU_STORAGE_PER_STAGE,
+    WEB_PROFILE_VAR, WEB_STORAGE_COUNT_VAR,
 };
+pub use dx12_shaders::Dx12ShaderCacheStats;
 pub use enlarge::Enlarger;
 /// How the rendering crates say what went wrong when they go on (PLAT-49).
 pub use euc_platform::report;

@@ -2138,6 +2138,7 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_asset_pipeline",
+ "euc_geometry",
  "euc_io",
  "euc_kernel",
  "euc_lighting",
@@ -2643,6 +2644,7 @@ dependencies = [
 name = "euc_rhi"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "euc_diagnostics",
  "euc_kernel",
  "euc_memory",
@@ -2650,6 +2652,8 @@ dependencies = [
  "euc_reflect",
  "euc_rhi",
  "libc",
+ "log",
+ "naga",
  "pollster",
  "raw-window-handle",
  "serde_json",
@@ -2658,6 +2662,8 @@ dependencies = [
  "wasm-bindgen-test",
  "web-time",
  "wgpu",
+ "wgpu-naga-bridge",
+ "windows",
 ]
 
 [[package]]

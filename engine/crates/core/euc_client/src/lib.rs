@@ -80,6 +80,8 @@ mod input;
 mod loading;
 #[cfg(feature = "online")]
 mod lobby;
+#[cfg(not(target_arch = "wasm32"))]
+mod making;
 mod narration;
 #[cfg(feature = "net")]
 mod net;
@@ -142,7 +144,7 @@ pub use euc_platform::page::MouseLook;
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
 pub use input::{Input, InputDesc, PLAYER};
-pub use loading::{LoadProgress, LoadStage, LoadingHook};
+pub use loading::{LoadProgress, LoadStage, LoadingHook, MakeStep};
 #[cfg(feature = "online")]
 pub use lobby::{lobby_members, session_id, session_key, session_row};
 #[cfg(feature = "net")]
@@ -163,7 +165,7 @@ pub use population_tiers::{
 pub use region::region_choice;
 #[cfg(feature = "online")]
 pub use roaming::{ProfileRoaming, RoamingError, RoamingSync, ROAMING_TRIES};
-pub use run::{frame, run, start_game, Game};
+pub use run::{frame, run, run_in_steps, start_game, Game};
 pub use slow_motion::SlowsWithGame;
 
 /// Writes one line for whoever runs the game to read: the browser's console on a page, stdout

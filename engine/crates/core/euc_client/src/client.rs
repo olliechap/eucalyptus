@@ -40,9 +40,9 @@ use euc_rhi::{
     SwapchainDesc, Texture,
 };
 use euc_settings::{
-    device_facts, renderer_tier, start_device_facts, AutoQuality, FrameCap, FrameTime, Page,
-    PendingFacts, PlayerSettings, PlayerSettingsDesc, QualityLadder, RebindProgress, ScreenCommand,
-    ScreenEffect, ScreenState,
+    renderer_tier, start_device_facts, AutoQuality, FrameCap, FrameTime, Page, PendingFacts,
+    PlayerSettings, PlayerSettingsDesc, QualityLadder, RebindProgress, ScreenCommand, ScreenEffect,
+    ScreenState,
 };
 use euc_telemetry::TelemetryClient;
 use euc_ui::{A11yTracker, ReactiveCx, Rect, UiFrameOutput, UiTree, SCREEN_READER_KEY};
@@ -109,6 +109,10 @@ fn frame_result(
 /// The game's folder for log files; empty for the platform's (PLAT-49).
 const LOG_DIR_KEY: &str = "diag.log_dir";
 
+/// The materials' draws in a frame past which the client says so (REND-68).
+#[cfg(feature = "world")]
+const MANY_MATERIAL_DRAWS: u64 = 4_000;
+
 /// How long a client waits for its renderer's pipelines before it says so (REND-47).
 const UNREADY_REPORT_NS: u64 = 10_000_000_000;
 
@@ -126,6 +130,13 @@ pub struct ClientDesc {
     /// Open the window as the player's display settings say (mode, monitor and resolution).
     /// False keeps a window of `width` by `height`, as a `--size` flag or a screenshot run asks.
     pub display: bool,
+    /// Whether the window opens full screen, for a game that keeps that choice itself, such as
+    /// on a settings page of its own: it holds from the first loading picture (KERN-61).
+    /// `Some(true)` fills the screen (exclusively, or on another monitor, only where `display`
+    /// is on and the player's display settings say so), `Some(false)` opens a window, and
+    /// `None`, the default, does as `display` says. `--size` and a screenshot run clear it, and
+    /// a page ignores it.
+    pub fullscreen: Option<bool>,
     /// A screenshot run: draw offscreen, so frames can be captured, never capture the cursor,
     /// keep the player's settings at their defaults in memory, and leave gamepads and sound off.
     pub offscreen: bool,
@@ -156,7 +167,8 @@ pub struct ClientDesc {
     /// start, naming the setting (IO-21). A path the package lacks stops the start with its name.
     /// Native builds read their package from disk and ignore it.
     pub start_content: Vec<String>,
-    /// The render pipeline (`r.pipeline`): `Deferred` for a 3D world with the world features,
+    /// The render pipeline: `Deferred` for a 3D world with the world features, unless the
+    /// game's saved `r.pipeline` says `visbuffer`; `VisBuffer` for that one whatever is saved;
     /// `Forward2d` for a pixel canvas. A game made as 2D in the new-game flow saves
     /// `forward2d` in its `config/renderer.ron` and sets this to match.
     pub pipeline: PipelineKind,
@@ -234,6 +246,11 @@ pub struct ClientDesc {
     /// to show it in the window's title or a launcher. It runs on the window's thread, so it
     /// must not wait. A page, a screenshot run and [`Client::headless`] do not call it.
     pub loading: Option<LoadingHook>,
+    /// The font file (TTF or OTF) that [`crate::MakeStep::NotYet`]'s line is drawn in, over the
+    /// loading bar (KERN-61), such as `include_bytes!` of the game's own. The engine carries no
+    /// font of its own for it: without one, and without the `mono-font` feature, the picture is
+    /// the bar alone.
+    pub loading_font: Option<&'static [u8]>,
     /// Whether a window keeps what the engine reports (an adapter that failed, a frame that did
     /// not draw, a panic) in a file, `<program>.log`, with the file of the last run that
     /// reported something beside it as `<program>.previous.log` (PLAT-49). It goes in the game's `diag.log_dir`, or the
@@ -290,6 +307,7 @@ impl ClientDesc {
             width: 1280,
             height: 720,
             display: true,
+            fullscreen: None,
             offscreen: false,
             silent: false,
             settings: PlayerSettingsDesc::default(),
@@ -323,6 +341,7 @@ impl ClientDesc {
             warmup_overlay: true,
             loading_bar: true,
             loading: None,
+            loading_font: None,
             log_file: true,
             log_hook: None,
             pause_when_hidden: true,
@@ -356,6 +375,33 @@ impl ClientDesc {
         self.pipeline = PipelineKind::Deferred;
         self.canvas = true;
         self
+    }
+
+    /// Takes the pipeline of the game's saved `r.pipeline` (REND-68). It changes only the
+    /// `deferred` a description starts with: a game that names another pipeline in its code
+    /// keeps that one, and a 3D client cannot become a 2D one here.
+    fn take_saved_pipeline(&mut self) {
+        let saved = self
+            .settings
+            .game_values
+            .values()
+            .get(euc_renderer::settings::PIPELINE);
+        let Some(saved) = saved.and_then(|v| v.as_str()) else {
+            return;
+        };
+        let kind = PipelineKind::parse(saved);
+        if kind == self.pipeline {
+            return;
+        }
+        if self.pipeline == PipelineKind::Deferred && kind != PipelineKind::Forward2d {
+            self.pipeline = kind;
+        } else {
+            report!(
+                "{}: r.pipeline is saved as {saved}, but the game's ClientDesc asks for {:?}, which it gets",
+                self.program,
+                self.pipeline
+            );
+        }
     }
 }
 
@@ -438,16 +484,12 @@ struct PageRecovery {
 
 /// The facts for a page on a phone or tablet (SET-20), which starts on the Phone preset without a
 /// timed pass. `None` anywhere else.
+#[cfg(target_arch = "wasm32")]
 fn page_phone_facts(device: &Device) -> Option<euc_settings::AdapterFacts> {
-    #[cfg(target_arch = "wasm32")]
-    if crate::web::on_phone() {
-        return Some(euc_settings::AdapterFacts {
-            phone: true,
-            ..euc_settings::facts_from_info(device.info())
-        });
-    }
-    let _ = device;
-    None
+    crate::web::on_phone().then(|| euc_settings::AdapterFacts {
+        phone: true,
+        ..euc_settings::facts_from_info(device.info())
+    })
 }
 
 /// A client's window and the player's settings, before its GPU device: [`Client::open`]'s first
@@ -457,7 +499,7 @@ pub(crate) struct OpenWindow {
     pub(crate) program: String,
     pub(crate) settings: PlayerSettings,
     /// No saved settings were found: the device's quality pick runs.
-    first_launch: bool,
+    pub(crate) first_launch: bool,
     pub(crate) window: Arc<Window>,
     /// The window's screen-reader bridge (UI-12), inactive with `ui.screen_reader` off.
     pub(crate) screen_reader: ScreenReaderBridge,
@@ -478,11 +520,12 @@ pub(crate) struct Graphics {
 
 impl OpenWindow {
     /// What the window needs of its `device` before anything draws: the first launch's quality
-    /// pick, and the swapchain on `surface`.
+    /// pick from `facts`, what its probe found, and the swapchain on `surface`.
     pub(crate) fn screen(
         &mut self,
         device: &Device,
         surface: euc_rhi::Surface,
+        facts: Option<euc_settings::AdapterFacts>,
     ) -> Result<(Swapchain, Option<PendingFacts>), String> {
         let OpenWindow {
             desc,
@@ -493,7 +536,6 @@ impl OpenWindow {
         } = self;
         let mut gpu_facts = None;
         if self.first_launch {
-            let facts = page_phone_facts(device).or_else(|| device_facts(device));
             // Without facts there is no recommended preset; say why, never silently (#907 C2).
             // A page cannot wait for the timed pass, so it times it over the next frames and
             // records the preset when the timestamps land (SET-14, `Client::begin_frame`).
@@ -525,7 +567,10 @@ impl OpenWindow {
     /// has no PSO warm-up, and its pipelines settle over its first frames (REND-47).
     #[cfg(target_arch = "wasm32")]
     fn graphics(&mut self, device: Device, surface: euc_rhi::Surface) -> Result<Graphics, String> {
-        let (swapchain, gpu_facts) = self.screen(&device, surface)?;
+        let facts = (self.first_launch)
+            .then(|| page_phone_facts(&device).or_else(|| euc_settings::device_facts(&device)))
+            .flatten();
+        let (swapchain, gpu_facts) = self.screen(&device, surface, facts)?;
         let (renderer, features) = renderer_on(&device, swapchain.format(), &self.desc)?;
         if device.is_lost() {
             return Err(lost_reason(&device));
@@ -610,6 +655,12 @@ impl OpenWindow {
 /// settings, input and sound. [`crate::run`] opens it and hands it to the game each frame.
 pub struct Client {
     program: String,
+    /// Whether the loading picture shows, and its font ([`ClientDesc::loading_bar`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    loading_look: (bool, Option<&'static [u8]>),
+    /// What the device's first picture was drawn into, until the next.
+    #[cfg(not(target_arch = "wasm32"))]
+    first_image: Option<Texture>,
     /// The UI's clipboard kept in step with the system's (PLAT-07).
     clipboard: crate::system_clipboard::ClipboardSync,
     /// The machine's power and thermal state, read each frame at most every
@@ -712,6 +763,8 @@ pub struct Client {
     /// The RHI's low-latency provider, the latency log's pacing hook (RHI-07).
     low_latency: Arc<FallbackLatency>,
     pipeline: PipelineKind,
+    #[cfg(feature = "world")]
+    told_material_draws: bool,
     canvas: bool,
     /// Where a lost device's crash report goes: `euc_diagnostics::crash_dir` of it.
     crash_base: Option<PathBuf>,
@@ -932,7 +985,7 @@ impl Client {
         let mut opening = Self::start_opening(event_loop, desc)?;
         loop {
             match opening.poll()? {
-                Polled::Open(client) => return Ok(*client),
+                Polled::Open(client, _) => return Ok(*client),
                 Polled::Waiting(rest) => opening = *rest,
             }
             std::thread::sleep(crate::opening::POLL_EVERY);
@@ -954,8 +1007,9 @@ impl Client {
     /// its GPU device after this, then calls [`OpenWindow::open_on_page`] (RHI-33).
     pub(crate) fn open_window(
         event_loop: &ActiveEventLoop,
-        desc: ClientDesc,
+        mut desc: ClientDesc,
     ) -> Result<OpenWindow, String> {
+        desc.take_saved_pipeline();
         check_pipeline(desc.pipeline)?;
         let program = desc.program.clone();
         // The player's settings live in the save folder; a screenshot run keeps the defaults.
@@ -973,9 +1027,10 @@ impl Client {
             width: desc.width,
             height: desc.height,
         };
-        let display = settings.display();
+        let display = first_display(&desc, settings.display());
         // A browser page cannot go fullscreen before the player clicks, so it keeps the window.
-        let attributes = if desc.display && !cfg!(target_arch = "wasm32") {
+        let own_display = display.is_some() && !cfg!(target_arch = "wasm32");
+        let attributes = if let Some(display) = display.as_ref().filter(|_| own_display) {
             display.window_attributes(&window_desc)
         } else {
             window_attributes(&window_desc)
@@ -1022,8 +1077,7 @@ impl Client {
         let window = Arc::new(window);
         #[cfg(target_arch = "wasm32")]
         crate::web::take_touch(&window);
-        if desc.display
-            && !cfg!(target_arch = "wasm32")
+        if let Some(display) = display.filter(|_| own_display)
             && display.mode == WindowMode::Exclusive
             && let Err(e) = display.apply(&window)
         {
@@ -1052,6 +1106,7 @@ impl Client {
     /// offscreen, at `width` by `height`, with the player's settings at their defaults in
     /// memory, no gamepads and no sound device.
     pub fn headless(mut desc: ClientDesc) -> Result<Self, String> {
+        desc.take_saved_pipeline();
         check_pipeline(desc.pipeline)?;
         desc.offscreen = true;
         let (settings, _) = PlayerSettings::open(desc.settings.clone(), None);
@@ -1215,6 +1270,8 @@ impl Client {
             latency,
             low_latency,
             pipeline: desc.pipeline,
+            #[cfg(feature = "world")]
+            told_material_draws: false,
             canvas: desc.canvas,
             crash_base,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1266,6 +1323,10 @@ impl Client {
             frames: 0,
             frame_shots: desc.offscreen && (!desc.shots.is_empty() || hears),
             hear_error,
+            #[cfg(not(target_arch = "wasm32"))]
+            first_image: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            loading_look: (desc.loading_bar, desc.loading_font),
             shots: desc.shots,
             shot_warm: desc.shot_warm,
             record: desc.record,
@@ -1413,6 +1474,8 @@ impl Client {
             dt = FIXED_STEP_NS as f32 * 1e-9;
         }
         self.frames += 1;
+        #[cfg(feature = "world")]
+        self.warn_of_material_draws();
         // The last frame ended here: merge what every thread recorded in it (DIAG-09).
         self.overlay.metrics().merge();
         if let Some(play) = &mut self.play {
@@ -1861,6 +1924,60 @@ impl Client {
             Some(due) => Duration::from_secs_f64((due - seconds(now_ns())).max(0.0)),
             None => Duration::ZERO,
         }
+    }
+
+    /// Keeps the client going between two steps of a game that is being made (KERN-61): sound,
+    /// `dt` seconds of it, and the hang watchdog.
+    pub(crate) fn between_steps(&mut self, dt: f32) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.check_in();
+        if let Some(audio) = &mut self.audio {
+            audio.idle(dt.min(MAX_FRAME_S));
+        }
+    }
+
+    /// Tells the hang watchdog that the loop still runs, on a turn that draws no frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn check_in(&self) {
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.check_in();
+        }
+    }
+
+    /// The picture shown while the game is made, unless it draws its own
+    /// ([`ClientDesc::loading_bar`]). The start began at `began`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn loading_picture(
+        &self,
+        began: std::time::Instant,
+    ) -> Option<crate::making::LoadingPicture> {
+        let (shown, font) = self.loading_look;
+        shown.then(|| crate::making::LoadingPicture::new(font, began))
+    }
+
+    /// Whether the GPU still draws one of the first few pictures.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn first_pictures_wait(&self) -> bool {
+        const FIRST: u32 = 3;
+        let device = self.renderer.device();
+        let first = self.frames_on_device < FIRST;
+        let wait = first && device.unfinished_frames() > 0;
+        device.keep_destroyed(first);
+        if first && !wait {
+            device.collect_garbage();
+        }
+        wait
+    }
+
+    /// The window's device, image and size for a picture drawn without the renderer, with the
+    /// interface's scale there. `None` without a window.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn bare_window(&mut self) -> Option<(Device, &mut Swapchain, f32)> {
+        let scale = self.settings.ui_scale();
+        let device = self.renderer.device().clone();
+        let parts = self.window.as_mut()?;
+        let scale = scale * parts.window.scale_factor() as f32;
+        Some((device, &mut parts.swapchain, scale))
     }
 
     /// Whether the page may draw now: the GPU has room for a frame
@@ -2667,10 +2784,35 @@ impl Client {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(old) = self.first_image.take() {
+            self.renderer.device().destroy_texture(old);
+        }
         match self.window.as_mut().filter(|_| !offscreen) {
             Some(parts) => {
                 if capture.is_some() {
                     return Err("frames are captured offscreen; open the client offscreen".into());
+                }
+                // A driver may build a program only when it is first drawn with, and the window's
+                // image cannot be shown until then. So a device's first picture goes to an image
+                // of its own, and the window keeps what it shows and answers (KERN-61).
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.frames_on_device == 0 {
+                    let target = match small {
+                        Some(small) => small,
+                        None => *self.first_image.insert(first_image(
+                            self.renderer.device(),
+                            parts.swapchain.format(),
+                            [w, h],
+                        )?),
+                    };
+                    let view = view.with_target(ViewTarget::Texture(target));
+                    let result = self.renderer.render(&FrameInput {
+                        views: std::slice::from_ref(&view),
+                        time,
+                    });
+                    frame_result(&mut self.frame_error, &self.program, result.map(|_| ()));
+                    return Ok(());
                 }
                 // A page's ratio can change with no resize event for the canvas (a zoom that
                 // keeps its device pixels), so the swapchain follows the size each frame.
@@ -2731,6 +2873,36 @@ impl Client {
                     None => self.take_frame_shot(),
                 }
             }
+        }
+    }
+
+    /// Says once when the materials' own draws alone would slow a computer's CPU (REND-68). Looks
+    /// at one frame in 256: a game's steady state is what counts.
+    #[cfg(feature = "world")]
+    fn warn_of_material_draws(&mut self) {
+        if self.told_material_draws || !self.frames.is_multiple_of(256) {
+            return;
+        }
+        let counters = self
+            .renderer
+            .feature_counters(euc_materials::MaterialFeature::NAME);
+        let count = |name| {
+            let found = counters.iter().find(|(counter, _)| *counter == name);
+            found.map_or(0, |(_, n)| *n)
+        };
+        let draws = count("raster.draws");
+        if draws > MANY_MATERIAL_DRAWS {
+            self.told_material_draws = true;
+            let advice = if self.pipeline == PipelineKind::VisBuffer {
+                "share the masked ones"
+            } else {
+                "share materials, or use the visbuffer pipeline"
+            };
+            report!(
+                "{}: renderer: {} materials take up to {draws} draws a frame: {advice}",
+                self.program,
+                count("drawn"),
+            );
         }
     }
 
@@ -2835,15 +3007,9 @@ impl Client {
         loop {
             let settings = &self.settings;
             let lookup = |k: &str| settings.value(k);
-            let (device, surface) = window_device(
-                &self.program,
-                &window,
-                &lookup,
-                self.backend,
-                &mut self.tries,
-                2,
-            )
-            .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
+            let ask = DeviceAsk::new(&self.program, &lookup, self.backend, 2);
+            let (device, surface) = window_device(&window, &ask, &mut self.tries)
+                .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
             let info = device.info().clone();
             let readable = self.frame_checks.enabled();
             let made = window_swapchain(
@@ -2987,6 +3153,10 @@ impl Client {
     /// The renderer and features on a new device, and the canvas's textures uploaded again.
     fn rebuild(&mut self, device: &Device, output_format: euc_rhi::Format) -> Result<(), String> {
         self.enlarger = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.first_image = None;
+        }
         let (renderer, features) = built_together(device, || {
             let mut renderer = Renderer::new(
                 device,
@@ -3265,45 +3435,87 @@ pub(crate) fn adapter_name(info: &euc_rhi::AdapterInfo) -> String {
 /// `tries` and the next is asked; one that failed `most` times is not asked again (KERN-58).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn window_device(
-    program: &str,
     window: &Arc<Window>,
-    lookup: SettingLookup<'_>,
-    backend: Option<euc_rhi::BackendPreference>,
+    ask: &DeviceAsk,
     tries: &mut Tries,
-    most: u32,
 ) -> Result<(Device, euc_rhi::Surface), String> {
-    let instance = Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())?;
+    let instance = window_instance()?;
     let surface = instance
         .create_surface(Arc::clone(window))
         .map_err(|e| e.to_string())?;
-    let prefer = backend.unwrap_or_else(|| RhiSettings::from_lookup(lookup).api);
-    let ranked = instance.adapters_for_surface(&surface, prefer);
-    let desc = device_desc(program, Some(lookup));
-    for info in tries.order(ranked, most) {
-        match instance.create_device(info.id, &desc) {
-            Ok(device) => {
-                // It decides how long a first start takes there (RHI-55).
-                if info.backend == euc_rhi::BackendKind::Dx12 {
-                    report!(
-                        "{program}: Direct3D 12 shaders are compiled by {}",
-                        instance.dx12_compiler()
-                    );
-                }
-                if prefer.kind().is_some_and(|kind| kind != info.backend) {
-                    report!(
-                        "{program}: the graphics API asked for did not start; using {}",
-                        adapter_name(&info)
-                    );
-                }
-                return Ok((device, surface));
-            }
-            Err(e) => {
-                report!("{program}: {}: {e}", adapter_name(&info));
-                tries.fail(&info, &e.to_string());
-            }
+    let device = ask.pick(&instance, &surface, tries)?;
+    Ok((device, surface))
+}
+
+/// The instance a window's device is made from, with the adapters it found. It loads every
+/// graphics driver, which takes a while.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn window_instance() -> Result<Instance, String> {
+    Instance::new(&InstanceDesc::default()).map_err(|e| e.to_string())
+}
+
+/// What a window wants of its device.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DeviceAsk {
+    program: String,
+    prefer: euc_rhi::BackendPreference,
+    desc: DeviceDesc,
+    /// How often an adapter may fail before it is left out ([`Tries::order`]).
+    most: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DeviceAsk {
+    pub fn new(
+        program: &str,
+        lookup: SettingLookup<'_>,
+        backend: Option<euc_rhi::BackendPreference>,
+        most: u32,
+    ) -> Self {
+        Self {
+            program: program.to_string(),
+            prefer: backend.unwrap_or_else(|| RhiSettings::from_lookup(lookup).api),
+            desc: device_desc(program, Some(lookup)),
+            most,
         }
     }
-    Err(tries.error())
+
+    /// The device of the best adapter that draws to `surface` and makes one. It may be called
+    /// from any thread.
+    pub fn pick(
+        &self,
+        instance: &Instance,
+        surface: &euc_rhi::Surface,
+        tries: &mut Tries,
+    ) -> Result<Device, String> {
+        let (program, prefer) = (&self.program, self.prefer);
+        let ranked = instance.adapters_for_surface(surface, prefer);
+        for info in tries.order(ranked, self.most) {
+            match instance.create_device(info.id, &self.desc) {
+                Ok(device) => {
+                    // It decides how long a first start takes there (RHI-55).
+                    if info.backend == euc_rhi::BackendKind::Dx12 {
+                        report!(
+                            "{program}: Direct3D 12 shaders are compiled by {}",
+                            instance.dx12_compiler()
+                        );
+                    }
+                    if prefer.kind().is_some_and(|kind| kind != info.backend) {
+                        report!(
+                            "{program}: the graphics API asked for did not start; using {}",
+                            adapter_name(&info)
+                        );
+                    }
+                    return Ok(device);
+                }
+                Err(e) => {
+                    report!("{program}: {}: {e}", adapter_name(&info));
+                    tries.fail(&info, &e.to_string());
+                }
+            }
+        }
+        Err(tries.error())
+    }
 }
 
 /// The graphics API a page asks for: WebGPU when `navigator.gpu` gives an adapter, WebGL2
@@ -3406,6 +3618,22 @@ fn plain_output(desc: &ClientDesc) -> bool {
     !canvas
 }
 
+/// The image a device's first picture is drawn into, which nobody sees.
+#[cfg(not(target_arch = "wasm32"))]
+fn first_image(device: &Device, format: Format, [w, h]: [u32; 2]) -> Result<Texture, String> {
+    use euc_rhi::{TextureDesc, TextureUsage};
+    let usage = TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC;
+    device
+        .create_texture(&TextureDesc::d2(
+            "client.first_picture",
+            w,
+            h,
+            format,
+            usage,
+        ))
+        .map_err(|e| e.to_string())
+}
+
 /// The image to draw a frame of `size` into when the window's own is larger, from an enlarger made
 /// the first time one is needed.
 fn smaller_image(
@@ -3417,6 +3645,20 @@ fn smaller_image(
     match enlarger {
         Some(made) => made.image(size),
         None => enlarger.insert(Enlarger::new(device, format)?).image(size),
+    }
+}
+
+/// How a window first opens: as the player's `saved` display settings say, or as the game keeps
+/// it itself ([`ClientDesc::fullscreen`]). `None` is a plain window of the game's size.
+fn first_display(desc: &ClientDesc, saved: DisplaySettings) -> Option<DisplaySettings> {
+    let with = |mode, from| Some(DisplaySettings { mode, ..from });
+    match (desc.display, desc.fullscreen) {
+        (true, None) => Some(saved),
+        (true, Some(true)) if saved.mode != WindowMode::Windowed => Some(saved),
+        (true, Some(true)) => with(WindowMode::Borderless, saved),
+        (true, Some(false)) => with(WindowMode::Windowed, saved),
+        (false, Some(true)) => with(WindowMode::Borderless, DisplaySettings::default()),
+        (false, _) => None,
     }
 }
 
@@ -3516,6 +3758,9 @@ fn device_desc(program: &str, lookup: Option<SettingLookup<'_>>) -> DeviceDesc {
         label: program.into(),
         max_frames_in_flight: 2,
         pso_cache: lookup.and_then(|lookup| euc_rhi::settings::pso_cache_file(lookup, program)),
+        dx12_shaders: lookup
+            .map(euc_rhi::settings::keep_dx12_shaders)
+            .unwrap_or_default(),
         staging: lookup
             .map(|lookup| RhiSettings::from_lookup(lookup).staging_desc())
             .unwrap_or_default(),
@@ -3781,6 +4026,36 @@ mod tests {
             device_desc("game", None).staging,
             euc_rhi::StagingDesc::default()
         );
+    }
+
+    /// KERN-61: a game's own choice of full screen holds from the first picture, and the
+    /// player's display settings fill in the rest.
+    #[test]
+    fn a_game_that_keeps_full_screen_itself_opens_so() {
+        let saved = |mode| DisplaySettings {
+            mode,
+            monitor: "left".into(),
+            ..DisplaySettings::default()
+        };
+        let opens = |display, fullscreen, mode| {
+            let mut desc = ClientDesc::new("Test", "test");
+            (desc.display, desc.fullscreen) = (display, fullscreen);
+            first_display(&desc, saved(mode)).map(|d| (d.mode, d.monitor))
+        };
+        use WindowMode::{Borderless, Exclusive, Windowed};
+        let left = |mode| Some((mode, "left".to_string()));
+        for mode in [Windowed, Borderless, Exclusive] {
+            assert_eq!(opens(true, None, mode), left(mode));
+            assert_eq!(opens(true, Some(false), mode), left(Windowed));
+            assert_eq!(opens(false, None, mode), None);
+            assert_eq!(opens(false, Some(false), mode), None);
+            assert_eq!(
+                opens(false, Some(true), mode),
+                Some((Borderless, String::new()))
+            );
+        }
+        assert_eq!(opens(true, Some(true), Windowed), left(Borderless));
+        assert_eq!(opens(true, Some(true), Exclusive), left(Exclusive));
     }
 
     /// POST-40: the first capped frame makes the enlarger, later ones use it, and what a frame

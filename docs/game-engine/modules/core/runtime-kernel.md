@@ -120,9 +120,11 @@
 
 **Built (another adapter when the first fails, KERN-58, review).** A window's client tries the next adapter when one cannot start or is lost before it drew much, and `--backend` names the API to start on.
 
-**Built (the window answers while a client opens, KERN-59, review).** `run` opens a native client step by step: pipelines compile on other threads, a loading bar shows after 0.3 s, and `ClientDesc::loading` is told how far it is. Making the device and the game's own `make` still run on the window's thread.
+**Built (the window answers while a client opens, KERN-59, review).** `run` opens a native client step by step: pipelines compile on other threads, a loading bar shows after 0.3 s, and `ClientDesc::loading` is told how far it is. KERN-61 is the rest.
 
 **Built (the adapters that failed, KERN-60, review).** `Client::failed_adapters()` lists each adapter that could not run the game and what it said, and the log names the one in use instead.
+
+**Built (a start that lets the window answer, KERN-61, review).** The device is made on another thread. `run_in_steps` makes the game a step at a time (`MakeStep`), with the game's own line over the loading bar, and the window answers between two steps. The first pictures are drawn unseen behind the bar. `ClientDesc::fullscreen` holds from the first loading picture.
 
 ## Purpose and scope
 

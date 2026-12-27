@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use euc_reflect::settings::{Resolved, SettingValue};
 
-use crate::device::BackendPreference;
+use crate::device::{BackendPreference, KeepDx12Shaders};
 use crate::swapchain::PresentMode;
 
 /// `rhi.present_mode`: fifo, mailbox, immediate, vrr or low_latency.
@@ -20,6 +20,9 @@ pub const API_VALIDATION: &str = "rhi.api_validation";
 /// `rhi.pso_cache_path`: the folder compiled pipelines persist in; empty is the platform's cache
 /// folder.
 pub const PSO_CACHE_PATH: &str = "rhi.pso_cache_path";
+/// `rhi.dx12_shader_cache`: keep Direct3D 12's compiled shaders beside the pipeline cache
+/// (RHI-54).
+pub const DX12_SHADER_CACHE: &str = "rhi.dx12_shader_cache";
 /// `rhi.staging_ring_mb`: the cap on pooled upload staging, in MiB (16 to 2048), read at device
 /// creation.
 pub const STAGING_RING_MB: &str = "rhi.staging_ring_mb";
@@ -49,6 +52,14 @@ pub fn pso_cache_file(lookup: &dyn Fn(&str) -> Option<SettingValue>, app: &str) 
         None => euc_platform::known_dir(app, euc_platform::KnownDir::Cache).ok()?,
     };
     Some(folder.join(PSO_CACHE_FILE))
+}
+
+/// What `rhi.dx12_shader_cache` asks for, for [`crate::DeviceDesc::dx12_shaders`].
+pub fn keep_dx12_shaders(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> KeepDx12Shaders {
+    match lookup(DX12_SHADER_CACHE) {
+        Some(SettingValue::Bool(true)) => KeepDx12Shaders::Yes,
+        _ => KeepDx12Shaders::No,
+    }
 }
 
 /// RHI settings with their defaults from `rhi.settings.ron`.

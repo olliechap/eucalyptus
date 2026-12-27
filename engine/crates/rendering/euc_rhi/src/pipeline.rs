@@ -23,6 +23,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::binding::{BindGroupLayout, BindGroupLayoutDesc, BindingType};
+use crate::dx12_shaders::{self, Dx12ShaderCacheStats, ShaderCache};
 use crate::pipeline_batch;
 use crate::pipeline_core::{next_list, CompileWorker, PipelineCore, Unbound};
 use crate::pso_disk::{self, Fingerprint, PsoCacheDrop, PsoDiskReport};
@@ -637,6 +638,17 @@ pub(crate) struct Job {
     desc: PipelineDesc,
     sources: Vec<(ContentHash, Arc<[u8]>)>,
     layouts: Vec<wgpu::BindGroupLayout>,
+    layout_descs: Vec<BindGroupLayoutDesc>,
+}
+
+impl Job {
+    fn whole(&self) -> dx12_shaders::Whole {
+        dx12_shaders::Whole {
+            desc: self.desc.clone(),
+            layouts: self.layout_descs.clone(),
+            sources: self.sources.clone(),
+        }
+    }
 }
 
 pub(crate) struct CacheInner {
@@ -649,6 +661,12 @@ pub(crate) struct CacheInner {
     core: PipelineCore<wgpu::ShaderModule, CompiledPipeline>,
     /// `wgpu`'s driver-level cache, when the backend has one and a cache path is set.
     driver: Option<wgpu::PipelineCache>,
+    /// Direct3D 12's compiled shaders on disk (RHI-54), when the device keeps them.
+    shaders: Option<ShaderCache>,
+    /// A `Work::KeepShaders` is on its way.
+    keeping: AtomicBool,
+    /// When the newest pipeline settled, by [`CacheInner::now_ms`].
+    newest_settled: AtomicU64,
     disk: Mutex<Disk>,
     disk_hits: AtomicU64,
     disk_misses: AtomicU64,
@@ -712,6 +730,8 @@ enum Work {
     Compile(Job),
     /// Write the cache file (RHI-53).
     Save,
+    /// Compile and keep one waiting pipeline's Direct3D 12 shaders (RHI-54).
+    KeepShaders,
 }
 
 /// Creates and keeps render and compute pipelines, keyed by [`PipelineKey`].
@@ -737,6 +757,7 @@ impl PipelineCache {
         layouts: Arc<LayoutStore>,
         errors: Arc<ErrorLog>,
         disk: Option<PathBuf>,
+        shaders: Option<dx12_shaders::Ask>,
     ) -> Self {
         let features = device.features();
         let fingerprint = Fingerprint::of(info);
@@ -806,6 +827,17 @@ impl PipelineCache {
                 dropped,
             }
         });
+        let shaders = shaders.and_then(|ask| {
+            let path = ask.path.clone();
+            let (cache, dropped) = ShaderCache::open(&device, ask);
+            if let Some(why) = dropped {
+                errors.report(
+                    ValidationKind::Backend,
+                    format!("shader cache {}: not used ({why})", path.display()),
+                );
+            }
+            cache
+        });
         Self {
             worker: Arc::new(CompileWorker::default()),
             inner: Arc::new(CacheInner {
@@ -816,6 +848,9 @@ impl PipelineCache {
                 errors,
                 core: PipelineCore::default(),
                 driver,
+                shaders,
+                keeping: AtomicBool::new(false),
+                newest_settled: AtomicU64::new(0),
                 disk: Mutex::new(Disk {
                     fingerprint,
                     report,
@@ -1012,6 +1047,9 @@ impl PipelineCache {
         {
             let _ = std::fs::remove_file(marker);
         }
+        if let Some(shaders) = &self.inner.shaders {
+            shaders.clear_marker();
+        }
     }
 
     /// Settles the pipelines a page compiled whose error scopes have now popped: `Ready`, or
@@ -1036,6 +1074,11 @@ impl PipelineCache {
     /// and when the device is dropped, if anything new compiled since.
     pub fn save_to_disk(&self) -> Result<usize, String> {
         self.inner.save()
+    }
+
+    /// How often Direct3D 12's kept shaders were used (RHI-54); `None` where none are kept.
+    pub fn dx12_shader_stats(&self) -> Option<Dx12ShaderCacheStats> {
+        self.inner.shaders.as_ref().map(ShaderCache::stats)
     }
 
     /// The pipeline to bind, noted in `uses` so it is not freed before the list's submit
@@ -1139,12 +1182,16 @@ impl PipelineCache {
                     .ok_or_else(|| format!("bind group layout {layout:?} does not exist"))?,
             );
         }
-        if self.inner.storage_audit.load(Ordering::Relaxed) {
-            let descs: Vec<BindGroupLayoutDesc> = desc
-                .layouts()
-                .iter()
-                .filter_map(|layout| self.inner.layouts.desc(*layout))
-                .collect();
+        let audit = self.inner.storage_audit.load(Ordering::Relaxed);
+        let mut descs = Vec::new();
+        if audit || self.inner.shaders.is_some() {
+            descs.extend(
+                desc.layouts()
+                    .iter()
+                    .filter_map(|layout| self.inner.layouts.desc(*layout)),
+            );
+        }
+        if audit {
             let line = storage_count_line(
                 desc.label(),
                 layout_signature(&descs),
@@ -1161,6 +1208,7 @@ impl PipelineCache {
             desc: desc.clone(),
             sources,
             layouts,
+            layout_descs: descs,
         })
     }
 
@@ -1184,6 +1232,7 @@ impl PipelineCache {
     /// lost device: the file stays that of the adapter that works (KERN-58).
     pub(crate) fn save_when_quiet(&self) {
         let inner = &self.inner;
+        self.keep_shaders_when_quiet();
         let newest = inner.newest_unsaved.load(Ordering::Relaxed);
         if newest == 0 || !inner.marked.load(Ordering::Relaxed) {
             return;
@@ -1201,6 +1250,28 @@ impl PipelineCache {
         inner.oldest_unsaved.store(0, Ordering::Relaxed);
         // With no thread to save on, the close still saves.
         let _ = self.send(Work::Save);
+    }
+
+    /// Has the compile thread keep one waiting pipeline's Direct3D 12 shaders (RHI-54), one at a
+    /// time and only once pipelines stopped coming, so it never holds up one a frame waits for.
+    fn keep_shaders_when_quiet(&self) {
+        let inner = &self.inner;
+        let waiting = inner.shaders.as_ref().is_some_and(ShaderCache::is_waiting);
+        if !waiting
+            || !inner.marked.load(Ordering::Relaxed)
+            || inner
+                .now_ms()
+                .saturating_sub(inner.newest_settled.load(Ordering::Relaxed))
+                < SAVE_QUIET_MS
+            // A pipeline asked for meanwhile would wait behind a compile nobody waits for.
+            || self.stats().pending != 0
+            || inner.keeping.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        if self.send(Work::KeepShaders).is_err() {
+            inner.keeping.store(false, Ordering::Relaxed);
+        }
     }
 
     /// Stops and joins the compile thread now, as dropping the last handle does.
@@ -1221,6 +1292,14 @@ impl CacheInner {
     fn run(&self, work: Work) {
         match work {
             Work::Compile(job) => self.compile(job, false),
+            Work::KeepShaders => {
+                if let Some(shaders) = &self.shaders
+                    && shaders.store_next()
+                {
+                    self.note_unsaved();
+                }
+                self.keeping.store(false, Ordering::Relaxed);
+            }
             Work::Save => {
                 // The close tries again, so a disk that is full now is said once here.
                 if let Err(error) = self.save() {
@@ -1279,6 +1358,9 @@ impl CacheInner {
                 disk.dirty = true;
             }
             return Err(error);
+        }
+        if let Some(shaders) = &self.shaders {
+            shaders.save()?;
         }
         Ok(bytes.len())
     }
@@ -1370,41 +1452,28 @@ impl CacheInner {
         // On a page the scopes are popped now and read on a later poll (RHI-34); the
         // out-of-memory scope keeps a page's OOM apart from its validation errors.
         let page = self.page().is_some_and(|page| page.on_page());
+        if !page && self.compile_kept(&job, blocking, started) {
+            return;
+        }
         let oom_scope = page.then(|| self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
+        // Natively a driver that refuses a pipeline is an internal error, not a validation one
+        // (RHI-54): without a scope for it the pipeline would be `Ready` and draw nothing.
+        let internal = (!page).then(|| self.device.push_error_scope(wgpu::ErrorFilter::Internal));
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let modules: HashMap<ContentHash, wgpu::ShaderModule> = job
             .sources
             .iter()
             .map(|(hash, bytes)| (*hash, self.module(*hash, bytes)))
             .collect();
-        let layout_refs: Vec<Option<&wgpu::BindGroupLayout>> =
-            job.layouts.iter().map(Some).collect();
-        let layout = self
-            .device
-            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(job.desc.label()),
-                bind_group_layouts: &layout_refs,
-                immediate_size: job.desc.push_constant_bytes(),
-            });
-        let compiled = match &job.desc {
-            PipelineDesc::Graphics(desc) => {
-                CompiledPipeline::Render(self.create_render(desc, &modules, &layout))
-            }
-            PipelineDesc::Compute(desc) => {
-                let module = &modules[&desc.shader.bytecode];
-                CompiledPipeline::Compute(self.device.create_compute_pipeline(
-                    &wgpu::ComputePipelineDescriptor {
-                        label: Some(&desc.label),
-                        layout: Some(&layout),
-                        module,
-                        entry_point: Some(&desc.shader.entry),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        cache: self.driver.as_ref(),
-                    },
-                ))
-            }
-        };
+        let stages: Vec<(&wgpu::ShaderModule, &str)> = job
+            .desc
+            .stages()
+            .into_iter()
+            .map(|stage| (&modules[&stage.bytecode], stage.entry.as_str()))
+            .collect();
+        let compiled = self.create(&job, &stages);
         let validation = scope.pop();
+        let internal = internal.map(wgpu::ErrorScopeGuard::pop);
         let oom = oom_scope.map(wgpu::ErrorScopeGuard::pop);
         self.core.count_compile(blocking, started.elapsed());
         match oom {
@@ -1421,7 +1490,14 @@ impl CacheInner {
                 }
             }
             None => {
-                let error = pollster::block_on(validation);
+                let error = pollster::block_on(validation)
+                    .or_else(|| internal.and_then(pollster::block_on));
+                if error.is_none()
+                    && let Some(shaders) = &self.shaders
+                    && !self.is_lost()
+                {
+                    shaders.accept(job.whole());
+                }
                 let detail = if error.is_some() {
                     compilation_detail(&job.sources, &modules)
                 } else {
@@ -1429,6 +1505,78 @@ impl CacheInner {
                 };
                 self.settle_compiled(job.handle, job.desc.label(), compiled, None, error, &detail);
             }
+        }
+    }
+
+    fn is_lost(&self) -> bool {
+        self.timeline.get().is_some_and(|t| t.is_lost())
+    }
+
+    /// Makes `job`'s pipeline from the shaders an earlier run kept (RHI-54). `false` when there
+    /// are none or Direct3D refused them, and nothing has settled.
+    fn compile_kept(&self, job: &Job, blocking: bool, started: Instant) -> bool {
+        let Some(shaders) = &self.shaders else {
+            return false;
+        };
+        let whole = job.whole();
+        let scopes = [
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Internal,
+            wgpu::ErrorFilter::Validation,
+        ]
+        .map(|filter| self.device.push_error_scope(filter));
+        let compiled = shaders.take(&self.device, &whole).map(|stages| {
+            let stages: Vec<(&wgpu::ShaderModule, &str)> = stages
+                .iter()
+                .map(|stage| (&stage.module, stage.entry.as_str()))
+                .collect();
+            self.create(job, &stages)
+        });
+        // Popped innermost first.
+        let mut failed = false;
+        for scope in scopes.into_iter().rev() {
+            failed |= pollster::block_on(scope.pop()).is_some();
+        }
+        let Some(compiled) = compiled else {
+            return false;
+        };
+        if failed || self.is_lost() {
+            shaders.refuse(&whole);
+            return false;
+        }
+        shaders.hit();
+        // Before it settles: whoever waits for it may read the counts at once.
+        self.core.count_compile(blocking, started.elapsed());
+        self.settle_compiled(job.handle, job.desc.label(), compiled, None, None, "");
+        true
+    }
+
+    /// The `wgpu` pipeline for `job`, with `stages` in [`PipelineDesc::stages`]' order.
+    fn create(&self, job: &Job, stages: &[(&wgpu::ShaderModule, &str)]) -> CompiledPipeline {
+        let layout_refs: Vec<Option<&wgpu::BindGroupLayout>> =
+            job.layouts.iter().map(Some).collect();
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(job.desc.label()),
+                bind_group_layouts: &layout_refs,
+                immediate_size: job.desc.push_constant_bytes(),
+            });
+        match &job.desc {
+            PipelineDesc::Graphics(desc) => {
+                CompiledPipeline::Render(self.create_render(desc, stages, &layout))
+            }
+            PipelineDesc::Compute(desc) => CompiledPipeline::Compute(
+                self.device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some(&desc.label),
+                        layout: Some(&layout),
+                        module: stages[0].0,
+                        entry_point: Some(stages[0].1),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        cache: self.driver.as_ref(),
+                    }),
+            ),
         }
     }
 
@@ -1461,6 +1609,7 @@ impl CacheInner {
             (None, None) => None,
         };
         let result = failure.map_or(Ok(compiled), Err);
+        self.newest_settled.store(self.now_ms(), Ordering::Relaxed);
         if let Some(key) = self.core.finish(handle, result)
             && let Ok(mut disk) = self.disk.lock()
             && disk.report.is_some()
@@ -1477,7 +1626,7 @@ impl CacheInner {
     fn create_render(
         &self,
         desc: &GraphicsPipelineDesc,
-        modules: &HashMap<ContentHash, wgpu::ShaderModule>,
+        stages: &[(&wgpu::ShaderModule, &str)],
         layout: &wgpu::PipelineLayout,
     ) -> wgpu::RenderPipeline {
         let attributes: Vec<Vec<wgpu::VertexAttribute>> = desc
@@ -1558,9 +1707,9 @@ impl CacheInner {
                 clamp: 0.0,
             },
         });
-        let fragment = desc.fragment.as_ref().map(|stage| wgpu::FragmentState {
-            module: &modules[&stage.bytecode],
-            entry_point: Some(&stage.entry),
+        let fragment = stages.get(1).map(|&(module, entry)| wgpu::FragmentState {
+            module,
+            entry_point: Some(entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &targets,
         });
@@ -1569,8 +1718,8 @@ impl CacheInner {
                 label: Some(&desc.label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
-                    module: &modules[&desc.vertex.bytecode],
-                    entry_point: Some(&desc.vertex.entry),
+                    module: stages[0].0,
+                    entry_point: Some(stages[0].1),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &buffers,
                 },
@@ -1600,6 +1749,12 @@ impl Drop for CacheInner {
         if let Some(marker) = marker.filter(|_| !std::thread::panicking() && !lost) {
             let _ = std::fs::remove_file(marker);
         }
+        if !std::thread::panicking()
+            && !lost
+            && let Some(shaders) = &self.shaders
+        {
+            shaders.clear_marker();
+        }
         // A device lost before it presented a frame has nothing worth keeping, and its adapter may
         // be one the game falls back from: the file stays that of the adapter that works
         // (KERN-58).
@@ -1607,6 +1762,9 @@ impl Drop for CacheInner {
         // Nothing can report a failure now; the next run starts from the old file.
         if dirty && !never_drew {
             let _ = self.save();
+        }
+        if !never_drew && let Some(shaders) = &self.shaders {
+            shaders.close();
         }
     }
 }

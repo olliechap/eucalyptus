@@ -34,6 +34,7 @@ mod music;
 mod output;
 mod ring;
 mod rt;
+mod search;
 mod source;
 mod spatial;
 mod stream;

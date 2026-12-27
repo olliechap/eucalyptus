@@ -140,8 +140,8 @@ pub use report::report_line;
 pub use report::{open_report_file, report_unseen, set_report_hook, ReportHook};
 pub use services::{
     LocalStore, OverlayPage, PlatformServices, PostedScore, ScoreDisplay, ScoreEntry, ScoreOrder,
-    ScorePage, ServiceError, ServiceEvent, ServiceRequest, StoreKind, MAX_CLOUD_FILE_BYTES,
-    MAX_SCORE_DETAILS, MAX_SCORE_ENTRIES, MAX_SERVICE_NAME,
+    ScorePage, ScoresWaiting, ServiceError, ServiceEvent, ServiceRequest, StoreKind,
+    MAX_CLOUD_FILE_BYTES, MAX_SCORE_DETAILS, MAX_SCORE_ENTRIES, MAX_SERVICE_NAME,
 };
 pub use stop::{install_stop_signals, stop_requested, StopSignal};
 pub use storage::{

@@ -5503,3 +5503,51 @@ picture moved.
 give the motion pass both.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-68 Each material records its own draws only
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | REND-06, GEOM-03 | review |
+
+**Goal.** From a game's feedback list, entry 32. On the `deferred` pipeline the material pass recorded every draw of
+the scene once for each material, and the vertex shader threw the other materials' instances away. With 63 materials
+and about 400 things a real game made 20,000 indirect draws a frame.
+
+**Built (review).**
+- `material_sort.rs`: three compute passes sort the visible instances by material after the culling. Each material
+  then records one draw for each mesh, level of detail and bin it is on. The CPU's lists are sorted the same way.
+- The table of which material is on which mesh is made on the CPU, when a thing is spawned or removed or its
+  material, mesh or mirrored side changes. Moving things does not remake it.
+- Masked materials beside the visibility buffer go the same way, so each costs its own things and not the scene.
+- The game's saved `r.pipeline` now chooses between `deferred` and `visbuffer`. `VisBuffer` or
+  `Forward2d` named in the game's `ClientDesc` wins, with a line in the log; `Deferred`, the starting value, takes a
+  saved `visbuffer`.
+- The client says once in the log when the materials take more than 4,000 draws in a frame.
+- Counters of `materials.surface`: `raster.draws` and `sort.tables`.
+
+**Measured.** 400 things with 63 materials at 128 x 128 on lavapipe, whole frame with its readback, middle of 15:
+
+| Lists from | Draws before | Draws now | Frame before | Frame now |
+|---|---|---|---|---|
+| The GPU culling | 8,064 | 467 | 39.6 ms | 22.7 ms |
+| The CPU | 1,008 | 467 | 57.2 ms | 19.5 ms |
+
+These times say which is faster, not what a graphics card gains. No real graphics card has run it.
+
+**Limits.** A device with no compute shaders or no first instance in indirect draws records as before.
+A game that spawns or removes a thing every frame remakes the whole table every frame. In the same test build on
+lavapipe a frame of 400 things went from 14.4 to 16.4 ms with that, and one of 10,000 things from 14.5 to 25.6 ms.
+`deferred` stays the default: the sort removes the cost that made the visibility buffer the better choice for many
+materials, and a new default could change a game's picture a little (one game saw up to 0.08% of pixels differ).
+
+**Tests.** `tests/sorted.rs` in `euc_materials`: the picture is byte for byte that of the old way, from both kinds of
+list and beside the visibility buffer, and after a material, mesh or mirrored side changes and things come and go.
+`bench_many_materials` there prints the table above. `the_saved_pipeline_setting_chooses_the_pipeline` in
+`euc_client`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-9-ruling.md`.
+
+**Before `done`.** Play a scene with many materials on a real graphics card and compare the frame time.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).

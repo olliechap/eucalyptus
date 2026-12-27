@@ -8200,3 +8200,35 @@ there. No cascade, or a baked mask for that light, leaves it without end. Ruling
 
 Still open:
 - Person check: the character demo with contact shadows on, walking under a low sun.
+
+### LGT-65 The lighting shaders compile with Windows' own compiler
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-54 | review |
+
+**Goal.** Found while testing RHI-54: on Direct3D 12 without `dxcompiler.dll` beside the game, `D3DCompile` refused the
+lighting resolve, GTAO, the surface cache's capture, the radiance cache and the screen probes, so a 3D game's lighting
+could not start there.
+
+**Cause.** For a write to a vector's part by index (`v[i] = ..`) that compiler unrolls the loop it stands in and every
+loop around it, and gives up on a long one.
+
+**Built (review).** Those shaders write whole vectors, or an array of their own, with the same arithmetic. Two of
+`euc_iso`'s passes returned from a loop inside a `switch`, which the compiler refused too; they use `if` now. The froxel
+pass, which took the compiler half a minute, takes one second.
+
+**Checked in Wine,** each of the 499 shader programs that the web storage tests use, compiled by itself. With Microsoft's
+`d3dcompiler_47.dll` (10.0.28000) none is refused any more; before, eleven programs were. Two forms of
+`lighting.capture_encode` were stopped after 25 minutes with no answer. Some are slow there: RHI-58. With
+`dxcompiler.dll` 1.9.2602, at shader model 6.0, all compile, the slowest in 4 seconds.
+
+**Limits.** Nothing in `xtask ci` compiles a new shader with either: both are Microsoft's libraries.
+
+**Tests.** `euc_lighting`'s and `euc_iso`'s, bounds and goldens unchanged.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-8-ruling.md`.
+
+**Before `done`.** With RHI-54's: a 3D game on Direct3D 12 on a real Windows computer.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md).

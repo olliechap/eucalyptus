@@ -9,11 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use euc_platform::steam::{SteamDesc, SteamStart, SteamStore};
 use euc_platform::{
-    OverlayPage, PlatformServices, PostedScore, ScoreDisplay, ScoreOrder, ScorePage, ServiceError,
-    ServiceEvent, StoreKind, MAX_SCORE_DETAILS,
+    OverlayPage, PlatformServices, PostedScore, ScoreDisplay, ScoreOrder, ScorePage, ScoresWaiting,
+    ServiceError, ServiceEvent, StoreKind, MAX_SCORE_DETAILS,
 };
 
 const NO_CLIENT: i32 = 1;
@@ -212,6 +213,40 @@ fn a_player_unlocks_saves_and_posts() {
     }
     drop(s);
     assert_eq!(fake.count(0), 0, "Steam was shut down once");
+}
+
+#[test]
+fn scores_past_steams_limit_wait_their_turn() {
+    let (_turn, _fake) = turn(0);
+    let mut s = start();
+    let asked: Vec<_> = (0..12)
+        .map(|score| s.post_score("Kills", score).unwrap())
+        .collect();
+    let answered = |s: &mut SteamStore| {
+        let mut out = Vec::new();
+        for _ in 0..15 {
+            s.pump(&mut out);
+        }
+        out.iter()
+            .map(|event| match event {
+                ServiceEvent::ScorePosted {
+                    request,
+                    result: Ok(_),
+                } => *request,
+                other => panic!("{other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(answered(&mut s), asked[..10]);
+    let ScoresWaiting { count, next } = s.scores_waiting();
+    assert_eq!(count, 2);
+    assert!(next > Duration::from_secs(590) && next <= Duration::from_secs(600));
+
+    s.skip_time(Duration::from_secs(500));
+    assert_eq!(answered(&mut s), []);
+    s.skip_time(Duration::from_secs(100));
+    assert_eq!(answered(&mut s), asked[10..]);
+    assert_eq!(s.scores_waiting(), ScoresWaiting::default());
 }
 
 #[test]

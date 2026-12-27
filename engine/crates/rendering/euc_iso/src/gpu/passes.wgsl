@@ -200,22 +200,20 @@ fn slope_tan(n: vec3<f32>) -> f32 {
 
 // ShadowReceivers::receives for a drawn texel.
 fn receives(s: vec4<u32>) -> bool {
-    switch p.receive.x {
-        case 0u: {
+    // Not a `switch` that returns from a loop inside it: Direct3D 12's D3DCompile then says that
+    // not every path returns.
+    if (p.receive.x == 0u) {
+        return true;
+    }
+    if (p.receive.x == 1u) {
+        return (s.w & GROUND) != 0u;
+    }
+    for (var i = 0u; i < p.receive.z; i++) {
+        if (receivers[i] == s.z) {
             return true;
         }
-        case 1u: {
-            return (s.w & GROUND) != 0u;
-        }
-        default: {
-            for (var i = 0u; i < p.receive.z; i++) {
-                if (receivers[i] == s.z) {
-                    return true;
-                }
-            }
-            return false;
-        }
     }
+    return false;
 }
 
 @fragment
