@@ -9,8 +9,8 @@ behind the same calls, and a game chooses one in its settings.
 
 | Value | Choose it for |
 |---|---|
-| `rapier` (the default) | A game whose bodies have one core to run on: a server with several worlds, a small web game |
-| `engine` | Heaps, ragdolls, chains and fast bodies, and online games that predict them |
+| `engine` (the default) | Nearly every game: heaps, ragdolls, chains, fast bodies, and online games that predict them |
+| `rapier` | A server with more worlds than cores, or a web game with many hundreds of bodies awake at once, if the frame check says that physics is what takes too long. Set it on the client and the server |
 
 `engine` lets hardly anything fast through a thin wall, lets hardly a joint gain speed by itself, and goes on bit for
 bit after a rollback, in contact too, if the bodies left out of it do what they did. On four cores it is faster than `rapier`, on two about the same,
@@ -39,6 +39,11 @@ rolls no faster than 1,000 times its radius a second: 20 m/s for one of 2 cm, 5 
 and brakes down to that. Bullets are not bodies: use projectiles, which
 have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none either.
 
+## Things that swing
+
+What hangs on a joint swings on for minutes and then comes to rest by itself. For a door or lamp that should stop sooner,
+raise its `angular_damping`.
+
 ## Lifts, crushers and closing doors
 
 No step can hold a body in less room than it has. A lift that presses a crate against a ceiling pushes it out
@@ -48,4 +53,6 @@ through itself. Stop the lift when it is blocked, or take the crate away.
 
 - On `engine`, an arm that lies on its joint limits under a load, or a loaded table on jointed legs, may
   tremble or sway for ever. It is worse on `rapier`. Build such a thing as one body.
+- On `engine`, a deck of planks pulled straight between two banks may tremble by one to three centimetres under a
+  car. Give it 5 cm of slack in 12 m or more. On `rapier` the same deck lies nearly still but sinks by a metre.
 - Refusing a client whose step differs from the server's.

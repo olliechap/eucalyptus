@@ -65,8 +65,8 @@ fn before(change: &str) -> bool {
 }
 
 thread_local! {
-    static IN_HOUSE_STEP: bool = std::env::var("EUC_PHYSICS_STEP").is_ok_and(|v| v == "in-house");
-    static IN_HOUSE_DETECTION: bool = IN_HOUSE_STEP.with(|on| *on) ||
+    static BACKEND_STEP: bool = std::env::var("EUC_PHYSICS_STEP").is_ok_and(|v| v == "backend");
+    static IN_HOUSE_DETECTION: bool = !BACKEND_STEP.with(|on| *on) ||
         std::env::var("EUC_PHYSICS_DETECTION").is_ok_and(|v| v == "in-house");
     static CAPSULE_PAIR_OFF: Cell<bool> = Cell::new(before("phys22"));
     static STATIC_LAST_OFF: Cell<bool> = Cell::new(before("phys21"));
@@ -104,16 +104,16 @@ thread_local! {
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
 
-/// Whether `EUC_PHYSICS_DETECTION` is `in-house`: worlds then find their contacts with the in-house kernel
-/// unless their description says otherwise (PHYS-09c), so a whole test run shows what it changes.
+/// Whether worlds find their contacts with the in-house kernel unless their description says otherwise (PHYS-09c): with the
+/// in-house step, and on the backend's where `EUC_PHYSICS_DETECTION` is `in-house`, so a whole test run shows what it changes.
 pub(crate) fn in_house_detection() -> bool {
     IN_HOUSE_DETECTION.with(|on| *on)
 }
 
-/// Whether `EUC_PHYSICS_STEP` is `in-house`: worlds then take the whole step in-house, detection with it,
-/// unless their description says otherwise (PHYS-10b).
+/// Whether worlds take the whole step in-house, detection with it, unless their description says otherwise (PHYS-10b): not
+/// where `EUC_PHYSICS_STEP` is `backend`. `in-house` there is as nothing.
 pub(crate) fn in_house_step() -> bool {
-    IN_HOUSE_STEP.with(|on| *on)
+    !BACKEND_STEP.with(|on| *on)
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two

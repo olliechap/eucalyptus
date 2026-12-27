@@ -391,13 +391,13 @@ fn worlds_can_restore_each_other_at_once() {
     }
 }
 
-/// Nothing but a setting (`tests/physics.rs`) or a test turns it on.
+/// Nothing but a setting (`tests/physics.rs`) or a test turns it off.
 #[test]
-fn it_is_off_by_default() {
-    let is_asked_for = |name: &str| std::env::var(name).is_ok_and(|v| v == "in-house");
-    let is_whole = is_asked_for("EUC_PHYSICS_STEP");
+fn it_is_on_by_default() {
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    let is_whole = !is("EUC_PHYSICS_STEP", "backend");
     let desc = PhysicsWorldDesc::default();
     assert_eq!(desc.in_house_step, is_whole);
-    let is_on = is_whole || is_asked_for("EUC_PHYSICS_DETECTION");
+    let is_on = is_whole || is("EUC_PHYSICS_DETECTION", "in-house");
     assert_eq!(desc.in_house_detection, is_on);
 }

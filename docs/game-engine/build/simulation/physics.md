@@ -40,7 +40,7 @@
 - Static colliders stream with world partition's cells (PHYS-06c, review).
 - **Missing:** cooking, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
-  surface. `physics.backend` defaults to `rapier`; `engine` is the in-house step (PHYS-11c), whose body-state snapshots have contacts too. Settings: 24 keys, 22 live.
+  surface. `physics.backend` defaults to `engine`, the in-house step (PHYS-11c, PHYS-74), whose body-state snapshots have contacts too. Settings: 24 keys, 22 live.
 
 ## Work packages
 
@@ -2209,8 +2209,8 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
 - *Drives* are springs worked out for the substep's end, so none is too stiff.
 - *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
 - *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s), except about its own line, and not at all on a joint with a drive about any of its turning ways (PHYS-68). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
-  5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. In small swings a weight on a metre loses 7% of
-  its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, so a lamp on a short rod is still in some ten seconds.
+  5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. It brakes no harder than at 0.25 rad/s (PHYS-74). In swings slower than that a weight on a metre loses 7% of
+  its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, and larger ones on a metre about a twentieth of a radian in 7 s.
 - *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's for all of them
   (PHYS-63).
 - Joints go before contacts in each pass, and islands with joints have four passes for two. A joint wakes both its bodies when it is made, removed or moved, and what
@@ -2253,7 +2253,7 @@ A chain whose links have a hundred-thousandth of its load comes apart. A ball jo
 Limits give along a chain under a load: ten links with ten times a link's mass at the end, limited to 0.1 rad each, bend by up to 0.5 (on the backend 1.96).
 A weld bears so much and no more: ten welded boxes of 20 cm bear 20 times a box's mass at their end and come down at 50, and twenty bear 10 and come down at 20.
 Nothing speeds a body up past 400 m/s, gravity and engines among them, on either step (PHYS-11c). While that guard works, the joints of the
-whole island begin anew in each substep, and its limits hold several times worse. PHYS-74 judges how the brake and the friction of limits look.
+whole island begin anew in each substep, and its limits hold several times worse. `reviews/phys74-ruling.md` judged the brake and the friction of limits.
 
 **Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made; approved at the second look with five more, to documents, a comment
 and tests, all made.
@@ -2500,7 +2500,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 (approved on traces; not driven by a person), lifts that crush, and loaded arms and tables as a fault that is left (PHYS-75).
 
 **Built.**
-- *The setting.* `physics.backend: engine` turns the whole in-house step on, in `PhysicsWorldDesc::from_settings`, `apply_settings` and `apply_cvars`. `rapier` stays the default. `physics.substeps` is that backend's only.
+- *The setting.* `physics.backend: engine` turns the whole in-house step on, in `PhysicsWorldDesc::from_settings`, `apply_settings` and `apply_cvars`. `rapier` stayed the default until PHYS-74. `physics.substeps` is that backend's only.
 - *One speed limit* (`src/solve/limit.rs`): 400 m/s, as on the backend, and 1,000 rad/s, for every dynamic body, loose or on joints. A loose body is slowed in each substep before it is moved, and what the last bounce of a tick gave as the tick ends; its direction stays.
   Bodies on joints had 500 m/s and 5,000 rad/s, and keep their guard for straight speeds; one that turns too fast is slowed and its joints go on, or a motor would throw its wheel off. What begins a tick faster is slowed first, and bodies that joints tie together all by one share. Kinematic bodies and projectiles have no limit.
 - *`MPSN` version 3 is fixed.* What the step keeps has a number of its own (1) and its length before it, and another number is refused with `SnapshotMismatch`: PHYS-67 and PHYS-72 may change it by raising the number. A snapshot fits a world of the same substeps in a tick, which the in-house step does not take from `physics.substeps`.
@@ -6134,42 +6134,48 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 - *Handling* is recorded again, with no new miss.
 - *The switch.* `physics.backend` is `engine` by default, and the goldens that change are listed with the reason. A game can still choose `rapier`; when that goes is not decided.
 
-**The evidence.** `record` in `tests/joint_record.rs`, release, on PHYS-76's end. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, with the brake as the solver has it and without.
+**Built** (`reviews/phys74-ruling.md`: yes, with four changes).
+- *The brake of joints has a most* (`BRAKED_TURN`, 0.25 rad/s), as a dry bearing has: a swing loses a little each time, and slow trembling is braked in full.
+- *What holds two bodies together is looked at in every substep* (`Row::slide`, `Push::at`). PHYS-72 left it until a body had turned by 0.002 rad, and it lagged behind a small swing and drove it: a weight on a metre that swings by 0.05 rad gained 3% a second without the brake, and lost half of what it should with it.
+  What the pushes do is still worked out only then, but in every substep for an arm over 50 times longer than what its body is spread over (`FAR_OUT`). The city costs the same: 15.5 to 16.4 ms before and after, on a machine that moves by a tenth between runs.
+- *The switch*: `PhysicsWorldDesc::default()` and `physics.backend` say the in-house step, and `rapier` turns both parts off. `EUC_PHYSICS_STEP=backend` has the tests' worlds on the backend's.
+  `xtask test-physics-step` runs the suites on that step, and `beside` and `unreached` in release on both.
+- *No golden hash changed* in `euc_physics` or `euc_vehicles`: those that step a world name their step.
+
+**The evidence.** `record` in `tests/joint_record.rs`, release. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, without the brake and with it as the solver has it.
 
 | Swing | By | Half after, s | Left at 10 s | At 30 s |
 |---|---|---|---|---|
-| Gate, 25 kg, on a post that leans 5 degrees | equation, with the brake or without | over 58 | 0.93 | 0.82 |
-| | in-house | over 58 | 0.93 | 0.82 |
+| Gate, 25 kg, on a post that leans 5 degrees | equation, either; in-house | over 58 | 0.93 | 0.82 |
 | | backend | over 58 | 0.92 | 0.80 |
 | Weight on an arm of 1 m | equation, no brake | over 58 | 1.00 | 0.99 |
-| | equation, brake | 9.5 | 0.48 | 0.11 |
-| | in-house | 9.5 | 0.48 | 0.12 |
+| | equation, brake; in-house | over 58 | 0.92 | 0.78 |
 | | backend | over 58 | 0.93 | 0.83 |
 | Chain of five links, 1.5 m | equation, no brake | over 58 | 0.99 | 0.98 |
-| | equation, brake | 38.9 | 0.77 | 0.56 |
-| | in-house | 38.9 | 0.77 | 0.56 |
+| | equation, brake; in-house | over 58 | 0.93 | 0.82 |
 | | backend | over 58 | 0.95 | 0.89 |
-| Ragdoll held by a hand | in-house | 1.4 | 0.32 | 0.13 |
-| | in-house without the brake | 2.4 | 0.37 | 0.20 |
+| Ragdoll held by a hand | in-house | 1.4 | 0.36 | 0.16 |
+| | in-house without the brake | 2.4 | 0.37 | 0.19 |
 | | backend | 2.5 | 0.38 | 0.19 |
 
-- *The brake* does what its equation says, and in 6 s neither a weight nor a chain is over 0.004 rad from it (`what_swings_goes_by_its_equation`). Without the brake the in-house step keeps a swing as the equation does and better than the backend's. Ticks of 1/240 s change nothing. What a game sees is the brake itself: a weight on a metre stops in half a minute where the backend's has 83% left.
+- *The brake* without a most was refused: by it the weight had 0.12 left after 30 s, the chain 0.56 and the ragdoll 0.13. In 6 s neither a weight nor a chain is over 0.005 rad from its equation (`what_swings_goes_by_its_equation`). Ticks of 1/240 s change nothing.
 - *The friction of limits.* 20 starts, 1 cm apart, the limb that points farthest from where it does without that friction after 5 s:
 
 | Limp ragdoll | In-house, median and most, rad | Over 0.25 | Backend | Without the friction, begun 1 mm aside |
 |---|---|---|---|---|
-| By a hand, hanging | 0.39, 0.45 | 20 | 0.41, 0.56 | 0.63, 0.80 |
-| By a hand, from 1 rad | 0.38, 0.39 | 20 | 0.35, 0.59 | 0.57, 0.60 |
-| By a foot | 1.20, 1.25 | 20 | 1.53, 2.52 | 0.15, 1.15 |
-| Hips 5 cm behind a ledge | 0.83, 2.61 | 19 | 2.04, 3.04 | 0.54, 3.00 |
-| Hips 25 cm behind it | 1.52, 3.09 | 20 | 1.96, 3.06 | 0.73, 2.00 |
-| On 10 degrees | 0.16, 0.18 | 0 | 0.20, 0.48 | 0.04, 0.19 |
-| On 20 degrees | 0.10, 0.31 | 1 | 0.24, 0.55 | 0.08, 0.23 |
-| On 30 degrees | 0.26, 0.35 | 13 | 1.45, 1.89 | 0.07, 0.12 |
+| By a hand, hanging | 0.43, 0.45 | 20 | 0.45, 0.59 | 0.65, 0.84 |
+| By a hand, from 1 rad | 0.37, 0.41 | 20 | 0.37, 0.60 | 0.21, 0.61 |
+| By a foot | 1.22, 1.27 | 20 | 1.52, 2.54 | 0.21, 1.12 |
+| Hips 5 cm behind a ledge | 0.69, 2.73 | 19 | 1.65, 2.79 | 0.39, 1.18 |
+| Hips 25 cm behind it | 1.75, 3.05 | 20 | 1.92, 2.96 | 0.49, 1.58 |
+| On 10 degrees | 0.17, 0.22 | 0 | 0.19, 0.42 | 0.02, 0.19 |
+| On 20 degrees | 0.11, 0.30 | 5 | 0.26, 0.55 | 0.09, 0.33 |
+| On 30 degrees | 0.28, 0.57 | 15 | 1.49, 1.87 | 0.08, 0.29 |
 
-  The bound of 0.25 rad is missed. What hangs or falls is so touchy that 1 mm does as much, but by a foot and on 30 degrees it is the friction.
-- *Handling*: of 4,140 rows 19 miss on the in-house step and 20 on the backend's, and the 19 are among the 20.
-- *Ceilings*, on a machine on which PHYS-11c's own build takes 0.43 ms, 1.25, 5.9 and 0.10 (0.30, 0.95, 4.4 and 0.09 on its own day): 0.42 apart, 1.36 in contact, 6.2 over the corner and 0.10 for 64. So 0 to 9% more than PHYS-11c, which is 0.30, 1.03, 4.6 and 0.09 on that day's machine; on this one three of the four are over.
+  The bound of 0.25 rad is **missed**, and accepted: a limp body has no one place to end in, and the backend's step is farther off.
+- *Handling*: HANDLING
+- *Ceilings*: 0.42 ms apart, 1.36 in contact, 6.2 over the corner and 0.10 for 64, on a machine on which PHYS-11c's own build takes 0.43, 1.25, 5.9 and 0.10. Three of the four are over on this machine, and accepted: as shares of the day on which the ceilings were set they are 0.30, 1.03, 4.6 and 0.09, under all four.
+- *One core*: 1.51 times the backend in the city and 1.87 for a heap of 1,000, for 1.5: **missed**, and accepted for a default. `docs/guide/bodies.md` says who should choose `rapier`.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net` on both steps; `cargo run -p xtask -- ci --affected`.
 
@@ -6192,6 +6198,33 @@ It can be seen. Start with why an arm at its limit goes on for ever. It does not
 Two of 576 heaps of 30 ragdolls (`a_heap_of_ragdolls_sleeps`, drops 1 and 451) come to rest only after 22.6 and 35.2 s. See whether it is the same fault.
 
 **Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-77 What hangs between two banks lies still under a load
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-74 | todo |
+
+**Scope.** Filed by `reviews/phys74-ruling.md`. The middle plank of the bridge of `a_car_crosses_a_plank_bridge_and_stands_on_it` goes up and down as the car stands braked on it, 24 places a row, in 5 s, without the most that the brake of joints has now and with it:
+
+| Banks nearer by | Backend, median and most | As built | At 0.25 |
+|---|---|---|---|
+| 0 | 3.6, 6.9 mm | **33, 35** | 3.9, 18 |
+| 5 mm | 3.8, 9.1 | **11, 19** | **14, 22** |
+| 1 cm | 3.8, 7.1 | **8.7, 13** | **13, 17** |
+| 2 cm | 3.8, 6.3 | 7.2, 10 | **8.7, 15** |
+| 5 cm | 2.5, 6.3 | 2.8, 7.0 | 2.4, 5.6 |
+| 10 cm | 2.9, 5.9 | 1.7, 9.1 | 1.7, 5.3 |
+| 20 cm | 1.8, 6.4 | 1.4, 12 | 1.4, 34 |
+| 30 cm | 6.0, 13 | 2.2, 44 | 1.7, 9.5 |
+
+On the straight deck it went round in three ticks, for ever. It is not the car's: a box of 1,350 kg does the same. More brake does not help. The backend's deck sinks by 1.07 m where the in-house one sinks by 2 cm.
+Find why a deck that is pulled straight goes on. Begin with one plank between two banks, and with what a joint that pulls nearly along its bodies makes of a push across them. Then the longer tail at 20 and 30 cm. `BRAKED_TURN` may be moved, inside the bars of `a_swing_goes_on`. Look first whether it is one fault with PHYS-75's, and say so there.
+Since that table was made small swings gain no energy any more (PHYS-74), so measure it again first.
+
+**Gates.** In the 192 runs, as a test in release with fewer in debug: at each slack the deck moves by at most 4 mm in the median and 10 at the most, and no car creeps over 10 mm. Arms, tables and heaps sleep as often as before. The city on one core is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 

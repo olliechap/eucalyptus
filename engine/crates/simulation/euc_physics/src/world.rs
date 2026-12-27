@@ -112,12 +112,12 @@ pub struct PhysicsWorldDesc {
     /// The region width [`PhysicsWorldDesc::grid_at`] uses, in whole metres.
     /// `physics.region_size_m`; read only when a game asks for a grid.
     pub region_size_m: f64,
-    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. Off by itself: a game
-    /// chooses the whole step with `physics.backend`.
+    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. A game chooses
+    /// the whole step with `physics.backend`.
     #[doc(hidden)]
     pub in_house_detection: bool,
     /// Takes the whole step in-house (PHYS-10b), where [`PhysicsWorldDesc::in_house_detection`] is on too. The backend then only finds which colliders are near each other. Off
-    /// unless `physics.backend` is `engine`.
+    /// where `physics.backend` is `rapier`.
     #[doc(hidden)]
     pub in_house_step: bool,
 }
@@ -146,11 +146,11 @@ impl Default for PhysicsWorldDesc {
             #[cfg(feature = "test-faults")]
             in_house_detection: crate::faults::in_house_detection(),
             #[cfg(not(feature = "test-faults"))]
-            in_house_detection: false,
+            in_house_detection: true,
             #[cfg(feature = "test-faults")]
             in_house_step: crate::faults::in_house_step(),
             #[cfg(not(feature = "test-faults"))]
-            in_house_step: false,
+            in_house_step: true,
         }
     }
 }
@@ -185,11 +185,7 @@ impl PhysicsWorldDesc {
         let backend = get("physics.backend").and_then(|v| v.as_str().map(str::to_owned));
         match backend.as_deref() {
             Some("engine") => (self.in_house_detection, self.in_house_step) = (true, true),
-            Some("rapier") => {
-                let usual = Self::default();
-                self.in_house_detection = usual.in_house_detection;
-                self.in_house_step = usual.in_house_step;
-            }
+            Some("rapier") => (self.in_house_detection, self.in_house_step) = (false, false),
             _ => {}
         }
         if let Some(n) = num("physics.substeps") {

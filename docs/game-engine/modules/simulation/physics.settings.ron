@@ -9,14 +9,13 @@
         (
             key: "physics.backend",
             name: "Physics backend",
-            help: "Which step moves the bodies. Built-in goes on bit for bit after a rollback, lets hardly anything fast through thin walls and is faster on four cores. On two cores it takes a little longer than Rapier, and on one core up to twice as long. Both sit behind the same API. A client and its server must run the same one.",
+            help: "Which step moves the bodies. Built-in goes on bit for bit after a rollback, lets hardly anything fast through thin walls and lets few joints gain speed by themselves. On two cores or more it is mostly faster than Rapier. On one it takes up to twice as long. Both sit behind the same API. A client and its server must run the same one.",
             section: "World",
             kind: Choice([
                 (value: "rapier", name: "Rapier (bootstrap)"),
                 (value: "engine", name: "Built-in", phase: 4, live: true),
             ]),
-            // `engine` becomes the default with PHYS-74.
-            default: "rapier",
+            default: "engine",
             scope: Game,
             restart: true,
             cost: [Cpu],

@@ -126,8 +126,11 @@ const SHUT: f32 = 1e-2;
 /// The cosine of half the angle, 0.002 radians, by which a body of an island turns before what its joints' pushes do is worked out again.
 /// Until then what is off changes as those pushes see the bodies go. Not where joints make loops: a net that is stretched flat gives by
 /// what its links lean. Nor where a joint lets its bodies move apart, as a rope or a slider does: that changes what its pushes do though
-/// nothing turns.
+/// nothing turns. Nor on an arm over [`FAR_OUT`].
 const ASKEW: f32 = 0.999_999_5;
+/// The square of how many times longer an arm is than what its body is spread over, by its inertia. At the end of a longer one a push that
+/// is 0.002 radians aside turns the body by a hundredth of what it moves it.
+const FAR_OUT: f32 = 2500.0;
 
 impl Factor {
     /// Takes `with` apart. `own` is each push's ease before any joint held its bodies.
@@ -346,6 +349,8 @@ pub(super) struct Ties {
     left: Vec<Left>,
     /// What pushes make of it, by itself and with what was taken away before.
     free: Vec<Own>,
+    /// Whether one hangs on an arm that is long for it.
+    is_far_out: bool,
     /// How each had turned when that was worked out.
     seen: Vec<Quat>,
     eases: Vec<Ease>,
@@ -685,6 +690,7 @@ impl Ties {
         self.order.clear();
         self.plans.clear();
         self.loops = 0;
+        self.is_far_out = false;
         for (i, joint) in joints.iter().enumerate() {
             let is_fixed = joint.bodies.map(|b| bodies[b as usize].is_fixed());
             if is_fixed == [true; 2] {
@@ -698,6 +704,12 @@ impl Ties {
             }
             let row = &mut self.rows[count];
             row.take((i, joint), bodies, motions, h, brake, light);
+            self.is_far_out |= (joint.bodies.iter().zip(&joint.arms)).any(|(b, arm)| {
+                let body = &bodies[*b as usize];
+                let [moves, turns] =
+                    [body.inverse_mass, body.inverse_inertia].map(|v| v.x.max(v.y).max(v.z));
+                arm.dot(*arm) * turns > FAR_OUT * moves
+            });
             let [a, b] = row.bodies;
             let is_turned = is_fixed[0] || (!is_fixed[1] && b < a);
             let two = if is_turned { [b, a] } else { [a, b] };
@@ -934,7 +946,8 @@ impl Ties {
             return;
         }
         let mut tied = self.tied.iter().map(|b| *b as usize);
-        let is_askew = self.rows.iter().any(|r| joints[r.joint()].may_part())
+        let is_askew = self.is_far_out
+            || self.rows.iter().any(|r| joints[r.joint()].may_part())
             || tied.any(|b| self.seen[b].dot(motions[b].turn).abs() < ASKEW);
         if !is_askew && !self.has_loops() {
             self.read(speeds);

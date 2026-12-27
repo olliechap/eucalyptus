@@ -559,7 +559,7 @@ fn web_memory_test() {
     println!("web-memory-test ok");
 }
 
-/// The suites that depend on how bodies are moved, on the in-house physics step (PHYS-11c, `physics_step`).
+/// The suites that depend on how bodies are moved, on the backend's physics step (PHYS-11c, `physics_step`).
 fn test_physics_step() {
     if let Err(err) = physics_step::run(&workspace_root()) {
         eprintln!("test-physics-step: {err}");
@@ -1356,7 +1356,7 @@ fn ci(args: Vec<String>) {
         };
         command.current_dir(&root);
         // Which physics step is tested is the pipeline's to say.
-        command.env_remove(physics_step::STEP.0);
+        command.env_remove(physics_step::STEP);
         command.env_remove("EUC_PHYSICS_DETECTION");
         if require_gpu {
             command.env(gpu::REQUIRE_GPU_VAR, "1");
