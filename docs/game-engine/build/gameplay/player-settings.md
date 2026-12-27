@@ -856,3 +856,116 @@ rebound and saved on its own.
 **Tests.** `a_second_pad_button_has_a_slot_of_its_own` in `euc_settings`' `tests/controls.rs`.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md).
+
+### SET-24 Automatic quality tells a slowed chip from steps that do not help
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | SET-21, POST-43 | review |
+
+**Goal.** From a game's feedback list, entry 37. On a Surface Pro (Iris Xe) every pass, those of fixed work too, grew
+about 2.3 times slower together after five minutes. The steps then seemed not to help, and twice the game went back to
+full quality for three seconds at its slowest moment.
+
+**Built (review).**
+- `AutoQuality::gpu` takes the GPU's time for the frame and for one pass of fixed work (`GpuPace`; the client feeds it
+  POST-43's). The best time that pass held over two windows is its speed when cool. Each kind of work has a best of its
+  own, so sharpening turned on does not read as a slowed chip.
+- The chip has slowed when the fixed pass takes 1.3 times its best and the GPU's frame fills 70% of the interval. The
+  second part leaves out a chip that idles while the CPU holds the game up. The steps are then kept.
+- Steps are judged at the chip's speed now, so a chip that slows while they are taken does not make them look useless.
+- Quality is given back one step at a time, never all at once, and the first step whose loss makes frames slower is taken
+  again.
+- The log says which it was: the chip runs so many times slower than at its best, the steps did not make frames faster, or
+  giving a step back made frames slower.
+
+**Limits.** On a device without timestamps between passes (most browsers and phones), a slowed chip still looks like steps
+that do not help, and only the one-step-at-a-time rule protects the player. The same holds for a game that replaces post's last
+step altogether. A game started on a chip that is hot already
+takes that speed as its best until it cools.
+
+**Tests.** `auto_quality`'s `a_chip_that_slows_itself_down_keeps_its_steps` (the feedback's 2.3 times),
+`a_pass_that_does_other_work_is_not_a_slowed_chip` and
+`a_chip_at_full_speed_or_with_little_to_do_gets_its_quality_back`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Before `done`.** A long play on a laptop or tablet that heats up, with its log.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-25 The standard steps reach the short lighting program
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | SET-21, LGT-61 | review |
+
+**Goal.** From a game's feedback list, entry 38. No standard step turned off screen GI or touched the shadows' filter,
+cascades or size, so the lowest quality still ran the whole lighting program.
+
+**Built (review).**
+- Two new steps after "ambient occlusion": "bounced light" (`r.gi.method = baked`) and "shadow detail" (4 filter samples,
+  2 cascades, 1024 texels at most). There are ten steps now.
+- After the first three, a view with no light probes, reflection captures, lightmaps or area lights is lit by the short program.
+- The client's log says which program the view got and what kept it from the short one, a few frames after the settings
+  change and only when it is not what it said last. `LightingStats::whole_reasons` gives a game the same words.
+
+**Not built.** A step that turns reflection captures off: indoors the sky would show in every floor. A game that can spare
+them adds `.off("r.gi.reflection_captures")` to a step of its own.
+
+**Tests.** `the_first_three_steps_leave_a_view_to_the_short_lighting_program`,
+`the_standard_steps_name_live_settings_and_only_ever_lower_them`, and `euc_lighting`'s
+`the_lean_resolve_lights_as_the_whole_one_does`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Before `done`.** What each step is worth on an integrated chip, and a person looks at "shadow detail" on High, where the
+shadows still reach their full distance.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-26 Automatic quality keeps its steps when another setting changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | SET-21, POST-45 | review |
+
+**Goal.** From a game's feedback list, entries 41 and 42. Changing any quality row sent the steps back to the top, and a
+resolution step did nothing at dynamic resolution's floor, yet counted as one that does not help.
+
+**Built (review).**
+- Only another preset, or turning automatic quality off, starts the steps again. Any other change to a quality row keeps them and judges them afresh.
+- The standard steps already lowered all three render scale settings. They changed nothing because FSR 1 was held at half scale,
+  where dynamic resolution already was: POST-45 lowers that. `QualityStep::resolution` lowers the three for a game's own steps.
+- `AutoQuality::refresh_with` passes over a step the engine would make nothing of. The client uses it for the render scale:
+  under dynamic resolution only its lowest scale counts, and nothing below what the upscaler takes does.
+
+**Tests.** `slow_frames_take_the_games_quality_steps` in `euc_client`, and
+`a_step_the_engine_would_make_nothing_of_is_passed_over`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).
+
+### SET-27 Graphics built into the processor start lower
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | SET-02 | review |
+
+**Goal.** From a game's feedback list, entry 39. The timed pass put an Iris Xe (13.7 ms) at Medium, where a real level took 25 to
+60 ms.
+
+**Built (review).** An integrated part needs the timed pass within 8 ms for Medium (`INTEGRATED_MEDIUM_US`), else it gets Low.
+The pass is a short burst, while a level shares the memory and the power with the processor. Bands for other parts are as
+they were. A preset already saved stays, and a page's GPU, which reports no kind, is ranked as before.
+
+**Not built.** Testing again on the game's own first pictures. Automatic quality does that while the game runs, where it is on.
+
+**Tests.** `the_timed_pass_only_lowers_the_recommendation`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Before `done`.** The pass on two more integrated chips, one of them Apple's, which counts as integrated and has not been timed.
+
+**Spec.** [player-settings.md](../../modules/gameplay/player-settings.md) (Practice, Presets).

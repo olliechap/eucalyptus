@@ -43,7 +43,7 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     BuildContext, GeometryId, GpuScene, MaterialId, PrepareContext, RenderError, RenderFeature,
     RenderGraph, RenderWorld, StaticCellId, View, FLAG_CAST_SHADOW, FLAG_NEAR_FADE,
-    FLAG_SIGHT_FADE,
+    FLAG_SIGHT_FADE, FLAG_USER_ALL,
 };
 use euc_terrain::{FoliageCellData, FoliageInstance, FoliageInstances, FoliageType, ShadowMode};
 use euc_world::{CellId, GridDesc};
@@ -70,6 +70,9 @@ pub struct FoliageTypeDraw {
     /// in its way ([`View::fade`]). Other bits are ignored. Set it on trees and bushes a camera
     /// can end up inside.
     pub fade_flags: u32,
+    /// The game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`), or 0. Other bits
+    /// are ignored.
+    pub user_flags: u32,
 }
 
 impl FoliageTypeDraw {
@@ -89,6 +92,7 @@ impl FoliageTypeDraw {
             cull_distance_m: ty.cull_distance_m,
             cast_shadows: ty.shadows != ShadowMode::None,
             fade_flags: 0,
+            user_flags: 0,
         }
     }
 }
@@ -383,7 +387,8 @@ impl FoliageFeature {
             };
             let transforms: Vec<BatchTransform> =
                 run.iter().map(|i| transform(origin, i)).collect();
-            let mut flags = draw.fade_flags & (FLAG_NEAR_FADE | FLAG_SIGHT_FADE);
+            let mut flags = (draw.fade_flags & (FLAG_NEAR_FADE | FLAG_SIGHT_FADE))
+                | (draw.user_flags & FLAG_USER_ALL);
             if draw.cast_shadows {
                 flags |= FLAG_CAST_SHADOW;
             }
@@ -541,6 +546,7 @@ mod tests {
             cull_distance_m: cull,
             cast_shadows: true,
             fade_flags: 0,
+            user_flags: 0,
         }
     }
 

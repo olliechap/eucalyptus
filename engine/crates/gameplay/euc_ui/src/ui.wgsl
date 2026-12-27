@@ -246,8 +246,12 @@ fn field_coverage(rect: vec4<f32>, uv: vec4<f32>, range: f32, blur: f32, p: vec2
         return clamp(dist + 0.5, 0.0, 1.0);
     }
     let dist = (t.w - 0.5) * range * scale;
-    let k = 0.70710677 / max(blur * 0.5, 0.5);
-    return clamp(0.5 + 0.5 * erf_poly(dist * k), 0.0, 1.0);
+    // Held to the field's reach, so the edge fades out before the glyph's box ends.
+    let reach = max((range * 0.5 - 1.0) * scale, 0.0);
+    let sigma = min(max(blur * 0.5, 0.5), max(reach * 0.5, 0.01));
+    let k = 0.70710677 / sigma;
+    let low = 0.5 - 0.5 * erf_poly(reach * k);
+    return clamp((0.5 + 0.5 * erf_poly(dist * k) - low) / (1.0 - 2.0 * low), 0.0, 1.0);
 }
 
 // `draw::arc_distance`: the signed distance to an arc band with round ends.

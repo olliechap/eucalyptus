@@ -508,6 +508,8 @@ pub struct RenderGraph {
     infos: Vec<PassInfo>,
     /// Draws each bin of a list of draw arguments holds, by the arguments' resource id.
     draw_counts: Vec<(u32, [u32; crate::DRAW_BINS as usize])>,
+    /// Describes imported textures ([`Self::texture_desc`]).
+    device: Option<Device>,
 }
 
 /// The capacity a name string starts with, so one reused for a longer name rarely grows.
@@ -532,6 +534,7 @@ impl RenderGraph {
             decl_order: Vec::new(),
             infos: Vec::new(),
             draw_counts: Vec::new(),
+            device: None,
         }
     }
 
@@ -540,6 +543,12 @@ impl RenderGraph {
     /// name. Declaring through it is the same as through [`Self::new`].
     pub fn reusing(cache: &mut GraphCache) -> Self {
         cache.spare.take().unwrap_or_default()
+    }
+
+    /// Lets [`Self::texture_desc`] describe textures imported from `device`. The renderer does it
+    /// for every frame's graph.
+    pub fn describe_imports(&mut self, device: &Device) {
+        self.device = Some(device.clone());
     }
 
     /// Empties the graph for [`Self::reusing`], keeping its lists' capacity and its strings.
@@ -559,6 +568,7 @@ impl RenderGraph {
         self.errors.clear();
         self.decl_order.clear();
         self.draw_counts.clear();
+        self.device = None;
         self
     }
 
@@ -677,6 +687,22 @@ impl RenderGraph {
             },
         );
         GraphTexture { id, version: 0 }
+    }
+
+    /// Gives `texture` another name in the current view, so a reader need not know which of
+    /// several textures a feature made. A name the view already has moves to `texture`.
+    pub fn alias_texture(&mut self, name: &str, texture: GraphTexture) {
+        let scope = self.current_view.map_or(0, |v| v + 1);
+        if self.names.len() <= scope {
+            self.names.resize_with(scope + 1, HashMap::new);
+        }
+        if let Some(id) = self.names[scope].get_mut(name) {
+            *id = texture.id;
+            return;
+        }
+        let mut key = self.string();
+        key.push_str(name);
+        self.names[scope].insert(key, texture.id);
     }
 
     #[cfg(test)]
@@ -801,10 +827,22 @@ impl RenderGraph {
             .copied()
     }
 
-    /// The description of a transient or history texture.
+    /// The description of a texture. For an imported one, such as [`crate::OUTPUT`] in a window,
+    /// it is that of the texture it was imported from; `None` when the renderer did not make the
+    /// graph ([`Self::describe_imports`]) or the texture is gone.
     pub fn texture_desc(&self, texture: GraphTexture) -> Option<GraphTextureDesc> {
-        match self.resources.get(texture.id as usize)?.kind {
-            ResourceKind::Texture(desc) => Some(desc),
+        let resource = self.resources.get(texture.id as usize)?;
+        match (resource.kind, resource.origin) {
+            (ResourceKind::Texture(desc), _) => Some(desc),
+            (_, Origin::ImportedTexture { texture, .. }) => {
+                let desc = self.device.as_ref()?.texture_desc(texture?)?;
+                let [width, height, _] = desc.extent;
+                Some(GraphTextureDesc {
+                    mips: desc.mip_levels,
+                    layers: desc.array_layers,
+                    ..GraphTextureDesc::new(width, height, desc.format)
+                })
+            }
             _ => None,
         }
     }
@@ -1622,6 +1660,7 @@ impl PassBuilder<'_> {
         self.graph.create_buffer(name, desc)
     }
 
+    /// [`RenderGraph::texture_desc`].
     pub fn texture_desc(&self, texture: GraphTexture) -> Option<GraphTextureDesc> {
         self.graph.texture_desc(texture)
     }

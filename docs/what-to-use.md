@@ -154,6 +154,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Hundreds of sparks, coins, numbers or tracers from one sheet | `euc_renderer::Cards` through `WorldFeatures::cards` (guide: [Shapes from code](guide/shapes.md#many-small-pictures-cards)) |
 | A mesh whose vertices change every frame | `GpuScene::update_mesh` (guide: [Shapes from code](guide/shapes.md#bend-a-shape-every-frame)) |
 | Leaves lit the same from both sides, or glowing with the sun behind | `Material::keep_normal`, `Material::light_through` (guide: [3D lighting](guide/lighting-3d.md#leaves-and-other-thin-things)) |
+| A shader over the finished 3D picture, under the UI; marking things for it | A `RenderFeature` reading `euc_post::POST_GRADED`; `FLAG_USER_0` to `FLAG_USER_2` (guide: [3D lighting](guide/lighting-3d.md#change-the-finished-picture)) |
 | A character beside a menu without a turned view | `Camera::with_shift` |
 | A character that walks, sprints, crouches, slides, jumps, vaults and climbs | `euc_gameplay::spawn_player` and `MovementParams`, steered by a `ControllerInput` each tick (guide: [3D characters](guide/characters-3d.md)) |
 | Bound keys and sticks turned into what the character does | `euc_gameplay::intent_from_actions` with `IntentBindings` |

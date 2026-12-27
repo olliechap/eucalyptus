@@ -1,12 +1,15 @@
 //! GPU timestamps around post passes, written between passes in the frame's encoder. Adapters
 //! without encoder timestamps record nothing.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use euc_rhi::{CommandEncoder, Device, TimestampPool};
+use euc_rhi::{CommandEncoder, Device, TimestampPool, TimestampReadback};
 
 /// Timestamp slots per frame: two per timed pass.
 const CAPACITY: u32 = 128;
+/// Readings of the fixed pass on their way back from the GPU, at most.
+const CLOCK_PENDING: usize = 8;
 
 #[derive(Default)]
 struct State {
@@ -14,6 +17,9 @@ struct State {
     next: u32,
     resolved: u32,
     spans: Vec<(String, u32)>,
+    /// The fixed pass's stamps still on the GPU, oldest first, with its output's megapixels
+    /// and which work it did.
+    clock: VecDeque<(TimestampReadback, f32, u64)>,
 }
 
 /// Times passes of one frame. Clones share the same slots.
@@ -83,6 +89,47 @@ impl GpuTimer {
             encoder.resolve_timestamps(pool, s.resolved, s.next - s.resolved);
             s.resolved = s.next;
         }
+    }
+
+    /// Reads the pass at `slot` back without blocking, for [`Self::take_clock`]. Call it after
+    /// [`Self::resolve`], in the same encoder.
+    pub fn read_clock(
+        &self,
+        encoder: &mut CommandEncoder,
+        slot: Option<u32>,
+        megapixels: f32,
+        work: u64,
+    ) {
+        let mut s = self.lock();
+        if let (Some(pool), Some(slot)) = (s.pool, slot)
+            && s.clock.len() < CLOCK_PENDING
+            && megapixels > 0.0
+            && let Ok(read) = encoder.read_timestamps(pool, slot, 2)
+        {
+            s.clock.push_back((read, megapixels, work));
+        }
+    }
+
+    /// Milliseconds a megapixel, and the work, of the newest [`Self::read_clock`] that landed since
+    /// the last call.
+    pub fn take_clock(&self) -> Option<(f32, u64)> {
+        let mut s = self.lock();
+        let mut newest = None;
+        while let Some((read, megapixels, work)) = s.clock.front_mut() {
+            let (period_ns, megapixels, work) = (read.period_ns(), *megapixels, *work);
+            let Some(ticks) = read.try_take_ticks() else {
+                break;
+            };
+            if let Ok(ticks) = ticks
+                && let [start, end, ..] = ticks[..]
+                && end > start
+            {
+                let ms = ((end - start) as f64 * period_ns / 1.0e6) as f32;
+                newest = Some((ms / megapixels, work));
+            }
+            s.clock.pop_front();
+        }
+        newest
     }
 
     /// Milliseconds per timed pass of the last frame. Blocks until the GPU finished it.
