@@ -89,6 +89,7 @@ thread_local! {
     static EXACT_HANDOVER_OFF: Cell<bool> = Cell::new(before("phys30"));
     static BAND_OFF: Cell<bool> = Cell::new(before("phys31"));
     static BANDS: Cell<u64> = const { Cell::new(0) };
+    static PROBE_OFF: Cell<bool> = const { Cell::new(false) };
     static PARALLEL_CYLINDER_OFF: Cell<bool> = Cell::new(before("phys24") || before("phys26"));
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
     static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
@@ -568,8 +569,7 @@ pub fn band_queries() -> impl FnMut() -> (u64, usize) {
                 let foot = 0.5 - sunk;
                 let at =
                     Pose::from_translation(pose2.translation + Vector::new(0.0, foot + 0.55, 0.3));
-                // The band itself: `core_contact` reaches it only after the whole capsule's
-                // query it hands over to, which is parry's and allocates.
+                // The band alone; `whole_queries` asks as a character does.
                 let c =
                     crate::local_frame::band::band_contact(&at, &capsule, &pose2, &**shape, 0.04);
                 if c.is_some() {
@@ -630,6 +630,101 @@ pub fn seam_queries() -> impl FnMut() -> usize {
         found += usize::from(seams.pushes.is_empty());
         seams.keep();
         found
+    }
+}
+
+/// PHYS-49: whole contact queries of a scene that end at the band: a character capsule with its
+/// core sunk 1e-5 m, 1 cm and r/2 into a box, a hull, a compound at its seam, a mesh, a height
+/// field, and two boxes that stand flush (PHYS-48). The closure asks them all and says how many
+/// the band answered and how many gave a contact, of 18. For `tests/band_alloc.rs`, which counts
+/// what a warm run allocates.
+#[doc(hidden)]
+pub fn whole_queries() -> impl FnMut() -> (u64, usize) {
+    use crate::{BodyDesc, ColliderDesc, PhysicsWorld, PhysicsWorldDesc, QueryFilter, ShapeRef};
+    use euc_math::{DVec3, Vec3, WorldPos};
+    use rapier3d::math::Pose;
+    use rapier3d::parry::shape::Capsule;
+    let half = Vec3::new(1.0, 0.5, 2.0);
+    let corner = |i: u32| {
+        let side = |bit: u32, h: f32| if i & bit == 0 { -h } else { h };
+        Vec3::new(side(1, half.x), side(2, half.y), side(4, half.z))
+    };
+    let slab = || ShapeRef::cuboid(half);
+    // Two boxes cooked as the hulls of one compound, their seam at x = 0.
+    let hulls = [-1.0, 1.0].map(|x| euc_physics_format::ConvexHull {
+        vertices: (0..8)
+            .map(|i| [corner(i).x + x, corner(i).y, corner(i).z])
+            .collect(),
+        #[rustfmt::skip]
+        triangles: vec![
+            [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+            [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5],
+        ],
+    });
+    let pair = euc_physics_format::CookedShape::Compound(hulls.to_vec());
+    let pair = euc_physics_format::encode(&pair, [0; 16]).expect("a compound");
+    let pair = crate::CookedShapeRef::decode(&pair).expect("a compound");
+    let square = [(-4.0, -4.0), (4.0, -4.0), (4.0, 4.0), (-4.0, 4.0)];
+    let middle = Vec3::ZERO;
+    let scenes: [Vec<(Vec3, ShapeRef)>; 6] = [
+        vec![(middle, slab())],
+        vec![(
+            middle,
+            ShapeRef::ConvexHull {
+                points: (0..8).map(corner).collect(),
+            },
+        )],
+        vec![(middle, ShapeRef::Cooked(pair))],
+        vec![(
+            middle,
+            ShapeRef::TriMesh {
+                vertices: square.map(|(x, z)| Vec3::new(x, 0.5, z)).to_vec(),
+                indices: vec![[0, 2, 1], [0, 3, 2]],
+            },
+        )],
+        vec![(
+            middle,
+            ShapeRef::HeightField {
+                rows: 5,
+                cols: 5,
+                heights: vec![0.5; 25],
+                scale: Vec3::new(8.0, 1.0, 8.0),
+            },
+        )],
+        vec![
+            (Vec3::new(-1.0, 0.0, 0.0), slab()),
+            (Vec3::new(1.0, 0.0, 0.0), slab()),
+        ],
+    ];
+    // Each scene stands 20 m from the last, 1 km out.
+    let place = |i: usize| WorldPos(DVec3::new(1000.0 + 20.0 * i as f64, 0.0, 1000.0));
+    let count = scenes.len();
+    let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).expect("a world");
+    for (i, scene) in scenes.into_iter().enumerate() {
+        for (off, shape) in scene {
+            let body = BodyDesc::fixed(place(i).offset(off));
+            let body = world.create_body(&body).expect("a body");
+            let collider = ColliderDesc::new(shape);
+            world.attach_collider(body, &collider).expect("a collider");
+        }
+    }
+    world.step(&euc_kernel::JobSystem::new(0), 1.0 / 60.0);
+    let query = world.query();
+    let capsule = Capsule::new_y(0.55, 0.35);
+    let filter = QueryFilter::default();
+    let mut out = Vec::new();
+    move || {
+        let before = bands();
+        let mut found = 0;
+        for i in 0..count {
+            for sunk in [1e-5f32, 0.01, 0.175] {
+                let core = Vec3::new(0.0, 0.5 - sunk + 0.55, 0.3);
+                let at = Pose::from_translation(query.local(place(i).offset(core)));
+                query.contacts_local(&capsule, &at, 0.04, &filter, &mut out);
+                found += usize::from(!out.is_empty());
+            }
+        }
+        (bands() - before, found)
     }
 }
 
@@ -830,6 +925,17 @@ pub fn set_band_off(off: bool) -> bool {
 
 pub(crate) fn band_off() -> bool {
     BAND_OFF.with(Cell::get)
+}
+
+/// Asks parry for the whole capsule's contact before PHYS-31's band answers on this thread
+/// (`true`), as before PHYS-49, or only where the band does not (`false`). The answers are the
+/// same; the test that says so sets this.
+pub fn set_probe_off(off: bool) -> bool {
+    PROBE_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn probe_off() -> bool {
+    PROBE_OFF.with(Cell::get)
 }
 
 /// PHYS-31's path test: how many queries this thread answered from the band.

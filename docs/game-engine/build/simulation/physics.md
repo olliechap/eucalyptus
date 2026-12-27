@@ -4943,7 +4943,7 @@ The answer for one collider, and for those that are not in each other's way, is 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-48 | todo |
+| P4 | M | PHYS-48 | review |
 
 **Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §6 (PHYS-48, condition 3a), at done sweep 8
 (`reviews/done-sweep/sweep8-ruling.md`). Since PHYS-48 a warm band answer allocates nothing, but the
@@ -4953,6 +4953,20 @@ therefore still outside the warm allocation-free guarantee.
 
 **Scope.** Skip `core_contact` when the band will answer, or replace it with an allocation-free
 path there, with PHYS-24's and PHYS-30's rows and pins held bit for bit.
+
+**Built.** `core_contact` first looks for the handover alone (`local_frame/probe.rs`): the core
+segment is queried with GJK, from parry's own start, and a segment inside the shape or within the
+handover distance only notes it, where parry would go on to EPA, which allocates. If the band covers
+the shape it answers; if not, the query is made again as before. A shape that is not flat-faced, and
+one with the band switched off, is asked as it always was.
+
+Of 3,000 places against each of nine shapes the band takes and two it does not, at 0 and 500 m, no
+answer differs by a bit (`phys49_same.rs`; the band answers 7,105 of them). A warm scene of 18
+contact queries allocates nothing.
+
+**Known limits.** A flat-faced shape the band does not cover is queried twice when the core is inside
+it. A box, a hull, their round forms, a triangle, a mesh, a height field and compounds of them are
+all covered.
 
 **Tests.** `band_alloc.rs` counts the whole query (`SceneQuery::contacts_local` through the band)
 at 0 allocations when warm, one at a seam between two colliders among them; PHYS-24's, PHYS-30's and PHYS-31's rows and pins are unchanged.
