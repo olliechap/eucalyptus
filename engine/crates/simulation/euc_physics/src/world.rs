@@ -14,8 +14,9 @@ mod load;
 mod seams;
 mod step;
 
+pub(crate) use step::turns_out;
+
 pub use bulk::BodyParts;
-pub(crate) use drives::JointDrive;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -42,8 +43,8 @@ use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapsho
 use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd,
     CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
-    JointDesc, JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError,
-    PhysicsMaterialId, ShapeRef, StaticBatchId,
+    JointDesc, JointDrive, JointHandle, JointKind, LayerMask, MassProps, MaterialTable,
+    PhysicsError, PhysicsMaterialId, ShapeRef, StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -271,6 +272,15 @@ impl PhysicsWorldDesc {
         self.in_house_step && self.in_house_detection
     }
 
+    /// How many steps a tick is solved in, each of which adds its part of gravity. The step that is taken in-house has its own
+    /// number, for its stiffness is worked out for it.
+    pub fn substeps_in_tick(&self) -> u32 {
+        match self.steps_in_house() {
+            true => step::substeps(self.tick_dt()),
+            false => u32::from(self.substeps.max(1)),
+        }
+    }
+
     /// Seconds per tick.
     pub fn tick_dt(&self) -> f32 {
         1.0 / self.tick_hz as f32
@@ -421,6 +431,11 @@ struct JointMeta {
     entity: Option<Entity>,
     break_force: Option<f32>,
     break_torque: Option<f32>,
+    /// Whether it is of a kind that takes a drive.
+    is_driven: bool,
+    /// The springs past the ends of its ways, along the axes and then about them: how often a second they swing and how damped.
+    /// The backend has no place for them.
+    springs: [Option<[f32; 2]>; 6],
 }
 
 /// Everything a snapshot restores. The backend sets are cloned as a whole.
@@ -443,7 +458,8 @@ struct State {
     /// Kept for one step so the backend's stop events for removed colliders can be reported.
     removed_colliders: BTreeMap<ColliderHandle, ColliderMeta>,
     entity_bodies: BTreeMap<u64, BodyHandle>,
-    impact_pairs: BTreeSet<(ColliderHandle, ColliderHandle)>,
+    /// The pairs whose impact was told of and is not over, in order.
+    impact_pairs: Vec<(ColliderHandle, ColliderHandle)>,
     world_anchor: Option<BodyHandle>,
     ecs: crate::ecs::EcsLinks,
     /// How each kinematic body that moved in the last step moved, for carrying what rides it.
@@ -729,6 +745,8 @@ pub struct PhysicsWorld {
     pipeline: rp::PhysicsPipeline,
     /// Working memory of the in-house step, outside [`State`] as it keeps nothing between steps.
     stepper: step::Stepper,
+    /// This step's `impact_pairs` as they are gathered.
+    impacts_now: Vec<(ColliderHandle, ColliderHandle)>,
     published: Mutex<Published>,
     events: Vec<CollisionEvent>,
     geometry_changes: Vec<GeometryChanged>,
@@ -1243,7 +1261,7 @@ impl PhysicsWorld {
                 joint_meta: BTreeMap::new(),
                 removed_colliders: BTreeMap::new(),
                 entity_bodies: BTreeMap::new(),
-                impact_pairs: BTreeSet::new(),
+                impact_pairs: Vec::new(),
                 world_anchor: None,
                 ecs: crate::ecs::EcsLinks::default(),
                 moves: BTreeMap::new(),
@@ -1258,6 +1276,7 @@ impl PhysicsWorld {
             },
             detector,
             stepper: step::Stepper::default(),
+            impacts_now: Vec::new(),
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
             }),
@@ -2277,6 +2296,14 @@ impl PhysicsWorld {
                 entity: desc.entity,
                 break_force: desc.break_force,
                 break_torque: desc.break_torque,
+                is_driven: matches!(
+                    desc.kind,
+                    JointKind::D6(_) | JointKind::Spherical | JointKind::SphericalLimited { .. }
+                ),
+                springs: match &desc.kind {
+                    JointKind::D6(d6) => drives::springs(d6),
+                    _ => [None; 6],
+                },
             },
         );
         Ok(handle)
@@ -2313,14 +2340,7 @@ impl PhysicsWorld {
                 Ok(v3(n))
             }
         };
-        let limits_ok = |l: [f32; 2]| {
-            if l[0].is_finite() && l[1].is_finite() && l[0] <= l[1] {
-                Ok(l)
-            } else {
-                Err(PhysicsError::InvalidJoint(format!("limits are {l:?}")))
-            }
-        };
-        let joint: rp::GenericJoint = match desc.kind {
+        let joint: rp::GenericJoint = match &desc.kind {
             JointKind::Fixed => rp::FixedJointBuilder::new()
                 .local_frame1(pose(desc.frame_a.translation, ra))
                 .local_frame2(pose(desc.frame_b.translation, rb))
@@ -2328,22 +2348,22 @@ impl PhysicsWorld {
                 .build()
                 .into(),
             JointKind::Revolute { axis, limits } => {
-                let mut j = rp::RevoluteJointBuilder::new(axis_of(axis)?)
+                let mut j = rp::RevoluteJointBuilder::new(axis_of(*axis)?)
                     .local_anchor1(a)
                     .local_anchor2(b)
                     .contacts_enabled(desc.contacts_enabled);
                 if let Some(l) = limits {
-                    j = j.limits(limits_ok(l)?);
+                    j = j.limits(drives::limits_ok(*l)?);
                 }
                 j.build().into()
             }
             JointKind::Prismatic { axis, limits } => {
-                let mut j = rp::PrismaticJointBuilder::new(axis_of(axis)?)
+                let mut j = rp::PrismaticJointBuilder::new(axis_of(*axis)?)
                     .local_anchor1(a)
                     .local_anchor2(b)
                     .contacts_enabled(desc.contacts_enabled);
                 if let Some(l) = limits {
-                    j = j.limits(limits_ok(l)?);
+                    j = j.limits(drives::limits_ok(*l)?);
                 }
                 j.build().into()
             }
@@ -2360,22 +2380,32 @@ impl PhysicsWorld {
             } => rp::SphericalJointBuilder::new()
                 .local_frame1(pose(desc.frame_a.translation, ra))
                 .local_frame2(pose(desc.frame_b.translation, rb))
-                .limits(rp::JointAxis::AngX, limits_ok(twist)?)
-                .limits(rp::JointAxis::AngY, limits_ok(swing_y)?)
-                .limits(rp::JointAxis::AngZ, limits_ok(swing_z)?)
+                .limits(rp::JointAxis::AngX, drives::limits_ok(*twist)?)
+                .limits(rp::JointAxis::AngY, drives::limits_ok(*swing_y)?)
+                .limits(rp::JointAxis::AngZ, drives::limits_ok(*swing_z)?)
                 .contacts_enabled(desc.contacts_enabled)
                 .build()
                 .into(),
             JointKind::Distance { max } => {
-                if !(max.is_finite() && max > 0.0) {
+                if !(max.is_finite() && *max > 0.0) {
                     return Err(PhysicsError::InvalidJoint(format!("max distance is {max}")));
                 }
-                rp::RopeJointBuilder::new(max)
+                rp::RopeJointBuilder::new(*max)
                     .local_anchor1(a)
                     .local_anchor2(b)
                     .contacts_enabled(desc.contacts_enabled)
                     .build()
                     .into()
+            }
+            JointKind::D6(d6) => {
+                let mut j = drives::six_ways(d6)?;
+                j.local_frame1 = pose(desc.frame_a.translation, ra);
+                j.local_frame2 = pose(desc.frame_b.translation, rb);
+                j.contacts_enabled = desc.contacts_enabled;
+                if let Some(drive) = &d6.drive {
+                    drives::set(&mut j, Some(&drives::check(drive)?));
+                }
+                j
             }
         };
         Ok(joint)
@@ -3150,17 +3180,16 @@ impl PhysicsWorld {
 
     /// Turns the backend's events into ours. With `only`, keeps those of pairs with a listed
     /// body and leaves the impact memory of every other pair as it was.
-    fn collect_events(&mut self, collector: Collector, only: Option<&[BodyHandle]>) {
+    fn collect_events(&mut self, mut collector: Collector, only: Option<&[BodyHandle]>) {
         if let Some(raw) = self.region_events.as_mut() {
-            raw.take(collector);
+            raw.take(&mut collector);
+            self.stepper.told = collector;
             return;
         }
         let listed = |body: BodyHandle| only.is_none_or(|l| l.binary_search(&body).is_ok());
-        let collisions = collector
-            .collisions
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        for event in collisions {
+        let collisions = collector.collisions.get_mut();
+        let collisions = collisions.unwrap_or_else(PoisonError::into_inner);
+        for event in collisions.drain(..) {
             let (c1, c2, started) = match event {
                 rp::CollisionEvent::Started(a, b, _) => (a, b, true),
                 rp::CollisionEvent::Stopped(a, b, _) => (a, b, false),
@@ -3196,13 +3225,12 @@ impl PhysicsWorld {
             self.events.push(event);
         }
 
-        let forces = collector
-            .forces
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+        let forces = collector.forces.get_mut();
+        let forces = forces.unwrap_or_else(PoisonError::into_inner);
         let threshold = self.desc.impact_impulse_threshold;
-        let mut now = BTreeSet::new();
-        for f in forces {
+        let mut now = std::mem::take(&mut self.impacts_now);
+        now.clear();
+        for f in forces.drain(..) {
             if f.impulse < threshold {
                 continue;
             }
@@ -3211,8 +3239,8 @@ impl PhysicsWorld {
             if only.is_some() && !self.pair_listed(key, &listed) {
                 continue;
             }
-            now.insert(key);
-            if self.state.impact_pairs.contains(&key) {
+            now.push(key);
+            if self.state.impact_pairs.binary_search(&key).is_ok() {
                 continue;
             }
             let (Some(m1), Some(m2)) = (self.collider_info(f.c1), self.collider_info(f.c2)) else {
@@ -3232,16 +3260,13 @@ impl PhysicsWorld {
             });
         }
         if only.is_some() {
-            let kept: Vec<_> = self
-                .state
-                .impact_pairs
-                .iter()
-                .filter(|key| !self.pair_listed(**key, &listed))
-                .copied()
-                .collect();
-            now.extend(kept);
+            let kept = self.state.impact_pairs.iter();
+            now.extend(kept.filter(|key| !self.pair_listed(**key, &listed)));
         }
-        self.state.impact_pairs = now;
+        now.sort_unstable();
+        now.dedup();
+        self.impacts_now = std::mem::replace(&mut self.state.impact_pairs, now);
+        self.stepper.told = collector;
     }
 
     /// Whether either collider of a pair is on a body `listed` accepts.
@@ -3907,5 +3932,22 @@ mod tests {
         let bytes = out.to_bytes();
         out.read_bytes(&bytes).unwrap();
         assert_eq!(buffer(&out), first);
+    }
+
+    /// The backend takes the setting and the in-house step its own, which only a world that takes that step has.
+    #[test]
+    fn a_tick_says_how_many_substeps_it_has() {
+        let of = |tick_hz, in_house_detection, in_house_step| {
+            PhysicsWorldDesc {
+                tick_hz,
+                substeps: 5,
+                in_house_detection,
+                in_house_step,
+                ..PhysicsWorldDesc::default()
+            }
+            .substeps_in_tick()
+        };
+        assert_eq!([of(60, false, false), of(60, true, false)], [5, 5]);
+        assert_eq!([of(60, true, true), of(128, true, true)], [6, 3]);
     }
 }

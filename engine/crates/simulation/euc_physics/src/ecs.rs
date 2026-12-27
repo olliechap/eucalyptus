@@ -16,8 +16,8 @@ use crate::character::KinematicCharacter;
 use crate::serde_math;
 use crate::types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, CharacterContacts, ColliderDesc, ColliderHandle,
-    CollisionLayer, JointDesc, JointHandle, JointKind, MassProps, PhysicsError, PhysicsMaterialId,
-    ShapeRef,
+    CollisionLayer, D6Desc, JointDesc, JointHandle, JointKind, MassProps, PhysicsError,
+    PhysicsMaterialId, ShapeRef,
 };
 use crate::world::{PhysicsWorld, PhysicsWorldDesc};
 
@@ -311,6 +311,24 @@ pub struct Joint {
 }
 
 impl Component for Joint {}
+
+/// Whether `new` is the same D6 joint as `old` with another drive.
+fn same_but_drive(old: &Joint, new: &Joint) -> bool {
+    let (JointKind::D6(was), JointKind::D6(is)) = (&old.kind, &new.kind) else {
+        return false;
+    };
+    let mut moved = old.clone();
+    let mut d6 = was.clone();
+    // Neither has one here: not even a drive that makes no sense takes the joint away.
+    d6.drive = None;
+    moved.kind = JointKind::D6(d6);
+    let mut bare = new.clone();
+    bare.kind = JointKind::D6(Box::new(D6Desc {
+        drive: None,
+        ..(**is).clone()
+    }));
+    moved == bare
+}
 
 /// The job system simulation systems share. A game with an app installs physics with
 /// [`PhysicsPlugin::install_in`], which inserts the app's pool, or the one
@@ -879,6 +897,27 @@ impl PhysicsWorld {
             match self.links().joints.get(&key) {
                 // Unchanged, or broken: a broken joint is not rebuilt every tick.
                 Some(link) if &link.source == joint => continue,
+                // Only its drive is another: the joint goes on, with what it holds.
+                Some(link) if same_but_drive(&link.source, joint) => {
+                    let (handle, JointKind::D6(d6)) = (link.joint, &joint.kind) else {
+                        continue;
+                    };
+                    let set = self.set_joint_drive(handle, d6.drive.as_ref());
+                    match set {
+                        Err(PhysicsError::StaleHandle(_)) => {}
+                        Err(err) => {
+                            self.links_mut().errors.insert(key, err);
+                            continue;
+                        }
+                        Ok(()) => {
+                            self.links_mut().errors.remove(&key);
+                        }
+                    }
+                    if let Some(link) = self.links_mut().joints.get_mut(&key) {
+                        link.source = joint.clone();
+                    }
+                    continue;
+                }
                 Some(link) => {
                     let old = link.joint;
                     let _ = self.destroy_joint(old);

@@ -114,6 +114,11 @@ fn held(
             let push = Push {
                 normal: patch.normal,
                 gap: least_gap(&[patch]),
+                reach: patch
+                    .points()
+                    .iter()
+                    .map(|p| p.point.gap)
+                    .fold(0.0, f32::max),
                 points: &points,
             };
             match weigh(

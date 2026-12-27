@@ -214,7 +214,9 @@ pub enum ShapeRef {
         indices: Vec<[u32; 3]>,
     },
     /// A grid of heights, row-major: `heights[row * cols + col]`. Rows run along local Z and
-    /// columns along local X. `scale` is the total size of the grid on each axis.
+    /// columns along local X. `scale` is the total size of the grid on each axis. It is ground: solid below, and
+    /// met from above. A ceiling is a mesh. (The default step still turns most bodies back that come from below. The in-house one
+    /// lets them up.)
     HeightField {
         rows: u32,
         cols: u32,
@@ -711,6 +713,96 @@ pub enum JointKind {
     Distance {
         max: f32,
     },
+    /// Each way of `frame_b` along and about the axes of `frame_a` by itself.
+    D6(Box<D6Desc>),
+}
+
+/// How far a body on a [`JointKind::D6`] goes one way: in metres along an axis, in radians about one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum AxisMotion {
+    #[default]
+    Locked,
+    /// Free from `lo` to `hi`. An angle is within half a turn either way.
+    Limited {
+        lo: f32,
+        hi: f32,
+        /// How stiff the spring past either end is, as how often a second the two bodies would swing on it freely: `(2πf)²` over
+        /// `1/m₁ + 1/m₂`, and about an axis the same with the mean of each body's moments of inertia. Where all three straight ways
+        /// are locked, what each body has out on its arm counts too, as it does with the two frames in line, and so do the
+        /// locked ways of turning; what hangs on by other joints does not. 0 for an end that does not give. The backend's step holds every end hard.
+        #[serde(default)]
+        stiffness_hz: f32,
+        /// That spring's damping: 1 for the least that stops a swing.
+        #[serde(default)]
+        damping: f32,
+    },
+    Free,
+}
+
+/// A joint of which each way is shut, limited or free, with springs and motors in those that are not shut.
+///
+/// `frame_b` is measured from `frame_a`: how far along each axis, and how far turned about each. Where two or three ways of
+/// turning are open the angles are those of [`JointKind::SphericalLimited`], which tell apart less the nearer they come to half
+/// a turn. One that is free beside two that are not turns round and round, on the backend's step not always. Two that are free
+/// beside one that is not are pushed about near half a turn: for a wheel that steers and spins, join a hub to the car and the
+/// wheel to the hub.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct D6Desc {
+    /// Along X, Y and Z of `frame_a`.
+    pub linear: [AxisMotion; 3],
+    /// About them.
+    pub angular: [AxisMotion; 3],
+    pub drive: Option<JointDrive>,
+}
+
+/// What springs and motors push `frame_b` to, as seen from `frame_a`: [`crate::PhysicsWorld::set_joint_drive`]. Ways that are shut
+/// have none.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JointDrive {
+    /// Where the springs rest. Beyond a limit it counts as at the limit.
+    #[serde(with = "serde_math::vec3")]
+    pub position: Vec3,
+    #[serde(with = "serde_math::quat")]
+    pub rotation: Quat,
+    /// How fast the dampers want it to go, in metres and radians per second.
+    #[serde(with = "serde_math::vec3")]
+    pub linear_velocity: Vec3,
+    #[serde(with = "serde_math::vec3")]
+    pub angular_velocity: Vec3,
+    /// Along X, Y and Z.
+    pub linear: [AxisDrive; 3],
+    /// About them.
+    pub angular: [AxisDrive; 3],
+}
+
+impl Default for JointDrive {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            linear_velocity: Vec3::ZERO,
+            angular_velocity: Vec3::ZERO,
+            linear: Default::default(),
+            angular: Default::default(),
+        }
+    }
+}
+
+/// A spring and a damper in one way of a [`JointDrive`]. With `stiffness` 0 it is a motor that keeps a speed. By default nothing.
+///
+/// A motor does not keep its bodies awake: one that is slow, or slow to start, stops when they fall asleep. Give them
+/// [`BodyDesc::can_sleep`] `false`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxisDrive {
+    /// In newtons per metre, or newton metres per radian.
+    pub stiffness: f32,
+    /// In newtons, or newton metres, for each metre or radian per second.
+    pub damping: f32,
+    /// The most it pushes, in newtons or newton metres.
+    pub max_force: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

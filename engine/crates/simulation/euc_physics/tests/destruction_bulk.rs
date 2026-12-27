@@ -766,8 +766,8 @@ fn pieces_fly_over_a_region_edge() {
     // They start on both sides, each in the region that holds it.
     let regions: BTreeSet<RegionId> = b.iter().filter_map(|p| two.body_region(p.body)).collect();
     assert_eq!(regions.len(), 2);
-    // Before anything collides the two worlds agree closely; at the end every piece lies on the
-    // floor in both, whichever side it is on.
+    // Before anything collides the two worlds agree closely; at the end every piece lies
+    // still in both, whichever side it is on.
     let near = |x: &PhysicsWorld, y: &PhysicsWorld| {
         let gaps = a.iter().zip(&b).map(|(p, q)| {
             let (p, q) = (
@@ -784,7 +784,8 @@ fn pieces_fly_over_a_region_edge() {
     for (w, pieces) in [(&one, &a), (&two, &b)] {
         for p in pieces {
             let y = w.body_pose(p.body).unwrap().0 .0.y;
-            assert!((0.15..1.0).contains(&y), "a piece is at {y}");
+            // On the floor, or the top of a stack of three.
+            assert!((0.15..1.3).contains(&y), "a piece is at {y}");
             assert_eq!(w.is_sleeping(p.body), Some(true));
         }
         assert_eq!(seen(w), loose(w));

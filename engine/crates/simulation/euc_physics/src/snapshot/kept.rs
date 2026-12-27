@@ -23,7 +23,7 @@ use crate::solve::{Held as Hold, Manifold, Point, Round};
 use crate::types::{BodyHandle, ColliderHandle, JointHandle, PhysicsError};
 
 /// The least that a body, a pair, a patch and a joint take.
-const LEAST: [usize; 4] = [37, 53, 50, 93];
+const LEAST: [usize; 4] = [37, 53, 50, 105];
 
 /// What is kept of the bodies of a snapshot. In an order that the state alone decides.
 #[derive(Clone, Debug, Default, PartialEq)]

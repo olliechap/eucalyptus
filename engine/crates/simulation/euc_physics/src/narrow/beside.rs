@@ -65,6 +65,8 @@ pub(crate) struct Push<'a> {
     pub normal: Vec3,
     /// How far apart they are along it; negative where they overlap.
     pub gap: f32,
+    /// How far apart they are at the farthest of its points.
+    pub reach: f32,
     /// Where it pushes from, on the ground.
     pub points: &'a [Vec3],
 }
@@ -185,6 +187,17 @@ pub(crate) fn weigh(
     }
 }
 
+/// Whether a push along `normal` from `place`, on the ground, is straight out of it there, its own piece as well as the others.
+pub(crate) fn is_free(
+    ground: &[Placed<'_>],
+    (place, normal): (Vec3, Vec3),
+    memory: &mut Memory,
+    scratch: &mut Scratch,
+) -> bool {
+    let near = &mut memory.near;
+    most_moved(ground, usize::MAX, &[place], normal, near, scratch).is_none_or(|m| m <= MOVED)
+}
+
 /// [`weigh`] for a push that is as upright as it gets.
 fn judge(
     ground: &[Placed<'_>],
@@ -254,6 +267,9 @@ fn judge(
                 let push = Push {
                     normal: other.normal,
                     gap: other.gap,
+                    reach: other.gaps[..other.count]
+                        .iter()
+                        .fold(other.gap, |a, b| a.max(*b)),
                     points: &other.places[..other.count],
                 };
                 let met = other.met;
@@ -321,6 +337,14 @@ fn judge(
     }
     let limit = 2.0 * deepest + TOUCH;
     if push.gap < 0.0 {
+        // A corner of the body that is a little way in a wall says nothing of the floor under the rest of it.
+        let mut is_free = |p: &Vec3| {
+            most_moved(ground, own, &[*p], push.normal, known.near, scratch)
+                .is_none_or(|m| m <= MOVED)
+        };
+        if push.points.iter().any(&mut is_free) {
+            return Weighed::Kept;
+        }
         let turned = push.points.first();
         let turned = turned.and_then(|p| {
             turn(
@@ -390,6 +414,7 @@ fn last_of(
     let push = Push {
         normal: held.normal,
         gap: held.gap(),
+        reach: held.points().last().map_or(held.gap(), |p| p.1),
         points,
     };
     let met = most_moved(ground, own, points, held.normal, known.near, scratch);
@@ -662,13 +687,25 @@ fn at_rim(
             shape: Shape::Convex(Convex::Triangle(corners.map(V::f32))),
             at: *at,
         };
-        for k in 0..touch(&triangle, body, within, scratch) {
+        // Where it is as far off as the contact it is in place of, it holds the body too, should that turn.
+        for k in 0..touch(&triangle, body, within.max(push.reach), scratch) {
             let patch = scratch.composite.patch(k);
-            if patch.normal.dot(out) <= 0.0 || best.is_some_and(|b| b.gap() <= least_gap(&patch)) {
+            if patch.normal.dot(out) <= 0.0
+                || least_gap(&patch) > within
+                || best.is_some_and(|b| b.gap() <= least_gap(&patch))
+            {
                 continue;
             }
             let (places, count) = places(&patch, &triangle);
-            let points = &places[..count];
+            // The near ones say what it is. The far ones come along if nothing is in the way there.
+            let mut each = [(Vec3::ZERO, 0.0f32); 4];
+            for (to, (place, point)) in each.iter_mut().zip(places.iter().zip(patch.points())) {
+                *to = (*place, point.point.gap);
+            }
+            each[..count].sort_unstable_by(|p, q| p.1.total_cmp(&q.1));
+            let near_count = each[..count].iter().filter(|p| p.1 <= within).count();
+            let places = each.map(|p| p.0);
+            let points = &places[..near_count];
             let n = patch.normal;
             let is_at_rim = most_moved(ground, own, points, n, near, scratch).is_some();
             let moved = most_moved(ground, usize::MAX, points, n, near, scratch);
@@ -678,15 +715,17 @@ fn at_rim(
                 continue;
             }
             let mut real = Turned {
-                normal: patch.normal,
-                count: points.len(),
-                ..Turned::default()
+                normal: n,
+                points: each,
+                count: near_count,
             };
-            let each = points.iter().zip(patch.points());
-            for (to, (place, point)) in real.points.iter_mut().zip(each) {
-                *to = (*place, point.point.gap);
+            for p in &each[near_count..count] {
+                let moved = most_moved(ground, usize::MAX, &[p.0], n, near, scratch);
+                if moved.is_none_or(|m| m <= MOVED) {
+                    real.points[real.count] = *p;
+                    real.count += 1;
+                }
             }
-            real.points[..real.count].sort_unstable_by(|p, q| p.1.total_cmp(&q.1));
             best = Some(real);
         }
     }

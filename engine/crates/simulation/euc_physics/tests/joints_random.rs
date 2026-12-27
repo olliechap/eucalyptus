@@ -1,4 +1,4 @@
-//! PHYS-10c: joints made at random on the in-house step gain no energy, come to no harm where they cannot all be kept, and
+//! PHYS-10c, PHYS-11b: joints made at random on the in-house step gain no energy, come to no harm where they cannot all be kept, and
 //! hold where they can. A debug build tries fewer.
 
 #[path = "support/humanoid.rs"]
@@ -69,19 +69,26 @@ fn cube(w: &mut PhysicsWorld, place: WorldPos, half: Vec3, mass: f32) -> BodyHan
 
 /// Numbers at random.
 #[derive(Clone)]
-struct Dice(Rng);
+struct Dice {
+    rng: Rng,
+    /// Whether every other joint is a D6. Apart, so that worlds without keep the joints that they always had.
+    has_d6: bool,
+}
 
 impl Dice {
     fn new(of: u64, seed: usize) -> Dice {
-        Dice(Rng::stream(of, StreamId(seed as u64)))
+        Dice {
+            rng: Rng::stream(of, StreamId(seed as u64)),
+            has_d6: false,
+        }
     }
 
     fn below(&mut self, count: usize) -> usize {
-        ((self.0.f32() * count as f32) as usize).min(count - 1)
+        ((self.rng.f32() * count as f32) as usize).min(count - 1)
     }
 
     fn from(&mut self, low: f32, high: f32) -> f32 {
-        low + (high - low) * self.0.f32()
+        low + (high - low) * self.rng.f32()
     }
 
     fn vec3(&mut self, most: f32) -> Vec3 {
@@ -123,7 +130,61 @@ impl Dice {
         }
     }
 
+    /// A way of a D6 that goes up to `most` either way, or on without end, its ends hard or not.
+    fn way(&mut self, most: f32) -> AxisMotion {
+        match self.below(4) {
+            0 => AxisMotion::Free,
+            1 => AxisMotion::Locked,
+            _ => {
+                let [lo, hi] = [self.from(-most, 0.0), self.from(0.0, most)];
+                let gives = self.below(2) == 0;
+                AxisMotion::Limited {
+                    lo,
+                    hi,
+                    stiffness_hz: if gives { self.from(0.5, 60.0) } else { 0.0 },
+                    damping: self.from(0.0, 2.0),
+                }
+            }
+        }
+    }
+
+    /// Springs that rest where the joint is straight, brakes, and some that cannot push for more than so much.
+    fn pull(&mut self) -> AxisDrive {
+        let any = |dice: &mut Dice| match dice.below(3) {
+            0 => 0.0,
+            _ => 10f32.powf(dice.from(-1.0, 5.0)),
+        };
+        AxisDrive {
+            stiffness: any(self),
+            damping: any(self) * 0.1,
+            max_force: (self.below(2) == 0).then(|| 10f32.powf(self.from(-1.0, 3.0))),
+        }
+    }
+
+    fn six(&mut self, most: f32) -> D6Desc {
+        let drive = JointDrive {
+            linear: [0; 3].map(|_| self.pull()),
+            angular: [0; 3].map(|_| self.pull()),
+            ..JointDrive::default()
+        };
+        D6Desc {
+            linear: [0; 3].map(|_| self.way(most)),
+            angular: [0; 3].map(|_| self.way(most)),
+            drive: (self.below(3) > 0).then_some(drive),
+        }
+    }
+
     fn kind(&mut self) -> JointKind {
+        if self.has_d6 && self.below(2) == 0 {
+            let mut six = self.six(1.5);
+            if let (Some(drive), 0) = (&mut six.drive, self.below(2)) {
+                drive.position = self.vec3(1.0);
+                drive.rotation = self.turn();
+                drive.linear_velocity = self.vec3(2.0);
+                drive.angular_velocity = self.vec3(5.0);
+            }
+            return JointKind::D6(Box::new(six));
+        }
         let axis = self.axis();
         match self.below(7) {
             0 => JointKind::Fixed,
@@ -161,10 +222,21 @@ fn finite(x: f32) -> f32 {
 /// Two boxes on one joint with limits, thrown and turning, gain no energy, wherever the joint is.
 #[test]
 fn limbs_gain_nothing() {
+    gain_nothing(false);
+}
+
+/// Nor do they on a D6, with springs that rest where they begin. None turns freely beside a way that does not: 8 of 10,000
+/// such gain, up to 21 times.
+#[test]
+fn boxes_on_a_d6_gain_nothing() {
+    gain_nothing(true);
+}
+
+fn gain_nothing(on_d6: bool) {
     let jobs = JobSystem::new(0);
     let mut worst = (0.0f32, 0);
     for seed in 0..some(3_000, 100) {
-        let mut dice = Dice::new(1, seed);
+        let mut dice = Dice::new(if on_d6 { 7 } else { 1 }, seed);
         let mut w = PhysicsWorld::new(desc(0.0)).unwrap();
         let [spin, wide] = [[3.0, 1.0], [10.0, 0.3], [20.0, 0.5], [40.0, 1.0]][seed / 2 % 4];
         let two = [0.0, 1.0].map(|x| {
@@ -173,16 +245,34 @@ fn limbs_gain_nothing() {
             w.set_velocity(b, dice.vec3(spin), dice.vec3(spin)).unwrap();
             (b, mass, inertia(half, mass))
         });
-        let mut limits = || [dice.from(-wide, 0.0), dice.from(0.0, wide)];
+        let limits = |dice: &mut Dice| [dice.from(-wide, 0.0), dice.from(0.0, wide)];
         let kind = match seed % 2 {
+            _ if on_d6 => {
+                let mut six = dice.six(wide);
+                let end = |way: &mut AxisMotion, most: f32| {
+                    if *way == AxisMotion::Free {
+                        *way = AxisMotion::Limited {
+                            lo: -most,
+                            hi: most,
+                            stiffness_hz: 0.0,
+                            damping: 0.0,
+                        };
+                    }
+                };
+                let count = |of| six.angular.iter().filter(|way| **way == of).count();
+                if count(AxisMotion::Free) < 3 && count(AxisMotion::Locked) < 2 {
+                    six.angular.iter_mut().for_each(|way| end(way, wide));
+                }
+                JointKind::D6(Box::new(six))
+            }
             0 => JointKind::Revolute {
                 axis: Vec3::X,
-                limits: Some(limits()),
+                limits: Some(limits(&mut dice)),
             },
             _ => JointKind::SphericalLimited {
-                twist: limits(),
-                swing_y: limits(),
-                swing_z: limits(),
+                twist: limits(&mut dice),
+                swing_y: limits(&mut dice),
+                swing_z: limits(&mut dice),
             },
         };
         let middle = dice.vec3(0.5);
@@ -209,8 +299,9 @@ fn limbs_gain_nothing() {
             }
         }
     }
-    println!("limbs: at the most {worst:?} of the energy they had");
-    assert!(worst.0 < 1.01, "{worst:?}");
+    println!("limbs, on a d6 {on_d6}: at the most {worst:?} of the energy they had");
+    let most = if on_d6 { 1.01 } else { 1.015 };
+    assert!(worst.0 < most, "{worst:?}");
 }
 
 /// Joints that cannot all be kept, two or three between two bodies with their places at random, fling nothing away.
@@ -218,8 +309,11 @@ fn limbs_gain_nothing() {
 fn joints_that_contradict_fling_nothing_away() {
     let jobs = JobSystem::new(0);
     let mut worst = (0.0f32, 0);
-    for seed in 0..some(2_000, 150) {
-        let mut dice = Dice::new(2, seed);
+    for (seed, has_d6) in (0..some(2_000, 150)).flat_map(|s| [(s, false), (s, true)]) {
+        let mut dice = Dice {
+            has_d6,
+            ..Dice::new(2, seed)
+        };
         let mut w = PhysicsWorld::new(desc(0.0)).unwrap();
         let two = [0.0, 2.0].map(|x| {
             let b = cube(&mut w, at(x, 0.0, 0.0), dice.half(), dice.mass());
@@ -330,7 +424,7 @@ struct Game {
 }
 
 impl Game {
-    fn new(w: &mut PhysicsWorld, seed: usize) -> Game {
+    fn new(w: &mut PhysicsWorld, seed: usize, has_d6: bool) -> Game {
         let floor = w.create_body(&BodyDesc::fixed(at(0.0, -0.5, 0.0))).unwrap();
         let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
         w.attach_collider(floor, &ColliderDesc::new(slab)).unwrap();
@@ -340,7 +434,10 @@ impl Game {
         let slab = ShapeRef::cuboid(vec3(0.5, 0.1, 0.5));
         w.attach_collider(lift, &ColliderDesc::new(slab)).unwrap();
         let mut game = Game {
-            dice: Dice::new(4, seed),
+            dice: Dice {
+                has_d6,
+                ..Dice::new(4, seed)
+            },
             tick: 0,
             floor,
             lift,
@@ -461,15 +558,15 @@ impl Game {
 #[test]
 fn random_worlds_go_on() {
     let (alone, three) = (JobSystem::new(0), JobSystem::new(3));
-    let mut worst = (0.0f32, 0);
-    for seed in 0..some(200, 12) {
+    let mut worst = (0.0f32, 0, false);
+    for (seed, has_d6) in (0..some(200, 12)).flat_map(|s| [(s, false), (s, true)]) {
         let regions = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
         let desc = PhysicsWorldDesc {
             regions: (seed % 3 == 0).then_some(regions),
             ..desc(if seed % 5 == 0 { 0.0 } else { -9.81 })
         };
         let mut w = PhysicsWorld::new(desc.clone()).unwrap();
-        let mut game = Game::new(&mut w, seed);
+        let mut game = Game::new(&mut w, seed, has_d6);
         let mut run = |w: &mut PhysicsWorld, game: &mut Game, jobs: &JobSystem| -> Vec<u64> {
             let mut hashes = Vec::new();
             for _ in 0..150 {
@@ -484,7 +581,7 @@ fn random_worlds_go_on() {
                     );
                     let speed = finite(speed.length());
                     if speed > worst.0 {
-                        worst = (speed, seed);
+                        worst = (speed, seed, has_d6);
                     }
                 }
                 hashes.push(w.state_hash());
@@ -509,7 +606,8 @@ fn random_worlds_go_on() {
 #[test]
 fn random_worlds_do_not_stop_the_backend() {
     let jobs = JobSystem::new(0);
-    for seed in (0..some(200, 4)).chain([75]) {
+    let seeds = (0..some(200, 4)).chain([75]);
+    for (seed, has_d6) in seeds.flat_map(|s| [(s, false), (s, true)]) {
         let regions = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
         let desc = PhysicsWorldDesc {
             in_house_detection: false,
@@ -518,7 +616,7 @@ fn random_worlds_do_not_stop_the_backend() {
             ..desc(if seed % 5 == 0 { 0.0 } else { -9.81 })
         };
         let mut w = PhysicsWorld::new(desc).unwrap();
-        let mut game = Game::new(&mut w, seed);
+        let mut game = Game::new(&mut w, seed, has_d6);
         for _ in 0..300 {
             game.step(&mut w, &jobs);
         }

@@ -106,10 +106,10 @@ pub use tick_interp::{
     RESET_ALPHA_ORDER,
 };
 pub use types::{
-    BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd, CharacterContact, CharacterContacts,
-    ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc,
-    JointHandle, JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterial,
-    PhysicsMaterialId, ShapeRef, StaticBatchId, SurfaceType,
+    AxisDrive, AxisMotion, BodyDesc, BodyHandle, BodyKind, BodyMotion, Ccd, CharacterContact,
+    CharacterContacts, ColliderDesc, ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode,
+    D6Desc, JointDesc, JointDrive, JointHandle, JointKind, LayerMask, MassProps, MaterialTable,
+    PhysicsError, PhysicsMaterial, PhysicsMaterialId, ShapeRef, StaticBatchId, SurfaceType,
 };
 pub use world::{
     BodyParts, CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld,

@@ -202,7 +202,8 @@ fn a_heap_of_every_shape_settles() {
     let jobs = JobSystem::new(0);
     let mut w = PhysicsWorld::new(desc(true)).unwrap();
     let bodies = heap(&mut w);
-    hashes(&mut w, &jobs, 900);
+    // A dumb-bell on its round end rocks for up to 18 s.
+    hashes(&mut w, &jobs, 1080);
     for (i, b) in bodies.iter().enumerate() {
         let y = w.body_pose(*b).unwrap().0 .0.y;
         assert!(y > -0.95, "{i} at {y}");

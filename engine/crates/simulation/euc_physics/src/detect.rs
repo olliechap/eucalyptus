@@ -22,7 +22,7 @@
 
 mod beside;
 
-pub(crate) use beside::{is_sent, note_unsent, Around};
+pub(crate) use beside::{is_sent, note_unsent, Around, Judged};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock, Weak};

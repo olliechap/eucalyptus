@@ -2305,7 +2305,7 @@ stands on a raft, and a plank tips under a wheel. Ruling: `reviews/veh16-ruling.
 8. **Fidelity.** A two-tick step that meets a dynamic body is done again as one. A vehicle on such a body, and one that
    carries another, steps every tick and keeps its body.
 
-**Tests.** `tests/ground.rs` (19, and one that waits for PHYS-11), `body_motion_foretells_a_push` in `euc_physics`, `tests/wheels_alloc.rs` on a body
+**Tests.** `tests/ground.rs` (20), `body_motion_foretells_a_push` in `euc_physics`, `tests/wheels_alloc.rs` on a body
 that moves, `bench_car_moving_ground` against `bench_car_level`.
 
 **Done when.** The ruling's nine criteria hold.
@@ -2342,14 +2342,10 @@ Times are from a shared cloud machine with 4 virtual processors.
   (5), and cancelling pushes and the tyres' tenth (3) are new. Each was needed for the rafts or the planks to settle.
 
 Still open:
-- **A plank of 10 kg between a car and a lift or a truck does not hold the car**, whether that moves or stands still.
-  Physics' contacts between two bodies that can move are four times as soft as those with fixed ground: under a car's
-  weight alone, with no wheels, the plank sinks 27 mm into a lift, against 1.6 mm into a floor. On a lift that stands
-  still the car was 239 mm below to 155 mm above its height within 40 s, at up to 2.0 m/s; on a truck of 5 t that
-  stands still 222 mm below to 68 mm above; on that truck climbing at 3 m/s, at Reduced, it walked off the side, with up
-  to 26 kN on one wheel. So the energy bound of the ruling's criterion 3 is missed there. The limit lies between 10 and
-  20 kg: 20 kg settles 10 mm low, 50 kg 2 mm. On the road 10 kg is fine. The ignored test
-  `a_light_plank_on_what_moves_carries_a_car` is in PHYS-11's gate.
+- **A plank of 10 kg between a car and a lift or a truck does not hold the car on the backend**, whether that moves or stands still.
+  The backend's contacts between two bodies that can move are four times as soft as those with fixed ground: on a lift that stands
+  still the car was 239 mm below to 155 mm above its height within 40 s. The limit lies between 10 and 20 kg. The in-house step holds it, 4 mm low, and
+  130 mm while the ground gathers 3 m/s in a second (PHYS-71), and `a_light_plank_on_what_moves_carries_a_car` runs on that.
 - **The lag of the dampers costs height while the ground gathers speed upwards.** How much further a car sinks on a
   plank on a lift: 10 mm at 1 m/s² and 29 mm at 3 without a plank, 14 and 44 on 200 kg, 30 and 93 on 50 kg, 63 and
   125 on 20 kg. Without the lag it is 30 to 33 mm at 3 m/s², and four cars shake a raft of 200 kg by 0.38 m.
