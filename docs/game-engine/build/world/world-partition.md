@@ -3268,7 +3268,7 @@ Still open:
   drawn by `WorldStatics`, and the `world_portals` and `world_set_portal` tools (WPART-41,
   review).
   `SpatialQuery` does not carry `interior_at`, `portals` or `portal_openness` until the partition
-  implements it (D7); audio's AUD-07 reads `PortalGraph`.
+  implements it (D7); audio's AUD-34 reads `PortalGraph`.
 
 **Done when.** `cargo test -p euc_world -p euc_world_cook`; `cargo run -p xtask --
 check-settings`; `cargo run -p xtask -- ci`.

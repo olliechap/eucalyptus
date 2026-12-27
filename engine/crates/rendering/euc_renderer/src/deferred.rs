@@ -162,7 +162,9 @@ pub fn gbuffer_uses(point: InsertionPoint, kind: UseKind) -> Vec<ResourceUse> {
 pub const GBUFFER_DEPTH: &str = "gbuffer.depth";
 /// Lit HDR colour, `Rgba16Float`.
 pub const SCENE_HDR: &str = "scene.hdr";
-/// The view's final image, in the renderer's output format.
+/// The view's final image, in the renderer's output format, at [`crate::View::output_size`]. In a
+/// window it is the window's own picture, which a pass can write and not read: a feature that
+/// changes the finished picture reads `euc_post`'s `POST_GRADED` instead.
 pub const OUTPUT: &str = "scene.output";
 /// Overdraw counts, `Rgba16Float` (red counts fragments).
 pub const OVERDRAW: &str = "debug.overdraw";

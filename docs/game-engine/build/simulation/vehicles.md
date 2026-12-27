@@ -1294,7 +1294,7 @@ Still open:
 | P4 | L | VEH-06, ANIM-09 | done |
 
 **Goal.** A motorbike or a bicycle is ridden: it leans into the turn it is steered for, stands while it is parked, and
-falls when it should. Mounts as vehicles are VEH-21 (`reviews/veh10-ruling.md`, A).
+falls when it should. Mounts are no vehicles (`reviews/veh10-ruling.md`, A; `reviews/input10-ruling.md`, B).
 
 **Change.** `euc_vehicles`: new `src/lean.rs` and `tests/lean.rs`; `src/wheels.rs` (the rider in the step),
 `src/desc.rs` (`LeanDesc`, `AssistDesc::balance`), `src/net.rs`, `src/telemetry.rs`, `src/repair.rs`, `src/lod.rs`,
@@ -2337,7 +2337,7 @@ half as much again, and less of it. Before the P5 gate (`reviews/veh23-ruling.md
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | VEH-13, VEH-23, VEH-17, VEH-21, PHYS-11c | todo |
+| P6 | L | VEH-13, VEH-23, VEH-17, GAME-72, PHYS-11c | todo |
 
 **Scope.** Rider and passenger prediction at 150 participants (60 Hz, 128 Hz under 48), off-road
 articulation, tyre temperature and wear, slipstream.
@@ -2771,17 +2771,21 @@ the pull request must pass on the merged tree. Every dependency is `done`.
 
 **Spec.** Assists; wheels on bodies that move.
 
-### VEH-21 Mounts as vehicles
+### VEH-21 Retire `VehicleClass::Mount`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | VEH-10 | todo |
+| P6 | S | VEH-10 | done |
 
-**Scope.** Split from VEH-10 (`reviews/veh10-ruling.md`, A). A ridden animal is `euc_gameplay::riding`'s (ANIM-25,
-GAME-15), on the character controller. This would make one a `VehicleClass::Mount` too, so that it shares seats, net
-state, fidelity and computer riders with vehicles. The plan first asks whether that is still wanted.
+**Scope.** Was "Mounts as vehicles", split from VEH-10. Dropped by the Decision Maker (delegated), 2026-12-27
+(`reviews/input10-ruling.md`, B): a ridden animal is `euc_gameplay::riding`'s (ANIM-25, GAME-15) and gains nothing by being
+a vehicle too. Remove the variant `VehicleClass::Mount`, its entry in the checked-in schema and the test arms that name
+it. Riding under prediction is GAME-72.
 
-**Spec.** In scope, Mounts; evolution path v2.
+**Built (done).** As above, with INPUT-10. It was the last variant, so the others keep their place in cooked files. A
+description that says `Mount` is refused as an unknown class; the engine had none.
+
+**Spec.** In scope, Mounts.
 
 ### VEH-22 Wheels in the air run down
 

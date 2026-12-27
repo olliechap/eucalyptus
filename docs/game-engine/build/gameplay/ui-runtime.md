@@ -2470,3 +2470,27 @@ not about typing: they track the pictures large text is drawn from.
 Steam's keyboard on a handheld, and take what is typed.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).
+
+### UI-50 A wide text shadow never shows a box
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | UI-10 | review |
+
+**Goal.** From a game's feedback list, entry 35. Large text is drawn from distance fields that reach six texels past a
+letter's outline. A shadow blurred wider than that was cut off, so a faint box showed behind every letter.
+
+**Built (review).** A field shadow fades to nothing inside its letter's box. The blur is held to what the field can
+show, about a tenth of the letter's size, and the last faint part of the fade is taken out. The GPU and the canvas
+do the same arithmetic.
+
+**Limits.** A wider blur looks like one of a tenth of the letter's size. Drawing a wider one needs a blurred copy of the
+letter and is not planned.
+
+**Tests.** `a_wide_shadow_never_shows_its_glyphs_box` and `field_glyphs_and_their_shadows_match_the_canvas` (at two
+blurs). In the
+`floating_numbers` reference picture 2,304 pixels changed by at most 4 levels, 20 of them by more than the test's 2.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-10-ruling.md`.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).

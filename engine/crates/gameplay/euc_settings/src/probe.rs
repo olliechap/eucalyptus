@@ -48,13 +48,15 @@ pub struct AdapterFacts {
 pub const VENDOR_APPLE: u32 = 0x106b;
 
 /// The most the timed pass allows: the canned pass's 1080p frame within 3 ms allows Ultra,
-/// within 8 ms High, within 20 ms Medium, and anything slower Low.
+/// within 8 ms High, within 20 ms Medium, and anything slower Low. An integrated part needs
+/// [`INTEGRATED_MEDIUM_US`] for Medium.
 ///
 /// Calibrated on the reference GPU (SET-02, 2026-10-23): an NVIDIA GeForce RTX 4070 Laptop
 /// GPU on driver 566.24 (Vulkan) runs it in 5.15 to 5.22 ms over five runs, so the reference
 /// sits in High with half again of headroom for a hot or throttled run. Ultra asks for about
 /// 1.7 times the reference's speed (a desktop card a class or two above), and Medium reaches
-/// to four times slower; an integrated Intel Iris Xe takes 13.7 ms, in Medium. lavapipe on four
+/// to four times slower; an integrated Intel Iris Xe takes 13.7 ms, in Medium by its
+/// time alone. lavapipe on four
 /// cores takes about 270 ms.
 pub fn timed_tier(pass_us: u32) -> Tier {
     match pass_us {
@@ -65,12 +67,30 @@ pub fn timed_tier(pass_us: u32) -> Tier {
     }
 }
 
+/// The timed pass at most, in microseconds, for Medium on a graphics chip built into the
+/// processor (SET-27). The pass is a short burst that one draw fills, while a level also keeps
+/// the processor busy, and the two share one memory bus and one power budget. An Iris Xe that
+/// takes 13.7 ms in the burst took 25 to 60 ms for a frame of a real level at Medium, and halved
+/// its own speed within minutes.
+pub const INTEGRATED_MEDIUM_US: u32 = 8_000;
+
+/// The tier the timed pass allows for this kind of adapter.
+fn timed(kind: AdapterKind, pass_us: u32) -> Tier {
+    match timed_tier(pass_us) {
+        Tier::Medium if kind == AdapterKind::Integrated && pass_us > INTEGRATED_MEDIUM_US => {
+            Tier::Low
+        }
+        tier => tier,
+    }
+}
+
 /// The preset to recommend for an adapter.
 ///
 /// Software adapters get Low. Integrated parts get Low, or Medium with 4 GB or more of shared
 /// memory and bindless (Apple silicon among them). Discrete parts go by memory: under 4 GB
 /// Low, under 8 GB Medium, under 12 GB High, and Ultra at 12 GB with ray tracing. The timed
-/// pass, when it ran, can only lower that ([`timed_tier`]): a big card that is slow (a laptop
+/// pass, when it ran, can only lower that ([`timed_tier`], and [`INTEGRATED_MEDIUM_US`] for an
+/// integrated part): a big card that is slow (a laptop
 /// part, a hot one) gets less, and memory still caps a fast one.
 ///
 /// A hardware adapter with `vram_mb` 0 has unknown memory (the RHI on `wgpu` reports none).
@@ -85,10 +105,10 @@ pub fn recommend(facts: &AdapterFacts) -> Tier {
     }
     let discrete = facts.kind == AdapterKind::Discrete;
     let tier = match (memory_tier(facts), facts.pass_us) {
-        (Some(by_memory), Some(us)) => by_memory.min(timed_tier(us)),
+        (Some(by_memory), Some(us)) => by_memory.min(timed(facts.kind, us)),
         (Some(by_memory), None) => by_memory,
         (None, Some(us)) if discrete => timed_tier(us).min(Tier::High),
-        (None, Some(us)) => timed_tier(us).min(Tier::Medium),
+        (None, Some(us)) => timed(facts.kind, us).min(Tier::Medium),
         (None, None) if discrete => Tier::Medium,
         (None, None) => Tier::Low,
     };
@@ -268,6 +288,11 @@ mod tests {
             recommend(&timed(AdapterKind::Integrated, 8192, 4_000)),
             Tier::Medium
         );
+        // So does the Iris Xe, with its memory known or not (SET-27).
+        for vram_mb in [0, 8192] {
+            let xe = timed(AdapterKind::Integrated, vram_mb, 13_731);
+            assert_eq!(recommend(&xe), Tier::Low);
+        }
     }
 
     #[test]

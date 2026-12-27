@@ -48,6 +48,22 @@
             spec: "What to build",
         ),
         (
+            // AUD-07 (reviews/aud07-ruling.md): what a machine mixes, so a player's
+            // choice per machine. An engine of load over rpm takes four voices.
+            key: "gameplay.vehicle_sounds_max",
+            name: "Vehicles heard",
+            help: "How many vehicles make engine and tyre sounds at once, the nearest first.",
+            section: "Vehicles",
+            kind: Int(min: 0, max: 64),
+            default: 24,
+            scope: Game,
+            player: Machine,
+            cost: [Cpu],
+            phase: 4,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             // The aim rig decides where shots land, so server and clients must agree: session
             // scope. Pawns read AimRig from data until this is read (GAME-12).
             key: "gameplay.aim.shoulder_offset_m",

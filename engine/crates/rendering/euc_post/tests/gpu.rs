@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_post::color::{bake_lut, grade_color, lut_encode, srgb_decode, srgb_encode};
 use euc_post::exposure::{ev100_from_luminance, exposure_from_ev100};
-use euc_post::fsr::FSR_MIN_SCALE;
 use euc_post::{
     cas_sharpen, cas_sharpen_hdr, taa_history_bytes, taa_history_format, AccessSettings,
     ColorGrade, ColorLimit, ColorVision, CubeLut, DofQuality, ExposureMode, HdrOutput, LutSpace,
@@ -888,6 +887,57 @@ fn taa_settles_a_seam_beside_a_jittered_edge() {
 // steep clip onto a box thin in chroma, compact only); with both changes 2.2 and 2.2. The bound
 // is the measurement plus about 30%, for a person to approve.
 const SEAM_VARIANCE: f32 = 3.0;
+
+/// POST-44: a thing swapped for another drops its own history and no more.
+#[test]
+fn a_dropped_history_starts_again_only_in_its_ball() {
+    let mut stack = manual(3.0);
+    stack.taa.enabled = true;
+    let Some((mut rig, _)) = taa_rig_aux(stack) else {
+        return;
+    };
+    rig.render(32, 1.0 / 60.0);
+    assert_eq!(rig.history_len(48, 32), 16.0);
+    // Where pixel (48, 32) sees the wall, ten metres away.
+    let x = (48.5 / SIZE as f32 * 2.0 - 1.0) * 10.0 / view().projection_matrix().at(0, 0);
+    // Behind the wall by more than its radius: nothing there is seen.
+    rig.post.drop_history(at(f64::from(x), 0.0, -12.0), 1.0);
+    rig.render(1, 1.0 / 60.0);
+    assert_eq!(rig.history_len(48, 32), 16.0);
+    rig.post.drop_history(at(f64::from(x), 0.0, -10.0), 1.0);
+    rig.render(1, 1.0 / 60.0);
+    assert_eq!(rig.history_len(48, 32), 1.0);
+    assert_eq!(rig.history_len(48, 5), 16.0, "above the ball");
+    assert_eq!(rig.history_len(62, 32), 16.0, "beside it");
+    // Only for that frame.
+    rig.render(3, 1.0 / 60.0);
+    assert_eq!(rig.history_len(48, 32), 4.0);
+}
+
+/// POST-43: the pass that tells how fast the chip runs is timed without waiting for the GPU.
+#[test]
+fn the_gpu_pace_is_timed_only_when_asked() {
+    let Some((mut rig, _)) = taa_rig(PostStack::default()) else {
+        return;
+    };
+    rig.render(6, 1.0 / 60.0);
+    assert_eq!(rig.post.gpu_pace(), None);
+    rig.post.time_gpu_pace(true);
+    for _ in 0..4 {
+        rig.render(4, 1.0 / 60.0);
+        rig.r.device().wait_idle().unwrap();
+    }
+    let pace = rig.post.gpu_pace();
+    if !rig.r.device().caps().timestamps_in_encoders {
+        assert_eq!(pace, None);
+        return;
+    }
+    let pace = pace.expect("a time");
+    assert!(pace.frame > 0);
+    assert!(pace.frame_ms > 0.0 && pace.fixed_ms > 0.0, "{pace:?}");
+    rig.post.time_gpu_pace(false);
+    assert_eq!(rig.post.gpu_pace(), None);
+}
 
 #[test]
 fn pass_timings_are_reported_where_supported() {
@@ -2134,8 +2184,6 @@ struct Compared {
     taau: Scores,
     /// FSR 1 (TAA at the render size, then EASU and RCAS), asked for the same scale.
     fsr: Scores,
-    /// At FSR's 50% floor only: FSR asked for 33%, below the floor.
-    fsr_asked_33: Option<Scores>,
     bilinear: Scores,
 }
 
@@ -2155,11 +2203,6 @@ fn compare_upscalers(scene: Scene, scale: f32, frames: u32) -> Option<Compared> 
     let compared = Compared {
         taau: scores(true, "taau", scale)?,
         fsr: scores(true, "fsr", scale)?,
-        fsr_asked_33: if scale == FSR_MIN_SCALE {
-            Some(scores(true, "fsr", 0.33)?)
-        } else {
-            None
-        },
         bilinear: scores(false, "taau", scale)?,
     };
     eprintln!("{scene:?} at {scale}: {compared:?}");
@@ -2172,11 +2215,7 @@ fn print_table(rows: &[(Scene, f32, Compared)]) {
     eprintln!("|---|---|---|---|---|");
     for (scene, scale, c) in rows {
         let cell = |s: &Scores| format!("{:.4}, ghost {:.2}%", s.flip, s.ghost * 100.0);
-        let fsr = if *scale < FSR_MIN_SCALE {
-            format!("{} (held at 50%)", cell(&c.fsr))
-        } else {
-            cell(&c.fsr)
-        };
+        let fsr = cell(&c.fsr);
         eprintln!(
             "| {scene:?} | {:.0}% | {} | {fsr} | {} |",
             scale * 100.0,
@@ -2206,9 +2245,15 @@ fn taau_quality_at_33_percent() {
     assert!(pan.taau.flip <= 0.8 * pan.bilinear.flip, "{pan:?}"); // 0.46x
                                                                   // The spec's ghosting bound; measured 0.74%.
     assert!(moving.taau.ghost <= 0.01, "{moving:?}");
-    // Not better than bilinear here (0.0087 against 0.0085): a moving feature thinner than a
-    // render pixel fades in TAAU, the known thin-feature limit, and at 33% the wire is a sixth
-    // of a render pixel wide.
+    // FSR 1 past the two times it is made for: little worse than at 50% (POST-45).
+    assert!(wires.fsr.flip <= FSR_33_WIRES_FLIP, "{wires:?}");
+    assert!(wires.fsr.flip <= 0.8 * wires.bilinear.flip, "{wires:?}"); // 0.40x
+    assert!(pan.fsr.flip <= FSR_33_PAN_FLIP, "{pan:?}");
+    assert!(pan.fsr.flip <= 0.8 * pan.bilinear.flip, "{pan:?}"); // 0.57x
+    assert!(moving.fsr.ghost <= 0.01, "{moving:?}"); // 0.78%
+                                                     // Not better than bilinear here (0.0087 against 0.0085): a moving feature thinner than a
+                                                     // render pixel fades in TAAU, the known thin-feature limit, and at 33% the wire is a sixth
+                                                     // of a render pixel wide.
     assert!(moving.taau.flip <= 1.1 * moving.bilinear.flip, "{moving:?}");
 }
 
@@ -2246,13 +2291,7 @@ fn upscalers_compared_on_the_quality_scenes() {
             // moving wire (0.0129 against 0.0084), recorded in POST-34 for a person to weigh.
             Scene::MovingWire => assert!(fsr.ghost <= 0.01, "{scale}: {c:?}"),
         }
-        // FSR's floor is 50%: asked for 33%, it renders at 50% and draws the same.
-        if let Some(held) = c.fsr_asked_33 {
-            assert_eq!(held.flip, fsr.flip, "{scene:?}: {c:?}");
-            assert_eq!(held.ghost, fsr.ghost, "{scene:?}: {c:?}");
-        }
     }
-    assert!(rows.iter().any(|(_, _, c)| c.fsr_asked_33.is_some()));
 }
 
 // TAAU at 33%: thin wires 0.0248 and pan 0.0358 (POST-39; 0.0434 and 0.0422 before). The spec sets no ceiling at 33%; both
@@ -2265,6 +2304,9 @@ const FSR_67_WIRES_FLIP: f32 = 0.023;
 const FSR_50_WIRES_FLIP: f32 = 0.044;
 const FSR_67_PAN_FLIP: f32 = 0.039;
 const FSR_50_PAN_FLIP: f32 = 0.053;
+// At 33%, thin wires 0.0347 and pan 0.0447 (POST-45).
+const FSR_33_WIRES_FLIP: f32 = 0.045;
+const FSR_33_PAN_FLIP: f32 = 0.058;
 
 #[test]
 fn competitive_floor_holds_on_render_scale() {
@@ -3895,17 +3937,18 @@ fn fsr_at_full_scale_is_native_taa() {
 fn fsr_runs_taa_at_the_render_size_and_keeps_the_scale_in_range() {
     let mut stack = fsr_stack(0.2);
     stack.taa.enabled = true;
-    stack.upscale.scale = 0.33;
+    stack.upscale.scale = 0.2;
     let Some((mut rig, _)) = taa_rig(stack) else {
         return;
     };
     rig.render(3, 1.0 / 60.0);
-    // FSR's floor: 50%, not 33%.
+    // FSR's floor: 33%, not 20% (POST-45).
     let pre = rig
         .post
         .read_capture(rig.r.device(), ViewId(0), Stage::PreUpscale)
         .expect("capture");
-    assert_eq!((pre.width, pre.height), (HALF, HALF));
+    let third = (SIZE as f32 * 0.33).round() as u32;
+    assert_eq!((pre.width, pre.height), (third, third));
     let passes = rig.r.last_report().passes.clone();
     let at = |name: &str| passes.iter().position(|p| p.ends_with(name));
     let (taa, easu, rcas) = (at("post.taa"), at("post.fsr.easu"), at("post.fsr.rcas"));

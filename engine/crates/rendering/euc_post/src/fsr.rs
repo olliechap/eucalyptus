@@ -51,8 +51,10 @@ pub const FSR_RCAS_LIMIT: f32 = 0.25 - 1.0 / 16.0;
 /// Keeps RCAS's limiters finite where the neighbours are all black or all white (an engine
 /// addition: the header divides by zero there).
 const RCAS_EPSILON: f32 = 1.0e-6;
-/// The lowest render scale per axis EASU is made for (1x to 4x area).
-pub const FSR_MIN_SCALE: f32 = 0.5;
+/// The lowest render scale per axis: three times on each axis, as the render scale settings allow.
+/// AMD made EASU for up to two times; past it the picture is a little worse, and still better than
+/// bilinear except on a moving thin wire (POST-45), and a game that runs slow needs the room.
+pub const FSR_MIN_SCALE: f32 = 0.33;
 
 /// `APrxLoRcpF1`: a low-precision reciprocal from the float's bits.
 pub fn rcp_lo(a: f32) -> f32 {
@@ -509,7 +511,7 @@ impl FsrUpscaler {
     }
 }
 
-/// FSR's caps: 50% to 100%, spatial, sharpening.
+/// FSR's caps: 33% to 100%, spatial, sharpening.
 pub const FSR_CAPS: UpscaleCaps = UpscaleCaps {
     min_scale: FSR_MIN_SCALE,
     max_scale: 1.0,

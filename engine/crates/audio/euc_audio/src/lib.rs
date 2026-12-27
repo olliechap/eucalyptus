@@ -64,7 +64,9 @@ pub use engine::{
     OutputInfo, PlayOptions, VoiceInfo, MUSIC_SCORE_BUS, MUSIC_STINGER_BUS, OCCLUSION_HARD_LIMIT_S,
     OCCLUSION_RAY_BUDGET, OCCLUSION_TARGET_S, STANDARD_BUSES, STEAL_FADE_MS,
 };
-pub use euc_audio_types::{GameplayLoudness, LoudnessKind, MusicStateId, StingerId};
+pub use euc_audio_types::{
+    EventInstance, GameplayLoudness, LoudnessKind, MusicStateId, SoundSink, StingerId,
+};
 pub use event::{
     AttenuationCurve, AttenuationShape, ContainerNode, InstanceLimits, ParamBinding, ParamDesc,
     ParamId, ParamTarget, SoundBank, SoundCone, SoundEvent, SoundEventId, SpatialMode, StealPolicy,
@@ -111,18 +113,6 @@ pub const SETTING_SPEED_OF_SOUND_CAP_MS: &str = "snd.speed_of_sound_cap_ms";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BusId(pub u32);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct EventInstance(pub u64);
-
-impl EventInstance {
-    /// Returned when a post plays nothing.
-    pub const NONE: Self = Self(0);
-
-    pub fn is_none(self) -> bool {
-        self == Self::NONE
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct Bus {

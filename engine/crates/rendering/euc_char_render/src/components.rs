@@ -27,6 +27,9 @@ pub struct SkinnedCharacter {
     pub fade: f32,
     /// How it fades near the camera or in its way, as [`crate::Characters::set_fade_flags`].
     pub fade_flags: u32,
+    /// The game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`), or 0. Other bits
+    /// are ignored.
+    pub user_flags: u32,
 }
 
 impl SkinnedCharacter {
@@ -39,6 +42,7 @@ impl SkinnedCharacter {
             cast_shadow: true,
             fade: 0.0,
             fade_flags: 0,
+            user_flags: 0,
         }
     }
 }
@@ -87,6 +91,9 @@ pub struct CrowdCharacter {
     pub seed: Option<u64>,
     /// How it fades near the camera or in its way, as [`crate::Crowds::set_fade_flags`].
     pub fade_flags: u32,
+    /// The game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`), or 0. Other bits
+    /// are ignored.
+    pub user_flags: u32,
 }
 
 impl CrowdCharacter {
@@ -99,6 +106,7 @@ impl CrowdCharacter {
             cast_shadow: true,
             seed: None,
             fade_flags: 0,
+            user_flags: 0,
         }
     }
 }

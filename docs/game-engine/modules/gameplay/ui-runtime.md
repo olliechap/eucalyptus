@@ -97,6 +97,8 @@
 
 **Built (gradients, polygons, rounded clips and image mips, UI-46, review).** On the GPU and the CPU canvas alike. `xtask loc-lift` (UI-47, review) moves raw text from a game's code to its string table. The client tells the system where the focused text box is, and `Client::set_text_box` does it for a box the game draws (UI-48, review); on-screen keyboards are UI-49.
 
+**Built (wide text shadows, UI-50, review).** A shadow under large text fades out inside its letter's box; its blur is held to about a tenth of the letter's size.
+
 ## Purpose and scope
 
 `euc_ui` is the in-game UI framework: HUDs, menus, inventory screens, maps, phone screens,

@@ -1099,12 +1099,12 @@ xtask -- ci` (corrected by the plan ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-10 | todo |
+| P4 | L | VEH-10, INPUT-10 | todo |
 
 **Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode. A pawn
 seated in a networked vehicle has no body on any client: its capsule would push the car it sits in (VEH-17). The
-mount is `euc_gameplay::riding`'s (ANIM-25), and its blind feel test is here (`reviews/veh10-ruling.md`, A; as a vehicle:
-VEH-21). `RiderEjected` throws a motorbike's rider off, and `AssistMask::balance` is cleared for one left moving.
+mount is `euc_gameplay::riding`'s (ANIM-25), and its blind feel test is here (`reviews/veh10-ruling.md`, A; it is
+no vehicle: `reviews/input10-ruling.md`, B). The controls and their swap are INPUT-10's. `RiderEjected` throws a motorbike's rider off, and `AssistMask::balance` is cleared for one left moving.
 
 **Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
 
@@ -3451,6 +3451,18 @@ validator does not flag it, a ladder under water uses up breath, and four senten
 PHYS-60 is filed rather than fixed here.
 
 **Spec.** Gameplay-framework Movement.
+
+### GAME-72 Riding under prediction
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | GAME-15, ANIM-26 | todo |
+
+**Scope.** Filed by the ruling that a mount is no vehicle (`reviews/input10-ruling.md`, B). The player who rides predicts the mount and themselves, on
+`euc_gameplay::riding` and the character controller; today `Riding` and `Mountable` are local, and predicted riders and mounts are refused. VEH-14 needs
+it for a session's riders.
+
+**Spec.** Item 16, vehicle and mount usage; the vehicles spec's evolution path v2.
 
 ### GAME-70 Shooter feel on the follow camera
 

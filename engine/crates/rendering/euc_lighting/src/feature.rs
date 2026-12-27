@@ -301,6 +301,8 @@ pub struct LightingStats {
     pub area_lights: u32,
     /// Whether the last view was lit by the lean resolve (LGT-61).
     pub lean_resolve: bool,
+    /// What kept the last view from it, a bit each ([`Self::whole_reasons`]).
+    pub whole_for: u32,
     /// Emissive-mesh parts lit this frame.
     pub emitter_parts: u32,
     /// Lightmapped instances the lightmap pass drew, summed over the frame's views (LGT-21).
@@ -321,6 +323,30 @@ pub struct LightingStats {
     /// Lights whose static shadows pixels without a lightmap take from the probes' shadow
     /// channels (LGT-23), the most in any view.
     pub probe_shadow_lights: u32,
+}
+
+/// [`LightingStats::whole_for`]'s bits past the resolve's own flags.
+const WHOLE_AREA_LIGHTS: u32 = 1 << 30;
+const WHOLE_DEBUG: u32 = 1 << 31;
+
+impl LightingStats {
+    /// What the last view drew that only the whole lighting program does, in the settings' and the
+    /// guide's words. Empty when the lean one lit it (LGT-61, SET-25).
+    pub fn whole_reasons(&self) -> Vec<&'static str> {
+        const REASONS: [(u32, &str); 9] = [
+            (2, "bounced light in screen space"),
+            (262_144 | 524_288, "bounced light from distance fields"),
+            (32, "screen-space reflections"),
+            (64 | 128, "contact shadows"),
+            (4 | 32_768 | 131_072, "light probes"),
+            (65_536, "reflection captures"),
+            (8_192 | 16_384, "lightmaps"),
+            (WHOLE_AREA_LIGHTS, "area lights"),
+            (512 | WHOLE_DEBUG, "a debug or baking view"),
+        ];
+        let used = |(bits, _): &&(u32, &str)| self.whole_for & bits != 0;
+        REASONS.iter().filter(used).map(|(_, name)| *name).collect()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -4734,11 +4760,22 @@ impl LightingFeature {
         }
         // A view that uses none of the dearer features is lit by the lean resolve (LGT-61). How area
         // lights are shaded (256) does not matter without one.
-        let lean_view = flags & !(LEAN_FLAGS | 256) == 0
-            && debug.code() == 0
-            && !self.lights.slots().iter().any(GpuLight::is_area)
-            && !self.shared.lock().whole_resolve;
-        self.shared.lock().stats.lean_resolve = lean_view;
+        let mut whole_for = flags & !(LEAN_FLAGS | 256);
+        if self.lights.slots().iter().any(GpuLight::is_area) {
+            whole_for |= WHOLE_AREA_LIGHTS;
+        }
+        let lean_view = {
+            let mut s = self.shared.lock();
+            if debug.code() != 0 || s.whole_resolve {
+                whole_for |= WHOLE_DEBUG;
+            }
+            // A reflection capture's own faces say nothing of the view the player sees.
+            if view.kind != ViewKind::Capture {
+                s.stats.lean_resolve = whole_for == 0;
+                s.stats.whole_for = whole_for;
+            }
+            whole_for == 0
+        };
         let mut u = Uniform(Vec::with_capacity(UNIFORM_SIZE as usize));
         u.u([
             self.directional.len() as u32,

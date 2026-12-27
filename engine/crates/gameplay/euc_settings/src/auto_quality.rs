@@ -17,9 +17,13 @@
 //!   that wait, to two minutes at most, so quality does not swing.
 //! - **Hitches** (one long frame, a hidden page) are not counted.
 //! - **When no step helps** (a browser held to 30 frames a second in a power-saving mode, or a
-//!   game bound by its CPU) the quality is given back, and it tries again minutes later. Where
-//!   frames then get slower still, the steps did help and the scene had grown heavier, so they
-//!   are taken again at once.
+//!   game bound by its CPU) the quality is given back one step at a time, and it tries again
+//!   minutes later. At the first step whose loss makes frames slower still, that step is taken
+//!   again and the rest are kept: the steps did help and the scene had grown heavier.
+//! - **A graphics chip that slows itself down** (heat, or a laptop's power limit) looks the same
+//!   from the intervals alone. Where the GPU times the frame and one pass whose work never
+//!   changes ([`GpuPace`]), that pass is a clock: when it takes much longer than it did at its
+//!   best, the steps are kept (SET-24).
 //! - **Session locks** hold: a step takes a locked setting no lower than its lock allows.
 
 use euc_reflect::settings::{Catalogue, Kind, Setting, SettingValue};
@@ -60,11 +64,18 @@ const HITCH_S: f32 = 0.25;
 /// The bottom step must bring the interval under this share of what it was, or the steps did
 /// not help.
 const HELPED: f32 = 0.9;
-/// Windows judged after giving the quality back, to tell whether the steps had helped.
+/// Windows judged after giving a step back, to tell whether the steps had helped.
 const TRIAL_WINDOWS: u32 = 2;
 /// Windows before trying again after the steps did not help: at first, and at most.
 const REST_WINDOWS: u32 = 300;
 const MAX_REST_WINDOWS: u32 = 1200;
+/// The chip has slowed itself down once its fixed pass takes this many times its best.
+const CHIP_SLOWED: f32 = 1.3;
+/// The GPU sets the pace when its frame fills this share of the interval. Below it the chip may
+/// have lowered its speed because it has little to do.
+const GPU_BUSY: f32 = 0.7;
+/// Kinds of fixed work whose best time is remembered.
+const WORKS_KEPT: usize = 8;
 
 /// What a step does to one setting. Changes stack: a step works on what the steps before it
 /// left. A result outside the setting's range is pulled into it.
@@ -121,6 +132,14 @@ impl QualityStep {
     pub fn times(self, key: &str, by: f64) -> Self {
         self.with(key, StepChange::Times(by))
     }
+
+    /// Also multiplies the render scale by `by`: the fixed one, and dynamic resolution's lowest
+    /// and highest. The fixed one alone changes nothing while dynamic resolution is on (SET-26).
+    pub fn resolution(self, by: f64) -> Self {
+        self.times("r.post.scale", by)
+            .times("r.post.drs_min_scale", by)
+            .times("r.post.drs_max_scale", by)
+    }
 }
 
 /// The ordered steps automatic quality takes, the first one first.
@@ -136,9 +155,11 @@ impl QualityLadder {
         }
     }
 
-    /// The engine's own steps, for any 3D game: what is missed least goes first. A game puts its
-    /// own steps before, between or after them. Steps that change nothing at the preset in force
-    /// are passed over, so one list serves every preset.
+    /// The engine's own steps, for any 3D game: what is missed least goes first. After
+    /// the first three, a view with no light probes, captures, lightmaps or area lights is lit by
+    /// the lighting's short program (LGT-61, SET-25). A game puts its own steps before, between or
+    /// after them. Steps that change nothing at the preset in force are passed over, so one list
+    /// serves every preset.
     pub fn standard() -> Self {
         let text = |v: &str| SettingValue::Text(v.into());
         Self::new([
@@ -148,13 +169,15 @@ impl QualityLadder {
                 .off("r.post.mblur")
                 .set("r.gi.reflections", text("probes")),
             QualityStep::new("ambient occlusion").set("r.gi.ao", text("off")),
+            QualityStep::new("bounced light").set("r.gi.method", text("baked")),
+            QualityStep::new("shadow detail")
+                .at_most("r.shadow.pcf_samples", 4.0)
+                .at_most("r.shadow.cascades", 2.0)
+                .at_most("r.shadow.resolution", 1024.0),
             QualityStep::new("shadow distance")
                 .times("r.shadow.distance_m", 0.6)
                 .at_most("r.shadow.max_local_lights", 1.0),
-            QualityStep::new("resolution")
-                .times("r.post.scale", 0.85)
-                .times("r.post.drs_min_scale", 0.85)
-                .times("r.post.drs_max_scale", 0.85),
+            QualityStep::new("resolution").resolution(0.85),
             QualityStep::new("scenery distance")
                 .times("foliage.groundcover_distance_m", 0.6)
                 .times("foliage.impostor_distance_m", 0.7)
@@ -165,10 +188,7 @@ impl QualityLadder {
             QualityStep::new("lamp shadows")
                 .at_most("r.shadow.max_local_lights", 0.0)
                 .times("r.shadow.distance_m", 0.6),
-            QualityStep::new("lowest resolution")
-                .times("r.post.scale", 0.8)
-                .times("r.post.drs_min_scale", 0.8)
-                .times("r.post.drs_max_scale", 0.8),
+            QualityStep::new("lowest resolution").resolution(0.8),
         ])
     }
 
@@ -227,6 +247,31 @@ pub struct FrameTime {
     pub resolution_at_floor: bool,
 }
 
+/// How long the GPU took, as [`AutoQuality::gpu`] takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuPace {
+    /// Milliseconds of the whole frame.
+    pub frame_ms: f32,
+    /// Milliseconds a megapixel of a pass whose work never changes with the quality, such as
+    /// post's last step (`PostHandle::gpu_pace` in `euc_post`).
+    pub fixed_ms: f32,
+    /// Which work that was: any number that differs when the pass does other work, such as after
+    /// sharpening was turned on. Times are only compared where it is the same.
+    pub work: u64,
+}
+
+/// What automatic quality found out, for the log ([`AutoQuality::take_note`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum QualityNote {
+    /// The steps are all taken and frames are still slow, but the graphics chip runs this many
+    /// times slower than at its best, so the steps are kept.
+    ChipSlowed(f32),
+    /// The steps did not make frames faster, so they are being given back one at a time.
+    NoHelp,
+    /// Giving a step back made frames slower, so the steps are kept after all.
+    Helped,
+}
+
 /// The state of automatic quality for one client.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoQuality {
@@ -244,13 +289,15 @@ pub struct AutoQuality {
     wait: u32,
     /// Windows since the last step up, while it has not yet held.
     risen: Option<u32>,
-    /// The mean interval when the first step was taken.
-    before: Option<f32>,
+    /// The mean interval when the first step was taken, and the fixed pass's time then.
+    before: Option<(f32, Option<Fixed>)>,
     /// Windows left before trying again, and the next rest's length.
     resting: u32,
     rest: u32,
-    /// The quality was just given back, to see whether the steps had helped.
+    /// A step was just given back, to see whether the steps had helped.
     trial: Option<Trial>,
+    pace: Pace,
+    note: Option<QualityNote>,
     /// Windows left in which the bottom step is kept, because giving the quality back made
     /// frames slower.
     keep: u32,
@@ -259,13 +306,76 @@ pub struct AutoQuality {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Trial {
-    /// The level given back, and the mean interval there.
+    /// The level before the last step given back, and the mean interval with every step taken.
     level: usize,
     mean: f32,
     windows: u32,
     /// Of the windows since.
     frames: u32,
     seconds: f32,
+}
+
+/// The fixed pass's time, and which work it did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fixed {
+    ms: f32,
+    work: u64,
+}
+
+/// The GPU's times over the window being gathered, and the fixed pass's since the start.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Pace {
+    count: u32,
+    frame_ms: f32,
+    fixed_ms: f32,
+    work: u64,
+    /// The fixed pass's mean over the last window that had one, and the share of the interval the
+    /// GPU's frame filled.
+    fixed: Option<Fixed>,
+    busy: f32,
+    /// For each kind of work, the least two windows in a row stayed under, the newest kind last.
+    best: Vec<Fixed>,
+}
+
+impl Pace {
+    /// Starts the window again: the fixed pass does other work from here on.
+    fn other_work(&mut self, work: u64) {
+        (self.count, self.frame_ms, self.fixed_ms) = (0, 0.0, 0.0);
+        self.fixed = None;
+        self.work = work;
+    }
+
+    /// Ends the window, whose mean interval is `mean` seconds.
+    fn end(&mut self, mean: f32) {
+        let n = std::mem::take(&mut self.count) as f32;
+        let frame_ms = std::mem::take(&mut self.frame_ms) / n;
+        let ms = std::mem::take(&mut self.fixed_ms) / n;
+        if n == 0.0 {
+            (self.fixed, self.busy) = (None, 0.0);
+            return;
+        }
+        let work = self.work;
+        if let Some(last) = self.fixed {
+            let held = last.ms.max(ms);
+            if let Some(best) = self.best.iter_mut().find(|b| b.work == work) {
+                best.ms = best.ms.min(held);
+            } else {
+                if self.best.len() == WORKS_KEPT {
+                    self.best.remove(0);
+                }
+                self.best.push(Fixed { ms: held, work });
+            }
+        }
+        (self.fixed, self.busy) = (Some(Fixed { ms, work }), frame_ms / 1000.0 / mean);
+    }
+
+    /// How many times slower than at its best the chip runs, when that is what holds the game up.
+    fn slowed(&self) -> Option<f32> {
+        let now = self.fixed?;
+        let best = self.best.iter().find(|b| b.work == now.work)?;
+        let times = now.ms / best.ms;
+        (self.busy >= GPU_BUSY && times >= CHIP_SLOWED).then_some(times)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -297,6 +407,8 @@ impl AutoQuality {
             resting: 0,
             rest: REST_WINDOWS,
             trial: None,
+            pace: Pace::default(),
+            note: None,
             keep: 0,
             last_was_long: false,
         }
@@ -330,15 +442,51 @@ impl AutoQuality {
     pub fn reset(&mut self) {
         *self = Self {
             counts: std::mem::take(&mut self.counts),
+            pace: std::mem::take(&mut self.pace),
             ..Self::new(std::mem::take(&mut self.ladder))
         };
+    }
+
+    /// Keeps the steps and judges them afresh: the player changed a setting other than the preset,
+    /// so what was found out about the steps may no longer hold.
+    pub fn settings_changed(&mut self) {
+        self.interrupted();
+        (self.slow_run, self.good_run, self.wait) = (0, 0, GOOD_WINDOWS);
+        (self.trial, self.risen) = (None, None);
+        (self.resting, self.keep) = (0, 0);
     }
 
     /// Drops the frames gathered so far, after a pause in which none were drawn.
     pub fn interrupted(&mut self) {
         self.window = Window::default();
+        (self.pace.count, self.pace.frame_ms, self.pace.fixed_ms) = (0, 0.0, 0.0);
         self.last_was_long = false;
         self.settling = true;
+    }
+
+    /// Counts a finished frame's GPU times, on a device that gives them. Without any, a chip that
+    /// slows itself down cannot be told from steps that do not help.
+    pub fn gpu(&mut self, pace: GpuPace) {
+        if pace.frame_ms > 0.0 && pace.fixed_ms > 0.0 && (pace.frame_ms + pace.fixed_ms).is_finite()
+        {
+            if self.pace.work != pace.work {
+                self.pace.other_work(pace.work);
+            }
+            self.pace.count += 1;
+            self.pace.frame_ms += pace.frame_ms;
+            self.pace.fixed_ms += pace.fixed_ms;
+        }
+    }
+
+    /// How many times slower than at its best the graphics chip runs, while it has slowed itself
+    /// down and holds the game up.
+    pub fn chip_slowed(&self) -> Option<f32> {
+        self.pace.slowed()
+    }
+
+    /// What it found out since the last call, for the log.
+    pub fn take_note(&mut self) -> Option<QualityNote> {
+        self.note.take()
     }
 
     /// Whether the settings turn automatic quality on.
@@ -389,12 +537,24 @@ impl AutoQuality {
 
     /// Finds the steps that change something under `values`. Call it when they change.
     pub fn refresh(&mut self, values: &PlayerValues) {
+        self.refresh_with(values, &|_, value| value);
+    }
+
+    /// [`Self::refresh`], where `effective` says what the engine makes of a setting's value. A step
+    /// whose values all come to the same is passed over, such as one that lowers the render scale
+    /// below what the upscaler takes.
+    pub fn refresh_with(
+        &mut self,
+        values: &PlayerValues,
+        effective: &dyn Fn(&str, SettingValue) -> SettingValue,
+    ) {
         self.counts = (0..self.ladder.steps.len())
             .map(|i| {
                 let changes = &self.ladder.steps[i].changes;
                 let shown = |key: &str, level| {
                     let value = self.value_at(values, key, level);
-                    value.or_else(|| values.in_force(key))
+                    let value = value.or_else(|| values.in_force(key))?;
+                    Some(effective(key, value))
                 };
                 changes.is_empty()
                     || changes
@@ -429,6 +589,7 @@ impl AutoQuality {
             return None;
         }
         let window = std::mem::take(&mut self.window);
+        self.pace.end(window.seconds / window.frames as f32);
         if std::mem::take(&mut self.settling) {
             return None;
         }
@@ -472,10 +633,7 @@ impl AutoQuality {
             self.slow_run = 0;
             self.good_run += 1;
             if self.good_run >= self.wait && self.level > 0 {
-                let counts = |i: &usize| self.counts[*i];
-                self.level = (0..self.level).rev().find(counts).unwrap_or(0);
-                // Steps below it that change nothing go with it.
-                self.level = (0..self.level).rev().find(counts).map_or(0, |i| i + 1);
+                self.level = self.one_up();
                 self.risen = Some(0);
                 if self.level == 0 {
                     self.before = None;
@@ -486,15 +644,39 @@ impl AutoQuality {
         }
     }
 
+    /// The level with one step fewer. Steps under it that change nothing go with it.
+    fn one_up(&self) -> usize {
+        let counts = |i: &usize| self.counts[*i];
+        let last = (0..self.level).rev().find(counts).unwrap_or(0);
+        (0..last).rev().find(counts).map_or(0, |i| i + 1)
+    }
+
     fn step_down(&mut self, mean: f32) {
         if self.risen.take().is_some() {
             self.wait = (self.wait * 2).min(MAX_GOOD_WINDOWS);
         }
-        let before = *self.before.get_or_insert(mean);
+        let fixed = self.pace.fixed;
+        let (before, fixed_before) = *self.before.get_or_insert((mean, fixed));
         let steps = self.ladder.steps.len();
         if let Some(next) = (self.level..steps).find(|i| self.counts[*i]) {
             self.level = next + 1;
-        } else if self.level > 0 && self.keep == 0 && mean > before * HELPED {
+        } else if self.level > 0 && self.keep == 0 {
+            if let Some(times) = self.pace.slowed() {
+                self.note = Some(QualityNote::ChipSlowed(times));
+                self.keep = REST_WINDOWS;
+                return;
+            }
+            // Against what the first step's frames would take at the chip's speed now.
+            let slower = match (fixed, fixed_before) {
+                (Some(now), Some(then)) if self.pace.busy >= GPU_BUSY && now.work == then.work => {
+                    (now.ms / then.ms).max(1.0)
+                }
+                _ => 1.0,
+            };
+            if mean <= before * slower * HELPED {
+                return;
+            }
+            self.note = Some(QualityNote::NoHelp);
             self.trial = Some(Trial {
                 level: self.level,
                 mean,
@@ -502,13 +684,13 @@ impl AutoQuality {
                 frames: 0,
                 seconds: 0.0,
             });
-            self.level = 0;
-            self.before = None;
+            self.level = self.one_up();
         }
     }
 
-    /// Judges the quality given back: slower than the steps were, and they had helped after all
-    /// (the scene grew heavier since the first), so they are taken again; otherwise it rests.
+    /// Judges the step given back: slower than with every step, and they had helped after all (the
+    /// scene grew heavier since the first), so it is taken again and the rest are kept; otherwise
+    /// the next is given back, and with none left it rests.
     fn judge_trial(&mut self, window: Window) {
         let Some(mut trial) = self.trial.take() else {
             return;
@@ -523,9 +705,20 @@ impl AutoQuality {
         let mean = trial.seconds / trial.frames as f32;
         if mean > trial.mean / HELPED {
             self.level = trial.level;
-            self.before = Some(mean);
+            self.before = Some((mean, self.pace.fixed));
             self.keep = REST_WINDOWS;
+            self.note = Some(QualityNote::Helped);
+        } else if self.level > 0 {
+            self.trial = Some(Trial {
+                level: self.level,
+                mean: trial.mean,
+                windows: 0,
+                frames: 0,
+                seconds: 0.0,
+            });
+            self.level = self.one_up();
         } else {
+            self.before = None;
             self.resting = self.rest;
             self.rest = (self.rest * 2).min(MAX_REST_WINDOWS);
         }
@@ -635,8 +828,8 @@ mod tests {
         let moves = run(&mut q, 60.0, |_| SLOW);
         assert_eq!(
             moves.iter().map(|m| m.1).collect::<Vec<_>>(),
-            [1, 2, 3, 0],
-            "{moves:?}"
+            [1, 2, 3, 2, 1, 0],
+            "one step at a time: {moves:?}"
         );
         assert!(q.resting());
         assert!(run(&mut q, 200.0, |_| SLOW).is_empty());
@@ -661,8 +854,116 @@ mod tests {
                 resolution_at_floor: false,
             }));
         }
-        assert_eq!(moves, [1, 2, 3, 0, 3], "straight back, and kept");
+        assert_eq!(moves, [1, 2, 3, 2, 3], "one back, and kept");
         assert!(!q.resting());
+    }
+
+    /// Runs `seconds` of frames that take `cost(level)` seconds at the chip's best, on a GPU that
+    /// fills them and runs `slower(t)` times slower at second `t`, and returns the levels.
+    fn run_on_a_chip(
+        q: &mut AutoQuality,
+        seconds: f32,
+        cost: impl Fn(usize) -> f32,
+        slower: impl Fn(f32) -> f32,
+    ) -> Vec<usize> {
+        let (mut t, mut moves) = (0.0, Vec::new());
+        while t < seconds {
+            let interval_s = cost(q.level()) * slower(t);
+            q.gpu(GpuPace {
+                frame_ms: interval_s * 950.0,
+                fixed_ms: 0.5 * slower(t),
+                work: 0,
+            });
+            t += interval_s;
+            moves.extend(q.frame(FrameTime {
+                interval_s,
+                target_s: FAST,
+                resolution_at_floor: false,
+            }));
+        }
+        moves
+    }
+
+    #[test]
+    fn a_chip_that_slows_itself_down_keeps_its_steps() {
+        // As on the tablet this came from: fine for a while, then everything 2.3 times slower,
+        // while each step takes 8% off.
+        let cost = |level: usize| 0.016 * 0.92f32.powi(level as i32);
+        let hot = |t: f32| if t < 60.0 { 1.0 } else { 2.3 };
+        let mut q = governor(4);
+        assert_eq!(run_on_a_chip(&mut q, 600.0, cost, hot), [1, 2, 3, 4]);
+        assert!(!q.resting());
+        assert!(
+            matches!(q.take_note(), Some(QualityNote::ChipSlowed(x)) if (2.2..2.4).contains(&x))
+        );
+        assert_eq!(q.take_note(), None);
+        // It cools down, and the steps come back one by one.
+        let moves = run_on_a_chip(&mut q, 120.0, cost, |_| 1.0);
+        assert_eq!(moves, [3, 2, 1, 0]);
+
+        // The slowing goes on while the steps are taken: they are judged at the chip's own speed.
+        let mut q = governor(4);
+        let warming = |t: f32| 1.4 + (t / 20.0).min(1.0) * 0.5;
+        let moves = run_on_a_chip(&mut q, 60.0, cost, warming);
+        assert_eq!(moves, [1, 2, 3, 4], "{:?}", q.take_note());
+    }
+
+    #[test]
+    fn a_chip_at_full_speed_or_with_little_to_do_gets_its_quality_back() {
+        // Steps that change nothing, at a steady speed.
+        let mut q = governor(3);
+        let moves = run_on_a_chip(&mut q, 60.0, |_| SLOW, |_| 1.0);
+        assert_eq!(moves, [1, 2, 3, 2, 1, 0]);
+        assert_eq!(q.take_note(), Some(QualityNote::NoHelp));
+
+        // A game the processor holds up: the chip idles down to a third of its speed.
+        let mut q = governor(3);
+        let (mut t, mut moves) = (0.0, Vec::new());
+        while t < 90.0 {
+            let interval_s = if t < 10.0 { FAST } else { SLOW };
+            let idle = if t < 10.0 { 1.0 } else { 3.0 };
+            q.gpu(GpuPace {
+                frame_ms: 4.0 * idle,
+                fixed_ms: 0.5 * idle,
+                work: 0,
+            });
+            t += interval_s;
+            moves.extend(q.frame(FrameTime {
+                interval_s,
+                target_s: FAST,
+                resolution_at_floor: false,
+            }));
+        }
+        assert_eq!(moves, [1, 2, 3, 2, 1, 0]);
+        assert_eq!(q.chip_slowed(), None);
+    }
+
+    #[test]
+    fn a_pass_that_does_other_work_is_not_a_slowed_chip() {
+        // The player turns on sharpening: the fixed pass takes three times as long for good.
+        let mut q = governor(3);
+        let run = |q: &mut AutoQuality, seconds: usize, fixed_ms, work| {
+            let mut moves = Vec::new();
+            for _ in 0..seconds * 30 {
+                q.gpu(GpuPace {
+                    frame_ms: 32.0,
+                    fixed_ms,
+                    work,
+                });
+                moves.extend(q.frame(FrameTime {
+                    interval_s: SLOW,
+                    target_s: FAST,
+                    resolution_at_floor: false,
+                }));
+            }
+            moves
+        };
+        run(&mut q, 5, 0.5, 1);
+        run(&mut q, 60, 1.5, 2);
+        assert_eq!((q.chip_slowed(), q.level()), (None, 0));
+        // Back at the first work and slower than it was: that is the chip.
+        run(&mut q, 5, 1.0, 1);
+        assert_eq!(q.chip_slowed(), Some(2.0));
     }
 
     #[test]

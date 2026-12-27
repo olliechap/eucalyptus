@@ -5,7 +5,7 @@
 //! here, so gameplay, VFX, behaviour and dedicated servers name sounds without linking
 //! `euc_audio` (README §7.1 rule 5). `euc_audio` re-exports every type.
 
-use euc_ecs::{Entity, Event};
+use euc_ecs::{Component, Entity, Event};
 use euc_math::WorldPos;
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +72,59 @@ impl StingerId {
     pub const fn from_name(name: &str) -> Self {
         Self(fold32(fnv1a64(name.as_bytes())))
     }
+}
+
+/// One post of a sound event, for as long as it plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EventInstance(pub u64);
+
+impl EventInstance {
+    /// Returned when a post plays nothing.
+    pub const NONE: Self = Self(0);
+
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+}
+
+/// An entity that emits sound: events posted on it follow its `WorldTransform`
+/// (`euc_audio_world`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AudioEmitter {
+    /// Size of the source; near a large source the image widens.
+    pub size_m: f32,
+}
+
+impl Component for AudioEmitter {}
+
+/// Where a crate that links no mixer sends its sounds. `euc_audio::AudioEngine` is one.
+pub trait SoundSink {
+    /// Posts an event on an emitter. [`EventInstance::NONE`] when it is unknown or refused.
+    fn post(
+        &mut self,
+        event: SoundEventId,
+        emitter: Entity,
+        params: &[(ParamId, f32)],
+    ) -> EventInstance;
+
+    /// The same, rising from silence over `fade_in_ms`: a loop that begins in the middle.
+    fn post_faded(
+        &mut self,
+        event: SoundEventId,
+        emitter: Entity,
+        params: &[(ParamId, f32)],
+        fade_in_ms: u16,
+    ) -> EventInstance;
+
+    /// Sets a parameter of one instance, reaching `value` over `interp_ms`.
+    fn set_param(&mut self, on: EventInstance, param: ParamId, value: f32, interp_ms: u16);
+
+    /// Sets a switch of an emitter, which the next post reads.
+    fn set_switch(&mut self, emitter: Entity, group: SwitchId, value: SwitchId);
+
+    fn stop(&mut self, instance: EventInstance, fade_ms: u16);
+
+    fn is_playing(&self, instance: EventInstance) -> bool;
 }
 
 /// What made a [`GameplayLoudness`] noise.

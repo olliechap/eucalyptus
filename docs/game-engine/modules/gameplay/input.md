@@ -76,6 +76,8 @@
 
 **Built (letters and pictures by the pad's make, INPUT-25, review).** `glyph_label_for`, `GlyphSet::make`, `DeviceManager::last_make` and `InputGlyphs::set_make`.
 
+**Built (vehicle controls, INPUT-10, done).** Ruling: `reviews/input10-ruling.md`. `driving_actions()` and `driving_context()` are a driver's ready-made actions and bindings for keys and a pad, and `ControlModes::set(map, player, mode)` swaps a player's context as they get in and out (`ControlMode`: on foot, driving, passenger, riding), only when the mode changes. `Modifier::PlayerPedal` and `Modifier::PlayerSteer` bend a trigger and a steering stick by `input.drive.pedal_curve`, `input.drive.pedal_inner` and `input.drive.steer_curve`; the look curve does not touch them. Making a vehicle's input of the frame is `euc_gameplay::VehicleIntent`'s.
+
 ## Purpose and scope
 
 `euc_input` turns raw device events from [platform](../core/platform.md) into the game-level
@@ -218,13 +220,13 @@ loss harmless (a lost frame does not drift the view) and let the server validate
 ```text
 Player 0 context stack (priority high → low)
   [100] Menu         consume: all          (pushed by ui-runtime when a menu opens)
-  [ 50] InVehicle    consume: Move, Look
+  [ 50] driving      consume: its own controls (not the look, not "use")
   [ 10] OnFoot       consume: none
   [  0] Global       consume: none         (Pause, Screenshot, PushToTalk)
 ```
 
 Contexts are ECS data (`InputContext` assets referenced by a `ContextStack` component), so pushing
-"InVehicle" is a command from [gameplay-framework](gameplay-framework.md) when the pawn enters a
+`driving` is a call of `ControlModes::set` from [gameplay-framework](gameplay-framework.md) when the pawn enters a
 car. A context change mid-hold cancels the held action (`Canceled` phase) so abilities clean up.
 
 ### Triggers and timing
