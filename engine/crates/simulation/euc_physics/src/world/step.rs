@@ -1238,6 +1238,8 @@ impl PhysicsWorld {
             substeps,
             ..solve::Settings::default()
         };
+        #[cfg(feature = "test-faults")]
+        let settings = crate::faults::joint_friction(settings);
         find_contacts(st, &mut own, &mut s, jobs, &hooks, &detector, events);
         find_islands(st, &own, &mut s);
         let forces = collector.forces.get_mut();

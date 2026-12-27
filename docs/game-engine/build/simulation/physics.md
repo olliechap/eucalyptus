@@ -6123,7 +6123,7 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-11c, PHYS-76 | todo |
+| P5 | S | PHYS-11c, PHYS-76 | doing |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
 The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on one core. That weighs against the switch and does not settle it: a Decision Maker rules on it, by the four points of `reviews/phys76-ruling.md`, 6. Until then `rapier` is the default.
@@ -6133,6 +6133,43 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 - *Ceilings*, measured again after PHYS-76: a restore of 2,000 bodies takes at most 0.35 ms apart, 1.2 in contact and 5.0 over the corner of four regions, and one of 64 in contact over the corner 0.2.
 - *Handling* is recorded again, with no new miss.
 - *The switch.* `physics.backend` is `engine` by default, and the goldens that change are listed with the reason. A game can still choose `rapier`; when that goes is not decided.
+
+**The evidence.** `record` in `tests/joint_record.rs`, release, on PHYS-76's end. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, with the brake as the solver has it and without.
+
+| Swing | By | Half after, s | Left at 10 s | At 30 s |
+|---|---|---|---|---|
+| Gate, 25 kg, on a post that leans 5 degrees | equation, with the brake or without | over 58 | 0.93 | 0.82 |
+| | in-house | over 58 | 0.93 | 0.82 |
+| | backend | over 58 | 0.92 | 0.80 |
+| Weight on an arm of 1 m | equation, no brake | over 58 | 1.00 | 0.99 |
+| | equation, brake | 9.5 | 0.48 | 0.11 |
+| | in-house | 9.5 | 0.48 | 0.12 |
+| | backend | over 58 | 0.93 | 0.83 |
+| Chain of five links, 1.5 m | equation, no brake | over 58 | 0.99 | 0.98 |
+| | equation, brake | 38.9 | 0.77 | 0.56 |
+| | in-house | 38.9 | 0.77 | 0.56 |
+| | backend | over 58 | 0.95 | 0.89 |
+| Ragdoll held by a hand | in-house | 1.4 | 0.32 | 0.13 |
+| | in-house without the brake | 2.4 | 0.37 | 0.20 |
+| | backend | 2.5 | 0.38 | 0.19 |
+
+- *The brake* does what its equation says, and in 6 s neither a weight nor a chain is over 0.004 rad from it (`what_swings_goes_by_its_equation`). Without the brake the in-house step keeps a swing as the equation does and better than the backend's. Ticks of 1/240 s change nothing. What a game sees is the brake itself: a weight on a metre stops in half a minute where the backend's has 83% left.
+- *The friction of limits.* 20 starts, 1 cm apart, the limb that points farthest from where it does without that friction after 5 s:
+
+| Limp ragdoll | In-house, median and most, rad | Over 0.25 | Backend | Without the friction, begun 1 mm aside |
+|---|---|---|---|---|
+| By a hand, hanging | 0.39, 0.45 | 20 | 0.41, 0.56 | 0.63, 0.80 |
+| By a hand, from 1 rad | 0.38, 0.39 | 20 | 0.35, 0.59 | 0.57, 0.60 |
+| By a foot | 1.20, 1.25 | 20 | 1.53, 2.52 | 0.15, 1.15 |
+| Hips 5 cm behind a ledge | 0.83, 2.61 | 19 | 2.04, 3.04 | 0.54, 3.00 |
+| Hips 25 cm behind it | 1.52, 3.09 | 20 | 1.96, 3.06 | 0.73, 2.00 |
+| On 10 degrees | 0.16, 0.18 | 0 | 0.20, 0.48 | 0.04, 0.19 |
+| On 20 degrees | 0.10, 0.31 | 1 | 0.24, 0.55 | 0.08, 0.23 |
+| On 30 degrees | 0.26, 0.35 | 13 | 1.45, 1.89 | 0.07, 0.12 |
+
+  The bound of 0.25 rad is missed. What hangs or falls is so touchy that 1 mm does as much, but by a foot and on 30 degrees it is the friction.
+- *Handling*: of 4,140 rows 19 miss on the in-house step and 20 on the backend's, and the 19 are among the 20.
+- *Ceilings*, on a machine on which PHYS-11c's own build takes 0.43 ms, 1.25, 5.9 and 0.10 (0.30, 0.95, 4.4 and 0.09 on its own day): 0.42 apart, 1.36 in contact, 6.2 over the corner and 0.10 for 64. So 0 to 9% more than PHYS-11c, which is 0.30, 1.03, 4.6 and 0.09 on that day's machine; on this one three of the four are over.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net` on both steps; `cargo run -p xtask -- ci --affected`.
 
