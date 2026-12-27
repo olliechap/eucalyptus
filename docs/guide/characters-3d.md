@@ -70,7 +70,7 @@ share it between everyone who wears it.
 
 **A skinned character does not read its material's textures (CHAR-23).** On its own it draws in the
 material's plain colour, roughness and metalness, so a model painted by a texture comes out white. Give
-each part its colour, metal-rough and emissive textures with `Characters::set_part_maps` (CHAR-39):
+each part its colour, metal-rough and emissive textures in its `PartLook`, below.
 [Draw a crowd](draw-a-crowd.md#textures-on-a-modelled-character) has the steps, for crowd people too.
 
 Then dress the pawn:
@@ -83,6 +83,31 @@ world.insert(pawn, SkinnedCharacter::new(mesh, material))?;
 ```
 
 If the character walks backwards, the `ModelFacing` is missing or the model already faces -Z.
+
+A model with several materials has a submesh for each. `SkinnedCharacter`'s material draws them all, unless
+the pawn also has a `CharacterParts`: one `PartLook` a submesh, in the mesh's order.
+
+```rust
+let looks = CharacterParts::new(vec![
+    PartLook { maps: PartMaps::base_color(coat_texture), ..PartLook::default() },
+    PartLook {
+        material: Some(cape),
+        sheen: Some(ClothSheen { amount: 0.5, roughness: 0.6 }),   // wool: a soft pale edge
+        ..PartLook::default()
+    },
+]);
+world.insert(pawn, looks.clone())?;   // clone it for everyone who dresses alike
+```
+
+| Field | Gives the part |
+|---|---|
+| `material` | Its own material; `None` is the `SkinnedCharacter`'s |
+| `maps` | Its colour, metal-rough and emissive textures |
+| `coverage` | Holes, or glass that follows a texture's alpha |
+| `sheen` | A fabric's pale edge: velvet about 1, wool 0.5, smooth cotton 0.1. It shows under the sun, points and spots |
+
+Insert another to change clothes, or remove it to go back to one material. A pedestrian that wears a crowd's
+look keeps that instead.
 
 ## Animate it
 
@@ -179,7 +204,5 @@ inside each other are pushed apart hard, which anti-cheat may put up for review.
 ## Not built yet
 
 - One call that loads a character file: a game writes the code above.
-- A pawn's `SkinnedCharacter` draws the whole mesh in one material. A model with several needs
-  `Characters::spawn_parts`, and the game then poses and moves it itself.
 - Colour, roughness and normal textures read from a character's material (CHAR-23), hair (CHAR-10), and
   motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

@@ -82,6 +82,7 @@
   sides (`char.gbuffer.two_sided`); crowd bodies do not yet (CHAR-52).
 - Cloth sheen (CHAR-44, in review): `Characters::set_part_sheen` and shading model 5, even round the
   normal, under sun, point and spot lights.
+- Looks for the parts of an entity's character (CHAR-47, in review): `CharacterParts`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 16 keys, 10 live
@@ -5341,7 +5342,7 @@ pipeline is below the crates that know garments, so a game's test does. No previ
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-19, CHAR-20, CHAR-39, CHAR-44 | todo |
+| P5 | S | CHAR-19, CHAR-20, CHAR-39, CHAR-44 | review |
 
 **Goal.** An entity's `SkinnedCharacter` can wear a red cape over a grey coat. Filed by
 `reviews/p5/char41-44-ruling.md`, D15: today an ECS character draws its whole mesh in one material, and the
@@ -5396,6 +5397,12 @@ impl Component for CharacterParts {}
 
 **Review.** An unchanged component costs a pointer compare a frame and no upload. CHAR-23 later reads the
 maps and the coverage from the material; the material and the sheen here stay.
+
+**Built.** As planned, plus `CharacterParts::new`. `a_garment_keeps_its_parts_look` is in `tests/cloth.rs`, whose
+rig it needs; the rest are in `tests/ecs_parts.rs`. A material id the scene never gave out falls back to the
+character's own. The id of a material that was removed cannot be told from a live one, so it draws as the default
+material, as it does everywhere else. One fault found on the way and mended: after a crowd look went away, a
+change of the character's own material reached only its first part.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), part materials
 (CHAR-19).

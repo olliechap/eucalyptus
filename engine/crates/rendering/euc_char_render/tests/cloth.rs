@@ -10,8 +10,8 @@ use std::sync::Arc;
 use euc_char_render::{
     AnimTexture, CharacterCloth, CharacterClothDesc, CharacterDesc, CharacterError,
     CharacterFeature, CharacterId, CharacterLod, CharacterLodChain, CharacterLods, CharacterMeshId,
-    CharacterPose, Characters, ClothPart, ClothPose, ClothStats, CrowdCharacter, CrowdFrame,
-    Crowds, SkinnedCharacter, SkinnedVertex,
+    CharacterParts, CharacterPose, Characters, ClothPart, ClothPose, ClothSheen, ClothStats,
+    CrowdCharacter, CrowdFrame, Crowds, PartLook, SkinnedCharacter, SkinnedVertex, CLOTH_MODEL_ID,
 };
 use euc_ecs::{World, WorldDesc};
 use euc_geometry::{Skinning, SkinningFeature, SKIN_PASS};
@@ -25,9 +25,9 @@ use euc_physics::{
     VisualOffset, WorldTransform,
 };
 use euc_renderer::{
-    FrameInput, MaterialId, MaterialParams, MeshData, Renderer, RendererDesc, View, ViewId,
-    GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
-    MATERIAL_FLAG_TWO_SIDED,
+    decode_model_word, FrameInput, MaterialId, MaterialParams, MeshData, Renderer, RendererDesc,
+    View, ViewId, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION,
+    GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED,
 };
 use euc_rhi::Device;
 
@@ -2028,4 +2028,96 @@ fn a_garment_starts_at_rest_under_its_joint() {
     }
     cape.reset(&pose(0.0)).unwrap();
     check(&cape, "reset");
+}
+
+/// An entity's `CharacterParts` dress its garment too (CHAR-47): the cape keeps its material and
+/// its sheen while it is simulated and once it is skinned again.
+#[test]
+fn a_garment_keeps_its_parts_look() {
+    let data = figure(COLUMNS, ROWS);
+    let (Some(mut handle), Some(mut ecs)) = (Rig::lit(), Rig::lit()) else {
+        return;
+    };
+    let mesh = handle.mesh(&data);
+    let id = handle.spawn(mesh, WorldPos::ORIGIN);
+    assert_eq!(ecs.mesh(&data), mesh);
+    let coat = ecs.material();
+    let blue = [&mut handle, &mut ecs].map(|rig| {
+        let scene = rig.r.scene_mut();
+        let blue = scene.add_material(MaterialParams {
+            base_color: [0.05, 0.1, 0.7, 1.0],
+            ..MaterialParams::default()
+        });
+        scene
+            .set_material_flags(blue, MATERIAL_FLAG_TWO_SIDED)
+            .unwrap();
+        blue
+    });
+    assert_eq!(blue[0], blue[1]);
+    let felt = ClothSheen {
+        amount: 0.5,
+        roughness: 0.7,
+    };
+    let (characters, scene) = (&handle.characters, handle.r.scene_mut());
+    characters
+        .set_part_materials(scene, id, &[coat, blue[0], coat])
+        .unwrap();
+    characters.set_part_sheen(id, CAPE, Some(felt)).unwrap();
+
+    let rows = still_pose();
+    let new =
+        |rig: &Rig| CharacterCloth::new(rig.cape(mesh, &data), &cape_desc(), &pose(&rows)).unwrap();
+    let mut cape = new(&handle);
+    let mut world = World::new(WorldDesc::default());
+    let entity = world.spawn();
+    world
+        .insert(entity, SkinnedCharacter::new(mesh, coat))
+        .unwrap();
+    world
+        .insert(entity, WorldTransform::at(WorldPos::ORIGIN))
+        .unwrap();
+    world.insert(entity, new(&ecs)).unwrap();
+    let looks = vec![
+        PartLook::default(),
+        PartLook {
+            material: Some(blue[1]),
+            sheen: Some(felt),
+            ..PartLook::default()
+        },
+    ];
+    world.insert(entity, CharacterParts::new(looks)).unwrap();
+    world
+        .insert(entity, CharacterPose { rows: rows.into() })
+        .unwrap();
+    handle.set_pose(id, &rows);
+    world.insert_resource(TickAlpha(1.0));
+    let fabric = |rig: &Rig| {
+        let device = rig.r.device();
+        let lighting = rig.lighting.as_ref().unwrap();
+        let emissive = lighting.read_capture(device, MAIN, GBUFFER_EMISSIVE);
+        let words = emissive.unwrap().to_f32().unwrap();
+        let cloth = (CLOTH_MODEL_ID, felt.param());
+        words
+            .iter()
+            .filter(|p| decode_model_word(p[3]) == cloth)
+            .count()
+    };
+    for _ in 0..3 {
+        blow(&mut cape, &rows);
+        blow(world.get_mut::<CharacterCloth>(entity).unwrap(), &rows);
+    }
+    handle.characters.set_cloth(id, Some((&cape, 1.0))).unwrap();
+    for simulated in [1, 0] {
+        if simulated == 0 {
+            handle.characters.set_cloth(id, None).unwrap();
+            let _ = world.remove::<CharacterCloth>(entity);
+        }
+        ecs.r.extract(&world);
+        for rig in [&mut handle, &mut ecs] {
+            rig.frame(&[camera()]);
+            assert_eq!(rig.stats(), (simulated, 0));
+            assert!(fabric(rig) > 200, "{} pixels of cape", fabric(rig));
+        }
+        assert_same_gbuffer(&handle, &ecs, &format!("simulated {simulated}"));
+    }
 }

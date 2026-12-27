@@ -90,8 +90,8 @@ pub use blob::{
     BLOB_MASK_PASS,
 };
 pub use components::{
-    CharacterBlobShadow, CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter,
-    CrowdClipFade, CrowdFrame, SkinnedCharacter,
+    CharacterBlobShadow, CharacterMorphWeights, CharacterParts, CharacterPose, CharacterSkin,
+    CrowdCharacter, CrowdClipFade, CrowdFrame, PartLook, SkinnedCharacter,
 };
 pub use crowd::{
     crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdClipFadeStats, CrowdDesc,

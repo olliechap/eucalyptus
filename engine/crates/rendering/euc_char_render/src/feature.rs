@@ -81,8 +81,8 @@ use crate::casters::{
     self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
 };
 use crate::components::{
-    CharacterBlobShadow, CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter,
-    CrowdClipFade, CrowdFrame, SkinnedCharacter,
+    CharacterBlobShadow, CharacterMorphWeights, CharacterParts, CharacterPose, CharacterSkin,
+    CrowdCharacter, CrowdClipFade, CrowdFrame, SkinnedCharacter,
 };
 use crate::crowd::{
     crowd_curvature_layout, crowd_cut_wgsl, crowd_skin_model_cut_wgsl, crowd_skin_model_wgsl,
@@ -1951,6 +1951,8 @@ struct ExtractedCharacter {
     blob: Option<BlobShadow>,
     /// Its `CrowdCharacter`'s mesh, whose blob it takes without a `CharacterBlobShadow`.
     crowd_mesh: Option<CrowdMeshId>,
+    /// Its `CharacterParts` (CHAR-47).
+    parts: Option<CharacterParts>,
 }
 
 /// One ECS crowd body as extract copied it.
@@ -1992,6 +1994,8 @@ struct EcsCharacter {
     look: Option<CrowdLook>,
     /// The crowd mesh whose part coverage it took with that look (CHAR-35).
     coverage: Option<CrowdMeshId>,
+    /// The part looks last applied; `None` while it wears a crowd look (CHAR-47).
+    parts: Option<CharacterParts>,
 }
 
 impl CharacterFeature {
@@ -2412,6 +2416,15 @@ impl CharacterFeature {
                     let look = x
                         .appearance
                         .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+                    // A crowd look wins over the entity's own part looks (CHAR-47), which go
+                    // before it comes and come after it goes.
+                    let parts = x.parts.as_ref().filter(|_| look.is_none());
+                    if parts.is_none()
+                        && let Some(old) = entry.parts.take()
+                    {
+                        dress(&characters, scene, id, Some(&old), None, c.material);
+                    }
+                    let redress = look != entry.look || was.material != c.material;
                     if look != entry.look {
                         apply_character_look(scene, instance, look, c.material);
                         let parts = x
@@ -2423,7 +2436,16 @@ impl CharacterFeature {
                         entry.coverage = to;
                         entry.look = look;
                     } else if was.material != c.material && look.is_none() {
-                        let _ = scene.set_material(instance, c.material);
+                        // And the parts a look that has gone left behind.
+                        let own = vec![c.material; 1 + characters.part_instances(id).len()];
+                        let _ = characters.set_part_materials(scene, id, &own);
+                    }
+                    if let Some(new) = parts {
+                        if redress || !same_parts(entry.parts.as_ref(), new) {
+                            let old = entry.parts.as_ref();
+                            dress(&characters, scene, id, old, Some(new), c.material);
+                        }
+                        entry.parts = Some(new.clone());
                     }
                     if entry.last.rows != x.rows {
                         let _ = match &x.rows {
@@ -2508,6 +2530,10 @@ impl CharacterFeature {
                 coverage = x.appearance.map(|(mesh, _)| mesh);
                 apply_character_coverage(&characters, &self.crowds, id, None, coverage);
             }
+            let parts = x.parts.clone().filter(|_| look.is_none());
+            if let Some(new) = &parts {
+                dress(&characters, scene, id, None, Some(new), c.material);
+            }
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
@@ -2515,6 +2541,7 @@ impl CharacterFeature {
                     last: x.clone(),
                     look,
                     coverage,
+                    parts,
                 },
             );
         }
@@ -2633,6 +2660,45 @@ fn apply_character_coverage(
             // The mesh's part maps too (CHAR-40), so promotion keeps the person's colours.
             let _ = characters.set_part_maps(id, k, crowds.part_maps(to, k));
         }
+    }
+}
+
+/// Whether an entity's part looks are the ones its character has: by pointer, then by value.
+fn same_parts(old: Option<&CharacterParts>, new: &CharacterParts) -> bool {
+    old.is_some_and(|old| Arc::ptr_eq(&old.0, &new.0) || old == new)
+}
+
+/// Puts a character's parts in the looks `new`, over the looks `old` it has (CHAR-47). A part
+/// `new` does not list goes back to `material` and to what it was without a look. What cannot be
+/// applied is left out: a material the scene does not have, a coverage or a sheen that is not
+/// valid, and a look past the mesh's parts.
+fn dress(
+    characters: &Characters,
+    scene: &mut GpuScene,
+    id: CharacterId,
+    old: Option<&CharacterParts>,
+    new: Option<&CharacterParts>,
+    material: MaterialId,
+) {
+    let looks = new.map_or(&[][..], |p| &p.0);
+    let count = characters.part_count(id);
+    let materials: Vec<MaterialId> = (0..count)
+        .map(|k| {
+            let own = looks.get(k).and_then(|l| l.material);
+            own.filter(|m| scene.material(*m).is_some())
+                .unwrap_or(material)
+        })
+        .collect();
+    let _ = characters.set_part_materials(scene, id, &materials);
+    let touched = looks.len().max(old.map_or(0, |p| p.0.len())).min(count);
+    for k in 0..touched {
+        let look = looks.get(k).copied().unwrap_or_default();
+        let part = k as u32;
+        let _ = characters.set_part_maps(id, part, Some(look.maps));
+        let coverage = look.coverage.filter(PartCoverage::is_valid);
+        let _ = characters.set_part_coverage(id, part, coverage);
+        let sheen = look.sheen.filter(ClothSheen::is_valid);
+        let _ = characters.set_part_sheen(id, part, sheen);
     }
 }
 
@@ -3884,6 +3950,7 @@ impl RenderFeature for CharacterFeature {
                         appearance: crowd.and_then(|c| Some((c.mesh, c.seed?))),
                         blob: world.get::<CharacterBlobShadow>(entity).map(|b| b.0),
                         crowd_mesh: crowd.map(|c| c.mesh),
+                        parts: world.get::<CharacterParts>(entity).cloned(),
                     }
                 },
             )
