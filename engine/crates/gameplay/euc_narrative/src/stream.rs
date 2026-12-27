@@ -9,7 +9,8 @@
 //! cuts go in first and steady samples fill what is left. Sequence positions are local; the
 //! source places them at `anchor`. Called at time 0 before [`Sequencer::play`], it is the
 //! prefetch: a game spawns the source, waits on `is_region_ready` (up to
-//! `narrative.prefetch_wait_s`), then plays.
+//! `narrative.prefetch_wait_s`), then plays. From the partition's next update after the source is
+//! spawned, that covers the cells and the HLOD proxies these samples see.
 
 use euc_math::{Vec3, WorldPos};
 use euc_reflect::settings::{Resolved, SettingValue};

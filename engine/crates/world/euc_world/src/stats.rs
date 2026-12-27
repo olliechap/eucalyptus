@@ -32,6 +32,10 @@ pub struct StreamingStats {
     pub held: u32,
     pub proxies_resident: u32,
     pub proxies_shown: u32,
+    /// Bytes the resident proxies hold, meshes and atlases, and stored bytes of proxy reads asked
+    /// for and not yet back. Neither is in `in_flight_bytes`, which is the cells' (WPART-50).
+    pub proxy_resident_bytes: u64,
+    pub proxy_in_flight_bytes: u64,
     /// Proxies in range of a source and not resident, this tick (WPART-49).
     pub late_proxies_now: u32,
     /// Entities cells have spawned and not despawned.
@@ -124,7 +128,7 @@ pub const CELL_STATES: [CellState; 7] = [
 
 /// The metrics [`StreamingStats::publish`] writes. Register them once with the engine's
 /// registry.
-pub const WORLD_METRICS: [MetricDesc; 15] = [
+pub const WORLD_METRICS: [MetricDesc; 17] = [
     MetricDesc::gauge("euc.world.cells_active", "count", "Cells that are active."),
     MetricDesc::gauge(
         "euc.world.cells_resident",
@@ -145,6 +149,16 @@ pub const WORLD_METRICS: [MetricDesc; 15] = [
         "euc.world.proxies_shown",
         "count",
         "HLOD proxies being drawn.",
+    ),
+    MetricDesc::gauge(
+        "euc.world.proxy_resident_bytes",
+        "bytes",
+        "Bytes the resident HLOD proxies hold: meshes and atlases.",
+    ),
+    MetricDesc::gauge(
+        "euc.world.proxy_inflight_bytes",
+        "bytes",
+        "Stored bytes of HLOD proxy reads asked for and not yet back.",
     ),
     MetricDesc::gauge(
         "euc.world.deadline_hit_ratio",
@@ -227,6 +241,8 @@ impl StreamingStats {
         gauge("euc.world.inflight_bytes", self.in_flight_bytes);
         gauge("euc.world.cells_held", u64::from(self.held));
         gauge("euc.world.proxies_shown", u64::from(self.proxies_shown));
+        gauge("euc.world.proxy_resident_bytes", self.proxy_resident_bytes);
+        gauge("euc.world.proxy_inflight_bytes", self.proxy_in_flight_bytes);
         gauge(
             "euc.world.deadline_hit_ratio",
             (self.deadline_hit_ratio() * 1_000.0).round() as u64,

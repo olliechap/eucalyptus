@@ -1,6 +1,7 @@
 //! WPART-49: a proxy in range of a source and not resident is late and counted, whatever stands
 //! in for it, and the partition reads proxies ahead of a moving source and with a pinned region
-//! so that none is.
+//! so that none is. WPART-50: those reads carry the tick they are needed by, their bytes are
+//! counted, and a cinematic that waits without a pin has its proxies.
 
 use euc_asset_db::AssetId;
 use euc_diagnostics::Metrics;
@@ -9,9 +10,9 @@ use euc_math::{DAabb, DVec3, Vec3, WorldPos};
 use euc_memory::PressureLevel;
 use euc_reflect::Reflect;
 use euc_world::{
-    payload_kind_hash, CellId, GridDesc, HlodDesc, MotionModel, PartitionRole, PartitionSettings,
-    PayloadRecord, PlannerSource, PressureInput, ScriptedIo, SourcePriority, StreamingStats,
-    WorldManifest, WorldPartition, ENTITIES_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND,
+    payload_kind_hash, CellId, GridDesc, HlodDesc, IoEvent, MotionModel, PartitionRole,
+    PartitionSettings, PayloadRecord, PlannerSource, PressureInput, ScriptedIo, SourcePriority,
+    StreamingStats, WorldManifest, WorldPartition, ENTITIES_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND,
 };
 use euc_world_cook::{EntityPayloadBuilder, ManifestBuilder};
 
@@ -377,4 +378,223 @@ fn memory_pressure_halts_the_look_ahead_for_proxies() {
     };
     assert!(ahead(PressureLevel::Ok));
     assert!(!ahead(PressureLevel::Hard));
+}
+
+/// Every proxy descriptor asked for since the log was `from` long: its cell, when, and by when.
+fn proxy_requests(rig: &Rig, from: usize) -> Vec<(CellId, u64, Option<u64>)> {
+    let events = rig.io.log()[from..].iter();
+    events
+        .filter_map(|event| match event {
+            IoEvent::Requested {
+                cell,
+                asset: read,
+                tick,
+                due_tick,
+                ..
+            } if *read == asset(*cell, 2) => Some((*cell, *tick, *due_tick)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_proxy_read_ahead_is_due_when_the_source_brings_it_into_range() {
+    let mut rig = Rig::new(4.0);
+    rig.run(&[still(-1_000.0, 10.0)], 20);
+    let from = rig.io.log().len();
+    let mut came = std::collections::BTreeMap::new();
+    let was: Vec<CellId> = rig.partition.hlod().late_proxies().collect();
+    assert!(was.is_empty());
+    let grid = GridDesc::default();
+    for i in 1..=900u32 {
+        let x = -1_000.0 + f64::from(i);
+        rig.step(&[moving(x, 10.0, 60.0, 0.0)]);
+        // 256 m cells whose near edge is within the radius straight ahead of the source.
+        for (cell, ..) in proxy_requests(&rig, from) {
+            let b = cell.bounds(&grid);
+            let dx = (b.min.0.x - x).max(x - b.max.0.x).max(0.0);
+            let dz = (b.min.0.z - 10.0).max(10.0 - b.max.0.z).max(0.0);
+            if (dx * dx + dz * dz).sqrt() <= f64::from(PROXY_RADIUS_M) {
+                came.entry(cell).or_insert(rig.tick);
+            }
+        }
+    }
+    let mut judged = 0;
+    for (cell, asked, due) in proxy_requests(&rig, from) {
+        let due = due.expect("a read for a source has a due tick");
+        assert!(due > asked, "{cell}: asked at {asked}, due at {due}");
+        let Some(&came) = came.get(&cell) else {
+            continue;
+        };
+        assert!(due <= came, "{cell}: due {due}, came {came}");
+        // One off to the side is due when a turn could bring it in, which is sooner. One straight
+        // ahead is due within a few ticks of when it comes.
+        let b = cell.bounds(&grid);
+        if !(b.min.0.z..b.max.0.z).contains(&10.0) {
+            continue;
+        }
+        assert!(due + 3 >= came, "{cell}: due {due}, came {came}");
+        // Four seconds of look-ahead; the first ones came with the source's first motion.
+        assert!(came - asked <= 241, "{cell}: {asked}, came {came}");
+        judged += 1;
+    }
+    assert!(judged >= 3, "{judged}");
+}
+
+#[test]
+fn a_turn_margin_read_is_due_when_the_source_could_be_there() {
+    // The row of proxies 3 m out of range to the north of the road: 3 ticks at 60 m/s.
+    let mut rig = Rig::new(4.0);
+    rig.run(&[still(-300.0, -3.0)], 20);
+    let from = rig.io.log().len();
+    rig.step(&[moving(-300.0, -3.0, 60.0, 0.0)]);
+    let beside = proxy(-300.0, 780.0);
+    let asked = proxy_requests(&rig, from);
+    let found = asked.iter().find(|(cell, ..)| *cell == beside);
+    let (_, tick, due) = found.expect("read for the turn");
+    assert!((2..=3).contains(&(due.unwrap() - tick)), "{tick} {due:?}");
+}
+
+#[test]
+fn a_proxy_in_range_is_due_after_the_cells_needed_now_and_a_pinned_one_at_no_tick() {
+    let mut rig = Rig::new(4.0);
+    rig.step(&[still(10.0, 10.0)]);
+    let asked = proxy_requests(&rig, 0);
+    assert!(asked.len() > 30);
+    assert!(asked.iter().all(|(_, tick, due)| *due == Some(tick + 1)));
+    let cells = rig.io.log().iter().filter_map(|event| match event {
+        IoEvent::Requested { cell, due_tick, .. } if cell.level() == 0 => Some(*due_tick),
+        _ => None,
+    });
+    let cells: Vec<Option<u64>> = cells.collect();
+    assert!(!cells.is_empty() && cells.iter().all(|due| *due == Some(1)));
+    let mut rig = Rig::new(4.0);
+    rig.partition.pin_region(landing());
+    rig.step(&[]);
+    let asked = proxy_requests(&rig, 0);
+    assert!(asked.len() > 30);
+    assert!(asked.iter().all(|(.., due)| due.is_none()));
+}
+
+#[test]
+fn the_bytes_of_proxies_are_counted_in_flight_and_resident() {
+    let mut rig = Rig::new(4.0);
+    let source = [still(10.0, 10.0)];
+    let first = rig.step(&source);
+    let grid = GridDesc::default();
+    let stored: u64 = proxy_requests(&rig, 0)
+        .iter()
+        .map(|(cell, ..)| {
+            assert_eq!(cell.level(), 1, "{:?}", cell.bounds(&grid));
+            let manifest = rig.partition.manifest();
+            let record = manifest.find(*cell).unwrap();
+            let bytes = manifest
+                .payloads(&record)
+                .map(|p| u64::from(p.stored_bytes));
+            bytes.sum::<u64>()
+        })
+        .sum();
+    assert!(stored > 0);
+    assert_eq!(first.proxy_in_flight_bytes, stored);
+    assert_eq!(first.proxy_resident_bytes, 0);
+    // The cells' bytes are counted apart, as before.
+    assert!(first.in_flight_bytes > 0);
+    let settled = rig.run(&source, 20);
+    assert_eq!(settled.proxy_in_flight_bytes, 0);
+    // A mesh of 16 bytes each; a descriptor's bytes are not kept.
+    let resident = u64::from(settled.proxies_resident);
+    assert!(resident > 30);
+    assert_eq!(settled.proxy_resident_bytes, resident * 16);
+    let metrics = Metrics::new();
+    first.publish(&StreamingStats::default(), &metrics);
+    assert_eq!(
+        metrics.gauge("euc.world.proxy_inflight_bytes"),
+        stored as i64
+    );
+    settled.publish(&first, &metrics);
+    assert_eq!(metrics.gauge("euc.world.proxy_inflight_bytes"), 0);
+    assert_eq!(
+        metrics.gauge("euc.world.proxy_resident_bytes"),
+        (resident * 16) as i64
+    );
+    // With nobody there they go, and their bytes with them.
+    assert_eq!(rig.run(&[], 30).proxy_resident_bytes, 0);
+}
+
+#[test]
+fn a_cinematic_that_waits_without_a_pin_waits_for_its_proxies() {
+    let around = |x: f64, z: f64| DAabb {
+        min: pos(x - 50.0, z - 50.0),
+        max: pos(x + 50.0, z + 50.0),
+    };
+    // The opening shot, and a cut 2 s later to the other side of the city.
+    let camera = [PlannerSource {
+        motion: MotionModel::Scripted,
+        future: vec![(2.0, pos(1_100.0, 1_100.0))],
+        ..PlannerSource::new(pos(-1_100.0, -1_100.0), SourcePriority::Cinematic)
+    }];
+    let (opening, cut) = (around(-1_100.0, -1_100.0), around(1_100.0, 1_100.0));
+    let (near_opening, near_cut) = (proxy(-500.0, -1_100.0), proxy(500.0, 1_100.0));
+    let mut rig = Rig::new(4.0);
+    for slow in [near_opening, near_cut] {
+        rig.io.set_stalled(asset(slow, 2), true);
+    }
+    rig.run(&camera, 60);
+    // Everything but one proxy each is in.
+    assert!(rig.resident(-1_100.0, -1_100.0) && rig.resident(1_100.0, 1_100.0));
+    assert!(!rig.partition.is_region_ready(opening));
+    assert!(!rig.partition.is_region_ready(cut));
+    rig.io.set_stalled(asset(near_opening, 2), false);
+    rig.run(&camera, 2);
+    assert!(rig.partition.is_region_ready(opening));
+    assert!(!rig.partition.is_region_ready(cut));
+    rig.io.set_stalled(asset(near_cut, 2), false);
+    let before = rig.run(&camera, 2);
+    assert!(rig.partition.is_region_ready(cut));
+    // The cut finds none late.
+    let after = rig.run(&[still(1_100.0, 1_100.0)], 20);
+    assert_eq!(after.late_proxy_events, before.late_proxy_events);
+}
+
+#[test]
+fn a_cinematic_does_not_wait_for_what_nothing_reads_or_has_failed() {
+    let place = DAabb {
+        min: pos(1_050.0, 1_050.0),
+        max: pos(1_150.0, 1_150.0),
+    };
+    // One proxy in range fails every time.
+    let mut rig = Rig::new(4.0);
+    rig.io.fail_next(asset(proxy(500.0, 1_100.0), 2), 1_000);
+    rig.run(&[still(1_100.0, 1_100.0)], 30);
+    assert!(rig.partition.stats().late_proxies_now > 0);
+    assert!(rig.partition.is_region_ready(place));
+    // Pressure holds back the far side of a cut: nothing reads it, so nobody waits for its
+    // proxies.
+    let mut rig = Rig::new(4.0);
+    rig.partition
+        .set_pressure_input(PressureInput::Fixed(PressureLevel::Hard));
+    let camera = [PlannerSource {
+        motion: MotionModel::Scripted,
+        future: vec![(2.0, pos(2_550.0, 2_550.0))],
+        ..PlannerSource::new(pos(-1_100.0, -1_100.0), SourcePriority::Cinematic)
+    }];
+    // Off the end of the city: no cells there, and the proxy of its corner in range.
+    let bare = DAabb {
+        min: pos(2_500.0, 2_500.0),
+        max: pos(2_600.0, 2_600.0),
+    };
+    let corner = asset(proxy(1_950.0, 1_950.0), 2);
+    rig.io.set_stalled(corner, true);
+    rig.run(&camera, 30);
+    assert!(!rig.resident(1_950.0, 1_950.0));
+    assert!(rig.partition.is_region_ready(bare));
+    // Without the pressure it is read, and waited for.
+    rig.partition
+        .set_pressure_input(PressureInput::Fixed(PressureLevel::Ok));
+    rig.run(&camera, 30);
+    assert!(!rig.partition.is_region_ready(bare));
+    rig.io.set_stalled(corner, false);
+    rig.run(&camera, 10);
+    assert!(rig.resident(1_950.0, 1_950.0));
+    assert!(rig.partition.is_region_ready(bare));
 }
