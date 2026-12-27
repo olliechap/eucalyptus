@@ -149,6 +149,8 @@ pub(super) struct Lock {
     /// How far the bodies are off: now, and for a spring as the substep began.
     pub off: f32,
     began: f32,
+    /// No farther off than this it is left so.
+    near: f32,
     /// How fast it lets them go on for each unit that it pushes. 0 for one that is shut.
     pub slack: f32,
     /// How fast a spring wants them to go for each unit that it is off.
@@ -175,7 +177,8 @@ impl Lock {
             true if self.is_spent => (0.0, 0.0),
             true => (self.pull * self.began - self.speed, self.slack),
             false => {
-                let mend = (grip.rate * self.off).clamp(-grip.push_speed, grip.push_speed);
+                let off = self.off - self.off.clamp(-self.near, self.near);
+                let mend = (grip.rate * off).clamp(-grip.push_speed, grip.push_speed);
                 (mend, self.slack)
             }
         }
@@ -270,6 +273,10 @@ pub(super) struct Row {
     pub is_limited: bool,
 }
 
+/// How far off a joint is left as it is, in metres and radians. Where the bodies are is rounded by up to a tenth of this near
+/// the origin. Pulled together for that too, a chain or a deck that is drawn nearly straight would never lie still: what is
+/// off along it by so little moves it a hundred times as far across.
+const NEAR: f32 = 1e-5;
 /// A most that a spring pushes in a substep that is none.
 const BOUNDLESS: f32 = 1e30;
 /// The turning, in radians per second, past which a load brakes no harder. Slow trembling is braked in full. A swing is
@@ -349,6 +356,9 @@ impl Row {
         (self.brake, self.brake_rate) = (joint.held.brake, 0.0);
         self.brake_axes = [Vec3::ZERO; 2];
         self.is_limited = false;
+        // As far out as the bodies are their places are rounded.
+        let far = centres.map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
+        let near = NEAR + (far[0] + far[1]) * f32::EPSILON;
         // The turning ones first: what is left of a push at the end of an arm once those have had theirs is all of its
         // own, and none of it is lost to rounding.
         for way in [3, 4, 5, 0, 1, 2] {
@@ -369,6 +379,7 @@ impl Row {
                 pull: spring.map_or(0.0, |s| h * s.stiffness * slack),
                 heed: spring.map_or(0.0, |s| h * s.damping * slack),
                 most,
+                near,
                 is_spring: spring.is_some(),
                 is_spent: impulse.abs() >= most,
                 impulse,

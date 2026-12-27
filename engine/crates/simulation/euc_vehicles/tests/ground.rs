@@ -775,10 +775,18 @@ fn a_loose_sheet_does_not_turn_the_wheel() {
     assert!(on > 30, "{on} ticks on it");
 }
 
-/// Planks joined end to end between two banks.
-#[test]
-fn a_car_crosses_a_plank_bridge_and_stands_on_it() {
-    let mut world = empty(G, 0);
+/// What a car that stands braked on a bridge does in the last 5 of 20 seconds.
+struct Stood {
+    end: WorldPos,
+    /// How far the car creeps, and how far the middle of the deck goes up and down, in metres.
+    creeps: f32,
+    sways: f32,
+}
+
+/// A car drives onto twelve planks that are joined end to end between two banks, `slack` nearer than the planks are long, and
+/// brakes past `stop`.
+fn on_a_bridge(desc: PhysicsWorldDesc, slack: f32, stop: f64) -> Stood {
+    let mut world = built(desc, StepMode::Full, G, 0);
     for z in [-15.0, 15.0] {
         let bank = world.spawn();
         world
@@ -819,29 +827,71 @@ fn a_car_crosses_a_plank_bridge_and_stands_on_it() {
             join(&mut world, pair[0], Some(pair[1]), frames);
         }
         for (plank, side) in [(planks[0], 0.5), (planks[11], -0.5)] {
-            let mut bank = edge(x, side * 12.0);
+            let mut bank = edge(x, side * (12.0 - slack));
             bank.translation.y = 4.95;
             join(&mut world, plank, None, [edge(x, side), bank]);
         }
     }
     let start = WorldTransform::at(at(0.0, 5.0 + ride(), 9.0));
-    let car = spawn(&mut world, start, Vec3::new(0.0, 0.0, -3.0), Fidelity::Full);
+    // Not all at the same pace, or two that stop near each other would stop in the same tick.
+    let speed = Vec3::new(0.0, 0.0, -3.0 - 0.1 * (stop as f32 * 7.0).fract());
+    let car = spawn(&mut world, start, speed, Fidelity::Full);
     let mut stood = None;
-    let mut moved = 0.0f32;
+    let mut creeps = 0.0f32;
+    let (mut low, mut high) = (f64::MAX, f64::MIN);
     for tick in 0..1200 {
         let z = place(&world, car).position.0.z;
-        let input = if z > 1.0 { throttle(0.1) } else { braked() };
+        let input = if z > stop { throttle(0.1) } else { braked() };
         drive(&mut world, car, input);
         world.run_schedule();
         if tick >= 900 {
+            let deck = place(&world, planks[5]).position.0.y;
+            (low, high) = (low.min(deck), high.max(deck));
             let is = place(&world, car).position;
-            moved = moved.max(is.relative_to(*stood.get_or_insert(is)).length());
+            creeps = creeps.max(is.relative_to(*stood.get_or_insert(is)).length());
         }
     }
-    let end = place(&world, car).position;
-    println!("on the bridge at {end:?}, moves {moved} m in 5 s");
+    Stood {
+        end: place(&world, car).position,
+        creeps,
+        sways: (high - low) as f32,
+    }
+}
+
+/// Planks joined end to end between two banks.
+#[test]
+fn a_car_crosses_a_plank_bridge_and_stands_on_it() {
+    let Stood { end, creeps, sways } = on_a_bridge(PhysicsWorldDesc::default(), 0.0, 1.0);
+    println!("on the bridge at {end:?}, creeps {creeps} m and sways {sways} m in 5 s");
     assert!(end.0.z.abs() < 4.0 && end.0.y > 3.0);
-    assert!(moved < 0.01, "{moved}");
+    assert!(creeps < 0.01, "{creeps}");
+}
+
+/// However little slack the deck has, neither it nor the car trembles. One start in each of these places in a debug build; the
+/// backend's deck goes up and down by up to 13 mm.
+#[test]
+fn a_loaded_bridge_lies_still() {
+    let starts = if cfg!(debug_assertions) { 1 } else { 24 };
+    for slack in [0.0, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3] {
+        let desc = PhysicsWorldDesc {
+            in_house_detection: true,
+            in_house_step: true,
+            ..PhysicsWorldDesc::default()
+        };
+        let stop = |i: i32| 0.4 + 0.053 * f64::from(i);
+        let runs: Vec<Stood> = (0..starts)
+            .map(|i| on_a_bridge(desc.clone(), slack, stop(i)))
+            .collect();
+        let sorted = |of: fn(&Stood) -> f32| {
+            let mut each: Vec<f32> = runs.iter().map(of).collect();
+            each.sort_by(f32::total_cmp);
+            (each[each.len() / 2], each[each.len() - 1])
+        };
+        let (sways, creeps) = (sorted(|r| r.sways), sorted(|r| r.creeps));
+        println!("{slack} m of slack: sways {sways:?}, creeps {creeps:?}");
+        assert!(sways.0 < 0.004 && sways.1 < 0.01, "{sways:?}");
+        assert!(creeps.1 < 0.01, "{creeps:?}");
+    }
 }
 
 /// A car on a loose plank in the air, both turning: only they push each other.

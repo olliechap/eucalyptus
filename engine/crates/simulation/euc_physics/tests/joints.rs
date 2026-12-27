@@ -563,6 +563,98 @@ fn loaded_table(w: &mut PhysicsWorld, mut r: impl FnMut(f32, f32) -> f32) -> Vec
     all
 }
 
+/// Twelve planks between two walls, the middle one heavy, and the walls nearer than the planks are long by `slack`.
+fn deck(w: &mut PhysicsWorld, middle: WorldPos, slack: f32, heavy: f32) -> Vec<BodyHandle> {
+    let half = vec3(1.5, 0.05, 0.49);
+    let wall = w.create_body(&BodyDesc::fixed(middle)).unwrap();
+    let mut all = vec![wall];
+    for i in 0..12 {
+        let kg = if i == 6 { heavy } else { 60.0 };
+        let place = middle.offset(vec3(0.0, 0.0, 5.5 - i as f32));
+        all.push(cube(w, place, half, kg));
+    }
+    let end = 6.0 - slack / 2.0;
+    for i in 0..13 {
+        let (a, from) = match i {
+            0 => (all[0], end),
+            _ => (all[i], -0.5),
+        };
+        let (b, to) = match i {
+            12 => (all[0], -end),
+            _ => (all[i + 1], 0.5),
+        };
+        for x in [-1.4, 1.4] {
+            let joint = JointDesc {
+                frame_a: moved(vec3(x, 0.0, from)),
+                frame_b: moved(vec3(x, 0.0, to)),
+                contacts_enabled: false,
+                ..JointDesc::new(a, Some(b), JointKind::Spherical)
+            };
+            w.create_joint(&joint).unwrap();
+        }
+    }
+    all.split_off(1)
+}
+
+/// How far any of `bodies` goes up and down in five seconds, 15 s on. Each tick `each` comes first.
+fn sways(
+    w: &mut PhysicsWorld,
+    bodies: &[BodyHandle],
+    mut each: impl FnMut(&mut PhysicsWorld),
+) -> f32 {
+    let jobs = JobSystem::new(0);
+    let mut seen = vec![(f32::MAX, f32::MIN); bodies.len()];
+    for tick in 0..1200 {
+        each(w);
+        w.step(&jobs, DT);
+        if tick < 900 {
+            continue;
+        }
+        for (b, (low, high)) in bodies.iter().zip(&mut seen) {
+            let up = place(w, *b).y;
+            (*low, *high) = (low.min(up), high.max(up));
+        }
+    }
+    seen.iter()
+        .map(|(low, high)| high - low)
+        .fold(0.0, f32::max)
+}
+
+/// What is off by rounding alone is not pulled together, near the origin or far from it, or a deck that hangs from both ends
+/// would sway on by centimetres for ever.
+#[test]
+fn a_loaded_deck_comes_to_rest() {
+    for far in [0.0, 1000.0] {
+        for slack in [0.02, 0.1, 0.3] {
+            let mut w = world(true);
+            let all = deck(&mut w, at(far, 0.0, 0.0), slack, 1350.0);
+            let most = sways(&mut w, &all, |_| {});
+            println!("{far} m out, {slack} m of slack: {most} m");
+            assert!(most < 0.004, "{most}");
+        }
+    }
+}
+
+/// What a game pushes as hard every tick works through the tick, on a body that hangs on joints too, and not as a knock each
+/// time. Two planks are pushed down as by the axles of a car.
+#[test]
+fn a_steady_push_on_what_hangs_is_no_knock() {
+    for slack in [0.005, 0.05] {
+        let mut w = world(true);
+        let all = deck(&mut w, at(0.0, 0.0, 0.0), slack, 60.0);
+        let (front, rear) = (all[4], all[7]);
+        let most = sways(&mut w, &all, |w| {
+            for b in [front, rear] {
+                let (place, _) = w.body_pose(b).unwrap();
+                w.apply_impulse(b, vec3(0.0, -6600.0 / 60.0, 0.0), place)
+                    .unwrap();
+            }
+        });
+        println!("{slack} m of slack: {most} m");
+        assert!(most < 0.001, "{most}");
+    }
+}
+
 /// How many of 60 arms and tables fall asleep within 15 s: about half, with every pass too, and far fewer where passes are
 /// left out too early (PHYS-65).
 #[test]

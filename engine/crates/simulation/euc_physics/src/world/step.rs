@@ -1844,6 +1844,7 @@ impl Work {
             &mut self.bodies,
             &self.kicks,
             &self.manifolds,
+            &self.joints,
             settings,
             dt,
             &mut self.rests,

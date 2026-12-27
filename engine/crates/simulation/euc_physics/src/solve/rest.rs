@@ -5,11 +5,15 @@
 //! may expect a knock again, and a car that rests on its wheels and one corner rocks for good. So a push that leaves
 //! its body where it is works over the whole tick instead.
 //!
+//! On a body that joints hold every push that comes about as hard as the tick before is a force. What hangs gives way to a
+//! knock before the joints turn it back, and a plank of a bridge under a car's wheel would jump by millimetres each tick.
+//!
 //! A blow against a body that may move and bounces is left alone, since a force does not bounce.
 
 use euc_math::Vec3;
 
 use super::contact::Manifold;
+use super::joint::Joint;
 use super::motion::{Body, Motion, Speed};
 use super::{each, inverse, Settings};
 
@@ -34,6 +38,8 @@ struct Kicked {
     left: f32,
     is_pressed: bool,
     is_blow: bool,
+    /// Whether joints hold it, and it is pushed about as hard as the tick before.
+    is_drawn: bool,
     /// Whether the blow drives it against what may move and bounces.
     is_struck: bool,
 }
@@ -62,11 +68,13 @@ const LEFT: f32 = 0.01;
 const NONE: u32 = u32::MAX;
 
 /// Takes the kicks that what touched the bodies last tick holds them against out of their velocities, and has them push
-/// for the whole of the tick. One that moves its body is left as it is. There is a kick for each body.
+/// for the whole of the tick, and so the steady ones of bodies on `joints`. Any other that moves its body is left as it is.
+/// There is a kick for each body.
 pub(crate) fn spread(
     bodies: &mut [Body],
     kicks: &[Kick],
     manifolds: &[Manifold],
+    joints: &[Joint],
     settings: &Settings,
     dt: f32,
     s: &mut Rests,
@@ -93,11 +101,17 @@ pub(crate) fn spread(
             left: 0.0,
             is_pressed: false,
             is_blow: k.is_blow,
+            is_drawn: false,
             is_struck: false,
         });
     }
     if s.kicked.is_empty() {
         return;
+    }
+    for b in joints.iter().flat_map(|j| j.bodies) {
+        if let Some(k) = s.kicked.get_mut(s.of[b as usize] as usize) {
+            k.is_drawn = !k.is_blow;
+        }
     }
     s.each(manifolds, |k, m, _, _| {
         for p in m.points[..m.count].iter().filter(|p| p.impulse > 0.0) {
@@ -133,7 +147,7 @@ pub(crate) fn spread(
         let Some(k) = s.kicked.get(*of as usize) else {
             continue;
         };
-        if k.is_pressed && !k.is_struck && k.left <= k.given * LEFT {
+        if k.is_drawn || k.is_pressed && !k.is_struck && k.left <= k.given * LEFT {
             b.linear -= kick.linear;
             b.angular -= kick.angular;
             (b.push, b.spin) = (kick.linear * (1.0 / dt), kick.angular * (1.0 / dt));
