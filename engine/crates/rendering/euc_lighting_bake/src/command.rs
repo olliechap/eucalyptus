@@ -30,16 +30,23 @@
 //! `baked_lighting_key`), and for a cell with baked captures `.mrci` (its `reflection_captures`
 //! index) and `.mrcp` (each `reflection_capture` part, LGT-27), for the world cook to list in
 //! the manifest.
+//!
+//! Interiors are baked after the cells (WPART-46): all of them, or with `--cell` those over a
+//! listed cell. One with lightmapped meshes gets `interior-<id>.<key>.lightmap` files and its own
+//! `.mblc` and `.mblk` payloads.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use euc_asset_db::AssetId;
 use euc_asset_pipeline::Cooker;
-use euc_world::{CellId, WorldManifest};
+use euc_world::{CellId, PayloadRecord, WorldManifest};
 use serde::Deserialize;
 
-use crate::cell::{BakeContent, CellBake, CellBakeSettings, CellBaker, TimeKey};
+use crate::cell::{
+    over_footprint, BakeContent, CellBake, CellBakeSettings, CellBaker, InteriorBake, TimeKey,
+};
+use crate::cell_payloads::{baked_cell_payloads, baked_interior_payloads};
 use crate::{BakeMaterial, BakeSun};
 
 /// The manifest's file name in a world directory.
@@ -145,10 +152,12 @@ impl BakeContent for DirContent {
 #[derive(Clone, Debug)]
 pub struct LightBakeReport {
     pub cells: Vec<CellBake>,
+    /// The interiors baked, those with nothing to bake included (WPART-46).
+    pub interiors: Vec<InteriorBake>,
 }
 
 impl LightBakeReport {
-    /// Short lines for a terminal: one a cell, then the totals.
+    /// Short lines for a terminal: one a cell, one an interior with a lightmap, then the totals.
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.cells.len() + 1);
         let (mut steps, mut hits, mut bad) = (0, 0, 0);
@@ -166,8 +175,26 @@ impl LightBakeReport {
                 cell.steps()
             ));
         }
+        let mut rooms = 0;
+        for room in self.interiors.iter().filter(|r| r.steps() > 0) {
+            rooms += 1;
+            steps += room.steps();
+            hits += room.cache_hits();
+            bad += room.mismatches();
+            out.push(format!(
+                "interior {}: {} lightmaps; {} of {} steps cached",
+                room.interior.0,
+                room.lightmaps.len(),
+                room.cache_hits(),
+                room.steps()
+            ));
+        }
+        let rooms = match rooms {
+            0 => String::new(),
+            n => format!(", {n} interiors"),
+        };
         out.push(format!(
-            "light bake: {} cells, {steps} steps, {hits} cached, {} baked, {bad} double-cook mismatches",
+            "light bake: {} cells{rooms}, {steps} steps, {hits} cached, {} baked, {bad} double-cook mismatches",
             self.cells.len(),
             steps - hits
         ));
@@ -178,7 +205,8 @@ impl LightBakeReport {
 /// Bakes the leaf cells `cells` (every leaf cell when empty) of the world in `world_dir` for the
 /// project at `project`, whose content is at `content`, with `bake_file`'s keys and materials.
 /// With `out`, writes each result there: `<cell bits, 16 hex>.<key>.probes` (`MPRB`),
-/// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`). With `payloads`, writes
+/// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`), and for an interior
+/// `interior-<id>.<key>.lightmap`. With `payloads`, writes
 /// each cell's streamed payloads there (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`, and its
 /// streamed reflection captures (LGT-27): `.mrci` (the index) and `.mrcp` (each part).
 pub fn cook_light_bake(
@@ -379,6 +407,15 @@ pub fn cook_light_bake_at(
             .collect()
     }
     .map_err(|e| e.to_string())?;
+    let interiors = manifest
+        .interiors()
+        .filter(|room| {
+            let over = |cell: &CellId| over_footprint(room, cell.bounds(manifest.grid()));
+            cells.is_empty() || cells.iter().any(over)
+        })
+        .map(|room| baker.bake_interior(&manifest, room.id, &settings))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
 
     if let Some(out) = out {
         std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -398,29 +435,46 @@ pub fn cook_light_bake_at(
                 write(format!("{bits:016x}.{n}.capture"), &capture.bytes)?;
             }
         }
-    }
-    if let (Some(dir), Some(world), Some(directions)) = (payloads, world_id, &directions) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for cell in &baked {
-            for p in crate::cell_payloads::baked_cell_payloads(world, cell, directions)
-                .map_err(|e| e.to_string())?
-            {
-                let kind = |name: &str| p.record.kind == euc_world::payload_kind_hash(name);
-                let ext = if kind(euc_lighting::BAKED_LIGHTING_NAME) {
-                    "mblc"
-                } else if kind(euc_lighting::REFLECTION_CAPTURES_NAME) {
-                    "mrci"
-                } else if kind(euc_lighting::REFLECTION_CAPTURE_NAME) {
-                    "mrcp"
-                } else {
-                    "mblk"
-                };
-                let path = dir.join(format!("{:032x}.{ext}", p.record.asset.0));
-                std::fs::write(&path, &p.bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        for room in &interiors {
+            for (k, lightmap) in room.lightmaps.iter().enumerate() {
+                let name = format!("interior-{}.{k}.lightmap", room.interior.0);
+                write(name, &lightmap.bytes)?;
             }
         }
     }
-    Ok(LightBakeReport { cells: baked })
+    if let (Some(dir), Some(world), Some(directions)) = (payloads, world_id, &directions) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let write = |record: &PayloadRecord, bytes: &[u8]| {
+            let kind = |name: &str| record.kind == euc_world::payload_kind_hash(name);
+            let ext = if kind(euc_lighting::BAKED_LIGHTING_NAME) {
+                "mblc"
+            } else if kind(euc_lighting::REFLECTION_CAPTURES_NAME) {
+                "mrci"
+            } else if kind(euc_lighting::REFLECTION_CAPTURE_NAME) {
+                "mrcp"
+            } else {
+                "mblk"
+            };
+            let path = dir.join(format!("{:032x}.{ext}", record.asset.0));
+            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        for cell in &baked {
+            let payloads = baked_cell_payloads(world, cell, directions);
+            for p in payloads.map_err(|e| e.to_string())? {
+                write(&p.record, &p.bytes)?;
+            }
+        }
+        for room in &interiors {
+            let payloads = baked_interior_payloads(world, room, directions);
+            for p in payloads.map_err(|e| e.to_string())? {
+                write(&p.record, &p.bytes)?;
+            }
+        }
+    }
+    Ok(LightBakeReport {
+        cells: baked,
+        interiors,
+    })
 }
 
 /// Reads `L/X/Y/S` (level, x, y, slab) as a cell.

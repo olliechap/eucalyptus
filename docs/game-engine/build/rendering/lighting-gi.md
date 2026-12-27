@@ -8237,11 +8237,34 @@ pass, which took the compiler half a minute, takes one second.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | LGT-22, WPART-28 | todo |
+| P5 | M | LGT-22, WPART-28 | todo |
 
-**Scope.** Filed by `reviews/terr43-ruling.md`. `eucalyptus-cook light bake --world DIR` opens
-`manifest.mwm`, but `eucalyptus-cook world hlod --out DIR` writes `<world>.manifest`
-(`euc_world_cook::manifest_name`), so one's output is not the other's input. One name for both, and a
-test that bakes a folder the world command wrote.
+**Scope.** Filed by `reviews/terr43-ruling.md`, widened by `reviews/p5/wpart46-ruling.md`. A folder
+`eucalyptus-cook world hlod --out` wrote can be baked by `eucalyptus-cook light bake` and streamed. Four
+things stop it: the manifest's name (`<world>.manifest` against `manifest.mwm`); leaf cells get no height
+range, since only proxies' cells call `include_height`, so a bake there has one layer of probes
+(and a leaf cell that holds only a room gets the room's height, not 0 to 0); the
+cooked meshes the bake reads are not written; and nothing lists the baked payloads in the manifest
+(follow `eucalyptus-cook terrain shelter`, TERR-43). A test cooks a world with a room by command, bakes it
+by command and streams it. Do it straight after WPART-46.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md).
+
+### LGT-67 A room's own probes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-46, LGT-37 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/wpart46-ruling.md`; expand before starting. A probe read blends the
+probes round a point with no test for the wall between them, so in a room, near an outside wall,
+characters, props and fog take daylight. An interior bakes a probe volume over its bounds, in the
+`baked_lighting` index and keys it already streams, and it takes a page of the probe buffer. The page
+table's entry has three unused words: they name the rooms over that leaf cell, and `page_at`,
+`fwd_page_at` and the CPU twin give a room's page to a point inside its box, the smallest room first.
+Room pages do not blend with their neighbours. To settle when expanding: how light steps at an open
+door, the most rooms a read may test, and the finest spacing in a room. Gate: in a sealed room at noon,
+a probe-lit surface anywhere in it is at most 0.5% of the exterior's luminance ("Leaking"), under the
+baked method. Every pipeline that includes these functions is compiled again; no layout changes.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Testing: Leaking).

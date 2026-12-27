@@ -109,11 +109,30 @@ impl LightBaker for ProjectBaker {
                 })
             })
             .collect();
-        Ok(json!({
+        let interiors: Vec<Value> = report
+            .interiors
+            .iter()
+            .map(|room| {
+                steps += room.steps();
+                hits += room.cache_hits();
+                json!({
+                    "interior": room.interior.0,
+                    "lightmaps": room.lightmaps.len(),
+                    "steps": room.steps(),
+                    "cache_hits": room.cache_hits(),
+                    "mismatches": room.mismatches(),
+                })
+            })
+            .collect();
+        let mut out = json!({
             "quality": quality.as_str(),
             "cells": cells,
             "steps": steps,
             "cache_hits": hits,
-        }))
+        });
+        if !interiors.is_empty() {
+            out["interiors"] = Value::Array(interiors);
+        }
+        Ok(out)
     }
 }

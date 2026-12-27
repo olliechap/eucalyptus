@@ -11,6 +11,11 @@
 //! machine or on the order the content answers in, and they are what every step is keyed by: a
 //! rebake after an edit traces again only the cells whose scene the edit changed.
 //!
+//! Interiors (WPART-46) are in every scene they come near: a room's walls and furniture shade the
+//! probes in it, which are its leaf cells'. [`interior_scene`] is the scene round one interior,
+//! and [`CellBaker::bake_interior`] bakes an atlas for its lightmapped meshes over it, which
+//! streams with the interior. A door that moves is no static mesh, so its opening is baked open.
+//!
 //! [`CellBaker::bake_cell`] bakes, per time-of-day key ([`TimeKey`]), a probe volume over the
 //! cell (`euc.lighting.probe_bake`) and, for the cell's lightmapped instances (those whose cooked
 //! mesh has a second UV set), a lightmap atlas (`euc.lighting.lightmap_bake`); then each of the
@@ -26,9 +31,11 @@ use euc_asset_pipeline::decode_cooked_mesh;
 use euc_ddc::StepRunner;
 use euc_lighting::captures::CaptureDesc;
 use euc_lighting::units;
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::{SettingValue, Values};
-use euc_world::{CellId, StaticMeshes, WorldManifest, STATIC_MESHES_KIND};
+use euc_world::{
+    CellId, InteriorId, InteriorRecord, StaticMeshes, WorldManifest, STATIC_MESHES_KIND,
+};
 
 use crate::capture::{CaptureBakeCook, CaptureBakeSettings, CaptureBaker, SunKeys};
 use crate::lighting_payload::{StaticLightShape, StaticLighting, STATIC_LIGHTING_KIND};
@@ -231,6 +238,24 @@ pub struct CellScene {
     pub own_triangles: usize,
 }
 
+/// An interior's bake scene and what is baked over it (WPART-46): its own lightmapped meshes. The
+/// probes that light the rest of the room are its leaf cells'.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InteriorScene {
+    pub interior: InteriorId,
+    pub host: CellId,
+    /// Lit by the first key; its origin is the middle of the interior's bounds.
+    pub scene: BakeScene,
+    /// The interior's lightmapped instances.
+    pub receivers: LightmapReceivers,
+    /// Each receiver instance's index in the interior's `static_meshes` payload, in order.
+    pub receiver_instances: Vec<u32>,
+    /// The interior's other static instances: casters only.
+    pub caster_instances: Vec<u32>,
+    /// As [`CellScene::point_sources`].
+    pub point_sources: Vec<(CellId, u32)>,
+}
+
 fn apply_key(scene: &mut BakeScene, key: &TimeKey) {
     scene.sun = key.sun;
     scene.sky_upper = key.sky_upper;
@@ -355,7 +380,8 @@ impl Loader<'_> {
 }
 
 /// The bake scene of leaf cell `cell` of `manifest`, lit by `settings`' first key, with its
-/// probe grid, its lightmap receivers and its captures.
+/// probe grid, its lightmap receivers and its captures. The cell's height covers every interior
+/// over its footprint, so a basement has probes.
 pub fn cell_scene<B: AsRef<[u8]>>(
     manifest: &WorldManifest<B>,
     content: &dyn BakeContent,
@@ -373,6 +399,14 @@ pub fn cell_scene<B: AsRef<[u8]>>(
     if !(low.is_finite() && high.is_finite() && high >= low) {
         (low, high) = (0.0, 0.0);
     }
+    let mut has_rooms = false;
+    for room in manifest.interiors() {
+        if over_footprint(&room, footprint) {
+            low = low.min(room.bounds.min.0.y);
+            high = high.max(room.bounds.max.0.y);
+            has_rooms = true;
+        }
+    }
     let cell_min = DVec3::new(footprint.min.0.x, low, footprint.min.0.z);
     let cell_max = DVec3::new(footprint.max.0.x, high, footprint.max.0.z);
     let origin = WorldPos(DVec3::new(
@@ -380,12 +414,7 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         (cell_min.y + cell_max.y) * 0.5,
         (cell_min.z + cell_max.z) * 0.5,
     ));
-    let margin = f64::from(settings.margin_m);
-    let grow = |p: DVec3, by: f64| WorldPos(DVec3::new(p.x + by, p.y + by, p.z + by));
-    let reach_world = euc_math::DAabb {
-        min: grow(cell_min, -margin),
-        max: grow(cell_max, margin),
-    };
+    let reach_world = grown(cell_min, cell_max, settings.margin_m);
     let Gathered {
         scene,
         receivers,
@@ -394,9 +423,16 @@ pub fn cell_scene<B: AsRef<[u8]>>(
         point_sources,
         captures,
         own_triangles,
-    } = gather(manifest, content, settings, origin, reach_world, Some(cell))?;
+    } = gather(
+        manifest,
+        content,
+        settings,
+        origin,
+        reach_world,
+        Own::Cell(cell),
+    )?;
     scene.check().map_err(|e| in_cell(e.to_string()))?;
-    let probes = probe_grid(cell_min, cell_max, own_triangles > 0, settings)
+    let probes = probe_grid(cell_min, cell_max, own_triangles > 0 || has_rooms, settings)
         .map_err(|e| in_cell(e.to_string()))?;
     Ok(CellScene {
         cell,
@@ -411,7 +447,64 @@ pub fn cell_scene<B: AsRef<[u8]>>(
     })
 }
 
-/// What [`gather`] collects: a scene and, for its own cell, what is baked over it.
+/// The box from `min` to `max` and `by` metres round it.
+fn grown(min: DVec3, max: DVec3, by: f32) -> DAabb {
+    let by = f64::from(by);
+    DAabb {
+        min: WorldPos(DVec3::new(min.x - by, min.y - by, min.z - by)),
+        max: WorldPos(DVec3::new(max.x + by, max.y + by, max.z + by)),
+    }
+}
+
+/// Whether `room` is over or under some of `footprint`, seen from above.
+pub(crate) fn over_footprint(room: &InteriorRecord, footprint: DAabb) -> bool {
+    let (a, b) = (room.bounds, footprint);
+    a.min.0.x < b.max.0.x && a.max.0.x > b.min.0.x && a.min.0.z < b.max.0.z && a.max.0.z > b.min.0.z
+}
+
+/// The bake scene of interior `interior` of `manifest` (WPART-46): everything within the margin of
+/// its bounds, in cells and interiors, lit by `settings`' first key, with its lightmap receivers.
+pub fn interior_scene<B: AsRef<[u8]>>(
+    manifest: &WorldManifest<B>,
+    content: &dyn BakeContent,
+    interior: InteriorId,
+    settings: &CellBakeSettings,
+) -> Result<InteriorScene, BakeError> {
+    settings.check()?;
+    let bad = |why: String| BakeError::BadScene(format!("interior {}: {why}", interior.0));
+    let record = manifest
+        .find_interior(interior)
+        .ok_or_else(|| bad("not in the world's manifest".into()))?;
+    let (min, max) = (record.bounds.min.0, record.bounds.max.0);
+    let origin = WorldPos(DVec3::new(
+        (min.x + max.x) * 0.5,
+        (min.y + max.y) * 0.5,
+        (min.z + max.z) * 0.5,
+    ));
+    let reach_world = grown(min, max, settings.margin_m);
+    let own = Own::Interior(interior);
+    let gathered = gather(manifest, content, settings, origin, reach_world, own)?;
+    gathered.scene.check().map_err(|e| bad(e.to_string()))?;
+    Ok(InteriorScene {
+        interior,
+        host: record.host,
+        scene: gathered.scene,
+        receivers: gathered.receivers,
+        receiver_instances: gathered.receiver_instances,
+        caster_instances: gathered.caster_instances,
+        point_sources: gathered.point_sources,
+    })
+}
+
+/// Whose instances a gathered scene bakes over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Own {
+    Nothing,
+    Cell(CellId),
+    Interior(InteriorId),
+}
+
+/// What [`gather`] collects: a scene and, for its owner, what is baked over it.
 struct Gathered {
     scene: BakeScene,
     receivers: LightmapReceivers,
@@ -422,18 +515,71 @@ struct Gathered {
     own_triangles: usize,
 }
 
+/// Collects a scene: [`gather`]'s state.
+struct Gatherer<'a> {
+    content: &'a dyn BakeContent,
+    loader: Loader<'a>,
+    reach: Reach,
+    out: Gathered,
+    receiver_meshes: BTreeMap<AssetId, u32>,
+}
+
+impl Gatherer<'_> {
+    /// Adds a `static_meshes` payload's instances: `own` is whether they are the scene's owner's.
+    fn static_meshes(&mut self, asset: AssetId, of: &str, own: bool) -> Result<(), BakeError> {
+        let bytes = self
+            .content
+            .payload(asset)
+            .map_err(|e| BakeError::BadScene(format!("{of}: static mesh payload: {e}")))?;
+        let statics =
+            StaticMeshes::decode(&bytes).map_err(|e| BakeError::BadScene(format!("{of}: {e}")))?;
+        let out = &mut self.out;
+        for (index, placed) in statics.meshes.iter().enumerate() {
+            let mut instance = instance_transform(
+                out.scene.origin,
+                placed.position,
+                placed.rotation,
+                placed.scale,
+            );
+            let material = self.loader.material(&mut out.scene, placed.material)?;
+            let (mesh, lit) = self.loader.mesh(placed.mesh)?;
+            let receiver = own && *lit;
+            for t in 0..mesh.triangle_count() {
+                let tri = instance.corners(mesh, t);
+                if receiver || self.reach.touches(&tri) {
+                    out.scene.triangle(tri, material);
+                    out.own_triangles += usize::from(own);
+                }
+            }
+            if receiver {
+                let next = out.receivers.meshes.len() as u32;
+                let slot = *self.receiver_meshes.entry(placed.mesh).or_insert(next);
+                if slot == next {
+                    out.receivers.meshes.push(mesh.clone());
+                }
+                instance.mesh = slot;
+                out.receivers.instances.push(instance);
+                out.receiver_instances.push(index as u32);
+            } else if own {
+                out.caster_instances.push(index as u32);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The scene round `origin`: the triangles of every static instance of base content, from any
-/// cell at any level, that touch `reach_world`, and every static light in it, lit by the first
-/// key; with `own_cell`, that cell's lightmapped instances whole (its receivers), its other
-/// instances as casters, and its authored captures. Cells in manifest order, instances and
-/// lights in payload order, then the brightest point lights first.
+/// cell at any level and any interior, that touch `reach_world`, and every static light in it, lit
+/// by the first key; with an owner, its lightmapped instances whole (its receivers), its other
+/// instances as casters, and a cell's authored captures. Cells in manifest order, then interiors by
+/// id, instances and lights in payload order, then the brightest point lights first.
 fn gather<B: AsRef<[u8]>>(
     manifest: &WorldManifest<B>,
     content: &dyn BakeContent,
     settings: &CellBakeSettings,
     origin: WorldPos,
-    reach_world: euc_math::DAabb,
-    own_cell: Option<CellId>,
+    reach_world: DAabb,
+    own: Own,
 ) -> Result<Gathered, BakeError> {
     let grid = manifest.grid();
     let reach = Reach {
@@ -442,70 +588,54 @@ fn gather<B: AsRef<[u8]>>(
     };
     let mut scene = BakeScene::new(origin);
     apply_key(&mut scene, &settings.keys[0]);
-    let mut loader = Loader {
+    let mut gatherer = Gatherer {
         content,
-        meshes: BTreeMap::new(),
-        materials: BTreeMap::new(),
+        loader: Loader {
+            content,
+            meshes: BTreeMap::new(),
+            materials: BTreeMap::new(),
+        },
+        reach,
+        out: Gathered {
+            scene,
+            receivers: LightmapReceivers::default(),
+            receiver_instances: Vec::new(),
+            caster_instances: Vec::new(),
+            point_sources: Vec::new(),
+            captures: Vec::new(),
+            own_triangles: 0,
+        },
+        receiver_meshes: BTreeMap::new(),
     };
-    let mut receivers = LightmapReceivers::default();
-    let mut receiver_meshes: BTreeMap<AssetId, u32> = BTreeMap::new();
-    let mut receiver_instances = Vec::new();
-    let mut caster_instances = Vec::new();
-    let mut captures = Vec::new();
     let mut points = Vec::new();
-    let mut own_triangles = 0;
     let mut black = None;
+    let rooms: Vec<InteriorRecord> = manifest
+        .interiors()
+        .filter(|room| room.bounds.intersects(reach_world))
+        .collect();
 
     for other in manifest.cells() {
-        if !other.content_bounds(grid).intersects(reach_world) {
+        // A room's lamps are in its host's payload, and a deep room is under its host's content.
+        let near = other.content_bounds(grid).intersects(reach_world);
+        if !near && !rooms.iter().any(|room| room.host == other.id) {
             continue;
         }
-        let own = Some(other.id) == own_cell;
+        let own = Own::Cell(other.id) == own;
         for payload in manifest.payloads(&other) {
             if payload.layer.is_some() {
                 continue;
             }
-            let read = |kind: &str| {
-                content.payload(payload.asset).map_err(|e| {
-                    BakeError::BadScene(format!("cell {}: {kind} payload: {e}", other.id))
-                })
-            };
-            if payload.kind == STATIC_MESHES_KIND {
-                let bytes = read("static mesh")?;
-                let statics = StaticMeshes::decode(&bytes)
-                    .map_err(|e| BakeError::BadScene(format!("cell {}: {e}", other.id)))?;
-                for (index, placed) in statics.meshes.iter().enumerate() {
-                    let mut instance =
-                        instance_transform(origin, placed.position, placed.rotation, placed.scale);
-                    let material = loader.material(&mut scene, placed.material)?;
-                    let (mesh, lit) = loader.mesh(placed.mesh)?;
-                    let receiver = own && *lit;
-                    for t in 0..mesh.triangle_count() {
-                        let tri = instance.corners(mesh, t);
-                        if receiver || reach.touches(&tri) {
-                            scene.triangle(tri, material);
-                            own_triangles += usize::from(own);
-                        }
-                    }
-                    if receiver {
-                        let next = receivers.meshes.len() as u32;
-                        let slot = *receiver_meshes.entry(placed.mesh).or_insert(next);
-                        if slot == next {
-                            receivers.meshes.push(mesh.clone());
-                        }
-                        instance.mesh = slot;
-                        receivers.instances.push(instance);
-                        receiver_instances.push(index as u32);
-                    } else if own {
-                        caster_instances.push(index as u32);
-                    }
-                }
+            if payload.kind == STATIC_MESHES_KIND && near {
+                gatherer.static_meshes(payload.asset, &format!("cell {}", other.id), own)?;
             } else if payload.kind == STATIC_LIGHTING_KIND {
-                let bytes = read("static lighting")?;
+                let bytes = content.payload(payload.asset).map_err(|e| {
+                    BakeError::BadScene(format!("cell {}: static lighting payload: {e}", other.id))
+                })?;
+                let scene = &mut gatherer.out.scene;
                 let lighting = StaticLighting::decode(&bytes)
                     .map_err(|e| BakeError::BadScene(format!("cell {}: {e}", other.id)))?;
                 if own {
-                    captures.extend_from_slice(&lighting.captures);
+                    gatherer.out.captures.extend_from_slice(&lighting.captures);
                 }
                 for (light_index, light) in lighting.lights.iter().enumerate() {
                     let at = relative(light.position, origin);
@@ -564,6 +694,20 @@ fn gather<B: AsRef<[u8]>>(
             }
         }
     }
+    for room in &rooms {
+        for payload in manifest.interior_payloads(room) {
+            if payload.kind == STATIC_MESHES_KIND {
+                let of = format!("interior {}", room.id.0);
+                gatherer.static_meshes(payload.asset, &of, Own::Interior(room.id) == own)?;
+            } else if payload.kind == STATIC_LIGHTING_KIND {
+                return Err(BakeError::BadScene(format!(
+                    "interior {}: its static lights belong in its host cell {}'s \
+                     `static_lighting` payload",
+                    room.id.0, room.host
+                )));
+            }
+        }
+    }
     // The brightest point lights first: they get the shadow mask's channels.
     points.sort_by(|(a, sa), (b, sb)| {
         let lum = |p: &BakePoint| crate::trace::luminance(p.intensity);
@@ -575,18 +719,10 @@ fn gather<B: AsRef<[u8]>>(
             })
             .then_with(|| sa.cmp(sb))
     });
-    let point_sources = points.iter().map(|(_, s)| *s).collect();
-    scene.points = points.into_iter().map(|(p, _)| p).collect();
-
-    Ok(Gathered {
-        scene,
-        receivers,
-        receiver_instances,
-        caster_instances,
-        point_sources,
-        captures,
-        own_triangles,
-    })
+    let mut out = gatherer.out;
+    out.point_sources = points.iter().map(|(_, s)| *s).collect();
+    out.scene.points = points.into_iter().map(|(p, _)| p).collect();
+    Ok(out)
 }
 
 /// The bake scene of capture `desc` (LGT-27): the content and static lights within
@@ -618,7 +754,7 @@ pub fn capture_scene<B: AsRef<[u8]>>(
     let (c, p) = (b.centre.0, desc.position.0);
     let margin = f64::from(settings.margin_m);
     let (ex, ey, ez) = (ext(0), ext(1), ext(2));
-    let reach_world = euc_math::DAabb {
+    let reach_world = DAabb {
         min: WorldPos(DVec3::new(
             (c.x - ex).min(p.x) - margin,
             (c.y - ey).min(p.y) - margin,
@@ -636,7 +772,7 @@ pub fn capture_scene<B: AsRef<[u8]>>(
         settings,
         desc.position,
         reach_world,
-        None,
+        Own::Nothing,
     )?
     .scene;
     scene.check()?;
@@ -728,7 +864,54 @@ impl CellBake {
     }
 }
 
-/// Bakes cells of a cooked world through the derived-data cache.
+/// What one interior's bake made (WPART-46).
+#[derive(Clone, Debug)]
+pub struct InteriorBake {
+    pub interior: InteriorId,
+    pub host: CellId,
+    /// One atlas per time key; none when the interior has no lightmapped instance.
+    pub lightmaps: Vec<LightmapCook>,
+    /// Each lightmap rect's instance, by its index in the interior's `static_meshes` payload.
+    pub receiver_instances: Vec<u32>,
+    /// The interior's other static instances.
+    pub caster_instances: Vec<u32>,
+    /// As [`CellBake::channel_lights`].
+    pub channel_lights: Vec<(CellId, u32, WorldPos)>,
+}
+
+impl InteriorBake {
+    /// Steps run or read.
+    pub fn steps(&self) -> usize {
+        self.lightmaps.len()
+    }
+
+    /// Steps read from the cache.
+    pub fn cache_hits(&self) -> usize {
+        self.lightmaps.iter().filter(|c| c.cache_hit).count()
+    }
+
+    /// Steps whose double-cook sample baked them again and found other bytes.
+    pub fn mismatches(&self) -> usize {
+        let bad = |c: &&LightmapCook| c.verified == Some(false);
+        self.lightmaps.iter().filter(bad).count()
+    }
+}
+
+/// The static lights of a scene's shadow channels after the sun: its first point lights, at most
+/// four, with where each came from and stands.
+fn channel_lights(scene: &BakeScene, sources: &[(CellId, u32)]) -> Vec<(CellId, u32, WorldPos)> {
+    sources
+        .iter()
+        .zip(&scene.points)
+        .take(euc_lighting::probes::PROBE_SHADOW_LIGHTS)
+        .map(|((c, i), p)| {
+            let [x, y, z] = p.position;
+            (*c, *i, scene.origin.offset(Vec3::new(x, y, z)))
+        })
+        .collect()
+}
+
+/// Bakes cells and interiors of a cooked world through the derived-data cache.
 #[derive(Clone, Copy)]
 pub struct CellBaker<'a> {
     /// The cook's step runner (`Cooker::step_runner`).
@@ -756,35 +939,18 @@ impl CellBaker<'_> {
             lightmaps: Vec::new(),
             receiver_instances: built.receiver_instances.clone(),
             caster_instances: built.caster_instances.clone(),
-            channel_lights: built
-                .point_sources
-                .iter()
-                .zip(&built.scene.points)
-                .take(euc_lighting::probes::PROBE_SHADOW_LIGHTS)
-                .map(|((c, i), p)| {
-                    let [x, y, z] = p.position;
-                    (*c, *i, built.scene.origin.offset(Vec3::new(x, y, z)))
-                })
-                .collect(),
+            channel_lights: channel_lights(&built.scene, &built.point_sources),
             captures: Vec::with_capacity(built.captures.len()),
         };
         let probes = ProbeBaker {
-            runner: self.runner,
-        };
-        let lightmaps = LightmapBaker {
             runner: self.runner,
         };
         for key in &settings.keys {
             let mut scene = built.scene.clone();
             apply_key(&mut scene, key);
             out.probes.push(probes.bake(&scene, &built.probes)?);
-            if let Some(lightmap) = &settings.lightmap
-                && !built.receivers.instances.is_empty()
-            {
-                out.lightmaps
-                    .push(lightmaps.bake(&scene, &built.receivers, lightmap)?);
-            }
         }
+        out.lightmaps = self.lightmaps(&built.scene, &built.receivers, settings)?;
         if settings.capture_samples > 0 && !built.captures.is_empty() {
             let suns: Vec<V3> = settings
                 .keys
@@ -808,6 +974,63 @@ impl CellBaker<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// An atlas a key for `receivers` over `scene`; none without receivers or with lightmaps off.
+    fn lightmaps(
+        &self,
+        scene: &BakeScene,
+        receivers: &LightmapReceivers,
+        settings: &CellBakeSettings,
+    ) -> Result<Vec<LightmapCook>, BakeError> {
+        let Some(lightmap) = &settings.lightmap else {
+            return Ok(Vec::new());
+        };
+        if receivers.instances.is_empty() {
+            return Ok(Vec::new());
+        }
+        let baker = LightmapBaker {
+            runner: self.runner,
+        };
+        let mut scene = scene.clone();
+        settings
+            .keys
+            .iter()
+            .map(|key| {
+                apply_key(&mut scene, key);
+                baker.bake(&scene, receivers, lightmap)
+            })
+            .collect()
+    }
+
+    /// Bakes one interior's lightmaps (WPART-46). Its probes and captures are its cells'.
+    pub fn bake_interior<B: AsRef<[u8]>>(
+        &self,
+        manifest: &WorldManifest<B>,
+        interior: InteriorId,
+        settings: &CellBakeSettings,
+    ) -> Result<InteriorBake, BakeError> {
+        let built = interior_scene(manifest, self.content, interior, settings)?;
+        Ok(InteriorBake {
+            interior,
+            host: built.host,
+            lightmaps: self.lightmaps(&built.scene, &built.receivers, settings)?,
+            channel_lights: channel_lights(&built.scene, &built.point_sources),
+            receiver_instances: built.receiver_instances,
+            caster_instances: built.caster_instances,
+        })
+    }
+
+    /// Bakes every interior of the manifest, by id.
+    pub fn bake_interiors<B: AsRef<[u8]>>(
+        &self,
+        manifest: &WorldManifest<B>,
+        settings: &CellBakeSettings,
+    ) -> Result<Vec<InteriorBake>, BakeError> {
+        manifest
+            .interiors()
+            .map(|room| self.bake_interior(manifest, room.id, settings))
+            .collect()
     }
 
     /// Bakes every leaf cell of the manifest, in the manifest's order.

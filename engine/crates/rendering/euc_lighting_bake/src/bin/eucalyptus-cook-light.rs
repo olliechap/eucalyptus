@@ -14,9 +14,10 @@ const USAGE: &str = "usage:
 
 bake bakes the leaf cells of the cooked world in DIR (manifest.mwm and its payloads and meshes,
 each named by its asset id) through the project's cook cache: per time key of the bake FILE a
-probe volume and a lightmap, and the cell's reflection captures. --cell bakes only that cell
-(repeat it for more); --out writes each result there; --payloads writes each cell's streamed
-baked lighting payloads there (the bake FILE's `world` names the world's asset id).";
+probe volume and a lightmap, and the cell's reflection captures. Interiors follow, a lightmap
+per time key each. --cell bakes only that cell and the interiors over it (repeat it for more);
+--out writes each result there; --payloads writes each cell's and interior's streamed baked
+lighting payloads there (the bake FILE's `world` names the world's asset id).";
 
 fn main() -> ExitCode {
     let all: Vec<String> = std::env::args().skip(1).collect();
