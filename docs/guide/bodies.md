@@ -14,7 +14,8 @@ behind the same calls, and a game chooses one in its settings.
 
 `engine` lets hardly anything fast through a thin wall, lets hardly a joint gain speed by itself, and goes on bit for
 bit after a rollback, in contact too, if the bodies left out of it do what they did. On four cores it is faster than `rapier`, on two about the same,
-and on one up to twice as slow. It runs on the app's job pool
+and on one up to twice as slow. A heap of thousands can take twice as long to come to rest, and cost up to three
+times as much on one core over that time. It runs on the app's job pool
 (`PhysicsPlugin::install_in`). `physics.sim_workers` gives the number of threads only in a world with no app
 whose game supplies no pool.
 

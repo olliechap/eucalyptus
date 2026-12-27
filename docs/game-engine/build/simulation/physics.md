@@ -2449,7 +2449,7 @@ In `seams.rs` `bodies_that_overlap_are_in_one_region` asks for 20 pairs met and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10d, PHYS-10e | review |
+| P4 | M | PHYS-10d, PHYS-10e | done |
 
 **Scope.** D6 joints for ragdolls, props and off-road vehicles, on the in-house step. Name what builds hulls from bare points once the backend goes (PHYS-09c).
 
@@ -2486,7 +2486,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 **Cost.** None for worlds without D6 joints: `bench_city_step` 19.5 ms before and after, by turns.
 
-**Reviewed.** `reviews/phys11b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. It also rules that PHYS-09c, 09d, 10a, 10b and 10c are done, each merged after a clean full check.
+**Reviewed.** `reviews/phys11b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. It also rules that PHYS-09c, 09d, 10a, 10b and 10c are done, each merged after a clean full check. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2545,7 +2545,7 @@ The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine): P
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-11a, PHYS-11b | review |
+| P4 | M | PHYS-11a, PHYS-11b | done |
 
 **Built.** Provisional on: PHYS-11a, PHYS-11b. All on the in-house step only, which stays off by default.
 - *Bounces.* A contact gave the speed that it met with back once at the end of the tick, point by point. A box that came down on one corner and then the next got both speeds back, and one thrown at 20 m/s in a room reached many times that.
@@ -2592,7 +2592,7 @@ that nothing gains speed there. All other physics and vehicle tests, in release 
 
 **Cost.** None to see: `bench_city_step` 19.9 ms for 19.5, by one run.
 
-**Reviewed.** `reviews/phys68-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made.
+**Reviewed.** `reviews/phys68-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2600,7 +2600,7 @@ that nothing gains speed there. All other physics and vehicle tests, in release 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68 | review |
+| P4 | M | PHYS-68 | done |
 
 **Scope.** On the in-house step, from PHYS-09c, 09d and 10d (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9; `reviews/phys09d-ruling.md`):
 - what a border of tiles costs a body, about 35 µs;
@@ -2659,7 +2659,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 **Tests.** `tests/beside.rs`: `boxes_loaded_stay_on_rough_tiles_of_fields` and `_of_meshes`, `boxes_thrown_stay_on_rough_tiles_of_fields` and `_of_meshes`, `a_box_slides_over_the_seam_of_moving_slabs`, `a_box_turns_on_the_spot_over_a_seam`, `what_tumbles_over_flat_pieces_is_not_pushed_along_them`, all on the in-house step whatever the environment asks for. `few_steep_fast_cylinders_land_deep` asks for less. A dumb-bell of `a_heap_of_every_shape_settles` rocks for 18 s and not 17.
 
-**Reviewed.** `reviews/phys69-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. Bodies that turned tripped over flush seams before them. The golden hash is approved there: all of its change is the points that wait. It also rules that PHYS-10d, 10e, 53, 63, 64 and 11a are done, merged after a clean check.
+**Reviewed.** `reviews/phys69-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. Bodies that turned tripped over flush seams before them. The golden hash is approved there: all of its change is the points that wait. It also rules that PHYS-10d, 10e, 53, 63, 64 and 11a are done, merged after a clean check. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2667,7 +2667,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-11a | review |
+| P4 | S | PHYS-11a | done |
 
 **Scope.** From `reviews/phys11a-ruling.md`, 5, 9 and 10, and `reviews/seams-handling-ruling.md`, A1:
 - a step with swept bodies allocates nothing, with fast bodies in `detection_alloc`;
@@ -2700,7 +2700,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 **Limits.** Long bodies can still end astride of a thin wall, and may stay so for many ticks, for their middle is held on its side.
 
-**Reviewed.** `reviews/phys70-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. A sensor's millimetre is added to its code: the rule for walls told of one 4 mm away.
+**Reviewed.** `reviews/phys70-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. A sensor's millimetre is added to its code: the rule for walls told of one 4 mm away. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2708,7 +2708,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68 | review |
+| P4 | M | PHYS-68 | done |
 
 **Scope.**
 - PHYS-10b's table of tests that differ, one by one: the step is mended, or the test's own assumption is.
@@ -2741,7 +2741,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 **Left.** Whether players see the cart's landings or the SUV's shift when the server's state comes in was judged from traces: no more than on the backend (`reviews/phys11c-route-ruling.md`, 4). A band about the gearbox's threshold would be better, on either step: file it if a game shows it.
 
-**Reviewed.** `reviews/phys71-ruling.md` (Decision Maker, 2026-12-26): approved with six changes, all made.
+**Reviewed.** `reviews/phys71-ruling.md` (Decision Maker, 2026-12-26): approved with six changes, all made. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -6021,7 +6021,7 @@ joint's bodies. It is to name them, and wake them.
 |---|---|---|---|
 | P5 | L | PHYS-11c | todo |
 
-It starts after PHYS-74. It is for restores: under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1).
+It comes after PHYS-76, which works on the same step, and does not wait for PHYS-74. It is for restores: under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1).
 
 **Scope.** Found by PHYS-10e's review. The backend still keeps the bodies, and works out the mass properties in the world of each that is moved, which nothing outside it can leave out: most of what a restore costs.
 Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step.
@@ -6035,7 +6035,7 @@ What the step keeps in `MPSN` version 3 gets another number if it changes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-65 | todo |
+| P5 | L | PHYS-65 | review |
 
 **Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. PHYS-67 would win little of it: solving is 40% of the step, finding contacts 32%, the step's own code 14% and the backend's functions under 4%.
 Known to be worth a look: joints (16% of the step), the closest points of two shapes (16%), contacts being solved (15%); shares go out by their number of bodies, and a ragdoll costs several times what as many boxes do, so it goes too late;
@@ -6047,6 +6047,40 @@ and an island with one joint is never cut, so one ragdoll in a heap of thousands
 - four cores: no row slower than PHYS-11c left it by over 5%.
 
 No change of bits without a test of the spread of what sleeps (`what_carries_a_load_on_joints_sleeps`, `ragdoll_pile_settles`). If it misses after joints, closest points and contacts have each been worked on, it goes back to a Decision Maker with a profile and is not stretched.
+
+**The gates are missed, and the package is closed with that** (`reviews/phys72-ruling.md`). By turns on one machine, medians of three runs, ms a step and times the backend. In brackets what PHYS-11c left, from one run on another day:
+
+| | Backend | One core | Two | Four |
+|---|---|---|---|---|
+| City with ragdolls | 9.57 | 16.17, **1.69** (19.0) | 9.44, 0.99 (11.0) | 6.23 (6.9) |
+| City without | 6.81 | 9.89, 1.45 (12.0) | 6.25, 0.92 (7.4) | 4.46 (5.3) |
+| Heap of 1,000 | 1.50 | 2.76, **1.84** (3.2) | 1.90, **1.27** (2.1) | 1.40 (1.6) |
+| Heap of 4,000 | 14.54 | 19.03, 1.31 (20.4) | 13.84, 0.95 (14.8) | 11.51 (12.3) |
+
+The review measured 1.64, 1.88 and 1.36 for the three in bold. On one day, by turns, the settled city went from 15.9 to 12.7 ms, with the backend at 7.7. The gate for four cores is met.
+
+**As built.**
+- *A tree of joints* is gone over once each way in a pass (`src/solve/ties.rs`). What a joint makes of its bodies is inverted once a substep, with what a push farther in does folded into it, and speeds change by body and not by push.
+- *Joints are worked out again once a body of their island has turned by 0.002 rad* (`ASKEW`). Until then what is off goes on with the speeds. Not where joints make loops, and not where one lets its bodies move apart, as a rope or a slider does.
+- *Contacts of what is fixed and at rest*, which most are, leave out the half of the work that is for it. The bits are the same.
+- *A sweep ends at once* before a plane that is not reached, and the finder leaves a triangle whose plane is farther than was asked. Whether neighbours block a side of a box in a compound is worked out once.
+- *A pair that is slow* is not asked how far ahead to look, and one whose contacts are kept hands its impulses on directly.
+- *The turning of a body* takes two of Newton's steps for three under 30 rad/s.
+
+**Tried and taken back.**
+- Contacts kept until a pair has moved by 1 mm or 0.01 rad, for 0.1 mm and 0.001: 6% faster, and towers lean 44 mm for 22, a box that creeps over an edge tips late, a heap of ragdolls does not sleep, and two heaps do not go back closely. At 0.2 mm it wins 2% and towers lean 31 mm.
+- The closest points begun from last tick's way out and ended sooner: 1%, and the kernel's golden bits change.
+- An earlier end of the passes of joints: 2 to 3%, near to where loads on joints were seen to tremble.
+- Five substeps for six: 8%, and nine tests fail.
+- What a pass does not need moved out of a block: nothing. Wider instructions (AVX2): the same bits and time, and AVX-512 slower. Fewer passes: 3 to 5% in the city, and the heap is slower.
+
+**Limits.**
+- *A body that goes round slowly on a joint*, under 0.7 rad/s with nothing that slows it, loses up to 8% of its energy in 10 s. The brake takes more from anything with a load.
+- *Heaps that fall cost more than the benches say*, which time heaps that lie still. Let fall and left to sleep for 20 s, on one core, one arrangement: 1,000 boxes 314 ms in all for the backend's 110, 4,000 boxes 16.1 s for 5.4, and those sleep after 14.0 s for 7.4. PHYS-76.
+
+**Tests.** `what_moves_along_a_joint_is_seen_in_every_substep` in `tests/limit.rs`: a weight that goes round on a rope keeps 98% of its speed in 5 s, and a slider the turning of its two bodies. The tests of the spread and all other tests stand as they were.
+
+**Reviewed.** `reviews/phys72-ruling.md` (Decision Maker, 2026-12-27): approved with three changes, all made. The first mends ropes and sliders, which lost their speed. The bars are not lowered; PHYS-76 goes on with them.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 
@@ -6089,13 +6123,14 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-11c, PHYS-72 | todo |
+| P5 | S | PHYS-11c, PHYS-76 | todo |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
+The evidence may be made now, on PHYS-72's end, and is looked at again only where PHYS-76 changes bits. The switch needs PHYS-76's gates met. If any is missed `rapier` stays the default, this package closes with its evidence, and whether steadier physics is worth the time on one core is Ollie's to say (`reviews/phys72-ruling.md`).
 - *What is still to be shown*, by an ignored `record` in a test file as `handling` has: tables and drawn frames, both steps side by side, from plain poses with no renderer, 12 frames of each, 0.25 s apart, from the side.
-  - *The brake of joints.* A door, a chain of five links, a weight on an arm and a ragdoll held by one hand, let swing: the time to half the swing is within 20% of the same equation in small steps, or no farther from it than the backend's.
+  - *The brake of joints.* A door, a chain of five links, a weight on an arm and a ragdoll held by one hand, let swing: the time to half the swing is within 20% of the same equation in small steps, or no farther from it than the backend's. Say what the equation has for the brake, and what it does without. A first look: a weight on an arm of 1 m has half its swing after 14 to 21 s, and on the backend 95% or more after 30.
   - *The friction of limits.* A limp ragdoll over a ledge, held by a hand, by a foot, and on slopes of 10 to 30 degrees: after 5 s no limb is over 0.25 rad from where it lies without that friction. Any that is, is shown.
-- *Ceilings*, measured again after PHYS-72: a restore of 2,000 bodies takes at most 0.35 ms apart, 1.2 in contact and 5.0 over the corner of four regions, and one of 64 in contact over the corner 0.2.
+- *Ceilings*, measured again after PHYS-76: a restore of 2,000 bodies takes at most 0.35 ms apart, 1.2 in contact and 5.0 over the corner of four regions, and one of 64 in contact over the corner 0.2.
 - *Handling* is recorded again, with no new miss.
 - *The switch.* `physics.backend` is `engine` by default, and the goldens that change are listed with the reason. A game can still choose `rapier`; when that goes is not decided.
 
@@ -6119,5 +6154,23 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 It can be seen. Start with why an arm at its limit goes on for ever. It does not hold PHYS-74.
 
 **Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-76 Round bodies on flat ground, and heaps that come to rest
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-72 | todo |
+
+**Scope.** Split off PHYS-72 by `reviews/phys72-ruling.md`. The last package for one core; each of 1 to 3 is worked on once.
+1. *Faces first.* Of 1,940 pairs that the settled city asks the finder about in a step, 1,129 are balls, capsules and cylinders on the ground, and take 3.3 ms of its 4.0: a quarter of the whole step. A cylinder on the slabs takes 7.6 µs, a ball or a capsule on the height field 3. One whose deepest points lie over the inside of a flat face, of a triangle or a box, is answered in closed form, and the search of the closest points is for the rest. Begin by counting how many do. The kernel's reference tests stand with their tolerances, and goldens that change are listed.
+2. *Why a heap of 4,000 sleeps after 14 s for the backend's 7.4*, in parts and whole.
+3. *What sleeps costs nothing*: 1,000 bodies asleep take at most 0.02 ms a step, for 0.06 and with workers 0.12.
+4. *A new bench*, `bench_heap_rests`: heaps of 1,000 and 4,000 let fall and left for 20 s, with one core, two and four, and the step in which the last sleeps. It is reported and has no bar.
+
+*To know, and not to do here*: shares go out by their number of bodies and not by what they cost, and an island with one joint is never cut. Neither changes one core.
+
+**Gates.** PHYS-72's, unchanged, in the same four scenes. The heap of 4,000 sleeps within 1.25 times the backend's time, as the median of 8 arrangements. Towers and stacks lean no more than now. The review expects the city to pass and the heap of 1,000 to miss.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
