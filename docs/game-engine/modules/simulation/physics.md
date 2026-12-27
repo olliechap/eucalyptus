@@ -726,7 +726,7 @@ pub struct Joint {
     pub body_b: Option<Entity>,          // None = world
     pub frame_a: Transform,
     pub frame_b: Transform,
-    pub kind: JointKind,                 // Fixed, Revolute, Prismatic, Spherical, Distance, D6(D6Desc)
+    pub kind: JointKind,                 // axes and limits from frame_a to frame_b. Fixed, Revolute, Prismatic, Spherical, Distance, D6(D6Desc)
     pub break_force: Option<f32>,        // N
     pub break_torque: Option<f32>,       // N·m
 }

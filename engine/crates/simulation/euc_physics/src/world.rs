@@ -32,7 +32,7 @@ use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::prelude as rp;
 
 use crate::ball_cast::entry_box;
-use crate::convert::{m3, mquat, pose, shared_shape, v3};
+use crate::convert::{m3, mquat, pose, rot, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::detect::{Detector, Dispatcher, Shapes};
@@ -2391,6 +2391,13 @@ impl PhysicsWorld {
                 Ok(v3(n))
             }
         };
+        // The backend has the axis in each body's frame, not in the joint's.
+        let on_frames = |mut joint: rp::GenericJoint| {
+            for (frame, turn) in [(&mut joint.local_frame1, ra), (&mut joint.local_frame2, rb)] {
+                frame.rotation = rot(turn * mquat(frame.rotation));
+            }
+            joint
+        };
         let joint: rp::GenericJoint = match &desc.kind {
             JointKind::Fixed => rp::FixedJointBuilder::new()
                 .local_frame1(pose(desc.frame_a.translation, ra))
@@ -2406,7 +2413,7 @@ impl PhysicsWorld {
                 if let Some(l) = limits {
                     j = j.limits(drives::limits_ok(*l)?);
                 }
-                j.build().into()
+                on_frames(j.build().into())
             }
             JointKind::Prismatic { axis, limits } => {
                 let mut j = rp::PrismaticJointBuilder::new(axis_of(*axis)?)
@@ -2416,7 +2423,7 @@ impl PhysicsWorld {
                 if let Some(l) = limits {
                     j = j.limits(drives::limits_ok(*l)?);
                 }
-                j.build().into()
+                on_frames(j.build().into())
             }
             JointKind::Spherical => rp::SphericalJointBuilder::new()
                 .local_anchor1(a)

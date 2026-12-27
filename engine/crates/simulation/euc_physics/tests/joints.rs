@@ -156,6 +156,62 @@ fn every_kind_holds_what_it_should() {
     }
 }
 
+/// The frames of a hinge and of a slider say which way its axis lies and where 0 is, on both steps, with the arm turned in its body too.
+#[test]
+fn hinges_and_sliders_lie_as_their_frames_do() {
+    let jobs = JobSystem::new(0);
+    let third = std::f32::consts::FRAC_PI_6;
+    let hinge = |axis, limits| JointKind::Revolute {
+        axis,
+        limits: Some(limits),
+    };
+    let slider = JointKind::Prismatic {
+        axis: Vec3::X,
+        limits: Some([-0.3, 0.1]),
+    };
+    let quarter = |about| Quat::from_axis_angle(about, std::f32::consts::FRAC_PI_2);
+    let hangs = vec3(0.5 + 0.433_012_7, -0.25, 0.0);
+    let cases = [
+        // With 0 where the arm is level, however its body lies.
+        (Quat::IDENTITY, hinge(Vec3::Z, [-third, 0.0]), hangs),
+        // About X, which lies back along Z.
+        (quarter(Vec3::Y), hinge(Vec3::X, [0.0, third]), hangs),
+        // Along X, which points up.
+        (quarter(Vec3::Z), slider, vec3(1.0, -0.3, 0.0)),
+    ];
+    for (in_house, tilt) in [(false, 0.0), (true, 0.0), (false, 0.7), (true, 0.7)] {
+        for (lie, kind, ends) in &cases {
+            let mut w = world(in_house);
+            let block = w.create_body(&BodyDesc::fixed(at(0.0, 5.0, 0.0))).unwrap();
+            let turn = Quat::from_axis_angle(vec3(0.6, 0.0, 0.8), tilt);
+            let arm = BodyDesc {
+                rotation: turn,
+                angular_damping: 5.0,
+                ..BodyDesc::dynamic(at(1.0, 5.0, 0.0))
+            };
+            let arm = w.create_body(&arm).unwrap();
+            let shape = ShapeRef::cuboid(vec3(0.1, 0.1, 0.1));
+            w.attach_collider(arm, &ColliderDesc::new(shape)).unwrap();
+            let back = turn.inverse();
+            let desc = JointDesc {
+                frame_a: Transform {
+                    rotation: *lie,
+                    ..moved(vec3(0.5, 0.0, 0.0))
+                },
+                frame_b: Transform {
+                    rotation: back * *lie,
+                    ..moved(back.rotate(vec3(-0.5, 0.0, 0.0)))
+                },
+                ..JointDesc::new(block, Some(arm), kind.clone())
+            };
+            w.create_joint(&desc).unwrap();
+            run(&mut w, &jobs, 600);
+            let off = place(&w, arm) - vec3(0.0, 5.0, 0.0) - *ends;
+            assert!(off.length() < 0.01, "{in_house} {tilt} {kind:?}: {off:?}");
+        }
+    }
+}
+
 /// A joint breaks at the force or torque that it was given, to 5%, on both steps and with any number of substeps.
 #[test]
 fn joints_break_at_their_strength() {

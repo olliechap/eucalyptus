@@ -686,15 +686,19 @@ impl ColliderDesc {
     }
 }
 
-/// The constraint a joint applies. Axes and anchors are in each body's local frame.
+/// The constraint a joint applies. Axes are in the joint's two frames, `frame_a` and `frame_b`: where those are not turned, each body's own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum JointKind {
     Fixed,
+    /// A hinge. `limits`, in radians, are how far `frame_b` turns from `frame_a` about `axis`, so the frames' rotations set where 0
+    /// is. Limits that joints in a ring cannot all meet, or that the bodies begin outside of, pull against each other for as long as the ring
+    /// lasts, and it may gain speed.
     Revolute {
         #[serde(with = "serde_math::vec3")]
         axis: Vec3,
         limits: Option<[f32; 2]>,
     },
+    /// A slider. `limits`, in metres, are how far `frame_b` is from `frame_a` along `axis`.
     Prismatic {
         #[serde(with = "serde_math::vec3")]
         axis: Vec3,
