@@ -156,7 +156,7 @@ of the world exists right now, and at what fidelity" for every other world-facin
 5. **Predictive look-ahead**: extrapolates each source along its motion model for a horizon (default 4 s, up to 8 s for aircraft) and produces a time-to-need per cell, which becomes an IO `Deadline`.
 6. **Streaming planner**: per-tick job that unions all sources, computes desired cell set and fidelity (full, HLOD level n, unloaded), ranks by deadline and importance, and issues requests within byte and count budgets.
 7. **Cell state machine**: explicit states and transitions with timeouts, cancellation and retry; time-sliced activation (spawn N entities per tick) so activating a dense city block never exceeds its tick budget.
-8. **Activation pipeline**: deserialise cell entity blobs into batched ECS `Commands` (`spawn_batch`), resolve cross-cell references, register physics and nav payloads, emit `CellActivated`.
+8. **Activation pipeline**: deserialise cell entity blobs into ECS `Commands`, one spawn per entity (a cell's entities differ in shape and carry an `EntityGuid`, so not `spawn_batch`), resolve cross-cell references, register physics and nav payloads, emit `CellActivated`.
 9. **Data layers**: `DataLayer` assets with runtime state (inactive, loaded, active), a priority/override order, and conditions (time of day, mission flag, season); layer switches stream as diffs, not full reloads.
 10. **HLOD builder** (`euc_world_cook`): merges cell content into proxy meshes per HLOD level (merged meshes with simplified materials at level 1; at level 2+, impostor atlases that [geometry](../rendering/geometry.md), the only impostor baker, bakes as an asset-pipeline processor with no crate edge), registered as an asset-pipeline `Processor`; incremental rebuild when a cell's content hash changes.
 11. **HLOD runtime**: `HlodSet` per cell group, screen-size-based selection with hysteresis, dithered cross-fade (8 frames) between HLOD and full content, and a guarantee that HLOD is resident before the full cell unloads.
@@ -243,7 +243,7 @@ Unloaded ────────► Requested ────────► Loade
 
 - **Requested → Loaded** is pure IO; cancellation is free until bytes land.
 - **Loaded → Active** spends tick budget: entity blobs are decoded on worker jobs into staged
-  component columns, then applied as `spawn_batch` commands at the next sync point in slices of
+  component columns, then applied as spawn commands at the next sync point in slices of
   `world.activate_slice_entities` (default 2,000) per tick. Payload kinds (terrain, foliage, nav)
   receive `on_activate` callbacks in registration order.
 - **Deactivating** first runs payload `on_deactivate`, captures the cell's dirty state as patches
@@ -575,7 +575,7 @@ CVars owned:
 
 | Module | World partition consumes | World partition provides |
 |---|---|---|
-| [ECS](../core/ecs.md) | `World`, `Commands` (`spawn_batch`), `Events<T>`, `Resource`, `EntityGuid` (persistent identity in source files and patch logs) | `WorldPartition` resource, `StreamingSource`/`HlodSet`/`LevelInstance` components, `OriginShift`, `CellActivated`/`CellDeactivated` events |
+| [ECS](../core/ecs.md) | `World`, `Commands`, `Events<T>`, `Resource`, `EntityGuid` (persistent identity in source files and patch logs) | `WorldPartition` resource, `StreamingSource`/`HlodSet`/`LevelInstance` components, `OriginShift`, `CellActivated`/`CellDeactivated` events |
 | [math](../core/math.md) | `WorldPos`, `DVec3`, `DAabb`, `Frustum`, `Spline`, `Transform` | — |
 | [runtime-kernel](../core/runtime-kernel.md) | `JobSystem`, `TaskPriority` (`Normal` planner, `Background` decode), `TickClock` | Planner and activation jobs scheduled in `PreTick` |
 | [memory](../core/memory.md) | `FrameAllocator`, `MemoryBudget`, `MemoryPressure` events (evict to HLOD on pressure) | Budget report for `MemTag::World` |
@@ -712,7 +712,7 @@ dirty state for online worlds.
 4. **State machine with fake IO**: all transitions, cancellation, retries. Gate: fake-IO integration test.
 5. **Planner v1**: sources, static radii, ranking, budgets (no prediction). Gate: hole property test with unlimited IO.
 6. **Prediction**: motion models and time-to-need deadlines. Gate: `drive_300` bot on `grid_test`.
-7. **Activation pipeline**: decode jobs, sliced `spawn_batch`, payload callbacks. Gate: activation budget bench.
+7. **Activation pipeline**: decode jobs, sliced spawns, payload callbacks. Gate: activation budget bench.
 8. **Payload kind trait** plus a fake payload; then one task per real payload kind in the owning crate (terrain, nav, population, procgen, time-weather).
 9. **Origin rebasing** with renderer and audio consumers. Gate: origin shift integration test.
 10. **HLOD builder** (cook) then **HLOD runtime** (selection, fade, residency ordering). Gate: `fly_500` zero holes; golden screenshots.

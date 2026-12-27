@@ -3068,17 +3068,65 @@ a bundle must match them too.
 Still open:
 
 - Person check: ECS-41: run `bench_spawn_batch` on the reference machine, against
-  the 6 ms hard limit. The batched spawn is filed as ECS-46.
+  the 6 ms hard limit. The batched spawn is ECS-46 (review).
 
 ### ECS-46 Batched spawn
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-41 | todo |
+| P4 | M | ECS-41 | review |
 
-**Scope.** Filed by `reviews/p5/batch5-ruling.md`. `spawn_batch` takes many bundles of one type in one
+**Goal.** Filed by `reviews/p5/batch5-ruling.md`. `spawn_batch` takes many bundles of one type in one
 command, plans once and reserves its columns once. The world it leaves is what `spawn_bundle` for
 each would leave. No new `unsafe` without a ruling. Report `bench_spawn_batch` both ways.
+
+**Change.** `euc_ecs`: `src/bundle.rs`, `src/storage.rs`, `src/system.rs`, `src/bundle_tests.rs`,
+`tests/bench.rs`.
+
+**API.**
+
+```rust
+impl SpawnCommands<'_, '_> {
+    pub fn spawn_batch<B: Bundle>(&mut self, bundles: impl IntoIterator<Item = B>) -> Vec<Entity>;
+}
+```
+
+**Steps.**
+1. The ids are reserved when it is called, in order, and one command stores every bundle.
+2. The first bundle goes in alone and makes the plan (ECS-41). The rest move to the final table row by
+   row, then each column grows once and every value is pushed.
+3. That needs the whole bundle to be one run and the entities to stand in the table without columns.
+   A bundle with a sparse, hooked or relation component, `ChildOf` or `EntityGuid`, or that names a
+   type twice, is stored one at a time, as `spawn_bundle` does.
+
+**Tests.** `a_batch_leaves_the_world_single_spawns_leave`: 150 seeds of 12 schedules, both executors,
+nine bundle shapes among despawns, bare spawns and later inserts; ids, tables, rows, ticks, hook
+calls and removal records equal the single spawns'. `a_batch_stores_every_value_once`: 10,000 across
+chunks, one entity dead; every value drops once.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs`; `bench_spawn_batch` measured both ways.
+
+**Built (review).** As above, with no `unsafe`. Provisional on: ECS-41 (`review`).
+
+**Measured** (release, medians of 15, run in turn three times on a 4-core container with nothing else
+running; 100k entities of five components):
+
+| | As a batch (`bench_spawn_batch`) | A `spawn_bundle` each (`bench_spawn_bundles`) | Hard limit |
+|---|---|---|---|
+| Time | **7.3 to 7.4 ms** | 14.8 to 15.7 ms | 6 ms |
+
+The row is still past its limit here. By instruction count, pushing the values is 31% of what is left,
+the locations and the moves out of the table without columns 29%, and making the entities 14%.
+
+Still open:
+- Person check: ECS-46: run `bench_spawn_batch` on the reference machine, against the 6 ms hard limit.
+  This replaces ECS-41's.
+- A batch still passes through the table without columns, so that systems see the tables, rows and ids
+  single spawns give. Going straight to the final table would save that move and is not done.
+- World partition's cells do not use it: their entities differ in shape and carry `EntityGuid`.
+- `xtask ci` was not run for this WP alone.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Commands; Performance budgets); ECS-41.
 
