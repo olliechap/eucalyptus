@@ -1043,6 +1043,7 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - A character that has sunk in where two static boxes, hulls or batch parts meet takes the shortest way out that leads into neither, by their top or side, and not from one into the other (PHYS-48, review; `reviews/phys48-ruling.md`). Everywhere else a move gives the same bits.
 - A character's contact query allocates nothing when its core is inside a shape: the exact answer no longer waits for parry's, which allocated and was thrown away. Answers are the same to the bit (PHYS-49, review).
 - A character that has sunk into a panel or a floor against a mesh wall is no longer pushed through the wall, and one in a block whose top is level with a terrain or a mesh floor leaves by its top (PHYS-50, review). A foot in a thin closed mesh floor leaves by its top and not its underside, a head in a closed ceiling goes back below it, and a closed mesh room keeps who is in it (PHYS-80, review). Bits of a character's move change where its core is in a mesh, or in a height field with steep slopes that face apart.
+- Hinges and sliders heed the rotation of `frame_a` and `frame_b` (PHYS-79, review; `reviews/phys79-ruling.md`), on both steps. A game that turned them, which did nothing before, sees the axis and the 0 of the limits turn with them. Where they are not turned nothing changes.
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.

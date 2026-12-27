@@ -6420,11 +6420,11 @@ What damping makes of the 600, looked at every half second for 4 s:
 | 1 | 76 | 2.0 |
 | 2 | 9 | 1.2 |
 
-So `docs/guide/bodies.md` says to use ball joints instead.
+So `docs/guide/bodies.md` said to use ball joints instead.
 
 **Gates.** None of the 600 has over 1.5% more (`limbs_in_trees_and_rings_gain_nothing`, for hinges too), and the joints part by no more than now. The bound of 20 times goes from that test. The city is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers, and the guide keeps its warning.
 
-**Found.** The limits of those rings could not be met. The test turned `frame_a` of each joint by the ring's corner, and a hinge or a slider paid no heed to the turn of its frames, on either step and without a word: only their places were used. So each hinge of a ring of ten began 0.63 rad from where its limits were meant to be, all ten on the same side, and no way of lying mends that. They pulled against each other for as long as the ring lasted. The ball joints beside them heeded their frames, and gained nothing.
+**Found.** The limits of those rings could not be met. The test turned `frame_a` of each joint by the ring's corner, and a hinge or a slider paid no heed to the turn of its frames, on either step and without a word: only their places were used. So each hinge of a ring of ten began 0.63 rad from where its limits were meant to be, all ten on the same side, and no way of lying mends that. They pulled against each other for as long as the ring lasted. The code from before has no fault once it is told of the right limits: of the same 600 rings with their hinges made as `D6`, which heeds its frames, none gained over 1.5% on it, and none with the frames left straight and the limits moved by the corner's angle. The ball joints beside them heeded their frames, and gained nothing.
 
 **What was built.** A hinge and a slider lie as their frames do, on both steps (`joint_of`, `src/world.rs`): `axis` is in the frame, and 0 is where the two frames lie alike. Nothing changes where the frames are not turned, and no code in this repository joins a hinge or slider with a turned frame but that test. The joints' solve is as it was.
 
@@ -6435,11 +6435,13 @@ So `docs/guide/bodies.md` says to use ball joints instead.
 | Backend, before | 26 | 2.3 | 11.5 mm |
 | Backend, now | 2 | 1.017 | 11.9 mm |
 
-A ring whose limits cannot be met still gains. The guide and `JointKind::Revolute` say so.
+So the gate is met for rings whose limits can be met, as the 600 were meant to be. One whose limits cannot be met still gains, as before. The guide and `JointKind::Revolute` say so.
 
 **Tried and left out.** Stops solved together, for what all the ring's locks make of them, and never pushed back: none of the 600 gained with limits that cannot be met either. But a stop that is past its end by more (0.13 rad at the most, for 0.03) stays there, some 200 lines and a pass over the tree for each stop are a lot for rings that are built wrong, and with any push back they gain again (16 to 365 of 600). To begin each substep with no push at the stops leaves 81, and has stops give by up to 0.7 rad in rings that are right.
 
 **Tests.** `limbs_in_trees_and_rings_gain_nothing` (`tests/joints_random.rs`) holds hinges to 1.5% too, and the bound of 20 times is gone. `hinges_and_sliders_lie_as_their_frames_do` (`tests/joints.rs`), on both steps.
+
+**Reviewed.** `reviews/phys79-ruling.md` (Decision Maker, 2026-12-27): approved with three changes to texts, all made. The proof on the code from before is its own. Nothing more is filed.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 

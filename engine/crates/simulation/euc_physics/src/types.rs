@@ -691,8 +691,7 @@ impl ColliderDesc {
 pub enum JointKind {
     Fixed,
     /// A hinge. `limits`, in radians, are how far `frame_b` turns from `frame_a` about `axis`, so the frames' rotations set where 0
-    /// is. Limits that joints in a ring cannot all meet, or that the bodies begin outside of, pull against each other for as long as the ring
-    /// lasts, and it may gain speed.
+    /// is. Limits that joints in a ring cannot all meet pull against each other for as long as the ring lasts, and it may gain speed.
     Revolute {
         #[serde(with = "serde_math::vec3")]
         axis: Vec3,
