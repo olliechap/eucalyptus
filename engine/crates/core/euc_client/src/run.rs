@@ -100,13 +100,21 @@ where
 /// [`ClientDesc::loading`] is told. A piece of up to about 30 ms keeps the bar smooth.
 ///
 /// ```no_run
-/// use euc_client::{Client, ClientDesc, EmptyScene, MakeStep};
+/// use euc_client::{Client, ClientDesc, Game, MakeStep};
+///
+/// struct Forest;
+///
+/// impl Game for Forest {
+///     fn frame(&mut self, _client: &mut Client) -> Result<bool, String> {
+///         Ok(true)
+///     }
+/// }
 ///
 /// let mut grown = 0;
-/// let make = move |client: &mut Client| {
+/// let make = move |_client: &mut Client| {
 ///     grown += 1; // grow a piece of the forest
 ///     Ok(match grown {
-///         100 => MakeStep::Done(EmptyScene::new(client)?),
+///         100 => MakeStep::Done(Forest),
 ///         _ => MakeStep::NotYet {
 ///             fraction: grown as f32 / 100.0,
 ///             line: "Growing the forest".into(),
