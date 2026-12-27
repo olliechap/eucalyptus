@@ -80,8 +80,9 @@ pub struct Chaser<'a> {
 #[reflect(path = "euc_vehicles::PursuitGoal")]
 #[non_exhaustive]
 pub enum PursuitGoal {
-    /// Stay behind it, by [`PursuitTuning::gap_m`] and [`PursuitTuning::gap_s`]. It is meant to begin
-    /// behind the quarry: from beside it on open ground the chaser may touch it as it falls in.
+    /// Stay behind it, by [`PursuitTuning::gap_m`] and [`PursuitTuning::gap_s`]. From beside the
+    /// quarry or in front of it the chaser goes aside and lets it past first. Where the way is too
+    /// narrow for that the quarry runs into it: there, ask for [`Self::GetAhead`].
     #[default]
     Follow,
     /// Pass it, and stay in front of it by [`PursuitTuning::gap_m`]. For one chaser of a quarry at a
@@ -94,6 +95,10 @@ pub enum PursuitGoal {
     ///
     /// Never give two the same place: those that hold a quarry do not keep clear of each other. Nor
     /// do they always miss each other on the way there: from behind, some touch at over 5 m/s.
+    ///
+    /// From behind, chasers that are no faster than the quarry, or only three of them, seldom hold it:
+    /// one that goes straight on they do not catch. Send four, faster ones, or have them begin beside
+    /// it.
     ///
     /// With [`PursuitTuning::most_ram_mps`] 0 a chaser goes where it would, for this and to stop it,
     /// but keeps clear of the quarry.
@@ -226,6 +231,12 @@ pub struct Pursuit<'a> {
     /// The way the chaser may drive on, in the order of travel, from at or behind it. Its end is a
     /// place to stop, unless the quarry is nearer. Empty, it may drive anywhere.
     ///
+    /// When the quarry turns round, hand it over in the other order. The chaser then turns round too,
+    /// but it does not yet keep to its way as it does so (VEH-31).
+    ///
+    /// One that comes the other way where there is no room for two it stands for: whether they touch
+    /// is then up to the other.
+    ///
     /// Of a long one the driver sees the 44 stretches from where he is on, and more as he goes: at
     /// 5 m from point to point that is 220 m, enough to brake in from any speed. The time of a call
     /// grows with the points and with the neighbours: 400 of the one or 20 of the other double it.
@@ -355,7 +366,7 @@ struct Driver<'a> {
     tightest_m: f32,
     two_wheeler: bool,
     /// The steepest that he goes aside at.
-    slants: f32,
+    slants: Option<f32>,
 }
 
 /// What the driver has settled on: a point to steer for, from the chaser, and the speed.
@@ -402,7 +413,7 @@ impl<'a> Driver<'a> {
                 .unwrap_or(1e3)
                 .max(0.5),
             two_wheeler: chaser.desc.class.is_two_wheeler(),
-            slants: SLANTS,
+            slants: None,
         })
     }
 
@@ -418,6 +429,16 @@ impl<'a> Driver<'a> {
 
     fn holds(&self) -> f32 {
         self.across * self.tuning.share_of_grip
+    }
+
+    /// How much of that he uses to go aside.
+    fn goes_aside_with(&self) -> f32 {
+        let share = if self.two_wheeler {
+            LEANS_ASIDE
+        } else {
+            ASIDE_MPS * ASIDE_MPS / (self.speed * self.speed).max(0.1)
+        };
+        self.holds() * share
     }
 
     /// How long a two-wheeler takes to lean before it turns.
@@ -453,6 +474,18 @@ impl<'a> Driver<'a> {
         } else {
             self.safe(gap, left, other)
         }
+    }
+
+    /// The speed from which it stands before something meets it that comes at `comes`, `gap` away.
+    fn stands_before(&self, gap: f32, comes: f32) -> f32 {
+        let room = 2.0 * self.brakes_with() * (gap - STANDS_OFF_M).max(0.0);
+        (comes * comes + room).sqrt() - comes
+    }
+
+    /// The speed with which it comes, `gap` further on, only after `over_s`.
+    fn lets_pass(&self, gap: f32, over_s: f32) -> f32 {
+        let gap = (gap - self.tuning.side_gap_m).max(0.0);
+        gap / (over_s + LETS_PASS_S)
     }
 
     /// The speed to close `off` metres in with, on another that goes at `other`.
@@ -730,6 +763,12 @@ impl Way {
         let mut best = None;
         let mut least = f32::INFINITY;
         for stretch in self.stretches() {
+            // One that begins so far off is no nearer than what it has: most are, and this is most of
+            // what a call costs.
+            let begins = (point - stretch.from).length_squared();
+            if begins > 4.0 * least && begins > 4.0 * stretch.long * stretch.long {
+                continue;
+            }
             let on = within((point - stretch.from).dot(stretch.way), 0.0, stretch.long);
             let off = (point - (stretch.from + stretch.way * on)).length_squared();
             if off < least {
@@ -742,6 +781,19 @@ impl Way {
             place.right = (point - place.middle).dot(right_of(place.way));
             place
         })
+    }
+
+    /// How much of a step any of its stretches goes on this way: the cosine of its greatest turn from it.
+    fn least_along(&self, way: Vec2) -> f32 {
+        let along = self.stretches().map(|stretch| stretch.way.dot(way));
+        along.fold(1.0, f32::min)
+    }
+
+    /// Half its width where it is narrowest, from so far along to so far.
+    fn narrowest(&self, from: f32, to: f32) -> f32 {
+        let within = |s: &&Stretch| s.begins + s.long > from && s.begins < to;
+        let half = self.stretches().filter(within).flat_map(|s| s.half);
+        half.fold(f32::INFINITY, f32::min)
     }
 
     /// The place so far along, or its end.
@@ -1072,7 +1124,7 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     let boxes = driver.rams() && matches!(goal, PursuitGoal::Box(_) | PursuitGoal::Stop);
     let mut driver = driver;
     if boxes {
-        driver.slants = close_in::slants(goal);
+        driver.slants = Some(close_in::slants(goal));
         if way.is_none() {
             // All of the grip: what flees does not spare it either.
             driver.tuning.share_of_grip = 1.0;
@@ -1099,6 +1151,7 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
         return stops;
     };
     let on_way = matches!(line, Line::Way(_));
+    let begins_beside = !quarry.lost && is_beside(&driver, seen);
     let wish = match goal {
         PursuitGoal::GetAhead => {
             gets_ahead(&driver, seen, &line, &here, neighbours(), &mut state.side)
@@ -1121,6 +1174,9 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
         PursuitGoal::Box(_) | PursuitGoal::Stop => {
             let push = (pushes_s, dt);
             close_in::closes_in(&driver, seen, &line, &here, goal, neighbours(), state, push)
+        }
+        PursuitGoal::Follow if begins_beside => {
+            falls_in(&driver, seen, &line, &here).map(|wish| (wish, Touch::Not))
         }
         PursuitGoal::Follow => None,
     };
@@ -1215,6 +1271,46 @@ pub fn drive_towards(
     }
 }
 
+/// Whether it is beside a quarry that goes on, or in front of it, and so has to fall in first.
+fn is_beside(driver: &Driver<'_>, quarry: &Seen) -> bool {
+    // One that backs is not falling in with anyone.
+    let way = unit(quarry.goes).filter(|_| quarry.goes.dot(quarry.ahead) > 1.0);
+    way.is_some_and(|way| quarry.at.dot(way) < driver.own.reach(way) + quarry.reach(way))
+}
+
+/// Beside the quarry, and slower than it, until it is behind it. Not where the quarry is well ahead on
+/// the way, round a bend.
+fn falls_in(driver: &Driver<'_>, quarry: &Seen, line: &Line<'_>, here: &Place) -> Option<Wish> {
+    let there = line.nearest(quarry.at)?;
+    let goes = quarry.goes.dot(there.way);
+    let right = here.right - there.right;
+    let ahead = there.along - here.along;
+    let long = driver.own.reach(here.way) + quarry.reach(there.way);
+    if matches!(line, Line::Way(_)) && ahead > long {
+        return None;
+    }
+    let gap_m = driver.tuning.side_gap_m;
+    let wide = quarry.reach(right_of(there.way));
+    let beside = driver.own.half.x + wide;
+    let mut side = if right < 0.0 { -1.0 } else { 1.0 };
+    // In front of it he goes aside first, to the side that has room for him.
+    let fits =
+        |side: f32| there.half - side * there.right - wide >= 2.0 * (driver.own.half.x + gap_m);
+    if ahead < -long && !fits(side) && fits(-side) {
+        side = -side;
+    }
+    let speed = if side * right > beside + 0.5 * gap_m {
+        (goes - FALLS_IN_MPS).max(0.0)
+    } else {
+        goes + 1.0
+    };
+    Some(Wish {
+        right: there.right + side * (beside + 2.0 * gap_m),
+        speed,
+        keeps: false,
+    })
+}
+
 /// Behind the quarry, or to where it was lost.
 fn follows(driver: &Driver<'_>, quarry: &Known, on: Option<(&Line<'_>, &Place)>) -> Wish {
     let (tuning, seen) = (&driver.tuning, &quarry.seen);
@@ -1286,7 +1382,21 @@ fn gets_ahead(
         .max_by(|a, b| a.abs().total_cmp(&b.abs()))
         .unwrap_or(0.0);
     let needs = 2.0 * (driver.own.half.x + tuning.side_gap_m);
-    let room = |to: f32| there.half - to * there.right - quarry.reach(across);
+    // How long until it is past.
+    let (left, faster) = (long + 0.5 * tuning.gap_m - ahead, driver.speed - goes);
+    let pulls = PASSES_WITH * driver.pulls;
+    let takes_s = ((faster * faster + 2.0 * pulls * left).max(0.0).sqrt() - faster) / pulls;
+    let takes_s = takes_s + 2.0 * tuning.look_s;
+    // As wide as the way is all that while, beside a quarry that goes on as it swings.
+    let half = match line {
+        Line::Way(way) if ahead < long => {
+            let over = goes.max(0.0) * takes_s + left;
+            way.narrowest(there.along - long, there.along + over)
+        }
+        _ => there.half,
+    };
+    let sways = SWAYS_S * quarry.goes.dot(across).abs();
+    let room = |to: f32| half - to * there.right - quarry.reach(across) - sways;
     let [left_m, right_m] = [room(-1.0), room(1.0)];
     if *side == 0 || room(f32::from(*side)) < needs {
         let to_right = if left_m == right_m {
@@ -1305,20 +1415,24 @@ fn gets_ahead(
     let spare = 0.5 * (room(to) - needs).max(0.0);
     let off = to * (beside + tuning.side_gap_m + spare.min(PASSES_WIDE * tuning.side_gap_m));
     if ahead < 0.0 {
-        // Not into what comes the other way: from here, how long until it is
-        // past and back in its lane, and what it meets.
-        let (left, faster) = (long + 0.5 * tuning.gap_m - ahead, driver.speed - goes);
-        let pulls = PASSES_WITH * driver.pulls;
-        let takes_s = ((faster * faster + 2.0 * pulls * left).sqrt() - faster) / pulls;
-        let takes_s = takes_s + 2.0 * tuning.look_s;
+        // Not into what comes the other way before it is past and back in its lane.
+        let turned = match line {
+            Line::Way(way) => way.least_along(there.way),
+            _ => -1.0,
+        };
         let meets = |other: Seen| {
+            // Most go the same way, and to look up where they are is what costs. On a way that turns
+            // by less than a right angle they come at a slant at most, and he minds that as he goes.
+            if turned > 0.0 && other.goes.dot(way) > 0.0 {
+                return false;
+            }
             let Some(place) = line.nearest(other.at) else {
                 return false;
             };
             let comes = -other.goes.dot(place.way);
             let far = place.along - here.along;
             let reach = driver.own.half.x + other.reach(right_of(place.way));
-            comes > 1.0
+            comes > COMES_MPS
                 && far > 0.0
                 && (place.right - there.right - off).abs() < reach + tuning.side_gap_m
                 && far < (comes + goes) * takes_s + left + driver.own.reach(way) + other.reach(way)
@@ -1360,6 +1474,9 @@ struct Blocks {
     steady: bool,
 }
 
+/// How much slower than the quarry he goes until he is behind it.
+const FALLS_IN_MPS: f32 = 4.0;
+
 /// What a chaser that closes in does about the quarry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Touch {
@@ -1369,8 +1486,24 @@ enum Touch {
     Brakes,
 }
 
+/// Faster than this across the way, and twice as fast as along it, something crosses it, in m/s.
+const CROSSES_MPS: f32 = 2.0;
+/// He lets that be past by so long, in seconds, and minds it for so long.
+const LETS_PASS_S: f32 = 0.2;
+const CROSSES_WITHIN_S: f32 = 12.0;
+/// Up to this he goes aside with all the grip that he uses. Faster, a vehicle swings on when he
+/// straightens it, and he uses less, by the square of the speed. In m/s. A rider, who has to lean
+/// first, always uses this share of it.
+const ASIDE_MPS: f32 = 17.0;
+const LEANS_ASIDE: f32 = 0.5;
+/// For so long he counts on a quarry that swings to go on to that side.
+const SWAYS_S: f32 = 0.6;
+/// Something that comes towards him as fast as this he stands for, in m/s, so far from it.
+const COMES_MPS: f32 = 1.0;
+const STANDS_OFF_M: f32 = 3.5;
+
 /// How much faster than a mate he may go beside it, in m/s.
-const MATES_MPS: f32 = 7.0;
+const MATES_MPS: f32 = 5.0;
 
 /// What something that stands close by means for the driver.
 #[derive(Clone, Copy, Default)]
@@ -1476,6 +1609,16 @@ fn keeps_clear(
         if gap < 0.0 {
             continue;
         }
+        if drifts.abs() > CROSSES_MPS.max(2.0 * goes.abs()) {
+            // In front of it only where he is past before it comes.
+            let nears = -right * drifts.signum();
+            let [from_s, over_s] = [-needs, needs].map(|by| (nears + by) / drifts.abs());
+            let through_s = (gap + 2.0 * long) / driver.speed.max(1.0);
+            if (0.0..CROSSES_WITHIN_S).contains(&over_s) && through_s + LETS_PASS_S > from_s {
+                wish.speed = wish.speed.min(driver.lets_pass(gap, over_s));
+            }
+            continue;
+        }
         let closes = speed - goes;
         let meets_s = if closes > 0.1 {
             gap / closes
@@ -1525,7 +1668,8 @@ fn keeps_clear(
         aside + 0.5 * tuning.side_gap_m.min(aside)
     };
     let takes_s = |aside: f32| {
-        let swings = (aside / driver.holds().max(0.1)).sqrt();
+        let with = driver.goes_aside_with().min(driver.holds());
+        let swings = (aside / with.max(0.1)).sqrt();
         2.0 * (swings + driver.leans_s()) + swings.min(tuning.look_s)
     };
     // Past everything on one side or the other: the nearest to where it wants to be and to where it is,
@@ -1556,7 +1700,11 @@ fn keeps_clear(
         // His feet are late.
         let lags = if b.steady { b.goes } else { 0.0 };
         let gap = b.gap - (driver.speed - lags).max(0.0) * FEET_S;
-        let mut speed = driver.safe_behind(gap, tuning.side_gap_m, b.goes, b.steady);
+        let mut speed = if b.goes < -COMES_MPS && b.from < edges.0 && b.to > edges.1 {
+            driver.stands_before(gap, -b.goes)
+        } else {
+            driver.safe_behind(gap, tuning.side_gap_m, b.goes, b.steady)
+        };
         if passes {
             swings_out |= speed < SWINGS_MPS && !b.misses;
             if b.misses {
@@ -1580,7 +1728,12 @@ fn keeps_clear(
         + if swings_out {
             looks * takes.signum()
         } else {
-            within(takes, -driver.slants * looks, driver.slants * looks)
+            // Fast, it holds less of a slant than it can steer.
+            let most = driver.slants.unwrap_or_else(|| {
+                let fast = (driver.speed * driver.speed).max(0.1);
+                SLANTS.min(0.5 * driver.goes_aside_with() * looks / fast)
+            });
+            within(takes, -most * looks, most * looks)
         };
     close
 }

@@ -760,7 +760,7 @@ fn keeps_its_distance_from_traffic_that_brakes() {
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
 }
 
-/// Another crosses its way at 60 m, sooner or later. Some it still hits: a floor, not a promise.
+/// Another crosses its way at 60 m, sooner or later.
 #[test]
 fn minds_what_crosses_its_way() {
     let (mut runs, mut hits) = (0, 0);
@@ -797,7 +797,7 @@ fn minds_what_crosses_its_way() {
         }
     }
     println!("{hits} of {runs} hit");
-    assert!(hits <= 10);
+    assert_eq!(hits, 0);
 }
 
 /// Beside another that comes over to its side, with no room to give, it drops back. So it does beside

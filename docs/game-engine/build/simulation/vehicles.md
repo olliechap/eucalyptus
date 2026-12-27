@@ -1953,24 +1953,52 @@ with calm hands, for with the others the quarry spins by itself. What is left is
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-24, VEH-29 | todo |
+| P5 | M | VEH-24, VEH-29 | done |
 
-**Goal.** What the reviews of VEH-24 found and left for later is handled, or shown to be impossible for the vehicle.
+**Goal.** What the reviews of VEH-24 and VEH-29 found and left for later is handled, or said where a caller reads it. The Decision Maker set the bounds before the work (`reviews/veh24-ruling.md`).
 
-**Scope.** Each with a bound set before the work starts, by the Decision Maker:
+**Tests.** `tests/pursuit_limits.rs`; the rows for mates and the truck in `tests/pursuit_box.rs`; the times in `tests/bench.rs`. Brush tyres on the level; the quarry and the others are bodies that go as they are told. Distances are from middle to middle.
 
-- Follow begun beside or in front of the quarry.
-- A way that narrows during a pass.
-- Traffic that crosses: 8 of the 144 runs of VEH-24's test still hit it, most of them with a truck in the wider search of the review.
-- An oncoming vehicle where there is no free lane.
-- Narrow and fast passes, and a quarry that weaves after it was passed.
-- The time of a call with long ways and many neighbours: 3.6 to 3.8 µs with 49 points and 20 neighbours, 2.8 to 3.0 with 400 points and none, 6.0 to 6.2 with 400 and 40.
-- Holding an equal car, or with three cars, from behind: 7 of 20 each.
-- Chasers that meet each other at over 5 m/s on their way to box a quarry in: 15 of 99 touches, at most 14 m/s.
-- A quarry that turns round on a way while it is boxed in.
-- The truck's fast pushes: at most 7.6 m/s.
+| What | Bound | Before | Now |
+|---|---|---|---|
+| Another crosses at 60 m at 4 to 16 m/s; car, sports car, SUV, truck and motorbike at 10, 15 and 20 m/s, open and on a way 10 m wide; 960 runs | no contact; of those at 10 and 15 m/s, 95 % within 5 m of the gap after 30 s | 73 hit | 0; 640 of 640 |
+| VEH-24's 144 runs with crossing traffic | no contact | 8 hit | 0 |
+| Get ahead where a way 10 m wide narrows to 4 or 5 m; 8 to 15 m/s, 288 runs | no contact, on the way, at least 100 in front | 18, 60, 235 | 0, 0, 158 |
+| Get ahead at 12, 20 and 25 m/s, open and on ways 7, 8 and 10 m wide, past one that weaves by up to 1 m; 240 runs | on the way, at most 2 contacts, at least 120 in front | 48 off, 12, 127 | 0 off, 1, 128 |
+| The same past one that weaves by 1.5 m; 96 runs | reported | – | 0 off, 9 contacts, 26 in front |
+| Another comes at 12 m/s where there is no room for two | its own speed at the contact at most 1 m/s; no contact, and says that it is stuck, if the other brakes | 6 to 9 m/s; most hit | at most 1.0; 0 |
+| Follow begun beside the quarry or in front of it, 8 to 25 m/s, open and on a way 10 m wide; 308 runs | no contact, on the way, at its gap in 25 s, a truck in 40 | 237 hit | 0; all |
+| The same 10 or 20 m in front in the quarry's lane, on ways 7, 8 and 10 m wide; car, 36 runs | the same | – | 0; all |
+| Chasers that meet while they box a quarry in from behind | at most 1 in 8 over 5 m/s, none over 9; still 16 of 20 held | 15 of 99, 14.0 | 8 of 94, 7.9; 17 held |
+| Own part of the truck's pushes | at most `most_ram_mps` plus 1 m/s | 3.7 | 3.7 |
+| A call with 49 points and 20 neighbours; with 400 and 40; every goal | 4.5 µs; 7 µs | 6.6; 11.2 | 3.8; 5.8 |
 
-**Tests.** A row for each in `tests/pursuit_ways.rs`, `tests/pursuit_box.rs` and `tests/bench.rs`. No bound of VEH-24 or VEH-29 is loosened.
+20 seeds are few to judge a box by. Over 100 seeds from behind: 73 held, 49 of 491 contacts between chasers over 5 m/s, at most 8.8, and an own part of at most 6.3 m/s where the bound on the 20 is 5. The times are for traffic that goes the same way.
+
+**How.** It lets pass what crosses, or goes first where it is clear by then. It passes only where the way is wide enough for as long as the pass takes, beside a quarry that swings. The faster it goes, the more gently it goes aside.
+It stands for what comes where there is no way round. Told to follow from beside the quarry, it drops back beside it first.
+
+**Limits that stay**, said in the rustdoc: an equal car, or a quarry with three cars round it, is seldom held from behind (6 and 7 of 20 in 30 s), for a chaser that is no faster catches it only through its turns. Round the equal car the chasers also hit each other harder than they did: 13 of 85 contacts over 5 m/s, at most 16.9 (VEH-29: 12 of 80, at most 8.9); a chaser in front of its quarry on a way too narrow
+to be passed on is hit, and is to be told to get ahead; turning round on a way is VEH-31.
+
+**Change.** `src/pursuit.rs`, `tests/pursuit_limits.rs` (new), `tests/pursuit.rs`, `tests/pursuit_ways.rs`, `tests/pursuit_box.rs`, `tests/bench.rs`.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-31 Pursuit: turning round on a way
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-30 | todo |
+
+**Goal.** A chaser whose quarry turned round comes round on its way too, alone and with others. The caller gives it the way in the other order.
+
+**Tests.** Bounds by the Decision Maker (`reviews/veh24-ruling.md`).
+
+| What | Bound | Today |
+|---|---|---|
+| Alone, from 0, 8 and 15 m/s; car, SUV and motorbike on ways 7, 10 and 14 m wide, truck on 10 and 14 m | round in 15 s, the truck in 25; no corner off the way | 22 of 27 leave it, and every truck, by up to 19 m |
+| Four that box a quarry in, on ways 10 and 14 m wide; 16 runs | off the way by 1 m at most; no contact between chasers over 9 m/s | 11 of 16 leave it, by up to 31 m |
 
 **Change.** `src/pursuit.rs`, its tests.
 
