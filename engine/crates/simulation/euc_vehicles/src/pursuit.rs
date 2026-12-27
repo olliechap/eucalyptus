@@ -238,9 +238,13 @@ pub struct Pursuit<'a> {
     /// slows down first, and where the way is too narrow to do it in one it goes ahead and back by
     /// turns. It leaves a way that is not 1 m or so wider than it is long by what is missing. A
     /// two-wheeler cannot back: a motorbike needs a way of 7 m, and stands before what is ahead of it.
-    /// Shut in, either says so with [`PursuitState::is_stuck`]. Of several beside each other the one
-    /// that is further on goes first. Whoever holds the quarry's side as it turns off the way is pushed
-    /// off with it.
+    /// Shut in, either says so with [`PursuitState::is_stuck`]. Whoever
+    /// holds the quarry's side as it turns off the way is pushed off with it.
+    ///
+    /// Of several that are to turn beside each other the one that is further on goes first. Before it
+    /// begins, a chaser waits up to about 2.5 s for anything near it and further on that does not point
+    /// along the way: a wreck, oncoming traffic and the quarry too. One that already turns does not
+    /// wait, and of two that are exactly level both go.
     ///
     /// One that comes the other way where there is no room for two it stands for: whether they touch
     /// is then up to the other.

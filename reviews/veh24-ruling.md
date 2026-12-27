@@ -112,3 +112,10 @@ Decision Maker (delegated), 2026-12-26, before the merge: **approved as `done` o
 **Accepted:** that a chaser that the quarry shoves off the way does not count as leaving it, with the bound of 4 on the whole; in bends 3 of 54 by at most 0.56 m, with no room left for the next change; the truck at 24.3 s of 25, and about 26 s from other starts; the time of a call.
 **Not checked:** Magic Formula tyres, ice, slopes, Reduced, several trucks together.
 **`done` when:** `xtask ci --affected --test-jobs 4` passes on the merged tree with cargo-deny and cargo-vet.
+
+## VEH-31 Who goes first
+
+Decision Maker (delegated, asked in the merge review), 2026-12-27, on `91c85b393`: **the rule that came after the review is sound, and `turns.rs` stays as it is.** `done` stands with two additions, without a further review. They are in.
+
+1. A test of the rule by itself, `waits_for_one_that_is_further_on`.
+2. The build spec and the rustdoc of `corridor` say whom it waits for, for how long, and who does not wait.

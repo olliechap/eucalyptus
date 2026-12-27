@@ -2009,7 +2009,7 @@ In bends (`stays_on_its_way_in_bends`) 44 of 54 now hold the quarry, 41 before, 
 
 **How.** A chaser whose nose points against its way slows down beside the edge that it turns away from. It then goes round with its wheels at the stop, ahead and back by turns, and stops each time before a corner leaves the way or meets something. Beside an edge or a wreck where it cannot swing it goes straight first.
 A two-wheeler goes on until its circle fits. Something that it was not told of and that holds it makes it change after `stuck_s`. One that gets no further round for 5 s says that it is stuck, and goes on trying.
-Two that turn beside each other end nose to nose, so whoever is further on goes first; the other waits, 2.5 s at most. A chaser reckons that a mate ahead of it on the way slows down as the quarry does.
+Two that turn beside each other end nose to nose, so whoever is further on goes first. Before it begins, a chaser waits up to about 2.5 s for anything near it and further on that does not point along the way, a wreck, oncoming traffic and the quarry too. One that already turns does not wait, and two that are exactly level both go. A chaser reckons that a mate ahead of it on the way slows down as the quarry does.
 
 **Limits that stay.** A quarry that turns off the way takes with it whoever holds that side; the two are locked together. On a way that is not about 1 m wider than the vehicle is long, the vehicle leaves it by what is missing.
 

@@ -896,6 +896,44 @@ fn begins_anew_on_another_way() {
     assert_eq!(at(&mut turns, aside), anew);
 }
 
+/// Of two that are to turn round beside each other the one that is further on goes first.
+#[test]
+fn waits_for_one_that_is_further_on() {
+    // For so long, with its nose to the north on a way to the south, and another there.
+    let after = |x: f32, z: f32, south: bool, seconds: f32| {
+        let mut state = PursuitState::default();
+        let mut found = VehicleInput::default();
+        for _ in 0..=(seconds / DT) as usize {
+            found = asks(Vec3::ZERO, &mut state, |p| {
+                let point = |z: f32| WayPoint {
+                    at: pos(0.0, 0.0, z),
+                    half_width_m: 5.0,
+                };
+                p.corridor = Box::leak(Box::new([point(-100.0), point(100.0)]));
+                p.chaser.motion = north(0.0, 0.0, 0.0);
+                let mut other = p.neighbours[0];
+                other.body.motion = north(x, z, 0.0);
+                if south {
+                    other.body.motion.rotation =
+                        Quat::from_axis_angle(Vec3::Y, std::f32::consts::PI);
+                }
+                p.neighbours = Box::leak(Box::new([other]));
+            });
+        }
+        found
+    };
+    for seconds in [0.0, 1.2, 2.4] {
+        let waits = after(4.0, 1.0, false, seconds);
+        assert_eq!((waits.brake, waits.steer), (1.0, 0.0), "after {seconds} s");
+    }
+    // But not for ever: that one may be a wreck.
+    assert_eq!(after(4.0, 1.0, false, 2.6).steer.abs(), 1.0);
+    // Not for one behind it, one that is round, or one that is far enough off.
+    for (x, z, south) in [(4.0, -1.0, false), (4.0, 1.0, true), (0.0, 8.0, false)] {
+        assert_eq!(after(x, z, south, 0.0).steer.abs(), 1.0, "{x}, {z}");
+    }
+}
+
 /// A quarry on the far leg of a hairpin is ahead of the chaser, though it is level with it.
 #[test]
 fn does_not_fall_in_with_one_that_is_round_a_hairpin() {
