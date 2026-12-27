@@ -291,6 +291,16 @@ shaders with the newer compiler; without it Windows' own is used (RHI-51). Only 
 game's log says which compiler it was. `Client::failed_adapters()` lists the adapters that could not run the game, so
 it can tell the player that it is on a slower one.
 
+Put that file beside a 3D game that may run on Direct3D 12. Windows' own compiler took minutes over some of
+the engine's shaders (RHI-58), and the newer one a few seconds. Both were measured in Wine on slow cores, not yet on real
+Windows, and nobody has checked that the engine draws the same with the newer one.
+
+Direct3D 12 compiles every shader again at each start. `rhi.dx12_shader_cache` keeps what Windows' own compiler made on
+disk (RHI-54); it does nothing beside `dxcompiler.dll`. It is off, because it has only run in Wine: turn it on in your
+game's settings and try it on real Windows computers before you ship it. Wine's own `d3dcompiler_47.dll` cannot compile the
+engine's shaders, so there Direct3D 12 needs Microsoft's file beside the game and
+`WINEDLLOVERRIDES=d3dcompiler_47=n`; Vulkan needs neither.
+
 ## Screenshots after play
 
 `ClientArgs` gives every game's window these flags (`euc_client::CLIENT_USAGE`):

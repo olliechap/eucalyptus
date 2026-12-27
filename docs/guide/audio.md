@@ -5,8 +5,8 @@ The client opens the audio engine for you: `client.audio` is `Some(Audio)` with
 tests and on a machine with no device it plays headless. The client applies the player's volume
 settings, mutes on focus loss as they say, and in a browser starts the output on the player's
 first key, click or touch. It opens whatever speakers the device has, moves to the next device when
-one is unplugged, and keeps music playing through slow frames (not in a browser). A game that owns an
-`AudioEngine` itself calls `update` every frame, or nothing is heard. Do not open a device or an `AudioContext` yourself.
+one is unplugged, waits for one when it starts with none, and keeps music playing through slow frames (not in a browser). A game that owns an
+`AudioEngine` itself calls `update` every frame, or nothing is heard. A sound starts at its first sample at the end of the frame that asked for it, however slow that frame is, unless too many louder sounds are playing. Do not open a device or an `AudioContext` yourself.
 
 | Need | Use |
 |---|---|

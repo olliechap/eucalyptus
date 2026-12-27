@@ -943,3 +943,29 @@ fn the_text_box_follows_focus_and_the_games_own() {
     client.set_text_box(None);
     assert_eq!(client.text_box(), None);
 }
+
+/// Entry 32 of a game's feedback list: the saved setting chose nothing.
+#[test]
+fn the_saved_pipeline_setting_chooses_the_pipeline() {
+    use euc_renderer::PipelineKind;
+    let open = |saved: Option<&str>, asked: PipelineKind| {
+        let mut desc = desc();
+        desc.pipeline = asked;
+        if let Some(saved) = saved {
+            let text = format!("{{\"r.pipeline\": \"{saved}\"}}");
+            let values =
+                euc_settings::GameValues::from_files(&[("config/renderer.ron", &text)]).unwrap();
+            desc.settings = PlayerSettingsDesc::rows(&[]).with_game_values(values);
+        }
+        let client = Client::headless_for_test(desc).unwrap();
+        let features = client.renderer.features();
+        features
+            .iter()
+            .any(|(name, _)| *name == euc_renderer::VisBufferFeature::NAME)
+    };
+    assert!(open(Some("visbuffer"), PipelineKind::Deferred));
+    // What the game's code asks for stands.
+    assert!(open(Some("deferred"), PipelineKind::VisBuffer));
+    assert!(!open(Some("forward2d"), PipelineKind::Deferred));
+    assert!(!open(None, PipelineKind::Deferred));
+}

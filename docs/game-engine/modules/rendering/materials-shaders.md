@@ -156,6 +156,8 @@ Tests: the Foliage cases in `compile.rs` (`the_standard_foliage_material_compile
 
 **Built (leaves, MAT-25, review).** `Material::keep_normal` lights both sides of a two-sided surface alike, and `Material::light_through` lets light from behind through, by a registered lighting model (`leaf_shading_model`). Area lights, the sky and bounced light treat a leaf as opaque (MAT-26).
 
+**Built (each material's own draws, REND-68, review).** `MaterialFeature` records a material's own draws from the renderer's sorted lists. Before, it recorded the whole scene for each material and dropped the rest in the vertex stage, which it still does on a device with no compute shaders or no first instance in indirect draws.
+
 ## Purpose and scope
 
 This module owns everything between "an artist, designer or agent describes a surface" and "the

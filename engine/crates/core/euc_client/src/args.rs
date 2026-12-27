@@ -141,6 +141,7 @@ impl ClientArgs {
             desc.width = width;
             desc.height = height;
             desc.display = false;
+            desc.fullscreen = None;
         }
         desc.silent |= self.silent;
         if self.backend.is_some() {
@@ -149,6 +150,7 @@ impl ClientArgs {
         if self.shot.is_some() || !self.shots.is_empty() || self.hear.is_some() {
             desc.offscreen = true;
             desc.display = false;
+            desc.fullscreen = None;
         }
         desc.shots = self.shots.clone();
         desc.hear = self.hear.clone();

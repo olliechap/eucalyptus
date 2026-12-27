@@ -1200,9 +1200,8 @@ another to follow. All over a stand-in.
 
 **Before `done`.** On a real computer: a mono headset, a surround set, and headphones pulled out and put back.
 
-**Limits.** A surround set plays stereo on its front pair; nothing is mixed for the other speakers. While no device
-exists, looking for one runs on the game's thread once a second and may cause a hitch. A game that starts with no
-device stays silent until it is started again.
+**Limits.** A surround set plays stereo on its front pair; nothing is mixed for the other speakers. Looking for a
+device off the game's thread, and a game that starts with none, are AUD-32.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
 
@@ -1226,5 +1225,61 @@ A job never refills while that thread runs: one waiting behind a long loading jo
 
 **Tests.** `euc_audio`'s: a stream plays for longer than its buffer with no `update`, and with every worker of the job
 pool busy.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
+
+### AUD-32 Sound when a device appears after the start
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | AUD-30 | review |
+
+**Goal.** What entry 22 still asked for: a game started with no output stayed silent until it was started again, and
+looking for one ran on the game's thread.
+
+**Built (review).**
+- `AudioEngine::wait_for_device` starts without a device; the client uses it when `open_device` finds none. Sounds advance
+  silently and the first device that appears plays them from where they are.
+- A thread of the engine's own closes the device that went away, looks for the next and opens it: after one second at
+  first, then up to every four.
+- A Linux computer with neither a sound card nor a sound server is looked at without asking ALSA, which would write a
+  page of errors each time.
+
+**Limits.** A page has no such thread and looks as before. Closing the engine waits for that thread, so a sound
+driver that hangs in a search holds the exit too.
+
+**Tests.** `euc_audio`'s, over a stand-in: a device that appears after the start, and that the
+search and the close run on another thread than the game's.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-8-ruling.md`.
+
+**Before `done`.** With AUD-30's: start a game with no output on a real computer, then plug one in.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).
+
+### AUD-33 A short sound is heard whole when a frame is slow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | AUD-29 | review |
+
+**Goal.** From a game's feedback list, entry 31. A sound's clock ran from the moment the game asked for it, but it
+started at the end of the frame. At 10 frames a second every shot lost its first tenth of a second, which was most of it.
+
+**Built (review).**
+- A voice nobody has heard yet starts from its first sample at the first `update` that can start it.
+- When it takes the place of another voice it also waits, for up to a quarter of a second, while that one fades out.
+- A voice left silent, out of range or over the limit, keeps time from its first `update` and ends when it should.
+- Music is as before: it stays on its clock.
+
+**Limits.** A sound still starts at the end of the frame that asked for it, so a slow frame delays it. A game that
+called `engine.update()` itself after each sound no longer has to.
+
+**Tests.** `euc_audio`'s, over a stand-in device: a shot and a very short sound in a slow frame, a silent sound that
+ends in time, and one that takes a voice. All three fail without the change.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-9-ruling.md`.
+
+**Before `done`.** Hear short sounds in slow frames on a real device.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md).

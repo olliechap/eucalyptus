@@ -144,6 +144,9 @@ pub struct DeviceDesc {
     /// The `.mpso` file pipelines persist in between runs (RHI-05, `rhi.pso_cache_path`). `None`
     /// keeps them in memory only.
     pub pso_cache: Option<std::path::PathBuf>,
+    /// Whether Direct3D 12's compiled shaders are kept between runs (RHI-54,
+    /// `rhi.dx12_shader_cache`). Nothing on other APIs.
+    pub dx12_shaders: KeepDx12Shaders,
     /// The upload staging ring's cap and backing (RHI-06, `rhi.staging_ring_mb`).
     pub staging: StagingDesc,
     /// Gives a native device a browser's WebGPU profile (RHI-35): only the features WebGPU
@@ -162,9 +165,16 @@ pub struct DeviceDesc {
 
 impl DeviceDesc {
     /// The default description for a test device: [`WEB_PROFILE_VAR`] set to `1` turns on
-    /// [`Self::web_profile`]. Only test devices and xtask read the variable.
+    /// [`Self::web_profile`], and [`DX12_SHADERS_VAR`] keeps Direct3D 12's shaders. Only test devices and xtask read the variable.
     pub fn for_test() -> Self {
         Self {
+            dx12_shaders: std::env::var_os(DX12_SHADERS_VAR).map_or(
+                KeepDx12Shaders::No,
+                |folder| KeepDx12Shaders::ForTests {
+                    folder: folder.into(),
+                    marker: false,
+                },
+            ),
             web_profile: web_profile_requested(),
             web_profile_storage_per_stage: web_storage_count_requested(),
             ..Self::default()
@@ -181,11 +191,39 @@ impl Default for DeviceDesc {
             etc2_textures: true,
             rg11b10_renderable: true,
             pso_cache: None,
+            dx12_shaders: KeepDx12Shaders::No,
             staging: StagingDesc::default(),
             web_profile: false,
             web_profile_storage_per_stage: None,
         }
     }
+}
+
+/// Whether a device keeps Direct3D 12's compiled shaders between runs (RHI-54). It does so only
+/// with `D3DCompile` as the compiler and without the API's own validation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum KeepDx12Shaders {
+    #[default]
+    No,
+    /// In release builds, beside [`DeviceDesc::pso_cache`]. A debug build keeps `wgpu`'s own checks, some of which it makes at each
+    /// draw and only for shaders it compiled.
+    Yes,
+    /// In every build and in this folder, a file for each kind of device, for tests. Closing the
+    /// device then waits until all are kept, and writes how many were used to stderr.
+    ForTests {
+        folder: std::path::PathBuf,
+        /// Drop the file when the last device that used it never drew, as a game does. A run of
+        /// tests, some of which lose their device, keeps it.
+        marker: bool,
+    },
+}
+
+/// How an instance compiles Direct3D 12's shaders, for [`crate::dx12_shaders`].
+#[derive(Clone, Copy, Default)]
+struct Dx12Facts {
+    /// It compiles with `D3DCompile` and makes no validation of its own.
+    keeps: bool,
+    debug: bool,
 }
 
 /// What compiles shaders for Direct3D 12 (RHI-55). It is most of what a first start costs there.
@@ -239,6 +277,7 @@ pub struct Instance {
     raw: wgpu::Instance,
     adapters: Vec<wgpu::Adapter>,
     dx12_compiler: Dx12Compiler,
+    dx12: Dx12Facts,
 }
 
 fn raw_instance_desc(
@@ -261,11 +300,17 @@ impl Instance {
     pub fn new(desc: &InstanceDesc) -> Result<Instance, RhiError> {
         let backends = desc.backend.backends();
         let open = |compiler: Dx12Compiler| {
-            let raw = wgpu::Instance::new(raw_instance_desc(desc, backends, &compiler));
+            let raw_desc = raw_instance_desc(desc, backends, &compiler);
+            let debug = raw_desc.flags.contains(wgpu::InstanceFlags::DEBUG);
+            let raw = wgpu::Instance::new(raw_desc);
             let adapters = pollster::block_on(raw.enumerate_adapters(backends));
             Instance {
                 raw,
                 adapters,
+                dx12: Dx12Facts {
+                    keeps: compiler == Dx12Compiler::D3dCompile && !desc.api_validation,
+                    debug,
+                },
                 dx12_compiler: compiler,
             }
         };
@@ -324,6 +369,7 @@ impl Instance {
             raw,
             adapters,
             dx12_compiler,
+            dx12: Dx12Facts::default(),
         })
     }
 
@@ -428,7 +474,7 @@ impl Instance {
             .get(adapter.0 as usize)
             .ok_or(RhiError::NoAdapter)?
             .clone();
-        Device::from_adapter(self.raw.clone(), adapter, desc)
+        Device::from_adapter(self.raw.clone(), adapter, desc, self.dx12)
     }
 
     /// [`Instance::create_device`] without blocking: awaits the device and its queue, which a
@@ -443,13 +489,14 @@ impl Instance {
             .get(adapter.0 as usize)
             .ok_or(RhiError::NoAdapter)?
             .clone();
-        let (device, queue) = request_device(&adapter, desc).await?;
+        let (device, queue) = request_device(&adapter, desc, self.dx12).await?;
         Ok(Device::build(
             self.raw.clone(),
             adapter,
             device,
             queue,
             desc,
+            self.dx12,
         ))
     }
 
@@ -553,12 +600,45 @@ pub(crate) fn page_storage_per_stage(supported: &wgpu::Limits) -> u32 {
         .max_storage_buffers_per_shader_stage
 }
 
+/// Where a device on `adapter` keeps Direct3D 12's compiled shaders, if it does (RHI-54).
+fn dx12_shaders(
+    adapter: &wgpu::Adapter,
+    desc: &DeviceDesc,
+    dx12: Dx12Facts,
+) -> Option<crate::dx12_shaders::Ask> {
+    let release = !cfg!(debug_assertions) && !dx12.debug;
+    let (path, all, marker) = match &desc.dx12_shaders {
+        KeepDx12Shaders::Yes if release => {
+            (desc.pso_cache.as_ref()?.with_extension("dxbc"), false, true)
+        }
+        KeepDx12Shaders::ForTests { folder, marker } => {
+            (folder.join("pipelines.dxbc"), true, *marker)
+        }
+        KeepDx12Shaders::Yes | KeepDx12Shaders::No => return None,
+    };
+    let wanted = cfg!(windows)
+        && dx12.keeps
+        && !desc.web_profile
+        && adapter.get_info().backend == wgpu::Backend::Dx12
+        && adapter
+            .features()
+            .contains(wgpu::Features::PASSTHROUGH_SHADERS);
+    wanted.then(|| crate::dx12_shaders::Ask {
+        path,
+        debug: dx12.debug,
+        downlevel: adapter.get_downlevel_capabilities().flags,
+        all,
+        marker,
+    })
+}
+
 /// Asks `adapter` for a device and its queue with the wanted features and limits. A browser's
 /// WebGPU answers only once its task queue runs, so the page awaits this; native backends
 /// answer at once.
 async fn request_device(
     adapter: &wgpu::Adapter,
     desc: &DeviceDesc,
+    dx12: Dx12Facts,
 ) -> Result<(wgpu::Device, wgpu::Queue), RhiError> {
     let mut features = adapter.features() & wanted_features();
     if !desc.compressed_textures {
@@ -577,6 +657,12 @@ async fn request_device(
         web,
         desc.web_profile_storage_per_stage,
     );
+    // Asked for only where kept shaders are used (RHI-54).
+    let features = if dx12_shaders(adapter, desc, dx12).is_some() {
+        features | wgpu::Features::PASSTHROUGH_SHADERS
+    } else {
+        features
+    };
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some(&desc.label),
@@ -1229,7 +1315,7 @@ pub(crate) fn uncaptured_kind(error: &wgpu::Error) -> ValidationKind {
 
 pub(crate) struct Shared {
     label: String,
-    adapter: wgpu::Adapter,
+    pub(crate) adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     info: AdapterInfo,
@@ -1245,6 +1331,8 @@ pub(crate) struct Shared {
     retired_ready: Mutex<Vec<Retired>>,
     pub(crate) frame_serials: Mutex<VecDeque<u64>>,
     max_frames_in_flight: AtomicU32,
+    /// Whether [`Device::end_frame`] frees nothing ([`Device::keep_destroyed`]).
+    keeps_destroyed: AtomicBool,
     /// The newest frame passed to [`Device::end_frame`], for a device-lost report.
     last_frame: AtomicU64,
     validate: AtomicBool,
@@ -1292,6 +1380,11 @@ pub fn web_storage_count_requested() -> Option<u32> {
 pub fn web_profile_requested() -> bool {
     !cfg!(target_arch = "wasm32") && std::env::var(WEB_PROFILE_VAR).is_ok_and(|value| value == "1")
 }
+
+/// The environment variable that has test devices keep Direct3D 12's compiled shaders in the
+/// folder it names (RHI-54), so a second run of a test program draws with kept ones: it sets
+/// [`DeviceDesc::dx12_shaders`] in [`DeviceDesc::for_test`]. Other APIs ignore it.
+pub const DX12_SHADERS_VAR: &str = "EUC_RHI_DX12_SHADERS";
 
 /// The environment variable that makes GPU tests fail, instead of skipping, when the machine
 /// has no adapter: `1` turns it on (VER-21).
@@ -1400,13 +1493,14 @@ impl Device {
         instance.create_device(adapter, desc)
     }
 
-    pub(crate) fn from_adapter(
+    fn from_adapter(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         desc: &DeviceDesc,
+        dx12: Dx12Facts,
     ) -> Result<Device, RhiError> {
-        let (device, queue) = pollster::block_on(request_device(&adapter, desc))?;
-        Ok(Self::build(instance, adapter, device, queue, desc))
+        let (device, queue) = pollster::block_on(request_device(&adapter, desc, dx12))?;
+        Ok(Self::build(instance, adapter, device, queue, desc, dx12))
     }
 
     /// Everything after the `wgpu` device exists: its callbacks, caps, pipeline cache, rings
@@ -1417,6 +1511,7 @@ impl Device {
         device: wgpu::Device,
         queue: wgpu::Queue,
         desc: &DeviceDesc,
+        dx12: Dx12Facts,
     ) -> Device {
         let errors = Arc::new(ErrorLog::default());
         let sink = Arc::clone(&errors);
@@ -1464,6 +1559,7 @@ impl Device {
             Arc::clone(&layouts),
             Arc::clone(&errors),
             desc.pso_cache.clone(),
+            dx12_shaders(&adapter, desc, dx12),
         );
         let completed = Arc::new(AtomicU64::new(0));
         let staging = Arc::new(
@@ -1524,6 +1620,7 @@ impl Device {
                 max_frames_in_flight: AtomicU32::new(u32::from(
                     desc.max_frames_in_flight.clamp(1, 3),
                 )),
+                keeps_destroyed: AtomicBool::new(false),
                 last_frame: AtomicU64::new(0),
                 validate: AtomicBool::new(true),
                 pass_timer: Mutex::default(),
@@ -3220,18 +3317,23 @@ impl Device {
     /// may wait: a page's loop asks this first and tries again at its next frame callback
     /// (RHI-46). A lost device always has room, so its owner finds out.
     pub fn frame_room(&self) -> bool {
+        self.unfinished_frames() < self.max_frames_in_flight() as usize
+    }
+
+    /// How many ended frames the GPU has not finished, without waiting: 0 on a lost device.
+    pub fn unfinished_frames(&self) -> usize {
         if self.is_lost() {
-            return true;
+            return 0;
         }
         self.poll();
         let completed = self.shared.timeline.completed();
         let Ok(mut frames) = self.shared.frame_serials.lock() else {
-            return true;
+            return 0;
         };
         while frames.front().is_some_and(|serial| *serial <= completed) {
             frames.pop_front();
         }
-        frames.len() < self.max_frames_in_flight() as usize
+        frames.len()
     }
 
     /// Ends a frame: resolves its timed passes ([`Device::timed_pass`]), ends the staging
@@ -3280,7 +3382,16 @@ impl Device {
         {
             self.report(ValidationKind::Backend, format!("frame pacing wait: {err}"));
         }
-        self.collect_garbage();
+        if !self.shared.keeps_destroyed.load(Ordering::Relaxed) {
+            self.collect_garbage();
+        }
+    }
+
+    /// While on, [`Device::end_frame`] frees nothing. A driver that still builds the programs of
+    /// the frame it draws may hold a lock that freeing takes, so a window that must answer
+    /// during its first pictures frees only between them, with [`Device::collect_garbage`].
+    pub fn keep_destroyed(&self, keep: bool) {
+        self.shared.keeps_destroyed.store(keep, Ordering::Relaxed);
     }
 
     // ---------- Placed resources and budgets (RHI-10b) ----------

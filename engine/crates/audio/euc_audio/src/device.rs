@@ -232,10 +232,34 @@ impl OutputStream for DeviceStream {
 #[derive(Default)]
 struct SystemHost {
     found: Option<(cpal::Device, Chosen)>,
+    /// It has asked the system before.
+    asked: bool,
+}
+
+/// Whether a Linux computer has neither a sound card nor a sound server, so ALSA need not be
+/// asked again: it prints a page of errors each time it finds nothing.
+fn no_sound_at_all() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    // A card is listed as "0 [PCH ]: ..."; without any the file is missing or says so.
+    let cards = std::fs::read_to_string("/proc/asound/cards").unwrap_or_default();
+    let card = |line: &str| line.trim_start().starts_with(|c: char| c.is_ascii_digit());
+    if cards.lines().any(card) || std::env::var_os("PULSE_SERVER").is_some() {
+        return false;
+    }
+    let servers = ["pipewire-0", "pulse/native"];
+    std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|dir| {
+        let dir = std::path::Path::new(&dir);
+        !servers.iter().any(|server| dir.join(server).exists())
+    })
 }
 
 impl OutputHost for SystemHost {
     fn find(&mut self, config: &AudioConfig) -> Result<OutputInfo, AudioError> {
+        if std::mem::replace(&mut self.asked, true) && no_sound_at_all() {
+            return Err(AudioError::NoDevice);
+        }
         let host = cpal::default_host();
         let asked = find_device(&host, &config.output_device).ok_or(AudioError::NoDevice)?;
         // A device that was just unplugged may still be listed under its name; the system's
@@ -296,6 +320,16 @@ impl AudioEngine {
         } else {
             Self::open_host(config, SystemHost::default())
         }
+    }
+
+    /// As [`AudioEngine::open_device`] for a computer that has no output now, or none that
+    /// opens: silent until one appears ([`AudioEngine::wait_for_host`]).
+    pub fn wait_for_device(config: AudioConfig) -> Result<Self, AudioError> {
+        let host = SystemHost {
+            asked: true,
+            ..SystemHost::default()
+        };
+        Self::wait_for_host(config, host)
     }
 }
 

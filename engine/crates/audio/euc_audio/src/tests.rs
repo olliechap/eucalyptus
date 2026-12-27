@@ -864,9 +864,24 @@ struct FakeState {
     feed: Option<crate::OutputFeed>,
     fail: bool,
     paused: bool,
+    /// The threads that looked for a device or closed one.
+    used_on: Vec<std::thread::ThreadId>,
 }
 
 struct FakeStream(FakeOutput);
+
+/// Updates `audio` as a game does each frame until `ready`, for a search on another thread.
+fn update_until(audio: &mut AudioEngine, what: &str, ready: impl Fn(&AudioEngine) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        audio.update();
+        if ready(audio) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
 
 impl FakeOutput {
     fn with(channels: u16, rate: u32) -> Self {
@@ -905,7 +920,9 @@ impl FakeOutput {
 
 impl crate::OutputHost for FakeOutput {
     fn find(&mut self, _: &AudioConfig) -> Result<OutputInfo, AudioError> {
-        let (channels, sample_rate) = self.state().device.ok_or(AudioError::NoDevice)?;
+        let mut state = self.state();
+        state.used_on.push(std::thread::current().id());
+        let (channels, sample_rate) = state.device.ok_or(AudioError::NoDevice)?;
         Ok(OutputInfo {
             device: format!("{channels} speakers"),
             sample_rate,
@@ -940,7 +957,10 @@ impl crate::OutputStream for FakeStream {
 
 impl Drop for FakeStream {
     fn drop(&mut self) {
-        let feed = self.0.state().feed.take();
+        let mut state = self.0.state();
+        state.used_on.push(std::thread::current().id());
+        let feed = state.feed.take();
+        drop(state);
         drop(feed);
     }
 }
@@ -985,13 +1005,16 @@ fn a_device_plays_on_its_own_number_of_speakers() {
 fn a_device_that_goes_away_is_followed_by_the_next_and_the_sound_goes_on() {
     let fake = FakeOutput::with(2, 48_000);
     let mut audio = steady(&fake, 3);
-    let wait = std::time::Duration::from_millis(1_050);
-    std::thread::sleep(wait);
     fake.render(480);
+    fake.state().used_on.clear();
     // The headphones come out; the speakers have six channels and another rate.
     fake.unplug(Some((6, 44_100)));
-    audio.update();
+    update_until(&mut audio, "the next device", |a| a.output_device().is_ok());
     assert_eq!(fake.opened(), 2);
+    // AUD-32: the game's thread neither closed the old one nor looked.
+    let here = std::thread::current().id();
+    let used_on = fake.state().used_on.clone();
+    assert!(used_on.len() >= 2 && !used_on.contains(&here));
     let info = audio.output_device().unwrap();
     assert_eq!((info.channels, info.sample_rate), (6, 44_100));
     let out = fake.render(441);
@@ -1008,7 +1031,10 @@ fn a_device_that_goes_away_is_followed_by_the_next_and_the_sound_goes_on() {
     assert!(audio.set_output_paused(false).is_err());
     audio.update();
     assert!(audio.output_device().is_err());
-    assert!(audio.mixes_here());
+    assert!(audio.mixes_here() && audio.looks_for_device());
+    update_until(&mut audio, "the old stream closes", |_| {
+        fake.state().feed.is_none()
+    });
     audio.set_output_paused(true).unwrap();
     assert!(!audio.mixes_here(), "paused, voices hold");
     audio.set_output_paused(false).unwrap();
@@ -1016,10 +1042,39 @@ fn a_device_that_goes_away_is_followed_by_the_next_and_the_sound_goes_on() {
     assert_eq!(audio.mix(2), [0.5, 0.25, 0.5, 0.25]);
     // Something is plugged in again.
     fake.state().device = Some((2, 48_000));
-    std::thread::sleep(wait);
-    audio.update();
+    update_until(&mut audio, "the third device", |a| {
+        a.output_device().is_ok()
+    });
     assert_eq!(fake.opened(), 3);
     assert_eq!(fake.render(1), [0.5, 0.25]);
+}
+
+#[test]
+fn a_game_that_starts_without_an_output_plays_on_the_first_that_appears() {
+    let fake = FakeOutput::default();
+    let config = AudioConfig::default();
+    assert!(AudioEngine::open_host(config.clone(), fake.clone()).is_err());
+    let mut audio = AudioEngine::wait_for_host(config, fake.clone()).unwrap();
+    assert!(audio.mixes_here() && audio.looks_for_device());
+    let samples = [0.5, 0.25].repeat(48_000);
+    let id = audio.load_media("steady", &samples, 2, 48_000).unwrap();
+    audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    // Time goes on meanwhile.
+    assert_eq!(audio.mix(480)[958..], [0.5, 0.25]);
+    fake.state().device = Some((2, 48_000));
+    update_until(&mut audio, "the device", |a| a.output_device().is_ok());
+    assert!(!audio.mixes_here() && !audio.looks_for_device());
+    assert_eq!(fake.render(1), [0.5, 0.25]);
+    assert_eq!(audio.stats().frames_rendered, 481);
+}
+
+#[test]
+fn an_engine_that_looks_for_a_device_closes_at_once() {
+    let mut audio = AudioEngine::wait_for_host(AudioConfig::default(), FakeOutput::default());
+    let began = std::time::Instant::now();
+    audio.as_mut().unwrap().update();
+    drop(audio);
+    assert!(began.elapsed() < std::time::Duration::from_millis(900));
 }
 
 #[test]
@@ -1449,4 +1504,75 @@ fn a_live_sound_plays_what_is_pushed_waits_and_ends_when_closed() {
     // One too long for the audio budget is refused before it is made.
     let long = audio.load_live_sound("long", 2, 192_000, u32::MAX);
     assert!(matches!(long, Err(AudioError::BudgetExceeded)));
+}
+
+/// A sound of `frames` whose first tenth of a second is 0.5 and the rest silence, as a shot is.
+fn shot(audio: &mut AudioEngine, frames: usize) -> crate::MediaId {
+    let samples: Vec<f32> = (0..frames)
+        .map(|i| if i < 4_800 { 0.5 } else { 0.0 })
+        .collect();
+    audio.load_media("shot", &samples, 1, 48_000).unwrap()
+}
+
+#[test]
+fn a_sound_asked_for_early_in_a_slow_frame_starts_at_its_first_sample() {
+    // The device plays on while the frame runs: a fifth of a second here, twice the shot.
+    let fake = FakeOutput::with(2, 48_000);
+    let mut audio = AudioEngine::open_host(AudioConfig::default(), fake.clone()).unwrap();
+    let id = shot(&mut audio, 48_000);
+    audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    fake.render(9_600);
+    audio.update();
+    let out = fake.render(9_600);
+    let heard = out.chunks(2).filter(|f| f[0] > 0.1).count();
+    assert!((4_700..=4_900).contains(&heard), "{heard} of 4800 frames");
+    // One that ends within the frame is heard whole too.
+    let short = audio.load_media("tick", &[0.5; 480], 1, 48_000).unwrap();
+    audio.play_media(short, audio.master(), 1.0, false).unwrap();
+    fake.render(9_600);
+    audio.update();
+    let out = fake.render(9_600);
+    let heard = out.chunks(2).filter(|f| f[0] > 0.1).count();
+    assert!((400..=500).contains(&heard), "{heard} of 480 frames");
+}
+
+#[test]
+fn a_sound_nobody_hears_still_ends_in_its_own_time() {
+    let fake = FakeOutput::with(2, 48_000);
+    let mut audio = AudioEngine::open_host(AudioConfig::default(), fake.clone()).unwrap();
+    let id = shot(&mut audio, 9_600);
+    let voice = audio.play_media(id, audio.master(), 0.0, false).unwrap();
+    fake.render(48_000);
+    audio.update();
+    assert!(audio.is_playing(voice), "it starts now");
+    fake.render(9_600);
+    audio.update();
+    assert!(!audio.is_playing(voice));
+}
+
+#[test]
+fn a_sound_that_takes_a_voice_waits_at_its_start_while_the_other_fades() {
+    let fake = FakeOutput::with(2, 48_000);
+    let config = AudioConfig {
+        max_real_voices: 1,
+        ..AudioConfig::default()
+    };
+    let mut audio = AudioEngine::open_host(config, fake.clone()).unwrap();
+    let quiet = audio
+        .load_media("quiet", &[0.2; 480_000], 1, 48_000)
+        .unwrap();
+    let id = shot(&mut audio, 48_000);
+    audio.play_media(quiet, audio.master(), 0.1, false).unwrap();
+    audio.update();
+    fake.render(4_800);
+    audio.play_media(id, audio.master(), 1.0, false).unwrap();
+    // The quiet one takes a slow frame to fade out, and the shot has its voice after it.
+    let mut heard = 0;
+    for _ in 0..4 {
+        audio.update();
+        let out = fake.render(4_800);
+        heard += out.chunks(2).filter(|f| f[0] > 0.1).count();
+    }
+    assert_eq!(audio.stats().voices_stolen, 1);
+    assert!((4_600..=4_900).contains(&heard), "{heard} of 4800 frames");
 }

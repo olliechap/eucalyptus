@@ -7,6 +7,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use euc_kernel::code_pin::Pinned;
+
 use crate::ring::{channel, Consumer, Producer};
 use crate::rt::{AudioRenderer, RtShared};
 use crate::spatial::MAX_CHANNELS;
@@ -21,7 +23,8 @@ const PASS_FRAMES: usize = 256;
 pub trait OutputHost: Send + 'static {
     /// The device to play on now and how it is opened, with a channel count and a rate near what
     /// `config` asks for. Called again after a device goes away, when it should give the next
-    /// best one.
+    /// best one, and every few seconds while there is none; those calls, and the
+    /// [`Self::start`] after them, come from a thread of the engine's own.
     fn find(&mut self, config: &AudioConfig) -> Result<OutputInfo, AudioError>;
 
     /// Starts a stream on the device the last [`Self::find`] gave. The stream calls
@@ -43,6 +46,27 @@ pub trait OutputStream: Send + 'static {
     }
 
     euc_kernel::code_pin_method!();
+}
+
+/// A host kept beside the pin on its code.
+pub(crate) type HostRef = Pinned<Box<dyn OutputHost>>;
+
+/// A stream kept beside the pin on its code.
+pub(crate) type StreamRef = Pinned<Box<dyn OutputStream>>;
+
+/// Starts a stream on the device `host` found last (`info`) for an engine that mixes `channels`
+/// channels at `rate`. It is silent until [`FeedLink::play`].
+pub(crate) fn open_stream(
+    host: &mut HostRef,
+    info: &OutputInfo,
+    channels: usize,
+    rate: u32,
+    shared: &Arc<RtShared>,
+) -> Result<(StreamRef, FeedLink), AudioError> {
+    let (link, feed) = FeedLink::new(info, channels, rate, shared);
+    let stream = host.start(feed)?;
+    let pin = OutputStream::code_pin(&*stream, "the audio engine's output stream");
+    Ok((Pinned::new(stream, pin), link))
 }
 
 /// Tells the engine that a stream's device has gone away. The engine then opens the next one

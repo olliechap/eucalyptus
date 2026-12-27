@@ -64,6 +64,7 @@ use crate::graph::{
     BufferRead, GraphBuffer, GraphTextureDesc, InsertionPoint, PassBuilder, PassContext, PassKind,
     RenderGraph, TextureRead,
 };
+use crate::material_sort::{MaterialRun, SORTED_ARGS, SORTED_COUNTS, SORTED_VISIBLE};
 use crate::mesh::{
     SKINNED_STRIDE, SKINNED_UV1_OFFSET, STATIC_STRIDE, STATIC_TANGENT_OFFSET, STATIC_UV1_OFFSET,
 };
@@ -941,6 +942,14 @@ impl SceneDraw {
         self.record_bins(ctx, 0..DRAW_BINS, |bin| pipelines[bin as usize]);
     }
 
+    /// The most draws [`Self::record`] records.
+    pub fn most_draws(&self) -> u32 {
+        match &self.known {
+            Some(known) => known.iter().map(|draws| draws.min(&self.stride)).sum(),
+            None => self.stride * DRAW_BINS,
+        }
+    }
+
     /// Records a shadow view's fading bins ([`SHADOW_FADE_BINS`]) with `pipelines`' static and
     /// skinned entries ([`ScenePipelines::shadow_fade`]). Draws nothing when the lists do not
     /// hold them.
@@ -950,6 +959,64 @@ impl SceneDraw {
                 pipelines[(bin - DRAW_BINS) as usize]
             });
         }
+    }
+
+    /// Records one material's draws, its `runs` in the sorted lists
+    /// ([`DrawTemplate::declare_sorted`]), and gives the most draws they can be.
+    pub fn record_runs(
+        &self,
+        ctx: &mut PassContext<'_>,
+        pipelines: BinPipelines,
+        runs: &[MaterialRun],
+    ) -> u32 {
+        let (Some(args), Some(counts), Some(visible), Some(view)) = (
+            self.args.and_then(|b| ctx.buffer(b)),
+            self.counts.and_then(|b| ctx.buffer(b)),
+            self.visible.and_then(|b| ctx.buffer(b)),
+            ctx.view_uniforms(),
+        ) else {
+            return 0;
+        };
+        for run in runs {
+            self.bind_bin(ctx, run.bin, pipelines[run.bin as usize], view, visible);
+            ctx.encoder.draw_indexed_indirect_count(
+                args,
+                u64::from(run.first) * DRAW_ARGS_STRIDE,
+                counts,
+                u64::from(run.run) * 4,
+                run.draws,
+            );
+        }
+        runs.iter().map(|run| run.draws).sum()
+    }
+
+    /// Sets `pipeline` and what the draws of `bin` read.
+    fn bind_bin(
+        &self,
+        ctx: &mut PassContext<'_>,
+        bin: u32,
+        pipeline: PipelineHandle,
+        view: Buffer,
+        visible: Buffer,
+    ) {
+        ctx.encoder.set_pipeline(pipeline);
+        ctx.bind_sequential(
+            0,
+            "renderer.view",
+            self.view_layout,
+            [BindingResource::buffer(view)],
+        );
+        ctx.encoder.set_bind_group(1, self.scene_group);
+        ctx.bind_sequential(
+            2,
+            "renderer.visible",
+            self.draw_layout,
+            [BindingResource::buffer(visible)],
+        );
+        ctx.encoder
+            .set_vertex_buffer(0, self.vertices[bin_is_skinned(bin) as usize], 0);
+        ctx.encoder
+            .set_index_buffer(self.indices, 0, IndexFormat::U32);
     }
 
     fn record_bins(
@@ -978,24 +1045,7 @@ impl SceneDraw {
             if draws == 0 {
                 continue;
             }
-            ctx.encoder.set_pipeline(pipeline(bin));
-            ctx.bind_sequential(
-                0,
-                "renderer.view",
-                self.view_layout,
-                [BindingResource::buffer(view)],
-            );
-            ctx.encoder.set_bind_group(1, self.scene_group);
-            ctx.bind_sequential(
-                2,
-                "renderer.visible",
-                self.draw_layout,
-                [BindingResource::buffer(visible)],
-            );
-            ctx.encoder
-                .set_vertex_buffer(0, self.vertices[bin_is_skinned(bin) as usize], 0);
-            ctx.encoder
-                .set_index_buffer(self.indices, 0, IndexFormat::U32);
+            self.bind_bin(ctx, bin, pipeline(bin), view, visible);
             ctx.encoder.draw_indexed_indirect_count(
                 args,
                 bin as u64 * self.stride as u64 * DRAW_ARGS_STRIDE,
@@ -2019,6 +2069,12 @@ impl DrawTemplate {
     /// Declares the draw buffers as reads of the pass being set up.
     pub fn declare(self, pass: &mut PassBuilder<'_>) -> SceneDraw {
         self.declare_lists(pass, [DRAW_ARGS, DRAW_COUNTS, DRAW_VISIBLE])
+    }
+
+    /// Declares the lists sorted by material ([`crate::material_sort`]) as reads, for
+    /// [`SceneDraw::record_runs`]. Only a pass after the sort's has them.
+    pub fn declare_sorted(self, pass: &mut PassBuilder<'_>) -> SceneDraw {
+        self.declare_lists(pass, [SORTED_ARGS, SORTED_COUNTS, SORTED_VISIBLE])
     }
 
     /// Declares the second occlusion pass's lists ([`LATE_DRAW_ARGS`]) as reads, or `None` when

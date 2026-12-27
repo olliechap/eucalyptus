@@ -44,6 +44,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | A 3D camera behind the shoulder or in the eyes, with shake, kick, landing dip, smoothed steps and a wider view at speed | `euc_gameplay::camera::CameraRig` with `CameraParams::feel`; `ShakeTriggers::on` and `kick_on` (guide: [Camera](guide/camera.md)) |
 | Slow motion, a freeze on a big hit, a pause that eases | `Client::time_flow` (`euc_kernel::TimeFlow`) and `Client::game_dt` (guide: [Slow motion and hit stop](guide/time.md)) |
+| Loading a game in steps, with the window answering and a line over the bar | `run_in_steps` and `MakeStep` (guide: [Start a 3D game](guide/start-3d.md#starting-up-and-when-something-goes-wrong)) |
 | Showing how far a starting game is | `ClientDesc::loading` and `ClientDesc::loading_bar` (guide: [Start a 3D game](guide/start-3d.md#starting-up-and-when-something-goes-wrong)) |
 | What the engine reported, on a player's computer | `ClientDesc::log_file` (on by default) and `ClientDesc::log_hook` |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |

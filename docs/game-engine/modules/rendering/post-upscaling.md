@@ -95,6 +95,8 @@
 
 **Built (a cap on the final picture, POST-40, review).** `r.post.max_output_height` holds the picture's short side. A native window enlarges it with one pass, a page leaves that to the browser, and the client's size, UI scale and cursor follow.
 
+**Built (far less of a trail behind a moving thing, POST-41, review).** Under render scale the TAAU keeps each pixel's own motion beside the locks and drops the history of ground that a moving thing has just uncovered. Native resolution is unchanged.
+
 ## Purpose and scope
 
 `euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:

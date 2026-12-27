@@ -86,7 +86,8 @@ pub const TAA_MAX_HISTORY: f32 = 127.0;
 /// `post.taa_depth` (R16Float) and the packed value rode in the colour history's alpha.
 pub const TAA_AUX: &str = "post.taa_aux";
 /// Per-view history of the motion TAA's thin-feature locks were set with (Rg16Float), at native
-/// resolution and under render scale. The lock itself is in [`TAA_AUX`] (POST-23).
+/// resolution and under render scale. The lock itself is in [`TAA_AUX`] (POST-23). Under render
+/// scale it is what each pixel's surface moved of its own, less the camera's part (POST-41).
 pub const TAA_LOCK: &str = "post.taa_lock";
 
 /// How many steps of the packed history length one frame is, when the longest history is `most`

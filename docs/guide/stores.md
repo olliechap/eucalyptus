@@ -60,9 +60,12 @@ for event in news {
 
 Make a leaderboard on the Steamworks site, or let the game make it with `declare_board` before it first uses it. A
 board that exists on Steam keeps the order it has; `LocalStore` goes by the last order it was given. Steam lists a board that a game made on its community pages only once you give
-it a Community Name on the site. `LocalStore::with_board` gives the stand-in an order too. Steam takes 10 scores in 10
-minutes from a player, so post at the end of a run, not on every kill. What `LocalStore`
-keeps is never sent to Steam later.
+it a Community Name on the site. `LocalStore::with_board` gives the stand-in an order too. What `LocalStore` keeps is never sent to Steam later.
+
+Steam takes 10 scores in 10 minutes from a player, so post at the end of a run, not on every kill. The engine keeps
+the rest and sends them when Steam will take them; `scores_waiting()` says how many wait and for how long, for a line
+such as "Your score is sent in 4 minutes". Scores that still wait when the game closes are not sent: keep each one in
+your save until its `ScorePosted` arrives, and post it again at the next start.
 
 `open_overlay` fails with `Refused` when the player has the overlay off, and `LocalStore` has none (`Unsupported`), so
 keep a web link to fall back on.

@@ -36,6 +36,8 @@ serde_json = { workspace = true }
 # Scenes from source, through the importers (KERN-18).
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 euc_lighting = { workspace = true }
+# The cull whose draw lists the material sort reads (REND-68).
+euc_geometry = { workspace = true }
 # The counting allocator of the decal steady-state test (REND-30) and the fuzz targets.
 euc_memory = { workspace = true }
 # The fuzz targets (VER-07).

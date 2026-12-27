@@ -114,9 +114,23 @@ What goes wrong when a line is missing:
 | Need | Use |
 |---|---|
 | A window that answers while the graphics card's programs are built | Nothing: `run` does it, with a plain bar after a third of a second. `ClientDesc::loading_bar` turns the bar off, and `ClientDesc::loading` is told the stage and how far it is |
-| A game that loads much at the start | Keep `make` short and load over the first frames behind a screen of your own: `make` runs on the window's thread |
+| A game that loads much at the start | `run_in_steps` in place of `run`: each step does a part of the work and returns `MakeStep::NotYet { fraction, line }`, the last `MakeStep::Done(game)`. The window answers between two steps, so keep each under a tenth of a second or so. The line shows over the bar in `ClientDesc::loading_font`, a font file of your own |
+| Full screen from the first loading picture, when your game keeps that choice itself | `ClientDesc::fullscreen: Some(true)`. Leave it `None` when players choose on the engine's display settings |
 | What the engine reported on a player's computer | `<program>.log` in the logs folder (`ClientDesc::log_file`, on by default; `diag.log_dir` moves it), with the file of the last run that reported something beside it. `ClientDesc::log_hook` hands you each line |
 | A very sharp screen that is too much for the graphics card | `r.post.max_output_height`, such as 1440: the finished picture is drawn no larger and then enlarged. Lay out with `client.size()` and `client.ui_scale()` |
+
+## What a material costs
+
+- Each material adds a draw for each mesh and level of detail it is on, and each side of a mirrored or two-sided one.
+  A mesh used 100 times with one material is one draw; with ten materials it is ten.
+- So share materials: give a mesh vertex colours ([Shapes](shapes.md)), or put several pictures on one sheet, before
+  you make a material for each colour.
+- `renderer.feature_counters("materials.surface")` has `raster.draws`, the most draws the materials made in the last
+  frame. The log says so once when it passes 4,000.
+- `ClientDesc::pipeline: PipelineKind::VisBuffer`, or `"r.pipeline": "visbuffer"` in the game's saved settings, draws
+  the solid things once for all materials. Try it when a scene has many materials, and compare on a real graphics card.
+  Cut-out (`Masked`) materials are still drawn one at a time there, each with its own things only. A browser or a
+  device that cannot do it draws the usual way.
 
 ## Test it without a window
 

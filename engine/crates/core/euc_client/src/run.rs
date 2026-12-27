@@ -8,8 +8,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
 use crate::client::{Client, ClientDesc};
+use crate::loading::MakeStep;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::opening::{Opening, Polled, POLL_EVERY};
+use crate::loading::{LoadProgress, OPENING_SHARE};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::making::LoadingPicture;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::opening::{Opening, Polled, Told, POLL_EVERY};
 
 /// A game in a client window. The client owns the window, the GPU, the renderer and its
 /// features, the player's settings, input and sound; the game owns its world, its scene, its
@@ -73,6 +78,9 @@ pub trait Game {
 /// memory; the line goes once the game has started (IO-16). The page's GPU device arrives
 /// asynchronously, so the game is made once it has (RHI-33). An error, or a panic, goes to the
 /// browser's console, and to the loading line before the game has started, and the game stops.
+///
+/// `make` runs on the window's thread, which answers nothing meanwhile: a game that takes long
+/// to make is made in steps with [`run_in_steps`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
 where
@@ -82,6 +90,73 @@ where
     if desc.offscreen {
         return run_offscreen(desc, make);
     }
+    run_window(desc, in_one_step(make), 1.0)
+}
+
+/// [`run`] for a game that takes long to make (KERN-61): `make` does a small piece of the work
+/// each time it is called and gives [`MakeStep::NotYet`], with how far it is and a line of text,
+/// until it gives [`MakeStep::Done`]. Between two calls the window answers and shows the loading
+/// bar, which the client's opening filled halfway, with the line over it, and
+/// [`ClientDesc::loading`] is told. A piece of up to about 30 ms keeps the bar smooth.
+///
+/// ```no_run
+/// use euc_client::{Client, ClientDesc, EmptyScene, MakeStep};
+///
+/// let mut grown = 0;
+/// let make = move |client: &mut Client| {
+///     grown += 1; // grow a piece of the forest
+///     Ok(match grown {
+///         100 => MakeStep::Done(EmptyScene::new(client)?),
+///         _ => MakeStep::NotYet {
+///             fraction: grown as f32 / 100.0,
+///             line: "Growing the forest".into(),
+///         },
+///     })
+/// };
+/// euc_client::run_in_steps(ClientDesc::new("Forest", "forest"), make).unwrap();
+/// ```
+///
+/// Work on threads of the game's own, or on [`Client::jobs`], fits too: start it at the first
+/// call and give `NotYet` until it is done. The line is drawn in [`ClientDesc::loading_font`].
+/// A game that draws a loading picture of its own turns [`ClientDesc::loading_bar`] off and calls
+/// [`Client::render`] in its steps. Sound a step plays is heard; key presses, clicks and the
+/// mouse are left out until the game is made. On a page a step runs on each animation frame, and
+/// the line goes to the page's loading line. A screenshot run draws no loading picture.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_in_steps<G, F>(desc: ClientDesc, mut make: F) -> Result<(), String>
+where
+    G: Game,
+    F: FnMut(&mut Client) -> Result<MakeStep<G>, String>,
+{
+    if desc.offscreen {
+        return run_offscreen(desc, move |client| loop {
+            if let MakeStep::Done(game) = make(client)? {
+                return Ok(game);
+            }
+        });
+    }
+    run_window(desc, make, OPENING_SHARE)
+}
+
+/// `make` as the only step.
+fn in_one_step<G, F>(make: F) -> impl FnMut(&mut Client) -> Result<MakeStep<G>, String>
+where
+    F: FnOnce(&mut Client) -> Result<G, String>,
+{
+    let mut make = Some(make);
+    move |client| {
+        let make = make.take().ok_or("the game is made once")?;
+        make(client).map(MakeStep::Done)
+    }
+}
+
+/// Runs the window's event loop. Opening the client is the first `share` of the loading bar.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_window<G, F>(desc: ClientDesc, make: F, share: f32) -> Result<(), String>
+where
+    G: Game,
+    F: FnMut(&mut Client) -> Result<MakeStep<G>, String>,
+{
     let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut runner = Runner {
@@ -89,7 +164,8 @@ where
         running: None,
         error: None,
         opening: None,
-        #[cfg(not(target_arch = "wasm32"))]
+        making: None,
+        share,
         focused: None,
     };
     event_loop
@@ -120,6 +196,17 @@ where
     G: Game + 'static,
     F: FnOnce(&mut Client) -> Result<G, String> + 'static,
 {
+    run_in_steps(desc, in_one_step(make))
+}
+
+/// [`run`] for a game made in steps, one on each of the page's animation frames, with each
+/// [`MakeStep::NotYet`]'s line on the page's loading line (KERN-61).
+#[cfg(target_arch = "wasm32")]
+pub fn run_in_steps<G, F>(desc: ClientDesc, make: F) -> Result<(), String>
+where
+    G: Game + 'static,
+    F: FnMut(&mut Client) -> Result<MakeStep<G>, String> + 'static,
+{
     use winit::platform::web::EventLoopExtWebSys;
     crate::web::install_panic_hook();
     if desc.offscreen {
@@ -142,8 +229,7 @@ where
                 running: None,
                 error: None,
                 opening: None,
-                #[cfg(not(target_arch = "wasm32"))]
-                focused: None,
+                making: None,
                 shown: false,
                 wake,
             });
@@ -213,7 +299,12 @@ where
     G: Game,
     F: FnOnce(&mut Client) -> Result<G, String>,
 {
-    let mut game = make(&mut client)?;
+    let game = make(&mut client)?;
+    start_made(client, game)
+}
+
+/// The rest of [`start_game`] once the game is made.
+fn start_made<G: Game>(mut client: Client, mut game: G) -> Result<(Client, G), String> {
     client.apply_settings();
     game.start(&mut client)?;
     client.restart_clock();
@@ -245,6 +336,18 @@ fn focus_changed<G: Game>(client: &mut Client, game: &mut G, focused: bool) {
     game.focus(client, focused);
 }
 
+/// A game that is being made in its open client.
+struct Making<F> {
+    client: Client,
+    make: F,
+    /// When the last step ended, for the sound between two.
+    stepped: Instant,
+    #[cfg(not(target_arch = "wasm32"))]
+    told: Told,
+    #[cfg(not(target_arch = "wasm32"))]
+    picture: Option<LoadingPicture>,
+}
+
 struct Runner<G, F> {
     start: Option<(ClientDesc, F)>,
     running: Option<(Client, G)>,
@@ -256,6 +359,11 @@ struct Runner<G, F> {
     /// The game's maker and its client, while that is opening (KERN-59).
     #[cfg(not(target_arch = "wasm32"))]
     opening: Option<(F, Opening)>,
+    /// The game, while it is made in steps (KERN-61).
+    making: Option<Making<F>>,
+    /// How much of the loading bar the client's opening is.
+    #[cfg(not(target_arch = "wasm32"))]
+    share: f32,
     /// Whether the window has focus, when that changed while the client was opening: the game
     /// and its sound are told once they are there.
     #[cfg(not(target_arch = "wasm32"))]
@@ -273,34 +381,65 @@ struct Runner<G, F> {
 impl<G, F> Runner<G, F>
 where
     G: Game,
-    F: FnOnce(&mut Client) -> Result<G, String>,
+    F: FnMut(&mut Client) -> Result<MakeStep<G>, String>,
 {
-    /// Makes the game in `opened`, or stops the loop with its error.
-    fn make_game(&mut self, event_loop: &ActiveEventLoop, opened: Result<Client, String>, make: F) {
-        match opened.and_then(|client| start_game(client, make)) {
-            Ok(running) => {
-                // On a page the loading line stays until the first frame is drawn (REND-47).
-                self.running = Some(running);
+    /// Stops the loop with `error`, before the game runs.
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::fail(&error);
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
+    /// Makes the next piece of the game, and starts it once it is whole.
+    fn make_step(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(mut making) = self.making.take() else {
+            return;
+        };
+        let game = match (making.make)(&mut making.client) {
+            Ok(MakeStep::Done(game)) => game,
+            Ok(MakeStep::NotYet { fraction, line }) => {
+                let dt = making.stepped.elapsed().as_secs_f32();
+                making.stepped = Instant::now();
+                making.client.between_steps(dt);
                 #[cfg(not(target_arch = "wasm32"))]
-                if let Some(focused) = self.focused.take()
-                    && let Some((client, game)) = &mut self.running
                 {
-                    focus_changed(client, game, focused);
+                    let now = making.told.tell(LoadProgress::game(fraction));
+                    if let Some(picture) = &mut making.picture {
+                        picture.show(&mut making.client, now.fraction, &line);
+                    }
+                    event_loop.set_control_flow(ControlFlow::Poll);
                 }
                 #[cfg(target_arch = "wasm32")]
-                if let Some((client, _)) = &mut self.running {
-                    let wake = self.wake.clone();
-                    client.watch_page(move || {
-                        let _ = wake.send_event(());
-                    });
+                {
+                    let _ = fraction;
+                    if !line.is_empty() {
+                        crate::web::set_status(&line);
+                    }
+                    making.client.request_redraw();
                 }
+                self.making = Some(making);
+                return;
             }
-            Err(e) => {
-                #[cfg(target_arch = "wasm32")]
-                crate::web::fail(&e);
-                self.error = Some(e);
-                event_loop.exit();
-            }
+            Err(e) => return self.fail(event_loop, e),
+        };
+        match start_made(making.client, game) {
+            // On a page the loading line stays until the first frame is drawn (REND-47).
+            Ok(running) => self.running = Some(running),
+            Err(e) => return self.fail(event_loop, e),
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(focused) = self.focused.take()
+            && let Some((client, game)) = &mut self.running
+        {
+            focus_changed(client, game, focused);
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((client, _)) = &mut self.running {
+            let wake = self.wake.clone();
+            client.watch_page(move || {
+                let _ = wake.send_event(());
+            });
         }
     }
 
@@ -315,11 +454,19 @@ where
                 self.opening = Some((make, *rest));
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + POLL_EVERY));
             }
-            Ok(Polled::Open(client)) => {
+            Ok(Polled::Open(client, told)) => {
                 event_loop.set_control_flow(ControlFlow::Poll);
-                self.make_game(event_loop, Ok(*client), make);
+                let picture = client.loading_picture(told.began);
+                self.making = Some(Making {
+                    client: *client,
+                    make,
+                    stepped: Instant::now(),
+                    told,
+                    picture,
+                });
+                self.make_step(event_loop);
             }
-            Err(e) => self.make_game(event_loop, Err(e), make),
+            Err(e) => self.fail(event_loop, e),
         }
     }
 
@@ -333,8 +480,19 @@ where
         else {
             return;
         };
-        if let Some((make, _)) = self.opening.take() {
-            self.make_game(event_loop, opened, make);
+        let Some((make, _)) = self.opening.take() else {
+            return;
+        };
+        match opened {
+            Ok(client) => {
+                self.making = Some(Making {
+                    client,
+                    make,
+                    stepped: Instant::now(),
+                });
+                self.make_step(event_loop);
+            }
+            Err(e) => self.fail(event_loop, e),
         }
     }
 }
@@ -342,7 +500,7 @@ where
 impl<G, F> ApplicationHandler for Runner<G, F>
 where
     G: Game,
-    F: FnOnce(&mut Client) -> Result<G, String>,
+    F: FnMut(&mut Client) -> Result<MakeStep<G>, String>,
 {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.running.is_some() {
@@ -367,13 +525,13 @@ where
                 });
                 self.opening = Some((make, slot));
             }
-            Err(e) => self.make_game(event_loop, Err(e), make),
+            Err(e) => self.fail(event_loop, e),
         }
         // Natively the client opens from `about_to_wait`, so the window answers meanwhile.
         #[cfg(not(target_arch = "wasm32"))]
         match Client::start_opening(event_loop, desc) {
-            Ok(opening) => self.opening = Some((make, opening)),
-            Err(e) => self.make_game(event_loop, Err(e), make),
+            Ok(opening) => self.opening = Some((make, opening.sharing(self.share))),
+            Err(e) => self.fail(event_loop, e),
         }
     }
 
@@ -390,6 +548,22 @@ where
                 }
                 WindowEvent::Resized(_) => opening.resize(),
                 WindowEvent::Focused(focused) => self.focused = Some(focused),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(making) = &mut self.making {
+            making.client.screen_reader_event(&event);
+            match event {
+                WindowEvent::CloseRequested => {
+                    self.making = None;
+                    event_loop.exit();
+                }
+                WindowEvent::Resized(size) => making.client.resize(size.width, size.height),
+                #[cfg(not(target_arch = "wasm32"))]
+                WindowEvent::Focused(focused) => self.focused = Some(focused),
+                #[cfg(target_arch = "wasm32")]
+                WindowEvent::RedrawRequested => self.make_step(event_loop),
                 _ => {}
             }
             return;
@@ -498,11 +672,24 @@ where
         #[cfg(target_arch = "wasm32")]
         self.take_opened(event_loop);
         #[cfg(not(target_arch = "wasm32"))]
-        self.poll_opening(event_loop);
+        if self.making.is_some() {
+            self.make_step(event_loop);
+        } else {
+            self.poll_opening(event_loop);
+        }
         if let Some((client, _)) = &self.running {
             // A page recovering from a lost device waits for its task's redraw request.
             if client.recovering() {
                 event_loop.set_control_flow(ControlFlow::Wait);
+                return;
+            }
+            // The driver may still build what the first pictures use, and drawing the next one
+            // would wait for it, with the window answering nothing (KERN-61).
+            #[cfg(not(target_arch = "wasm32"))]
+            if client.first_pictures_wait() {
+                client.check_in();
+                let next = Instant::now() + POLL_EVERY;
+                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
                 return;
             }
             // A frame cap waits for the next frame's start; otherwise the display paces them.

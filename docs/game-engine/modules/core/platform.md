@@ -109,6 +109,8 @@
 
 **Built (more of a store, PLAT-50, review).** `post_score_with` keeps up to 64 whole numbers with a player's best score, `declare_board` lets the store make a board when it is first used, and `open_overlay` opens an app's store page, the achievements or the friends list. Tested against the fake library only, as PLAT-46.
 
+**Built (scores inside Steam's limit, PLAT-51, review).** Steam takes 10 scores in 10 minutes, so `SteamStore` keeps the rest and sends them when it may; `scores_waiting()` says how many wait and how long. The calls were compared with published bindings of the SDK, and never run against Steam.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

@@ -486,6 +486,8 @@ pub struct GpuScene {
     material_buffer: Buffer,
     /// Counts spawns, despawns and geometry changes ([`Self::draw_revision`]).
     draw_revision: u64,
+    /// Counts changes of what material or bin an instance draws in ([`Self::material_revision`]).
+    material_revision: u64,
     palette: Vec<[f32; 12]>,
     prev_palette: Vec<[f32; 12]>,
     palette_alloc: RangeAllocator,
@@ -607,6 +609,7 @@ impl GpuScene {
                 INITIAL_MATERIALS as u64 * MATERIAL_STRIDE,
             )?,
             draw_revision: 0,
+            material_revision: 0,
             palette: Vec::new(),
             prev_palette: Vec::new(),
             palette_alloc: RangeAllocator::new(INITIAL_JOINTS),
@@ -741,6 +744,7 @@ impl GpuScene {
         if *slot != flags {
             *slot = flags;
             self.materials_dirty = true;
+            self.material_revision += 1;
         }
         Ok(())
     }
@@ -1229,6 +1233,7 @@ impl GpuScene {
         if flipped {
             // Every part's record carries `FLAG_MIRRORED`.
             self.mark_entry(at);
+            self.material_revision += 1;
         } else {
             self.mark(slot);
         }
@@ -1275,6 +1280,7 @@ impl GpuScene {
             SlotKind::Full(part) => part.material = material,
         }
         self.mark(slot);
+        self.material_revision += 1;
         Ok(())
     }
 
@@ -1527,6 +1533,13 @@ impl GpuScene {
     /// and [`Self::set_geometry`]. A feature can keep what it derives from them until it moves.
     pub fn draw_revision(&self) -> u64 {
         self.draw_revision
+    }
+
+    /// Changes whenever an instance that stays in its slot may draw with another material or in
+    /// another bin: on [`Self::set_material`], on a transform that turns an instance inside out
+    /// or back, and on a change of a material's flags.
+    pub fn material_revision(&self) -> u64 {
+        self.material_revision
     }
 
     /// `(slot, geometry, flags)` for every instance, with [`FLAG_MIRRORED`] as uploaded.
@@ -2775,6 +2788,34 @@ mod tests {
             .unwrap();
         assert_eq!(scene.previous_transform(a).unwrap().cols[3].x, 900.0);
         assert_eq!(scene.transform(a).unwrap().cols[3].x, 901.0);
+    }
+
+    #[test]
+    fn the_material_revision_moves_with_materials_and_bins_only() {
+        let Some((_, mut scene, geometry)) = scene() else {
+            return;
+        };
+        let m = scene.add_material(MaterialParams::default());
+        let a = scene.spawn(InstanceDesc::new(geometry, at(0.0))).unwrap();
+        let start = scene.material_revision();
+        let pose = |scene: &mut GpuScene, x, scale| {
+            scene
+                .set_transform(a, at(x), Quat::IDENTITY, scale)
+                .unwrap();
+            scene.material_revision() - start
+        };
+        assert_eq!(pose(&mut scene, 5.0, Vec3::ONE), 0);
+        assert_eq!(pose(&mut scene, 5.0, Vec3::new(-1.0, 1.0, 1.0)), 1);
+        assert_eq!(pose(&mut scene, 6.0, Vec3::new(-1.0, 1.0, 1.0)), 1);
+        scene.set_material(a, m).unwrap();
+        assert_eq!(scene.material_revision(), start + 2);
+        scene
+            .set_material_flags(m, crate::MATERIAL_FLAG_TWO_SIDED)
+            .unwrap();
+        scene
+            .set_material_flags(m, crate::MATERIAL_FLAG_TWO_SIDED)
+            .unwrap();
+        assert_eq!(scene.material_revision(), start + 3);
     }
 
     #[test]

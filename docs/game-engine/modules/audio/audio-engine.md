@@ -77,6 +77,10 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Built (sound on real devices, AUD-29 to AUD-31, review).** `Audio::idle` sends the device what each frame played, which the client had left out. `OutputHost` opens a device with the speakers and rate it has, and follows to the next when one goes away. Streams refill on a thread of the engine's own while a device plays, so music goes on through slow frames; a page has no such thread. Tested over a stand-in device only.
 
+**Built (a device that appears after the start, AUD-32, review).** `AudioEngine::wait_for_device` starts without one, and a thread of the engine's own looks for the next, so no frame waits for it. Tested over a stand-in device only.
+
+**Built (sounds in slow frames, AUD-33, review).** A voice that was never heard starts at its first sample, however long the frame that asked for it took. Virtual voices keep time from their first update; music stays on its clock.
+
 ## Purpose and scope
 
 `euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an
