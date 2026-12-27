@@ -1139,6 +1139,7 @@ fn follow(world: &mut World) {
                 angular: state.angular(),
             };
             set(world, e, velocity);
+            crate::plugin::snap_teleported(world, e);
         }
         let ready = agrees(world, e, sent);
         if ready != world.get::<Ready>(e).is_some() {

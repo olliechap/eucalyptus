@@ -788,6 +788,36 @@ fn write_caches(
     let _ = world.insert(e, m);
 }
 
+/// The stamp a followed entity had when it was last moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SeenTeleport(euc_netcode::NetTeleport);
+
+impl euc_ecs::Component for SeenTeleport {}
+
+/// Draws an entity that was just moved to its newest state at once where the server put it
+/// somewhere, instead of sliding it there over a tick (GAME-77). For an entity drawn between
+/// ticks, as in a replay: netcode draws a live client's others from its own buffer, and does this
+/// there.
+pub(crate) fn snap_teleported(world: &mut World, e: Entity) {
+    if world.get::<euc_physics::NoTickInterpolation>(e).is_some()
+        || world.resource::<TickAlpha>().is_none()
+    {
+        return;
+    }
+    let Some(now) = world.get::<euc_netcode::NetTeleport>(e).copied() else {
+        return;
+    };
+    let seen = world.get::<SeenTeleport>(e).map(|seen| seen.0);
+    if seen == Some(now) {
+        return;
+    }
+    // One that gets out of a vehicle is marked too: whether that is a cut is `leave`'s to say.
+    if seen.is_some() && !crate::ride::is_aboard(world, e) {
+        PreviousTransform::snap(world, e);
+    }
+    let _ = world.insert(e, SeenTeleport(now));
+}
+
 /// Whether the server's prediction steps `pawn`: it has an owner (`Owner` or `HostOwned`), so it
 /// is `Predicted` there.
 fn stepped_by_prediction(world: &World, pawn: Entity) -> bool {
@@ -989,6 +1019,7 @@ fn follow_pawns(world: &mut World) {
             let _ = world.insert(e, PawnInput::default());
             let _ = world.insert(e, params.clone());
             write_caches(world, e, &pawn, m, &params, pawn.crouched, false);
+            snap_teleported(world, e);
             continue;
         }
         if world.get::<Predicted>(e).is_some() {
@@ -1019,6 +1050,7 @@ fn follow_pawns(world: &mut World) {
             .map_or(Vec3::ZERO, crate::NetCarried::load);
         let reshape = reshaped(own.as_ref(), &params, m.crouched);
         write_caches(world, e, &pawn, m, &params, was, reshape);
+        snap_teleported(world, e);
         if let Some(stance) = world.get::<NetAimStance>(e).copied() {
             let _ = world.insert(e, stance.load());
         }

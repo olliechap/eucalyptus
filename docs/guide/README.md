@@ -25,6 +25,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Drive a car, a truck or a motorbike: controls, getting in and out, a brake that backs, engine and tyre sounds | [Driving](driving.md) |
 | Run a race with cars, bikes, riders or runners: a grid, a countdown, rules, back to the last gate, ghosts | [Races](races.md) |
+| Watch a recorded match or race: go to any moment, follow anyone, fly round it | [Watching replays](replays.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |

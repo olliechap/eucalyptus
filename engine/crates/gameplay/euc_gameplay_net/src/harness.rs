@@ -667,6 +667,84 @@ pub fn run_schedule(app: &mut App, world: &Arc<Mutex<World>>) {
         });
 }
 
+/// The file that a server writes, from [`record_replay`] until
+/// [`ReplayBytes::finish`].
+#[derive(Clone, Default)]
+pub struct ReplayBytes(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Starts a recording on `scene`'s server with a keyframe every `chunk_ticks` ticks.
+pub fn record_replay(scene: &Scene, chunk_ticks: u32) -> ReplayBytes {
+    let file = ReplayBytes::default();
+    let mut desc = euc_replication::ReplayDesc::new(77);
+    desc.when_behind = euc_replication::WhenBehind::Wait;
+    desc.chunk_ticks = Some(chunk_ticks);
+    let mut server = scene.replication.lock().unwrap();
+    server.start_replay(desc, Box::new(file.clone())).unwrap();
+    file
+}
+
+impl ReplayBytes {
+    /// Ends the recording and gives the file.
+    pub fn finish(self, scene: &Scene) -> Vec<u8> {
+        let mut server = scene.replication.lock().unwrap();
+        server.finish_replay().unwrap().unwrap();
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// A world that plays a file (GAME-77): gameplay's client side with no connection and no
+/// prediction, so physics steps in its schedule, drawn between ticks.
+pub struct Playback {
+    pub app: App,
+    pub world: Arc<Mutex<World>>,
+    pub player: Arc<Mutex<euc_replication::ReplayPlayer>>,
+}
+
+impl Playback {
+    /// With `setup`'s client world, and `file` open.
+    pub fn new(setup: &Setup, file: Vec<u8>) -> Self {
+        let (mut world, _) = game_world(None);
+        plugin(NetSide::Client).install(&mut world);
+        if setup.vehicles {
+            install_vehicles(&mut world, NetSide::Client, setup);
+        }
+        (setup.client)(&mut world);
+        let registry = registry_of(&mut world, false, setup.vehicles);
+        let world = Arc::new(Mutex::new(world));
+        let desc = EndpointDesc::client(PROTOCOL, layout_with(setup.channels));
+        // The host has to hold one; playback never uses it.
+        let endpoint = Endpoint::loopback(desc, &LoopbackNet::new(), addr(43_900)).unwrap();
+        let host = ReplicationHost::new(
+            Arc::clone(&world),
+            Arc::new(Mutex::new(endpoint)),
+            Arc::new(Mutex::new(TransportEvents::default())),
+            registry,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::ReplayPlayback, host).unwrap();
+        let mut app = app();
+        app.add_plugin(&replication).unwrap();
+        app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
+            .unwrap();
+        run_schedule(&mut app, &world);
+        let player = replication.player().unwrap();
+        let source = euc_replication::ReplaySource::Bytes(file.into());
+        player.lock().unwrap().open(source).unwrap();
+        Self { app, world, player }
+    }
+}
+
 /// The predicted tick each client's script starts at; `None` holds still.
 pub type ScriptStart = Arc<Mutex<Option<u64>>>;
 

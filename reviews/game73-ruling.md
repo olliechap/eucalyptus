@@ -19,7 +19,7 @@ Decision Maker (delegated), 2026-12-27, on the plan: **approved with twelve cond
 
 **Answers.** No weapons from a seat online, stated as a difference in the guide, with a package that settles both (GAME-78). `DrawnOn` belongs in `euc_physics`, with no word of vehicles. The wheel of a vehicle that the game gave away is refused, and a plain `use` takes the next free seat. P4m, size L, in two pull requests.
 
-**What the tests found.** The camera jumped 1.4 m as a player got in online (the simulation puts the pawn on the seat before it is drawn there), and its shoulder offset went to nothing, as it was probed inside the car. `sync_rides_late` had no order against the systems after the respawn in a world without `GameplayNetPlugin`. All are fixed. At 100 ms each way no state can be reconciled at all, with or without vehicles: NETC-59.
+**What the tests found.** The camera jumped 1.4 m as a player got in online (the simulation puts the pawn on the seat before it is drawn there), and its shoulder offset went to nothing, as it was probed inside the car. `sync_rides_late` had no order against the systems after the respawn in a world without `GameplayNetPlugin`. All are fixed. At 100 ms each way no state can be reconciled at all, with or without vehicles: NETC-61.
 
 ## Code review
 
@@ -36,3 +36,7 @@ Decision Maker (delegated), 2026-12-27: **approved with fixes**, four of them fa
 Second look, the same day: **approved**, on one more fix, which is made: a player who left a new car before it had its network name was frozen (`who_leaves_a_car_without_a_name_walks_on`).
 
 One correction for getting in is tested at 25, 50 and 75 ms each way.
+
+## How it goes in
+
+Decision Maker (delegated), 2026-12-27: GAME-15, 74, 75, 73 and 77 go in as **one pull request with a commit for each**, and one more each for `TimeFlow::pause` and `DrawnOn`. This takes the place of "in two pull requests" above, once, as the check takes five hours. It is merged with a merge commit and never squashed; a revert goes newest first. PR 1200 (the engine's own step as the default) stays apart, and the vehicle, gameplay and replay tests run on both together, on either step, before the long check.

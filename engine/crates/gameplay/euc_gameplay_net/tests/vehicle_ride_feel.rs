@@ -35,7 +35,7 @@ fn car_apart(ride: &Ride, i: usize) -> f32 {
 }
 
 /// One who walks up to the door and presses `use` on the way, once the client's clock has settled:
-/// at 75 ms that takes a while (NETC-59).
+/// at 75 ms that takes a while (NETC-61).
 fn walks_in(_: usize, t: u64) -> &'static [&'static str] {
     match t.wrapping_sub(400) {
         0..6 => &["move_forward"],

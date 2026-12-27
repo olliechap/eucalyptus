@@ -1295,9 +1295,41 @@ pub fn add_race_systems(world);        // these and add_challenge_system
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | GAME-75, REPL-27 | todo |
+| P4m | M | GAME-75, REPL-27 | review |
 
-**Scope.** Split from GAME-75. Follows a chosen entity, or flies GAME-75's camera, over a `ReplayPlayer`, with seek, pause and step. Gate: a replay seek test.
+**Goal.** Split from GAME-75. Follows a chosen entity, or flies GAME-75's camera, over a `ReplayPlayer`, with seek, pause and step. Gate: a replay seek test. Ruling: `reviews/game77-ruling.md`.
+
+**Change.**
+
+1. **`euc_gameplay_replay`**, a new crate (L4, client): `ReplayViewer`, `ReplayLook`, `ReplayViewError`, `LANDING_TICKS`. The other gameplay crates stay net-free. The camera is an entity of kind `Replay`; each change between following and flying makes a new one, so nothing of the old rig's easing is left and the arbiter counts the one cut.
+2. **Time is ticks.** `ticks(due)` gives what the app steps: 0 while paused and at the end; two for a seek, the player held after the first; a step on plays, a step back seeks.
+3. **`euc_replication`.** `ReplayReader::last_tick`, since a file may leave tick numbers out; `ReplayPlayer::reader_mut`; playback clears the RPC inboxes at each tick, which grew without end before.
+4. **`euc_physics`.** `QueryFilter::static_only`.
+5. **`euc_gameplay`.** `FramePresenter::present_looking`, the look given for a rig by its entity.
+6. **`euc_gameplay_net`.** `follow_pawns` and the vehicles' follow snap an entity whose `NetTeleport` changed, where nothing else draws it (netcode does that for a live client's). `harness::{record_replay, Playback}`.
+7. **Guide.** `docs/guide/replays.md`.
+
+**Acceptance.**
+- [x] After a seek, on, back, paused and playing, the replicated state is bit for bit what playing to there gave; every pawn and car is drawn within 1 mm of it, and the camera frames the same point.
+- [x] One tick does not land a rider and two do.
+- [x] A paused world's snapshot and view do not change; a step is one tick; the ends hold.
+- [x] The same id over a seek; the view holds while it is not there.
+- [x] One cut for a seek and for a jump in the file, and no other.
+- [x] The flying camera is stopped by the ground and not by a car.
+- [x] A damaged file pauses, says why, and plays on elsewhere.
+- [x] No allocation in a frame of `update`.
+
+**Not in it.** Kill-cams in a match (a second world); a picture or film file; a drawn time line; playing backwards; a view through a player's eyes.
+
+**Spec.** Item 25; evolution path v1 (P4m).
+
+### GAME-79 Recording without a server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-77 | todo |
+
+**Scope.** Filed by `reviews/game77-ruling.md`. A replay file is written by a `ReplicationServer`, so a race in a game that is not networked cannot be watched again. Let such a game record: a server with no clients and no transport over its own world, with the pawns and vehicles made networked, or a way that does without. Settle what it costs a tick, and that the game's own simulation does not change by it.
 
 ### GAME-76 Blind feel tests: motorbike and mount
 

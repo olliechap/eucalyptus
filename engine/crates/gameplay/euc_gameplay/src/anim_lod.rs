@@ -131,6 +131,7 @@ impl ViewerWriter {
         let cameras = self.cameras.get_or_insert_with(|| QueryState::new(world));
         let mut followed: Option<(u64, WorldPos)> = None;
         let mut first: Option<(u64, WorldPos)> = None;
+        let mut replay: Option<(u64, WorldPos)> = None;
         let earlier = |best: Option<(u64, WorldPos)>, key: u64| best.is_none_or(|(b, _)| key < b);
         for (e, view, candidate) in cameras.iter(world) {
             // The photo camera (GAME-75) is made before the player's and is no viewer: the
@@ -139,6 +140,13 @@ impl ViewerWriter {
                 continue;
             }
             let key = e.to_bits();
+            // The replay viewer's (GAME-77) comes before any other while it is on: nobody in a
+            // replay is this player's.
+            if candidate.is_some_and(|c| c.kind == ViewKind::Replay && c.enabled)
+                && earlier(replay, key)
+            {
+                replay = Some((key, view.position));
+            }
             if earlier(first, key) {
                 first = Some((key, view.position));
             }
@@ -152,7 +160,7 @@ impl ViewerWriter {
                 followed = Some((key, view.position));
             }
         }
-        Some(followed.or(first).map(|(_, at)| at))
+        Some(replay.or(followed).or(first).map(|(_, at)| at))
     }
 }
 

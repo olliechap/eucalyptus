@@ -729,8 +729,7 @@ fn board(
         rotation: to.rotation.slerp(aboard.from.rotation, left),
         ..Transform::IDENTITY
     };
-    // Another player's pawn is drawn in the past by its own offset, and its history with it.
-    let cut = was.is_none() && world.get::<Predicted>(pawn).is_none();
+    let cut = was.is_none() && drawn_late(world, pawn);
     DrawnOn::attach(world, pawn, vehicle, local, cut);
     let last = euc_physics::drawn_transform(world, pawn).unwrap_or_default();
     let _ = world.insert(pawn, Aboard { last, ..aboard });
@@ -747,14 +746,28 @@ fn within(world: &World, at: WorldTransform, vehicle: Entity) -> Option<Transfor
     })
 }
 
+/// Whether netcode draws the pawn in the past, by an offset of its own, and its history with it:
+/// another player's, for a live client. In a replay nobody's is.
+fn drawn_late(world: &World, pawn: Entity) -> bool {
+    world.get::<Predicted>(pawn).is_none()
+        && world
+            .get::<euc_physics::NoTickInterpolation>(pawn)
+            .is_some()
+}
+
+/// Whether the pawn is drawn on a seat, or was until this tick.
+pub(crate) fn is_aboard(world: &World, pawn: Entity) -> bool {
+    world.get::<Aboard>(pawn).is_some()
+}
+
 /// The pawn is drawn by itself again.
 fn leave(world: &mut World, pawn: Entity, away: bool) {
     if world.get::<Aboard>(pawn).is_none() {
         return;
     }
     let _ = world.remove::<Aboard>(pawn);
-    // The player's own camera eases from the seat to beside the vehicle.
-    let cut = away || world.get::<Predicted>(pawn).is_none();
+    // A camera that follows it eases from the seat to beside the vehicle.
+    let cut = away || drawn_late(world, pawn);
     DrawnOn::detach(world, pawn, cut);
     end_followed_ride(world, pawn);
 }
