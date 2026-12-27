@@ -1,5 +1,6 @@
 //! Compounds: convex pieces fixed together.
 
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 
 use euc_math::Vec3;
@@ -48,9 +49,12 @@ impl Piece {
 }
 
 /// Pieces and where each is in the compound's frame. A piece's index is its place in the list.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Compound {
     pieces: Vec<(Frame, Piece)>,
+    /// For each side of each piece two bits: whether it is known if other pieces block a push out of it, and whether they do. It follows
+    /// from the pieces alone, so whoever finds it finds the same.
+    sides: Vec<AtomicU16>,
     tree: Tree,
     bounds: Bounds,
 }
@@ -83,6 +87,7 @@ impl Compound {
         Ok(Compound {
             tree: Tree::new(&boxes),
             bounds: Bounds::of(boxes.iter().flat_map(|b| [b.low, b.high])),
+            sides: pieces.iter().map(|_| AtomicU16::new(0)).collect(),
             pieces,
         })
     }
@@ -93,6 +98,17 @@ impl Compound {
 
     pub fn bounds(&self) -> Bounds {
         self.bounds
+    }
+
+    /// Whether other pieces block a push out of side `side` of piece `i`, if that was noted.
+    pub fn side(&self, i: u32, side: usize) -> Option<bool> {
+        let bits = self.sides[i as usize].load(Ordering::Relaxed) >> (2 * side);
+        (bits & 1 != 0).then_some(bits & 2 != 0)
+    }
+
+    pub fn note_side(&self, i: u32, side: usize, is_blocked: bool) {
+        let bits = 1 | u16::from(is_blocked) << 1;
+        self.sides[i as usize].fetch_or(bits << (2 * side), Ordering::Relaxed);
     }
 
     /// Piece `i`, and which way its own Y lies in the compound's frame.
