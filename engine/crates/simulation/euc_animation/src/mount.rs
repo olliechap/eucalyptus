@@ -20,6 +20,11 @@
 //! transform. `euc_gameplay_net` replicates the seat (`NetRiderSeat`, ANIM-26); the lean is
 //! cosmetic and stays local.
 //!
+//! A seat on [`SocketAttach::Entity`] is on the mount's own frame (GAME-15): a vehicle has no
+//! skeleton. Its frame is the mount's `WorldTransform` and the rider's *entity* goes there, so
+//! neither one's [`crate::ModelFacing`] turns it. It eases on in the mount's frame, whatever the
+//! mount's speed.
+//!
 //! A rider whose mount has no pose or graph, or no such socket or joint, keeps its last
 //! transform and counts one error in [`AnimStats::mount_errors`]; the tick never panics.
 
@@ -51,6 +56,7 @@ pub struct RiderSeat {
     pub offset: Transform,
     /// Seconds to ease from where the rider stood onto the seat; 0 snaps.
     pub blend_s: f32,
+    /// Where it stood; in the mount's frame for a seat on the entity.
     from: Option<WorldTransform>,
     elapsed_s: f32,
     /// The mount's last two positions, newest first, for its acceleration.
@@ -73,6 +79,18 @@ impl RiderSeat {
         }
     }
 
+    /// Eases on from `from`, in the mount's frame, for a seat on [`SocketAttach::Entity`]. Without
+    /// it the rider eases on from where it is when the seat first places it.
+    pub fn easing_from(mut self, from: Transform) -> Self {
+        if self.seat == SocketAttach::Entity {
+            self.from = Some(WorldTransform {
+                position: WorldPos::ORIGIN.offset(from.translation),
+                rotation: from.rotation,
+            });
+        }
+        self
+    }
+
     /// The ease onto the seat is over.
     pub fn seated(&self) -> bool {
         self.elapsed_s >= self.blend_s
@@ -91,19 +109,36 @@ impl RiderSeat {
 /// Where a rider's model frame sits on `mount`'s `seat` (plus `offset`) this tick: the mount's
 /// placement, then the seat in the mount's pose. `None` when the mount has no pose or graph, or
 /// no such socket or joint. A mount montage warps to its position, and to its yaw less the
-/// rider's [`ModelFacing`].
+/// rider's [`ModelFacing`]. On [`SocketAttach::Entity`] it is where the rider's *entity* goes, and
+/// needs only the mount's `WorldTransform`.
 pub fn seat_placement(
     world: &World,
     mount: Entity,
     seat: &SocketAttach,
     offset: &Transform,
 ) -> Option<Placement> {
+    if *seat == SocketAttach::Entity {
+        let on = on_entity(world, mount, offset)?;
+        return Some(Placement::new(on.position, on.rotation));
+    }
     let instance = world.get::<AnimGraphInstance>(mount)?;
     let pose = world.get::<Pose>(mount)?;
     let skeleton = &instance.graph().skeleton;
     let mut model = vec![Transform::IDENTITY; skeleton.len()];
     pose.model_transforms(skeleton, &mut model);
     seat_in(world, mount, seat, offset, skeleton, &model)
+}
+
+fn on_entity(world: &World, mount: Entity, offset: &Transform) -> Option<WorldTransform> {
+    let frame = world.get::<WorldTransform>(mount)?;
+    Some(within(frame, offset.translation, offset.rotation))
+}
+
+fn within(frame: &WorldTransform, at: Vec3, turned: Quat) -> WorldTransform {
+    WorldTransform {
+        position: frame.position.offset(frame.rotation.rotate(at)),
+        rotation: qnorm(frame.rotation * turned),
+    }
 }
 
 fn seat_in(
@@ -117,6 +152,7 @@ fn seat_in(
     let local = match seat {
         SocketAttach::SocketName(name) => skeleton.socket_model(name, model)?,
         SocketAttach::Joint(j) => *model.get(usize::from(*j))?,
+        SocketAttach::Entity => return None,
     };
     let local = compose(&local, offset);
     let placement = placement_of(world, mount);
@@ -302,6 +338,30 @@ pub(crate) struct Mounts {
 }
 
 impl Mounts {
+    /// Where the rider's entity goes, from its model's frame on the seat.
+    fn on_skeleton(
+        &mut self,
+        world: &World,
+        rider: Entity,
+        spec: &RiderSeat,
+    ) -> Option<WorldTransform> {
+        let mount = spec.mount;
+        let instance = world.get::<AnimGraphInstance>(mount)?;
+        let pose = world.get::<Pose>(mount)?;
+        let skeleton = &instance.graph().skeleton;
+        self.model.clear();
+        self.model.resize(skeleton.len(), Transform::IDENTITY);
+        pose.model_transforms(skeleton, &mut self.model);
+        let model = &self.model;
+        let on_seat = seat_in(world, mount, &spec.seat, &spec.offset, skeleton, model)?;
+        let facing = world.get::<ModelFacing>(rider).map_or(0.0, |f| f.0);
+        let unturn = Quat::from_axis_angle(Vec3::UP, -facing);
+        Some(WorldTransform {
+            position: on_seat.position,
+            rotation: qnorm(on_seat.rotation * unturn),
+        })
+    }
+
     pub(crate) fn run(&mut self, world: &mut World) {
         let riders = self.riders.get_or_insert_with(|| QueryState::new(world));
         self.list.clear();
@@ -321,24 +381,14 @@ impl Mounts {
                 continue;
             };
             let mount = spec.mount;
+            let entity_seat = spec.seat == SocketAttach::Entity;
             // The seat is read in place: nothing is cloned.
-            let found = (|| {
-                let instance = world.get::<AnimGraphInstance>(mount)?;
-                let pose = world.get::<Pose>(mount)?;
-                let skeleton = &instance.graph().skeleton;
-                self.model.clear();
-                self.model.resize(skeleton.len(), Transform::IDENTITY);
-                pose.model_transforms(skeleton, &mut self.model);
-                seat_in(
-                    world,
-                    mount,
-                    &spec.seat,
-                    &spec.offset,
-                    skeleton,
-                    &self.model,
-                )
-            })();
-            let Some(on_seat) = found else {
+            let found = if entity_seat {
+                on_entity(world, mount, &spec.offset)
+            } else {
+                self.on_skeleton(world, rider, spec)
+            };
+            let Some(want) = found else {
                 errors += 1;
                 last_error = Some(format!(
                     "rider {rider:?} on {mount:?}: no pose, graph or {:?}",
@@ -348,15 +398,19 @@ impl Mounts {
             };
             let (mut from, mut elapsed_s, blend_s, track) =
                 (spec.from, spec.elapsed_s, spec.blend_s, spec.track);
-            // The rider's entity from its model frame on the seat.
-            let facing = world.get::<ModelFacing>(rider).map_or(0.0, |f| f.0);
-            let unturn = Quat::from_axis_angle(Vec3::UP, -facing);
-            let want = WorldTransform {
-                position: on_seat.position,
-                rotation: qnorm(on_seat.rotation * unturn),
-            };
-            let from = *from
-                .get_or_insert_with(|| world.get::<WorldTransform>(rider).copied().unwrap_or(want));
+            let frame = world.get::<WorldTransform>(mount).copied();
+            let frame = frame.filter(|_| entity_seat);
+            let from = *from.get_or_insert_with(|| {
+                let stood = world.get::<WorldTransform>(rider).copied().unwrap_or(want);
+                frame.map_or(stood, |frame| {
+                    let back = frame.rotation.inverse();
+                    let at = back.rotate(stood.position.relative_to(frame.position));
+                    WorldTransform {
+                        position: WorldPos::ORIGIN.offset(at),
+                        rotation: qnorm(back * stood.rotation),
+                    }
+                })
+            });
             elapsed_s += dt;
             let b = if blend_s > 0.0 {
                 (elapsed_s / blend_s).clamp(0.0, 1.0)
@@ -366,6 +420,10 @@ impl Mounts {
             let placed = if b >= 1.0 {
                 want
             } else {
+                let from = frame.map_or(from, |frame| {
+                    let at = from.position.relative_to(WorldPos::ORIGIN);
+                    within(&frame, at, from.rotation)
+                });
                 WorldTransform {
                     position: from
                         .position

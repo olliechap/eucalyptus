@@ -512,6 +512,7 @@ fn wheels_that_say_nothing_are_refused() {
                 &[
                     PUBLISH_VEHICLES,
                     "test.nonsense",
+                    euc_gameplay_net::PLACE_RIDERS,
                     euc_gameplay_net::PUBLISH_INTEREST,
                 ],
             );

@@ -196,6 +196,20 @@ impl FramePresenter {
             return;
         }
         let latched = look.and_then(|(slot, view)| Some((self.look_rig(world, slot)?, view)));
+        self.present_looking(world, frame_dt, latched);
+    }
+
+    /// [`Self::present`] with the look given for a rig by its entity, whoever steers it: a camera
+    /// that belongs to no player, such as the replay viewer's (GAME-77).
+    pub fn present_looking(
+        &mut self,
+        world: &mut World,
+        frame_dt: f32,
+        latched: Option<(Entity, LatchedView)>,
+    ) {
+        if !presents_frames(world) {
+            return;
+        }
         let rigs = self.rigs.get_or_insert_with(|| QueryState::new(world));
         self.found.clear();
         self.found.extend(rigs.iter(world));

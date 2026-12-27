@@ -57,6 +57,7 @@ mod combat;
 mod damage;
 mod effects;
 mod error;
+mod exits;
 mod frame_plugin;
 pub mod harness;
 mod intent;
@@ -66,6 +67,8 @@ mod loot;
 mod loudness;
 mod movement;
 mod params;
+mod photo;
+mod place;
 mod player;
 mod plugin;
 mod present;
@@ -76,10 +79,13 @@ mod save;
 pub mod save_world;
 pub mod scenario;
 pub mod script_api;
+mod seat_camera;
 mod shake;
 mod sight;
 mod surroundings;
 mod tags;
+#[cfg(feature = "vehicles")]
+mod vehicle_seats;
 #[cfg(feature = "vehicles")]
 mod vehicle_sounds;
 #[cfg(feature = "vehicles")]
@@ -155,6 +161,10 @@ pub use movement::{
     Mantle, MovementMode, PawnStep, RootMotion, SetSprintMeter, SprintStamina, WallGrip,
 };
 pub use params::{MovementParams, SETTING_KEYS};
+pub use photo::{
+    add_photo_camera, close_photo_mode, open_photo_mode, update_photo_mode, PhotoError, PhotoMode,
+};
+pub use place::{place_pawn, standing_place};
 pub use player::{
     possess, spawn_player, unpossess, ActiveGameMode, ControllerInput, ControllerKind, FreeRoam,
     GameMode, MatchState, Pawn, PawnInput, PawnKind, PlayerController, PlayerId,
@@ -168,8 +178,10 @@ pub use present::{
     PresentationRecorder, PreviousAimPose, RECORD_PRESENTATION_ORDER,
 };
 pub use riding::{
-    dismount_point, request_dismount, start_mount, DismountRefusal, Dismounted, MountRefusal,
-    MountSeat, Mountable, Mounted, RidePhase, Riding, SeatLean, RIDERS,
+    bail_out, change_seat, dismount_point, end_followed_ride, follow_ride, may_sit,
+    request_dismount, riders_of, seat_at_once, start_mount, start_mount_on, DismountRefusal,
+    Dismounted, MountRefusal, MountSeat, Mountable, Mounted, RidePhase, Riding, SeatCamera,
+    SeatLean, RIDERS,
 };
 pub use save::{
     apply_tombstones, capture_save, capture_save_with, destroy, engine_migrations, persist,
@@ -185,6 +197,7 @@ pub use scenario::{
     ScenarioStep,
 };
 pub use script_api::register_script_api;
+pub use seat_camera::seat_view;
 pub use shake::{CameraClock, KickAt, ShakeAt, ShakeSettingsFeed, ShakeTriggers, ViewAspect};
 pub use sight::{
     follow_sight_blocker, live_sight_blockers, sight_blocked, sight_blockers_at, sight_tick,
@@ -195,6 +208,10 @@ pub use surroundings::{
     MoveEnvironment, MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
+#[cfg(feature = "vehicles")]
+pub use vehicle_seats::{
+    control_mode, drive_seated, seat_of, seats_of, NetworkedSeats, SeatFit, VEHICLE_SEATS,
+};
 #[cfg(feature = "vehicles")]
 pub use vehicle_sounds::{
     VehicleSoundError, VehicleSoundSet, VehicleSoundSets, VehicleSoundState, VehicleSounds,

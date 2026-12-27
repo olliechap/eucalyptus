@@ -389,6 +389,8 @@ pub struct ReplayReader {
     /// The last tick applied.
     at: Option<u64>,
     started: bool,
+    /// The last recorded tick, once it was asked for.
+    last: Option<u64>,
     /// What the last seek applied (REPL-41: its keyframe records, handled and not).
     seek_report: ApplyReport,
 }
@@ -452,6 +454,7 @@ impl ReplayReader {
             open: None,
             at: None,
             started: false,
+            last: None,
             seek_report: ApplyReport::default(),
         })
     }
@@ -479,6 +482,25 @@ impl ReplayReader {
     /// The first recorded tick; `None` for a file with no chunk.
     pub fn first_tick(&self) -> Option<u64> {
         self.layout.chunks.first().map(|c| c.first_tick)
+    }
+
+    /// The last recorded tick; `None` for a file with no chunk. The first call reads the last
+    /// chunk's ticks, since the file may leave tick numbers out. Where that chunk is damaged it is
+    /// the last tick before the damage, or the chunk's first: playing on to there says what is
+    /// wrong.
+    pub fn last_tick(&mut self) -> Option<u64> {
+        if self.last.is_none()
+            && let Some(chunk) = self.layout.chunks.last()
+        {
+            let mut cursor = Cursor::default();
+            cursor.open(chunk);
+            let mut last = chunk.first_tick;
+            while let Ok(Some(tick)) = cursor.next_tick(&self.file, &mut self.decoder) {
+                last = tick;
+            }
+            self.last = Some(last);
+        }
+        self.last
     }
 
     /// The last tick applied to the client.

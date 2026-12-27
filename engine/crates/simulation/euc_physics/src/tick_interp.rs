@@ -393,7 +393,14 @@ impl WorldTransform {
 /// `entity` with. 0 when none is tracked. A drawer that keeps motion history (motion vectors)
 /// compares it with the count it last drew `entity` with, and on a change draws the new pose
 /// with no motion (REND-28). It reads the same at every alpha.
+///
+/// An entity with a [`DrawnOn`](crate::DrawnOn) counts those of the entity it is on too.
 pub fn drawn_snaps(world: &World, entity: Entity) -> u32 {
+    crate::drawn_on::snaps(world, entity).unwrap_or_else(|| own_snaps(world, entity))
+}
+
+/// [`drawn_snaps`] of an entity that is drawn on no other.
+pub(crate) fn own_snaps(world: &World, entity: Entity) -> u32 {
     let mut at = entity;
     for _ in 0..DRAWN_DEPTH {
         if let Some(previous) = world.get::<PreviousTransform>(at)
@@ -423,7 +430,7 @@ struct Holder {
 
 /// `pose`, an entity's current pose, carried rigidly by a holder that moved from `current` to
 /// `drawn`: the same offset from the holder, turned with it.
-fn carried(
+pub(crate) fn carried(
     pose: &WorldTransform,
     current: &WorldTransform,
     drawn: &WorldTransform,

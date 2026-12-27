@@ -5,7 +5,9 @@
 //! the same on every machine. The bytes are magic `MCGH`, the version, the challenge id, course
 //! hash, tick rate, slot and frame count, then per frame and axis the residual against a linear
 //! prediction from the two frames before (the first frame against zero, the second against the
-//! first) as zigzag LEB128, then the blake3 of the body. A racer moving smoothly costs about a
+//! first) as zigzag LEB128, then, in version 2, where it was put somewhere else on the way (a
+//! count, and for each the frame before which and the place, as `u32` and three `i64`), then the
+//! blake3 of the body. A ghost that was never moved is written as version 1. A racer moving smoothly costs about a
 //! byte an axis a tick.
 
 use euc_math::{DVec3, WorldPos};
@@ -14,8 +16,10 @@ use super::{ChallengeId, V3};
 use crate::quest::QuestKey;
 use crate::NarrativeError;
 
-/// The ghost format this build writes.
-pub const GHOST_VERSION: u16 = 1;
+/// The newest ghost format this build reads and writes: 2 has moves (GAME-74), and a ghost without
+/// any is written as 1.
+pub const GHOST_VERSION: u16 = 2;
+const VERSION_WITHOUT_MOVES: u16 = 1;
 /// Grid steps in a metre: positions are kept to 1/1024 m.
 pub const GHOST_STEPS_PER_M: i64 = 1024;
 /// The most frames one ghost holds: over 19 hours at 60 Hz. A recording stops growing there.
@@ -43,6 +47,15 @@ pub struct Ghost {
     tick_hz: u32,
     slot: u16,
     frames: Vec<[i64; 3]>,
+    moves: Vec<GhostMove>,
+}
+
+/// The racer was put at `to` before `frame`: that frame's segment starts there. In a ghost they
+/// go up by frame, at most one a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GhostMove {
+    pub frame: u32,
+    pub to: [i64; 3],
 }
 
 fn bad(message: &str) -> NarrativeError {
@@ -83,6 +96,7 @@ impl Ghost {
         tick_hz: u32,
         slot: u16,
         frames: Vec<[i64; 3]>,
+        moves: Vec<GhostMove>,
     ) -> Result<Self, NarrativeError> {
         if frames.len() > MAX_GHOST_FRAMES {
             return Err(bad("too many frames"));
@@ -93,6 +107,7 @@ impl Ghost {
             tick_hz,
             slot,
             frames,
+            moves,
         })
     }
 
@@ -116,6 +131,17 @@ impl Ghost {
     /// The frames, on the grid.
     pub(crate) fn frame_list(&self) -> &[[i64; 3]] {
         &self.frames
+    }
+
+    pub(crate) fn move_list(&self) -> &[GhostMove] {
+        &self.moves
+    }
+
+    /// Where the racer was put before `frame`, a recorded one, if it was.
+    pub(crate) fn moved_before(&self, frame: u64) -> Option<V3> {
+        let frame = u32::try_from(frame).ok()?;
+        let at = self.moves.binary_search_by_key(&frame, |m| m.frame).ok()?;
+        ((frame as usize) < self.frames.len()).then(|| unsnap(self.moves[at].to))
     }
 
     /// Frames recorded.
@@ -145,9 +171,21 @@ impl Ghost {
                 put_varint(&mut body, zigzag(residual));
             }
         }
+        let version = if self.moves.is_empty() {
+            VERSION_WITHOUT_MOVES
+        } else {
+            body.extend_from_slice(&(self.moves.len() as u32).to_le_bytes());
+            for m in &self.moves {
+                body.extend_from_slice(&m.frame.to_le_bytes());
+                for v in m.to {
+                    body.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            GHOST_VERSION
+        };
         let mut out = Vec::with_capacity(body.len() + 38);
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&GHOST_VERSION.to_le_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&body);
         out.extend_from_slice(blake3::hash(&body).as_bytes());
         out
@@ -212,6 +250,32 @@ impl Ghost {
             }
             frames.push(q);
         }
+        let mut moves: Vec<GhostMove> = Vec::new();
+        if version > VERSION_WITHOUT_MOVES {
+            const MOVE: usize = 4 + 3 * 8;
+            let (count, rest) = data.split_first_chunk().ok_or_else(|| bad("truncated"))?;
+            let count = u32::from_le_bytes(*count) as usize;
+            // One without a move is version 1.
+            if count == 0 || rest.len() != count.saturating_mul(MOVE) {
+                return Err(bad("bad moves"));
+            }
+            data = &[];
+            for m in rest.as_chunks::<MOVE>().0 {
+                let mut four = [0; 4];
+                four.copy_from_slice(&m[..4]);
+                let frame = u32::from_le_bytes(four);
+                let mut to = [0; 3];
+                for (value, bytes) in to.iter_mut().zip(m[4..].as_chunks().0) {
+                    *value = i64::from_le_bytes(*bytes);
+                }
+                let late = frame as usize > frames.len();
+                let far = to.iter().any(|v| (*v as f64).abs() > LIMIT);
+                if late || far || moves.last().is_some_and(|last| last.frame >= frame) {
+                    return Err(bad("bad moves"));
+                }
+                moves.push(GhostMove { frame, to });
+            }
+        }
         if !data.is_empty() {
             return Err(bad("trailing bytes"));
         }
@@ -221,6 +285,7 @@ impl Ghost {
             tick_hz,
             slot,
             frames,
+            moves,
         })
     }
 }

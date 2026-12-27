@@ -336,8 +336,8 @@ Tests: `euc_gameplay_camera/tests/view.rs` (11) and `euc_gameplay/tests/view.rs`
 spec's Implementation status.
 
 Still open:
-- The photo, spectator and replay cameras themselves (photo mode and the race replay viewer are
-  GAME-15's; spectating a race is GAME-20's). Spectating and kill-cams need a networked view:
+- The spectator and replay cameras themselves (photo mode is built in GAME-75, the race
+  replay viewer GAME-77's; spectating a race is GAME-20's). Spectating and kill-cams need a networked view:
   a P4m follow-up, not built here.
 - One arbiter per world. Split-screen needs one per local viewer (a component on the
   controller rather than a resource).
@@ -1095,20 +1095,249 @@ xtask -- ci` (corrected by the plan ruling).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A6, with the security sign-off (delegated) for the `euc_anticheat` test-only changes; record `reviews/done-sweep/GAME-14.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
-### GAME-15 Vehicle seats, mounts and races
+### GAME-15 Vehicle seats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | VEH-10, INPUT-10 | todo |
+| P4 | M | VEH-10, INPUT-10, ANIM-25 | done |
 
-**Scope.** Enter and exit, seat requests, the mount, race rules, the race replay viewer and photo mode. A pawn
-seated in a networked vehicle has no body on any client: its capsule would push the car it sits in (VEH-17). The
-mount is `euc_gameplay::riding`'s (ANIM-25), and its blind feel test is here (`reviews/veh10-ruling.md`, A; it is
-no vehicle: `reviews/input10-ruling.md`, B). The controls and their swap are INPUT-10's. `RiderEjected` throws a motorbike's rider off, and `AssistMask::balance` is cleared for one left moving.
+**Goal.** A pawn gets into a vehicle, drives or rides along, changes seat and gets out, with the seats its `VehicleDesc` already has. Split: seats over the network are GAME-73,
+race starts GAME-74, photo mode GAME-75, the replay viewer GAME-77, and the blind feel tests, which take people, GAME-76. Ruling: `reviews/game15-ruling.md`.
 
-**Spec.** Evolution path v1 (P4); task slicing steps 12 and 14.
+**Read first.** `euc_gameplay/src/riding.rs`, `interaction.rs`, `vehicles.rs`, `follow_pose` in `plugin.rs`; `euc_animation/src/mount.rs`; `SeatDesc` in `euc_vehicles/src/desc.rs`; `docs/guide/driving.md`.
 
-**Note.** The race replay viewer and photo mode land in `euc_gameplay_camera` (GAME-12's crate).
+**Change.** One way to sit: a vehicle becomes a `Mountable` and `riding.rs` does the rest (capsule out and back, montages warped onto the seat and off it, free exits, thrown off, saves). No second state machine.
+
+1. **A seat on the entity itself.** `SocketAttach::Entity` (`euc_animation`): the mount's own `WorldTransform`, with no skeleton or pose and no `ModelFacing`. The seat's frame is that times the offset, and is the rider's entity frame.
+   `MountSeat::on_entity(offset)` makes one. `exit: Option<u8>` is the seat's own door, tried first; without one, the first free exit in order, as before. `NetRiderSeat::capture` gives `None` for such a seat until GAME-73.
+2. **Choosing.** A use takes the free seat whose door is nearest to the user, or the driver's while it is free with `Mountable::driver_first` (off unless `seats_of` sets it). Focus and reach go to the nearest seat's point. `start_mount_on` asks for a seat.
+   A rider who takes a seat from another door eases on, without the montage. `change_seat` moves a seated rider at once, at any speed; it sends `Mounted` and no `Dismounted`, and a taken seat is refused. `riders_of` lists who sits on a mount.
+3. **Speed.** `Mountable::max_speed_mps` (vehicles: 2): neither on nor off above it (`TooFast`), against the ground the pawn stands on or would land on. It is checked on every tick of the climb, which then ends as refused.
+4. **Thrown, and `bail_out`.** Both leave at any speed without a montage, at the first free exit at its own height, falling with the mount's velocity: the mount's own frame, then turned level, then on top. A point behind a wall from the seat is not free.
+   With none free `bail_out` is refused, and a thrown rider stays, drives no more and is tried again each tick. Someone still climbing on is thrown too. Only a mount that is gone leaves its riders standing where they are.
+5. **Vehicles** (`src/vehicle_seats.rs`, feature `vehicles`). `seats_of(desc, SeatFit)` makes the `Mountable` of a description. System `gameplay.vehicle_seats`: `RiderEjected` and `Destroyed` throw everybody off;
+   the balance of a two-wheeler is off once its seated driver has left above the limit, and what the game had in `assists_override` comes back with the next driver or once it stands. A driver who gets out leaves the handbrake on at or below the limit,
+   or the brake where no axle has a handbrake, and every other input at rest. A destroyed vehicle and a fallen two-wheeler take nobody. Vehicles of `NetVehiclePlugin` are refused (`Predicted`) and left alone.
+6. **Driving.** `seat_of`, `control_mode`, and `drive_seated(world, &VehicleIntent, frames)`, which writes the `VehicleInput` of every vehicle whose driver has a frame. A bot at the wheel writes it as before.
+7. **Camera.** The pivot is the drawn seat's point, `camera_offset.x` along the level right and `y` up; the distance is `z`. The vehicle's body is left out of the sweep. Getting in, changing seat and getting out ease over 0.3 s and are no cut. First person looks from the seated eye. The look stays free.
+   `MountSeat::camera` carries it, so any mount can.
+8. **Order.** `gameplay.riders`, `gameplay.vehicle_seats`, `gameplay.movement`, `gameplay.warped_starts`, `vehicles.lod`, `vehicles.chassis`, `vehicles.follow`, `physics.pose_colliders`; and after the step `physics.sync_out`, `vehicles.telemetry`, `vehicles.damage`, `gameplay.effects`.
+9. **Guide.** `driving.md` gets "Get in and out"; GAME-15 leaves "Not built yet".
+
+**Tests.** `euc_gameplay/tests/vehicle_seats.rs` (every example vehicle, on physics), `tests/riding.rs`, `euc_gameplay_net/tests/vehicle_seats.rs`.
+
+| What | Bound |
+|---|---|
+| Every seat of every example vehicle | in by `use` with a default `Interactor`, out by its own door, feet on the ground, clear of everything; a held `use` does nothing more |
+| Seated through a drive with turns, 20 s | within 1 mm of the seat after the ease; the vehicle's path bit for bit as with no rider |
+| Facing | the vehicle's, for the four pairs of model facing 0 and pi |
+| Two at two doors; two for one seat; a third | each the nearest seat; one gets it; `SeatTaken` |
+| At 10 m/s | `TooFast` both ways; a climb is given up; `bail_out` keeps the velocity |
+| A crash into a wall at 20 m/s | off within 2 ticks, on this side of the wall |
+| A motorbike left at speed; one a bot rides | falls and stays down; the same as without this system |
+| On its roof; against walls; under a low roof | out at a free point, or refused and still seated |
+| Left on a 15 % slope; a driver who leaves a passenger | stands |
+| Despawned or destroyed with two inside | both off, once |
+| Boats | off into the water swimming, or onto a dock |
+| Camera | at 30 m/s within 1 cm, tick and frame presentation; never pulled in by the vehicle, while it eases out too; no cut but for a respawn; no jerk at speed |
+| Saves | old rows and old saves read; a save with everybody seated loads so; a seat that is gone puts its rider at a free exit |
+| Order | the same state whichever plugin is first, on 0, 1, 4 and 14 workers; the same drive with and without `NetVehiclePlugin` |
+
+**Not in it.** The network (GAME-73). A sit pose, doors that open and hands on the wheel: the game's graph and montages. Entering a train or an aircraft in flight. Weapons from a seat. Entry over a distance: the warped montage covers the last metre.
+`SaveGame` does not keep a vehicle's input, so a loaded vehicle's handbrake is off until somebody drives it or the game sets it.
+
+**Spec.** Evolution path v1 (P4); item 16; vehicles' item 18; task slicing steps 12 and 14.
+
+**Done.** By delegated review (Decision Maker, 2026-12-27): the plan and the code, `reviews/game15-ruling.md`; its six fixes are in, each with a test that failed before it. A respawn from a seat now leaves the seat: `anim.mounts` used to put the pawn back on it in the same tick.
+
+### GAME-73 Seats over the network
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | L | GAME-15, VEH-17, ANIM-26 | review |
+
+**Goal.** Online, a player gets into a networked vehicle with their own `use`, drives or rides along, changes seat and gets out, and everybody sees it, with no new wire cost while seated and no corrections because of the seat. Two pull requests: `DrawnOn`, then the rest. Ruling: `reviews/game73-ruling.md`.
+
+**Built.**
+
+1. **`euc_physics::DrawnOn`.** An entity drawn at a fixed place in another one's drawn frame, whatever smoothing, lead or interpolation that has. `drawn_transform` and `drawn_snaps` honour it, four deep; a target that is gone or a cycle falls back to the entity's own. Presentation only: not hashed, saved or reflected.
+2. **`NetSeat`** (`ride.rs`): vehicle, seat, whether the weapon is safe, and whether the pawn left to be somewhere else. On every networked pawn from the start, so that it is in the spawn and in prediction's history at every tick.
+3. **Server.** `gameplay_net.sync_rides` after `gameplay.vehicle_seats`, and again after the tick's uses and respawns, writes it from `Riding`. Getting in: the pawn's mirrors stand still, `External`, at rest. Getting out: the mirrors are written from where gameplay put it, and it is marked as teleported. `ByTheSeat` on a vehicle remembers whom the seats gave it to, so that an owner the game set is never taken; it outlives the hand-back until `gameplay_net.hand_over_vehicles` has read it, which leaves the parked input as it is.
+4. **Pawn step.** A seated pawn does not move. It is placed on the seat before the step and after physics, also when a tick is simulated again. No trigger, a burst ends, and a held trigger stays dead until it is let go on foot.
+5. **Clients.** `gameplay_net.follow_rides` gives vehicles their `Mountable` from the model and `NetSeatFit`, takes the riders' bodies away, gives them a `Riding` (`euc_gameplay::follow_ride`) and draws them by `DrawnOn`. A pawn first seen seated gets nothing until its vehicle and model are here.
+6. **`euc_gameplay`.** `NetworkedSeats { wheel_is_given }` no longer refuses; a client's vehicle does. The camera's shoulder is probed where a rider is drawn, not where it is simulated.
+
+**Limits.** From a standing car, with the throttle held through getting in and out, a client draws it at most 0.25 m from the server's while the wheel changes hands (50 and 100 ms each way, 5% loss), and nothing drives it afterwards. At speed the difference is prediction's ordinary lead: about 2 m for who jumps out at 14 m/s.
+
+**Not in it.** Predicted getting in; montages in and out online; weapons from a seat (GAME-78); players on skeleton mounts (GAME-72); races online; a player's request to bail out or change seat (the game's own message).
+
+**Spec.** Item 16; vehicles' item 18.
+
+### GAME-78 Weapons from a vehicle's seat
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-73, GAME-39 | todo |
+
+**Scope.** Filed by `reviews/game73-ruling.md`. Offline a seated pawn's weapon fires as on foot; online it has no trigger. Settle both: which seats may shoot (the `VehicleDesc` or the game says), from where and within what angles, and whom the shot passes (its own vehicle and riders).
+Online, a passenger's shot is judged from the vehicle as the shooter's client drew it, about 100 ms back, and a driver's from the predicted one; the rewind must take the seat along. Its plan goes to a networking review.
+
+### GAME-74 Race starts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GAME-15, NARR-08, NARR-16, VEH-12 | review |
+
+**Goal.** A race with pawns, vehicles and ridden mounts from one call: placed on the grid, held through the countdown, followed through the course, put out by the rules a game picks, and put back at the last gate. `euc_narrative::challenge` goes on judging the run. Ruling: `reviews/game74-ruling.md`.
+
+**Read first.** `euc_narrative/src/challenge/{system,run,saving,ghost}.rs`; NARR-08's "Still open"; `euc_gameplay/src/{riding,vehicle_seats}.rs` and `respawns` in `plugin.rs`; `euc_vehicles/src/{repair,lod}.rs`.
+
+**Change.**
+
+1. **`euc_narrative/src/race.rs`**, behind a new feature `race`, off by default. It turns on `euc_gameplay/vehicles`, so that a dialogue game links neither `euc_vehicles` nor `euc_env_water` (a row in xtask's `WEB_LEAN`). Nothing in `challenge/` uses physics or vehicles.
+
+```rust
+pub enum RaceStart {
+    /// Nobody moves before "go".
+    Held,
+    /// Everybody may; whoever is further than this from the grid slot before "go", along the ground, is out.
+    Free { false_start_m: f64 },
+}
+pub struct RaceRules {
+    pub start: RaceStart,              // Held
+    pub off_for_s: Option<f64>,        // Some(10.0): out after so long off what one started on
+    pub wreck_is_out: bool,            // true
+}
+pub struct Race;                       // the resource: rules, and by slot the entity, its mount and seat
+pub fn start_race(world, run: ChallengeRun, racers: &[Entity], rules: &RaceRules) -> Result<(), RaceError>;
+pub fn resume_race(world, racers: &[(Entity, Option<Entity>)], rules: &RaceRules) -> Result<(), RaceError>;
+pub fn reset_racer(world, slot: u16) -> Result<(), RaceError>;
+pub fn leave_race(world);              // no result
+pub fn add_race_systems(world);        // these and add_challenge_system
+```
+
+2. **Racers.** `racers[i]` is slot `i`: a pawn, or a vehicle for a computer driver. A pawn that sits on a mount races on it, from a seat that drives. Slots left over are the run's ghosts. `start_race` checks everything first and then places; an error changes nothing. It refuses a run that has ticked or has another tick rate, more racers than slots, a slot that is a ghost's,
+   a left-over slot that is none, a missing grid slot, an entity or a mount twice, a pawn in a warped move, anything networked, and what cannot be placed.
+3. **Placing.** `euc_gameplay::place_pawn(world, pawn, at, yaw)`, for a pawn and a ridden animal, is what `gameplay.respawn` does, bit for bit. `euc_vehicles::place_vehicles(world, &[(vehicle, at, yaw)], also_moving)` puts all or none: on their springs, or their hulls on the water, at rest, with their damage as it is, drawn as a cut.
+   It is `repair.rs`' `standing` for a place that is asked for. Nothing that moves is in the way of the others where it stood; where they come to stand they are tested by their turned boxes. Refused: on a path, exploded, a wheel lost, no ground, no room. The grid's height is the ground's; up to 2 m off is found.
+   Whoever sits on a mount that is moved is seated again there at once, without an ease or a lean.
+4. **Held**, while the run is in its countdown and the racer still races. `race.hold`, between `gameplay.controllers` and `gameplay.riders`: a pawn's `PawnInput` keeps only its look. A `use` that is held at "go" stays masked until it was let go. `race.hold_vehicles`, after `gameplay.vehicle_seats` and `gameplay.warped_starts` and before `vehicles.lod`:
+   brake and handbrake on, no throttle, steering and `assists_override` as asked; gears and clutch only for a manual. A driver that writes its input every tick drives off at "go".
+5. **Followed.** `race.follow`: after `physics.sync_out`, `vehicles.telemetry`, `vehicles.damage` and `gameplay.respawn`, before `narrative.challenge` and `gameplay.saves`. It writes each `Racer`'s position, that of what the racer started on, and puts out by name: `race.false_start`, `race.wreck` (its vehicle exploded or is gone, its mount died),
+   `race.left` (off it for longer than `off_for_s`; on again in time counts from nothing) and `race.gone` (the racer itself is no more, whatever the rules). A respawn is a jump and takes no gate. `add_challenge_system` now runs after `physics.sync_out` in every world that has both, so a game that added it earlier gets this tick's positions and not last tick's.
+6. **Back at the last gate.** `ChallengeRun` gains `last_gate(slot)`, the end of its route, `is_ghost(slot)`, and `moved(slot, position)`: the racer's next segment starts there, nothing is taken on the way, and its leash starts anew. A ghost that is recorded keeps the moves (its bytes are version 2 only then).
+   `reset_racer` puts the racer 0.5 m or more past the last gate it took, on the ground, facing as a plane gate does or towards the next gate; where there is no ground or room, 3 m and 6 m to either side, then at the gate before it, and at last on its grid slot; else `NoRoom`. A fallen bike stands up by it; nothing is repaired.
+   A rider who is off is seated again in the seat they had, without the climb. The clock and the gates taken stay.
+7. **Loads.** `resume_race` after a load says who races on what, since a save does not. The run goes on as it was; a vehicle goes on from rest, and the time off starts from nothing.
+8. **Guide.** A new page `docs/guide/races.md`, in the guide's index and the `make-a-game` skill's list.
+
+**Tests.** `euc_narrative/tests/race.rs`, on physics; `euc_vehicles/tests/place.rs`; more in `tests/challenge.rs` and `tests/challenge_ghost.rs`.
+
+| What | Bound |
+|---|---|
+| Every example land vehicle placed on level ground, along and across a 10 % slope, from asleep, Reduced and its side | at rest, and with its brakes on within 2 cm of there 3 s later |
+| No ground; over a wall; two that would overlap; the last of three refused | refused, nothing moved |
+| A boat on still water | afloat, within 5 cm |
+| Eight on a grid: cars, bikes, one on foot, one on a mount; two change places | each on its slot, facing its yaw; riders in their seats, one camera cut, no lean |
+| 3 s countdown with throttle, stick and `use` held; a computer driver that writes late; an automatic with the brake held; a manual | nobody moves 5 cm; all still seated 10 ticks after "go"; the car goes forward within a tick of one that was never held |
+| Free start | 0.5 m too far is out as `race.false_start`; one that stands is not, whatever its height |
+| Two computer drivers over a course | placed in the order they drove; the result's bytes the same on 0, 1, 4 and 14 workers and in either plugin order |
+| Wreck; despawned vehicle; despawned racer; off for 9 s and on again; off for 11 s | out; out; out; racing; out; the last one out in the countdown ends the run |
+| Reset: in a lap, with one gate, at a branch, in any order, over a gap, on a taken place, before the first gate | no gate on the way, the next still counts |
+| A respawn in a race | no gate on the way |
+| A ghost of a run with two resets | the same splits; damaged version 2 bytes never panic |
+| Saved between a reset and the next tick; in the countdown | `resume_race` goes on |
+| Bad calls | each error; nothing changed |
+
+**Not in it.** Races over the network (GAME-73 first, then P6's sessions). Ghost cars drawn. Revving on the line: a held vehicle has no throttle; a game that wants it uses `Free`. AI drivers: the game writes `VehicleInput`, by `pursue` or its own. Repairs at a reset. The countdown's UI and sound: `ChallengeEvent`s. Boats are held by having no throttle, so a current may carry them.
+
+**Built (review).** As above. Decided while building:
+
+- A `Respawned` event is read a tick late, and by then the run has judged the jump. `race.before_respawn`, just before `gameplay.respawn`, notes where the racers are, and `race.follow` takes any difference as a jump.
+- `seat_at_once` and `may_sit` in `euc_gameplay::riding` seat a rider without a climb; `standing_place` finds the ground for a pawn. `RaceError::NoSystems` for a world without `add_race_systems`.
+- One on foot is off when it rides anything, by the same `off_for_s`.
+- A pawn on the grid is tested against the outlines of whoever else goes there; vehicles by `place_vehicles`.
+- NARR-08 fixed: with a single round gate, one pass could close two laps, as the point on its rim counted as outside again. A segment takes a gate at most once.
+- `place_vehicles` refuses a place whose wheels' ground is more than 0.5 m from that under the middle (a roof, a ledge), and never takes another vehicle or a loose body for ground when it looks from above.
+- The row is in `WEB_LEAN`: `LEAN` refuses a crate whose dev-dependency on itself turns features on, as this one's has since NARR-16. The two resolve the same here.
+- On a 10 % slope the bicycle and the truck settle up to 2.2 cm, so the bound there is 2.5 cm.
+
+**Spec.** Item 1, win conditions; NARR-08's "Still open"; evolution path v1 (P4).
+
+### GAME-75 Free camera and photo mode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GAME-12, GAME-23 | review |
+
+**Goal.** Split from GAME-15. The player stops a single-player game and flies a camera round it, out of walls and inside a range the game gives; a HUD hides by a resource. Ruling: `reviews/game75-ruling.md`.
+
+**Change.**
+
+1. **`TimeFlow::pause`, `resume`, `paused`** (`euc_kernel`). `set_speed(0, 0)` waits for a slow motion that runs and overwrites the game's own speed; a pause holds everything where it is. A flow held at real time refuses it.
+2. **`euc_gameplay_camera/src/free.rs`.** `FreeCamera`, `FreeCameraParams`, `FreeCameraRange` (sphere or box), `FreeCameraInput`. Each target is put in the range before the sweep to it. In a contact it moves only along or out, in pieces of a quarter of its radius that a ray looks ahead of, at most a radius a frame; with its middle in a solid it stays. GAME-77 flies the same one.
+3. **`euc_gameplay/src/photo.rs`.** `add_photo_camera` at set-up, `open_photo_mode`, `update_photo_mode`, `close_photo_mode`, `PhotoMode`, `PhotoError`. A paused world runs no tick, so it lets the arbiter choose itself, at a `dt` of 0, and cuts whatever the game's blends are (`ViewArbiter::cut`). From first person it leaves out the pawn, what that sits in, and the hit zones round its eye.
+4. **`anim_lod.rs`.** A camera of kind `Photo` is never animation's viewer: it is made before the player's and would be the first.
+5. **Guide.** "Photo mode" in `camera-3d.md`; pausing in `time.md`.
+
+**Acceptance.**
+- [x] Never in a wall or out of its range over 8,000 seeded frames; out of what its ball starts in, and not through a wall behind that.
+- [x] The same world, and the same later entity ids, with a photo taken and without.
+- [x] One cut in, one out; it flies with no tick run, under `Tick` and `Frame`.
+- [x] Every refusal by name, with nothing changed.
+- [x] Numbers instead of camera pictures, as in GAME-12 and GAME-23.
+
+**Not in it.** A picture file from a running game, filters, depth of field, poses, touch controls, photos online.
+
+**Spec.** Item 25; evolution path v1 (P4).
+
+### GAME-77 Replay viewer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | GAME-75, REPL-27 | review |
+
+**Goal.** Split from GAME-75. Follows a chosen entity, or flies GAME-75's camera, over a `ReplayPlayer`, with seek, pause and step. Gate: a replay seek test. Ruling: `reviews/game77-ruling.md`.
+
+**Change.**
+
+1. **`euc_gameplay_replay`**, a new crate (L4, client): `ReplayViewer`, `ReplayLook`, `ReplayViewError`, `LANDING_TICKS`. The other gameplay crates stay net-free. The camera is an entity of kind `Replay`; each change between following and flying makes a new one, so nothing of the old rig's easing is left and the arbiter counts the one cut.
+2. **Time is ticks.** `ticks(due)` gives what the app steps: 0 while paused and at the end; two for a seek, the player held after the first; a step on plays, a step back seeks.
+3. **`euc_replication`.** `ReplayReader::last_tick`, since a file may leave tick numbers out; `ReplayPlayer::reader_mut`; playback clears the RPC inboxes at each tick, which grew without end before.
+4. **`euc_physics`.** `QueryFilter::static_only`.
+5. **`euc_gameplay`.** `FramePresenter::present_looking`, the look given for a rig by its entity.
+6. **`euc_gameplay_net`.** `follow_pawns` and the vehicles' follow snap an entity whose `NetTeleport` changed, where nothing else draws it (netcode does that for a live client's). `harness::{record_replay, Playback}`.
+7. **Guide.** `docs/guide/replays.md`.
+
+**Acceptance.**
+- [x] After a seek, on, back, paused and playing, the replicated state is bit for bit what playing to there gave; every pawn and car is drawn within 1 mm of it, and the camera frames the same point.
+- [x] One tick does not land a rider and two do.
+- [x] A paused world's snapshot and view do not change; a step is one tick; the ends hold.
+- [x] The same id over a seek; the view holds while it is not there.
+- [x] One cut for a seek and for a jump in the file, and no other.
+- [x] The flying camera is stopped by the ground and not by a car.
+- [x] A damaged file pauses, says why, and plays on elsewhere.
+- [x] No allocation in a frame of `update`.
+
+**Not in it.** Kill-cams in a match (a second world); a picture or film file; a drawn time line; playing backwards; a view through a player's eyes.
+
+**Spec.** Item 25; evolution path v1 (P4m).
+
+### GAME-79 Recording without a server
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-77 | todo |
+
+**Scope.** Filed by `reviews/game77-ruling.md`. A replay file is written by a `ReplicationServer`, so a race in a game that is not networked cannot be watched again. Let such a game record: a server with no clients and no transport over its own world, with the pawns and vehicles made networked, or a way that does without. Settle what it costs a tick, and that the game's own simulation does not change by it.
+
+### GAME-76 Blind feel tests: motorbike and mount
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GAME-15 | todo |
+
+**Scope.** Split from GAME-15 (`reviews/veh10-ruling.md`, A; `reviews/input10-ruling.md`, B). People ride the P4 motorbike and `riding`'s mount without being told what changed: at least 4 of 5 each. What an agent can do is the course, the build and the form; the riding takes people. It may move INPUT-10's three defaults.
 
 ### GAME-16 Saves with cell deltas
 
@@ -3456,7 +3685,7 @@ PHYS-60 is filed rather than fixed here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | GAME-15, ANIM-26 | todo |
+| P6 | M | GAME-73, ANIM-26 | todo |
 
 **Scope.** Filed by the ruling that a mount is no vehicle (`reviews/input10-ruling.md`, B). The player who rides predicts the mount and themselves, on
 `euc_gameplay::riding` and the character controller; today `Riding` and `Mountable` are local, and predicted riders and mounts are refused. VEH-14 needs

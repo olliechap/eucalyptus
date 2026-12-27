@@ -684,3 +684,116 @@ fn traced(workers: usize) -> u64 {
 fn riding_repeats_across_worker_counts() {
     assert_eq!(traced(0), traced(4));
 }
+
+/// The mount's seat where the pelvis is, on its own frame and not on its skeleton, with a door on
+/// either side (GAME-15). Its montages climb in at a door from 1 m out.
+fn on_its_frame(r: &mut Ride) {
+    let seat = |x: f32, exit| MountSeat {
+        exit: Some(exit),
+        ..MountSeat::on_entity(euc_math::Transform {
+            translation: Vec3::new(x, 0.9, 0.0),
+            ..euc_math::Transform::IDENTITY
+        })
+    };
+    let montages = mountable(true);
+    let exits = vec![Vec3::new(-1.1, 0.0, 0.0), Vec3::new(1.1, 0.0, 0.0)];
+    let mount = Mountable {
+        max_speed_mps: Some(2.0),
+        mount_montage: montages.mount_montage,
+        dismount_montage: montages.dismount_montage,
+        ..Mountable::new(vec![seat(-0.1, 0), seat(0.1, 1)], exits)
+    };
+    r.h.world.insert(r.mount, mount).unwrap();
+}
+
+/// GAME-15: a montage climbs in by the door it stands at, and out by it again. To a seat on the
+/// other side the rider eases.
+#[test]
+fn a_seat_on_the_entity_is_climbed_onto_at_its_own_door() {
+    let mut r = ride(0, true, &floor());
+    on_its_frame(&mut r);
+    mount_by_use(&mut r);
+    let riding = r.h.world.get::<Riding>(r.rider).unwrap();
+    assert_eq!(riding.seat, 1, "the door on its side");
+    let seat = pos(&r.h, r.mount).offset(Vec3::new(0.1, 0.9, 0.0));
+    let off = pos(&r.h, r.rider).relative_to(seat).length();
+    assert!(off < 1e-3, "{off} m off");
+    let out = dismount_at(&mut r, 1);
+    assert!(
+        out.relative_to(wp(1.1, 0.0, 0.0)).length() < 0.05,
+        "{out:?}"
+    );
+
+    let sat = start_mount_on(&mut r.h.world, r.rider, r.mount, 0);
+    assert_eq!(sat, Ok(RidePhase::Seated), "no montage through the mount");
+}
+
+/// GAME-15: with the seat's own door blocked one leaves by the other, without the montage that
+/// climbs out at the first.
+#[test]
+fn past_a_blocked_door_there_is_no_montage() {
+    let mut r = ride(0, true, &floor());
+    on_its_frame(&mut r);
+    mount_by_use(&mut r);
+    let wall = r.h.world.spawn();
+    let at = WorldTransform::at(pos(&r.h, r.mount).offset(Vec3::new(1.4, 1.0, 0.0)));
+    r.h.world.insert(wall, at).unwrap();
+    let shape = euc_physics::ShapeRef::cuboid(Vec3::new(0.3, 1.0, 2.0));
+    r.h.world.insert(wall, Collider::new(shape)).unwrap();
+    r.h.step(idle());
+    request_dismount(&mut r.h.world, r.rider, None).unwrap();
+    assert_eq!(phase(&r.h, r.rider), None, "out at once");
+    let out = pos(&r.h, r.rider).relative_to(pos(&r.h, r.mount));
+    assert!(out.x < -0.9, "{out:?}");
+}
+
+/// GAME-15: a mount that goes off while its rider climbs leaves it behind.
+#[test]
+fn a_mount_that_sets_off_ends_the_climb() {
+    let mut r = ride(0, true, &floor());
+    on_its_frame(&mut r);
+    request_use(&mut r.h.world, r.rider, r.mount);
+    for _ in 0..10 {
+        r.h.step(idle());
+    }
+    assert_eq!(phase(&r.h, r.rider), Some(RidePhase::Mounting));
+    let gone_off = r.h.world.get_mut::<CharacterMovement>(r.mount).unwrap();
+    gone_off.velocity = Vec3::new(0.0, 0.0, -8.0);
+    let mut outcomes = Vec::new();
+    for _ in 0..10 {
+        r.h.step(idle());
+        let used = r.h.world.read_events::<Interacted>();
+        outcomes.extend(used.into_iter().map(|i| i.outcome));
+    }
+    assert_eq!(phase(&r.h, r.rider), None);
+    assert_eq!(outcomes, [InteractOutcome::Refused]);
+    assert!(r.h.world.get::<Collider>(r.rider).is_some());
+    assert!(!rider_in_mount(&r.h, r.rider, r.mount));
+}
+
+/// GAME-15: whoever is still climbing onto a bike that falls is off it too.
+#[cfg(feature = "vehicles")]
+#[test]
+fn a_rider_who_climbs_on_is_thrown_off_too() {
+    let mut r = ride(0, true, &floor());
+    r.h.world
+        .insert_resource(euc_vehicles::VehicleModels::default());
+    on_its_frame(&mut r);
+    request_use(&mut r.h.world, r.rider, r.mount);
+    for _ in 0..10 {
+        r.h.step(idle());
+    }
+    assert_eq!(phase(&r.h, r.rider), Some(RidePhase::Mounting));
+    let velocity = Vec3::new(0.0, 0.0, -8.0);
+    let vehicle = r.mount;
+    let fell = euc_vehicles::VehicleEvent::RiderEjected { vehicle, velocity };
+    r.h.world.send_event(fell);
+    let mut off = Vec::new();
+    for _ in 0..5 {
+        r.h.step(idle());
+        off.extend(r.h.world.read_events::<Dismounted>());
+    }
+    assert_eq!(phase(&r.h, r.rider), None);
+    assert_eq!(off.len(), 1);
+    assert!(off[0].thrown);
+}

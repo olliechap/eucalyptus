@@ -1043,7 +1043,7 @@ tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the
 - **`skid` and `slide_mps` are two numbers.** A tyre at its limit in a slow corner slides all of its
   patch and hardly moves; a skid's sound needs both.
 - **Only `Impact` is declared.** `ComponentDamaged`, `TyreBurst`, `Destroyed` and the damage summary
-  come with VEH-12, `RiderEjected` with VEH-10, `OccupantChanged` with the seats; the enum is
+  come with VEH-12 and `RiderEjected` with VEH-10 (who sits where is gameplay's, GAME-15); the enum is
   non-exhaustive so that they can. Destruction's `DamageEvent` has no crate yet.
 - **An impact also has the normal and the surface struck**, for sparks and the sound's material, and
   `other` is not optional: physics names both entities.
@@ -2558,7 +2558,7 @@ Still open:
   on foot at full throttle by about 2 cm, 6.8 cm at most.
 - **A passenger breaks the driver's prediction.** Every remote pawn has a kinematic capsule on a client, and nothing
   takes it away when that pawn sits in a vehicle. With another player's pawn inside the car the driver was corrected on
-  every one of 299 frames, by up to 0.24 m. Networked seats are GAME-15's, which must take that body away.
+  every one of 299 frames, by up to 0.24 m. Networked seats are GAME-73's, which must take that body away.
 - One client that owns a truck and the car on it steps both; the truck is then neither carried ground nor pushed there.
 - After a stall of 50 ticks netcode snaps some 145 ticks later, for pawns too.
 - `euc_gameplay` and `euc_vehicles` in one world without this plugin have no fixed order between their systems, and a

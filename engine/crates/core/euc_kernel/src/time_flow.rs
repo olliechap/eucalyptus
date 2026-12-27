@@ -9,12 +9,15 @@
 //!
 //! Three things set the speed, and they work together:
 //!
-//! - [`TimeFlow::set_speed`] is the speed the game stays at, reached over an ease. A menu sets it
-//!   to 0, and back to 1 over half a second as it closes.
+//! - [`TimeFlow::set_speed`] is the speed the game stays at, reached over an ease. A weapon
+//!   wheel sets it to 0.2, and back to 1 as it closes.
 //! - [`TimeFlow::slow_motion`] is a moment: down to a speed, held, and back to the speed the game
 //!   stays at. A new one replaces the one running, from the speed it had reached.
 //! - [`TimeFlow::freeze`] stops the game for a few hundredths of a second, as a big hit lands.
 //!   What the other two were doing waits, and goes on after it.
+//!
+//! [`TimeFlow::pause`] stops all three where they are until [`TimeFlow::resume`], as a pause menu
+//! or photo mode wants.
 //!
 //! Every length is in real seconds. The game time that passes is the exact integral of the
 //! eased speed, so the same moment gives the same game time at 30 frames a second and at 240.
@@ -27,7 +30,7 @@
 /// so faster would not be faster.
 pub const MAX_GAME_SPEED: f64 = 4.0;
 
-/// The longest [`TimeFlow::freeze`], real seconds. A longer stop is a pause: set the speed to 0.
+/// The longest [`TimeFlow::freeze`], real seconds. A longer stop is a [`TimeFlow::pause`].
 pub const MAX_FREEZE_S: f64 = 1.0;
 
 /// A moment at another speed. Lengths are real seconds; speed 1 is normal.
@@ -73,6 +76,8 @@ pub struct TimeFlow {
     /// What is left of a slow motion after its ramp in: the hold, and the ease back.
     moment: Option<Moment>,
     freeze_left_s: f64,
+    /// Stopped by [`TimeFlow::pause`]: everything above waits.
+    paused: bool,
     held: bool,
 }
 
@@ -140,6 +145,7 @@ impl Default for TimeFlow {
             ramp: Ramp::still(1.0),
             moment: None,
             freeze_left_s: 0.0,
+            paused: false,
             held: false,
         }
     }
@@ -214,7 +220,26 @@ impl TimeFlow {
         self.freeze_left_s = self.freeze_left_s.max(self::secs(secs).min(MAX_FREEZE_S));
     }
 
-    /// Back to normal speed at once, as a new level or a cut to a cinematic wants.
+    /// Stops the game until [`Self::resume`], and says whether it is stopped: `false` in a flow
+    /// held at real time. A slow motion, a freeze or an ease that runs waits, and goes on where
+    /// it was. Pausing twice is one pause: whatever pauses a game that may be paused already
+    /// remembers [`Self::paused`] and resumes only what it stopped.
+    pub fn pause(&mut self) -> bool {
+        self.paused = !self.held;
+        self.paused
+    }
+
+    /// Goes on after [`Self::pause`].
+    pub fn resume(&mut self) {
+        self.paused = false;
+    }
+
+    /// Whether [`Self::pause`] holds the game now.
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Back to normal speed at once, and out of a pause, as a new level or a cut to a cinematic wants.
     pub fn reset(&mut self) {
         *self = Self {
             held: self.held,
@@ -235,6 +260,9 @@ impl TimeFlow {
     /// Moves on by one frame of `real_dt` seconds and returns the game seconds in it, for a tick
     /// clock's `advance`. A time that is not a positive number moves nothing.
     pub fn advance(&mut self, real_dt: f64) -> f64 {
+        if self.paused {
+            return 0.0;
+        }
         let mut left = secs(real_dt);
         let mut game = 0.0;
         while left > 0.0 {
@@ -265,8 +293,12 @@ impl TimeFlow {
     }
 
     /// The speed now, 1 for normal. A [`freeze`](Self::freeze) does not show in it: sound that
-    /// slows with the game follows this, so the hit that froze the game is still heard.
+    /// slows with the game follows this, so the hit that froze the game is still heard. A
+    /// [`pause`](Self::pause) does: it is 0.
     pub fn speed(&self) -> f64 {
+        if self.paused {
+            return 0.0;
+        }
         self.ramp.speed()
     }
 
@@ -277,7 +309,11 @@ impl TimeFlow {
 
     /// Whether the game runs at another speed than normal, or is about to.
     pub fn altered(&self) -> bool {
-        self.frozen() || self.moment.is_some() || !self.ramp.done() || self.ramp.to != 1.0
+        self.paused
+            || self.frozen()
+            || self.moment.is_some()
+            || !self.ramp.done()
+            || self.ramp.to != 1.0
     }
 
     /// Holds the flow at real time for good: from now on nothing changes the speed. A networked
@@ -395,6 +431,45 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_holds_what_runs_and_gives_it_back() {
+        let slow = SlowMotion::default();
+        let moment = |flow: &mut TimeFlow| {
+            flow.set_speed(0.8, 0.2);
+            flow.slow_motion(slow);
+            flow.freeze(0.05);
+        };
+        let (mut plain, mut stopped) = (TimeFlow::new(), TimeFlow::new());
+        moment(&mut plain);
+        moment(&mut stopped);
+        let mut game = (0.0, 0.0);
+        for frame in 0..240 {
+            if frame % 7 == 3 {
+                let speed = stopped.speed();
+                assert!(stopped.pause() && stopped.pause() && stopped.paused());
+                assert!(stopped.altered());
+                assert_eq!((stopped.advance(5.0), stopped.speed()), (0.0, 0.0));
+                stopped.resume();
+                assert_eq!(stopped.speed(), speed);
+            }
+            game.0 += plain.advance(1.0 / 60.0);
+            game.1 += stopped.advance(1.0 / 60.0);
+        }
+        assert_eq!((game.0, &plain), (game.1, &stopped));
+
+        // What is asked for in a pause waits for its end, and a reset ends it.
+        stopped.reset();
+        stopped.pause();
+        stopped.freeze(0.05);
+        stopped.set_speed(0.5, 0.0);
+        assert_eq!(stopped.advance(1.0), 0.0);
+        stopped.resume();
+        assert!((stopped.advance(0.15) - 0.05).abs() < 1e-12);
+        stopped.pause();
+        stopped.reset();
+        assert_eq!(stopped, TimeFlow::new());
+    }
+
+    #[test]
     fn a_held_flow_stays_at_real_time() {
         let mut flow = TimeFlow::new();
         flow.set_speed(0.2, 0.0);
@@ -402,6 +477,7 @@ mod tests {
         flow.set_speed(0.5, 0.0);
         flow.freeze(0.5);
         flow.slow_motion(SlowMotion::default());
+        assert!(!flow.pause() && !flow.paused());
         flow.reset();
         assert!(flow.held() && !flow.altered());
         assert_eq!(flow.advance(0.25), 0.25);

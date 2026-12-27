@@ -1082,6 +1082,44 @@ fn a_seek_while_playing_and_a_pause() {
     let p = player.lock().unwrap();
     assert!(p.is_paused());
     assert!(p.last_error().is_some());
+    drop(p);
+    // A paused tick keeps it, and a seek that lands clears it.
+    app.step_ticks(1);
+    assert!(player.lock().unwrap().last_error().is_some());
+    player.lock().unwrap().seek(first + 10);
+    app.step_ticks(1);
+    check(first + 10);
+    assert!(player.lock().unwrap().last_error().is_none());
+}
+
+/// GAME-77: a replayed RPC is in its inbox for the tick that delivers it and gone by the next, as a
+/// live client's is, on a paused tick too.
+#[test]
+fn a_replayed_rpc_is_there_for_one_tick() {
+    let (bytes, _, _) = record(0, |_| None, TICKS);
+    let (mut app, plugin, world) = playback_app();
+    let player = plugin.player().unwrap();
+    let file = ReplaySource::Bytes(bytes.into());
+    player.lock().unwrap().open(file).unwrap();
+    let waves = || {
+        let world = world.lock().unwrap();
+        let inbox = world.resource::<euc_replication::RpcInbox<Wave>>();
+        inbox.map_or(0, |inbox| inbox.received().len())
+    };
+    let mut seen = 0;
+    for _ in 0..TICKS {
+        app.step_ticks(1);
+        let here = waves();
+        assert!(here <= 1, "{here} at {:?}", player.lock().unwrap().tick());
+        if here == 1 && seen == 0 {
+            player.lock().unwrap().pause();
+            app.step_ticks(1);
+            assert_eq!(waves(), 0);
+            player.lock().unwrap().resume();
+        }
+        seen += here;
+    }
+    assert!(seen > 20, "{seen}");
 }
 
 /// REPL-27: a file that fails to open is reported and nothing is applied; a good file opened
@@ -2186,6 +2224,41 @@ fn records_keep_to_their_limit_over_empty_ticks() {
             "{err}"
         ),
     }
+}
+
+/// GAME-77: the last tick is the last recorded one, in a file that leaves tick numbers out too, and
+/// asking for it moves nothing. In a last chunk that is damaged it is the last before the damage.
+#[test]
+fn the_last_tick_is_the_last_one_recorded() {
+    let header = short()[..HEADER_LEN].to_vec();
+    let chunks = [
+        chunk(&[empty(5), empty(6)]),
+        chunk(&[empty(10), empty(12), empty(40)]),
+    ];
+    let bytes = file_of(&header, &chunks, &[5, 10], true);
+    let (mut client, mut world, registry) = player();
+    let mut reader = open(&bytes, &registry);
+    reader.seek(&mut client, &mut world, 5).unwrap();
+    assert_eq!(reader.last_tick(), Some(40));
+    let mut played = vec![5];
+    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
+        played.extend(reader.tick());
+    }
+    assert_eq!(played, [5, 6, 10, 12, 40]);
+    let none = file_of(&header, &[], &[], true);
+    assert_eq!(open(&none, &registry).last_tick(), None);
+    let bad = chunk_of(10, 3, &[9; 40]);
+    let bad = file_of(&header, &[chunks[0].clone(), bad], &[5, 10], true);
+    let mut reader = open(&bad, &registry);
+    assert_eq!(reader.last_tick(), Some(10));
+    assert!(reader.seek(&mut client, &mut world, 10).is_err());
+    // One tick is whole, and the block with the others is not there.
+    let half = [block(&tick_bytes(&[empty(10)])), vec![9; 40]].concat();
+    let half = file_of(&header, &[chunk_of(10, 3, &half)], &[10], true);
+    assert_eq!(open(&half, &registry).last_tick(), Some(10));
+    let half = [block(&tick_bytes(&[empty(10), empty(12)])), vec![9; 40]].concat();
+    let half = file_of(&header, &[chunk_of(10, 3, &half)], &[10], true);
+    assert_eq!(open(&half, &registry).last_tick(), Some(12));
 }
 
 // ---- The writer thread (C6). ----

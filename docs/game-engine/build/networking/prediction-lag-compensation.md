@@ -4769,3 +4769,12 @@ and the statics-only form exist only under `test-net`, which no session host may
 **For a person.** A prediction change: networking code gets a person's review. The Decision Maker approved the code pins' pending_max raise (195 to 197) in the same ruling. Corrections of 0.25 m or more outside the class rise on seed 1 (1,012 to 2,466); NETC-58 looks into this first.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 2: built in #1098. Ships (a) on Ollie's ruling of 2026-12-16; parity 0.5 mm; movement findings unchanged at 0. The two missed bars and the real-socket soak are NETC-58. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+
+### NETC-61 Prediction at a round trip of 200 ms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NETC-28, NETC-45 | todo |
+
+**Scope.** Found while testing GAME-73, on a plain pawn with no vehicle (`Scene::new`, no loss, 60 Hz). At 100 ms each way the lead settles at 166 ms and every state that arrives is `too_old` (429 of 429 ticks), so the client snaps to each and never reconciles; at 50 ms each way none is. The client's clock also resyncs once more after the harness's 180 settling ticks, and the inputs of the ticks it jumps over are lost: at 100 ms and three frames a tick, about the first second of them. It still works at 85 ms each way. The lead and the 100 ms back together pass `netcode.max_rewind_ms`, 250, which is also that setting's maximum; changing it needs a person's review.
+Find whether the history should be longer than the lead plus the way back, or whether this is past what is supported; then say so in the spec, and have the harness wait for the last resync.

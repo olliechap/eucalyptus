@@ -5,6 +5,7 @@
 //! spline camera rails ([`tracks`]). [`net`] replicates the journal to clients. [`runner`]
 //! plays a mission headless with a bot; the `tools` feature adds the `narrative_*` agent
 //! surface. [`challenge`] holds races and challenges as data with their evaluator and results,
+//! `race` (the feature `race`) puts pawns and vehicles through them,
 //! and [`stream`] makes a sequence a streaming source so its cells load before its cuts.
 
 #![forbid(unsafe_code)]
@@ -15,6 +16,8 @@ pub mod dialogue;
 pub mod mission;
 pub mod net;
 pub mod quest;
+#[cfg(feature = "race")]
+pub mod race;
 pub mod runner;
 pub mod save;
 pub mod scene;

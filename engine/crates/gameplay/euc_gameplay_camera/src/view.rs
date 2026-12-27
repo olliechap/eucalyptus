@@ -463,6 +463,15 @@ impl ViewArbiter {
         self.active = now;
     }
 
+    /// Ends the blend that runs, if one does: the camera that has the view is drawn as it is,
+    /// in one cut. For a view that changes while no time passes, in which a blend would never
+    /// move.
+    pub fn cut(&mut self) {
+        if self.blend.take().is_some() {
+            self.switch_cuts = self.switch_cuts.wrapping_add(1);
+        }
+    }
+
     /// The view drawn at `drawn_s` ([`Self::drawn_time`]). `to` is the active camera's view and
     /// cut count, and `from` the outgoing camera's while a blend from it runs; `None` for a camera
     /// with no view (yet). Returns `None` while no camera has the view, or the active one has

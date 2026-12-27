@@ -1236,6 +1236,14 @@ fn query_filters_leave_out_rewound_movers_or_keep_one_body() {
         None,
         "the mover is left out"
     );
+    // Only what never moves, whether it is hit-relevant or not (GAME-77).
+    let still = QueryFilter::default().static_only();
+    assert_eq!(
+        live.raycast(&from_left(), &still).map(|h| h.body),
+        Some(wall)
+    );
+    let past_still = still.exclude_body(wall);
+    assert_eq!(live.raycast(&from_left(), &past_still), None);
     // One body alone, past everything in front of it.
     let alone = QueryFilter::default().only_body(body);
     let hit = live.raycast(&from_left(), &alone).unwrap();

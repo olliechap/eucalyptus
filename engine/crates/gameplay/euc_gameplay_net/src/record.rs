@@ -150,7 +150,11 @@ pub(crate) fn record_motion(world: &mut World) {
         ) else {
             continue;
         };
-        let feet = p.feet();
+        // One in a vehicle is on its seat, where its mirror does not go (GAME-73).
+        let on_seat = world
+            .get::<WorldTransform>(pawn)
+            .filter(|_| crate::ride::is_seated(world, pawn));
+        let feet = on_seat.map_or(p.feet(), |t| t.position);
         let mode = mode_code(m.mode);
         let push = m.pushed_out;
         let eye_height_m =

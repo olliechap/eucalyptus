@@ -398,7 +398,7 @@ steering; touch bindings, which a game adds for its own layout; a setting for th
 - With `backs` on, an automatic put in reverse by the gear button goes back to first when it stands with neither pedal down.
 - A `Trigger::Down` action whose control is held through the swap is a press in the frame: Space held while getting out jumps.
 - The brake let go for a moment while the box shifts into reverse sends it to first, and then back to reverse.
-- Nobody has felt it yet: the three defaults are the ruling's judgement, and GAME-15's feel test may move them.
+- Nobody has felt it yet: the three defaults are the ruling's judgement, and GAME-76's feel test may move them.
 
 **Spec.** Evolution path v1 (P4).
 
