@@ -1567,3 +1567,67 @@ fn contact_events_follow_the_chunks() {
         assert_eq!(touching(&mut w, 10), -1);
     }
 }
+
+/// The step passes over what lies between frozen bodies (PHYS-13b), and every bit and event is as if it looked at all of it, whatever is
+/// frozen, let go, struck, given another collider or taken away.
+#[cfg(feature = "test-faults")]
+#[test]
+fn what_lies_frozen_is_passed_over_without_a_trace() {
+    let jobs = JobSystem::new(0);
+    let play = |w: &mut PhysicsWorld, seed: u64| -> Vec<(u64, String)> {
+        let mut rng = Rng::stream(seed, StreamId(13));
+        let mut any = |n: usize| ((rng.f32() * n as f32) as usize).min(n - 1);
+        floor(w);
+        let mut all: Vec<BodyHandle> = Vec::new();
+        for i in 0..90 {
+            let [x, y, z] = [i % 6, i / 36, i / 6 % 6].map(|n| n as f64);
+            let desc = BodyDesc {
+                entity: Entity::from_bits(1 << 32 | (i as u64 + 1)),
+                ..BodyDesc::dynamic(at(x * 0.55 - 1.5, 0.3 + y * 0.6, z * 0.55 - 1.5))
+            };
+            let b = w.create_body(&desc).unwrap();
+            w.attach_collider(b, &ColliderDesc::new(block(0.25, 0.25, 0.25)))
+                .unwrap();
+            all.push(b);
+        }
+        let mut turns = Vec::new();
+        for tick in 0..240 {
+            if tick % 6 == 5 {
+                let one = any(all.len());
+                match any(5) {
+                    0 => drop(w.freeze_to_count(&all, any(all.len())).unwrap()),
+                    1 => drop(w.unfreeze_bodies(&all[one..], any(20)).unwrap()),
+                    2 => w.destroy_body(all.swap_remove(one)).unwrap(),
+                    3 => {
+                        let top = ColliderDesc {
+                            local: moved(0.0, 0.3, 0.0),
+                            ..ColliderDesc::new(block(0.1, 0.1, 0.1))
+                        };
+                        w.attach_collider(all[one], &top).unwrap();
+                    }
+                    _ if !w.is_frozen(all[one]) => {
+                        w.set_velocity(all[one], Vec3::new(4.0, 3.0, 1.0), Vec3::ZERO)
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            w.step(&jobs, DT);
+            turns.push((w.state_hash(), format!("{:?}", w.events())));
+        }
+        turns
+    };
+    let mut told = 0;
+    for seed in 0..12 {
+        for (mut now, mut whole) in worlds().into_iter().zip(worlds()) {
+            let now = play(&mut now, seed);
+            let was = faults::set_all_pairs(true);
+            let whole = play(&mut whole, seed);
+            faults::set_all_pairs(was);
+            let first = now.iter().zip(&whole).position(|(a, b)| a != b);
+            assert_eq!(first, None, "seed {seed}");
+            told += now.iter().filter(|(_, events)| events.len() > 2).count();
+        }
+    }
+    assert!(told > 100, "{told}");
+}

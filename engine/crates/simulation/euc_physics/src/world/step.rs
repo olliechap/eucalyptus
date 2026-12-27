@@ -86,6 +86,11 @@ pub(super) struct Own {
     pairs: Vec<Pair>,
     /// The same pairs by their second collider, with their places in `pairs`.
     turned: Vec<(Collider, u32)>,
+    /// The places in `pairs` of those that a step must look at: all but those of two static bodies that nothing was done to, as the
+    /// pieces of a frozen heap are.
+    mobile: Vec<u32>,
+    /// Whether `mobile` is to be made anew.
+    is_mobile_stale: bool,
     /// What each body was as the last step ended, by index.
     known: Vec<Known>,
     /// Colliders whose pairs the tree must look for anew.
@@ -110,6 +115,7 @@ struct Known {
     /// What the game has added to its velocity and its turning on average over about the last [`LASTS`] seconds, per second.
     steady: [Vec3; 2],
     colliders: usize,
+    is_fixed: bool,
     /// Asleep and at rest, rather than on its way there.
     is_settled: bool,
     /// Moved in the last step, after the tree was told where it is.
@@ -118,6 +124,16 @@ struct Known {
     is_displaced: bool,
     /// Something happened that wakes it while a step held it.
     is_roused: bool,
+}
+
+impl Known {
+    /// Whether nothing was done to a static body: it is where it was, with the colliders that it had.
+    fn is_undisturbed(&self, rb: &rp::RigidBody) -> bool {
+        let is_noted = self.is_moved || self.is_displaced || self.is_roused;
+        #[cfg(feature = "test-faults")]
+        let is_noted = is_noted || crate::faults::all_pairs();
+        !is_noted && self.colliders == rb.colliders().len() && self.pose == *rb.position()
+    }
 }
 
 /// What the step keeps of a joint.
@@ -187,6 +203,8 @@ enum Kind {
 #[derive(Clone, Copy, Default)]
 struct Slot {
     kind: Kind,
+    /// Whether it is static, so that nothing in the step moves it.
+    is_fixed: bool,
     /// Made, moved or given other colliders since the last step.
     is_changed: bool,
     /// Whether its pairs are looked at.
@@ -355,6 +373,7 @@ impl Own {
             pose: Pose::IDENTITY,
             speed: [Vec3::ZERO; 2],
             colliders: usize::MAX,
+            is_fixed: false,
             kicked: 0.0,
             steady: [Vec3::ZERO; 2],
             is_settled: false,
@@ -515,7 +534,30 @@ impl Own {
         self.turn();
     }
 
+    /// Finds the pairs that a step must look at, if they may be others than before.
+    fn list_mobile(&mut self, slots: &[Slot]) {
+        if !std::mem::take(&mut self.is_mobile_stale) {
+            return;
+        }
+        let is_idle = |b: &Body| {
+            let slot = &slots[index(*b)];
+            slot.is_fixed && !slot.is_changed
+        };
+        #[cfg(feature = "test-faults")]
+        let is_idle = |b: &Body| is_idle(b) && !crate::faults::all_pairs();
+        let pairs = self.pairs.iter().enumerate();
+        let mobile = pairs.filter(|(_, p)| !p.bodies.iter().all(is_idle));
+        self.mobile.clear();
+        self.mobile.extend(mobile.map(|(i, _)| i as u32));
+    }
+
+    fn mobile(&self) -> impl Iterator<Item = &Pair> {
+        self.mobile.iter().map(|i| &self.pairs[*i as usize])
+    }
+
+    /// Lists the pairs by their second collider, once they are others than they were.
     fn turn(&mut self) {
+        self.is_mobile_stale = true;
         self.turned.clear();
         let pairs = self.pairs.iter().enumerate();
         self.turned
@@ -1343,6 +1385,8 @@ fn note_changes(
     let mut moved = std::mem::take(&mut s.moved);
     moved.clear();
     let mut is_any_new = false;
+    // Static now and not before, or the other way round, or static and changed.
+    let mut is_any_turned = false;
     s.is_any_untold = false;
     for (h, rb) in st.bodies.iter() {
         let i = index(h);
@@ -1354,6 +1398,25 @@ fn note_changes(
             .get(i)
             .is_none_or(|k| k.generation != h.into_raw_parts().1);
         let known = own.known_of(h);
+        let is_fixed = rb.is_fixed();
+        is_any_turned |= std::mem::replace(&mut known.is_fixed, is_fixed) != is_fixed;
+        // Most debris is frozen, and has nothing more to be looked at.
+        if is_fixed && !is_new && known.is_undisturbed(rb) {
+            // What is let go is awake.
+            known.is_settled = false;
+            let kind = if rb.is_enabled() {
+                Kind::Still
+            } else {
+                Kind::Absent
+            };
+            s.slots[i] = Slot {
+                kind,
+                is_fixed,
+                root: i as u32,
+                ..Slot::default()
+            };
+            continue;
+        }
         if is_new {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
@@ -1381,8 +1444,10 @@ fn note_changes(
         } else {
             Kind::Still
         };
+        is_any_turned |= is_fixed && is_changed;
         s.slots[i] = Slot {
             kind,
+            is_fixed,
             is_changed,
             is_roused: std::mem::take(&mut known.is_roused),
             root: i as u32,
@@ -1410,8 +1475,12 @@ fn note_changes(
         place_colliders(rb, &mut st.colliders);
     }
     s.moved = moved;
+    own.is_mobile_stale |= is_any_turned;
+    own.list_mobile(&s.slots);
+    // Those of a static body that was changed are looked at in this step only.
+    own.is_mobile_stale = is_any_turned;
     // What leant on something that is elsewhere now.
-    for p in own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor) {
+    for p in own.mobile().filter(|p| p.is_touching && !p.is_sensor) {
         for (this, other) in [(0, 1), (1, 0)] {
             let of = index(p.bodies[other]);
             if s.slots[of].is_changed && !is_asleep(&s.slots[of], &own.known[of]) {
@@ -1494,11 +1563,13 @@ fn find_pairs(
     s: &mut Stepper,
     events: &mut Vec<rp::CollisionEvent>,
 ) {
-    for (h, rb) in st.bodies.iter() {
-        let i = index(h);
+    for i in 0..s.slots.len() {
         if !(s.slots[i].is_live || std::mem::take(&mut own.known[i].is_moved)) {
             continue;
         }
+        let Some((rb, _)) = st.bodies.get_unknown_gen(i as u32) else {
+            continue;
+        };
         for h in rb.colliders() {
             let Some(c) = st.colliders.get(*h) else {
                 continue;
@@ -1536,12 +1607,13 @@ fn find_pairs(
         own.pairs.retain(|p| !p.is_guest);
         own.turn();
     }
+    own.list_mobile(&s.slots);
 }
 
 /// How many colliders that stand still or go where they are told each is near, by index, and 2 for any more.
 fn count_ground<'a>(own: &Own, s: &'a mut Stepper) -> &'a [u8] {
     s.near.clear();
-    for pair in &own.pairs {
+    for pair in own.mobile() {
         for (this, other) in [(0, 1), (1, 0)] {
             if matches!(
                 s.slots[index(pair.bodies[other])].kind,
@@ -1571,7 +1643,8 @@ fn find_contacts(
     {
         let (st, slots, findings) = (&*st, &s.slots, &s.findings);
         let around = detector.around();
-        let meet_all = |pairs: &mut [Pair]| {
+        let is_looked_at = |p: &Pair| p.bodies.iter().any(|b| slots[index(*b)].is_looked_at());
+        let meet_all = |pairs: &mut dyn Iterator<Item = &mut Pair>| {
             let mut finder = Finder {
                 detector,
                 around: &around,
@@ -1580,20 +1653,38 @@ fn find_contacts(
             };
             for pair in pairs {
                 pair.is_met = pair.is_touching;
-                if pair.bodies.iter().any(|b| slots[index(*b)].is_looked_at()) {
+                if is_looked_at(pair) {
                     meet(pair, st, slots, hooks, &mut finder);
                 }
             }
         };
         // What sleeps is passed over at once, and to wake a worker for a few others costs more than they do.
-        let is_looked_at = |p: &&Pair| p.bodies.iter().any(|b| slots[index(*b)].is_looked_at());
-        let looked_at = own.pairs.iter().filter(is_looked_at);
+        let looked_at = own.mobile().filter(|p| is_looked_at(p));
         match looked_at.take(PAIRS).count() < PAIRS {
-            true => meet_all(&mut own.pairs),
-            false => jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| meet_all(pairs)),
+            true => {
+                let mut rest = &mut own.pairs[..];
+                let mut passed = 0;
+                // In the order that they are in, so each is found in what the last one left.
+                meet_all(&mut own.mobile.iter().filter_map(|i| {
+                    let at = *i as usize - std::mem::replace(&mut passed, *i as usize + 1);
+                    let (pair, left) = std::mem::take(&mut rest)
+                        .split_at_mut(at)
+                        .1
+                        .split_first_mut()?;
+                    rest = left;
+                    Some(pair)
+                }));
+            }
+            false => jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| {
+                meet_all(&mut pairs.iter_mut());
+            }),
         }
     }
-    for pair in own.pairs.iter_mut().filter(|p| p.is_met != p.is_touching) {
+    for i in 0..own.mobile.len() {
+        let pair = &mut own.pairs[own.mobile[i] as usize];
+        if pair.is_met == pair.is_touching {
+            continue;
+        }
         pair.is_touching = pair.is_met;
         events.push(pair.event(pair.is_touching, rp::CollisionEventFlags::empty()));
         // Two that were put there asleep stay so.
@@ -1664,7 +1755,7 @@ fn is_joined(st: &State, [a, b]: [Body; 2]) -> bool {
 
 /// Joins the bodies that touch or are held together, and wakes whole islands.
 fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
-    let touching = || own.pairs.iter().filter(|p| p.is_touching && !p.is_sensor);
+    let touching = || own.mobile().filter(|p| p.is_touching && !p.is_sensor);
     let held = || {
         own.joints
             .iter()
@@ -1716,7 +1807,8 @@ fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
     s.bodies
         .sort_unstable_by_key(|(root, h)| (*root, index(*h)));
     s.solved.clear();
-    for (i, p) in own.pairs.iter().enumerate() {
+    for i in &own.mobile {
+        let p = &own.pairs[*i as usize];
         if !p.is_touching || p.is_sensor || !p.is_solid {
             continue;
         }
@@ -1726,7 +1818,7 @@ fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
             .find(|b| s.slots[**b].kind == Kind::Dynamic && s.slots[**b].is_live)
         {
             let root = s.root(*b as u32);
-            s.solved.push((root, i as u32));
+            s.solved.push((root, *i));
         }
     }
     s.solved.sort_unstable();
@@ -2110,6 +2202,9 @@ fn driven(bodies: &rp::RigidBodySet, h: Body) -> solve::Body {
 fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
     for i in 0..s.slots.len() {
         let slot = s.slots[i];
+        if slot.is_fixed {
+            continue;
+        }
         let is_kinematic = slot.kind == Kind::Driven || slot.kind == Kind::Still;
         let Some((rb, _)) = st.bodies.get_unknown_gen_mut(i as u32) else {
             continue;
@@ -2157,7 +2252,7 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
 fn lead(st: &mut State, slots: &[Slot], dt: f32) {
     let kind = rp::RigidBodyType::KinematicPositionBased;
     for (i, slot) in slots.iter().enumerate() {
-        if !matches!(slot.kind, Kind::Driven | Kind::Still) {
+        if slot.is_fixed || !matches!(slot.kind, Kind::Driven | Kind::Still) {
             continue;
         }
         let body = st.bodies.get_unknown_gen_mut(i as u32);
