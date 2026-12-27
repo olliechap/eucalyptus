@@ -1044,8 +1044,7 @@ CHAR-36 and PHYS-12a (both merged to `main`, at `review`); PHYS-12a's VER-20 tim
 **Still open:**
 - Hard edges inside a garment are drawn smooth, since the authored edge is not kept.
 - A tight fold shades in steps as wide as the mesh's cells: normals are per vertex.
-- The change to the skinned mesh past `Near` is a cut (CHAR-48). Submesh, pins and anchor are
-  named in code (CHAR-43).
+- The change to the skinned mesh past `Near` is a cut (CHAR-48).
 - `Skinning::bounds` is one sphere around body and garment, so a cape blown far out makes a
   character's sphere large and its culling loose. `classify` measures its distance to that sphere's
   centre, so the garment also shifts that distance and can change the character's level of detail.
@@ -5226,7 +5225,7 @@ which LOD a character gets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-41, CHAR-44 | todo |
+| P5 | M | CHAR-41, CHAR-44 | review |
 
 **Goal.** An artist paints where a cape is held, names it by its material, and writes a short text file
 beside the model. The game loads the pair, and no vertex number appears in code.
@@ -5333,6 +5332,14 @@ pub struct Garment {
 
 **Review.** No vertex number crosses the file. A model with no garment file loads as before.
 
+**Built.** As planned; `validate` is public and a game may call it on a `GarmentDef` made in code. A file of a later
+version is refused for its version, whatever new fields it has. The refusals also cover a mesh whose garment has
+a vertex no triangle uses between its own, and one over `MAX_CLOTH_VERTICES`. `cloth` is checked by making the
+smallest cloth of its values, so the rules are `ClothSim::new`'s and are written once. `ClothSheen` gained serde.
+`euc_client`'s `world` feature names `ron` and `serde` directly; it linked both already through
+`euc_char_render`. The eight tests are in `tests/garment.rs`. The importer puts a skin's joints in an order of its
+own, so the tests, as a game must, find joints by name.
+
 **Still open.** One garment a character. The cook does not check a garment file against its model: the
 pipeline is below the crates that know garments, so a game's test does. No preview in the studio.
 
@@ -5400,8 +5407,9 @@ maps and the coverage from the material; the material and the sheen here stay.
 
 **Built.** As planned, plus `CharacterParts::new`. `a_garment_keeps_its_parts_look` is in `tests/cloth.rs`, whose
 rig it needs; the rest are in `tests/ecs_parts.rs`. A material id the scene never gave out falls back to the
-character's own. The id of a material that was removed cannot be told from a live one, so it draws as the default
-material, as it does everywhere else. One fault found on the way and mended: after a crowd look went away, a
+character's own. The id of a material that was removed cannot be told from a live one: the part draws in the
+default material until the scene gives that id to the next material added, and then in that one. A game must not
+insert a look that names a removed material. One fault found on the way and mended: after a crowd look went away, a
 change of the character's own material reached only its first part.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), part materials

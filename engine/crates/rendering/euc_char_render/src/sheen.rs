@@ -21,6 +21,7 @@
 //! standard dielectric (CHAR-50).
 
 use euc_renderer::ShadingModelDesc;
+use serde::{Deserialize, Serialize};
 
 /// The cloth model's id in the model word. Characters hold 1 to 3 and `euc_materials`' leaves 4.
 pub const CLOTH_MODEL_ID: u8 = 5;
@@ -83,7 +84,8 @@ pub fn cloth_shading_model() -> ShadingModelDesc {
 }
 
 /// The fuzz on a fabric, seen as a pale edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClothSheen {
     /// 0 none to 1 the most; velvet about 1, wool 0.5, smooth cotton 0.1.
     pub amount: f32,

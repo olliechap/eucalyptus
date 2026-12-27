@@ -299,7 +299,7 @@ pub struct ClothPose<'a> {
 }
 
 /// What a [`CharacterCloth`] is made from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CharacterClothDesc {
     /// The joint that carries the garment: the cloth starts at rest under it.
     pub anchor: u16,

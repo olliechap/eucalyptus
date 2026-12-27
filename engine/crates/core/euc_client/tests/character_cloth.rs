@@ -717,6 +717,7 @@ fn shots_for_the_look_check() {
 #[test]
 #[ignore = "a benchmark"]
 fn measure_forty_capes() {
+    let _alone = euc_verify_harness::bench::exclusive();
     let Some(figure) = Figure::new() else { return };
     for (name, quality) in [
         ("medium", ClothQuality::Medium),

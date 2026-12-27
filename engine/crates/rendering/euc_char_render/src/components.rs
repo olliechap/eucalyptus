@@ -152,6 +152,8 @@ pub struct CharacterBlobShadow(pub BlobShadow);
 pub struct PartLook {
     /// A standard material from the GPU scene, as [`crate::Characters::set_part_materials`].
     /// `None`, or an id the scene never gave out, is the [`SkinnedCharacter`]'s material.
+    /// Do not name a removed material: the scene gives its id to the next one added, and the part
+    /// would draw in that.
     pub material: Option<MaterialId>,
     /// As [`crate::Characters::set_part_maps`].
     pub maps: PartMaps,

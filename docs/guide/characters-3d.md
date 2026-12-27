@@ -149,8 +149,8 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 
 A cape, a skirt or a loose coat can be a submesh of the character's own mesh, with vertices no other submesh
 uses. The game installs the garment system once and dresses each character once; after that the garment
-follows the animation, the body and the wind by itself. Its material must be two-sided (`double_sided: true` in
-`PbrMaterialData`), or its inside is not drawn.
+follows the animation, the body and the wind by itself. Give it a material of its own in its `PartLook`, above, and
+make that two-sided (`double_sided: true` in `PbrMaterialData`), or its inside is not drawn.
 
 ```rust
 // Once, after `AnimationPlugin` and beside `install_character_poses`.
@@ -158,22 +158,55 @@ let quality = ClothQualityFeed::default();
 install_character_cloth(&mut world, &characters, &quality);
 client.on_settings_applied(move |get| quality.publish_from(get));   // the player's `physics.cloth_quality`
 
-// Once a mesh: submesh 1 is the cape. Share the part.
-let part = characters.cloth_part(mesh, &mesh_data, 1)?;
+// Once a mesh: the artist's file finds the cape in the scene. Share the part.
+let scene = content.require_scene("characters/ranger.glb")?;
+let def = GarmentDef::from_ron(&content.text("characters/ranger.garment.ron")?)?;
+let garment = def.bind(&scene, &skeleton)?;
+let mesh_data = mesh_data_from_ir(&scene.meshes[garment.mesh]);
+let part = characters.cloth_part(mesh, &mesh_data, garment.part)?;   // `mesh` was added from the same data
 
-// Once a character, dressed as above.
-let desc = CharacterClothDesc {
-    anchor: skeleton.find("spine_03").ok_or("no spine")?,   // the joint that carries it
-    pinned: shoulder_vertices,                              // vertices of the mesh that stay on the skeleton
-    cloth: ClothDesc::new(ClothMesh::default(), vec![]),    // the mesh and the pins are filled in
-};
-wear_garment(&mut world, pawn, &part, &desc, ClothBody::from_ragdoll(&rig))?;
+// Once a character, dressed as above. `garment.sheen` goes in the part's `PartLook`.
+wear_garment(&mut world, pawn, &part, &garment.desc, garment.body.clone())?;
+```
+
+The file says which part is the garment and what holds it. Any field of `cloth` that is left out is
+`ClothDesc::new`'s, and `mesh` may be left out when the scene has one skinned mesh:
+
+```ron
+(
+    version: 1,
+    mesh: "ranger",
+    material: "cape",                                // the part with this material is the garment
+    anchor: "spine_03",                              // the joint that carries it
+    pinned: Painted(channel: Red, over: 0.5),        // or Weighted(joints: ["clavicle_l"], over: 0.9)
+    cloth: (density: 0.4, bend_compliance: 0.3, thickness: 0.015),
+    sheen: Some((amount: 0.5, roughness: 0.6)),
+    body: [                                          // the capsules that hold it off the body
+        (joint: "spine_03", end: Joint("neck_01"), radius: 0.15),
+        (joint: "thigh_l", end: Offset((0.0, -0.40, 0.0)), radius: 0.09),
+    ],
+)
+```
+
+In the modelling tool, give the garment a material that nothing else has, keep its vertices apart from the
+body's, and paint the vertices that stay on the shoulders red and the rest black. Export the vertex colours
+(`COLOR_0`). Never write a vertex number down: the cook renumbers them. Check each file in a test, which needs no
+GPU; the error names the joint, the material or the vertex that is wrong:
+
+```rust
+#[test]
+fn the_rangers_cape_fits() {
+    let content = Content::open(ContentSource::Folder("content".into())).unwrap();
+    let scene = content.require_scene("characters/ranger.glb").unwrap();
+    let def = GarmentDef::from_ron(&content.text("characters/ranger.garment.ron").unwrap()).unwrap();
+    def.bind(&scene, &Skeleton::from_scene(&scene, 0).unwrap()).unwrap();
+}
 ```
 
 | Need | Do |
 |---|---|
-| It passes through the body | Give `ClothBody` a capsule there. `from_ragdoll` takes a `RagdollRig`'s; `ClothBody::new` takes your own |
-| It passes through itself | Set `self_collision` on its `ClothDesc`. That costs more than the rest of the step, so keep it for one or two heroes |
+| It passes through the body | Give the file's `body` a capsule there. `ClothBody::from_ragdoll` takes a `RagdollRig`'s instead |
+| It passes through itself | Set `self_collision: true` in its `cloth`. That costs more than the rest of the step, so keep it for one or two heroes |
 | It blows about indoors | Set `ClothBody::wind_share` to 0 there and 1 outside. The wind is the world's `WindField`; with none there is no wind |
 | It whips when the character teleports | `PreviousTransform::snap` on the pawn in the same tick, which every teleport needs anyway |
 | It is a tick behind the arms | A system of yours changes the `Pose` too late: put it `.before(CHARACTER_CLOTH)` |

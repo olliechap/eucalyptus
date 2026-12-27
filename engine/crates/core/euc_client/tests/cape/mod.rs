@@ -111,7 +111,11 @@ const GRAPH: &str = r#"(
 )"#;
 
 pub fn graph() -> Arc<BoundGraph> {
-    let skeleton = skeleton();
+    graph_on(skeleton())
+}
+
+/// The same on any skeleton whose joints are the scene's nodes 0 to 9, in the biped's order.
+pub fn graph_on(skeleton: Arc<Skeleton>) -> Arc<BoundGraph> {
     let clips: Vec<Arc<AnimClip>> = [
         biped_pose("idle", 2.0, 0.0, 0.0),
         twisted(biped_cycle("walk", 1.0, 0.5, 0.0), 0.15),
