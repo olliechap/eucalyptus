@@ -3,6 +3,9 @@
 //!
 //! `EUC_FRAMES=<folder> cargo test --release -p euc_physics --test joint_record -- --ignored --nocapture record`
 
+// Rods and rows of an equation are told by their numbers.
+#![allow(clippy::needless_range_loop)]
+
 #[path = "support/humanoid.rs"]
 #[allow(dead_code)]
 mod humanoid;
@@ -170,7 +173,7 @@ impl Swing {
             let mut sum = Vec3::ZERO;
             let mut lines = Vec::new();
             for (p, q) in seen {
-                sum = sum + p;
+                sum += p;
                 let up = q.rotate(Vec3::new(0.0, end, 0.0));
                 lines.push(Line(p - up, p + up, self.half.x.max(0.01)));
                 lines.push(Line(p, p + q.rotate(middle) * -1.0, 0.005));
@@ -512,7 +515,7 @@ impl Doll {
     fn angle(&self) -> f32 {
         let mut sum = Vec3::ZERO;
         for (Line(a, b, _), bone) in self.lines().iter().zip(&self.desc.bones) {
-            sum = sum + ((*a + *b) * 0.5 - self.pin) * bone.mass;
+            sum += ((*a + *b) * 0.5 - self.pin) * bone.mass;
         }
         // Out of the plane too, as it goes round.
         (sum.x * sum.x + sum.z * sum.z).sqrt().atan2(-sum.y)
