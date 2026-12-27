@@ -468,13 +468,13 @@ fn a_chain_carries_a_heavy_load() {
     assert!(place(&w, last).x < -1.0, "it did not swing");
 }
 
-/// 30 ragdolls dropped on each other fall asleep: half of the ways of dropping them within 5.5 s, nine in ten within 7 and all
-/// within 12. A debug build tries one.
+/// 30 ragdolls dropped on each other fall asleep. Of 576 ways of dropping them half sleep within 4.8 s, one in 25 takes over
+/// 7 and one in 100 over 12, and it was so before PHYS-76 too. The limits find a heap that got worse. A debug build tries one.
 #[test]
 fn a_heap_of_ragdolls_sleeps() {
     let jobs = JobSystem::new(0);
     let desc = humanoid();
-    let seeds = if cfg!(debug_assertions) { 1 } else { 24 };
+    let seeds = if cfg!(debug_assertions) { 1 } else { 48 };
     let mut times = Vec::new();
     for seed in 0..seeds {
         let mut w = world(true);
@@ -499,7 +499,7 @@ fn a_heap_of_ragdolls_sleeps() {
             w.step(&jobs, DT);
             dolls.iter().all(|d| w.ragdoll_asleep(d))
         });
-        times.push(slept.expect("still awake after 15 s") as f64 * DT);
+        times.push(slept.map_or(f64::INFINITY, |t| t as f64 * DT));
         for b in dolls.iter().flat_map(|d| &d.bodies) {
             let y = place(&w, *b).y;
             assert!((0.0..3.0).contains(&y), "{y}");
@@ -507,10 +507,11 @@ fn a_heap_of_ragdolls_sleeps() {
     }
     times.sort_by(f64::total_cmp);
     println!("asleep after {times:.1?} s");
-    assert!(times[times.len() - 1] < 12.0, "{times:?}");
+    let over = |s: f64| times.iter().filter(|t| **t > s).count();
+    assert!(over(12.0) * 16 <= seeds, "{times:?}");
+    assert!(over(7.0) * 8 <= seeds, "{times:?}");
     if seeds > 1 {
         assert!(times[seeds / 2] < 5.5, "{times:?}");
-        assert!(times[seeds * 9 / 10] < 7.0, "{times:?}");
     }
 }
 

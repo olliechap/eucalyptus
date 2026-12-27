@@ -6161,7 +6161,7 @@ It can be seen. Start with why an arm at its limit goes on for ever. It does not
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-72 | todo |
+| P5 | M | PHYS-72 | doing |
 
 **Scope.** Split off PHYS-72 by `reviews/phys72-ruling.md`. The last package for one core; each of 1 to 3 is worked on once.
 1. *Faces first.* Of 1,940 pairs that the settled city asks the finder about in a step, 1,129 are balls, capsules and cylinders on the ground, and take 3.3 ms of its 4.0: a quarter of the whole step. A cylinder on the slabs takes 7.6 µs, a ball or a capsule on the height field 3. One whose deepest points lie over the inside of a flat face, of a triangle or a box, is answered in closed form, and the search of the closest points is for the rest. Begin by counting how many do. The kernel's reference tests stand with their tolerances, and goldens that change are listed.
@@ -6172,5 +6172,45 @@ It can be seen. Start with why an arm at its limit goes on for ever. It does not
 *To know, and not to do here*: shares go out by their number of bodies and not by what they cost, and an island with one joint is never cut. Neither changes one core.
 
 **Gates.** PHYS-72's, unchanged, in the same four scenes. The heap of 4,000 sleeps within 1.25 times the backend's time, as the median of 8 arrangements. Towers and stacks lean no more than now. The review expects the city to pass and the heap of 1,000 to miss.
+
+**The gates**, by turns on one machine, medians of three runs, ms a step and times the backend. In brackets what PHYS-72 left:
+
+| | Backend | One core | Two | Four |
+|---|---|---|---|---|
+| City with ragdolls | 10.16 | 15.35, **1.51** (1.69) | 9.05, 0.89 (0.99) | 5.96 |
+| City without | 7.34 | 9.09, 1.24 (1.45) | 5.86, 0.80 (0.92) | 4.36 |
+| Heap of 1,000 | 1.51 | 2.82, **1.87** (1.84) | 1.95, **1.29** (1.27) | 1.47 |
+| Heap of 4,000 | 14.75 | 19.56, 1.33 (1.31) | 14.19, 0.96 (0.95) | 11.66 |
+
+The three in bold miss. The city is at its bar: the three runs give 1.50, 1.51 and 1.55. The heaps are boxes alone, and nothing here is for those.
+
+| What | Bound | Found |
+|---|---|---|
+| A heap of 4,000 sleeps, in-house and backend | within 1.25 times | 13.9 s and 10.1, 1.38, as the median of 8 arrangements; 13.4 and 10.6, 1.26, of 20: **missed** |
+| 1,000 asleep, a step, without workers and with three | 0.02 ms | 0.017 and 0.017 (0.036 and 0.05 before); the backend 0.009 |
+| Towers and stacks | lean no more | the same: the solver is as it was |
+
+**As built.**
+- *Counted*: of the balls, capsules and cylinders that the settled city asks about, all but one in 100 lie over the inside of a flat. A cylinder on the slabs took 5.6 of its 7.8 µs in the search for the way out.
+- *Over a flat* (`over_flat`, `src/narrow/analytic.rs`): what reaches deepest into a triangle or the nearest side of a box, if it lies over the inside of it, gives the closest points, or the least push while no other way out can be nearer. For capsules, cylinders and hulls. The rustdoc has why it is exact.
+- *A capsule beside a triangle* (`triangle_segment`): the nearest of its ends to the triangle and of itself to the three sides.
+- *A step in which nothing is live* ends once that is known, and the pairs of fewer than 16 live bodies are met on the calling thread, so a scene asleep wakes no worker.
+- *Goldens that changed*: the kernel's bits (`the_bits_are_the_golden_ones`, `the_composite_bits_are_the_golden_ones`). The reference tests pass with their tolerances. The other tests' goldens stand.
+- `bench_heap_rests`, one arrangement, 20 s: 1,000 boxes 275 ms on one core for the backend's 116; 4,000 14.2 s, 10.4 on two and 8.7 on four, for 5.2.
+
+**Why big heaps sleep late.** The pit leaves each box a gap, so 28 boxes on each other lean until the gaps are used up. On the backend's step they fall over fast and lie still. In-house the columns creep sideways at 0.1 to 0.2 m/s for ten seconds, held up by contacts that a tick does not settle to the end. Tried, with 6 to 20 arrangements each:
+
+| What | The median sleeps after |
+|---|---|
+| As it is; whole and not in parts | 13.4 s; 13.8 |
+| Three passes; four; six | 13.1; 10.9; 10.4 |
+| Four, but not where a part of the heap changed by under 0.01 m/s in the last | about 12.6 |
+| More sag, 0.1 to 0.15 for 0.03 | 9.2, but towers lean 52 to 690 mm for 22, and a dozen tests fail |
+| Less sag, or stiffer | never |
+| Damping, the speed of the push, what a knock is | no sooner |
+
+Four passes for islands of over 1,024 bodies would meet the bound at 1.03 to 1.08 times. They cost 16% a step: one core from 1.33 to about 1.54 times the backend, and four cores 13.5 ms where 12.9 is allowed.
+
+**Tests.** The kernel's own, `tests/joints.rs`: `a_heap_of_ragdolls_sleeps` judged 24 drops, none over 12 s, which fails by luck one time in five. Over 576 drops 25 took over 7 s before this package and 21 after, 5 and 6 over 12 s, and half slept within 4.8 s both times. It now judges 48: at most 3 over 12 s and 6 over 7.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

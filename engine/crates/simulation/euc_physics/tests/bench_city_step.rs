@@ -416,8 +416,8 @@ fn bench_nested_step() {
     }
 }
 
-/// Boxes that all lie in one pit and touch, which is one island (PHYS-65).
-fn heap(w: &mut PhysicsWorld, count: usize) {
+/// Boxes that all lie in one pit and touch, which is one island (PHYS-65). `body` makes each.
+fn heap(w: &mut PhysicsWorld, count: usize, body: fn(WorldPos) -> BodyDesc) {
     let across = 12;
     let half = 0.3 * across as f32 + 0.3;
     let wall = |w: &mut PhysicsWorld, p: WorldPos, size: Vec3| {
@@ -439,7 +439,7 @@ fn heap(w: &mut PhysicsWorld, count: usize) {
             0.3 + 0.55 * level,
             place(i / across) + off(),
         );
-        add(w, &awake(p), ShapeRef::cuboid(Vec3::ONE * 0.25));
+        add(w, &body(p), ShapeRef::cuboid(Vec3::ONE * 0.25));
     }
 }
 
@@ -452,7 +452,7 @@ fn bench_heap_step() {
     for count in [1_000, 4_000] {
         let mut worlds = ALL.map(|(in_house, ..)| {
             let mut w = world(in_house, -9.81);
-            heap(&mut w, count);
+            heap(&mut w, count, awake);
             for _ in 0..180 {
                 w.step(&jobs, DT);
             }
@@ -466,6 +466,37 @@ fn bench_heap_step() {
                 "ms",
                 ms,
             );
+        }
+    }
+}
+
+/// The same heaps let fall and left: what 20 s of them cost, and when the last box sleeps (PHYS-76).
+/// It is only told, for how long a heap takes to lie still hangs on how it falls.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_heap_rests() {
+    let _alone = exclusive();
+    const LENGTH: usize = 20 * 60;
+    for count in [1_000, 4_000] {
+        for (in_house, workers, name) in ALL {
+            let jobs = JobSystem::new(workers);
+            let mut w = world(in_house, -9.81);
+            heap(&mut w, count, BodyDesc::dynamic);
+            let mut slept = None;
+            #[allow(clippy::disallowed_methods)]
+            let started = std::time::Instant::now();
+            for tick in 0..LENGTH {
+                w.step(&jobs, DT);
+                let stats = w.stats();
+                if slept.is_none() && stats.sleeping == stats.dynamic {
+                    slept = Some(tick as f64 * DT);
+                }
+            }
+            #[allow(clippy::disallowed_methods)]
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            println!("ROW heap of {count} {name}: {ms:.0} ms in all, asleep after {slept:.1?} s");
+            let bench = format!("euc_physics::bench_heap_{count}_rests_{name}");
+            record(&bench, "ms", &[ms / LENGTH as f64]);
         }
     }
 }

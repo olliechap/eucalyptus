@@ -210,9 +210,13 @@ fn meet(
     [facing_a, facing_b]: &mut [Facing; 2],
     points: &mut Vec<Candidate>,
 ) {
+    points.clear();
+    // A ball has no part that faces, only its nearest point.
+    if matches!(a.core, Core::Point) || matches!(b.core, Core::Point) {
+        return;
+    }
     facing_a.find(a, n);
     facing_b.find(b, -n);
-    points.clear();
     manifold::meet(facing_a, facing_b, n, points);
 }
 
@@ -281,8 +285,11 @@ fn held(middle: V, n: V, gap: f64) -> [V; 2] {
     [middle - half, middle + half]
 }
 
-/// The pairs with an answer in closed form: a ball against anything but a hull, and two capsules.
+/// The pairs with an answer in closed form: a ball against anything but a hull, two capsules, a capsule and
+/// a triangle that are clear of each other, and a capsule, a cylinder or a hull over the inside of a flat of
+/// a triangle or a box.
 fn closed_form(a: &Solid<'_>, b: &Solid<'_>) -> Option<Closest> {
+    let ends = |s: &Solid<'_>, h: f64| [s.at.point(V::Y * -h), s.at.point(V::Y * h)];
     match (a.core, b.core) {
         (_, Core::Point) => {
             let c = analytic::point(&a.core, a.at.inv_point(b.at.at))?;
@@ -293,11 +300,30 @@ fn closed_form(a: &Solid<'_>, b: &Solid<'_>) -> Option<Closest> {
             Some(placed(c, &b.at).flipped())
         }
         (Core::Segment(ha), Core::Segment(hb)) => {
-            let ends = |s: &Solid<'_>, h: f64| [s.at.point(V::Y * -h), s.at.point(V::Y * h)];
             Some(analytic::segment_pair(ends(a, ha), ends(b, hb)))
         }
+        (
+            Core::Triangle(_) | Core::Box(_),
+            Core::Segment(_) | Core::Cylinder { .. } | Core::Hull(_),
+        ) => over(a, b),
+        (
+            Core::Segment(_) | Core::Cylinder { .. } | Core::Hull(_),
+            Core::Triangle(_) | Core::Box(_),
+        ) => over(b, a).map(Closest::flipped),
         _ => None,
     }
+}
+
+/// `other` over a flat of `face`, a triangle or a box, or a capsule beside a triangle: `face` as A.
+fn over(face: &Solid<'_>, other: &Solid<'_>) -> Option<Closest> {
+    let c = analytic::over_flat(face, other).or_else(|| match (face.core, other.core) {
+        (Core::Triangle(t), Core::Segment(half)) => {
+            let ends = [-half, half].map(|y| face.at.inv_point(other.at.point(V::Y * y)));
+            analytic::triangle_segment(t, ends)
+        }
+        _ => None,
+    })?;
+    Some(placed(c, &face.at))
 }
 
 fn placed(c: Closest, at: &Frame) -> Closest {

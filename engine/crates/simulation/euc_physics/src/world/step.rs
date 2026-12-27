@@ -52,6 +52,8 @@ const BLOW: f32 = 4.0;
 const SAME: f32 = 0.02;
 /// How many pairs a job finds the contacts of.
 const PAIRS: usize = 64;
+/// With fewer bodies than this to look at, their pairs are met on the calling thread.
+const FEW: usize = 16;
 /// Islands without joints are solved together until they have this many bodies.
 const TOGETHER: usize = 128;
 /// How far one of a pair may go and turn beside the other, in metres and radians, before their contacts are looked for anew.
@@ -263,6 +265,24 @@ impl Slot {
     /// Whether its pairs may have changed.
     fn is_looked_at(&self) -> bool {
         self.is_live || self.is_changed
+    }
+}
+
+impl Stepper {
+    /// Whether all lies still: nothing is live, was changed or roused, or has yet to be told to the tree.
+    fn is_quiet(&self, own: &Own) -> bool {
+        own.fresh.is_empty()
+            && !own.has_guests
+            && !(self.slots.iter()).any(|s| s.is_looked_at() || s.is_roused)
+            && !own.known.iter().any(|k| k.is_moved)
+    }
+
+    /// A step in which nothing happens.
+    fn rest(&mut self) {
+        self.bodies.clear();
+        self.solved.clear();
+        self.joined.clear();
+        self.roused.clear();
     }
 }
 
@@ -1191,6 +1211,18 @@ impl PhysicsWorld {
         let events = collector.collisions.get_mut();
         let events = events.unwrap_or_else(PoisonError::into_inner);
         note_changes(st, &mut own, &mut s, only, events);
+        let substeps = substeps(dt);
+        let substep = dt / substeps as f32;
+        if own.substep > 0.0 && own.substep != substep {
+            own.scale((substep / own.substep).min(LONGER));
+        }
+        own.substep = substep;
+        if s.is_quiet(&own) {
+            s.rest();
+            st.own = Some(own);
+            self.stepper = s;
+            return collector;
+        }
         find_pairs(st, &mut own, &mut s, events);
         let near = count_ground(&own, &mut s);
         detector.look_around(
@@ -1201,17 +1233,11 @@ impl PhysicsWorld {
             |c| near.get(key(c).0 as usize).is_some_and(|n| *n > 1),
             |a, b| hooks.layers_meet(Some(a), Some(b)),
         );
-        let substeps = substeps(dt);
         let settings = solve::Settings {
             gravity: self.desc.gravity,
             substeps,
             ..solve::Settings::default()
         };
-        let substep = dt / substeps as f32;
-        if own.substep > 0.0 && own.substep != substep {
-            own.scale((substep / own.substep).min(LONGER));
-        }
-        own.substep = substep;
         find_contacts(st, &mut own, &mut s, jobs, &hooks, &detector, events);
         find_islands(st, &own, &mut s);
         let forces = collector.forces.get_mut();
@@ -1535,7 +1561,7 @@ fn find_contacts(
     {
         let (st, slots, findings) = (&*st, &s.slots, &s.findings);
         let around = detector.around();
-        jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| {
+        let meet_all = |pairs: &mut [Pair]| {
             let mut finder = Finder {
                 detector,
                 around: &around,
@@ -1548,7 +1574,13 @@ fn find_contacts(
                     meet(pair, st, slots, hooks, &mut finder);
                 }
             }
-        });
+        };
+        // What sleeps is passed over at once, and to wake a worker for a few others costs more than they do.
+        let looked_at = slots.iter().filter(|s| s.is_looked_at());
+        match looked_at.take(FEW).count() < FEW {
+            true => meet_all(&mut own.pairs),
+            false => jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| meet_all(pairs)),
+        }
     }
     for pair in own.pairs.iter_mut().filter(|p| p.is_met != p.is_touching) {
         pair.is_touching = pair.is_met;
