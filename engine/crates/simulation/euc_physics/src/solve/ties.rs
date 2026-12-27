@@ -125,7 +125,8 @@ const SHUT: f32 = 1e-2;
 
 /// The cosine of half the angle, 0.002 radians, by which a body of an island turns before what its joints' pushes do is worked out again.
 /// Until then what is off changes as those pushes see the bodies go. Not where joints make loops: a net that is stretched flat gives by
-/// what its links lean.
+/// what its links lean. Nor where a joint lets its bodies move apart, as a rope or a slider does: that changes what its pushes do though
+/// nothing turns.
 const ASKEW: f32 = 0.999_999_5;
 
 impl Factor {
@@ -921,7 +922,8 @@ impl Ties {
             return;
         }
         let mut tied = self.tied.iter().map(|b| *b as usize);
-        let is_askew = tied.any(|b| self.seen[b].dot(motions[b].turn).abs() < ASKEW);
+        let is_askew = self.rows.iter().any(|r| joints[r.joint()].may_part())
+            || tied.any(|b| self.seen[b].dot(motions[b].turn).abs() < ASKEW);
         if !is_askew && !self.has_loops() {
             self.read(speeds);
             for row in &mut self.rows {

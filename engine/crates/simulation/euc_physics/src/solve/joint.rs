@@ -90,6 +90,12 @@ pub(crate) struct Joint {
 }
 
 impl Joint {
+    /// Whether the two bodies may move apart some way, as on a rope or a slider. The arm of its pushes, and which way a rope
+    /// lies, change then though neither body turns.
+    pub fn may_part(&self) -> bool {
+        self.locked[..3] != [true; 3]
+    }
+
     /// How easily the two bodies go apart in each way, from how easily each of them moves and turns. Where they are held at a
     /// point, what lies out on an arm is moved as they turn, and counts: as it does with the two frames in line, so that it
     /// does not change as they swing.

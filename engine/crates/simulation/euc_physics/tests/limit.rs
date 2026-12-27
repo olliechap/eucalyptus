@@ -307,3 +307,71 @@ fn a_wheel_at_the_limit_stays_on() {
         assert!(height > 0.0 || goes > 19.0, "{goes} m/s");
     }
 }
+
+/// A weight that goes round on a rope keeps its speed, and one on a slider keeps the turning of the two, though neither
+/// body turns.
+#[test]
+fn what_moves_along_a_joint_is_seen_in_every_substep() {
+    let jobs = JobSystem::new(0);
+    for (rope, speed) in [(0.3f32, 3.0f32), (1.0, 5.0), (1.0, 20.0), (3.0, 10.0)] {
+        let mut w = world(0.0, None);
+        let post = w.create_body(&BodyDesc::fixed(wp(0.0, 0.0, 0.0))).unwrap();
+        let at = wp(0.0, -f64::from(rope), 0.0);
+        let shape = ShapeRef::cuboid(Vec3::ONE * 0.05);
+        let weight = thrown(&mut w, at, shape, Vec3::X * speed, Vec3::ZERO);
+        let kind = JointKind::Distance { max: rope };
+        w.create_joint(&JointDesc::new(post, Some(weight), kind))
+            .unwrap();
+        let mut far = 0.0f32;
+        for _ in 0..300 {
+            w.step(&jobs, DT);
+            let at = w.body_pose(weight).unwrap().0;
+            far = far.max(at.relative_to(wp(0.0, 0.0, 0.0)).length() - rope);
+        }
+        let kept = w.body_velocity(weight).unwrap().0.length() / speed;
+        println!(
+            "{rope} m at {speed} m/s: {} mm over, {kept} of its speed",
+            far * 1e3
+        );
+        assert!(kept > 0.98 && kept < 1.001, "{kept} of its speed");
+        let turn = speed / rope * DT as f32 / 6.0;
+        assert!(far < rope * turn * turn * 2.5, "{far} m over");
+    }
+    let mut w = world(0.0, None);
+    let shape = |half: f32| ShapeRef::cuboid(Vec3::ONE * half);
+    let (still, spin) = (wp(0.0, 0.0, 0.0), Vec3::Z * 0.5);
+    let carrier = thrown(&mut w, still, shape(0.5), Vec3::ZERO, spin);
+    let above = wp(0.0, 2.0, 0.0);
+    let slides = thrown(&mut w, above, shape(0.3), Vec3::X * 20.0, Vec3::ZERO);
+    w.create_joint(&JointDesc {
+        frame_a: Transform {
+            translation: Vec3::Y * 2.0,
+            ..Transform::IDENTITY
+        },
+        ..JointDesc::new(
+            carrier,
+            Some(slides),
+            JointKind::Prismatic {
+                axis: Vec3::X,
+                limits: None,
+            },
+        )
+    })
+    .unwrap();
+    let turning = |w: &PhysicsWorld| {
+        [(carrier, 0.5f32), (slides, 0.3)]
+            .map(|(b, half)| {
+                let mass = w.mass(b).unwrap();
+                let at = w.body_pose(b).unwrap().0.relative_to(still);
+                let (linear, angular) = w.body_velocity(b).unwrap();
+                (at.cross(linear) * mass + angular * (mass * half * half * 2.0 / 3.0)).z
+            })
+            .iter()
+            .sum::<f32>()
+    };
+    let was = turning(&w);
+    (0..60).for_each(|_| w.step(&jobs, DT));
+    let off = turning(&w) / was - 1.0;
+    println!("the slider's turning is off by {off}");
+    assert!(off.abs() < 1e-4, "{off}");
+}

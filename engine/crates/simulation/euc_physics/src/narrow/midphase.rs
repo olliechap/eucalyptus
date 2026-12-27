@@ -663,6 +663,8 @@ impl Pass<'_, '_> {
             }
             let own = compound.solid(f.parts[s], &self.frames[s]);
             // It says nothing of the other shape, so for the side of a box it is worked out once.
+            // Only for the first shape, whose frame is the pass's own: in the second's the same side comes out rounded otherwise from
+            // pair to pair, and which was asked first would decide.
             let side = match own.core {
                 Core::Box(_) if s == 0 => (0..6).find(|i| {
                     let along = own.at.cols[i / 2];
