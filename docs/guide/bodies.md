@@ -54,8 +54,8 @@ through itself. Stop the lift when it is blocked, or take the crate away.
 
 ## Not built yet
 
-- On `engine`, a table on jointed legs may tremble by millimetres for ever with over ten times its own weight on it. Build
-  such a thing as one body. On `rapier` loaded tables, and arms that lie on their joint limits, mostly never rest.
+- On `engine`, a table on jointed legs may tremble by millimetres for ever with over ten times its own weight on it, and so
+  may a loaded arm or table that touches or hangs on something joined in a ring. Build such a thing as one body. On `rapier` loaded tables, and arms that lie on their joint limits, mostly never rest.
 - On `engine`, a deck of planks pulled quite straight between two banks may tremble by one to three centimetres under a
   heavy stiff box. Give it a centimetre of slack in 12 m. A car on it lies still either way. On `rapier` the same deck
   sinks by a metre.

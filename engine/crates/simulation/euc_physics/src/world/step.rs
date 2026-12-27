@@ -1228,6 +1228,7 @@ impl PhysicsWorld {
             self.stepper = s;
             return collector;
         }
+        lead(st, &s.slots, dt);
         find_pairs(st, &mut own, &mut s, events);
         let near = count_ground(&own, &mut s);
         detector.look_around(
@@ -1834,7 +1835,7 @@ impl Work {
         }
         for (_, i) in &s.solved[share.of(1)] {
             let pair = &own.pairs[*i as usize];
-            let bodies = pair.bodies.map(|h| self.place(st, s.slots, h, dt));
+            let bodies = pair.bodies.map(|h| self.place(st, s.slots, h));
             for held in pair.held.iter().filter(|h| h.manifold.count > 0) {
                 self.manifolds.push(Manifold {
                     bodies,
@@ -1849,7 +1850,7 @@ impl Work {
             let Some((h, Some(joint))) = joint else {
                 continue;
             };
-            let bodies = [joint.body1(), joint.body2()].map(|h| self.place(st, s.slots, h, dt));
+            let bodies = [joint.body1(), joint.body2()].map(|h| self.place(st, s.slots, h));
             let joint = solver_joint(st, h, joint, bodies, &self.bodies, tie.hold);
             self.joints.push(joint);
         }
@@ -1892,7 +1893,7 @@ impl Work {
     }
 
     /// The place of body `h` in the share, where a moving kinematic body is given one when it has none yet.
-    fn place(&mut self, st: &State, slots: &[Slot], h: Body, dt: f32) -> u32 {
+    fn place(&mut self, st: &State, slots: &[Slot], h: Body) -> u32 {
         let slot = &slots[index(h)];
         match slot.kind {
             Kind::Dynamic => slot.place,
@@ -1903,7 +1904,7 @@ impl Work {
                     Err(at) => {
                         let place = self.bodies.len() as u32;
                         self.driven.insert(at, (i, place));
-                        self.bodies.push(driven(&st.bodies, h, dt));
+                        self.bodies.push(driven(&st.bodies, h));
                         self.kicks.push(Kick::default());
                         place
                     }
@@ -2091,21 +2092,16 @@ fn solver_joint(
 }
 
 /// A kinematic body on its way, as the solver has it.
-fn driven(bodies: &rp::RigidBodySet, h: Body, dt: f32) -> solve::Body {
+fn driven(bodies: &rp::RigidBodySet, h: Body) -> solve::Body {
     let Some(rb) = bodies.get(h) else {
         return solve::Body::default();
     };
     let com = rb.mass_properties().local_mprops.local_com;
-    let (linear, angular) = if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
-        velocity(rb.position(), rb.next_position(), com, 1.0 / dt)
-    } else {
-        (rb.linvel(), rb.angvel())
-    };
     solve::Body {
         centre: m3(rb.position().transform_point(com)),
         rotation: mquat(*rb.rotation()),
-        linear: m3(linear),
-        angular: m3(angular),
+        linear: m3(rb.linvel()),
+        angular: m3(rb.angvel()),
         ..solve::Body::default()
     }
 }
@@ -2156,13 +2152,20 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
     }
 }
 
-/// Puts a kinematic body where it was told to be, with the velocity that took it there.
-fn drive(rb: &mut rp::RigidBody, dt: f32) {
-    let kind = rb.body_type();
-    let com = rb.mass_properties().local_mprops.local_com;
-    if kind == rp::RigidBodyType::KinematicPositionBased {
-        let to = *rb.next_position();
-        let (linear, angular) = velocity(rb.position(), &to, com, 1.0 / dt);
+/// Gives the bodies driven by their pose the velocity that takes them where they were told to be in this tick, before
+/// contacts are looked for with it. The last tick's would find others, and a restore does not bring it back.
+fn lead(st: &mut State, slots: &[Slot], dt: f32) {
+    let kind = rp::RigidBodyType::KinematicPositionBased;
+    for (i, slot) in slots.iter().enumerate() {
+        if !matches!(slot.kind, Kind::Driven | Kind::Still) {
+            continue;
+        }
+        let body = st.bodies.get_unknown_gen_mut(i as u32);
+        let Some((rb, _)) = body.filter(|(rb, _)| rb.body_type() == kind) else {
+            continue;
+        };
+        let com = rb.mass_properties().local_mprops.local_com;
+        let (linear, angular) = velocity(rb.position(), rb.next_position(), com, 1.0 / dt);
         if rb.linvel() != linear || rb.angvel() != angular {
             // The backend lets no one set the velocity of a body that is driven by its pose.
             rb.set_body_type(rp::RigidBodyType::KinematicVelocityBased, false);
@@ -2170,14 +2173,18 @@ fn drive(rb: &mut rp::RigidBody, dt: f32) {
             rb.set_angvel(angular, false);
             rb.set_body_type(kind, false);
         }
-        if *rb.position() != to {
-            rb.set_position(to, false);
-        }
+    }
+}
+
+/// Puts a kinematic body where it was told to be, or where its velocity takes it.
+fn drive(rb: &mut rp::RigidBody, dt: f32) {
+    let to = if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
+        *rb.next_position()
     } else {
-        let to = rb.predict_position_using_velocity(dt);
-        if *rb.position() != to {
-            rb.set_position(to, false);
-        }
+        rb.predict_position_using_velocity(dt)
+    };
+    if *rb.position() != to {
+        rb.set_position(to, false);
     }
 }
 

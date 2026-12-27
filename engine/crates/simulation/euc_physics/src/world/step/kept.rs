@@ -196,11 +196,16 @@ impl State {
         for h in ties {
             own.tie(h).hold = Hold::default();
         }
-        for body in own.put_pairs(kept, by, &self.colliders) {
-            own.rouse(body);
+        // Woken as the step wakes what lay on something that was taken away, its time to sleep begun anew.
+        let left = own.put_pairs(kept, by, &self.colliders);
+        for body in &left {
+            if let Some(rb) = self.bodies.get_mut(*body) {
+                rb.wake_up(true);
+            }
         }
         // A region where all sleep takes no step unless it is told to.
-        self.seam.unsettled |= own.has_guests || own.known.iter().any(|k| k.is_roused);
+        self.seam.unsettled |=
+            own.has_guests || !left.is_empty() || own.known.iter().any(|k| k.is_roused);
         for k in &kept.joints {
             let raw = raw_joint(k.joint);
             let Some(joint) = self.impulse_joints.get(raw) else {

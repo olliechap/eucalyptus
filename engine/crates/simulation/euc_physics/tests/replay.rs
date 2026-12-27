@@ -234,13 +234,15 @@ fn a_heap_on_a_corner_goes_back_closely() {
     }
 }
 
-/// A body that is gone, and a joint, are left out, and the rest go back with what they still touch.
+/// A body that is gone, and a joint, are left out, and the rest go back with what they still touch. The
+/// lift is told to go on from where it was later, so what it did before going back must not show.
 #[test]
 fn what_is_gone_is_left_out() {
     let jobs = JobSystem::new(0);
-    for grid in [None, Some((8.0, Vec3::new(3.0, 0.0, 3.0)))] {
+    let grids = [None, Some((8.0, Vec3::new(3.0, 0.0, 3.0)))];
+    for (grid, tick) in grids.iter().flat_map(|g| [60, 68, 78].map(|t| (*g, t))) {
         let mut heap = Heap::new(grid);
-        heap.run(&jobs, 60);
+        heap.run(&jobs, tick);
         let snapshot = heap
             .world
             .snapshot_filtered(&PhysicsSnapshotFilter::moving())
@@ -255,7 +257,8 @@ fn what_is_gone_is_left_out() {
         let first = heap.run(&jobs, 12);
         heap.world.restore(&present).unwrap();
         heap.tick -= 12;
-        assert_eq!(first, heap.run(&jobs, 12), "{grid:?}");
+        let is_same = first == heap.run(&jobs, 12);
+        assert!(is_same, "{grid:?} at {tick}");
     }
 }
 

@@ -132,7 +132,7 @@ const ASKEW: f32 = 0.999_999_5;
 /// is 0.002 radians aside turns the body by a hundredth of what it moves it.
 const FAR_OUT: f32 = 2500.0;
 
-/// How fast a load goes, in metres per second, that is on its way and not about to rest.
+/// How fast a load goes against what it lies on, in metres per second, when it is on its way and not about to rest.
 const UNRESTED: f32 = 0.5;
 
 impl Factor {
@@ -705,19 +705,19 @@ impl Ties {
         self.weights.clear();
         self.weights.resize(bodies.len(), 0.0);
         for b in self.tied.iter().map(|(_, b)| *b as usize) {
-            let head = head(&mut self.heads, b as u32);
-            self.weights[head as usize] += weight(b);
+            self.weights[self.heads[b] as usize] += weight(b);
         }
         for m in manifolds.iter().filter(|m| m.count > 0) {
             let two = m.bodies.map(|b| b as usize);
-            if two.iter().any(|b| bodies[*b].linear.length() > UNRESTED) {
+            let [a, b] = two.map(|b| bodies[b].linear);
+            if (b - a).length() > UNRESTED {
                 continue;
             }
             if two.iter().any(|b| bodies[*b].is_fixed()) {
                 continue;
             }
             let [a, b] = two.map(|b| {
-                let whole = self.weights[head(&mut self.heads, b as u32) as usize];
+                let whole = self.weights[self.heads[b] as usize];
                 // One on no joint counts by itself.
                 (whole > 0.0, if whole > 0.0 { whole } else { weight(b) })
             });
@@ -761,11 +761,15 @@ impl Ties {
             let [a, b] = joint.bodies.map(|b| head(&mut self.heads, b));
             self.heads[a.max(b) as usize] = a.min(b);
         }
+        // Each points to a lower one, so by now that one points to the lowest.
+        for b in 0..bodies.len() {
+            self.heads[b] = self.heads[self.heads[b] as usize];
+        }
         for (i, joint) in joints.iter().enumerate() {
             let is_moving = moving(joint);
             if is_moving != [false; 2] {
                 let by = joint.bodies[usize::from(!is_moving[0])];
-                self.webbed.push((head(&mut self.heads, by), i as u32));
+                self.webbed.push((self.heads[by as usize], i as u32));
             }
         }
         self.webbed.sort_unstable();
@@ -909,6 +913,12 @@ impl Ties {
                 self.webs.push(at.clone());
             }
         }
+        let last = self
+            .webs
+            .last()
+            .map(|w| (w.links.end, w.rows.end, w.tied.end));
+        let all = (self.plans.len(), self.rows.len(), self.tied.len());
+        debug_assert_eq!(last, Some(all), "a joint is in no web");
         self.first = self.loops;
         let mut room = CLOSED;
         while self.first > 0 && self.plans[self.first - 1].count <= room {
@@ -926,7 +936,13 @@ impl Ties {
     }
 
     /// Has the stops that are pressed solved with the locks. Returns whether any came in.
+    ///
+    /// None do where there are loops. A stop in a ring may hold what the rest of the ring holds too, and of 600 rings of limbs with limits
+    /// that spun in space 42 gained energy without end by it, and 13 when only stops outside of the ring came in.
     fn press(&mut self, web: usize) -> bool {
+        if self.loops > 0 {
+            return false;
+        }
         let mut is_other = false;
         for link in &mut self.links[self.webs[web].links.clone()] {
             for (_, row) in &self.order[link.rows.clone()] {

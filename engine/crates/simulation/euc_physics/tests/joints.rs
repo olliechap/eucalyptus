@@ -817,6 +817,84 @@ fn what_carries_a_load_on_joints_sleeps() {
     );
 }
 
+/// The same tables rest on a floor that goes along, as on a ferry: what is slow is told by what a load lies on (PHYS-75).
+#[test]
+fn a_loaded_table_rests_on_a_floor_that_goes_along() {
+    let jobs = JobSystem::new(0);
+    for seed in 0..8u64 {
+        let mut rng = Rng::stream(77 + seed, StreamId(3));
+        let r = |low: f32, high: f32| low + (high - low) * rng.f32();
+        let mut w = world(true);
+        let desc = BodyDesc::new(BodyKind::Kinematic, at(0.0, -0.5, 0.0));
+        let ferry = w.create_body(&desc).unwrap();
+        let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
+        w.attach_collider(ferry, &ColliderDesc::new(slab)).unwrap();
+        let all = loaded_table(&mut w, r);
+        for b in &all {
+            w.set_velocity(*b, vec3(2.0, 0.0, 0.0), Vec3::ZERO).unwrap();
+        }
+        let on = |w: &PhysicsWorld, b: BodyHandle| place(w, b) - place(w, ferry);
+        let mut was = Vec::new();
+        for tick in 1..=930 {
+            let to = at(tick as f32 / 30.0, -0.5, 0.0);
+            w.set_kinematic_target(ferry, to, Quat::IDENTITY).unwrap();
+            w.step(&jobs, DT);
+            if tick == 900 {
+                was = all.iter().map(|b| on(&w, *b)).collect();
+            }
+            for (b, was) in all.iter().zip(&was) {
+                let went = (on(&w, *b) - *was).length();
+                assert!(went < 3e-3, "{seed}: {went} m");
+            }
+        }
+    }
+}
+
+/// A chain holds in whatever order its joints were made, for a game makes them as it likes.
+#[test]
+fn joints_hold_in_whatever_order_they_were_made() {
+    const LINKS: usize = 12;
+    let jobs = JobSystem::new(0);
+    for turn in 0..12u64 {
+        let mut order: Vec<usize> = (0..LINKS).collect();
+        if turn == 1 {
+            order.reverse();
+        } else if turn > 1 {
+            let mut rng = Rng::stream(turn, StreamId(5));
+            for i in (1..LINKS).rev() {
+                order.swap(i, (rng.f32() * (i + 1) as f32) as usize);
+            }
+        }
+        let mut w = world(true);
+        let mut all = vec![w.create_body(&BodyDesc::fixed(at(0.0, 9.0, 0.0))).unwrap()];
+        for i in 0..LINKS {
+            let z = 0.2 * i as f32 + 0.1;
+            all.push(cube(&mut w, at(0.0, 9.0, z), vec3(0.02, 0.02, 0.09), 0.3));
+        }
+        let kind = JointKind::Revolute {
+            axis: Vec3::X,
+            limits: Some([-0.1, 0.1]),
+        };
+        for i in order {
+            let middle = vec3(0.0, 9.0, 0.2 * i as f32);
+            tie(&mut w, [all[i], all[i + 1]], middle, kind.clone());
+        }
+        let mut most = 0.0f32;
+        for _ in 0..180 {
+            w.step(&jobs, DT);
+            for i in 1..LINKS {
+                let [a, b] = [(all[i], 0.1), (all[i + 1], -0.1)].map(|(b, z)| {
+                    let turn = w.body_pose(b).unwrap().1;
+                    place(&w, b) + turn.rotate(vec3(0.0, 0.0, z))
+                });
+                most = most.max((b - a).length());
+            }
+        }
+        println!("order {turn}: {most} m apart");
+        assert!(most < 0.02, "order {turn}: {most} m");
+    }
+}
+
 /// What the joints push is in a full snapshot, so what is restored goes on bit for bit.
 #[test]
 fn joints_go_on_bit_for_bit() {
