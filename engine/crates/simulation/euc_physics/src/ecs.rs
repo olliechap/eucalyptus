@@ -126,8 +126,20 @@ pub(crate) const DRAWN_DEPTH: usize = 16;
 /// interpolated pose. At alpha 1, with no `TickAlpha`, and so for everything that runs inside
 /// a tick, none of that is entered and the result is the pose above, bit for bit. A system
 /// that poses colliders (`POSE_COLLIDERS`) reads `WorldTransform`, never this.
+///
+/// An entity with a [`DrawnOn`](crate::DrawnOn), and what hangs from it, is drawn where the
+/// entity it is on is drawn instead, whatever offset or previous pose of its own it has.
 pub fn drawn_transform(world: &World, entity: Entity) -> Option<WorldTransform> {
     let t = world.get::<WorldTransform>(entity)?;
+    crate::drawn_on::drawn(world, entity, t).or_else(|| drawn_by_itself(world, entity, t))
+}
+
+/// [`drawn_transform`] of an entity that is drawn on no other.
+pub(crate) fn drawn_by_itself(
+    world: &World,
+    entity: Entity,
+    t: &WorldTransform,
+) -> Option<WorldTransform> {
     if let Some(alpha) = crate::tick_interp::blend_alpha(world) {
         return Some(crate::tick_interp::drawn_blended(world, entity, t, alpha));
     }
