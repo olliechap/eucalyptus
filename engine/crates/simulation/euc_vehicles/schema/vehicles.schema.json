@@ -1267,10 +1267,6 @@
         {
           "fields": [],
           "name": "FixedWing"
-        },
-        {
-          "fields": [],
-          "name": "Mount"
         }
       ]
     },
@@ -1294,7 +1290,7 @@
           "type": "Vec<AxleDesc>"
         },
         {
-          "doc": "`None` for a vehicle nothing powers (a gravity cart, a glider, a mount).",
+          "doc": "`None` for a vehicle nothing powers (a gravity cart, a glider).",
           "name": "engine",
           "type": "Option<EngineDesc>"
         },

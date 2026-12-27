@@ -16,6 +16,9 @@ tools = ["dep:euc_agent_surface"]
 # The save store over world partition (GAME-45, `save_world`): an open-world game turns it on;
 # a 2D game that links this crate links no world partition.
 world = ["dep:euc_world"]
+# How a vehicle reads its driver (INPUT-10): a game with vehicles turns it on, and a game without
+# links no vehicles.
+vehicles = ["dep:euc_vehicles", "dep:euc_asset_db"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -41,6 +44,8 @@ blake3 = { workspace = true }
 # Save payloads are zstd frames (GAME-16); zstd only through euc_compress.
 euc_compress = { workspace = true }
 euc_world = { workspace = true, optional = true }
+euc_vehicles = { workspace = true, optional = true }
+euc_asset_db = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -56,6 +61,9 @@ euc_verify_harness = { workspace = true, default-features = false }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 euc_platform = { workspace = true }
+# tests/vehicle_sounds.rs hears a car through the mixer (AUD-07).
+euc_audio = { workspace = true }
+euc_audio_world = { workspace = true }
 # A client's wiring of smoke to its `Occluding` emitter, in tests/sight.rs.
 euc_vfx = { workspace = true }
 # tests/present_record_alloc.rs counts allocations, as do the fuzz targets (VER-07).
@@ -77,6 +85,12 @@ harness = false
 [[test]]
 name = "abilities_alloc"
 harness = false
+
+# AUD-07: `VehicleSounds` allocates nothing once its vehicles are known.
+[[test]]
+name = "vehicle_sounds_alloc"
+harness = false
+required-features = ["vehicles"]
 
 [[test]]
 name = "save_cells"

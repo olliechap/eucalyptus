@@ -91,7 +91,7 @@ Targets that drive the design:
 
 - Wheeled vehicles: tyre model (brush model with a Pacejka-lite fit), suspension, anti-roll bars, steering geometry, drivetrain (engine torque curve, clutch, gearbox, differentials, AWD split), brakes/ABS/TCS/ESC, aerodynamics (drag, downforce).
 - Two-wheelers: motorbikes and bicycles with lean/countersteer model and rider balance assist.
-- Mounts: a ridden animal, not wheeled. In P4 a mount is `euc_gameplay::riding`'s (ANIM-25), on the character controller; whether it also becomes a vehicle is VEH-21's question. As one it moves through physics character-controller primitives (`move_and_slide`) driven by `VehicleInput`, and shares seats, net state, LOD and AI riders with vehicles. How it behaves is game rules.
+- Mounts: a ridden animal, not wheeled. In P4 a mount is `euc_gameplay::riding`'s (ANIM-25), on the character controller; and it does not become a vehicle too (`reviews/input10-ruling.md`, B): `VehicleClass` has no mount since VEH-21, and riding under prediction is GAME-72.
 - Boats and personal watercraft: hull buoyancy and drag via `WaterQuery`, propeller thrust, planing.
 - Aircraft: helicopters (collective/cyclic/tail rotor, ground effect) and fixed-wing (lift/drag polars, control surfaces, stall), simplified "game-sim" fidelity.
 - Damage states: component health (engine, wheels, tyres, steering, rotors), performance degradation, burst tyres, fire/explosion state; mesh deformation is delegated to [destruction](destruction.md).
@@ -328,7 +328,7 @@ small tuning patch (`euc_reflect` `Patch`).
 #[derive(Reflect, Clone)]
 pub struct VehicleDesc {
     pub name: String,
-    pub class: VehicleClass,              // Car, Truck, Motorbike, Bicycle, Boat, Helicopter, FixedWing, Mount
+    pub class: VehicleClass,              // Car, Truck, Motorbike, Bicycle, Boat, Helicopter, FixedWing
     pub chassis: ChassisDesc,             // mass_kg, inertia, com_offset, collider: AssetRef<CookedShape>
     pub axles: SmallVec<[AxleDesc; 4]>,   // wheels, steer angle, drive/brake share, anti-roll
     pub engine: Option<EngineDesc>,       // torque curve, idle/redline rpm, inertia

@@ -198,6 +198,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Need | Use |
 |---|---|
 | The letters and pictures of the player's own pad | `euc_input::InputGlyphs`, `GlyphSet::make`, `Input::pad_make()` |
+| A player's controls in a vehicle, and swapping them on getting in and out | `euc_input::{driving_actions, ControlModes}`, then `euc_gameplay::VehicleIntent` (feature `vehicles`): [Driving](guide/driving.md) |
 | Actions bound to keys and pads, contexts with priorities | `euc_input` actions and `ContextDef` (RON) |
 | Fire once on press | `Trigger::Pressed` |
 | Repeat while held: a menu cursor, auto-fire | `Trigger::Repeat { delay_secs, interval_secs }` (a key-repeat delay), `Trigger::Pulse` (one interval from the press) |

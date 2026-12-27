@@ -134,10 +134,12 @@ pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
 pub use validation::{
     envelope, envelopes, fire_limits, mode_code, validation_coverage, MODES, PUBLISH_LIMITS,
 };
+// They were this crate's before INPUT-10.
+pub use euc_gameplay::{VehicleBindings, VehicleIntent as NetVehicleIntent};
 pub use vehicle::{
-    make_networked_vehicle, place_networked_vehicle, repair_networked_vehicle, NetVehicleIntent,
-    NetVehiclePlugin, NetVehicleStats, VehicleBindings, FOLLOW_VEHICLES, HAND_OVER_VEHICLES,
-    PUBLISH_VEHICLES, SHOW_VEHICLES, VEHICLE_STEP, VEHICLE_STORE,
+    make_networked_vehicle, place_networked_vehicle, repair_networked_vehicle, NetVehiclePlugin,
+    NetVehicleStats, FOLLOW_VEHICLES, HAND_OVER_VEHICLES, PUBLISH_VEHICLES, SHOW_VEHICLES,
+    VEHICLE_STEP, VEHICLE_STORE,
 };
 pub use vehicle_mirror::{
     NetVehicle, NetVehicleDamage, NetVehicleModel, NetVehicleRules, NetVehicleShown,

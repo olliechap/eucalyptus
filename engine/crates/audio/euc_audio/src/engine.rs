@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant;
 
+use euc_audio_types::SoundSink;
 use euc_ecs::Entity;
 use euc_kernel::code_pin::Pinned;
 use euc_math::{Rng, StreamId, Vec2, Vec3};
@@ -230,6 +231,50 @@ enum FlatNode {
         cases: Vec<(SwitchId, usize)>,
         default: Option<usize>,
     },
+    Blend {
+        param: ParamId,
+        children: Vec<(f32, usize)>,
+        follow_pitch: bool,
+    },
+}
+
+/// One blend above a voice, with all it needs: its event may be loaded anew while it plays.
+#[derive(Clone, Copy, Debug)]
+struct BlendStage {
+    param: ParamId,
+    /// The parameter's value while nobody has set it.
+    default: f32,
+    at: f32,
+    /// The places of its neighbours, if it has them.
+    below: Option<f32>,
+    above: Option<f32>,
+    follow_pitch: bool,
+}
+
+impl BlendStage {
+    /// How loud the voice is with the parameter at `value`: 1 in its own place, 0 from the next.
+    fn gain(&self, value: f32) -> f32 {
+        let (next, away) = if value < self.at {
+            (self.below, self.at - value)
+        } else {
+            (self.above, value - self.at)
+        };
+        let Some(next) = next else { return 1.0 };
+        let share = away / (next - self.at).abs();
+        if share < 1.0 {
+            (share * std::f32::consts::FRAC_PI_2).cos()
+        } else {
+            0.0
+        }
+    }
+
+    fn pitch(&self, value: f32) -> f32 {
+        if self.follow_pitch {
+            (value / self.at).clamp(0.5, 2.0)
+        } else {
+            1.0
+        }
+    }
 }
 
 struct LoadedEvent {
@@ -260,7 +305,8 @@ impl Ramp {
     }
 
     fn advance(&mut self, frames: u64) {
-        if self.value == self.target {
+        // A game may update more often than the device takes a block.
+        if self.value == self.target || frames == 0 {
             return;
         }
         let delta = self.per_frame * frames as f32;
@@ -277,6 +323,10 @@ struct Instance {
     event: Option<SoundEventId>,
     emitter: Option<u64>,
     params: Vec<(ParamId, Ramp)>,
+    /// 0 to 1 after a post that fades in, from `begins`.
+    fade_in: Ramp,
+    /// The frame its voices start in: a far sound is heard late.
+    begins: u64,
     posted_frame: u64,
     stopping: bool,
     audibility: f32,
@@ -317,6 +367,8 @@ struct GameVoice {
     /// A voice of the music system (AUD-08): its key there and its level over time. It is
     /// always real, and stays locked to the clock from `start_frame`.
     music: Option<(u64, Level)>,
+    /// The blends it is under, from the outside in.
+    blends: Vec<BlendStage>,
 }
 
 /// Whether a voice that has not been heard yet stays at its start, rather than counting the time
@@ -339,6 +391,8 @@ struct VoiceMix {
     step: f64,
     lowpass: f32,
     audibility: f32,
+    /// Its blends have it out of hearing: it is no voice that was stolen.
+    blended_out: bool,
     doppler: f32,
     /// The ear gains (times the voice's gain) and parameters when this voice can take the
     /// HRTF path.
@@ -1483,6 +1537,9 @@ impl AudioEngine {
                     format!("event {}: no bus named {}", event.name, event.bus),
                 )
             })?;
+            event.check().map_err(|msg| {
+                AudioError::BankLoad(bank.name.clone(), format!("event {}: {msg}", event.name))
+            })?;
             let mut nodes = Vec::new();
             self.flatten(&event.root, &mut nodes, 0).map_err(|msg| {
                 AudioError::BankLoad(bank.name.clone(), format!("event {}: {msg}", event.name))
@@ -1612,6 +1669,18 @@ impl AudioEngine {
                     default,
                 }
             }
+            ContainerNode::Blend {
+                param,
+                children,
+                follow_pitch,
+            } => FlatNode::Blend {
+                param: ParamId::from_name(param),
+                children: children
+                    .iter()
+                    .map(|(at, child)| Ok((*at, self.flatten(child, out, depth + 1)?)))
+                    .collect::<Result<_, String>>()?,
+                follow_pitch: *follow_pitch,
+            },
         };
         out[index] = flat;
         Ok(index)
@@ -1637,8 +1706,11 @@ impl AudioEngine {
         self.emitters.get(&entity.to_bits()).copied()
     }
 
+    /// Takes an emitter away, with the switches that were set on it.
     pub fn remove_emitter(&mut self, entity: Entity) {
-        self.emitters.remove(&entity.to_bits());
+        let entity = entity.to_bits();
+        self.emitters.remove(&entity);
+        self.switches.retain(|(e, _), _| *e != Some(entity));
     }
 
     // ---------------------------------------------------------------- posting
@@ -1653,6 +1725,26 @@ impl AudioEngine {
     ) -> EventInstance {
         self.try_post(event, emitter, params, None)
             .unwrap_or(EventInstance::NONE)
+    }
+
+    /// Like [`AudioEngine::post`], rising from silence over `fade_in_ms` from when it is first heard.
+    pub fn post_faded(
+        &mut self,
+        event: SoundEventId,
+        emitter: Option<Entity>,
+        params: &[(ParamId, f32)],
+        fade_in_ms: u16,
+    ) -> EventInstance {
+        let id = self.post(event, emitter, params);
+        let rate = self.config.sample_rate as f32;
+        if let Ok(i) = self.instances.binary_search_by_key(&id.0, |i| i.id)
+            && fade_in_ms > 0
+        {
+            let fade = &mut self.instances[i].fade_in;
+            *fade = Ramp::at(0.0);
+            set_ramp(fade, 1.0, fade_in_ms, rate);
+        }
+        id
     }
 
     /// Posts an event to start on a simulation tick, sample-accurately. The audio clock and the
@@ -1767,7 +1859,7 @@ impl AudioEngine {
         }
         // Pick what plays.
         let mut picks = Vec::new();
-        self.pick(event, 0, emitter, 0.0, 0.0, &mut picks);
+        self.pick(event, 0, emitter, (0.0, 0.0), &mut Vec::new(), &mut picks);
         let Some(loaded) = self.events.get_mut(&event) else {
             return Err(AudioError::UnknownEvent(event));
         };
@@ -1789,6 +1881,8 @@ impl AudioEngine {
             event: Some(event),
             emitter,
             params: instance_params,
+            fade_in: Ramp::at(1.0),
+            begins: start_frame.unwrap_or(0),
             posted_frame: now,
             stopping: false,
             audibility: 0.0,
@@ -1822,6 +1916,7 @@ impl AudioEngine {
                 posted_at,
                 stream: None,
                 music: None,
+                blends: pick.blends,
             });
         }
         if let Some((key, importance)) = caption {
@@ -1849,12 +1944,13 @@ impl AudioEngine {
         event: SoundEventId,
         node: usize,
         emitter: Option<u64>,
-        volume_db: f32,
-        pitch: f32,
+        (volume_db, pitch): (f32, f32),
+        blends: &mut Vec<BlendStage>,
         out: &mut Vec<Pick>,
     ) {
         enum Next {
             Done,
+            Blend(Vec<(BlendStage, usize)>),
             One(usize, f32, f32),
             Many(Vec<usize>),
         }
@@ -1875,6 +1971,7 @@ impl AudioEngine {
                         volume_db: volume_db + v,
                         pitch_semitones: pitch + p,
                         looping: *looping,
+                        blends: blends.clone(),
                     });
                     Next::Done
                 }
@@ -1933,16 +2030,48 @@ impl AudioEngine {
                         None => Next::Done,
                     }
                 }
+                Some(FlatNode::Blend {
+                    param,
+                    children,
+                    follow_pitch,
+                }) => {
+                    let desc = loaded.params.iter().find(|(p, _)| p == param);
+                    let place = |i: usize| children.get(i).map(|(at, _)| *at);
+                    let stage = |(i, (at, child)): (usize, &(f32, usize))| {
+                        let stage = BlendStage {
+                            param: *param,
+                            default: desc.map_or(0.0, |(_, desc)| desc.default),
+                            at: *at,
+                            below: i.checked_sub(1).and_then(place),
+                            above: place(i + 1),
+                            follow_pitch: *follow_pitch,
+                        };
+                        (stage, *child)
+                    };
+                    Next::Blend(children.iter().enumerate().map(stage).collect())
+                }
             }
         };
         match next {
             Next::Done => {}
-            Next::One(child, v, p) => {
-                self.pick(event, child, emitter, volume_db + v, pitch + p, out)
-            }
+            Next::One(child, v, p) => self.pick(
+                event,
+                child,
+                emitter,
+                (volume_db + v, pitch + p),
+                blends,
+                out,
+            ),
             Next::Many(children) => {
                 for child in children {
-                    self.pick(event, child, emitter, volume_db, pitch, out);
+                    self.pick(event, child, emitter, (volume_db, pitch), blends, out);
+                }
+            }
+            Next::Blend(children) => {
+                for (stage, child) in children {
+                    blends.push(stage);
+                    self.pick(event, child, emitter, (volume_db, pitch), blends, out);
+                    blends.pop();
                 }
             }
         }
@@ -2050,6 +2179,8 @@ impl AudioEngine {
             event: None,
             emitter: None,
             params: Vec::new(),
+            fade_in: Ramp::at(1.0),
+            begins: 0,
             posted_frame: now,
             stopping: false,
             audibility: 0.0,
@@ -2082,6 +2213,7 @@ impl AudioEngine {
             posted_at: Some(Instant::now()),
             stream: None,
             music: None,
+            blends: Vec::new(),
         });
         EventInstance(id)
     }
@@ -2449,6 +2581,8 @@ impl AudioEngine {
             ramp.advance(elapsed);
         }
         for instance in &mut self.instances {
+            let heard = now.saturating_sub(instance.begins).min(elapsed);
+            instance.fade_in.advance(heard);
             for (_, ramp) in &mut instance.params {
                 ramp.advance(elapsed);
             }
@@ -2776,10 +2910,39 @@ impl AudioEngine {
     fn mix_for(&self, v: &GameVoice, chain: &[f32], elapsed: u64) -> Option<VoiceMix> {
         let media = self.media_ref(v.media)?;
         let loaded = v.event.and_then(|e| self.events.get(&e));
-        let instance = self.instances.iter().find(|i| i.id == v.instance);
+        // They are in the order of their ids.
+        let instance = self.instances.binary_search_by_key(&v.instance, |i| i.id);
+        let instance = instance.ok().map(|i| &self.instances[i]);
         let rate = self.config.sample_rate as f32;
         let mut gains: GainMatrix = [[0.0; MAX_CHANNELS]; 2];
-        let mut gain = v.gain;
+        let (mut heard, mut blended) = (1.0, v.pitch);
+        for stage in &v.blends {
+            let value = self.param_for(instance, stage.param, stage.default);
+            heard *= stage.gain(value);
+            blended *= stage.pitch(value);
+        }
+        if heard == 0.0 {
+            // Out of hearing it only keeps time, and no priority gives it a voice.
+            let doppler = match (loaded, v.emitter.and_then(|e| self.emitters.get(&e))) {
+                (Some(loaded), Some(pose)) => {
+                    let rel = pose.position.relative_to(self.listener.position);
+                    let amount = loaded.event.doppler;
+                    doppler_pitch(rel, self.listener.velocity, pose.velocity, amount)
+                }
+                _ => 1.0,
+            };
+            let step = blended * doppler * self.speed_on(v.bus);
+            return Some(VoiceMix {
+                gains,
+                step: f64::from(step) * f64::from(media.sample_rate()) / f64::from(rate),
+                lowpass: 1.0,
+                audibility: 0.0,
+                blended_out: true,
+                doppler,
+                hrtf: None,
+            });
+        }
+        let mut gain = v.gain * heard * instance.map_or(1.0, |i| i.fade_in.value);
         let mut pitch_st = 0.0;
         let mut cutoff: Option<f32> = None;
         let mut doppler_target = 1.0;
@@ -2884,7 +3047,7 @@ impl AudioEngine {
         } else {
             v.doppler + (doppler_target - v.doppler) * smooth
         };
-        let pitch = v.pitch * semitones(pitch_st) * doppler * speed;
+        let pitch = blended * semitones(pitch_st) * doppler * speed;
         let step = f64::from(pitch) * f64::from(media.sample_rate()) / f64::from(rate);
         let lowpass = cutoff.map_or(1.0, |hz| one_pole(hz, rate));
         let bus_gain = chain.get(v.bus.0 as usize).copied().unwrap_or(1.0);
@@ -2905,6 +3068,7 @@ impl AudioEngine {
             step: if step.is_finite() { step.max(0.0) } else { 1.0 },
             lowpass,
             audibility,
+            blended_out: false,
             doppler,
             hrtf,
         })
@@ -2964,12 +3128,13 @@ impl AudioEngine {
         }
         // Instance audibility for "quietest" stealing.
         for instance in &mut self.instances {
-            instance.audibility = self
-                .voices
-                .iter()
-                .filter(|v| v.instance == instance.id && !v.finished)
-                .map(|v| v.audibility)
-                .fold(0.0, f32::max);
+            instance.audibility = 0.0;
+        }
+        for v in self.voices.iter().filter(|v| !v.finished) {
+            if let Ok(i) = self.instances.binary_search_by_key(&v.instance, |i| i.id) {
+                let most = &mut self.instances[i].audibility;
+                *most = most.max(v.audibility);
+            }
         }
         // Rank: most audible first, then oldest.
         let mut order = std::mem::take(&mut self.order);
@@ -3040,7 +3205,8 @@ impl AudioEngine {
                 });
             } else if !selected[i] && !v.demoting && !v.stopping {
                 v.demoting = true;
-                self.stats.voices_stolen += 1;
+                let left = mixes[i].is_some_and(|mix| mix.blended_out);
+                self.stats.voices_stolen += u64::from(!left);
                 commands.push(RtCommand::Stop {
                     voice: slot,
                     generation,
@@ -3206,9 +3372,9 @@ impl AudioEngine {
             }
             !gone
         });
-        let voices = &self.voices;
-        self.instances
-            .retain(|i| voices.iter().any(|v| v.instance == i.id));
+        let mut live: Vec<u64> = self.voices.iter().map(|v| v.instance).collect();
+        live.sort_unstable();
+        self.instances.retain(|i| live.binary_search(&i.id).is_ok());
         for media in transient {
             let is_transient = matches!(
                 self.media.get(media.0 as usize),
@@ -3283,11 +3449,49 @@ impl AudioEngine {
     }
 }
 
+impl SoundSink for AudioEngine {
+    fn post(
+        &mut self,
+        event: SoundEventId,
+        emitter: Entity,
+        params: &[(ParamId, f32)],
+    ) -> EventInstance {
+        Self::post(self, event, Some(emitter), params)
+    }
+
+    fn post_faded(
+        &mut self,
+        event: SoundEventId,
+        emitter: Entity,
+        params: &[(ParamId, f32)],
+        fade_in_ms: u16,
+    ) -> EventInstance {
+        Self::post_faded(self, event, Some(emitter), params, fade_in_ms)
+    }
+
+    fn set_param(&mut self, on: EventInstance, param: ParamId, value: f32, interp_ms: u16) {
+        Self::set_param(self, on, param, value, interp_ms);
+    }
+
+    fn set_switch(&mut self, emitter: Entity, group: SwitchId, value: SwitchId) {
+        Self::set_switch(self, Some(emitter), group, value);
+    }
+
+    fn stop(&mut self, instance: EventInstance, fade_ms: u16) {
+        Self::stop(self, instance, fade_ms);
+    }
+
+    fn is_playing(&self, instance: EventInstance) -> bool {
+        Self::is_playing(self, instance)
+    }
+}
+
 struct Pick {
     media: MediaId,
     volume_db: f32,
     pitch_semitones: f32,
     looping: bool,
+    blends: Vec<BlendStage>,
 }
 
 fn set_ramp(ramp: &mut Ramp, value: f32, interp_ms: u16, rate: f32) {

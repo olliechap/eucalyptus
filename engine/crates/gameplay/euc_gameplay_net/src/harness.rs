@@ -227,6 +227,8 @@ pub struct Setup {
     /// [`vehicle_intent`]'s bindings, and a name that is new this tick is a press. Without `anim`,
     /// `before_anim_predict` and `anim_predict` go round the vehicles' prediction systems.
     pub vehicles: bool,
+    /// Whether the brake of those vehicles backs (INPUT-10).
+    pub backs: bool,
     /// A listen server: what the player at the server's own machine holds down at each of its
     /// ticks, for whatever is `HostOwned`.
     pub host_script: Option<fn(u64) -> &'static [&'static str]>,
@@ -261,6 +263,7 @@ impl Setup {
             before_anim_predict: None,
             before_predict: None,
             vehicles: false,
+            backs: false,
             host_script: None,
         }
     }
@@ -268,7 +271,7 @@ impl Setup {
 
 /// How the harness's vehicles are driven: with buttons that do nothing for a pawn without a
 /// weapon.
-pub fn vehicle_intent() -> crate::NetVehicleIntent {
+pub fn vehicle_intent(backs: bool) -> crate::NetVehicleIntent {
     let id = ActionId::from_name;
     crate::NetVehicleIntent {
         layout: intent().layout,
@@ -279,14 +282,16 @@ pub fn vehicle_intent() -> crate::NetVehicleIntent {
             steer_right: id("reload"),
             handbrake: id("slot_0"),
             gear_up: id("fire"),
+            gear_down: id("crouch"),
             ..crate::VehicleBindings::default()
         },
+        backs,
     }
 }
 
-fn install_vehicles(world: &mut World, side: NetSide) {
+fn install_vehicles(world: &mut World, side: NetSide, setup: &Setup) {
     euc_vehicles::VehiclesPlugin.install(world).unwrap();
-    crate::NetVehiclePlugin::new(side, vehicle_intent()).install(world);
+    crate::NetVehiclePlugin::new(side, vehicle_intent(setup.backs)).install(world);
 }
 
 pub fn prediction(
@@ -389,7 +394,7 @@ fn anim_prediction(mut p: Prediction, anim: bool, side: NetSide, setup: &Setup) 
         if let Some(before) = probes(setup.before_anim_predict) {
             before(&mut p, side);
         }
-        crate::NetVehiclePlugin::new(side, vehicle_intent()).register(&mut p);
+        crate::NetVehiclePlugin::new(side, vehicle_intent(setup.backs)).register(&mut p);
         if let Some(extra) = probes(setup.anim_predict) {
             extra(&mut p, side);
         }
@@ -925,7 +930,7 @@ impl ServerPart {
             install_anim(&mut world, crate::NetAnimSide::Server);
         }
         if setup.vehicles {
-            install_vehicles(&mut world, NetSide::Server);
+            install_vehicles(&mut world, NetSide::Server, &setup);
         }
         let reg = registry_of(&mut world, setup.anim, setup.vehicles);
         world.insert_resource(crate::NetProjectileClass(reg.class("projectile").unwrap()));
@@ -1084,7 +1089,7 @@ impl ClientPart {
             install_anim(&mut world, crate::NetAnimSide::Client);
         }
         if setup.vehicles {
-            install_vehicles(&mut world, NetSide::Client);
+            install_vehicles(&mut world, NetSide::Client, &setup);
         }
         (setup.client)(&mut world);
         if shake {

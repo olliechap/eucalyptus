@@ -144,6 +144,11 @@ pub enum Modifier {
     /// The player's dead zone and curve for the bound stick, or threshold for the bound
     /// trigger (`input.pad.*`).
     PlayerStick,
+    /// The player's dead zone and curve for a pedal, an analog trigger (`input.drive.pedal_*`).
+    PlayerPedal,
+    /// The player's dead zone for the bound stick, and their curve for steering with it
+    /// (`input.drive.steer_curve`).
+    PlayerSteer,
     /// The player's look invert (`input.look.invert_x`, `input.look.invert_y`).
     PlayerInvert,
     /// Full deflection becomes the player's stick look speed in degrees per second
@@ -176,6 +181,8 @@ impl Modifier {
             ),
             Modifier::Swizzle => Vec2::new(value.y, value.x),
             Modifier::PlayerStick => tuning.process(control, value, two_d),
+            Modifier::PlayerPedal => Vec2::new(tuning.process_pedal(value.x), 0.0),
+            Modifier::PlayerSteer => Vec2::new(tuning.process_steer(control, value.x), 0.0),
             Modifier::PlayerInvert => Vec2::new(
                 if tuning.invert_x { -value.x } else { value.x },
                 if tuning.invert_y { -value.y } else { value.y },
@@ -222,6 +229,9 @@ pub const PAD_RIGHT_INNER_KEY: &str = "input.pad.right_inner";
 pub const PAD_RIGHT_OUTER_KEY: &str = "input.pad.right_outer";
 pub const PAD_TRIGGER_THRESHOLD_KEY: &str = "input.pad.trigger_threshold";
 pub const PAD_CURVE_KEY: &str = "input.pad.curve";
+pub const DRIVE_PEDAL_CURVE_KEY: &str = "input.drive.pedal_curve";
+pub const DRIVE_STEER_CURVE_KEY: &str = "input.drive.steer_curve";
+pub const DRIVE_PEDAL_INNER_KEY: &str = "input.drive.pedal_inner";
 pub const HAPTICS_VIBRATION_KEY: &str = "input.haptics.vibration";
 pub const BUFFER_SECS_KEY: &str = "input.buffer_secs_default";
 pub const BINDINGS_PRESET_KEY: &str = "input.bindings.preset";
@@ -238,6 +248,11 @@ pub struct InputTuning {
     /// How far a trigger travels before it counts as pressed.
     pub trigger_threshold: f32,
     pub curve: ResponseCurve,
+    /// Driving (INPUT-10): the exponents of how far a pedal and a stick that steers are moved, and
+    /// how far a pedal moves before it does anything.
+    pub pedal_curve: f32,
+    pub steer_curve: f32,
+    pub pedal_inner: f32,
     pub look_deg_per_s: f32,
     pub invert_x: bool,
     pub invert_y: bool,
@@ -263,6 +278,9 @@ impl Default for InputTuning {
             right_outer: 0.04,
             trigger_threshold: 0.1,
             curve: ResponseCurve::Linear,
+            pedal_curve: 1.0,
+            steer_curve: 1.5,
+            pedal_inner: 0.05,
             look_deg_per_s: 180.0,
             invert_x: false,
             invert_y: false,
@@ -313,6 +331,15 @@ impl InputTuning {
                 Some("power") => t.curve = ResponseCurve::Power(POWER_CURVE_EXPONENT),
                 _ => {}
             }
+        }
+        if let Some(v) = num(DRIVE_PEDAL_CURVE_KEY, 0.5, 3.0) {
+            t.pedal_curve = v;
+        }
+        if let Some(v) = num(DRIVE_STEER_CURVE_KEY, 0.5, 3.0) {
+            t.steer_curve = v;
+        }
+        if let Some(v) = num(DRIVE_PEDAL_INNER_KEY, 0.0, 0.5) {
+            t.pedal_inner = v;
         }
         if let Some(v) = num(PAD_LOOK_SPEED_KEY, 30.0, 720.0) {
             t.look_deg_per_s = v;
@@ -378,6 +405,25 @@ impl InputTuning {
             outer: 0.0,
         }
         .apply_1d(raw.max(0.0))
+    }
+
+    /// How far a pedal is down, 0 to 1, for how far its trigger is.
+    pub fn process_pedal(&self, raw: f32) -> f32 {
+        let zone = DeadZone {
+            kind: DeadZoneKind::Axial,
+            inner: self.pedal_inner,
+            outer: 0.0,
+        };
+        ResponseCurve::Power(self.pedal_curve).apply(zone.apply_1d(raw.max(0.0)))
+    }
+
+    /// How far a stick steers, -1 to 1: its own dead zones, and the curve for steering.
+    fn process_steer(&self, control: &Control, raw: f32) -> f32 {
+        let zone = match control.pad_side() {
+            Some((side, false)) => self.stick(side),
+            _ => DeadZone::NONE,
+        };
+        ResponseCurve::Power(self.steer_curve).apply(zone.apply_1d(raw))
     }
 
     pub(crate) fn process(&self, control: &Control, value: Vec2, two_d: bool) -> Vec2 {

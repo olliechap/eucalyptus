@@ -1514,8 +1514,8 @@ Choices:
 - **Thrown off** is the same dismount from the mount's last transform (kept on `Riding`) when the mount is despawned or `LifeState::Dead`; with no free exit a thrown rider stands up where it is and falls.
 
 Still open:
-- Replication: `Riding` and `Mountable` are local; predicted riders and mounts are refused (ANIM-26, P4m).
-- Vehicles: the module spec's mount registration as a vehicles `VehicleClass::Mount` with `SeatedIn` is not wired; a vehicle can be `Mountable` today only if its controller reads the driver's `PawnInput`.
+- Replication: `Riding` and `Mountable` are local; predicted riders and mounts are refused (ANIM-26, P4m; then GAME-72).
+- Vehicles: a mount is no `VehicleClass::Mount` and will not be one (`reviews/input10-ruling.md`, B); a vehicle can be `Mountable` today only if its controller reads the driver's `PawnInput`.
 - A mount warp stopped short (`Blocked`) puts the capsule back where it stopped, or at the rider's start when that overlaps something; it is not swept back.
 - The rider's mount and dismount montages are named on the mount, so every rider that uses a mount needs them in its graph; a per-rider override is not built.
 - Between `gameplay.movement` and `anim.mounts` a seated rider's transform is upright at the seat's yaw; `anim.mounts` writes the seat's full rotation later in the tick.

@@ -120,6 +120,72 @@ fn a_lossy_link_never_corrects_a_driver_far() {
     assert!(most <= 0.05, "{:?}", log.corrections);
 }
 
+/// Drives off, brakes to a stand, backs, stands and drives off again: by the brake (INPUT-10), and
+/// by the gear button at the same speeds.
+#[test]
+fn a_brake_that_backs_is_predicted_as_the_server_has_it() {
+    fn by_the_brake(_: usize, t: u64) -> &'static [&'static str] {
+        match t {
+            0..120 => &["slot_1"],
+            120..360 => &["slot_2"],
+            _ => &["slot_1"],
+        }
+    }
+    fn by_the_button(_: usize, t: u64) -> &'static [&'static str] {
+        match t {
+            0..120 => &["slot_1"],
+            // Neutral, and reverse.
+            200..204 | 206..210 => &["slot_2", "crouch"],
+            120..225 => &["slot_2"],
+            225..360 => &["slot_1"],
+            430..434 => &["slot_2", "fire"],
+            360..450 => &["slot_2"],
+            _ => &["slot_1"],
+        }
+    }
+    for loss in [0.0, 0.02] {
+        let went = [
+            (by_the_brake as fn(_, _) -> _, true),
+            (by_the_button, false),
+        ];
+        let [brake, button] = went.map(|(script, backs)| {
+            let link = Link {
+                loss,
+                ..clean(50.0)
+            };
+            let setup = euc_gameplay_net::harness::Setup {
+                backs,
+                ..driving(script)
+            };
+            let (mut scene, car, mut log) = drive_alone(link, setup);
+            run(&mut scene, &mut log, car, 30);
+            log.corrections.clear();
+            let from = server_tick(&scene);
+            run(&mut scene, &mut log, car, 560);
+            // How fast it went backwards, and how fast it goes at the end.
+            let along = |car: &NetVehicle| car.chassis().linear.z;
+            let back = log.server.values().map(along).fold(0.0, f32::max);
+            let end = along(&log.server[&server_tick(&scene)]);
+            assert!(back > 2.0 && end < -2.0, "{backs}: {back}, {end}");
+            let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
+            println!(
+                "{backs}: {:?}, apart {:?}",
+                log.corrections,
+                log.apart(from)
+            );
+            (log.corrections.len(), most)
+        });
+        if loss == 0.0 {
+            assert_eq!(brake.0, 0, "{brake:?}, {button:?}");
+        } else {
+            assert!(
+                brake.0 <= button.0 && brake.1 <= 0.05,
+                "{brake:?}, {button:?}"
+            );
+        }
+    }
+}
+
 /// The same on two wheels (VEH-10): the client's rider does what the server's does.
 #[test]
 fn a_lossy_link_never_corrects_a_rider_far() {

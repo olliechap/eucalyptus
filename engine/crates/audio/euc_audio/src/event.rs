@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::AudioError;
 
 /// The bank format this build reads.
-pub const BANK_VERSION: u16 = 1;
+/// 2 added [`ContainerNode::Blend`]; a bank of version 1 loads as it did.
+pub const BANK_VERSION: u16 = 2;
 
 pub use euc_audio_types::{ParamId, SoundEventId, SwitchId};
 
@@ -217,6 +218,77 @@ pub enum ContainerNode {
         #[serde(default)]
         default: Option<Box<ContainerNode>>,
     },
+    /// Every child at once, each at its place on a parameter: heard are the two on either side of
+    /// the parameter's value, at equal power, and beyond the ends the first or the last alone. An
+    /// engine is loops recorded at rising rpm. Blends nest: load over rpm.
+    ///
+    /// Equal power suits loops that are not copies of each other; two that are in step rise by up
+    /// to 3 dB half way. A child that is not heard keeps its time and takes no real voice.
+    Blend {
+        param: String,
+        /// `(place, child)`, the places rising.
+        children: Vec<(f32, ContainerNode)>,
+        /// Also pitches each child by the parameter over its place, from half to twice.
+        #[serde(default)]
+        follow_pitch: bool,
+    },
+}
+
+impl ContainerNode {
+    /// What is wrong with the blends under this node. `declared` are the event's parameters, and
+    /// `followed` those that a blend above already follows in pitch.
+    fn check(&self, declared: &[ParamDesc], followed: &mut Vec<String>) -> Result<(), String> {
+        match self {
+            Self::Sample { .. } => Ok(()),
+            Self::Random { children, .. }
+            | Self::Sequence { children }
+            | Self::Layer { children } => children
+                .iter()
+                .try_for_each(|c| c.check(declared, followed)),
+            Self::Switch { cases, default, .. } => cases
+                .iter()
+                .map(|(_, c)| c)
+                .chain(default.as_deref())
+                .try_for_each(|c| c.check(declared, followed)),
+            Self::Blend {
+                param,
+                children,
+                follow_pitch,
+            } => {
+                let places = || children.iter().map(|(at, _)| *at);
+                let problem = if children.is_empty() {
+                    "has no children"
+                } else if !declared.iter().any(|p| p.name == *param) {
+                    "goes by a parameter the event does not declare"
+                } else if !declared.iter().all(|p| p.default.is_finite()) {
+                    "needs parameters whose defaults are finite"
+                } else if !places().all(f32::is_finite)
+                    || !places().zip(places().skip(1)).all(|(a, b)| a < b)
+                {
+                    "needs places that are finite and rise"
+                } else if *follow_pitch && !places().all(|at| at > 0.0) {
+                    "needs places over 0 to follow in pitch"
+                } else if *follow_pitch && followed.contains(param) {
+                    "follows a parameter in pitch that a blend above follows"
+                } else {
+                    ""
+                };
+                if !problem.is_empty() {
+                    return Err(format!("the blend by {param} {problem}"));
+                }
+                if *follow_pitch {
+                    followed.push(param.clone());
+                }
+                let checked = children
+                    .iter()
+                    .try_for_each(|(_, c)| c.check(declared, followed));
+                if *follow_pitch {
+                    followed.pop();
+                }
+                checked
+            }
+        }
+    }
 }
 
 /// A parameter an event reads, with its range and smoothing.
@@ -332,6 +404,11 @@ impl SoundEvent {
         SoundEventId::from_name(&self.name)
     }
 
+    /// What is wrong with the event's blends.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        self.root.check(&self.params, &mut Vec::new())
+    }
+
     /// A 2D one-shot of one media item on `bus`.
     pub fn simple(name: &str, media: &str, bus: &str) -> Self {
         Self {
@@ -401,6 +478,11 @@ impl SoundBank {
                         walk(child, out);
                     }
                     if let Some(child) = default {
+                        walk(child, out);
+                    }
+                }
+                ContainerNode::Blend { children, .. } => {
+                    for (_, child) in children {
                         walk(child, out);
                     }
                 }
