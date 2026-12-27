@@ -26,8 +26,8 @@ pub(crate) struct Kick {
     pub angular: Vec3,
     /// Whether it is far more than it was the tick before.
     pub is_blow: bool,
-    /// What part of it the game has pushed on average for about a second. Over 1 for one that is weaker than that now.
-    pub lasting: f32,
+    /// What the game has added to its velocity and its turning in a tick on average over about a second.
+    pub lasting: [Vec3; 2],
 }
 
 /// A body that was kicked.
@@ -152,12 +152,14 @@ pub(crate) fn spread(
             continue;
         };
         let is_held = k.is_pressed && !k.is_struck && k.left <= k.given * LEFT;
-        let share = match k.is_drawn && !is_held {
-            true => kick.lasting,
-            false => f32::from(u8::from(is_held)),
+        let taken = match (is_held, k.is_drawn) {
+            (true, _) => Some([kick.linear, kick.angular]),
+            // All of what lasts, also when the push is less than that now, or the other way: a share of what comes would be more
+            // or less of a force from tick to tick, and drive a spring that carries a weight.
+            (false, true) => Some(kick.lasting),
+            (false, false) => None,
         };
-        if share > 0.0 {
-            let (linear, angular) = (kick.linear * share, kick.angular * share);
+        if let Some([linear, angular]) = taken {
             b.linear -= linear;
             b.angular -= angular;
             (b.push, b.spin) = (linear * (1.0 / dt), angular * (1.0 / dt));

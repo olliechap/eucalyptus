@@ -728,7 +728,7 @@ fn a_pushed_plank_goes_on_bit_for_bit() {
     let jobs = JobSystem::new(0);
     let mut w = world(true);
     let all = deck(&mut w, at(0.0, 0.0, 0.0), 0.05, 60.0);
-    let mut on = |w: &mut PhysicsWorld, ticks: usize| {
+    let on = |w: &mut PhysicsWorld, ticks: usize| {
         for _ in 0..ticks {
             let (place, _) = w.body_pose(all[4]).unwrap();
             w.apply_impulse(all[4], vec3(3.0, -110.0, 0.0), place)

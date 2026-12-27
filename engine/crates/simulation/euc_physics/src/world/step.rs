@@ -107,8 +107,8 @@ struct Known {
     speed: [Vec3; 2],
     /// How much the game had added to its velocity before the last step, squared.
     kicked: f32,
-    /// What the game has added to its velocity on average over about the last [`LASTS`] seconds, per second.
-    steady: Vec3,
+    /// What the game has added to its velocity and its turning on average over about the last [`LASTS`] seconds, per second.
+    steady: [Vec3; 2],
     colliders: usize,
     /// Asleep and at rest, rather than on its way there.
     is_settled: bool,
@@ -311,7 +311,7 @@ struct Work {
     bodies: Vec<solve::Body>,
     /// One for each of `bodies`, and how much the game added to the speed of each that is no kinematic one, squared.
     kicks: Vec<Kick>,
-    kicked: Vec<(f32, Vec3)>,
+    kicked: Vec<(f32, [Vec3; 2])>,
     /// The places of the kinematic bodies, by index.
     driven: Vec<(u32, u32)>,
     manifolds: Vec<Manifold>,
@@ -356,7 +356,7 @@ impl Own {
             speed: [Vec3::ZERO; 2],
             colliders: usize::MAX,
             kicked: 0.0,
-            steady: Vec3::ZERO,
+            steady: [Vec3::ZERO; 2],
             is_settled: false,
             is_moved: false,
             is_displaced: false,
@@ -380,7 +380,7 @@ impl Own {
         if let Some(known) = self.known.get_mut(index(body)) {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
-            (known.kicked, known.steady) = (0.0, Vec3::ZERO);
+            (known.kicked, known.steady) = (0.0, [Vec3::ZERO; 2]);
             known.is_roused = false;
         }
     }
@@ -1816,21 +1816,18 @@ impl Work {
             let [linear, angular] = known.speed;
             let linear = body.linear - linear;
             let size = linear.dot(linear);
-            // Up to twice, or a push that shrinks a little would count as all of it, and a spring that carries a weight would be
-            // driven.
-            let lasting = match size > 0.0 {
-                true => (known.steady.dot(linear) * dt / size).clamp(0.0, 2.0),
-                false => 0.0,
-            };
+            let angular = body.angular - angular;
             let mut steady = known.steady;
             if dt > 0.0 {
-                steady += (linear * (1.0 / dt) - steady) * (dt / (LASTS + dt));
+                for (steady, now) in steady.iter_mut().zip([linear, angular]) {
+                    *steady += (now * (1.0 / dt) - *steady) * (dt / (LASTS + dt));
+                }
             }
             self.kicks.push(Kick {
                 linear,
-                angular: body.angular - angular,
+                angular,
                 is_blow: size > BLOW * known.kicked,
-                lasting,
+                lasting: known.steady.map(|v| v * dt),
             });
             self.kicked.push((size, steady));
             self.bodies.push(body);
@@ -2150,7 +2147,7 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
         if s.slots[i].kind == Kind::Dynamic {
             known.is_settled = !s.slots[root].has[2];
             if known.is_settled {
-                (known.kicked, known.steady) = (0.0, Vec3::ZERO);
+                (known.kicked, known.steady) = (0.0, [Vec3::ZERO; 2]);
                 rb.sleep();
             }
         }

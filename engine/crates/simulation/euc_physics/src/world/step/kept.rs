@@ -79,7 +79,7 @@ impl State {
                     is_roused: false,
                     speed: speed(rb),
                     kicked: 0.0,
-                    steady: Vec3::ZERO,
+                    steady: [Vec3::ZERO; 2],
                 },
             });
         }

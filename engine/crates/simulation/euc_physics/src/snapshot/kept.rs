@@ -27,7 +27,7 @@ use crate::types::{BodyHandle, ColliderHandle, JointHandle, PhysicsError};
 pub(super) const NUMBER: u16 = 2;
 
 /// The least that a body, a pair, a patch and a joint take.
-const LEAST: [usize; 4] = [49, 53, 50, 105];
+const LEAST: [usize; 4] = [61, 53, 50, 105];
 
 /// What is kept of the bodies of a snapshot. In an order that the state alone decides.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,7 +50,7 @@ pub(crate) struct KeptBody {
     pub is_roused: bool,
     pub speed: [Vec3; 2],
     pub kicked: f32,
-    pub steady: Vec3,
+    pub steady: [Vec3; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,7 +144,7 @@ pub(super) fn write(kept: &Kept, out: &mut Vec<u8>) {
         w.flags(&[b.is_changed, b.is_settled, b.is_roused]);
         b.speed.iter().for_each(|v| w.vec3(*v));
         w.all(&[b.kicked]);
-        w.vec3(b.steady);
+        b.steady.iter().for_each(|v| w.vec3(*v));
     }
     for p in &kept.pairs {
         w.u32(p.region.x as u32);
@@ -245,7 +245,7 @@ pub(super) fn read(r: &mut Reader, out: &mut Kept) -> Result<(), PhysicsError> {
             is_roused,
             speed: [r.vec3("a kept velocity")?, r.vec3("a kept velocity")?],
             kicked: r.f32("a push")?,
-            steady: r.vec3("a lasting push")?,
+            steady: [r.vec3("a lasting push")?, r.vec3("a lasting push")?],
         });
     }
     let mut patches = 0usize;

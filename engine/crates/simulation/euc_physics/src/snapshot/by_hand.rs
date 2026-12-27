@@ -85,8 +85,8 @@ fn memory(is_regioned: bool) -> Vec<u8> {
     b.u8(&[0b010]); // changed, settled, roused
     b.f32(&[0.5, -0.5, 0.25, 0.1, 0.2, 0.3]); // its velocity and turning
     b.f32(&[7.0]); // the last push, squared
-    b.f32(&[-3.0, 2.0, 1.5]); // what lasts of the pushes, a second
-                              // The pair.
+    b.f32(&[-3.0, 2.0, 1.5, 4.0, 0.0, -1.0]); // what lasts of the pushes, a second
+                                              // The pair.
     b.u32(&if is_regioned {
         [2, (-1i32) as u32]
     } else {
@@ -222,7 +222,7 @@ fn states(is_regioned: bool) -> BodyStates {
                 is_roused: false,
                 speed: [v(0.5, -0.5, 0.25), v(0.1, 0.2, 0.3)],
                 kicked: 7.0,
-                steady: v(-3.0, 2.0, 1.5),
+                steady: [v(-3.0, 2.0, 1.5), v(4.0, 0.0, -1.0)],
             }],
             pairs: vec![KeptPair {
                 region: region(2, -1),
