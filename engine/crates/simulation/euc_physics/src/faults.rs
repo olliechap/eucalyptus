@@ -582,6 +582,46 @@ pub fn band_queries() -> impl FnMut() -> (u64, usize) {
     }
 }
 
+/// Asks for the pushes out of two boxes, two hulls and two compounds that stand flush, with a core sunk in at their seam
+/// (PHYS-48), and says how many it found, of 9. A warm answer allocates nothing (`tests/band_alloc.rs`).
+#[doc(hidden)]
+pub fn seam_queries() -> impl FnMut() -> usize {
+    use crate::local_frame::band::seam;
+    use rapier3d::math::{Pose, Vector};
+    use rapier3d::parry::shape::{Capsule, SharedShape};
+    let half = Vector::new(1.0, 0.5, 2.0);
+    let slab = SharedShape::cuboid(half.x, half.y, half.z);
+    let corners: Vec<Vector> = (0..8)
+        .map(|i| {
+            let side = |bit: i32, h: f32| if i & bit == 0 { -h } else { h };
+            Vector::new(side(1, half.x), side(2, half.y), side(4, half.z))
+        })
+        .collect();
+    let shapes = [
+        SharedShape::convex_hull(&corners).expect("a box"),
+        SharedShape::compound(vec![(Pose::IDENTITY, slab.clone())]),
+        slab,
+    ];
+    let middle = Vector::new(1000.0, 0.0, 1000.0);
+    let poses = [-1.0, 1.0].map(|x| Pose::from_translation(middle + Vector::new(x, 0.0, 0.0)));
+    let owners = [1, 2].map(|bits| (crate::ColliderHandle::from_bits(bits), crate::NO_PART));
+    let capsule = Capsule::new_y(0.55, 0.35);
+    move || {
+        let mut found = 0;
+        for (shape, sunk) in shapes
+            .iter()
+            .flat_map(|s| [1e-3f32, 0.01, 0.175].map(|d| (s, d)))
+        {
+            let at = Pose::from_translation(middle + Vector::new(0.0, 0.5 - sunk + 0.55, 0.3));
+            let statics = [0, 1].map(|i| (owners[i], &poses[i], &**shape));
+            let seams = seam::pushes(&at, &capsule, 0.04, statics.into_iter());
+            found += usize::from(seams.taken.len() == 2 && seams.pushes.len() == 1);
+            seams.keep();
+        }
+        found
+    }
+}
+
 /// Turns PHYS-29's D28 off on this thread (`true`), or back on: a composite's rebased parts then
 /// hand over to the whole capsule within `CORE_HANDOVER` of the core, part by part, as before it.
 pub fn set_handover_off(off: bool) -> bool {

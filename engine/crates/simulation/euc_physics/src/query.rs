@@ -23,6 +23,7 @@ use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 use crate::ball_cast::{cast_field_ray, cast_ray, entry_box, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
+use crate::local_frame::band::seam;
 use crate::types::{
     BodyHandle, BodyKind, CharacterContact, CharacterContacts, ColliderHandle, CollisionLayer,
     LayerMask, PhysicsError, PhysicsMaterialId, ShapeRef, StaticBatchId,
@@ -2655,9 +2656,44 @@ impl SceneQuery {
         crate::faults::count_contact_query();
         let aabb = shape.compute_aabb(at).loosened(prediction);
         out.clear();
+        self.gather_contacts(shape, at, (prediction, &aabb), filter, &[], out);
+        // A core inside a static solid is rare. What pushes it into another beside it takes both (PHYS-48).
+        if let Some(capsule) = shape.as_capsule()
+            && out.iter().any(|(dist, _, _, source)| {
+                *source == PushSource::Static && *dist < seam::FLUSH as f32 - capsule.radius
+            })
+            && exact_band()
+            && core_query()
+        {
+            let statics = self.trees().into_iter().flat_map(|t| t.by_aabb(&aabb));
+            let statics = statics
+                .filter(|e| e.kind == BodyKind::Static && filter.passes(e))
+                .map(|e| ((e.collider, e.part), &e.pose, &*e.shape));
+            let seams = seam::pushes(at, capsule, prediction, statics);
+            if !seams.pushes.is_empty() {
+                out.clear();
+                self.gather_contacts(shape, at, (prediction, &aabb), filter, &seams.taken, out);
+                let pushes = seams.pushes.iter();
+                out.extend(pushes.map(|&(dist, n, c)| (dist, n, c, PushSource::Static)));
+            }
+            seams.keep();
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    }
+
+    /// Adds the contact with each collider in the box, but for the static ones in `taken`.
+    fn gather_contacts(
+        &self,
+        shape: &dyn Shape,
+        at: &Pose,
+        (prediction, aabb): (f32, &Aabb),
+        filter: &QueryFilter,
+        taken: &[seam::Owner],
+        out: &mut Vec<(f32, Vector, ColliderHandle, PushSource)>,
+    ) {
         for tree in self.trees() {
-            for e in tree.by_aabb(&aabb) {
-                if !filter.passes_any_contact(e) {
+            for e in tree.by_aabb(aabb) {
+                if !filter.passes_any_contact(e) || taken.contains(&Some((e.collider, e.part))) {
                     continue;
                 }
                 let contact = filter.contact_with(e);
@@ -2686,7 +2722,6 @@ impl SceneQuery {
                 }
             }
         }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
     }
 
     /// Every collider surface in the box `min`..`max` as triangles, relative to `origin`, in

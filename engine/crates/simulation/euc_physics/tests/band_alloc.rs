@@ -1,6 +1,6 @@
 //! PHYS-48: once warm, PHYS-31's band (a capsule core sunk into a cuboid, a hull, a compound
 //! at its seam, a mesh sheet and a height field) allocates nothing: its part lists and axes are
-//! a reused per-thread scratch. Its own test binary without libtest's harness, so nothing else
+//! a reused per-thread scratch. Nor do the pushes out of two colliders at a seam. Its own test binary without libtest's harness, so nothing else
 //! allocates while the counting allocator counts.
 
 use euc_memory::CountingAllocator;
@@ -24,5 +24,11 @@ fn main() {
         (15, 15, 0),
         "bands, found, allocated"
     );
+    let mut seams = euc_physics::faults::seam_queries();
+    assert_eq!(seams(), 9);
+    let before = GLOBAL.report().allocations;
+    let found = seams();
+    let allocated = GLOBAL.report().allocations - before;
+    assert_eq!((found, allocated), (9, 0), "pushes at a seam, allocated");
     println!("band_alloc: 15 warm band answers allocated nothing");
 }

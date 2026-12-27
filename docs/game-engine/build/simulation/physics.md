@@ -4862,7 +4862,7 @@ fallback for app-less worlds only. Until then (a) holds.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-31 | doing |
+| P4 | M | PHYS-31 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-c-ruling.md` (PHYS-31). PHYS-31's Scope named
 D31's rows (two separate cuboid colliders flush at a seam and entered there,
@@ -4903,6 +4903,22 @@ neighbour gives PHYS-31's answer bit for bit.
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the core contact query); PHYS-31.
 
 **Built so far (in progress).** The band's lists are on a per-thread scratch (`band.rs`: `Scratch`, `solid_of` writing over a kept `Solid`, `solid_push` and `sheet_push` on index lists), so a warm band answer allocates nothing: `tests/band_alloc.rs` (15 answers over a cuboid, a hull, a two-cuboid compound at its seam, a mesh and a height field, sunk 1e-5 m, 1 cm and r/2, 1 km out; `faults::band_queries`). `cargo test -p euc_physics --features test-faults` passes with every PHYS-31 row and pin unchanged. The whole-capsule query `core_contact` runs before handing over is parry's and still allocates (665 allocations over those 15 queries through `core_contact`); skipping it when the band will answer changes PHYS-24's and PHYS-30's paths, so it is filed as PHYS-49. The plan was approved with one more trigger (API above), so the WP is back in progress: the seam between separate colliders and D31's rows are next (`reviews/done-sweep/sweep8-ruling.md` row 6).
+
+**Built (the seam).** `SceneQuery::contacts_local` asks again when a static collider has the core in it: `local_frame/band/seam.rs` takes the solids of every static collider about the capsule in one frame (the world's axes, its centre as origin, `f64`), and for each that the core is in finds the least push out of it. One that such a push leads into joins it, and the axis that clears them all is found, until nothing is in the way. They become one entry in the list, the deepest one's.
+It differs from the plan in what joins, for the plan's rule was tried on paper and fails in a corner:
+- *Only what is in the way joins, not all that the core is in.* A core sunk in both a floor and a wall of 3 m is out of both by two short pushes; one axis that clears both is 3 m long. Something is in the way if it begins where the push ends, or if the core is in it there and goes deeper when it is pushed on.
+- *Flush is within 0.1 mm, not 1e-9 m.* 500 m out two boxes that meet are up to 0.03 mm apart by rounding, and a core can be in the gap, in neither of them.
+
+Boxes with round edges meet with their borders, and the parts of a static batch are colliders of their own, though they share a handle. A kinematic or dynamic neighbour, a sheet and what the band does not cover keep the answer they gave.
+
+| | Before | Now |
+|---|---|---|
+| Of 20,000 places by the seams of 400 floors of 9 boxes and hulls, sizes and turns at random, half of them 500 m out: not left straight up | 15,628 | 0 |
+| Allocations of 9 warm pushes | | 0 |
+
+The answer for one collider, and for those that are not in each other's way, is the same bit for bit (`what_is_not_in_the_way_keeps_its_answer`), and so is every pin of the crate. It costs nothing until a core is inside something.
+
+**Tests.** In `local_frame/band/seam.rs`: `two_flush_boxes_are_left_by_their_top` (D31's rows along x and z, sunk 1e-5 to 0.165 m, at 0 and 500 m, straight and turned), `a_push_into_the_next_box_takes_both`, `where_three_boxes_meet_the_top_is_left_too`, `a_wall_of_two_is_left_by_its_side`, `what_is_not_in_the_way_keeps_its_answer` (one box, a wall on a floor, a kinematic neighbour), `round_boxes_that_touch_are_left_by_their_top`, `parts_of_a_batch_are_left_together`, `floors_of_random_tiles_are_left_by_their_top`; and `tests/band_alloc.rs`.
 
 ### PHYS-49 `core_contact` allocates nothing when the band will answer
 

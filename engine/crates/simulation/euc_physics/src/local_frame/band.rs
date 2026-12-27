@@ -40,6 +40,8 @@ const MAX_ROUNDS: usize = 8;
 /// (metres): flush neighbours touch at a separation of rounding size.
 const JOIN_TOL: f64 = 1e-9;
 
+pub(crate) mod seam;
+
 fn dot(a: D3, b: D3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -62,6 +64,8 @@ fn unit(a: D3) -> Option<D3> {
 /// a warm band answer allocates nothing (PHYS-48).
 #[derive(Default)]
 struct Solid {
+    /// The collider and part of a static batch it is of, in a union of several ([`seam`]).
+    owner: seam::Owner,
     index: u32,
     pts: Vec<D3>,
     round: f64,
@@ -296,6 +300,7 @@ struct Scratch {
     joined: Vec<usize>,
     /// A sheet's index in `sheets`, how deep the segment is behind it, and whether it pierces it.
     behind: Vec<(usize, f64, bool)>,
+    seams: seam::Seams,
 }
 
 impl Scratch {
@@ -318,7 +323,7 @@ thread_local! {
     static SCRATCH: std::cell::Cell<Scratch> = std::cell::Cell::new(Scratch::default());
 }
 
-/// The parts of `shape2` near the segment, into `scratch`, or `None` when one is not covered.
+/// Adds the parts of `shape2` near the segment to `scratch`, or gives `None` when one is not covered.
 fn parts_of(
     frame: &Frame,
     capsule: &Capsule,
@@ -326,7 +331,6 @@ fn parts_of(
     prediction: f32,
     scratch: &mut Scratch,
 ) -> Option<Parts> {
-    scratch.clear();
     if let Some(t) = shape2.as_triangle() {
         scratch.sheets.push(sheet_of(frame, 0, t, false)?);
         return Some(Parts::Sheets);
@@ -404,6 +408,41 @@ fn pushed(
     })
 }
 
+/// The segment moved by `t` along `n`.
+fn moved(seg: [D3; 2], n: D3, t: f64) -> [D3; 2] {
+    seg.map(|p| add(p, scale(n, t)))
+}
+
+/// The axis that clears all of `inside` with the least travel, that travel, and the one that needs
+/// the most of it. `axes` is scratch.
+fn least_push(
+    solids: &[Solid],
+    inside: &[usize],
+    seg: [D3; 2],
+    axes: &mut Vec<D3>,
+) -> Option<(D3, f64, usize)> {
+    let dir = sub(seg[1], seg[0]);
+    axes.clear();
+    for &i in inside {
+        solids[i].axes(dir, axes);
+    }
+    let mut choice: Option<(D3, f64, usize)> = None;
+    for &n in axes.iter() {
+        let low = dot(n, seg[0]).min(dot(n, seg[1]));
+        let (mut need, mut deepest) = (f64::NEG_INFINITY, inside[0]);
+        for &i in inside {
+            let t = solids[i].support(n) - low;
+            if t > need {
+                (need, deepest) = (t, i);
+            }
+        }
+        if need.is_finite() && choice.is_none_or(|(_, b, _)| need < b) {
+            choice = Some((n, need.max(0.0), deepest));
+        }
+    }
+    choice
+}
+
 /// The union push out of `inside` (and any part it would move the segment into): the axis
 /// that clears them all with the least travel. `inside` grows as parts join; `axes`, `probe`
 /// and `joined` are scratch.
@@ -413,30 +452,11 @@ fn solid_push(
     seg: [D3; 2],
     (axes, probe, joined): (&mut Vec<D3>, &mut Vec<D3>, &mut Vec<usize>),
 ) -> Option<(D3, f64, usize)> {
-    let dir = sub(seg[1], seg[0]);
     let mut best = None;
     for _ in 0..MAX_ROUNDS {
-        axes.clear();
-        for &i in inside.iter() {
-            solids[i].axes(dir, axes);
-        }
-        let mut choice: Option<(D3, f64, usize)> = None;
-        for &n in axes.iter() {
-            let low = dot(n, seg[0]).min(dot(n, seg[1]));
-            let (mut need, mut deepest) = (f64::NEG_INFINITY, inside[0]);
-            for &i in inside.iter() {
-                let t = solids[i].support(n) - low;
-                if t > need {
-                    (need, deepest) = (t, i);
-                }
-            }
-            if need.is_finite() && choice.is_none_or(|(_, b, _)| need < b) {
-                choice = Some((n, need.max(0.0), deepest));
-            }
-        }
-        let (n, t, deepest) = choice?;
+        let (n, t, deepest) = least_push(solids, inside, seg, axes)?;
         best = Some((n, t, deepest));
-        let moved = [add(seg[0], scale(n, t)), add(seg[1], scale(n, t))];
+        let moved = moved(seg, n, t);
         joined.clear();
         for (i, solid) in solids.iter().enumerate() {
             if !inside.contains(&i) && solid.separation(moved, probe) < -JOIN_TOL {
@@ -520,6 +540,7 @@ fn band_contact_in(
 ) -> Option<Option<pq::Contact>> {
     let frame = Frame::new(at, capsule, pose2);
     let r = f64::from(capsule.radius);
+    scratch.clear();
     let parts = parts_of(&frame, capsule, shape2, prediction, scratch)?;
     let composite = shape2.as_trimesh().is_some()
         || shape2.as_heightfield().is_some()
@@ -559,6 +580,7 @@ fn band_contact_in(
         inside,
         joined,
         behind,
+        ..
     } = scratch;
     match parts {
         Parts::Solids => {
