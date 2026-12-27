@@ -1172,3 +1172,41 @@ fn a_tiny_tick_throws_nothing() {
         }
     }
 }
+
+/// A box that slides along another as it knocks into it is slowed by the friction of the whole knock, wherever in the tick
+/// they meet, and whether the other gives way or is driven. Without bounce.
+#[test]
+fn a_knock_rubs_by_how_hard_it_is() {
+    let jobs = JobSystem::new(0);
+    for is_driven in [false, true] {
+        for along in [1.0, 5.0] {
+            for start in 0..16 {
+                let (mut desc, material) = with(0.0, 0.3);
+                desc.gravity = Vec3::ZERO;
+                let mut w = PhysicsWorld::new(desc).unwrap();
+                let shape = || ShapeRef::cuboid(vec3(0.9, 0.5, 2.0));
+                let place = at(1.801 + 0.001 * start as f32, 0.0, 0.0);
+                let other = match is_driven {
+                    true => BodyDesc::kinematic(place),
+                    false => BodyDesc::dynamic(place),
+                };
+                made_of(&mut w, material, &other, shape());
+                let b = made_of(
+                    &mut w,
+                    material,
+                    &BodyDesc::dynamic(at(0.0, 0.0, 0.0)),
+                    shape(),
+                );
+                w.set_velocity(b, vec3(1.0, 0.0, along), Vec3::ZERO)
+                    .unwrap();
+                run(&mut w, &jobs, 3);
+                let (v, _) = w.body_velocity(b).unwrap();
+                let share = (along - v.z) / (1.0 - v.x);
+                assert!(
+                    (share - 0.3).abs() < 0.03,
+                    "driven {is_driven}, {along} m/s, start {start}: {share}"
+                );
+            }
+        }
+    }
+}

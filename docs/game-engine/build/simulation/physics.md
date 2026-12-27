@@ -6025,6 +6025,7 @@ It comes after PHYS-76, which works on the same step, and does not wait for PHYS
 
 **Scope.** Found by PHYS-10e's review. The backend still keeps the bodies, and works out the mass properties in the world of each that is moved, which nothing outside it can leave out: most of what a restore costs.
 Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step.
+The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). With bodies of the engine's own that order is to go by something that a restore brings back.
 
 **Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2. `bench_snapshot_restore_in_contact`: 0.4 ms, and 1.5 over the corner of four regions, for 2,000 bodies.
 What the step keeps in `MPSN` version 3 gets another number if it changes.
@@ -6123,7 +6124,7 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-11c, PHYS-76 | doing |
+| P5 | S | PHYS-11c, PHYS-76 | review |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
 The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on one core. That weighs against the switch and does not settle it: a Decision Maker rules on it, by the four points of `reviews/phys76-ruling.md`, 6. Until then `rapier` is the default.
@@ -6137,10 +6138,15 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 **Built** (`reviews/phys74-ruling.md`: yes, with four changes).
 - *The brake of joints has a most* (`BRAKED_TURN`, 0.25 rad/s), as a dry bearing has: a swing loses a little each time, and slow trembling is braked in full.
 - *What holds two bodies together is looked at in every substep* (`Row::slide`, `Push::at`). PHYS-72 left it until a body had turned by 0.002 rad, and it lagged behind a small swing and drove it: a weight on a metre that swings by 0.05 rad gained 3% a second without the brake, and lost half of what it should with it.
-  What the pushes do is still worked out only then, but in every substep for an arm over 50 times longer than what its body is spread over (`FAR_OUT`). The city costs the same: 15.5 to 16.4 ms before and after, on a machine that moves by a tenth between runs.
+  What the pushes do is still worked out only then, but in every substep for an arm over 50 times longer than what its body is spread over (`FAR_OUT`). The city on one core takes 2.9% more instructions over 200 steps with all of this WP's changes, and 1.9% more over 520, for 3% allowed (33.12 to 34.09 and 75.77 to 77.21 thousand million). Times on this machine move by a tenth between runs.
+- *Friction goes by the push that is left* (`LITTLE` in `src/solve/blocks.rs`). A substep's last pass worked friction out before the push, so a knock that was stopped only then rubbed too little (0.22 for 0.30), and what was being pushed out rubbed too much (0.34 for 0.30, and four times too much between two cars). Where it is out by over 0.02 m/s, both are done once more (`a_knock_rubs_by_how_hard_it_is`).
+  A knock that bounces still rubs too little: at a restitution of 0.5 the share is 0.20 to 0.21 for 0.30, for the bounce comes after the last friction. That is as it was before.
+- *What came back* (the second ruling). Two drivers who touch have limits of their own on the in-house step, since a client's led car is a wall and is met on the right tick (NETC-60). A chain thrown at 5 m/s may have over 0.3 of its energy left in one of 12 starts, and one thrown box in 1,800 may sink in tiles: both happen as often without the friction above.
+  Of 200 chains at 5 m/s 2 have over 0.3 left, 0.35 at the most, and the most gained in a tick is 0.024. From 90 m/s on, links part by over 0.75 m in some of 200, and before the friction above from 150 m/s on. Of 72,000 thrown boxes 9 sink, and 13 did.
+  A heap over the corner of four regions goes back to within 0.1 mm from tick 300 on, and to within 0.1 m from tick 100: of 150 heaps 5 and 24 are farther than 0.1 mm. From tick 300, 1 was before this WP and 3 half-way through it: too few to call a trend.
 - *The switch*: `PhysicsWorldDesc::default()` and `physics.backend` say the in-house step, and `rapier` turns both parts off. `EUC_PHYSICS_STEP=backend` has the tests' worlds on the backend's.
   `xtask test-physics-step` runs the suites on that step, and `beside` and `unreached` in release on both.
-- *No golden hash changed* in `euc_physics` or `euc_vehicles`: those that step a world name their step.
+- *One recorded digest changed*, that of `the_same_heap_gives_the_same_bits`, by the friction above. No other did in `euc_physics` or `euc_vehicles`: those that step a world name their step.
 
 **The evidence.** `record` in `tests/joint_record.rs`, release. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, without the brake and with it as the solver has it.
 
@@ -6173,7 +6179,7 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 | On 30 degrees | 0.28, 0.57 | 15 | 1.49, 1.87 | 0.08, 0.29 |
 
   The bound of 0.25 rad is **missed**, and accepted: a limp body has no one place to end in, and the backend's step is farther off.
-- *Handling*: HANDLING
+- *Handling*: 19 measures of the record miss their bars on the in-house step and 20 on the backend's, and the 19 are among the 20. The one more is the truck's skid pad on brush tyres at a grip of 1.1. So there is no new miss.
 - *Ceilings*: 0.42 ms apart, 1.36 in contact, 6.2 over the corner and 0.10 for 64, on a machine on which PHYS-11c's own build takes 0.43, 1.25, 5.9 and 0.10. Three of the four are over on this machine, and accepted: as shares of the day on which the ceilings were set they are 0.30, 1.03, 4.6 and 0.09, under all four.
 - *One core*: 1.51 times the backend in the city and 1.87 for a heap of 1,000, for 1.5: **missed**, and accepted for a default. `docs/guide/bodies.md` says who should choose `rapier`.
 

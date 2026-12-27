@@ -187,3 +187,36 @@ As built it goes round in three ticks, for ever, and can be seen. It is not the 
 `xtask ci`, clippy, debug builds, ARM, WebAssembly, the switch itself, and the suites of `euc_vehicles`, `euc_netcode` and `euc_gameplay_net` with change 1. The equation with the most in it, and the two new tests, are written here and not run. No bench was run: the machine was busy, so costs and ceilings are the evidence's.
 
 With change 1 at 0.25, in-house and in release, these passed: `euc_physics`' own tests, `energy`, `ragdoll`, `limit`, `step`, `d6`, `joints_random`, `determinism`, `snapshots`, `physics` and `joints`. They also passed at 0.3. The experiments were in a copy outside the repository that is gone. The most was read from the environment there, and is otherwise the code above.
+
+# Second ruling: what came back
+
+Decision Maker (`claude-opus-5-6`), 2026-12-27. A delegated ruling, not the owner's own. I read the code. I ran nothing, so the figures are the evidence's.
+
+**The in-house step stays the default.** A mends a real fault. B to E show no fault that turns it back. No further ruling is needed unless a condition below fails.
+
+**A. Friction by the push that is left: approved, `LITTLE` = 0.02.**
+- The digest of `the_same_heap_gives_the_same_bits` is recorded again and listed with its reason.
+- `handling` and `record` are run with the mend in.
+- Wall time cannot show 3% on this machine, so check 5 is judged by instruction count: the city on one core against `0e1422631`, with everything since. If it is over 3%, `LITTLE` is 0.03 and it is counted again. If it is still over, it comes back.
+- `give_back` pushes after the last friction, so by reading, a bouncing knock still rubs too little. Measure the new test's share at restitution 0.5 and write it in the build spec. The new test's comment says "without bounce". This does not hold the switch.
+
+**B. Two drivers who touch: changed.** A limit of 0.3 for both steps is refused. The test exists to catch a led car that stands still in each step, which gave 0.27 m, and 0.3 would let that through.
+- *Leaning*: 0.2 stays on the backend's step. In-house it is 0.3, chosen by `PhysicsWorldDesc::default().in_house_step`.
+- *After the last touch*: the backend keeps 36 ticks, 0.05 m and 0.5 degrees. In-house has two checks: from 36 ticks under 0.2 m and 1 degree, and from 66 under 0.05 m and 0.5 degrees.
+- `apart` gives zero for an empty range, so the test also asserts `last + 96 < frames`. If that fails, raise `frames`.
+- `test-physics-step` runs `--test vehicle`, which leaves `vehicle_world` out. Add it, and mend xtask's own test. Without this the 0.2 guards nothing.
+- The comments give the cause and the 16-start figures.
+- **NETC-60** is filed: P5, M, depends on PHYS-74, with a person's review. A led body gives way in a touch as its own mass would. It also looks at the second touch that only the client predicts. Gate: leaning under 0.2 in-house over 16 starts, and the in-house exceptions removed or their figures given.
+
+**C. A chain thrown at a floor: changed.** At 5 m/s only, the second-worst of the 12 starts is under 0.3 and the worst under 0.5. At the other speeds all 12 stay under 0.3. The gain of 0.01 and the 0.75 m stand.
+- Condition: none of the 200 starts at 5 m/s has over 0.5 left. If one has, it comes back.
+- The build spec records the 200 starts, the gain of 0.0236 in a tick and the speeds from which links part by over 0.75 m. PHYS-68's text in the module spec says that this is rare and not that it never happens.
+
+**D. Boxes thrown on rough tiles: approved.** One is spared for `Loaded` and `Thrown`, and none for `Let`. The comment says: "Of 36,000 thrown boxes 5 sink in tiles and of 36,000 in one piece 4, so in these rooms it is chance where."
+
+**E. A heap over a corner: approved, with a check added.** The bound of 1e-4 m counts from tick 300. The test also asks under 0.1 m from tick 100, so that a broken restore over a corner is still seen. If this start is over that, it comes back.
+- The comment gives the figures with the mend: 5 of 150 from tick 300, and the count from tick 100 measured again, for 60 is from before the mend.
+- 1, 3 and 5 of 150 are too few to call a trend. The build spec says so.
+- The cause goes into PHYS-67's scope, which takes the bodies from the backend.
+
+**Status.** PHYS-74 may be marked `done` once these are in and "What turns it" holds, with check 5 as changed here. The owner is told that three bounds were loosened in-house, and why.

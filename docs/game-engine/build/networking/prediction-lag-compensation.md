@@ -2473,6 +2473,33 @@ the server's step and is not corrected.
 
 **Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
 
+### NETC-60 A led body gives way as its own mass would
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-74 | todo |
+
+**Goal.** Filed by PHYS-74's second ruling (`reviews/phys74-ruling.md`). A client leads another player's car as a
+kinematic body, which is a wall: the first touch gives the client's own car 1.07 m/s sideways where the
+server's shares the blow and gets 0.58. Two drivers who lean on each other are put right by up to 0.28 m
+on the in-house step (`a_racer_who_leans_on_another_is_not_stopped`, 16 starts), and by up to 0.18 m on the
+backend's, which finds the touch two ticks late.
+
+**Scope.**
+- A led body takes its share of a blow in the client's step by its own mass, as the server's does, and is
+  still put where it is led to. Say how the client learns the mass.
+- The second touch that only the client predicts: on the in-house step two cars part slowly after a blow
+  from behind, and in 4 of 16 starts the client has them touch once more where the server does not
+  (`a_driver_struck_from_behind_agrees_again`), up to 0.15 m and 0.77 degrees out.
+
+**Tests.** Over 16 starts, 1 cm apart, leaning is put right by under 0.2 m on the in-house step. The in-house
+exceptions in `vehicle_world.rs` (0.3 m, and 0.2 m and 1 degree half a second after the last touch) are taken
+out, or the figures that keep one are given here.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
+
+**Review.** A prediction change: networking code gets a person's review.
+
 **Review.** Networking code gets a person's review.
 
 ### NETC-17 Interpolated components that are not predicted

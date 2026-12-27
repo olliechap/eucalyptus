@@ -45,7 +45,8 @@ fn commands(crates: Option<&str>, jobs: &str) -> Vec<(bool, &'static str, Vec<St
     if reaches(&["euc_physics", "euc_netcode", "euc_gameplay_net"]) {
         // Rolling back, and driving over a link. `detection` fails if the worlds are not on the step.
         let on = ["-p", "euc_netcode", "-p", "euc_gameplay_net"];
-        let tests = ["prediction", "vehicle", "detection"].map(|name| ["--test", name]);
+        let tests =
+            ["prediction", "vehicle", "vehicle_world", "detection"].map(|name| ["--test", name]);
         add(false, BACKEND, &[&["test"], &BOTH, &on, &tests.concat()]);
     }
     found
@@ -62,10 +63,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     for (is_own, step, args) in commands {
-        println!(
-            "test-physics-step: {} with {STEP}={step}",
-            args.join(" ")
-        );
+        println!("test-physics-step: {} with {STEP}={step}", args.join(" "));
         let program = if is_own { own.as_os_str() } else { &cargo };
         let status = Command::new(program)
             .args(&args)
@@ -97,8 +95,9 @@ mod tests {
         let suites = "backend: test-jobs 3 -p euc_physics -p euc_vehicles";
         let beside = "test --release -p euc_physics -p euc_vehicles --test beside \
                       --test unreached";
-        let net = "backend: test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net \
-                   --test prediction --test vehicle --test detection";
+        let net =
+            "backend: test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net \
+                   --test prediction --test vehicle --test vehicle_world --test detection";
         let both = ["backend", "in-house"].map(|step| format!("{step}: {beside}"));
         let all = [suites, &both[0], &both[1], net];
         assert_eq!(told(None), all);

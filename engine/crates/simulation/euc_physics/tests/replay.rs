@@ -222,11 +222,16 @@ fn a_heap_in_a_region_goes_back_bit_for_bit() {
 
 /// The heap lies on the corner of four regions, and its bodies go from one to another as they meet. Until it has settled,
 /// the order that a body's first contacts are solved in, which goes by the backend's handles, sets where the body goes: up to 65 mm
-/// away in 12 ticks. So the count begins when it has: of 150 such heaps, 60 are over 0.1 mm away from tick 100 on and 3 from tick 300 on.
+/// away in 12 ticks. So the count begins when it has: of 150 such heaps, 24 are over 0.1 mm away from tick 100 on and 5 from tick 300 on.
 #[test]
 fn a_heap_on_a_corner_goes_back_closely() {
-    let worst = goes_back(Some((8.0, Vec3::ZERO)), 300);
-    assert!(worst[0].max(worst[1]) < 1e-4, "{worst:?} m");
+    for (counted, most) in [(100, 0.1), (300, 1e-4)] {
+        let [soon, late] = goes_back(Some((8.0, Vec3::ZERO)), counted);
+        assert!(
+            soon.max(late) < most,
+            "from tick {counted}: {soon} and {late} m"
+        );
+    }
 }
 
 /// A body that is gone, and a joint, are left out, and the rest go back with what they still touch.

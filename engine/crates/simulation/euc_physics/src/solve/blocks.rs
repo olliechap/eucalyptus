@@ -571,10 +571,15 @@ impl Block {
 
     /// The push of each point: where they are apart, what stops the bodies when the gap is closed, and else by `hold`.
     #[inline(always)]
-    fn press<const STILL: bool>(&mut self, two: &mut Two, per_second: F, hold: &Hold) {
+    fn press<const STILL: bool>(
+        &mut self,
+        two: &mut Two,
+        per_second: F,
+        hold: &Hold,
+        mut is_on: Mask,
+    ) {
         // A hard knock is shared out among the points before friction sees it, or the first of them would spin the
         // body and send it off sideways.
-        let mut is_on = Mask::ALL;
         let bounces = self.restitution.above(F::ZERO);
         let is_bouncy = bounces.any();
         let waits = bounces & hold.waits;
@@ -614,15 +619,17 @@ impl Block {
         }
     }
 
-    /// Friction, by how hard the points press as yet.
+    /// Friction in the lanes that are on, by how hard the points press as yet. Gives the most
+    /// that it may be, and the lanes that slide.
     #[inline(always)]
-    fn rub<const STILL: bool>(&mut self, two: &mut Two) {
+    fn rub<const STILL: bool>(&mut self, two: &mut Two, is_on: Mask) -> (F, Mask) {
         let (mut pressed, mut turning) = (F::ZERO, F::ZERO);
         for p in &self.points[..self.count] {
             pressed += p.impulse;
             turning += p.impulse * p.reach;
         }
-        let most = self.friction * pressed;
+        let slip = self.friction * pressed;
+        let most = slip;
         let [u, v] =
             [0, 1].map(|i| self.across[i].speed::<STILL>(two) + self.slides[i].speed::<STILL>(two));
         let [p, q, r] = self.drag_mass;
@@ -634,7 +641,8 @@ impl Block {
         let by = size.above(most).pick(most * size.inverse(), F::ONE);
         let is_sliding = length(stuck).above(most);
         for i in 0..2 {
-            self.drag[i] = is_sliding.pick(slid[i] * by, stuck[i]);
+            let drag = is_sliding.pick(slid[i] * by, stuck[i]);
+            self.drag[i] = is_on.pick(drag, was[i]);
             let more = self.drag[i] - was[i];
             self.across[i].give::<STILL>(two, more);
             self.slides[i].give::<STILL>(two, more);
@@ -642,23 +650,45 @@ impl Block {
         let most = self.friction * turning;
         let was = self.twist;
         let twist = was - self.twist_mass * self.about.speed::<STILL>(two);
-        self.twist = twist.max(-most).min(most);
+        self.twist = is_on.pick(twist.max(-most).min(most), was);
         self.about.give::<STILL>(two, self.twist - was);
+        (slip, is_sliding)
     }
 
     #[inline(always)]
     fn push_out<const STILL: bool>(&mut self, speeds: &mut [Speed], rate: F, hold: &Hold) {
         let mut two = self.take::<STILL>(speeds);
-        self.press::<STILL>(&mut two, rate, hold);
-        self.rub::<STILL>(&mut two);
+        self.press::<STILL>(&mut two, rate, hold, Mask::ALL);
+        self.rub::<STILL>(&mut two, Mask::ALL);
         self.put::<STILL>(speeds, &two);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_again<const STILL: bool>(&mut self, two: &mut Two, rate: F, hold: &Hold, is_on: Mask) {
+        self.rub::<STILL>(two, is_on);
+        self.press::<STILL>(two, rate, hold, is_on);
     }
 
     #[inline(always)]
     fn hold<const STILL: bool>(&mut self, speeds: &mut [Speed], rate: F, hold: &Hold) {
         let mut two = self.take::<STILL>(speeds);
-        self.rub::<STILL>(&mut two);
-        self.press::<STILL>(&mut two, rate, hold);
+        let (was, is_sliding) = self.rub::<STILL>(&mut two, Mask::ALL);
+        self.press::<STILL>(&mut two, rate, hold, Mask::ALL);
+        // Friction went by a push that has changed since: what was stopped only now rubbed too little, and what was
+        // being pushed out too much.
+        let little = self.points[0].mass * F::all(LITTLE);
+        let mut now = little;
+        for p in &self.points[..self.count] {
+            now += self.friction * p.impulse;
+        }
+        let [u, v] = self.drag;
+        let is_too_much = (u * u + v * v).above(now * now);
+        let is_too_little = is_sliding & now.above(was + little + little);
+        let is_wrong = !(!is_too_much & !is_too_little);
+        if is_wrong.any() {
+            self.hold_again::<STILL>(&mut two, rate, hold, is_wrong);
+        }
         self.put::<STILL>(speeds, &two);
     }
 
@@ -960,6 +990,9 @@ const DEEP_RATE: f32 = 10.0;
 /// which once is enough.
 const SWEEPS: usize = 4;
 const HARD: f32 = 1.0;
+
+/// How far off friction may be left in a substep, as a change of speed in metres per second.
+const LITTLE: f32 = 0.02;
 
 /// A determinant, in shares, that rounding may have made of nothing.
 const LOST: f32 = 1e-5;
