@@ -6217,6 +6217,8 @@ And see these, that PHYS-74's third ruling gave limits of their own on the in-ho
 - a stack of four bricks, 2 m high, that a blast left standing sways at about 0.15 rad/s for up to 9 s before it sleeps (`pieces_fly_over_a_region_edge`: 28 of 200 worlds are awake past 5 s);
 - of a heap of every shape, boxes, hulls and dumb-bells are awake after 18 s in 7 of 60 starts, up to 4 in one, and go up to 12 mm in 10 s more (`a_heap_of_every_shape_settles`).
 
+PHYS-77 is another fault: with it mended 113 arms and 133 tables of 240 sleep, about as many as before. Nor is it that joints chase rounding.
+
 **Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
@@ -6225,7 +6227,7 @@ And see these, that PHYS-74's third ruling gave limits of their own on the in-ho
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-74 | todo |
+| P5 | M | PHYS-74 | review |
 
 **Scope.** Filed by `reviews/phys74-ruling.md`. The middle plank of the bridge of `a_car_crosses_a_plank_bridge_and_stands_on_it` goes up and down as the car stands braked on it, 24 places a row, in 5 s, without the most that the brake of joints has now and with it:
 
@@ -6245,6 +6247,38 @@ Find why a deck that is pulled straight goes on. Begin with one plank between tw
 Since that table was made small swings gain no energy any more (PHYS-74), so measure it again first.
 
 **Gates.** In the 192 runs, as a test in release with fewer in debug: at each slack the deck moves by at most 4 mm in the median and 10 at the most, and no car creeps over 10 mm. Arms, tables and heaps sleep as often as before. The city on one core is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
+
+**Built.** Two causes, each mended once.
+- *A push each tick was a knock.* A car's wheels give a plank of 60 kg nearly 2 m/s down at once, 60 times a second. A plank that hangs jumped by millimetres before its joints turned it back. What a game pushes on a body on joints about as hard as the tick before now works through the tick as a force, as it did on a body that the ground holds (`src/solve/rest.rs`). A push of over twice the last one's speed is still a knock.
+- *Joints chased rounding.* The place of a body is rounded by about a micrometre. Each substep pulled that together, and what is off along a deck that is drawn nearly straight moves it a hundred times as far across. So it never lay still, and swung on for minutes. A joint that is off by 0.01 mm or 0.00001 radians, or by what the numbers round where the body is, is left so (`NEAR`, `src/solve/joint.rs`).
+
+`BRAKED_TURN` stays at 0.25: without it, and with softer joints, the deck went on.
+
+| Banks nearer by | The deck before, median and most | Now | The car creeps now, the most |
+|---|---|---|---|
+| 0 | 0.4, 3.5 mm | 0.10, 0.2 | 2.3 mm |
+| 5 mm | 12.6, 20.6 | 0.02, 1.2 | 3.9 |
+| 1 cm | 15.9, 42.6 | 0.02, 0.3 | 2.3 |
+| 2 cm | 14.6, 30.3 | 0.01, 0.2 | 1.4 |
+| 5 cm | 0.8, 10.2 | 0.01, 0.7 | 1.9 |
+| 10 cm | 2.9, 9.7 | 0.01, 0.4 | 0.9 |
+| 20 cm | 2.4, 24.6 | 0.07, 2.3 | 3.3 |
+| 30 cm | 4.6, 57.6 | 0.17, 1.7 | 1.7 |
+
+| What | Bound | Found |
+|---|---|---|
+| The deck, at each slack | 4 mm in the median, 10 at the most | above |
+| The car | 10 mm | above |
+| Asleep after 15 s, of 240 arms and 240 tables | as many as before | 113 and 133; 113 and 125 before |
+| The city on one core, 80 steps, instructions | 2% | +0.2% |
+
+**Not the fault of PHYS-75.** As many loaded arms and tables go on moving as before.
+
+**Known limit.** With no slack at all and a stiff box of 1,350 kg for the car, or one plank that heavy, a deck of twelve still goes up and down by 9 to 25 mm (27 before for the box). There no shape of the deck carries the load: it is held by what the joints are off, and the equations are solved in too few digits to take the bounce out in four passes. With eight it is 5 mm. 5 mm of slack in 12 m is enough.
+
+**A restore over a region's edge.** A body that crosses an edge has a new handle in the backend, so what it does after a restore differs in the last bits now and then: from tick 300 on in 52 of 200 heaps of `a_heap_in_a_region_goes_back_bit_for_bit` that are moved by a millimetre each, 42 before, by at most 2 µm. The test's own heap goes back bit for bit both ways. PHYS-67 takes that away.
+
+**Tests.** `a_loaded_bridge_lies_still` (`euc_vehicles`, the 192 runs in release and 8 in debug), `a_loaded_deck_comes_to_rest` near the origin and 1 km out, `a_steady_push_on_what_hangs_is_no_knock`. All three fail without the change.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 

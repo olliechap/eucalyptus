@@ -1038,10 +1038,11 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - The in-house narrow phase's kernel (PHYS-09a, done): contacts between every pair of convex shapes, within 1e-6 m of an `f64` reference and the same a kilometre out; crate-private and wired to nothing until PHYS-09c.
 - Its contacts for triangle meshes, height fields and compounds (PHYS-09b, done): one-sided surfaces, no ghost contacts on inner edges, names that last from tick to tick; crate-private and wired to nothing until PHYS-09c.
 - The in-house step is the default (PHYS-74, review; `reviews/phys74-ruling.md`). For a game that moves to this commit: bits of replays and golden hashes change; a body-state snapshot saved by a world on the backend's step is refused where the substeps differ, which they do by default; `physics.backend: rapier` keeps all as it was.
+- Bridges and what else hangs taut lie still under a load (PHYS-77, review): what a game pushes every tick on a body on joints works through the tick, and joints leave what is off by rounding. The bits of worlds with joints change, on the in-house step.
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.
-- **P4 (v2):** region islands and seams; moving a live world's origin; cooked BVHs and height-field quadtrees; vehicle hooks; decks between two banks that lie still under a load (PHYS-77).
+- **P4 (v2):** region islands and seams; moving a live world's origin; cooked BVHs and height-field quadtrees; vehicle hooks.
 - **P5:** XPBD cloth (PHYS-12a, review), ragdoll drives (PHYS-12b, review), ragdolls on the in-house solver (PHYS-12c), destruction bulk API (PHYS-13a, review), debris at scale (PHYS-13b).
 - **P7 (v3):** articulations, GPU cloth and debris, cross-shard handoff.
 
