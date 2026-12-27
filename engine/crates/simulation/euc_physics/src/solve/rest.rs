@@ -5,8 +5,10 @@
 //! may expect a knock again, and a car that rests on its wheels and one corner rocks for good. So a push that leaves
 //! its body where it is works over the whole tick instead.
 //!
-//! On a body that joints hold every push that comes about as hard as the tick before is a force. What hangs gives way to a
-//! knock before the joints turn it back, and a plank of a bridge under a car's wheel would jump by millimetres each tick.
+//! On a body that joints hold, whether or not the ground does, the part of a push that has gone on for about a second is a
+//! force. What hangs gives way to a knock before the joints turn it back, and a plank of a bridge under a car's wheel would
+//! jump by millimetres each tick. What changes from tick to tick stays a knock: a spring that a game makes of its pushes
+//! would act late as a force, and gain energy without end.
 //!
 //! A blow against a body that may move and bounces is left alone, since a force does not bounce.
 
@@ -24,6 +26,8 @@ pub(crate) struct Kick {
     pub angular: Vec3,
     /// Whether it is far more than it was the tick before.
     pub is_blow: bool,
+    /// What part of it the game has pushed on average for about a second. Over 1 for one that is weaker than that now.
+    pub lasting: f32,
 }
 
 /// A body that was kicked.
@@ -38,7 +42,7 @@ struct Kicked {
     left: f32,
     is_pressed: bool,
     is_blow: bool,
-    /// Whether joints hold it, and it is pushed about as hard as the tick before.
+    /// Whether joints hold it.
     is_drawn: bool,
     /// Whether the blow drives it against what may move and bounces.
     is_struck: bool,
@@ -68,7 +72,7 @@ const LEFT: f32 = 0.01;
 const NONE: u32 = u32::MAX;
 
 /// Takes the kicks that what touched the bodies last tick holds them against out of their velocities, and has them push
-/// for the whole of the tick, and so the steady ones of bodies on `joints`. Any other that moves its body is left as it is.
+/// for the whole of the tick, and so the lasting part of those of bodies on `joints`. Any other that moves its body is left as it is.
 /// There is a kick for each body.
 pub(crate) fn spread(
     bodies: &mut [Body],
@@ -110,7 +114,7 @@ pub(crate) fn spread(
     }
     for b in joints.iter().flat_map(|j| j.bodies) {
         if let Some(k) = s.kicked.get_mut(s.of[b as usize] as usize) {
-            k.is_drawn = !k.is_blow;
+            k.is_drawn = true;
         }
     }
     s.each(manifolds, |k, m, _, _| {
@@ -147,10 +151,16 @@ pub(crate) fn spread(
         let Some(k) = s.kicked.get(*of as usize) else {
             continue;
         };
-        if k.is_drawn || k.is_pressed && !k.is_struck && k.left <= k.given * LEFT {
-            b.linear -= kick.linear;
-            b.angular -= kick.angular;
-            (b.push, b.spin) = (kick.linear * (1.0 / dt), kick.angular * (1.0 / dt));
+        let is_held = k.is_pressed && !k.is_struck && k.left <= k.given * LEFT;
+        let share = match k.is_drawn && !is_held {
+            true => kick.lasting,
+            false => f32::from(u8::from(is_held)),
+        };
+        if share > 0.0 {
+            let (linear, angular) = (kick.linear * share, kick.angular * share);
+            b.linear -= linear;
+            b.angular -= angular;
+            (b.push, b.spin) = (linear * (1.0 / dt), angular * (1.0 / dt));
         }
     }
 }

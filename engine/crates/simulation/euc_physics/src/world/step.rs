@@ -47,6 +47,8 @@ const FACES: f32 = 0.9;
 const LONGER: f32 = 8.0;
 /// A push of over twice the last tick's is a blow. As the square.
 const BLOW: f32 = 4.0;
+/// How long a push has to go on before it works through the tick on a body on joints, in seconds, about.
+const LASTS: f32 = 1.0;
 /// How far a point may have moved, in metres, and still be the one of the same name. A feature of a mesh may be at one
 /// end of a barrel now and have been at its middle.
 const SAME: f32 = 0.02;
@@ -105,6 +107,8 @@ struct Known {
     speed: [Vec3; 2],
     /// How much the game had added to its velocity before the last step, squared.
     kicked: f32,
+    /// What the game has added to its velocity on average over about the last [`LASTS`] seconds, per second.
+    steady: Vec3,
     colliders: usize,
     /// Asleep and at rest, rather than on its way there.
     is_settled: bool,
@@ -307,7 +311,7 @@ struct Work {
     bodies: Vec<solve::Body>,
     /// One for each of `bodies`, and how much the game added to the speed of each that is no kinematic one, squared.
     kicks: Vec<Kick>,
-    kicked: Vec<f32>,
+    kicked: Vec<(f32, Vec3)>,
     /// The places of the kinematic bodies, by index.
     driven: Vec<(u32, u32)>,
     manifolds: Vec<Manifold>,
@@ -352,6 +356,7 @@ impl Own {
             speed: [Vec3::ZERO; 2],
             colliders: usize::MAX,
             kicked: 0.0,
+            steady: Vec3::ZERO,
             is_settled: false,
             is_moved: false,
             is_displaced: false,
@@ -375,7 +380,7 @@ impl Own {
         if let Some(known) = self.known.get_mut(index(body)) {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
-            known.kicked = 0.0;
+            (known.kicked, known.steady) = (0.0, Vec3::ZERO);
             known.is_roused = false;
         }
     }
@@ -1811,12 +1816,23 @@ impl Work {
             let [linear, angular] = known.speed;
             let linear = body.linear - linear;
             let size = linear.dot(linear);
+            // Up to twice, or a push that shrinks a little would count as all of it, and a spring that carries a weight would be
+            // driven.
+            let lasting = match size > 0.0 {
+                true => (known.steady.dot(linear) * dt / size).clamp(0.0, 2.0),
+                false => 0.0,
+            };
+            let mut steady = known.steady;
+            if dt > 0.0 {
+                steady += (linear * (1.0 / dt) - steady) * (dt / (LASTS + dt));
+            }
             self.kicks.push(Kick {
                 linear,
                 angular: body.angular - angular,
                 is_blow: size > BLOW * known.kicked,
+                lasting,
             });
-            self.kicked.push(size);
+            self.kicked.push((size, steady));
             self.bodies.push(body);
         }
         for (_, i) in &s.solved[share.of(1)] {
@@ -1915,7 +1931,8 @@ impl Work {
         }
         let bodies = self.bodies[1..].iter().zip(&self.kicked).zip(&self.ends);
         for ((_, h), ((body, kicked), end)) in s.bodies[share.of(0)].iter().zip(bodies) {
-            own.known[index(*h)].kicked = *kicked;
+            let known = &mut own.known[index(*h)];
+            (known.kicked, known.steady) = *kicked;
             let Some(rb) = st.bodies.get_mut(*h) else {
                 continue;
             };
@@ -2133,7 +2150,7 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
         if s.slots[i].kind == Kind::Dynamic {
             known.is_settled = !s.slots[root].has[2];
             if known.is_settled {
-                known.kicked = 0.0;
+                (known.kicked, known.steady) = (0.0, Vec3::ZERO);
                 rb.sleep();
             }
         }

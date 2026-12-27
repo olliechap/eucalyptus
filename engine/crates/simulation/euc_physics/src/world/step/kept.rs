@@ -70,6 +70,7 @@ impl State {
                     is_roused: k.is_roused,
                     speed: k.speed,
                     kicked: k.kicked,
+                    steady: k.steady,
                 },
                 None => KeptBody {
                     body,
@@ -78,6 +79,7 @@ impl State {
                     is_roused: false,
                     speed: speed(rb),
                     kicked: 0.0,
+                    steady: Vec3::ZERO,
                 },
             });
         }
@@ -179,6 +181,7 @@ impl State {
             known.is_roused = k.is_roused;
             known.speed = k.speed;
             known.kicked = k.kicked;
+            known.steady = k.steady;
         }
         // From one length of tick to another as the step itself does it.
         let by = if own.substep > 0.0 && kept.substep > 0.0 && own.substep != kept.substep {

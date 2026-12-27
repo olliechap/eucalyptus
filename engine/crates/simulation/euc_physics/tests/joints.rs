@@ -655,6 +655,96 @@ fn a_steady_push_on_what_hangs_is_no_knock() {
     }
 }
 
+/// A body of 10 kg with another of `load` on a ball joint, on a spring that the game works out from where the body is and pushes with each
+/// tick. How far the body goes at the most in the first second and in the last.
+fn sprung(hertz: f32, damping: f32, load: f32, gravity: f32, seconds: usize) -> [f32; 2] {
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        gravity: vec3(0.0, -gravity, 0.0),
+        deterministic: true,
+        in_house_detection: true,
+        in_house_step: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let jobs = JobSystem::new(0);
+    let mass = 10.0;
+    let b = cube(&mut w, at(0.0, 0.0, 0.0), Vec3::ONE * 0.2, mass);
+    let hung = cube(&mut w, at(0.0, -0.5, 0.0), Vec3::ONE * 0.05, load);
+    tie(
+        &mut w,
+        [b, hung],
+        vec3(0.0, -0.3, 0.0),
+        JointKind::Spherical,
+    );
+    w.set_velocity(b, vec3(0.0, 1.0, 0.0), Vec3::ZERO).unwrap();
+    w.set_velocity(hung, vec3(0.0, 1.0, 0.0), Vec3::ZERO)
+        .unwrap();
+    let swing = std::f32::consts::TAU * hertz;
+    let mut most = [0.0f32; 2];
+    for tick in 0..60 * seconds {
+        let up = place(&w, b).y;
+        if tick < 60 {
+            most[0] = most[0].max(up.abs());
+        } else if tick >= 60 * (seconds - 1) {
+            most[1] = most[1].max(up.abs());
+        }
+        let v = w.body_velocity(b).unwrap().0.y;
+        let push = -swing * swing * up - 2.0 * damping * swing * v;
+        let force = (push + gravity) * (mass + load);
+        let (centre, _) = w.body_pose(b).unwrap();
+        w.apply_impulse(b, vec3(0.0, force / 60.0, 0.0), centre)
+            .unwrap();
+        w.step(&jobs, DT);
+    }
+    most
+}
+
+/// A push that changes from tick to tick acts at once, or a spring that a game makes of it would act late and be driven.
+#[test]
+fn a_games_spring_gains_nothing_on_a_joint() {
+    for hertz in [1.0, 2.0, 3.0, 5.0, 8.0] {
+        let [first, last] = sprung(hertz, 0.0, 0.1, 0.0, 10);
+        println!("{hertz} Hz: {first} m, then {last} m");
+        assert!(last < 1.25 * first, "{hertz} Hz: {first}, {last}");
+        let [first, last] = sprung(hertz, 0.05, 0.1, 0.0, 10);
+        println!("{hertz} Hz, damped: {first} m, then {last} m");
+        assert!(last < 0.1 * first, "{hertz} Hz: {first}, {last}");
+    }
+}
+
+/// Nor one that carries the body and as heavy a load against their weight.
+#[test]
+fn a_games_spring_that_carries_a_load_gains_nothing() {
+    for hertz in [1.0, 2.0, 4.0] {
+        let [first, last] = sprung(hertz, 0.02, 10.0, 9.81, 30);
+        println!("{hertz} Hz: {first} m, then {last} m");
+        assert!(last < 0.1 * first, "{hertz} Hz: {first}, {last}");
+    }
+}
+
+/// How long a push has gone on is in a full snapshot.
+#[test]
+fn a_pushed_plank_goes_on_bit_for_bit() {
+    let jobs = JobSystem::new(0);
+    let mut w = world(true);
+    let all = deck(&mut w, at(0.0, 0.0, 0.0), 0.05, 60.0);
+    let mut on = |w: &mut PhysicsWorld, ticks: usize| {
+        for _ in 0..ticks {
+            let (place, _) = w.body_pose(all[4]).unwrap();
+            w.apply_impulse(all[4], vec3(3.0, -110.0, 0.0), place)
+                .unwrap();
+            w.step(&jobs, DT);
+        }
+        w.snapshot().to_bytes()
+    };
+    on(&mut w, 40);
+    let middle = w.snapshot();
+    let first = on(&mut w, 40);
+    on(&mut w, 25);
+    w.restore(&middle).unwrap();
+    assert!(first == on(&mut w, 40));
+}
+
 /// How many of 60 arms and tables fall asleep within 15 s: about half, with every pass too, and far fewer where passes are
 /// left out too early (PHYS-65).
 #[test]
