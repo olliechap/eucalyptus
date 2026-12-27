@@ -9,6 +9,7 @@
 //! feature after the deferred path and lighting.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_materials::{
@@ -136,12 +137,28 @@ const MATERIAL_FRAME_STRIDE: u64 = 256;
 /// The grading LUT (a 3D `Rgba16Float` texture, baked on the GPU when the grade changes).
 pub const GRADE_LUT: &str = "post.grade_lut";
 
+/// The light the last step reads, under one name whatever the settings turn on or off: HDR before
+/// exposure and grading. It names the last of [`LENS_COLOR`], [`POST_COLOR`] and the others that
+/// this view made, or [`SCENE_HDR`]. A feature that reads it declares [`UseKind::Read`] on it.
+pub const POST_LIGHT: &str = "post.light";
+/// The finished picture, for a feature that changes it before it reaches the screen (POST-42):
+/// exposed, graded and tonemapped, at the output's size and in its format, so what is read can be
+/// written back as it is. Made only while an enabled feature declares [`UseKind::Read`] on it.
+/// That feature also declares [`UseKind::Write`] on [`OUTPUT`] at [`InsertionPoint::Post`] and
+/// clears what it draws into; post's own write is then left out, and the UI draws over the
+/// result. In a frame where the feature adds no pass, post writes the output as ever. A view that
+/// post leaves alone has no `POST_GRADED`: the feature then adds no pass. On an HDR output the
+/// values are encoded for that display, as the output's own are.
+pub const POST_GRADED: &str = "post.graded";
+
 /// [`TAA_LOCK`]'s format: the two motion components a lock was set with (POST-22).
 const TAA_LOCK_FORMAT: Format = Format::Rg16Float;
 /// [`TAA_AUX`]'s format: a view distance and the packed history length and lock (POST-23).
 const TAA_AUX_FORMAT: Format = Format::Rg16Float;
 
-const PARAMS_BYTES: u64 = 320;
+const PARAMS_BYTES: u64 = 448;
+/// Balls TAA can drop its history in at once; past it the last one grows to hold the rest.
+const MAX_DROPS: usize = 8;
 /// `GradeParams` in the bake shader: seven `vec4`s.
 const GRADE_PARAMS_BYTES: u64 = 112;
 /// Pixels a side of a motion blur tile (`TILE` in the shader).
@@ -187,10 +204,29 @@ pub struct PostStats {
     pub bloom_levels: u32,
 }
 
+/// How fast the GPU runs ([`PostHandle::gpu_pace`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuPace {
+    /// The frame `frame_ms` is of.
+    pub frame: u64,
+    /// GPU milliseconds of the whole frame.
+    pub frame_ms: f32,
+    /// GPU milliseconds a megapixel of post's last step (`post.tonemap`, or
+    /// `post.tonemap_graded` for a feature that reads [`POST_GRADED`]), whose work depends on the
+    /// size of the view's output and hardly on the quality. When the same work takes longer, the
+    /// chip runs slower.
+    pub fixed_ms: f32,
+    /// Which work that was: another number after the output's size or something the step itself
+    /// does (sharpening, a colour filter, grain, the output's encoding) changed.
+    pub work: u64,
+}
+
 #[derive(Default)]
 struct Shared {
     stack: PostStack,
     reset_all: bool,
+    /// Balls to drop the history in next frame ([`PostHandle::drop_history`]).
+    drops: Vec<(WorldPos, f32)>,
     captures: Vec<Stage>,
     /// Each captured stage's copy, and the rectangle of it the last frame drew (a render-size
     /// stage under dynamic resolution draws only part of its texture, POST-18).
@@ -210,6 +246,9 @@ struct Shared {
     view_stacks: HashMap<ViewId, PostStack>,
     stats: PostStats,
     timer: GpuTimer,
+    /// Whether the fixed pass is timed, and its newest time ([`PostHandle::gpu_pace`]).
+    time_pace: bool,
+    pace: Option<GpuPace>,
     /// Dynamic resolution (POST-05): updated once a frame in `prepare` while the stack has it
     /// on, and read by the render-scale hook.
     drs: DynamicResolution,
@@ -408,6 +447,26 @@ impl PostHandle {
         self.lock().reset_all = true;
     }
 
+    /// Drops TAA's history next frame for whatever is, or was last frame, within `radius_m` of
+    /// `center` (POST-44): call it with the bounds of a thing that was swapped for another in its
+    /// place, so that no trace of the old one stays. For a thing that jumped, call it for the old
+    /// place and for the new one. See-through things write no depth, so theirs is not found. The rest of the picture
+    /// keeps its history. What is in the ball shows one frame without anti-aliasing, so do not
+    /// call it every frame. At most eight balls a frame are kept apart; the eighth grows to hold any
+    /// more.
+    pub fn drop_history(&self, center: WorldPos, radius_m: f32) {
+        if !(radius_m.is_finite() && radius_m > 0.0) {
+            return;
+        }
+        let mut s = self.lock();
+        if s.drops.len() < MAX_DROPS {
+            s.drops.push((center, radius_m));
+        } else if let Some((at, radius)) = s.drops.last_mut() {
+            let apart = center.relative_to(*at).length();
+            *radius = radius.max(apart + radius_m);
+        }
+    }
+
     /// Tells dynamic resolution about the next frame: a heavy frame drops the scale ahead of
     /// it ([`FrameCostHint::HeavyAhead`]). The last hint before a frame wins; a camera cut
     /// from [`Self::reset_history`] wins over any hint.
@@ -519,6 +578,28 @@ impl PostHandle {
 
     pub fn stats(&self) -> PostStats {
         self.lock().stats
+    }
+
+    /// The lowest render scale the upscaler in use takes; a lower `r.post.scale` or
+    /// `r.post.drs_min_scale` draws at this one.
+    pub fn lowest_scale(&self) -> f32 {
+        self.lock().selected_caps().min_scale
+    }
+
+    /// Times the whole frame and post's last step from the next frame on, for [`Self::gpu_pace`]
+    /// (POST-43). Automatic quality turns it on.
+    pub fn time_gpu_pace(&self, on: bool) {
+        let mut s = self.lock();
+        s.time_pace = on;
+        if !on {
+            s.pace = None;
+        }
+    }
+
+    /// The newest GPU times that came back, some frames old, while [`Self::time_gpu_pace`] is on.
+    /// `None` without encoder timestamps. Never blocks.
+    pub fn gpu_pace(&self) -> Option<GpuPace> {
+        self.lock().pace
     }
 
     /// GPU milliseconds per post pass of the last frame. Empty without encoder timestamps.
@@ -680,6 +761,8 @@ pub struct PostFeature {
     frame_volumes: Vec<PostVolume>,
     frame_overrides: HashMap<ViewId, PostOverrides>,
     reset_frame: bool,
+    /// The balls TAA drops its history in this frame.
+    frame_drops: Vec<(WorldPos, f32)>,
     /// Frames prepared, for the grain's noise.
     frame: u32,
     /// The material runtime post materials come from (MAT-17), when the feature draws them.
@@ -737,6 +820,7 @@ impl PostFeature {
             frame_volumes: Vec::new(),
             frame_overrides: HashMap::new(),
             reset_frame: false,
+            frame_drops: Vec::new(),
             frame: 0,
             materials: None,
             upscalers: vec![Box::new(FsrUpscaler::new())],
@@ -798,6 +882,7 @@ impl PostFeature {
         taa_at_render: bool,
         no_sharpen: bool,
         limit_at_render: bool,
+        origin: WorldPos,
     ) -> Vec<u8> {
         let e = &s.exposure;
         let (min_ev, max_ev, up, down) = match e.mode {
@@ -915,7 +1000,13 @@ impl PostFeature {
             s.color_limit.steps(),
             s.color_limit.dither.clamp(0.0, 1.0),
         ];
-        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+        let mut drops = [[0.0; 4]; MAX_DROPS];
+        for (ball, (center, radius)) in drops.iter_mut().zip(&self.frame_drops) {
+            let c = center.relative_to(origin);
+            *ball = [c.x, c.y, c.z, *radius];
+        }
+        let values = values.iter().chain(drops.as_flattened());
+        values.flat_map(|v| v.to_le_bytes()).collect()
     }
 
     /// Finds or makes the view's state. True when the camera teleported since last frame.
@@ -1131,6 +1222,18 @@ fn effect_pass(
     });
 }
 
+/// A number for the work post's last step `pass` does, for [`GpuPace::work`]: the output's size and
+/// each thing the shader only does when it is on.
+fn last_step_work(pass: &str, size: [u32; 2], stack: &PostStack, no_sharpen: bool) -> u64 {
+    let mut work = DefaultHasher::new();
+    let access = &stack.access;
+    (pass, size, stack.output.mode, stack.debug as u8).hash(&mut work);
+    (!no_sharpen && access.sharpen > 0.0).hash(&mut work);
+    (access.filters(), access.flash_limiter).hash(&mut work);
+    (stack.lens.grain, stack.color_limit.steps() > 0.0).hash(&mut work);
+    work.finish()
+}
+
 /// A 3D `Rgba16Float` texture for the grading LUT (`storage`) or an authored one.
 fn lut_texture(
     device: &Device,
@@ -1310,6 +1413,8 @@ impl RenderFeature for PostFeature {
         vec![
             ResourceUse::new(InsertionPoint::Post, SCENE_HDR, UseKind::Read),
             ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Write),
+            ResourceUse::creates(POST_LIGHT),
+            ResourceUse::creates(POST_GRADED),
         ]
     }
 
@@ -1702,6 +1807,7 @@ impl RenderFeature for PostFeature {
         let (stack, reset, timer, dirt) = {
             let mut s = self.shared.lock();
             let reset = std::mem::take(&mut s.reset_all);
+            self.frame_drops = std::mem::take(&mut s.drops);
             let hint = std::mem::take(&mut s.drs_hint);
             self.frame_volumes.clone_from(&s.volumes);
             self.frame_overrides.clone_from(&s.view_overrides);
@@ -1721,6 +1827,17 @@ impl RenderFeature for PostFeature {
                     gpu_ms: t.gpu_ms as f32,
                 });
                 s.drs.update(ctx.frame, sample, hint);
+            }
+            if let Some((fixed_ms, work)) = s.timer.take_clock()
+                && let Some(t) = ctx.gpu_frame
+                && s.time_pace
+            {
+                s.pace = Some(GpuPace {
+                    frame: t.frame,
+                    frame_ms: t.gpu_ms as f32,
+                    fixed_ms,
+                    work,
+                });
             }
             (s.drawn_stack(), reset, s.timer.clone(), s.dirt.take())
         };
@@ -1777,9 +1894,11 @@ impl RenderFeature for PostFeature {
         )
     }
 
-    /// Dynamic resolution reads the renderer's whole-frame GPU time while it is on.
+    /// Dynamic resolution and [`PostHandle::gpu_pace`] read the renderer's whole-frame GPU time
+    /// while they are on.
     fn wants_gpu_frame_time(&self) -> bool {
-        self.shared.lock().drs_steers()
+        let s = self.shared.lock();
+        s.drs_steers() || s.time_pace
     }
 
     fn jitter(&mut self, view: &View, frame: u64) -> Option<[f32; 2]> {
@@ -1863,7 +1982,14 @@ impl RenderFeature for PostFeature {
             .write_buffer(
                 params,
                 0,
-                &self.params_bytes(&stack, lut_size, taa_at_render, no_sharpen, nearest),
+                &self.params_bytes(
+                    &stack,
+                    lut_size,
+                    taa_at_render,
+                    no_sharpen,
+                    nearest,
+                    ctx.scene.origin(),
+                ),
             )
             .is_err()
         {
@@ -2100,6 +2226,7 @@ impl RenderFeature for PostFeature {
                 (false, false) => gpu.taa_nolock_full,
             };
             let (taa_layout, dummy) = (gpu.taa_layout, gpu.dummy);
+            let drops = self.frame_drops.len() as u32;
             let t = timer.clone();
             graph.add_pass(
                 "post.taa",
@@ -2167,12 +2294,14 @@ impl RenderFeature for PostFeature {
                         };
                         // Bit 1: last frame's lock, packed in the aux history, counts. Bit 2: the
                         // colour history is compact, so TAA rounds its writes (POST-23). Bit 3: the base
-                        // colour and emitted light are bound (POST-38).
+                        // colour and emitted light are bound (POST-38). Bits 4 to 7: how many
+                        // balls drop their history (POST-44).
                         let words: Vec<u8> = [
                             u32::from(valid)
                                 | (u32::from(lock_valid) << 1)
                                 | (u32::from(compact) << 2)
-                                | (u32::from(surface.is_some()) << 3),
+                                | (u32::from(surface.is_some()) << 3)
+                                | (drops << 4),
                             u32::from(reset),
                             u32::from(reactive.is_some()),
                         ]
@@ -2719,22 +2848,38 @@ impl RenderFeature for PostFeature {
             );
         }
 
-        // Exposure, grade and tonemap into the view's output.
-        let (tonemap, tonemap_layout) = (gpu.tonemap, gpu.tonemap_layout);
-        let t = timer.clone();
-        let source = graded_source.clone();
-        graph.add_pass(
-            "post.tonemap",
-            InsertionPoint::Post,
-            PassKind::Raster,
-            move |pass| {
+        if let Some(light) = graph.texture(&graded_source) {
+            graph.alias_texture(POST_LIGHT, light);
+        }
+
+        // Exposure, grade and tonemap into the view's output, and into a picture of its own when
+        // a feature asks for one: the graph drops whichever nothing uses.
+        let [width, height] = view.output_size();
+        let graded = ctx.reads(POST_GRADED);
+        if graded {
+            let desc = GraphTextureDesc::new(width, height, ctx.output_format);
+            graph.create_texture(POST_GRADED, desc);
+        }
+        let targets = [
+            ("post.tonemap", OUTPUT),
+            ("post.tonemap_graded", POST_GRADED),
+        ];
+        let timed = matches!(view.kind, ViewKind::Main) && shared.lock().time_pace;
+        let megapixels = (width as f32 * height as f32) / 1.0e6;
+        for (name, target) in targets.into_iter().take(1 + usize::from(graded)) {
+            let work = last_step_work(name, [width, height], stack, no_sharpen);
+            let (tonemap, tonemap_layout) = (gpu.tonemap, gpu.tonemap_layout);
+            let t = timer.clone();
+            let source = graded_source.clone();
+            graph.add_pass(name, InsertionPoint::Post, PassKind::Raster, move |pass| {
                 let color = read(pass, &source);
                 let lut = read(pass, GRADE_LUT);
                 if let Some(b) = pass.buffer(EXPOSURE) {
                     pass.read_buffer(b, BufferRead::Storage);
                 }
-                if let Some(out) = pass.texture(OUTPUT) {
-                    pass.color_target(0, out, LoadOp::Clear([0.0, 0.0, 0.0, 1.0]), StoreOp::Store);
+                if let Some(out) = pass.texture(target) {
+                    let clear = LoadOp::Clear([0.0, 0.0, 0.0, 1.0]);
+                    pass.color_target(0, out, clear, StoreOp::Store);
                 }
                 Box::new(move |ctx| {
                     let (Some(color), Some(lut)) = (texture(ctx, color), texture(ctx, lut)) else {
@@ -2759,9 +2904,12 @@ impl RenderFeature for PostFeature {
                     );
                     t.end(ctx.encoder, slot);
                     t.resolve(ctx.encoder);
+                    if timed {
+                        t.read_clock(ctx.encoder, slot, megapixels, work);
+                    }
                 })
-            },
-        );
+            });
+        }
 
         // Copies of requested stages.
         let stages = shared.lock().captures.clone();

@@ -54,6 +54,7 @@ somewhere, such as after a respawn.
 | Need | Use |
 |---|---|
 | Jump to a new place without sweeping there (a door, a teleport) | `CameraRig::cut`, and `world.post.reset_history()` so exposure and anti-aliasing start again. A `RespawnRequest` cuts the rig itself |
+| Swap one thing for another in its place, or make it jump, with no trace of the old one | `world.post.drop_history(centre, radius)` with its bounds, in that frame. For a jump, call it for the old place and for the new one. The rest of the picture keeps its anti-aliasing |
 | Shake on an explosion or a hit | `CameraRig::start_shake`; the player's shake setting scales it |
 | Switch between cameras with a blend (a cutscene, a security camera, a vehicle) | A `ViewCandidate` on each entity with a `CameraView`, and the `ViewArbiter`, which picks one |
 | A fixed or scripted camera | Give `Client::render` your own `Camera::looking_at(eye, target, fov_y)` |

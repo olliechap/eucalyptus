@@ -1070,3 +1070,37 @@ fn a_character_fades_by_the_view_only_with_its_flags() {
     assert!(characters.set_fade_flags(r.scene_mut(), id, 0).is_err());
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
+
+/// REND-69: a character carries the game's own flags from when it is made, on every part, and
+/// keeps its others.
+#[test]
+fn a_character_carries_the_games_flags_on_every_part() {
+    use euc_renderer::{FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_USER_0, FLAG_USER_2};
+    let Some((mut r, characters, _)) = setup() else {
+        return;
+    };
+    let device = r.device().clone();
+    let mut cube = MeshData::cube(0.5);
+    cube.joints = vec![[0, 0, 0, 0]; cube.positions.len()];
+    cube.weights = vec![[1.0, 0.0, 0.0, 0.0]; cube.positions.len()];
+    cube.submeshes = vec![0..18, 18..36];
+    let mesh = characters.add_mesh(&device, r.scene_mut(), &cube).unwrap();
+    let material = euc_renderer::MaterialId::DEFAULT;
+    let desc = CharacterDesc {
+        user_flags: FLAG_USER_2 | 1 << 20,
+        ..CharacterDesc::new(mesh, material, WorldPos::ORIGIN)
+    };
+    let id = characters
+        .spawn_parts(r.scene_mut(), desc, &[material, material])
+        .unwrap();
+    let flags = |r: &Renderer| {
+        let part = characters.part_instances(id)[0];
+        [characters.instance(id).unwrap(), part].map(|i| r.scene().flags(i).unwrap())
+    };
+    let own = [FLAG_HIDDEN | FLAG_CAST_SHADOW, FLAG_HIDDEN];
+    assert_eq!(flags(&r), own.map(|f| f | FLAG_USER_2));
+    characters
+        .set_user_flags(r.scene_mut(), id, FLAG_USER_0)
+        .unwrap();
+    assert_eq!(flags(&r), own.map(|f| f | FLAG_USER_0));
+}

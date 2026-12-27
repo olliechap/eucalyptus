@@ -607,6 +607,10 @@ pub fn box_shadow_coverage(rect: Rect, radius: f32, blur: f32, x: f32, y: f32) -
 /// the same: `a + (b - a) * t` across, then down. The distance in texels is the byte over 255
 /// less a half, times `range`; times `rect.w / uv.w` it is in pixels. `ui.wgsl` computes the
 /// same in the same order.
+///
+/// A blurred edge fades to nothing within the field's reach (UI-50), so no box shows round the
+/// glyph: the Gaussian's deviation is held to half of that reach, which is a blur of about a
+/// tenth of the letter's size. A wider blur looks like that one.
 pub fn field_coverage(
     rect: Rect,
     uv: Rect,
@@ -648,8 +652,12 @@ pub fn field_coverage(
         (d + 0.5).clamp(0.0, 1.0)
     } else {
         let d = (t[3] - 0.5) * range * scale;
-        let k = std::f32::consts::FRAC_1_SQRT_2 / box_shadow_sigma(blur);
-        (0.5 + 0.5 * erf(d * k)).clamp(0.0, 1.0)
+        // One texel short of the field's edge, so the box's outermost texels are clear too.
+        let reach = ((range * 0.5 - 1.0) * scale).max(0.0);
+        let sigma = box_shadow_sigma(blur).min((reach * 0.5).max(0.01));
+        let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+        let low = 0.5 - 0.5 * erf(reach * k);
+        ((0.5 + 0.5 * erf(d * k) - low) / (1.0 - 2.0 * low)).clamp(0.0, 1.0)
     }
 }
 

@@ -2910,3 +2910,129 @@ on a character's shoulders was not reproduced in the engine's scenes, so it may 
 **Before `done`.** With POST-39's (VER-23), a person looks at a walking character at 0.5 and 0.67 on a real GPU.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-42 A game can change the finished picture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | REND-70 | review |
+
+**Goal.** From a game's feedback list, entry 33. A feature could draw after post, but the finished picture was only in
+the output, which in a window can be written and not read. The game copied post's last step into a shader of its own
+and guessed which texture held the light, which changes with the settings.
+
+**Built (review).**
+- `POST_GRADED` (`post.graded`) is the finished picture in a texture of its own, at the output's size and in its
+  format. Post makes it only while a feature declares that it reads it. That feature writes the output, and the UI
+  draws over the result.
+- With nobody asking, no pass and no texture is added. With a reader, the graph drops post's own write to the output, so
+  the picture is still graded once, unless `Stage::Final` is being captured. If the reader adds no pass in a frame, the
+  output is as before.
+- `POST_LIGHT` (`post.light`) names the light the last step reads, whichever texture that is this frame.
+- `LENS_COLOR` and `GRADE_LUT` are exported.
+
+**Not built.** The last step's colour maths as a WGSL snippet. The feedback asked for it only until a feature could
+read the finished picture.
+
+**Limits.** One feature can do this at a time: two that both read `POST_GRADED` would each write the whole output.
+A `Stage::Final` capture shows post's own picture, before the feature.
+
+**Tests.** `tests/graded.rs`: a feature that turns marked things to their negative, in a window's place and offscreen;
+the same bytes as without it when nothing is marked; half the render scale; post turned off; the passes that run in
+each case; and which texture `POST_LIGHT` names with bloom and the lens effects on and off.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-10-ruling.md`.
+
+**Before `done`.** A game replaces its copy of the last step with this, in a real window.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-43 How fast the GPU runs, from a pass of fixed work
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | POST-05 | review |
+
+**Goal.** SET-24 needs a clock for the graphics chip, read every frame without waiting.
+
+**Built (review).** `PostHandle::time_gpu_pace` turns it on, and `PostHandle::gpu_pace` gives the newest whole-frame GPU time and
+the time of post's last step a megapixel of output, some frames old. That step's work depends on the output's size and hardly on
+the quality. It is `post.tonemap`, or `post.tonemap_graded` while a feature reads `POST_GRADED`. `GpuPace::work` changes when the
+step does other work, such as sharpening. It costs the reading of two timestamps a frame and gives `None` on a device without timestamps between passes.
+
+**Limits.** A game that replaces post's last step altogether has no time to read.
+
+**Tests.** `the_gpu_pace_is_timed_only_when_asked`, and `tests/graded.rs`'s `the_gpu_pace_is_timed_with_a_reader`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-44 Drop the history of one thing's place
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | POST-03 | review |
+
+**Goal.** From a game's feedback list, entry 43. A character swapped for another in the same place left a faint trace for a quarter of a
+second, and `reset_history` clears the whole picture.
+
+**Built (review).** `PostHandle::drop_history(centre, radius)` drops TAA's history next frame for each pixel whose surface is in that
+ball, or was last frame. Eight balls a frame; the eighth grows to hold any more.
+
+**Not built.** Doing it wherever the id under a pixel changes: every jittered edge does that each frame, and would lose its
+anti-aliasing. The histories of screen GI, reflections and SDF GI are not dropped.
+
+**Tests.** `a_dropped_history_starts_again_only_in_its_ball`.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Before `done`.** The game's character page uses it.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-45 FSR 1 down to a third of the output
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | POST-06, POST-34 | review |
+
+**Goal.** `r.post.scale` and `r.post.drs_min_scale` go down to 0.33, but FSR 1 was held at 0.5, so a slow game that uses it had no
+resolution left to give.
+
+**Built (review).** `FSR_MIN_SCALE` is 0.33, as for TAAU. AMD made FSR 1 for up to two times on each axis. At three times it scores a
+little worse than at two, and well better than bilinear on thin wires and the pan, but worse than bilinear on a moving thin wire.
+Mean FLIP on lavapipe, all measured on one commit:
+
+| Scene | FSR 1 at 50% | FSR 1 at 33% | TAAU at 33% | Bilinear at 33% |
+|---|---|---|---|---|
+| Thin wires | 0.0336 | 0.0347 | 0.0248 | 0.0876 |
+| Pan | 0.0404 | 0.0447 | 0.0358 | 0.0781 |
+| Moving wire | 0.0129 | 0.0106 | 0.0085 | 0.0085 |
+
+Dynamic resolution's lowest scale stays 0.5 by default (0.4 at Phone), so only a game, a player or automatic quality goes lower.
+
+**Tests.** `taau_quality_at_33_percent` holds FSR 1 at 33% too.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-11-ruling.md`.
+
+**Before `done`.** A person looks at FSR 1 at 0.4 on a real GPU (VER-23).
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-46 Slow small passes after a jump to full quality
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | SET-24 | todo |
+
+**Goal.** From a game's feedback list, entry 40. On an Iris Xe, for 160 seconds after automatic quality jumped back to full,
+`post.fsr.rcas` took 11 to 17 ms (0.5 before) and `lighting.prepare` 3 ms (0.1 before).
+
+**Found so far.** Nothing on lavapipe. Jumping between Medium, Low and High nine times with FSR 1 at half scale, both passes kept
+their times, no texture or buffer was made once each preset had settled, and memory came back to the same amount. The passes do the same
+work at every quality. Both follow a barrier, so their time may hold the barrier's own cost. The jump itself is gone (SET-24).
+
+**To do.** If a log shows it again: a GPU capture (Intel GPA) of one slow frame on that chip.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).

@@ -58,9 +58,10 @@ use euc_renderer::{
     MaterialId, MeshData, PassBuilder, PassContext, PassKind, PrepareContext, RenderError,
     RenderFeature, RenderGraph, RenderWorld, ResourceUse, SortView, TextureRead, TranslucentItem,
     TranslucentLayer, TranslucentRecorder, TranslucentSetup, UseKind, View, ViewId, ViewKind,
-    FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE, GBUFFER_ALBEDO, GBUFFER_DEPTH,
-    GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL, MATERIAL_FLAG_TWO_SIDED,
-    SCENE_HDR, SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS, TRANSLUCENT_QUEUE,
+    FLAG_CAST_SHADOW, FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE, FLAG_USER_ALL, GBUFFER_ALBEDO,
+    GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, GBUFFER_NORMAL,
+    MATERIAL_FLAG_TWO_SIDED, SCENE_HDR, SHADOW_CONSTANT_BIAS, SHADOW_DEPTH, SHADOW_SLOPE_BIAS,
+    TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
     AddressMode, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -344,6 +345,9 @@ pub struct CharacterDesc {
     pub rotation: Quat,
     pub scale: Vec3,
     pub cast_shadow: bool,
+    /// The game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`), or 0. Other bits
+    /// are ignored.
+    pub user_flags: u32,
 }
 
 impl CharacterDesc {
@@ -356,6 +360,7 @@ impl CharacterDesc {
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
             cast_shadow: true,
+            user_flags: 0,
         }
     }
 }
@@ -866,6 +871,7 @@ impl Characters {
             .ok_or(CharacterError::UnknownMesh(desc.mesh))?
             .clone();
         let flags = FLAG_HIDDEN
+            | (desc.user_flags & FLAG_USER_ALL)
             | if desc.cast_shadow {
                 FLAG_CAST_SHADOW
             } else {
@@ -975,8 +981,9 @@ impl Characters {
         };
         scene.set_material(entry.instance, first)?;
         let geometry = state.meshes[entry.mesh.0 as usize].geometry;
-        // A new part fades as the character does (REND-59).
-        let flags = FLAG_HIDDEN | (scene.flags(entry.instance).unwrap_or(0) & FADES);
+        // A new part fades as the character does (REND-59) and has the game's flags (REND-69).
+        let kept = FADES | FLAG_USER_ALL;
+        let flags = FLAG_HIDDEN | (scene.flags(entry.instance).unwrap_or(0) & kept);
         let parts = state.parts.entry(id.0).or_default();
         for (k, &material) in rest.iter().enumerate() {
             match parts.get(k) {
@@ -1250,6 +1257,23 @@ impl Characters {
             if let Some(was) = scene.flags(part) {
                 scene.set_flags(part, (was & !FADES) | (flags & FADES))?;
             }
+        }
+        Ok(())
+    }
+
+    /// Sets the game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`) on every part of
+    /// a character. Other bits are ignored.
+    pub fn set_user_flags(
+        &self,
+        scene: &mut GpuScene,
+        id: CharacterId,
+        flags: u32,
+    ) -> Result<(), CharacterError> {
+        let instance = self
+            .instance(id)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        for part in std::iter::once(instance).chain(self.part_instances(id)) {
+            scene.set_user_flags(part, flags)?;
         }
         Ok(())
     }
@@ -2143,6 +2167,9 @@ impl CharacterFeature {
                     if was.crowd.fade_flags != c.fade_flags {
                         let _ = crowds.set_fade_flags(scene, id, c.fade_flags);
                     }
+                    if was.crowd.user_flags != c.user_flags {
+                        let _ = crowds.set_user_flags(scene, id, c.user_flags);
+                    }
                     let _ = crowds.set_frame(id, clip, x.frame.phase);
                     if was.crowd.cast_shadow != c.cast_shadow {
                         let _ = crowds.set_cast_shadow(id, c.cast_shadow);
@@ -2181,6 +2208,7 @@ impl CharacterFeature {
                 scale: c.scale,
                 cast_shadow: c.cast_shadow,
                 seed: c.seed,
+                user_flags: c.user_flags,
             };
             let Ok(id) = crowds.spawn(scene, desc) else {
                 continue;
@@ -2376,6 +2404,9 @@ impl CharacterFeature {
                     if was.fade_flags != c.fade_flags {
                         let _ = characters.set_fade_flags(scene, id, c.fade_flags);
                     }
+                    if was.user_flags != c.user_flags {
+                        let _ = characters.set_user_flags(scene, id, c.user_flags);
+                    }
                     if entry.last.morph_weights != x.morph_weights {
                         let _ = characters
                             .set_morph_weights(id, x.morph_weights.as_deref().unwrap_or(&[]));
@@ -2401,6 +2432,7 @@ impl CharacterFeature {
                 rotation: x.rotation,
                 scale: c.scale,
                 cast_shadow: c.cast_shadow,
+                user_flags: c.user_flags,
             };
             let Ok(id) = characters.spawn(scene, desc) else {
                 continue;

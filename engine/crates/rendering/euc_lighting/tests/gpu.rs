@@ -306,6 +306,7 @@ fn the_lean_resolve_lights_as_the_whole_one_does() {
     s.lighting.set_light(3, three_area_lights()[0]);
     s.render(&view, 1);
     assert!(!s.lighting.stats().lean_resolve, "an area light");
+    assert_eq!(s.lighting.stats().whole_reasons(), ["area lights"]);
 }
 
 /// A box on the floor under a sun `elevation_deg` above the horizon, shadowing with `bias` (or
