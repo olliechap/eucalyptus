@@ -1,6 +1,6 @@
 //! Closed forms: closest points of points, segments and triangles, and a point against each core.
 
-use super::shape::{sign, Core};
+use super::shape::{sign, Core, Solid};
 use super::vec::{v, V};
 
 /// How two cores stand to each other: the unit direction from A to B, the gap between the cores
@@ -245,4 +245,99 @@ pub(crate) fn segment_pair(a: [V; 2], b: [V; 2]) -> Closest {
         gap: apart.dot(normal),
         pair: Some([on_a, on_b]),
     }
+}
+
+/// `face`, a triangle or a box, and `other`, when what reaches deepest into the flat nearest `other` lies
+/// over the inside of that flat: the face as A. `None` when it does not, or when that is not shown to be
+/// the answer.
+///
+/// Clear of the flat, the foot of the deepest point is in the core, so nothing is nearer. Sunk into a box
+/// by `depth`, that point has to come out, and no side lets it out nearer than the flat. A triangle has no
+/// inside: turned from its normal by an angle `t`, a push has to clear the deepest point of a circle of
+/// the triangle round its foot, `depth * cos(t) + r * sin(t)`, which is no less than `depth` while the
+/// circle's `r` is not; and past a right angle it has to clear the middle of `other`, which is at least
+/// as far off and has at least as large a circle.
+pub(crate) fn over_flat(face: &Solid<'_>, other: &Solid<'_>) -> Option<Closest> {
+    let middle = face.at.inv_point(other.centre());
+    let deepest = |n: V| face.at.inv_point(other.support(face.at.dir(-n)));
+    let (normal, p, gap) = match face.core {
+        Core::Triangle(t) => {
+            let n = (t[1] - t[0]).cross(t[2] - t[0]).unit()?;
+            let n = n * sign((middle - t[0]).dot(n), 1.0);
+            let p = deepest(n);
+            let gap = (p - t[0]).dot(n);
+            let room = |p: V| {
+                let mut least = f64::INFINITY;
+                // The sides run the other way round seen from behind, so each is told by its far corner.
+                for i in 0..3 {
+                    let edge = t[(i + 1) % 3] - t[i];
+                    let far = t[(i + 2) % 3] - t[i];
+                    let inward = (far - edge * (far.dot(edge) / edge.dot(edge))).unit()?;
+                    least = least.min((p - t[i]).dot(inward));
+                }
+                Some(least)
+            };
+            let around = room(p)?;
+            if around <= 0.0 {
+                return None;
+            }
+            if gap <= 0.0
+                && (around < -gap || (middle - t[0]).dot(n) < -gap || room(middle)? < -gap)
+            {
+                return None;
+            }
+            (n, p, gap)
+        }
+        Core::Box(h) => {
+            let past = |i: usize| middle.get(i).abs() - h.get(i);
+            let axis = (1..3).fold(0, |best, i| if past(i) > past(best) { i } else { best });
+            let n = V::axis(axis) * sign(middle.get(axis), 1.0);
+            let p = deepest(n);
+            let gap = p.dot(n) - h.get(axis);
+            let is_over = (0..3)
+                .filter(|i| *i != axis)
+                .all(|i| h.get(i) - p.get(i).abs() > (-gap).max(0.0));
+            // Nor through the far side.
+            if !is_over || -gap > h.get(axis) {
+                return None;
+            }
+            (n, p, gap)
+        }
+        _ => return None,
+    };
+    Some(inside(p, normal, gap))
+}
+
+/// Triangle `t` and the segment `s` that lies clear of it: the triangle as A. Nearest are an end of the
+/// segment and the triangle, or the segment and a side. `None` when it goes through, or so nearly touches
+/// that the line between them is mostly rounding.
+pub(crate) fn triangle_segment(t: [V; 3], s: [V; 2]) -> Option<Closest> {
+    /// As a part of their lengths.
+    const TOUCHING: f64 = 1e-7;
+    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+    let [below, above] = s.map(|p| (p - t[0]).dot(n));
+    if below * above <= 0.0 && below != above {
+        let on = s[0] + (s[1] - s[0]) * (below / (below - above));
+        if on_triangle(on, t).iter().all(|w| *w > 0.0) {
+            return None;
+        }
+    }
+    let ends = s.map(|p| {
+        let [i, j, k] = on_triangle(p, t);
+        (t[0] * i + t[1] * j + t[2] * k, p)
+    });
+    let far = |(p, q): (V, V)| (q - p).dot(q - p);
+    let mut best = if far(ends[1]) < far(ends[0]) {
+        ends[1]
+    } else {
+        ends[0]
+    };
+    for i in 0..3 {
+        let pair = segments([t[i], t[(i + 1) % 3]], s);
+        if far(pair) < far(best) {
+            best = pair;
+        }
+    }
+    let lengths = (t[1] - t[0]).len() + (t[2] - t[0]).len() + (s[1] - s[0]).len();
+    Closest::between(best.0, best.1).filter(|c| c.gap > TOUCHING * lengths)
 }

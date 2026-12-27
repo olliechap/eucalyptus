@@ -194,7 +194,9 @@ fn very_heavy_bodies_stay_finite() {
 #[test]
 fn round_bodies_roll() {
     for radius in [0.5, 0.1, 0.02] {
-        for speed in [2.0, 5.0, 10.0, 30.0] {
+        for speed in [2.0f32, 5.0, 10.0, 30.0] {
+            // No faster than it may turn.
+            let speed = speed.min(limit::WHIRL * 0.99 * radius);
             for form in [
                 Form::Ball(radius),
                 Form::Cylinder(radius * 2.0, radius),

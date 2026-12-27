@@ -140,6 +140,13 @@ impl Touching {
         new
     }
 
+    /// The same, and a pair that is there takes these sides.
+    fn put(&mut self, pair: Pair, sides: [Side; 2]) {
+        if self.pairs.insert(pair, sides).is_none() {
+            self.turned.insert((pair.1, pair.0));
+        }
+    }
+
     fn remove(&mut self, pair: Pair) -> Option<[Side; 2]> {
         self.turned.remove(&(pair.1, pair.0));
         self.pairs.remove(&pair)
@@ -390,8 +397,8 @@ impl PhysicsWorld {
     fn take_body(&mut self, body: BodyHandle) -> Option<Taken> {
         let tick = self.state.tick;
         let jump = self.rewind_jumps.remove(&body);
-        let held = self.held.remove(&body);
-        let rested = self.rested.remove(&body);
+        let held = self.state.held.remove(&body);
+        let rested = self.state.rested.remove(&body);
         let st = &mut self.state;
         let meta = st.body_meta.remove(&body)?;
         let rb = st.bodies.get(raw_body(body))?.clone();
@@ -482,10 +489,10 @@ impl PhysicsWorld {
             st.entity_bodies.insert(e.to_bits(), body);
         }
         if taken.held {
-            self.held.insert(body);
+            self.state.held.insert(body);
         }
         if taken.rested {
-            self.rested.insert(body);
+            self.state.rested.insert(body);
         }
         if taken.jump {
             self.rewind_jumps.insert(body);

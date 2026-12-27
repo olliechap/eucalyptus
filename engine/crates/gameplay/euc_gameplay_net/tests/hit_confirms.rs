@@ -189,6 +189,7 @@ macro_rules! scene_for {
                 anim_server_only: false,
                 anim_predict: None,
                 before_anim_predict: None,
+                client_on_other_step: false,
                 vehicles: false,
                 backs: false,
                 host_script: None,

@@ -254,6 +254,9 @@ mod tests {
             let mut w = PhysicsWorld::new(PhysicsWorldDesc {
                 deterministic: false,
                 substeps: 1,
+                // It is the backend's load that is read.
+                in_house_detection: false,
+                in_house_step: false,
                 ..PhysicsWorldDesc::default()
             })
             .unwrap();

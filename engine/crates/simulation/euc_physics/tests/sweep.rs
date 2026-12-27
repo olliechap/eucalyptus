@@ -199,7 +199,7 @@ fn nothing_passes_through_a_thin_sheet() {
     let mut rng = Rng::stream(1, StreamId(0));
     for on in SHEETS {
         for (name, form) in forms() {
-            for speed in [40.0, 90.0, 250.0] {
+            for speed in [40.0, 90.0, 250.0, 400.0] {
                 for ccd in [Ccd::Speculative, Ccd::Swept] {
                     let mut w = world();
                     sheet(&mut w, on);
@@ -224,7 +224,7 @@ fn nothing_passes_through_a_thin_sheet() {
             }
         }
     }
-    // Of 12,288. What is left over is two balls on one body, one on each side, that turn more than once in a tick.
+    // Of 16,384. What is left over is two balls on one body, one on each side, that turn more than once in a tick.
     assert!(through.len() <= 2, "{through:?}");
 }
 

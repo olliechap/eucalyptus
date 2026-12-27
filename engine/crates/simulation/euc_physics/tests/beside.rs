@@ -670,8 +670,9 @@ fn boxes_stay_on_rough_tiles(is_mesh: bool, fall: Fall) {
         "of {} boxes {fall:?} {whole} sink in one piece, {tiles} in tiles",
         ROOMS.count() * 12
     );
-    // Of 7,200 loaded boxes in other rooms 14 sink in tiles and 3 in one piece (`reviews/phys69-ruling.md`).
-    let spared = if matches!(fall, Fall::Loaded) { 2 } else { 0 };
+    // About 1 loaded box in 7,200 sinks, in tiles and in one piece alike (PHYS-73). Of 36,000 thrown boxes 5 sink in
+    // tiles and of 36,000 in one piece 4, so in these rooms it is chance where.
+    let spared = usize::from(!matches!(fall, Fall::Let));
     assert!(
         tiles <= whole + spared,
         "{tiles} sink in tiles, {whole} in one"

@@ -151,14 +151,21 @@ fn rollback_resimulates_bit_identically() {
     let second = run(&mut s, &jobs, 60, 16);
     assert_eq!(first, second);
 
-    let other = PhysicsWorld::new(PhysicsWorldDesc {
+    let onto = |desc| PhysicsWorld::new(desc).unwrap().restore(&snapshot);
+    let other = onto(PhysicsWorldDesc {
+        tick_hz: 50,
+        ..PhysicsWorldDesc::default()
+    });
+    assert!(matches!(other, Err(PhysicsError::SnapshotMismatch)));
+    // Only the backend's step goes by this number.
+    let other = onto(PhysicsWorldDesc {
         substeps: 2,
         ..PhysicsWorldDesc::default()
     });
-    assert!(matches!(
-        other.unwrap().restore(&snapshot),
-        Err(PhysicsError::SnapshotMismatch)
-    ));
+    match PhysicsWorldDesc::default().in_house_step {
+        true => other.unwrap(),
+        false => assert!(matches!(other, Err(PhysicsError::SnapshotMismatch))),
+    }
 }
 
 /// Cooked shapes, built once: a trimesh floor, a hull and a two-part compound.

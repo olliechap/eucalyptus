@@ -38,9 +38,9 @@
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
 - Static colliders stream with world partition's cells (PHYS-06c, review).
-- **Missing:** cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
+- **Missing:** cooking, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
-  surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 24 keys, 20 live.
+  surface. `physics.backend` defaults to `engine`, the in-house step (PHYS-11c, PHYS-74), whose body-state snapshots have contacts too. Settings: 24 keys, 22 live.
 
 ## Work packages
 
@@ -2204,13 +2204,13 @@ steps. A pile of 30 ragdolls asleep within 5 s. A chain of 20 with a load 100 ti
   two rocks for long: with 0.3 four heaps of ragdolls in 330 were awake after 9 s, and with 0.5 none.
   Angles are measured from the middle of the range, so a hinge's limits may be up to half a turn each way.
 - *Joints that cannot all be kept*, as an editor or a teleport makes them, are pulled together at 3 m/s at the most and give as they are off, up to 0.002 of the bodies' ease at 0.1 m or rad. Where that
-  is not enough and a body on a joint would pass both 500 m/s (5,000 rad/s) and what it had as the tick began, it keeps what it had and the joints of its island begin
-  anew without their impulses (`Ties::calm`).
+  is not enough and a body on a joint would pass both 400 m/s and what it had as the tick began, it keeps what it had and the joints of its island begin
+  anew without their impulses. One that would only turn faster than 1,000 rad/s is slowed to that, and its joints go on (`Ties::calm`; PHYS-11c).
 - *Drives* are springs worked out for the substep's end, so none is too stiff.
 - *A light link that is pulled hard* turns back faster than a substep can follow. For the tick it has at least the inertia that it can follow (`Ties::brace`).
 - *A load brakes the turning that its joint leaves free* (`joint_brake`, 0.015 s), except about its own line, and not at all on a joint with a drive about any of its turning ways (PHYS-68). Without it a hanging bridge of planks trembles under a car and creeps by 18 mm in
-  5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. In small swings a weight on a metre loses 7% of
-  its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, so a lamp on a short rod is still in some ten seconds.
+  5 s, for 10. What a body needs to go round the joint is no load, or a weight whirled at 10 m/s would have 5 after a second. It brakes no harder than at 0.25 rad/s (PHYS-74). In swings slower than that a weight on a metre loses 7% of
+  its swing a second to it, one on ten metres 0.7% and one on 0.3 m 22%, and larger ones on a metre about a twentieth of a radian in 7 s.
 - *The breaking force and torque* are the mean of the whole tick. A joint that sleeps does not break. The backend's step takes its last substep's for all of them
   (PHYS-63).
 - Joints go before contacts in each pass, and islands with joints have four passes for two. A joint wakes both its bodies when it is made, removed or moved, and what
@@ -2252,8 +2252,8 @@ bodies each: PHYS-10d's to make cheaper. What rests on a limb does not know what
 A chain whose links have a hundred-thousandth of its load comes apart. A ball joint put a hundred radians out of its limits turns for ever.
 Limits give along a chain under a load: ten links with ten times a link's mass at the end, limited to 0.1 rad each, bend by up to 0.5 (on the backend 1.96).
 A weld bears so much and no more: ten welded boxes of 20 cm bear 20 times a box's mass at their end and come down at 50, and twenty bear 10 and come down at 20.
-Nothing speeds a body on a joint up past 500 m/s, gravity and engines among them; the backend holds every body to 400. While that guard works, the joints of the
-whole island begin anew in each substep, and its limits hold several times worse. PHYS-11 chooses one limit for all bodies, and judges how the brake and the friction of limits look.
+Nothing speeds a body up past 400 m/s, gravity and engines among them, on either step (PHYS-11c). While that guard works, the joints of the
+whole island begin anew in each substep, and its limits hold several times worse. `reviews/phys74-ruling.md` judged the brake and the friction of limits.
 
 **Reviewed.** `reviews/phys10c-ruling.md` (Decision Maker, 2026-12-26): seven changes asked for, all made; approved at the second look with five more, to documents, a comment
 and tests, all made.
@@ -2289,7 +2289,7 @@ scalar path. `bench_city_step` no slower than the backend's on one machine, whic
 - *Bodies with one piece of ground under them* are left out when what lies beside a contact is looked for (PHYS-09d).
 - *The golden hash* went from `711f4e69` to `6061d668`: contacts are solved in another order.
 
-**Not built.** An island of over 1,024 bodies solved by colour over many cores: PHYS-65.
+**Not built.** An island of over 1,024 bodies over many cores: PHYS-65, in review.
 
 **Tests.** `src/solve/tests/blocks.rs`: eleven heaps of every form come out bit for bit the same solved together, in two halves and each alone; a tray with a hundred boxes, more than there are colours, lies still.
 `tests/joints.rs`, `any_number_of_workers_gives_the_same_bits` and `..._on_tiles`: heaps, ragdolls and a lift on 0, 1, 2 and 4 workers, on one slab and over the borders of rough tiles, where events are compared too, with regions and without.
@@ -2385,19 +2385,20 @@ In 256 m regions the slide is 0.02 mm off after 100 ticks, for a bound of 0.1, w
 ### Swept CCD, D6 joints and the switch, split (was PHYS-11)
 
 Three things that do not wait for each other. Where a document names PHYS-11 for a test that differs, it means PHYS-71, or whose PHYS-10b's
-table says; for overlaps and tiles PHYS-69; for the default backend and its numbers PHYS-11c.
+table says; for overlaps and tiles PHYS-69; for the default backend and its numbers PHYS-74.
 
 | WP | Milestone | Size | Depends on | Covers |
 |---|---|---|---|---|
 | PHYS-11a | P4 | M | PHYS-09d, PHYS-10d, PHYS-10e | Sweeps in the in-house step |
 | PHYS-11b | P4 | M | PHYS-10d, PHYS-10e | D6 joints, and hulls from bare points without the backend |
-| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71 | What a person accepts before the in-house step is the default, and the switch |
+| PHYS-11c | P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | A game may choose the in-house step |
 | PHYS-68 | P4 | M | PHYS-11a, PHYS-11b | Bounces, chains and joints that gain no energy, and loads that brake no motor |
 | PHYS-69 | P4 | M | PHYS-68 | Bodies at rest and in motion on tiles, meshes and moving ground |
 | PHYS-70 | P4 | S | PHYS-11a | What sweeps left: allocations, one deeper tick, height fields from below |
 | PHYS-71 | P4 | M | PHYS-68 | Vehicles on the in-house step, and the tests that differ |
 
-PHYS-68 to 71 were split off PHYS-11c on 2026-12-26, so that each fault is mended and judged by itself and PHYS-11c is the switch.
+PHYS-68 to 71 were split off PHYS-11c on 2026-12-26, so that each fault is mended and judged by itself. PHYS-11c was split again the same day (`reviews/phys11c-route-ruling.md`):
+it makes the in-house step a choice, PHYS-72 makes it cheap enough on one core, and PHYS-74 makes it the default.
 
 ### PHYS-11a Swept CCD
 
@@ -2448,7 +2449,7 @@ In `seams.rs` `bodies_that_overlap_are_in_one_region` asks for 20 pairs met and 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-10d, PHYS-10e | review |
+| P4 | M | PHYS-10d, PHYS-10e | done |
 
 **Scope.** D6 joints for ragdolls, props and off-road vehicles, on the in-house step. Name what builds hulls from bare points once the backend goes (PHYS-09c).
 
@@ -2485,24 +2486,58 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 **Cost.** None for worlds without D6 joints: `bench_city_step` 19.5 ms before and after, by turns.
 
-**Reviewed.** `reviews/phys11b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. It also rules that PHYS-09c, 09d, 10a, 10b and 10c are done, each merged after a clean full check.
+**Reviewed.** `reviews/phys11b-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. It also rules that PHYS-09c, 09d, 10a, 10b and 10c are done, each merged after a clean full check. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
-### PHYS-11c The in-house step as the default
+### PHYS-11c A game may choose the in-house step
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71 | todo |
+| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | review |
 
-**Scope.** The switch, and what a person accepts before it turns (`reviews/physics-vehicles-recut-ruling.md`, 2).
-- *The feel.* The whole vehicle suite runs on both backends and its feel goldens are recorded again. The default changes only when a person approves the feel.
-  How the brake and the friction of limits look is judged with it, and one speed limit is chosen for all bodies: 500 m/s for those on joints, 400 on the backend (`reviews/phys10c-ruling.md`).
-- *The city's step* (`reviews/phys10d-ruling.md`, 2; `reviews/phys09c-ruling.md`): a person accepts its numbers on one and two cores (17.9 and 10.4 ms for the backend's 8.6), or PHYS-65's one-core
-  half goes first. The default does not change while the in-house city step is slower than the backend's on the same machine, unless a person accepts the number. Known losses to judge: 4,000 boxes in one island take 11.6 ms for 8.1.
-- *Going back in time* (`reviews/phys10e-ruling.md`): `bench_resim_window` itself, with its pawn and vehicle, is under 1.5 ms on the in-house step, and a person accepts anything over 0.8.
-  `bench_snapshot_restore` is run on the in-house step on the reference machine beside VER-20's run, and over 0.2 ms the default does not turn unless a person accepts it. A bench of a restore in contact,
-  with regions, is added, and a person accepts its number.
+**Scope.** `reviews/phys11c-route-ruling.md` (Decision Maker, 2026-12-26), which split the switch of the default off (PHYS-74). What was to be accepted before a game may have the step is ruled on there: the city's step on two cores, going back in time, vehicles' handling
+(approved on traces; not driven by a person), lifts that crush, and loaded arms and tables as a fault that is left (PHYS-75).
+
+**Built.**
+- *The setting.* `physics.backend: engine` turns the whole in-house step on, in `PhysicsWorldDesc::from_settings`, `apply_settings` and `apply_cvars`. `rapier` stayed the default until PHYS-74. `physics.substeps` is that backend's only.
+- *One speed limit* (`src/solve/limit.rs`): 400 m/s, as on the backend, and 1,000 rad/s, for every dynamic body, loose or on joints. A loose body is slowed in each substep before it is moved, and what the last bounce of a tick gave as the tick ends; its direction stays.
+  Bodies on joints had 500 m/s and 5,000 rad/s, and keep their guard for straight speeds; one that turns too fast is slowed and its joints go on, or a motor would throw its wheel off. What begins a tick faster is slowed first, and bodies that joints tie together all by one share. Kinematic bodies and projectiles have no limit.
+- *`MPSN` version 3 is fixed.* What the step keeps has a number of its own (1) and its length before it, and another number is refused with `SnapshotMismatch`: PHYS-67 and PHYS-72 may change it by raising the number. A snapshot fits a world of the same substeps in a tick, which the in-house step does not take from `physics.substeps`.
+  Versions 1 and 2 are as they were to the byte.
+- *The gate.* `cargo run -p xtask -- test-physics-step`, a step of `xtask ci`, runs the suites of `euc_physics` and `euc_vehicles`, `prediction` of `euc_netcode` and `vehicle` of `euc_gameplay_net` once more on the in-house step, and `beside` and `unreached` in release. With `--affected` it runs what the change reaches.
+  Five tests that assert the backend's default or bytes name its step themselves, so both runs pass whole.
+- *Bench rows*: two cores for `bench_city_step`, `bench_nested_step` and `bench_heap_step`, and 64 bodies over the corner of four regions for `bench_snapshot_restore_in_contact`.
+
+**Measured.** Release, one run on a cloud VM of four cores, in ms:
+
+| | Backend | One core | Two | Four |
+|---|---|---|---|---|
+| City with ragdolls | 10.1 | 19.0 | 11.0 | 6.9 |
+| City without | 7.8 | 12.0 | 7.4 | 5.3 |
+| Heap of 1,000 | 1.7 | 3.2 | 2.1 | 1.6 |
+| Heap of 4,000 | 15.5 | 20.4 | 14.8 | 12.3 |
+
+| Taken and restored | Backend | In-house |
+|---|---|---|
+| 2,000 boxes in stacks | 0.26 | 0.95 |
+| The same over the corner of four regions | 0.69 | 4.4 |
+| 64 of them there | 0.01 | 0.09 |
+
+The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine): PHYS-67.
+
+**Limits.**
+- *A small thing that rolls fast slips.* A ball or wheel rolls no faster than 1,000 times its radius a second: 20 m/s for 2 cm, 5 for 5 mm. What is thrown faster slides and brakes down to that. `round_bodies_roll` asks for no more, and neither does a motor.
+- *A slider whose load passes 400 m/s*, as on a carrier that is fast already, leaves its line, by up to 0.9 m in a second.
+- *A client and a server on different steps* are let in: nothing compares the setting. In a drive of ten seconds the client was put right two or three times, by 2 cm at the most. To refuse it, or to send the choice, is NETC-59.
+
+**Tests.** `tests/limit.rs`: nothing goes over a limit by more than 0.1% after any step (loose, on joints, a ragdoll, pushed without end, struck, with and without regions); a body at 900 m/s and 3,000 rad/s goes on at the limits the same way; five links thrown at 600 stay within 0.08 mm of each other; a kinematic body goes as it is told; wheels that a motor asks for 1,050 to 100,000 rad/s stay within 2% of their radius of their axles.
+`tests/sweep.rs` throws at 400 m/s too, and `at_the_speed_limit_none_goes_through` in `tests/unreached.rs` has none behind a wall. The golden hashes stand. `src/snapshot/by_hand.rs`: version 3 byte for byte, with regions and without, another number and a wrong length. `tests/physics.rs`: the setting, both ways.
+`a_client_on_the_other_step_is_let_in_and_corrected` in `euc_gameplay_net`.
+
+**Reviewed.** `reviews/phys11c-ruling.md` (Decision Maker, 2026-12-26): approved with four changes, all made: wheels at the limit, the environment of the gate, its approval, and texts. It approves the edit of `engine/ci/pre-merge.ron`.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- test-physics-step`; `cargo run -p xtask -- ci --affected`. This changes `engine/ci/`, so the check before its merge tests every crate.
 
 **Spec.** Task slicing step 13.
 
@@ -2510,7 +2545,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-11a, PHYS-11b | review |
+| P4 | M | PHYS-11a, PHYS-11b | done |
 
 **Built.** Provisional on: PHYS-11a, PHYS-11b. All on the in-house step only, which stays off by default.
 - *Bounces.* A contact gave the speed that it met with back once at the end of the tick, point by point. A box that came down on one corner and then the next got both speeds back, and one thrown at 20 m/s in a room reached many times that.
@@ -2557,7 +2592,7 @@ that nothing gains speed there. All other physics and vehicle tests, in release 
 
 **Cost.** None to see: `bench_city_step` 19.9 ms for 19.5, by one run.
 
-**Reviewed.** `reviews/phys68-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made.
+**Reviewed.** `reviews/phys68-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2565,7 +2600,7 @@ that nothing gains speed there. All other physics and vehicle tests, in release 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68 | review |
+| P4 | M | PHYS-68 | done |
 
 **Scope.** On the in-house step, from PHYS-09c, 09d and 10d (`reviews/phys09c-ruling.md`, 3, 7, 8 and 9; `reviews/phys09d-ruling.md`):
 - what a border of tiles costs a body, about 35 µs;
@@ -2610,7 +2645,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
   | Thrown, before | 5 | 6 | 4 | 3 | 0 |
   | Thrown | 1 | 3 | 1 | 0 | 0 |
 
-  They are up to 13 cm deep. All but one come out by themselves within half a second, that one stays 3.7 cm in, and none falls through. Loaded boxes are where this step is still behind the backend: PHYS-11c has a person accept that or mends it first.
+  They are up to 13 cm deep. All but one come out by themselves within half a second, that one stays 3.7 cm in, and none falls through. Loaded boxes were where this step was still behind the backend: PHYS-73 mended it.
 - Over flush slabs and meshes 4 m long without friction, a box that turns on the spot at up to 40 rad/s keeps its spin, and of boxes, cylinders, capsules and hulls that tumble at up to 12 m/s none of 200 a row is pushed along the ground by over 0.02 m/s.
 - Boxes at rest, all 72 rows of `beside`: none sinks lower than before PHYS-09d by over 1 mm, and all sleep. One sank 16 mm.
 - `bench_tiles_step`, now on the in-house step, 1,000 bodies that each lie over a border: 26.2 ms for 52.6 before, 9.5 on one field. So a border costs a body 17 µs for 44, and one that rests much less. `bench_city_step` is as it was: 18.3 ms.
@@ -2624,7 +2659,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 **Tests.** `tests/beside.rs`: `boxes_loaded_stay_on_rough_tiles_of_fields` and `_of_meshes`, `boxes_thrown_stay_on_rough_tiles_of_fields` and `_of_meshes`, `a_box_slides_over_the_seam_of_moving_slabs`, `a_box_turns_on_the_spot_over_a_seam`, `what_tumbles_over_flat_pieces_is_not_pushed_along_them`, all on the in-house step whatever the environment asks for. `few_steep_fast_cylinders_land_deep` asks for less. A dumb-bell of `a_heap_of_every_shape_settles` rocks for 18 s and not 17.
 
-**Reviewed.** `reviews/phys69-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. Bodies that turned tripped over flush seams before them. The golden hash is approved there: all of its change is the points that wait. It also rules that PHYS-10d, 10e, 53, 63, 64 and 11a are done, merged after a clean check.
+**Reviewed.** `reviews/phys69-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. Bodies that turned tripped over flush seams before them. The golden hash is approved there: all of its change is the points that wait. It also rules that PHYS-10d, 10e, 53, 63, 64 and 11a are done, merged after a clean check. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2632,7 +2667,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-11a | review |
+| P4 | S | PHYS-11a | done |
 
 **Scope.** From `reviews/phys11a-ruling.md`, 5, 9 and 10, and `reviews/seams-handling-ruling.md`, A1:
 - a step with swept bodies allocates nothing, with fast bodies in `detection_alloc`;
@@ -2657,7 +2692,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
   | Round | 333 | 507 | 101 to 129 |
   | Square | 456 | 814 | 76 |
 
-- *The deeper tick* was that same start, and not PHYS-57's rule. In 5.8 million body-ticks of PHYS-57's harness at 10 to 250 m/s one is over 1 cm deeper with the rule than without, 10 cm at over 90 m/s; before it was 9, and 8 were less deep. 3,104 end over 2 cm deep for 36,668 before and 87,505 on the backend, and no middle goes
+- *The deeper tick* was that same start, and not PHYS-57's rule. In 5.8 million body-ticks of PHYS-57's harness at 10 to 250 m/s one is over 1 cm deeper with the rule than without, 10 cm at over 90 m/s; before it was 9, and 8 were less deep. 3,104 end over 2 cm deep for 36,668 before and 87,505 on the backend, and no middle goes Of loose bodies at 60 to 90 m/s alone it is more: 6 in 1.7 million on this build, and 8 since PHYS-74.
   through a wall. The harness's own 302,400 have none deeper by 1 cm, and its test asks for that. The one is accepted.
 - *PHYS-11a's numbers now.* Of 61,440 bodies thrown at a thin sheet 3 end behind it, for 5 before. In a wedge of 15 degrees at 60 m/s 502 of 69,120 body-ticks are outside, for 1,260 before and 2,290 on the backend; in one of 30 degrees 9, for 112 and 2,246; in wider ones none. `bench_fast_boxes` is the same.
 - *Under a height field is the inside of the ground.* So the contacts have it (PHYS-09b), and a body that goes up from there comes out, no faster than it came: `a_body_leaves_the_ground_of_a_height_field_upwards`. Nothing lifts one that does not go up, or not fast enough: a game puts back what it finds below. A ceiling, as of a cave or a
@@ -2665,7 +2700,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 **Limits.** Long bodies can still end astride of a thin wall, and may stay so for many ticks, for their middle is held on its side.
 
-**Reviewed.** `reviews/phys70-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. A sensor's millimetre is added to its code: the rule for walls told of one 4 mm away.
+**Reviewed.** `reviews/phys70-ruling.md` (Decision Maker, 2026-12-26): approved with five changes, all made. A sensor's millimetre is added to its code: the rule for walls told of one 4 mm away. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -2673,7 +2708,7 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68 | review |
+| P4 | M | PHYS-68 | done |
 
 **Scope.**
 - PHYS-10b's table of tests that differ, one by one: the step is mended, or the test's own assumption is.
@@ -2704,9 +2739,9 @@ One-sided meshes by the content's choice need a flag in the cooked format; file 
 | `net`: `a_landing_survives_rounding` | 2.0 degrees for the gravity cart in-house, 0.5 for all else: it bounces off its landing and touches down with one wheel a tick sooner or not. That is for this test's heights. Of 280 landings from 0.25 to 1.2 m six go over 0.5 in-house and two on the backend, by up to 3.6 and 3.7 |
 | `net`: `net_roundtrip_drift` | In-house one start may end over 50 mm or 0.5 degrees off, where the two end in different gears, and none over 0.1 m or 1 degree. The SUV's gearbox shifts up in one and not in the other, half a millimetre apart. Of its starts from tick 90 to 103 all but one do that, and end up to 110 mm off |
 
-**Left.** PHYS-11c judges by the feel whether players see the cart's landings or the SUV's shift when the server's state comes in. A band about the gearbox's threshold would be better, on either step: file it if a game shows it.
+**Left.** Whether players see the cart's landings or the SUV's shift when the server's state comes in was judged from traces: no more than on the backend (`reviews/phys11c-route-ruling.md`, 4). A band about the gearbox's threshold would be better, on either step: file it if a game shows it.
 
-**Reviewed.** `reviews/phys71-ruling.md` (Decision Maker, 2026-12-26): approved with six changes, all made.
+**Reviewed.** `reviews/phys71-ruling.md` (Decision Maker, 2026-12-26): approved with six changes, all made. Merged in PR 1194 after a clean check of every crate, and marked done as `reviews/phys69-ruling.md` has it.
 
 **Spec.** Task slicing step 13.
 
@@ -5892,7 +5927,7 @@ while its other is static or kinematic) and keep it from the backend while it la
 in another region, in whatever order the bodies are listed. When the second came last, the joint was on with a body that was not there. The solver took what is in a place that is none
 of its own for that body's: in the smallest world the other body left at 77 m/s, and with a static one beside it the solver stopped. Now every joint of a held body is off
 for that step (`turn_off_held_joints`), and is given back after it as the backend had it.
-A body that a full snapshot restored since has put back into the step is not taken for held (PHYS-66).
+A full snapshot has the holds in it (PHYS-66).
 
 Seen and left: when a joint's first body is held in the first step of both bodies' lives, the second stands still for that one step.
 
@@ -5909,7 +5944,7 @@ Seen and left: when a joint's first body is held in the first step of both bodie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-10d | todo |
+| P5 | M | PHYS-10d | review |
 
 **Scope.** Left by PHYS-10d. An island is solved by one core, so a heap of thousands of bodies that all touch gains nothing from more. Solve one of over 1,024 bodies by colour in
 jobs, with no `unsafe`: each job works out its blocks' new speeds and one pass writes them. Then the step on one core, where contacts found and ragdolls' joints are
@@ -5918,24 +5953,67 @@ most of it.
 **Gates.** 4,000 bodies in one island on four cores no slower than the backend's step. The goal for the city on one core is the backend's time too, 8.6 ms from 17.9. The same bits on 0, 1, 2 and 4 workers
 for that island. Look at `Stepper::works` as well, which keeps a working memory for each share for good, as large as the largest island that had its place.
 
+**As built.**
+- *A big island in parts* (`src/solve/parts.rs`), not by colour as the scope says. An island of over 1,024 bodies without joints is halved along its longest side until no part has more than 512 bodies. In each pass the parts are solved
+  side by side, then the contacts across parts on the calling thread, then each part's contacts with the ground, which keeps the last word. Each part has copies of what it reads and writes, so there is no `unsafe`,
+  and a job is a few hundred contacts, where one of a colour would be a few dozen. The cut goes by where the bodies are alone, so the number of workers changes nothing.
+- *An island with joints* is never cut. One with a ragdoll in a heap of thousands is solved by one core.
+- *Passes that change little are left out.* An island with joints ends a substep's passes when one changes no speed in it by over 0.1 mm/s or 0.2 milliradians a second, but for one whose joints close loops: those creep to where they hold
+  (`a_linkage_holds_a_load` trembled at 3 mm/s without that). It changes the bits, for the in-house step only. At five times as much, loaded arms on limits and loaded tables slept half as often (the ruling has the table).
+- *The rest of one core's gain changes no bit*: what the solver works out for a joint, a contact or a patch is written in its place and not moved there, and each part of a compound is held to its own box before it is looked at.
+- *Shares go out by size, the largest first.* So `Stepper::works` keeps for each place no more than the share of that rank has needed, and the largest island's memory is there once, not wherever that island has had its place.
+
+**Tests.** `src/solve/tests/parts.rs`: a block of 1,100 bricks on two pieces of ground stands still in parts.
+`tests/step.rs`, `a_big_block_is_the_same_on_any_number_of_cores`: such a block, struck apart, comes out bit for bit on 0, 1, 2 and 4 workers, and a heap that lies far from it does what it does without it. `tests/solve_alloc.rs`: nothing is allocated in parts either.
+`tests/joints.rs`, `what_carries_a_load_on_joints_sleeps`, in release: of 60 loaded arms on limits and 60 loaded tables at least 22 and 23 sleep within 15 s.
+
+**Cost.** Release, a cloud Xeon at 2.3 GHz with four cores, medians, ms a step, old and new built side by side and run by turns; the backend's own figure moves by 10% between runs.
+
+| | Backend, one core | One core before | Now | Four cores before | Now |
+|---|---|---|---|---|---|
+| `bench_heap_step`, 4,000 boxes in one pit | 14.1 to 15.0 | 18.5 | 18.7 to 19.7 | 14.6 | 11.3 to 11.6 |
+| `bench_heap_step`, 1,000 | 1.5 | 2.9 | 2.8 | 1.5 | 1.4 |
+| `bench_city_step`, with ragdolls | 9.0 to 10.4 | 19.3 to 20.2 | 18.0 to 19.3 | 7.4 to 7.7 | 6.8 to 7.0 |
+| The same without | 6.6 to 7.4 | 11.7 | 10.8 to 11.4 | 5.2 to 5.3 | 4.9 to 5.3 |
+
+The city's rows were taken with the early end at 0.5 mm/s. At 0.1 mm/s, in an hour in which the machine was quicker: 17.3 to 17.5 with ragdolls on one core and 6.3 on four, for the backend's 8.4 to 8.5; without them 10.2 to 10.5 and 4.8 to 4.9, for 6.3 to 6.4.
+`bench_city_step` times the city while it still settles, and there the early end wins nothing that can be measured. Over the 400 steps after its first 120 a step takes 15.8 ms, from 18.1, for the backend's 7.8; the early end is about 7% of that.
+
+The gate for one island is met. This machine is slower than the one of PHYS-10d's figures, and the pit is another.
+
+**Limits.** About half of loaded arms on limits and of loaded tables never sleep, with every pass too; the backend's do worse. A pit of 1,300 boxes sleeps later in parts than whole: half of 24 in 8.4 s for 7.1, the last in 39 s for 23.
+The goal for the city on one core, the backend's time, is missed by nearly a factor of two: PHYS-72. No one thing is left that would win it: joints are 16% of the step, the closest points of two shapes 16%, contacts being solved 15%, and
+the rest is spread thin. On four cores a big heap waits on one for two thirds of its step: pairs, islands, contacts across parts and what is copied in and out.
+
 **Done when.** `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
+
+**Reviewed.** `reviews/phys65-phys66-ruling.md` (Decision Maker, 2026-12-26): approved with changes to a constant, a test and texts, all made. Parts in place of colours are accepted, and one core's time is PHYS-72's.
 
 ### PHYS-66 A full snapshot knows who is held
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-64 | todo |
+| P5 | S | PHYS-64 | review |
 
 **Scope.** Found by PHYS-64's review. `PhysicsWorld::held`, the bodies that `hold_body` and `hold_first_step` keep out of the next step, is not in a full snapshot. One taken while a body is held
 and restored after the hold has ended leaves that body still for good, on both steps. Put the holds, and those that ended with the last step (`rested`), into full snapshots and take them
 from there on restore, with regions and without. Then `turn_off_held_joints` need not look whether a held body is off.
+And, from `reviews/phys10e-ruling.md`: a body asleep on a joint that is gone hung after a body-state restore, on both steps, once a step had gone by since, and with regions at once, for the snapshot did not name the
+joint's bodies. It is to name them, and wake them.
 
 **Tests.** `tests/joints.rs`: hold, snapshot, step, restore, 60 steps: the body moves as in the world that went on. On both steps, with regions and without.
 
+**Built.**
+- *Who is held.* `held` and `rested` are in the world's `State` now, beside the bodies that they turn off, so a full snapshot has both, for each region its own. A hold that is only asked for (`hold_first_step`) is not in it: its entity has no body yet.
+- *What slept on a joint.* A body-state snapshot names each joint that a sleeping body of it is on, whatever is at the other end: a static or the world too, which its list of joints leaves out. A restore wakes those whose joint is gone, on both steps, with regions and without.
+  `MPSN` version 3 has them in its bytes. Versions 1 and 2, which worlds on the backend's step write, stay as they are to the byte and do not: what comes from such bytes hangs as before. Version 3 is laid out otherwise than PHYS-10e left it, under the same number; PHYS-11c fixed it.
+  Netcode keeps its snapshots in memory.
+
+**Tests.** `tests/joints.rs`: `a_restore_goes_back_into_a_hold`, to the same hash as the world that went on; `what_slept_on_a_joint_that_is_gone_falls_after_a_restore`, two weights under the world, a static, a static that goes, and a kinematic body.
+
 **Done when.** `cargo test -p euc_physics -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
 
-And, from `reviews/phys10e-ruling.md`: a body asleep on a joint that is gone hangs after a body-state restore, on both steps, once a step has gone by since, and with regions at once. The snapshot does not name the
-joint's bodies. It should, and wake them.
+**Reviewed.** `reviews/phys65-phys66-ruling.md` (Decision Maker, 2026-12-26): approved with changes to texts, all made.
 
 ### PHYS-67 Bodies of the engine's own
 
@@ -5943,9 +6021,289 @@ joint's bodies. It should, and wake them.
 |---|---|---|---|
 | P5 | L | PHYS-11c | todo |
 
+It comes after PHYS-76, which works on the same step, and does not wait for PHYS-74. It is for restores: under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1).
+
 **Scope.** Found by PHYS-10e's review. The backend still keeps the bodies, and works out the mass properties in the world of each that is moved, which nothing outside it can leave out: most of what a restore costs.
 Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step.
+The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). With bodies of the engine's own that order is to go by something that a restore brings back.
 
-**Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2.
+**Tests.** The suites of both crates on the in-house step, their goldens unchanged. `bench_snapshot_restore` meets its row: 0.1 ms, and never over 0.2. `bench_snapshot_restore_in_contact`: 0.4 ms, and 1.5 over the corner of four regions, for 2,000 bodies.
+What the step keeps in `MPSN` version 3 gets another number if it changes.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-72 The in-house step on one core
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-65 | review |
+
+**Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. PHYS-67 would win little of it: solving is 40% of the step, finding contacts 32%, the step's own code 14% and the backend's functions under 4%.
+Known to be worth a look: joints (16% of the step), the closest points of two shapes (16%), contacts being solved (15%); shares go out by their number of bodies, and a ragdoll costs several times what as many boxes do, so it goes too late;
+and an island with one joint is never cut, so one ragdoll in a heap of thousands puts it on one core.
+
+**Gates** (`reviews/phys11c-route-ruling.md`, 1). The backend's own time on one core stays the goal. To close it, by turns on one machine, medians of three runs, in `bench_city_step` with ragdolls and without and in `bench_heap_step` of 1,000 and 4,000:
+- one core: at most 1.5 times the backend;
+- two cores: at most 1.2 times;
+- four cores: no row slower than PHYS-11c left it by over 5%.
+
+No change of bits without a test of the spread of what sleeps (`what_carries_a_load_on_joints_sleeps`, `ragdoll_pile_settles`). If it misses after joints, closest points and contacts have each been worked on, it goes back to a Decision Maker with a profile and is not stretched.
+
+**The gates are missed, and the package is closed with that** (`reviews/phys72-ruling.md`). By turns on one machine, medians of three runs, ms a step and times the backend. In brackets what PHYS-11c left, from one run on another day:
+
+| | Backend | One core | Two | Four |
+|---|---|---|---|---|
+| City with ragdolls | 9.57 | 16.17, **1.69** (19.0) | 9.44, 0.99 (11.0) | 6.23 (6.9) |
+| City without | 6.81 | 9.89, 1.45 (12.0) | 6.25, 0.92 (7.4) | 4.46 (5.3) |
+| Heap of 1,000 | 1.50 | 2.76, **1.84** (3.2) | 1.90, **1.27** (2.1) | 1.40 (1.6) |
+| Heap of 4,000 | 14.54 | 19.03, 1.31 (20.4) | 13.84, 0.95 (14.8) | 11.51 (12.3) |
+
+The review measured 1.64, 1.88 and 1.36 for the three in bold. On one day, by turns, the settled city went from 15.9 to 12.7 ms, with the backend at 7.7. The gate for four cores is met.
+
+**As built.**
+- *A tree of joints* is gone over once each way in a pass (`src/solve/ties.rs`). What a joint makes of its bodies is inverted once a substep, with what a push farther in does folded into it, and speeds change by body and not by push.
+- *Joints are worked out again once a body of their island has turned by 0.002 rad* (`ASKEW`). Until then what is off goes on with the speeds. Not where joints make loops, and not where one lets its bodies move apart, as a rope or a slider does.
+- *Contacts of what is fixed and at rest*, which most are, leave out the half of the work that is for it. The bits are the same.
+- *A sweep ends at once* before a plane that is not reached, and the finder leaves a triangle whose plane is farther than was asked. Whether neighbours block a side of a box in a compound is worked out once.
+- *A pair that is slow* is not asked how far ahead to look, and one whose contacts are kept hands its impulses on directly.
+- *The turning of a body* takes two of Newton's steps for three under 30 rad/s.
+
+**Tried and taken back.**
+- Contacts kept until a pair has moved by 1 mm or 0.01 rad, for 0.1 mm and 0.001: 6% faster, and towers lean 44 mm for 22, a box that creeps over an edge tips late, a heap of ragdolls does not sleep, and two heaps do not go back closely. At 0.2 mm it wins 2% and towers lean 31 mm.
+- The closest points begun from last tick's way out and ended sooner: 1%, and the kernel's golden bits change.
+- An earlier end of the passes of joints: 2 to 3%, near to where loads on joints were seen to tremble.
+- Five substeps for six: 8%, and nine tests fail.
+- What a pass does not need moved out of a block: nothing. Wider instructions (AVX2): the same bits and time, and AVX-512 slower. Fewer passes: 3 to 5% in the city, and the heap is slower.
+
+**Limits.**
+- *A body that goes round slowly on a joint*, under 0.7 rad/s with nothing that slows it, loses up to 8% of its energy in 10 s. The brake takes more from anything with a load.
+- *Heaps that fall cost more than the benches say*, which time heaps that lie still. Let fall and left to sleep for 20 s, on one core, one arrangement: 1,000 boxes 314 ms in all for the backend's 110, 4,000 boxes 16.1 s for 5.4, and those sleep after 14.0 s for 7.4. PHYS-76.
+
+**Tests.** `what_moves_along_a_joint_is_seen_in_every_substep` in `tests/limit.rs`: a weight that goes round on a rope keeps 98% of its speed in 5 s, and a slider the turning of its two bodies. The tests of the spread and all other tests stand as they were.
+
+**Reviewed.** `reviews/phys72-ruling.md` (Decision Maker, 2026-12-27): approved with three changes, all made. The first mends ropes and sliders, which lost their speed. The bars are not lowered; PHYS-76 goes on with them.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-73 What a blow drives into the ground comes out soon
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-69 | review |
+
+**Scope.** Left by PHYS-69: of 7,200 boxes on rough tiles with a load of five times their weight let fall on them, 14 were over 3 cm deep for ten ticks or more on the in-house step, and none on the backend's.
+
+**What it was.** Not that more go in. Of 14,400 such boxes 76 went over 3 cm in and 3 over 8 on the in-house step, 794 and 28 on the backend's: a heavy box that strikes one which lies nearly still turns it so fast that a corner goes in within the tick.
+But they came out slowly. The spring of a contact is soft and well damped so that stacks lie still, and gives back 4% of an overlap in a tick, so 6 cm took half a second.
+
+**As built.** An overlap with the ground, or anything that is not moved, that is over 2 cm deep is pushed out faster by 10 a second for what is past the 2 cm, and never faster than 3 m/s as before (`DEEP` and `DEEP_RATE` in `src/solve/blocks.rs`). What rests is not so deep, but for under thousands of times its own weight.
+- *Not between moving bodies*: with that too, heaps gained 0.11% of their energy in a tick, over the bar of 0.1%.
+- *Not from 1 cm on*: no box of 57,600 stayed in then, but a hull passed through a sheet 1 cm thick, pushed out on the far side, and a box in a hundred gained 1.9% of its energy as it was lifted.
+- *Not looked farther ahead* for bodies that something is about to strike. It would mend why they go in, and make contacts that are never met.
+
+**Measured.** Release, 14,400 boxes a row, over 3 cm deep for ten ticks or more:
+
+| | Before | Now | Backend |
+|---|---|---|---|
+| Loaded, tiles | 23 | 2 | 0 |
+| Loaded, one field | | 0 | |
+| Loaded, tiles of meshes | | 1 | |
+| Let fall, tiles | | 0 | |
+
+In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before and 1 now in tiles, 8 and 1 on one field, 9 and 1 in tiles of meshes, 7 and 1 on one mesh; thrown at tiles 2 and 3; let fall 0 and 0.
+
+**Limits.** What a lift crushes against a ceiling to a few centimetres comes out through the lift, and more often than before: at 0.5 m/s 25 boxes, 22 hulls, 42 cylinders and 58 capsules of 60 each, for 1, 10, 18 and 0 before and 21, 36, 25 and 33 on the backend. A game stops such a lift or takes the body away.
+
+**Tests.** `only_the_ground_pushes_out_faster` in `src/solve/tests/rest.rs`: it is out in ten ticks and two that move are parted as softly as before, in one island and in parts. `tests/beside.rs`: the two tests of loaded boxes allow one of 1,800 more in tiles than in one piece, for two before. The golden hash of `the_same_heap_gives_the_same_bits` went from `6061d668` to `f12ba18d`: its heap comes down hard enough to be over 2 cm in.
+
+**Reviewed.** `reviews/phys73-ruling.md` (Decision Maker, 2026-12-26): approved with a test and texts, all made. The golden hash is approved there.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-74 The in-house step as the default
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-11c, PHYS-76 | review |
+
+**Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
+The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on one core. That weighs against the switch and does not settle it: a Decision Maker rules on it, by the four points of `reviews/phys76-ruling.md`, 6. Until then `rapier` is the default.
+- *What is still to be shown*, by an ignored `record` in a test file as `handling` has: tables and drawn frames, both steps side by side, from plain poses with no renderer, 12 frames of each, 0.25 s apart, from the side.
+  - *The brake of joints.* A door, a chain of five links, a weight on an arm and a ragdoll held by one hand, let swing: the time to half the swing is within 20% of the same equation in small steps, or no farther from it than the backend's. Say what the equation has for the brake, and what it does without. A first look: a weight on an arm of 1 m has half its swing after 14 to 21 s, and on the backend 95% or more after 30.
+  - *The friction of limits.* A limp ragdoll over a ledge, held by a hand, by a foot, and on slopes of 10 to 30 degrees: after 5 s no limb is over 0.25 rad from where it lies without that friction. Any that is, is shown.
+- *Ceilings*, measured again after PHYS-76: a restore of 2,000 bodies takes at most 0.35 ms apart, 1.2 in contact and 5.0 over the corner of four regions, and one of 64 in contact over the corner 0.2.
+- *Handling* is recorded again, with no new miss.
+- *The switch.* `physics.backend` is `engine` by default, and the goldens that change are listed with the reason. A game can still choose `rapier`; when that goes is not decided.
+
+**Built** (`reviews/phys74-ruling.md`: yes, with four changes).
+- *The brake of joints has a most* (`BRAKED_TURN`, 0.25 rad/s), as a dry bearing has: a swing loses a little each time, and slow trembling is braked in full.
+- *What holds two bodies together is looked at in every substep* (`Row::slide`, `Push::at`). PHYS-72 left it until a body had turned by 0.002 rad, and it lagged behind a small swing and drove it: a weight on a metre that swings by 0.05 rad gained 3% a second without the brake, and lost half of what it should with it.
+  What the pushes do is still worked out only then, but in every substep for an arm over 50 times longer than what its body is spread over (`FAR_OUT`). The city on one core takes 2.9% more instructions over 200 steps with all of this WP's changes, and 1.9% more over 520, for 3% allowed (33.12 to 34.09 and 75.77 to 77.21 thousand million). Times on this machine move by a tenth between runs.
+- *Friction goes by the push that is left* (`LITTLE` in `src/solve/blocks.rs`). A substep's last pass worked friction out before the push, so a knock that was stopped only then rubbed too little (0.22 for 0.30), and what was being pushed out rubbed too much (0.34 for 0.30, and four times too much between two cars). Where it is out by over 0.02 m/s, both are done once more (`a_knock_rubs_by_how_hard_it_is`).
+  A knock that bounces still rubs too little: at a restitution of 0.5 the share is 0.20 to 0.21 for 0.30, for the bounce comes after the last friction. That is as it was before.
+- *What came back* (the second and the third ruling). These tests have other limits on the in-house step. All but the first fail by where they start: "without" is with the friction above turned off.
+
+| Test | Measured | Without | Limit before | Now |
+|---|---|---|---|---|
+| `a_racer_who_leans_on_another_is_not_stopped` | 16 starts: 0.28 m at the most | 0.27 m | 0.2 m | 0.3 m, in-house (NETC-60) |
+| the same, and the two others who touch: half a second after the last touch | 16 starts: 0.15 m, 0.77 degrees | 0.14 m, 0.76 degrees | 0.05 m, 0.5 degrees | 0.2 m and 1 degree, and the old limits half a second later, in-house |
+| `a_chain_thrown_at_a_floor_gains_nothing`, energy left at 5 m/s | 200 starts: over 0.3 in 2, 0.35 at the most | 1, 0.33 | 0.3 | second-worst of 12 under 0.3, worst under 0.5 |
+| `boxes_thrown_stay_on_rough_tiles_of_fields` | 72,000 boxes: 9 sink | 13 | as many in tiles as in one piece | one more |
+| `a_heap_on_a_corner_goes_back_closely` | 150 starts: 24 over 0.1 mm from tick 100, 5 from tick 300 | 3 from tick 300 | 0.1 mm from tick 100 | 0.1 mm from tick 300, 0.1 m from tick 100 |
+| `pieces_fly_over_a_region_edge` | 200 worlds: 28 awake past 300 ticks, 540 at the most, and 74 with a stack of four | none | 300 ticks, 1.3 m high | 600 ticks, 1.8 m, in-house |
+| `a_heap_of_every_shape_settles` | 60 starts: 7 with some awake after 18 s, up to 4 | 25, up to 6 | none | 4, that go under 3 cm in 10 s, in-house |
+| `a_body_turned_aside_within_a_tick_is_hardly_ever_deeper`, loose at 60 to 90 m/s | 1.7 million body-ticks: 8 | 9 | none in 50,400 | 1, in-house |
+
+  Of 200 chains at 5 m/s the most gained in a tick is 0.024, and links part by over 0.75 m in none of 200 at up to 90 m/s, and at 150 m/s in 5, and in 2 without: chance. A heap over a corner was over 0.1 mm from tick 300 in 1 of 150 before this WP: 1, 3 and 5 are too few to call a trend.
+- *The switch*: `PhysicsWorldDesc::default()` and `physics.backend` say the in-house step, and `rapier` turns both parts off. `EUC_PHYSICS_STEP=backend` has the tests' worlds on the backend's.
+  `xtask test-physics-step` runs the suites on that step, and `beside` and `unreached` in release on both.
+- *One recorded digest changed*, that of `the_same_heap_gives_the_same_bits`, by the friction above. No other did in `euc_physics` or `euc_vehicles`: those that step a world name their step.
+
+**The evidence.** `record` in `tests/joint_record.rs`, release, on the final code, as the instructions above are. A swing is begun at 1 rad. The equation is that of the rods, in steps of 1/7,680 s, without the brake and with it as the solver has it.
+
+| Swing | By | Half after, s | Left at 10 s | At 30 s |
+|---|---|---|---|---|
+| Gate, 25 kg, on a post that leans 5 degrees | equation, either; in-house | over 58 | 0.93 | 0.82 |
+| | backend | over 58 | 0.92 | 0.80 |
+| Weight on an arm of 1 m | equation, no brake | over 58 | 1.00 | 0.99 |
+| | equation, brake; in-house | over 58 | 0.92 | 0.78 |
+| | backend | over 58 | 0.93 | 0.83 |
+| Chain of five links, 1.5 m | equation, no brake | over 58 | 0.99 | 0.98 |
+| | equation, brake; in-house | over 58 | 0.93 | 0.82 |
+| | backend | over 58 | 0.95 | 0.89 |
+| Ragdoll held by a hand | in-house | 1.4 | 0.36 | 0.16 |
+| | in-house without the brake | 2.4 | 0.37 | 0.19 |
+| | backend | 2.5 | 0.38 | 0.19 |
+
+- *The brake* without a most was refused: by it the weight had 0.12 left after 30 s, the chain 0.56 and the ragdoll 0.13. In 6 s neither a weight nor a chain is over 0.005 rad from its equation (`what_swings_goes_by_its_equation`). Ticks of 1/240 s change nothing.
+- *The friction of limits.* 20 starts, 1 cm apart, the limb that points farthest from where it does without that friction after 5 s:
+
+| Limp ragdoll | In-house, median and most, rad | Over 0.25 | Backend | Without the friction, begun 1 mm aside |
+|---|---|---|---|---|
+| By a hand, hanging | 0.43, 0.45 | 20 | 0.44, 0.58 | 0.19, 0.83 |
+| By a hand, from 1 rad | 0.36, 0.41 | 20 | 0.38, 0.58 | 0.16, 0.60 |
+| By a foot | 1.21, 1.21 | 20 | 1.53, 2.51 | 0.14, 1.07 |
+| Hips 5 cm behind a ledge | 0.70, 2.59 | 19 | 1.54, 2.85 | 0.70, 2.56 |
+| Hips 25 cm behind it | 1.74, 3.00 | 20 | 1.71, 2.99 | 0.65, 1.26 |
+| On 10 degrees | 0.18, 0.19 | 0 | 0.21, 0.44 | 0.04, 0.20 |
+| On 20 degrees | 0.12, 0.25 | 1 | 0.26, 0.52 | 0.08, 0.25 |
+| On 30 degrees | 0.24, 0.67 | 6 | 1.50, 1.82 | 0.09, 0.24 |
+
+  The bound of 0.25 rad is **missed**, and accepted: a limp body has no one place to end in, and the backend's step is as far off or farther.
+- *Handling*: 19 measures of the record miss their bars on the in-house step and 20 on the backend's, and the 19 are among the 20. The one more is the truck's skid pad on brush tyres at a grip of 1.1. So there is no new miss.
+- *Ceilings*: 0.42 ms apart, 1.36 in contact, 6.2 over the corner and 0.10 for 64, on a machine on which PHYS-11c's own build takes 0.43, 1.25, 5.9 and 0.10. Three of the four are over on this machine, and accepted: as shares of the day on which the ceilings were set they are 0.30, 1.03, 4.6 and 0.09, under all four.
+- *One core*: 1.51 times the backend in the city and 1.87 for a heap of 1,000, for 1.5: **missed**, and accepted for a default. `docs/guide/bodies.md` says who should choose `rapier`.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode -p euc_gameplay_net` on both steps; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-75 Loaded arms and tables come to rest
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-11c | todo |
+
+**Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. An arm that lies on its limits under a load, of one link's mass too, and a table on jointed legs under a heavy one go on moving for ever about half of the time. Of 240 of each after 15 s, and how far those that are awake move in half a second:
+
+| | Asleep | Half of the rest move | The most |
+|---|---|---|---|
+| Arms, in-house | 114 | 132 mm | 303 mm |
+| Arms, backend | 14 | 1,390 | 2,710 |
+| Tables, in-house | 119 | 11 | 23 |
+| Tables, backend | 26 | 66 | 341 |
+
+It can be seen. Start with why an arm at its limit goes on for ever. It does not hold PHYS-74.
+Two of 576 heaps of 30 ragdolls (`a_heap_of_ragdolls_sleeps`, drops 1 and 451) come to rest only after 22.6 and 35.2 s. See whether it is the same fault.
+And see these, that PHYS-74's third ruling gave limits of their own on the in-house step:
+- a stack of four bricks, 2 m high, that a blast left standing sways at about 0.15 rad/s for up to 9 s before it sleeps (`pieces_fly_over_a_region_edge`: 28 of 200 worlds are awake past 5 s);
+- of a heap of every shape, boxes, hulls and dumb-bells are awake after 18 s in 7 of 60 starts, up to 4 in one, and go up to 12 mm in 10 s more (`a_heap_of_every_shape_settles`).
+
+**Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-77 What hangs between two banks lies still under a load
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-74 | todo |
+
+**Scope.** Filed by `reviews/phys74-ruling.md`. The middle plank of the bridge of `a_car_crosses_a_plank_bridge_and_stands_on_it` goes up and down as the car stands braked on it, 24 places a row, in 5 s, without the most that the brake of joints has now and with it:
+
+| Banks nearer by | Backend, median and most | As built | At 0.25 |
+|---|---|---|---|
+| 0 | 3.6, 6.9 mm | **33, 35** | 3.9, 18 |
+| 5 mm | 3.8, 9.1 | **11, 19** | **14, 22** |
+| 1 cm | 3.8, 7.1 | **8.7, 13** | **13, 17** |
+| 2 cm | 3.8, 6.3 | 7.2, 10 | **8.7, 15** |
+| 5 cm | 2.5, 6.3 | 2.8, 7.0 | 2.4, 5.6 |
+| 10 cm | 2.9, 5.9 | 1.7, 9.1 | 1.7, 5.3 |
+| 20 cm | 1.8, 6.4 | 1.4, 12 | 1.4, 34 |
+| 30 cm | 6.0, 13 | 2.2, 44 | 1.7, 9.5 |
+
+On the straight deck it went round in three ticks, for ever. It is not the car's: a box of 1,350 kg does the same. More brake does not help. The backend's deck sinks by 1.07 m where the in-house one sinks by 2 cm.
+Find why a deck that is pulled straight goes on. Begin with one plank between two banks, and with what a joint that pulls nearly along its bodies makes of a push across them. Then the longer tail at 20 and 30 cm. `BRAKED_TURN` may be moved, inside the bars of `a_swing_goes_on`. Look first whether it is one fault with PHYS-75's, and say so there.
+Since that table was made small swings gain no energy any more (PHYS-74), so measure it again first.
+
+**Gates.** In the 192 runs, as a test in release with fewer in debug: at each slack the deck moves by at most 4 mm in the median and 10 at the most, and no car creeps over 10 mm. Arms, tables and heaps sleep as often as before. The city on one core is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-76 Round bodies on flat ground, and heaps that come to rest
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-72 | review |
+
+**Scope.** Split off PHYS-72 by `reviews/phys72-ruling.md`. The last package for one core; each of 1 to 3 is worked on once.
+1. *Faces first.* Of 1,940 pairs that the settled city asks the finder about in a step, 1,129 are balls, capsules and cylinders on the ground, and take 3.3 ms of its 4.0: a quarter of the whole step. A cylinder on the slabs takes 7.6 µs, a ball or a capsule on the height field 3. One whose deepest points lie over the inside of a flat face, of a triangle or a box, is answered in closed form, and the search of the closest points is for the rest. Begin by counting how many do. The kernel's reference tests stand with their tolerances, and goldens that change are listed.
+2. *Why a heap of 4,000 sleeps after 14 s for the backend's 7.4*, in parts and whole.
+3. *What sleeps costs nothing*: 1,000 bodies asleep take at most 0.02 ms a step, for 0.06 and with workers 0.12.
+4. *A new bench*, `bench_heap_rests`: heaps of 1,000 and 4,000 let fall and left for 20 s, with one core, two and four, and the step in which the last sleeps. It is reported and has no bar.
+
+*To know, and not to do here*: shares go out by their number of bodies and not by what they cost, and an island with one joint is never cut. Neither changes one core.
+
+**Gates.** PHYS-72's, unchanged, in the same four scenes. The heap of 4,000 sleeps within 1.25 times the backend's time, as the median of 8 arrangements. Towers and stacks lean no more than now. The review expects the city to pass and the heap of 1,000 to miss.
+
+**The gates are missed, and the package is closed with that** (`reviews/phys76-ruling.md`). By turns on one machine, medians of three runs, ms a step and times the backend. In brackets what PHYS-72 left:
+
+| | Backend | One core | Two | Four |
+|---|---|---|---|---|
+| City with ragdolls | 10.16 | 15.35, **1.51** (1.69) | 9.05, 0.89 (0.99) | 5.96 |
+| City without | 7.34 | 9.09, 1.24 (1.45) | 5.86, 0.80 (0.92) | 4.36 |
+| Heap of 1,000 | 1.51 | 2.82, **1.87** (1.84) | 1.95, **1.29** (1.27) | 1.47 |
+| Heap of 4,000 | 14.75 | 19.56, 1.33 (1.31) | 14.19, 0.96 (0.95) | 11.66 |
+
+The review measured on a slower machine, one core and two: the city 1.45 (single runs 1.41 to 1.57) and 0.85, without ragdolls 1.21 and 0.85, the heap of 1,000 1.92 and 1.34, that of 4,000 1.32 and 0.97. So the city is at its bar. The heaps are boxes alone, and nothing here is for those.
+
+| What | Bound | Found |
+|---|---|---|
+| A heap of 4,000 sleeps, in-house and backend | within 1.25 times | 13.9 s and 10.1, 1.38, as the median of 8 arrangements; 13.4 and 10.6, 1.26, of 20: **missed** |
+| 1,000 asleep, a step, without workers and with three | 0.02 ms | 0.017 and 0.017 (0.036 and 0.05 before); the backend 0.009. After the review's changes, on a machine a third slower: 0.017 to 0.022 (0.037 and 0.074 before) |
+| Towers and stacks | lean no more | the same: the solver is as it was |
+
+**As built.**
+- *Counted*: of the balls, capsules and cylinders that the settled city asks about, all but one in 50 lie over the inside of a flat. A cylinder on the slabs took 5.6 of its 7.8 µs in the search for the way out.
+- *Over a flat* (`over_flat`, `src/narrow/analytic.rs`): what reaches deepest into a triangle or the nearest side of a box, if it lies over the inside of it, gives the closest points, or the least push while no other way out can be nearer. For capsules, cylinders and hulls. The rustdoc has why it is exact.
+- *A capsule beside a triangle* (`triangle_segment`): the nearest of its ends to the triangle and of itself to the three sides.
+- *A step in which nothing is live* ends once that is known, and fewer than 64 pairs to look at are met on the calling thread, so a scene asleep wakes no worker.
+- *Goldens that changed*: the kernel's bits (`the_bits_are_the_golden_ones`, `the_composite_bits_are_the_golden_ones`). The reference tests pass with their tolerances. The other tests' goldens stand.
+- `bench_heap_rests`, one arrangement, 20 s: 1,000 boxes 275 ms on one core for the backend's 116; 4,000 14.2 s, 10.4 on two and 8.7 on four, for 5.2.
+
+**Why big heaps sleep late.** The pit leaves each box a gap, so 28 boxes on each other lean until the gaps are used up. On the backend's step they fall over fast and lie still. In-house the columns creep sideways at 0.1 to 0.2 m/s for ten seconds, held up by contacts that a tick does not settle to the end. Tried, with 6 to 20 arrangements each:
+
+| What | The median sleeps after |
+|---|---|
+| As it is; whole and not in parts | 13.4 s; 13.9 |
+| Three passes; four; six | 13.1; 10.9; 10.4 |
+| Four, but not where a part of the heap changed by under 0.01 m/s in the last | 12.7 |
+| More sag, 0.15 for 0.03 | 9.2, but a tower leans 690 mm for 5, and over a dozen tests fail; at 0.1 it leans 52 and nearly as many do |
+| Less sag, or stiffer | never |
+| Damping, the speed of the push, what a knock is | no sooner |
+
+Four passes for islands of over 1,024 bodies would meet the bound at 1.03 to 1.08 times. They cost 16% a step: one core from 1.33 to about 1.54 times the backend, and four cores 13.5 ms where 12.9 is allowed.
+
+**Tests.** The kernel's own, `tests/joints.rs`: `a_heap_of_ragdolls_sleeps` judged 24 drops, none over 12 s, which fails by luck one time in five. Over 576 drops 25 took over 7 s before this package and 21 after, 5 and 6 over 12 s, and half slept within 4.8 s both times. It now judges 48: at most 3 over 12 s and 6 over 7, which fails by luck one time in 250. It finds heaps that all take a second longer, and twice as many slow ones hardly ever. Two of the 576 are awake after 15 s; they rest after 22.6 and 35.2. A unit test in `src/world/step.rs` has a scene asleep end its steps early after a moving body was destroyed.
+
+**Reviewed.** `reviews/phys76-ruling.md` (Decision Maker, 2026-12-27): approved with four changes, all made. The closed forms were checked beside the searches on 3,000,000 random pairs, and the step on 500 random worlds. Both goldens are approved, the bars are not lowered, and four passes are rightly left out.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

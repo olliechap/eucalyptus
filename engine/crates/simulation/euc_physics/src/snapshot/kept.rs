@@ -1,7 +1,8 @@
 //! What the in-house step keeps from tick to tick of the bodies of a body-state snapshot (PHYS-10e): how hard they press on what
 //! they touch, and what their joints hold. With it a restored world goes on as the first one did, bit for bit.
 //!
-//! It is the last section of `MPSN` version 3, field by field and little-endian:
+//! It is the last section of `MPSN` version 3, after [`NUMBER`] (a `u16`) and its length in bytes (a `u32`), field by field and
+//! little-endian:
 //!
 //! | What | Fields |
 //! |---|---|
@@ -21,6 +22,9 @@ use crate::narrow::{ContactPoint, FeatureId, Patch, PatchPoint};
 use crate::region::RegionId;
 use crate::solve::{Held as Hold, Manifold, Point, Round};
 use crate::types::{BodyHandle, ColliderHandle, JointHandle, PhysicsError};
+
+/// Which layout of this section it is. Whatever changes a field, or what one means, raises it.
+pub(super) const NUMBER: u16 = 1;
 
 /// The least that a body, a pair, a patch and a joint take.
 const LEAST: [usize; 4] = [37, 53, 50, 105];

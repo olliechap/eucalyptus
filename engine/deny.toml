@@ -24,6 +24,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant via zbus 5 <- accesskit_unix; no upgrade until AccessKit moves to zbus 6 (AccessKit#881) (delegated review 2026-12-23, reviews/p5-held-batch-crates-ruling.md; review by 2027-03-23)" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names, as RUSTSEC-2026-0370" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, as RUSTSEC-2026-0370" },
+    # A real fault, accepted for a time, not an unmaintained notice: one bad D-Bus message stops zbus 5
+    # reading, so a Linux player's screen reader loses the game until a restart. The game plays on.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 <- accesskit_unix, Linux clients only, never a server; only screen-reader access is lost; fixed only in zbus 6.9, which no AccessKit release accepts (AccessKit#881) (delegated review 2026-12-27, reviews/rustsec-2026-0724-ruling.md; review by 2027-01-27)" },
 ]
 
 [licenses]
