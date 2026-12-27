@@ -25,13 +25,20 @@ pub const MAX_META_BYTES: u64 = 4 * 1024 * 1024;
 
 /// A reference the file declares by hand, for formats whose references are not extracted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DeclaredRef {
     pub id: AssetId,
     pub kind: EdgeKind,
 }
 
 /// One `.meta` sidecar. Fields serialise in this order, one per line.
+///
+/// A field it does not have, here or in any part of it, is refused by name: read past, a
+/// misspelled one would be lost at the next write (ADB-18). An importer's settings are free, so
+/// one there is kept whatever it is called. Comments are not kept: a write replaces the file with
+/// its canonical text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetaFile {
     pub format: u32,
     pub id: AssetId,
@@ -51,6 +58,12 @@ pub struct MetaFile {
     pub provenance: Vec<ProvenanceEntry>,
 }
 
+/// The format alone, of a file that may have fields this build does not know.
+#[derive(Deserialize)]
+struct MetaFormat {
+    format: u32,
+}
+
 impl MetaFile {
     pub fn new(id: AssetId, type_id: impl Into<String>, importer: ImporterMeta) -> Self {
         Self {
@@ -68,18 +81,22 @@ impl MetaFile {
 
     /// Parses a sidecar. `path` is only used in errors.
     pub fn parse(text: &str, path: &str) -> Result<Self, AssetDbError> {
-        let meta: MetaFile = ron::from_str(text).map_err(|err| AssetDbError::BadMeta {
+        let newer = |format: u32| AssetDbError::BadMeta {
             path: path.to_string(),
-            reason: err.to_string(),
+            reason: format!("format {format} is newer than this build reads ({META_FORMAT})"),
+        };
+        let meta: MetaFile = ron::from_str(text).map_err(|err| {
+            // A newer format may well have fields this one does not: that is what is wrong then.
+            match ron::from_str::<MetaFormat>(text) {
+                Ok(MetaFormat { format }) if format > META_FORMAT => newer(format),
+                _ => AssetDbError::BadMeta {
+                    path: path.to_string(),
+                    reason: err.to_string(),
+                },
+            }
         })?;
         if meta.format > META_FORMAT {
-            return Err(AssetDbError::BadMeta {
-                path: path.to_string(),
-                reason: format!(
-                    "format {} is newer than this build reads ({META_FORMAT})",
-                    meta.format
-                ),
-            });
+            return Err(newer(meta.format));
         }
         if meta.id == AssetId::NONE {
             return Err(AssetDbError::BadMeta {
@@ -235,6 +252,63 @@ pub(crate) fn write_meta_under(
     meta.write(meta_path)
 }
 
+/// The sidecars of one commit, each written to a temporary file beside its place and put there
+/// only by [`StagedMetas::put`] (ADB-18). Dropped before that, it takes the temporary files away
+/// again, and the folders it made for them.
+#[derive(Default)]
+pub(crate) struct StagedMetas {
+    /// The temporary file and the sidecar it becomes.
+    files: Vec<(PathBuf, PathBuf)>,
+    /// Folders made here, outermost first.
+    folders: Vec<PathBuf>,
+}
+
+impl StagedMetas {
+    /// Writes `meta` beside `meta_path` in the content folder `root`, refused by
+    /// [`content_write_target`] when it would land outside `root` or replace a link (ADB-10).
+    pub fn add(
+        &mut self,
+        meta: &MetaFile,
+        root: &Path,
+        meta_path: &Path,
+    ) -> Result<(), AssetDbError> {
+        content_write_target(root, meta_path)?;
+        let text = meta.to_text()?;
+        let missing = meta_path.ancestors().skip(1);
+        let missing: Vec<&Path> = missing.take_while(|dir| !dir.exists()).collect();
+        let missing = missing.into_iter().rev().map(Path::to_path_buf);
+        self.folders.extend(missing);
+        let temp = write_temp(meta_path, text.as_bytes(), random_name)?;
+        self.files.push((temp, meta_path.to_path_buf()));
+        Ok(())
+    }
+
+    /// Renames every file to its place, and says how many there were.
+    pub fn put(mut self) -> Result<usize, AssetDbError> {
+        self.folders.clear();
+        let count = self.files.len();
+        while let Some((temp, path)) = self.files.pop() {
+            if let Err(err) = std::fs::rename(&temp, &path) {
+                let _ = std::fs::remove_file(&temp);
+                return Err(AssetDbError::Io(format!("{}: {err}", path.display())));
+            }
+        }
+        Ok(count)
+    }
+}
+
+impl Drop for StagedMetas {
+    fn drop(&mut self) {
+        for (temp, _) in &self.files {
+            let _ = std::fs::remove_file(temp);
+        }
+        // Only empty folders go: something else may be in one by now.
+        for folder in self.folders.iter().rev() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
 /// Writes `bytes` to `path` through a temporary file and a rename, so readers never see a
 /// half-written file. The temporary file beside `path` has an unpredictable name and is created
 /// new: `create_new` refuses any existing entry at that name, a link included and never
@@ -243,7 +317,11 @@ pub(crate) fn write_meta_under(
 /// and the write takes another name instead (IO-15). The rename replaces a link at `path` itself,
 /// never what it points at.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AssetDbError> {
-    write_atomic_named(path, bytes, |_| uuid::Uuid::now_v7().simple().to_string())
+    write_atomic_named(path, bytes, random_name)
+}
+
+fn random_name(_try: u32) -> String {
+    uuid::Uuid::now_v7().simple().to_string()
 }
 
 /// How many temporary names [`write_atomic`] tries before it gives up.
@@ -253,8 +331,22 @@ const TEMP_TRIES: u32 = 16;
 fn write_atomic_named(
     path: &Path,
     bytes: &[u8],
-    mut name: impl FnMut(u32) -> String,
+    name: impl FnMut(u32) -> String,
 ) -> Result<(), AssetDbError> {
+    let tmp = write_temp(path, bytes, name)?;
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        AssetDbError::Io(format!("{}: {err}", path.display()))
+    })
+}
+
+/// Writes `bytes` to a new temporary file beside `path`, making its folder, and gives the file's
+/// path. The random part of each name tried is `name(try)`.
+fn write_temp(
+    path: &Path,
+    bytes: &[u8],
+    mut name: impl FnMut(u32) -> String,
+) -> Result<PathBuf, AssetDbError> {
     use std::io::Write;
     let shown = path.display().to_string();
     let fail = |err: std::io::Error| AssetDbError::Io(format!("{shown}: {err}"));
@@ -265,7 +357,7 @@ fn write_atomic_named(
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(format!(".tmp{}", name(attempt)));
         let tmp = PathBuf::from(tmp);
-        // The file closes at the end of this block, before the rename (Windows refuses to
+        // The file closes at the end of this block, before anyone renames it (Windows refuses to
         // rename an open file).
         let written = match std::fs::OpenOptions::new()
             .write(true)
@@ -276,11 +368,11 @@ fn write_atomic_named(
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(fail(err)),
         };
-        if let Err(err) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        if let Err(err) = written {
             let _ = std::fs::remove_file(&tmp);
             return Err(fail(err));
         }
-        return Ok(());
+        return Ok(tmp);
     }
     Err(AssetDbError::Io(format!(
         "{shown}: no free temporary name after {TEMP_TRIES} tries"

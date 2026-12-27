@@ -351,8 +351,26 @@ impl HotReload {
             out.push(change);
         }
         // Sources whose sidecar alone now asks for another import, taken in by this poll or by
-        // a write since the last one.
-        for id in db.take_reimports() {
+        // a write since the last one. When one fails the caller hears of none of them, so the
+        // next poll has them all again; those that were cooked come from the derived-data cache.
+        let reimports = db.take_reimports();
+        if let Err(err) = self.reimport(cooker, db, vfs, &reimports, &mut out) {
+            db.keep_reimports(reimports);
+            return Err(err);
+        }
+        Ok(out)
+    }
+
+    /// Cooks each of `ids` again that no change in `out` covers, and adds a change for it.
+    fn reimport(
+        &self,
+        cooker: &Cooker,
+        db: &mut AssetDb,
+        vfs: Option<&Vfs>,
+        ids: &[AssetId],
+        out: &mut Vec<AssetChanged>,
+    ) -> Result<(), AssetError> {
+        for &id in ids {
             let path = db.get(id).and_then(|record| record.source_path.clone());
             let Some(path) = path.filter(|path| importer_for(path).is_some()) else {
                 continue;
@@ -372,7 +390,7 @@ impl HotReload {
             self.recook(cooker, db, vfs, &mut change)?;
             out.push(change);
         }
-        Ok(out)
+        Ok(())
     }
 
     /// Cooks what depends on `change`'s asset again, the asset included, and fills in the rest

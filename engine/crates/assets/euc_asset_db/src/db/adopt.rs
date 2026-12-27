@@ -136,6 +136,26 @@ impl AssetDb {
         Ok(())
     }
 
+    /// Whether the `.meta` of any of `ids` says something the database does not hold, just after
+    /// [`AssetDb::take_edits`] took in what they said: a commit starts over then (ADB-18). One
+    /// that is gone is written again, as there.
+    pub(super) fn edited_since(&self, ids: &BTreeSet<AssetId>) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        ids.iter()
+            .filter_map(|id| self.records.get(id))
+            .filter(|record| record.parent.is_none())
+            .filter_map(|record| Some((record.source_path.as_ref()?, record)))
+            .any(|(path, record)| {
+                if record.importer.is_none() {
+                    return self.has_unread_sidecar(path);
+                }
+                let now = self.on_disk(root, path, record);
+                !matches!(now, OnDisk::Same | OnDisk::Gone)
+            })
+    }
+
     /// Puts edited sidecars that kept their ids into the index.
     fn apply_edits(&mut self, edits: Vec<(String, MetaFile)>) {
         if edits.is_empty() {
@@ -153,6 +173,13 @@ impl AssetDb {
     /// cooked for them is out of date (ADB-17). The database's own writes add none.
     pub fn take_reimports(&mut self) -> Vec<AssetId> {
         std::mem::take(&mut self.reimports).into_iter().collect()
+    }
+
+    /// Gives back sources [`AssetDb::take_reimports`] gave that were not imported again, for the
+    /// next call. One whose record is gone since is passed over.
+    pub fn keep_reimports(&mut self, ids: impl IntoIterator<Item = AssetId>) {
+        let known = ids.into_iter().filter(|id| self.records.contains_key(id));
+        self.reimports.extend(known);
     }
 
     /// Notes that `id`'s sidecar now asks for `importer`, where the record had `old`.

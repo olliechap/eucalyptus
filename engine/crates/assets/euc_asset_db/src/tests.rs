@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use euc_reflect::settings::{SettingValue, Values};
@@ -1997,4 +1997,208 @@ fn only_outside_importer_edits_ask_for_a_reimport() {
         assert_eq!(db.by_path("a.png"), Some(ids[0]));
         assert_eq!(db.take_reimports(), expected);
     }
+}
+
+/// ADB-18: a field the database does not know is refused by its name, wherever in the file it
+/// is, and the file is left as it was: read past, it would be gone at the next write.
+#[test]
+fn a_sidecar_with_an_unknown_field_is_refused_by_its_name() {
+    let dir = Scratch::new("unknown_field");
+    let (mut db, ids) = with_sources(&dir, &["a.png"]);
+    let mut txn = db.write();
+    txn.set_references(
+        ids[0],
+        &[DeclaredRef {
+            id: ids[0],
+            kind: EdgeKind::Soft,
+        }],
+    );
+    txn.append_provenance(ids[0], generated(b"bytes", "T-1"));
+    txn.commit().unwrap();
+    let file = dir.0.join("a.png.meta");
+    let good = std::fs::read_to_string(&file).unwrap();
+    // One in each part: the file, its importer, a reference, a provenance entry and its origin.
+    for (field, before) in [
+        ("tagz", "tags:"),
+        ("verzion", "version:"),
+        ("knd", "kind:"),
+        ("licens", "licence:"),
+        ("bakend", "backend:"),
+    ] {
+        let text = good.replacen(before, &format!("{field}: \"x\", {before}"), 1);
+        assert_ne!(text, good, "{before}");
+        dir.file("a.png.meta", text.as_bytes());
+        let mut txn = db.write();
+        txn.set_tags(ids[0], &["ours".to_string()]);
+        let err = txn.commit().unwrap_err();
+        assert!(matches!(err, AssetDbError::SidecarUnread { .. }), "{err:?}");
+        assert!(err.to_string().contains(&format!("`{field}`")), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // An open says so too, and makes no record.
+        let opened = AssetDb::open(&dir.0, DbSettings::default()).unwrap();
+        assert_eq!(opened.by_path("a.png"), None);
+        let problems = opened.problems();
+        assert!(problems.iter().any(|p| p.contains(field)), "{problems:?}");
+    }
+    // An importer's settings are its own: any name is kept.
+    dir.file("a.png.meta", good.as_bytes());
+    edit_outside(&dir, "a.png", |meta| {
+        let value = SettingValue::Bool(true);
+        meta.importer.settings.insert("anything".into(), value);
+    });
+    let mut txn = db.write();
+    txn.set_tags(ids[0], &["ours".to_string()]);
+    txn.commit().unwrap();
+    let kept = MetaFile::read(&file).unwrap();
+    assert!(kept.importer.settings.contains_key("anything"));
+    // A newer format is refused as that, not for the fields it has.
+    let newer =
+        good.replacen("format: 1", "format: 2", 1)
+            .replacen("tags:", "groups: [], tags:", 1);
+    let err = MetaFile::parse(&newer, "a.meta").unwrap_err().to_string();
+    assert!(err.contains("format 2 is newer"), "{err}");
+}
+
+/// The files of `dir`, with what is in them.
+fn files(dir: &Scratch) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.0.clone()];
+    while let Some(at) = stack.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                out.insert(path.clone(), Vec::new());
+                stack.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                out.insert(path, bytes);
+            }
+        }
+    }
+    out
+}
+
+/// ADB-18: an edit made while a commit writes its files is found before anything is replaced,
+/// and the commit starts over with it.
+#[test]
+fn an_edit_during_a_commit_is_kept() {
+    let dir = Scratch::new("edit_during");
+    let (mut db, ids) = with_sources(&dir, &["a.png", "b.png", "c.png"]);
+    let mut txn = db.write();
+    txn.set_tags(ids[0], &["ours".to_string()]);
+    txn.move_to(ids[1], "far/away/b.png");
+    txn.delete(ids[2], DeletePolicy::Force);
+    let mut tries = 0;
+    let info = txn
+        .commit_with(&mut || {
+            tries += 1;
+            if tries == 1 {
+                for path in ["a.png", "b.png"] {
+                    edit_outside(&dir, path, |meta| meta.description = Some("late".into()));
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!((tries, info.metas_written), (2, 2));
+    let a = MetaFile::read(&dir.0.join("a.png.meta")).unwrap();
+    assert_eq!(
+        (a.tags, a.description),
+        (vec!["ours".into()], Some("late".into()))
+    );
+    let b = MetaFile::read(&dir.0.join("far/away/b.png.meta")).unwrap();
+    assert_eq!(b.description.as_deref(), Some("late"));
+    let there = files(&dir);
+    assert!(!there.contains_key(&dir.0.join("b.png.meta")));
+    assert!(!there.contains_key(&dir.0.join("c.png.meta")));
+    assert!(there
+        .keys()
+        .all(|path| !path.to_string_lossy().contains(".tmp")));
+    assert!(db.sidecar_is_current("a.png") && db.sidecar_is_current("far/away/b.png"));
+}
+
+/// ADB-18: an asset may pass through a folder that nothing else is in and that is not where it
+/// ends up, by a second move or by a delete, and no other asset in the commit loses its sidecar.
+#[test]
+fn a_move_through_a_new_folder_commits() {
+    let dir = Scratch::new("move_through");
+    let (mut db, ids) = with_sources(&dir, &["a.png", "b.png", "c.png"]);
+    let mut txn = db.write();
+    txn.move_to(ids[0], "one/a.png");
+    txn.move_to(ids[1], "x/b.png");
+    txn.move_to(ids[1], "y/c.png");
+    txn.move_to(ids[2], "gone/c.png");
+    txn.delete(ids[2], DeletePolicy::Force);
+    assert_eq!(txn.commit().unwrap().metas_written, 2);
+    let mut there: Vec<_> = files(&dir).into_keys().collect();
+    there.retain(|path| path.is_file() && !path.ends_with("index.bin"));
+    let want = [
+        "gone/c.png",
+        "one/a.png",
+        "one/a.png.meta",
+        "y/c.png",
+        "y/c.png.meta",
+    ];
+    assert_eq!(there, want.map(|path| dir.0.join(path)));
+    assert_eq!(db.by_path("one/a.png"), Some(ids[0]));
+    assert_eq!(db.by_path("y/c.png"), Some(ids[1]));
+    // The place in between is a redirect, like any path an asset has left.
+    assert_eq!(db.by_path("x/b.png"), Some(ids[1]));
+}
+
+/// ADB-18: what comes during a commit and cannot be taken in refuses it, with no file changed,
+/// no temporary file left and no folder made; and so does a file that never keeps still.
+#[test]
+fn a_commit_refused_during_its_writes_leaves_nothing_behind() {
+    let dir = Scratch::new("refused_during");
+    let (mut db, ids) = with_sources(&dir, &["a.png", "b.png"]);
+    let change = |db: &mut AssetDb, during: &mut dyn FnMut()| {
+        let mut txn = db.write();
+        txn.set_tags(ids[0], &["ours".to_string()]);
+        txn.move_to(ids[1], "far/away/b.png");
+        txn.commit_with(during)
+    };
+    let good = std::fs::read(dir.0.join("a.png.meta")).unwrap();
+    let mut before = files(&dir);
+    let err = change(&mut db, &mut || dir.file("a.png.meta", CONFLICT)).unwrap_err();
+    assert!(matches!(err, AssetDbError::SidecarUnread { .. }), "{err:?}");
+    before.insert(dir.0.join("a.png.meta"), CONFLICT.to_vec());
+    assert_eq!(files(&dir), before);
+    dir.file("a.png.meta", &good);
+
+    // Edited again on every try.
+    let mut tries = 0;
+    let err = change(&mut db, &mut || {
+        tries += 1;
+        let tag = format!("edit {tries}");
+        edit_outside(&dir, "a.png", |meta| meta.tags = vec![tag]);
+    })
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("edited during each of 4 tries"),
+        "{err}"
+    );
+    assert_eq!(tries, 4);
+    let a = MetaFile::read(&dir.0.join("a.png.meta")).unwrap();
+    assert_eq!(a.tags, ["edit 4"]);
+    assert!(!dir.0.join("far").exists());
+    assert_eq!(files(&dir).len(), before.len());
+    assert_eq!(db.by_path("b.png"), Some(ids[1]));
+
+    // A sidecar that arrives where one is about to be made is not written over.
+    let theirs = std::fs::read(dir.0.join("b.png.meta")).unwrap();
+    dir.file("new.png", b"new");
+    let mut txn = db.write();
+    txn.create(NewAsset {
+        path: "new.png".into(),
+        importer: importer("png"),
+        ..NewAsset::default()
+    });
+    let err = txn
+        .commit_with(&mut || dir.file("new.png.meta", &theirs))
+        .unwrap_err();
+    assert!(matches!(err, AssetDbError::SidecarUnread { .. }), "{err:?}");
+    assert_eq!(std::fs::read(dir.0.join("new.png.meta")).unwrap(), theirs);
+    // Left alone, the first change goes through.
+    change(&mut db, &mut || {}).unwrap();
+    assert_eq!(db.by_path("far/away/b.png"), Some(ids[1]));
 }

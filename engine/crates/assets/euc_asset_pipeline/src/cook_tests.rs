@@ -560,6 +560,48 @@ fn a_small_sidecar_edit_reaches_the_database() {
     assert_eq!(db.by_path("data/a.ron"), Some(a));
 }
 
+/// ADB-18: a poll that fails keeps the reimports it was asked for, and the next has them.
+#[test]
+fn a_failed_poll_keeps_the_reimports_it_did_not_finish() {
+    let project = Project::new("sidecar-import-fails");
+    let png = encode_png(4, 4, &[200u8; 64]).unwrap();
+    project.write("maps/a.png", &png);
+    project.write("maps/b.png", &png);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    let mut hot = HotReload::new(&cooker, target);
+    let ids = ["maps/a.png", "maps/b.png"].map(|path| db.by_path(path).unwrap());
+    for path in ["maps/a.png.meta", "maps/b.png.meta"] {
+        let meta = project.content().join(path);
+        let mut edited = euc_asset_db::MetaFile::read(&meta).unwrap();
+        let settings = &mut edited.importer.settings;
+        settings.insert("usage".into(), text("data"));
+        edited.write(&meta).unwrap();
+    }
+    // A cooker that can cook nothing: there is no farm.
+    let farm = PipelineSettings {
+        hot_reload_debounce_ms: 0,
+        execution: crate::CookExecution::Farm,
+        ..PipelineSettings::default()
+    };
+    let broken = Cooker::with_settings(&project.0, &project.content(), farm).unwrap();
+    for _ in 0..2 {
+        assert!(hot.poll(&broken, &mut db, None, Instant::now()).is_err());
+    }
+    let changes = hot.poll(&cooker, &mut db, None, Instant::now()).unwrap();
+    let assets: Vec<_> = changes.iter().filter_map(|change| change.asset).collect();
+    assert_eq!(assets, ids);
+    assert!(changes.iter().all(|change| change.errors.is_empty()));
+    assert_eq!(
+        hot.poll(&cooker, &mut db, None, Instant::now()).unwrap(),
+        []
+    );
+}
+
 /// ADB-17: a sidecar edit that changes how a source is imported cooks it again, also when a
 /// write took the edit in before the poll; other edits and the database's own writes do not. A
 /// cook in the same process uses the edited settings too.
