@@ -8232,3 +8232,16 @@ pass, which took the compiler half a minute, takes one second.
 **Before `done`.** With RHI-54's: a 3D game on Direct3D 12 on a real Windows computer.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md).
+
+### LGT-66 The light bake reads what the world cook writes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-22, WPART-28 | todo |
+
+**Scope.** Filed by `reviews/terr43-ruling.md`. `eucalyptus-cook light bake --world DIR` opens
+`manifest.mwm`, but `eucalyptus-cook world hlod --out DIR` writes `<world>.manifest`
+(`euc_world_cook::manifest_name`), so one's output is not the other's input. One name for both, and a
+test that bakes a folder the world command wrote.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md).

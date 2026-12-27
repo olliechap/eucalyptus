@@ -25,14 +25,15 @@ use euc_terrain::{
     SplineRoad, Terrain, TerrainLayer, TerrainLayerId, MAX_FOLIAGE_SCALE, MAX_TILE_LAYERS,
     MIN_FOLIAGE_SCALE,
 };
-use euc_world::{CellId, GridDesc};
+use euc_world::{CellId, DataLayerId, GridDesc};
 
+use crate::shelter::ShelterPlan;
 use crate::{
     encode_edits, erode_sources, read_source_dir, write_source_dir, write_source_dir_in_content,
     FoliageScatter, RoadCurve, SaveReport, ScatterExclusion, SourceLayer, SourceMeta, SourceSet,
     SourceTile, TerrainCook, TerrainCookError, TerrainCooker, MAX_SOURCE_HEIGHT_M,
 };
-use crate::{ErodeRegion, Erosion};
+use crate::{ErodeRegion, Erosion, ShelterCanopy, ShelterInputs, ShelterMesh, ShelterState};
 
 /// Most dabs a stroke may have.
 pub const MAX_STROKE_SAMPLES: usize = 4096;
@@ -350,6 +351,9 @@ pub struct TerrainDocument {
     layers: Vec<TerrainLayer>,
     splines: BTreeMap<u32, SplineRoad>,
     foliage: Option<FoliageInputs>,
+    /// What shelters the ground, beside its meshes (TERR-43).
+    canopies: Vec<ShelterCanopy>,
+    shelter_states: Vec<ShelterState>,
     done: VecDeque<Applied>,
     undone: Vec<(EditId, TerrainEdit)>,
     stale_tiles: BTreeSet<CellId>,
@@ -386,6 +390,8 @@ impl TerrainDocument {
             layers,
             splines: map,
             foliage,
+            canopies: Vec::new(),
+            shelter_states: Vec::new(),
             done: VecDeque::new(),
             undone: Vec::new(),
             stale_tiles: cells.clone(),
@@ -1005,6 +1011,47 @@ impl TerrainDocument {
     /// The splines as road curves, ascending by id.
     pub fn road_curves(&self) -> Result<Vec<RoadCurve>, TerrainCookError> {
         self.splines.values().cloned().map(RoadCurve::new).collect()
+    }
+
+    /// Sets the crowns of the document's foliage types and what each data layer's state takes away,
+    /// for the shelter masks (TERR-43). Not an edit: it changes no tile and no foliage list, and undo
+    /// leaves it. Refuses a crown of no foliage type or with a size that is not one, two of one
+    /// type, and two states of one layer.
+    pub fn set_shelter(
+        &mut self,
+        canopies: Vec<ShelterCanopy>,
+        states: Vec<ShelterState>,
+    ) -> Result<(), TerrainCookError> {
+        // What a state hides is checked against the world's meshes, which the document has not.
+        let mut layers = BTreeSet::new();
+        if let Some(twice) = states.iter().find(|state| !layers.insert(state.layer)) {
+            let name = twice.layer.0;
+            let reason = format!("two states for data layer {name}");
+            return Err(TerrainCookError::Shelter(reason));
+        }
+        let inputs = ShelterInputs::of_world(&canopies, &[], []);
+        let types = self.foliage.as_ref().map_or(0, |f| f.types.len());
+        ShelterPlan::new(*self.sources.grid(), &inputs, types)?;
+        self.canopies = canopies;
+        self.shelter_states = states;
+        Ok(())
+    }
+
+    pub fn canopies(&self) -> &[ShelterCanopy] {
+        &self.canopies
+    }
+
+    pub fn shelter_states(&self) -> &[ShelterState] {
+        &self.shelter_states
+    }
+
+    /// The inputs of the shelter masks for [`TerrainCooker::with_shelter`]: the document's crowns and
+    /// states, and the world's meshes, each base content or of a data layer.
+    pub fn shelter_inputs(
+        &self,
+        meshes: impl IntoIterator<Item = (Option<DataLayerId>, ShelterMesh)>,
+    ) -> ShelterInputs {
+        ShelterInputs::of_world(&self.canopies, &self.shelter_states, meshes)
     }
 
     /// The foliage cook of the document's inputs and splines, or `None` without foliage.

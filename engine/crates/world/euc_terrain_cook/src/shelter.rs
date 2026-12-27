@@ -92,6 +92,75 @@ pub struct ShelterInputs {
     pub layers: Vec<ShelterLayer>,
 }
 
+/// What a data layer (a destruction state) takes away from the world's base meshes, as a
+/// [`crate::TerrainDocument`] keeps it (TERR-43). What stands in their place is the world's own: the
+/// objects of that layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShelterState {
+    pub layer: DataLayerId,
+    /// The [`ShelterMesh::id`]s, an object's `EntityGuid`, of the base meshes that are gone.
+    pub hides: BTreeSet<u64>,
+}
+
+/// A cell whose masks do not add up (TERR-43): with all of `layers` active, the mask the running
+/// world makes of theirs is not the one a cook with all of them on gives. Two roofs over one spot,
+/// each taken away by its own layer, leave it dry in every mask when both are gone. A layer cooked
+/// for both states is the way out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShelterConflict {
+    pub cell: CellId,
+    /// The layers whose states touch the cell, ascending.
+    pub layers: Vec<DataLayerId>,
+    /// How many of the mask's texels differ, in exposure or in puddle capacity.
+    pub texels: u32,
+}
+
+impl ShelterInputs {
+    /// The inputs of a world: its `canopies`, its layers' `states` and its `meshes`, each base
+    /// content or of a data layer. A layer that has meshes and no state hides nothing.
+    pub fn of_world(
+        canopies: &[ShelterCanopy],
+        states: &[ShelterState],
+        meshes: impl IntoIterator<Item = (Option<DataLayerId>, ShelterMesh)>,
+    ) -> ShelterInputs {
+        let layer = |layer, hides| ShelterLayer {
+            layer,
+            hides,
+            meshes: Vec::new(),
+        };
+        let mut layers: BTreeMap<DataLayerId, ShelterLayer> = states
+            .iter()
+            .map(|state| (state.layer, layer(state.layer, state.hides.clone())))
+            .collect();
+        let mut base = Vec::new();
+        for (of, mesh) in meshes {
+            match of {
+                None => base.push(mesh),
+                Some(id) => layers
+                    .entry(id)
+                    .or_insert_with(|| layer(id, BTreeSet::new()))
+                    .meshes
+                    .push(mesh),
+            }
+        }
+        ShelterInputs {
+            canopies: canopies.to_vec(),
+            meshes: base,
+            layers: layers.into_values().collect(),
+        }
+    }
+}
+
+/// The texels that differ between two masks of one cell.
+pub(crate) fn texels_apart(a: &ShelterMask, b: &ShelterMask) -> u32 {
+    let exposure = a.exposure.iter().zip(&b.exposure);
+    let capacity = a.puddle_capacity.iter().zip(&b.puddle_capacity);
+    exposure
+        .zip(capacity)
+        .filter(|((ea, eb), (ca, cb))| ea != eb || ca != cb)
+        .count() as u32
+}
+
 fn bad(reason: impl Into<String>) -> TerrainCookError {
     TerrainCookError::Shelter(reason.into())
 }
@@ -248,10 +317,22 @@ impl<'a> ShelterPlan<'a> {
         (self.layers[at].layer, &self.layers[at].cells)
     }
 
+    /// The layers whose states touch each cell two or more touch, by their places.
+    pub(crate) fn shared_cells(&self) -> BTreeMap<CellId, Vec<usize>> {
+        let mut over: BTreeMap<CellId, Vec<usize>> = BTreeMap::new();
+        for (at, layer) in self.layers.iter().enumerate() {
+            for cell in &layer.cells {
+                over.entry(*cell).or_default().push(at);
+            }
+        }
+        over.retain(|_, layers| layers.len() > 1);
+        over
+    }
+
     /// The `roofs` input of `cell`: the corners of every triangle over it, from the cell's
-    /// minimum corner, sorted, each once. With `layer`, as they stand in that state.
-    pub(crate) fn roofs(&self, cell: CellId, layer: Option<usize>) -> Vec<u8> {
-        let layer = layer.map(|at| &self.layers[at]);
+    /// minimum corner, sorted, each once, as they stand while `layers` are active: what none of
+    /// them hides, and what each puts there.
+    pub(crate) fn roofs(&self, cell: CellId, layers: &[usize]) -> Vec<u8> {
         let bounds = cell.bounds(&self.grid);
         let (min, max) = (bounds.min.0, bounds.max.0);
         let mut over: BTreeSet<[u64; 9]> = BTreeSet::new();
@@ -261,8 +342,12 @@ impl<'a> ShelterPlan<'a> {
             .into_iter()
             .flatten()
             .map(|at| &self.base[*at])
-            .filter(|p| layer.is_none_or(|l| !l.hides.contains(&p.mesh.id)));
-        for placed in standing.chain(layer.into_iter().flat_map(|l| &l.meshes)) {
+            .filter(|p| {
+                !layers
+                    .iter()
+                    .any(|l| self.layers[*l].hides.contains(&p.mesh.id))
+            });
+        for placed in standing.chain(layers.iter().flat_map(|l| &self.layers[*l].meshes)) {
             for triangle in placed.mesh.indices.as_chunks::<3>().0 {
                 let p = triangle.map(|i| placed.mesh.positions[i as usize].0);
                 let beside = p.iter().all(|p| p.x < min.x)

@@ -65,7 +65,10 @@ pub use statics::{
     static_meshes_asset_id, InteriorStaticBuild, InteriorStaticMesh, InteriorStaticPayload,
     StaticMeshBuild, StaticMeshError, StaticMeshObject, StaticMeshPayload,
 };
-pub use world_command::{cook_world_hlod, WorldHlodReport, HLOD_RECORD_DIR};
+pub use world_command::{
+    cook_world_hlod, manifest_name, placed_world, PlacedMesh, PlacedWorld, WorldHlodReport,
+    HLOD_RECORD_DIR,
+};
 
 use euc_math::DAabb;
 use euc_world::{CellId, GridDesc};

@@ -10,7 +10,7 @@ use euc_terrain::{
 use euc_terrain_cook::forest::{forest_document, FOREST_MEADOW, FOREST_ROAD, FOREST_ROCK};
 use euc_terrain_cook::{
     decode_edits, draw_splines, encode_edits, BrushOp, BrushStroke, ScatterExclusion, StrokeSample,
-    TerrainCookError, TerrainDocument, TerrainEdit,
+    TerrainCookError, TerrainDocument, TerrainEdit, TerrainPlaced,
 };
 
 /// A small deterministic generator for the property tests (splitmix64).
@@ -689,5 +689,65 @@ fn a_paint_that_adds_a_layer_undoes_to_the_prior_layer_list() {
         doc.undo().unwrap();
         assert!(same_sources(&doc, &before));
         doc.redo().unwrap();
+    }
+}
+
+/// TERR-43: what a document holds is written from its state, past what its history remembers, and
+/// played back it is the same.
+#[test]
+fn what_is_placed_is_written_from_the_state_and_played_back() {
+    let mut doc = forest_document(2);
+    let mut road = doc.splines().next().unwrap().clone();
+    road.id = 40;
+    doc.apply(TerrainEdit::PlaceSpline(road)).unwrap();
+    let tree = |n: usize| FoliagePlacement {
+        type_index: 0,
+        position: WorldPos(DVec3::new(
+            20.0 + (n % 90) as f64,
+            0.0,
+            30.0 + (n / 90) as f64,
+        )),
+        rotation: Quat::IDENTITY,
+        scale: 1.0,
+    };
+    let zone = |x: f64| ScatterExclusion {
+        min: [x, 30.0],
+        max: [x + 2.0, 32.0],
+    };
+    // More trees than one edit holds, a zone erased among them and one of them put back.
+    for some in (0..5_000).map(tree).collect::<Vec<_>>().chunks(1_000) {
+        doc.apply(TerrainEdit::PlaceFoliage(some.to_vec())).unwrap();
+    }
+    doc.apply(TerrainEdit::EraseFoliage(zone(25.0))).unwrap();
+    doc.apply(TerrainEdit::PlaceFoliage(vec![tree(6)])).unwrap();
+    // The history forgets all of that.
+    for _ in 0..300 {
+        doc.apply(TerrainEdit::EraseFoliage(zone(300.0))).unwrap();
+    }
+    let log = encode_edits(&doc.placed_edits());
+    let placed = TerrainPlaced::replay(decode_edits(&log).unwrap()).unwrap();
+    assert!(placed.splines.iter().eq(doc.splines()));
+    let foliage = doc.foliage().unwrap();
+    assert!(foliage.placements.len() > 4_096);
+    assert_eq!(placed.placements, foliage.placements);
+    assert_eq!(placed.exclusions, foliage.exclusions);
+
+    // A session's whole log is played as the document played it, but for its strokes.
+    let edits = vec![
+        TerrainEdit::PlaceFoliage(vec![tree(0), tree(1), tree(80)]),
+        TerrainEdit::EraseFoliage(zone(19.0)),
+        TerrainEdit::PlaceSpline(doc.splines().next().unwrap().clone()),
+        TerrainEdit::RemoveSpline {
+            id: doc.splines().next().unwrap().id,
+        },
+    ];
+    let left = TerrainPlaced::replay(edits).unwrap();
+    assert_eq!(left.placements, [tree(80)]);
+    assert!(left.splines.is_empty());
+    for refused in [
+        stroke(BrushOp::Raise, &[(10.0, 10.0)], 5.0, 1.0),
+        TerrainEdit::RemoveSpline { id: 9 },
+    ] {
+        TerrainPlaced::replay(vec![refused]).unwrap_err();
     }
 }

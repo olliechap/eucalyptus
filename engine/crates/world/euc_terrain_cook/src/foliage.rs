@@ -50,7 +50,7 @@ pub struct ScatterExclusion {
 }
 
 impl ScatterExclusion {
-    fn contains(&self, x: f64, z: f64) -> bool {
+    pub(crate) fn contains(&self, x: f64, z: f64) -> bool {
         x >= self.min[0] && x <= self.max[0] && z >= self.min[1] && z <= self.max[1]
     }
 }

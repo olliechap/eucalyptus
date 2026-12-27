@@ -578,6 +578,26 @@ impl ShelterCursor<'_> {
     }
 }
 
+/// The mask a cell has while `layers` are active on it, each with its priority: a lone layer's in
+/// place of the cell's own, `base`, or several combined texel by texel in the override order (the
+/// greater priority is higher, then the greater id), as [`ShelterKind`] tells. `None` without any
+/// mask. The rule both the running world and the cook's check go by (TERR-43).
+pub fn active_shelter(
+    base: Option<&ShelterMask>,
+    layers: &[(DataLayerId, i16, &ShelterMask)],
+) -> Option<ShelterMask> {
+    let mut layers = layers.to_vec();
+    layers.sort_unstable_by_key(|(layer, priority, _)| (*priority, layer.0));
+    match layers.as_slice() {
+        [] => base.cloned(),
+        [(_, _, one)] => Some((*one).clone()),
+        _ => {
+            let masks: Vec<&ShelterMask> = layers.iter().map(|(_, _, mask)| *mask).collect();
+            ShelterMask::combined(base, &masks)
+        }
+    }
+}
+
 /// The `"shelter"` cell payload kind: a leaf cell's [`ShelterMask`], resident in the world's
 /// [`ShelterMap`] while its cell is active.
 ///
@@ -636,19 +656,6 @@ impl ShelterKind {
         self.cells.values().flatten().filter(|m| !m.active).count()
     }
 
-    /// The place of a layer's mask in the override order: the greatest active one that
-    /// changes a texel wins it.
-    fn rank(&self, layer: Option<DataLayerId>) -> (bool, i16, u32) {
-        match layer {
-            None => (false, 0, 0),
-            Some(layer) => (
-                true,
-                self.priorities.get(&layer).copied().unwrap_or(0),
-                layer.0,
-            ),
-        }
-    }
-
     /// Marks `cell`'s masks active or not: those of `layer`, or all of them for `None`.
     fn set_active(&mut self, cell: CellId, layer: Option<DataLayerId>, active: bool) {
         for mask in self.cells.get_mut(&cell).into_iter().flatten() {
@@ -661,22 +668,26 @@ impl ShelterKind {
     /// The mask `cell`'s active ones make: the base alone, a layer's in its place, or several
     /// layers' combined.
     fn effective(&self, cell: CellId) -> Option<Arc<ShelterMask>> {
-        let mut active: Vec<&LayerMask> = self
-            .cells
-            .get(&cell)?
-            .iter()
-            .filter(|mask| mask.active)
-            .collect();
-        active.sort_unstable_by_key(|mask| self.rank(mask.layer));
-        let (base, layers) = match active.split_first() {
-            Some((first, rest)) if first.layer.is_none() => (Some(&*first.mask), rest),
-            _ => (None, &active[..]),
-        };
-        if layers.len() < 2 {
-            return active.last().map(|mask| mask.mask.clone());
+        let mut base = None;
+        let mut layers = Vec::new();
+        for mask in self.cells.get(&cell)?.iter().filter(|mask| mask.active) {
+            match mask.layer {
+                None => base = Some(&mask.mask),
+                Some(layer) => layers.push((layer, &mask.mask)),
+            }
         }
-        let layers: Vec<&ShelterMask> = layers.iter().map(|mask| &*mask.mask).collect();
-        ShelterMask::combined(base, &layers).map(Arc::new)
+        // One mask is shared, not copied.
+        if layers.len() < 2 {
+            return layers.pop().map(|(_, mask)| mask).or(base).cloned();
+        }
+        let layers: Vec<(DataLayerId, i16, &ShelterMask)> = layers
+            .into_iter()
+            .map(|(layer, mask)| {
+                let priority = self.priorities.get(&layer).copied().unwrap_or(0);
+                (layer, priority, &**mask)
+            })
+            .collect();
+        active_shelter(base.map(|mask| &**mask), &layers).map(Arc::new)
     }
 
     /// Makes the mask of `cell`'s active ones its resident one, or leaves it with none. The

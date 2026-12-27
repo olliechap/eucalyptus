@@ -18,8 +18,8 @@
 //!
 //! A module above the pipeline adds cook commands as its own `eucalyptus-cook-<name>`
 //! binary, so it needs no crate edge from here: world partition's is `eucalyptus-cook world`
-//! (`euc_world_cook`, WPART-28); lighting's is `eucalyptus-cook light` (`euc_lighting_bake`,
-//! LGT-22); tilemaps' is `eucalyptus-cook tilemap` (`euc_tilemap_cook`, TILE-18).
+//! (`euc_world_cook`, WPART-28); terrain's is `eucalyptus-cook terrain` (`euc_terrain_cook`,
+//! TERR-43); lighting's is `eucalyptus-cook light` (`euc_lighting_bake`, LGT-22); tilemaps' is `eucalyptus-cook tilemap` (`euc_tilemap_cook`, TILE-18).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -46,6 +46,7 @@ const USAGE: &str = "usage:
   eucalyptus-cook ddc lifecycle [--project DIR]
   eucalyptus-cook fbx-worker
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
+  eucalyptus-cook terrain shelter --world FILE --terrain FILE --out DIR [--project DIR] [--content DIR]
   eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR]
   eucalyptus-cook tilemap import|chunks --map PATH [--level NAME|--world NAME] [--options FILE] [--project DIR] [--content DIR] [--out FILE]
     (any other command runs eucalyptus-cook-<command> from beside this binary)
