@@ -372,7 +372,7 @@ fn each_mistake_is_named() {
                 second.name = "twin".into();
                 s.meshes.push(second);
             },
-            &["without a `mesh`", "ranger", "twin"],
+            &["names no `mesh`", "ranger", "twin"],
         ),
         (|_, s| s.meshes[0].joints.clear(), &["\"ranger\"", "[]"]),
         (
@@ -443,6 +443,35 @@ fn each_mistake_is_named() {
             assert!(error.contains(word), "{word:?} is not in: {error}");
         }
     }
+}
+
+/// A garment split from the coat by its material alone has its own copies of the edge's vertices,
+/// until the cook joins them.
+#[test]
+fn a_seam_the_cook_would_join_is_refused() {
+    let project = Project::new("seam");
+    let (mut scene, def) = project.loose();
+    let skeleton = skeleton(&scene);
+    assert!(def.check(&scene, &skeleton).is_ok());
+    // The coat's last corner becomes a copy of the cape's first.
+    let mesh = &mut scene.meshes[0];
+    let at = mesh.submeshes[1].first_index as usize;
+    let (from, copy) = (mesh.indices[at] as usize, mesh.positions.len());
+    mesh.positions.push(mesh.positions[from]);
+    mesh.normals.push(mesh.normals[from]);
+    mesh.colors.push(mesh.colors[from]);
+    mesh.joints.push(mesh.joints[from]);
+    mesh.weights.push(mesh.weights[from]);
+    assert!(mesh.tangents.is_empty() && mesh.uv0.is_empty() && mesh.uv1.is_empty());
+    mesh.indices[at - 1] = copy as u32;
+    assert!(def.bind(&scene, &skeleton).is_ok(), "the source files bind");
+    let got = def.check(&scene, &skeleton);
+    assert!(matches!(got, Err(GarmentError::Shared { .. })), "{got:?}");
+    // A millimetre apart they stay two.
+    scene.meshes[0].positions[copy][2] += 0.001;
+    let moved = def.check(&scene, &skeleton);
+    assert_eq!(moved, def.bind(&scene, &skeleton));
+    assert!(moved.is_ok(), "{moved:?}");
 }
 
 fn paint(def: &mut GarmentDef, over: f32) {

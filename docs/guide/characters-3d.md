@@ -188,8 +188,8 @@ The file says which part is the garment and what holds it. Any field of `cloth` 
 )
 ```
 
-In the modelling tool, give the garment a material that nothing else has, keep its vertices apart from the
-body's, and paint the vertices that stay on the shoulders red and the rest black. Export the vertex colours
+In the modelling tool, give the garment a material that nothing else has, separate it from the body and
+move its edge about a millimetre off (the cook joins vertices that are the same, and the two pieces with them), and paint the vertices that stay on the shoulders red and the rest black. Export the vertex colours
 (`COLOR_0`). Never write a vertex number down: the cook renumbers them. Check each file in a test, which needs no
 GPU; the error names the joint, the material or the vertex that is wrong:
 
@@ -199,7 +199,7 @@ fn the_rangers_cape_fits() {
     let content = Content::open(ContentSource::Folder("content".into())).unwrap();
     let scene = content.require_scene("characters/ranger.glb").unwrap();
     let def = GarmentDef::from_ron(&content.text("characters/ranger.garment.ron").unwrap()).unwrap();
-    def.bind(&scene, &Skeleton::from_scene(&scene, 0).unwrap()).unwrap();
+    def.check(&scene, &Skeleton::from_scene(&scene, 0).unwrap()).unwrap();
 }
 ```
 

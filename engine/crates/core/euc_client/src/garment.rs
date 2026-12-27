@@ -181,7 +181,7 @@ pub enum GarmentError {
     /// A field and why its value is refused.
     #[error("garment file: {0}")]
     Value(String),
-    #[error("garment: no one mesh {wanted}; the skinned meshes are {names:?}")]
+    #[error("garment: {wanted}; the skinned meshes are {names:?}")]
     Mesh { wanted: String, names: Vec<String> },
     #[error(
         "garment: {found} submeshes of mesh {mesh:?} have the material {material:?}, and it takes \
@@ -209,7 +209,8 @@ pub enum GarmentError {
     },
     #[error(
         "garment: vertex {vertex} at {position:?} is in {material:?} and in {other:?} too; \
-         separate the two pieces in the modelling tool"
+         separate the two pieces in the modelling tool and move the garment's edge a millimetre \
+         off the other"
     )]
     Shared {
         vertex: u32,
@@ -223,6 +224,9 @@ pub enum GarmentError {
     Gap { vertex: u32, material: String },
     #[error("garment: {material:?} has {vertices} vertices; the most is {MAX_CLOTH_VERTICES}")]
     TooLarge { material: String, vertices: usize },
+    /// [`GarmentDef::check`] could not prepare the mesh as the cook does.
+    #[error("garment: the cook refuses its mesh: {0}")]
+    Cook(String),
 }
 
 /// A garment found in its scene ([`GarmentDef::bind`]).
@@ -328,8 +332,23 @@ impl GarmentDef {
         Ok(())
     }
 
-    /// Finds the garment in `scene` as loaded, whose skeleton is `skeleton`. It needs no GPU, so
-    /// a game's tests can check its files.
+    /// [`Self::bind`], on `scene` and again on the garment's mesh as the cook would write it: for a
+    /// game's test of its source files. The cook joins vertices that are the same in every stream,
+    /// so a garment whose edge lies on the body's binds from the source files and may be refused
+    /// ([`GarmentError::Shared`]) in the cooked game. It needs no GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn check(&self, scene: &SceneIr, skeleton: &Skeleton) -> Result<Garment, GarmentError> {
+        let garment = self.bind(scene, skeleton)?;
+        let (mesh, _) = euc_asset_pipeline::optimize_mesh(&scene.meshes[garment.mesh])
+            .map_err(|e| GarmentError::Cook(e.to_string()))?;
+        let mut cooked = scene.clone();
+        cooked.meshes[garment.mesh] = mesh;
+        self.bind(&cooked, skeleton)?;
+        Ok(garment)
+    }
+
+    /// Finds the garment in `scene` as loaded. `skeleton` is that of the mesh's own skin
+    /// (`Skeleton::from_scene`). It needs no GPU; a game's test calls [`Self::check`].
     pub fn bind(&self, scene: &SceneIr, skeleton: &Skeleton) -> Result<Garment, GarmentError> {
         self.validate()?;
         let index = self.find_mesh(scene)?;
@@ -399,8 +418,8 @@ impl GarmentDef {
             (Some((index, _)), None) => Ok(index),
             _ => Err(GarmentError::Mesh {
                 wanted: match &self.mesh {
-                    Some(name) => format!("is named {name:?}"),
-                    None => "to take without a `mesh` in the file".into(),
+                    Some(name) => format!("not one skinned mesh is named {name:?}"),
+                    None => "the file names no `mesh`, and the scene does not have just one".into(),
                 },
                 names: skinned().map(|(_, m)| m.name.clone()).collect(),
             }),

@@ -5337,7 +5337,10 @@ version is refused for its version, whatever new fields it has. The refusals als
 a vertex no triangle uses between its own, and one over `MAX_CLOTH_VERTICES`. `cloth` is checked by making the
 smallest cloth of its values, so the rules are `ClothSim::new`'s and are written once. `ClothSheen` gained serde.
 `euc_client`'s `world` feature names `ron` and `serde` directly; it linked both already through
-`euc_char_render`. The eight tests are in `tests/garment.rs`. The importer puts a skin's joints in an order of its
+`euc_char_render`. The review found that a garment whose edge
+lies on the body's binds from the source files and is refused in the cooked game, where the cook joins the two:
+`GarmentDef::check` is `bind` on both, for a game's test, and the error and the guide say to move the edge a
+millimetre off. The nine tests are in `tests/garment.rs`. The importer puts a skin's joints in an order of its
 own, so the tests, as a game must, find joints by name.
 
 **Still open.** One garment a character. The cook does not check a garment file against its model: the
