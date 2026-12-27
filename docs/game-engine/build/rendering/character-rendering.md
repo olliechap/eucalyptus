@@ -80,8 +80,10 @@
   frame shows.
 - Two-sided parts (CHAR-51, in review): an opaque or alpha-cut part with a two-sided material draws both
   sides (`char.gbuffer.two_sided`); crowd bodies do not yet (CHAR-52).
+- Cloth sheen (CHAR-44, in review): `Characters::set_part_sheen` and shading model 5, even round the
+  normal, under sun, point and spot lights.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the cloth sheen model (CHAR-44), the `r.char.*`
+  skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 16 keys, 10 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.near_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
   `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`, `r.char.blob_shadows`,
@@ -1934,7 +1936,7 @@ VER-42's allow-list.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-02, CHAR-20 | todo |
+| P5 | M | CHAR-02, CHAR-20 | review |
 
 **Goal.** Wool, felt, velvet and brushed cotton show the soft pale edge that fuzz gives them, on any part of
 a character and in any material graph, and never send back more light than arrives.
@@ -1963,7 +1965,7 @@ pub fn cloth_shading_model() -> ShadingModelDesc; // also in `shading_models()`
 pub struct ClothSheen {
     /// 0 none to 1 the most; velvet about 1, wool 0.5, smooth cotton 0.1.
     pub amount: f32,
-    /// 0.5 a narrow edge to 1 an even bloom. Clamped to that range.
+    /// 0.5 a narrow edge to 0.8 a wide bloom. Clamped to that range.
     pub roughness: f32,
 }
 impl ClothSheen {
@@ -1989,7 +1991,7 @@ const CLOTH_PI: f32 = 3.14159265;
 
 fn cloth_roughness(param: u32) -> f32 {
     let p = param & 127u;
-    return select(0.5 + f32(p - 1u) / 252.0, 0.7, p == 0u);
+    return select(0.5 + f32(p - 1u) / 420.0, 0.7, p == 0u);
 }
 
 // At least the share of light the lobe below sends towards a view at cosine c, and below 1.
@@ -2076,6 +2078,14 @@ as fabric and not as plastic or frost. The provisional id 5 is checked against `
 **Still open.** The sheen is the same all round the normal; satin and brushed cloth, whose shine follows the
 thread, are CHAR-49. Area lights, the sky and bounced light shade the fabric as plain dielectric (CHAR-50).
 A graph cannot choose its sheen's roughness. Crowd bodies have none.
+
+**Built.** As planned, in `euc_char_render`'s `sheen` module, with the CPU twin in `tests/sheen.rs`. One line
+of the WGSL differs in spelling: `cloth_roughness` turns the parameter into a float before it takes 1 away, so
+that 0 does not wrap. `euc_client`'s test is in `tests/look.rs`, and `euc_engine_mcp` has one that lists the ids
+its material tools know. `EUC_SHEEN_SHOTS=<dir>` makes `tests/sheen.rs` write the pictures for the look check,
+at sheen roughnesses 0.5, 0.7 and 0.8.
+The range first ran to 1; the Decision Maker's look check (`reviews/p5/char44-review.md`) cut it to 0.8, since
+above that the dark middle of black and red fabric becomes a small spot. The energy tests still cover 0.5 to 1.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12, the
 shading model only; its word "anisotropic" is not met by this WP.
@@ -4912,7 +4922,7 @@ Implementation status: part domains, CHAR-32).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-11, CHAR-18 | todo |
+| P5 | M | CHAR-11, CHAR-18 | review |
 
 **Goal.** A game dresses an animated character once. After that the client steps the garment every tick
 against the character's body, in the world's wind, at the player's cloth quality, and does almost nothing
@@ -5088,7 +5098,31 @@ check-server`, and the merge check pass.
 
 **Still open (write these down, do not build them).** The ground and walls do not hold a cape: only the body
 does. A garment that comes back into view starts from the shape it left with. No limit on how many garments
-step in a tick.
+step in a tick. A garment can pass through itself: `ClothSettings::self_collision` is off by default.
+
+**Built.** `euc_client`'s `character_cloth` (feature `world`), as planned, with these differences, all
+accepted in `reviews/p5/char41-review.md`:
+- `CharacterCloth::positions()` was added so that a test or a game can read the simulated shape.
+- `the_body_keeps_the_cape_out` has a wind of 5 m/s from behind, which presses the cape on the body, and a
+  running pace besides walking.
+- `a_snap_carries_the_cape` compares the shape after the tick's step, not before it.
+- A garment that was refused is carried on its next good tick, so it does not sweep across the gap.
+- A capsule's radius follows the entity's scale and not a joint's own scale.
+- `wear_garment` places the garment on the rest pose when the character has no pose yet.
+- The look check's side camera is three-quarter, since a cape seen edge-on is a line.
+
+Cost of 40 capes, all stepped, as the median of a whole tick on 4 vCPUs of an Intel Xeon at 2.10 GHz
+(release build; without capes the tick takes 0.10 ms):
+
+| Quality | 3 workers | No workers |
+|---|---|---|
+| `Medium` | 1.6 ms | 4.9 ms |
+| `High` | 2.6 ms | 8.5 ms |
+
+The target is 0.6 ms, so this is over it; VER-20 decides. The look was accepted by the Decision Maker
+(2026-12-27, `reviews/p5/char51-review.md`) from pictures taken after CHAR-51, on lavapipe: the cape hangs
+from the shoulders, trails, settles and does not cross the body, flicker or jump. Not judged: a real GPU,
+frames between ticks, running faster than 4 m/s, and wind.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12;
 [physics.md](../../modules/simulation/physics.md), Cloth.

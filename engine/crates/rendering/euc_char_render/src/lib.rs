@@ -2,8 +2,9 @@
 //! standard material ([`CharacterFeature`]), from the vertices geometry's compute skinning pass
 //! writes ([`euc_geometry::Skinning`]), a skin preset for that material ([`SkinProfile`]), and
 //! the pre-integrated skin shading model characters with a profile draw with ([`skin`],
-//! CHAR-02), and the eye and teeth shading models ([`eye`], [`teeth`], CHAR-03); all three are
-//! in [`shading_models`]. Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
+//! CHAR-02), the eye and teeth shading models ([`eye`], [`teeth`], CHAR-03), and the cloth
+//! shading model any part's fabric can take ([`sheen`], CHAR-44); all four are in
+//! [`shading_models`]. Geometry's CPU skinning ([`skin_point`], [`skin_normal`]) is re-exported
 //! as the test oracle. A character's cape or skirt can be simulated cloth ([`CharacterCloth`],
 //! CHAR-11). Characters and costumes are not authored here.
 //!
@@ -70,6 +71,7 @@ pub mod normal_map;
 pub mod part_maps;
 pub mod parts;
 mod sample;
+pub mod sheen;
 pub mod skin;
 pub mod teeth;
 
@@ -122,6 +124,7 @@ pub use normal_map::{perturb_normal, unpack_normal, CharacterNormalMap};
 pub use part_maps::{apply_part_maps, PartMaps, PartSurface, PartTexels};
 pub use parts::{part_domain, part_opacity, PartCoverage, PartDomain};
 pub use sample::{middle_ring_ratio, twist_arm_mesh, twist_pose, ARM_LENGTH, ARM_RADIUS};
+pub use sheen::{cloth_shading_model, ClothSheen, CLOTH_MODEL_ID, CLOTH_PARAM_BITS, CLOTH_WGSL};
 pub use skin::{
     curvature_slot, skin_lut_layer, skin_lut_sample, skin_param, skin_shading_model,
     vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES, SKIN_LUT_SIZE,
@@ -131,12 +134,13 @@ pub use teeth::{teeth_shading_model, TeethProfile, TEETH_MODEL_ID, TEETH_PARAM_B
 
 use euc_renderer::{MaterialParams, RenderError, ShadingModelDesc};
 
-/// The character shading models, for the materials registry: skin, eye and teeth.
+/// The character shading models, for the materials registry: skin, eye, teeth and cloth.
 pub fn shading_models() -> Vec<ShadingModelDesc> {
     vec![
         skin_shading_model(),
         eye_shading_model(),
         teeth_shading_model(),
+        cloth_shading_model(),
     ]
 }
 use euc_rhi::RhiError;
@@ -160,6 +164,8 @@ pub enum CharacterError {
     InvalidLods(String),
     #[error("a part coverage's cutoff must be finite and in 0..=1")]
     InvalidCoverage,
+    #[error("a fabric's sheen needs an amount in 0..=1 and a finite roughness")]
+    InvalidSheen,
     #[error(
         "a blob shadow's radius must be finite and positive, its strength in 0..=1 and its \
          heights finite and not negative"

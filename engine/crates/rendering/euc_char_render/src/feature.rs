@@ -14,7 +14,8 @@
 //! 2. `char.gbuffer` (raster, every main, capture and editor view, at
 //!    [`InsertionPoint::VisibilityBuffer`]): draws the deformed vertices into the G-buffer the
 //!    deferred feature cleared, with the renderer's `fs_gbuffer`, so the instance's material,
-//!    motion vectors and debug ids work as for any other mesh. A character with a skin
+//!    motion vectors and debug ids work as for any other mesh. A part whose material is two-sided
+//!    is drawn by `char.gbuffer.two_sided`, the same without culling. A character with a skin
 //!    profile ([`Characters::set_skin`]) also writes the skin model's word (id
 //!    [`crate::SKIN_MODEL_ID`], its family) and its mesh's per-vertex curvature into the
 //!    metallic slot ([`crate::skin`]); the feature puts the skin table in the graph as
@@ -94,6 +95,7 @@ use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
 use crate::normal_map::{CharacterNormalMap, NORMAL_MAP_WGSL};
 use crate::part_maps::{group3_entries, part_map_layout_entries, part_maps_wgsl, PartMaps};
 use crate::parts::{part_domain, PartCoverage, PartDomain, COVERAGE_WGSL, TRANSLUCENT_PART_WGSL};
+use crate::sheen::{ClothSheen, CLOTH_MODEL_ID};
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
     SKIN_LUT_SIZE, SKIN_MODEL_ID,
@@ -127,7 +129,8 @@ const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 /// own draws; its fade as `f32` bits; its model word (0 for the standard model) with
 /// [`PROFILE_DEBUG_BIT`]; the offset from its vertex index to its mesh's curvature in
 /// `char_curvature`, as `i32` bits (skin); an eye's two words
-/// ([`EyeProfile::draw_words`]), 0 otherwise; and its normal map's two words
+/// ([`EyeProfile::draw_words`]), or a fabric's sheen amount as `f32` bits in the first
+/// ([`crate::sheen`]), 0 otherwise; and its normal map's two words
 /// ([`CharacterNormalMap::draw_words`]), 0 without one; and an alpha-cut part's cutoff as `f32`
 /// bits ([`crate::parts`]), 0 for every other draw.
 const DRAW_WGSL: &str = r#"
@@ -264,6 +267,9 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
         let eye = eye_surface(in.uv, n, eye_v(in.world), dp1, dp2, duv1, duv2, out.albedo.rgb, in.eye.x, in.eye.y);
         out.albedo = vec4<f32>(eye.albedo, out.albedo.a);
         out.normal_material.w = eye.mask;
+    } else if (id == {CLOTH_MODEL_ID}u) {
+        // After the part maps, so a metal map cannot reach a fabric.
+        out.normal_material.w = bitcast<f32>(in.eye.x);
     }
     // r.char.debug_view profile: the family decoded from the word written above.
     if ((in.word & PROFILE_DEBUG_BIT) != 0u) {
@@ -288,6 +294,7 @@ fn draw_wgsl() -> String {
         .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
         .replace("{SKIN_MODEL_ID}", &SKIN_MODEL_ID.to_string())
         .replace("{EYE_MODEL_ID}", &EYE_MODEL_ID.to_string())
+        .replace("{CLOTH_MODEL_ID}", &CLOTH_MODEL_ID.to_string())
         .replace("{EYE_IOR}", &format!("{:?}", crate::eye::CORNEA_IOR))
         .replace(
             "{EYE_DEPTH_MAX_M}",
@@ -495,6 +502,8 @@ struct State {
     coverage: BTreeMap<(u32, u32), PartCoverage>,
     /// Each part's colour, metal-rough and emissive maps ([`Characters::set_part_maps`]).
     part_maps: BTreeMap<(u32, u32), PartMaps>,
+    /// Each part's fabric ([`Characters::set_part_sheen`]); no entry has an amount of 0.
+    sheen: BTreeMap<(u32, u32), ClothSheen>,
     /// Morph weights as set, one a target of the character's own mesh, by character.
     morph_weights: BTreeMap<u32, Vec<f32>>,
     /// Simulated garments (CHAR-11).
@@ -1089,6 +1098,41 @@ impl Characters {
         self.lock().part_maps.get(&(id.0, part)).copied()
     }
 
+    /// Gives part `part` (0 is the character's own) a fabric's sheen: it draws as cloth
+    /// ([`crate::sheen`], CHAR-44), which is never metal. `None`, or an amount of 0, goes back to
+    /// the standard model. A part 0 with a skin, eye or teeth profile keeps that, and a
+    /// translucent part has no sheen. Refuses an unknown character, a part past its mesh's
+    /// parts, and a sheen that is not valid ([`ClothSheen::is_valid`]).
+    pub fn set_part_sheen(
+        &self,
+        id: CharacterId,
+        part: u32,
+        sheen: Option<ClothSheen>,
+    ) -> Result<(), CharacterError> {
+        if sheen.is_some_and(|s| !s.is_valid()) {
+            return Err(CharacterError::InvalidSheen);
+        }
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        let count = state.meshes[entry.mesh.0 as usize].parts.len();
+        if part as usize >= count {
+            return Err(CharacterError::UnknownPart { part, parts: count });
+        }
+        match sheen.filter(|s| s.amount > 0.0) {
+            Some(s) => state.sheen.insert((id.0, part), s),
+            None => state.sheen.remove(&(id.0, part)),
+        };
+        Ok(())
+    }
+
+    /// Part `part`'s sheen, from [`Self::set_part_sheen`].
+    pub fn part_sheen(&self, id: CharacterId, part: u32) -> Option<ClothSheen> {
+        self.lock().sheen.get(&(id.0, part)).copied()
+    }
+
     /// Part `part`'s coverage, from [`Self::set_part_coverage`].
     pub fn part_coverage(&self, id: CharacterId, part: u32) -> Option<PartCoverage> {
         self.lock().coverage.get(&(id.0, part)).copied()
@@ -1526,7 +1570,7 @@ impl Characters {
 /// when it casts shadows), leaves the unseen out of the skinning pass, and picks the seen ones'
 /// LODs from the main view (else the first view that is not a shadow view). With no views, every
 /// character is seen. Returns how many were unseen.
-/// Drops every part coverage of character `id`.
+/// Drops the coverage, maps and sheen of every part of character `id`.
 fn drop_coverage(state: &mut State, id: u32) {
     let keys: Vec<(u32, u32)> = state
         .coverage
@@ -1544,6 +1588,7 @@ fn drop_coverage(state: &mut State, id: u32) {
     for key in keys {
         state.part_maps.remove(&key);
     }
+    state.sheen.retain(|&(character, _), _| character != id);
 }
 
 /// Marks which characters some view sees and picks every character's LOD. `maps` are lighting's
@@ -4027,6 +4072,15 @@ impl RenderFeature for CharacterFeature {
                     .get(&(*id, k as u32))
                     .copied()
                     .unwrap_or_default();
+                // A fabric, where no profile has the part's model already (CHAR-44).
+                let sheen = state.sheen.get(&(*id, k as u32)).copied();
+                let (word, eye) = match sheen {
+                    Some(sheen) if word & 15 == 0 && domain != PartDomain::Translucent => (
+                        word | model_word(CLOTH_MODEL_ID, sheen.param()),
+                        [sheen.amount.to_bits(), 0],
+                    ),
+                    _ => (word, eye),
+                };
                 let cutoff = match (domain, coverage) {
                     (PartDomain::AlphaCut, Some(c)) => c.cutoff,
                     _ => 0.0,
