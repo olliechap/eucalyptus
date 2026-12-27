@@ -72,6 +72,12 @@ pub const PUBLISH_VEHICLES: &str = "gameplay_net.publish_vehicles";
 /// The client's world system, before `vehicles.lod`, that keeps the vehicles it does not predict at
 /// their newest server state.
 pub const FOLLOW_VEHICLES: &str = "gameplay_net.follow_vehicles";
+/// The system before the step, on both sides, that makes every networked vehicle's collider
+/// `hit_relevant`: the server records it, so a player's shot hits the vehicle, or stops at it, where
+/// that player saw it (GAME-80).
+pub const HIT_HULLS: &str = "gameplay_net.hit_hulls";
+
+type Hulls = QueryState<(Entity, &'static Collider), With<NetVehicle>>;
 /// The client's world system, between `vehicles.telemetry` and `vehicles.damage`, that fills their
 /// telemetry.
 pub const SHOW_VEHICLES: &str = "gameplay_net.show_vehicles";
@@ -239,9 +245,9 @@ impl NetVehiclePlugin {
                 world.add_system_after(SYNC_OUT, desc(ride::SYNC_RIDES_LATE), move |world| {
                     rides.run(world);
                 });
-                let mut riders = None;
+                let mut riders = ride::PlaceRiders::default();
                 world.add_system_after(SYNC_OUT, desc(ride::PLACE_RIDERS), move |world| {
-                    ride::place_riders(world, &mut riders);
+                    riders.run(world);
                 });
                 let (mut scratch, mut runs) = (Vec::new(), 0u32);
                 world.add_system_after(DAMAGE, desc(PUBLISH_VEHICLES), move |world| {
@@ -261,8 +267,16 @@ impl NetVehiclePlugin {
                     rides.run(world, dt);
                 });
                 world.add_system_between(TELEMETRY, DAMAGE, desc(SHOW_VEHICLES), show);
+                let mut riders = ride::PlaceSeen::default();
+                world.add_system_after(SYNC_OUT, desc(ride::PLACE_RIDERS), move |world| {
+                    riders.run(world);
+                });
             }
         }
+        let mut hulls = None;
+        world.add_system_before(POSE_COLLIDERS, desc(HIT_HULLS), move |world| {
+            hit_hulls(world, &mut hulls);
+        });
         // One order beside `euc_gameplay`'s systems and this crate's others, on either side and
         // whichever plugin was installed first (ECS-12e); names a world lacks are skipped. Before
         // the step: the pawns that nothing predicts, the vehicles' own preparation, then netcode's
@@ -285,6 +299,7 @@ impl NetVehiclePlugin {
                 LOD,
                 CHASSIS,
                 FOLLOW,
+                HIT_HULLS,
                 euc_netcode::SERVER_BEFORE,
                 POSE_COLLIDERS,
             ],
@@ -393,6 +408,25 @@ pub fn repair_networked_vehicle(world: &mut World, vehicle: Entity) -> Result<()
         mark_teleport(world, vehicle);
     }
     Ok(())
+}
+
+/// [`HIT_HULLS`]. After the vehicles got their bodies, so physics never has one without it.
+fn hit_hulls(world: &mut World, hulls: &mut Option<Hulls>) {
+    let hulls = hulls.get_or_insert_with(|| QueryState::new(world));
+    let mut bare = hulls.iter(world).filter(|(_, hull)| !hull.hit_relevant);
+    if bare.next().is_none() {
+        return;
+    }
+    let bare: Vec<Entity> = hulls
+        .iter(world)
+        .filter(|(_, hull)| !hull.hit_relevant)
+        .map(|(e, _)| e)
+        .collect();
+    for e in bare {
+        if let Some(hull) = world.get_mut::<Collider>(e) {
+            hull.hit_relevant = true;
+        }
+    }
 }
 
 fn may_predict(world: &World, entity: Entity) -> bool {

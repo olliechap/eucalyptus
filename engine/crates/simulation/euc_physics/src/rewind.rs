@@ -1137,6 +1137,55 @@ impl RewindBuffer {
         ))
     }
 
+    /// [`crate::PhysicsWorld::carry_recorded`] in the newest slot.
+    /// `collider` is a handle of region `id`'s world in a grid.
+    pub(crate) fn carry(
+        &mut self,
+        id: Option<RegionId>,
+        collider: ColliderHandle,
+        from: (WorldPos, Quat),
+        to: (WorldPos, Quat),
+    ) -> bool {
+        if let (Some(r), Some(id)) = (&mut self.regions, id) {
+            let tick = self.slots.back().map(|s| s.tick);
+            let buf = r.subs.get_mut(&id).and_then(|sub| sub.buf.as_mut());
+            return buf.is_some_and(|buf| {
+                buf.slots.back().map(|s| s.tick) == tick && buf.carry(None, collider, from, to)
+            });
+        }
+        let n = self.slots.len();
+        let Some(newest) = self.slots.back_mut() else {
+            return false;
+        };
+        let Ok(i) = newest
+            .entries
+            .binary_search_by_key(&collider, |e| e.collider)
+        else {
+            return false;
+        };
+        if newest.entries[i].left {
+            return false;
+        }
+        // The trees that read the entries go first, so nothing is copied.
+        newest.interval = OnceLock::new();
+        if n > 1 {
+            self.slots[n - 2].interval = OnceLock::new();
+        }
+        let Some(newest) = self.slots.back_mut() else {
+            return false;
+        };
+        let e = &mut Arc::make_mut(&mut newest.entries)[i];
+        // About where the carrier was, so that nothing is lost far from the origin.
+        let turn = to.1 * from.1.inverse();
+        let was = e.pose();
+        let from = from.0.relative_to(self.origin);
+        let arm = turn.rotate(crate::convert::m3(was.translation) - from);
+        let t = to.0.relative_to(self.origin) + arm;
+        let q = (turn * mquat(was.rotation)).normalize_or_identity();
+        (e.t, e.q) = ([t.x, t.y, t.z], [q.x, q.y, q.z, q.w]);
+        true
+    }
+
     /// A read-only view at `view_time`: the hit-relevant colliders where they were, the removed
     /// cover that was still there, and the current static world from `statics` (normally
     /// [`crate::PhysicsWorld::query`]). Every [`SceneQuery`] query works on it. A time outside

@@ -20,14 +20,15 @@
 
 use euc_ecs::{Component, Entity, QueryState, Resource, With, World};
 use euc_gameplay::{
-    end_followed_ride, follow_ride, pawn_capsule, seat_of, seats_of, CharacterMovement, Mountable,
-    MovementMode, MovementParams, NetworkedSeats, RidePhase, Riding, SeatFit,
+    end_followed_ride, follow_ride, pawn_capsule, seat_of, seats_of, CharacterMovement,
+    HitZoneCollider, Mountable, MovementMode, MovementParams, NetworkedSeats, RidePhase, Riding,
+    SeatFit,
 };
 use euc_math::{Transform, Vec3};
 use euc_netcode::{
     drawn_or, mark_teleport, HostOwned, Interpolated, Predicted, PredictedComponent,
 };
-use euc_physics::{Collider, DrawnOn, RigidBody, WorldTransform};
+use euc_physics::{Collider, DrawnOn, PhysicsWorld, RigidBody, WorldTransform};
 use euc_reflect::Reflect;
 use euc_replication::{NetEntity, NetId, NetRelevancyParent, NetReplicate, Owner, Replicated};
 use euc_transport::NetCodec;
@@ -40,7 +41,8 @@ use crate::{NetPawn, NetPawnMotion, NetVehicle};
 pub const SYNC_RIDES: &str = "gameplay_net.sync_rides";
 /// [`SYNC_RIDES`] once more after the tick's uses and respawns, before the motion record.
 pub const SYNC_RIDES_LATE: &str = "gameplay_net.sync_rides_late";
-/// The server's world system after `physics.sync_out` that puts riders on their seats.
+/// The world system after `physics.sync_out` that puts riders on their seats: on the server all, on
+/// a client those it does not predict.
 pub const PLACE_RIDERS: &str = "gameplay_net.place_riders";
 /// The prediction system after the physics step that puts a client's own pawn on its seat.
 pub const PLACE_RIDER: &str = "gameplay_net.place_rider";
@@ -358,13 +360,57 @@ pub(crate) fn taken_back(world: &mut World, vehicle: Entity) -> bool {
 }
 
 /// The server's [`PLACE_RIDERS`].
-pub(crate) fn place_riders(
-    world: &mut World,
-    query: &mut Option<QueryState<Entity, With<NetPawn>>>,
-) {
-    for pawn in sorted(world, query) {
-        if let Some((vehicle, seat)) = sits(world, pawn) {
+#[derive(Default)]
+pub(crate) struct PlaceRiders {
+    pawns: Option<QueryState<Entity, With<NetPawn>>>,
+    zones: Option<QueryState<(Entity, &'static HitZoneCollider)>>,
+    /// Who was moved with their vehicle by the step, by entity, from where and to where.
+    moved: Vec<(Entity, WorldTransform, WorldTransform)>,
+    bodies: Vec<(Entity, usize)>,
+}
+
+impl PlaceRiders {
+    pub(crate) fn run(&mut self, world: &mut World) {
+        self.moved.clear();
+        for pawn in sorted(world, &mut self.pawns) {
+            let Some((vehicle, seat)) = sits(world, pawn) else {
+                continue;
+            };
+            let was = world.get::<WorldTransform>(pawn).copied();
             place(world, pawn, vehicle, seat);
+            if let (Some(was), Some(&is)) = (was, world.get::<WorldTransform>(pawn))
+                && was != is
+            {
+                self.moved.push((pawn, was, is));
+            }
+        }
+        if !self.moved.is_empty() {
+            self.record(world);
+        }
+    }
+
+    /// A rider's hit zones were posed before the step, by a vehicle that the step then moved. A
+    /// player who shoots at the rider saw them on the vehicle, so the tick's record has them there.
+    fn record(&mut self, world: &mut World) {
+        let zones = self.zones.get_or_insert_with(|| QueryState::new(world));
+        self.bodies.clear();
+        for (e, zone) in zones.iter(world) {
+            let at = self
+                .moved
+                .binary_search_by_key(&zone.owner.to_bits(), |(pawn, ..)| pawn.to_bits());
+            if let Ok(at) = at {
+                self.bodies.push((e, at));
+            }
+        }
+        let Some(physics) = world.resource_mut::<PhysicsWorld>() else {
+            return;
+        };
+        for &(e, at) in &self.bodies {
+            let (_, was, is) = self.moved[at];
+            if let Some(body) = physics.body_of(e) {
+                let (from, to) = ((was.position, was.rotation), (is.position, is.rotation));
+                physics.carry_recorded(body, from, to);
+            }
         }
     }
 }
@@ -486,6 +532,32 @@ impl PlaceRider {
         self.seated.extend(own.iter(world).filter_map(seated));
         for &(pawn, mount, seat) in &self.seated {
             if let Some(vehicle) = vehicle_of(world, pawn, mount) {
+                place(world, pawn, vehicle, seat);
+            }
+        }
+    }
+}
+
+/// A client's [`PLACE_RIDERS`], for the pawns it does not predict. The vehicles and the riders' hit
+/// zones have bodies, and are where the step left those; a rider has none, and would be ahead of them.
+#[derive(Default)]
+pub(crate) struct PlaceSeen {
+    pawns: Option<QueryState<Entity, With<NetPawn>>>,
+}
+
+impl PlaceSeen {
+    pub(crate) fn run(&mut self, world: &mut World) {
+        for pawn in sorted(world, &mut self.pawns) {
+            // One without its gameplay components has no place yet.
+            if world.get::<Predicted>(pawn).is_some()
+                || world.get::<CharacterMovement>(pawn).is_none()
+            {
+                continue;
+            }
+            let net = world.get::<NetSeat>(pawn).and_then(NetSeat::seat);
+            if let Some((mount, seat)) = net
+                && let Some(vehicle) = vehicle_of(world, pawn, mount)
+            {
                 place(world, pawn, vehicle, seat);
             }
         }

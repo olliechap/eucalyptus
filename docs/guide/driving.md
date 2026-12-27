@@ -134,6 +134,7 @@ whoever takes the wheel drives.
 - **A prompt on the client** needs the `Interactable` there too: insert it as the vehicle arrives. A client's `use` on it does nothing by itself.
 - **Changing seat and jumping out at speed** are for the server: send a message of your own, and call `change_seat` or `bail_out` there.
 - **Who sits where** is the same on a client: `seat_of`, `riders_of`, `control_mode`, `Mounted` and `Dismounted`.
+- **A shot stops at the vehicle's collider,** where the shooter saw it, and hits a rider only where they show past it. Give an open car, or one with windows, a collider that leaves them open.
 - **No shooting from a seat online.** From getting in on, a pawn's weapon has no trigger, and a trigger held through getting out counts again once it was let go. A reload goes on. On one machine a seated pawn can shoot (GAME-78 settles both).
 - **Animals and other mounts with a skeleton** take no player's pawn online yet (GAME-72), and races are not run online.
 

@@ -1386,6 +1386,41 @@ impl PhysicsWorld {
         self.rewind.as_ref()
     }
 
+    /// Has the newest rewind slot hold `body`'s hit-relevant colliders where they are once what
+    /// carries the body has moved them from `from` to `to`, two poses of the carrier. For a body
+    /// that is posed before the step on another that the step moves (a hit zone of somebody in a
+    /// car): it was recorded where the carrier was a tick ago. The live body stays. Whether a
+    /// collider was in the slot. Call it in the tick that recorded, before anything looks at the slot.
+    pub fn carry_recorded(
+        &mut self,
+        body: BodyHandle,
+        from: (WorldPos, Quat),
+        to: (WorldPos, Quat),
+    ) -> bool {
+        let Some(buf) = self.rewind.as_mut() else {
+            return false;
+        };
+        // By the body's own list: a search through every collider would be made for each of many
+        // hit zones, every tick.
+        let (state, body, region) = match self.grid.as_deref() {
+            Some(grid) => {
+                let Some((id, inner)) = grid.route(body) else {
+                    return false;
+                };
+                (&grid.region(id).state, inner, Some(id))
+            }
+            None => (&self.state, body, None),
+        };
+        let Some(rigid) = state.bodies.get(raw_body(body)) else {
+            return false;
+        };
+        let mut any = false;
+        for raw in rigid.colliders() {
+            any |= buf.carry(region, collider_handle(*raw), from, to);
+        }
+        any
+    }
+
     /// Records a rewind slot for the next tick without stepping, for timing recording alone.
     #[cfg(test)]
     pub(crate) fn record_rewind_next(&mut self) {

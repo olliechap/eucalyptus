@@ -337,6 +337,12 @@ impl Grid {
         &self.grid
     }
 
+    /// The region `body` is in, and its handle there.
+    pub(super) fn route(&self, body: BodyHandle) -> Option<(RegionId, BodyHandle)> {
+        let route = route_of(&self.maps, body).ok()?;
+        Some((route.region, route.inner))
+    }
+
     pub(super) fn region(&self, id: RegionId) -> &PhysicsWorld {
         self.regions
             .get(&id)

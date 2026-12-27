@@ -1542,3 +1542,50 @@ fn no_dropped_static_marks_no_view() {
     assert_eq!(rewind.stats().dropped_statics, 0);
     assert!(!rewind.misses_dropped_static(tt(0, 0.0)));
 }
+
+/// Somebody in a car is posed before the step, where the car was. The record is to have them on the
+/// car as the step left it, and the live body stays.
+#[test]
+fn a_record_is_carried_along_with_what_moved_it() {
+    let jobs = JobSystem::new(0);
+    let (mut w, body, collider) = mover(&jobs, 10);
+    let newest = w.rewind().unwrap().newest_tick();
+    let at = |w: &PhysicsWorld, tick, f| w.rewind().unwrap().pose_at(collider, tt(tick, f));
+    // The views are built before, so a stale one would show.
+    for t in [tt(newest - 1, 0.5), tt(newest, 0.0)] {
+        assert!(w.rewind().unwrap().view_at(&w.query(), t).is_ok());
+    }
+    // The carrier went from x = 4 to x = 6 and turned a quarter to the left.
+    let turned = Quat::from_axis_angle(Vec3::UP, std::f32::consts::FRAC_PI_2);
+    let (from, to) = (
+        (wp(4.0, 0.0, 0.0), Quat::IDENTITY),
+        (wp(6.0, 0.0, 0.0), turned),
+    );
+    assert!(w.carry_recorded(body, from, to));
+    // One metre ahead of it on x, it is one metre to the right on z.
+    let (is, rotation) = at(&w, newest, 0.0).unwrap();
+    assert!(is.relative_to(wp(6.0, 0.0, -1.0)).length() < 1e-5, "{is:?}");
+    assert!(euc_math::quant::quat_angle_degrees(rotation, turned) < 0.01);
+    // The tick before stays, and between the two it is on the way.
+    let (was, _) = at(&w, newest - 1, 0.0).unwrap();
+    assert!(was.relative_to(wp(4.5, 0.0, 0.0)).length() < 1e-5);
+    let half = w.rewind().unwrap();
+    let half = half.view_at(&w.query(), tt(newest - 1, 0.5)).unwrap();
+    let hit = |x: f64, z: f64| {
+        let ray = Ray::new(wp(x, 10.0, z), Vec3::new(0.0, -1.0, 0.0), 20.0);
+        half.raycast(&ray, &QueryFilter::default()).is_some()
+    };
+    assert!(hit(5.25, -0.5) && !hit(4.75, 0.0));
+    // The live body is where it was.
+    assert!(w
+        .query()
+        .raycast(&down_at(5.0), &QueryFilter::default())
+        .is_some());
+    // What is not recorded is not carried.
+    let (bare, _) = w.body_pose(body).unwrap();
+    let loose = w
+        .create_body(&BodyDesc::new(BodyKind::Kinematic, bare))
+        .unwrap();
+    assert!(!w.carry_recorded(loose, from, to));
+    assert!(!world_with(0).carry_recorded(body, from, to));
+}

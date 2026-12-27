@@ -1173,14 +1173,35 @@ race starts GAME-74, photo mode GAME-75, the replay viewer GAME-77, and the blin
 
 **Spec.** Item 16; vehicles' item 18.
 
+### GAME-80 Shots at vehicles and the people in them
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | GAME-73, NETC-20 | review |
+
+**Goal.** Online, a shot hits the vehicle, or whoever sits in it, where the shooter saw them. Filed by `reviews/game78-ruling.md`: a client's shot is judged in a rewound view, and a networked
+vehicle was not in one. So on the server shots went through every vehicle, and riders were a tick behind it.
+
+**Change.**
+1. `gameplay_net.hit_hulls` makes the collider of every networked vehicle `hit_relevant` on both sides, before the step. A collider that the game set itself too.
+2. A rider's hit zones are posed before the step, on a vehicle that the step then moves. `gameplay_net.place_riders` has the tick's rewind record hold them on it: `PhysicsWorld::carry_recorded`.
+3. On a client, `gameplay_net.place_riders` puts everybody seated whom it does not predict where the step left the vehicle's body. They had none, so they were one to four ticks ahead of their own hit zones, which were drawn, and traced, that far off.
+
+**Tests.** `euc_gameplay_net/tests/vehicle_shots.rs`: 24 shots each at a car that passes at up to 23 m/s and at its driver's head, at 0 and 50 ms each way and with 2 % loss: at least 95 % `Confirmed` for what was
+aimed at (measured: all); a rider's recorded zone within 2 cm of the seat on the recorded hull (measured: 0.03 mm; 0.38 m without the change). `euc_physics`: `a_record_is_carried_along_with_what_moved_it`, `a_record_is_carried_along_across_a_seam`. A hull stops a shot at who is behind it; with the cover rule on, a car with its middle behind a pillar is hit at its bonnet, by a rifle and by a rocket.
+
+**Not in it.** Shooting from a seat (GAME-78). NETC-07's cover rule for vehicles: it counts fixed geometry only as cover, and a networked vehicle as a target is never in cover.
+
+**Ruling and code review.** `reviews/game78-ruling.md`, "GAME-80".
+
 ### GAME-78 Weapons from a vehicle's seat
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-73, GAME-39 | todo |
+| P5 | L | GAME-73, GAME-39, GAME-80 | todo |
 
-**Scope.** Filed by `reviews/game73-ruling.md`. Offline a seated pawn's weapon fires as on foot; online it has no trigger. Settle both: which seats may shoot (the `VehicleDesc` or the game says), from where and within what angles, and whom the shot passes (its own vehicle and riders).
-Online, a passenger's shot is judged from the vehicle as the shooter's client drew it, about 100 ms back, and a driver's from the predicted one; the rewind must take the seat along. Its plan goes to a networking review.
+**Scope.** Filed by `reviews/game73-ruling.md`. Offline a seated pawn's weapon fires as on foot; online it has no trigger. One rule for both: the seat says whether it may shoot and within what arc, and a shot passes the shooter's own vehicle and whoever sits in it.
+The plan and its fourteen conditions are ruled: `reviews/game78-ruling.md`. Offline first, then online, two commits in one pull request; the code goes to a networking review.
 
 ### GAME-74 Race starts
 
