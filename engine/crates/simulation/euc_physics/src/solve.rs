@@ -79,8 +79,9 @@ pub(crate) struct Settings {
     pub stop_friction: f32,
     /// How much a joint's load brakes the turning it leaves free, in seconds. A body that hangs from it askew is turned
     /// back by so much a radian, and a turn of so much a second is braked by that much times this. Without it a rope of
-    /// planks under a load trembles for ever. A weight on a metre loses 7% of its swing a second to it, and one on ten
-    /// metres 0.7%.
+    /// planks under a load trembles for ever. It brakes no harder than at 0.25 rad/s: a weight on a metre that swings slower loses
+    /// 7% of its swing a second to it, and one on ten metres 0.7%. A larger swing on a metre loses about a twentieth of a radian
+    /// in 7 s.
     pub joint_brake: f32,
     /// `passes` for bodies that joints hold. A contact on a limb does not know what the limb hangs on, and takes more of
     /// them.

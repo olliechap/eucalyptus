@@ -272,6 +272,9 @@ pub(super) struct Row {
 
 /// A most that a spring pushes in a substep that is none.
 const BOUNDLESS: f32 = 1e30;
+/// The turning, in radians per second, past which a load brakes no harder. Slow trembling is braked in full. A swing is
+/// faster, and loses a little each time, as in a dry bearing: without this a weight on a metre is still in half a minute.
+const BRAKED_TURN: f32 = 0.25;
 
 /// `angle` less the whole turns that bring it nearest to 0.
 fn wrapped(angle: f32) -> f32 {
@@ -427,10 +430,7 @@ impl Row {
     pub fn look(&mut self, joint: &Joint, motions: &[Motion]) {
         let moving = self.bodies.map(|b| &motions[b]);
         let [a, b] = moving;
-        let arms = [turned(a.turn, joint.arms[0]), turned(b.turn, joint.arms[1])];
-        // From the first's place to the second's. Not as a difference of places, which are far from the origin.
-        let turn = (arms[1] - joint.arms[1]) - (arms[0] - joint.arms[0]);
-        let apart = self.apart + (b.moved - a.moved) + turn;
+        let (arms, apart) = self.reach(joint, moving);
         self.turns = moving.map(|m| m.inverse_inertia);
         let ease = self.turns.iter().map(Sym::trace).sum();
         self.brake_ease = ease;
@@ -440,8 +440,6 @@ impl Row {
         }
         let frames = [a.turn * joint.frames[0], b.turn * joint.frames[1]];
         let out = |v: Vec3| turned(frames[0], v);
-        // Pushes along the first's axes act where the second has the joint, for the axes turn about the first's centre.
-        let arms = [arms[0] + apart, arms[1]];
         let (v, w) = between(frames);
         let about = |of: Vec3| Push::twist(moving, [out(of); 2]);
 
@@ -539,11 +537,30 @@ impl Row {
         }
     }
 
-    /// Goes on with what is off as the bodies went, at `speeds` for `h` seconds, when they hardly turned.
-    pub fn slide(&mut self, speeds: &[Wrench], h: f32) {
+    /// Where pushes along the first body's axes act, from each body's centre, and from the first's place of the joint to the
+    /// second's.
+    fn reach(&self, joint: &Joint, [a, b]: [&Motion; 2]) -> ([Vec3; 2], Vec3) {
+        let arms = [turned(a.turn, joint.arms[0]), turned(b.turn, joint.arms[1])];
+        // Not as a difference of places, which are far from the origin.
+        let turn = (arms[1] - joint.arms[1]) - (arms[0] - joint.arms[0]);
+        let apart = self.apart + (b.moved - a.moved) + turn;
+        // They act where the second has the joint, for the axes turn about the first's centre.
+        ([arms[0] + apart, arms[1]], apart)
+    }
+
+    /// Goes on when the bodies hardly turned, at `speeds` for `h` seconds. What holds the two together acts at once where they
+    /// have the joint now, or it would lag behind a swing and drive it. What else is off goes on as they went.
+    pub fn slide(&mut self, joint: &Joint, motions: &[Motion], speeds: &[Wrench], h: f32) {
         let two = self.bodies.map(|b| speeds[b]);
+        let moving = self.bodies.map(|b| &motions[b]);
+        let (arms, apart) = self.reach(joint, moving);
         for lock in &mut self.locks[..self.lock_count] {
-            lock.off += lock.push.speed(&two) * h;
+            if lock.way < 3 && !lock.is_spring {
+                // All three hold here, so any three directions do.
+                lock.off = apart.dot(lock.push.at(moving, arms));
+            } else {
+                lock.off += lock.push.speed(&two) * h;
+            }
         }
         for stop in &mut self.stops[..self.stop_count] {
             let went = stop.push.speed(&two) * h;
@@ -585,7 +602,7 @@ impl Row {
         // What it does for the turning there is now is all that it may begin with. A brake that lags behind a turning drives it.
         let turning = (two[1][1] - two[0][1]).vec();
         self.brake = self.brake_axes.iter().fold(Vec3::ZERO, |all, axis| {
-            let most = -turning.dot(*axis) * self.brake_rate;
+            let most = -turning.dot(*axis).clamp(-BRAKED_TURN, BRAKED_TURN) * self.brake_rate;
             all + *axis * self.brake.dot(*axis).clamp(most.min(0.0), most.max(0.0))
         });
         for (push, impulse) in self.pushes() {
@@ -736,7 +753,12 @@ impl Row {
             let turning = (two[1][1] - two[0][1]).vec();
             let now = (was * self.brake_ease - turning) * self.brake_mass;
             let [u, v] = self.brake_axes;
-            self.brake = u * now.dot(u) + v * now.dot(v);
+            let mut now = u * now.dot(u) + v * now.dot(v);
+            let (size, most) = (now.length(), self.brake_rate * BRAKED_TURN);
+            if size > most {
+                now *= most / size;
+            }
+            self.brake = now;
             self.twist(two, self.brake - was);
         }
         if self.drag_mass == 0.0 {

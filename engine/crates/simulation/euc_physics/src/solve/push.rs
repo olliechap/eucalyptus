@@ -58,6 +58,18 @@ impl Push {
         push
     }
 
+    /// Moves it to the ends of `arms`. Returns its direction, which stays.
+    #[inline(always)]
+    pub fn at(&mut self, moving: [&Motion; 2], arms: [Vec3; 2]) -> Vec3 {
+        let along = self.on[1][0].vec();
+        for (side, along) in [(0, along * -1.0), (1, along)] {
+            let lever = arms[side].cross(along);
+            self.on[side][1] = F::xyz(lever);
+            self.moves[side][1] = F::xyz(moving[side].inverse_inertia.times(lever));
+        }
+        along
+    }
+
     pub fn twist(moving: [&Motion; 2], levers: [Vec3; 2]) -> Push {
         let levers = [levers[0] * -1.0, levers[1]];
         let turn = |i: usize| [F::ZERO, F::xyz(moving[i].inverse_inertia.times(levers[i]))];

@@ -387,6 +387,18 @@ impl Link {
         (self.bodies, self.is_loop, self.count) = (plan.bodies, plan.is_loop, plan.count);
     }
 
+    /// Takes the pushes as they are now, though what they do was worked out a little before.
+    fn turn(&mut self, order: &[([usize; 2], usize)], rows: &[Row]) {
+        let mut i = 0;
+        for (_, row) in &order[self.rows.clone()] {
+            let row = &rows[*row];
+            for lock in row.locks() {
+                self.pushes[i] = self.sides(row, &lock.push);
+                i += 1;
+            }
+        }
+    }
+
     /// What a unit of a row's `push` does to each of its bodies.
     fn sides(&self, row: &Row, push: &Push) -> [Wrench; 2] {
         let first = usize::from(row.bodies[0] != self.bodies[0]);
@@ -927,7 +939,10 @@ impl Ties {
         if !is_askew && !self.has_loops() {
             self.read(speeds);
             for row in &mut self.rows {
-                row.slide(&self.now, h);
+                row.slide(&joints[row.joint()], motions, &self.now, h);
+            }
+            for link in &mut self.links {
+                link.turn(&self.order, &self.rows);
             }
             return;
         }

@@ -17,6 +17,8 @@ use humanoid::humanoid;
 const DT: f64 = 1.0 / 60.0;
 /// What the in-house step has: `joint_brake` of `solve::Settings`.
 const BRAKE: f64 = 0.015;
+/// And `BRAKED_TURN` of `solve::joint`: it brakes no harder than at this turning, in radians per second.
+const MOST: f64 = 0.25;
 /// Into how many a tick is cut for small steps: 240 a second are the most that a world takes.
 const SMALL: usize = 4;
 /// A swing is looked at for so long.
@@ -273,7 +275,8 @@ impl Swing {
             let f = load[i];
             let size = f.iter().map(|x| x * x).sum::<f64>().max(1e-12);
             let share = 1.0 - f[2] * f[2] / size;
-            let twist = brake * rate * share * turning;
+            let most = MOST / (turning.abs() * share.sqrt()).max(1e-12);
+            let twist = brake * rate * share * turning * most.min(1.0);
             grid[i][n] -= twist;
             if i > 0 {
                 grid[i - 1][n] += twist;
@@ -602,12 +605,42 @@ fn askew(a: &[Line], b: &[Line]) -> f32 {
 fn what_swings_goes_by_its_equation() {
     for swing in [&swings()[2], &swings()[4]] {
         let is = swing.stepped(Way::InHouse, 6, &mut Vec::new());
-        let should = swing.solved(BRAKE, 6);
+        let should = swing.solved(BRAKE, 12);
         let off = (is.iter().zip(&should)).fold(0.0, |most: f32, (a, b)| most.max((a - b).abs()));
         println!("{}: {off} rad off at the most", swing.name);
         assert!(off < 0.01, "{}: {off}", swing.name);
-        assert!(left(&should, 4) < 0.95);
+        assert!(left(&should, 10) < 0.95);
     }
+}
+
+/// What a load brakes does not stop a lamp or a wrecking ball.
+#[test]
+fn a_swing_goes_on() {
+    for swing in [&swings()[2], &swings()[4]] {
+        let angles = swing.stepped(Way::InHouse, 32, &mut Vec::new());
+        let [ten, thirty] = [10, 30].map(|s| left(&angles, s));
+        println!("{}: {ten} left at 10 s, {thirty} at 30", swing.name);
+        assert!(
+            ten >= 0.9 && thirty >= 0.75,
+            "{}: {ten}, {thirty}",
+            swing.name
+        );
+    }
+}
+
+/// And a small swing comes to rest.
+#[test]
+fn a_small_swing_dies_away() {
+    let small = Swing {
+        angle: 0.05,
+        ..swings()[2].clone()
+    };
+    let after = half(&small.stepped(Way::InHouse, 16, &mut Vec::new()));
+    println!("half after {after:?} s");
+    assert!(
+        after.is_some_and(|s| (8.5..=10.5).contains(&s)),
+        "{after:?}"
+    );
 }
 
 #[test]
