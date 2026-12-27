@@ -6200,7 +6200,7 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c | todo |
+| P5 | M | PHYS-11c | review |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. An arm that lies on its limits under a load, of one link's mass too, and a table on jointed legs under a heavy one go on moving for ever about half of the time. Of 240 of each after 15 s, and how far those that are awake move in half a second:
 
@@ -6219,7 +6219,44 @@ And see these, that PHYS-74's third ruling gave limits of their own on the in-ho
 
 PHYS-77 is another fault: with it mended 113 arms and 133 tables of 240 sleep, about as many as before. Nor is it that joints chase rounding.
 
-**Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
+**Gates.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second.
+
+**Built.** Two causes, each mended.
+- *A stop threw back what fell on it.* The limits of joints were solved one after another, each as if the rest of its chain hung loose. With a load at the end each pushed for too long, and the last link came off its stop as fast as it had come, for ever. A stop that is pressed is now solved exactly with the locks of all that hangs together (`Row::press`, `src/solve/joint.rs`; `Ties::pass_web`, `src/solve/ties.rs`), also in the pass in which it is met. One that would pull is let go, and the joints are solved again without it. A limit with a spring is solved as before.
+- *A table handed its load on too slowly.* What a table gets from its load comes to its legs a little more with each pass, and four were too few for over five times its own weight. A substep has up to 12 where something slower than 0.5 m/s touches what hangs together and weighs over three times as much (`laden`, `laden_passes`, `src/solve.rs`).
+
+What hangs together is solved by itself (`Web`, `src/solve/ties.rs`): when a stop comes in or goes only its own joints are worked out again, and only a ragdoll that has turned is, not all of its island. Without that a falling pile of 30 ragdolls cost 59% more.
+
+| What | Bound | Before | Now |
+|---|---|---|---|
+| Arms asleep after 15 s, of 240 | 216 | 113 | 240 |
+| Tables | 216 | 133 | 239 |
+| The most that one awake moves in half a second | 1 mm | 220 mm (of 60 arms), 14 mm (of 60 tables) | 0.93 mm |
+| 192 heaps of ragdolls: half asleep after, over 7 s, over 12 | | 4.8 s, 4, 1 | 4.9 s, 7, 1 |
+| City with ragdolls on one core, instructions over 80 steps and 300 | | 13.92 and 48.15 thousand million | 13.71 and 46.38 |
+| 30 ragdolls falling on each other, 360 steps | | 12.7 | 12.5 |
+| The same with a box of 1,350 kg on them | | 14.7 | 16.8 |
+
+One drop in 25 over 7 s and one in 100 over 12 was found over 576 drops, so the heaps are as they were. Drops 1 and 451 rest after 4.8 and 4.4 s now, and another one in the 192 is awake after 15: it is chance which.
+
+**Known limit.** With three times these loads, up to 30 times its own weight, half of the tables tremble by 3 mm, and with ten times nearly all by 1 cm. Arms hold three times as much, and with ten times a third are awake.
+
+**Not this.** The stack of four bricks and the heap of every shape have no joints. Nothing here changes a bit of theirs, and their tests keep their limits: PHYS-78.
+
+**Tests.** `what_carries_a_load_on_joints_sleeps`: the 240 of each in release and 8 in debug, at least nine in ten asleep and none awake that moves by 1 mm.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-78 Stacks and dumb-bells that rock before they rest
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-75 | todo |
+
+**Scope.** Left by PHYS-75, where the two are described. No joints are in them. A stack of four bricks, 2 m high, sways at about 0.15 rad/s for up to 9 s, and of a heap of every shape up to four still tremble after 18 s in 7 of 60 starts.
+Find where the swaying gets its energy or why so little of it is lost. PHYS-76 tried more passes, more and less sag and more damping on big heaps, and has what each costs.
+
+**Gates.** The limits of the two tests go back to those on the backend's step: 300 ticks and 1.3 m high in `pieces_fly_over_a_region_edge`, over 200 worlds, and none awake in `a_heap_of_every_shape_settles`, over 60 starts. The city and the heaps of PHYS-72 are no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 

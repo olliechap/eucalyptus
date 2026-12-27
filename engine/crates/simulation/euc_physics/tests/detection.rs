@@ -199,7 +199,7 @@ fn a_full_snapshot_goes_on_bit_for_bit() {
 /// The heap comes to rest on what is below it: all but a few of the round ones, which roll away.
 ///
 /// On the in-house step a few of the others still tremble after 18 s in 7 of 60 starts, 1 mm apart: up to 4 of them, which
-/// go up to 12 mm in 10 s more (PHYS-75).
+/// go up to 12 mm in 10 s more (PHYS-78).
 #[test]
 fn a_heap_of_every_shape_settles() {
     let jobs = JobSystem::new(0);

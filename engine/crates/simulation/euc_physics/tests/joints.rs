@@ -773,14 +773,15 @@ fn a_pushed_plank_goes_on_bit_for_bit() {
     assert!(first == on(&mut w, 40));
 }
 
-/// How many of 60 arms and tables fall asleep within 15 s: about half, with every pass too, and far fewer where passes are
-/// left out too early (PHYS-65).
+/// An arm that lies on its stops and a table on jointed legs, under up to ten times what each of them weighs, fall asleep within 15 s, and
+/// one that does not hardly moves (PHYS-75). Before that half of them went on for ever, by centimetres.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a spread over 120 worlds: release only")]
 fn what_carries_a_load_on_joints_sleeps() {
     let jobs = JobSystem::new(0);
+    let seeds: u64 = if cfg!(debug_assertions) { 8 } else { 240 };
     let sleep = |is_arm: bool| {
-        let sleeps = |seed: &u64| {
+        let mut asleep = 0;
+        for seed in 0..seeds {
             let mut rng = Rng::stream(77 + seed, StreamId(3));
             let r = |low: f32, high: f32| low + (high - low) * rng.f32();
             let mut w = world(true);
@@ -789,16 +790,31 @@ fn what_carries_a_load_on_joints_sleeps() {
                 true => loaded_arm(&mut w, r),
                 false => loaded_table(&mut w, r),
             };
-            (0..900).any(|_| {
+            let is_asleep = (0..900).any(|_| {
                 w.step(&jobs, DT);
                 all.iter().all(|b| w.is_sleeping(*b).unwrap())
-            })
-        };
-        (0..60).filter(sleeps).count()
+            });
+            if is_asleep {
+                asleep += 1;
+                continue;
+            }
+            let was: Vec<_> = all.iter().map(|b| place(&w, *b)).collect();
+            for _ in 0..30 {
+                w.step(&jobs, DT);
+                for (b, was) in all.iter().zip(&was) {
+                    let went = (place(&w, *b) - *was).length();
+                    assert!(went < 1e-3, "{seed}, an arm: {is_arm}: {went} m");
+                }
+            }
+        }
+        asleep
     };
     let (arms, tables) = (sleep(true), sleep(false));
-    println!("asleep of 60: {arms} arms, {tables} tables");
-    assert!(arms >= 22 && tables >= 23, "{arms} arms, {tables} tables");
+    println!("asleep of {seeds}: {arms} arms, {tables} tables");
+    assert!(
+        arms.min(tables) * 10 >= seeds * 9,
+        "{arms} arms, {tables} tables"
+    );
 }
 
 /// What the joints push is in a full snapshot, so what is restored goes on bit for bit.

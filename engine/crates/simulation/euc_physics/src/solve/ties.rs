@@ -26,7 +26,7 @@ use super::limit::{FASTEST, WHIRL};
 use super::motion::{Body, Motion, Speed};
 use super::push::{add, dot, Push, Wrench, NOTHING};
 use super::wide::{F, LANES};
-use super::{inverse, turned, Soft};
+use super::{inverse, turned, Manifold, Soft};
 
 /// What pushes and turns make of a body that joints hold: its inverse mass and inertia, and what they do to each
 /// other. By columns.
@@ -113,7 +113,7 @@ const LEFT: f32 = 1e-4;
 const FAR: f32 = 0.1;
 const GIVE: f32 = 2e-3;
 
-/// How often a pass is gone over again for springs that come to the most that they push.
+/// How often a pass is gone over again for springs that come to the most that they push, and for stops that are met or left.
 const SPENDS: usize = 4;
 
 /// The most pushes in loops that are solved with the tree.
@@ -131,6 +131,9 @@ const ASKEW: f32 = 0.999_999_5;
 /// The square of how many times longer an arm is than what its body is spread over, by its inertia. At the end of a longer one a push that
 /// is 0.002 radians aside turns the body by a hundredth of what it moves it.
 const FAR_OUT: f32 = 2500.0;
+
+/// How fast a load goes, in metres per second, that is on its way and not about to rest.
+const UNRESTED: f32 = 0.5;
 
 impl Factor {
     /// Takes `with` apart. `own` is each push's ease before any joint held its bodies.
@@ -228,6 +231,8 @@ pub(super) struct Grip {
     pub push_speed: f32,
     /// How much of what presses a stop is friction.
     pub friction: f32,
+    /// The substeps in a second.
+    pub hurry: f32,
 }
 
 /// The joints between two bodies.
@@ -341,8 +346,10 @@ pub(super) struct Ties {
     /// The first of the loops that are solved with the tree, and their pushes.
     first: usize,
     closed: Closed,
-    /// The bodies on joints.
-    tied: Vec<u32>,
+    /// The bodies on joints, each after the lowest one that it hangs together with. A fixed one is there for all that hangs on it.
+    tied: Vec<(u32, u32)>,
+    /// What hangs together, each by itself, or all in one where there are loops.
+    webs: Vec<Web>,
     /// How fast they go, during a pass.
     now: Vec<Wrench>,
     // For each body.
@@ -361,6 +368,28 @@ pub(super) struct Ties {
     turns: Vec<usize>,
     /// The bodies that are harder to turn for this tick, with their own inverse inertia.
     braced: Vec<(u32, Vec3)>,
+    /// For each body, the lowest that it hangs together with, and what all of those weigh.
+    heads: Vec<u32>,
+    weights: Vec<f32>,
+    /// The joints, by the lowest body that each hangs together with.
+    webbed: Vec<(u32, u32)>,
+}
+
+/// Joints and bodies that hang together, and nothing else with them but what they touch: where they are in the lists of [`Ties`].
+#[derive(Clone, Default)]
+struct Web {
+    links: Range<usize>,
+    rows: Range<usize>,
+    tied: Range<usize>,
+}
+
+/// The lowest body of what `b` hangs together with.
+fn head(heads: &mut [u32], mut b: u32) -> u32 {
+    while heads[b as usize] != b {
+        heads[b as usize] = heads[heads[b as usize] as usize];
+        b = heads[b as usize];
+    }
+    b
 }
 
 /// How pushes move each other where the bodies have `eases`, into `factor`, and what each does to each body, into `moves`. The three lists
@@ -589,7 +618,7 @@ impl Link {
 
 /// Solves the tree for the speeds that its links' `more` has, less how fast `changes` has the bodies go, and leaves in it what they are to
 /// push. Leaves in `changes` all that they push each body.
-fn hang(tree: &mut [Link], tied: &[u32], changes: &mut [Wrench]) {
+fn hang(tree: &mut [Link], tied: &[(u32, u32)], changes: &mut [Wrench]) {
     // From the ends in: what each would push if it were the last, and what that makes of the body that stays.
     for link in tree.iter_mut() {
         let [mut stays, goes] = link.bodies.map(|b| changes[b]);
@@ -604,7 +633,7 @@ fn hang(tree: &mut [Link], tied: &[u32], changes: &mut [Wrench]) {
         link.inverse.solve(&mut link.more, n);
     }
     // And back: less what those farther in push. The changes are pushes now.
-    for b in tied {
+    for (_, b) in tied {
         changes[*b as usize] = NOTHING;
     }
     for link in tree.iter_mut().rev() {
@@ -663,6 +692,42 @@ impl Ties {
         }
     }
 
+    /// Whether anything on joints has something on it, or beside it, that weighs over `most` times what all that hangs together
+    /// there does. Not while it falls or drives on: the passes that this is for only matter to what is to rest.
+    pub fn is_laden(&mut self, bodies: &[Body], manifolds: &[Manifold], most: f32) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+        let weight = |b: usize| {
+            let light = bodies[b].inverse_mass;
+            inverse(light.x.max(light.y).max(light.z))
+        };
+        self.weights.clear();
+        self.weights.resize(bodies.len(), 0.0);
+        for b in self.tied.iter().map(|(_, b)| *b as usize) {
+            let head = head(&mut self.heads, b as u32);
+            self.weights[head as usize] += weight(b);
+        }
+        for m in manifolds.iter().filter(|m| m.count > 0) {
+            let two = m.bodies.map(|b| b as usize);
+            if two.iter().any(|b| bodies[*b].linear.length() > UNRESTED) {
+                continue;
+            }
+            if two.iter().any(|b| bodies[*b].is_fixed()) {
+                continue;
+            }
+            let [a, b] = two.map(|b| {
+                let whole = self.weights[head(&mut self.heads, b as u32) as usize];
+                // One on no joint counts by itself.
+                (whole > 0.0, if whole > 0.0 { whole } else { weight(b) })
+            });
+            if (a.0 && b.1 > most * a.1) || (b.0 && a.1 > most * b.1) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// How easily a push moves a body, and how easily a twist turns it about any axis, whichever way it lies.
     fn lightness(&self, body: &Body, i: u32) -> [f32; 2] {
         let braced = self.braced.binary_search_by_key(&i, |(b, _)| *b);
@@ -687,15 +752,30 @@ impl Ties {
     ) {
         let mut count = 0;
         self.tied.clear();
+        self.webs.clear();
+        self.webbed.clear();
+        self.heads.clear();
+        self.heads.extend(0..bodies.len() as u32);
+        let moving = |joint: &Joint| joint.bodies.map(|b| !bodies[b as usize].is_fixed());
+        for joint in joints.iter().filter(|j| moving(j) == [true; 2]) {
+            let [a, b] = joint.bodies.map(|b| head(&mut self.heads, b));
+            self.heads[a.max(b) as usize] = a.min(b);
+        }
+        for (i, joint) in joints.iter().enumerate() {
+            let is_moving = moving(joint);
+            if is_moving != [false; 2] {
+                let by = joint.bodies[usize::from(!is_moving[0])];
+                self.webbed.push((head(&mut self.heads, by), i as u32));
+            }
+        }
+        self.webbed.sort_unstable();
         self.order.clear();
         self.plans.clear();
         self.loops = 0;
         self.is_far_out = false;
-        for (i, joint) in joints.iter().enumerate() {
-            let is_fixed = joint.bodies.map(|b| bodies[b as usize].is_fixed());
-            if is_fixed == [true; 2] {
-                continue;
-            }
+        for i in self.webbed.iter().map(|(_, i)| *i as usize) {
+            let joint = &joints[i];
+            let is_fixed = moving(joint).map(|m| !m);
             let light = joint.bodies.map(|b| self.lightness(&bodies[b as usize], b));
             let light = joint.lightness(light);
             // They are large, so they are written where they stay.
@@ -723,8 +803,9 @@ impl Ties {
         self.order.sort_unstable();
         self.left.clear();
         self.left.resize(bodies.len(), Left::default());
-        self.tied
-            .extend(self.rows.iter().flat_map(|r| r.bodies).map(|b| b as u32));
+        for ((web, _), row) in self.webbed.iter().zip(&self.rows) {
+            self.tied.extend(row.bodies.map(|b| (*web, b as u32)));
+        }
         self.tied.sort_unstable();
         self.tied.dedup();
         self.now.resize(bodies.len(), NOTHING);
@@ -795,8 +876,39 @@ impl Ties {
         for (link, turn) in self.plans.iter_mut().zip(&self.turns) {
             link.turn = *turn;
         }
+        let heads = &self.heads;
+        // The one that is held is no fixed one.
+        let of = |l: &Plan| {
+            let [a, b] = l.bodies.map(|b| (bodies[b].is_fixed(), b));
+            heads[a.min(b).1]
+        };
         self.plans
-            .sort_unstable_by_key(|l| (!l.is_loop, l.turn, l.rows.start));
+            .sort_unstable_by_key(|l| (!l.is_loop, of(l), l.turn, l.rows.start));
+        if self.loops > 0 {
+            self.webs.push(Web {
+                links: 0..self.plans.len(),
+                rows: 0..self.rows.len(),
+                tied: 0..self.tied.len(),
+            });
+        } else {
+            let mut at = Web::default();
+            while at.links.end < self.plans.len() {
+                let web = of(&self.plans[at.links.end]);
+                let links = self.plans[at.links.end..].iter();
+                let links = links.take_while(|l| of(l) == web).count();
+                let rows = self.webbed[at.rows.end..].iter();
+                let rows = rows.take_while(|(w, _)| *w == web).count();
+                let tied = self.tied[at.tied.end..].iter();
+                let tied = tied.take_while(|(w, _)| *w == web).count();
+                let after = |range: &Range<usize>, count: usize| range.end..range.end + count;
+                at = Web {
+                    links: after(&at.links, links),
+                    rows: after(&at.rows, rows),
+                    tied: after(&at.tied, tied),
+                };
+                self.webs.push(at.clone());
+            }
+        }
         self.first = self.loops;
         let mut room = CLOSED;
         while self.first > 0 && self.plans[self.first - 1].count <= room {
@@ -807,7 +919,36 @@ impl Ties {
         for (link, plan) in self.links.iter_mut().zip(&self.plans) {
             link.take(plan);
         }
-        self.factor(motions);
+        for web in 0..self.webs.len() {
+            self.press(web);
+            self.factor(web, motions);
+        }
+    }
+
+    /// Has the stops that are pressed solved with the locks. Returns whether any came in.
+    fn press(&mut self, web: usize) -> bool {
+        let mut is_other = false;
+        for link in &mut self.links[self.webs[web].links.clone()] {
+            for (_, row) in &self.order[link.rows.clone()] {
+                let came = self.rows[*row].press(MOST - link.count);
+                link.count += came;
+                is_other |= came > 0;
+            }
+        }
+        is_other
+    }
+
+    /// Lets go of the stops that would pull. Returns whether any did.
+    fn let_go(&mut self, web: usize) -> bool {
+        let mut is_other = false;
+        for link in &mut self.links[self.webs[web].links.clone()] {
+            for (_, row) in &self.order[link.rows.clone()] {
+                let went = self.rows[*row].let_go(&mut self.now);
+                link.count -= went;
+                is_other |= went > 0;
+            }
+        }
+        is_other
     }
 
     fn take(&mut self, i: usize, turn: usize) {
@@ -820,23 +961,29 @@ impl Ties {
     }
 
     /// Works out what the joints make of their bodies as they are now.
-    fn factor(&mut self, motions: &[Motion]) {
-        for b in self.tied.iter().map(|b| *b as usize) {
+    fn factor(&mut self, web: usize, motions: &[Motion]) {
+        for b in self.tied[self.webs[web].tied.clone()]
+            .iter()
+            .map(|(_, b)| *b as usize)
+        {
             self.free[b] = Own::new(&motions[b]);
             self.seen[b] = motions[b].turn;
         }
-        self.weigh();
+        self.weigh(web);
     }
 
     /// The same, for bodies that did not move.
-    fn weigh(&mut self) {
-        for b in self.tied.iter().map(|b| *b as usize) {
+    fn weigh(&mut self, web: usize) {
+        let web = self.webs[web].clone();
+        for b in self.tied[web.tied].iter().map(|(_, b)| *b as usize) {
             self.eases[b] = Ease::new(&self.free[b]);
         }
-        for link in &mut self.links {
+        for link in &mut self.links[web.links] {
             link.factor(&self.order, &mut self.rows, &mut self.eases, &self.free);
         }
-        self.close();
+        if self.loops > 0 {
+            self.close();
+        }
     }
 
     /// Works out how the pushes of the loops move each other while the tree holds.
@@ -873,7 +1020,7 @@ impl Ties {
                     }
                 }
             }
-            for b in &self.tied {
+            for (_, b) in &self.tied {
                 self.changes[*b as usize] = NOTHING;
             }
             hang(tree, &self.tied, &mut self.changes);
@@ -901,13 +1048,13 @@ impl Ties {
     }
 
     fn read(&mut self, speeds: &[Speed]) {
-        for b in self.tied.iter().map(|b| *b as usize) {
+        for b in self.tied.iter().map(|(_, b)| *b as usize) {
             self.now[b] = speeds[b].wrench();
         }
     }
 
     fn write(&self, speeds: &mut [Speed]) {
-        for b in self.tied.iter().map(|b| *b as usize) {
+        for b in self.tied.iter().map(|(_, b)| *b as usize) {
             speeds[b] = Speed::of(&self.now[b]);
         }
     }
@@ -917,7 +1064,7 @@ impl Ties {
     /// slowed to the most that it may, for a motor or the ground brings a wheel there and its axle is to hold it.
     pub fn calm(&mut self, bodies: &[Body], speeds: &mut [Speed]) {
         let mut is_wild = false;
-        for b in self.tied.iter().map(|b| *b as usize) {
+        for b in self.tied.iter().map(|(_, b)| *b as usize) {
             let (body, speed) = (&bodies[b], &mut speeds[b]);
             let (most, size) = (body.angular.length().max(WHIRL), speed.angular.length());
             if size > most {
@@ -945,24 +1092,34 @@ impl Ties {
         if self.rows.is_empty() {
             return;
         }
-        let mut tied = self.tied.iter().map(|b| *b as usize);
-        let is_askew = self.is_far_out
-            || self.rows.iter().any(|r| joints[r.joint()].may_part())
-            || tied.any(|b| self.seen[b].dot(motions[b].turn).abs() < ASKEW);
-        if !is_askew && !self.has_loops() {
-            self.read(speeds);
-            for row in &mut self.rows {
+        self.read(speeds);
+        for i in 0..self.webs.len() {
+            let web = self.webs[i].clone();
+            let mut tied = self.tied[web.tied].iter().map(|(_, b)| *b as usize);
+            let rows = &mut self.rows[web.rows];
+            let is_askew = self.is_far_out
+                || self.loops > 0
+                || rows.iter().any(|r| joints[r.joint()].may_part())
+                || tied.any(|b| self.seen[b].dot(motions[b].turn).abs() < ASKEW);
+            if is_askew {
+                for row in rows {
+                    row.look(&joints[row.joint()], motions);
+                }
+                self.press(i);
+                self.factor(i, motions);
+                continue;
+            }
+            for row in rows {
                 row.slide(&joints[row.joint()], motions, &self.now, h);
             }
-            for link in &mut self.links {
+            let is_other = self.press(i);
+            for link in &mut self.links[web.links] {
                 link.turn(&self.order, &self.rows);
             }
-            return;
+            if is_other {
+                self.weigh(i);
+            }
         }
-        for row in &mut self.rows {
-            row.look(&joints[row.joint()], motions);
-        }
-        self.factor(motions);
     }
 
     /// One pass over the stops, the loops and the tree. A substep is `h` seconds.
@@ -971,49 +1128,64 @@ impl Ties {
             return;
         }
         self.read(speeds);
-        self.pass_now(grip, h);
-        // What a spring that is at its most no longer does the joints are to do, so they are solved again without it. One that has
-        // more than it needs comes back only at first, or two could take turns.
-        for i in 0..SPENDS {
-            if !self.spend(i == 0) {
-                break;
-            }
-            self.weigh();
-            self.pass_now(grip, h);
+        for web in 0..self.webs.len() {
+            self.pass_web(web, grip, h);
         }
         self.write(speeds);
     }
 
+    fn pass_web(&mut self, web: usize, grip: &Grip, h: f32) {
+        self.pass_now(web, grip, h);
+        // What a spring that is at its most no longer does the joints are to do, so they are solved again without it. One that has
+        // more than it needs comes back only at first, or two could take turns.
+        for i in 0..SPENDS {
+            // One that was met just now is solved with the locks at once, or the bodies come off it faster than they came.
+            let came = i == 0 && self.press(web);
+            if !(self.spend(web, i == 0) | self.let_go(web) | came) {
+                break;
+            }
+            self.weigh(web);
+            self.pass_now(web, grip, h);
+        }
+    }
+
     /// Keeps every spring to the most that it pushes. Returns whether that changed what any does.
     /// Only with `or_back` may one that was spent push less again.
-    fn spend(&mut self, or_back: bool) -> bool {
+    fn spend(&mut self, web: usize, or_back: bool) -> bool {
         let mut is_other = false;
-        for row in self.rows.iter_mut().filter(|r| r.is_limited) {
+        for row in self.rows[self.webs[web].rows.clone()]
+            .iter_mut()
+            .filter(|r| r.is_limited)
+        {
             is_other |= row.spend(&mut self.now, or_back);
         }
         is_other
     }
 
-    fn pass_now(&mut self, grip: &Grip, h: f32) {
-        for link in &mut self.links {
+    fn pass_now(&mut self, web: usize, grip: &Grip, h: f32) {
+        let web = self.webs[web].clone();
+        for link in &mut self.links[web.links.clone()] {
             link.load(&self.order, &self.rows, grip);
         }
-        self.pass_loaded(grip, h);
-        for link in &self.links {
+        self.pass_loaded(&web, grip, h);
+        for link in &self.links[web.links] {
             link.unload(&self.order, &mut self.rows);
         }
     }
 
-    fn pass_loaded(&mut self, grip: &Grip, h: f32) {
+    fn pass_loaded(&mut self, web: &Web, grip: &Grip, h: f32) {
         // A stop is solved for how its joint's locks hold it, so they must hold before it, and again before the next joint's.
-        for row in &mut self.rows {
+        for row in &mut self.rows[web.rows.clone()] {
             row.rub(&mut self.now, grip.friction);
         }
         let mut is_held = false;
-        if self.rows.iter().any(|r| !r.stops().is_empty()) {
-            self.hold();
+        if self.rows[web.rows.clone()]
+            .iter()
+            .any(|r| !r.stops().is_empty())
+        {
+            self.hold(web);
             is_held = true;
-            for link in &mut self.links {
+            for link in &mut self.links[web.links.clone()] {
                 for (_, row) in &self.order[link.rows.clone()] {
                     if self.rows[*row].is_idle(&self.now, h) {
                         continue;
@@ -1029,7 +1201,7 @@ impl Ties {
             link.hold_alone(&self.free, &mut self.now);
         }
         if !is_held || self.first > 0 {
-            self.hold();
+            self.hold(web);
         }
         let loops = &mut self.links[self.first..self.loops];
         if loops.is_empty() {
@@ -1050,25 +1222,26 @@ impl Ties {
             link.give(&self.free, &mut self.now);
             more = rest;
         }
-        self.hold();
+        self.hold(web);
     }
 
     /// Solves the tree.
-    fn hold(&mut self) {
-        let tree = &mut self.links[self.loops..];
+    fn hold(&mut self, web: &Web) {
+        let tree = &mut self.links[web.links.start.max(self.loops)..web.links.end];
+        let tied = &self.tied[web.tied.clone()];
         for link in tree.iter_mut() {
             link.ask();
         }
-        for b in self.tied.iter().map(|b| *b as usize) {
+        for b in tied.iter().map(|(_, b)| *b as usize) {
             self.changes[b] = self.now[b];
         }
-        hang(tree, &self.tied, &mut self.changes);
+        hang(tree, tied, &mut self.changes);
         for link in tree.iter_mut() {
             for (impulse, more) in link.impulses[..link.count].iter_mut().zip(&link.more) {
                 *impulse += more;
             }
         }
-        for b in self.tied.iter().map(|b| *b as usize) {
+        for b in tied.iter().map(|(_, b)| *b as usize) {
             add(&mut self.now[b], &self.free[b].times(&self.changes[b]), 1.0);
         }
     }
