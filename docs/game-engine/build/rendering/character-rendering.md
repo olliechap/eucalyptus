@@ -75,6 +75,9 @@
   characters a lighter near and crowd mesh on the same skeleton, with `r.char.near_cap`.
 - Garments (CHAR-11, in review): `CharacterCloth` steps a `ClothSim` for one submesh, which is drawn
   where the simulation put it, with rebuilt normals, through geometry's `set_deformed`.
+- Garments driven by animation (CHAR-41, in review): `euc_client`'s `client.character_cloth` steps them
+  each tick from the pose, against the body's capsules, in the world's wind, and only carries those no
+  frame shows.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the cloth sheen model (CHAR-44), the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 16 keys, 10 live
@@ -1036,16 +1039,16 @@ CHAR-36 and PHYS-12a (both merged to `main`, at `review`); PHYS-12a's VER-20 tim
 **Still open:**
 - Hard edges inside a garment are drawn smooth, since the authored edge is not kept.
 - A tight fold shades in steps as wide as the mesh's cells: normals are per vertex.
-- The change to the skinned mesh past `Near` is a cut (CHAR-42). Nothing steps an animated entity's
-  garment yet (CHAR-41), and submesh, pins and anchor are named in code (CHAR-43).
+- The change to the skinned mesh past `Near` is a cut (CHAR-48). Submesh, pins and anchor are
+  named in code (CHAR-43).
 - `Skinning::bounds` is one sphere around body and garment, so a cape blown far out makes a
   character's sphere large and its culling loose. `classify` measures its distance to that sphere's
   centre, so the garment also shifts that distance and can change the character's level of detail.
 - Pins are skinned linearly (the ruling's D2). On a character skinned with dual quaternions, set for its
   mesh or by the live setting `geo.skinning_method`, pins weighted to several joints leave the body, by
-  up to 88 mm measured with a joint at 90 degrees.
+  up to 88 mm measured with a joint at 90 degrees (CHAR-48).
 - The look of a garment in motion is checked in CHAR-41, and a real-GPU run is VER-23's.
-- The shading model is CHAR-44.
+- The shading model is CHAR-44; the part that follows the thread is CHAR-49.
 
 ### CHAR-12 150-participant LOD policy
 
@@ -1929,22 +1932,151 @@ VER-42's allow-list.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-02 | blocked: decision (is isotropic cloth sheen enough?) |
+| P5 | M | CHAR-02, CHAR-20 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/char11-ruling.md`; expand before starting. A registered cloth
-shading model for woven and napped fabric, usable by any material graph and needing no simulation. The
-sheen amount goes in the metallic slot and its roughness in the 7-bit parameter, on the existing
-contract, with the next free model id. The sheen is **isotropic**: the G-buffer holds no tangent.
+**Goal.** Wool, felt, velvet and brushed cotton show the soft pale edge that fuzz gives them, on any part of
+a character and in any material graph, and never send back more light than arrives.
 
-MAT-11's scope also names a cloth model, though registration itself came with CHAR-02. Whoever expands
-CHAR-44 or MAT-11 first strikes cloth from the other, so it is built once.
+**Read first.** `reviews/p5/char41-44-ruling.md`, D9 to D14. `euc_renderer/src/shading_model.rs`, module
+docs. `euc_char_render/src/teeth.rs` (the pattern), `feature.rs`: `fs_character`, `draw_wgsl`,
+`set_part_maps` and the draw words in `prepare`. `euc_materials/src/leaf.rs`. `euc_lighting/src/shaders.rs`:
+`BRDF_WGSL`, `shading_models_wgsl`. `euc_char_render/tests/eyes_teeth.rs`.
 
-**Open for a person.** The character spec's item 12 says "anisotropic sheen". Isotropic is less than
-that. A person accepts the change of wording, or this waits for a tangent in the extended G-buffer.
-This ruling does not decide it and the spec is not edited for it.
+**Change.** New `euc_char_render/src/sheen.rs`, `tests/sheen.rs`. Edited: `euc_char_render`'s `lib.rs` and
+`feature.rs`; `euc_engine_mcp/src/lib.rs` (step 5); one test in `euc_client`. Docs: the module spec's
+Implementation status and the id line in Interface requests, `progress.md`, this section. No other shader,
+no `layers.ron`, no `euc_lighting` or `euc_materials` source.
 
-It is not in this batch: it needs its own expansion with an energy bound (a white furnace test), and
-the lighting resolve it registers into is being changed by PR 1138.
+**API.**
+
+```rust
+/// The cloth model's id. Characters hold 1 to 3 and `euc_materials`' leaves 4.
+pub const CLOTH_MODEL_ID: u8 = 5;
+pub const CLOTH_PARAM_BITS: u8 = 7;
+pub const CLOTH_WGSL: &str;
+pub fn cloth_shading_model() -> ShadingModelDesc; // also in `shading_models()`
+
+/// The fuzz on a fabric, seen as a pale edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClothSheen {
+    /// 0 none to 1 the most; velvet about 1, wool 0.5, smooth cotton 0.1.
+    pub amount: f32,
+    /// 0.5 a narrow edge to 1 an even bloom. Clamped to that range.
+    pub roughness: f32,
+}
+impl ClothSheen {
+    pub fn is_valid(&self) -> bool; // both finite, amount in 0..=1
+    /// 1 to 127. 0 is kept for a material graph, which can only write 0, and means 0.7.
+    pub fn param(&self) -> u32;
+}
+
+impl Characters {
+    /// Gives part `part` (0 is the character's own) a fabric's sheen: it draws as cloth, which is
+    /// never metal. `None`, or an amount of 0, goes back to the standard model. A part 0 with a
+    /// skin, eye or teeth profile keeps that. A translucent part has no sheen.
+    pub fn set_part_sheen(&self, id: CharacterId, part: u32, sheen: Option<ClothSheen>) -> Result<(), CharacterError>;
+    pub fn part_sheen(&self, id: CharacterId, part: u32) -> Option<ClothSheen>;
+}
+// CharacterError gains `InvalidSheen`.
+```
+
+The model (`uses_metallic_slot: true`, `lit_from_behind: false`, no resources):
+
+```wgsl
+const CLOTH_PI: f32 = 3.14159265;
+
+fn cloth_roughness(param: u32) -> f32 {
+    let p = param & 127u;
+    return select(0.5 + f32(p - 1u) / 252.0, 0.7, p == 0u);
+}
+
+// At least the share of light the lobe below sends towards a view at cosine c, and below 1.
+fn cloth_albedo(c: f32, r: f32) -> f32 {
+    let x = 1.0 - c;
+    let t = 2.0 * r - 1.0;
+    let k0 = 0.036 + t * (0.148 - 0.035 * t);
+    let k1 = 0.878 + t * (-0.251 + 0.191 * t);
+    let k2 = -1.843 + t * (1.490 - 1.326 * t);
+    let k3 = 1.871 + t * (-1.961 + 1.484 * t);
+    return k0 + x * (k1 + x * (k2 + x * k3));
+}
+
+fn cloth_direct(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness: f32, slot: f32, param: u32) -> vec3<f32> {
+    let nl = max(dot(n, l), 0.0);
+    if (nl <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let nv = clamp(abs(dot(n, v)), 1e-4, 1.0);
+    let r = cloth_roughness(param);
+    let amount = clamp(slot, 0.0, 1.0);
+    let nh = clamp(dot(n, normalize(v + l)), 0.0, 1.0);
+    let inv = 1.0 / (r * r);
+    let d = (2.0 + inv) * pow(max(1.0 - nh * nh, 1e-7), 0.5 * inv) / (2.0 * CLOTH_PI);
+    let vis = 1.0 / (4.0 * (nl + nv - nl * nv));
+    let tint = vec3<f32>(0.5) + 0.5 * clamp(base, vec3<f32>(0.0), vec3<f32>(1.0));
+    let most = amount * max(tint.x, max(tint.y, tint.z));
+    let keep = 1.0 - most * max(cloth_albedo(nv, r), cloth_albedo(min(nl, 1.0), r));
+    return brdf_cos(n, v, l, base, roughness, 0.0) * keep + tint * (amount * d * vis * nl);
+}
+```
+
+Why it holds: `cloth_albedo` is at least the lobe's own share `E` and below 1. So for a view the total is at
+most `(1 - x)A + x`, where `A` is the standard model's share and `x` is at most 1, which is never more than
+the larger of `A` and 1. Below a roughness of 0.5 this lobe returns over 1 at grazing angles by itself,
+which is why the range stops there.
+
+**Steps.**
+1. `sheen.rs`: the constants, WGSL, description, profile, and a private CPU twin for tests if it is easier
+   there.
+2. `State::sheen: BTreeMap<(u32, u32), ClothSheen>`, beside `part_maps` and dropped with it. `prepare`
+   writes, for a part with a sheen above 0 and no other model, the word `model_word(CLOTH_MODEL_ID, param)`
+   and the amount's bits in the draw's first eye word, which only eyes use. `DRAW_WORDS` stays 9.
+3. `fs_character` gains one branch, `id == CLOTH_MODEL_ID`, that writes `normal_material.w` from that word,
+   after the part maps, so a metal map cannot reach it.
+4. LOD submeshes: the sheen is looked up by the own part `k`, as maps and coverage are.
+5. `euc_engine_mcp` gives `MaterialSurface` every model the client registers: `shading_models()` and
+   `LEAF_MODEL_ID`. Today it gives skin alone, under a comment that says otherwise.
+6. A material graph needs no code. One with `shading_model` 5 writes its `metallic` output into the slot, so
+   that output is the sheen's amount, and parameter 0, a roughness of 0.7. Say so in `sheen.rs`'s docs.
+
+**Tests.** `tests/sheen.rs`. Quadrature is a midpoint rule of 800 × 400 over the hemisphere, written in the
+test.
+- `the_albedo_bound_covers_the_lobe`: for nine roughnesses from 0.5 to 1 and 45 cosines from 1e-4 to 1,
+  `cloth_albedo` is at least the quadrature of the lobe, at most 0.07 more, and below 1. The Decision
+  Maker's own quadrature put it 0.0047 to 0.0643 above, at most 0.942. Control: at a roughness of 0.35 the
+  lobe alone passes 1.
+- `cloth_returns_no_more_than_arrives` (the white furnace): for bases 0, 0.5 and 1, surface roughness 0.3,
+  0.6 and 1, five sheen roughnesses and twelve views, each channel is at most `max(1, standard) + 1e-3`.
+  Control: with `keep` as 1, a white base at amount 1 passes `standard + 0.5` at a cosine of 0.05.
+- `swapping_view_and_light_changes_nothing`: the model over `n·l`, both ways round, within 1e-5 relative.
+- `a_lit_garment_matches_the_twin`: a sphere under one sun, against a CPU twin read from the captured
+  G-buffer, by `eyes_teeth.rs`'s bound. The slot holds the amount and the word the parameter.
+- `the_edge_is_pale`: on a black base at roughness 0.5 with light and view together, the twin's sheen at 75°
+  from the normal is over 8 times that at 30° (the formula gives 9.07), and it is 0 head on within 1e-6.
+- `parts_without_sheen_do_not_change`: a two-part character: with a sheen on part 1, part 0's pixels are
+  bit-identical; with the sheen removed, every target is. Registering the model leaves skin, eye and teeth
+  frames identical.
+- `skin_wins_on_the_first_part`, `a_metal_map_does_not_reach_the_slot`, `a_lod_keeps_the_parts_sheen`,
+  `bad_sheens_and_parts_are_refused`.
+- In `euc_client`: `a_material_graph_draws_as_cloth`: model 5 in a graph with `metallic` 0.6 gives the word
+  (5, 0) and the slot 0.6. The existing `every_registered_model_layout_fits` covers the id.
+
+**Settings.** None. **Goldens.** None added. Any golden that moves is a fault: no existing content uses id
+5.
+
+**Done when.** `cargo test -p euc_char_render -p euc_lighting -p euc_client -p euc_engine_mcp`, also `-p
+euc_char_render` under `EUC_RHI_WEB_PROFILE=1`, and the merge check pass.
+
+**Review.** The reviewer runs its own quadrature of the shader text, not the test's. An agent who did not
+write it opens one picture of black, red and white spheres at amounts 0, 0.5 and 1 and says whether it reads
+as fabric and not as plastic or frost. The provisional id 5 is checked against `main` at merge.
+
+**Still open.** The sheen is the same all round the normal; satin and brushed cloth, whose shine follows the
+thread, are CHAR-49. Area lights, the sky and bounced light shade the fabric as plain dielectric (CHAR-50).
+A graph cannot choose its sheen's roughness. Crowd bodies have none.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12, the
+shading model only; its word "anisotropic" is not met by this WP.
 
 ### CHAR-25 Crowd shadows
 
@@ -4778,27 +4910,278 @@ Implementation status: part domains, CHAR-32).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-11 | todo |
+| P5 | M | CHAR-11, CHAR-18 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/char11-expansion-ruling.md`; expand before starting.
-`euc_client::install_character_cloth`, a `Tick` system after `physics.sync_out` and `anim.evaluate`. It
-steps each `CharacterCloth` from the tick's pose, with capsules on joints as colliders, wind,
-`physics.cloth_quality` and `SimJobs`; teleports on a `drawn_snaps` change; holds or resets garments
-nobody sees.
+**Goal.** A game dresses an animated character once. After that the client steps the garment every tick
+against the character's body, in the world's wind, at the player's cloth quality, and does almost nothing
+for a garment nobody sees.
 
-**Review.** It carries the look check of the ruling's D12: a reviewing agent who did not write it judges
-a cape in motion from frames it opens. No golden.
+**Read first.** `reviews/p5/char41-44-ruling.md`, D2 to D8. `euc_char_render/src/cloth.rs`, all of it.
+`euc_client/src/character_poses.rs` (the pattern to copy) and `crowd_frames.rs`. `euc_animation/src/ecs.rs`:
+`AnimationPlugin::install`, `placement_of`, `model_placement_of`, `palette_system`; `ragdoll.rs`:
+`CapsuleEnd`, `RagdollRig`. `euc_physics/src/cloth.rs`: `ClothCollider`, `ClothQuality`; `tick_interp.rs`:
+`drawn_snaps`. `euc_weather/src/lib.rs`: `WindField::sample`. `euc_gameplay/src/shake.rs`:
+`ShakeSettingsFeed`.
 
-**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
+**Change.** New `euc_client/src/character_cloth.rs`, `tests/character_cloth.rs`,
+`tests/character_cloth_alloc.rs`. Edited: `euc_client`'s `lib.rs`, `character_poses.rs` (step 1) and
+`Cargo.toml` (`dep:euc_weather` under `world`; `euc_client` is L5 and `euc_weather` L3, so `layers.ron` does
+not change); `euc_char_render`'s `cloth.rs` and `lib.rs` (`cloth_uses`); `euc_physics`' `cloth.rs`
+(`ClothQuality::from_value`). Docs: the guide (`docs/guide/characters-3d.md`), both module specs'
+Implementation status, `progress.md`, this section.
+
+**API.**
+
+```rust
+// euc_physics
+impl ClothQuality {
+    /// `physics.cloth_quality` from its value; `High` when missing or unknown.
+    pub fn from_value(value: Option<&SettingValue>) -> ClothQuality;
+}
+
+// euc_char_render
+/// How the last prepared frame used the garment of an entity's character.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClothUse {
+    pub entity: Entity,
+    /// A view or shadow map saw the character, at a LOD and from a mesh that draw its garment.
+    pub shown: bool,
+}
+impl Characters {
+    /// Replaces `out` with one entry an entity that wore a `CharacterCloth` in the last prepared
+    /// frame, sorted by entity. One without an entry has not been drawn yet.
+    pub fn cloth_uses(&self, out: &mut Vec<ClothUse>);
+}
+
+// euc_client
+/// The `Tick` system that steps garments, after `anim.sockets`. A game's system that changes a pose
+/// after animation goes before it.
+pub const CHARACTER_CLOTH: &str = "client.character_cloth";
+
+/// A capsule of the body, in the space of its joint, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClothCapsule { pub joint: u16, pub from: Vec3, pub to: Vec3, pub radius: f32 }
+
+/// What a character's garment rests on, and how much of the wind reaches it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClothBody {
+    pub capsules: Vec<ClothCapsule>,
+    /// 1 in the open, 0 indoors: the game sets it.
+    pub wind_share: f32,
+}
+impl Component for ClothBody {}
+impl ClothBody {
+    pub fn new(capsules: Vec<ClothCapsule>) -> Self; // wind_share 1
+    /// The capsules of a ragdoll rig, which most characters already have.
+    pub fn from_ragdoll(rig: &RagdollRig) -> Self;
+}
+
+/// The player's cloth quality, published by a settings listener and read each tick. Clones share it.
+#[derive(Clone, Debug, Default)]
+pub struct ClothQualityFeed { /* Arc<AtomicU8> */ }
+impl ClothQualityFeed {
+    pub fn publish(&self, quality: ClothQuality);
+    pub fn publish_from(&self, get: &dyn Fn(&str) -> Option<SettingValue>);
+    pub fn latest(&self) -> ClothQuality; // High before the first
+}
+
+/// Counts of the last tick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CharacterClothStats { pub stepped: u32, pub carried: u32, pub errors: u32, pub last_error: Option<String> }
+impl Resource for CharacterClothStats {}
+
+/// Adds `CHARACTER_CLOTH` to `Tick`, once a world. Install it after `AnimationPlugin`.
+pub fn install_character_cloth(world: &mut World, characters: &Characters, quality: &ClothQualityFeed);
+
+/// Dresses an animated entity: makes its cloth at rest at the pose it has now, and inserts it and `body`.
+pub fn wear_garment(
+    world: &mut World,
+    entity: Entity,
+    part: &Arc<ClothPart>,
+    desc: &CharacterClothDesc,
+    body: ClothBody,
+) -> Result<(), CharacterError>;
+```
+
+**Steps.**
+1. One private helper gives an entity's skeleton: its `AnimGraphInstance`'s, else its `MotionMatcher`'s
+   database's, as `anim.palette` does. `write_character_poses` uses it too. Today it asks for an
+   `AnimGraphInstance`, so a matched character gets a palette and no `CharacterPose`.
+2. `cloth_uses`. `Garment::ecs: bool` becomes `Option<u64>`, the entity. `draw` records, for each ECS
+   garment, whether the character was seen, at `Hero` or `Near`, and drawn from the garment's mesh. A
+   position that is not finite does not make it unshown.
+3. The system, exclusive, `.after("anim.sockets")`, the last of animation's systems. Its scratch keeps the
+   query states, the rows, the capsules' last centres and, by entity, the snap count and the tick it last
+   handled. For each entity with `CharacterCloth`, `SkinnedCharacter`, `Pose` and a skeleton, without
+   `CrowdFrame`:
+   - Rows: `Pose::write_palette` at `model_placement_of`, relative to `WorldPos::ORIGIN`, from the entity's
+     **`Pose`**. Never from `CharacterPose`, which is a frame's blended pose and is a tick old here.
+   - `ClothPose`: the entity's `WorldTransform` and `SkinnedCharacter::scale`.
+   - Capsules: `Pose::model_transforms`, then `placement_of` and the scale, about the entity's origin. The
+     shape is `ClothShape`'s capsule, turned to lie along `to - from`. The velocity is the centre's move
+     over `dt`; it is zero on a first tick and on any tick that carries.
+   - Wind: `WindField::sample` at the entity, altitude 0, at `WorldClock::seconds()` (0 with no clock),
+     times `wind_share`. No field is no wind.
+   - `dt`: `PhysicsWorld`'s `tick_dt()`, as `anim.evaluate` takes it.
+4. What each garment does this tick:
+
+   | Case | Calls |
+   |---|---|
+   | Shown, or never drawn yet | `step` |
+   | First tick with it, a changed snap count, a tick missed (it was a crowd member), or a move over `CLOTH_CARRY_DISTANCE_M` | `teleport`, then `step` as above |
+   | Drawn before and not shown | `teleport` only: no simulation; it hangs as it did and its pins stay on the body |
+   | A refused call | counted, `last_error` names the entity; the cloth holds, and the tick goes on |
+
+   `ClothPose` is refused for a scale that is not uniform. A garment whose positions stop being finite is
+   `reset`.
+5. The steps run with `SimJobs`' `parallel_chunks_mut`, one garment a part; with no `SimJobs`, on the
+   caller. Everything read from the world is copied to the scratch first. Quality is set with
+   `sim_mut().set_quality`.
+6. Guide: a "Give it a cape" section (submesh, pins, anchor, `ClothBody::from_ragdoll`, `wear_garment`, the
+   installer and the settings listener), and line 147 loses its CHAR-41 clause.
+
+**Tests.** `tests/character_cloth.rs`, on lavapipe where a frame is needed. The character is a generated
+skinned figure with a 20 × 30 cape and a walking clip. No bound comes from a run.
+- `the_cape_follows_the_ticks_pose`: after each tick every pin in model space is, bit for bit, the CPU skin
+  of the entity's `Pose`. At `TickAlpha` 0.5 `CharacterPose` differs from it by more than 1 mm at a pin at
+  least once in the walk. Control: stepping from `CharacterPose` fails the first check.
+- `the_body_keeps_the_cape_out`: over 300 walking ticks no particle that is not a pin, nor beside one, is
+  deeper than 1 mm inside any capsule at the tick's end. Control: with an empty `ClothBody` some particle is
+  over 20 mm inside.
+- `capsules_move_with_scale_and_facing`: at scale 1.5 and `ModelFacing(PI)` each collider's ends are the
+  joint's world transform applied by hand, within 1e-4 m; its velocity is the centre's difference over `dt`.
+- `wind_and_shelter`: with no `WindField` and with `wind_share` 0 the cape has the same bits; with 1 in 8
+  m/s its lower edge moves downwind by more than a tenth of its length in 2 s.
+- `quality_reaches_the_simulation`: a published `low` and `high` give the bits of a `ClothSim` set to each
+  by hand.
+- `a_snap_carries_the_cape`: after `PreviousTransform::snap` and a 10 m move (under the 16 m that carries by
+  itself), the cape's shape about its anchor before that tick's step is the last tick's within 1e-4 m.
+  Control: with the snap check off it is not.
+- `an_unseen_cape_costs_no_step`: turned out of every view it is `carried`, its pins still on the body bit
+  for bit; the tick after the frame that shows it again counts it `stepped`. One never drawn is stepped.
+- `a_crowd_member_is_left_alone_and_carried_back`; `a_refused_garment_does_not_stop_the_others`.
+- `a_matched_character_is_posed`: a `MotionMatcher` with no graph gets a `CharacterPose` and a stepped
+  garment.
+- `workers_do_not_change_a_bit`: 12 characters, 120 ticks, with 0, 1 and 4 workers: equal positions.
+- `installs_once`, and no garment means no write to the world but the stats.
+- `tests/character_cloth_alloc.rs`, no libtest harness: warm ticks with 1 and with 16 characters make the
+  same number of allocations, and at most four.
+
+**Settings.** None new. `physics.cloth_quality` says `live: true` today and only `ClothSim`'s own tests read
+it; with this WP that is true. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_client -p euc_char_render -p euc_physics`, `cargo run -p xtask --
+check-server`, and the merge check pass.
+
+**Review.** Two parts.
+- Code: the pose is the tick's; nothing here can reach a state hash, snapshot or server; the lock on
+  `Characters` is held only to copy `cloth_uses`. Report the measured cost of 40 capes at `Medium` and at
+  `High`, with the machine, against the 0.6 ms target; VER-20 decides it, not this WP.
+- **Look** (D12 of `reviews/p5/char11-expansion-ruling.md`): `EUC_CAPE_SHOTS=<dir>` makes the test write
+  PNGs of standing, walking, running, a sharp turn, a stop and a landing, from behind and from the side,
+  eight frames each. An agent who did not write the code opens them and says in the PR what it saw: the cape
+  hangs from the shoulders, trails and settles, does not cross the body, does not flicker or jump. A failure
+  goes back; it is not a golden.
+
+**Still open (write these down, do not build them).** The ground and walls do not hold a cape: only the body
+does. A garment that comes back into view starts from the shape it left with. No limit on how many garments
+step in a tick.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12;
+[physics.md](../../modules/simulation/physics.md), Cloth.
 
 ### CHAR-42 Garments on lighter meshes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-41 | todo |
+| P5 | M | CHAR-36, CHAR-41, CHAR-43 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/char11-expansion-ruling.md`; expand before starting. One
-simulation drawn on a LOD's mesh, and a blend at the switch between the garment and the skinned mesh.
+**Goal.** A character with a lighter mesh at the near LOD keeps its simulated cape there. One simulation,
+made from the full mesh, moves the garment of every mesh the character is drawn from.
+
+**Read first.** `reviews/p5/char41-44-ruling.md`, D20 to D22. `euc_char_render/src/cloth.rs`; `feature.rs`:
+`CharacterLods`, `set_mesh_lods`, `lod_mesh`, `own_part`, `place_all`; `tests/mesh_lods.rs`.
+`euc_asset_pipeline/src/mesh.rs`: `simplify_mesh`, whose vertices are always vertices of the full mesh.
+
+**Change.** `euc_char_render`'s `cloth.rs` and `lib.rs`; `tests/cloth.rs`, new `tests/cloth_lods.rs`,
+`cloth_alloc.rs`; `euc_client`'s `garment.rs` (step 5). Docs: the spec's status, the guide, `progress.md`,
+this section. Not `lod.rs`, the LOD table, caps or hysteresis, `feature.rs` beyond a line or two, or any
+shader.
+
+**API.**
+
+```rust
+/// The garment's submesh in a lighter mesh of the same character.
+#[derive(Clone, Copy)]
+pub struct ClothLodMesh<'a> {
+    pub mesh: CharacterMeshId,
+    /// What `add_mesh` made the mesh from.
+    pub data: &'a MeshData,
+    pub part: u32,
+}
+impl Characters {
+    /// `cloth_part`, drawn from these lighter meshes too. Refuses what `cloth_part` refuses of each, one
+    /// mesh twice, and a vertex too far from the full garment to follow it, which it names.
+    pub fn cloth_part_with_lods(
+        &self,
+        mesh: CharacterMeshId,
+        data: &MeshData,
+        part: u32,
+        lods: &[ClothLodMesh<'_>],
+    ) -> Result<Arc<ClothPart>, CharacterError>;
+}
+impl ClothPart {
+    /// Whether the garment is drawn from the simulation on `mesh`.
+    pub fn draws(&self, mesh: CharacterMeshId) -> bool;
+}
+```
+
+**Steps.**
+1. What `rebuild` needs (mesh, first vertex, triangles, normal groups, authored vertices, tangents) moves
+   into a private `Surface`. A `ClothPart` has its own and one for each LOD. `rebuild`'s signature and bits
+   do not change.
+2. Binding, made once with the part. For each **place** of a LOD's garment (a weld, not a vertex, so seams
+   stay closed) the nearest point on the full garment's bind triangles: three corners, three weights, and
+   what is left over, held in the triangle's own frame (first edge, normal, their cross). Only triangles
+   that face the way of one of the place's authored normals count, so a lining does not take the outside; if
+   none does, all count. Equal distances take the lower triangle. The left-over may be at most a tenth of
+   the garment's bind sphere's radius.
+3. Drawing. `draw` picks the surface of the mesh `c.drawn` names. For a LOD it places each vertex from its
+   three simulated corners, plus the left-over turned with the triangle (nothing when the triangle is flat),
+   then rebuilds. `Garment::vertices` has room for the largest surface from the start.
+4. A change of mesh is no motion of the cloth's own, as CHAR-36 has it for the body: the garment is `still`
+   on that frame. The culling sphere stays the simulated positions', which hold a LOD's vertices to within
+   the left-over; grow it by the largest one. `cloth_uses` counts a character on a bound LOD as shown.
+5. `GarmentDef` gains `lods: [(mesh: "ranger_lod1", material: "cape")]`, default empty, still version 1, and
+   `Garment` the found list.
+
+**Tests.** `tests/cloth_lods.rs`. No bound comes from a run.
+- `a_simplified_lod_follows_exactly`: a LOD whose vertices are a subset of the full garment's draws each at
+  that vertex's simulated position within 5e-6 m, over a swinging cape.
+- `an_authored_lod_follows_the_surface`: a LOD of other vertices on a flat sheet, 5 mm off it. Bent on a
+  cylinder of radius 0.5 m, each vertex is within `h²/(8R)` (h the full mesh's longest edge) plus 0.1 mm of
+  the cylinder 5 mm out.
+- `a_rigid_move_moves_a_lod_rigidly`: any rotation and shift, the left-over included, within 1e-5 m.
+- `a_lod_seam_stays_closed` and `a_lining_stays_inside`: the second with two layers 2 mm apart. Control:
+  without the facing rule a lining vertex binds to the outside.
+- `the_near_mesh_draws_its_garment`: at `Near` `cloth_stats` counts it drawn, not skinned, and `cloth_uses`
+  shows it. Control: `cloth_part` alone skins it, as `lods_and_bad_input_fall_back` has today, which still
+  passes.
+- `changing_mesh_is_no_motion`; `every_drawn_vertex_is_in_the_bounds`; `each_refusal_is_named`.
+- `garments_without_lods_do_not_change`: CHAR-11's tests pass as they are.
+- `cloth_alloc.rs`: warm frames that alternate between two meshes allocate nothing.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_char_render -p euc_client`, also `-p euc_char_render` under
+`EUC_RHI_WEB_PROFILE=1`, and the merge check pass.
+
+**Review.** Report the time to bind 600 LOD vertices to 1,102 triangles, and `MAX_CLOTH_VERTICES` to twice
+as many triangles; over a second in release, sort the triangles along one axis first. Nothing here changes
+which LOD a character gets.
+
+**Still open.** Past `Near` the change to the skinned mesh is still a cut: CHAR-48.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
 
@@ -4806,10 +5189,284 @@ simulation drawn on a LOD's mesh, and a blend at the switch between the garment 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-11 | todo |
+| P5 | M | CHAR-41, CHAR-44 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/char11-expansion-ruling.md`; expand before starting. The
-garment's submesh, pins, anchor and cloth values come through the cook.
+**Goal.** An artist paints where a cape is held, names it by its material, and writes a short text file
+beside the model. The game loads the pair, and no vertex number appears in code.
+
+**Read first.** `reviews/p5/char41-44-ruling.md`, D16 to D19. `euc_asset_pipeline/src/mesh.rs`:
+`optimize_mesh`, `vertex_key`; `ir.rs`: `SceneIr`, `Submesh`; `content.rs`: `Content::scene`,
+`Content::text`. `euc_char_render/src/appearance.rs` (the RON pattern). `euc_animation/src/ragdoll.rs`:
+`CapsuleEnd`, `RagdollRig::new`. `euc_client/src/scene_spawn.rs`: `mesh_data_from_ir`.
+
+**Change.** New `euc_client/src/garment.rs`, `tests/garment.rs`. Edited: `lib.rs`; the guide. Docs: the
+module spec's Implementation status and Data formats, `progress.md`, this section. No importer, cooked
+format, cache key, processor or crate changes: the file is `<name>.garment.ron`, which cooks as RON data
+today, and the painted colours are already in the cooked mesh.
+
+**The file (version 1).** Every field of `cloth` may be left out, and is then `ClothDesc::new`'s.
+
+```ron
+(
+    version: 1,
+    mesh: "ranger",            // may be left out when the scene has one skinned mesh
+    material: "cape",          // the submesh with this material is the garment
+    anchor: "spine_03",
+    pinned: Painted(channel: Red, over: 0.5),
+    // or: Weighted(joints: ["clavicle_l", "clavicle_r"], over: 0.9)
+    cloth: (density: 0.4, bend_compliance: 0.3, thickness: 0.015),
+    sheen: Some((amount: 0.5, roughness: 0.6)),
+    body: [
+        (joint: "spine_03", end: Joint("neck_01"), radius: 0.15),
+        (joint: "thigh_l", end: Offset((0.0, -0.40, 0.0)), radius: 0.09),
+    ],
+)
+```
+
+**API.**
+
+```rust
+pub const GARMENT_VERSION: u32 = 1;
+
+pub enum PaintChannel { Red, Green, Blue, Alpha }
+pub enum GarmentPins {
+    /// Vertices whose painted colour is over the value.
+    Painted { channel: PaintChannel, over: f32 },
+    /// Vertices whose weights on these joints add up to more than the value.
+    Weighted { joints: Vec<String>, over: f32 },
+}
+pub struct GarmentCapsule { pub joint: String, pub end: CapsuleEnd, pub radius: f32 }
+/// `ClothDesc`'s tunable values, each optional.
+pub struct GarmentCloth { /* stretch_compliance, max_stretch, bend_compliance, substeps, density,
+                             thickness, friction, self_collision, damping, air_drag */ }
+
+/// A garment as authored: a `.garment.ron` file. Unknown fields are refused.
+pub struct GarmentDef { /* the fields above */ }
+impl GarmentDef {
+    pub fn from_ron(text: &str) -> Result<Self, GarmentError>;
+    pub fn to_ron(&self) -> Result<String, GarmentError>;
+    /// Finds it in the scene as loaded. Needs no GPU, so a game's tests can check its files.
+    pub fn bind(&self, scene: &SceneIr, skeleton: &Skeleton) -> Result<Garment, GarmentError>;
+}
+
+/// A garment found in its scene.
+pub struct Garment {
+    /// Its mesh in `SceneIr::meshes`, and its submesh there.
+    pub mesh: usize,
+    pub part: u32,
+    /// For `wear_garment`.
+    pub desc: CharacterClothDesc,
+    pub body: ClothBody,
+    /// For the part's `PartLook`.
+    pub sheen: Option<ClothSheen>,
+}
+// GarmentError names what is wrong and where: the field, joint, material or vertex.
+```
+
+**Steps.**
+1. The types, with `validate` in `from_ron`: version, finite values, radii above 0, `over` in 0..1, at most
+   `MAX_CLOTH_COLLIDERS` capsules, and `cloth` by `ClothDesc`'s own rules.
+2. `bind`. The submesh by its material's name; none, or two, is an error that lists the names there are. The
+   anchor and the joints by `Skeleton::find`. `pinned` holds every vertex of the submesh the rule picks, by
+   its number in the mesh as loaded; the simulation already joins those at one place. No vertex picked, or
+   all of them, is an error. `Painted` on a mesh without colours is an error that says so. Capsule ends are
+   found as `RagdollRig::new` finds them.
+3. The run rule, here as well as in `ClothPart`, so it is found without a GPU: a submesh that shares a
+   vertex with another names the vertex, its position and the other material, and says to separate the
+   pieces in the modelling tool.
+4. Guide: "Give it a cape" uses the file. How to paint the pins, name the material, and check the file in a
+   test.
+
+**Tests.** Scenes are built in the test as glTF bytes with `COLOR_0` and skins, so no asset is added.
+- `the_cook_renumbers_and_the_pins_follow`: the scene is loaded loose and from a cooked package. The pinned
+  vertices' positions are the same set, which is the authored set; the vertex numbers differ. Control: the
+  loose numbers used on the cooked mesh pick other positions.
+- `painted_and_weighted_pins_pick_what_is_authored`, the threshold included: a value equal to `over` is not
+  picked. Colours are stored in 16 bits, so test values stay 2^-14 clear of it.
+- `each_mistake_is_named`: one case for every refusal above; the message holds the offending name.
+- `the_file_round_trips`, `unknown_fields_and_versions_are_refused`, `left_out_values_are_the_defaults`.
+- `an_authored_cape_is_the_coded_one`: `bind`, `cloth_part` and `wear_garment` give, over 60 ticks, the bits
+  of the same garment named in code.
+- `capsules_match_a_ragdolls`: the same joints, ends and radii as a `RagdollProfile` give
+  `ClothBody::from_ragdoll`'s capsules.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_client -p euc_asset_pipeline` and the merge check pass.
+
+**Review.** No vertex number crosses the file. A model with no garment file loads as before.
+
+**Still open.** One garment a character. The cook does not check a garment file against its model: the
+pipeline is below the crates that know garments, so a game's test does. No preview in the studio.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
+
+### CHAR-47 Materials and looks per part on ECS characters
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-19, CHAR-20, CHAR-39, CHAR-44 | todo |
+
+**Goal.** An entity's `SkinnedCharacter` can wear a red cape over a grey coat. Filed by
+`reviews/p5/char41-44-ruling.md`, D15: today an ECS character draws its whole mesh in one material, and the
+per-part calls need a `CharacterId` that an entity's character never gives out. So the garments CHAR-41
+steps could have neither a colour nor a sheen of their own.
+
+**Read first.** `euc_char_render/src/feature.rs`: `sync_ecs`, `apply_character_parts`,
+`apply_character_coverage`, `set_part_materials`, `set_part_maps`; `components.rs`.
+
+**Change.** `euc_char_render`'s `components.rs`, `feature.rs`, `lib.rs`; new `tests/ecs_parts.rs`. Docs: the
+guide's "Not built yet" and texture paragraphs, `draw-a-crowd.md`'s link to them if it changes, the module
+spec's status, `progress.md`.
+
+**API.**
+
+```rust
+/// One part of a character: its material, maps, coverage and sheen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PartLook {
+    /// `None` is the `SkinnedCharacter`'s material.
+    pub material: Option<MaterialId>,
+    pub maps: PartMaps,
+    pub coverage: Option<PartCoverage>,
+    pub sheen: Option<ClothSheen>,
+}
+
+/// The looks of a character's parts, by submesh of its mesh, beside a `SkinnedCharacter`. Parts past the
+/// list draw in the character's material. Share one between characters that dress alike.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharacterParts(pub Arc<[PartLook]>);
+impl Component for CharacterParts {}
+```
+
+**Steps.**
+1. Extract copies the `Arc`. `sync_ecs` compares it with the last one by pointer, then by value, and applies
+   it at spawn and on a change through the existing calls. Entries past the mesh's parts are ignored, and so
+   is an invalid coverage or sheen: extraction never fails a frame.
+2. Removed or shortened: the parts it had set go back to the character's material and to no maps, coverage
+   or sheen.
+3. A character that wears a crowd look (`CrowdCharacter` with a seed) keeps the crowd's materials, coverage
+   and maps, and this component is ignored. When the look goes away, the component applies.
+
+**Tests.** `an_entitys_parts_draw_like_the_handles`: every G-buffer target is bit-identical to a
+`spawn_parts` character given the same looks. `a_change_and_a_removal_reach_the_frame`.
+`a_crowd_look_wins_and_gives_way`. `short_long_and_bad_lists_do_no_harm`.
+`a_character_without_the_component_is_untouched`: bit-identical, with no new GPU-scene instance.
+`a_garment_keeps_its_parts_look`: with a `CharacterCloth` on part 1, drawn from the simulation and skinned.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_char_render -p euc_client` and the merge check pass.
+
+**Review.** An unchanged component costs a pointer compare a frame and no upload. CHAR-23 later reads the
+maps and the coverage from the material; the material and the sheen here stay.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), part materials
+(CHAR-19).
+
+### CHAR-48 Garments ease into the skinned mesh, and pins follow the body's skinning
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-42 | todo |
+
+**Goal.** A cape does not jump when its character walks out of cloth range, and its collar stays on the
+shoulders of a character skinned with dual quaternions. Split from CHAR-42 by
+`reviews/p5/char41-44-ruling.md`, D21; both halves need the same thing, a CPU skin with the character's own
+method.
+
+**Read first.** `euc_geometry/src/skinning.rs`: `SKIN_WGSL` (`skin_linear`'s and `skin_dq`'s rules),
+`skin_point_dq`, `instance_method`. `euc_char_render/src/lod.rs`: `classify`, `classify_from`,
+`LOD_HYSTERESIS`; `cloth.rs`: `ClothPart::skin`, `draw`.
+
+**Change.** `euc_geometry/src/skinning.rs`; `euc_char_render`'s `cloth.rs`, `lod.rs` (one pure function),
+`feature.rs` (one stored value); `euc_client/src/character_cloth.rs`; their tests. Not the LOD table, caps
+or hysteresis, nor any shader. Docs: the spec's status, `progress.md`, CHAR-11's "Still open".
+
+**API.**
+
+```rust
+// euc_geometry
+/// Position, normal and tangent of one vertex skinned on the CPU from joint rows, by `geo.skin`'s rules for `method`.
+pub fn skin_vertex_rows(
+    vertex: &SkinnedVertex, joints: [u16; 4], weights: [f32; 4], rows: &[[f32; 12]], method: SkinningMethod,
+) -> [Vec3; 3];
+
+// euc_char_render
+impl CharacterLodChain {
+    /// How much of a garment is the simulation's at `distance`: 1 up to 0.8 of the distance where the table
+    /// leaves the near LOD, 0 from 0.9 of it, smooth between.
+    pub fn cloth_share(&self, tier: CharacterTier, distance: f32) -> f32;
+}
+impl CharacterCloth {
+    /// How the pins are skinned from the next tick on: the character's own method. Linear until set.
+    pub fn set_skinning(&mut self, method: SkinningMethod);
+}
+// `ClothUse` gains `skinning: SkinningMethod`. `ClothStats` gains `eased`, those drawn with a share below 1.
+```
+
+**Steps.**
+1. `skin_vertex_rows`, line for line the shader's, both methods. `ClothPart::skin` becomes a call to it.
+2. `cloth_share`. It must be 0 before a character can come back to `Near`, which hysteresis puts at 1/1.1 =
+   0.909 of the edge. The edge depends on the tier; `Minimal` has none and gives 0.
+3. `classify` stores each character's share. In `draw`, a share of 1 is today's path bit for bit. Between,
+   position, normal and tangent are mixed with the vertex skinned from the character's rows this frame, and
+   normal and tangent made unit length again. At 0 the garment is skinned and not shown, so CHAR-41 stops
+   stepping it.
+4. The client system calls `set_skinning` with the method `cloth_uses` reports.
+
+**Tests.**
+- `cpu_rows_match_the_pass`: both methods, against `Skinning::read`, by the tolerance the crate's CPU
+  reference tests use.
+- `the_share_ends_before_the_lod_does`: for each tier and for distances at every 0.1% round the edge, a
+  share above 0 means `Hero` or `Near` with and without hysteresis. It is 1 at 0.8 of the edge, 0 at 0.9,
+  and never rises.
+- `walking_away_moves_no_vertex_far`: a held cape blown 0.4 m off its skinned place, the character stepped
+  away 1 cm a frame through the band. No vertex moves in model space by more than `1.5 × 0.4 × 0.01 / (0.1 ×
+  edge) + 1e-4` m a frame, the steepest slope of the curve. Control: without the easing one moves over 0.3
+  m.
+- `up_close_nothing_changes`: at a share of 1 the frame is bit-identical to CHAR-42's.
+- `pins_stay_on_a_dual_quaternion_body`: a pin weighted to two joints with one at 90° is within 1e-4 m of
+  the drawn body's vertex. Control: linear is over 50 mm away on the same arm (CHAR-11 measured up to 88
+  mm).
+- `cloth_alloc.rs`: a warm frame inside the band allocates nothing.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_geometry -p euc_char_render -p euc_client`, also `-p euc_char_render`
+under `EUC_RHI_WEB_PROFILE=1`, and the merge check pass.
+
+**Review.** An agent who did not write it opens eight frames of a caped character walking through the band.
+
+**Still open.** A character pushed out of `Near` by the caps, not by distance, still cuts: more than 64
+characters near the camera.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
+
+### CHAR-49 Sheen that follows the thread
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | CHAR-44, REND-15 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/char41-44-ruling.md`; expand before starting. The rest of Goals
+item 12's "anisotropic sheen": satin, silk and brushed cloth, whose shine runs across the thread. It needs a
+tangent per pixel, which only REND-15's extended target can hold: two octahedral bytes or an angle, and an
+amount, as the cloth model's `extra_gbuffer_bytes`. Where the target is missing the model shades as
+CHAR-44's. It needs its own energy bound.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
+
+### CHAR-50 Cloth sheen under lamps with area, the sky and bounced light
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | CHAR-44 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/char41-44-ruling.md`; expand before starting. CHAR-44's fabric has
+its pale edge only under sun, point and spot lights. In shade, where the sky is most of the light, it looks
+plain. MAT-26 has the same gap for leaves: whichever is expanded first makes the hook for a model's own
+indirect light, and the other uses it. `cloth_albedo` is the term an even sky needs.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
 

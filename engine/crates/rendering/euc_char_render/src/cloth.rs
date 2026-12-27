@@ -480,6 +480,12 @@ impl CharacterCloth {
         Ok(out)
     }
 
+    /// The garment at the last tick, in the character's model space: one position for each of its
+    /// part's [`ClothPart::vertices`].
+    pub fn positions(&self) -> &[Vec3] {
+        &self.ticks[1]
+    }
+
     /// The part it is the cloth of.
     pub fn part(&self) -> &Arc<ClothPart> {
         &self.part
@@ -612,6 +618,16 @@ pub struct ClothStats {
     pub skinned: u32,
 }
 
+/// How the last prepared frame used the garment of an entity's character
+/// ([`Characters::cloth_uses`]).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClothUse {
+    pub entity: Entity,
+    /// A view or shadow map saw the character, at a LOD and from a mesh that draw its garment.
+    pub shown: bool,
+}
+
 /// A character's garment as it is drawn.
 #[derive(Debug)]
 struct Garment {
@@ -625,14 +641,16 @@ struct Garment {
     drawn: bool,
     /// The next frame shows no motion of the cloth's own.
     still: bool,
-    /// Set by a component and not by the handle.
-    ecs: bool,
+    /// The entity whose component set it; `None` when the handle did.
+    entity: Option<Entity>,
+    /// [`ClothUse::shown`] in the last prepared frame.
+    shown: bool,
 }
 
 /// An entity's garment as extract copied it.
 #[derive(Debug)]
 struct Extracted {
-    entity: u64,
+    entity: Entity,
     part: Arc<ClothPart>,
     /// Its positions in [`Extract::positions`].
     positions: Range<usize>,
@@ -660,7 +678,7 @@ impl ClothStore {
         skinning: &Skinning,
         (id, instance): (u32, InstanceId),
         part: &Arc<ClothPart>,
-        ecs: bool,
+        entity: Option<Entity>,
         fill: impl FnOnce(&mut Vec<Vec3>),
     ) {
         let new = || Garment {
@@ -670,13 +688,14 @@ impl ClothStore {
             vertices: part.authored.clone(),
             drawn: false,
             still: false,
-            ecs,
+            entity,
+            shown: false,
         };
         let garment = self.garments.entry(id).or_insert_with(new);
         if !Arc::ptr_eq(&garment.part, part) {
             *garment = new();
         }
-        garment.ecs = ecs;
+        garment.entity = entity;
         garment.positions.clear();
         fill(&mut garment.positions);
         let sphere = sphere(&garment.positions);
@@ -731,12 +750,12 @@ pub(super) fn extract(state: &mut State, world: &World) {
         let start = out.positions.len();
         cloth.blend(alpha, &mut out.positions);
         out.garments.push(Extracted {
-            entity: entity.to_bits(),
+            entity,
             part: Arc::clone(&cloth.part),
             positions: start..out.positions.len(),
         });
     }
-    out.garments.sort_unstable_by_key(|g| g.entity);
+    out.garments.sort_unstable_by_key(|g| g.entity.to_bits());
 }
 
 /// Gives the characters of entities the garments of the last extract, and takes them from those
@@ -751,16 +770,16 @@ pub(super) fn sync_ecs(state: &mut State, ecs: &BTreeMap<u64, EcsCharacter>) {
         let (cloth, to) = (&mut state.cloth, (id, instance));
         match extracted
             .garments
-            .binary_search_by_key(entity, |g| g.entity)
+            .binary_search_by_key(entity, |g| g.entity.to_bits())
         {
             Ok(at) => {
                 let g = &extracted.garments[at];
                 let positions = &extracted.positions[g.positions.clone()];
-                cloth.set(&state.skinning, to, &g.part, true, |out| {
+                cloth.set(&state.skinning, to, &g.part, Some(g.entity), |out| {
                     out.extend_from_slice(positions);
                 });
             }
-            Err(_) if cloth.garments.get(&id).is_some_and(|g| g.ecs) => {
+            Err(_) if cloth.garments.get(&id).is_some_and(|g| g.entity.is_some()) => {
                 cloth.remove(&state.skinning, to);
             }
             Err(_) => {}
@@ -783,12 +802,14 @@ pub(super) fn draw(state: &mut State, frame: u64) {
     garments.retain(|id, _| characters.contains_key(id));
     for (id, garment) in garments {
         let was_drawn = std::mem::take(&mut garment.drawn);
+        garment.shown = false;
         let Some(c) = characters.get(id).filter(|c| c.seen) else {
             continue;
         };
         let still = std::mem::take(&mut garment.still) || !was_drawn;
         let near = matches!(c.lod, CharacterLod::Hero | CharacterLod::Near);
-        if !late && near && garment.finite && c.drawn == Some(garment.part.mesh.0 as usize) {
+        garment.shown = near && c.drawn == Some(garment.part.mesh.0 as usize);
+        if !late && garment.shown && garment.finite {
             garment
                 .part
                 .rebuild(&garment.positions, still, &mut garment.vertices);
@@ -861,7 +882,7 @@ impl Characters {
             Some((cloth, alpha)) => {
                 state
                     .cloth
-                    .set(&state.skinning, to, &cloth.part, false, |out| {
+                    .set(&state.skinning, to, &cloth.part, None, |out| {
                         cloth.blend(alpha, out);
                     });
             }
@@ -873,5 +894,19 @@ impl Characters {
     /// How the last prepared frame drew the garments of the characters it saw.
     pub fn cloth_stats(&self) -> ClothStats {
         self.lock().cloth.stats
+    }
+
+    /// Replaces `out` with one entry for each entity that wore a [`CharacterCloth`] in the last
+    /// prepared frame, sorted by entity. A garment without an entry has not been drawn yet. What
+    /// steps garments reads it to leave out those nobody sees.
+    pub fn cloth_uses(&self, out: &mut Vec<ClothUse>) {
+        out.clear();
+        let guard = self.lock();
+        out.extend(guard.cloth.garments.values().filter_map(|g| {
+            let shown = g.shown;
+            g.entity.map(|entity| ClothUse { entity, shown })
+        }));
+        drop(guard);
+        out.sort_unstable_by_key(|u| u.entity.to_bits());
     }
 }

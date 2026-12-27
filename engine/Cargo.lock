@@ -1609,6 +1609,7 @@ dependencies = [
  "euc_ui",
  "euc_verify",
  "euc_vfx",
+ "euc_weather",
  "euc_world",
  "js-sys",
  "serde_json",

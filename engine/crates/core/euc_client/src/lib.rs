@@ -69,6 +69,8 @@ mod adapters;
 mod args;
 mod audio;
 #[cfg(feature = "world")]
+mod character_cloth;
+#[cfg(feature = "world")]
 mod character_poses;
 mod client;
 mod content;
@@ -120,6 +122,11 @@ mod web;
 
 pub use args::{parse_size, ClientArgs, CLIENT_USAGE, MAX_HEAR_S};
 pub use audio::{bank_media, Audio, HearShot};
+#[cfg(feature = "world")]
+pub use character_cloth::{
+    install_character_cloth, wear_garment, CharacterClothStats, ClothBody, ClothCapsule,
+    ClothQualityFeed, CHARACTER_CLOTH,
+};
 #[cfg(feature = "world")]
 pub use character_poses::{
     install_character_poses, write_character_poses, CharacterPoseScratch, CHARACTER_POSES,

@@ -20,8 +20,11 @@
 //! the character feature teleports the instance after posing it, so the joints have no motion
 //! on that frame (REND-28).
 
+use std::sync::Arc;
+
 use euc_animation::{
-    drawn_pose, model_placement_of, AnimGraphInstance, Pose, SkinningPalette, PALETTE,
+    drawn_pose, model_placement_of, AnimGraphInstance, MotionMatcher, Pose, Skeleton,
+    SkinningPalette, PALETTE,
 };
 use euc_char_render::{CharacterPose, SkinnedCharacter};
 use euc_ecs::{Entity, IntoSystem, QueryState, ScheduleLabel, With, World};
@@ -30,6 +33,26 @@ use euc_math::WorldPos;
 /// The `Extract` system that writes animated characters' [`CharacterPose`]s, after
 /// `anim.palette`.
 pub const CHARACTER_POSES: &str = "client.character_poses";
+
+/// The skeleton an entity's pose is on, as `anim.palette` finds it: its graph's, or its motion
+/// database's when a matcher poses it with no graph.
+pub(crate) fn skeleton_of(world: &World, entity: Entity) -> Option<Arc<Skeleton>> {
+    let graph = world.get::<AnimGraphInstance>(entity);
+    graph.map(|i| Arc::clone(&i.graph().skeleton)).or_else(|| {
+        let matcher = world.get::<MotionMatcher>(entity)?;
+        Some(Arc::clone(matcher.database().skeleton()))
+    })
+}
+
+/// A palette's rows as character rendering takes them.
+pub(crate) fn flat_rows(palette: &SkinningPalette) -> impl Iterator<Item = [f32; 12]> + '_ {
+    palette.current.iter().map(|m| {
+        let [a, b, c] = m.rows;
+        [
+            a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3],
+        ]
+    })
+}
 
 /// What [`write_character_poses`] reuses from frame to frame, so it allocates only when a
 /// skeleton grows.
@@ -40,32 +63,23 @@ pub struct CharacterPoseScratch {
     palette: SkinningPalette,
 }
 
-/// Writes the [`CharacterPose`] of every entity with a [`SkinnedCharacter`], a [`Pose`], an
-/// [`AnimGraphInstance`] and a [`SkinningPalette`] (animation draws it: ANIM-16 keeps its
+/// Writes the [`CharacterPose`] of every entity with a [`SkinnedCharacter`], a [`Pose`], a
+/// graph or a motion matcher, and a [`SkinningPalette`] (animation draws it: ANIM-16 keeps its
 /// previous pose) from the pose drawn this frame, in model space (module docs). Other
 /// characters, and a `CharacterPose` a game writes for them, are left alone. Returns how many
 /// it wrote.
 pub fn write_character_poses(world: &mut World, scratch: &mut CharacterPoseScratch) -> u32 {
     scratch.entities.clear();
     scratch.entities.extend(
-        QueryState::<
-            Entity,
-            (
-                With<SkinnedCharacter>,
-                With<Pose>,
-                With<AnimGraphInstance>,
-                With<SkinningPalette>,
-            ),
-        >::new(world)
+        QueryState::<Entity, (With<SkinnedCharacter>, With<Pose>, With<SkinningPalette>)>::new(
+            world,
+        )
         .iter(world),
     );
     scratch.entities.sort_by_key(|e| e.to_bits());
     let mut written = 0;
     for &entity in &scratch.entities {
-        let Some(skeleton) = world
-            .get::<AnimGraphInstance>(entity)
-            .map(|i| std::sync::Arc::clone(&i.graph().skeleton))
-        else {
+        let Some(skeleton) = skeleton_of(world, entity) else {
             continue;
         };
         if !drawn_pose(world, entity, &mut scratch.pose) {
@@ -75,12 +89,7 @@ pub fn write_character_poses(world: &mut World, scratch: &mut CharacterPoseScrat
         scratch
             .pose
             .write_palette(&skeleton, placement, WorldPos::ORIGIN, &mut scratch.palette);
-        let rows = scratch.palette.current.iter().map(|m| {
-            let [a, b, c] = m.rows;
-            [
-                a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3], c[0], c[1], c[2], c[3],
-            ]
-        });
+        let rows = flat_rows(&scratch.palette);
         match world.get_mut::<CharacterPose>(entity) {
             Some(pose) => {
                 pose.rows.clear();

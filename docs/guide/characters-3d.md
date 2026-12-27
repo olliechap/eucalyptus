@@ -120,6 +120,42 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 | Cheaper poses far away | Automatic, at the distances in `AnimConfig::lod`; `PhaseOnly` for a background crowd |
 | Hundreds of characters on screen | Lighter meshes by distance: [Hordes](hordes.md) |
 
+## Give it a cape
+
+A cape, a skirt or a loose coat can be a submesh of the character's own mesh, with vertices no other submesh
+uses. The game installs the garment system once and dresses each character once; after that the garment
+follows the animation, the body and the wind by itself.
+
+```rust
+// Once, after `AnimationPlugin` and beside `install_character_poses`.
+let quality = ClothQualityFeed::default();
+install_character_cloth(&mut world, &characters, &quality);
+client.on_settings_applied(move |get| quality.publish_from(get));   // the player's `physics.cloth_quality`
+
+// Once a mesh: submesh 1 is the cape. Share the part.
+let part = characters.cloth_part(mesh, &mesh_data, 1)?;
+
+// Once a character, dressed as above.
+let desc = CharacterClothDesc {
+    anchor: skeleton.find("spine_03").ok_or("no spine")?,   // the joint that carries it
+    pinned: shoulder_vertices,                              // vertices of the mesh that stay on the skeleton
+    cloth: ClothDesc::new(ClothMesh::default(), vec![]),    // the mesh and the pins are filled in
+};
+wear_garment(&mut world, pawn, &part, &desc, ClothBody::from_ragdoll(&rig))?;
+```
+
+| Need | Do |
+|---|---|
+| It passes through the body | Give `ClothBody` a capsule there. `from_ragdoll` takes a `RagdollRig`'s; `ClothBody::new` takes your own |
+| It blows about indoors | Set `ClothBody::wind_share` to 0 there and 1 outside. The wind is the world's `WindField`; with none there is no wind |
+| It whips when the character teleports | `PreviousTransform::snap` on the pawn in the same tick, which every teleport needs anyway |
+| It is a tick behind the arms | A system of yours changes the `Pose` too late: put it `.before(CHARACTER_CLOTH)` |
+| It does not move | `CharacterClothStats` counts what the last tick did and names the first garment refused. A character's scale must be the same on every axis |
+
+Only the body holds a garment: the ground and walls do not. A garment nobody sees is carried along and not
+simulated. Far away, past the near level of detail, it is drawn as the artist posed it. On a server, install
+none of this.
+
 ## How pawns meet
 
 Pawns are solid to each other unless their `MovementParams` say otherwise, in the `.move.ron` or by code at any
@@ -143,6 +179,5 @@ inside each other are pushed apart hard, which anti-cheat may put up for review.
 - One call that loads a character file: a game writes the code above.
 - A pawn's `SkinnedCharacter` draws the whole mesh in one material. A model with several needs
   `Characters::spawn_parts`, and the game then poses and moves it itself.
-- Colour, roughness and normal textures read from a character's material (CHAR-23), hair (CHAR-10), a cape that
-  animation steps for you (CHAR-41; until then a game steps `CharacterCloth` itself, once a tick),
-  and motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.
+- Colour, roughness and normal textures read from a character's material (CHAR-23), hair (CHAR-10), and
+  motion matching inside a graph (ANIM-29); `MotionMatcher` alone plays a character with no graph.

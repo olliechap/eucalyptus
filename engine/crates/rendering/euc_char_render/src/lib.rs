@@ -106,7 +106,9 @@ pub use eye::{
     eye_shading_model, iris_mask, EyeProfile, CORNEA_IOR, EYE_F0, EYE_IRIS_NORM, EYE_MODEL_ID,
     EYE_PARAM_BITS, EYE_WGSL, IRIS_DEPTH_MAX_MM,
 };
-pub use feature::cloth::{CharacterCloth, CharacterClothDesc, ClothPart, ClothPose, ClothStats};
+pub use feature::cloth::{
+    CharacterCloth, CharacterClothDesc, ClothPart, ClothPose, ClothStats, ClothUse,
+};
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterLodMesh,
     CharacterLods, CharacterMeshId, CharacterStats, Characters, SkinFamilyConflict, SkinnedVertex,

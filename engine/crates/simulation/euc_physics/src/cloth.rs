@@ -259,15 +259,22 @@ pub enum ClothQuality {
 impl ClothQuality {
     /// `physics.cloth_quality` from resolved settings; [`ClothQuality::High`] when it is missing.
     pub fn from_settings(settings: &Resolved) -> ClothQuality {
-        Self::parse(settings.get(CLOTH_QUALITY_SETTING).cloned())
+        Self::from_value(settings.get(CLOTH_QUALITY_SETTING))
     }
 
     /// `physics.cloth_quality` from console variables; [`ClothQuality::High`] when it is missing.
     pub fn from_cvars(cvars: &CVarRegistry) -> ClothQuality {
-        Self::parse(cvars.get::<SettingValue>(CLOTH_QUALITY_SETTING).ok())
+        Self::from_value(
+            cvars
+                .get::<SettingValue>(CLOTH_QUALITY_SETTING)
+                .ok()
+                .as_ref(),
+        )
     }
 
-    fn parse(value: Option<SettingValue>) -> ClothQuality {
+    /// `physics.cloth_quality` from its value; [`ClothQuality::High`] when it is missing or not one
+    /// of the setting's.
+    pub fn from_value(value: Option<&SettingValue>) -> ClothQuality {
         match value {
             Some(SettingValue::Text(v)) => match v.as_str() {
                 "low" => ClothQuality::Low,

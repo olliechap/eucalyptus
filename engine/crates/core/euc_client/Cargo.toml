@@ -30,6 +30,7 @@ world = [
     "dep:euc_post",
     "euc_settings/post",
     "dep:euc_vfx",
+    "dep:euc_weather",
     "dep:euc_population",
 ]
 # Telemetry upload over HTTPS through euc_tls, rustls and ring (TELE-03). Without it a client
@@ -114,6 +115,9 @@ euc_telemetry = { workspace = true, default-features = false }
 euc_transport = { workspace = true, optional = true }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true, optional = true }
+# The wind a garment hangs in (`install_character_cloth`, CHAR-41). Environment's renderer, which
+# `world` links, already links it; this is the direct edge only.
+euc_weather = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
@@ -197,6 +201,16 @@ required-features = ["mono-font"]
 
 [[test]]
 name = "character_poses"
+required-features = ["world"]
+
+[[test]]
+name = "character_cloth"
+required-features = ["world"]
+
+# It counts allocations, so libtest does not run around it.
+[[test]]
+name = "character_cloth_alloc"
+harness = false
 required-features = ["world"]
 
 [[test]]
