@@ -15,7 +15,9 @@
 //!
 //! A mesh or a height field is left only by its front (PHYS-50). A push leads into it if on its way the core goes through
 //! one of its triangles from the front, or if it is deeper behind it at the end than it was. The whole capsule's way counts here,
-//! for a core that has gone through a mesh wall would not find back.
+//! for a core that has gone through a mesh wall would not find back: such a push is taken only if there is no other. One that
+//! ends in the sheet, or under a field, is as good as any, for the mover finds the way out of it when it looks again. One push
+//! for both is then taken only by the front of what the core is in, where it is no longer.
 //!
 //! As for the parts of one compound, all is in `f64` with the capsule's centre as origin. Solids that the band does not
 //! cover are left out.
@@ -45,32 +47,44 @@ pub(crate) struct Seams {
     pub pushes: Vec<(f32, Vector, ColliderHandle)>,
     /// Those that the pushes are out of.
     pub taken: Vec<Owner>,
+    /// How far the core goes by the farthest push.
+    farthest: f64,
     /// What a first push leads into.
     known: Vec<usize>,
     /// The axes that are tried one after another.
     ways: Vec<D3>,
     /// The sheets that a push leads into.
     ways_into: Vec<usize>,
+    behind: Vec<Behind>,
     sets: Vec<SheetSet>,
     swept: Solid,
+    /// What is left by one push.
+    all: Vec<usize>,
 }
 
-/// The pushes out of the static colliders that the core is in and that are in each other's way. The caller gives the lists
+/// The pushes out of the static colliders that the core is in and that are in each other's way. Sheets are looked at as far
+/// past the capsule as `reach` says, and without it not at all. The caller gives the lists
 /// back with [`Seams::keep`], for what it does between them asks the band again.
 pub(crate) fn pushes<'a>(
     at: &Pose,
     capsule: &Capsule,
     prediction: f32,
+    reach: Option<f32>,
     statics: impl Iterator<Item = ((ColliderHandle, u32), &'a Pose, &'a dyn Shape)>,
 ) -> Seams {
     let mut scratch = SCRATCH.with(std::cell::Cell::take);
-    find(at, capsule, prediction, statics, &mut scratch);
+    find(at, capsule, (prediction, reach), statics, &mut scratch);
     let seams = std::mem::take(&mut scratch.seams);
     SCRATCH.with(|c| c.set(scratch));
     seams
 }
 
 impl Seams {
+    /// How far past the capsule to look for sheets, for the pushes that were found.
+    pub(crate) fn reach(&self) -> f32 {
+        (1.1 * self.farthest as f32).clamp(0.02, BEYOND)
+    }
+
     /// Puts the lists back in the thread's scratch, so that the next ones need no memory.
     pub(crate) fn keep(self) {
         let mut scratch = SCRATCH.with(std::cell::Cell::take);
@@ -82,7 +96,7 @@ impl Seams {
 /// How much deeper in something a push may leave the core before it leads into it, for rounding (metres).
 const DEEPER: f64 = 1e-6;
 
-/// How far past the capsule's box a sheet's triangles are looked at, for a push that ends farther off (metres).
+/// How far past the capsule's box a sheet's triangles are looked at, at most (metres).
 pub(crate) const BEYOND: f32 = 1.0;
 
 /// Whether it is a mesh or a height field, which has a front and no inside.
@@ -111,6 +125,16 @@ struct Around<'s> {
     joined: &'s mut Vec<usize>,
     ways: &'s mut Vec<D3>,
     ways_into: &'s mut Vec<usize>,
+    behind: &'s mut Vec<Behind>,
+}
+
+/// A triangle that the core is behind.
+struct Behind {
+    of: usize,
+    n: D3,
+    depth: f64,
+    /// Whether it pierces it, or for a height field is under it.
+    is_out: bool,
 }
 
 /// How deep the core is behind a sheet that it has crossed: that pierces it, or for a height field is under it.
@@ -125,26 +149,37 @@ fn crossed(sheet: &[Sheet], seg: [D3; 2]) -> Option<f64> {
     is_crossed.then_some(deepest)
 }
 
-/// How far along `n` the core has to go to be in front of the sheet, over all that it meets on the way. Below zero if it
-/// is there, and infinite if that way does not lead there.
-fn out_of(sheet: &[Sheet], seg: [D3; 2], n: D3) -> f64 {
-    let mut gone = 0.0;
-    for _ in 0..MAX_ROUNDS {
+/// How far along `n` the core has to go to be in front of all these, each a front, how deep the core is behind it and whether
+/// it is out by it. Infinite if one is not left that way, and zero if there is nothing to leave.
+fn farthest(n: D3, behind: impl Iterator<Item = (D3, f64, bool)>) -> f64 {
+    let mut most = 0.0f64;
+    for (front, depth, is_out) in behind {
+        let along = dot(front, n);
+        if along > 1e-6 {
+            most = most.max(depth / along);
+        } else if is_out {
+            return f64::INFINITY;
+        }
+        // Else it is the far side of a closed mesh, which the core has not gone through.
+    }
+    most
+}
+
+/// How far along `n` the core has to go to be in front of the sheet, over all that it meets on the way. `first` is what
+/// [`farthest`] says of where it is, which is not in front. Infinite if that way does not lead there within `most`.
+fn out_of(sheet: &[Sheet], seg: [D3; 2], (n, first): (D3, f64), most: f64) -> f64 {
+    let (mut gone, mut more) = (0.0, first);
+    for _ in 1..MAX_ROUNDS {
+        gone += more;
+        if more <= 0.0 || gone >= most {
+            break;
+        }
         let here = moved(seg, n, gone);
         if crossed(sheet, here).is_none_or(|d| d < DEEPER) {
-            return if gone > 0.0 { gone } else { f64::NEG_INFINITY };
+            return gone;
         }
-        let mut more = 0.0f64;
-        for s in sheet {
-            if let Some((depth, _)) = s.depth(here) {
-                let along = dot(s.n, n);
-                if along <= 1e-6 {
-                    return f64::INFINITY;
-                }
-                more = more.max(depth / along);
-            }
-        }
-        gone += more;
+        let behind = sheet.iter().filter_map(|s| Some((s, s.depth(here)?)));
+        more = farthest(n, behind.map(|(s, d)| (s.n, d.0, d.1 || s.under_counts)));
     }
     f64::INFINITY
 }
@@ -197,23 +232,51 @@ impl Around<'_> {
         }
     }
 
-    /// Adds the ways that lead out of it: a sheet is left only by the front of what is crossed.
-    fn axes(&self, i: usize, seg: [D3; 2], ways: &mut Vec<D3>) {
-        match self.sheet(i) {
-            Some(sheet) => {
-                let behind = sheet.iter().filter(|s| s.depth(seg).is_some());
-                ways.extend(behind.map(|s| s.n));
+    /// Lists what the core is behind in the sheets of `from`, for [`Around::travel`].
+    fn look_behind(&mut self, from: &[usize], seg: [D3; 2]) {
+        let mut behind = std::mem::take(self.behind);
+        behind.clear();
+        for i in from {
+            for s in self.sheet(*i).into_iter().flatten() {
+                if let Some((depth, is_pierced)) = s.depth(seg) {
+                    behind.push(Behind {
+                        of: *i,
+                        n: s.n,
+                        depth,
+                        is_out: is_pierced || s.under_counts,
+                    });
+                }
             }
-            None => self.solids[i].axes(sub(seg[1], seg[0]), ways),
+        }
+        *self.behind = behind;
+    }
+
+    /// The ways that lead out of `from`: a sheet is left only by the front of what is crossed, which is in `behind`.
+    fn axes(&self, from: &[usize], seg: [D3; 2], ways: &mut Vec<D3>) {
+        for i in from {
+            match self.solids.get(*i) {
+                Some(solid) => solid.axes(sub(seg[1], seg[0]), ways),
+                None => ways.extend(self.behind.iter().filter(|b| b.of == *i).map(|b| b.n)),
+            }
         }
     }
 
-    /// How far along `n` the core has to go to clear all of `from`, and which needs the most. Not finite if it can not.
-    fn travel(&self, from: &[usize], seg: [D3; 2], n: D3) -> (D3, f64, usize) {
+    /// How far along `n` the core has to go to clear all of `from`, and which needs the most. Not finite if it can not, or if
+    /// a sheet needs `most`. [`Around::look_behind`] comes first.
+    fn travel(&self, from: &[usize], seg: [D3; 2], n: D3, most: f64) -> (D3, f64, usize) {
         let (mut need, mut deepest) = (f64::NEG_INFINITY, from[0]);
         for &i in from {
             let t = match self.sheet(i) {
-                Some(sheet) => out_of(sheet, seg, n),
+                Some(sheet) => {
+                    let behind = || self.behind.iter().filter(|b| b.of == i);
+                    let deepest = behind().map(|b| b.depth).fold(0.0, f64::max);
+                    if deepest < DEEPER || !behind().any(|b| b.is_out) {
+                        f64::NEG_INFINITY
+                    } else {
+                        let first = farthest(n, behind().map(|b| (b.n, b.depth, b.is_out)));
+                        out_of(sheet, seg, (n, first), most)
+                    }
+                }
                 None => travel(self.solids, &[i], seg, n).1,
             };
             if t > need {
@@ -230,10 +293,12 @@ impl Around<'_> {
         }
         let mut ways = std::mem::take(self.axes);
         ways.clear();
-        from.iter().for_each(|i| self.axes(*i, seg, &mut ways));
+        self.look_behind(from, seg);
+        self.axes(from, seg, &mut ways);
         let mut best: Option<(D3, f64, usize)> = None;
         for n in &ways {
-            let (n, t, deepest) = self.travel(from, seg, *n);
+            let most = best.map_or(f64::INFINITY, |b| b.1);
+            let (n, t, deepest) = self.travel(from, seg, *n, most);
             if !t.is_finite() || best.is_some_and(|b| t >= b.1) {
                 continue;
             }
@@ -255,13 +320,21 @@ impl Around<'_> {
             return false;
         };
         let sheet = &self.sheets[set.from..set.to];
+        let there = moved(seg, n, far);
         let deep = |seg| crossed(sheet, seg).unwrap_or(0.0);
-        if deep(moved(seg, n, far)) > deep(seg) + DEEPER {
+        let end = deep(there);
+        if end > DEEPER && end > deep(seg) + DEEPER {
             return true;
         }
         let back = scale(n, -far);
+        let ends = [seg[0], seg[1], there[0], there[1]];
+        let is_past = |v: &[D3; 3], k: usize| {
+            let most = |p: &[D3]| p.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+            let least = |p: &[D3]| p.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+            most(v) < least(&ends) || least(v) > most(&ends)
+        };
         sheet.iter().any(|s| {
-            dot(n, s.n) < -1e-6 && {
+            dot(n, s.n) < -1e-6 && !(0..3).any(|k| is_past(&s.v, k)) && {
                 s.sweep(back, self.swept);
                 self.swept.separation(seg, self.probe) < -DEEPER
             }
@@ -309,10 +382,24 @@ impl Around<'_> {
     fn least_free(&mut self, seg: [D3; 2], from: &[usize]) -> Option<(D3, f64, usize)> {
         let mut ways = std::mem::take(self.ways);
         ways.clear();
-        from.iter().for_each(|i| self.axes(*i, seg, &mut ways));
+        self.look_behind(from, seg);
+        self.axes(from, seg, &mut ways);
+        let best = self.least_free_of(seg, from, &ways);
+        *self.ways = ways;
+        best
+    }
+
+    /// The least push out of all of `from` at once that leads into nothing, of these ways.
+    fn least_free_of(
+        &mut self,
+        seg: [D3; 2],
+        from: &[usize],
+        ways: &[D3],
+    ) -> Option<(D3, f64, usize)> {
         let mut best: Option<(D3, f64, usize)> = None;
-        for n in &ways {
-            let (_, t, deepest) = self.travel(from, seg, *n);
+        for n in ways {
+            let most = best.map_or(f64::INFINITY, |b| b.1);
+            let (_, t, deepest) = self.travel(from, seg, *n, most);
             let push = (*n, t.max(0.0), deepest);
             if push.1.is_finite() && best.is_none_or(|b| push.1 < b.1) {
                 self.lead(seg, push, from);
@@ -321,6 +408,27 @@ impl Around<'_> {
                 }
             }
         }
+        best
+    }
+
+    /// The least push out of `all` at once that leads into nothing and is along a front that the core pierces, or for a
+    /// field is under: here in a sheet of `inside`, and in the others where the first push ends.
+    fn least_by_front(
+        &mut self,
+        [here, there]: [[D3; 2]; 2],
+        all: &[usize],
+        inside: &[usize],
+    ) -> Option<(D3, f64, usize)> {
+        let mut ways = std::mem::take(self.ways);
+        ways.clear();
+        for i in all {
+            let from = if inside.contains(i) { here } else { there };
+            let fronts = self.sheet(*i).into_iter().flatten();
+            let is_out = |s: &&Sheet| s.depth(from).is_some_and(|d| d.1 || s.under_counts);
+            ways.extend(fronts.filter(is_out).map(|s| s.n));
+        }
+        self.look_behind(all, here);
+        let best = self.least_free_of(here, all, &ways);
         *self.ways = ways;
         best
     }
@@ -344,7 +452,7 @@ impl Around<'_> {
 fn find<'a>(
     at: &Pose,
     capsule: &Capsule,
-    prediction: f32,
+    (prediction, reach): (f32, Option<f32>),
     statics: impl Iterator<Item = ((ColliderHandle, u32), &'a Pose, &'a dyn Shape)>,
     scratch: &mut Scratch,
 ) {
@@ -352,16 +460,20 @@ fn find<'a>(
     scratch.seams.pushes.clear();
     scratch.seams.taken.clear();
     scratch.seams.sets.clear();
+    scratch.seams.farthest = 0.0;
     for (owner, pose, shape) in statics {
         let is_sheet = is_sheet(shape);
+        if is_sheet && reach.is_none() {
+            continue;
+        }
+        #[cfg(test)]
+        if is_sheet && sheet_tests::OFF.get() {
+            continue;
+        }
         let first = scratch.live;
         let sheet = scratch.sheets.len();
         let frame = Frame::new(at, capsule, pose);
-        let reach = if is_sheet {
-            prediction + BEYOND
-        } else {
-            prediction
-        };
+        let reach = prediction + reach.filter(|_| is_sheet).unwrap_or(0.0);
         if parts_of(&frame, capsule, shape, reach, scratch).is_none() {
             scratch.live = first;
             scratch.sheets.truncate(sheet);
@@ -401,11 +513,14 @@ fn find<'a>(
     let Seams {
         pushes,
         taken,
+        farthest,
         known,
         ways,
         ways_into,
+        behind,
         sets,
         swept,
+        all,
     } = seams;
     let solids = &mut solids[..*live];
     // The tree gives them in an order of its own.
@@ -422,6 +537,7 @@ fn find<'a>(
         joined,
         ways,
         ways_into,
+        behind,
     };
     let here = Pose::from_translation(at.translation);
     let world = Frame::new(at, capsule, &Pose::IDENTITY);
@@ -444,6 +560,7 @@ fn find<'a>(
         let Some(own) = around.least_push(world.seg, inside) else {
             continue;
         };
+        *farthest = farthest.max(own.1);
         around.lead(world.seg, own, inside);
         if around.joined.is_empty() {
             continue;
@@ -462,27 +579,46 @@ fn find<'a>(
             own.1
         };
         let there = moved(world.seg, own.0, gone);
-        let then = match is_lost(&mut around, there) {
+        let is_gone = is_lost(&mut around, there);
+        let is_sheet = |i: &usize| *i >= around.solids.len();
+        let is_found_again =
+            !is_gone && (inside.iter().all(is_sheet) || known.iter().all(is_sheet));
+        let best = if is_found_again {
+            // The next look finds the way out of a sheet, as ever. One push is better only by a front of the sheet.
+            all.clear();
+            all.extend(inside.iter().chain(known.iter()));
+            around.least_by_front([world.seg, there], all, inside)
+        } else {
+            let alone = around.least_free(world.seg, inside);
+            let count = inside.len();
+            let mut best = around.least_of_all(world.seg, inside);
+            if alone.is_some_and(|a| best.is_none_or(|b| a.1 < b.1 - FLUSH)) {
+                best = alone;
+                inside.truncate(count);
+            }
+            all.clear();
+            all.extend_from_slice(inside);
+            best
+        };
+        let Some((n, t, deepest)) = best else {
+            continue;
+        };
+        // Against its own push and then the next.
+        let then = match is_gone {
             true => None,
             false => around.least_free(there, known),
         };
         let two = then.map_or(f64::INFINITY, |then| own.1 + then.1);
-        let alone = around.least_free(world.seg, inside);
-        let count = inside.len();
-        let mut best = around.least_of_all(world.seg, inside);
-        if alone.is_some_and(|a| best.is_none_or(|b| a.1 < b.1 - FLUSH)) {
-            best = alone;
-            inside.truncate(count);
-        }
-        let Some((n, t, deepest)) = best.filter(|b| two > b.1 - FLUSH) else {
+        if two <= t - FLUSH || (is_found_again && then.is_none()) {
             continue;
-        };
+        }
+        *farthest = farthest.max(t);
         let (round, index) = around.round_and_index(deepest);
         let r = f64::from(capsule.radius);
         let push = pushed(&here, &Pose::IDENTITY, &world, r, (n, t), round, index);
         if let (Some(push), Some((collider, _))) = (push, around.owner(deepest)) {
             pushes.push((push.dist, push.normal2, collider));
-            for i in inside.iter() {
+            for i in all.iter() {
                 if !taken.contains(&around.owner(*i)) {
                     taken.push(around.owner(*i));
                 }
@@ -793,7 +929,7 @@ mod tests {
             let poses = [-2.0, 2.0].map(|x| Pose::from_translation(Vector::new(x, -0.5, 0.0)));
             let owner = |i: usize| (ColliderHandle::from_bits(i as u64), 0);
             let statics = [0, 1].map(|i| (owner(i), &poses[i], &*shape));
-            let found = pushes(&at, &capsule, 0.04, statics.into_iter());
+            let found = pushes(&at, &capsule, 0.04, None, statics.into_iter());
             assert_eq!(found.taken.len(), 2);
             let found = found.pushes;
             assert!(

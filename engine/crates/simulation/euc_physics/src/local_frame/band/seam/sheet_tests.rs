@@ -12,6 +12,11 @@ const SHAPE: CharacterShape = CharacterShape {
     skin: 0.02,
 };
 
+thread_local! {
+    /// Leaves sheets out, as before PHYS-50, to compare with.
+    pub(super) static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a core is not to be in: boxes, the space under floors, and that behind walls that are sheets.
 #[derive(Default)]
 struct Yard {
@@ -21,6 +26,8 @@ struct Yard {
     floors: Vec<([f32; 4], [f32; 3], bool)>,
     /// Sheets at this x with their front to +x, over this z and y extent.
     walls: Vec<(f32, [f32; 4])>,
+    /// Closed meshes that are boxes with their fronts out: middle and half size.
+    slabs: Vec<(Vec3, Vec3)>,
 }
 
 /// Where a yard stands and how it is turned.
@@ -84,6 +91,18 @@ impl Yard {
                 add(Vec3::ZERO, shape);
             }
         }
+        for (m, h) in &self.slabs {
+            let side = |i: u32, h: f32| if i == 0 { -h } else { h };
+            let corner =
+                |i: u32| *m + Vec3::new(side(i & 1, h.x), side(i & 2, h.y), side(i & 4, h.z));
+            #[rustfmt::skip]
+            let indices = vec![
+                [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+                [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5],
+            ];
+            let vertices = (0..8).map(corner).collect();
+            add(Vec3::ZERO, ShapeRef::TriMesh { vertices, indices });
+        }
         for (x, [z0, z1, y0, y1]) in &self.walls {
             let corners = [(*y0, *z0), (*y1, *z0), (*y1, *z1), (*y0, *z1)];
             let shape = ShapeRef::TriMesh {
@@ -100,7 +119,7 @@ impl Yard {
     fn depth(&self, foot: Vec3) -> f32 {
         let tall = 2.0 * SHAPE.half_height;
         let mut most = 0.0f32;
-        for (m, h) in &self.boxes {
+        for (m, h) in self.boxes.iter().chain(&self.slabs) {
             let x = h.x - (foot.x - m.x).abs();
             let z = h.z - (foot.z - m.z).abs();
             let y = (m.y + h.y - foot.y).min(foot.y + tall - (m.y - h.y));
@@ -143,7 +162,7 @@ fn scenes(t: f32, s: f32) -> Vec<(&'static str, Yard)> {
     let yard = |boxes: Vec<(Vec3, Vec3)>, floors: Vec<([f32; 4], [f32; 3], bool)>| Yard {
         boxes,
         floors,
-        walls: Vec::new(),
+        ..Yard::default()
     };
     let mut all_of = Vec::new();
     for (is_field, names) in [
@@ -199,6 +218,7 @@ fn scenes(t: f32, s: f32) -> Vec<(&'static str, Yard)> {
         boxes: vec![(v(3.0, 0.0, 0.3 + t), v(3.0, 3.0, t))],
         walls: vec![(0.0, [-5.0, 5.0, -3.0, 3.0])],
         floors: vec![(all, level, true)],
+        ..Yard::default()
     };
     all_of.push(("panel on mesh wall", panel));
     all_of.push(("floor to mesh wall", floor_to_wall));
@@ -207,27 +227,49 @@ fn scenes(t: f32, s: f32) -> Vec<(&'static str, Yard)> {
     all_of
 }
 
-/// None is left in a solid, under a floor or behind a wall. One from in front of a mesh wall went through it from half of
-/// the places in a panel that stands against it, before a push looked for sheets.
+/// Numbers at random, the same each time.
+struct Dice(u64);
+
+impl Dice {
+    fn between(&mut self, lo: f32, hi: f32) -> f32 {
+        let s = &mut self.0;
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        lo + (hi - lo) * ((*s >> 40) as f32 / (1u32 << 24) as f32)
+    }
+
+    /// The origin or 500 m out by turns, turned at random.
+    fn place(&mut self, round: u32) -> Place {
+        Place {
+            far: if round.is_multiple_of(2) { 0.0 } else { 500.0 },
+            turn: Quat::from_axis_angle(Vec3::Y, self.between(-3.0, 3.0)),
+        }
+    }
+}
+
+/// [`Yard::leaves`] with sheets left out where pushes lead, as before PHYS-50.
+fn leaves_before(world: &PhysicsWorld, place: Place, foot: Vec3) -> Vec3 {
+    OFF.set(true);
+    let end = Yard::leaves(world, place, foot, 8);
+    OFF.set(false);
+    end
+}
+
+/// None is left in a solid, under a floor or behind a wall, and one in the nearer third of a wall goes back. From half of the
+/// places in a panel that stands against a mesh wall one went through it, before a push looked for sheets.
 #[test]
 fn nothing_is_gone_through_from_a_solid_by_a_sheet() {
-    let mut s = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = |lo: f32, hi: f32| {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        lo + (hi - lo) * ((s >> 40) as f32 / (1u32 << 24) as f32)
-    };
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
     for round in 0..10 {
-        let place = Place {
-            far: if round % 2 == 0 { 0.0 } else { 500.0 },
-            turn: Quat::from_axis_angle(Vec3::Y, next(-3.0, 3.0)),
-        };
-        for (name, yard) in scenes(next(0.1, 0.5), next(-1.0, 1.0)) {
+        let place = dice.place(round);
+        let thick = dice.between(0.1, 0.5);
+        for (name, yard) in scenes(thick, dice.between(-1.0, 1.0)) {
             let world = yard.build(place);
             let mut left = 25;
             while left > 0 {
-                let foot = Vec3::new(next(-0.4, 0.8), next(-0.5, 0.3), next(-2.0, 2.0));
+                let (x, y) = (dice.between(-0.4, 0.8), dice.between(-0.5, 0.3));
+                let foot = Vec3::new(x, y, dice.between(-2.0, 2.0));
                 let is_behind = yard.walls.iter().any(|w| foot.x < w.0);
                 if !(1e-5..0.6).contains(&yard.depth(foot)) || is_behind {
                     continue;
@@ -237,6 +279,110 @@ fn nothing_is_gone_through_from_a_solid_by_a_sheet() {
                 let deep = yard.depth(end);
                 assert!(deep < 0.01, "{name}: {foot:?} to {end:?}, {deep} deep");
             }
+        }
+    }
+}
+
+/// A push out of the wall and uphill ends under the ground, and the next look finds the way up: that is no reason to go
+/// through the wall. (One that sinks into ground that falls away through the wall is pushed out along the ground's front,
+/// and so through it, as it always was.)
+#[test]
+fn a_slope_sends_none_through_a_wall() {
+    let mut dice = Dice(0x2545_f491_4f6c_dd1d);
+    for round in 0..12 {
+        let place = dice.place(round);
+        let thick = dice.between(0.1, 0.4);
+        for (name, yard) in scenes(thick, dice.between(-1.4, 1.4)) {
+            if !name.starts_with("wall on sloped") {
+                continue;
+            }
+            let world = yard.build(place);
+            for _ in 0..25 {
+                let (x, z) = (dice.between(0.0, thick / 3.0), dice.between(-1.0, 1.0));
+                let floor = height(yard.floors[0].1, x, z);
+                let foot = Vec3::new(x, floor - dice.between(-0.1, 0.17), z);
+                let end = Yard::leaves(&world, place, foot, 8);
+                let was = leaves_before(&world, place, foot);
+                let is_through = end.x > thick && was.x < thick;
+                assert!(
+                    !is_through,
+                    "{name} {thick}: {foot:?} to {end:?}, was {was:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A closed mesh floor is behind the core from below as well as from above.
+#[test]
+fn a_closed_mesh_floor_leads_through_no_wall() {
+    let mut dice = Dice(0x1234_5678_9abc_def1);
+    let v = Vec3::new;
+    for round in 0..16 {
+        let place = dice.place(round);
+        let (thick, deep) = (dice.between(0.08, 0.4), dice.between(0.6, 1.1));
+        let floor = (v(-2.0, -deep / 2.0, 0.0), v(2.0, deep / 2.0, 4.0));
+        let beside = |boxes| Yard {
+            boxes,
+            slabs: vec![floor],
+            ..Yard::default()
+        };
+        let wall = beside(vec![(v(thick / 2.0, 0.5, 0.0), v(thick / 2.0, 2.5, 4.0))]);
+        let level = beside(vec![(v(2.0, -0.5, 0.0), v(2.0, 0.5, 4.0))]);
+        let (by_wall, by_level) = (wall.build(place), level.build(place));
+        for _ in 0..25 {
+            let (x, z) = (dice.between(-0.4, thick / 2.0), dice.between(-1.0, 1.0));
+            let foot = v(x, -dice.between(-0.05, 0.17), z);
+            let end = Yard::leaves(&by_wall, place, foot, 8);
+            let was = leaves_before(&by_wall, place, foot);
+            let is_through = end.x > thick && was.x < thick && wall.depth(was) < 0.05;
+            assert!(
+                !is_through,
+                "{thick} {deep}: {foot:?} to {end:?}, was {was:?}"
+            );
+            let foot = v(x, foot.y.min(-1e-4), z);
+            let end = Yard::leaves(&by_level, place, foot, 8);
+            assert!(end.y > 0.3, "{thick} {deep}: {foot:?} to {end:?}");
+        }
+    }
+}
+
+/// Where a sheet is all there is, the answer is the band's own.
+#[test]
+fn a_sheet_alone_keeps_its_bits() {
+    let mut dice = Dice(0x0bad_cafe_dead_beef);
+    let slab = Yard {
+        slabs: vec![(Vec3::new(0.0, -0.4, 0.0), Vec3::new(4.0, 0.4, 4.0))],
+        ..Yard::default()
+    };
+    for round in 0..4 {
+        let place = dice.place(round);
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
+        let desc = BodyDesc {
+            rotation: place.turn,
+            ..BodyDesc::fixed(place.at(Vec3::ZERO))
+        };
+        let body = world.create_body(&desc).unwrap();
+        let hills = ShapeRef::HeightField {
+            rows: 33,
+            cols: 33,
+            heights: (0..33 * 33).map(|_| dice.between(-0.15, 0.15)).collect(),
+            scale: Vec3::new(8.0, 1.0, 8.0),
+        };
+        world
+            .attach_collider(body, &ColliderDesc::new(hills))
+            .unwrap();
+        world.step(&JobSystem::new(0), 1.0 / 60.0);
+        for world in [&world, &slab.build(place)] {
+            let mut moved = 0;
+            for _ in 0..100 {
+                let (x, z) = (dice.between(-2.0, 2.0), dice.between(-2.0, 2.0));
+                let foot = Vec3::new(x, -dice.between(0.0, 0.3), z);
+                let end = Yard::leaves(world, place, foot, 8);
+                assert_eq!(end, leaves_before(world, place, foot), "{foot:?}");
+                moved += u32::from(end != foot);
+            }
+            assert!(moved > 50, "{moved}");
         }
     }
 }
@@ -255,7 +401,7 @@ fn a_block_flush_with_a_floor_is_left_by_its_top() {
             (0.0, 1.571),
             (500.0, 0.0),
             (500.0, 0.7),
-            (500.0, 3.142),
+            (500.0, 3.1),
         ] {
             let place = Place {
                 far,

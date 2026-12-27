@@ -615,7 +615,7 @@ pub fn seam_queries() -> impl FnMut() -> usize {
         {
             let at = Pose::from_translation(middle + Vector::new(0.0, 0.5 - sunk + 0.55, 0.3));
             let statics = [0, 1].map(|i| (owners[i], &poses[i], &**shape));
-            let seams = seam::pushes(&at, &capsule, 0.04, statics.into_iter());
+            let seams = seam::pushes(&at, &capsule, 0.04, None, statics.into_iter());
             found += usize::from(seams.taken.len() == 2 && seams.pushes.len() == 1);
             seams.keep();
         }
@@ -626,7 +626,7 @@ pub fn seam_queries() -> impl FnMut() -> usize {
             (owners[1], &place, &*wall),
         ];
         let at = Pose::from_translation(middle + Vector::new(0.01, 0.5 - 0.1 + 0.55, 0.1));
-        let seams = seam::pushes(&at, &capsule, 0.04, statics.into_iter());
+        let seams = seam::pushes(&at, &capsule, 0.04, None, statics.into_iter());
         found += usize::from(seams.pushes.is_empty());
         seams.keep();
         found

@@ -2694,17 +2694,28 @@ impl SceneQuery {
             && exact_band()
             && core_query()
         {
-            // A sheet just past the capsule is one that a push must not go through (PHYS-50).
+            // A sheet just past the capsule is one that a push must not go through (PHYS-50). Most pushes end near.
             let wide = aabb.loosened(seam::BEYOND);
-            let sheets = self.trees().into_iter().flat_map(|t| t.by_aabb(&wide));
-            let sheets = sheets.filter(|e| seam::is_sheet(&*e.shape));
-            let solids = self.trees().into_iter().flat_map(|t| t.by_aabb(&aabb));
-            let solids = solids.filter(|e| !seam::is_sheet(&*e.shape));
-            let statics = solids
-                .chain(sheets)
-                .filter(|e| e.kind == BodyKind::Static && !e.character && filter.passes(e))
-                .map(|e| ((e.collider, e.part), &e.pose, &*e.shape));
-            let seams = seam::pushes(at, capsule, prediction, statics);
+            let mut owners = self.statics_about(&aabb, &wide, filter).map(|s| s.0);
+            let first = owners.next();
+            // One alone keeps its own answer.
+            if owners.all(|owner| Some(owner) == first) {
+                out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+                return;
+            }
+            let mut has_sheets = self.statics_about(&aabb, &wide, filter);
+            let has_sheets = has_sheets.any(|s| seam::is_sheet(s.2));
+            // How far the solids push says how far to look for sheets, and those may push farther.
+            let solids = self.statics_about(&aabb, &aabb, filter);
+            let mut seams = seam::pushes(at, capsule, prediction, None, solids);
+            let mut reach = has_sheets.then(|| seams.reach());
+            while let Some(beyond) = reach {
+                seams.keep();
+                let wide = aabb.loosened(beyond);
+                let statics = self.statics_about(&aabb, &wide, filter);
+                seams = seam::pushes(at, capsule, prediction, Some(beyond), statics);
+                reach = Some(seams.reach()).filter(|r| *r > beyond);
+            }
             if !seams.pushes.is_empty() {
                 out.clear();
                 self.gather_contacts(shape, at, (prediction, &aabb), filter, &seams.taken, out);
@@ -2714,6 +2725,20 @@ impl SceneQuery {
             seams.keep();
         }
         out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    }
+
+    /// The static colliders in the box, and the meshes and height fields in the wide one, for [`seam::pushes`].
+    fn statics_about<'a>(
+        &'a self,
+        aabb: &'a Aabb,
+        wide: &'a Aabb,
+        filter: &'a QueryFilter,
+    ) -> impl Iterator<Item = ((ColliderHandle, u32), &'a Pose, &'a dyn Shape)> + 'a {
+        let near = self.trees().into_iter().flat_map(move |t| t.by_aabb(wide));
+        near.filter(|e| e.kind == BodyKind::Static && !e.character)
+            .filter(move |e| filter.passes(e))
+            .filter(move |e| seam::is_sheet(&*e.shape) || aabb_meets(&e.aabb, aabb))
+            .map(|e| ((e.collider, e.part), &e.pose, &*e.shape))
     }
 
     /// Adds the contact with each collider in the box, but for the static ones in `taken`.

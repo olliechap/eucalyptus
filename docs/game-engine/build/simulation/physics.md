@@ -4962,7 +4962,7 @@ one with the band switched off, is asked as it always was.
 
 Of 3,000 places against each of nine shapes the band takes and two it does not, at 0 and 500 m, no
 answer differs by a bit (`phys49_same.rs`; the band answers 7,105 of them). A warm scene of 18
-contact queries allocates nothing.
+contact queries allocates nothing (24 since PHYS-50).
 
 **Known limits.** A flat-faced shape the band does not cover is queried twice when the core is inside
 it. A box, a hull, their round forms, a triangle, a mesh, a height field and compounds of them are
@@ -4997,29 +4997,47 @@ The three ways of PHYS-48 are compared here too: a wall beside a terrain is not 
 **Built.** `local_frame/band/seam.rs` takes the meshes and height fields about the core beside the
 solids, and compares PHYS-48's three ways out with them. A sheet is left only by a front of what is
 crossed of it. A push leads into one if the core goes through a triangle of it from the front on its
-way, or is deeper behind it at the end than it was. For this the whole capsule's way counts, and
-triangles up to 1 m past the capsule: a core that is behind a mesh wall has no way back. A way that
-goes through is never taken, and one that ends under a floor is weighed with the way back up.
+way, or is deeper behind it at the end than it was. For this the whole capsule's way counts: a core
+that is behind a mesh wall has no way back. Such a push is not taken where there is another.
+
+One that ends in a sheet, or under a field, is no reason to go another way: the next look finds the
+way out, as it always has. One push for both is taken only along a front of what the core is in, if
+it clears both, leads into nothing and is no longer than the two.
 
 Of 3,000 places in each of these, half of them 500 m out, all turned at random, after 8 ticks of
-standing still, how many end more than 5 cm in a solid, under a floor or behind a wall:
+standing still, how many end more than 5 cm in a solid, under a floor or behind a mesh wall:
 
 | Scene | Before | Now |
 |---|---|---|
-| Panel 10 to 50 cm thick against a mesh wall | 1,480 | 0 |
-| The same 20 cm before it | 1,468 | 0 |
-| Floor that ends at a mesh wall | 959 | 0 |
-| Corner of a height field, a mesh wall and a wall | 132 | 0 |
+| Panel 10 to 50 cm thick against a mesh wall | 1,524 | 0 |
+| The same 20 cm before it | 1,501 | 0 |
+| Floor that ends at a mesh wall | 961 | 0 |
+| Corner of a height field, a mesh wall and a wall | 150 | 0 |
 | Block or wall beside, on or in a field or a mesh floor, level or sloped (10 scenes) | 0 | 0 |
 
-In the last the way out is shorter, by up to 5 %: a block whose top is level with a floor is left by
-its top, where it was left by its side and then the floor's.
+From the nearer half of a wall on a sloped field 90 come out on its far side, and on a sloped mesh
+73: the same ones as before. A block whose top is level with a floor is left by its top, where it was
+left by its side and then the floor's.
+
+With the scenes of the ruling, 3,000 places each, those that come out on the far side of a wall and
+came out free on the near side before: none on slopes and beside closed mesh floors, 38 on a hilly
+field and 47 on a hilly mesh. Of those in a closed mesh floor beside a level box none is left in it,
+where 789 were.
 
 A core in a sheet alone, or in a solid with nothing in the way, keeps its answer bit for bit. It
-costs nothing until a core is inside something.
+costs nothing until a core is in one of two or more that are about it. Then the slowest query takes
+0.01 to 0.03 ms on cells of 1 m, 0.2 ms on bumps with cells of 10 cm and 0.75 ms with cells of 5 cm,
+where it took 0.01, 0.08 and 0.25.
 
-**Known limits.** A mesh wall more than 1 m past the capsule is not seen. A sheet that no single
-front leads out of, such as the bottom of a narrow valley, keeps the band's answer.
+**Known limits.**
+- After eight rounds, or where no way is left, the colliders keep their own answers, which may lead
+  through.
+- Triangles more than 1 m past the capsule are not seen.
+- On hills some come out on the far side of a wall, as counted above.
+- On ground that falls away through a wall the core is pushed out along the ground's front, it seems,
+  and so through the wall: 240 of 3,000 on a sloped field and 281 on a sloped mesh, the same ones as
+  before.
+- A closed mesh slab 8 to 40 cm thick is left by its underside, as before (PHYS-80).
 
 **Tests.** D31's rows with a cuboid flush against a height field and against a mesh floor (both
 orientations, −1e-5 to −r/2, at 0 and 500 m): never through, never into the neighbour, finite and
@@ -5027,6 +5045,9 @@ deterministic; PHYS-31's and PHYS-48's rows and pins unchanged.
 
 **Done when.** The tests above; `cargo test -p euc_physics --features test-faults`;
 `cargo run -p xtask -- ci`.
+
+**Reviewed.** `reviews/phys50-ruling.md` (Decision Maker, 2026-12-27), with PHYS-49: approved with
+changes, all made.
 
 **Review.** Physics: a sheet is never left by its back; the union runs only on its trigger.
 
@@ -6349,6 +6370,18 @@ Find where the swaying gets its energy or why so little of it is lost. PHYS-76 t
 **Gates.** The limits of the two tests go back to those on the backend's step: 300 ticks and 1.3 m high in `pieces_fly_over_a_region_edge`, over 200 worlds, and none awake in `a_heap_of_every_shape_settles`, over 60 starts. The city and the heaps of PHYS-72 are no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-80 PHYS-31's band leaves a thin closed mesh by its underside
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-50 | todo |
+
+**Scope.** Filed by `reviews/phys50-ruling.md`. A character whose core is in the top of a closed mesh slab 8 to 40 cm thick is pushed down through it, in 2,978 of 3,000 places. The core is behind the triangles of the underside too, and the band (`sheet_push` in `local_frame/band.rs`) takes those for the deepest crossing, though the core has not gone through them. Leave out what the core is behind without piercing it, where that faces away from the push, as `seam.rs` does.
+
+**Gates.** None of the 3,000 goes down through the slab, nor of those with a box wall on it or beside it. Every pin and row of PHYS-31, 48 and 50 holds.
+
+**Done when.** `cargo test -p euc_physics --features test-faults`; `cargo run -p xtask -- ci --affected`.
 
 ### PHYS-79 Rings of hinges with limits gain nothing
 
