@@ -1166,9 +1166,83 @@ a late joiner, or a pawn that arrives before its vehicle, must not see it standi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-15, NARR-08 | todo |
+| P4 | M | GAME-15, NARR-08, NARR-16, VEH-12 | review |
 
-**Scope.** Split from GAME-15: the game-mode side of `euc_narrative::challenge`. Pawns or vehicles placed on `grid_pose` and held through the countdown, `Racer` positions written each tick from what a pawn sits in, a false start, a wreck and leaving the vehicle as reasons to fail, and a reset to the last gate.
+**Goal.** A race with pawns, vehicles and ridden mounts from one call: placed on the grid, held through the countdown, followed through the course, put out by the rules a game picks, and put back at the last gate. `euc_narrative::challenge` goes on judging the run. Ruling: `reviews/game74-ruling.md`.
+
+**Read first.** `euc_narrative/src/challenge/{system,run,saving,ghost}.rs`; NARR-08's "Still open"; `euc_gameplay/src/{riding,vehicle_seats}.rs` and `respawns` in `plugin.rs`; `euc_vehicles/src/{repair,lod}.rs`.
+
+**Change.**
+
+1. **`euc_narrative/src/race.rs`**, behind a new feature `race`, off by default. It turns on `euc_gameplay/vehicles`, so that a dialogue game links neither `euc_vehicles` nor `euc_env_water` (a row in xtask's `WEB_LEAN`). Nothing in `challenge/` uses physics or vehicles.
+
+```rust
+pub enum RaceStart {
+    /// Nobody moves before "go".
+    Held,
+    /// Everybody may; whoever is further than this from the grid slot before "go", along the ground, is out.
+    Free { false_start_m: f64 },
+}
+pub struct RaceRules {
+    pub start: RaceStart,              // Held
+    pub off_for_s: Option<f64>,        // Some(10.0): out after so long off what one started on
+    pub wreck_is_out: bool,            // true
+}
+pub struct Race;                       // the resource: rules, and by slot the entity, its mount and seat
+pub fn start_race(world, run: ChallengeRun, racers: &[Entity], rules: &RaceRules) -> Result<(), RaceError>;
+pub fn resume_race(world, racers: &[(Entity, Option<Entity>)], rules: &RaceRules) -> Result<(), RaceError>;
+pub fn reset_racer(world, slot: u16) -> Result<(), RaceError>;
+pub fn leave_race(world);              // no result
+pub fn add_race_systems(world);        // these and add_challenge_system
+```
+
+2. **Racers.** `racers[i]` is slot `i`: a pawn, or a vehicle for a computer driver. A pawn that sits on a mount races on it, from a seat that drives. Slots left over are the run's ghosts. `start_race` checks everything first and then places; an error changes nothing. It refuses a run that has ticked or has another tick rate, more racers than slots, a slot that is a ghost's,
+   a left-over slot that is none, a missing grid slot, an entity or a mount twice, a pawn in a warped move, anything networked, and what cannot be placed.
+3. **Placing.** `euc_gameplay::place_pawn(world, pawn, at, yaw)`, for a pawn and a ridden animal, is what `gameplay.respawn` does, bit for bit. `euc_vehicles::place_vehicles(world, &[(vehicle, at, yaw)], also_moving)` puts all or none: on their springs, or their hulls on the water, at rest, with their damage as it is, drawn as a cut.
+   It is `repair.rs`' `standing` for a place that is asked for. Nothing that moves is in the way of the others where it stood; where they come to stand they are tested by their turned boxes. Refused: on a path, exploded, a wheel lost, no ground, no room. The grid's height is the ground's; up to 2 m off is found.
+   Whoever sits on a mount that is moved is seated again there at once, without an ease or a lean.
+4. **Held**, while the run is in its countdown and the racer still races. `race.hold`, between `gameplay.controllers` and `gameplay.riders`: a pawn's `PawnInput` keeps only its look. A `use` that is held at "go" stays masked until it was let go. `race.hold_vehicles`, after `gameplay.vehicle_seats` and `gameplay.warped_starts` and before `vehicles.lod`:
+   brake and handbrake on, no throttle, steering and `assists_override` as asked; gears and clutch only for a manual. A driver that writes its input every tick drives off at "go".
+5. **Followed.** `race.follow`: after `physics.sync_out`, `vehicles.telemetry`, `vehicles.damage` and `gameplay.respawn`, before `narrative.challenge` and `gameplay.saves`. It writes each `Racer`'s position, that of what the racer started on, and puts out by name: `race.false_start`, `race.wreck` (its vehicle exploded or is gone, its mount died),
+   `race.left` (off it for longer than `off_for_s`; on again in time counts from nothing) and `race.gone` (the racer itself is no more, whatever the rules). A respawn is a jump and takes no gate. `add_challenge_system` now runs after `physics.sync_out` in every world that has both, so a game that added it earlier gets this tick's positions and not last tick's.
+6. **Back at the last gate.** `ChallengeRun` gains `last_gate(slot)`, the end of its route, `is_ghost(slot)`, and `moved(slot, position)`: the racer's next segment starts there, nothing is taken on the way, and its leash starts anew. A ghost that is recorded keeps the moves (its bytes are version 2 only then).
+   `reset_racer` puts the racer 0.5 m or more past the last gate it took, on the ground, facing as a plane gate does or towards the next gate; where there is no ground or room, 3 m and 6 m to either side, then at the gate before it, and at last on its grid slot; else `NoRoom`. A fallen bike stands up by it; nothing is repaired.
+   A rider who is off is seated again in the seat they had, without the climb. The clock and the gates taken stay.
+7. **Loads.** `resume_race` after a load says who races on what, since a save does not. The run goes on as it was; a vehicle goes on from rest, and the time off starts from nothing.
+8. **Guide.** A new page `docs/guide/races.md`, in the guide's index and the `make-a-game` skill's list.
+
+**Tests.** `euc_narrative/tests/race.rs`, on physics; `euc_vehicles/tests/place.rs`; more in `tests/challenge.rs` and `tests/challenge_ghost.rs`.
+
+| What | Bound |
+|---|---|
+| Every example land vehicle placed on level ground, along and across a 10 % slope, from asleep, Reduced and its side | at rest, and with its brakes on within 2 cm of there 3 s later |
+| No ground; over a wall; two that would overlap; the last of three refused | refused, nothing moved |
+| A boat on still water | afloat, within 5 cm |
+| Eight on a grid: cars, bikes, one on foot, one on a mount; two change places | each on its slot, facing its yaw; riders in their seats, one camera cut, no lean |
+| 3 s countdown with throttle, stick and `use` held; a computer driver that writes late; an automatic with the brake held; a manual | nobody moves 5 cm; all still seated 10 ticks after "go"; the car goes forward within a tick of one that was never held |
+| Free start | 0.5 m too far is out as `race.false_start`; one that stands is not, whatever its height |
+| Two computer drivers over a course | placed in the order they drove; the result's bytes the same on 0, 1, 4 and 14 workers and in either plugin order |
+| Wreck; despawned vehicle; despawned racer; off for 9 s and on again; off for 11 s | out; out; out; racing; out; the last one out in the countdown ends the run |
+| Reset: in a lap, with one gate, at a branch, in any order, over a gap, on a taken place, before the first gate | no gate on the way, the next still counts |
+| A respawn in a race | no gate on the way |
+| A ghost of a run with two resets | the same splits; damaged version 2 bytes never panic |
+| Saved between a reset and the next tick; in the countdown | `resume_race` goes on |
+| Bad calls | each error; nothing changed |
+
+**Not in it.** Races over the network (GAME-73 first, then P6's sessions). Ghost cars drawn. Revving on the line: a held vehicle has no throttle; a game that wants it uses `Free`. AI drivers: the game writes `VehicleInput`, by `pursue` or its own. Repairs at a reset. The countdown's UI and sound: `ChallengeEvent`s. Boats are held by having no throttle, so a current may carry them.
+
+**Built (review).** As above. Decided while building:
+
+- A `Respawned` event is read a tick late, and by then the run has judged the jump. `race.before_respawn`, just before `gameplay.respawn`, notes where the racers are, and `race.follow` takes any difference as a jump.
+- `seat_at_once` and `may_sit` in `euc_gameplay::riding` seat a rider without a climb; `standing_place` finds the ground for a pawn. `RaceError::NoSystems` for a world without `add_race_systems`.
+- One on foot is off when it rides anything, by the same `off_for_s`.
+- A pawn on the grid is tested against the outlines of whoever else goes there; vehicles by `place_vehicles`.
+- NARR-08 fixed: with a single round gate, one pass could close two laps, as the point on its rim counted as outside again. A segment takes a gate at most once.
+- `place_vehicles` refuses a place whose wheels' ground is more than 0.5 m from that under the middle (a roof, a ledge), and never takes another vehicle or a loose body for ground when it looks from above.
+- The row is in `WEB_LEAN`: `LEAN` refuses a crate whose dev-dependency on itself turns features on, as this one's has since NARR-16. The two resolve the same here.
+- On a 10 % slope the bicycle and the truck settle up to 2.2 cm, so the bound there is 2.5 cm.
+
+**Spec.** Item 1, win conditions; NARR-08's "Still open"; evolution path v1 (P4).
 
 ### GAME-75 Free camera and photo mode
 

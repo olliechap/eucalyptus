@@ -63,6 +63,7 @@ on their seats.
 - **Parked.** A driver who gets out leaves the handbrake on, or the brake where there is none, as on a motorbike. A saved game does not keep it: brake a parked vehicle again after a load.
 - **No way out.** If every side is blocked, `use` does nothing and the pawn stays in its seat.
 - **Hold to get in.** With `hold_secs` above 0, a `use` that is held on after getting out counts again and gets back in.
+- **A race** puts everybody on a grid and holds them until "go": [Races](races.md).
 - **Bots** get in by `start_mount`, and then write the car's `VehicleInput` themselves.
 - **Not over the network yet.** A vehicle that `NetVehiclePlugin` steps takes nobody (GAME-73).
 
@@ -239,5 +240,5 @@ placed.update(&world, &mut audio.engine, frame_s);
 
 ## Not built yet
 
-Seats over the network (GAME-73), race starts (GAME-74), aircraft, steering wheels with force feedback, an engine
+Seats over the network (GAME-73), aircraft, steering wheels with force feedback, an engine
 played from one recorded sweep (AUD-35).

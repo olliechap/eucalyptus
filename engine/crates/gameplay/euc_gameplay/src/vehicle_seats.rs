@@ -106,7 +106,7 @@ pub struct NetworkedSeats;
 
 impl Component for NetworkedSeats {}
 
-fn networked(world: &World, vehicle: Entity) -> bool {
+pub(crate) fn networked(world: &World, vehicle: Entity) -> bool {
     world.get::<ExternalVehicle>(vehicle).is_some()
         || world.get::<NetworkedSeats>(vehicle).is_some()
 }
@@ -259,7 +259,13 @@ impl VehicleSeats {
         self.thrown.clear();
         let events = world.events::<VehicleEvent>();
         self.thrown.extend(events.filter_map(|event| match *event {
-            VehicleEvent::RiderEjected { vehicle, velocity } => Some((vehicle, Some(velocity))),
+            // One that was put upright since goes on with its rider (GAME-74).
+            VehicleEvent::RiderEjected { vehicle, velocity } => {
+                let upright = world
+                    .get::<Wheels>(vehicle)
+                    .is_some_and(|w| !w.has_fallen());
+                (!upright).then_some((vehicle, Some(velocity)))
+            }
             VehicleEvent::Destroyed { vehicle } => Some((vehicle, None)),
             _ => None,
         }));

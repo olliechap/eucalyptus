@@ -157,4 +157,4 @@ the rest.
 ## Not built yet
 
 - Starter code for the 3D templates of `games_create`.
-- Vehicle seats over the network (GAME-73; on one machine they are built: [Driving](driving.md)), race starts (GAME-74), and a spawn system (GAME-19).
+- Vehicle seats over the network (GAME-73; on one machine they are built: [Driving](driving.md)), and a spawn system (GAME-19).

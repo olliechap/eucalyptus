@@ -33,6 +33,7 @@
 //!   each tick.
 //!
 //! Riding is saved with the pawn ([`crate::PawnSave::riding`]): a load seats the rider again.
+//! [`seat_at_once`] does the same for a mount that was put somewhere else.
 //! Predicted riders and mounts are refused: replicated mounts are ANIM-26. Everything here runs
 //! on the fixed tick in entity order; angles go through `euc_math::det`.
 
@@ -1471,6 +1472,71 @@ pub(crate) fn restore_standing(world: &mut World, rider: Entity) {
         let at = world.get::<WorldTransform>(rider).map(|t| t.position);
         stand_up_with(world, rider, at, false);
     }
+}
+
+/// Whether [`seat_at_once`] may seat `rider` on `seat` of `mount`, wherever the two are and
+/// however the mount lies.
+pub fn may_sit(world: &World, rider: Entity, mount: Entity, seat: u8) -> Result<(), MountRefusal> {
+    if world.get::<CharacterMovement>(rider).is_none() {
+        return Err(MountRefusal::NoPawn);
+    }
+    if predicted(world, rider) || predicted(world, mount) {
+        return Err(MountRefusal::Predicted);
+    }
+    #[cfg(feature = "vehicles")]
+    if crate::vehicle_seats::networked(world, mount) {
+        return Err(MountRefusal::Predicted);
+    }
+    let mountable = world.get::<Mountable>(mount);
+    let Some(mountable) = mountable.filter(|_| mount != rider && !dead(world, mount)) else {
+        return Err(MountRefusal::NotMountable);
+    };
+    let to = mountable.seat(seat).ok_or(MountRefusal::NoSeat)?;
+    let carried = !to.on_entity || world.system_names().any(|n| n == euc_animation::MOUNTS);
+    if !carried || seat_target(world, rider, mount, to).is_none() {
+        return Err(MountRefusal::NoSeat);
+    }
+    let riders = riders_of(world, mount);
+    if riders.iter().any(|(on, at)| *at == seat && *on != rider) {
+        return Err(MountRefusal::SeatTaken);
+    }
+    Ok(())
+}
+
+/// Seats `rider` on `seat` of `mount` from wherever it is, or again when it sits there already:
+/// no climb, no ease and no lean, drawn there at once. For a mount that was put somewhere else, and
+/// a rider who was thrown off and goes on (GAME-74). Sends no [`Mounted`].
+pub fn seat_at_once(
+    world: &mut World,
+    rider: Entity,
+    mount: Entity,
+    seat: u8,
+) -> Result<(), MountRefusal> {
+    may_sit(world, rider, mount, seat)?;
+    if let Some(riding) = world.get::<Riding>(rider).cloned() {
+        if riding.mount != mount || riding.seat != seat {
+            release_mount(world, &riding);
+        }
+    } else if let Some(at) = world.get::<WorldTransform>(rider).copied() {
+        // Upright, as it is when it gets off.
+        crate::place_pawn(world, rider, at.position, yaw_of(at.rotation));
+    }
+    restore_seated(world, rider, Some(mount), seat);
+    let to = world.get::<Mountable>(mount).and_then(|m| m.seat(seat));
+    let target = to.and_then(|to| {
+        let (position, yaw) = seat_target(world, rider, mount, to)?;
+        let on = world.get::<WorldTransform>(mount).filter(|_| to.on_entity);
+        let rotation = match on {
+            Some(on) => on.rotation * to.offset.rotation,
+            None => Quat::from_axis_angle(Vec3::UP, yaw),
+        };
+        Some(WorldTransform { position, rotation })
+    });
+    if let Some(target) = target {
+        let _ = world.insert(rider, target);
+    }
+    euc_physics::PreviousTransform::snap(world, rider);
+    Ok(())
 }
 
 /// A load: seats `rider` on `seat` of `mount` at once, or stands it up where the save put it

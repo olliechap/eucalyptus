@@ -21,7 +21,8 @@ of the engine (`~/.cargo/git/checkouts/eucalyptus-*/<short rev>/`), or the GitHu
 
 For a 3D game, start with `start-3d.md` and copy from its example,
 `engine/crates/core/euc_client/examples/third_person.rs`; `camera-3d.md`, `characters-3d.md`,
-`lighting-3d.md` and `navigation-3d.md` go further, and `driving.md` puts the player in a vehicle. `camera.md` and `movement.md` are for 2D and
+`lighting-3d.md` and `navigation-3d.md` go further, `driving.md` puts the player in a vehicle and `races.md`
+runs a race. `camera.md` and `movement.md` are for 2D and
 isometric games only.
 
 ## 2. Check before you write

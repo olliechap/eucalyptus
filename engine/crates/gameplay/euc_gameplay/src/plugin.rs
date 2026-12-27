@@ -525,32 +525,7 @@ fn respawn(world: &mut World) {
         let Some(point) = world.get::<RespawnPoint>(pawn).copied() else {
             continue;
         };
-        let params = world
-            .get::<MovementParams>(pawn)
-            .cloned()
-            .unwrap_or_default();
-        let crouched = world
-            .get::<CharacterMovement>(pawn)
-            .is_some_and(|m| m.crouched);
-        if let Some(m) = world.get_mut::<CharacterMovement>(pawn) {
-            m.reset(&params, point.yaw);
-        }
-        // Off its seat, or `anim.mounts` would put it back there this tick; `gameplay.riders`
-        // sees that it was taken and ends the ride.
-        let _ = world.remove::<euc_animation::RiderSeat>(pawn);
-        if crouched {
-            let _ = world.insert(pawn, pawn_capsule(&params, false));
-        }
-        let _ = world.insert(
-            pawn,
-            WorldTransform {
-                position: point.position,
-                rotation: Quat::from_axis_angle(Vec3::UP, point.yaw),
-            },
-        );
-        // A respawn is a cut, not a move: nothing draws the pawn or its camera on the way
-        // (REND-17, GAME-28). It does nothing where the pawn is not drawn between ticks.
-        euc_physics::PreviousTransform::snap(world, pawn);
+        crate::place::put_pawn(world, pawn, point.position, point.yaw);
         world.send_event(Respawned {
             pawn,
             checkpoint: point.checkpoint,

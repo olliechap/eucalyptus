@@ -305,6 +305,10 @@ pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
     ("euc_client", &["world"], IMPORTERS),
     // The browser net client (KERN-45): WebTransport through js-sys, no TLS, no runtime.
     ("euc_client", &["net"], IMPORTERS),
+    // Dialogue, missions and challenges: vehicles come with the `race` feature only (GAME-74). Not
+    // a [`LEAN`] row, which refuses the dev-dependency on itself that builds this crate's tests;
+    // neither package is one that only other targets ask for.
+    ("euc_narrative", &[], &["euc_vehicles", "euc_env_water"]),
 ];
 
 /// Server builds of a shared crate with features a dedicated server turns on, which
