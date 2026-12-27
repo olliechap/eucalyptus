@@ -232,6 +232,10 @@
         // keys, and one registration used by the server schedule and the client's Prediction
         // (gameplay framework spec, crate list; GAME-13). The gameplay crates stay net-free.
         "euc_gameplay_net": 4,
+        // The replay viewer: a camera over a file that replication's `ReplayPlayer` plays, with its
+        // time line (gameplay framework spec, item 25; GAME-77). Client side; the gameplay crates
+        // stay net-free.
+        "euc_gameplay_replay": 4,
         // Replicated voxel edits: the wire types, the field descriptor, the server's checks and
         // live edit stream, and a client's follow, over euc_voxel_data (L1) and replication (L3),
         // never the renderer (voxel spec, Crate(s); VOX-08d, reviews/p4m-b16-vox08-plan-ruling.md
@@ -548,6 +552,8 @@
         // ...and steps networked weapons under prediction (GAME-38). euc_gameplay_weapons never
         // depends on euc_gameplay_net.
         ("euc_gameplay_net", "euc_gameplay_weapons"),
+        // The replay viewer's camera is a rig, or a camera that flies, from euc_gameplay (GAME-77).
+        ("euc_gameplay_replay", "euc_gameplay"),
         // Narrative saves its mission journal through gameplay's SaveParticipant and asks for
         // checkpoint saves through Saves (narrative spec, Depends on and Integration points;
         // NARR-03). Gameplay never depends on euc_narrative.

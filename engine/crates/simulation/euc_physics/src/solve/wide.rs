@@ -127,6 +127,7 @@ impl F {
 
 impl Mask {
     pub const ALL: Mask = Mask([u32::MAX; LANES]);
+    pub const NONE: Mask = Mask([0; LANES]);
 
     #[inline(always)]
     pub fn of(is: [bool; LANES]) -> Mask {

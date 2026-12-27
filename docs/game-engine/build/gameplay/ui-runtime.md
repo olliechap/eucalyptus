@@ -2494,3 +2494,20 @@ blurs). In the
 **Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-10-ruling.md`.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md).
+
+### UI-51 AccessKit on zbus 6.9 or later
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | UI-28 | blocked: AccessKit#881 |
+
+**Goal.** The Linux screen-reader adapter leaves `zbus` 5, which gets no fix for RUSTSEC-2026-0724: one bad D-Bus message
+cuts the screen reader off from the game until a restart.
+
+**Scope.** Upgrade AccessKit once a release accepts `zbus` 6.9. That brings `zruntime`, which needs a new answer from Ollie
+first (UI-28). If none has come by 2027-01-27, the question goes back for a ruling.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility"; reviews/rustsec-2026-0724-ruling.md;
+reviews/ui28-ruling.md.
+
+**Done when.** RUSTSEC-2026-0370, 0371, 0372 and 0724 are gone from `engine/deny.toml` and `cargo deny` passes.

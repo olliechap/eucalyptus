@@ -5,8 +5,8 @@ use euc_diagnostics::{MetricDesc, Metrics};
 use euc_ecs::{Component, Entity, QueryState, Resource, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
-    BodyHandle, Collider, OverlapHit, PhysicsWorld, QueryFilter, Ray, SurfaceType, Velocity,
-    WorldTransform,
+    BodyHandle, Collider, OverlapHit, PhysicsWorld, QueryFilter, Ray, RayHit, SceneQuery,
+    SurfaceType, Velocity, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -431,6 +431,7 @@ impl LodSystem {
                 Look {
                     up_m: LOOK_UP_M,
                     room: Some(&self.new),
+                    going: &[],
                 },
                 &mut self.hits,
             )
@@ -494,6 +495,26 @@ pub(crate) struct Look<'a> {
     pub up_m: f32,
     /// Asks for room, also from these new bodies, which no query can see yet.
     pub room: Option<&'a [(WorldPos, f32)]>,
+    /// These are about to go: they carry no wheel and are in nobody's way.
+    pub going: &'a [Entity],
+}
+
+impl Look<'_> {
+    fn goes(&self, entity: Option<Entity>) -> bool {
+        entity.is_some_and(|entity| self.going.contains(&entity))
+    }
+
+    /// [`SceneQuery::raycast_exact`] past whatever goes.
+    pub fn ground(&self, query: &SceneQuery, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        let hit = query.raycast_exact(ray, filter)?;
+        if !self.goes(hit.entity) {
+            return Some(hit);
+        }
+        let mut hits = Vec::new();
+        query.raycast_all(ray, filter, &mut hits);
+        let stays = hits.into_iter().find(|hit| !self.goes(hit.entity))?;
+        query.raycast_exact(ray, &filter.only_body(stays.body))
+    }
 }
 
 /// Where a vehicle at `at` would stand with a body of its own. Refused without ground under every
@@ -535,8 +556,8 @@ pub(crate) fn stand(
             .position
             .offset(at.rotation.rotate(mount) + up * look.up_m);
         let ray = Ray::new(from, -up, look.up_m + LOOK_DOWN_M);
-        let hit = query
-            .raycast_exact(&ray, &filter)
+        let hit = look
+            .ground(&query, &ray, &filter)
             .ok_or("a wheel has no ground under it")?;
         let wheel = &desc.axles[axle].wheel;
         ground[index] = mount.y + look.up_m - hit.distance;
@@ -579,6 +600,7 @@ pub(crate) fn stand(
             &filter,
             hits,
         );
+        hits.retain(|hit| !look.goes(hit.entity));
     }
     if !hits.is_empty() {
         return Err("something is in the way");

@@ -24,8 +24,12 @@
 //!
 //! The active view (GAME-23, [`view`]) chooses one camera to draw from among rigs and cinematic,
 //! photo, spectator and replay cameras, and blends between them.
+//!
+//! A camera that flies by itself (GAME-75) is [`FreeCamera`]: photo mode's and the replay
+//! viewer's.
 
 mod feel;
+mod free;
 mod shake;
 pub mod view;
 
@@ -33,6 +37,7 @@ pub use feel::{
     CameraFeel, CameraFeelState, CameraMotion, Kick, KickFeel, LandingDip, SpeedFov, StepSmoothing,
     TallScreen,
 };
+pub use free::{FreeCamera, FreeCameraInput, FreeCameraParams, FreeCameraRange};
 pub use shake::{
     shake_offset, RunningShake, Shake, ShakeOffset, ShakeSettings, REDUCED_MOTION_KEY,
     SHAKE_SCALE_KEY,

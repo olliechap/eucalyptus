@@ -19,7 +19,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
-/// `phys27`, `phys35`, `phys39`, `phys58`, `phys57`) names
+/// `phys27`, `phys35`, `phys39`, `phys58`, `phys57`, `jointbrake`, `stopfriction`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -57,13 +57,16 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// PHYS-58's `phys58` casts parry's ray at height fields again, but for `raycast_exact`.
 ///
 /// PHYS-57's `phys57` keeps the speculative contacts that a body's motion does not reach.
+///
+/// `jointbrake` and `stopfriction` take from the in-house step's joints what a load brakes them by, and the friction of
+/// limits that are pressed (PHYS-10c), for PHYS-74's record of what each does.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
 
 thread_local! {
-    static IN_HOUSE_STEP: bool = std::env::var("EUC_PHYSICS_STEP").is_ok_and(|v| v == "in-house");
-    static IN_HOUSE_DETECTION: bool = IN_HOUSE_STEP.with(|on| *on) ||
+    static BACKEND_STEP: bool = std::env::var("EUC_PHYSICS_STEP").is_ok_and(|v| v == "backend");
+    static IN_HOUSE_DETECTION: bool = !BACKEND_STEP.with(|on| *on) ||
         std::env::var("EUC_PHYSICS_DETECTION").is_ok_and(|v| v == "in-house");
     static CAPSULE_PAIR_OFF: Cell<bool> = Cell::new(before("phys22"));
     static STATIC_LAST_OFF: Cell<bool> = Cell::new(before("phys21"));
@@ -95,20 +98,22 @@ thread_local! {
     static EXACT_FIELD_RAYS_OFF: Cell<bool> = Cell::new(before("phys58"));
     static SEAMS_KEPT: Cell<bool> = Cell::new(before("phys09d"));
     static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
+    static JOINT_BRAKE_OFF: Cell<bool> = Cell::new(before("jointbrake"));
+    static STOP_FRICTION_OFF: Cell<bool> = Cell::new(before("stopfriction"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
 
-/// Whether `EUC_PHYSICS_DETECTION` is `in-house`: worlds then find their contacts with the in-house kernel
-/// unless their description says otherwise (PHYS-09c), so a whole test run shows what it changes.
+/// Whether worlds find their contacts with the in-house kernel unless their description says otherwise (PHYS-09c): with the
+/// in-house step, and on the backend's where `EUC_PHYSICS_DETECTION` is `in-house`, so a whole test run shows what it changes.
 pub(crate) fn in_house_detection() -> bool {
     IN_HOUSE_DETECTION.with(|on| *on)
 }
 
-/// Whether `EUC_PHYSICS_STEP` is `in-house`: worlds then take the whole step in-house, detection with it,
-/// unless their description says otherwise (PHYS-10b).
+/// Whether worlds take the whole step in-house, detection with it, unless their description says otherwise (PHYS-10b): not
+/// where `EUC_PHYSICS_STEP` is `backend`. `in-house` there is as nothing.
 pub(crate) fn in_house_step() -> bool {
-    IN_HOUSE_STEP.with(|on| *on)
+    !BACKEND_STEP.with(|on| *on)
 }
 
 /// Restores the behaviour before PHYS-22 on this thread (`true`), or turns it back off: two
@@ -243,6 +248,25 @@ pub fn set_seams_kept(kept: bool) -> bool {
 
 pub(crate) fn seams_kept() -> bool {
     SEAMS_KEPT.with(Cell::get)
+}
+
+/// Takes away what a load brakes a joint by (`brake`), and the friction of limits that are pressed (`stops`), in worlds that this
+/// thread steps in-house, or puts them back. A world with regions is as for [`set_unreached_kept`].
+pub fn set_joint_friction_off(brake: bool, stops: bool) -> (bool, bool) {
+    (
+        JOINT_BRAKE_OFF.with(|c| c.replace(brake)),
+        STOP_FRICTION_OFF.with(|c| c.replace(stops)),
+    )
+}
+
+pub(crate) fn joint_friction(mut settings: crate::solve::Settings) -> crate::solve::Settings {
+    if JOINT_BRAKE_OFF.with(Cell::get) {
+        settings.joint_brake = 0.0;
+    }
+    if STOP_FRICTION_OFF.with(Cell::get) {
+        settings.stop_friction = 0.0;
+    }
+    settings
 }
 
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a

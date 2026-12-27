@@ -757,7 +757,7 @@ pub struct D6Desc {
 }
 
 /// What springs and motors push `frame_b` to, as seen from `frame_a`: [`crate::PhysicsWorld::set_joint_drive`]. Ways that are shut
-/// have none.
+/// have none. On the step of `physics.backend: engine` a drive goes for at most 400 m/s and 1,000 rad/s.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JointDrive {

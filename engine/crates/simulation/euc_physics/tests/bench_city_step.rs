@@ -30,10 +30,11 @@ enum InHouse {
 }
 
 /// Each with how many workers there are beside the caller. The backend's step uses none.
-const ALL: [(InHouse, usize, &str); 4] = [
+const ALL: [(InHouse, usize, &str); 5] = [
     (InHouse::Nothing, 0, "backend"),
     (InHouse::Detection, 0, "in_house"),
     (InHouse::Step, 0, "whole_step"),
+    (InHouse::Step, 1, "whole_step_2_cores"),
     (InHouse::Step, 3, "whole_step_4_cores"),
 ];
 
@@ -412,5 +413,90 @@ fn bench_nested_step() {
             "ms",
             &warm,
         );
+    }
+}
+
+/// Boxes that all lie in one pit and touch, which is one island (PHYS-65). `body` makes each.
+fn heap(w: &mut PhysicsWorld, count: usize, body: fn(WorldPos) -> BodyDesc) {
+    let across = 12;
+    let half = 0.3 * across as f32 + 0.3;
+    let wall = |w: &mut PhysicsWorld, p: WorldPos, size: Vec3| {
+        add(w, &BodyDesc::fixed(p), ShapeRef::cuboid(size));
+    };
+    wall(w, at(0.0, -0.5, 0.0), Vec3::new(20.0, 0.5, 20.0));
+    for side in [-1.0, 1.0] {
+        let away = side * (half + 0.5);
+        wall(w, at(away, 10.0, 0.0), Vec3::new(0.5, 10.0, 20.0));
+        wall(w, at(0.0, 10.0, away), Vec3::new(20.0, 10.0, 0.5));
+    }
+    let mut rng = Rng::stream(9, StreamId(4));
+    for i in 0..count {
+        let place = |i: usize| (i % across) as f32 * 0.6 - half + 0.6;
+        let mut off = || 0.1 * (rng.f32() - 0.5);
+        let level = (i / (across * across)) as f32;
+        let p = at(
+            place(i) + off(),
+            0.3 + 0.55 * level,
+            place(i / across) + off(),
+        );
+        add(w, &body(p), ShapeRef::cuboid(Vec3::ONE * 0.25));
+    }
+}
+
+/// 1,000 and 4,000 boxes in one island.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_heap_step() {
+    let _alone = exclusive();
+    let jobs = JobSystem::new(3);
+    for count in [1_000, 4_000] {
+        let mut worlds = ALL.map(|(in_house, ..)| {
+            let mut w = world(in_house, -9.81);
+            heap(&mut w, count, awake);
+            for _ in 0..180 {
+                w.step(&jobs, DT);
+            }
+            (w, ())
+        });
+        let ms = compare(&mut worlds, ALL.map(|a| a.1), |_, ()| {});
+        for (ms, (.., name)) in ms.iter().zip(ALL) {
+            println!("ROW heap of {count} {name}: {:.3} ms a step", median(ms));
+            record(
+                &format!("euc_physics::bench_heap_{count}_step_{name}"),
+                "ms",
+                ms,
+            );
+        }
+    }
+}
+
+/// The same heaps let fall and left: what 20 s of them cost, and when the last box sleeps (PHYS-76).
+/// It is only told, for how long a heap takes to lie still hangs on how it falls.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_heap_rests() {
+    let _alone = exclusive();
+    const LENGTH: usize = 20 * 60;
+    for count in [1_000, 4_000] {
+        for (in_house, workers, name) in ALL {
+            let jobs = JobSystem::new(workers);
+            let mut w = world(in_house, -9.81);
+            heap(&mut w, count, BodyDesc::dynamic);
+            let mut slept = None;
+            #[allow(clippy::disallowed_methods)]
+            let started = std::time::Instant::now();
+            for tick in 0..LENGTH {
+                w.step(&jobs, DT);
+                let stats = w.stats();
+                if slept.is_none() && stats.sleeping == stats.dynamic {
+                    slept = Some(tick as f64 * DT);
+                }
+            }
+            #[allow(clippy::disallowed_methods)]
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            println!("ROW heap of {count} {name}: {ms:.0} ms in all, asleep after {slept:.1?} s");
+            let bench = format!("euc_physics::bench_heap_{count}_rests_{name}");
+            record(&bench, "ms", &[ms / LENGTH as f64]);
+        }
     }
 }

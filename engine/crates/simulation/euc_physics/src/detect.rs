@@ -557,19 +557,12 @@ impl Detector {
         forms: &[Form; 2],
         pos12: &Pose,
         prediction: f32,
+        last: &[Patch],
         patches: &mut Vec<Patch>,
     ) {
         let [a, b] = [0, 1].map(|s| forms[s].shape());
         let there = placed(pos12);
-        let found = contacts(
-            &a,
-            &HERE,
-            &b,
-            &there,
-            prediction,
-            patches,
-            &mut work.scratch,
-        );
+        let found = contacts(&a, &HERE, &b, &there, prediction, last, &mut work.scratch);
         patches.clear();
         patches.extend_from_slice(found);
     }

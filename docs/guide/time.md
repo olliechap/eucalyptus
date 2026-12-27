@@ -27,7 +27,9 @@ let out = client.update_ui(&mut ui, &mut cx, client.ui_dt()); // the interface
 | A moment of slow motion | `client.time_flow.slow_motion(SlowMotion { speed: 0.3, ease_in_s: 0.1, hold_s: 0.6, ease_out_s: 0.4 })` |
 | A short freeze as a big hit lands | `client.time_flow.freeze(0.06)`. Hits at once do not add up, and slow motion waits and goes on after it |
 | Slow for as long as something lasts (a weapon wheel, an aim ability) | `set_speed(0.2, 0.15)` as it starts and `set_speed(1.0, 0.3)` as it ends |
-| Pause with an ease | `set_speed(0.0, 0.0)`, then `set_speed(1.0, 0.5)` |
+| Pause for a menu or photo mode | `pause()`, then `resume()`. A slow motion or a freeze that runs waits, and goes on after it; `set_speed(0.0, 0.0)` would only take hold once the slow motion is over. `pause()` returns `false` online, where nothing stops |
+| Pause what may be paused already (photo mode from the pause menu) | `let was = time_flow.paused()` first, and `resume()` only if `was` is false: pausing twice is one pause |
+| Come back from a pause with an ease | `set_speed(0.0, 0.0)`, `resume()`, then `set_speed(1.0, 0.5)` |
 | Whether it is slowed now, for a screen tint | `altered()`, `speed()`, `frozen()` |
 | Back to normal at once (a new level, a respawn) | `reset()` |
 

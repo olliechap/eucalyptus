@@ -26,12 +26,13 @@ use euc_physics::{
 use crate::anim;
 use crate::camera::{CameraFrame, CameraMotion, CameraPose, CameraRig, CameraView};
 use crate::present::CameraPresentation;
+use crate::seat_camera::SeatFrame;
 use crate::{
-    eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
-    CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
-    GameplayError, MoveEnvironment, MovementMode, MovementParams, MovementPush, Pawn, PawnEye,
-    PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules,
-    Respawned, RootMotion, Saves, SetSprintMeter, SprintStamina,
+    eye_of, pawn_capsule, step_movement, ActiveGameMode, AimRig, AimStance, CharacterMovement,
+    Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam, GameplayError,
+    MoveEnvironment, MovementMode, MovementParams, MovementPush, Pawn, PawnEye, PawnInput,
+    PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
+    RootMotion, Saves, SetSprintMeter, SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -136,6 +137,18 @@ impl GameplayPlugin {
             hook(crate::RIDERS),
             crate::riding::riders,
         );
+        #[cfg(feature = "vehicles")]
+        {
+            world
+                .register_reflected::<crate::vehicle_seats::AtTheWheel>("euc_gameplay::AtTheWheel");
+            let mut seats = crate::vehicle_seats::VehicleSeats::default();
+            world.add_system_between(
+                crate::RIDERS,
+                MOVEMENT,
+                hook(crate::VEHICLE_SEATS),
+                move |world: &mut World| seats.run(world),
+            );
+        }
         world.add_system_before(RESPAWN, desc(CHECKPOINTS), checkpoints);
         // Breath (GAME-69) follows the movement and the respawns it reads.
         world.add_system_before(CAMERA, desc(RESPAWN), |world: &mut World| {
@@ -208,13 +221,26 @@ impl GameplayPlugin {
                 CONTROLLERS,
                 crate::WARPED_MOVES,
                 crate::RIDERS,
+                #[cfg(feature = "vehicles")]
+                crate::VEHICLE_SEATS,
                 MOVEMENT,
+                crate::WARPED_STARTS,
+                #[cfg(feature = "vehicles")]
+                euc_vehicles::LOD,
+                #[cfg(feature = "vehicles")]
+                euc_vehicles::CHASSIS,
+                #[cfg(feature = "vehicles")]
+                euc_vehicles::FOLLOW,
             ],
         );
         world.chain(
             euc_ecs::ScheduleLabel::Tick,
             &[
                 euc_physics::SYNC_OUT,
+                #[cfg(feature = "vehicles")]
+                euc_vehicles::TELEMETRY,
+                #[cfg(feature = "vehicles")]
+                euc_vehicles::DAMAGE,
                 crate::EFFECTS,
                 crate::DAMAGE,
                 crate::INTERACTION,
@@ -499,29 +525,7 @@ fn respawn(world: &mut World) {
         let Some(point) = world.get::<RespawnPoint>(pawn).copied() else {
             continue;
         };
-        let params = world
-            .get::<MovementParams>(pawn)
-            .cloned()
-            .unwrap_or_default();
-        let crouched = world
-            .get::<CharacterMovement>(pawn)
-            .is_some_and(|m| m.crouched);
-        if let Some(m) = world.get_mut::<CharacterMovement>(pawn) {
-            m.reset(&params, point.yaw);
-        }
-        if crouched {
-            let _ = world.insert(pawn, pawn_capsule(&params, false));
-        }
-        let _ = world.insert(
-            pawn,
-            WorldTransform {
-                position: point.position,
-                rotation: Quat::from_axis_angle(Vec3::UP, point.yaw),
-            },
-        );
-        // A respawn is a cut, not a move: nothing draws the pawn or its camera on the way
-        // (REND-17, GAME-28). It does nothing where the pawn is not drawn between ticks.
-        euc_physics::PreviousTransform::snap(world, pawn);
+        crate::place::put_pawn(world, pawn, point.position, point.yaw);
         world.send_event(Respawned {
             pawn,
             checkpoint: point.checkpoint,
@@ -585,7 +589,7 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     let Some(rig) = world.get::<CameraRig>(e) else {
         return;
     };
-    let Some(follow) = follow_pose(world, &query, rig, e, look) else {
+    let Some(mut follow) = follow_pose(world, &query, rig, e, look) else {
         return;
     };
     // Past the last early return, the rig is taken out of the world rather than cloned, so a
@@ -608,6 +612,8 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     if rig.cuts != cuts {
         rig.started = false;
     }
+    let own_distance = rig.params.follow_distance;
+    rig.params.follow_distance = crate::seat_camera::ease(world, e, &mut rig, &mut follow, dt);
     let scale = crate::shake::scale(world);
     let frame = CameraFrame {
         dt,
@@ -617,6 +623,7 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
         motion_scale: scale,
     };
     let view = rig.update_frame(&query, &follow.filter, &follow.pose, &frame);
+    rig.params.follow_distance = own_distance;
     if let Some(slot) = world.get_mut::<CameraRig>(e) {
         *slot = rig;
     }
@@ -630,6 +637,10 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
 pub(crate) struct FollowPose {
     pub target: Entity,
     pub pose: CameraPose,
+    /// The seat it frames, for a pawn that sits in a vehicle (GAME-15).
+    pub seat: Option<SeatFrame>,
+    /// The pose of the pawn itself, whatever it sits on.
+    pub standing: CameraPose,
     /// How the target moves, its feet where it is drawn (GAME-70).
     pub motion: CameraMotion,
     pub filter: QueryFilter,
@@ -691,10 +702,30 @@ pub(crate) fn follow_pose(
             .map(|previous| (*previous, alpha.max(0.0))),
         _ => None,
     };
+    // The camera frames the pawn where it is drawn (NETC-15, REND-17): netcode's smoothing
+    // offset and the blend between ticks move the shoulder and eye with the drawn pawn. Shots
+    // still leave from the simulated eye (`eye_of`).
+    let drawn = euc_physics::drawn_transform(world, target)
+        .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
+    // One drawn on something, a vehicle on a client, may be far from where it is simulated: its
+    // shoulder has room, or not, where it is drawn.
+    let (feet, drawn_shoulder) = if world.get::<euc_physics::DrawnOn>(target).is_some() {
+        (t.position.offset(drawn), Vec3::ZERO)
+    } else {
+        (t.position, drawn)
+    };
     let (pose, eye, aim) = match previous {
         // The tick's own values: today's path.
         None => {
-            let pose = shoulder_pose(query, &filter, &aim_rig, &stance, t.position, yaw, crouched);
+            let pose = crate::aim::shoulder_of(
+                world,
+                target,
+                (query, &filter),
+                (&aim_rig, &stance),
+                feet,
+                yaw,
+                crouched,
+            );
             // A pawn looks from its one eye, the one its shots leave; anything else from the
             // rig's.
             let eye = if world.get::<Pawn>(target).is_some() {
@@ -719,7 +750,12 @@ pub(crate) fn follow_pose(
                 ..stance
             };
             let pose = crate::aim::shoulder_pose_dropped(
-                query, &filter, &aim_rig, &between, t.position, yaw, drop,
+                (query, &filter, crate::aim::past_the_mount(world, target)),
+                &aim_rig,
+                &between,
+                feet,
+                yaw,
+                drop,
             );
             let height = if world.get::<Pawn>(target).is_some() {
                 world
@@ -734,11 +770,6 @@ pub(crate) fn follow_pose(
             (pose, eye, between.aim_t())
         }
     };
-    // The camera frames the pawn where it is drawn (NETC-15, REND-17): netcode's smoothing
-    // offset and the blend between ticks move the shoulder and eye with the drawn pawn. Shots
-    // still leave from the simulated eye (`eye_of`).
-    let drawn = euc_physics::drawn_transform(world, target)
-        .map_or(Vec3::ZERO, |drawn| drawn.position.relative_to(t.position));
     // A pawn's own motion; anything else followed (a vehicle) has its body's speed and no feet.
     let (velocity, grounded) = match world.get::<CharacterMovement>(target) {
         Some(movement) => (movement.velocity, movement.grounded),
@@ -748,24 +779,43 @@ pub(crate) fn follow_pose(
             (velocity.map_or(Vec3::ZERO, |(linear, _)| linear), false)
         }
     };
-    Some(FollowPose {
+    let standing = CameraPose {
+        shoulder: pose.shoulder.offset(drawn_shoulder),
+        eye: eye.offset(drawn),
+        yaw,
+        pitch,
+        aim: if aim_rig.aim.is_some() { aim } else { 0.0 },
+    };
+    let mut follow = FollowPose {
         target,
         motion: CameraMotion {
             feet_y: t.position.0.y + f64::from(drawn.y),
             velocity,
             grounded,
         },
-        pose: CameraPose {
-            shoulder: pose.shoulder.offset(drawn),
-            eye: eye.offset(drawn),
-            yaw,
-            pitch,
-            aim: if aim_rig.aim.is_some() { aim } else { 0.0 },
-        },
+        pose: standing,
+        seat: None,
+        standing,
         filter,
         cut,
         interpolating,
-    })
+    };
+    if let Some(seat) = crate::seat_camera::seat_frame(world, target) {
+        (follow.pose.shoulder, follow.pose.eye) = (seat.pivot, seat.eye);
+        follow.motion = CameraMotion {
+            feet_y: seat.pivot.0.y,
+            velocity: seat.velocity,
+            grounded: false,
+        };
+        follow.cut |= interpolating && seat.teleported;
+        // Its own vehicle never stands in the camera's way.
+        let physics = world.resource::<PhysicsWorld>();
+        if let Some(body) = physics.and_then(|p| p.body_of(seat.mount)) {
+            follow.filter = follow.filter.exclude_body(body);
+        }
+        follow.seat = Some(seat);
+    }
+    Some(follow)
 }
 
 fn saves(world: &mut World) {

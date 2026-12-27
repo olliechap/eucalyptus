@@ -41,6 +41,9 @@ pub enum VehicleError {
     /// The vehicle cannot be put back on its wheels where it is. The text says why.
     #[error("cannot repair the vehicle here: {0}")]
     CannotRepair(&'static str),
+    /// A vehicle cannot stand where it was to be placed. The text says why.
+    #[error("cannot place vehicle {0:?} there: {1}")]
+    CannotPlace(Entity, &'static str),
     /// The entity is not a vehicle, its fidelity gives it no body, or no tick has made it one.
     #[error("vehicle {0:?} has no chassis body")]
     NoChassis(Entity),

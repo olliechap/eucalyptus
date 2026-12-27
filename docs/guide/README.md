@@ -24,6 +24,8 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Drive a car, a truck or a motorbike: controls, getting in and out, a brake that backs, engine and tyre sounds | [Driving](driving.md) |
+| Run a race with cars, bikes, riders or runners: a grid, a countdown, rules, back to the last gate, ghosts | [Races](races.md) |
+| Watch a recorded match or race: go to any moment, follow anyone, fly round it | [Watching replays](replays.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Make 3D ground slippery or slow; rivers, wind, bounce pads, knockback; swimming and diving | [Surfaces and pushes](surfaces.md) |
 | Aim a character's arms, spine and head at a target | [Aiming](aiming.md) |
@@ -33,12 +35,13 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
 | Fade what is close to the camera or hides the player, in 3D | [Camera](camera.md#3d-fade-what-gets-in-the-way) |
 | Build props and maps from code, and draw them in a few draws | [Shapes from code](shapes.md) |
-| Follow, aim, shake and cut the camera in 3D; first person | [3D camera](camera-3d.md) |
+| Follow, aim, shake and cut the camera in 3D; first person; photo mode | [3D camera](camera-3d.md) |
 | Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
 | Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |
+| Choose what moves the bodies, make lifts and fast things safe | [Bodies and the physics step](bodies.md) |
 | Change the finished picture with a shader of my own; mark things for it | [3D lighting](lighting-3d.md#change-the-finished-picture) |
 | Path an enemy or a crowd round a 3D level | [3D navigation](navigation-3d.md) |
-| Slow motion, a freeze on a big hit, a pause that eases back | [Slow motion and hit stop](time.md) |
+| Slow motion, a freeze on a big hit, a pause | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |

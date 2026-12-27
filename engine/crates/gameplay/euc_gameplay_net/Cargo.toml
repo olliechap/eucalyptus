@@ -14,7 +14,7 @@ ships = true
 default = []
 # Dev and test builds: the scene the tests share and NETC-19's hit-registration scenarios, run
 # by netcode's `netcode_hitreg_scenario` (`HitregScenarios`), which `euc_engine_mcp` attaches.
-tools = ["dep:euc_kernel", "euc_netcode/tools"]
+tools = ["euc_netcode/tools"]
 
 [dependencies]
 euc_animation = { workspace = true }
@@ -23,7 +23,7 @@ euc_ecs = { workspace = true }
 euc_gameplay = { workspace = true, features = ["vehicles"] }
 euc_gameplay_weapons = { workspace = true }
 euc_input = { workspace = true }
-euc_kernel = { workspace = true, optional = true }
+euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_netcode = { workspace = true }
 euc_physics = { workspace = true }
@@ -47,7 +47,6 @@ euc_anticheat = { workspace = true, features = ["tools"] }
 euc_anticheat_integrity = { workspace = true }
 # tests/bot_fill.rs gives its fill bots brains (BEH-10).
 euc_behavior = { workspace = true }
-euc_kernel = { workspace = true }
 # tests/vehicle_boat.rs puts boats on a swell (VEH-13).
 euc_env_water = { workspace = true }
 # tests/visibility.rs reads the server's noises (GAME-42).

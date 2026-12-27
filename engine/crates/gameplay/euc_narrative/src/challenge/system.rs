@@ -1,7 +1,7 @@
 //! The challenge on the world's fixed tick (NARR-08): the `narrative.challenge` system feeds
 //! the racers' positions to the run and sends what it says as events.
 
-use euc_ecs::{Component, Resource, SystemDesc, World};
+use euc_ecs::{Component, Resource, ScheduleLabel, SystemDesc, World};
 use euc_math::WorldPos;
 
 use super::run::{ChallengeEvent, ChallengeRun};
@@ -10,6 +10,8 @@ use crate::quest::{QuestEffect, QuestEvent};
 
 /// The challenge system's name in the schedule.
 pub const CHALLENGE_SYSTEM: &str = "narrative.challenge";
+/// `euc_physics::SYNC_OUT`, by name: a challenge needs no physics.
+const SYNC_OUT: &str = "physics.sync_out";
 
 /// A racer in the active challenge. The game writes `position` each tick (its pawn's or its
 /// vehicle's), as world partition's streaming sources carry their own.
@@ -29,6 +31,9 @@ pub struct ActiveChallenge {
     pub(super) positions: Vec<WorldPos>,
     /// Whether the end was sent (the rewards and the result).
     pub(super) reported: bool,
+    /// The `race` module's: its `Race` is this run's, and no earlier one's.
+    #[cfg(feature = "race")]
+    pub(crate) raced: bool,
     events: Vec<ChallengeEvent>,
 }
 
@@ -52,6 +57,8 @@ impl ActiveChallenge {
             run,
             positions,
             reported: false,
+            #[cfg(feature = "race")]
+            raced: false,
             events: Vec::new(),
         }
     }
@@ -77,6 +84,8 @@ pub fn add_challenge_system(world: &mut World) {
         },
         challenge_tick,
     );
+    // The racers' places are this tick's (GAME-74).
+    world.chain(ScheduleLabel::Tick, &[SYNC_OUT, CHALLENGE_SYSTEM]);
 }
 
 fn challenge_tick(world: &mut World) {

@@ -1043,7 +1043,7 @@ tells one impact of 13,698 N s, against 13,500 of momentum. Differences from the
 - **`skid` and `slide_mps` are two numbers.** A tyre at its limit in a slow corner slides all of its
   patch and hardly moves; a skid's sound needs both.
 - **Only `Impact` is declared.** `ComponentDamaged`, `TyreBurst`, `Destroyed` and the damage summary
-  come with VEH-12, `RiderEjected` with VEH-10, `OccupantChanged` with the seats; the enum is
+  come with VEH-12 and `RiderEjected` with VEH-10 (who sits where is gameplay's, GAME-15); the enum is
   non-exhaustive so that they can. Destruction's `DamageEvent` has no crate yet.
 - **An impact also has the normal and the surface struck**, for sparks and the sound's material, and
   `other` is not optional: physics names both entities.
@@ -1941,6 +1941,21 @@ of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and ne
 | Motorbike, and a car with `most_ram_mps` 0, all five goals, from 15 m behind and in front, quarry in a slalom | no contact |
 | A call with 8 neighbours and 32 points; `box_slots` with 8 | 1.7 µs, 0 allocations; 0.7 µs |
 
+**Large samples**, 2026-12-27, release, on both physics steps. The results above are of 20 seeds and 54 runs, and are on the lucky side. From behind: 1000 seeds, the pushes of 800 of them. Bends: 432 runs, the 54 at eight speeds up to 0.14 m/s apart, with VEH-31.
+
+| What | Bound | Default step | In-house step | |
+|---|---|---|---|---|
+| Held from behind | 16 of 20, 80 % | 69.9 % | 67.1 % | **missed** |
+| Pushes over 5 m/s; at 9 or over | a tenth; none | 10.0 %; 1.1 %, at most 12.4 | 10.2 %; 1.2 %, at most 12.6 | **missed**, the first by a hair |
+| Own part over 5 m/s | none | 1.0 %, at most 8.7 | 1.0 %, at most 9.6 | **missed** |
+| Mates over 5 m/s; at 9 or over (VEH-30's bounds) | 1 in 8; none | 10.4 %; 0.4 %, at most 40.7 | 9.7 %; 0.4 %, at most 22.2 | met; **missed** |
+| Held from beside, 200 seeds | 18 of 20 | all, no push over 2.8 m/s | all, no push over 2.8 m/s | met |
+| Bends, Box: leave their way | 3 of 54, 5.6 %, none by over 1 m | 6.5 %, at most 2.53 m | 6.3 %, at most 1.05 m | **missed** |
+| Bends, Box: held | 40 of 54, 74 % | 81.5 % | 79.9 % | met |
+| Bends, Stop: leaves before the quarry stands | none | none | none | met |
+
+The misses are VEH-32's. The tests have limits of their own, which find a chase that got worse and are not the bounds: from behind, of 100 seeds, at least 54 held, at most a sixth of the pushes and of the mates over 5 m/s, at most 3 in 100 pushes at 9 or over or with an own part over 5, and 2 in 100 mates at 9 or over; in bends, of 162 runs, at most 20 off their way, 5 of them by over 1 m, and at least 114 held. `reviews/phys72-pursuit-limits-ruling.md`.
+
 **Differences from the plan**, all by the Decision Maker's review (`reviews/veh24-ruling.md`). A chaser leans on the quarry as soon as it is in its own place, not once every other is near its own: waiting for all, 0 or 1 of 20 from behind
 were held. `share_of_grip` does not count for a chaser that touches on open ground. The bound on the closing speed in the box is on the chaser's own part: the quarry swerves into some of them. Stop at 25 m/s with the assists off is asked
 with calm hands, for with the others the quarry spins by itself. What is left is VEH-30's.
@@ -1969,11 +1984,11 @@ with calm hands, for with the others the quarry spins by itself. What is left is
 | Another comes at 12 m/s where there is no room for two | its own speed at the contact at most 1 m/s; no contact, and says that it is stuck, if the other brakes | 6 to 9 m/s; most hit | at most 1.0; 0 |
 | Follow begun beside the quarry or in front of it, 8 to 25 m/s, open and on a way 10 m wide; 308 runs | no contact, on the way, at its gap in 25 s, a truck in 40 | 237 hit | 0; all |
 | The same 10 or 20 m in front in the quarry's lane, on ways 7, 8 and 10 m wide; car, 36 runs | the same | – | 0; all |
-| Chasers that meet while they box a quarry in from behind | at most 1 in 8 over 5 m/s, none over 9; still 16 of 20 held | 15 of 99, 14.0 | 8 of 94, 7.9; 17 held |
+| Chasers that meet while they box a quarry in from behind | at most 1 in 8 over 5 m/s, none over 9; still 16 of 20 held | 15 of 99, 14.0 | 8 of 94, 7.9; 17 held; on large samples see VEH-29 |
 | Own part of the truck's pushes | at most `most_ram_mps` plus 1 m/s | 3.7 | 3.7 |
 | A call with 49 points and 20 neighbours; with 400 and 40; every goal | 4.5 µs; 7 µs | 6.6; 11.2 | 3.8; 5.8 |
 
-20 seeds are few to judge a box by. Over 100 seeds from behind: 73 held, 49 of 491 contacts between chasers over 5 m/s, at most 8.8, and an own part of at most 6.3 m/s where the bound on the 20 is 5. The times are for traffic that goes the same way.
+20 seeds are too few to judge a box by: VEH-29 has the large samples, in which the bounds on the fastest contact, on the own part and on 16 of 20 held are missed (VEH-32). The times are for traffic that goes the same way.
 
 **How.** It lets pass what crosses, or goes first where it is clear by then. It passes only where the way is wide enough for as long as the pass takes, beside a quarry that swings. The faster it goes, the more gently it goes aside.
 It stands for what comes where there is no way round. Told to follow from beside the quarry, it drops back beside it first.
@@ -2005,7 +2020,7 @@ to be passed on is hit, and is to be told to get ahead; turning round on a way i
 | A motorbike with a car or a wall that it is told of 2 to 7 m ahead, from 0 and 5 m/s | no contact | hits it at 2.2 m/s | 0.06 m left at least; it says that it is stuck, or goes by |
 | Beyond the bounds: in a bend of 40 m from standing at 100 to 260 degrees to the way, up to 1.5 m aside, on 8 m, the truck on 12 m; 120 runs | no corner further off than at the start, round in 30 s | – | all |
 
-In bends (`stays_on_its_way_in_bends`) 44 of 54 now hold the quarry, 41 before, and 3 leave their way by at most 0.56 m, 1 by 0.29 before. A call as it turns takes 2 to 4 µs.
+In bends (`stays_on_its_way_in_bends`) 44 of 54 now hold the quarry, 41 before, and 3 leave their way by at most 0.56 m, 1 by 0.29 before. Over 432 runs 6.4 % leave their way and 80.7 % hold (VEH-29, Large samples). A call as it turns takes 2 to 4 µs.
 
 **How.** A chaser whose nose points against its way slows down beside the edge that it turns away from. It then goes round with its wheels at the stop, ahead and back by turns, and stops each time before a corner leaves the way or meets something. Beside an edge or a wreck where it cannot swing it goes straight first.
 A two-wheeler goes on until its circle fits. Something that it was not told of and that holds it makes it change after `stuck_s`. One that gets no further round for 5 s says that it is stuck, and goes on trying.
@@ -2016,6 +2031,32 @@ Two that turn beside each other end nose to nose, so whoever is further on goes 
 **Change.** `src/pursuit.rs`, `src/pursuit/turns.rs` (new), `tests/pursuit_turns.rs` (new), `tests/pursuit_box.rs`, `tests/pursuit.rs`, `tests/bench.rs`, `tests/support/chase.rs`.
 
 **Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-32 Pursuit: hold more from behind
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | VEH-31 | todo |
+
+**Goal.** The bounds of VEH-29 and VEH-30 that large samples showed to be missed. Filed by `reviews/phys72-pursuit-limits-ruling.md`.
+
+**Scope.** Four that come from behind hold two in three, where four in five are asked. Find why the others get away, and why chasers meet at up to 40 m/s. In bends one in sixteen leaves its way.
+
+**Tests.** 400 seeds from behind and 432 runs in bends, on both physics steps: 80 % held; an own part over `most_ram_mps` plus 1 m/s in none; no contact between chasers at 9 m/s or over; at most 5.6 % off their way, none by over 1 m. A bound that proves impossible comes back. The limits in `tests/pursuit_box.rs` are then set anew from the new rates.
+
+**Spec.** Evolution path v1 (P5); population's law response.
+
+### VEH-33 Pursuit: tests that do not hang on their seeds
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | VEH-31 | todo |
+
+**Goal.** The other pursuit tests that judge by 16 or 20 runs may pass by luck too. Filed by `reviews/phys72-pursuit-limits-ruling.md`.
+
+**Scope.** `spins_a_car_that_steers_at_random`, `spins_a_car_with_others` and `come_round_with_the_quarry`: 200 runs or more of each on both physics steps, the rates in the build spec, and limits that a chase as good as today's passes and a clearly worse one fails. A bound that is missed is written down as missed.
+
+**Spec.** Evolution path v1 (P5).
 
 ### VEH-25 The launch vehicle list: on four wheels and more
 
@@ -2517,7 +2558,7 @@ Still open:
   on foot at full throttle by about 2 cm, 6.8 cm at most.
 - **A passenger breaks the driver's prediction.** Every remote pawn has a kinematic capsule on a client, and nothing
   takes it away when that pawn sits in a vehicle. With another player's pawn inside the car the driver was corrected on
-  every one of 299 frames, by up to 0.24 m. Networked seats are GAME-15's, which must take that body away.
+  every one of 299 frames, by up to 0.24 m. Networked seats are GAME-73's, which must take that body away.
 - One client that owns a truck and the car on it steps both; the truck is then neither carried ground nor pushed there.
 - After a stall of 50 ticks netcode snaps some 145 ticks later, for pawns too.
 - `euc_gameplay` and `euc_vehicles` in one world without this plugin have no fixed order between their systems, and a

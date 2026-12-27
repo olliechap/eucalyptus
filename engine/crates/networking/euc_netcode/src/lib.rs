@@ -321,7 +321,7 @@ pub use lagcomp::{
     ConnectionViewStats, CoverViews, HitRejectReason, HitResolved, HitTrace, HitVerdict,
     LagCompensationConfig, LagCompensationStats, LagCompensator, LateClaimCounts, LateClaimFate,
     ShotView, UnclaimedShot, VerdictCounts, ViewCheck, ViewMeasure, LATE_DELAY_BUCKETS,
-    VIEW_WARMUP_SAMPLES,
+    MAX_THROUGH, VIEW_WARMUP_SAMPLES,
 };
 pub use linger::{
     clear_afterimages, AfterimageStats, Afterimages, Lingering, RenderDespawn, MAX_AFTERIMAGES,

@@ -1,9 +1,10 @@
 //! Pyramids of boxes for `tests/solve_alloc.rs`, which counts allocations and takes times from outside the
 //! crate. Only with `test-faults`, so never in a shipped build.
 
+use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3};
 
-use super::{solve, Body, Joint, Manifold, Scratch, Settings};
+use super::{solve, solve_large, Body, Joint, Manifold, Scratch, Settings};
 use crate::narrow::{contact, Convex, Placement, Scratch as Finder};
 
 /// Boxes in the lowest row of a pyramid.
@@ -22,6 +23,8 @@ pub struct Pile {
     manifolds: Vec<Manifold>,
     joints: Vec<Joint>,
     scratch: Scratch,
+    /// What it is solved on in parts, if it is.
+    cores: Option<JobSystem>,
 }
 
 impl Pile {
@@ -63,6 +66,15 @@ impl Pile {
             manifolds,
             joints: Vec::new(),
             scratch: Scratch::default(),
+            cores: None,
+        }
+    }
+
+    /// The same, solved as one big island is: in parts.
+    pub fn in_parts(pyramids: usize) -> Pile {
+        Pile {
+            cores: Some(JobSystem::new(0)),
+            ..Pile::new(pyramids)
         }
     }
 
@@ -87,14 +99,13 @@ impl Pile {
     /// One tick. How many bodies and patches it solved.
     pub fn step(&mut self) -> [usize; 2] {
         self.work.copy_from_slice(&self.bodies);
-        solve(
-            &Settings::default(),
-            1.0 / 60.0,
-            &mut self.work,
-            &mut self.manifolds,
-            &mut self.joints,
-            &mut self.scratch,
-        );
+        let (work, manifolds) = (&mut self.work, &mut self.manifolds);
+        let (settings, scratch) = (Settings::default(), &mut self.scratch);
+        let dt = 1.0 / 60.0;
+        match &self.cores {
+            Some(jobs) => solve_large(&settings, dt, work, manifolds, scratch, jobs),
+            None => solve(&settings, dt, work, manifolds, &mut self.joints, scratch),
+        }
         [self.bodies.len() - 1, self.manifolds.len()]
     }
 }

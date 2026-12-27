@@ -2,6 +2,7 @@
 //! hit-relevant movers, plus those movers rewound to the shooter's view, the nearer hit winning.
 
 use euc_ecs::{World, WorldDesc};
+use euc_gameplay::ShotPasses;
 use euc_gameplay_weapons::*;
 use euc_kernel::{JobSystem, TickTime};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
@@ -79,6 +80,11 @@ fn fly(
         drag: 0.0,
         ticks_left: 10,
         travelled: 0.0,
+        passes: ShotPasses {
+            shooter: owner,
+            mount: None,
+            seen: None,
+        },
     };
     let view = sight(world);
     let sights: Vec<ProjectileSight<'_>> = view.as_ref().map_or(vec![ProjectileSight::Live], |v| {

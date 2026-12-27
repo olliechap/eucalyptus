@@ -14,8 +14,8 @@
 //!
 //! The rider's lean (`RiderLean`) is not replicated: it is cosmetic, measured by each side from
 //! the mount's transform, and a client that wants remote riders to lean gives them one from its
-//! own mount data. Predicted riders are refused by `euc_gameplay::start_mount`, so nothing here
-//! is predicted.
+//! own mount data. Predicted riders are refused on these mounts by `euc_gameplay::start_mount`, so
+//! nothing here is predicted. A vehicle's seats travel as [`NetSeat`](crate::NetSeat) instead.
 
 use euc_animation::{AnimGraphInstance, RiderSeat, SocketAttach};
 use euc_ecs::{Component, Entity, QueryState, With, World};
@@ -62,7 +62,8 @@ impl Component for NetRiderSeat {}
 
 impl NetRiderSeat {
     /// `seat` as sent, for a mount whose `NetEntity` is `mount` and whose graph is `instance`:
-    /// `None` when the seat names a socket the mount's skeleton does not have.
+    /// `None` when the seat names a socket the mount's skeleton does not have, or is on the entity
+    /// itself (a vehicle's; GAME-73).
     pub fn capture(
         seat: &RiderSeat,
         mount: NetEntity,
@@ -79,6 +80,8 @@ impl NetRiderSeat {
                     .position(|s| s.name == *name)?;
                 (false, u16::try_from(i).ok()?)
             }
+            // A vehicle's seat: GAME-73 sends those.
+            SocketAttach::Entity => return None,
         };
         let (t, r) = (seat.offset.translation, seat.offset.rotation);
         Some(Self {

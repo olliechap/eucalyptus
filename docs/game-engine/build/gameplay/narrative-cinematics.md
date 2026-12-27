@@ -252,7 +252,7 @@ Beside it, a sequence becomes a streaming source, so a cinematic's cells load ah
 and 11, "Tick and frame split", invariants 1, 2 and 4, NAR-D1 and NAR-D2. World partition spec:
 streaming sources and the planner; build spec WPART-04 and WPART-05 (`StreamingSource`,
 `MotionModel::Scripted`, `future`, `SourcePriority::Cinematic`, `lookahead_samples`).
-Gameplay-framework build spec GAME-15 (race rules land there as the game-mode side) and
+Gameplay-framework build spec GAME-74 (race rules land there as the game-mode side) and
 `euc_gameplay/src/save.rs` (`SaveParticipant`). `euc_narrative/src/quest.rs` (`QuestKey`,
 `QuestEffect`, `QuestEvent`), `mission.rs` (how a system feeds the journal), `save.rs`
 (`JournalSaves`), `lib.rs` (`Sequence::camera_on`, `Sequencer`), `tracks.rs` (`CameraRail`).
@@ -498,9 +498,7 @@ its seeded racers finish courses so finishes are covered).
 - Still open: replicated races (each client's racers as server-owned state, spectating) and
   online leaderboards (submitting `ChallengeResult` bytes with the course hash, server-side
   validation of a run by replaying its inputs) are P4m follow-ups, not filed here.
-- Still open: GAME-15 lists "race rules" in the gameplay framework. With this WP those become
-  the game-mode side only: placing pawns or vehicles on `grid_pose`, holding them through the
-  countdown, writing `Racer` positions and calling `fail` on a false start or a wreck.
+- The "race rules" of the gameplay framework are GAME-74's (`euc_narrative::race`).
 - Still open: `start_source` streams the grid at `SourcePriority::Player`; a game that teleports
   its player to a race spawns it before the teleport.
 - Person check (delegated, Decision Maker, 2026-11-28): approved, reviews/done-sweep/batch27-ruling-B.md A4. The new downward edge `euc_narrative` → `euc_world` (L4 → L3; no `layers.ron`

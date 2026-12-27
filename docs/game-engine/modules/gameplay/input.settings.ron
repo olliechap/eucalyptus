@@ -265,7 +265,7 @@
             spec: "What to build",
         ),
         (
-            // INPUT-10 (reviews/input10-ruling.md): the three defaults are the ruling's; GAME-15's
+            // INPUT-10 (reviews/input10-ruling.md): the three defaults are the ruling's; GAME-76's
             // feel test may move them. 1 is linear, above it is finer near the start.
             key: "input.drive.pedal_curve",
             name: "Pedal response",

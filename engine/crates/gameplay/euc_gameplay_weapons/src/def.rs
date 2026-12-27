@@ -37,6 +37,10 @@ pub enum Delivery {
         #[serde(default)]
         radius_m: f32,
         lifetime_s: f32,
+        /// The share of its vehicle's own velocity that it leaves a seat with, on top of its own: 1
+        /// as in the world, 0 to go where the reticle is.
+        #[serde(default)]
+        inherits: f32,
     },
     /// A swing: a sphere swept from the eye along the view while the hit window is open. The
     /// window opens and closes on the owner's `melee.open` and `melee.close` animation notifies
@@ -263,14 +267,17 @@ impl WeaponDef {
                 drag,
                 radius_m,
                 lifetime_s,
+                inherits,
             } if !(positive(speed_mps)
                 && gravity_scale.is_finite()
                 && not_negative(drag)
                 && not_negative(radius_m)
-                && positive(lifetime_s)) =>
+                && positive(lifetime_s)
+                && (0.0..=1.0).contains(&inherits)) =>
             {
                 return bad(
-                    "a projectile needs a speed and lifetime above 0, drag and radius 0 or more"
+                    "a projectile needs a speed and lifetime above 0, drag and radius 0 or more, \
+                     and inherits from 0 to 1"
                         .into(),
                 );
             }

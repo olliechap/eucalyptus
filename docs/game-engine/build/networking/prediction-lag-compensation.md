@@ -2451,6 +2451,58 @@ overall than main on two seeds or more, the WP says so first. `cargo run -p xtas
 2. Re-simulation is deterministic and side-effect free.
 3. Networking code gets a person's review.
 
+### NETC-59 A client and a server on different physics steps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-11c | todo |
+
+**Goal.** Filed by PHYS-11c. A game chooses its physics step with `physics.backend`, and a client whose setting
+differs from the server's is let in: the handshake compares the message layouts and not the
+settings that prediction depends on. It drives and walks, and the server puts it right by up to
+2 cm now and then (`a_client_on_the_other_step_is_let_in_and_corrected`), which looks like a bug
+of the network. Heaps and ragdolls that a client predicts would differ by more.
+
+**Scope.**
+- Compare what decides a predicted tick before a client is let in: the physics step, the
+  substeps in a tick, the tick rate and gravity, as one hash beside the layout's.
+- Either refuse a client with a reason that names the setting, or have the server send its own and the
+  client take them before its world starts. Choose with figures for both, and say why.
+
+**Tests.** The test above turns round: such a client is refused with the setting's name, or runs
+the server's step and is not corrected.
+
+**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
+
+### NETC-60 A led body gives way as its own mass would
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-74 | todo |
+
+**Goal.** Filed by PHYS-74's second ruling (`reviews/phys74-ruling.md`). A client leads another player's car as a
+kinematic body, which is a wall: the first touch gives the client's own car 1.07 m/s sideways where the
+server's shares the blow and gets 0.58. Two drivers who lean on each other are put right by up to 0.28 m
+on the in-house step (`a_racer_who_leans_on_another_is_not_stopped`, 16 starts), and by up to 0.18 m on the
+backend's, which finds the touch two ticks late.
+
+**Scope.**
+- A led body takes its share of a blow in the client's step by its own mass, as the server's does, and is
+  still put where it is led to. Say how the client learns the mass.
+- The second touch that only the client predicts: on the in-house step two cars part slowly after a blow
+  from behind, and in 4 of 16 starts the client has them touch once more where the server does not
+  (`a_driver_struck_from_behind_agrees_again`), up to 0.15 m and 0.77 degrees out.
+
+**Tests.** Over 16 starts, 1 cm apart, leaning is put right by under 0.2 m on the in-house step. The in-house
+exceptions in `vehicle_world.rs` (0.3 m, and 0.2 m and 1 degree half a second after the last touch) are taken
+out, or the figures that keep one are given here.
+
+**Done when.** `cargo test -p euc_physics -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
+
+**Review.** A prediction change: networking code gets a person's review.
+
+**Review.** Networking code gets a person's review.
+
 ### NETC-17 Interpolated components that are not predicted
 
 | Milestone | Size | Depends on | Status |
@@ -4717,3 +4769,12 @@ and the statics-only form exist only under `test-net`, which no session host may
 **For a person.** A prediction change: networking code gets a person's review. The Decision Maker approved the code pins' pending_max raise (195 to 197) in the same ruling. Corrections of 0.25 m or more outside the class rise on seed 1 (1,012 to 2,466); NETC-58 looks into this first.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-19): `reviews/done-sweep/sweep9-ruling.md` row 2: built in #1098. Ships (a) on Ollie's ruling of 2026-12-16; parity 0.5 mm; movement findings unchanged at 0. The two missed bars and the real-socket soak are NETC-58. Base: main `40dede62e`'s full `xtask ci` (`ci-logs/dm/main-40dede62-full-ci.log`: all 71 steps at that commit and tree, resumed after container restarts and once after a full disk, on the 1.3.275 validation layer, 0 SIGSEGV, 0 VUID, Miri and cargo-deny run; one timing flake in `euc_verify` passed on the test step's rerun and is VER-69; `ci ok`, exit 0). Every dependency is `done`.
+
+### NETC-61 Prediction at a round trip of 200 ms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NETC-28, NETC-45 | todo |
+
+**Scope.** Found while testing GAME-73, on a plain pawn with no vehicle (`Scene::new`, no loss, 60 Hz). At 100 ms each way the lead settles at 166 ms and every state that arrives is `too_old` (429 of 429 ticks), so the client snaps to each and never reconciles; at 50 ms each way none is. The client's clock also resyncs once more after the harness's 180 settling ticks, and the inputs of the ticks it jumps over are lost: at 100 ms and three frames a tick, about the first second of them. It still works at 85 ms each way. The lead and the 100 ms back together pass `netcode.max_rewind_ms`, 250, which is also that setting's maximum; changing it needs a person's review.
+Find whether the history should be longer than the lead plus the way back, or whether this is past what is supported; then say so in the spec, and have the harness wait for the last resync.

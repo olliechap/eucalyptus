@@ -157,4 +157,4 @@ the rest.
 ## Not built yet
 
 - Starter code for the 3D templates of `games_create`.
-- Seats, mounts and races for vehicles as gameplay (GAME-15; a driver's controls are built: [Driving](driving.md)), and a spawn system (GAME-19).
+- A spawn system (GAME-19).

@@ -35,6 +35,9 @@ pub enum SocketAttach {
     SocketName(String),
     /// A joint by index, with no socket offset.
     Joint(u16),
+    /// No bone at all: the entity's own frame. For a follower that is the character's placement;
+    /// for a [`crate::RiderSeat`], the mount's `WorldTransform` (a vehicle has no skeleton).
+    Entity,
 }
 
 /// Follows a bone or socket of the character it is a `ChildOf`. See the module docs.
@@ -126,6 +129,7 @@ impl Sockets {
                 let local = match &spec.attach {
                     SocketAttach::SocketName(name) => skeleton.socket_model(name, model)?,
                     SocketAttach::Joint(j) => *model.get(usize::from(*j))?,
+                    SocketAttach::Entity => Transform::IDENTITY,
                 };
                 Some(compose(&local, &spec.offset))
             })();

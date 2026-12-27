@@ -35,7 +35,7 @@ use super::*;
 use crate::detect::{self, Around, Form, Judged};
 use crate::narrow::{Patch, PatchPoint, Weighed};
 use crate::pool::Pool;
-use crate::solve::{self, solve, Held as Hold, Kick, Manifold, Motor};
+use crate::solve::{self, solve, solve_large, Held as Hold, Kick, Manifold, Motor};
 
 type Collider = rp::ColliderHandle;
 type Body = rp::RigidBodyHandle;
@@ -50,7 +50,7 @@ const BLOW: f32 = 4.0;
 /// How far a point may have moved, in metres, and still be the one of the same name. A feature of a mesh may be at one
 /// end of a barrel now and have been at its middle.
 const SAME: f32 = 0.02;
-/// How many pairs a job finds the contacts of.
+/// How many pairs a job finds the contacts of. With fewer than this to look at the calling thread does.
 const PAIRS: usize = 64;
 /// Islands without joints are solved together until they have this many bodies.
 const TOGETHER: usize = 128;
@@ -146,6 +146,8 @@ struct Pair {
     asked: Option<(Pose, f32)>,
     /// The middle and the radius of the smaller of the two shapes, in its own frame, and which it is.
     small: (Vec3, f32, usize),
+    /// How far each shape goes from where its collider is.
+    extents: [f32; 2],
     /// The bodies' centres of mass then.
     centres: [Vec3; 2],
     /// In the first's frame.
@@ -201,6 +203,8 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Stepper {
     slots: Vec<Slot>,
+    /// Whether a body is elsewhere than the tree was told, as the step begins.
+    is_any_untold: bool,
     found: Vec<rp::BroadPhasePairEvent>,
     /// Live bodies, and the solved pairs, each with the root of its island.
     bodies: Vec<(u32, Body)>,
@@ -253,12 +257,32 @@ struct Finder<'a> {
 struct Share {
     starts: [usize; 3],
     ends: [usize; 3],
+    /// Whether it is one island that is solved in parts.
+    is_large: bool,
 }
 
 impl Slot {
     /// Whether its pairs may have changed.
     fn is_looked_at(&self) -> bool {
         self.is_live || self.is_changed
+    }
+}
+
+impl Stepper {
+    /// Whether all lies still: nothing is live, was changed or roused, or has yet to be told to the tree.
+    fn is_quiet(&self, own: &Own) -> bool {
+        own.fresh.is_empty()
+            && !own.has_guests
+            && !(self.slots.iter()).any(|s| s.is_looked_at() || s.is_roused)
+            && !self.is_any_untold
+    }
+
+    /// A step in which nothing happens.
+    fn rest(&mut self) {
+        self.bodies.clear();
+        self.solved.clear();
+        self.joined.clear();
+        self.roused.clear();
     }
 }
 
@@ -274,6 +298,7 @@ struct Shared<'a> {
     bodies: &'a [(u32, Body)],
     solved: &'a [(u32, u32)],
     joined: &'a [(u32, u32)],
+    jobs: &'a JobSystem,
 }
 
 /// A share as it is solved.
@@ -733,6 +758,26 @@ impl Hooks<'_> {
             .then(|| self.prediction.max(way.length() + turned))
     }
 
+    /// Whether nothing of a pair goes farther in the tick than contacts are looked for at the least, by less than
+    /// [`Hooks::ahead`] takes to tell. `extents` is how far each shape goes from where its collider is.
+    fn is_slow(
+        &self,
+        colliders: [&rp::Collider; 2],
+        bodies: [&rp::RigidBody; 2],
+        extents: [f32; 2],
+    ) -> bool {
+        let fastest = [0, 1].map(|i| {
+            let (c, rb) = (colliders[i], bodies[i]);
+            let turn = rb.angvel().length();
+            if turn == 0.0 {
+                return rb.linvel().length();
+            }
+            let off = c.position().translation - rb.center_of_mass();
+            rb.linvel().length() + turn * (off.length() + extents[i])
+        });
+        (fastest[0] + fastest[1]) * self.dt < self.prediction
+    }
+
     /// Finds where a pair of solid colliders touches, or may within the tick. A body that `stands` stays where it is,
     /// whatever its velocity.
     fn touch(&self, pair: &mut Pair, stands: [bool; 2], st: &State, by: &mut Finder) {
@@ -750,9 +795,13 @@ impl Hooks<'_> {
             let is_second = b.radius() < a.radius();
             let small = if is_second { &b } else { &a };
             pair.small = (m3(small.center()), small.radius(), usize::from(is_second));
+            pair.extents = [a, b].map(|ball| ball.center().length() + ball.radius());
         }
-        let (Some(forms), Some(ahead)) = (&pair.forms, self.ahead([c1, c2], [rb1, rb2], stands))
-        else {
+        let ahead = match pair.asked.is_some() && self.is_slow([c1, c2], [rb1, rb2], pair.extents) {
+            true => Some(self.prediction),
+            false => self.ahead([c1, c2], [rb1, rb2], stands),
+        };
+        let (Some(forms), Some(ahead)) = (&pair.forms, ahead) else {
             pair.asked = None;
             pair.patches.clear();
             pair.held.clear();
@@ -760,7 +809,6 @@ impl Hooks<'_> {
         };
         let at = *c1.position();
         let pos12 = at.inv_mul(c2.position());
-        by.last.patches.clone_from(&pair.patches);
         std::mem::swap(&mut by.last.held, &mut pair.held);
         // What has hardly moved touches where it did.
         let asked = pair
@@ -770,7 +818,9 @@ impl Hooks<'_> {
             Some((then, _)) => then,
             None => {
                 pair.asked = Some((pos12, ahead));
-                Detector::find(by.work, forms, &pos12, ahead, &mut pair.patches);
+                let last = &mut by.last.patches;
+                std::mem::swap(last, &mut pair.patches);
+                Detector::find(by.work, forms, &pos12, ahead, last, &mut pair.patches);
                 pos12
             }
         };
@@ -930,7 +980,7 @@ impl Hooks<'_> {
         let centres = [rb1, rb2].map(|rb| m3(rb.center_of_mass()));
         let moved = [0, 1].map(|i| centres[i] - pair.centres[i]);
         pair.centres = centres;
-        pair.carry(by.last, moved);
+        pair.carry(by.last, asked.is_some(), moved);
     }
 
     /// Whether the bodies' motion reaches a contact found ahead of them (PHYS-57).
@@ -950,6 +1000,37 @@ impl Hooks<'_> {
             normal,
             self.apart,
         )
+    }
+}
+
+impl Held {
+    /// Gives the points of a patch what they had last tick, if all that pressed are still held.
+    fn takes(&mut self, was: &Held) -> bool {
+        let (now, then) = (&mut self.manifold, &was.manifold);
+        let mut to = [None; 4];
+        for (k, w) in then.points[..then.count].iter().enumerate() {
+            if w.impulse != 0.0 {
+                to[k] = self.of[..now.count].iter().position(|of| *of == was.of[k]);
+                if to[k].is_none() {
+                    return false;
+                }
+            }
+        }
+        if now.normal.dot(then.normal) <= FACES {
+            return false;
+        }
+        let mut is_pressed = false;
+        for (w, to) in then.points.iter().zip(to) {
+            if let Some(to) = to {
+                now.points[to].impulse += w.impulse;
+                is_pressed = true;
+            }
+        }
+        if is_pressed {
+            now.drag += then.drag;
+            now.twist += then.twist;
+        }
+        true
     }
 }
 
@@ -976,6 +1057,7 @@ impl Pair {
             forms: None,
             asked: None,
             small: (Vec3::ZERO, 0.0, 0),
+            extents: [0.0; 2],
             centres: [Vec3::ZERO; 2],
             patches: Vec::new(),
             held: Vec::new(),
@@ -984,9 +1066,13 @@ impl Pair {
 
     /// Gives the points last tick's impulses, `s.held` at the points of `s.patches`. All of them: what a point that
     /// is gone held goes to those of the patches that face its way, the nearer the more. `moved` is how far each body
-    /// has.
-    fn carry(&mut self, s: &mut Finding, moved: [Vec3; 2]) {
-        for (old, was) in s.patches.iter().zip(&s.held) {
+    /// has. With `is_kept` the patches are the same as then, and not in `s`.
+    fn carry(&mut self, s: &mut Finding, is_kept: bool, moved: [Vec3; 2]) {
+        let then = if is_kept { &self.patches } else { &s.patches };
+        for (i, (old, was)) in then.iter().zip(&s.held).enumerate() {
+            if is_kept && self.held[i].takes(was) {
+                continue;
+            }
             let was_at = |k: usize| &old.points()[usize::from(was.of[k])];
             s.sums.clear();
             s.sums.resize(self.held.len(), 0.0);
@@ -1125,6 +1211,18 @@ impl PhysicsWorld {
         let events = collector.collisions.get_mut();
         let events = events.unwrap_or_else(PoisonError::into_inner);
         note_changes(st, &mut own, &mut s, only, events);
+        let substeps = substeps(dt);
+        let substep = dt / substeps as f32;
+        if own.substep > 0.0 && own.substep != substep {
+            own.scale((substep / own.substep).min(LONGER));
+        }
+        own.substep = substep;
+        if s.is_quiet(&own) {
+            s.rest();
+            st.own = Some(own);
+            self.stepper = s;
+            return collector;
+        }
         find_pairs(st, &mut own, &mut s, events);
         let near = count_ground(&own, &mut s);
         detector.look_around(
@@ -1135,17 +1233,13 @@ impl PhysicsWorld {
             |c| near.get(key(c).0 as usize).is_some_and(|n| *n > 1),
             |a, b| hooks.layers_meet(Some(a), Some(b)),
         );
-        let substeps = substeps(dt);
         let settings = solve::Settings {
             gravity: self.desc.gravity,
             substeps,
             ..solve::Settings::default()
         };
-        let substep = dt / substeps as f32;
-        if own.substep > 0.0 && own.substep != substep {
-            own.scale((substep / own.substep).min(LONGER));
-        }
-        own.substep = substep;
+        #[cfg(feature = "test-faults")]
+        let settings = crate::faults::joint_friction(settings);
         find_contacts(st, &mut own, &mut s, jobs, &hooks, &detector, events);
         find_islands(st, &own, &mut s);
         let forces = collector.forces.get_mut();
@@ -1243,6 +1337,7 @@ fn note_changes(
     let mut moved = std::mem::take(&mut s.moved);
     moved.clear();
     let mut is_any_new = false;
+    s.is_any_untold = false;
     for (h, rb) in st.bodies.iter() {
         let i = index(h);
         if s.slots.len() <= i {
@@ -1262,6 +1357,7 @@ fn note_changes(
         if is_changed || known.is_displaced {
             moved.push(h);
         }
+        s.is_any_untold |= is_changed || known.is_displaced || known.is_moved;
         let is_still = rb.linvel() == Vector::ZERO && rb.angvel() == Vector::ZERO;
         known.is_settled &= rb.is_sleeping() && is_still;
         let kind = if !rb.is_enabled() {
@@ -1469,7 +1565,7 @@ fn find_contacts(
     {
         let (st, slots, findings) = (&*st, &s.slots, &s.findings);
         let around = detector.around();
-        jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| {
+        let meet_all = |pairs: &mut [Pair]| {
             let mut finder = Finder {
                 detector,
                 around: &around,
@@ -1482,7 +1578,14 @@ fn find_contacts(
                     meet(pair, st, slots, hooks, &mut finder);
                 }
             }
-        });
+        };
+        // What sleeps is passed over at once, and to wake a worker for a few others costs more than they do.
+        let is_looked_at = |p: &&Pair| p.bodies.iter().any(|b| slots[index(*b)].is_looked_at());
+        let looked_at = own.pairs.iter().filter(is_looked_at);
+        match looked_at.take(PAIRS).count() < PAIRS {
+            true => meet_all(&mut own.pairs),
+            false => jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| meet_all(pairs)),
+        }
     }
     for pair in own.pairs.iter_mut().filter(|p| p.is_met != p.is_touching) {
         pair.is_touching = pair.is_met;
@@ -1656,9 +1759,14 @@ fn share_out(s: &mut Stepper) {
             end(&s.joined, starts[2]),
         ];
         let has_joints = ends[2] > starts[2];
+        let is_large = !has_joints && island.len() >= solve::LARGE;
         match s.shares.last_mut() {
-            Some(last) if is_open && !has_joints => last.ends = ends,
-            _ => s.shares.push(Share { starts, ends }),
+            Some(last) if is_open && !has_joints && !is_large => last.ends = ends,
+            _ => s.shares.push(Share {
+                starts,
+                ends,
+                is_large,
+            }),
         }
         let last = &s.shares[s.shares.len() - 1];
         is_open = !has_joints && last.ends[0] - last.starts[0] < TOGETHER;
@@ -1668,6 +1776,10 @@ fn share_out(s: &mut Stepper) {
             s.slots[index(*h)].place = place as u32 + 1;
         }
     }
+    // The dearest first, so that none is left for last while the other cores wait, and so that the working memory at each
+    // place never grows past what the share of that rank has needed.
+    s.shares
+        .sort_unstable_by_key(|share| (std::cmp::Reverse(share.of(0).len()), share.starts[0]));
 }
 
 impl Work {
@@ -1736,14 +1848,13 @@ impl Work {
             dt,
             &mut self.rests,
         );
-        solve(
-            settings,
-            dt,
-            &mut self.bodies,
-            &mut self.manifolds,
-            &mut self.joints,
-            &mut self.solver,
-        );
+        let (bodies, manifolds) = (&mut self.bodies, &mut self.manifolds);
+        if share.is_large {
+            solve_large(settings, dt, bodies, manifolds, &mut self.solver, s.jobs);
+        } else {
+            let joints = &mut self.joints;
+            solve(settings, dt, bodies, manifolds, joints, &mut self.solver);
+        }
         let sweeper = sweep::Sweeper {
             st,
             slots: s.slots,
@@ -1890,6 +2001,7 @@ fn solve_islands(
         bodies: &s.bodies,
         solved: &s.solved,
         joined: &s.joined,
+        jobs,
     };
     if s.works.len() < s.shares.len() {
         s.works.resize_with(s.shares.len(), Work::default);
@@ -1944,9 +2056,15 @@ fn solver_joint(
         springs: meta.map_or([None; 6], |m| m.springs),
         motors: std::array::from_fn(|way| {
             let motor = &data.motors[way];
+            // One that asked for more than a body may do would push for ever.
+            let most = if way < 3 {
+                solve::FASTEST
+            } else {
+                solve::WHIRL
+            };
             bit(data.motor_axes, way).then_some(Motor {
                 target: motor.target_pos,
-                speed: motor.target_vel,
+                speed: motor.target_vel.clamp(-most, most),
                 stiffness: motor.stiffness,
                 damping: motor.damping,
                 most: motor.max_force,
@@ -2075,4 +2193,41 @@ fn is_ready(rb: &mut rp::RigidBody, from: &Pose, dt: f32) -> bool {
     };
     rb.activation_mut().time_since_can_sleep = still_for;
     still_for >= was.time_until_sleep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scene in which all sleep ends its steps early, also after a body was taken away while it moved.
+    #[test]
+    fn what_sleeps_is_quiet_after_a_moving_body_is_gone() {
+        let jobs = JobSystem::new(0);
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            in_house_detection: true,
+            in_house_step: true,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let add = |w: &mut PhysicsWorld, y: f64, desc: fn(WorldPos) -> BodyDesc| {
+            let at = WorldPos(euc_math::DVec3::new(0.0, y, 0.0));
+            let body = w.create_body(&desc(at)).unwrap();
+            let shape = ColliderDesc::new(ShapeRef::cuboid(Vec3::ONE * 0.5));
+            w.attach_collider(body, &shape).unwrap();
+            body
+        };
+        add(&mut w, 0.0, BodyDesc::fixed);
+        add(&mut w, 1.0, BodyDesc::dynamic);
+        (0..120).for_each(|_| w.step(&jobs, 1.0 / 60.0));
+        let falls = add(&mut w, 50.0, BodyDesc::dynamic);
+        w.step(&jobs, 1.0 / 60.0);
+        let is_quiet = |w: &PhysicsWorld| {
+            let own = w.state.own.as_ref().unwrap();
+            w.stepper.is_quiet(own)
+        };
+        assert!(!is_quiet(&w));
+        w.destroy_body(falls).unwrap();
+        (0..2).for_each(|_| w.step(&jobs, 1.0 / 60.0));
+        assert!(is_quiet(&w));
+    }
 }

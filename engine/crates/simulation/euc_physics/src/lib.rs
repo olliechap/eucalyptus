@@ -29,6 +29,7 @@ mod convert;
 mod cooked;
 mod debug;
 mod detect;
+mod drawn_on;
 mod ecs;
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
@@ -71,6 +72,7 @@ pub use cloth::{
 };
 pub use cooked::CookedShapeRef;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
+pub use drawn_on::DrawnOn;
 pub use ecs::{
     drawn_transform, sync_in_entity, Collider, Joint, PhysicsPlugin, RigidBody, SimJobs, StepMode,
     Velocity, VisualOffset, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN,

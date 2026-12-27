@@ -18,11 +18,11 @@ use crate::{
 
 /// Rounds of putting the chassis on its springs. The ground under a wheel changes a little as the
 /// chassis turns level.
-const ROUNDS: usize = 3;
+pub(crate) const ROUNDS: usize = 3;
 /// How far above its suspension's top a wheel looks for ground from: not over a low roof.
-const LOOK_UP_M: f32 = 0.2;
+pub(crate) const LOOK_UP_M: f32 = 0.2;
 /// How far one that lies is lifted before it looks for the ground it stood on.
-const LIFT_M: f32 = 0.5;
+pub(crate) const LIFT_M: f32 = 0.5;
 
 /// Makes every part of a vehicle whole, puts it out if it burns, and stands it on its wheels again
 /// if it had lost one or burst a tyre, or if it is a two-wheeler that had fallen: at the height and
@@ -100,9 +100,19 @@ fn has_fallen(world: &World, vehicle: Entity) -> bool {
 }
 
 /// Where a vehicle comes to stand on its springs.
-struct Standing {
-    at: WorldTransform,
-    stand: Stand,
+pub(crate) struct Standing {
+    pub at: WorldTransform,
+    pub stand: Stand,
+}
+
+/// `at` moved by what [`Stand::settle`] says is left.
+pub(crate) fn settled_by(at: &WorldTransform, [rise, rear, right]: [f32; 3]) -> WorldTransform {
+    let up = at.rotation.rotate(Vec3::Y);
+    let tilt = at.rotation.rotate(Vec3::new(-rear, 0.0, right));
+    WorldTransform {
+        position: at.position.offset(up * rise),
+        rotation: (turned_by(tilt) * at.rotation).normalize_or_identity(),
+    }
 }
 
 /// Finds it for one that is about there, or, `from_lying`, for one that lies on its side.
@@ -140,6 +150,7 @@ fn standing(
         let look = Look {
             up_m: LOOK_UP_M,
             room,
+            going: &[],
         };
         stand(world, vehicle, &is, damage, at, look, &mut hits)
     };
@@ -159,12 +170,7 @@ fn standing(
         if rise < -far {
             return Err(VehicleError::CannotRepair("it is in the air"));
         }
-        let up = at.rotation.rotate(Vec3::Y);
-        let tilt = at.rotation.rotate(Vec3::new(-rear, 0.0, right));
-        at = WorldTransform {
-            position: at.position.offset(up * rise),
-            rotation: (turned_by(tilt) * at.rotation).normalize_or_identity(),
-        };
+        at = settled_by(&at, [rise, rear, right]);
     }
     // One that lay on the ground rises to less than its height over it, unless it was lifted into
     // something above, which its wheels then found.
@@ -188,7 +194,7 @@ fn standing(
 }
 
 impl Standing {
-    fn place(self, world: &mut World, vehicle: Entity, damage: &DamageEffects) {
+    pub fn place(self, world: &mut World, vehicle: Entity, damage: &DamageEffects) {
         let Self { at, stand } = self;
         let velocity = Velocity {
             linear: stand.chassis.linear,

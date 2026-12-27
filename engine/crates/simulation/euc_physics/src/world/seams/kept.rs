@@ -313,15 +313,21 @@ impl Grid {
             // The end of a contact with what is gone has yet to be told.
             .filter(|p| self.side(p.0).is_some() && self.side(p.1).is_some())
             .collect();
+        let now = kept.pairs.iter().filter(|p| p.is_touching);
+        let now = now.filter(|p| p.is_inner == [false; 2]);
+        let mut now: Vec<Pair> = now
+            .map(|p| pair_of(p.colliders[0], p.colliders[1]))
+            .collect();
+        now.sort_unstable();
+        // Most touch in both.
         for p in touched {
-            self.seams.touching.remove(p);
+            if now.binary_search(&p).is_err() {
+                self.seams.touching.remove(p);
+            }
         }
-        for p in kept.pairs.iter().filter(|p| p.is_touching) {
-            let (a, b) = pair_of(p.colliders[0], p.colliders[1]);
-            if p.is_inner == [false; 2]
-                && let (Some(sa), Some(sb)) = (self.side(a), self.side(b))
-            {
-                self.seams.touching.insert((a, b), [sa, sb]);
+        for (a, b) in now {
+            if let (Some(sa), Some(sb)) = (self.side(a), self.side(b)) {
+                self.seams.touching.put((a, b), [sa, sb]);
             }
         }
     }

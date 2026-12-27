@@ -51,6 +51,7 @@ use euc_vehicles::{
     Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, TELEMETRY,
 };
 
+use crate::ride::{self, NetSeat};
 use crate::vehicle_mirror::{
     NetVehicle, NetVehicleDamage, NetVehicleModel, NetVehicleRules, NetVehicleShown,
     NetVehicleWheels, REACH_M,
@@ -71,6 +72,12 @@ pub const PUBLISH_VEHICLES: &str = "gameplay_net.publish_vehicles";
 /// The client's world system, before `vehicles.lod`, that keeps the vehicles it does not predict at
 /// their newest server state.
 pub const FOLLOW_VEHICLES: &str = "gameplay_net.follow_vehicles";
+/// The system before the step, on both sides, that makes every networked vehicle's collider
+/// `hit_relevant`: the server records it, so a player's shot hits the vehicle, or stops at it, where
+/// that player saw it (GAME-80).
+pub const HIT_HULLS: &str = "gameplay_net.hit_hulls";
+
+type Hulls = QueryState<(Entity, &'static Collider), With<NetVehicle>>;
 /// The client's world system, between `vehicles.telemetry` and `vehicles.damage`, that fills their
 /// telemetry.
 pub const SHOW_VEHICLES: &str = "gameplay_net.show_vehicles";
@@ -157,6 +164,7 @@ impl NetVehiclePlugin {
         builder.register::<NetVehicleShown>()?;
         builder.register::<NetVehicleModel>()?;
         builder.register::<NetVehicleRules>()?;
+        builder.register::<NetSeat>()?;
         Ok(())
     }
 
@@ -168,6 +176,7 @@ impl NetVehiclePlugin {
         prediction.register::<NetVehicleWheels>();
         prediction.register::<NetVehicleDamage>();
         prediction.interpolate_only::<NetVehicleShown>();
+        prediction.interpolate::<NetSeat>();
         let vehicle = InterpOptions {
             class: InterpClass::Vehicle,
             ..InterpOptions::default()
@@ -207,6 +216,12 @@ impl NetVehiclePlugin {
             let mut driver = store.lock().unwrap_or_else(PoisonError::into_inner);
             driver.store(world, cx.tick);
         });
+        // On the vehicle where the tick left it.
+        let rider = Mutex::new(ride::PlaceRider::default());
+        prediction.add_after_physics(ride::PLACE_RIDER, move |world, _| {
+            let mut rider = rider.lock().unwrap_or_else(PoisonError::into_inner);
+            rider.run(world);
+        });
     }
 
     /// Adds this side's resources and world systems. Install it after
@@ -222,6 +237,18 @@ impl NetVehiclePlugin {
         match self.side {
             NetSide::Server => {
                 world.add_system_before(LOD, desc(HAND_OVER_VEHICLES), hand_over);
+                let mut rides = ride::SyncRides::default();
+                world.add_system_before(HAND_OVER_VEHICLES, desc(ride::SYNC_RIDES), move |world| {
+                    rides.run(world);
+                });
+                let mut rides = ride::SyncRides::default();
+                world.add_system_after(SYNC_OUT, desc(ride::SYNC_RIDES_LATE), move |world| {
+                    rides.run(world);
+                });
+                let mut riders = ride::PlaceRiders::default();
+                world.add_system_after(SYNC_OUT, desc(ride::PLACE_RIDERS), move |world| {
+                    riders.run(world);
+                });
                 let (mut scratch, mut runs) = (Vec::new(), 0u32);
                 world.add_system_after(DAMAGE, desc(PUBLISH_VEHICLES), move |world| {
                     runs = runs.wrapping_add(1);
@@ -233,9 +260,23 @@ impl NetVehiclePlugin {
                     settings.takes_damage = false;
                 }
                 world.add_system_before(LOD, desc(FOLLOW_VEHICLES), follow);
+                let mut rides = ride::FollowRides::default();
+                world.add_system_before(LOD, desc(ride::FOLLOW_RIDES), move |world| {
+                    let physics = world.resource::<PhysicsWorld>();
+                    let dt = physics.map_or(0.0, |physics| physics.desc().tick_dt());
+                    rides.run(world, dt);
+                });
                 world.add_system_between(TELEMETRY, DAMAGE, desc(SHOW_VEHICLES), show);
+                let mut riders = ride::PlaceSeen::default();
+                world.add_system_after(SYNC_OUT, desc(ride::PLACE_RIDERS), move |world| {
+                    riders.run(world);
+                });
             }
         }
+        let mut hulls = None;
+        world.add_system_before(POSE_COLLIDERS, desc(HIT_HULLS), move |world| {
+            hit_hulls(world, &mut hulls);
+        });
         // One order beside `euc_gameplay`'s systems and this crate's others, on either side and
         // whichever plugin was installed first (ECS-12e); names a world lacks are skipped. Before
         // the step: the pawns that nothing predicts, the vehicles' own preparation, then netcode's
@@ -243,6 +284,10 @@ impl NetVehiclePlugin {
         world.chain(
             ScheduleLabel::Tick,
             &[
+                euc_gameplay::RIDERS,
+                euc_gameplay::VEHICLE_SEATS,
+                ride::SYNC_RIDES,
+                euc_gameplay::MOVEMENT,
                 euc_gameplay::WARPED_STARTS,
                 crate::PUBLISH_RIGS,
                 crate::FOLLOW_PAWNS,
@@ -250,9 +295,11 @@ impl NetVehiclePlugin {
                 crate::BOT_FRAMES,
                 HAND_OVER_VEHICLES,
                 FOLLOW_VEHICLES,
+                ride::FOLLOW_RIDES,
                 LOD,
                 CHASSIS,
                 FOLLOW,
+                HIT_HULLS,
                 euc_netcode::SERVER_BEFORE,
                 POSE_COLLIDERS,
             ],
@@ -267,17 +314,25 @@ impl NetVehiclePlugin {
                 SHOW_VEHICLES,
                 DAMAGE,
                 PUBLISH_VEHICLES,
+                ride::PLACE_RIDERS,
                 crate::interest::PUBLISH_INTEREST,
                 euc_gameplay_weapons::WEAPONS,
                 euc_gameplay::EFFECTS,
+                euc_gameplay::INTERACTION,
                 euc_gameplay::CHECKPOINTS,
+                euc_gameplay::RESPAWN,
+                crate::RESPAWN_MIRRORS,
+                ride::SYNC_RIDES_LATE,
+                crate::RECORD_MOTION,
+                euc_gameplay::LOUDNESS,
             ],
         );
     }
 }
 
-/// Makes a vehicle a networked one of `class`, on the server. Give it an `Owner` for that player to
-/// drive it. `None` for an entity that is no vehicle with a place.
+/// Makes a vehicle a networked one of `class`, on the server. The player who gets in at its wheel
+/// drives it (GAME-73), with a `Mountable` from `euc_gameplay::seats_of`; or give it an `Owner` for
+/// that player to drive it without a seat. `None` for an entity that is no vehicle with a place.
 pub fn make_networked_vehicle(world: &mut World, vehicle: Entity, class: NetClass) -> Option<()> {
     let is = *world.get::<Vehicle>(vehicle)?;
     let at = *world.get::<WorldTransform>(vehicle)?;
@@ -290,6 +345,10 @@ pub fn make_networked_vehicle(world: &mut World, vehicle: Entity, class: NetClas
         .map_or(0, |model| model.desc().wheel_count());
     let shown = NetVehicleShown::capture(&VehicleShown::default(), wheels);
     world.insert(vehicle, shown).ok()?;
+    if world.get::<euc_gameplay::NetworkedSeats>(vehicle).is_none() {
+        let seats = euc_gameplay::NetworkedSeats::default();
+        world.insert(vehicle, seats).ok()?;
+    }
     if world.get::<NetTeleport>(vehicle).is_none() {
         world.insert(vehicle, NetTeleport::default()).ok()?;
     }
@@ -351,15 +410,31 @@ pub fn repair_networked_vehicle(world: &mut World, vehicle: Entity) -> Result<()
     Ok(())
 }
 
+/// [`HIT_HULLS`]. After the vehicles got their bodies, so physics never has one without it.
+fn hit_hulls(world: &mut World, hulls: &mut Option<Hulls>) {
+    let hulls = hulls.get_or_insert_with(|| QueryState::new(world));
+    let mut bare = hulls.iter(world).filter(|(_, hull)| !hull.hit_relevant);
+    if bare.next().is_none() {
+        return;
+    }
+    let bare: Vec<Entity> = hulls
+        .iter(world)
+        .filter(|(_, hull)| !hull.hit_relevant)
+        .map(|(e, _)| e)
+        .collect();
+    for e in bare {
+        if let Some(hull) = world.get_mut::<Collider>(e) {
+            hull.hit_relevant = true;
+        }
+    }
+}
+
 fn may_predict(world: &World, entity: Entity) -> bool {
     world.get::<NetVehicleModel>(entity).is_none() && world.get::<NetVehicle>(entity).is_none()
         || world.get::<Ready>(entity).is_some()
 }
 
 /// The client's own bodies that a led proxy stops at: its pawn and its vehicle.
-///
-/// Whoever sits in a networked vehicle is met with it, and not apart from it: seen as one who stands
-/// there, a pawn at 30 m/s would stop every vehicle whose newest state is behind it.
 pub(crate) fn own_body(world: &World, e: Entity) -> Option<(WorldTransform, Collider, f32)> {
     let Some(vehicle) = world.get::<NetVehicle>(e) else {
         let seated = world
@@ -564,6 +639,8 @@ fn is_driven(world: &World, vehicle: Entity) -> bool {
 fn hand_over(world: &mut World) {
     let settings = world.resource::<VehicleSettings>().copied();
     for e in networked(world) {
+        // Read in every pass: a mark that stayed would keep the input of some later driver.
+        let parked = ride::taken_back(world, e);
         if let Some(settings) = &settings {
             let rules = VehicleRules::of(settings);
             let over = world
@@ -601,8 +678,8 @@ fn hand_over(world: &mut World) {
             continue;
         };
         let _ = world.remove::<InHand>(e);
-        // Nobody is at the wheel: it rolls out.
-        if let Some(input) = world.get_mut::<VehicleInput>(e) {
+        // Nobody is at the wheel: it rolls out, unless its driver got out and left it otherwise.
+        if !parked && let Some(input) = world.get_mut::<VehicleInput>(e) {
             *input = VehicleInput {
                 assists_override: input.assists_override,
                 ..VehicleInput::default()
@@ -1096,6 +1173,7 @@ fn follow(world: &mut World) {
                 angular: state.angular(),
             };
             set(world, e, velocity);
+            crate::plugin::snap_teleported(world, e);
         }
         let ready = agrees(world, e, sent);
         if ready != world.get::<Ready>(e).is_some() {

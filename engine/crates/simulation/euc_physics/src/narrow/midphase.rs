@@ -93,6 +93,8 @@ const SAME_WAY: f64 = 1e-4;
 const ASKEW: V = v(0.754_877_666, 1.0, 0.569_840_291);
 /// Pieces of a compound nearer than this, in metres, meet.
 const TOUCH: f64 = 1e-3;
+/// What rounding may make of a distance, in metres, at the most.
+const ROUNDING: f64 = 1e-6;
 /// How far out of a contact a compound is searched for more of itself.
 const AHEAD: f64 = 0.1;
 /// How far the nearest place on the piece beside a push may go with the push, and across it, as the push goes
@@ -477,6 +479,14 @@ impl Pass<'_, '_> {
         {
             return;
         }
+        // All in front of the triangle's plane by more than is asked about is no contact, and is seen at once.
+        if let Some((s, facet)) = &facet {
+            let other = [a, b][1 - s];
+            let nearest = facet.in_front(other.support(-facet.out()));
+            if nearest > within + ROUNDING {
+                return;
+            }
+        }
         self.polytope.last = self.last.normal(parts);
         let found = closest(a, b, within, self.polytope);
         self.polytope.last = None;
@@ -652,6 +662,19 @@ impl Pass<'_, '_> {
                 return true;
             }
             let own = compound.solid(f.parts[s], &self.frames[s]);
+            // It says nothing of the other shape, so for the side of a box it is worked out once.
+            // Only for the first shape, whose frame is the pass's own: in the second's the same side comes out rounded otherwise from
+            // pair to pair, and which was asked first would decide.
+            let side = match own.core {
+                Core::Box(_) if s == 0 => (0..6).find(|i| {
+                    let along = own.at.cols[i / 2];
+                    out == if i % 2 == 0 { along } else { -along }
+                }),
+                _ => None,
+            };
+            if let Some(is_blocked) = side.and_then(|i| compound.side(f.parts[s], i)) {
+                return is_blocked;
+            }
             let top = own.support(out);
             self.facing[0].find(&own, out);
             let mut corners = std::mem::take(&mut self.memory.corners);
@@ -666,6 +689,9 @@ impl Pass<'_, '_> {
                 .iter()
                 .all(|p| self.runs_into(s, f.parts[s], *p + out * own.radius, out));
             self.memory.corners = corners;
+            if let Some(i) = side {
+                compound.note_side(f.parts[s], i, from_corners);
+            }
             from_corners
         })
     }

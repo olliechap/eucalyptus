@@ -68,6 +68,7 @@ mod manoeuvre;
 mod model;
 mod net;
 mod path;
+mod place;
 mod planner;
 mod plugin;
 mod pursuit;
@@ -112,6 +113,7 @@ pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
+pub use place::{may_place_vehicle, place_vehicle, place_vehicles, VehiclePlace};
 pub use planner::{predict_path, predict_vehicle};
 pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,

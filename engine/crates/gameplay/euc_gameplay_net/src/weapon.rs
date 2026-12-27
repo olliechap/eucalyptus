@@ -26,10 +26,10 @@
 use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
-    apply_weapon_step_with, look_from_eye, pellet_line_in, reserve_for, run_swing, step_weapon,
-    trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies, HitscanTrace, HitscanTraces,
-    HitscanView, Launch, RecoilState, Swing, Weapon, WeaponEvent, WeaponFired, WeaponId,
-    WeaponLibrary, WeaponState, WeaponStep,
+    apply_weapon_step_with, hold_fire, look_from_eye, pellet_line_in, reserve_for, run_swing,
+    step_weapon, trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies, HitscanTrace,
+    HitscanTraces, HitscanView, Launch, RecoilState, Swing, Weapon, WeaponEvent, WeaponFired,
+    WeaponId, WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
@@ -44,6 +44,7 @@ use euc_replication::{NetEntity, NetId, Replicated};
 use euc_transport::NetCodec;
 
 use crate::late::{LateClaimBook, LateClaimSlot};
+use crate::seat_shot::Trigger;
 
 /// The highest weapon slot. Slot 7 of a key's slot byte is reserved for abilities and effects
 /// not tied to a weapon.
@@ -798,7 +799,7 @@ fn step_weapons_with(
         let active = world
             .get::<NetLoadout>(pawn)
             .is_some_and(|l| l.active == binding.slot);
-        let actions = if active {
+        let mut actions = if active {
             world
                 .get::<PawnInput>(pawn)
                 .map(|i| i.0.actions)
@@ -806,6 +807,14 @@ fn step_weapons_with(
         } else {
             PawnActions::default()
         };
+        // From a seat it is fired where whoever sits there sees it, if at all (GAME-78).
+        let mut from = None;
+        let wants = actions.fire || actions.aim || w.burst_left > 0;
+        match crate::seat_shot::take_seat(world, cx, pawn, server, (def, active, wants)) {
+            Trigger::OnFoot => {}
+            Trigger::Held => hold_fire(&mut w, &mut actions),
+            Trigger::Seated(seat) => from = Some(seat),
+        }
         let reserve = reserve_for(world, pawn, def);
         step_weapon(&mut w, def, actions, reserve, &clock, &mut step);
         let mut server_shot: Option<ShotView> = None;
@@ -940,6 +949,9 @@ fn step_weapons_with(
         }
         if rewound_view {
             world.remove_resource::<HitscanView>();
+        }
+        if let Some(seat) = from {
+            seat.leave(world, pawn);
         }
         let stored = NetWeapon::capture(&w, fired);
         let _ = world.insert(e, stored);
@@ -1266,6 +1278,12 @@ fn judge_claims(
         LagCompensator::rewound_time(physics, cx.tick, s.view)
     });
     let layers = euc_gameplay_weapons::bullet_filter().layers;
+    let through = crate::seat_shot::through(world, pawn);
+    let crowded = through.is_none();
+    if crowded {
+        lag.note_untraced();
+    }
+    let through = through.unwrap_or_default();
     for t in traces
         .iter()
         .filter(|t| t.weapon == weapon && t.pellet == 0)
@@ -1278,7 +1296,7 @@ fn judge_claims(
         // A shooter with no position cannot be checked: its claim's origin is refused.
         let origin_cm = claim_origin(world, pawn, t.origin).unwrap_or([MAX_ORIGIN_CM; 3]);
         // The trace a confirmed hit carries, where the trace hit an entity in a rewound view.
-        let hit_trace = match (view_time, t.hit) {
+        let hit_trace = match (view_time.filter(|_| !crowded), t.hit) {
             (
                 Some(view),
                 Some(euc_gameplay_weapons::ShotHit {
@@ -1295,6 +1313,7 @@ fn judge_claims(
                 target: world
                     .get::<euc_gameplay::HitZoneCollider>(target)
                     .map_or(target, |z| z.owner),
+                through,
                 layers,
             }),
             _ => None,

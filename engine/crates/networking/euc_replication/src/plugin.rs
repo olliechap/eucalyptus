@@ -141,6 +141,11 @@ impl ReplayPlayer {
         self.reader.as_ref()
     }
 
+    /// The file being played, for what reads on in it ([`ReplayReader::last_tick`]).
+    pub fn reader_mut(&mut self) -> Option<&mut ReplayReader> {
+        self.reader.as_mut()
+    }
+
     /// The client the file plays into, for its state and ownership queries.
     pub fn client(&self) -> &ReplicationClient {
         &self.client
@@ -156,7 +161,8 @@ impl ReplayPlayer {
         self.client.add_keyframe_sink(name, read)
     }
 
-    /// The last refusal: a file that did not open, a seek before the file, or a damaged tick.
+    /// Why playback stopped: a file that did not open, a seek before the file, or a damaged tick.
+    /// It is gone once a seek lands or a tick plays.
     pub fn last_error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -166,14 +172,22 @@ impl ReplayPlayer {
         let Some(reader) = self.reader.as_mut() else {
             return;
         };
+        // An RPC is there for the tick that delivers it. A live client's go when the next
+        // `NetReceive` comes, which playback has none of.
+        self.client.clear_rpc_inboxes(world);
         let result = if let Some(tick) = self.seek.take() {
             self.ended = false;
-            reader.seek(&mut self.client, world, tick).map(drop)
+            let landed = reader.seek(&mut self.client, world, tick).map(drop);
+            if landed.is_ok() {
+                self.error = None;
+            }
+            landed
         } else if self.paused || self.ended {
             Ok(())
         } else {
             reader.step_into(&mut self.client, world, 1).map(|n| {
                 self.ended = n == 0;
+                self.error = None;
             })
         };
         if let Err(e) = result {

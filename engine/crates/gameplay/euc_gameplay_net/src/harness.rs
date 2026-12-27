@@ -61,6 +61,7 @@ pub fn actions() -> ActionMap {
         InputAction::button("slot_0"),
         InputAction::button("slot_1"),
         InputAction::button("slot_2"),
+        InputAction::button("use"),
     ])
 }
 
@@ -166,6 +167,8 @@ pub struct Setup {
     /// The server world, its registry and the pawns, before anything connects.
     pub server: fn(&mut World, &ReplicationRegistry, &[Entity]),
     pub client: fn(&mut World),
+    /// Whether each client's physics take the step that the server's do not (`physics.backend`, PHYS-11c).
+    pub client_on_other_step: bool,
     /// Each pawn's feet and yaw by index; `None` lines them up on lane C facing +X.
     pub place: Option<fn(usize) -> (euc_math::WorldPos, f32)>,
     /// Each client's script by index; `None` runs `script` on every client.
@@ -243,6 +246,7 @@ impl Setup {
             script: held,
             server: |_, _, _| {},
             client: |_| {},
+            client_on_other_step: false,
             place: None,
             script_for: None,
             aim: None,
@@ -425,8 +429,12 @@ pub fn physics_desc() -> PhysicsWorldDesc {
 
 /// A world with physics, gameplay and the standard course.
 pub fn game_world(step: Option<StepMode>) -> (World, Course) {
+    game_world_of(physics_desc(), step)
+}
+
+fn game_world_of(desc: PhysicsWorldDesc, step: Option<StepMode>) -> (World, Course) {
     let mut world = World::new(WorldDesc::default());
-    let mut physics = PhysicsPlugin::new(physics_desc());
+    let mut physics = PhysicsPlugin::new(desc);
     if let Some(mode) = step {
         physics = physics.with_step_mode(mode);
     }
@@ -664,6 +672,84 @@ pub fn run_schedule(app: &mut App, world: &Arc<Mutex<World>>) {
         .add_phase_callback(FramePhase::Tick, 0, "game.schedule", move |_| {
             world.lock().unwrap().run_schedule();
         });
+}
+
+/// The file that a server writes, from [`record_replay`] until
+/// [`ReplayBytes::finish`].
+#[derive(Clone, Default)]
+pub struct ReplayBytes(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Starts a recording on `scene`'s server with a keyframe every `chunk_ticks` ticks.
+pub fn record_replay(scene: &Scene, chunk_ticks: u32) -> ReplayBytes {
+    let file = ReplayBytes::default();
+    let mut desc = euc_replication::ReplayDesc::new(77);
+    desc.when_behind = euc_replication::WhenBehind::Wait;
+    desc.chunk_ticks = Some(chunk_ticks);
+    let mut server = scene.replication.lock().unwrap();
+    server.start_replay(desc, Box::new(file.clone())).unwrap();
+    file
+}
+
+impl ReplayBytes {
+    /// Ends the recording and gives the file.
+    pub fn finish(self, scene: &Scene) -> Vec<u8> {
+        let mut server = scene.replication.lock().unwrap();
+        server.finish_replay().unwrap().unwrap();
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// A world that plays a file (GAME-77): gameplay's client side with no connection and no
+/// prediction, so physics steps in its schedule, drawn between ticks.
+pub struct Playback {
+    pub app: App,
+    pub world: Arc<Mutex<World>>,
+    pub player: Arc<Mutex<euc_replication::ReplayPlayer>>,
+}
+
+impl Playback {
+    /// With `setup`'s client world, and `file` open.
+    pub fn new(setup: &Setup, file: Vec<u8>) -> Self {
+        let (mut world, _) = game_world(None);
+        plugin(NetSide::Client).install(&mut world);
+        if setup.vehicles {
+            install_vehicles(&mut world, NetSide::Client, setup);
+        }
+        (setup.client)(&mut world);
+        let registry = registry_of(&mut world, false, setup.vehicles);
+        let world = Arc::new(Mutex::new(world));
+        let desc = EndpointDesc::client(PROTOCOL, layout_with(setup.channels));
+        // The host has to hold one; playback never uses it.
+        let endpoint = Endpoint::loopback(desc, &LoopbackNet::new(), addr(43_900)).unwrap();
+        let host = ReplicationHost::new(
+            Arc::clone(&world),
+            Arc::new(Mutex::new(endpoint)),
+            Arc::new(Mutex::new(TransportEvents::default())),
+            registry,
+        )
+        .unwrap();
+        let replication = ReplicationPlugin::new(NetRole::ReplayPlayback, host).unwrap();
+        let mut app = app();
+        app.add_plugin(&replication).unwrap();
+        app.add_plugin(&TickInterpolationPlugin::new(Arc::clone(&world)))
+            .unwrap();
+        run_schedule(&mut app, &world);
+        let player = replication.player().unwrap();
+        let source = euc_replication::ReplaySource::Bytes(file.into());
+        player.lock().unwrap().open(source).unwrap();
+        Self { app, world, player }
+    }
 }
 
 /// The predicted tick each client's script starts at; `None` holds still.
@@ -1082,7 +1168,12 @@ impl ClientPart {
         endpoint.connect(now, token)?;
         let endpoint = Arc::new(Mutex::new(endpoint));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
-        let (mut world, _) = game_world(Some(StepMode::External));
+        let mut desc = physics_desc();
+        if setup.client_on_other_step {
+            desc.in_house_step = !desc.in_house_step;
+            desc.in_house_detection = desc.in_house_step;
+        }
+        let (mut world, _) = game_world_of(desc, Some(StepMode::External));
         plugin(NetSide::Client).install(&mut world);
         let anim = setup.anim && !setup.anim_server_only;
         if anim {

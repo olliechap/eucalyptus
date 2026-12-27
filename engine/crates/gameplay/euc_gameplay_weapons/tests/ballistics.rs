@@ -27,6 +27,7 @@ fn launcher(speed: f32, gravity_scale: f32, drag: f32) -> impl FnOnce(&mut Weapo
             drag,
             radius_m: 0.05,
             lifetime_s: 3.0,
+            inherits: 0.0,
         };
         d.damage.falloff.clear();
         d.recoil = RecoilPattern::default();
@@ -391,11 +392,36 @@ fn bad_projectiles_and_swings_are_refused() {
     assert!(good_sword.validate().is_ok());
     for delivery in [
         Delivery::Projectile {
+            speed_mps: 10.0,
+            gravity_scale: 1.0,
+            drag: 0.0,
+            radius_m: 0.0,
+            lifetime_s: 1.0,
+            inherits: -0.1,
+        },
+        Delivery::Projectile {
+            speed_mps: 10.0,
+            gravity_scale: 1.0,
+            drag: 0.0,
+            radius_m: 0.0,
+            lifetime_s: 1.0,
+            inherits: 1.1,
+        },
+        Delivery::Projectile {
+            speed_mps: 10.0,
+            gravity_scale: 1.0,
+            drag: 0.0,
+            radius_m: 0.0,
+            lifetime_s: 1.0,
+            inherits: f32::NAN,
+        },
+        Delivery::Projectile {
             speed_mps: 0.0,
             gravity_scale: 1.0,
             drag: 0.0,
             radius_m: 0.0,
             lifetime_s: 1.0,
+            inherits: 0.0,
         },
         Delivery::Projectile {
             speed_mps: 10.0,
@@ -403,6 +429,7 @@ fn bad_projectiles_and_swings_are_refused() {
             drag: 0.0,
             radius_m: 0.0,
             lifetime_s: 1.0,
+            inherits: 0.0,
         },
         Delivery::Projectile {
             speed_mps: 10.0,
@@ -410,6 +437,7 @@ fn bad_projectiles_and_swings_are_refused() {
             drag: -1.0,
             radius_m: 0.0,
             lifetime_s: 1.0,
+            inherits: 0.0,
         },
         Delivery::Melee {
             reach_m: 2.0,

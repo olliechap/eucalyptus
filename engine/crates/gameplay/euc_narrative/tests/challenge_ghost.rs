@@ -95,7 +95,7 @@ fn a_ghost_round_trips() {
     assert_eq!(ghost.slot(), 0);
     let bytes = ghost.to_bytes();
     assert_eq!(&bytes[..4], b"MCGH");
-    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), GHOST_VERSION);
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1, "without moves");
     let back = Ghost::from_bytes(&bytes).unwrap();
     assert_eq!(back, ghost);
     // Every frame is on the grid, within half a step of where the racer was.
@@ -218,6 +218,64 @@ fn damaged_ghosts_never_panic() {
     long.extend_from_slice(&[0; 32]);
     rehash(&mut long);
     assert!(Ghost::from_bytes(&long).is_err());
+}
+
+/// The racer of [`weave`], put back twice on the way: from beyond gates it never took.
+fn jumpy() -> (ChallengeSource, ChallengeRun) {
+    let src = slalom("test.slalom", 6);
+    let mut r = ChallengeRun::new(Arc::new(src.cook().unwrap()), 1, 0, HZ).unwrap();
+    r.record_ghost(0).unwrap();
+    for frame in 0..100_000u64 {
+        if frame == 200 || frame == 500 {
+            // Past everything, beside it all, and then back to where it was.
+            r.tick(&[wp(300.0, -400.0)]).unwrap();
+            r.moved(0, wp(300.0, -300.0)).unwrap();
+            r.moved(0, weave(25.0, frame)).unwrap();
+        }
+        r.tick(&[weave(25.0, frame)]).unwrap();
+        if r.phase() == RunPhase::Ended {
+            break;
+        }
+    }
+    (src, r)
+}
+
+#[test]
+fn a_ghost_that_was_moved_keeps_its_moves() {
+    let (src, run) = jumpy();
+    let (result, ghost) = (run.result().unwrap(), run.ghost(0).unwrap());
+    assert_eq!(result.racers[0].splits.len(), 6);
+    let bytes = ghost.to_bytes();
+    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), GHOST_VERSION);
+    assert_eq!(Ghost::from_bytes(&bytes).unwrap(), ghost);
+    let mut again = ChallengeRun::new(Arc::new(src.cook().unwrap()), 1, 0, HZ).unwrap();
+    again.race_ghost(0, Arc::new(ghost)).unwrap();
+    while again.phase() != RunPhase::Ended {
+        again.tick(&[wp(0.0, 0.0)]).unwrap();
+    }
+    assert_eq!(again.result().unwrap().to_bytes(), result.to_bytes());
+    // Damage to the moves is refused or read, and never panics.
+    let mut rng = Rng::stream(74, StreamId::from_name("game74.moves"));
+    let moves = bytes.len() - 32 - (4 + 2 * 28);
+    let mut refused = 0;
+    for _ in 0..5_000 {
+        let mut damaged = bytes.clone();
+        for _ in 0..1 + rng.range_u32(0..3) {
+            let at = moves + rng.range_u32(0..60) as usize;
+            damaged[at] ^= 1 << rng.range_u32(0..8);
+        }
+        rehash(&mut damaged);
+        match Ghost::from_bytes(&damaged) {
+            Ok(g) => assert_eq!(Ghost::from_bytes(&g.to_bytes()).unwrap(), g),
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(refused > 500, "{refused}");
+    // A version 2 without a move is none.
+    let mut none = bytes[..moves].to_vec();
+    none.extend_from_slice(&[0; 4 + 32]);
+    rehash(&mut none);
+    assert!(Ghost::from_bytes(&none).is_err());
 }
 
 #[test]
