@@ -1360,7 +1360,10 @@ impl Grid {
                 };
                 let (t, r) = (rb.translation(), f64::from(meta.radius) + WIDER_M);
                 let at = [from.x + f64::from(t.x), from.z + f64::from(t.z)];
-                if !squares.meets(at.map(|v| v - r), at.map(|v| v + r)) {
+                let is_aside = !squares.meets(at.map(|v| v - r), at.map(|v| v + r));
+                #[cfg(feature = "test-faults")]
+                let is_aside = is_aside && !crate::faults::all_pairs();
+                if is_aside {
                     continue;
                 }
                 let Some(body) = self.maps.handles.body(*id, *inner) else {

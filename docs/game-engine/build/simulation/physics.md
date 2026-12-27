@@ -3056,9 +3056,9 @@ whole; nothing depends on the time a step took.
   names something that moves. A compound made for a batch part has a body of its own, which goes with its
   last chunk. A loose static's children go on its body, which stays.
 - **Frozen is static**, not kinematic as destruction.md had it: a frozen body holds weight, rests in the
-  static query tree and costs a step nothing once it has slept. Frozen while awake it stays on the
+  static query tree and costs a step 0.03 to 0.05 us while anything moves. Frozen while awake it stays on the
   backend's active list until it is let go or removed: about 0.26 us a step each, against 1.6 us awake.
-  PHYS-13b removes that.
+  The in-house step has no such list (PHYS-13b).
   It cannot be teleported. Joined, held, kinematic and static bodies are refused.
 - **The pool is the backend's slots.** Bodies removed give their slots to the next ones made; no dormant
   bodies are kept.
@@ -3128,8 +3128,8 @@ static (`sync_far_statics`), 6.7 ms with 40,000. Keep those bounds, or an index 
 **Spec.** Evolution path v2.
 
 **Built.**
-- *What lies frozen is passed over* (`Own::mobile`, `src/world/step.rs`). The in-house step has no active list, but it went over every near pair five times in a tick, those between two frozen pieces too, for as long as anything in the world moved. Now those are left out until one is let go, given another collider or taken away, and a static body to which nothing was done is looked at once.
-- *A long group looks only at its new ground* (`sync_far_statics`, `src/world/seams.rs`). When a 64 m square comes or goes, the bounds of a loose static are worked out only if it reaches that square. No index is kept, so nothing is added to a snapshot.
+- *What lies frozen is passed over* (`Own::mobile`, `src/world/step.rs`). The in-house step has no active list, so a body frozen while awake leaves nothing behind; with `physics.backend: rapier` it stays on that one's as before. But it went over every near pair five times in a tick, those between two frozen pieces too, for as long as anything in the world moved. Now those are left out until one is let go, given another collider or taken away, and a static body to which nothing was done is looked at once.
+- *A long group looks only at its new ground* (`sync_far_statics`, `src/world/seams.rs`). When a 64 m square comes or goes, the bounds of a loose static are worked out only if it reaches that square. Every loose static is still passed, more cheaply: no index is kept, so nothing is added to a snapshot.
 - *`DebrisLod`* (`src/debris.rs`): from how long each step took it says how many pieces may move, for `freeze_to_count`. Three steps in a row over the target cut them, to nine tenths of the target by what a piece costs, and to no less than half at a time. After 60 with room a quarter more may move. It is for what a client shows only, and says so: a server or a replay freezes by a count.
 - *`bench_debris_20k`* (`tests/bench_debris.rs`), and the two scenes below.
 
@@ -3137,19 +3137,26 @@ static (`sync_far_statics`), 6.7 ms with 40,000. Keep those bounds, or an index 
 
 | | Before | Now |
 |---|---|---|
-| A step, 19,999 frozen once they slept, one moves | 7.3 ms | 1.03 ms |
-| The same, frozen as they flew | 4.5 | 2.6 |
-| All 20,000 frozen | 1.55 and 0.89 | 0.67 |
+| A step on one core, all but ten frozen once they slept, and one let go: one moves | 7.3 ms | 1.03 ms |
+| All but ten frozen as they flew, and one let go: eleven move | 4.5 | 2.6 |
+| Nothing moves, frozen once they slept | 1.55 | 0.68 |
+| Nothing moves, frozen as they flew | 0.89 | 0.67 |
 | A joined train comes to a new square, 40,000 frozen pieces none of which are there: more than any other step | 5.0 | 1.7 |
 | The same with 2,400 pieces in the square, which are copied | 11.1 | 8.1 |
 
-**The row is missed by far.** 20,000 pieces that all move take 153 ms a step here on four cores and 212 on one, for 3.0 and at most 4.5 on 14 cores: about 5 to 10 µs a piece on one core, so no number of cores brings it under. On the same machine `DebrisLod` at 4.5 ms brings that storm under it in 38 ticks, with 135 pieces left to move. What games are to have is `destruction.max_active_debris`, 1,500.
+**The row is missed, by far. Accepted for this package, and carried** to PHYS-14 (GPU cosmetic debris) and VER-20 (the figure on the reference machine). It stays as it is: about 20,000 active bodies near the player is a hard requirement of the module's scope. 20,000 pieces that all move take 212 ms a step here on one core and 153 on four busy ones, for 3.0 and at most 4.5 on 14 cores. That is 10.6 µs a piece on one core; shared perfectly over 14 it is still 15 ms, so no tuning of this step closes it. Open, for Ollie: are the 20,000 meant for the CPU's step, or for GPU debris with a smaller row for the CPU?
+
+A client's `destruction.max_active_debris`, 1,500, is not shown to be safe either: over the first 60 ticks of such a storm a step takes 11.3 ms on one core and 7.4 to 9.7 on four busy ones (medians).
+
+With `DebrisLod` at 4.5 ms the 20,000 are under it in 35 to 38 ticks, with 88 to 135 left to move. The frozen ones take 1 to 2.6 ms of that themselves.
 
 **Not here.** Each static body is still read once or twice in a tick, 0.03 to 0.05 µs, for the bodies are the backend's: PHYS-67.
 
-**Tests.** `what_lies_frozen_is_passed_over_without_a_trace` (`tests/destruction_bulk.rs`): 12 heaps that are frozen, let go, struck, given colliders and taken away at random, without regions and over an edge, have the same bits and events in every tick as with everything looked at (`faults::set_all_pairs`). The unit tests of `src/debris.rs`. That a long group misses no static was counted over the suites of seams, regions and destruction: 578 were passed over, and none of them wanted a copy or had one to drop.
+**Tests.** `what_lies_frozen_is_passed_over_without_a_trace` (`tests/destruction_bulk.rs`): 12 heaps that are frozen, let go, struck, given colliders and taken away at random, without regions and over an edge, have the same bits and events in every tick as with everything looked at (`faults::set_all_pairs`). `a_long_group_finds_statics_that_reach_its_new_ground` (the same file): a train 200 m long over sills up to 50 m from the middle of their turned bodies, against the same; it fails when a static's reach is left out. The unit tests of `src/debris.rs`.
 
-**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+**Ruling.** Approved with changes, all made (Decision Maker, 2026-12-27): `reviews/phys13b-ruling.md`.
+
+**Done when.** Both tests above pass; the missed row is recorded and carried; `cargo test -p euc_physics -p euc_vehicles` on both steps; `cargo run -p xtask -- ci --affected` on the final commit; PHYS-13a, PHYS-10d and PHYS-53 are `done`.
 
 ### PHYS-14 v3: articulations and shard handoff
 
@@ -3159,6 +3166,9 @@ static (`sync_far_statics`), 6.7 ms with 40,000. Keep those bounds, or an index 
 
 **Scope.** Reduced-coordinate articulations, GPU cosmetic debris, cross-shard body handoff,
 cross-platform deterministic rollback.
+
+**Carried from PHYS-13b** (`reviews/phys13b-ruling.md`): `bench_debris_20k`'s row, missed and accepted for that package (15 ms at best on 14 cores,
+against 3.0 and at most 4.5). Open, for Ollie: are the 20,000 meant for the CPU's step, or for GPU debris with a smaller row for the CPU?
 
 **Spec.** Evolution path v3.
 

@@ -225,9 +225,13 @@ streams in (`reviews/destruction-kernel-ruling.md`, B, ruling 2):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | DEST-04 | todo |
+| P5 | M | DEST-04, PHYS-13b | todo |
 
 **Scope.** Debris pooling with physics debris LOD. Gate: explosion bench; soak.
+
+**Debris LOD** is `euc_physics::DebrisLod` (PHYS-13b): give it each step's time and hand its count to `freeze_to_count`. For a client's cosmetic
+pieces only, that touch nothing predicted or shared; a server freezes by counts. The manager lets pieces go again, and fades or removes those
+that stopped in the air. 1,500 moving pieces took 7 to 11 ms a step on a shared cloud machine: measure `destruction.max_active_debris` again.
 
 **Frozen debris is static** (`reviews/destruction-kernel-ruling.md`, B, ruling 1), so the manager:
 - never freezes what rests on a mover or a vehicle;

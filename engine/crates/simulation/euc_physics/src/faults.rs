@@ -129,8 +129,8 @@ pub(crate) fn capsule_pair_off() -> bool {
     CAPSULE_PAIR_OFF.with(Cell::get)
 }
 
-/// Has the in-house step look at every pair and every static body in each tick on this thread (`true`), as before PHYS-13b, or turns
-/// that back off. Nothing but the time that it takes may differ.
+/// Has the in-house step look at every pair and every static body in each tick on this thread (`true`), and a long group at every loose
+/// static when it comes to new ground, as before PHYS-13b, or turns that back off. Nothing but the time that it takes may differ.
 pub fn set_all_pairs(on: bool) -> bool {
     ALL_PAIRS.with(|c| c.replace(on))
 }

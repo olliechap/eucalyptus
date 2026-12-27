@@ -89,6 +89,14 @@ fn bench_debris() {
         storms = first;
     }
     record("euc_physics::bench_debris_20k", "ms", &storms);
+    // As many as a client's `destruction.max_active_debris` lets move.
+    for (jobs, name) in [(&alone, "one core"), (&workers, "four")] {
+        let (mut w, _) = storm(1_500, 0.8, 0.0);
+        println!(
+            "1,500 pieces, {name}: median {:.2} ms",
+            steps(&mut w, jobs, count)
+        );
+    }
     // The same storm on a client that freezes debris when its steps take too long.
     let (mut w, all) = storm(PIECES, 0.8, 0.0);
     let mut lod = DebrisLod::new(4.5, PIECES);
@@ -124,7 +132,7 @@ fn bench_debris() {
         let back = ms(|| drop(w.unfreeze_bodies(&all, 1000).unwrap()));
         println!(
             "{PIECES} pieces, {awake} awake: a step {before:.2} ms; freezing all but ten {took:.2}, the next step {next:.2}, \
-             then {frozen:.3} with {} let go, and {quiet:.3} with none; 1,000 let go in {back:.2}",
+             then {frozen:.3} with ten and {} let go, and {quiet:.3} with none; 1,000 let go in {back:.2}",
             let_go.len()
         );
     }

@@ -1631,3 +1631,90 @@ fn what_lies_frozen_is_passed_over_without_a_trace() {
     }
     assert!(told > 100, "{told}");
 }
+
+/// A joined train 200 m long goes over sills that hang up to 50 m from the middle of the static bodies they are on, turned any way, most of
+/// them another region's. It looks only at those by the squares it comes to (PHYS-13b), and rides as if it looked at all.
+#[cfg(feature = "test-faults")]
+#[test]
+fn a_long_group_finds_statics_that_reach_its_new_ground() {
+    let jobs = JobSystem::new(0);
+    let play = |seed: u64| -> Vec<(u64, String)> {
+        let mut rng = Rng::stream(seed, StreamId(14));
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            regions: Some(RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let on = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
+        let ground = w
+            .create_body(&BodyDesc::fixed(on(200.0, -0.5, 32.0)))
+            .unwrap();
+        w.attach_collider(ground, &ColliderDesc::new(block(500.0, 0.5, 8.0)))
+            .unwrap();
+        for i in 0..150 {
+            let turn = Quat::from_axis_angle(Vec3::Y, std::f32::consts::TAU * rng.f32());
+            let to = turn.rotate(Vec3::X);
+            let arm = 10.0 + 40.0 * rng.f32();
+            // The sill lies on the way, wherever its body does.
+            let (x, z) = (-60.0 + 4.0 * f64::from(i), 32.0);
+            let body = BodyDesc {
+                rotation: turn,
+                ..BodyDesc::fixed(on(
+                    x - f64::from(arm * to.x),
+                    0.0,
+                    z - f64::from(arm * to.z),
+                ))
+            };
+            let b = w.create_body(&body).unwrap();
+            let sill = ColliderDesc {
+                local: moved(arm, 0.0, 0.0),
+                ..ColliderDesc::new(block(0.4, 0.05 + 0.1 * rng.f32(), 0.4))
+            };
+            w.attach_collider(b, &sill).unwrap();
+        }
+        let cars: Vec<BodyHandle> = (0..40)
+            .map(|i| {
+                let car = BodyDesc {
+                    entity: Entity::from_bits(1 << 32 | (i + 1)),
+                    ..BodyDesc::dynamic(on(-280.0 + 5.0 * i as f64, 0.5, 32.0))
+                };
+                let car = w.create_body(&car).unwrap();
+                w.attach_collider(car, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+                    .unwrap();
+                car
+            })
+            .collect();
+        for two in cars.windows(2) {
+            w.create_joint(&JointDesc {
+                frame_a: moved(2.5, 0.0, 0.0),
+                frame_b: moved(-2.5, 0.0, 0.0),
+                ..JointDesc::new(two[0], Some(two[1]), JointKind::Spherical)
+            })
+            .unwrap();
+        }
+        let mut squares = BTreeSet::new();
+        let turns = (0..500)
+            .map(|_| {
+                for car in &cars {
+                    let down = w.body_velocity(*car).unwrap().0.y;
+                    w.set_velocity(*car, Vec3::new(40.0, down, 0.0), Vec3::ZERO)
+                        .unwrap();
+                }
+                w.step(&jobs, DT);
+                squares.insert(w.stats().far_squares);
+                (w.state_hash(), format!("{:?}", w.events()))
+            })
+            .collect();
+        assert!(squares.len() > 1, "it never came to new ground");
+        turns
+    };
+    for seed in 0..4 {
+        let now = play(seed);
+        let was = faults::set_all_pairs(true);
+        let whole = play(seed);
+        faults::set_all_pairs(was);
+        let first = now.iter().zip(&whole).position(|(a, b)| a != b);
+        assert_eq!(first, None, "seed {seed}");
+    }
+}

@@ -16,9 +16,16 @@ const MORE: f32 = 1.25;
 /// After each step, [`DebrisLod::keep`] says how many pieces may move: hand that to [`crate::PhysicsWorld::freeze_to_count`] with
 /// the debris in order, least important first.
 ///
-/// **Only for debris that nobody else sees move**: a client's own, cosmetic pieces. How long a step takes differs from machine to machine
-/// and from run to run, so a server, a replay, or a world stepped in lockstep that freezes by it would part from the others. Those
-/// freeze by a count that all agree on.
+/// **Only for a client's own, cosmetic pieces, that touch nothing predicted or shared.** How long a step takes differs from machine to
+/// machine and from run to run, so a server, a replay, or a world stepped in lockstep that freezes by it would part from the others.
+/// Those freeze by a count that all agree on. A piece that freezes changes what it touches, so give these a layer of their own that only
+/// meets the ground, or a world of their own.
+///
+/// What it does not do:
+/// - It lets nothing go. When it says that more may move, call [`crate::PhysicsWorld::unfreeze_bodies`] or let new pieces have the room.
+/// - It does not know whether debris is what takes long. Where the rest of a step is over the target, the debris goes down to one piece
+///   and the steps stay long, and it comes back over many seconds.
+/// - Pieces that are awake may stop in the air, once none that sleep are left to freeze. Fade them, or remove them.
 ///
 /// ```
 /// use euc_physics::DebrisLod;
@@ -68,7 +75,7 @@ impl DebrisLod {
         let is_calm = step_ms <= self.target_ms * IN_HAND;
         self.calm = if is_calm { self.calm + 1 } else { 0 };
         if self.late == LATE {
-            // What it takes grows about as their number does.
+            // What it takes grows about as the number of those awake does. Sleeping ones are in `moving` too, so it may cut too few.
             let share = (self.target_ms * AIM / step_ms).max(LEAST_LEFT);
             let now = moving.min(self.keep);
             self.keep = ((now as f32 * share) as usize).max(1).min(self.most);
