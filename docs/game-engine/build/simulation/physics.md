@@ -2494,7 +2494,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | review |
+| P4 | M | PHYS-68, PHYS-69, PHYS-70, PHYS-71, PHYS-73 | done |
 
 **Scope.** `reviews/phys11c-route-ruling.md` (Decision Maker, 2026-12-26), which split the switch of the default off (PHYS-74). What was to be accepted before a game may have the step is ruled on there: the city's step on two cores, going back in time, vehicles' handling
 (approved on traces; not driven by a person), lifts that crush, and loaded arms and tables as a fault that is left (PHYS-75).
@@ -6042,7 +6042,7 @@ Seen and left: when a joint's first body is held in the first step of both bodie
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-10d | review |
+| P5 | M | PHYS-10d | done |
 
 **Scope.** Left by PHYS-10d. An island is solved by one core, so a heap of thousands of bodies that all touch gains nothing from more. Solve one of over 1,024 bodies by colour in
 jobs, with no `unsafe`: each job works out its blocks' new speeds and one pass writes them. Then the step on one core, where contacts found and ragdolls' joints are
@@ -6091,7 +6091,7 @@ the rest is spread thin. On four cores a big heap waits on one for two thirds of
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-64 | review |
+| P5 | S | PHYS-64 | done |
 
 **Scope.** Found by PHYS-64's review. `PhysicsWorld::held`, the bodies that `hold_body` and `hold_first_step` keep out of the next step, is not in a full snapshot. One taken while a body is held
 and restored after the hold has ended leaves that body still for good, on both steps. Put the holds, and those that ended with the last step (`rested`), into full snapshots and take them
@@ -6134,7 +6134,7 @@ What the step keeps in `MPSN` version 3 gets another number if it changes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-65 | review |
+| P5 | L | PHYS-65 | done |
 
 **Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. PHYS-67 would win little of it: solving is 40% of the step, finding contacts 32%, the step's own code 14% and the backend's functions under 4%.
 Known to be worth a look: joints (16% of the step), the closest points of two shapes (16%), contacts being solved (15%); shares go out by their number of bodies, and a ragdoll costs several times what as many boxes do, so it goes too late;
@@ -6187,7 +6187,7 @@ The review measured 1.64, 1.88 and 1.36 for the three in bold. On one day, by tu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-69 | review |
+| P4 | S | PHYS-69 | done |
 
 **Scope.** Left by PHYS-69: of 7,200 boxes on rough tiles with a load of five times their weight let fall on them, 14 were over 3 cm deep for ten ticks or more on the in-house step, and none on the backend's.
 
@@ -6222,7 +6222,7 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-11c, PHYS-76 | review |
+| P5 | S | PHYS-11c, PHYS-76 | done |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
 The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on one core. That weighs against the switch and does not settle it: a Decision Maker rules on it, by the four points of `reviews/phys76-ruling.md`, 6. Until then `rapier` is the default.
@@ -6487,7 +6487,7 @@ Likely, but not proven: a joint used to pull such a difference away, and now lea
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-72 | review |
+| P5 | M | PHYS-72 | done |
 
 **Scope.** Split off PHYS-72 by `reviews/phys72-ruling.md`. The last package for one core; each of 1 to 3 is worked on once.
 1. *Faces first.* Of 1,940 pairs that the settled city asks the finder about in a step, 1,129 are balls, capsules and cylinders on the ground, and take 3.3 ms of its 4.0: a quarter of the whole step. A cylinder on the slabs takes 7.6 µs, a ball or a capsule on the height field 3. One whose deepest points lie over the inside of a flat face, of a triangle or a box, is answered in closed form, and the search of the closest points is for the rest. Begin by counting how many do. The kernel's reference tests stand with their tolerances, and goldens that change are listed.
