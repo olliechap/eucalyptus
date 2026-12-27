@@ -5131,7 +5131,7 @@ frames between ticks, running faster than 4 m/s, and wind.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-36, CHAR-41, CHAR-43 | todo |
+| P5 | M | CHAR-36, CHAR-41, CHAR-43 | review |
 
 **Goal.** A character with a lighter mesh at the near LOD keeps its simulated cape there. One simulation,
 made from the full mesh, moves the garment of every mesh the character is drawn from.
@@ -5216,6 +5216,18 @@ impl ClothPart {
 **Review.** Report the time to bind 600 LOD vertices to 1,102 triangles, and `MAX_CLOTH_VERTICES` to twice
 as many triangles; over a second in release, sort the triangles along one axis first. Nothing here changes
 which LOD a character gets.
+
+**Built.** As planned. The triangles are sorted along the garment's longest axis from the start, since a search
+through all of them grows with the square of the garment. Binding took, in release on one core of a 2.10 GHz Xeon,
+2.4 ms for 600 vertices to 1,102 triangles and 292 ms for 16,384 (`MAX_CLOTH_VERTICES`) to 32,258. Differences:
+- The tests of binding and placing (`an_authored_lod_follows_the_surface`, `a_rigid_move_moves_a_lod_rigidly`,
+  `a_lod_seam_stays_closed`, `a_lining_stays_inside`) are unit tests in `src/cloth.rs`: they need shapes that no
+  simulation makes. `the_search_misses_nothing` holds the sorted search to a plain one.
+- A frame of the renderer allocates, so `cloth_alloc.rs` cannot count frames that change mesh.
+  `changing_mesh_makes_no_room`, a unit test, checks instead that a garment's lists keep their place and capacity.
+- `Garment::lods` is a list of (mesh, submesh). `GarmentDef::check` prepares the lighter meshes as the cook does
+  too, and `a_lighter_mesh_wears_the_garment` binds one that `simplify_mesh` made.
+- What is left over keeps its length where a joint's scale has grown the garment.
 
 **Still open.** Past `Near` the change to the skinned mesh is still a cut: CHAR-48.
 

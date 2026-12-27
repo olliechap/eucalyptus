@@ -154,8 +154,8 @@ pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
 #[cfg(feature = "world")]
 pub use garment::{
-    Garment, GarmentCapsule, GarmentCloth, GarmentDef, GarmentError, GarmentPins, PaintChannel,
-    GARMENT_VERSION,
+    Garment, GarmentCapsule, GarmentCloth, GarmentDef, GarmentError, GarmentLod, GarmentPins,
+    PaintChannel, GARMENT_VERSION,
 };
 pub use input::{Input, InputDesc, PLAYER};
 pub use loading::{LoadProgress, LoadStage, LoadingHook, MakeStep};

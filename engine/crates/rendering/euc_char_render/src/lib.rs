@@ -109,7 +109,7 @@ pub use eye::{
     EYE_PARAM_BITS, EYE_WGSL, IRIS_DEPTH_MAX_MM,
 };
 pub use feature::cloth::{
-    CharacterCloth, CharacterClothDesc, ClothPart, ClothPose, ClothStats, ClothUse,
+    CharacterCloth, CharacterClothDesc, ClothLodMesh, ClothPart, ClothPose, ClothStats, ClothUse,
 };
 pub use feature::{
     CharacterDebugView, CharacterDesc, CharacterFeature, CharacterId, CharacterLodMesh,

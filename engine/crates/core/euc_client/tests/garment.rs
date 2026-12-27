@@ -11,11 +11,13 @@ use std::sync::Arc;
 use euc_animation::{CapsuleEnd, RagdollBoneDecl, RagdollProfile, RagdollRig, Skeleton};
 use euc_asset_db::{AssetDb, DbSettings};
 use euc_asset_pipeline::ir::SceneIr;
-use euc_asset_pipeline::{make_glb, CookMode, CookTarget, Cooker, PipelineSettings};
-use euc_char_render::{CharacterClothDesc, CharacterFeature, ClothSheen};
+use euc_asset_pipeline::{
+    make_glb, simplify_mesh, CookMode, CookTarget, Cooker, PipelineSettings, SimplifySettings,
+};
+use euc_char_render::{CharacterClothDesc, CharacterFeature, ClothLodMesh, ClothSheen};
 use euc_client::{
     mesh_data_from_ir, wear_garment, ClothBody, ClothCapsule, Content, ContentSource, GarmentCloth,
-    GarmentDef, GarmentError, GarmentPins, PaintChannel, GARMENT_VERSION,
+    GarmentDef, GarmentError, GarmentLod, GarmentPins, PaintChannel, GARMENT_VERSION,
 };
 use euc_math::Vec3;
 use euc_physics::{ClothDesc, ClothMesh};
@@ -364,6 +366,26 @@ fn each_mistake_is_named() {
             |d, _| d.body = vec![d.body[0].clone(); 257],
             &["257 capsules", "256"],
         ),
+        (|d, _| d.lods = vec![lod("", "cape")], &["needs a mesh"]),
+        (|d, _| d.lods = vec![lod("elf", "cape")], &["\"elf\""]),
+        (
+            |d, s| {
+                light(s);
+                d.lods = vec![lod("light", "cloak")];
+            },
+            &["\"light\"", "\"cloak\""],
+        ),
+        (
+            |d, _| d.lods = vec![lod("ranger", "cape")],
+            &["lods", "\"ranger\"", "already"],
+        ),
+        (
+            |d, s| {
+                light(s);
+                d.lods = vec![lod("light", "cape"); 2];
+            },
+            &["lods", "\"light\"", "already"],
+        ),
         (|d, _| d.mesh = Some("elf".into()), &["\"elf\"", "ranger"]),
         (
             |d, s| {
@@ -474,6 +496,63 @@ fn a_seam_the_cook_would_join_is_refused() {
     assert!(moved.is_ok(), "{moved:?}");
 }
 
+fn lod(mesh: &str, material: &str) -> GarmentLod {
+    GarmentLod {
+        mesh: mesh.into(),
+        material: material.into(),
+    }
+}
+
+/// Adds the lighter mesh "light": the cook's own reduction of the ranger to half its triangles.
+fn light(scene: &mut SceneIr) {
+    let settings = SimplifySettings {
+        max_triangles: scene.meshes[0].indices.len() / 6,
+        max_error: 0.02,
+        force_count: false,
+    };
+    let (mut mesh, _) = simplify_mesh(&scene.meshes[0], &settings).unwrap();
+    mesh.name = "light".into();
+    scene.meshes.push(mesh);
+}
+
+/// A lighter mesh made by the engine's own reduction takes the garment, and follows it.
+#[test]
+fn a_lighter_mesh_wears_the_garment() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let (mut scene, mut def) = Project::new("light").loose();
+    light(&mut scene);
+    def.lods = vec![lod("light", "cape")];
+    let garment = def.check(&scene, &skeleton(&scene)).unwrap();
+    assert_eq!(garment.lods, [(1, 1)]);
+    let (full, lighter) = (&scene.meshes[0], &scene.meshes[1]);
+    assert!(lighter.indices.len() < full.indices.len() * 3 / 4);
+
+    let mut renderer = Renderer::new(&device, RendererDesc::default()).unwrap();
+    let feature = CharacterFeature::new();
+    let characters = feature.characters();
+    renderer.add_feature(Box::new(feature)).unwrap();
+    let data = [full, lighter].map(mesh_data_from_ir);
+    let [mesh, light] = [&data[0], &data[1]].map(|data| {
+        let scene = renderer.scene_mut();
+        characters.add_mesh(&device, scene, data).unwrap()
+    });
+    let lods: Vec<ClothLodMesh<'_>> = garment
+        .lods
+        .iter()
+        .map(|(at, part)| ClothLodMesh {
+            mesh: light,
+            data: &data[*at],
+            part: *part,
+        })
+        .collect();
+    let part = characters
+        .cloth_part_with_lods(mesh, &data[0], garment.part, &lods)
+        .unwrap();
+    assert!(part.draws(mesh) && part.draws(light));
+}
+
 fn paint(def: &mut GarmentDef, over: f32) {
     let channel = PaintChannel::Red;
     def.pinned = GarmentPins::Painted { channel, over };
@@ -492,8 +571,9 @@ fn the_file_round_trips() {
     for pass in 0..2 {
         let text = def.to_ron().unwrap();
         assert_eq!(GarmentDef::from_ron(&text).as_ref(), Ok(&def), "{text}");
-        assert_eq!(text.contains("mesh:"), pass == 0, "{text}");
+        assert_eq!(text.contains("\n    mesh:"), pass == 0, "{text}");
         weigh(&mut def, &["spine", "head"]);
+        def.lods.push(lod("light", "cape"));
         (def.mesh, def.sheen) = (None, None);
     }
     def.version = 2;
@@ -508,6 +588,10 @@ fn unknown_fields_and_versions_are_refused() {
         ("(amount:", "(tint: 1.0, amount:"),
         ("radius: 0.14", "radius: 0.14, mass: 2.0"),
         ("channel: Red", "channel: Red, pins: 3"),
+        (
+            "body:",
+            "lods: [(mesh: \"a\", material: \"b\", part: 1)], body:",
+        ),
         ("material: \"cape\",", ""),
     ] {
         let text = FILE.replacen(from, to, 1);
@@ -529,6 +613,7 @@ fn left_out_values_are_the_defaults() {
     assert_eq!(def.version, GARMENT_VERSION);
     assert_eq!((def.mesh.as_ref(), def.sheen), (None, None));
     assert_eq!(def.body, []);
+    assert_eq!(def.lods, []);
     let (scene, _) = Project::new("defaults").loose();
     let garment = def.bind(&scene, &skeleton(&scene)).unwrap();
     let plain = ClothDesc::new(ClothMesh::default(), Vec::new());

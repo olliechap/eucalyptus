@@ -22,6 +22,8 @@
 //!         (joint: "spine_03", end: Joint("neck_01"), radius: 0.15),
 //!         (joint: "thigh_l", end: Offset((0.0, -0.40, 0.0)), radius: 0.09),
 //!     ],
+//!     // The character's lighter meshes, if it has them, and the garment's material there.
+//!     lods: [(mesh: "ranger_lod1", material: "cape")],
 //! )
 //! ```
 
@@ -66,6 +68,16 @@ pub struct GarmentCapsule {
     pub end: CapsuleEnd,
     /// Metres.
     pub radius: f32,
+}
+
+/// The garment in a lighter mesh of the same character (CHAR-42).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GarmentLod {
+    /// The mesh's name.
+    pub mesh: String,
+    /// The name of the material that only the garment has there.
+    pub material: String,
 }
 
 /// [`ClothDesc`]'s tunable values. One left out of the file is [`ClothDesc::new`]'s.
@@ -155,6 +167,9 @@ pub struct GarmentDef {
     pub sheen: Option<ClothSheen>,
     #[serde(default)]
     pub body: Vec<GarmentCapsule>,
+    /// The character's lighter meshes that the garment is drawn on too.
+    #[serde(default)]
+    pub lods: Vec<GarmentLod>,
 }
 
 /// A name that may be left out, written as the name alone and not as `Some(name)`.
@@ -242,6 +257,9 @@ pub struct Garment {
     pub body: ClothBody,
     /// For the part's `PartLook`.
     pub sheen: Option<ClothSheen>,
+    /// Its mesh and submesh for each of [`GarmentDef::lods`], for
+    /// `Characters::cloth_part_with_lods`.
+    pub lods: Vec<(usize, u32)>,
 }
 
 impl GarmentDef {
@@ -286,6 +304,11 @@ impl GarmentDef {
         ] {
             if name.is_empty() {
                 return bad(format!("{field} is empty"));
+            }
+        }
+        for lod in &self.lods {
+            if lod.mesh.is_empty() || lod.material.is_empty() {
+                return bad(format!("{lod:?} needs a mesh and a material"));
             }
         }
         let over = match &self.pinned {
@@ -339,10 +362,12 @@ impl GarmentDef {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn check(&self, scene: &SceneIr, skeleton: &Skeleton) -> Result<Garment, GarmentError> {
         let garment = self.bind(scene, skeleton)?;
-        let (mesh, _) = euc_asset_pipeline::optimize_mesh(&scene.meshes[garment.mesh])
-            .map_err(|e| GarmentError::Cook(e.to_string()))?;
         let mut cooked = scene.clone();
-        cooked.meshes[garment.mesh] = mesh;
+        for index in garment.lods.iter().map(|l| l.0).chain([garment.mesh]) {
+            let (mesh, _) = euc_asset_pipeline::optimize_mesh(&scene.meshes[index])
+                .map_err(|e| GarmentError::Cook(e.to_string()))?;
+            cooked.meshes[index] = mesh;
+        }
         self.bind(&cooked, skeleton)?;
         Ok(garment)
     }
@@ -351,10 +376,19 @@ impl GarmentDef {
     /// (`Skeleton::from_scene`). It needs no GPU; a game's test calls [`Self::check`].
     pub fn bind(&self, scene: &SceneIr, skeleton: &Skeleton) -> Result<Garment, GarmentError> {
         self.validate()?;
-        let index = self.find_mesh(scene)?;
+        let (index, part, vertices) = find(scene, self.mesh.as_deref(), &self.material)?;
         let mesh = &scene.meshes[index];
-        let part = self.find_part(scene, mesh)?;
-        let vertices = self.vertices(scene, mesh, part)?;
+        let mut lods = Vec::with_capacity(self.lods.len());
+        for lod in &self.lods {
+            let (at, part, _) = find(scene, Some(&lod.mesh), &lod.material)?;
+            if at == index || lods.iter().any(|(other, _)| *other == at) {
+                return Err(GarmentError::Value(format!(
+                    "lods: the mesh {:?} is the garment's already",
+                    lod.mesh
+                )));
+            }
+            lods.push((at, part));
+        }
         let joint = |field: &str, name: &str| {
             skeleton.find(name).ok_or_else(|| GarmentError::Joint {
                 field: field.to_string(),
@@ -395,7 +429,7 @@ impl GarmentDef {
         }
         Ok(Garment {
             mesh: index,
-            part: part as u32,
+            part,
             desc: CharacterClothDesc {
                 anchor,
                 pinned,
@@ -403,94 +437,8 @@ impl GarmentDef {
             },
             body: self.body(skeleton, joint)?,
             sheen: self.sheen,
+            lods,
         })
-    }
-
-    /// The mesh the file names, or the scene's one skinned mesh.
-    fn find_mesh(&self, scene: &SceneIr) -> Result<usize, GarmentError> {
-        let skinned = || {
-            let all = scene.meshes.iter().enumerate();
-            all.filter(|(_, m)| m.is_skinned())
-        };
-        let fits = |m: &MeshIr| self.mesh.as_ref().is_none_or(|name| m.name == *name);
-        let mut found = skinned().filter(|(_, m)| fits(m));
-        match (found.next(), found.next()) {
-            (Some((index, _)), None) => Ok(index),
-            _ => Err(GarmentError::Mesh {
-                wanted: match &self.mesh {
-                    Some(name) => format!("not one skinned mesh is named {name:?}"),
-                    None => "the file names no `mesh`, and the scene does not have just one".into(),
-                },
-                names: skinned().map(|(_, m)| m.name.clone()).collect(),
-            }),
-        }
-    }
-
-    /// The submesh that has the garment's material.
-    fn find_part(&self, scene: &SceneIr, mesh: &MeshIr) -> Result<usize, GarmentError> {
-        let named = |s: &Submesh| material_name(scene, s) == self.material;
-        let found: Vec<usize> = (0..mesh.submeshes.len())
-            .filter(|k| named(&mesh.submeshes[*k]))
-            .collect();
-        match found[..] {
-            [part] => Ok(part),
-            _ => Err(GarmentError::Material {
-                mesh: mesh.name.clone(),
-                material: self.material.clone(),
-                found: found.len(),
-                names: mesh
-                    .submeshes
-                    .iter()
-                    .map(|s| material_name(scene, s).to_string())
-                    .collect(),
-            }),
-        }
-    }
-
-    /// The submesh's vertices: one run that no other submesh uses, as `Characters::cloth_part`
-    /// needs them.
-    fn vertices(
-        &self,
-        scene: &SceneIr,
-        mesh: &MeshIr,
-        part: usize,
-    ) -> Result<std::ops::Range<u32>, GarmentError> {
-        let indices = |s: &Submesh| {
-            let first = s.first_index as usize;
-            &mesh.indices[first..first + s.index_count as usize]
-        };
-        let mut mine = vec![false; mesh.vertex_count()];
-        for &i in indices(&mesh.submeshes[part]) {
-            mine[i as usize] = true;
-        }
-        for (k, other) in mesh.submeshes.iter().enumerate() {
-            if k == part {
-                continue;
-            }
-            if let Some(&vertex) = indices(other).iter().find(|i| mine[**i as usize]) {
-                return Err(GarmentError::Shared {
-                    vertex,
-                    position: mesh.positions[vertex as usize],
-                    material: self.material.clone(),
-                    other: material_name(scene, other).to_string(),
-                });
-            }
-        }
-        let first = mine.iter().position(|m| *m).unwrap_or(0);
-        let end = mine.iter().rposition(|m| *m).map_or(0, |last| last + 1);
-        if let Some(gap) = mine[first..end].iter().position(|m| !m) {
-            return Err(GarmentError::Gap {
-                vertex: (first + gap) as u32,
-                material: self.material.clone(),
-            });
-        }
-        if end - first > MAX_CLOTH_VERTICES {
-            return Err(GarmentError::TooLarge {
-                material: self.material.clone(),
-                vertices: end - first,
-            });
-        }
-        Ok(first as u32..end as u32)
     }
 
     /// The capsules in their joints' spaces, their ends found as `RagdollRig::new` finds them.
@@ -520,6 +468,105 @@ impl GarmentDef {
         });
         Ok(ClothBody::new(capsules.collect::<Result<_, _>>()?))
     }
+}
+
+/// The garment of `material` in the mesh called `name`: the mesh, the submesh and its vertices.
+fn find(
+    scene: &SceneIr,
+    name: Option<&str>,
+    material: &str,
+) -> Result<(usize, u32, std::ops::Range<u32>), GarmentError> {
+    let index = find_mesh(scene, name)?;
+    let mesh = &scene.meshes[index];
+    let part = find_part(scene, mesh, material)?;
+    Ok((index, part as u32, run_of(scene, mesh, part, material)?))
+}
+
+/// The mesh the file names, or the scene's one skinned mesh.
+fn find_mesh(scene: &SceneIr, name: Option<&str>) -> Result<usize, GarmentError> {
+    let skinned = || {
+        let all = scene.meshes.iter().enumerate();
+        all.filter(|(_, m)| m.is_skinned())
+    };
+    let fits = |m: &MeshIr| name.is_none_or(|name| m.name == name);
+    let mut found = skinned().filter(|(_, m)| fits(m));
+    match (found.next(), found.next()) {
+        (Some((index, _)), None) => Ok(index),
+        _ => Err(GarmentError::Mesh {
+            wanted: match name {
+                Some(name) => format!("not one skinned mesh is named {name:?}"),
+                None => "the file names no `mesh`, and the scene does not have just one".into(),
+            },
+            names: skinned().map(|(_, m)| m.name.clone()).collect(),
+        }),
+    }
+}
+
+/// The submesh that has the garment's material.
+fn find_part(scene: &SceneIr, mesh: &MeshIr, material: &str) -> Result<usize, GarmentError> {
+    let named = |s: &Submesh| material_name(scene, s) == material;
+    let found: Vec<usize> = (0..mesh.submeshes.len())
+        .filter(|k| named(&mesh.submeshes[*k]))
+        .collect();
+    match found[..] {
+        [part] => Ok(part),
+        _ => Err(GarmentError::Material {
+            mesh: mesh.name.clone(),
+            material: material.to_string(),
+            found: found.len(),
+            names: mesh
+                .submeshes
+                .iter()
+                .map(|s| material_name(scene, s).to_string())
+                .collect(),
+        }),
+    }
+}
+
+/// The submesh's vertices: one run that no other submesh uses, as `Characters::cloth_part`
+/// needs them.
+fn run_of(
+    scene: &SceneIr,
+    mesh: &MeshIr,
+    part: usize,
+    material: &str,
+) -> Result<std::ops::Range<u32>, GarmentError> {
+    let indices = |s: &Submesh| {
+        let first = s.first_index as usize;
+        &mesh.indices[first..first + s.index_count as usize]
+    };
+    let mut mine = vec![false; mesh.vertex_count()];
+    for &i in indices(&mesh.submeshes[part]) {
+        mine[i as usize] = true;
+    }
+    for (k, other) in mesh.submeshes.iter().enumerate() {
+        if k == part {
+            continue;
+        }
+        if let Some(&vertex) = indices(other).iter().find(|i| mine[**i as usize]) {
+            return Err(GarmentError::Shared {
+                vertex,
+                position: mesh.positions[vertex as usize],
+                material: material.to_string(),
+                other: material_name(scene, other).to_string(),
+            });
+        }
+    }
+    let first = mine.iter().position(|m| *m).unwrap_or(0);
+    let end = mine.iter().rposition(|m| *m).map_or(0, |last| last + 1);
+    if let Some(gap) = mine[first..end].iter().position(|m| !m) {
+        return Err(GarmentError::Gap {
+            vertex: (first + gap) as u32,
+            material: material.to_string(),
+        });
+    }
+    if end - first > MAX_CLOTH_VERTICES {
+        return Err(GarmentError::TooLarge {
+            material: material.to_string(),
+            vertices: end - first,
+        });
+    }
+    Ok(first as u32..end as u32)
 }
 
 /// The name of a submesh's material; empty without one.

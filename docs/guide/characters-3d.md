@@ -206,6 +206,7 @@ fn the_rangers_cape_fits() {
 | Need | Do |
 |---|---|
 | It passes through the body | Give the file's `body` a capsule there. `ClothBody::from_ragdoll` takes a `RagdollRig`'s instead |
+| It stops moving a few metres away | The character has a lighter mesh for the near level (`set_mesh_lods`). Add `lods: [(mesh: "ranger_lod1", material: "cape")]` to the file, and make the part with `cloth_part_with_lods` and a `ClothLodMesh` for each of `garment.lods`. One simulation moves them all |
 | It passes through itself | Set `self_collision: true` in its `cloth`. That costs more than the rest of the step, so keep it for one or two heroes |
 | It blows about indoors | Set `ClothBody::wind_share` to 0 there and 1 outside. The wind is the world's `WindField`; with none there is no wind |
 | It whips when the character teleports | `PreviousTransform::snap` on the pawn in the same tick, which every teleport needs anyway |
