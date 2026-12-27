@@ -347,6 +347,43 @@ fn a_closed_mesh_floor_leads_through_no_wall() {
     }
 }
 
+/// PHYS-80: the core in the top of a slab goes through its underside too if that is thinner than the core is deep, and is
+/// behind it if not. Neither is a reason to go down.
+#[test]
+fn a_thin_closed_mesh_is_left_by_its_top() {
+    let mut dice = Dice(0x5eed_0f80_1234_5678);
+    let v = Vec3::new;
+    for round in 0..20 {
+        let place = dice.place(round);
+        let (thick, wide) = (dice.between(0.08, 0.4), dice.between(0.05, 0.2));
+        let slab = |at: f32, x: f32| Yard {
+            slabs: vec![(v(at, -thick / 2.0, 0.0), v(x, thick / 2.0, 4.0))],
+            ..Yard::default()
+        };
+        let mut on = slab(0.0, 4.0);
+        on.boxes = vec![(v(wide, 1.5, 0.0), v(wide, 1.5, 4.0))];
+        let mut beside = slab(-2.0, 2.0);
+        beside.boxes = vec![(v(wide, 0.5, 0.0), v(wide, 2.5, 4.0))];
+        for (name, yard) in [
+            ("alone", slab(0.0, 4.0)),
+            ("wall on", on),
+            ("beside", beside),
+        ] {
+            let world = yard.build(place);
+            for _ in 0..25 {
+                let (x, z) = (dice.between(-0.4, wide), dice.between(-1.0, 1.0));
+                let foot = v(x, -dice.between(1e-4, 0.17), z);
+                let end = Yard::leaves(&world, place, foot, 8);
+                let deep = yard.depth(end);
+                assert!(
+                    end.y > 0.0 && deep < 0.01,
+                    "{name} {thick}: {foot:?} to {end:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Where a sheet is all there is, the answer is the band's own.
 #[test]
 fn a_sheet_alone_keeps_its_bits() {

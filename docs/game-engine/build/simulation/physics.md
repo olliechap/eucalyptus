@@ -5037,7 +5037,7 @@ where it took 0.01, 0.08 and 0.25.
 - On ground that falls away through a wall the core is pushed out along the ground's front, it seems,
   and so through the wall: 240 of 3,000 on a sloped field and 281 on a sloped mesh, the same ones as
   before.
-- A closed mesh slab 8 to 40 cm thick is left by its underside, as before (PHYS-80).
+- A closed mesh slab 8 to 40 cm thick was left by its underside, as before, until PHYS-80.
 
 **Tests.** D31's rows with a cuboid flush against a height field and against a mesh floor (both
 orientations, −1e-5 to −r/2, at 0 and 500 m): never through, never into the neighbour, finite and
@@ -6375,9 +6375,24 @@ Find where the swaying gets its energy or why so little of it is lost. PHYS-76 t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-50 | todo |
+| P4 | S | PHYS-50 | review |
 
 **Scope.** Filed by `reviews/phys50-ruling.md`. A character whose core is in the top of a closed mesh slab 8 to 40 cm thick is pushed down through it, in 2,978 of 3,000 places. The core is behind the triangles of the underside too, and the band (`sheet_push` in `local_frame/band.rs`) takes those for the deepest crossing, though the core has not gone through them. Leave out what the core is behind without piercing it, where that faces away from the push, as `seam.rs` does.
+
+**Built.** `sheet_push` takes only the fronts of what is pierced (or, for a height field, what the core is under), and passes over what the core is behind and has not gone through where that faces away from the push. Where a core goes through both sides of a slab, no front clears both, and the nearer one is taken, where the farther was. A mesh with one side, and a height field, are left as before.
+
+Of 3,000 places in the top of a slab, with the foot of the core up to 17 cm deep, how many end in it or under it:
+
+| Scene | Before | Now |
+|---|---|---|
+| A slab 8 to 40 cm thick alone | 2,978 | 0 |
+| A box wall on it | 2,825 | 0 |
+| A box wall beside it | 2,788 | 0 |
+| A box wall beside one 0.6 to 1.1 m thick | 745 | 0 |
+
+**Known limits.** A core that goes through both sides, and less far through the underside than through the top, is left by the underside.
+
+**Tests.** `a_thin_closed_mesh_is_left_by_its_top`, and every pin and row of PHYS-31, 48 and 50 as it was.
 
 **Gates.** None of the 3,000 goes down through the slab, nor of those with a box wall on it or beside it. Every pin and row of PHYS-31, 48 and 50 holds.
 
