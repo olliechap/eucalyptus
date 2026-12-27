@@ -36,7 +36,7 @@
 
 **Done (shots at vehicles, GAME-80, review).** Networked vehicles are recorded for rewound shots, and a rider's hit zones are recorded and drawn on the vehicle of the same tick, so a shot at a passing car or at its driver hits what the shooter saw.
 
-**Done (weapons from a vehicle's seat, GAME-78, review).** A seat says whether it may shoot and how far round (`MountSeat::shoot`, `SeatFit::driver_shoots`, `passengers_shoot`; `Never` for a vehicle unless the game says so), and `may_shoot` closes the trigger. A shot goes through the shooter's own vehicle and whoever sits in it (`ShotPasses`). Online a passenger shoots from the seat on the vehicle as drawn, and the server judges that on the vehicle at the shot's view time; a driver shoots from the predicted one. Tests: `euc_gameplay_weapons/tests/seats.rs`, `euc_gameplay_net/tests/seat_shots.rs`. Not built: projectiles with the vehicle's speed (GAME-81), turrets. Ruling: `reviews/game78-ruling.md`.
+**Done (weapons from a vehicle's seat, GAME-78, review).** A seat says whether it may shoot and how far round (`MountSeat::shoot`, `SeatFit::driver_shoots`, `passengers_shoot`; `Never` for a vehicle unless the game says so), and `may_shoot` closes the trigger. A shot goes through the shooter's own vehicle and whoever sits in it (`ShotPasses`). Online a passenger shoots from the seat on the vehicle as drawn, and the server judges that on the vehicle at the shot's view time; a driver shoots from the predicted one. Tests: `euc_gameplay_weapons/tests/seats.rs`, `euc_gameplay_net/tests/seat_shots.rs`. A weapon's `inherits` adds the seat's velocity to its projectiles (GAME-81, review). Not built: turrets. Ruling: `reviews/game78-ruling.md`.
 
 **Done (free camera and photo mode, GAME-75, review).** `euc_gameplay_camera::FreeCamera` flies by `FreeCameraInput` in real seconds: a ball that is swept and slides, inside a `FreeCameraRange` (sphere or box), with limits on pitch, lean and field of view; with its ball partly in something it may only move along it or out. `euc_gameplay::photo` is photo mode: `add_photo_camera` makes its entity (a `ViewCandidate` of kind `Photo`, off) as the world is set up, so a photo adds no entity; `open_photo_mode` starts it at the `ActiveView` and refuses by name (a networked world, no arbiter, outside the range, inside a solid, outranked and so on); `update_photo_mode` flies it once a frame with no tick; `close_photo_mode` gives the view back. The `PhotoMode` resource is there while it is open, for a HUD to hide by. The pause is `TimeFlow::pause` (KERN-52). The photo camera is never animation's viewer. Tests: `euc_gameplay_camera/tests/free.rs`, `euc_gameplay/tests/photo.rs`, and one from the wheel in `tests/vehicle_seats.rs`. Not built: a picture file from a running game, filters, depth of field, poses. Ruling: `reviews/game75-ruling.md`.
 
@@ -589,7 +589,7 @@ pub struct Weapon {
 pub struct WeaponDef {
     pub fire_mode: FireMode,         // Single, Burst{n}, Auto, Charge{secs}
     pub rpm: f32,
-    pub delivery: Delivery,          // Hitscan{range}, Projectile{speed, gravity_scale, drag}, Melee{arc}
+    pub delivery: Delivery,          // Hitscan{range}, Projectile{speed, gravity_scale, drag, inherits}, Melee{arc}
     pub damage: DamageProfile,       // base, falloff curve, zone multipliers, penetration
     pub recoil_pattern: AssetRef<RecoilPattern>,
     pub spread: SpreadModel,

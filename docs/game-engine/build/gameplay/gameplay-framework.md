@@ -1216,7 +1216,7 @@ aimed at (measured: all); a rider's recorded zone within 2 cm of the seat on the
 
 **Limits.** The place agrees as well as the view time does. Where netcode moves that (a claim outside the band it believes, or a client's clock that was put forward between the frame on screen and the shot) the place moves with it, by what the car drove meanwhile: 0.1 to 0.5 m in 3 of the 171 shots, all confirmed. Somebody on foot has the same error in their targets. A shot that a client predicts from a seat the server has already moved it out of is judged from the new one. Somebody who got in after the time that the shooter saw is passed, though the shooter saw them outside. One who got out may be hit up to a snapshot before the shooter sees them outside. A driver whose client cannot predict the vehicle, as its model differs, sees none of their own shots, while the server fires them.
 
-**Not in it.** Projectiles with the vehicle's speed (GAME-81); a turret; shooting from an animal online (GAME-72); a client's kick of the view.
+**Not in it.** Projectiles with the vehicle's velocity (GAME-81); a turret; shooting from an animal online (GAME-72); a client's kick of the view.
 
 **Ruling and code review.** `reviews/game78-ruling.md`, "GAME-78".
 
@@ -1224,9 +1224,20 @@ aimed at (measured: all); a rider's recorded zone within 2 cm of the seat on the
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | GAME-78 | todo |
+| P5 | S | GAME-78 | review |
 
-**Scope.** Filed by `reviews/game78-ruling.md` (answer F). What a passenger throws or launches leaves with the vehicle's own speed added, as a setting of the weapon. A client has a passenger's vehicle as drawn: the speed is the drawn one's, and the server's the one on record at the shot's view time.
+**Goal.** Filed by `reviews/game78-ruling.md` (answer F). What is thrown or launched from a vehicle's seat can leave with the vehicle's own velocity.
+
+**Change.**
+1. `inherits` on `Delivery::Projectile`, from 0 to 1: the share of the seat's velocity that is added to the projectile's own, 0 by default, so that shots go where the reticle is.
+2. `seat_velocity` is the seat's, with the vehicle's turn; zero on foot and on a ridden animal.
+3. Online each side takes it as the shooter saw it. A client has the vehicle's sent velocity at the time it draws it, and the server the way between two recorded poses at the shot's view time. A tick across which the vehicle was put elsewhere (`RewindBuffer::put_at`) is not one.
+
+**Tests.** `a_grenade_leaves_with_the_vehicles_velocity` (alone; a car that turns, half a share, on foot) and `a_passengers_rockets_have_the_cars_velocity` (50 ms each way, a car with its centre of mass 0.5 m behind its origin: at most 0.08 m/s apart), and the same with the car put 2 m aside in every seventh tick.
+
+**Not in it.** What is fired on foot from a moving platform, or from an animal. An aim that leads for the player.
+
+**Code review.** `reviews/game81-review.md`.
 
 ### GAME-74 Race starts
 

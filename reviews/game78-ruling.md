@@ -73,4 +73,4 @@ Accepted: a driver whose client cannot predict the vehicle (amends condition 10;
 
 **Not checked by the review.** Vehicles with several colliders, boats, trailers, worlds split into regions, replays.
 
-**How it goes in.** Decision Maker (delegated), 2026-12-27, replacing answer G's order: GAME-80 and GAME-78 may go in as one pull request, once, on the grounds of GAME-73's exception. It holds three commits (GAME-80; GAME-78 offline; GAME-78 online), each of which builds and passes its crates' tests, and goes in with a merge commit, never squashed. A revert goes newest first.
+**How it goes in.** Decision Maker (delegated), 2026-12-27, replacing answer G's order: GAME-80, GAME-78 and GAME-81 may go in as one pull request, once, on the grounds of GAME-73's exception. It holds four commits (GAME-80; GAME-78 offline; GAME-78 online; GAME-81, added the same day before the merge check began), each of which builds and passes its crates' tests, and goes in with a merge commit, never squashed. A revert goes newest first. If the check finds a fault in GAME-81 alone that is not quickly fixed, that commit is dropped.

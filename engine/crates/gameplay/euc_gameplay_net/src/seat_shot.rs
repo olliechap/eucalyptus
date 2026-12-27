@@ -9,14 +9,22 @@
 
 use euc_ecs::{Component, Entity, With, Without, World};
 use euc_gameplay::{
-    look_of, LeftSeat, MountSeat, Mountable, Riding, SeatShot, ShootsFrom, ShotPasses,
+    look_of, GameplayClock, LeftSeat, MountSeat, Mountable, Riding, SeatShot, ShootsFrom,
+    ShotPasses,
 };
 use euc_gameplay_weapons::{seat_holds_fire, Delivery, WeaponDef};
-use euc_netcode::{LagCompensator, Predicted, PredictionContext, ShotView, MAX_THROUGH};
-use euc_physics::{drawn_transform, Collider, PhysicsWorld, WorldTransform};
+use euc_kernel::TickTime;
+use euc_math::Vec3;
+use euc_netcode::{
+    InterpolationBuffer, InterpolationClock, LagCompensator, Predicted, PredictionContext,
+    ShotView, MAX_THROUGH,
+};
+use euc_physics::{drawn_transform, Collider, PhysicsWorld, Velocity, WorldTransform};
 use euc_replication::Owner;
+use euc_vehicles::{Vehicle, VehicleModels};
 
 use crate::ride::{frame_of, is_safe, seat_at, vehicle_of, NetSeat};
+use crate::vehicle_mirror::NetVehicle;
 use crate::weapon::client_owner;
 
 /// What a pawn's seat lets its weapon do this tick.
@@ -52,6 +60,53 @@ impl Seated {
         {
             let _ = world.insert(pawn, was);
         }
+    }
+}
+
+/// A vehicle as somebody who sits in it has it.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    at: WorldTransform,
+    /// Of its origin.
+    velocity: Velocity,
+}
+
+impl Frame {
+    /// As the world has it at the tick in hand.
+    fn live(world: &World, vehicle: Entity) -> Option<Self> {
+        let predicted = world.get::<Predicted>(vehicle).is_some();
+        let mirror = world.get::<NetVehicle>(vehicle).filter(|_| predicted);
+        let velocity = match mirror {
+            Some(net) => velocity_in(net),
+            None => world.get::<Velocity>(vehicle).copied().unwrap_or_default(),
+        };
+        Some(Self::of(
+            world,
+            vehicle,
+            frame_of(world, vehicle)?,
+            velocity,
+        ))
+    }
+
+    /// `vehicle` at `at`, its centre of mass going at `velocity`.
+    fn of(world: &World, vehicle: Entity, at: WorldTransform, velocity: Velocity) -> Self {
+        let models = world.resource::<VehicleModels>();
+        let model = world
+            .get::<Vehicle>(vehicle)
+            .and_then(|is| models?.get(is.model));
+        let com = model.map_or([0.0; 3], |m| m.desc().chassis.com_offset);
+        let arm = at.rotation.rotate(Vec3::new(com[0], com[1], com[2]));
+        let Velocity { linear, angular } = velocity;
+        let linear = linear - angular.cross(arm);
+        let velocity = Velocity { linear, angular };
+        Self { at, velocity }
+    }
+}
+
+fn velocity_in(net: &NetVehicle) -> Velocity {
+    Velocity {
+        linear: net.linear(),
+        angular: net.angular(),
     }
 }
 
@@ -92,12 +147,15 @@ pub(crate) fn take_seat(
     let (Some((frame, seen)), Some(look)) = (frame, look_of(world, pawn)) else {
         return Trigger::Held;
     };
+    let at = seat_at(&frame.at, &offset);
+    let arm = at.position.relative_to(frame.at.position);
     let from = ShootsFrom {
         mount: vehicle,
         seen,
+        velocity: frame.velocity.linear + frame.velocity.angular.cross(arm),
     };
-    let seated = Seated::enter(world, pawn, from, seat_at(&frame, &offset));
-    if row_of(world, vehicle, seat).is_some_and(|r| r.lets_shoot(world, pawn, look, &frame)) {
+    let seated = Seated::enter(world, pawn, from, at);
+    if row_of(world, vehicle, seat).is_some_and(|r| r.lets_shoot(world, pawn, look, &frame.at)) {
         Trigger::Seated(seated)
     } else {
         seated.leave(world, pawn);
@@ -117,16 +175,16 @@ fn judged(
     cx: &PredictionContext<'_>,
     pawn: Entity,
     vehicle: Entity,
-) -> Option<(WorldTransform, Option<u64>)> {
+) -> Option<(Frame, Option<u64>)> {
     // The host's and a bot's are where the world has them. So are the targets without a view time.
     let shot = client_owner(world, pawn).and_then(|_| cx.shot_view(world, pawn));
     let Some(shot) = shot.filter(ShotView::rewinds) else {
-        return Some((frame_of(world, vehicle)?, None));
+        return Some((Frame::live(world, vehicle)?, None));
     };
     let physics = world.resource::<PhysicsWorld>()?;
     let seen = LagCompensator::rewound_time(physics, cx.tick, shot.view).map(|at| at.tick);
     if world.get::<Owner>(vehicle) == world.get::<Owner>(pawn) {
-        return Some((frame_of(world, vehicle)?, seen));
+        return Some((Frame::live(world, vehicle)?, seen));
     }
     let then = recorded(world, cx.tick, vehicle, &shot);
     if then.is_none()
@@ -137,19 +195,49 @@ fn judged(
     Some((then?, seen))
 }
 
-/// Where the record has `vehicle` at the time of `shot`.
-fn recorded(world: &World, tick: u64, vehicle: Entity, shot: &ShotView) -> Option<WorldTransform> {
+/// How the record has `vehicle` at the time of `shot`.
+fn recorded(world: &World, tick: u64, vehicle: Entity, shot: &ShotView) -> Option<Frame> {
     let physics = world.resource::<PhysicsWorld>()?;
     let at = LagCompensator::rewound_time(physics, tick, shot.view)?;
     let rewind = physics.rewind()?;
     let local = world.get::<Collider>(vehicle)?.local;
     let hull = physics.colliders_of(physics.body_of(vehicle)?);
     let hull = hull.into_iter().find(|c| physics.is_hit_relevant(*c))?;
-    let (position, rotation) = rewind.pose_at(hull, at)?;
-    let rotation = (rotation * local.rotation.inverse()).normalize_or_identity();
-    Some(WorldTransform {
-        position: position.offset(-rotation.rotate(local.translation)),
-        rotation,
+    let pose = |at: TickTime| {
+        let (position, rotation) = rewind.pose_at(hull, at)?;
+        let rotation = (rotation * local.rotation.inverse()).normalize_or_identity();
+        Some(WorldTransform {
+            position: position.offset(-rotation.rotate(local.translation)),
+            rotation,
+        })
+    };
+    let is = pose(at)?;
+    // Poses are on record and velocities are not: how far it went in a tick up to then, and not in one
+    // across which it was put elsewhere.
+    let tick = at.tick;
+    let whole = |tick: u64| TickTime::new(tick, 0.0);
+    let last = tick.checked_sub(1);
+    let put = |tick: u64| rewind.put_at(hull, tick).unwrap_or(false);
+    let up_to = match (put(tick), put(tick + 1)) {
+        (false, false) => last.map(|last| (TickTime::new(last, at.fraction), at)),
+        (false, true) => last.map(|last| (whole(last), whole(tick))),
+        (true, _) => None,
+    };
+    let went = |(from, to): (TickTime, TickTime)| Some((pose(from)?, pose(to)?));
+    let on = || went((whole(tick), whole(tick + 1))).filter(|_| !put(tick + 1));
+    let went = up_to.and_then(went).or_else(on);
+    let per_s = 1.0 / world.resource::<GameplayClock>()?.tick_dt;
+    let velocity = went.map(|(from, to)| {
+        // Of a turn as small as a tick's, half the angle is its sine.
+        let turn = to.rotation * from.rotation.inverse();
+        Velocity {
+            linear: to.position.relative_to(from.position) * per_s,
+            angular: Vec3::new(turn.x, turn.y, turn.z) * (2.0 * turn.w.signum() * per_s),
+        }
+    });
+    Some(Frame {
+        at: is,
+        velocity: velocity.unwrap_or_default(),
     })
 }
 
@@ -159,7 +247,7 @@ const KEPT_TICKS: usize = 32;
 /// On a client's own pawn that is a passenger: where its vehicle was drawn at each tick as that was
 /// first predicted, for predicting the tick again.
 #[derive(Clone, Debug)]
-struct SeenFrom([Option<(u64, Entity, WorldTransform)>; KEPT_TICKS]);
+struct SeenFrom([Option<(u64, Entity, Frame)>; KEPT_TICKS]);
 
 impl Component for SeenFrom {}
 
@@ -170,9 +258,9 @@ fn seen(
     pawn: Entity,
     vehicle: Entity,
     drives: bool,
-) -> Option<WorldTransform> {
+) -> Option<Frame> {
     if world.get::<Predicted>(vehicle).is_some() {
-        return frame_of(world, vehicle);
+        return Frame::live(world, vehicle);
     }
     // The server has a driver's vehicle where a prediction has it. This client has none.
     if drives {
@@ -184,7 +272,15 @@ fn seen(
         let kept = kept.filter(|(tick, on, _)| (*tick, *on) == (cx.tick, vehicle));
         return kept.map(|(_, _, at)| at);
     }
+    // The mirror itself is the newest that is known, some way ahead of what is drawn.
+    let drawn = world
+        .resource::<InterpolationClock>()
+        .and_then(InterpolationClock::render_tick)
+        .zip(world.get::<InterpolationBuffer<NetVehicle>>(vehicle))
+        .and_then(|(tick, states)| states.sample(tick, 0.0));
+    let velocity = drawn.map(|state| velocity_in(state.value()));
     let at = drawn_transform(world, vehicle)?;
+    let at = Frame::of(world, vehicle, at, velocity.unwrap_or_default());
     let kept = Some((cx.tick, vehicle, at));
     match world.get_mut::<SeenFrom>(pawn) {
         Some(seen) => seen.0[slot] = kept,

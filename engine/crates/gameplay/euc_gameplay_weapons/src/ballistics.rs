@@ -5,7 +5,7 @@
 use euc_animation::{AnimNotifies, AnimNotify};
 use euc_ecs::{Component, Entity, Event, World};
 use euc_gameplay::{
-    resolve_hit, send_damage, DamageRequest, DamageSource, GameplayClock, ShotPasses,
+    resolve_hit, seat_velocity, send_damage, DamageRequest, DamageSource, GameplayClock, ShotPasses,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{
@@ -135,6 +135,7 @@ pub fn projectile_shot(
         drag,
         radius_m,
         lifetime_s,
+        inherits,
     }) = library.get(def).map(|d| d.delivery)
     else {
         return None;
@@ -146,6 +147,10 @@ pub fn projectile_shot(
     let gravity = world
         .resource::<PhysicsWorld>()
         .map_or(Vec3::new(0.0, -9.81, 0.0), |p| p.desc().gravity);
+    let mut velocity = dir * speed_mps;
+    if inherits != 0.0 {
+        velocity += seat_velocity(world, owner) * inherits;
+    }
     Some(ProjectileShot {
         weapon,
         owner,
@@ -153,7 +158,7 @@ pub fn projectile_shot(
         shot_seq,
         pellet,
         position: origin,
-        velocity: dir * speed_mps,
+        velocity,
         radius: radius_m,
         gravity: gravity * gravity_scale,
         drag,

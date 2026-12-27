@@ -471,6 +471,8 @@ fn a_teleport_does_not_sweep_a_hitbox_between_two_places() {
     }
     let (p, _) = rewind.pose_at(collider, tt(6, 0.0)).unwrap();
     assert!((p.0.x - 20.0).abs() < 1e-5);
+    let put = [5, 6, 7, 99].map(|tick| rewind.put_at(collider, tick));
+    assert_eq!(put, [Some(false), Some(true), Some(false), None]);
     let view = rewind.view_at(&w.query(), tt(5, 0.5)).unwrap();
     assert!(view
         .raycast(&down_at(10.0), &QueryFilter::default())

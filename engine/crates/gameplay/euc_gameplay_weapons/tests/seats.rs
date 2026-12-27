@@ -8,7 +8,7 @@ use euc_gameplay::harness::{wp, GreyboxBuilder, TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::*;
 use euc_gameplay_weapons::*;
 use euc_math::{Quat, Transform, Vec3};
-use euc_physics::{Collider, RigidBody, ShapeRef, WorldTransform};
+use euc_physics::{Collider, PhysicsWorld, RigidBody, ShapeRef, WorldTransform};
 
 const RIFLE: &str = include_str!("../examples/neutral.weapon.ron");
 const AHEAD: f32 = 0.0;
@@ -63,7 +63,18 @@ fn rocket(speed_mps: f32) -> impl Fn(&mut WeaponDef) {
             drag: 0.0,
             radius_m: 0.05,
             lifetime_s: 3.0,
+            inherits: 0.0,
         };
+    }
+}
+
+/// `speed_mps` on top of `inherits` of the vehicle's.
+fn thrown(speed: f32, share: f32) -> impl Fn(&mut WeaponDef) {
+    move |def| {
+        rocket(speed)(def);
+        if let Delivery::Projectile { inherits, .. } = &mut def.delivery {
+            *inherits = share;
+        }
     }
 }
 
@@ -345,4 +356,41 @@ fn a_rocket_goes_through_the_vehicle_that_it_came_from() {
     }
     assert!(scene.h.world.get::<Riding>(pawn).is_none());
     assert_eq!(hits, [Some(wall)]);
+}
+
+/// What is thrown from a seat leaves with the share of the vehicle's velocity that its weapon says,
+/// where the seat is on a vehicle that turns too; on foot with nothing.
+#[test]
+fn a_grenade_leaves_with_the_vehicles_velocity() {
+    let went = |share: f32, seated: bool| {
+        let mut scene = aboard(ALL_ROUND, 0.0, thrown(20.0, share));
+        let (car, pawn) = (scene.car, scene.h.pawn);
+        if !seated {
+            request_dismount(&mut scene.h.world, pawn, None).unwrap();
+            for _ in 0..60 {
+                scene.look(FACE_PLUS_X, 0.0, false);
+            }
+        }
+        scene.h.world.insert(car, RigidBody::dynamic()).unwrap();
+        scene.look(FACE_PLUS_X, 0.0, false);
+        let physics = scene.h.world.resource_mut::<PhysicsWorld>().unwrap();
+        let body = physics.body_of(car).unwrap();
+        let (linear, angular) = (Vec3::new(0.0, 0.0, -10.0), Vec3::new(0.0, 2.0, 0.0));
+        physics.set_velocity(body, linear, angular).unwrap();
+        scene.look(FACE_PLUS_X, 0.0, true);
+        let mut shots = scene.h.world.query::<&ProjectileShot>();
+        let shots: Vec<Vec3> = shots.iter(&scene.h.world).map(|s| s.velocity).collect();
+        assert_eq!(shots.len(), 1);
+        shots[0]
+    };
+    let own = went(0.0, true);
+    assert!((own.length() - 20.0).abs() < 1e-3, "{own:?}");
+    // 1 m left of the middle, which a turn to the left takes back.
+    let more = Vec3::new(0.0, 0.0, -10.0 + 2.0);
+    for share in [1.0, 0.5] {
+        let off = went(share, true) - own - more * share;
+        assert!(off.length() < 0.5, "{share}: {off:?}");
+    }
+    let on_foot = went(1.0, false);
+    assert!((on_foot.length() - 20.0).abs() < 1e-3, "{on_foot:?}");
 }

@@ -84,7 +84,7 @@ fit.driver_shoots = SeatShot::Never;                     // as it is by default
 - **A shot goes through the shooter's own vehicle and whoever sits in it,** with bullets and projectiles, enemies included: people in one car cannot hurt each other with guns. It is one-way. A shot from outside still stops at the collider.
 - **The eye must be clear.** With a wall or a roof of the world between the seat and the pawn's eye, there is no shot.
 - **No melee** from a vehicle's seat, and no shot while getting in or out.
-- **Projectiles do not inherit the vehicle's speed** (GAME-81). A slow grenade thrown ahead from a fast car is overtaken.
+- **Projectiles go where the reticle is,** as if the car stood still, so a slow grenade thrown ahead from a fast car is overtaken. `inherits: 1.0` in a weapon's `Projectile` has them leave with the car's velocity as well, as in the world, and something in between with a part of it. The player then has to aim off.
 - **Ridden animals** are as they were: `MountSeat::shoot` is `Free` unless you set it, and their own body stops shots.
 
 ## Each tick

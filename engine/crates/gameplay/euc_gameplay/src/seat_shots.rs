@@ -11,7 +11,7 @@ use euc_physics::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::riding::seat_row;
+use crate::riding::{seat_row, velocity_of};
 use crate::{eye_of, look_angles, HitZoneCollider, MountSeat, RidePhase, Riding};
 
 /// Whether a pawn may use its weapon from a seat.
@@ -134,14 +134,27 @@ fn eye_is_cut_off(world: &World, pawn: Entity, seat: WorldPos) -> bool {
 
 /// On a pawn while something else than its [`Riding`] says what it shoots from (`euc_gameplay_net`,
 /// for the length of its weapon's step): [`ShotPasses::of`] goes by this.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShootsFrom {
     pub mount: Entity,
     /// [`ShotPasses::seen`].
     pub seen: Option<u64>,
+    /// [`seat_velocity`].
+    pub velocity: Vec3,
 }
 
 impl Component for ShootsFrom {}
+
+/// How fast the seat goes that `pawn` shoots from, as whoever sits there sees it; zero on foot, and on
+/// a mount whose skeleton carries its riders.
+pub fn seat_velocity(world: &World, pawn: Entity) -> Vec3 {
+    if let Some(from) = world.get::<ShootsFrom>(pawn) {
+        return from.velocity;
+    }
+    let at = world.get::<WorldTransform>(pawn).map(|at| at.position);
+    let mount = ShotPasses::of(world, pawn).mount;
+    mount.map_or(Vec3::ZERO, |mount| velocity_of(world, mount, at))
+}
 
 /// On a server's pawn that sat on something: what it left last, and the last tick that the rewind
 /// record has it there.
@@ -168,7 +181,7 @@ pub struct ShotPasses {
 impl ShotPasses {
     /// What a shot of `shooter` passes now.
     pub fn of(world: &World, shooter: Entity) -> Self {
-        if let Some(&ShootsFrom { mount, seen }) = world.get::<ShootsFrom>(shooter) {
+        if let Some(&ShootsFrom { mount, seen, .. }) = world.get::<ShootsFrom>(shooter) {
             return Self {
                 shooter,
                 mount: Some(mount),

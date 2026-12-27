@@ -18,7 +18,8 @@ use euc_gameplay::{
 };
 use euc_gameplay_net::hitreg::{arsenal, late_drawing, verdicts, HEAD_Y, RIFLE};
 use euc_gameplay_net::{
-    make_networked_weapon, place_networked_vehicle, NetPawn, NetSeat, NetSeatFit,
+    make_networked_weapon, place_networked_vehicle, NetPawn, NetProjectile, NetProjectileSpec,
+    NetSeat, NetSeatFit,
 };
 use euc_gameplay_weapons::{
     hit_owner, ActiveWeapon, ShotImpact, Weapon, WeaponDef, WeaponFired, WeaponId, WeaponLibrary,
@@ -28,6 +29,7 @@ use euc_netcode::{HitResolved, HitVerdict, LagCompensator, Predicted};
 use euc_physics::{drawn_transform, Velocity, WorldTransform};
 use euc_replication::{NetId, ReplicationRegistry};
 use euc_transport::{JitterModel, LinkModel, LossModel, NetConditioner};
+use euc_vehicles::{VehicleModel, VehicleModels};
 use rides::*;
 
 const ALL_ROUND: SeatShot = SeatShot::Arc(ShootArc::ALL_ROUND);
@@ -108,11 +110,25 @@ fn arms(world: &mut World) {
         ROCKET.to_owned(),
         rapid(RIFLE, "rpm: 300.0"),
         rapid(ROCKET, "rpm: 120.0"),
+        ROCKET
+            .replace("radius_m", "inherits: 1.0, radius_m")
+            .replace("name: \"", "name: \"thrown "),
     ] {
         library
             .add(WeaponDef::from_ron(&ron).unwrap(), &tags)
             .unwrap();
     }
+}
+
+/// The rocket that has the car's velocity.
+const THROWN: u32 = 4;
+
+/// The car with its centre of mass well behind its origin.
+fn heavy_behind(world: &mut World) {
+    let mut desc = car();
+    desc.chassis.com_offset[2] = 0.5;
+    let models = world.resource_mut::<VehicleModels>().unwrap();
+    models.insert(CAR, VehicleModel::new(desc).unwrap());
 }
 
 /// The car, and a weapon for player 0 in slot 1 for a driver and in slot 0 else.
@@ -123,6 +139,9 @@ fn car_and_weapon(
     (shoot, def, slot): (SeatShot, u32, u8),
 ) {
     arms(world);
+    if def == THROWN {
+        heavy_behind(world);
+    }
     park_car(world, reg, pawns);
     let car = vehicles(world)[0];
     for seat in &mut world.get_mut::<Mountable>(car).unwrap().seats {
@@ -330,6 +349,82 @@ fn a_passengers_rockets_leave_the_car() {
     assert!(!shots.impacts.iter().any(|(on, _)| *on == Some(car)));
     let hit = shots.impacts.iter().filter(|(on, _)| *on == Some(target));
     assert!(hit.count() >= both / 2, "{:?}", shots.impacts);
+}
+
+/// With their weapon's `inherits`, a passenger's rockets have the car's velocity on both sides, each by
+/// what that side knows of it.
+#[test]
+fn a_passengers_rockets_have_the_cars_velocity() {
+    rockets_have_the_cars_velocity(false);
+}
+
+/// Put 2 m aside again and again, in every seventh tick: how far that is has no part in it.
+#[test]
+fn a_passengers_rockets_have_no_velocity_from_a_car_put_elsewhere() {
+    rockets_have_the_cars_velocity(true);
+}
+
+fn rockets_have_the_cars_velocity(put_aside: bool) {
+    let setup = Setup {
+        server: |w, reg, pawns| car_and_weapon(w, reg, pawns, (ALL_ROUND, THROWN, 0)),
+        client: |world| {
+            arms(world);
+            heavy_behind(world);
+            world.insert_resource(NetSeatFit(fit(ALL_ROUND)));
+        },
+        ..from_the_back()
+    };
+    let mut ride = Ride::new(3, clean(50.0), setup);
+    // By the shot's number, as first seen.
+    let mut sides = [const { BTreeMap::<u32, (Vec3, f32)>::new() }; 2];
+    let look = |w: &mut World, side: &mut BTreeMap<u32, (Vec3, f32)>| {
+        let car = vehicles(w).first().copied();
+        let speed = car.and_then(|car| w.get::<Velocity>(car));
+        let speed = speed.map_or(0.0, |v| v.linear.length());
+        let mut flying = w.query::<(&NetProjectileSpec, &NetProjectile)>();
+        for (spec, flies) in flying.iter(w) {
+            let new = (flies.velocity(), speed);
+            side.entry(spec.shot_seq).or_insert(new);
+        }
+    };
+    let car = ride.car;
+    for frame in 0..480 {
+        ride.scene.frame();
+        if put_aside && frame > 140 && frame % 7 == 0 {
+            ride.server(|w| {
+                let is = *w.get::<WorldTransform>(car).unwrap();
+                let aside = if frame % 2 == 0 { 2.0 } else { -2.0 };
+                let to = WorldTransform {
+                    position: is.position.offset(Vec3::new(aside, 0.0, 0.0)),
+                    ..is
+                };
+                let velocity = *w.get::<Velocity>(car).unwrap();
+                place_networked_vehicle(w, car, to, velocity).unwrap();
+            });
+        }
+        ride.server(|w| look(w, &mut sides[0]));
+        look(
+            &mut ride.scene.clients[0].world.lock().unwrap(),
+            &mut sides[1],
+        );
+    }
+    let [server, client] = sides;
+    let both = client
+        .iter()
+        .filter_map(|(k, c)| Some((c.0, *server.get(k)?)));
+    let both: Vec<(Vec3, (Vec3, f32))> = both.collect();
+    let apart = both.iter().map(|(c, (s, _))| (*c - *s).length());
+    let apart = apart.fold(0.0, f32::max);
+    println!("passenger thrown: {}, {apart} m/s apart", both.len());
+    assert!(both.len() >= 9 && apart < 0.15);
+    for (_, (went, speed)) in &both {
+        // The car goes the way that is ahead of it, about -z, and the rocket at 60 m/s to who
+        // stands there.
+        let more = went.length() - 60.0;
+        assert!(more.abs() <= speed + 1.0, "{went:?}, {speed}");
+    }
+    let (first, speed) = both[0].1;
+    assert!(first.length() > 60.0 + speed * 0.5, "{first:?}, {speed}");
 }
 
 /// Somebody who jumps out is still on their seat in what a passenger sees, and in the past that the

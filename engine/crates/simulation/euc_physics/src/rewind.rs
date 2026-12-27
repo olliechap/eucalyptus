@@ -1137,6 +1137,20 @@ impl RewindBuffer {
         ))
     }
 
+    /// Whether a recorded collider was put where it was at `tick`, by a teleport or a restore, and
+    /// did not get there from where it was a tick before. `None` for one not recorded then.
+    pub fn put_at(&self, collider: ColliderHandle, tick: u64) -> Option<bool> {
+        if let Some(r) = &self.regions {
+            return r
+                .handles
+                .collider_routes(collider)
+                .find_map(|(id, inner)| r.subs.get(&id)?.buf.as_ref()?.put_at(inner, tick));
+        }
+        let i = self.index_of(TickTime::new(tick, 0.0)).ok()?;
+        let entry = self.slots[i].find(collider).filter(|e| !e.left)?;
+        Some(entry.jump)
+    }
+
     /// [`crate::PhysicsWorld::carry_recorded`] in the newest slot.
     /// `collider` is a handle of region `id`'s world in a grid.
     pub(crate) fn carry(
