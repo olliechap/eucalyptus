@@ -80,6 +80,8 @@ mod shake;
 mod sight;
 mod surroundings;
 mod tags;
+#[cfg(feature = "vehicles")]
+mod vehicles;
 mod warped;
 
 pub use abilities::{
@@ -191,6 +193,8 @@ pub use surroundings::{
     MoveEnvironment, MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
+#[cfg(feature = "vehicles")]
+pub use vehicles::{VehicleBindings, VehicleIntent};
 pub use warped::{
     start_warped_move, use_stand_point, TraversalMontages, WarpRefusal, WarpedMontage, WarpedMove,
     WarpedMoveEnd, WarpedMoveEnded, WarpedMoveKind, WarpedUse, WARPED_MOVES, WARPED_STARTS,

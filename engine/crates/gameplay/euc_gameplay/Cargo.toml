@@ -16,6 +16,9 @@ tools = ["dep:euc_agent_surface"]
 # The save store over world partition (GAME-45, `save_world`): an open-world game turns it on;
 # a 2D game that links this crate links no world partition.
 world = ["dep:euc_world"]
+# How a vehicle reads its driver (INPUT-10): a game with vehicles turns it on, and a game without
+# links no vehicles.
+vehicles = ["dep:euc_vehicles"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -41,6 +44,7 @@ blake3 = { workspace = true }
 # Save payloads are zstd frames (GAME-16); zstd only through euc_compress.
 euc_compress = { workspace = true }
 euc_world = { workspace = true, optional = true }
+euc_vehicles = { workspace = true, optional = true }
 
 [lints.rust]
 unsafe_code = "forbid"

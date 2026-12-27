@@ -201,6 +201,7 @@ fn scene(rockets: bool, cover: bool) -> Scene {
             anim_predict: None,
             before_anim_predict: None,
             vehicles: false,
+            backs: false,
             host_script: None,
             before_predict: None,
         },

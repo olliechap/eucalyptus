@@ -51,6 +51,7 @@ mod assist;
 mod context;
 mod control;
 mod device;
+mod driving;
 mod edge_look;
 mod error;
 mod frame;
@@ -92,6 +93,11 @@ pub use assist::{
 pub use context::{Binding, BindingDef, ConsumePolicy, ContextDef, ContextStack, InputContext};
 pub use control::{stick_axes, trigger_axis, Control, ControlKey, DeviceFamily};
 pub use device::{DeviceKindChanged, DeviceManager};
+pub use driving::{
+    driving_actions, driving_context, ControlMode, ControlModes, BRAKE, CLUTCH, DRIVING_CONTEXT,
+    DRIVING_PRIORITY, GEAR_DOWN, GEAR_UP, HANDBRAKE, HORN, STEER, STEER_LEFT, STEER_RIGHT,
+    THROTTLE,
+};
 pub use edge_look::{EdgeLook, EDGE_LOOK_SPEED_KEY};
 pub use error::InputError;
 pub use frame::{
@@ -121,10 +127,11 @@ pub use latch::{LatchedView, LookLatch};
 pub use map::{ActionMap, PlayerSlot, STICK_PRESS};
 pub use modifier::{
     AxisCurve, DeadZone, DeadZoneKind, InputTuning, Modifier, ResponseCurve, StickPreview,
-    BINDINGS_PRESET_KEY, BUFFER_SECS_KEY, HAPTICS_VIBRATION_KEY, LOOK_INVERT_X_KEY,
-    LOOK_INVERT_Y_KEY, PAD_CURVE_KEY, PAD_DEAD_ZONE_SHAPE_KEY, PAD_LEFT_INNER_KEY,
-    PAD_LEFT_OUTER_KEY, PAD_LOOK_SPEED_KEY, PAD_RIGHT_INNER_KEY, PAD_RIGHT_OUTER_KEY,
-    PAD_TRIGGER_THRESHOLD_KEY, POWER_CURVE_EXPONENT,
+    BINDINGS_PRESET_KEY, BUFFER_SECS_KEY, DRIVE_PEDAL_CURVE_KEY, DRIVE_PEDAL_INNER_KEY,
+    DRIVE_STEER_CURVE_KEY, HAPTICS_VIBRATION_KEY, LOOK_INVERT_X_KEY, LOOK_INVERT_Y_KEY,
+    PAD_CURVE_KEY, PAD_DEAD_ZONE_SHAPE_KEY, PAD_LEFT_INNER_KEY, PAD_LEFT_OUTER_KEY,
+    PAD_LOOK_SPEED_KEY, PAD_RIGHT_INNER_KEY, PAD_RIGHT_OUTER_KEY, PAD_TRIGGER_THRESHOLD_KEY,
+    POWER_CURVE_EXPONENT,
 };
 pub use mouse::{
     aim_scale, counts_per_turn, degrees_per_count, AimZoom, MouseSensitivity, AIM_RATIO_KEY,

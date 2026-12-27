@@ -1850,6 +1850,7 @@ dependencies = [
  "euc_physics",
  "euc_platform",
  "euc_reflect",
+ "euc_vehicles",
  "euc_verify_harness",
  "euc_vfx",
  "euc_world",

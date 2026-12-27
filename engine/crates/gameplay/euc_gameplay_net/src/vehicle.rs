@@ -28,7 +28,7 @@ use euc_asset_db::AssetId;
 use euc_ecs::{
     Component, Entity, QueryState, Resource, ScheduleLabel, SystemDesc, With, Without, World,
 };
-use euc_input::{ActionId, InputFrame, InputFrameAssembler};
+use euc_gameplay::VehicleIntent as NetVehicleIntent;
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
     drawn_or, mark_teleport, HostOwned, InterpClass, InterpOptions, InterpolationBuffer,
@@ -45,10 +45,10 @@ use euc_replication::{
 use euc_vehicles::{
     agreement_hash, repair_vehicle, rolling_wheels, show_vehicle, velocity_on_waking,
     CarriedGround, ChassisKinematics, DamageEffects, DamagePhase, ExternalVehicle, Fidelity,
-    GearRequest, SeatRole, SurfaceGripTable, Vehicle, VehicleDamage, VehicleDesc, VehicleError,
-    VehicleEvent, VehicleFocus, VehicleInput, VehicleLod, VehicleModel, VehicleModels,
-    VehicleNetState, VehicleRules, VehicleSettings, VehicleShown, VehicleStepper, VehicleTelemetry,
-    VehicleWater, Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, TELEMETRY,
+    SeatRole, SurfaceGripTable, Vehicle, VehicleDamage, VehicleDesc, VehicleError, VehicleEvent,
+    VehicleFocus, VehicleInput, VehicleLod, VehicleModel, VehicleModels, VehicleNetState,
+    VehicleRules, VehicleSettings, VehicleShown, VehicleStepper, VehicleTelemetry, VehicleWater,
+    Wheels, CHASSIS, DAMAGE, FOLLOW, LOD, TELEMETRY,
 };
 
 use crate::vehicle_mirror::{
@@ -80,93 +80,6 @@ pub const SHOW_VEHICLES: &str = "gameplay_net.show_vehicles";
 const KEPT_TICKS: usize = 32;
 /// How often a second what others see of a vehicle's wheels and engine may change.
 const SHOWN_HZ: f32 = 15.0;
-
-/// The frame's actions that drive a vehicle. A button gives all or nothing; the strongest of an
-/// action's button and its axis counts.
-#[derive(Clone, Debug, PartialEq)]
-pub struct VehicleBindings {
-    pub throttle: ActionId,
-    pub brake: ActionId,
-    pub steer_left: ActionId,
-    pub steer_right: ActionId,
-    pub handbrake: ActionId,
-    pub clutch: ActionId,
-    pub gear_up: ActionId,
-    pub gear_down: ActionId,
-    /// Axes: a trigger's 0 to 1, and a stick's or a wheel's -1 (left) to 1.
-    pub throttle_axis: Option<ActionId>,
-    pub brake_axis: Option<ActionId>,
-    pub steer_axis: Option<ActionId>,
-    pub clutch_axis: Option<ActionId>,
-}
-
-impl Default for VehicleBindings {
-    fn default() -> Self {
-        let id = ActionId::from_name;
-        Self {
-            throttle: id("throttle"),
-            brake: id("brake"),
-            steer_left: id("steer_left"),
-            steer_right: id("steer_right"),
-            handbrake: id("handbrake"),
-            clutch: id("clutch"),
-            gear_up: id("gear_up"),
-            gear_down: id("gear_down"),
-            throttle_axis: None,
-            brake_axis: None,
-            steer_axis: None,
-            clutch_axis: None,
-        }
-    }
-}
-
-/// How a vehicle reads its driver's `InputFrame`: the same on the server and every client.
-#[derive(Clone, Debug)]
-pub struct NetVehicleIntent {
-    pub layout: InputFrameAssembler,
-    pub bindings: VehicleBindings,
-}
-
-impl NetVehicleIntent {
-    /// What `frame` asks of a vehicle; without a frame, nothing. A gear is asked for by the press
-    /// of its button, so that one held down asks once.
-    pub fn read(&self, frame: Option<&InputFrame>) -> VehicleInput {
-        let Some(frame) = frame else {
-            return VehicleInput::default();
-        };
-        let button = |id: ActionId| self.layout.button_of(id);
-        let held = |id| f32::from(u8::from(button(id).is_some_and(|b| frame.button(b))));
-        let axis = |id: Option<ActionId>| {
-            let (x, _) = id.and_then(|id| self.layout.axes_of(id))?;
-            frame.axes.get(x).copied()
-        };
-        let pedal = |by, stick| held(by).max(axis(stick).unwrap_or(0.0));
-        let b = &self.bindings;
-        let keys = held(b.steer_right) - held(b.steer_left);
-        let steer = axis(b.steer_axis)
-            .filter(|stick| stick.abs() > keys.abs())
-            .unwrap_or(keys);
-        let (up, down) = (button(b.gear_up), button(b.gear_down));
-        let gear_request = frame.edges.iter().filter(|edge| edge.pressed).fold(
-            GearRequest::None,
-            |asked, edge| match Some(edge.button) {
-                pressed if pressed == up => GearRequest::Up,
-                pressed if pressed == down => GearRequest::Down,
-                _ => asked,
-            },
-        );
-        VehicleInput {
-            throttle: pedal(b.throttle, b.throttle_axis),
-            brake: pedal(b.brake, b.brake_axis),
-            steer,
-            handbrake: held(b.handbrake) > 0.0,
-            clutch: pedal(b.clutch, b.clutch_axis),
-            gear_request,
-            ..VehicleInput::default()
-        }
-        .sanitised()
-    }
-}
 
 /// What networked vehicles have done since the world began.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -725,7 +638,7 @@ impl Driven {
         self.vehicles.clear();
         self.vehicles.extend(query.iter(world));
         for &e in &self.vehicles {
-            let asked = intent.read(cx.input(world, e));
+            let asked = intent.read_for(world, e, cx.input(world, e));
             if let Some(input) = world.get_mut::<VehicleInput>(e) {
                 // Which assists a vehicle has is the server's game's to say.
                 *input = VehicleInput {
@@ -876,7 +789,7 @@ impl Driver {
                     .and_then(NetVehicleRules::assists_override);
                 let input = VehicleInput {
                     assists_override: over,
-                    ..intent.read(cx.input(world, e))
+                    ..intent.read_for(world, e, cx.input(world, e))
                 };
                 set(world, e, input);
                 self.stepped.push(e);

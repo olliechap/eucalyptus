@@ -330,9 +330,75 @@ change; the packet-log golden (header `0xb3e0e172d99dcedf`) and the demo pass un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-02 | todo |
+| P4 | M | VEH-02, VEH-05, VEH-17 | done |
 
-**Scope.** Vehicle and mount contexts, analogue throttle and brake curves, enter and exit.
+**Goal.** A game puts a player behind a wheel with one call, and has a car that keys and a pad drive well: throttle and brake by how far the
+trigger is, steering by how far the stick is, each bent by the player's own curve, and a brake pedal that backs once the car stands. Before,
+each game wrote the actions, the bindings and the swap itself, a trigger had no more than its threshold, a stick that steers got the look curve,
+and an automatic only backed if the player asked for a gear twice.
+
+**Ruling.** Plan approved with changes by the Decision Maker (delegated), 2026-12-27: `reviews/input10-ruling.md`.
+
+**Change.**
+
+1. **Ready-made controls** (`euc_input`, `src/driving.rs`). `driving_actions()`: `throttle`, `brake`, `clutch` and `steer` (`axis1d`),
+   `steer_left`, `steer_right`, `handbrake`, `gear_up`, `gear_down` and `horn` (buttons). `driving_context()`, at priority 50 under a menu's 100,
+   hides the controls it uses from what is under it, and leaves the look and the usual `use` controls alone. `euc_input` learns no vehicle type.
+
+   | | Keys | Pad |
+   |---|---|---|
+   | Throttle, brake | W, S or the arrows | Right trigger, left trigger |
+   | Steer | A, D or the arrows | Left stick |
+   | Handbrake | Space | South |
+   | Gear up, down | Left Shift, left Ctrl | Right shoulder, left shoulder |
+   | Clutch | C | none |
+   | Horn | H | Left stick pressed |
+2. **Enter and exit.** `ControlMode { OnFoot, Driving, Passenger, Riding }`, and `ControlModes::set(&mut ActionMap, PlayerSlot, ControlMode)`, which a
+   game may call every tick with what its pawn does: it swaps the context when that changes, and only then. `Passenger` and `Riding` push nothing
+   unless the game gives them a context (`ControlModes::with`): a mount reads its rider's own `PawnInput`.
+3. **Curves.** Modifiers `PlayerPedal` and `PlayerSteer`, from three new live rows: `input.drive.pedal_curve`, `input.drive.steer_curve` (0.5 to 3,
+   the power of the travel; 1 is linear) and `input.drive.pedal_inner`. A stick that steers keeps its own dead zones, and the look curve does not touch
+   it. They act on the client, before `InputFrame`, so a server and a replay need nothing new.
+4. **Frame to vehicle** (`euc_gameplay`, `src/vehicles.rs`, behind the new feature `vehicles`, off by default). `VehicleBindings` and its reader,
+   `VehicleIntent`, moved from `euc_gameplay_net`, which turns the feature on and keeps the old names (`NetVehicleIntent`). The default
+   bindings also read `throttle`, `brake`, `clutch` and `steer` as axes, so they fit (1) with nothing to set, and buttons of those names still work.
+5. **The brake backs.** `VehicleIntent::read_for(world, vehicle, frame)`, with `VehicleIntent::backs`. It acts for an automatic with a reverse gear
+   and no hull. Slower than 0.5 m/s, the brake alone asks for reverse; in reverse, once the shift is over, the pedals change places; standing in
+   reverse, or while it still shifts to it, the throttle or neither pedal asks for first. The player's own gear request comes first in its tick. It reads
+   the gear from `Wheels` and the speed from the chassis, which prediction puts back, and never telemetry. The server and the predicting client
+   both call it; the vehicles' step and computer drivers know nothing of it.
+6. **Guide.** The page [Driving](../../../guide/driving.md).
+
+**Tests.** `euc_input` `tests/driving.rs`, `euc_gameplay` `tests/vehicles.rs`, `euc_gameplay_net` `tests/vehicle.rs`.
+
+| What | Bound |
+|---|---|
+| Get in with `use` held, let go, press again; get out the same way | in once, out once; 0 extra edges in the frames |
+| `W` and the jump key held through getting in and out | throttle and handbrake from the next sample; walks on after; what the new mode lacks is `Canceled` |
+| One local player drives while another walks | each has only their own |
+| Left Shift or left Ctrl held while getting in | no gear is asked for until it is pressed again |
+| A menu over driving | throttle, brake and steer read 0 and are `Canceled` |
+| `ControlModes::set` 1,000 times with the same mode | one change, one context |
+| A trigger and a stick at 0, at the dead zone, between and full, with powers 0.5, 1 and 3 | 0, 0, the curve within 1e-5, exactly 1; never falls as the travel grows |
+| Left and right keys together | 0 |
+| Every action has a control, a label, and a physical control in the plain, swapped and both one-handed layouts; one is rebound | all |
+| Each automatic among the example cars on `brake` from 8 m/s for 10 s, then `throttle` | enters reverse once, within 0.5 s of standing, backs at over 2 m/s, leaves reverse once and drives on |
+| The example car: a tap on the brake shorter than its shift, on a slope of 6 degrees, nose down and nose up | in first within 0.5 s of its release; goes no further than with `backs` off |
+| Both pedals held at a stand for 10 s | at most two gear changes, then none |
+| A manual, no reverse gear, a hull, and `backs: false` | the input of `read`, unchanged |
+| Forwards, back and forwards over the network, 100 ms there and back | no corrections on a clean link; with 2 % lost, no more than the same drive by gear button, and at most 5 cm |
+
+**Not in it.** Seats, who sits where and the animation (GAME-15, which calls (2)); aircraft controls; force-feedback wheels; easing in a key's
+steering; touch bindings, which a game adds for its own layout; a setting for the player to turn backing off (the game chooses).
+
+**Built (done).** As above. Approved with five fixes by the Decision Maker (delegated), 2026-12-27; all are in. Known limits:
+
+- `backs` is not on the wire. A server and a client that differ in it correct each other all the time.
+- "Stands" is by the chassis' own speed, so on a deck that moves faster than 0.5 m/s the brake does not back; the gear button does.
+- With `backs` on, an automatic put in reverse by the gear button goes back to first when it stands with neither pedal down.
+- A `Trigger::Down` action whose control is held through the swap is a press in the frame: Space held while getting out jumps.
+- The brake let go for a moment while the box shifts into reverse sends it to first, and then back to reverse.
+- Nobody has felt it yet: the three defaults are the ruling's judgement, and GAME-15's feel test may move them.
 
 **Spec.** Evolution path v1 (P4).
 
