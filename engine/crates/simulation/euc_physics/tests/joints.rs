@@ -812,7 +812,7 @@ fn what_carries_a_load_on_joints_sleeps() {
     let (arms, tables) = (sleep(true), sleep(false));
     println!("asleep of {seeds}: {arms} arms, {tables} tables");
     assert!(
-        arms.min(tables) * 10 >= seeds * 9,
+        arms.min(tables) >= seeds * 9 / 10,
         "{arms} arms, {tables} tables"
     );
 }
