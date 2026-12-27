@@ -1104,6 +1104,7 @@ Roadmap: P1 — · P2 **v1** · P3 ↑ net sync, aim offsets · P4 ↑ driving �
 Roadmap: P1 **v1** · P2 ↑ 3D · P3 ↑ gunshot readability · P4 ↑ vehicles, propagation · P5 v2 acoustics, adaptive music · P6 ↑ voice playback · P7 v3
 
 **Done**
+- Loops that fade into each other by a parameter and follow it in pitch (`ContainerNode::Blend`), and `SoundSink` for crates that only name sounds (AUD-07, done).
 - Sound events from RON banks with random, sequence, layer and switch containers, variations, limits, cooldowns, captions.
 - 3D: attenuation curves, air absorption, cones, Doppler, stereo, 5.1, 7.1.4 and headphone panning.
 - Voice management with stealing and virtual voices; parameters driving events and buses; `post_at_tick`.
@@ -1252,6 +1253,7 @@ Roadmap: P1 **v1** · P2 ↑ contexts, gamepad · P3 ↑ timestamped `InputFrame
 Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predicted hits · P4 ↑ mount, race rules, replays, photo mode · P5 v2 inventory, saves, interaction · P6 ↑ race sessions, co-op activities · P7 v3
 
 **Done**
+- `VehicleSounds`: engine, tyre, skid, horn and gear sounds for the nearest vehicles, from telemetry (AUD-07, done).
 - `PlayerController`, `Pawn`, possession, `GameMode` with `FreeRoam`; `MoveIntent` from input, bots or replays.
 - `CharacterMovement` capsule: walk, sprint, crouch, slide, jump and fall with coyote time and buffer, vault and mantle, climb with stamina (hang when empty), ladders; `External` mode.
 - Riding kinematic bodies; data-driven `MovementParams` from `.move.ron` with cvars; root motion input.

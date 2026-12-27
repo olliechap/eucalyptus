@@ -17,7 +17,7 @@
 //! however many of its walls a ray crosses.
 //!
 //! Portal paths, reverb zones and the `Underwater` listener need world-partition interiors and
-//! the environment module, and come with AUD-07 and AUD-26.
+//! the environment module, and come with AUD-34 and AUD-26.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -26,6 +26,7 @@ use std::sync::Arc;
 use euc_audio::{
     AcousticQuery, AcousticRay, AudioEngine, EmitterPose, ListenerPose, OcclusionResult,
 };
+pub use euc_audio_types::AudioEmitter;
 use euc_ecs::{Component, Entity, QueryState, With, World};
 use euc_kernel::JobSystem;
 use euc_math::{Vec3, WorldPos};
@@ -46,21 +47,6 @@ pub struct AudioListener {
 }
 
 impl Component for AudioListener {}
-
-/// An entity that emits sound. Events posted on it follow its [`WorldTransform`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AudioEmitter {
-    /// Size of the source; near a large source the image widens.
-    pub size_m: f32,
-}
-
-impl Default for AudioEmitter {
-    fn default() -> Self {
-        Self { size_m: 0.0 }
-    }
-}
-
-impl Component for AudioEmitter {}
 
 /// What one surface does to sound passing through it.
 #[derive(Clone, Copy, Debug, PartialEq)]

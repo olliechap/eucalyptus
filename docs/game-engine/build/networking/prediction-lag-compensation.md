@@ -1354,7 +1354,8 @@ to NETC-19, binary plus zstd with the RON form left Open, captures allowed in a 
 
 
 **Scope.** `RollbackSession` for small deterministic games, separate from the shooter path. Gate:
-checksum test; a person reviews the determinism requirement.
+checksum test; a person reviews the determinism requirement. `VehicleSounds` (AUD-07) puts an `AudioEmitter` on a vehicle that is heard, and
+`capture_world` refuses a component that its set does not list: list it, or say that such a world is not given to `VehicleSounds`.
 
 **Spec.** Task slicing step 8.
 

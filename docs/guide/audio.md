@@ -15,6 +15,8 @@ one is unplugged, waits for one when it starts with none, and keeps music playin
 | Play a sound once | `engine.play_media(id, engine.master(), volume, looping)` |
 | Louder, panned, pitched | `engine.play_media_with(id, bus, PlayOptions { .. })` |
 | Sounds from files, placed in the world, with variation | A `SoundBank` (`sounds/bank.ron` in `content/`) loaded with `Audio::load_bank(&client.content, path)` (on `client.audio`); post its events on an emitter; `ListenerPose::overhead` for a top-down or isometric listener |
+| A sound that changes with a value: an engine by its speed, wind by its strength | `ContainerNode::Blend` in the event: loops, each at its place on a parameter; `follow_pitch` pitches them too. `engine.set_param` as it changes |
+| Engines, tyres, skids and horns of vehicles | `euc_gameplay::VehicleSounds` ([Driving](driving.md#how-it-sounds)) |
 | Music that follows the game: states, layers by intensity, changes on the beat or bar, stingers | `Audio::load_music` with a `MusicSet`, then `engine.music_mut()`: `request`, `set_intensity`, `stinger` ([below](#music-that-follows-the-game)) |
 | Crossfade music by hand | `engine.stop(instance, fade_ms)` and a second `play_media` |
 | An echo that music and sounds share (delay, feedback, a low-pass in the loop) | `AudioEngine::set_bus_echo` with an `Echo` on a bus; play everything that shares it on that bus or buses under it (`add_named_bus` under `music` keeps the music volume) |

@@ -84,7 +84,121 @@ Give the same `VehicleIntent` to `euc_gameplay_net::NetVehiclePlugin` (as `NetVe
 client. It calls `read_for` on both sides. Nothing sends the bindings or `backs`: sides that differ in them correct
 each other all the time.
 
+## How it sounds
+
+`VehicleSounds` starts and stops the loops of the vehicles nearest to the listener and tells them how fast the engine
+turns and how the tyres slide. You bring the sounds: a set per vehicle model that names events, and a bank that has them.
+
+```ron
+// VehicleSoundSet. Whatever you leave out is not heard.
+(
+    version: 1,
+    engine: Some("car.engine"),   // a loop
+    roll: Some("car.roll"),       // a loop, while the wheels turn on the ground
+    skid: Some("car.skid"),       // a loop, while a tyre slides
+    horn: Some("car.horn"),       // a loop, while the game blows it
+    gear: Some("car.gear"),       // once a change of gear
+    audible_m: 150.0,             // heard within this; end your events' curves here
+    size_m: 2.0,
+)
+```
+
+An engine is loops recorded at steady speeds. A `Blend` plays the two on either side of the engine's own speed, and pitches
+them to it:
+
+```ron
+// SoundBank
+(
+    version: 2,
+    name: "car",
+    events: [
+        (
+            name: "car.engine",
+            params: [
+                (name: "vehicle.rpm", max: 8000.0),
+                (name: "vehicle.load"),
+            ],
+            root: Blend(param: "vehicle.load", children: [
+                (0.0, Blend(param: "vehicle.rpm", follow_pitch: true, children: [
+                    (900.0, Sample(media: "idle", looping: true)),
+                    (3000.0, Sample(media: "coast_3000", looping: true)),
+                    (6000.0, Sample(media: "coast_6000", looping: true)),
+                ])),
+                (1.0, Blend(param: "vehicle.rpm", follow_pitch: true, children: [
+                    (1500.0, Sample(media: "pull_1500", looping: true)),
+                    (3000.0, Sample(media: "pull_3000", looping: true)),
+                    (6000.0, Sample(media: "pull_6000", looping: true)),
+                ])),
+            ]),
+            attenuation: (min_m: 4.0, max_m: 150.0),
+            doppler: 1.0,
+        ),
+        (
+            name: "car.roll",
+            params: [(name: "vehicle.speed", max: 60.0)],
+            bindings: [(param: "vehicle.speed", target: VolumeDb, curve: [(0.0, -40.0), (10.0, -12.0), (40.0, 0.0)])],
+            root: Switch(
+                group: "surface",
+                cases: [("gravel", Sample(media: "roll_gravel", looping: true))],
+                default: Some(Sample(media: "roll_road", looping: true)),
+            ),
+            attenuation: (min_m: 3.0, max_m: 60.0),
+        ),
+        (
+            name: "car.skid",
+            params: [(name: "vehicle.skid", max: 20.0)],
+            bindings: [(param: "vehicle.skid", target: VolumeDb, curve: [(0.0, -30.0), (3.0, -6.0), (10.0, 0.0)])],
+            root: Sample(media: "skid", looping: true),
+            attenuation: (min_m: 4.0, max_m: 120.0),
+        ),
+        (name: "car.horn", root: Sample(media: "horn", looping: true), attenuation: (min_m: 8.0, max_m: 150.0)),
+        (name: "car.gear", root: Sample(media: "gear"), attenuation: (min_m: 2.0, max_m: 30.0)),
+    ],
+)
+```
+
+`AudioWorld` and `AudioListener` are `euc_audio_world`'s: add it beside `euc_gameplay`. One `AudioWorld` places every sound of the
+world, so if your game has one already, use that.
+
+```rust
+// At the start. The bank's sounds lie beside it, as `idle.wav` (or `.flac`, `.ogg`, `.mp3`).
+let audio = client.audio.as_mut().unwrap();                     // `None` where there is no sound
+audio.load_bank(&client.content, "sounds/car.ron")?;
+let mut sets = VehicleSoundSets::default();
+sets.insert(car_model, &VehicleSoundSet::from_ron(&text)?)?;   // the `AssetId` in `Vehicle::model`
+sets.name_surface(SurfaceType(3), "gravel");                   // your material table's surface
+world.insert_resource(sets);
+let (mut sounds, mut placed) = (VehicleSounds::default(), AudioWorld::default());
+// Who hears: the camera's entity, or the player's. It needs a `WorldTransform`, which you keep where the camera is.
+world.insert(ears, AudioListener::default())?;
+
+// Once a frame, on a client, in this order.
+let heard_from = world.get::<WorldTransform>(ears).map(|at| at.position);
+sounds.update(&mut world, heard_from, frame_s, &mut audio.engine);
+placed.update(&world, &mut audio.engine, frame_s);
+// The client updates `audio.engine` itself.
+```
+
+| What it tells an event | |
+|---|---|
+| `vehicle.rpm` | How fast the engine turns, never negative |
+| `vehicle.load` | What it gives, 0 to 1. Another player's vehicle gives its throttle, and does not dip while it shifts |
+| `vehicle.speed`, `vehicle.skid` | Metres per second: the vehicle's, either way, and the worst tyre's over the ground |
+| `vehicle.immersed` | How much of a boat's hull is under water, 0 to 1 |
+| The switch `surface` | What most wheels stand on, by the name you gave it; the switch's default for any other |
+
+- **Horn and key.** Give the vehicle a `VehicleSoundState { engine_on, horn }`. Without one the engine is on. Nothing sends it over
+  the network: set it on each client from what your game sends.
+- **Make the loops of a blend from separate recordings.** Two that are copies of each other rise by up to 3 dB half way between them.
+- **A pause.** The engine goes on turning while the game is paused unless the vehicles' bus is among the
+  `sound_buses` of your [time settings](time.md), which also slow it down in slow motion. The bank above plays on `sfx`, with all other
+  effects. For a bus of their own, `add_named_bus("vehicles", sfx, ..)` on `audio.engine` before the bank loads, and `bus: "vehicles"` in its events.
+- **How many.** `gameplay.vehicle_sounds_max` (24) are heard, the nearest; call `apply_setting` with its value when settings change. An engine as
+  above takes up to four voices of `snd.max_voices`, and only while it is heard.
+- **On a path.** A `Kinematic` vehicle has a speed and nothing else, so only its tyres are heard.
+- **Split screen.** There is one listener: vehicles near the second player only are not heard.
+
 ## Not built yet
 
-Seats and getting in and out with an animation (GAME-15), engine sounds (AUD-07), aircraft, steering wheels
-with force feedback.
+Seats and getting in and out with an animation (GAME-15), aircraft, steering wheels with force feedback, an engine
+played from one recorded sweep (AUD-35).
