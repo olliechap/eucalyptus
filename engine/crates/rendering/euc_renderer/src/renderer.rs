@@ -275,6 +275,8 @@ struct FrameScratch {
     /// Enabled features' names, and the resources they create, for [`BuildContext`].
     names: Vec<&'static str>,
     created: Vec<&'static str>,
+    /// Resources the live features read, kept likewise.
+    read: Vec<&'static str>,
     /// A graph name being looked up.
     name: String,
     /// The frame's views: those features add, then the caller's (LGT-24).
@@ -1081,20 +1083,25 @@ impl Renderer {
                 .map(|slot| slot.feature.name()),
         );
         let names = &*names;
-        let created = &mut scratch.created;
-        created.clear();
-        created.extend(
-            self.features
-                .iter()
-                .filter(|slot| slot.live())
-                .flat_map(|slot| slot.uses.iter())
-                .filter(|u| u.kind == UseKind::Create)
-                .map(|u| u.resource),
-        );
-        created.sort_unstable();
-        created.dedup();
+        let declared = |names: &mut Vec<&'static str>, kind: UseKind| {
+            names.clear();
+            names.extend(
+                self.features
+                    .iter()
+                    .filter(|slot| slot.live())
+                    .flat_map(|slot| slot.uses.iter())
+                    .filter(|u| u.kind == kind)
+                    .map(|u| u.resource),
+            );
+            names.sort_unstable();
+            names.dedup();
+        };
+        let (created, read) = (&mut scratch.created, &mut scratch.read);
+        declared(created, UseKind::Create);
+        declared(read, UseKind::Read);
         // Last frame's lists and names, so declaring the same graph allocates none (REND-53).
         let mut graph = RenderGraph::reusing(&mut self.graph_cache);
+        graph.describe_imports(&device);
         let mut translucent_late = 0;
         for view in &views {
             graph.begin_view(view.id);
@@ -1136,6 +1143,7 @@ impl Renderer {
                 frame: self.frame,
                 features: names,
                 created,
+                read,
                 translucent: &self.translucent,
             };
             self.translucent.clear();

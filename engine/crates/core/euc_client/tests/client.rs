@@ -549,7 +549,9 @@ fn a_settings_listener_hears_every_apply() {
 fn slow_frames_take_the_games_quality_steps() {
     use euc_settings::{FrameTime, QualityLadder, QualityStep, Tier};
     const DISTANCE: &str = "r.shadow.distance_m";
-    let mut client = Client::headless_for_test(desc()).unwrap();
+    let mut desc = desc();
+    desc.settings = PlayerSettingsDesc::rows(&["settings.quality_preset", "r.shadow.contact"]);
+    let mut client = Client::headless_for_test(desc).unwrap();
     client.settings.store.apply_preset(Tier::Phone).unwrap();
     client
         .set_quality_ladder(QualityLadder::new([
@@ -587,6 +589,14 @@ fn slow_frames_take_the_games_quality_steps() {
     let bad = QualityLadder::new([QualityStep::new("x").off("r.nothing")]);
     assert!(client.set_quality_ladder(bad).is_err());
     assert_eq!(client.auto_quality().level(), 2);
+    // Another setting changed keeps them (SET-26), and only a new preset starts over.
+    let contact = euc_reflect::settings::SettingValue::Bool(true);
+    let edits = client.settings.store.quality_edits();
+    let set = client.settings.store.set("r.shadow.contact", contact);
+    set.unwrap();
+    assert_ne!(client.settings.store.quality_edits(), edits);
+    client.apply_settings();
+    assert_eq!((client.auto_quality().level(), shadows(&client)), (2, 20.0));
     client.settings.store.apply_preset(Tier::High).unwrap();
     client.apply_settings();
     assert_eq!(

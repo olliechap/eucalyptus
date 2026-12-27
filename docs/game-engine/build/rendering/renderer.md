@@ -5551,3 +5551,60 @@ list and beside the visibility buffer, and after a material, mesh or mirrored si
 **Before `done`.** Play a scene with many materials on a real graphics card and compare the frame time.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-69 Instance and material flags kept for the game
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | REND-32 | review |
+
+**Goal.** From a game's feedback list, entry 36. The game marked things for its own shaders with three instance flag
+bits the engine happened not to use, and nothing said the engine never would.
+
+**Built (review).**
+- `FLAG_USER_0`, `FLAG_USER_1` and `FLAG_USER_2` (512, 1024 and 2048, the bits the game uses) are the game's. The
+  engine never sets or reads them. Twelve bits fit a static instance's packed record, and 64, 128 and 256 stay free
+  for the engine.
+- They are set when a thing is made: `user_flags` on `CharacterDesc`, `CrowdDesc`, `SkinnedCharacter`,
+  `CrowdCharacter`, `FoliageTypeDraw` and `SceneOptions`, and `InstanceDesc::flags`. Later,
+  `GpuScene::set_user_flags`, `Characters::set_user_flags` and `Crowds::set_user_flags` change them and nothing else.
+- The same bits on a material, with `GpuScene::set_material_user_flags`, mark everything that wears it.
+- In WGSL, `user_flags(slot)` gives an instance's bits and its material's together, beside `INSTANCE_USER_0` to
+  `INSTANCE_USER_2`. They are in `USER_FLAGS_WGSL`, not `SCENE_WGSL`, so no material's shader changed and cooked
+  materials stay valid.
+
+**Limits.** Terrain, ground cover, impostors and far proxies write no instance id, so a full-screen pass finds no flags
+there. Translucent things write none either, so it finds the flags of what is behind them. A material's flags are set
+on the scene, not in a material file.
+
+**For a game that updates.** One that builds any of the six types field by field, without `..new()`, must add
+`user_flags`. `BuildContext` gained a public `read` field.
+
+**Tests.** `the_games_flags_are_the_engines_nowhere_and_leave_its_own_alone` and
+`scene_wgsl_flags_match_the_rust_constants` (`euc_renderer`),
+`a_character_carries_the_games_flags_on_every_part` and `an_ecs_crowd_members_fade_flags_follow_its_component`
+(`euc_char_render`), and `tests/graded.rs` in `euc_post`, whose shader reads them.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-10-ruling.md`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).
+
+### REND-70 A graph says how big a window's picture is
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | REND-01 | review |
+
+**Goal.** From a game's feedback list, entry 34. `texture_desc(OUTPUT)` gave a size offscreen and `None` in a window,
+so a feature that worked in every screenshot drew nothing in the real game.
+
+**Built (review).** `RenderGraph::texture_desc` and `PassBuilder::texture_desc` describe a texture from outside the
+graph too: its size, format, mips and layers. `RenderGraph::alias_texture` gives a texture a second name in its view
+(POST-42 uses it).
+
+**Tests.** `a_feature_changes_the_finished_picture_in_a_window_and_offscreen` (`euc_post`) draws the same frames into a
+picture the test owns, handed over as a window's is, and offscreen, and compares them. No test opens a real window.
+
+**Decided (the Decision Maker, 2026-12-27, not Ollie).** `reviews/engine-feedback-10-ruling.md`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md).

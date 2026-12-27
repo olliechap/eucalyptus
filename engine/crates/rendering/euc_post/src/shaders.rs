@@ -53,10 +53,13 @@ struct PostParams {
     // HDR output: paper white in nits, headroom (peak over paper white). The colour limit: steps
     // between a channel's darkest and brightest shade (0 off), dither (POST-35).
     hdr: vec4<f32>,
+    // Balls in which TAA drops its history this frame (POST-44): the centre in the scene's local
+    // space and the radius. Bits 4 to 7 of the view's first flag say how many.
+    drops: array<vec4<f32>, 8>,
 };
 struct ViewFlags {
     // History valid (TAA: bit 1 also when last frame's thin-feature lock is valid, bit 2 when
-    // the colour history is the compact `Rg11b10Ufloat`), exposure snap, reactive mask bound,
+    // the colour history is the compact `Rg11b10Ufloat`, bits 4 to 7 the balls in `drops`), exposure snap, reactive mask bound,
     // bloom levels: those the first level holds, and in bits 8 up those the lens's level holds.
     flags: vec4<u32>,
 };
@@ -632,6 +635,22 @@ struct Resolved {
     lock_motion: vec2<f32>,
 };
 
+// Whether the point at `depth` behind `uv` is in a ball whose history the game dropped (POST-44).
+fn is_dropped(uv: vec2<f32>, depth: f32, count: u32) -> bool {
+    if (depth <= 0.0) {
+        return false;
+    }
+    let p = u_view.inv_view_proj * vec4<f32>(ndc_of(uv), depth, 1.0);
+    let at = p.xyz / p.w;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let ball = params.drops[i];
+        if (distance(at, ball.xyz) <= ball.w) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Runs at the output size. The colour, depth, motion and reactive inputs are at the render size
 // (`u_view.viewport`), the history at the output size (`u_view.output`). Only the reconstruction
 // filter is behind `scaled` (TAAU): the nearer-surface rule, the thin-feature lock and its
@@ -786,6 +805,12 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
         // ground (POST-41).
         if (own_kept && lock_valid && length(own_motion * out_size) < OWN_MOTION_STILL
             && length(lock_motion * out_size) > OWN_MOTION_APART) {
+            visible = false;
+        }
+        // One thing was put in another's place: what either of them covers starts again.
+        let drops = (view_flags.flags.x >> 4u) & 15u;
+        if (drops != 0u && (is_dropped(uv, depth, drops)
+            || (prev_distance > 0.0 && is_dropped(uv, device_depth(prev_distance), drops)))) {
             visible = false;
         }
         if (visible) {

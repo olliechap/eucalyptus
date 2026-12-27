@@ -36,7 +36,7 @@
 | Intel Iris Xe Graphics (0x8086:0x9a49, integrated) | 101.6737, Vulkan | 13,731 µs median (13,728 to 13,735) | Medium |
 | lavapipe (llvmpipe, Mesa 25.2.8, four cores) | Vulkan, CPU | 272,058 µs median | Low (software, skipped in the probe) |
 
-The reference GPU lands in High with half again of headroom (High ends at 8 ms), Ultra asks for about 1.7 times its speed (3 ms), and Medium reaches to four times slower (20 ms). The old estimates (2, 5 and 15 ms) put the reference GPU in Medium. The integrated Iris Xe, about 2.6 times slower than the reference, lands in the middle of Medium, which is the preset the bands meant for it. A desktop card faster than the reference would still check the Ultra band.
+The reference GPU lands in High with half again of headroom (High ends at 8 ms), Ultra asks for about 1.7 times its speed (3 ms), and Medium reaches to four times slower (20 ms). The old estimates (2, 5 and 15 ms) put the reference GPU in Medium. The integrated Iris Xe, about 2.6 times slower than the reference, lands in the middle of Medium by its time alone; since SET-27 it is recommended Low. A desktop card faster than the reference would still check the Ultra band.
 
 **Done (agent surface in this crate, SET-10).** The `settings_*` tools (`settings_catalogue`, `settings_list`, `settings_get`, `settings_set`, `settings_document`, `settings_apply`, `settings_revert_display`, `settings_locks`) live in `SettingsSurface` behind the `tools` feature, over `euc_agent_surface` without `host`, and read the catalogue and saved values through reflection's settings files reader (REFL-09). `euc_engine_mcp` only registers it. Names, schemas and versions are unchanged, and a build without `tools` links none of it.
 
@@ -67,6 +67,10 @@ The reference GPU lands in High with half again of headroom (High ends at 8 ms),
 **Done (automatic quality steps, SET-21, review).** With `settings.auto_quality` (on at Phone) the client takes the steps of a `QualityLadder` one at a time while frames run slow, judged by frame intervals, and gives them back slowly. The engine has a standard list; a game sets its own with `Client::set_quality_ladder`, including steps that are only a name it acts on. The steps are a layer over the player's settings and are never saved. Once a step is taken, a game past 1.4 times its target's frame time takes the next after one slow second instead of two, and Phone aims for 45 frames a second where the other presets aim for 60 (SET-22, review).
 
 **Built (more pad slots, SET-23, review).** `PlayerSettingsDesc::with_gamepad_slots` shows up to four pad buttons an action, each rebound on its own, in the letters of the player's pad.
+
+**Built (automatic quality on a chip that slows itself down, SET-24 to 26, review).** The client feeds the ladder the GPU's frame time and the time of a pass of fixed work. When that pass takes 1.3 times its best, the steps are kept, since the chip has slowed and they do help. Quality comes back one step at a time, never all at once. The standard list has ten steps; after the first three a view can be lit by the short lighting program. Only another preset starts the steps again, and steps that would change nothing on screen are passed over.
+
+**Built (integrated graphics start lower, SET-27, review).** An integrated part is recommended Medium only when the timed pass takes 8 ms or less, so the Iris Xe in the table above is recommended Low now.
 
 ## Purpose and scope
 

@@ -154,16 +154,71 @@ duck cap, direct-path occlusion, a 30 ms marker. Gate: the cue-sector test and t
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch18-ruling-b.md` B8 (sample, passed); record `reviews/done-sweep/AUD-06.md`, on `main` 7545d490 (`ci-logs/done-sweep/main-ci-7545d490.log`, "ci ok", no skips; the code was read at 7545d490; main 193fd1d4 adds only #560 (`euc_lighting`) and #562 (a test), neither in its crates). Every dependency is `done`.
 
-### AUD-07 Vehicle loops and the early portal path
+### AUD-07 Vehicle engine and tyre loops
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VEH-07 | todo |
+| P4 | M | VEH-07 | done |
 
-**Scope.** Engine and tyre loops driven by vehicle telemetry parameters; portal-path propagation for
-doors and interiors.
+**Goal.** A game names a bank and hears its vehicles: an engine that rises with its speed and its load through 4 to 12 loops, tyres that roll and
+skid by the surface, gears and horn. Today a `ParamBinding` drives a whole event, so an event cannot fade from one loop to the next, and each
+game writes the bridge from `VehicleTelemetry` itself.
 
-**Spec.** Evolution path v1.x (P4).
+**Read first.** `euc_audio/src/event.rs`, and `flatten`, `pick`, `mix_for` in `src/engine.rs`; `euc_vehicles/src/telemetry.rs`; the module spec's item 15 and its
+integration row for vehicles; `euc_audio_world::AudioEmitter`.
+
+**Change.**
+
+1. **`ContainerNode::Blend { param, children: Vec<(f32, ContainerNode)>, follow_pitch }`** (`euc_audio`). Every child plays, and the two whose places lie on either
+   side of the parameter are heard, at equal power; the first and the last hold beyond their ends. With `follow_pitch` a child is also pitched by the parameter over
+   its place, so a loop recorded at 3,000 rpm turns at 3,300 as the engine does, between a half and twice. Blends nest: load over rpm. A child that is not heard has no
+   audibility, so it is a virtual voice, keeps its place in time and takes none of the 256 real ones. A bank is refused if places are not finite, rising
+   and, with `follow_pitch`, positive, or if the event does not declare the parameter.
+2. **`SoundSink`** (`euc_audio_types`): `post`, `post_faded`, `set_param`, `set_switch`, `stop`, `is_playing`, by ids only. `AudioEngine` implements it. `EventInstance` and
+   `AudioEmitter` move there too, so a server and a test need no mixer.
+3. **`VehicleSounds`** (`euc_gameplay`, feature `vehicles`). `VehicleSoundSet` is a RON file of its own, never part of a `VehicleDesc`: the events for the engine, rolling, skidding,
+   the horn and a gear change, any of which may be absent, and how far it is heard (150 m). The resource `VehicleSoundSets` holds them by model, and the names of the surfaces.
+   `VehicleSounds::update(world, listener, dt, sink)` runs once a frame on the client, before `AudioWorld::update`: it sounds the nearest `gameplay.vehicle_sounds_max` (24) in reach,
+   with a margin of 10 % so that two at the edge do not take turns, and gives each an `AudioEmitter`. It sets `vehicle.rpm`, `vehicle.load`, `vehicle.speed`, `vehicle.skid` (the worst
+   wheel's sliding speed) and `vehicle.immersed`, each eased over 60 ms; the load is 0 while it shifts. An engine that stands for 0.5 s is quiet. Tyres sound from 0.5 m/s and stop
+   under 0.25. The surface under most wheels is the emitter's switch `surface`; after 0.2 s on another one the tyres' loops are posted again over 100 ms, as an event reads its
+   switches when it is posted. A loop that was refused or stolen is tried again once a second. The game's `VehicleSoundState` turns the engine off and blows the horn. It works on
+   telemetry alone, so it is the same for one's own vehicle, others' and computer drivers'; one on a path has only its tyres. It allocates nothing once its vehicles are known.
+4. **Guide.** A section in "Driving", with a bank to copy, and a row in "Audio".
+
+**Tests.**
+
+| What | Bound |
+|---|---|
+| A sweep of the parameter over 6 loops of noise | the summed power within 1 dB of one loop's at each of 200 steps |
+| `follow_pitch` on a loop of a 100 Hz tone placed at 3,000, at 1,500, 3,300 and 6,000 | 50, 110 and 200 Hz, within 0.5 % |
+| 12 loops | at most 2 real voices per blend, 4 for load over rpm |
+| A loop that comes back after 2 s | in its place in time, no click: no step between samples over the loop's own |
+| Bad banks | refused, naming the event |
+| 100 vehicles in reach | 24 sound, the nearest; one that crosses the edge to and fro by 1 m does not start and stop |
+| A drive in the example car through its gears | rpm and load as telemetry has them; one gear sound a shift; the skid loop only while a wheel slides |
+| Another player's car, through `show_vehicle` | rpm as shown, a gear sound for each change of gear |
+| Onto gravel | the tyres' loops once more with its switch; a strip crossed in 0.1 s changes nothing |
+| Refused, stolen | tried again once a second |
+| Another model on the same vehicle | the new one's sounds, no gear sound |
+| A gear change overtaken by the next, or its vehicle out of reach | stopped; one is never heard without its vehicle |
+| A post that fades in and an eased parameter, with two updates a block, near and at 100 m | half way after about half the time |
+| Engine off, a vehicle despawned (in a gear change too), the listener gone | its loops stop; none is left |
+| Through the mixer, in the guide's bank | heard, quieter far off, silent with its bus stopped, nothing left when it is gone |
+| `VehicleSounds::update` with 400 vehicles | under 0.1 ms, no allocation once warm |
+
+**Not in it.** The portal path, which has nothing to do with vehicles: AUD-34. Granular playback of a recorded sweep: loops come first, and it needs a recording to judge
+by (AUD-35). Sounds themselves: the engine has none, and a game brings its bank. Wind, and a hull in water, which a game can bind to `vehicle.speed`.
+
+**Spec.** Item 15; evolution path v1.x (P4).
+
+**Built (2026-12-27).** As above. Measured in a cloud container, release: `bench_select` (2,048 voices, 128 engines whose speed changes each update) 0.18 ms against its 0.20;
+`VehicleSounds::update` with 400 vehicles 0.013 ms (`vehicle_sounds_alloc --bench`; no baseline row). Decision Maker's ruling (delegated): `reviews/aud07-ruling.md`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-27) with its five fixes in, for when the merge checks pass.
+
+**Limits.** One listener, so in split screen the vehicles near it. Loops that are copies of each other rise by up to 3 dB half way. Surfaces are named by the game, as
+`SurfaceType` is a number. Beyond 50 m a sound starts late, as far as it is away, so the tyres pause for up to 0.3 s when the surface changes there.
 
 ### AUD-08 Music that follows the game
 
@@ -177,7 +232,7 @@ the top.
 
 This WP was one outline with reverb zones, baked acoustics, mix snapshots and the native device.
 None of those is needed for music, and music needs nothing of AUD-07, so they are now AUD-26, which
-keeps the dependency on AUD-07, and AUD-08 is the music alone.
+keeps the dependency (since AUD-07's split, on AUD-34), and AUD-08 is the music alone.
 
 **Read first.** Module spec, Adaptive music and the Music rows of Data formats and Testing;
 `engine.rs` (`update_voices`, `try_post`), `rt.rs` (`start`, `render_voice`), `stream.rs`.
@@ -1086,13 +1141,34 @@ voice, raw noise notes and drums play the soft voice at its current pitch, not n
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | AUD-07 | todo |
+| P5 | L | AUD-34 | todo |
 
 **Scope.** Split from AUD-08. Reverb zones, baked probe descriptors, a native `AudioDevice` on
 platform. Mix snapshots bring the `audio_snapshot` tool (`{asset, blend_ms}`, `world.write`) that
 AUD-18 left for them, and the agent surface gains a tool to load and drive music (AUD-08).
 
 **Spec.** Evolution path v2.
+
+### AUD-34 Early portal path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | AUD-05 | todo |
+
+**Scope.** Split from AUD-07. Portal-path propagation for doors and interiors: an occluded emitter is heard from the last of up to three
+portals on the shortest path, with the path's length and the doors' openness. It reads `PortalGraph`, which WPART-15 (P5, done) built.
+
+**Spec.** Items 11 and 12, Medium tier; evolution path v1.x.
+
+### AUD-35 Granular engine sweeps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | AUD-07 | todo |
+
+**Scope.** Split from AUD-07. Grains from a recorded sweep of an engine, picked by its speed, beside or in place of AUD-07's loops.
+
+**Spec.** Item 15.
 
 ## Module rules for implementers
 

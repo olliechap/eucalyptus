@@ -33,7 +33,7 @@ use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
 use euc_math::{Quat, Transform, Vec3, WorldPos};
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, MeshData, RenderError,
-    FLAG_CAST_SHADOW, FLAG_NEAR_FADE, FLAG_SIGHT_FADE,
+    FLAG_CAST_SHADOW, FLAG_NEAR_FADE, FLAG_SIGHT_FADE, FLAG_USER_ALL,
 };
 
 use crate::scene_rig::{RigPose, SceneRig};
@@ -55,6 +55,9 @@ pub struct SceneOptions<'a> {
     /// node fades near the camera or in its way ([`crate::Camera::fade`]). Other bits are
     /// ignored.
     pub fade_flags: u32,
+    /// The game's own flags for every node ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`), or 0.
+    /// Other bits are ignored.
+    pub user_flags: u32,
 }
 
 impl SceneOptions<'_> {
@@ -67,6 +70,7 @@ impl SceneOptions<'_> {
             overrides: &[],
             cast_shadows: true,
             fade_flags: 0,
+            user_flags: 0,
         }
     }
 }
@@ -564,7 +568,8 @@ impl Client {
         };
         let overrides: HashMap<&str, MaterialId> = options.overrides.iter().copied().collect();
         let root = (options.position, options.rotation, options.scale);
-        let mut flags = options.fade_flags & (FLAG_NEAR_FADE | FLAG_SIGHT_FADE);
+        let mut flags = (options.fade_flags & (FLAG_NEAR_FADE | FLAG_SIGHT_FADE))
+            | (options.user_flags & FLAG_USER_ALL);
         if options.cast_shadows {
             flags |= FLAG_CAST_SHADOW;
         }

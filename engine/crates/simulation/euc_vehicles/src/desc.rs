@@ -39,7 +39,7 @@ pub const MAX_DAMAGE_COMPONENTS: usize = 32;
 pub const MAX_CURVE_POINTS: usize = 64;
 
 /// What kind of vehicle a description is. It decides which parts the description must have
-/// and which simulation modules run.
+/// and which simulation modules run. A ridden animal is no vehicle: `euc_gameplay::riding` has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[reflect(path = "euc_vehicles::VehicleClass")]
 pub enum VehicleClass {
@@ -51,14 +51,11 @@ pub enum VehicleClass {
     Boat,
     Helicopter,
     FixedWing,
-    /// A ridden animal. It moves through physics' character-controller primitives and shares
-    /// seats, net state, LOD and AI riders with vehicles.
-    Mount,
 }
 
 impl VehicleClass {
     /// Every class, in declaration order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Car,
         Self::Truck,
         Self::Motorbike,
@@ -66,7 +63,6 @@ impl VehicleClass {
         Self::Boat,
         Self::Helicopter,
         Self::FixedWing,
-        Self::Mount,
     ];
 
     /// True for the classes that stand on wheels and so need at least one axle.
@@ -1118,7 +1114,7 @@ pub struct VehicleDesc {
     pub chassis: ChassisDesc,
     /// Axles, front first (the front is −Z).
     pub axles: Vec<AxleDesc>,
-    /// `None` for a vehicle nothing powers (a gravity cart, a glider, a mount).
+    /// `None` for a vehicle nothing powers (a gravity cart, a glider).
     pub engine: Option<EngineDesc>,
     /// `None` connects the engine straight to the wheels at a ratio of 1.
     pub gearbox: Option<GearboxDesc>,

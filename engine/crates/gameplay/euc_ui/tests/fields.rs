@@ -6,8 +6,8 @@ use std::path::Path;
 use euc_reflect::settings::SettingValue;
 use euc_rhi::{Device, Format, TextureDesc, TextureUsage};
 use euc_ui::{
-    Canvas, Color, DrawCmd, ReactiveCx, ScreenLayer, Text, TextSource, UiFrameHandle, UiFrameInput,
-    UiRenderer, UiRootDesc, UiSettings, UiTree,
+    Canvas, Color, DrawCmd, ReactiveCx, Rect, ScreenLayer, Text, TextSource, UiFrameHandle,
+    UiFrameInput, UiRenderer, UiRootDesc, UiSettings, UiTree,
 };
 
 const W: u32 = 160;
@@ -174,11 +174,19 @@ fn field_glyphs_and_their_shadows_match_the_canvas() {
     let Some(device) = Device::headless_for_test() else {
         return;
     };
+    for blur in [4, 14] {
+        match_the_canvas(&device, blur);
+    }
+}
+
+fn match_the_canvas(device: &Device, blur: u32) {
     let ui = tree(
-        "Text { color: #ffe08a; padding: 0; } \
-         .title { font-size: 40; text-shadow: 2 3 4 #000000c0; } \
-         .hard { font-size: 26; text-shadow: 1 1 #203040; } \
-         .zoom { font-size: 11; text-rendering: geometricPrecision; transform: scale(2.5); }",
+        &format!(
+            "Text {{ color: #ffe08a; padding: 0; }} \
+             .title {{ font-size: 40; text-shadow: 2 3 {blur} #000000c0; }} \
+             .hard {{ font-size: 26; text-shadow: 1 1 #203040; }} \
+             .zoom {{ font-size: 11; text-rendering: geometricPrecision; transform: scale(2.5); }}"
+        ),
         &[("title", "Ag&8"), ("hard", "Wq%"), ("zoom", "R@j")],
     );
     let cmds = &ui.draw_list().cmds;
@@ -194,7 +202,7 @@ fn field_glyphs_and_their_shadows_match_the_canvas() {
     canvas.draw(ui.draw_list(), ui.text().atlas(), ui.images());
     let frame = UiFrameHandle::new();
     frame.submit(&ui);
-    let mut gpu = UiRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let mut gpu = UiRenderer::new(device, Format::Rgba8Unorm).unwrap();
     let out = device
         .create_texture(&TextureDesc::d2(
             "test.ui.fields",
@@ -220,4 +228,63 @@ fn field_glyphs_and_their_shadows_match_the_canvas() {
     assert!(inked > 500, "the text drew: {inked}");
     assert_eq!(over, 0, "pixels more than 2 levels off; worst {worst}");
     assert!(device.take_validation_errors().is_empty());
+}
+
+/// The shadows of the frame's glyphs alone, on a white page.
+fn shadows_alone(ui: &UiTree) -> (Canvas, Vec<Rect>) {
+    let mut list = ui.draw_list().clone();
+    list.cmds
+        .retain(|c| matches!(c, DrawCmd::FieldGlyph { blur, .. } if *blur > 0.0));
+    let boxes = list
+        .cmds
+        .iter()
+        .map(|c| match c {
+            DrawCmd::FieldGlyph { rect, .. } => *rect,
+            _ => unreachable!(),
+        })
+        .collect();
+    let mut canvas = Canvas::new(W, H, Color::rgba8(255, 255, 255, 255));
+    canvas.draw(&list, ui.text().atlas(), ui.images());
+    (canvas, boxes)
+}
+
+/// However wide its blur, a glyph's shadow is gone before its box ends (UI-50).
+#[test]
+fn a_wide_shadow_never_shows_its_glyphs_box() {
+    for (size, blur) in [(24, 8), (40, 4), (40, 14), (64, 30)] {
+        let ui = tree(
+            &format!(
+                "Text {{ color: #ffffff; font-size: {size}; padding: 0; \
+                 text-shadow: 20 20 {blur} #000000; }}"
+            ),
+            &[("a", "O")],
+        );
+        let (canvas, boxes) = shadows_alone(&ui);
+        let [b] = boxes[..] else {
+            panic!("one glyph: {boxes:?}");
+        };
+        // The first and last pixels whose centres are in the box.
+        let ends = |low: f32, len: f32| {
+            let (first, past) = ((low - 0.5).ceil(), (low + len - 0.5).ceil());
+            (first as u32, past as u32 - 1)
+        };
+        let ((x0, x1), (y0, y1)) = (ends(b.x, b.w), ends(b.y, b.h));
+        assert!(x1 < W && y1 < H, "the box is on the canvas: {b:?}");
+        let edge = (x0..=x1)
+            .flat_map(|x| [(x, y0), (x, y1)])
+            .chain((y0..=y1).flat_map(|y| [(x0, y), (x1, y)]));
+        let darkest = edge.map(|(x, y)| canvas.pixel(x, y)[0]).min().unwrap();
+        // At 24 px a pixel is two texels, so the last one is a little inside the box's edge.
+        let clear = if size == 24 { 248 } else { 255 };
+        assert!(
+            darkest >= clear,
+            "{size} px with a blur of {blur}: a box shows"
+        );
+        let greys = canvas
+            .pixels
+            .iter()
+            .filter(|p| (20..=235).contains(&p[0]))
+            .count();
+        assert!(greys > 100, "{size} px, blur {blur}: still soft, {greys}");
+    }
 }

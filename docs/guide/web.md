@@ -76,12 +76,15 @@ a frame-rate watcher or a resolution switch of your own.
 client.set_quality_ladder(QualityLadder::new([
     QualityStep::new("smaller crowd"),
     QualityStep::new("near shadows").times("r.shadow.distance_m", 0.6),
-    QualityStep::new("softer picture").times("r.post.scale", 0.8),
+    QualityStep::new("softer picture").resolution(0.8),
 ]))?;
 ```
 
   A step with only a name is yours to act on: ask `client.auto_quality().is_on("smaller crowd")`.
   `QualityLadder::standard()` is the list you get without one, and its `steps` can be added to.
+  Changing the preset starts the steps again; any other setting keeps them. The log says each step, when the
+  graphics chip has slowed itself down, and which of the lighting's two programs the view got and why. This works
+  on a computer too, where the player turns on automatic quality or you do in `config/`.
 - **A smaller final picture.** On the Phone preset a 3D page draws at most `plat.max_pixel_ratio` pixels
   a point (1.75) and the browser enlarges it. Lay out with `client.size()` and `client.ui_scale()`,
   never `devicePixelRatio`, and nothing else changes. A game with no 3D world is not limited. One

@@ -83,3 +83,77 @@ fn bench_adpcm_mix() {
     let mut out = vec![0.0; 256 * renderer.channels()];
     euc_verify_harness::bench::measure("euc_audio::bench_adpcm_mix", || renderer.process(&mut out));
 }
+
+/// The spec's voice selection row: 2,048 virtual voices, 256 real ones, inside one update. They are
+/// 128 vehicles, each an engine of load over rpm with 6 loops a side, and 4 loops more.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_select() {
+    use euc_audio::{
+        ContainerNode, ParamDesc, ParamId, SoundBank, SoundEvent, SoundEventId, BANK_VERSION,
+    };
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let (mut audio, mut renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
+    audio.load_media("loop", &tone(48_000), 2, 48_000).unwrap();
+    let sample = || ContainerNode::Sample {
+        media: "loop".into(),
+        volume_db: -40.0,
+        pitch_semitones: 0.0,
+        looping: true,
+    };
+    let rpm = || ContainerNode::Blend {
+        param: "rpm".into(),
+        children: (1..=6).map(|i| (i as f32 * 1000.0, sample())).collect(),
+        follow_pitch: true,
+    };
+    let load = ContainerNode::Blend {
+        param: "load".into(),
+        children: vec![(0.0, rpm()), (1.0, rpm())],
+        follow_pitch: false,
+    };
+    let mut event = SoundEvent::simple("engine", "loop", "sfx");
+    event.params = ["rpm", "load"]
+        .map(|name| ParamDesc {
+            name: name.into(),
+            min: 0.0,
+            max: 7000.0,
+            default: 0.0,
+            interp_ms: 0,
+        })
+        .to_vec();
+    event.root = ContainerNode::Layer {
+        children: vec![load, sample(), sample(), sample(), sample()],
+    };
+    let bank = SoundBank {
+        version: BANK_VERSION,
+        name: "bench".into(),
+        events: vec![event],
+    };
+    audio.load_bank(&bank).unwrap();
+    let ids = ["rpm", "load"].map(ParamId::from_name);
+    let engines: Vec<_> = (0..128)
+        .map(|i| {
+            let rpm = 1000.0 + i as f32 * 40.0;
+            let event = SoundEventId::from_name("engine");
+            audio.post(event, None, &[(ids[0], rpm), (ids[1], 0.5)])
+        })
+        .collect();
+    let mut out = vec![0.0; 256 * renderer.channels()];
+    for _ in 0..8 {
+        audio.update();
+        renderer.process(&mut out);
+    }
+    let stats = audio.stats();
+    assert_eq!((stats.real_voices, audio.voices().len()), (256, 2048));
+    let mut frame = 0u32;
+    euc_verify_harness::bench::measure("euc_audio::bench_select", || {
+        frame += 1;
+        for (i, engine) in engines.iter().enumerate() {
+            let rpm = 1000.0 + ((frame * 7 + i as u32 * 40) % 5000) as f32;
+            audio.set_param(*engine, ids[0], rpm, 60);
+        }
+        audio.update();
+        renderer.process(&mut out[..2]);
+    });
+}

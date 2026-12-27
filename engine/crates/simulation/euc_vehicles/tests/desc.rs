@@ -118,7 +118,6 @@ fn schema_export_is_stable_and_complete() {
             VehicleClass::Boat => "Boat",
             VehicleClass::Helicopter => "Helicopter",
             VehicleClass::FixedWing => "FixedWing",
-            VehicleClass::Mount => "Mount",
         })
     );
     let part = &types["euc_vehicles::DamagePart"]["variants"];
@@ -592,7 +591,6 @@ fn each_class_accepts_its_minimum() {
             }
             VehicleClass::Helicopter => desc.rotor = Some(RotorDesc::default()),
             VehicleClass::FixedWing => desc.wings = vec![WingSurfaceDesc::default()],
-            VehicleClass::Mount => {}
         }
         desc.validate()
             .unwrap_or_else(|err| panic!("{class:?}: {err}"));

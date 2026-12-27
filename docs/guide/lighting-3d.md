@@ -103,6 +103,46 @@ bush comes out half bright and half dark. Two material values change that:
 
 Both can differ for one use of a material, on `MaterialInstance`.
 
+## Change the finished picture
+
+For an outline, a night-vision look or a colour that only some things keep, add a `RenderFeature` that reads
+`euc_post::POST_GRADED` and writes `OUTPUT`. The picture is already exposed, graded and tonemapped, and the UI draws
+over what you make. It works the same in a window and in a screenshot.
+
+```rust
+fn uses(&self) -> Vec<ResourceUse> {
+    vec![
+        ResourceUse::new(InsertionPoint::Post, POST_GRADED, UseKind::Read), // asks post to make it
+        ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Write),
+    ]
+}
+```
+
+In `build`, add one raster pass at `InsertionPoint::Post` that reads `POST_GRADED` and draws the whole of `OUTPUT` with
+`LoadOp::Clear`. Add no pass when `graph.texture(POST_GRADED)` is `None`, as in a view with post off, or the output
+goes black. `engine/crates/rendering/euc_post/tests/graded.rs` is a whole one to copy.
+
+- It costs nothing until a feature asks. Only one feature can do it at a time.
+- `POST_LIGHT` is the light before exposure and grading, whatever is turned on.
+- For a change to the light itself, a post material (`PostStack::materials`) is less work.
+
+**Mark things for your shader** with `FLAG_USER_0`, `FLAG_USER_1` and `FLAG_USER_2`, which the engine never uses:
+
+| What | How |
+|---|---|
+| A character or a crowd body | `user_flags` on its component or its desc, or `set_user_flags` |
+| A scene file's props; trees and bushes | `SceneOptions::user_flags`; `FoliageTypeDraw::user_flags` |
+| Everything with one material | `GpuScene::set_material_user_flags` |
+| Anything else in the GPU scene | `InstanceDesc::flags`, or `GpuScene::set_user_flags` |
+
+In the shader, read `GBUFFER_IDS` for the pixel. It is at the render size, which `r.post.scale` makes smaller than the
+picture, so scale the position by `u_view.viewport.xy` over the picture's size, as the example does. Its low 28 bits
+are 0 for nothing, or one more than the slot, and `user_flags(slot)` (in `USER_FLAGS_WGSL`, included after
+`SCENE_WGSL`) is the thing's flags and its material's together.
+
+Terrain, ground cover and far impostors have no id. Glass and other see-through things have none either, so the pixel
+gives the flags of what is behind them.
+
 ## Not built yet
 
 - Virtual shadow maps (LGT-06) and hardware ray tracing (LGT-10).

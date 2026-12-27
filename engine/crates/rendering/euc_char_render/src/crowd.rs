@@ -44,7 +44,8 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::mesh::{SKINNED_STRIDE, SKINNED_TANGENT_OFFSET};
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, InstanceOverrides, Mat4Ext, MaterialId,
-    MeshData, RenderError, View, ViewId, ViewKind, FLAG_HIDDEN, MATERIAL_FLAG_TRANSLUCENT,
+    MeshData, RenderError, View, ViewId, ViewKind, FLAG_HIDDEN, FLAG_USER_ALL,
+    MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::{
     Device, Format, RhiError, Texture, TextureDesc, TextureUsage, VertexAttribute,
@@ -527,6 +528,9 @@ pub struct CrowdDesc {
     /// Its agent's `appearance_seed` (CHAR-26): with a variant table bound to its mesh, it
     /// wears the row the seed picks instead of `material`.
     pub seed: Option<u64>,
+    /// The game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`), or 0. Other bits
+    /// are ignored.
+    pub user_flags: u32,
 }
 
 impl CrowdDesc {
@@ -540,6 +544,7 @@ impl CrowdDesc {
             scale: Vec3::ONE,
             cast_shadow: true,
             seed: None,
+            user_flags: 0,
         }
     }
 }
@@ -1237,13 +1242,14 @@ impl Crowds {
             .get(desc.mesh.0 as usize)
             .ok_or(CharacterError::UnknownCrowdMesh(desc.mesh))?
             .geometry;
+        let flags = FLAG_HIDDEN | (desc.user_flags & FLAG_USER_ALL);
         let instance = scene.spawn(InstanceDesc {
             position: desc.position,
             rotation: desc.rotation,
             scale: desc.scale,
             geometry,
             material: desc.material,
-            flags: FLAG_HIDDEN,
+            flags,
         })?;
         let look = desc.seed.and_then(|seed| state.look_of(desc.mesh, seed));
         // A parted mesh's member is a model of its parts (CHAR-32), each on the mesh's geometry;
@@ -1251,7 +1257,7 @@ impl Crowds {
         let n = state.meshes[desc.mesh.0 as usize].parts.len();
         let mut parts = [None; MAX_CROWD_PARTS - 1];
         for slot in parts.iter_mut().take(n.saturating_sub(1)) {
-            match scene.spawn_part(instance, geometry, desc.material, FLAG_HIDDEN) {
+            match scene.spawn_part(instance, geometry, desc.material, flags) {
                 Ok(part) => *slot = Some(part),
                 Err(e) => {
                     for part in parts.iter().flatten() {
@@ -1385,6 +1391,25 @@ impl Crowds {
         let instance = self.instance(id).ok_or(CharacterError::UnknownCrowd(id))?;
         if let Some(was) = scene.flags(instance) {
             scene.set_flags(instance, (was & !FADES) | (flags & FADES))?;
+        }
+        Ok(())
+    }
+
+    /// Sets the game's own flags ([`euc_renderer::FLAG_USER_0`] to `FLAG_USER_2`) on every part of
+    /// a member. Other bits are ignored.
+    pub fn set_user_flags(
+        &self,
+        scene: &mut GpuScene,
+        id: CrowdId,
+        flags: u32,
+    ) -> Result<(), CharacterError> {
+        let state = self.lock();
+        let member = state
+            .members
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?;
+        for part in std::iter::once(&member.instance).chain(member.parts.iter().flatten()) {
+            scene.set_user_flags(*part, flags)?;
         }
         Ok(())
     }
