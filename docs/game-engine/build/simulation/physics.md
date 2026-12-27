@@ -6191,7 +6191,7 @@ The three in bold miss. The city is at its bar: the three runs give 1.50, 1.51 a
 | Towers and stacks | lean no more | the same: the solver is as it was |
 
 **As built.**
-- *Counted*: of the balls, capsules and cylinders that the settled city asks about, all but one in 100 lie over the inside of a flat. A cylinder on the slabs took 5.6 of its 7.8 µs in the search for the way out.
+- *Counted*: of the balls, capsules and cylinders that the settled city asks about, all but one in 50 lie over the inside of a flat. A cylinder on the slabs took 5.6 of its 7.8 µs in the search for the way out.
 - *Over a flat* (`over_flat`, `src/narrow/analytic.rs`): what reaches deepest into a triangle or the nearest side of a box, if it lies over the inside of it, gives the closest points, or the least push while no other way out can be nearer. For capsules, cylinders and hulls. The rustdoc has why it is exact.
 - *A capsule beside a triangle* (`triangle_segment`): the nearest of its ends to the triangle and of itself to the three sides.
 - *A step in which nothing is live* ends once that is known, and the pairs of fewer than 16 live bodies are met on the calling thread, so a scene asleep wakes no worker.
@@ -6202,10 +6202,10 @@ The three in bold miss. The city is at its bar: the three runs give 1.50, 1.51 a
 
 | What | The median sleeps after |
 |---|---|
-| As it is; whole and not in parts | 13.4 s; 13.8 |
+| As it is; whole and not in parts | 13.4 s; 13.9 |
 | Three passes; four; six | 13.1; 10.9; 10.4 |
-| Four, but not where a part of the heap changed by under 0.01 m/s in the last | about 12.6 |
-| More sag, 0.1 to 0.15 for 0.03 | 9.2, but towers lean 52 to 690 mm for 22, and a dozen tests fail |
+| Four, but not where a part of the heap changed by under 0.01 m/s in the last | 12.7 |
+| More sag, 0.15 for 0.03 | 9.2, but a tower leans 690 mm for 5, and over a dozen tests fail; at 0.1 it leans 52 and nearly as many do |
 | Less sag, or stiffer | never |
 | Damping, the speed of the push, what a knock is | no sooner |
 
