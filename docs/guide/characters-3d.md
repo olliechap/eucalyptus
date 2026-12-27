@@ -124,7 +124,8 @@ Set your own with `AnimGraphInstance::set_float` and `set_bool`. A `BlendSpace1D
 
 A cape, a skirt or a loose coat can be a submesh of the character's own mesh, with vertices no other submesh
 uses. The game installs the garment system once and dresses each character once; after that the garment
-follows the animation, the body and the wind by itself.
+follows the animation, the body and the wind by itself. Its material must be two-sided (`double_sided: true` in
+`PbrMaterialData`), or its inside is not drawn.
 
 ```rust
 // Once, after `AnimationPlugin` and beside `install_character_poses`.
@@ -147,6 +148,7 @@ wear_garment(&mut world, pawn, &part, &desc, ClothBody::from_ragdoll(&rig))?;
 | Need | Do |
 |---|---|
 | It passes through the body | Give `ClothBody` a capsule there. `from_ragdoll` takes a `RagdollRig`'s; `ClothBody::new` takes your own |
+| It passes through itself | Set `self_collision` on its `ClothDesc`. That costs more than the rest of the step, so keep it for one or two heroes |
 | It blows about indoors | Set `ClothBody::wind_share` to 0 there and 1 outside. The wind is the world's `WindField`; with none there is no wind |
 | It whips when the character teleports | `PreviousTransform::snap` on the pawn in the same tick, which every teleport needs anyway |
 | It is a tick behind the arms | A system of yours changes the `Pose` too late: put it `.before(CHARACTER_CLOTH)` |

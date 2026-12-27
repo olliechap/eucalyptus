@@ -149,23 +149,25 @@ fn depth(world: &World, entity: Entity) -> f32 {
 #[test]
 fn the_body_keeps_the_cape_out() {
     let Some(figure) = Figure::new() else { return };
-    let deepest = |body: ClothBody| {
+    let deepest = |body: ClothBody, pace: f32, ticks: u32| {
         let mut stage = Stage::new(&figure.characters, Some(1));
         let entity = stage.caped(&figure, WorldPos::ORIGIN);
         stage.world.insert(entity, body).unwrap();
         // The wind at its back presses the cape on it.
         stage.world.insert_resource(steady_wind(5.0));
-        stage.set_speed(entity, 1.4);
-        (0..300)
+        stage.set_speed(entity, pace);
+        (0..ticks)
             .map(|_| {
-                stage.walk(entity, 1.4 * DT);
+                stage.walk(entity, pace * DT);
                 depth(&stage.world, entity)
             })
             .fold(f32::MIN, f32::max)
     };
-    let kept = deepest(ClothBody::new(capsules()));
-    assert!(kept < 1e-3, "{kept} m inside the body");
-    let bare = deepest(ClothBody::new(Vec::new()));
+    for (pace, ticks) in [(1.4, 300), (4.0, 120)] {
+        let kept = deepest(ClothBody::new(capsules()), pace, ticks);
+        assert!(kept < 1e-3, "{kept} m inside the body at {pace} m/s");
+    }
+    let bare = deepest(ClothBody::new(Vec::new()), 1.4, 300);
     assert!(bare > 0.02, "only {bare} m inside with nothing to stop it");
 }
 
@@ -400,6 +402,33 @@ fn a_refused_garment_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_mended_garment_is_carried_to_its_character() {
+    let Some(figure) = Figure::new() else { return };
+    let mut stage = Stage::new(&figure.characters, Some(1));
+    let entity = stage.caped(&figure, WorldPos::ORIGIN);
+    for _ in 0..240 {
+        stage.tick(|_| ());
+    }
+    let before = stage.cape(entity);
+    let set_joint = |stage: &mut Stage, joint| {
+        let body = stage.world.get_mut::<ClothBody>(entity).unwrap();
+        body.capsules[0].joint = joint;
+    };
+    let mended = capsules()[0].joint;
+    set_joint(&mut stage, 99);
+    for _ in 0..10 {
+        stage.walk(entity, 1.0);
+        assert_eq!(stage.counts(), (0, 0, 1));
+        assert_eq!(stage.cape(entity), before);
+    }
+    set_joint(&mut stage, mended);
+    stage.tick(|_| ());
+    assert_eq!(stage.counts(), (1, 0, 0));
+    let moved = farthest(&before, &stage.cape(entity));
+    assert!(moved < 1e-3, "{moved} m on the way to its character");
+}
+
+#[test]
 fn a_garment_that_does_not_fit_is_refused() {
     let Some(figure) = Figure::new() else { return };
     let mut stage = Stage::new(&figure.characters, Some(1));
@@ -523,37 +552,40 @@ fn installs_once() {
 /// faces, the way it faces, and its height.
 type Act = fn(i32) -> (f32, f32, f32, f32);
 
-/// The shots of the look check. Tick 0 is the first picture's.
-const SHOTS: [(&str, Act); 6] = [
-    ("standing", |_| (0.0, 0.0, 0.0, 0.0)),
-    ("walking", |_| (1.4, 1.4, 0.0, 0.0)),
-    ("running", |_| (4.0, 4.0, 0.0, 0.0)),
+/// The shots of the look check: the ticks between a strip's pictures, and the first of eight ticks
+/// in a row to show as well. Tick 0 is a strip's first picture.
+const SHOTS: [(&str, i32, Option<i32>, Act); 6] = [
+    ("standing", 8, None, |_| (0.0, 0.0, 0.0, 0.0)),
+    ("walking", 8, None, |_| (1.4, 1.4, 0.0, 0.0)),
+    ("running", 8, Some(8), |_| (4.0, 4.0, 0.0, 0.0)),
     // A quarter turn in a sixth of a second.
-    ("turn", |t| {
+    ("turn", 8, Some(8), |t| {
         let turned = ((t - 8) as f32 / 10.0).clamp(0.0, 1.0);
         (4.0, 4.0, turned * std::f32::consts::FRAC_PI_2, 0.0)
     }),
     // From a run to standing in a sixth of a second.
-    ("stop", |t| {
+    ("stop", 8, Some(8), |t| {
         let speed = 4.0 * (1.0 - ((t - 8) as f32 / 10.0).clamp(0.0, 1.0));
         (speed, speed, 0.0, 0.0)
     }),
-    // It falls 1.2 m and lands at tick 24.
-    ("landing", |t| {
+    // It flies forward, falls 1.2 m, lands at tick 24 and stops in a sixth of a second.
+    ("landing", 12, Some(22), |t| {
         let left = ((24 - t) as f32 * DT).clamp(0.0, 0.495);
-        (0.0, 0.0, 0.0, 1.2 - 0.5 * 9.81 * (0.495 - left).powi(2))
+        let speed = 4.0 * (1.0 - ((t - 24) as f32 / 10.0).clamp(0.0, 1.0));
+        (0.0, speed, 0.0, 1.2 - 0.5 * 9.81 * (0.495 - left).powi(2))
     }),
 ];
 
 /// Not a check of its own: with `EUC_CAPE_SHOTS=<dir>` it writes the pictures the look check
-/// opens, for each shot a strip of eight frames 8 ticks apart, from behind and from the side and behind. The
-/// body is drawn 3 mm fatter over itself in grey, so a cape that crosses it is cut.
+/// opens: for each shot a strip of eight frames from behind and one from the side, turned so the
+/// cape is not edge-on, and for the lively ones a strip of eight ticks in a row. The body is drawn
+/// 3 mm fatter over itself in grey, so a cape that crosses it is cut.
 #[test]
 fn shots_for_the_look_check() {
     use euc_client::{Camera, Client, ClientDesc};
     use euc_renderer::InstanceDesc;
 
-    const W: usize = 300;
+    const W: usize = 420;
     const H: usize = 420;
     const PICTURES: usize = 8;
     let Some(dir) = std::env::var_os("EUC_CAPE_SHOTS").map(std::path::PathBuf::from) else {
@@ -569,7 +601,7 @@ fn shots_for_the_look_check() {
             name: name.into(),
             base_color: [colour[0], colour[1], colour[2], 1.0],
             metallic: 0.0,
-            roughness: 0.85,
+            roughness: 0.75,
             double_sided: true,
             ..euc_materials::PbrMaterialData::default()
         };
@@ -600,10 +632,10 @@ fn shots_for_the_look_check() {
     features.lighting.set_light(1, sun);
     let part = characters.cloth_part(mesh, &figure, 1).unwrap();
 
-    for (name, act) in SHOTS {
+    for (name, apart, in_a_row, act) in SHOTS {
         for (side, eye) in [
-            ("behind", Vec3::new(-0.7, 1.5, -3.6)),
-            ("side", Vec3::new(-3.1, 1.3, -2.0)),
+            ("behind", Vec3::new(-0.7, 2.6, -3.3)),
+            ("side", Vec3::new(-2.9, 2.5, -1.9)),
         ] {
             let mut stage = Stage::new(&characters, Some(2));
             let entity = stage.spawn(mesh, red, at(0.0, f64::from(act(-90).3), 0.0));
@@ -612,8 +644,13 @@ fn shots_for_the_look_check() {
             let shell = stage.world.spawn();
             let drawn = euc_char_render::SkinnedCharacter::new(over, grey);
             stage.world.insert(shell, drawn).unwrap();
-            let mut strip = vec![0u8; W * PICTURES * H * 4];
-            for t in -90..PICTURES as i32 * 8 {
+            // The second is of ticks in a row.
+            let mut strips = [vec![0u8; W * PICTURES * H * 4], Vec::new()];
+            let in_a_row = in_a_row.filter(|_| side == "side");
+            if in_a_row.is_some() {
+                strips[1] = strips[0].clone();
+            }
+            for t in -90..=(PICTURES as i32 - 1) * apart {
                 let (pace, speed, facing, height) = act(t);
                 stage.set_speed(entity, pace);
                 stage.tick(|world| {
@@ -643,21 +680,31 @@ fn shots_for_the_look_check() {
                 );
                 client.time += DT;
                 client.render(&camera, None).unwrap();
-                if t < 0 || t % 8 != 0 {
-                    continue;
-                }
-                let (_, _, rgba) = client.capture().unwrap();
-                let column = t as usize / 8;
-                for row in 0..H {
-                    let to = (row * W * PICTURES + column * W) * 4;
-                    let from = row * W * 4;
-                    strip[to..to + W * 4].copy_from_slice(&rgba[from..from + W * 4]);
+                let spaced = (t >= 0 && t % apart == 0).then_some(t / apart);
+                let row = in_a_row.map(|first| t - first);
+                for (strip, picture) in strips.iter_mut().zip([spaced, row]) {
+                    let Some(column) = picture
+                        .and_then(|p| usize::try_from(p).ok())
+                        .filter(|p| *p < PICTURES)
+                    else {
+                        continue;
+                    };
+                    let (_, _, rgba) = client.capture().unwrap();
+                    for y in 0..H {
+                        let to = (y * W * PICTURES + column * W) * 4;
+                        let from = y * W * 4;
+                        strip[to..to + W * 4].copy_from_slice(&rgba[from..from + W * 4]);
+                    }
                 }
             }
             assert_eq!(stage.counts(), (1, 0, 0), "{:?}", stage.stats());
-            let png =
-                euc_asset_pipeline::encode_png((W * PICTURES) as u32, H as u32, &strip).unwrap();
-            std::fs::write(dir.join(format!("{name}_{side}.png")), png).unwrap();
+            for (strip, file) in strips.iter().zip([side, "ticks"]) {
+                if !strip.is_empty() {
+                    let (w, h) = ((W * PICTURES) as u32, H as u32);
+                    let png = euc_asset_pipeline::encode_png(w, h, strip).unwrap();
+                    std::fs::write(dir.join(format!("{name}_{file}.png")), png).unwrap();
+                }
+            }
             // The next shot's world has none of this one's characters.
             client
                 .renderer

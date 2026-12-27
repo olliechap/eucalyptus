@@ -78,6 +78,8 @@
 - Garments driven by animation (CHAR-41, in review): `euc_client`'s `client.character_cloth` steps them
   each tick from the pose, against the body's capsules, in the world's wind, and only carries those no
   frame shows.
+- Two-sided parts (CHAR-51, in review): an opaque or alpha-cut part with a two-sided material draws both
+  sides (`char.gbuffer.two_sided`); crowd bodies do not yet (CHAR-52).
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, the cloth sheen model (CHAR-44), the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 16 keys, 10 live
@@ -5467,6 +5469,78 @@ CHAR-44's. It needs its own energy bound.
 its pale edge only under sun, point and spot lights. In shade, where the sky is most of the light, it looks
 plain. MAT-26 has the same gap for leaves: whichever is expanded first makes the hook for a model's own
 indirect light, and the other uses it. `cloth_albedo` is the term an even sky needs.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
+
+### CHAR-51 Two-sided character parts draw both sides
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-20 | review |
+
+**Goal.** An opaque or alpha-cut part of a character whose material is two-sided is seen from both sides, as the
+scene's other meshes are: the inside of a cape, a skirt, a hair card.
+
+**Read first.** `reviews/p5/char51-ruling.md`. `euc_char_render/src/feature.rs`: `make`, `build`'s `char.gbuffer`
+pass, `Draw::two_sided`, `fs_character`. `euc_renderer/src/shaders.rs`: `gbuffer_pixel`.
+
+**Change.** `euc_char_render/src/feature.rs`; new `tests/two_sided.rs`; `engine/ci/web-storage-targets.ron` by its
+tool, on the ruling's D4. Docs: the module spec's Part domains paragraph, the guide, `progress.md`, this section.
+No shader, no layout, no other crate.
+
+**Steps.**
+1. Make `char.gbuffer.two_sided`: `char.gbuffer` with `CullMode::None`. Pass the culling in; do not read it from
+   the label.
+2. In the G-buffer pass, a draw with `two_sided` uses it. Shadow views do not change. A pipeline change does not
+   bind groups again that are still valid.
+3. The doc of `Draw::two_sided` says what it now does for each domain.
+4. Guide, "Give it a cape": the cape's material must be two-sided (`double_sided`), or its inside is not drawn.
+
+**Tests.** `tests/two_sided.rs`, reading the G-buffer.
+- `one_sided_parts_do_not_change`: a one-sided sheet from behind draws nothing, and from the front every target has
+  the same bytes with a two-sided part drawn before it, after it, and not at all, where that part does not cover it.
+- `a_two_sided_sheet_draws_from_behind`: from behind it covers the pixels it should, its normal faces the camera
+  (the front's, negated, within the target's precision), and colour, roughness, metallic and emission are the
+  front's.
+- `a_two_sided_cape_shows_its_inner_side`: a simulated garment on a character, seen from the body's side. Control:
+  with the flag off, those pixels are not the cape's.
+- `a_cut_part_is_cut_from_behind_too`: the same texels are dropped from both sides.
+- `a_normal_map_turns_with_the_side`: from behind, the mapped normal is the front's at the same point, negated.
+- `skin_keeps_its_model_from_behind`: the model word and the curvature are the front's.
+- `the_flag_is_read_live`: setting and clearing it on the material changes the next frame, with no respawn.
+- `a_closed_two_sided_box_looks_the_same`: from outside, every target has the one-sided box's bytes.
+- `both_sides_have_motion`: a moving sheet from behind writes the motion vectors its positions give.
+
+**Settings.** None. **Goldens.** None added. One that moves may do so only where a two-sided part's inner side now
+shows; bring it back with both pictures.
+
+**Done when.** `cargo test -p euc_char_render -p euc_client`, also `-p euc_char_render` under
+`EUC_RHI_WEB_PROFILE=1`, `cargo run -p xtask -- web-storage`, and the merge check pass.
+
+**Review.** The code is checked against the ruling. The look is CHAR-41's: its strips are all shot again on top of
+this.
+
+**Built.** `char.gbuffer.two_sided` is `char.gbuffer` with no culling, and the G-buffer pass draws each part
+with the one its material's flag asks for, read each frame. No shader, layout or other pipeline changed. The
+nine tests above are in `tests/two_sided.rs` and pass on lavapipe. Found by CHAR-41's pictures: a cape blown up
+behind a falling character was missing for three ticks, with its shadow on the ground.
+
+**Still open.** Crowd bodies draw one side (CHAR-52). `PbrMaterialData::keep_normal` has no effect on a character:
+the back's normal always turns. A closed body marked two-sided costs the raster of its hidden faces, and shows its
+inside when the camera is in it.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
+
+### CHAR-52 Two-sided crowd bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | CHAR-51 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/char51-ruling.md`; expand before starting. `char.crowd`, `char.crowd_cut`,
+`char.crowd_skin_model` and `char.crowd_skin_model_cut` always cull back faces, so a two-sided skirt or hair card
+loses its inside when its character becomes a crowd member. Decide whether that is worth four more pipelines at those
+distances, check what the crowd impostor's bake does with two-sided parts, and measure a horde before and after.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
 

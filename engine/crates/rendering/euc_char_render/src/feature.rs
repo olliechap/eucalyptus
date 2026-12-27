@@ -1661,7 +1661,8 @@ struct Draw {
     domain: PartDomain,
     /// Its coverage texture, when it has one.
     coverage: Option<Texture>,
-    /// A translucent part with a two-sided material: back faces, then front faces.
+    /// Its material is two-sided: the G-buffer draws both faces at once (CHAR-51), the
+    /// translucency queue the back faces and then the front ones. Shadows always draw both.
     two_sided: bool,
     /// The scene instance whose material it draws with: the queue's tie-break.
     instance: InstanceId,
@@ -1684,7 +1685,8 @@ impl Draw {
 }
 
 struct Gpu {
-    gbuffer: PipelineHandle,
+    /// One-sided parts, then two-sided ones (CHAR-51).
+    gbuffer: [PipelineHandle; 2],
     depth: PipelineHandle,
     /// Alpha-cut parts' shadow depth (CHAR-20).
     depth_cut: PipelineHandle,
@@ -2871,8 +2873,7 @@ impl CharacterFeature {
         if draws.is_empty() {
             return;
         }
-        let pipeline = if shadow { gpu.depth } else { gpu.gbuffer };
-        let depth_cut = gpu.depth_cut;
+        let (gbuffer, depth, depth_cut) = (gpu.gbuffer, gpu.depth, gpu.depth_cut);
         let timed = !shadow && self.timed_frame != Some(ctx.frame);
         if timed {
             self.timed_frame = Some(ctx.frame);
@@ -2924,10 +2925,12 @@ impl CharacterFeature {
                 for (k, draw) in &draws {
                     // In a shadow view an alpha-cut part needs the cut's fragments; every other
                     // draw keeps the depth-only pipeline.
-                    let wanted = if shadow && draw.domain == PartDomain::AlphaCut {
+                    let wanted = if !shadow {
+                        gbuffer[usize::from(draw.two_sided)]
+                    } else if draw.domain == PartDomain::AlphaCut {
                         depth_cut
                     } else {
-                        pipeline
+                        depth
                     };
                     if current != Some(wanted) {
                         ctx.encoder.set_pipeline(wanted);
@@ -3423,7 +3426,8 @@ impl RenderFeature for CharacterFeature {
             part_maps_wgsl(),
             draw_wgsl()
         );
-        let make = |label: &str, fragment: bool| {
+        // Into the G-buffer with the culling given, or depth only.
+        let make = |label: &str, gbuffer: Option<CullMode>| {
             let mut desc =
                 GraphicsPipelineDesc::new(label, ctx.shaders.stage(&draw_source, "vs_deformed"));
             desc.vertex_buffers = vec![deformed_layout()];
@@ -3446,7 +3450,7 @@ impl RenderFeature for CharacterFeature {
                     cull: CullMode::None,
                     ..RasterState::default()
                 };
-            } else if fragment {
+            } else if let Some(cull) = gbuffer {
                 desc.layouts.push(normal_layout);
                 desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_character"));
                 desc.color_targets = vec![
@@ -3457,7 +3461,7 @@ impl RenderFeature for CharacterFeature {
                     ColorTarget::new(Format::R32Uint),
                 ];
                 desc.raster = RasterState {
-                    cull: CullMode::Back,
+                    cull,
                     ..RasterState::default()
                 };
             } else {
@@ -3468,12 +3472,15 @@ impl RenderFeature for CharacterFeature {
             }
             create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
-        let gbuffer = make("char.gbuffer", true)?;
-        let depth = make("char.depth", false)?;
-        let depth_cut = make("char.depth_cut", false)?;
+        let gbuffer = [
+            make("char.gbuffer", Some(CullMode::Back))?,
+            make("char.gbuffer.two_sided", Some(CullMode::None))?,
+        ];
+        let depth = make("char.depth", None)?;
+        let depth_cut = make("char.depth_cut", None)?;
         // The same two into lighting's own shadow maps (CHAR-21).
-        let map_depth = make("char.map_depth", false)?;
-        let map_depth_cut = make("char.map_depth_cut", false)?;
+        let map_depth = make("char.map_depth", None)?;
+        let map_depth_cut = make("char.map_depth_cut", None)?;
         // Translucent parts (CHAR-20): the translucency pass's contract, as the renderer's own
         // translucent pipelines take it: one premultiplied `Rgba16Float` target, depth tested
         // without writes, group 2 the translucent layout.
