@@ -20,8 +20,10 @@
 //!   only the sheet's front (the height field's top; a mesh triangle's wound normal) is an exit.
 //!   The segment has crossed the sheet when it pierces one of its triangles (a height field:
 //!   or lies under one); then every triangle with part of the segment behind it, within its
-//!   own outline, is crossed. The push is the crossed front normal that clears every crossed triangle by the
-//!   least travel, so it never points down through the sheet.
+//!   own outline, is crossed. The push is the front normal of one that is pierced (or lain under) that clears
+//!   the crossed triangles by the least travel. One that is only behind the segment, not pierced, and faces
+//!   away from the push is passed over: the underside of a closed mesh, for a foot in its top (PHYS-80). Where
+//!   pierced ones face apart and no front clears them all, the nearest front is taken.
 //!
 //! `None` when a part is not covered (a ball, cylinder or other curved part in a compound,
 //! a half-space) or any value is not finite: the caller keeps the previous result.

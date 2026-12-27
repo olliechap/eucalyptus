@@ -4072,7 +4072,8 @@ the shape's axes with the capsule's centre as origin, `+ − × ÷ sqrt` only.
   crossed when it pierces a triangle (a height field: or lies under one); then every triangle with
   part of the segment behind it within its outline counts, and the push is the crossed front
   normal that clears them all with the least travel. "Never through" holds by construction: every
-  candidate is a front normal.
+  candidate is a front normal. (Since PHYS-80 what the segment is behind but has not pierced is passed over
+  where it faces away, and the nearest front is taken where none clears all.)
 - **Not covered** (the caller keeps its result): a compound with a ball, capsule, cylinder or other
   curved part, and a half-space. A mesh segment wholly behind a triangle without piercing any is
   left as before (an open mesh has no inside to tell it from the far side of a thin wall).
@@ -6379,7 +6380,7 @@ Find where the swaying gets its energy or why so little of it is lost. PHYS-76 t
 
 **Scope.** Filed by `reviews/phys50-ruling.md`. A character whose core is in the top of a closed mesh slab 8 to 40 cm thick is pushed down through it, in 2,978 of 3,000 places. The core is behind the triangles of the underside too, and the band (`sheet_push` in `local_frame/band.rs`) takes those for the deepest crossing, though the core has not gone through them. Leave out what the core is behind without piercing it, where that faces away from the push, as `seam.rs` does.
 
-**Built.** `sheet_push` takes only the fronts of what is pierced (or, for a height field, what the core is under), and passes over what the core is behind and has not gone through where that faces away from the push. Where a core goes through both sides of a slab, no front clears both, and the nearer one is taken, where the farther was. A mesh with one side, and a height field, are left as before.
+**Built.** `sheet_push` takes only the fronts of what is pierced (or, for a height field, what the core is under), and passes over what the core is behind and has not gone through where that faces away from the push. Where a core goes through both sides of a slab, no front clears both, and the nearer one is taken, where the farther was. An open mesh, and a height field with slopes that face apart, can be left another way than before, and by a shorter one as a rule. A head in the underside of a closed ceiling is put back below it, and a foot in the floor of a closed room stays in the room.
 
 Of 3,000 places in the top of a slab, with the foot of the core up to 17 cm deep, how many end in it or under it:
 
@@ -6390,9 +6391,11 @@ Of 3,000 places in the top of a slab, with the foot of the core up to 17 cm deep
 | A box wall beside it | 2,788 | 0 |
 | A box wall beside one 0.6 to 1.1 m thick | 745 | 0 |
 
-**Known limits.** A core that goes through both sides, and less far through the underside than through the top, is left by the underside.
+**Known limits.** A core that is deeper than about half its height is left by the side that it is nearer to, which can be the underside: of 3,000 with the foot 60 to 105 cm deep in a closed slab 2,954 end under it, for 3,000 before. So are open meshes that fold over themselves, and thin spikes.
 
-**Tests.** `a_thin_closed_mesh_is_left_by_its_top`, and every pin and row of PHYS-31, 48 and 50 as it was.
+**Tests.** `a_thin_closed_mesh_is_left_by_its_top`, `a_closed_mesh_room_keeps_who_is_in_it`, and every pin and row of PHYS-31, 48 and 50 as it was.
+
+**Reviewed.** `reviews/phys80-ruling.md` (Decision Maker, 2026-12-27): approved with changes, all made. It has 19 scenes counted before and now.
 
 **Gates.** None of the 3,000 goes down through the slab, nor of those with a box wall on it or beside it. Every pin and row of PHYS-31, 48 and 50 holds.
 
