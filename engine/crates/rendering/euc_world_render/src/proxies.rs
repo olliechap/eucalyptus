@@ -165,7 +165,8 @@ impl ProxyMesh {
 /// The atlas levels that are drawn: 1 + log2 of the padding the cook keeps round every chart
 /// (`euc_world_cook::HLOD_ATLAS_PADDING_PX`, 4 texels). Below the last level neighbouring charts
 /// mix, normals included: a wall takes the roof's colour and, worse, its normal. The last level
-/// drawn is the sampler's floor. Not a setting, because it follows the baked bytes.
+/// drawn is the sampler's floor. An atlas baked with thinner padding has fewer levels, and only
+/// those are drawn (WPART-45). Not a setting, because it follows the baked bytes.
 pub const HLOD_ATLAS_LEVELS: usize = 3;
 
 /// A proxy's baked material atlas ready to upload: the textures of an [`HlodAtlas`], decoded and
@@ -186,8 +187,8 @@ pub(crate) struct ProxyAtlas {
 
 impl ProxyAtlas {
     /// The atlas of `desc` from its container's bytes (`MHAT`). Every texture must be the
-    /// descriptor's side, square, with every mip, in the format the cook bakes it in; the first
-    /// [`HLOD_ATLAS_LEVELS`] are kept.
+    /// descriptor's side, square, with one level or more, in the format the cook bakes it in;
+    /// at most the first [`HLOD_ATLAS_LEVELS`] are kept.
     pub fn decode(bytes: &[u8], desc: &HlodDesc) -> Result<ProxyAtlas, String> {
         let atlas = HlodAtlas::parse(bytes).map_err(|e| e.to_string())?;
         if atlas.px != desc.atlas_px {
@@ -212,8 +213,9 @@ impl ProxyAtlas {
                     format.as_str()
                 ));
             }
-            // The side is a power of two, so the full chain ends at one texel.
-            if cooked.mips.len() as u32 != px.trailing_zeros() + 1 {
+            // The side is a power of two, so the full chain ends at one texel. The cook keeps the
+            // levels its padding keeps charts apart in.
+            if !(1..=px.trailing_zeros() + 1).contains(&(cooked.mips.len() as u32)) {
                 return Err(format!("{name}: {} mips", cooked.mips.len()));
             }
             cooked.mips.truncate(HLOD_ATLAS_LEVELS);

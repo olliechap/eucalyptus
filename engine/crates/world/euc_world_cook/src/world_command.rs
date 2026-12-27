@@ -89,7 +89,7 @@ use crate::{
     physics_region_size_m, rebuild_reasons, scale_cooked_shape, ColliderShape, HlodCookRecord,
     HlodCooker, HlodMaterialBytes, HlodRebuild, HlodSettings, HlodSource, InteriorDesc,
     InteriorStaticMesh, ManifestBuilder, PortalDesc, StaticColliderObject, StaticMeshBuild,
-    StaticMeshError, StaticMeshObject,
+    StaticMeshError, StaticMeshObject, HLOD_ATLAS_PADDING_PX,
 };
 
 /// Where a world's last HLOD cook record is kept, under the project.
@@ -363,6 +363,10 @@ pub struct WorldHlodReport {
     /// colliders in them, interiors' included (PHYS-06c).
     pub collider_payloads: usize,
     pub static_colliders: usize,
+    /// The proxies whose atlas has thinner padding, or a larger side, than was asked for: their
+    /// charts fit no other way (WPART-45).
+    pub thin_atlases: usize,
+    pub grown_atlases: usize,
     /// The `shelter` payloads the manifest that was there listed and the new one does not.
     pub shelter_dropped: usize,
     /// Where the world manifest went, with `--out`.
@@ -394,6 +398,13 @@ impl WorldHlodReport {
             out.push(format!(
                 "{} static collider payloads of {} colliders",
                 self.collider_payloads, self.static_colliders
+            ));
+        }
+        if self.thin_atlases + self.grown_atlases > 0 {
+            out.push(format!(
+                "crowded atlases: {} with thinner padding, {} with a larger side; a lower \
+                 world.hlod_max_triangles gives fewer charts",
+                self.thin_atlases, self.grown_atlases
             ));
         }
         if self.shelter_dropped > 0 {
@@ -871,6 +882,18 @@ pub fn cook_world_hlod(
         interior_static_meshes: interior_statics.payloads.iter().map(|p| p.meshes).sum(),
         collider_payloads: colliders.payloads.len(),
         static_colliders: colliders.payloads.iter().map(|p| p.colliders).sum(),
+        thin_atlases: cook
+            .build
+            .proxies
+            .iter()
+            .filter(|p| !p.atlas.is_empty() && p.stats.atlas_padding < HLOD_ATLAS_PADDING_PX)
+            .count(),
+        grown_atlases: cook
+            .build
+            .proxies
+            .iter()
+            .filter(|p| p.desc.atlas_px > settings.atlas_px)
+            .count(),
         shelter_dropped,
         manifest,
     })

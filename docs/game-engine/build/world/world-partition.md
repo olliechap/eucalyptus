@@ -29,8 +29,9 @@ manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the deriv
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, done); geometry's
 baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. With
-`HlodSettings::atlas_px` above 0 (`world.hlod_atlas_px` ships 0, and no cook reads it until
-WPART-45) the cook merges a proxy's materials before simplifying and bakes it a CPU material
+`HlodSettings::atlas_px` above 0 (`world.hlod_atlas_px`, 512 by default and read by
+`eucalyptus-cook world hlod` since WPART-45, review)
+the cook merges a proxy's materials before simplifying and bakes it a CPU material
 atlas (albedo, normal, orm, emissive; `MHLD` v3, the `hlod_atlas` payload in `MHAT`), which the
 runtime reads with the proxy (WPART-16, done) and `euc_world_render` draws it with (WPART-42,
 review). The HLOD runtime (WPART-09, done) keeps the proxies near the sources resident, shows one
@@ -3443,8 +3444,8 @@ leaves to keep a debug run short.
 Still open:
 - Person check (delegated to review): MHLD v3 and MHAT v1.
 - Nothing drew an atlas at this WP, so `world.hlod_atlas_px` shipped 0. Atlases are drawn (WPART-42,
-  review); the setting stays 0 until WPART-45. The night mask is WPART-43.
-- Charts under a texel bake nothing and no error says so (WPART-45).
+  review), and the setting is 512 since WPART-45 (review). The night mask is WPART-43.
+- Charts under a texel baked nothing and no error said so: fixed in WPART-45 (review).
 - Cook time on the reference machine and resident bytes on real content: VER-20 and VER-23
   (D7).
 
@@ -4861,7 +4862,8 @@ Still open:
 - Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A moving camera over
   distant atlas proxies, for shimmer.
 - Carried to VER-23: the real-GPU run and resident bytes on real content.
-- WPART-45: the fallback for charts that do not fit, the atlases that bake empty, and the default.
+- The fallback for charts that do not fit, the atlases that baked empty, and the default: WPART-45
+  (review).
 - From WPART-16's done ruling (`reviews/done-sweep/sweep11-ruling.md`), which asked for both here: a v2
   descriptor under 96 bytes is refused as shorter than its header, not as another version, and nothing at
   runtime checks that a non-zero emissive scale has an emissive texture. Not taken in yet.
@@ -4991,7 +4993,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-42, WPART-50 | todo |
+| P5 | M | WPART-42, WPART-50 | review |
 
 **Goal.** Filed by `reviews/p5/wpart42-ruling.md`. `eucalyptus-cook world hlod` bakes a 512 atlas for
 every proxy with a mesh, and no world the settings allow fails or bakes an empty atlas for its charts.
@@ -5024,7 +5026,7 @@ help adds that a crowded proxy gets thinner padding, then a larger side. Specs, 
 cell: `crowded_charts_take_thinner_padding_then_a_larger_side` (side 256: n 11 gives padding 4, n 12
 gives 2, n 22 gives 1; n 36 gives side 512, padding 2; levels 3, 2, 1, 2) and `every_chart_is_baked`
 (the same four: mean albedo error ≤ 2/255 over the triangles by area, ≤ 1% of area off by more than 20/255,
-normals ≤ 2° on average; n 11 fails before the change). `a_parent_samples_no_level_its_child_does_not_have`.
+normals ≤ 2° on average; half extents 1.1 to 3.1 m; n 11 fails before the change). `a_parent_samples_no_level_its_child_does_not_have`.
 `tests/world_command.rs`: `the_command_bakes_atlases_at_the_projects_setting` (no file: 512; 64 in the
 file: 64; 0: none; 300: refused) and `the_cook_defaults_are_the_settings_files` (`from_values` of nothing
 against the settings file, read with `ModuleSettings::from_ron(include_str!(..))`).
@@ -5032,7 +5034,35 @@ against the settings file, read with `ModuleSettings::from_ron(include_str!(..))
 `atlas_px_zero_builds_todays_proxies` and every golden unchanged.
 
 **Done when.** `cargo test -p euc_world_cook -p euc_world_render`; `xtask check-settings`; `xtask ci`.
-**Still open:** cook time on the reference machine: VER-20 (0.7 to 1.2 s a 512 atlas in release here).
+
+**Built.** `euc_world_cook`: `src/hlod_atlas.rs` (`layout`, `bake`, `HLOD_ATLAS_PX_MAX`), `src/hlod.rs`
+(`HlodSettings::from_values`, `load`), `src/hlod_cache.rs`, `src/world_command.rs`, the
+`eucalyptus-cook-world` binary. `euc_world_render/src/proxies.rs`. Tests as above.
+
+| Boxes | Side | Padding | Levels | Colour, of 255 | Normals |
+|---|---|---|---|---|---|
+| 11 × 11 | 256 | 4 | 3 | 0.00 | 0.32° |
+| 12 × 12 | 256 | 2 | 2 | 0.00 | 0.32° |
+| 22 × 22 | 256 | 1 | 1 | 0.03 | 0.34° |
+| 36 × 36 | 512 | 2 | 2 | 0.00 | 0.32° |
+
+- Without the bake of small triangles 11 × 11 is 3.22 of 255 off, with 5% of its area another colour and
+  normals 4.9° off. The boxes run from 2.2 m to 6.2 m wide: with sizes closer together every chart holds a
+  texel's centre and the test would prove nothing.
+- Against its houses as scene instances (lavapipe): 1.02 of 255 on average at 512 with padding 4, 0.71 at 64
+  with padding 1 and twice the houses; IoU 1.000 for both. 96 charts fit 64 texels with padding 2, so the
+  test takes a denser city than WPART-42's.
+- An atlas of 512 with three levels is 1.03 MB (1.38 MB where something glows), so WPART-50's teleport,
+  with 1,104 proxies resident at once, would hold about 1.14 GB of them, 19% of the 6 GB row. That is
+  worked out, not measured: the streaming harness's proxies are generated stand-ins.
+- Reviewed by the Decision Maker (delegated), 2026-12-27: accepted, with small fixes that are in.
+- Run: all tests of `euc_world_cook` and `euc_world_render` (lavapipe), `euc_terrain_cook`'s `command`,
+  clippy on the first two, `xtask check-settings`, `check-plan` and `check-lockfile`. `xtask ci` was not
+  run for this WP alone.
+
+**Still open:**
+- Cook time on the reference machine: VER-20 (0.7 to 1.2 s a 512 atlas in release here).
+- Resident bytes on real content: VER-23.
 
 ### WPART-46 Baked lighting inside interiors
 
@@ -5311,7 +5341,7 @@ full length in release.
 | `interior_hop` | 84 | 172,032 | 0 |
 
 The generated proxies are about 2 KB each. At about 1.1 MB with a 512 px atlas, the teleport's 1,104
-would be about 1.2 GB, a fifth of the 6 GB row; WPART-45 measures it with real ones. No case has a
+would be about 1.2 GB, a fifth of the 6 GB row; WPART-45 (review) works it out from its atlases' size. No case has a
 late proxy or a missed deadline, and the longest teleport wait is still 15 ticks.
 
 Still open:

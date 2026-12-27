@@ -14,7 +14,20 @@ impl Project {
         std::fs::create_dir_all(dir.join("content/props")).unwrap();
         std::fs::write(dir.join("content/props/box.obj"), box_obj(1.0)).unwrap();
         std::fs::write(dir.join("content/props/tall.obj"), box_obj(3.0)).unwrap();
-        Self(dir)
+        let project = Self(dir);
+        // Small atlases: these tests look at no picture, and a side of 512 takes seconds each.
+        project.settings(Some(64));
+        project
+    }
+
+    /// Saves the project's `world.hlod_atlas_px`, or no settings at all.
+    fn settings(&self, atlas_px: Option<u16>) {
+        let path = self.0.join("config/world-partition.ron");
+        let _ = std::fs::remove_file(&path);
+        if let Some(px) = atlas_px {
+            std::fs::create_dir_all(self.0.join("config")).unwrap();
+            std::fs::write(path, format!("{{ \"world.hlod_atlas_px\": {px} }}\n")).unwrap();
+        }
     }
 
     fn path(&self) -> &Path {
@@ -373,7 +386,7 @@ fn world_hlod_writes_atlases_from_the_cooks_materials() {
         atlases += 1;
     }
     assert!(atlases >= 2, "{atlases}");
-    // Atlases off, the default: no atlas is written.
+    // Atlases off, as `HlodSettings::default()` has them: no atlas is written.
     let _ = std::fs::remove_dir_all(&out);
     cook_world_hlod(
         project.path(),
@@ -386,6 +399,110 @@ fn world_hlod_writes_atlases_from_the_cooks_materials() {
     assert!(!outputs(&project)
         .keys()
         .any(|name| name.ends_with(".hlod_atlas")));
+}
+
+/// WPART-45: the command reads the project's `world.hlod_*` settings, and bakes atlases unless
+/// they say not to.
+#[test]
+fn the_command_bakes_atlases_at_the_projects_setting() {
+    use euc_world::HlodDesc;
+
+    let project = Project::new("setting");
+    // One box under one proxy.
+    let world = "(world: \"e0c41157\", grid: (levels: 2, size_log2: 1), objects: [(guid: 1, \
+                 cell: (0, 1, 1, 0), mesh: \"props/box.obj\", position: (40.0, 0.0, 40.0))])";
+    let side = |project: &Project| -> Vec<u16> {
+        let _ = std::fs::remove_dir_all(project.path().join("out"));
+        hlod(project, world);
+        let mut sides: Vec<u16> = outputs(project)
+            .iter()
+            .filter(|(name, _)| name.ends_with(".hlod_desc"))
+            .map(|(_, bytes)| HlodDesc::decode(bytes).unwrap())
+            .filter(|desc| desc.triangle_count > 0)
+            .map(|desc| desc.atlas_px)
+            .collect();
+        sides.dedup();
+        sides
+    };
+    // No settings file: the default.
+    project.settings(None);
+    assert_eq!(side(&project), [512]);
+    for px in [64, 0] {
+        project.settings(Some(px));
+        assert_eq!(side(&project), [px]);
+    }
+    // Nine boxes are 54 charts, and 64 texels hold 49 with 4 texels round each: the report says
+    // so, also when every proxy comes from the cache.
+    project.settings(Some(64));
+    let boxes: Vec<String> = (0..9)
+        .map(|i| {
+            let (x, z) = (20.0 + 20.0 * f64::from(i % 3), 20.0 + 20.0 * f64::from(i / 3));
+            format!(
+                "(guid: {}, cell: (0, 1, 1, 0), mesh: \"props/box.obj\", position: ({x:?}, 0.0, {z:?}))",
+                i + 1
+            )
+        })
+        .collect();
+    let crowd = format!(
+        "(world: \"e0c41157\", grid: (levels: 2, size_log2: 1), objects: [{}])",
+        boxes.join(", ")
+    );
+    for _ in 0..2 {
+        let lines = hlod(&project, &crowd);
+        let crowded = "crowded atlases: 1 with thinner padding, 0 with a larger side";
+        assert!(lines.iter().any(|l| l.starts_with(crowded)), "{lines:?}");
+    }
+    project.settings(Some(300));
+    let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-cook-world"))
+        .args(["hlod", "--project"])
+        .arg(project.path())
+        .arg("--world")
+        .arg(project.path().join("world.hlod.ron"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a power of two from 64 to 4096"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_cook_defaults_are_the_settings_files() {
+    use euc_reflect::settings::{ModuleSettings, SettingValue, Values};
+    use euc_world_cook::HlodSettings;
+
+    let file =
+        include_str!("../../../../../docs/game-engine/modules/world/world-partition.settings.ron");
+    let module = ModuleSettings::from_ron(file).unwrap();
+    let mut declared = Values::new();
+    for key in [
+        "world.hlod_max_triangles",
+        "world.hlod_max_error",
+        "world.hlod_min_size_ratio",
+        "world.hlod_impostor_level",
+        "world.hlod_atlas_px",
+    ] {
+        let setting = module.settings.iter().find(|s| s.key == key).unwrap();
+        assert!(setting.live, "{key}");
+        declared.set(key, setting.default.clone());
+    }
+    let unset = HlodSettings::from_values(&Values::new());
+    assert_eq!(HlodSettings::from_values(&declared), unset);
+    // The library's own default is the same with no atlas.
+    let none = HlodSettings {
+        atlas_px: 0,
+        ..unset
+    };
+    assert_eq!(HlodSettings::default(), none);
+    // A value outside its range is one that is not set.
+    let mut wrong = Values::new();
+    wrong.set("world.hlod_max_triangles", SettingValue::Int(3));
+    wrong.set("world.hlod_max_error", SettingValue::Float(f64::NAN));
+    wrong.set("world.hlod_impostor_level", SettingValue::Int(300));
+    wrong.set("world.hlod_atlas_px", SettingValue::Int(-1));
+    assert_eq!(HlodSettings::from_values(&wrong), unset);
 }
 
 // ----- interiors and portals (WPART-41) -----

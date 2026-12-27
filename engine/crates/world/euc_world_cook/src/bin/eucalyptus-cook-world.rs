@@ -12,7 +12,8 @@ const USAGE: &str = "usage:
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
 
 hlod cooks the HLOD proxies of the world FILE describes through the project's cook cache,
-reports the steps it cooked again and why, and with --out writes each proxy there.";
+reports the steps it cooked again and why, and with --out writes each proxy there. The
+world.hlod_* settings come from DIR/config/world-partition.ron.";
 
 fn main() -> ExitCode {
     let all: Vec<String> = std::env::args().skip(1).collect();
@@ -53,13 +54,10 @@ fn main() -> ExitCode {
         return ExitCode::from(64);
     };
     let content = content.unwrap_or_else(|| project.join("content"));
-    match euc_world_cook::cook_world_hlod(
-        &project,
-        &content,
-        &world,
-        out.as_deref(),
-        &euc_world_cook::HlodSettings::default(),
-    ) {
+    let cooked = euc_world_cook::HlodSettings::load(&project).and_then(|settings| {
+        euc_world_cook::cook_world_hlod(&project, &content, &world, out.as_deref(), &settings)
+    });
+    match cooked {
         Ok(report) => {
             for line in report.lines() {
                 println!("{line}");
