@@ -236,6 +236,7 @@ fn a_heap_on_a_corner_goes_back_closely() {
 
 /// A body that is gone, and a joint, are left out, and the rest go back with what they still touch. The
 /// lift is told to go on from where it was later, so what it did before going back must not show.
+/// On regions about one try in 50 differs by less than 0.0001 mm, by a body near an edge (PHYS-67), and these three do not.
 #[test]
 fn what_is_gone_is_left_out() {
     let jobs = JobSystem::new(0);

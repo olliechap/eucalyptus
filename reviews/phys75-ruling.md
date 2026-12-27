@@ -133,3 +133,27 @@ If only a figure of change 5 is missed, only that comes back. The bits of worlds
 ## Not run
 
 Debug builds, clippy, `xtask ci`, the backend's step, instruction counts, allocations, ARM and WebAssembly. The tables under 30 times their weight and the heaps of ragdolls are the evidence's. With changes 1 to 3 all of `joints` passed; the other suites were not run with them. All was tried in copies outside the repository that are gone.
+
+# Addendum: what came up with the changes
+
+Decision Maker (`claude-opus-5-6`), 2026-12-27, on `6bc8db642`. A delegated ruling, not the owner's own. I read the diff and ran nothing. The figures are the evidence's.
+
+**Changes 1 to 3 are in as asked.** The three questions are approved, with four small points to do. No further ruling is needed.
+
+**A. Rings of hinges are left out of the energy check: fair, with a bound.** The fault was there before this package, the test says so, and PHYS-79 has it with a gate that takes the exception away. My own rings mixed hinges and ball joints and were counted from the first tick, so they did not show it. But a test that asks nothing would not see it get worse, and a game can meet it now.
+1. Rings of hinges are held to 20 times their energy after half a second, for the ten found. The comment names PHYS-79 as what takes that away.
+2. `docs/guide/bodies.md`, under "Not built yet", says now and not only if PHYS-79 fails: "On `engine`, a ring of hinges with limits that spins freely may gain speed by itself. Give its bodies some `angular_damping`." Whether damping is enough has not been tried: try it on the worst ten first. If it is not, say "Use ball joints with limits" instead.
+
+**B. The two restore faults: right to mend here.** A restore that goes on otherwise by up to 0.2 m is a fault that online games would see. Both mends make a restore do what the step does. By reading:
+- `lead` uses the same sum as before, from this tick's target, before pairs are found and not after. It is also the better answer when nothing is restored: a lift that begins to move finds its contacts in that tick, and one that stops does not look ahead any more.
+- What lay on something that is gone is woken by the same call as in the step.
+
+**The 9 on regions may stay.** They differ by less than 0.0001 mm. That is the case accepted in `phys77-ruling.md`, and PHYS-67 takes it away.
+3. `what_is_gone_is_left_out` asks for equal bits on regions at three ticks where they are equal. Its comment says that about 1 try in 50 on regions differs by less than 0.0001 mm, so that whoever sees it fail after another change of bits knows what it may be. If it then fails by that alone, other ticks may be taken, with the 477 tries counted again. Without regions no difference is allowed.
+4. `progress.md` says that on the in-house step the bits of worlds with a moving kinematic body change too, and that restores with such a body now go on as they had.
+
+**C. One pull request for PHYS-77, PHYS-75 and the mends: no objection.** They stand on each other. These hold:
+- The commits stay apart and are not squashed, so that one can be turned back. The restore mends are inside the commit of PHYS-75; the pull request names them by themselves.
+- The debug and release suites run on the final code, after points 1 to 3 and after main is merged in. A change of text alone after that needs no new run. A change of code does.
+- Both steps, and `xtask ci --affected` after `git fetch origin main`, as the rule for merges says.
+- The pull request lists what a game sees: bits, snapshots from before that are refused, the known limits, PHYS-78 and PHYS-79.

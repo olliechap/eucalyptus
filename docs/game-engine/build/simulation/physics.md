@@ -6282,7 +6282,19 @@ Find where the swaying gets its energy or why so little of it is lost. PHYS-76 t
 **Scope.** Found by PHYS-75. 4 to 10 boxes in a ring, on hinges with limits of 0.05 to 1 rad, are spun in space with nothing that slows them. Of 600, 497 have over 1.5% more energy after 3.5 s than after half a second, and the worst ten times as much. With ball joints with limits none has over 0.7% more, and with limits that are never met none gains at all. The joints part by at most 8 mm. It is only the in-house step that was tried: count the backend too.
 In a ring of hinges most limits hold what others hold already. A stop is solved for what its own joint's locks make of it, and the ring is closed after it. Look there first. To solve stops with the locks in a ring flings it off (PHYS-75).
 
-**Gates.** None of the 600 has over 1.5% more (`limbs_in_trees_and_rings_gain_nothing`, for hinges too), and the joints part by no more than now. The city is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers, and the guide says to give such a ring some damping.
+What damping makes of the 600, looked at every half second for 4 s:
+
+| `angular_damping` | Over 1.5% more | The most |
+|---|---|---|
+| 0 | 486 | 9.5 times |
+| 0.05, the default | 419 | 8.6 |
+| 0.5 | 168 | 3.9 |
+| 1 | 76 | 2.0 |
+| 2 | 9 | 1.2 |
+
+So `docs/guide/bodies.md` says to use ball joints instead.
+
+**Gates.** None of the 600 has over 1.5% more (`limbs_in_trees_and_rings_gain_nothing`, for hinges too), and the joints part by no more than now. The bound of 20 times goes from that test. The city is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers, and the guide keeps its warning.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 

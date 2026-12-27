@@ -220,8 +220,8 @@ fn finite(x: f32) -> f32 {
 }
 
 /// Limbs with limits, spun in space, gain no energy and hold together: in trees, with two joints between each two, and in rings
-/// (PHYS-75). Limits that were solved exactly in rings too had one in nine fly off. Rings of hinges only hold together: they gain
-/// up to ten times their energy in 3.5 s, and did before (PHYS-79).
+/// (PHYS-75). Limits that were solved exactly in rings too had one in nine fly off. Rings of hinges hold together,
+/// but gain up to ten times their energy in 3.5 s, and did before (PHYS-79): twenty times is only so that it does not get worse.
 #[test]
 fn limbs_in_trees_and_rings_gain_nothing() {
     let jobs = JobSystem::new(0);
@@ -334,8 +334,12 @@ fn limbs_in_trees_and_rings_gain_nothing() {
         for tick in 30..240 {
             w.step(&jobs, DT);
             let now = energy(&w);
-            let is_kept = now < 1.015 * first || is_linkage;
-            assert!(is_kept, "{kind}, {seed}, {tick}: {now} of {first} J");
+            let most = if is_linkage { 20.0 } else { 1.015 };
+            // One that was slow enough to sleep has none left.
+            assert!(
+                now <= most * first,
+                "{kind}, {seed}, {tick}: {now} of {first} J"
+            );
             for two in &ends {
                 let [a, b] = two.map(|(b, on)| {
                     let (place, turn) = w.body_pose(b).unwrap();
