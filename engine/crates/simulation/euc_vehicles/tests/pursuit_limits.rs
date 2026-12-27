@@ -8,49 +8,10 @@ mod support;
 
 use chase::*;
 use euc_math::{Quat, Vec3};
-use euc_vehicles::{examples, Body, PursuitGoal, TyreModelKind, VehicleDesc, WayPoint};
+use euc_vehicles::{Body, PursuitGoal, WayPoint};
 use support::DT;
 
 const CAR: [f32; 3] = [0.9, 0.5, 2.1];
-
-fn some(names: &[&'static str]) -> Vec<(&'static str, VehicleDesc)> {
-    let desc = |name: &str| match name {
-        "car" => examples::car(),
-        "sports car" => examples::sports_car(),
-        "suv" => examples::suv(),
-        "truck" => examples::truck(),
-        _ => examples::motorbike(),
-    };
-    let all = names.iter().map(|name| (*name, desc(name).unwrap()));
-    all.collect()
-}
-
-/// Runs them all, four at a time.
-fn each<C: Sync, T: Send>(cases: &[C], run: impl Fn(&C) -> T + Sync) -> Vec<T> {
-    let mut found = Vec::new();
-    for four in cases.chunks(4) {
-        std::thread::scope(|scope| {
-            let run = &run;
-            let threads: Vec<_> = four.iter().map(|c| scope.spawn(move || run(c))).collect();
-            found.extend(threads.into_iter().map(|t| t.join().unwrap()));
-        });
-    }
-    found
-}
-
-/// A chaser that goes at `speed`, alone, with its middle `x` to the right and `behind` the origin.
-fn alone(desc: &VehicleDesc, speed: f32, x: f32, behind: f32) -> Chase {
-    let car = examples::car().unwrap();
-    let brush = TyreModelKind::Brush;
-    let mut chase = Chase::new((desc, speed), (&car, 0.0), 300.0, brush, 1e6);
-    chase.without_a_quarry();
-    chase.widens();
-    let joined = chase.joins(desc, x, behind, speed);
-    let first = chase.cars[0].0;
-    chase.world.despawn(first).unwrap();
-    chase.cars.swap(0, joined);
-    chase
-}
 
 fn count(all: impl IntoIterator<Item = bool>) -> usize {
     all.into_iter().filter(|is| *is).count()
