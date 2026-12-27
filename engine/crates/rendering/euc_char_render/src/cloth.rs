@@ -474,7 +474,8 @@ fn nearest(p: Vec3, [a, b, c]: [Vec3; 3]) -> [f32; 3] {
 }
 
 /// The triangles of a garment at rest that are not flat, in order along one axis, so a search
-/// for the nearest leaves out most of them.
+/// for the nearest leaves out most of them. One triangle as long as the garment, or authored normals
+/// that face against the winding, make it visit most of them.
 struct Triangles {
     /// Of [`a3`]: the garment's longest.
     axis: usize,

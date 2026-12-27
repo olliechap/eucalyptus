@@ -223,22 +223,31 @@ pub enum GarmentError {
         of: usize,
     },
     #[error(
-        "garment: vertex {vertex} at {position:?} is in {material:?} and in {other:?} too; \
+        "garment: mesh {mesh:?}: vertex {vertex} at {position:?} is in {material:?} and in {other:?} too; \
          separate the two pieces in the modelling tool and move the garment's edge a millimetre \
          off the other"
     )]
     Shared {
+        mesh: String,
         vertex: u32,
         position: [f32; 3],
         material: String,
         other: String,
     },
     #[error(
-        "garment: vertex {vertex} lies between the vertices of {material:?} and no triangle uses it"
+        "garment: mesh {mesh:?}: vertex {vertex} lies between the vertices of {material:?} and no triangle uses it"
     )]
-    Gap { vertex: u32, material: String },
-    #[error("garment: {material:?} has {vertices} vertices; the most is {MAX_CLOTH_VERTICES}")]
-    TooLarge { material: String, vertices: usize },
+    Gap {
+        mesh: String,
+        vertex: u32,
+        material: String,
+    },
+    #[error("garment: mesh {mesh:?}: {material:?} has {vertices} vertices; the most is {MAX_CLOTH_VERTICES}")]
+    TooLarge {
+        mesh: String,
+        material: String,
+        vertices: usize,
+    },
     /// [`GarmentDef::check`] could not prepare the mesh as the cook does.
     #[error("garment: the cook refuses its mesh: {0}")]
     Cook(String),
@@ -494,7 +503,7 @@ fn find_mesh(scene: &SceneIr, name: Option<&str>) -> Result<usize, GarmentError>
         (Some((index, _)), None) => Ok(index),
         _ => Err(GarmentError::Mesh {
             wanted: match name {
-                Some(name) => format!("not one skinned mesh is named {name:?}"),
+                Some(name) => format!("not exactly one skinned mesh is named {name:?}"),
                 None => "the file names no `mesh`, and the scene does not have just one".into(),
             },
             names: skinned().map(|(_, m)| m.name.clone()).collect(),
@@ -545,6 +554,7 @@ fn run_of(
         }
         if let Some(&vertex) = indices(other).iter().find(|i| mine[**i as usize]) {
             return Err(GarmentError::Shared {
+                mesh: mesh.name.clone(),
                 vertex,
                 position: mesh.positions[vertex as usize],
                 material: material.to_string(),
@@ -556,12 +566,14 @@ fn run_of(
     let end = mine.iter().rposition(|m| *m).map_or(0, |last| last + 1);
     if let Some(gap) = mine[first..end].iter().position(|m| !m) {
         return Err(GarmentError::Gap {
+            mesh: mesh.name.clone(),
             vertex: (first + gap) as u32,
             material: material.to_string(),
         });
     }
     if end - first > MAX_CLOTH_VERTICES {
         return Err(GarmentError::TooLarge {
+            mesh: mesh.name.clone(),
             material: material.to_string(),
             vertices: end - first,
         });

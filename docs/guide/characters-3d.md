@@ -188,10 +188,11 @@ The file says which part is the garment and what holds it. Any field of `cloth` 
 )
 ```
 
-In the modelling tool, give the garment a material that nothing else has, separate it from the body and
-move its edge about a millimetre off (the cook joins vertices that are the same, and the two pieces with them), and paint the vertices that stay on the shoulders red and the rest black. Export the vertex colours
-(`COLOR_0`). Never write a vertex number down: the cook renumbers them. Check each file in a test, which needs no
-GPU; the error names the joint, the material or the vertex that is wrong:
+In the modelling tool, give the garment a material that nothing else has, separate it from the body and move its
+edge about a millimetre off (the cook joins vertices that are the same, and the two pieces with them), and paint
+the vertices that stay on the shoulders red and the rest black. Export the vertex colours (`COLOR_0`). Never
+write a vertex number down: the cook renumbers them. Check each file in a test, which needs no GPU; the error
+names the joint, the material or the vertex that is wrong:
 
 ```rust
 #[test]

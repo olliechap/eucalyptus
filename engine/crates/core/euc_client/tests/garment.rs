@@ -386,6 +386,15 @@ fn each_mistake_is_named() {
             },
             &["lods", "\"light\"", "already"],
         ),
+        (
+            |d, s| {
+                light(s);
+                d.lods = vec![lod("light", "cape")];
+                let at = s.meshes[1].submeshes[1].first_index as usize;
+                s.meshes[1].indices[at - 1] = s.meshes[1].indices[at];
+            },
+            &["mesh \"light\"", "vertex ", "\"coat\""],
+        ),
         (|d, _| d.mesh = Some("elf".into()), &["\"elf\"", "ranger"]),
         (
             |d, s| {
