@@ -6126,7 +6126,7 @@ In 600 other rooms, 7,200 boxes a row (the review's count): loaded, 12 before an
 | P5 | S | PHYS-11c, PHYS-76 | todo |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. The switch, and what a Decision Maker reads before it turns.
-The evidence may be made now, on PHYS-72's end, and is looked at again only where PHYS-76 changes bits. The switch needs PHYS-76's gates met. If any is missed `rapier` stays the default, this package closes with its evidence, and whether steadier physics is worth the time on one core is Ollie's to say (`reviews/phys72-ruling.md`).
+The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on one core. That weighs against the switch and does not settle it: a Decision Maker rules on it, by the four points of `reviews/phys76-ruling.md`, 6. Until then `rapier` is the default.
 - *What is still to be shown*, by an ignored `record` in a test file as `handling` has: tables and drawn frames, both steps side by side, from plain poses with no renderer, 12 frames of each, 0.25 s apart, from the side.
   - *The brake of joints.* A door, a chain of five links, a weight on an arm and a ragdoll held by one hand, let swing: the time to half the swing is within 20% of the same equation in small steps, or no farther from it than the backend's. Say what the equation has for the brake, and what it does without. A first look: a weight on an arm of 1 m has half its swing after 14 to 21 s, and on the backend 95% or more after 30.
   - *The friction of limits.* A limp ragdoll over a ledge, held by a hand, by a foot, and on slopes of 10 to 30 degrees: after 5 s no limb is over 0.25 rad from where it lies without that friction. Any that is, is shown.
@@ -6152,6 +6152,7 @@ The evidence may be made now, on PHYS-72's end, and is looked at again only wher
 | Tables, backend | 26 | 66 | 341 |
 
 It can be seen. Start with why an arm at its limit goes on for ever. It does not hold PHYS-74.
+Two of 576 heaps of 30 ragdolls (`a_heap_of_ragdolls_sleeps`, drops 1 and 451) come to rest only after 22.6 and 35.2 s. See whether it is the same fault.
 
 **Tests.** Of the same 240 of each at least 216 sleep within 15 s, and none that is awake moves over 1 mm in half a second (`what_carries_a_load_on_joints_sleeps`).
 
@@ -6161,7 +6162,7 @@ It can be seen. Start with why an arm at its limit goes on for ever. It does not
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-72 | doing |
+| P5 | M | PHYS-72 | review |
 
 **Scope.** Split off PHYS-72 by `reviews/phys72-ruling.md`. The last package for one core; each of 1 to 3 is worked on once.
 1. *Faces first.* Of 1,940 pairs that the settled city asks the finder about in a step, 1,129 are balls, capsules and cylinders on the ground, and take 3.3 ms of its 4.0: a quarter of the whole step. A cylinder on the slabs takes 7.6 µs, a ball or a capsule on the height field 3. One whose deepest points lie over the inside of a flat face, of a triangle or a box, is answered in closed form, and the search of the closest points is for the rest. Begin by counting how many do. The kernel's reference tests stand with their tolerances, and goldens that change are listed.
@@ -6173,7 +6174,7 @@ It can be seen. Start with why an arm at its limit goes on for ever. It does not
 
 **Gates.** PHYS-72's, unchanged, in the same four scenes. The heap of 4,000 sleeps within 1.25 times the backend's time, as the median of 8 arrangements. Towers and stacks lean no more than now. The review expects the city to pass and the heap of 1,000 to miss.
 
-**The gates**, by turns on one machine, medians of three runs, ms a step and times the backend. In brackets what PHYS-72 left:
+**The gates are missed, and the package is closed with that** (`reviews/phys76-ruling.md`). By turns on one machine, medians of three runs, ms a step and times the backend. In brackets what PHYS-72 left:
 
 | | Backend | One core | Two | Four |
 |---|---|---|---|---|
@@ -6182,19 +6183,19 @@ It can be seen. Start with why an arm at its limit goes on for ever. It does not
 | Heap of 1,000 | 1.51 | 2.82, **1.87** (1.84) | 1.95, **1.29** (1.27) | 1.47 |
 | Heap of 4,000 | 14.75 | 19.56, 1.33 (1.31) | 14.19, 0.96 (0.95) | 11.66 |
 
-The three in bold miss. The city is at its bar: the three runs give 1.50, 1.51 and 1.55. The heaps are boxes alone, and nothing here is for those.
+The review measured on a slower machine, one core and two: the city 1.45 (single runs 1.41 to 1.57) and 0.85, without ragdolls 1.21 and 0.85, the heap of 1,000 1.92 and 1.34, that of 4,000 1.32 and 0.97. So the city is at its bar. The heaps are boxes alone, and nothing here is for those.
 
 | What | Bound | Found |
 |---|---|---|
 | A heap of 4,000 sleeps, in-house and backend | within 1.25 times | 13.9 s and 10.1, 1.38, as the median of 8 arrangements; 13.4 and 10.6, 1.26, of 20: **missed** |
-| 1,000 asleep, a step, without workers and with three | 0.02 ms | 0.017 and 0.017 (0.036 and 0.05 before); the backend 0.009 |
+| 1,000 asleep, a step, without workers and with three | 0.02 ms | 0.017 and 0.017 (0.036 and 0.05 before); the backend 0.009. After the review's changes, on a machine a third slower: 0.017 to 0.022 (0.037 and 0.074 before) |
 | Towers and stacks | lean no more | the same: the solver is as it was |
 
 **As built.**
 - *Counted*: of the balls, capsules and cylinders that the settled city asks about, all but one in 50 lie over the inside of a flat. A cylinder on the slabs took 5.6 of its 7.8 µs in the search for the way out.
 - *Over a flat* (`over_flat`, `src/narrow/analytic.rs`): what reaches deepest into a triangle or the nearest side of a box, if it lies over the inside of it, gives the closest points, or the least push while no other way out can be nearer. For capsules, cylinders and hulls. The rustdoc has why it is exact.
 - *A capsule beside a triangle* (`triangle_segment`): the nearest of its ends to the triangle and of itself to the three sides.
-- *A step in which nothing is live* ends once that is known, and the pairs of fewer than 16 live bodies are met on the calling thread, so a scene asleep wakes no worker.
+- *A step in which nothing is live* ends once that is known, and fewer than 64 pairs to look at are met on the calling thread, so a scene asleep wakes no worker.
 - *Goldens that changed*: the kernel's bits (`the_bits_are_the_golden_ones`, `the_composite_bits_are_the_golden_ones`). The reference tests pass with their tolerances. The other tests' goldens stand.
 - `bench_heap_rests`, one arrangement, 20 s: 1,000 boxes 275 ms on one core for the backend's 116; 4,000 14.2 s, 10.4 on two and 8.7 on four, for 5.2.
 
@@ -6211,6 +6212,8 @@ The three in bold miss. The city is at its bar: the three runs give 1.50, 1.51 a
 
 Four passes for islands of over 1,024 bodies would meet the bound at 1.03 to 1.08 times. They cost 16% a step: one core from 1.33 to about 1.54 times the backend, and four cores 13.5 ms where 12.9 is allowed.
 
-**Tests.** The kernel's own, `tests/joints.rs`: `a_heap_of_ragdolls_sleeps` judged 24 drops, none over 12 s, which fails by luck one time in five. Over 576 drops 25 took over 7 s before this package and 21 after, 5 and 6 over 12 s, and half slept within 4.8 s both times. It now judges 48: at most 3 over 12 s and 6 over 7.
+**Tests.** The kernel's own, `tests/joints.rs`: `a_heap_of_ragdolls_sleeps` judged 24 drops, none over 12 s, which fails by luck one time in five. Over 576 drops 25 took over 7 s before this package and 21 after, 5 and 6 over 12 s, and half slept within 4.8 s both times. It now judges 48: at most 3 over 12 s and 6 over 7, which fails by luck one time in 250. It finds heaps that all take a second longer, and twice as many slow ones hardly ever. Two of the 576 are awake after 15 s; they rest after 22.6 and 35.2. A unit test in `src/world/step.rs` has a scene asleep end its steps early after a moving body was destroyed.
+
+**Reviewed.** `reviews/phys76-ruling.md` (Decision Maker, 2026-12-27): approved with four changes, all made. The closed forms were checked beside the searches on 3,000,000 random pairs, and the step on 500 random worlds. Both goldens are approved, the bars are not lowered, and four passes are rightly left out.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.

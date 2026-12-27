@@ -50,10 +50,8 @@ const BLOW: f32 = 4.0;
 /// How far a point may have moved, in metres, and still be the one of the same name. A feature of a mesh may be at one
 /// end of a barrel now and have been at its middle.
 const SAME: f32 = 0.02;
-/// How many pairs a job finds the contacts of.
+/// How many pairs a job finds the contacts of. With fewer than this to look at the calling thread does.
 const PAIRS: usize = 64;
-/// With fewer bodies than this to look at, their pairs are met on the calling thread.
-const FEW: usize = 16;
 /// Islands without joints are solved together until they have this many bodies.
 const TOGETHER: usize = 128;
 /// How far one of a pair may go and turn beside the other, in metres and radians, before their contacts are looked for anew.
@@ -205,6 +203,8 @@ struct Slot {
 #[derive(Default)]
 pub(super) struct Stepper {
     slots: Vec<Slot>,
+    /// Whether a body is elsewhere than the tree was told, as the step begins.
+    is_any_untold: bool,
     found: Vec<rp::BroadPhasePairEvent>,
     /// Live bodies, and the solved pairs, each with the root of its island.
     bodies: Vec<(u32, Body)>,
@@ -274,7 +274,7 @@ impl Stepper {
         own.fresh.is_empty()
             && !own.has_guests
             && !(self.slots.iter()).any(|s| s.is_looked_at() || s.is_roused)
-            && !own.known.iter().any(|k| k.is_moved)
+            && !self.is_any_untold
     }
 
     /// A step in which nothing happens.
@@ -1335,6 +1335,7 @@ fn note_changes(
     let mut moved = std::mem::take(&mut s.moved);
     moved.clear();
     let mut is_any_new = false;
+    s.is_any_untold = false;
     for (h, rb) in st.bodies.iter() {
         let i = index(h);
         if s.slots.len() <= i {
@@ -1354,6 +1355,7 @@ fn note_changes(
         if is_changed || known.is_displaced {
             moved.push(h);
         }
+        s.is_any_untold |= is_changed || known.is_displaced || known.is_moved;
         let is_still = rb.linvel() == Vector::ZERO && rb.angvel() == Vector::ZERO;
         known.is_settled &= rb.is_sleeping() && is_still;
         let kind = if !rb.is_enabled() {
@@ -1576,8 +1578,9 @@ fn find_contacts(
             }
         };
         // What sleeps is passed over at once, and to wake a worker for a few others costs more than they do.
-        let looked_at = slots.iter().filter(|s| s.is_looked_at());
-        match looked_at.take(FEW).count() < FEW {
+        let is_looked_at = |p: &&Pair| p.bodies.iter().any(|b| slots[index(*b)].is_looked_at());
+        let looked_at = own.pairs.iter().filter(is_looked_at);
+        match looked_at.take(PAIRS).count() < PAIRS {
             true => meet_all(&mut own.pairs),
             false => jobs.parallel_chunks_mut(&mut own.pairs, PAIRS, |_, pairs| meet_all(pairs)),
         }
@@ -2188,4 +2191,41 @@ fn is_ready(rb: &mut rp::RigidBody, from: &Pose, dt: f32) -> bool {
     };
     rb.activation_mut().time_since_can_sleep = still_for;
     still_for >= was.time_until_sleep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scene in which all sleep ends its steps early, also after a body was taken away while it moved.
+    #[test]
+    fn what_sleeps_is_quiet_after_a_moving_body_is_gone() {
+        let jobs = JobSystem::new(0);
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            in_house_detection: true,
+            in_house_step: true,
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let add = |w: &mut PhysicsWorld, y: f64, desc: fn(WorldPos) -> BodyDesc| {
+            let at = WorldPos(euc_math::DVec3::new(0.0, y, 0.0));
+            let body = w.create_body(&desc(at)).unwrap();
+            let shape = ColliderDesc::new(ShapeRef::cuboid(Vec3::ONE * 0.5));
+            w.attach_collider(body, &shape).unwrap();
+            body
+        };
+        add(&mut w, 0.0, BodyDesc::fixed);
+        add(&mut w, 1.0, BodyDesc::dynamic);
+        (0..120).for_each(|_| w.step(&jobs, 1.0 / 60.0));
+        let falls = add(&mut w, 50.0, BodyDesc::dynamic);
+        w.step(&jobs, 1.0 / 60.0);
+        let is_quiet = |w: &PhysicsWorld| {
+            let own = w.state.own.as_ref().unwrap();
+            w.stepper.is_quiet(own)
+        };
+        assert!(!is_quiet(&w));
+        w.destroy_body(falls).unwrap();
+        (0..2).for_each(|_| w.step(&jobs, 1.0 / 60.0));
+        assert!(is_quiet(&w));
+    }
 }

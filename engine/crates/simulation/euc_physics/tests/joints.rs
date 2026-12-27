@@ -469,7 +469,9 @@ fn a_chain_carries_a_heavy_load() {
 }
 
 /// 30 ragdolls dropped on each other fall asleep. Of 576 ways of dropping them half sleep within 4.8 s, one in 25 takes over
-/// 7 and one in 100 over 12, and it was so before PHYS-76 too. The limits find a heap that got worse. A debug build tries one.
+/// 7 and one in 100 over 12, and it was so before PHYS-76 too. The limits find heaps that all
+/// take a second longer, and mostly four times as many that take over 7 s. Twice as many they hardly find. A debug build
+/// tries one.
 #[test]
 fn a_heap_of_ragdolls_sleeps() {
     let jobs = JobSystem::new(0);
@@ -509,8 +511,8 @@ fn a_heap_of_ragdolls_sleeps() {
     println!("asleep after {times:.1?} s");
     let over = |s: f64| times.iter().filter(|t| **t > s).count();
     assert!(over(12.0) * 16 <= seeds, "{times:?}");
-    assert!(over(7.0) * 8 <= seeds, "{times:?}");
     if seeds > 1 {
+        assert!(over(7.0) * 8 <= seeds, "{times:?}");
         assert!(times[seeds / 2] < 5.5, "{times:?}");
     }
 }

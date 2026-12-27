@@ -255,8 +255,8 @@ pub(crate) fn segment_pair(a: [V; 2], b: [V; 2]) -> Closest {
 /// by `depth`, that point has to come out, and no side lets it out nearer than the flat. A triangle has no
 /// inside: turned from its normal by an angle `t`, a push has to clear the deepest point of a circle of
 /// the triangle round its foot, `depth * cos(t) + r * sin(t)`, which is no less than `depth` while the
-/// circle's `r` is not; and past a right angle it has to clear the middle of `other`, which is as far off
-/// and has as large a circle.
+/// circle's `r` is not; and past a right angle it has to clear the middle of `other`, which is at least
+/// as far off and has at least as large a circle.
 pub(crate) fn over_flat(face: &Solid<'_>, other: &Solid<'_>) -> Option<Closest> {
     let middle = face.at.inv_point(other.centre());
     let deepest = |n: V| face.at.inv_point(other.support(face.at.dir(-n)));

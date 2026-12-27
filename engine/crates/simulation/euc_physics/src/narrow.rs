@@ -17,7 +17,8 @@
 //! for whole capsules that overlap, which is where its normals went up to 90° wrong: PHYS-22, PHYS-24.)
 //!
 //! **Which method.** Balls against anything but a hull, and two capsules, have closed forms
-//! (`narrow/analytic.rs`). Otherwise GJK (`narrow/gjk.rs`) measures cores that are apart. Cores that
+//! (`narrow/analytic.rs`). So has a capsule, a cylinder or a hull that lies over the inside of a flat of
+//! a triangle or a box, and a capsule clear of a triangle. Otherwise GJK (`narrow/gjk.rs`) measures cores that are apart. Cores that
 //! overlap are parted along the least push: by trying every separating axis for segments, triangles and
 //! boxes (`narrow/sat.rs`), and by growing a polytope for cylinders and hulls (`narrow/epa.rs`). Then
 //! `narrow/manifold.rs` clips the parts that face each other.
