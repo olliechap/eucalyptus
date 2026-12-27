@@ -39,3 +39,38 @@ The package of its own that conditions 1 and 2 and answer C ask for, with item 7
 5. Tests: half-tick views over a seam, a passenger and a pawn that nobody owns, a hull that stops a shot at somebody behind it, a rocket at a vehicle.
 
 **Not checked by the review.** Boats, trailers, vehicles with child colliders.
+
+## GAME-78
+
+How the conditions are met, as the author states it:
+
+1. to 3. GAME-80; `ShotPasses` goes by `HitZoneCollider.owner` and by `RidePhase::Seated`.
+4. `ShootArc::holds`, the same on both sides, in the mount's frame.
+5. `SeenFrom`, a ring of 32 ticks on the client's own pawn.
+6. A predicate; past the filter's four bodies, each body along the way is swept by itself.
+7. The shoulder probe and the camera pass the same bodies.
+8. `ProjectileShot::passes`.
+9. `HitTrace::through`, in late records too. More than the vehicle and seven others gives no trace to sample.
+10. By `Owner`. A driver whose client does not predict the vehicle predicts no shots; the server cannot know that and fires them.
+11. `Seated::enter` and `Seated::leave` around the weapon's step.
+12. `eye_is_cut_off`. Bodies that a server rewinds do not cut it off, as a client has them elsewhere.
+13. `NetSeat::safe` ends on a seat that may shoot, with the trigger let go.
+14. `tests/seats.rs` and `tests/seat_shots.rs`. The wheel is left for a passenger's seat at 15 m/s, not at 30.
+
+Beyond the ruling: no melee from a vehicle's seat; a weapon that is not the one in hand ends its burst there. Filed: GAME-81, projectiles with the vehicle's speed (answer F).
+
+**Code review.** Decision Maker (delegated), 2026-12-27, by reading: **approved with fixes, no second review.** All are made:
+
+1. A co-rider who had just got out was shot where they had sat: `Riding` is gone, and the rewound view still has them there. `LeftSeat` and `ShotPasses::seen`; amends condition 3. Test: `a_shot_passes_who_has_just_jumped_out`, rifle and rocket. It fails without the change.
+2. `colliders_of` searched every collider, each tick for each armed passenger. It goes by the body's own list, and the server poses nothing without a trigger, an aim or a burst.
+3. `through` walked every entity. It asks for those who ride.
+4. A server's bot on something that is not networked goes by its seat's rule as well.
+5. A test for what anti-cheat passes over: `what_a_shot_from_a_seat_went_through_does_not_block`.
+6. The place that shots leave from: at most two of a test's shots over 5 cm apart, and none over 1 m.
+7. The guide says where `may_shoot` differs online.
+
+Accepted: a driver whose client cannot predict the vehicle (amends condition 10; in the guide), and no trace with more than eight on board, which is counted now.
+
+**Not checked by the review.** Vehicles with several colliders, boats, trailers, worlds split into regions, replays.
+
+**How it goes in.** Decision Maker (delegated), 2026-12-27, replacing answer G's order: GAME-80 and GAME-78 may go in as one pull request, once, on the grounds of GAME-73's exception. It holds three commits (GAME-80; GAME-78 offline; GAME-78 online), each of which builds and passes its crates' tests, and goes in with a merge commit, never squashed. A revert goes newest first.

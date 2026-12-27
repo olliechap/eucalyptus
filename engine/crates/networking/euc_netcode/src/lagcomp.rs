@@ -179,6 +179,12 @@ pub struct LagCompensationStats {
     /// Firing steps from a client traced in the live world because no rewound view was
     /// available or the connection had not warmed up.
     pub live_fallbacks: u64,
+    /// Ticks that a passenger's weapon had no trigger, as the vehicle was not on record at the time
+    /// the passenger saw (GAME-78).
+    pub seats_unseen: u64,
+    /// Firing steps from a vehicle's seat with more on board than [`HitTrace::through`] holds: their
+    /// hits carry no trace, so anti-cheat samples none of them.
+    pub untraced: u64,
     /// Verdicts on every connection's hit claims.
     pub verdicts: VerdictCounts,
     /// Every connection's late claims (NETC-25 PR 2).
@@ -581,6 +587,10 @@ pub struct HitResolved {
 
 impl euc_ecs::Event for HitResolved {}
 
+/// The most entities in [`HitTrace::through`]. A hit out of a vehicle with more on board has no
+/// trace.
+pub const MAX_THROUGH: usize = 8;
+
 /// Where the server's trace of a confirmed hit ran (ACHT-05).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HitTrace {
@@ -594,6 +604,9 @@ pub struct HitTrace {
     /// colliders, and those of entities under them by `ChildOf`, do not block the line.
     pub shooter: Entity,
     pub target: Entity,
+    /// What else the shot went through, and so does not block it either: the vehicle that the
+    /// shooter sat in then, and who else did.
+    pub through: [Option<Entity>; MAX_THROUGH],
     /// The layers the weapon's trace saw (solids only, as every bullet trace).
     pub layers: LayerMask,
 }
@@ -1055,6 +1068,17 @@ impl LagCompensator {
     /// Counts a client's firing step traced in the live world.
     pub fn note_live_fallback(&mut self) {
         self.stats.live_fallbacks += 1;
+    }
+
+    /// Counts a tick that a passenger could not shoot from the vehicle as they saw it, for want of
+    /// a record of it then.
+    pub fn note_seat_unseen(&mut self) {
+        self.stats.seats_unseen += 1;
+    }
+
+    /// Counts a firing step whose hits carry no trace.
+    pub fn note_untraced(&mut self) {
+        self.stats.untraced += 1;
     }
 
     pub fn stats(&self) -> LagCompensationStats {

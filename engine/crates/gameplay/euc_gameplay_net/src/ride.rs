@@ -21,8 +21,8 @@
 use euc_ecs::{Component, Entity, QueryState, Resource, With, World};
 use euc_gameplay::{
     end_followed_ride, follow_ride, pawn_capsule, seat_of, seats_of, CharacterMovement,
-    HitZoneCollider, Mountable, MovementMode, MovementParams, NetworkedSeats, RidePhase, Riding,
-    SeatFit,
+    HitZoneCollider, LeftSeat, Mountable, MovementMode, MovementParams, NetworkedSeats, RidePhase,
+    Riding, SeatFit, SeatShot,
 };
 use euc_math::{Transform, Vec3};
 use euc_netcode::{
@@ -63,7 +63,8 @@ pub struct NetSeat {
     pub mount: NetEntity,
     /// The index in its `Mountable::seats`.
     pub seat: u8,
-    /// The pawn's weapon has no trigger: it sits, or has held the trigger since it did.
+    /// The pawn's weapon has no trigger: it sits where nobody shoots, or has held the trigger since
+    /// it changed seats.
     pub safe: bool,
     /// It left its last seat to be somewhere else (a respawn), and not beside the vehicle.
     pub away: bool,
@@ -252,6 +253,9 @@ fn sync_pawn(world: &mut World, pawn: Entity) {
     if now.seat() == Some((mount, seat)) {
         return;
     }
+    if now.seat().is_some_and(|(m, _)| m != mount) {
+        keep_left(world, pawn);
+    }
     let sat = NetSeat {
         mount,
         seat,
@@ -287,7 +291,19 @@ fn hold_still(world: &mut World, pawn: Entity) {
     let _ = world.insert(pawn, NetPawnMotion::capture(&still));
 }
 
+/// Keeps where `pawn` sat until now, for shots at what others saw before ([`LeftSeat`]).
+fn keep_left(world: &mut World, pawn: Entity) {
+    let sat = world.get::<NetSeat>(pawn).and_then(NetSeat::seat);
+    let Some(mount) = sat.and_then(|(mount, _)| vehicle_of(world, pawn, mount)) else {
+        return;
+    };
+    if let Some(tick) = world.resource::<PhysicsWorld>().map(PhysicsWorld::tick) {
+        let _ = world.insert(pawn, LeftSeat { mount, tick });
+    }
+}
+
 fn get_out(world: &mut World, pawn: Entity) {
+    keep_left(world, pawn);
     // Gameplay stands a pawn up beside its vehicle in the tick it gets out; what still rides was
     // taken off by something else.
     let away = world.get::<Riding>(pawn).is_some();
@@ -426,7 +442,7 @@ fn seat_offset(world: &World, vehicle: Entity, seat: u8) -> Option<Transform> {
 
 /// Where `vehicle` is at the tick in hand: by its mirror when a client predicts it, as the scene
 /// is a step behind.
-fn frame_of(world: &World, vehicle: Entity) -> Option<WorldTransform> {
+pub(crate) fn frame_of(world: &World, vehicle: Entity) -> Option<WorldTransform> {
     match world.get::<NetVehicle>(vehicle) {
         Some(net) if world.get::<Predicted>(vehicle).is_some() && !on_server(world) => {
             Some(WorldTransform {
@@ -442,18 +458,23 @@ fn on_server(world: &World) -> bool {
     world.resource::<euc_netcode::ServerInputs>().is_some()
 }
 
+/// Where a seat at `offset` is on a vehicle at `frame`.
+pub(crate) fn seat_at(frame: &WorldTransform, offset: &Transform) -> WorldTransform {
+    WorldTransform {
+        position: frame
+            .position
+            .offset(frame.rotation.rotate(offset.translation)),
+        rotation: (frame.rotation * offset.rotation).normalize_or_identity(),
+    }
+}
+
 /// Puts `pawn` on a seat of `vehicle`, if it has that seat here.
 fn place(world: &mut World, pawn: Entity, vehicle: Entity, seat: u8) {
     let (Some(frame), Some(offset)) = (frame_of(world, vehicle), seat_offset(world, vehicle, seat))
     else {
         return;
     };
-    let at = WorldTransform {
-        position: frame
-            .position
-            .offset(frame.rotation.rotate(offset.translation)),
-        rotation: (frame.rotation * offset.rotation).normalize_or_identity(),
-    };
+    let at = seat_at(&frame, &offset);
     if world.get::<WorldTransform>(pawn) != Some(&at) {
         let _ = world.insert(pawn, at);
     }
@@ -466,7 +487,7 @@ struct NamedVehicle(Entity);
 impl Component for NamedVehicle {}
 
 /// The networked vehicle with the id `mount`, that `pawn` sits in.
-fn vehicle_of(world: &mut World, pawn: Entity, mount: NetEntity) -> Option<Entity> {
+pub(crate) fn vehicle_of(world: &mut World, pawn: Entity, mount: NetEntity) -> Option<Entity> {
     if let Some(&NamedVehicle(vehicle)) = world.get::<NamedVehicle>(pawn)
         && world.get::<NetId>(vehicle).is_some_and(|id| id.0 == mount)
     {
@@ -486,6 +507,13 @@ fn vehicle_named(world: &mut World, mount: NetEntity) -> Option<Entity> {
     named.min_by_key(|e| e.to_bits())
 }
 
+/// Whether whoever sits on `seat` of `vehicle` may shoot at all.
+fn may_shoot_there(world: &World, vehicle: Entity, seat: u8) -> bool {
+    let mountable = world.get::<Mountable>(vehicle);
+    let row = mountable.and_then(|m| m.seats.get(usize::from(seat)));
+    row.is_some_and(|row| row.shoot != SeatShot::Never)
+}
+
 /// The pawn step's part: whether `pawn` sits, and so does not move. It is put where its vehicle was
 /// at the end of the last tick; one whose vehicle is not here yet is put nowhere.
 pub(crate) fn hold(world: &mut World, pawn: Entity, trigger: bool) -> bool {
@@ -503,6 +531,10 @@ pub(crate) fn hold(world: &mut World, pawn: Entity, trigger: bool) -> bool {
     };
     if let Some(vehicle) = vehicle_of(world, pawn, mount) {
         place(world, pawn, vehicle, seat);
+        // As on foot, once the trigger that it was held with is let go.
+        if net.safe && !trigger && may_shoot_there(world, vehicle, seat) {
+            let _ = world.insert(pawn, NetSeat { safe: false, ..net });
+        }
     }
     true
 }

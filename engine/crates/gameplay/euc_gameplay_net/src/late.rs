@@ -57,7 +57,9 @@ pub(crate) struct Stored {
     pub trace: Option<HitTrace>,
 }
 
+// Records are kept in a ring allocated once, and nearly every one is `Traced`.
 #[derive(Clone, Copy, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Kind {
     Traced(Stored),
     /// The shot overdrew its weapon's fire bucket: its claim is `Rejected(FireRate)`.
