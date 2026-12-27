@@ -583,7 +583,7 @@ pub fn band_queries() -> impl FnMut() -> (u64, usize) {
 }
 
 /// Asks for the pushes out of two boxes, two hulls and two compounds that stand flush, with a core sunk in at their seam
-/// (PHYS-48), and says how many it found, of 9. A warm answer allocates nothing (`tests/band_alloc.rs`).
+/// (PHYS-48), and then at the foot of a wall beside a floor, and says how many it found, of 10. A warm answer allocates nothing (`tests/band_alloc.rs`).
 #[doc(hidden)]
 pub fn seam_queries() -> impl FnMut() -> usize {
     use crate::local_frame::band::seam;
@@ -606,6 +606,7 @@ pub fn seam_queries() -> impl FnMut() -> usize {
     let poses = [-1.0, 1.0].map(|x| Pose::from_translation(middle + Vector::new(x, 0.0, 0.0)));
     let owners = [1, 2].map(|bits| (crate::ColliderHandle::from_bits(bits), crate::NO_PART));
     let capsule = Capsule::new_y(0.55, 0.35);
+    let wall = SharedShape::cuboid(0.15, 2.0, 2.0);
     move || {
         let mut found = 0;
         for (shape, sunk) in shapes
@@ -618,6 +619,16 @@ pub fn seam_queries() -> impl FnMut() -> usize {
             found += usize::from(seams.taken.len() == 2 && seams.pushes.len() == 1);
             seams.keep();
         }
+        // A wall is left by its own push and then the floor's, so there is none out of both.
+        let place = Pose::from_translation(middle + Vector::new(0.15, 1.0, 0.0));
+        let statics = [
+            (owners[0], &poses[0], &*shapes[2]),
+            (owners[1], &place, &*wall),
+        ];
+        let at = Pose::from_translation(middle + Vector::new(0.01, 0.5 - 0.1 + 0.55, 0.1));
+        let seams = seam::pushes(&at, &capsule, 0.04, statics.into_iter());
+        found += usize::from(seams.pushes.is_empty());
+        seams.keep();
         found
     }
 }

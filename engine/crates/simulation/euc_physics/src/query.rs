@@ -2657,7 +2657,7 @@ impl SceneQuery {
         let aabb = shape.compute_aabb(at).loosened(prediction);
         out.clear();
         self.gather_contacts(shape, at, (prediction, &aabb), filter, &[], out);
-        // A core inside a static solid is rare. What pushes it into another beside it takes both (PHYS-48).
+        // A core inside a static solid is rare. Its push may lead into another beside it (PHYS-48).
         if let Some(capsule) = shape.as_capsule()
             && out.iter().any(|(dist, _, _, source)| {
                 *source == PushSource::Static && *dist < seam::FLUSH as f32 - capsule.radius
@@ -2667,7 +2667,7 @@ impl SceneQuery {
         {
             let statics = self.trees().into_iter().flat_map(|t| t.by_aabb(&aabb));
             let statics = statics
-                .filter(|e| e.kind == BodyKind::Static && filter.passes(e))
+                .filter(|e| e.kind == BodyKind::Static && !e.character && filter.passes(e))
                 .map(|e| ((e.collider, e.part), &e.pose, &*e.shape));
             let seams = seam::pushes(at, capsule, prediction, statics);
             if !seams.pushes.is_empty() {

@@ -413,6 +413,19 @@ fn moved(seg: [D3; 2], n: D3, t: f64) -> [D3; 2] {
     seg.map(|p| add(p, scale(n, t)))
 }
 
+/// How far along `n` the segment is to go to clear all of `inside`, below zero if it is clear, and which needs the most.
+fn travel(solids: &[Solid], inside: &[usize], seg: [D3; 2], n: D3) -> (D3, f64, usize) {
+    let low = dot(n, seg[0]).min(dot(n, seg[1]));
+    let (mut need, mut deepest) = (f64::NEG_INFINITY, inside[0]);
+    for &i in inside {
+        let t = solids[i].support(n) - low;
+        if t > need {
+            (need, deepest) = (t, i);
+        }
+    }
+    (n, need, deepest)
+}
+
 /// The axis that clears all of `inside` with the least travel, that travel, and the one that needs
 /// the most of it. `axes` is scratch.
 fn least_push(
@@ -428,16 +441,9 @@ fn least_push(
     }
     let mut choice: Option<(D3, f64, usize)> = None;
     for &n in axes.iter() {
-        let low = dot(n, seg[0]).min(dot(n, seg[1]));
-        let (mut need, mut deepest) = (f64::NEG_INFINITY, inside[0]);
-        for &i in inside {
-            let t = solids[i].support(n) - low;
-            if t > need {
-                (need, deepest) = (t, i);
-            }
-        }
-        if need.is_finite() && choice.is_none_or(|(_, b, _)| need < b) {
-            choice = Some((n, need.max(0.0), deepest));
+        let push = travel(solids, inside, seg, n);
+        if push.1.is_finite() && choice.is_none_or(|(_, b, _)| push.1 < b) {
+            choice = Some((n, push.1.max(0.0), push.2));
         }
     }
     choice

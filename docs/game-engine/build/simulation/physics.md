@@ -4904,21 +4904,40 @@ neighbour gives PHYS-31's answer bit for bit.
 
 **Built so far (in progress).** The band's lists are on a per-thread scratch (`band.rs`: `Scratch`, `solid_of` writing over a kept `Solid`, `solid_push` and `sheet_push` on index lists), so a warm band answer allocates nothing: `tests/band_alloc.rs` (15 answers over a cuboid, a hull, a two-cuboid compound at its seam, a mesh and a height field, sunk 1e-5 m, 1 cm and r/2, 1 km out; `faults::band_queries`). `cargo test -p euc_physics --features test-faults` passes with every PHYS-31 row and pin unchanged. The whole-capsule query `core_contact` runs before handing over is parry's and still allocates (665 allocations over those 15 queries through `core_contact`); skipping it when the band will answer changes PHYS-24's and PHYS-30's paths, so it is filed as PHYS-49. The plan was approved with one more trigger (API above), so the WP is back in progress: the seam between separate colliders and D31's rows are next (`reviews/done-sweep/sweep8-ruling.md` row 6).
 
-**Built (the seam).** `SceneQuery::contacts_local` asks again when a static collider has the core in it: `local_frame/band/seam.rs` takes the solids of every static collider about the capsule in one frame (the world's axes, its centre as origin, `f64`), and for each that the core is in finds the least push out of it. One that such a push leads into joins it, and the axis that clears them all is found, until nothing is in the way. They become one entry in the list, the deepest one's.
-It differs from the plan in what joins, for the plan's rule was tried on paper and fails in a corner:
-- *Only what is in the way joins, not all that the core is in.* A core sunk in both a floor and a wall of 3 m is out of both by two short pushes; one axis that clears both is 3 m long. Something is in the way if it begins where the push ends, or if the core is in it there and goes deeper when it is pushed on.
+**Built (the seam).** `SceneQuery::contacts_local` asks again when a static collider has the core in it: `local_frame/band/seam.rs` takes the solids of every static collider about the capsule in one frame (the world's axes, its centre as origin, `f64`). For each that the core is in, whose own least push leads into something, the shortest of three ways out is taken:
+- *Its own push, then the least one out of what that leads into.* Each keeps its own answer, and the mover finds the second when it looks again. A floor that ends at the face of a wall is left so.
+- *The least push out of it alone that leads into nothing.*
+- *The least push out of it and all that is in the way at once*, one entry in the list, the deepest one's. Two tiles of a floor are left so, by their top.
+
+It differs from the plan, which had one push clear all that the core is in:
+- *Only what is in the way joins.* A core sunk in both a floor and the foot of a wall is out of both by two short pushes; one axis that clears both is 3 m long. Something is in the way if it begins where the push ends, or if the core is in it there and goes deeper when it is pushed on, or is deeper in it than it was.
+- *One push for all is not always the best.* As first built, a core at the foot of a thin wall beside a floor was pushed through the wall, and at the foot of a ramp under the ground. The review found it.
 - *Flush is within 0.1 mm, not 1e-9 m.* 500 m out two boxes that meet are up to 0.03 mm apart by rounding, and a core can be in the gap, in neither of them.
 
-Boxes with round edges meet with their borders, and the parts of a static batch are colliders of their own, though they share a handle. A kinematic or dynamic neighbour, a sheet and what the band does not cover keep the answer they gave.
+The parts of a static batch are colliders of their own, though they share a handle. A character, a kinematic or dynamic neighbour, a sheet and what the band does not cover keep the answer they gave.
 
-| | Before | Now |
-|---|---|---|
-| Of 20,000 places by the seams of 400 floors of 9 boxes and hulls, sizes and turns at random, half of them 500 m out: not left straight up | 15,628 | 0 |
-| Allocations of 9 warm pushes | | 0 |
+Of 20,000 places by the seams of 400 floors of 9 boxes and hulls, sizes and turns at random, half of them 500 m out, 15,628 were not left straight up before, and none is now. And of 12,000 places for each of these, after 8 ticks of standing still:
+
+| Scene | Over 5 cm inside: before | Now | Inside now, out before | Out both ways, over 5 cm farther | Nearer |
+|---|---|---|---|---|---|
+| Wall beside a floor | 958 | 0 | 0 | 56 | 1,020 |
+| Wall on a floor | 0 | 0 | 0 | 0 | 0 |
+| Corner of a room | 1,361 | 59 | 43 | 371 | 1,725 |
+| Stairs of flush boxes | 4,289 | 0 | 0 | 668 | 1,024 |
+| Four boxes that overlap at random | 605 | 381 | 25 | 338 | 994 |
+| Floor and a ramp | 239 | 0 | 0 | 0 | 2,162 |
+| Floor of panels 6 cm thick | 0 | 0 | 0 | 0 | 2,973 |
+| Wall beside a ceiling | 672 | 0 | 0 | 91 | 1,226 |
+
+On stairs one that goes farther goes up on a step.
+
+**Known limits.** Corners of a room where three pushes are needed, and boxes that overlap at random. In the strip where the borders of two boxes with round edges meet the core is in neither, and nothing joins; no shape that a game can give has them.
 
 The answer for one collider, and for those that are not in each other's way, is the same bit for bit (`what_is_not_in_the_way_keeps_its_answer`), and so is every pin of the crate. It costs nothing until a core is inside something.
 
-**Tests.** In `local_frame/band/seam.rs`: `two_flush_boxes_are_left_by_their_top` (D31's rows along x and z, sunk 1e-5 to 0.165 m, at 0 and 500 m, straight and turned), `a_push_into_the_next_box_takes_both`, `where_three_boxes_meet_the_top_is_left_too`, `a_wall_of_two_is_left_by_its_side`, `what_is_not_in_the_way_keeps_its_answer` (one box, a wall on a floor, a kinematic neighbour), `round_boxes_that_touch_are_left_by_their_top`, `parts_of_a_batch_are_left_together`, `floors_of_random_tiles_are_left_by_their_top`; and `tests/band_alloc.rs`.
+**Tests.** In `local_frame/band/seam.rs`: `two_flush_boxes_are_left_by_their_top` (D31's rows along x and z, sunk 1e-5 to 0.165 m, at 0 and 500 m, straight and turned), `a_push_into_the_next_box_takes_both`, `where_three_boxes_meet_the_top_is_left_too`, `a_wall_of_two_is_left_by_its_side`, `what_is_not_in_the_way_keeps_its_answer` (one box, a wall on a floor, a kinematic neighbour), `round_boxes_that_touch_are_left_by_their_top`, `parts_of_a_batch_are_left_together`, `floors_of_random_tiles_are_left_by_their_top`, `a_wall_beside_a_floor_is_not_gone_through`, `the_foot_of_a_ramp_is_left_upwards`, `stairs_are_left`, `a_character_is_not_taken_with_a_wall`; and `tests/band_alloc.rs`.
+
+**Reviewed.** `reviews/phys48-ruling.md` (Decision Maker, 2026-12-27): approved with changes, all made. The scenes of the table are its own, counted again on the final code.
 
 ### PHYS-49 `core_contact` allocates nothing when the band will answer
 
@@ -4936,7 +4955,7 @@ therefore still outside the warm allocation-free guarantee.
 path there, with PHYS-24's and PHYS-30's rows and pins held bit for bit.
 
 **Tests.** `band_alloc.rs` counts the whole query (`SceneQuery::contacts_local` through the band)
-at 0 allocations when warm; PHYS-24's, PHYS-30's and PHYS-31's rows and pins are unchanged.
+at 0 allocations when warm, one at a seam between two colliders among them; PHYS-24's, PHYS-30's and PHYS-31's rows and pins are unchanged.
 
 **Done when.** The tests above; `cargo test -p euc_physics --features test-faults`;
 `cargo run -p xtask -- ci`.
@@ -4959,6 +4978,7 @@ mesh floor, is the same seam, and each collider then pushes out of its own neare
 **Scope.** The union in `SceneQuery::contacts_local` takes a sheet beside solids: the push clears
 the solids and leaves the sheet only by its front, never through it, as PHYS-31's band does for a
 sheet alone.
+The three ways of PHYS-48 are compared here too: a wall beside a terrain is not gone through.
 
 **Tests.** D31's rows with a cuboid flush against a height field and against a mesh floor (both
 orientations, −1e-5 to −r/2, at 0 and 500 m): never through, never into the neighbour, finite and

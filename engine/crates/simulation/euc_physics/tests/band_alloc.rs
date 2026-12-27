@@ -25,10 +25,11 @@ fn main() {
         "bands, found, allocated"
     );
     let mut seams = euc_physics::faults::seam_queries();
-    assert_eq!(seams(), 9);
+    // The solids are put in order, so each list grows until it holds the largest of them.
+    (0..8).for_each(|_| assert_eq!(seams(), 10));
     let before = GLOBAL.report().allocations;
     let found = seams();
     let allocated = GLOBAL.report().allocations - before;
-    assert_eq!((found, allocated), (9, 0), "pushes at a seam, allocated");
+    assert_eq!((found, allocated), (10, 0), "answers at a seam, allocated");
     println!("band_alloc: 15 warm band answers allocated nothing");
 }
