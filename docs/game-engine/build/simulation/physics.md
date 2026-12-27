@@ -6281,7 +6281,7 @@ Since that table was made small swings gain no energy any more (PHYS-74), so mea
 
 **Known of pushes that end.** While the game still pushes a body otherwise, a push that ended is let go over about a second. A sled that is drawn on by its velocity, and was pressed down by 1 m/s a tick, hops by 7 mm when that ends and is 97 mm behind. A body whose velocity is set every tick, with a chain hanging on it, sinks a little faster (4.82 m in 10 s for 4.21). A spring without any damping may grow by up to 0.3% a second, at about 0.4 Hz; one with 0.5% never does.
 
-**A restore over a region's edge.** A body that crosses an edge has a new handle in the backend, so what it does after a restore differs in the last bits now and then: and that is **more often than before**. Of 200 heaps of `a_heap_in_a_region_goes_back_bit_for_bit`, with the edge moved on by a millimetre each time:
+**A restore over a region's edge.** A body that crosses an edge has a new handle in the backend, so what it does after a restore differs in the last bits now and then, and that is **more often than before**. Of 200 heaps of `a_heap_in_a_region_goes_back_bit_for_bit`, with the edge moved on by a millimetre each time:
 
 | | Before | Now | 100 mm nearer the origin, before | Now |
 |---|---|---|---|---|
