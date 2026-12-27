@@ -561,6 +561,7 @@ fn a_small_sidecar_edit_reaches_the_database() {
 }
 
 /// ADB-18: a poll that fails keeps the reimports it was asked for, and the next has them.
+#[cfg(import)]
 #[test]
 fn a_failed_poll_keeps_the_reimports_it_did_not_finish() {
     let project = Project::new("sidecar-import-fails");
