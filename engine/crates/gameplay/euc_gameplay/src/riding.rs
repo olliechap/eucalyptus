@@ -23,6 +23,15 @@
 //!   off the same way, from its last transform; with no free exit a thrown rider stands up where
 //!   it is and falls.
 //!
+//! - **Vehicles** (GAME-15). A seat can be on the mount's own frame ([`MountSeat::on_entity`]), as a
+//!   vehicle has no skeleton, and have its own door ([`MountSeat::exit`]): a user takes the seat
+//!   whose door is nearest, or the driver's when it is free ([`Mountable::driver_first`]).
+//!   [`start_mount_on`] and [`change_seat`] take a seat by its index. Above
+//!   [`Mountable::max_speed_mps`] nobody gets on or off, but for [`bail_out`], which leaves with
+//!   the mount's velocity. A rider thrown off such a mount leaves by the first free exit at that
+//!   exit's own height; with none free it stays where it is, drives no more, and is tried again
+//!   each tick.
+//!
 //! Riding is saved with the pawn ([`crate::PawnSave::riding`]): a load seats the rider again.
 //! Predicted riders and mounts are refused: replicated mounts are ANIM-26. Everything here runs
 //! on the fixed tick in entity order; angles go through `euc_math::det`.
@@ -34,14 +43,17 @@ use euc_animation::{
 use euc_ecs::{Component, Entity, Event, World};
 use euc_math::{det, Quat, Transform, Vec3, WorldPos};
 use euc_physics::{
-    move_and_slide, serde_math, Collider, PhysicsWorld, RigidBody, ShapeRef, WorldTransform,
+    move_and_slide, serde_math, Collider, PhysicsWorld, Ray, RigidBody, ShapeRef, Velocity,
+    WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::exits::{free_exit, Way};
+use crate::surroundings::CARRY_S;
 use crate::{
     pawn_capsule, CharacterMovement, DamageTaker, ExternalStep, InteractOutcome, Interacted,
-    LifeState, MovementMode, MovementParams, PawnInput, WarpedMontage, WarpedMove, WarpedMoveEnd,
-    WarpedMoveKind,
+    Interactor, LifeState, MovementMode, MovementParams, PawnInput, WarpedMontage, WarpedMove,
+    WarpedMoveEnd, WarpedMoveKind,
 };
 
 /// Forwards riders' input to their mounts, gets riders off on use, and throws riders off mounts
@@ -93,8 +105,14 @@ impl SeatLean {
 /// One seat of a [`Mountable`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MountSeat {
-    /// A socket of the mount's skeleton, or else a joint by that name.
+    /// A socket of the mount's skeleton, or else a joint by that name. Not read for a seat
+    /// [`on_entity`](Self::on_entity).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub socket: String,
+    /// The seat is on the mount's own frame, its `WorldTransform`, and needs no skeleton. The
+    /// rider's entity goes there as it is: no `ModelFacing` turns it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_entity: bool,
     /// Applied after the socket or joint, in its space.
     #[serde(with = "serde_math::transform", default = "identity")]
     pub offset: Transform,
@@ -103,6 +121,29 @@ pub struct MountSeat {
     pub drives: bool,
     #[serde(default)]
     pub lean: Option<SeatLean>,
+    /// The seat's own door, an index in [`Mountable::exits`]: tried before the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<u8>,
+    /// How a camera that follows a rider here frames it. Without one it frames the rider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<SeatCamera>,
+}
+
+/// Where a camera that follows a seat's rider looks from. It goes by the mount as it is drawn, so
+/// the rider's own transform, a step behind, does not shake it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SeatCamera {
+    /// The seat's point in the mount's frame, which the camera turns round.
+    #[serde(with = "serde_math::vec3")]
+    pub seat: Vec3,
+    /// From there along the mount's level right (x) and straight up (y), and the distance the
+    /// camera keeps (z), in place of the rig's own.
+    #[serde(with = "serde_math::vec3")]
+    pub offset: Vec3,
+}
+
+fn is_false(v: &bool) -> bool {
+    !v
 }
 
 fn identity() -> Transform {
@@ -121,7 +162,29 @@ impl MountSeat {
             offset: Transform::IDENTITY,
             drives: true,
             lean: None,
+            on_entity: false,
+            exit: None,
+            camera: None,
         }
+    }
+
+    /// A seat on the mount's own frame, at `offset` in it, that drives nothing and has no lean.
+    pub fn on_entity(offset: Transform) -> Self {
+        Self {
+            socket: String::new(),
+            on_entity: true,
+            offset,
+            drives: false,
+            lean: None,
+            exit: None,
+            camera: None,
+        }
+    }
+
+    /// Where a user reaches for it, in the mount's frame.
+    fn reached_at(&self) -> Vec3 {
+        self.camera
+            .map_or(self.offset.translation, |camera| camera.seat)
     }
 }
 
@@ -145,6 +208,13 @@ pub struct Mountable {
     /// Seconds the rider eases onto the seat once it is seated.
     #[serde(default = "default_seat_blend")]
     pub seat_blend_s: f32,
+    /// Whoever gets on takes the free seat that drives, if there is one, whichever door they are at.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub driver_first: bool,
+    /// Above this speed, in metres per second over what the rider stands on or would land on, nobody
+    /// gets on or off but by [`bail_out`]. `None` is any speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_speed_mps: Option<f32>,
 }
 
 fn default_seat_blend() -> f32 {
@@ -162,7 +232,21 @@ impl Mountable {
             mount_montage: None,
             dismount_montage: None,
             seat_blend_s: default_seat_blend(),
+            driver_first: false,
+            max_speed_mps: None,
         }
+    }
+
+    fn seat(&self, seat: u8) -> Option<&MountSeat> {
+        self.seats.get(usize::from(seat))
+    }
+
+    /// `exits` with the seat's own door first.
+    fn exits_from(&self, seat: Option<&MountSeat>) -> Vec<Vec3> {
+        let own = seat.and_then(|s| s.exit).map(usize::from);
+        let own = own.filter(|own| *own < self.exits.len());
+        let rest = (0..self.exits.len()).filter(|i| Some(*i) != own);
+        own.into_iter().chain(rest).map(|i| self.exits[i]).collect()
     }
 }
 
@@ -214,6 +298,16 @@ pub struct Riding {
     /// Use was held last tick, for the press that gets off.
     #[serde(default)]
     last_use: bool,
+    /// The seat when it is on the entity itself, kept for getting off a mount that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on_entity: Option<MountSeat>,
+    /// What the rider stood on as it began to mount.
+    #[serde(
+        with = "serde_math::opt_entity",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    stood_on: Option<Entity>,
 }
 
 impl Component for Riding {}
@@ -224,7 +318,7 @@ impl Riding {
         self.exit
     }
 
-    /// The mount threw the rider off.
+    /// The mount threw the rider off. One still `Seated` found no room to land in.
     pub fn thrown(&self) -> bool {
         self.thrown
     }
@@ -267,6 +361,10 @@ pub enum MountRefusal {
     NoSeat,
     /// The rider already rides or runs a warped move.
     Busy,
+    /// The mount goes faster than [`Mountable::max_speed_mps`].
+    TooFast,
+    /// [`change_seat`]: the rider sits on nothing, or is being thrown off.
+    NotSeated,
 }
 
 /// Why [`request_dismount`] did not start.
@@ -276,6 +374,8 @@ pub enum DismountRefusal {
     NotSeated,
     /// No exit has room for the rider.
     NoSpace,
+    /// The mount goes faster than [`Mountable::max_speed_mps`]; see [`bail_out`].
+    TooFast,
 }
 
 fn predicted(world: &World, e: Entity) -> bool {
@@ -293,12 +393,16 @@ fn dead(world: &World, mount: Entity) -> bool {
 }
 
 /// The yaw (`facing_yaw` convention: -Z at 0) of a rotation's forward.
-fn yaw_of(q: Quat) -> f32 {
+pub(crate) fn yaw_of(q: Quat) -> f32 {
     let d = q.rotate(Vec3::new(0.0, 0.0, -1.0));
     det::atan2(-d.x, -d.z)
 }
 
-fn attach_of(world: &World, mount: Entity, socket: &str) -> SocketAttach {
+fn attach_of(world: &World, mount: Entity, seat: &MountSeat) -> SocketAttach {
+    if seat.on_entity {
+        return SocketAttach::Entity;
+    }
+    let socket = seat.socket.as_str();
     let joint = world.get::<AnimGraphInstance>(mount).and_then(|i| {
         let skeleton = &i.graph().skeleton;
         if skeleton.socket(socket).is_some() {
@@ -320,9 +424,10 @@ fn seat_target(
     mount: Entity,
     seat: &MountSeat,
 ) -> Option<(WorldPos, f32)> {
-    let attach = attach_of(world, mount, &seat.socket);
+    let attach = attach_of(world, mount, seat);
     let placement = seat_placement(world, mount, &attach, &seat.offset)?;
     let facing = world.get::<ModelFacing>(rider).map_or(0.0, |f| f.0);
+    let facing = if seat.on_entity { 0.0 } else { facing };
     let entity = placement.rotation * Quat::from_axis_angle(Vec3::UP, -facing);
     let yaw = yaw_of(entity);
     (finite_pos(placement.position) && yaw.is_finite()).then_some((placement.position, yaw))
@@ -348,22 +453,155 @@ fn hold_external(world: &mut World, rider: Entity) {
     }
 }
 
-fn taken(world: &mut World, mount: Entity, seat: u8) -> bool {
-    let mut riders: Vec<Entity> = world.query::<Entity>().iter(world).collect();
-    riders.retain(|e| {
-        world
-            .get::<Riding>(*e)
-            .is_some_and(|r| r.mount == mount && r.seat == seat)
+/// Who sits on `mount`, or is getting on or off it, by seat.
+pub fn riders_of(world: &World, mount: Entity) -> Vec<(Entity, u8)> {
+    let seated = world.entities().filter_map(|rider| {
+        let riding = world.get::<Riding>(rider)?;
+        (riding.mount == mount).then_some((rider, riding.seat))
     });
-    !riders.is_empty()
+    let mut riders: Vec<(Entity, u8)> = seated.collect();
+    riders.sort_by_key(|(rider, seat)| (*seat, rider.to_bits()));
+    riders
 }
 
-/// Starts `rider` onto the first free seat of `mount`: the mount montage when the mount has one
-/// and the warp can be placed (`Mounting`), else seated at once (`Seated`). See the module docs.
+fn taken(riders: &[(Entity, u8)], seat: u8) -> bool {
+    riders.iter().any(|(_, taken)| *taken == seat)
+}
+
+/// How fast `mount` goes: a pawn by its movement, anything else by its body, or by its own
+/// `Velocity` when it has none (a vehicle on a path).
+pub(crate) fn velocity_of(world: &World, mount: Entity, at: Option<WorldPos>) -> Vec3 {
+    if let Some(m) = world.get::<CharacterMovement>(mount) {
+        return m.velocity;
+    }
+    let physics = world.resource::<PhysicsWorld>();
+    let motion = physics.and_then(|p| p.body_motion(p.body_of(mount)?));
+    let velocity = match (motion, at) {
+        (Some(motion), Some(at)) => motion.velocity_at(at),
+        (Some(motion), None) => motion.linear,
+        (None, _) => world
+            .get::<Velocity>(mount)
+            .map_or(Vec3::ZERO, |v| v.linear),
+    };
+    if velocity.length().is_finite() {
+        velocity
+    } else {
+        Vec3::ZERO
+    }
+}
+
+/// Whether `mount` goes faster than `most` over `ground`, a body that may move itself.
+pub(crate) fn too_fast(
+    world: &World,
+    most: Option<f32>,
+    mount: Entity,
+    ground: Option<Entity>,
+) -> bool {
+    let Some(most) = most else {
+        return false;
+    };
+    let at = world.get::<WorldTransform>(mount).map(|t| t.position);
+    let ground = ground.map_or(Vec3::ZERO, |ground| velocity_of(world, ground, at));
+    let speed = (velocity_of(world, mount, None) - ground).length();
+    speed > most
+}
+
+/// What lies under `feet` within a few metres, but for `mount`.
+pub(crate) fn under(world: &World, rider: Entity, mount: Entity, feet: WorldPos) -> Option<Entity> {
+    let physics = world.resource::<PhysicsWorld>()?;
+    let mut filter = params_of(world, rider).pawn_filter(physics.body_of(rider));
+    if let Some(body) = physics.body_of(mount) {
+        filter = filter.exclude_body(body);
+    }
+    let ray = Ray::new(feet.offset(Vec3::UP * 0.1), Vec3::UP * -1.0, 3.0);
+    let hit = physics.query().raycast(&ray, &filter)?;
+    physics.body_entity(hit.body)
+}
+
+/// How far `feet` are from the door of `seat`, squared; `None` for a seat without one.
+fn to_door(
+    mountable: &Mountable,
+    seat: &MountSeat,
+    at: &WorldTransform,
+    feet: WorldPos,
+) -> Option<f32> {
+    let exit = *mountable.exits.get(usize::from(seat.exit?))?;
+    let away = at
+        .position
+        .offset(at.rotation.rotate(exit))
+        .relative_to(feet);
+    let away = away.dot(away);
+    away.is_finite().then_some(away)
+}
+
+/// The free seat a user at `feet` takes.
+fn choose_seat(
+    mountable: &Mountable,
+    riders: &[(Entity, u8)],
+    at: Option<&WorldTransform>,
+    feet: WorldPos,
+) -> Option<u8> {
+    let seats = mountable.seats.iter().zip(0..u8::MAX);
+    let mut free = seats.filter(|(_, i)| !taken(riders, *i));
+    if mountable.driver_first
+        && let Some((_, driver)) = free.clone().find(|(seat, _)| seat.drives)
+    {
+        return Some(driver);
+    }
+    let (first, index) = free.clone().next()?;
+    let Some(at) = at.filter(|_| first.exit.is_some()) else {
+        return Some(index);
+    };
+    let mut nearest = (f32::INFINITY, index);
+    for (seat, index) in &mut free {
+        if let Some(away) = to_door(mountable, seat, at, feet)
+            && away < nearest.0
+        {
+            nearest = (away, index);
+        }
+    }
+    Some(nearest.1)
+}
+
+/// The seat of `mount` that is nearest to `eye`, when its seats are on the entity itself: a long
+/// vehicle is used at its door and not at its middle.
+pub(crate) fn seat_near(world: &World, mount: Entity, eye: WorldPos) -> Option<WorldPos> {
+    let mountable = world.get::<Mountable>(mount)?;
+    let at = world.get::<WorldTransform>(mount)?;
+    let seats = mountable.seats.iter().filter(|seat| seat.on_entity);
+    let points = seats.map(|seat| at.position.offset(at.rotation.rotate(seat.reached_at())));
+    points.min_by(|a, b| {
+        let away = |p: &WorldPos| p.relative_to(eye).length();
+        away(a).total_cmp(&away(b))
+    })
+}
+
+/// Starts `rider` onto a free seat of `mount`: the mount montage when the mount has one
+/// and the warp can be placed (`Mounting`), else seated at once (`Seated`). The seat is the first
+/// free one, or for seats with doors the one whose door is nearest. See the module docs.
 pub fn start_mount(
     world: &mut World,
     rider: Entity,
     mount: Entity,
+) -> Result<RidePhase, MountRefusal> {
+    mount_seat(world, rider, mount, None)
+}
+
+/// [`start_mount`] onto the seat `seat`, an index in [`Mountable::seats`].
+pub fn start_mount_on(
+    world: &mut World,
+    rider: Entity,
+    mount: Entity,
+    seat: u8,
+) -> Result<RidePhase, MountRefusal> {
+    mount_seat(world, rider, mount, Some(seat))
+}
+
+fn mount_seat(
+    world: &mut World,
+    rider: Entity,
+    mount: Entity,
+    asked: Option<u8>,
 ) -> Result<RidePhase, MountRefusal> {
     let (Some(_), Some(t)) = (
         world.get::<CharacterMovement>(rider),
@@ -386,16 +624,43 @@ pub fn start_mount(
     if mountable.seats.is_empty() {
         return Err(MountRefusal::NoSeat);
     }
-    let Some(index) = (0..mountable.seats.len().min(usize::from(u8::MAX)))
-        .map(|i| i as u8)
-        .find(|i| !taken(world, mount, *i))
-    else {
+    #[cfg(feature = "vehicles")]
+    if let Some(refusal) = crate::vehicle_seats::refusal(world, mount) {
+        return Err(refusal);
+    }
+    let riders = riders_of(world, mount);
+    let mount_at = world.get::<WorldTransform>(mount).copied();
+    let index = match asked {
+        Some(asked) if mountable.seat(asked).is_none() => return Err(MountRefusal::NoSeat),
+        Some(asked) => Some(asked).filter(|asked| !taken(&riders, *asked)),
+        None => choose_seat(&mountable, &riders, mount_at.as_ref(), t.position),
+    };
+    let Some(index) = index else {
         return Err(MountRefusal::SeatTaken);
     };
     let seat = &mountable.seats[usize::from(index)];
     let Some((at, yaw)) = seat_target(world, rider, mount, seat) else {
         return Err(MountRefusal::NoSeat);
     };
+    // Nothing would put the rider on a seat that has no skeleton.
+    if seat.on_entity && !world.system_names().any(|n| n == euc_animation::MOUNTS) {
+        return Err(MountRefusal::NoSeat);
+    }
+    let stood_on = world
+        .get::<CharacterMovement>(rider)
+        .and_then(|m| m.ground_body)
+        .and_then(|body| world.resource::<PhysicsWorld>()?.body_entity(body))
+        .filter(|_| mountable.max_speed_mps.is_some());
+    if too_fast(world, mountable.max_speed_mps, mount, stood_on) {
+        return Err(MountRefusal::TooFast);
+    }
+    // A montage climbs in by the door it stands at. By another the rider eases on.
+    let at_door = mount_at.is_none_or(|mount_at| {
+        let door = |seat| to_door(&mountable, seat, &mount_at, t.position);
+        let Some(own) = door(seat) else { return true };
+        let mut others = mountable.seats.iter().filter_map(door);
+        others.all(|other| own <= other + 1e-3)
+    });
     // Out of the scene from here to the end of the dismount.
     let capsule = world.get::<Collider>(rider).cloned();
     let body = world.get::<RigidBody>(rider).copied();
@@ -420,9 +685,12 @@ pub fn start_mount(
             thrown: false,
             by_use: false,
             last_use,
+            on_entity: seat.on_entity.then(|| seat.clone()),
+            stood_on,
         },
     );
-    if let Some(montage) = &mountable.mount_montage
+    if at_door
+        && let Some(montage) = &mountable.mount_montage
         && crate::start_warped_move(
             world,
             rider,
@@ -441,8 +709,46 @@ pub fn start_mount(
     Ok(RidePhase::Seated)
 }
 
+/// Moves a seated rider to the seat `seat` of its mount, with no montage and at any speed. It
+/// lets go of the mount if it drove it. [`Mounted`] names the new seat; nobody was dismounted.
+pub fn change_seat(world: &mut World, rider: Entity, seat: u8) -> Result<(), MountRefusal> {
+    let riding = world.get::<Riding>(rider);
+    let Some(mut riding) = riding
+        .filter(|r| r.phase == RidePhase::Seated && !r.thrown)
+        .cloned()
+    else {
+        return Err(MountRefusal::NotSeated);
+    };
+    let mount = riding.mount;
+    let Some(mountable) = world.get::<Mountable>(mount).cloned() else {
+        return Err(MountRefusal::NotMountable);
+    };
+    let Some(to) = mountable.seat(seat) else {
+        return Err(MountRefusal::NoSeat);
+    };
+    if taken(&riders_of(world, mount), seat) {
+        return Err(MountRefusal::SeatTaken);
+    }
+    if seat_target(world, rider, mount, to).is_none() {
+        return Err(MountRefusal::NoSeat);
+    }
+    release_mount(world, &riding);
+    let from = riding.on_entity.take().map(|seat| seat.offset);
+    riding.on_entity = to.on_entity.then(|| to.clone());
+    riding.seat = seat;
+    let _ = world.insert(rider, riding);
+    seat_rider_from(world, rider, false, from);
+    Ok(())
+}
+
 /// Puts a mounting rider on its seat. `snap` places it at once (a load).
 fn seat_rider(world: &mut World, rider: Entity, snap: bool) {
+    seat_rider_from(world, rider, snap, None);
+}
+
+/// [`seat_rider`], easing on from `from` in the mount's frame, for a seat on the entity itself:
+/// where it is, by default.
+fn seat_rider_from(world: &mut World, rider: Entity, snap: bool, from: Option<Transform>) {
     let Some(mut riding) = world.get::<Riding>(rider).cloned() else {
         return;
     };
@@ -458,13 +764,30 @@ fn seat_rider(world: &mut World, rider: Entity, snap: bool) {
     };
     let (seat_spec, blend_s) = spec;
     hold_external(world, rider);
-    let mut rider_seat = RiderSeat::new(mount, attach_of(world, mount, &seat_spec.socket));
+    let mut rider_seat = RiderSeat::new(mount, attach_of(world, mount, &seat_spec));
     rider_seat.offset = seat_spec.offset;
     rider_seat.blend_s = if snap || !blend_s.is_finite() {
         0.0
     } else {
         blend_s.max(0.0)
     };
+    // Now, while both are where the last step left them: `anim.mounts` comes after the next one.
+    let from = from.or_else(|| {
+        let (at, on) = (
+            world.get::<WorldTransform>(rider)?,
+            world.get::<WorldTransform>(mount)?,
+        );
+        let back = on.rotation.inverse();
+        let translation = back.rotate(at.position.relative_to(on.position));
+        Some(Transform {
+            translation,
+            rotation: back * at.rotation,
+            ..Transform::IDENTITY
+        })
+    });
+    if let Some(from) = from {
+        rider_seat = rider_seat.easing_from(from);
+    }
     let _ = world.insert(rider, rider_seat);
     let _ = world.remove::<RiderLean>(rider);
     if let Some(spec) = &seat_spec.lean {
@@ -501,16 +824,19 @@ fn seat_rider(world: &mut World, rider: Entity, snap: bool) {
     }
 }
 
-fn shape_of(world: &World, rider: Entity) -> euc_physics::CharacterShape {
+fn params_of(world: &World, rider: Entity) -> MovementParams {
     world
         .get::<MovementParams>(rider)
         .cloned()
         .unwrap_or_default()
-        .shape(false)
+}
+
+pub(crate) fn shape_of(world: &World, rider: Entity) -> euc_physics::CharacterShape {
+    params_of(world, rider).shape(false)
 }
 
 /// Whether the rider's standing capsule with its feet at `at` overlaps any solid.
-fn overlaps(world: &World, rider: Entity, at: WorldPos) -> bool {
+pub(crate) fn overlaps(world: &World, rider: Entity, at: WorldPos) -> bool {
     let Some(physics) = world.resource::<PhysicsWorld>() else {
         return false;
     };
@@ -575,17 +901,131 @@ pub fn dismount_point(
 }
 
 /// Gets a seated rider off its mount: at `exit` (an index in the mount's exits) when it has
-/// room, else at the first exit that has. See the module docs.
+/// room, else by its own door, else at the first exit that has. See the module docs.
 pub fn request_dismount(
     world: &mut World,
     rider: Entity,
     exit: Option<usize>,
 ) -> Result<(), DismountRefusal> {
     match world.get::<Riding>(rider) {
-        Some(r) if r.phase == RidePhase::Seated => {}
+        Some(r) if r.phase == RidePhase::Seated && !r.thrown => {}
         _ => return Err(DismountRefusal::NotSeated),
     }
     dismount(world, rider, exit, false)
+}
+
+/// Gets a seated rider off its mount at any speed, with no montage: at the first free exit, at
+/// that exit's own height, falling, with the mount's velocity.
+pub fn bail_out(world: &mut World, rider: Entity) -> Result<(), DismountRefusal> {
+    let mount = match world.get::<Riding>(rider) {
+        Some(r) if r.phase == RidePhase::Seated && !r.thrown => r.mount,
+        _ => return Err(DismountRefusal::NotSeated),
+    };
+    let at = world.get::<WorldTransform>(rider).map(|t| t.position);
+    let velocity = velocity_of(world, mount, at);
+    if leave_falling(world, rider, velocity, false) {
+        Ok(())
+    } else {
+        Err(DismountRefusal::NoSpace)
+    }
+}
+
+/// Throws `rider` off its mount with `velocity`. One that finds no room to land in stays, drives
+/// no more, and `gameplay.riders` tries again each tick. One that was getting on goes back.
+#[cfg_attr(not(feature = "vehicles"), allow(dead_code))]
+pub(crate) fn throw_off(world: &mut World, rider: Entity, velocity: Vec3) {
+    let Some(riding) = world.get_mut::<Riding>(rider) else {
+        return;
+    };
+    match riding.phase {
+        RidePhase::Dismounting => {}
+        RidePhase::Mounting => {
+            riding.thrown = true;
+            stop_mounting(world, rider);
+        }
+        RidePhase::Seated => {
+            if !leave_falling(world, rider, velocity, true) {
+                stay_thrown(world, rider);
+            }
+        }
+    }
+}
+
+/// `gameplay.warped_moves` sees that something else has the rider, and ends its move.
+fn stop_mounting(world: &mut World, rider: Entity) {
+    if let Some(c) = world.get_mut::<CharacterMovement>(rider)
+        && c.mode == MovementMode::External
+    {
+        c.mode = MovementMode::Falling;
+    }
+}
+
+fn stay_thrown(world: &mut World, rider: Entity) {
+    let Some(riding) = world.get::<Riding>(rider).cloned().filter(|r| !r.thrown) else {
+        return;
+    };
+    release_mount(world, &riding);
+    if let Some(r) = world.get_mut::<Riding>(rider) {
+        r.thrown = true;
+    }
+}
+
+/// The rider's mount as it is, or as it was when last seen.
+fn frame_of(world: &World, rider: Entity, riding: &Riding) -> Option<WorldTransform> {
+    world
+        .get::<WorldTransform>(riding.mount)
+        .copied()
+        .or(riding.mount_frame)
+        .or_else(|| world.get::<WorldTransform>(rider).copied())
+}
+
+/// The mount's exits, the seat's own first.
+fn exits_of(world: &World, riding: &Riding) -> Vec<Vec3> {
+    match world.get::<Mountable>(riding.mount) {
+        Some(m) => m.exits_from(m.seat(riding.seat)),
+        None => riding.exits.clone(),
+    }
+}
+
+/// Where the rider sits, in the mount's frame.
+fn seated_at(world: &World, rider: Entity, riding: &Riding, frame: &WorldTransform) -> Vec3 {
+    if let Some(seat) = &riding.on_entity {
+        return seat.reached_at();
+    }
+    let at = world.get::<WorldTransform>(rider).map(|t| t.position);
+    let up = Vec3::UP * shape_of(world, rider).center_height();
+    let at = at.map_or(Vec3::ZERO, |at| at.offset(up).relative_to(frame.position));
+    frame.rotation.inverse().rotate(at)
+}
+
+/// Off at the first free exit at its own height, falling with `velocity`. False when none is free.
+fn leave_falling(world: &mut World, rider: Entity, velocity: Vec3, thrown: bool) -> bool {
+    let Some(mut riding) = world.get::<Riding>(rider).cloned() else {
+        return false;
+    };
+    let Some(frame) = frame_of(world, rider, &riding) else {
+        return false;
+    };
+    let seat = seated_at(world, rider, &riding, &frame);
+    let exits = exits_of(world, &riding);
+    let mount = (riding.mount, &frame);
+    let gone = world.get::<WorldTransform>(riding.mount).is_none();
+    let exit = free_exit(world, rider, mount, seat, &exits, Way::Out).map(|exit| exit.at);
+    if exit.is_none() && !gone {
+        return false;
+    }
+    riding.thrown = thrown;
+    let _ = world.insert(rider, riding);
+    stand_up(world, rider, exit);
+    if let Some(m) = world.get_mut::<CharacterMovement>(rider)
+        && m.mode == MovementMode::Falling
+        && velocity.length().is_finite()
+    {
+        m.velocity = velocity;
+        m.thrown_left = m.thrown_left.max(CARRY_S);
+        m.moved_by_surroundings = true;
+    }
+    true
 }
 
 fn dismount(
@@ -599,25 +1039,39 @@ fn dismount(
     };
     let mount = riding.mount;
     let live = world.get::<Mountable>(mount).cloned();
-    let (exits, montage) = match &live {
-        Some(m) => (m.exits.clone(), m.dismount_montage.clone()),
-        None => (riding.exits.clone(), riding.dismount_montage.clone()),
+    let mut montage = match &live {
+        Some(m) => m.dismount_montage.clone(),
+        None => riding.dismount_montage.clone(),
     };
-    let frame = world
-        .get::<WorldTransform>(mount)
-        .copied()
-        .or(riding.mount_frame)
-        .or_else(|| world.get::<WorldTransform>(rider).copied());
-    let mut order: Vec<usize> = Vec::with_capacity(exits.len());
-    if let Some(a) = asked.filter(|a| *a < exits.len()) {
-        order.push(a);
+    let frame = frame_of(world, rider, &riding);
+    let mut exits = exits_of(world, &riding);
+    if let Some(m) = &live
+        && let Some(asked) = asked.and_then(|asked| m.exits.get(asked))
+    {
+        exits.insert(0, *asked);
     }
-    order.extend((0..exits.len()).filter(|i| Some(*i) != asked));
-    let point = frame.and_then(|frame| {
-        order
-            .iter()
-            .find_map(|&i| dismount_point(world, rider, &frame, exits[i]))
-    });
+    let point = if riding.on_entity.is_some() {
+        let exit = frame.and_then(|frame| {
+            let seat = seated_at(world, rider, &riding, &frame);
+            free_exit(world, rider, (mount, &frame), seat, &exits, Way::Down)
+        });
+        // The montage is made for the seat's own door.
+        let own = live.as_ref().and_then(|m| {
+            let own = m.seat(riding.seat)?.exit?;
+            m.exits.get(usize::from(own)).copied()
+        });
+        let door = exit.and_then(|exit| exit.door);
+        if !door.is_some_and(|door| own.is_none_or(|own| own == door)) {
+            montage = None;
+        }
+        exit.map(|exit| exit.at)
+    } else {
+        frame.and_then(|frame| {
+            exits
+                .iter()
+                .find_map(|exit| dismount_point(world, rider, &frame, *exit))
+        })
+    };
     let Some(point) = point else {
         if thrown {
             // Nowhere to land beside it: the rider stands up where it is and falls.
@@ -628,6 +1082,17 @@ fn dismount(
         }
         return Err(DismountRefusal::NoSpace);
     };
+    if !thrown
+        && let Some(m) = &live
+        && too_fast(
+            world,
+            m.max_speed_mps,
+            mount,
+            under(world, rider, mount, point),
+        )
+    {
+        return Err(DismountRefusal::TooFast);
+    }
     release_mount(world, &riding);
     let _ = world.remove::<RiderSeat>(rider);
     let _ = world.remove::<RiderLean>(rider);
@@ -683,7 +1148,14 @@ fn stand_up_with(world: &mut World, rider: Entity, at: Option<WorldPos>, notify:
     };
     let _ = world.insert(rider, upright);
     if at.is_some() {
-        euc_physics::PreviousTransform::snap(world, rider);
+        if riding.as_ref().is_some_and(|r| r.on_entity.is_some()) {
+            // Beside its vehicle, going as that goes: a step, and no cut of the camera.
+            let step = feet.relative_to(t.position);
+            let turn = Quat::IDENTITY;
+            euc_physics::PreviousTransform::shift(world, rider, step, turn, false);
+        } else {
+            euc_physics::PreviousTransform::snap(world, rider);
+        }
     }
     // Back in the scene: what was taken out, or a pawn's own capsule and kinematic body when
     // nothing was kept (a load into a fresh world).
@@ -804,6 +1276,32 @@ fn mount_gone(world: &World, mount: Entity) -> bool {
     world.get::<WorldTransform>(mount).is_none() || dead(world, mount)
 }
 
+/// A loaded rider whose seat its mount no longer has: off at a free exit. Not before the scene
+/// knows the mount, and so what is round it.
+fn leave_lost_seat(world: &mut World, rider: Entity, mount: Entity) {
+    let physics = world.resource::<PhysicsWorld>();
+    let known = physics.is_some_and(|p| p.body_of(mount).is_some());
+    if world.get::<RigidBody>(mount).is_some() && !known {
+        return;
+    }
+    if dismount(world, rider, None, false).is_ok() {
+        return;
+    }
+    let mountable = world.get::<Mountable>(mount);
+    let on_entity = world
+        .get::<Riding>(rider)
+        .is_some_and(|r| r.on_entity.is_some())
+        || mountable.is_some_and(|m| m.seats.iter().any(|seat| seat.on_entity));
+    if on_entity {
+        // Too fast, or no ground to stand on. With no room at all it stays until there is some.
+        let at = world.get::<WorldTransform>(rider).map(|t| t.position);
+        let velocity = velocity_of(world, mount, at);
+        leave_falling(world, rider, velocity, false);
+    } else {
+        stand_up(world, rider, None);
+    }
+}
+
 /// `gameplay.riders`: see [`RIDERS`].
 pub(crate) fn riders(world: &mut World) {
     let mut list: Vec<Entity> = world.query::<Entity>().iter(world).collect();
@@ -832,8 +1330,13 @@ pub(crate) fn riders(world: &mut World) {
                     } else {
                         seat_rider(world, rider, true);
                     }
-                } else if mount_gone(world, mount) && m.mode == MovementMode::External {
-                    // The mount went while the rider climbed: the move is interrupted.
+                } else if m.mode == MovementMode::External
+                    && (mount_gone(world, mount)
+                        || world.get::<Mountable>(mount).is_some_and(|mt| {
+                            too_fast(world, mt.max_speed_mps, mount, riding.stood_on)
+                        }))
+                {
+                    // The mount went, or went off, while the rider climbed: the move is interrupted.
                     if let Some(c) = world.get_mut::<CharacterMovement>(rider) {
                         c.mode = MovementMode::Falling;
                     }
@@ -845,8 +1348,31 @@ pub(crate) fn riders(world: &mut World) {
                 }
             }
             RidePhase::Seated => {
-                if mount_gone(world, mount) {
+                if m.mode != MovementMode::External && riding.on_entity.is_some() {
+                    // A respawn or the game took the pawn: off, where it is.
+                    stand_up(world, rider, None);
+                    continue;
+                }
+                let gone = mount_gone(world, mount);
+                if riding.on_entity.is_some() && (gone || riding.thrown) {
+                    // Its last velocity, for a mount that is no more.
+                    let at = world.get::<WorldTransform>(rider).map(|t| t.position);
+                    let velocity = match world.get::<WorldTransform>(mount) {
+                        Some(_) => velocity_of(world, mount, at),
+                        None => m.velocity,
+                    };
+                    if !leave_falling(world, rider, velocity, true) {
+                        stay_thrown(world, rider);
+                    }
+                    continue;
+                }
+                if gone {
                     let _ = dismount(world, rider, None, true);
+                    continue;
+                }
+                let has_seat = |mt: &Mountable| mt.seat(riding.seat).is_some();
+                if !world.get::<Mountable>(mount).is_some_and(has_seat) {
+                    leave_lost_seat(world, rider, mount);
                     continue;
                 }
                 if m.mode != MovementMode::External {
@@ -857,6 +1383,10 @@ pub(crate) fn riders(world: &mut World) {
                 if pressed && request_dismount(world, rider, None).is_ok() {
                     if let Some(r) = world.get_mut::<Riding>(rider) {
                         r.last_use = use_now;
+                    }
+                    // Off at once: the same press does not get on again later in the tick.
+                    if let Some(i) = world.get_mut::<Interactor>(rider) {
+                        i.last = input.0.actions;
                     }
                     continue;
                 }
@@ -874,9 +1404,11 @@ pub(crate) fn riders(world: &mut World) {
                 let yaw = world
                     .get::<WorldTransform>(rider)
                     .map_or(m.facing_yaw, |t| yaw_of(t.rotation));
-                let mount_velocity = world
-                    .get::<CharacterMovement>(mount)
-                    .map_or(Vec3::ZERO, |c| c.velocity);
+                let mount_velocity = match world.get::<CharacterMovement>(mount) {
+                    Some(c) => c.velocity,
+                    None if riding.on_entity.is_some() => velocity_of(world, mount, None),
+                    None => Vec3::ZERO,
+                };
                 if let Some(c) = world.get_mut::<CharacterMovement>(rider) {
                     c.facing_yaw = yaw;
                     c.velocity = mount_velocity;
@@ -951,12 +1483,7 @@ pub(crate) fn restore_seated(
 ) {
     let _ = world.remove::<WarpedMove>(rider);
     let _ = world.remove::<MotionWarp>(rider);
-    let usable = mount.filter(|m| {
-        world
-            .get::<Mountable>(*m)
-            .is_some_and(|mt| usize::from(seat_index) < mt.seats.len())
-            && *m != rider
-    });
+    let usable = mount.filter(|m| world.get::<Mountable>(*m).is_some() && *m != rider);
     let Some(mount) = usable else {
         // The mount is not in this world: the rider stands where the save put it.
         let at = world.get::<WorldTransform>(rider).map(|t| t.position);
@@ -975,6 +1502,9 @@ pub(crate) fn restore_seated(
     let _ = world.remove::<RigidBody>(rider);
     let _ = world.remove::<RiderSeat>(rider);
     let mountable = world.get::<Mountable>(mount).cloned();
+    let seat = mountable.as_ref().and_then(|m| m.seat(seat_index)).cloned();
+    // Without its seat it waits for `gameplay.riders` to find it an exit.
+    let lost = seat.is_none();
     let last_use = world
         .get::<PawnInput>(rider)
         .is_some_and(|i| i.0.actions.use_);
@@ -983,7 +1513,11 @@ pub(crate) fn restore_seated(
         Riding {
             mount,
             seat: seat_index,
-            phase: RidePhase::Mounting,
+            phase: if lost {
+                RidePhase::Seated
+            } else {
+                RidePhase::Mounting
+            },
             capsule,
             body,
             start: None,
@@ -997,7 +1531,13 @@ pub(crate) fn restore_seated(
             thrown: false,
             by_use: false,
             last_use,
+            on_entity: seat.filter(|seat| seat.on_entity),
+            stood_on: None,
         },
     );
-    seat_rider(world, rider, true);
+    if lost {
+        hold_external(world, rider);
+    } else {
+        seat_rider(world, rider, true);
+    }
 }

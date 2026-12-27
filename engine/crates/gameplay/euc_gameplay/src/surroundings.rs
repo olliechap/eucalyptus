@@ -33,7 +33,7 @@ use crate::{GameplayError, PawnStep};
 const PROBE_UP_M: f32 = 0.1;
 const PROBE_DOWN_M: f32 = 0.35;
 /// How long a launch or an impulse carries a pawn unless it says otherwise.
-const CARRY_S: f32 = 0.4;
+pub(crate) const CARRY_S: f32 = 0.4;
 
 /// How pawns move on one surface type. The default changes nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

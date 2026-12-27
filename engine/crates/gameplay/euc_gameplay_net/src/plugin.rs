@@ -353,7 +353,12 @@ impl GameplayNetPlugin {
         );
         world.chain(
             euc_ecs::ScheduleLabel::Tick,
-            &[euc_gameplay::RIDERS, DROP_SPRINT_REQUESTS, MOVEMENT],
+            &[
+                euc_gameplay::RIDERS,
+                euc_gameplay::VEHICLE_SEATS,
+                DROP_SPRINT_REQUESTS,
+                MOVEMENT,
+            ],
         );
         world.chain(
             euc_ecs::ScheduleLabel::Tick,

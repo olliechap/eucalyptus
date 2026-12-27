@@ -28,6 +28,8 @@
 
 **Done (a driver's input, INPUT-10, done).** With the feature `vehicles` (off by default), `VehicleIntent` and `VehicleBindings` make a vehicle's `VehicleInput` of a player's `InputFrame`. `read_for` also lets the brake of a standing automatic back it (`VehicleIntent::backs`). `euc_gameplay_net` calls it on the server and in the client's prediction. Ruling: `reviews/input10-ruling.md`.
 
+**Done (vehicle seats, GAME-15, done).** `seats_of` makes a `Mountable` of a `VehicleDesc`'s seats, and `riding` does the rest: seats on the mount's own frame (`MountSeat::on_entity`), the free seat with the nearest door or the wheel first, `change_seat`, `Mountable::max_speed_mps`, `bail_out`, and exits level or on top of a vehicle that lies on its side. With the feature `vehicles`, `gameplay.vehicle_seats` throws riders off at `RiderEjected` and `Destroyed`, lets a two-wheeler that lost its driver at speed fall and leaves a parked vehicle braked; `drive_seated` writes the drivers' `VehicleInput`, and `control_mode` says which controls a pawn has. The follow camera frames the seat by its `camera_offset`. Not yet: networked vehicles, which take nobody (GAME-73). Ruling: `reviews/game15-ruling.md`.
+
 **Done (what vehicles sound like, AUD-07, done).** With the same feature, `VehicleSounds` turns the `VehicleTelemetry` of the nearest vehicles (`gameplay.vehicle_sounds_max`, 24) into sound events by id through `euc_audio_types::SoundSink`: engine, rolling, skidding, horn and gear changes, as the model's `VehicleSoundSet` (RON) names them, with the ground as the switch `surface`. It links no mixer, runs on a client's frame and writes only `AudioEmitter`. Ruling: `reviews/aud07-ruling.md`.
 
 **Done (grid movement).** `euc_gameplay_grid` (L4, its own crate since GAME-01 so the core framework has no genre code) moves a pawn on a grid for top-down tile games: `GridMover` steps a cell at a time in four directions (`Dir4`) on the fixed tick, turns in place when a new direction is tapped, bumps into what blocks it, jumps ledges, and keeps walking without a pause while a direction is held; the game says what each cell allows through a callback (`Enter`). It reports `GridEvent`s and gives pixel offsets, jump heights and step counts for drawing. `Wander` picks seeded directions for a pawn that strolls near a home cell on chosen axes. A 2D game's player and townsfolk moved with it.
@@ -202,7 +204,7 @@ no actor class hierarchy.
 - Missions, objectives, dialogue, cinematics: [narrative-cinematics](narrative-cinematics.md). Replay recording: [replication](../networking/replication.md) (`ReplayLog`); this crate only views it.
 - Player screenshot files: [renderer](../rendering/renderer.md) writes them to [io-streaming](../assets/io-streaming.md)'s screenshots write mount, on the global `Screenshot` action. Photo mode sets up the shot; it does not link the renderer.
 - Sockets, replication mechanics, rollback buffers and lag compensation algorithms: [transport](../networking/transport.md), [replication](../networking/replication.md), [prediction-lag-compensation](../networking/prediction-lag-compensation.md). This crate *declares* what is replicated and predicted.
-- Vehicle dynamics, seats and `SeatedIn`: [vehicles](../simulation/vehicles.md). This crate runs enter/exit and vehicle weapons.
+- Vehicle dynamics and seat data: [vehicles](../simulation/vehicles.md). This crate runs enter/exit and vehicle weapons.
 - NPC decision-making: [behavior](../game-ai/behavior.md). NPC brains drive pawns through the same controller interface as players.
 - Animation graphs and IK: [animation](../simulation/animation.md). Movement provides parameters; animation provides root motion where used.
 - Hit effects and sounds: [vfx](../rendering/vfx.md), [audio-engine](../audio/audio-engine.md) via events (`SpawnVfx`, `SoundEventId` cues).
@@ -226,7 +228,7 @@ no actor class hierarchy.
 13. **Inventory and items**: `Item` definitions (data), `Inventory` component with slot layouts (grid, list, equipment slots), stacking, weight/capacity, equip/unequip flows; server-authoritative transactions with client prediction for move/equip.
 14. **Loot tables**: weighted, nested, seeded tables with rarity tiers and conditions; deterministic from `Rng` streams for replays; world pickups and containers that stream with world cells.
 15. **Interaction system**: `Interactable` component with prompt text key, hold duration, conditions; focus selection by view cone + distance + priority; server validation of range and line of sight.
-16. **Vehicle and mount usage**: enter/exit animations and validation against [vehicles](../simulation/vehicles.md)' seats (vehicles owns seat data and `SeatedIn`), weapon mounts, input context swap (`euc_input::ControlModes`, INPUT-10), `VehicleInput` writer from `InputFrame` (`VehicleIntent`, feature `vehicles`, INPUT-10). A P4 ridden mount is `riding`'s, on the character controller; how it behaves is game rules on top.
+16. **Vehicle and mount usage**: enter/exit animations and validation against [vehicles](../simulation/vehicles.md)' seats (vehicles owns the seat data; `Riding` says who sits where), weapon mounts, input context swap (`euc_input::ControlModes`, INPUT-10), `VehicleInput` writer from `InputFrame` (`VehicleIntent`, feature `vehicles`, INPUT-10). A P4 ridden mount is `riding`'s, on the character controller; how it behaves is game rules on top.
 17. **NPC pawn bridge**: NPC brains from [behavior](../game-ai/behavior.md) produce synthetic `InputFrame`s or high-level move/aim/fire commands consumed by the same movement and weapon code as players. A `Drive` request in `BrainActions` (behavior's driver task) becomes `VehicleInput` here, the same writer players use; behavior has no vehicles edge.
 18. **Save/load**: `SaveGame` model for single-player: global state (player, inventory, progression, mission flags from narrative), per-cell deltas for streamed world (world-partition records and applies its persistence patch log; this crate stores it), checkpoint and autosave policies, versioned migrations.
 19. **Progression and economy hooks**: XP, levels, unlock trees, currencies, as typed events and components; online persistence through [online-services](../networking/online-services.md) data contracts.
@@ -714,7 +716,7 @@ All definitions are `euc_reflect` types authored as RON assets (or in the editor
 | [input](input.md) | `Actions<A>`, `InputFrame`, `SubTick`, `ContextStack` | `AimAssist` implementation; context push/pop |
 | [physics](../simulation/physics.md) | `SceneQuery` (`sweep`, `raycast`, `overlap`, `batch_raycast`), character-controller primitives, `Collider::user_tag` for hit zones (returned in every `RayHit`), `CollisionEvent` | Impulses on hit, ragdoll requests |
 | [animation](../simulation/animation.md) | `AnimGraphInstance` parameters, root motion, notifies (footstep, reload frames) | Movement parameters, ability montage requests, ragdoll handoff |
-| [vehicles](../simulation/vehicles.md) | `Vehicle` component, `VehicleTelemetry`, seats and `SeatedIn`, camera rig hints in `VehicleDesc` | `VehicleInput` from the driver's `InputFrame` or an NPC's `Drive` request; seat requests |
+| [vehicles](../simulation/vehicles.md) | `Vehicle` component, `VehicleTelemetry`, seats, camera rig hints in `VehicleDesc` | `VehicleInput` from the driver's `InputFrame` or an NPC's `Drive` request; seat requests |
 | [destruction](../simulation/destruction.md) | `DestructibleComponent`, `DestructionEvent`s, `CellDestructionState` for `SaveGame` | `DamageEvent` from weapon/explosion hits; save/load hooks |
 | [navigation](../game-ai/navigation.md) | `Crowd::desired_velocity` for NPC `CharacterMovement`; `NavLink` traversal requests | Link traversal (vault, ladder, door) and its completion events |
 | [behavior](../game-ai/behavior.md) | `BrainActions` (converted to `PawnCommand`; a `Drive` request becomes `VehicleInput`) | `ActionOutcome` events, registered `BrainActionProvider`s; weapon, footstep, explosion and horn sounds as audio's `GameplayLoudness` only (behavior builds `Stimulus` from it); damage as `Stimulus`; pawn state, `TagSet`, attributes |
@@ -794,7 +796,7 @@ no code, comments or data are copied (agents must be told this explicitly, see t
 - [ ] P1 (S): a game mode and a saved result behind the final API. Scores and currencies are game content, not this crate.
 - [ ] P2: `PlayerController`, `Pawn`, the feel-spec movement modes (walk, jump, vault, climb, ladder, slide), checkpoints and save/load.
 - [ ] P3: weapons framework (hitscan, projectiles, recoil) for the P3 mission's melee and ranged weapons; damage; prediction keys; full hit pipeline via netcode; the mission's fail and retry; all budgets at hard-limit level at 16 players.
-- [ ] P4: a ridden mount and enter/exit, race rules, the race replay viewer and photo mode.
+- [ ] P4: a ridden mount and enter/exit, race rules and photo mode; P4m: seats over the network (GAME-73) and the race replay viewer (GAME-77).
 - [ ] P5: items and inventory, interaction system, crime and wanted heat, world-state saves.
 - [ ] Prediction-consistency test passes (client prediction equals server result for honest input).
 - [ ] Every asset type editable in the editor inspector and creatable through the agent surface.
@@ -840,7 +842,7 @@ online persistence contracts.
 11. **(P3) Anti-cheat validation data**, then the **spawn system** (P5). Gate: bot matches.
 12. **Advanced traversal**: vault, climb, ladder and slide at P2 (feel spec); vehicle enter/exit and a ridden mount at P4; swim/dive and parachute/freefall when a phase needs them (one task each).
 13. **Editor tools** (editor crates), **designer guide** (docs task reviewed by a human designer).
-14. **Cameras** (`euc_gameplay_camera`): follow rigs at P2; the race replay viewer and photo mode at P4; spectating a race at P6. Gate: camera goldens per mode and a replay seek test.
+14. **Cameras** (`euc_gameplay_camera`): follow rigs at P2; photo mode at P4 and the race replay viewer at P4m; spectating a race at P6. Gate: camera goldens per mode and a replay seek test.
 
 ### Context to give agents
 
@@ -907,7 +909,7 @@ Invariants exposed: the nine invariants from "Implementing with AI".
 
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
-| v1 | P2–P4 | P2: controllers, pawns, data-driven modes, the feel-spec movement modes, checkpoints, saves. P3: weapons and hit pipeline, attributes/damage, prediction keys, anti-cheat data. P4: a ridden mount and enter/exit, vehicle seat requests, race rules, the race replay viewer and photo mode | P5 city needs inventory, interaction and world-state saves |
+| v1 | P2–P4 | P2: controllers, pawns, data-driven modes, the feel-spec movement modes, checkpoints, saves. P3: weapons and hit pipeline, attributes/damage, prediction keys, anti-cheat data. P4: a ridden mount and enter/exit, vehicle seats, race rules and photo mode; P4m: networked seats and the race replay viewer | P5 city needs inventory, interaction and world-state saves |
 | v2 | P5–P6 | Inventory, interaction, crime and wanted heat, world-state saves, abilities/effects, spawn system, NPC pawn bridge at city scale; P6 session join and leave, crew seats, spectating a race, replication registration of population | P6 150-participant server budget or 2,000-NPC single-player budget missed |
 | v3 | P7 | SIMD/batched movement for crowds of pawns, server batch hit validation, online persistence, live-tunable weapon balance via [telemetry-liveops](../build-ops/telemetry-liveops.md) remote config, agent-generated game modes from natural-language specs | — (10-year target) |
 

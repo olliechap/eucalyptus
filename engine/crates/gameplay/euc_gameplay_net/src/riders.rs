@@ -62,7 +62,8 @@ impl Component for NetRiderSeat {}
 
 impl NetRiderSeat {
     /// `seat` as sent, for a mount whose `NetEntity` is `mount` and whose graph is `instance`:
-    /// `None` when the seat names a socket the mount's skeleton does not have.
+    /// `None` when the seat names a socket the mount's skeleton does not have, or is on the entity
+    /// itself (a vehicle's; GAME-73).
     pub fn capture(
         seat: &RiderSeat,
         mount: NetEntity,
@@ -79,6 +80,8 @@ impl NetRiderSeat {
                     .position(|s| s.name == *name)?;
                 (false, u16::try_from(i).ok()?)
             }
+            // A vehicle's seat: GAME-73 sends those.
+            SocketAttach::Entity => return None,
         };
         let (t, r) = (seat.offset.translation, seat.offset.rotation);
         Some(Self {

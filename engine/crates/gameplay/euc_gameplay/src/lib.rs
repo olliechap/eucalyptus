@@ -57,6 +57,7 @@ mod combat;
 mod damage;
 mod effects;
 mod error;
+mod exits;
 mod frame_plugin;
 pub mod harness;
 mod intent;
@@ -76,10 +77,13 @@ mod save;
 pub mod save_world;
 pub mod scenario;
 pub mod script_api;
+mod seat_camera;
 mod shake;
 mod sight;
 mod surroundings;
 mod tags;
+#[cfg(feature = "vehicles")]
+mod vehicle_seats;
 #[cfg(feature = "vehicles")]
 mod vehicle_sounds;
 #[cfg(feature = "vehicles")]
@@ -168,8 +172,9 @@ pub use present::{
     PresentationRecorder, PreviousAimPose, RECORD_PRESENTATION_ORDER,
 };
 pub use riding::{
-    dismount_point, request_dismount, start_mount, DismountRefusal, Dismounted, MountRefusal,
-    MountSeat, Mountable, Mounted, RidePhase, Riding, SeatLean, RIDERS,
+    bail_out, change_seat, dismount_point, request_dismount, riders_of, start_mount,
+    start_mount_on, DismountRefusal, Dismounted, MountRefusal, MountSeat, Mountable, Mounted,
+    RidePhase, Riding, SeatCamera, SeatLean, RIDERS,
 };
 pub use save::{
     apply_tombstones, capture_save, capture_save_with, destroy, engine_migrations, persist,
@@ -195,6 +200,10 @@ pub use surroundings::{
     MoveEnvironment, MovementPush, MovementVolume, SurfaceMovement, SurfaceResponse,
 };
 pub use tags::{TagBits, TagId, TagRegistry, TagSet, TagTable, INLINE_TAGS, MAX_TAGS};
+#[cfg(feature = "vehicles")]
+pub use vehicle_seats::{
+    control_mode, drive_seated, seat_of, seats_of, NetworkedSeats, SeatFit, VEHICLE_SEATS,
+};
 #[cfg(feature = "vehicles")]
 pub use vehicle_sounds::{
     VehicleSoundError, VehicleSoundSet, VehicleSoundSets, VehicleSoundState, VehicleSounds,

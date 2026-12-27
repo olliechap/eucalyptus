@@ -131,7 +131,7 @@ Targets that drive the design:
 15. **AI driving interface**: `VehicleInput` from gameplay (it converts behaviour's `Drive` request; behaviour has no vehicles edge), `VehicleCapabilities` computed from desc and current damage, `predict_path(input_sequence, ticks)` cheap forward simulation for planners.
 16. **Network support**: `VehicleNetState` (compact, quantised), deterministic `step_vehicle` for re-simulation, extrapolation hints (velocity, angular velocity, steering) for remote interpolation.
 17. **Telemetry**: `VehicleTelemetry` component updated each tick for audio (RPM, load, throttle, gear, turbo, skid per wheel, surface), VFX (tyre smoke, sparks, wake spray), UI (speed, gear) and haptics (rumble from slip and kerbs).
-18. **Seats and occupants**: seat descriptors, enter/exit points, occupant entity relations (`Relation<SeatedIn>`), driver swap.
+18. **Seats and occupants**: seat descriptors, enter/exit points. Who sits where is gameplay's `Riding` (GAME-15).
 19. **Tuning tools**: editor panel with live telemetry graphs (slip curves, load, torque), skid-pad and lap test scenes, A/B comparison of desc versions, feel goldens.
 20. **Agent surface**, benchmark scenes and feel goldens.
 
@@ -477,12 +477,8 @@ pub enum VehicleEvent {
     CaughtFire { vehicle: Entity },
     Destroyed { vehicle: Entity },
     RiderEjected { vehicle: Entity, velocity: Vec3 },  // the driver's seat's, before the hit; gameplay knows who rides
-    OccupantChanged { vehicle: Entity, seat: u8, occupant: Option<Entity> },
 }
 impl Event for VehicleEvent {}
-
-pub struct SeatedIn;
-impl RelationKind for SeatedIn { const ON_DESPAWN: DespawnPolicy = DespawnPolicy::Orphan; }
 
 pub struct VehiclesPlugin;
 impl EnginePlugin for VehiclesPlugin { /* components, systems in VehicleSet, cvars, agent surface */ }
@@ -531,7 +527,7 @@ pub enum VehicleError {
 | [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, LOD control, `VehicleCapabilities` |
 | [behavior](../game-ai/behavior.md) | — (no crate edge: its driver task emits a `Drive` request in `BrainActions`; gameplay turns it into `VehicleInput`; behavior is not a direct `VehicleInput` writer) | — |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: navigation reads no `VehicleCapabilities`; the caller's `LaneCost` carries the vehicle footprint and turn radius |
-| [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `SeatedIn` relation, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
+| [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
 | [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — (no crate edge; gameplay registers vehicle components as `PredictedComponent`) | Pure `step_vehicle`, `VehicleNetState` pack/unpack, extrapolation hints |
 | [replication](../networking/replication.md) | — (no crate edge) | `VehicleNetState` as bytes, which gameplay's mirror carries |
 | [world-partition](../world/world-partition.md) | — | Vehicle velocity, which gameplay copies into `StreamingSource` for predictive look-ahead (no crate edge) |
@@ -601,8 +597,8 @@ here is reference models and test data, not code.
 
 ### Definition of done (v1, P4)
 
-- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic); the ridden mount is `euc_gameplay::riding` (GAME-15).
-- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the motorbike passes the blind feel test (≥ 4/5), and `euc_gameplay::riding`'s mount passes its own (GAME-15).
+- [ ] Items 1–9, 13–17 and 19–20 of "What to build" implemented behind this API (the roadmap's P4 scope: a car, a motorbike, a gravity cart, trucks as traffic); the ridden mount is `euc_gameplay::riding` (ANIM-25), and one gets into the others by GAME-15.
+- [ ] The P4 car, motorbike and cart ride the streamed world without instability; the motorbike passes the blind feel test (≥ 4/5), and `euc_gameplay::riding`'s mount passes its own (GAME-76).
 - [ ] Feel goldens recorded and approved by a human for every starter vehicle.
 - [ ] Re-simulation determinism and net round-trip drift tests pass (P4 online: two riders in a race; 8-client soak at 30 Hz vehicle replication: VEH-17, done).
 - [ ] P4 traffic scale met: 150 active vehicles near the player within ≤ 1 ms vehicle simulation.

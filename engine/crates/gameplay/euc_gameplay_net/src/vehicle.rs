@@ -290,6 +290,8 @@ pub fn make_networked_vehicle(world: &mut World, vehicle: Entity, class: NetClas
         .map_or(0, |model| model.desc().wheel_count());
     let shown = NetVehicleShown::capture(&VehicleShown::default(), wheels);
     world.insert(vehicle, shown).ok()?;
+    // Nobody gets in by gameplay's seats until those go over the network (GAME-73).
+    world.insert(vehicle, euc_gameplay::NetworkedSeats).ok()?;
     if world.get::<NetTeleport>(vehicle).is_none() {
         world.insert(vehicle, NetTeleport::default()).ok()?;
     }
@@ -564,6 +566,8 @@ fn is_driven(world: &World, vehicle: Entity) -> bool {
 fn hand_over(world: &mut World) {
     let settings = world.resource::<VehicleSettings>().copied();
     for e in networked(world) {
+        // Also one that was made networked by hand.
+        put(world, e, euc_gameplay::NetworkedSeats);
         if let Some(settings) = &settings {
             let rules = VehicleRules::of(settings);
             let over = world

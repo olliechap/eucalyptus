@@ -216,7 +216,8 @@ fn in_reach(world: &World, user: Entity, target: Entity) -> bool {
     let Some(eye) = crate::eye_of(world, user) else {
         return false;
     };
-    let d = t.position.relative_to(eye).length();
+    let at = crate::riding::seat_near(world, target, eye).unwrap_or(t.position);
+    let d = at.relative_to(eye).length();
     d <= i.reach_m.min(it.range_m) + 1e-3
 }
 
@@ -233,7 +234,8 @@ pub fn find_focus(world: &mut World, user: Entity) -> Option<Entity> {
         let Some(t) = world.get::<WorldTransform>(target) else {
             continue;
         };
-        let to = t.position.relative_to(eye);
+        let at = crate::riding::seat_near(world, target, eye).unwrap_or(t.position);
+        let to = at.relative_to(eye);
         let dist = to.length();
         let range = interactor
             .reach_m
