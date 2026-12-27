@@ -34,12 +34,12 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Follow the player with the camera: top-down, isometric, or 3D with shake, kick and landing dip | [Camera](camera.md) |
 | Fade what is close to the camera or hides the player, in 3D | [Camera](camera.md#3d-fade-what-gets-in-the-way) |
 | Build props and maps from code, and draw them in a few draws | [Shapes from code](shapes.md) |
-| Follow, aim, shake and cut the camera in 3D; first person | [3D camera](camera-3d.md) |
+| Follow, aim, shake and cut the camera in 3D; first person; photo mode | [3D camera](camera-3d.md) |
 | Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
 | Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |
 | Change the finished picture with a shader of my own; mark things for it | [3D lighting](lighting-3d.md#change-the-finished-picture) |
 | Path an enemy or a crowd round a 3D level | [3D navigation](navigation-3d.md) |
-| Slow motion, a freeze on a big hit, a pause that eases back | [Slow motion and hit stop](time.md) |
+| Slow motion, a freeze on a big hit, a pause | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |

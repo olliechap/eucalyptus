@@ -16,3 +16,6 @@ Implementation status, item 25). Build spec: `docs/game-engine/build/gameplay/ga
 - The active view (GAME-23) is `src/view.rs`: the choice on the tick is deterministic (candidates
   and `dt` only); the blend is evaluated at the drawn time. Cuts are counts, after REND-28.
   Tests: `tests/view.rs` here and `euc_gameplay/tests/view.rs`.
+- The camera that flies (GAME-75) is `src/free.rs`, tests in `tests/free.rs`. Every move is a sweep;
+  only the way out of a contact is not, in pieces of a quarter of its radius behind a ray. Photo
+  mode itself is `euc_gameplay/src/photo.rs`.

@@ -20,7 +20,7 @@ Read them at the game's pinned revision, not at `main`: the game has what its pi
 of the engine (`~/.cargo/git/checkouts/eucalyptus-*/<short rev>/`), or the GitHub tree at `<rev>`.
 
 For a 3D game, start with `start-3d.md` and copy from its example,
-`engine/crates/core/euc_client/examples/third_person.rs`; `camera-3d.md`, `characters-3d.md`,
+`engine/crates/core/euc_client/examples/third_person.rs`; `camera-3d.md` (photo mode too), `characters-3d.md`,
 `lighting-3d.md` and `navigation-3d.md` go further, `driving.md` puts the player in a vehicle and `races.md`
 runs a race. `camera.md` and `movement.md` are for 2D and
 isometric games only.

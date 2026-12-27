@@ -39,7 +39,7 @@
 //!
 //! The active camera is the [`CameraView`] of the first rig, in entity order, that follows one
 //! of [`CameraLodViewer::focus`] (its `target`, or its controller's pawn); without one, the
-//! first `CameraView` in entity order. With no camera the viewer is removed and every
+//! first `CameraView` in entity order. The photo camera (GAME-75) is never it. With no camera the viewer is removed and every
 //! character runs at Full.
 //!
 //! Under `Frame` the viewer follows the frame rate, so the reduced-rate choice for unpinned
@@ -51,7 +51,7 @@ use euc_animation::{AnimGraphInstance, AnimLod, AnimLodPin, AnimLodViewer};
 use euc_ecs::{ChildOf, Component, Entity, QueryState, Resource, With, World};
 use euc_math::WorldPos;
 
-use crate::camera::{CameraRig, CameraView};
+use crate::camera::{CameraRig, CameraView, ViewCandidate, ViewKind};
 use crate::{CharacterMovement, HitZoneCollider, PlayerController};
 
 /// The world system, immediately before `anim.evaluate`, that pins the characters an offline
@@ -95,11 +95,14 @@ impl CameraLodViewer {
     }
 }
 
+/// Every camera with a view, and what it is as a candidate for the active one.
+type ViewerCameras = QueryState<(Entity, &'static CameraView, Option<&'static ViewCandidate>)>;
+
 /// Writes the viewer, with its camera query cached. `gameplay.camera` and the frame presenter
 /// each keep one.
 #[derive(Default)]
 pub(crate) struct ViewerWriter {
-    cameras: Option<QueryState<(Entity, &'static CameraView)>>,
+    cameras: Option<ViewerCameras>,
 }
 
 impl ViewerWriter {
@@ -129,7 +132,12 @@ impl ViewerWriter {
         let mut followed: Option<(u64, WorldPos)> = None;
         let mut first: Option<(u64, WorldPos)> = None;
         let earlier = |best: Option<(u64, WorldPos)>, key: u64| best.is_none_or(|(b, _)| key < b);
-        for (e, view) in cameras.iter(world) {
+        for (e, view, candidate) in cameras.iter(world) {
+            // The photo camera (GAME-75) is made before the player's and is no viewer: the
+            // characters keep the detail they had round the player.
+            if candidate.is_some_and(|c| c.kind == ViewKind::Photo) {
+                continue;
+            }
             let key = e.to_bits();
             if earlier(first, key) {
                 first = Some((key, view.position));

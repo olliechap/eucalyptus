@@ -1256,6 +1256,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 
 **Done**
 - `VehicleSounds`: engine, tyre, skid, horn and gear sounds for the nearest vehicles, from telemetry (AUD-07, done).
+- Photo mode: `euc_gameplay::open_photo_mode` flies `euc_gameplay_camera::FreeCamera`, kept out of walls and in a range, over a world that `TimeFlow::pause` stops (GAME-75, review).
 - Races: `euc_narrative::race` (feature `race`) puts pawns, vehicles and ridden mounts on a grid, holds them until "go", puts out by rules and back at the last gate, and goes on after a load; `euc_vehicles::place_vehicles` and `euc_gameplay::place_pawn` put things elsewhere, standing (GAME-74, review).
 - Vehicle seats: `seats_of` makes a `Mountable` of a `VehicleDesc`; the nearest door or the wheel first, `change_seat`, `bail_out`, a speed above which nobody gets on or off, thrown off by a crash, a parked vehicle left braked, `drive_seated`, `control_mode`, and the follow camera from the seat. Local vehicles only (GAME-15, done).
 - `PlayerController`, `Pawn`, possession, `GameMode` with `FreeRoam`; `MoveIntent` from input, bots or replays.

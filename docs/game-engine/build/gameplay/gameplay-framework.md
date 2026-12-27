@@ -336,7 +336,7 @@ Tests: `euc_gameplay_camera/tests/view.rs` (11) and `euc_gameplay/tests/view.rs`
 spec's Implementation status.
 
 Still open:
-- The photo, spectator and replay cameras themselves (photo mode is GAME-75's, the race
+- The spectator and replay cameras themselves (photo mode is built in GAME-75, the race
   replay viewer GAME-77's; spectating a race is GAME-20's). Spectating and kill-cams need a networked view:
   a P4m follow-up, not built here.
 - One arbiter per world. Split-screen needs one per local viewer (a component on the
@@ -1248,9 +1248,28 @@ pub fn add_race_systems(world);        // these and add_challenge_system
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-12, GAME-23 | todo |
+| P4 | S | GAME-12, GAME-23 | review |
 
-**Scope.** Split from GAME-15. A free camera in `euc_gameplay_camera`, kept out of walls by a sweep and inside a range the game gives. Photo mode pauses a single-player world and sets a `PhotoMode` resource that a HUD hides by.
+**Goal.** Split from GAME-15. The player stops a single-player game and flies a camera round it, out of walls and inside a range the game gives; a HUD hides by a resource. Ruling: `reviews/game75-ruling.md`.
+
+**Change.**
+
+1. **`TimeFlow::pause`, `resume`, `paused`** (`euc_kernel`). `set_speed(0, 0)` waits for a slow motion that runs and overwrites the game's own speed; a pause holds everything where it is. A flow held at real time refuses it.
+2. **`euc_gameplay_camera/src/free.rs`.** `FreeCamera`, `FreeCameraParams`, `FreeCameraRange` (sphere or box), `FreeCameraInput`. Each target is put in the range before the sweep to it. In a contact it moves only along or out, in pieces of a quarter of its radius that a ray looks ahead of, at most a radius a frame; with its middle in a solid it stays. GAME-77 flies the same one.
+3. **`euc_gameplay/src/photo.rs`.** `add_photo_camera` at set-up, `open_photo_mode`, `update_photo_mode`, `close_photo_mode`, `PhotoMode`, `PhotoError`. A paused world runs no tick, so it lets the arbiter choose itself, at a `dt` of 0, and cuts whatever the game's blends are (`ViewArbiter::cut`). From first person it leaves out the pawn, what that sits in, and the hit zones round its eye.
+4. **`anim_lod.rs`.** A camera of kind `Photo` is never animation's viewer: it is made before the player's and would be the first.
+5. **Guide.** "Photo mode" in `camera-3d.md`; pausing in `time.md`.
+
+**Acceptance.**
+- [x] Never in a wall or out of its range over 8,000 seeded frames; out of what its ball starts in, and not through a wall behind that.
+- [x] The same world, and the same later entity ids, with a photo taken and without.
+- [x] One cut in, one out; it flies with no tick run, under `Tick` and `Frame`.
+- [x] Every refusal by name, with nothing changed.
+- [x] Numbers instead of camera pictures, as in GAME-12 and GAME-23.
+
+**Not in it.** A picture file from a running game, filters, depth of field, poses, touch controls, photos online.
+
+**Spec.** Item 25; evolution path v1 (P4).
 
 ### GAME-77 Replay viewer
 

@@ -67,6 +67,7 @@ mod loot;
 mod loudness;
 mod movement;
 mod params;
+mod photo;
 mod place;
 mod player;
 mod plugin;
@@ -160,6 +161,9 @@ pub use movement::{
     Mantle, MovementMode, PawnStep, RootMotion, SetSprintMeter, SprintStamina, WallGrip,
 };
 pub use params::{MovementParams, SETTING_KEYS};
+pub use photo::{
+    add_photo_camera, close_photo_mode, open_photo_mode, update_photo_mode, PhotoError, PhotoMode,
+};
 pub use place::{place_pawn, standing_place};
 pub use player::{
     possess, spawn_player, unpossess, ActiveGameMode, ControllerInput, ControllerKind, FreeRoam,

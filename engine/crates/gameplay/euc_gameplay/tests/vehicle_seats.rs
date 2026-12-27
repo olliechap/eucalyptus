@@ -7,7 +7,10 @@ use std::f32::consts::PI;
 use euc_animation::{AnimationPlugin, ModelFacing, RiderSeat};
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, ExecutorMode, World, WorldDesc};
-use euc_gameplay::camera::{CameraParams, CameraRig, CameraView};
+use euc_gameplay::camera::{
+    ActiveView, CameraMode, CameraParams, CameraRig, CameraView, FreeCameraInput, FreeCameraParams,
+    FreeCameraRange, ViewArbiter, ViewCandidate, ViewKind,
+};
 use euc_gameplay::harness::{wp, GreyboxBuilder};
 use euc_gameplay::*;
 use euc_input::ControlMode;
@@ -1263,4 +1266,36 @@ fn a_seat_that_is_taken_away_at_speed_puts_its_rider_out_beside_the_car() {
     let velocity = scene.world.get::<CharacterMovement>(pawn).unwrap().velocity;
     assert!(velocity.length() > 5.0, "{velocity:?}");
     scene.stands_clear(pawn, "off at speed");
+}
+
+/// Photo mode from a driver's own eyes flies out through the car (GAME-75).
+#[test]
+fn photo_mode_opened_at_the_wheel_flies_out_of_the_car() {
+    let desc = examples::car().unwrap();
+    let mut scene = Scene::new(&desc, &road());
+    add_photo_camera(&mut scene.world);
+    scene.world.insert_resource(ViewArbiter::default());
+    let pawn = scene.pawn(scene.door(0));
+    let rig = rig(&mut scene, pawn);
+    let gameplay = ViewCandidate::new(ViewKind::Gameplay);
+    scene.world.insert(rig, gameplay).unwrap();
+    scene.world.get_mut::<CameraRig>(rig).unwrap().mode = CameraMode::FirstPerson;
+    scene.seat(pawn, 0);
+    let eye = scene.world.get::<CameraView>(rig).unwrap().position;
+    let range = FreeCameraRange::Sphere {
+        centre: eye,
+        radius_m: 8.0,
+    };
+    open_photo_mode(&mut scene.world, range, FreeCameraParams::default()).unwrap();
+    let ahead = FreeCameraInput {
+        forward: 1.0,
+        up: 0.2,
+        ..FreeCameraInput::default()
+    };
+    for _ in 0..60 {
+        update_photo_mode(&mut scene.world, &ahead, 1.0 / 60.0);
+    }
+    let view = scene.world.resource::<ActiveView>().unwrap().view;
+    let flown = view.position.relative_to(eye).length();
+    assert!((flown - 4.0).abs() < 0.05, "{flown}");
 }
