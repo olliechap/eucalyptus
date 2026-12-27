@@ -12,18 +12,36 @@ pub enum LoadStage {
     WarmUp,
     /// The renderer's own pipelines, on every launch.
     Renderer,
+    /// The game's own start, of a game made in steps ([`crate::run_in_steps`]).
+    Game,
+}
+
+/// What one step of making a game gave ([`crate::run_in_steps`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MakeStep<G> {
+    /// The game is made.
+    Done(G),
+    /// There is more to do: `fraction` of the game's own start is behind it, from 0 to 1, and
+    /// `line` says what comes next, such as "Growing the forest". It is drawn over the loading
+    /// bar in [`crate::ClientDesc::loading_font`]; an empty one draws nothing.
+    NotYet { fraction: f32, line: String },
 }
 
 /// How far a client that is opening has got, for [`crate::ClientDesc::loading`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LoadProgress {
     pub stage: LoadStage,
-    /// Pipelines of this stage that are done, and how many it has.
+    /// Pipelines of this stage that are done, and how many it has; for the game's own start,
+    /// hundredths of it, of 100.
     pub done: u32,
     pub total: u32,
     /// The whole start, from 0 to 1. It never goes down.
     pub fraction: f32,
 }
+
+/// How much of the loading bar opening the client takes when the game is made in steps.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const OPENING_SHARE: f32 = 0.5;
 
 // A page opens its client in one go.
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,6 +58,8 @@ impl LoadProgress {
             (LoadStage::WarmUp, _) => part * 0.5,
             (LoadStage::Renderer, true) => 0.5 + part * 0.5,
             (LoadStage::Renderer, false) => part,
+            // The client's opening was the first half.
+            (LoadStage::Game, _) => OPENING_SHARE + part * (1.0 - OPENING_SHARE),
         };
         Self {
             stage,
@@ -47,6 +67,22 @@ impl LoadProgress {
             total,
             fraction,
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LoadProgress {
+    /// Progress in the game's own start.
+    pub(crate) fn game(fraction: f32) -> Self {
+        // A fraction that is not a number reads as none.
+        let part = if fraction.is_nan() {
+            0.0
+        } else {
+            fraction.clamp(0.0, 1.0)
+        };
+        let mut now = Self::new(LoadStage::Game, ((part * 100.0) as u32, 100), false);
+        now.fraction = OPENING_SHARE + part * (1.0 - OPENING_SHARE);
+        now
     }
 }
 
@@ -99,5 +135,9 @@ mod tests {
         assert_eq!(at(LoadStage::Renderer, (100, 100), true), 1.0);
         assert_eq!(at(LoadStage::Renderer, (25, 100), false), 0.25);
         assert_eq!(at(LoadStage::Renderer, (0, 0), false), 1.0);
+        let game = |fraction| LoadProgress::game(fraction).fraction;
+        assert_eq!([0.0, 0.5, 1.0, 7.0].map(game), [0.5, 0.75, 1.0, 1.0]);
+        assert_eq!([-1.0, f32::NAN].map(game), [0.5, 0.5]);
+        assert_eq!(LoadProgress::game(0.42).done, 42);
     }
 }

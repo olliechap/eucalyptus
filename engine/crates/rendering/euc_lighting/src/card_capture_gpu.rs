@@ -551,12 +551,15 @@ fn specular_albedo(roughness: f32, f0: f32) -> f32 {
 
 fn card_albedo(base: vec3<f32>, roughness: f32, metallic: f32) -> vec3<f32> {
     let m = clamp(metallic, 0.0, 1.0);
-    var out: vec3<f32>;
-    for (var k = 0u; k < 3u; k++) {
-        let f0 = 0.04 + (base[k] - 0.04) * m;
-        out[k] = clamp(base[k] * (1.0 - m) + specular_albedo(roughness, f0), 0.0, 1.0);
-    }
-    return out;
+    // Whole vectors, not one part at a time: for a write by index Direct3D 12's D3DCompile unrolls
+    // the loops around it, and gives up on the caller's.
+    let f0 = 0.04 + (base - 0.04) * m;
+    let specular = vec3<f32>(
+        specular_albedo(roughness, f0.x),
+        specular_albedo(roughness, f0.y),
+        specular_albedo(roughness, f0.z),
+    );
+    return clamp(base * (1.0 - m) + specular, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 "#;
 

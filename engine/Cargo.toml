@@ -300,7 +300,8 @@ windows-sys = "0.61"
 # The system voices of menu narration (UI-31, reviews/ui31-ruling.md), only through euc_platform's
 # `speech` feature: SAPI on Windows (MIT OR Apache-2.0), AVSpeechSynthesizer on macOS (`objc2` MIT;
 # the framework crates Zlib OR Apache-2.0 OR MIT). Each is the line already in the lock through
-# wgpu, cpal and arboard, so there is one copy; a newer `windows` line would be a second.
+# wgpu, cpal and arboard, so there is one copy; a newer `windows` line would be a second. euc_rhi's
+# Direct3D 12 shader cache (RHI-54) takes `D3DCompile`'s types from it.
 windows = { version = "0.62", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std"] }
@@ -324,8 +325,14 @@ sys-locale = { version = "0.3", default-features = false }
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
 # WGSL to SPIR-V for the native Vulkan backend (RHI-12a; MIT OR Apache-2.0): the same release wgpu 31
-# translates with, so the lock gains no crate. A second version is not allowed.
+# translates with, so the lock gains no crate. A second version is not allowed. euc_rhi's Direct3D 12
+# shader cache (RHI-54) turns `hlsl-out` on for Windows.
 naga = { version = "31", default-features = false, features = ["wgsl-in", "spv-out"] }
+# The validator settings wgpu 31 gives naga, for euc_rhi's Direct3D 12 shader cache (RHI-54; MIT OR
+# Apache-2.0): already in the lock through wgpu.
+wgpu-naga-bridge = "31"
+# euc_rhi's Windows tests read wgpu's log with it (MIT OR Apache-2.0); in the lock already.
+log = "0.4"
 raw-window-handle = "0.6"
 # Screen readers (UI-12, reviews/ui12-ruling.md): AccessKit's tree types (MIT OR Apache-2.0) and its
 # winit adapter (Apache-2.0), used only through euc_platform's `accessibility` feature. The adapter

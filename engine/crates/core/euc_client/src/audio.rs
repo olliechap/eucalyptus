@@ -18,8 +18,8 @@ const SOUND_EXTENSIONS: [&str; 4] = ["wav", "flac", "ogg", "mp3"];
 /// ([`AudioEngine::output_waiting`]), which the client reports through [`Audio::gesture`].
 pub struct Audio {
     pub engine: AudioEngine,
-    /// The output device's name. `None` plays headless: silent, no device would open, or the
-    /// one that played went away and there is no other yet.
+    /// The output device's name. `None` is silent: asked for, or there is no device yet, or the
+    /// one that played went away and there is no other.
     pub device: Option<String>,
     /// Who reports are from: the program's name.
     program: String,
@@ -30,9 +30,9 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// Opens the default output device, or a headless engine when `silent` or when no device
-    /// opens. A device that will not open is reported on stderr after `program`, and the game
-    /// plays silently.
+    /// Opens the default output device, or a headless engine when `silent`. When no device opens
+    /// that is reported after `program`, and the game plays silently until one appears, such as
+    /// a headset plugged in later. A browser build then stays silent.
     pub fn open(config: AudioConfig, silent: bool, program: &str) -> Result<Self, String> {
         // A browser without WebCodecs refuses the game's Opus sounds and plays the rest; the
         // console says why once, here (AUD-20).
@@ -46,7 +46,11 @@ impl Audio {
             Ok(engine) => Ok(Self::on(engine, program)),
             Err(e) => {
                 report!("{program}: no sound output ({e}); playing silently");
-                Self::headless(config)
+                if cfg!(target_arch = "wasm32") {
+                    return Self::headless(config);
+                }
+                let engine = AudioEngine::wait_for_device(config).map_err(|e| e.to_string())?;
+                Ok(Self::on(engine, program))
             }
         }
     }
@@ -69,10 +73,10 @@ impl Audio {
         }
     }
 
-    /// Decodes streamed sounds on `jobs` when a device plays. Headless, the mix must not depend
+    /// Decodes streamed sounds on `jobs` when a device plays or may appear. Headless, the mix must not depend
     /// on when a job ran, so they decode in the frame.
     pub(crate) fn decode_on(&mut self, jobs: &Arc<JobSystem>) {
-        if self.device.is_some() {
+        if self.device.is_some() || self.engine.looks_for_device() {
             self.engine.set_job_system(Some(Arc::clone(jobs)));
         }
     }

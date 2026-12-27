@@ -221,22 +221,20 @@ fn sc_field_voxel(f: u32) -> f32 {
 // MeshSdf::sample, word for word.
 fn sc_field_sample(f: u32, p: vec3<f32>) -> f32 {
     let base = f * 16u;
-    var lo = sc_field_lo(f);
-    var hi = sc_field_hi(f);
+    let lo = sc_field_lo(f);
+    let hi = sc_field_hi(f);
     let voxel = sc_f(sdf[base + 3u]);
     let band = sc_f(sdf[base + 7u]);
     let bricks = vec3<u32>(sdf[base + 8u], sdf[base + 9u], sdf[base + 10u]);
     let index_off = sdf[base + 11u];
     let brick_off = sdf[base + 12u];
     let n = bricks * 7u + vec3<u32>(1u);
-    var pp = p;
-    var outside = 0.0;
-    var u = vec3<f32>(0.0);
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        let c = clamp(pp[k], lo[k], hi[k]);
-        outside = outside + (pp[k] - c) * (pp[k] - c);
-        u[k] = clamp((c - lo[k]) / voxel, 0.0, f32(n[k] - 1u));
-    }
+    // Whole vectors, not one part at a time: for a write by index Direct3D 12's D3DCompile unrolls
+    // the loops around it, and gives up on the caller's.
+    let c = clamp(p, lo, hi);
+    let away = p - c;
+    let outside = away.x * away.x + away.y * away.y + away.z * away.z;
+    let u = clamp((c - lo) / voxel, vec3<f32>(0.0), vec3<f32>(n - vec3<u32>(1u)));
     if (outside > 0.0) {
         return sqrt(outside) + band * voxel;
     }
@@ -482,14 +480,10 @@ fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
     }
     var lv = frame.rc_min[level];
     let wrap = frame.rc_wrap[level].xyz;
-    var base = vec3<u32>(0u);
-    var frac = vec3<f32>(0.0);
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        let u = clamp((pp[k] - lv[k]) / lv.w - 0.5, 0.0, nf - 1.0);
-        let b = min(u32(floor(u)), n - 2u);
-        base[k] = b;
-        frac[k] = clamp(u - f32(b), 0.0, 1.0);
-    }
+    // Whole vectors for D3DCompile, as in `sc_field_sample`.
+    let u = clamp((pp - lv.xyz) / lv.w - 0.5, vec3<f32>(0.0), vec3<f32>(nf - 1.0));
+    let base = min(vec3<u32>(floor(u)), vec3<u32>(n - 2u));
+    let frac = clamp(u - vec3<f32>(base), vec3<f32>(0.0), vec3<f32>(1.0));
     let texel = rc_texel(d);
     let total = 4u * n * n * n;
     var sum = vec3<f32>(0.0);
@@ -535,21 +529,16 @@ fn rc_sample(p: vec3<f32>, d: vec3<f32>) -> vec4<f32> {
 
 fn sc_field_normal(f: u32, p: vec3<f32>) -> vec3<f32> {
     let e = 0.5 * sc_field_voxel(f);
-    var g = vec3<f32>(0.0);
-    for (var k = 0u; k < 3u; k = k + 1u) {
-        var a = p;
-        var b = p;
-        a[k] = a[k] + e;
-        b[k] = b[k] - e;
-        g[k] = sc_field_sample(f, a) - sc_field_sample(f, b);
-    }
-    return sc_normalize(g);
+    return sc_normalize(vec3<f32>(
+        sc_field_sample(f, vec3<f32>(p.x + e, p.y, p.z)) - sc_field_sample(f, vec3<f32>(p.x - e, p.y, p.z)),
+        sc_field_sample(f, vec3<f32>(p.x, p.y + e, p.z)) - sc_field_sample(f, vec3<f32>(p.x, p.y - e, p.z)),
+        sc_field_sample(f, vec3<f32>(p.x, p.y, p.z + e)) - sc_field_sample(f, vec3<f32>(p.x, p.y, p.z - e)),
+    ));
 }
 
 fn sc_axis_dir(axis: u32) -> vec3<f32> {
-    var d = vec3<f32>(0.0);
-    d[axis / 2u] = select(-1.0, 1.0, axis % 2u == 0u);
-    return d;
+    let side = select(-1.0, 1.0, axis % 2u == 0u);
+    return select(vec3<f32>(0.0), vec3<f32>(side), vec3<u32>(0u, 1u, 2u) == vec3<u32>(axis / 2u));
 }
 
 // The atlas texel of `card` that sees mesh-space `pm`, if its capture there is valid and within
@@ -644,18 +633,14 @@ fn sc_card_point(card: ScCard, i: u32, j: u32, depth: f32) -> vec3<f32> {
     let k = card.axis / 2u;
     let ua = (k + 1u) % 3u;
     let va = (k + 2u) % 3u;
-    var lo = card.lo;
-    var hi = card.hi;
-    var p = vec3<f32>(0.0);
-    p[ua] = lo[ua] + (f32(i) + 0.5) / f32(card.size.x) * (hi[ua] - lo[ua]);
-    p[va] = lo[va] + (f32(j) + 0.5) / f32(card.size.y) * (hi[va] - lo[va]);
-    let extent = hi[k] - lo[k];
-    if (card.axis % 2u == 0u) {
-        p[k] = hi[k] - depth * extent;
-    } else {
-        p[k] = lo[k] + depth * extent;
-    }
-    return p;
+    let lo = card.lo;
+    let extent = card.hi - lo;
+    // Every axis as each of the three, then the right one: D3DCompile takes no write by index here.
+    let across = lo + (f32(i) + 0.5) / f32(card.size.x) * extent;
+    let up = lo + (f32(j) + 0.5) / f32(card.size.y) * extent;
+    let into = select(lo + depth * extent, card.hi - depth * extent, card.axis % 2u == 0u);
+    let axes = vec3<u32>(0u, 1u, 2u);
+    return select(select(into, across, axes == vec3<u32>(ua)), up, axes == vec3<u32>(va));
 }
 
 fn sc_bounce_rotation(x: u32, y: u32) -> vec2<f32> {

@@ -3141,8 +3141,8 @@ that cannot build the shaders and a Vulkan one that can.
 **Measured** (`third_person`, first run, 4 cores, Mesa's software Vulkan): the window was blocked for 6.8 s while
 starting; now start-up pipelines take 2.6 s, with the window answering mostly within 45 ms and 0.36 s at worst.
 
-**Limits.** Making the device, the first launch's quality pick and the game's own `make` still run on the window's
-thread, so a game that loads much in `make` still freezes. A page is unchanged: it settles over its first frames.
+**Limits.** Making the device, the first launch's quality pick and the game's own `make` still ran on the window's
+thread; KERN-61 is the rest. A page is unchanged: it settles over its first frames.
 
 **Tests.** `a_client_compiles_its_pipelines_on_other_threads`, and `loading.rs`'s unit tests. The window by hand under a
 virtual display: closed while opening, and the bar seen.
@@ -3168,5 +3168,41 @@ device lost later. The adapter in use is never in the list, one that draws 120 f
 **Tests.** `adapters.rs`'s unit tests.
 
 **Before `done`.** KERN-58's run on Windows or Wine, reading the list as well.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).
+
+### KERN-61 A start that lets the window answer, and full screen from the first picture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | KERN-59, KERN-60 | review |
+
+**Goal.** What entry 24 still asked for, and entry 30. The window stopped answering while the device was made, while the
+game's own `make` ran and at the first full picture; and a game that keeps full screen as a setting of its own showed
+its loading pictures in a window first.
+
+**Built (review).**
+- A native client finds its adapter and makes its device on another thread.
+- `euc_client::run_in_steps`: the game is made a step at a time. Each step returns `MakeStep::Done(game)` or
+  `MakeStep::NotYet { fraction, line }`, the window answers between two steps, and the bar goes on with the game's own
+  line over it in `ClientDesc::loading_font`. `run` is unchanged and still calls `make` once.
+- The first pictures are drawn into images nobody sees while the bar stays, and the window shows the game once the GPU
+  has finished one (`Device::unfinished_frames`).
+- `ClientDesc::fullscreen`: `Some(true)` or `Some(false)` holds from the first loading picture; `None` leaves it to
+  the player's `display` settings.
+
+**Measured** (a 3D game, 4 cores, Mesa's software Vulkan). The first full picture held the window for 11.2 s and now
+0.63 s; making the device 0.1 s; the end of the client's opening 0.27 s.
+
+**Limits.** One step of `make` still holds the window for as long as it takes, so a game splits its long ones. The
+engine carries no font, so without `loading_font` (or the `mono-font` feature) the bar has no line. A page is
+unchanged.
+
+**Tests.** `client_2d.rs`, and the unit tests of `opening.rs`, `loading.rs` and `making.rs`. By hand under a virtual
+display.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-8-ruling.md`.
+
+**Before `done`.** With KERN-59's: a first start on a Windows computer, in a window and full screen.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md).

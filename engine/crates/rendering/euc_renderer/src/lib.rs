@@ -20,6 +20,7 @@ pub mod feature;
 pub mod forward_light;
 pub mod graph;
 mod join;
+pub mod material_sort;
 pub mod math;
 pub mod media;
 pub mod mesh;

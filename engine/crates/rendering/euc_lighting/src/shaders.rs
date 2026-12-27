@@ -213,15 +213,20 @@ struct ScreenPlane {
     d: vec3<f32>,
 };
 
+// `N` and `D` at pixel position `px`.
+fn plane_at(pv: vec3<f32>, nv: vec3<f32>, px: vec2<f32>) -> vec2<f32> {
+    let a = view_pos(px, 0.0);
+    return vec2<f32>(dot(nv, pv - a), dot(nv, view_pos(px, 1.0) - a));
+}
+
 fn screen_plane(pv: vec3<f32>, nv: vec3<f32>) -> ScreenPlane {
-    var n = vec3<f32>(0.0);
-    var d = vec3<f32>(0.0);
-    for (var i = 0; i < 3; i = i + 1) {
-        let px = vec2<f32>(select(0.0, 1.0, i == 1), select(0.0, 1.0, i == 2));
-        let a = view_pos(px, 0.0);
-        n[i] = dot(nv, pv - a);
-        d[i] = dot(nv, view_pos(px, 1.0) - a);
-    }
+    // No loop that writes `n[i]`: Direct3D 12's D3DCompile unrolls the loops around such a write,
+    // and gives up on the resolve's loop over the lights.
+    let o = plane_at(pv, nv, vec2<f32>(0.0, 0.0));
+    let x = plane_at(pv, nv, vec2<f32>(1.0, 0.0));
+    let y = plane_at(pv, nv, vec2<f32>(0.0, 1.0));
+    let n = vec3<f32>(o.x, x.x, y.x);
+    let d = vec3<f32>(o.y, x.y, y.y);
     return ScreenPlane(vec3<f32>(n.x, n.y - n.x, n.z - n.x), vec3<f32>(d.x, d.y - d.x, d.z - d.x));
 }
 
@@ -674,11 +679,12 @@ fn probe_shadow(p: vec3<f32>) -> vec4<f32> {
     }
     if ((lighting.counts.w & FLAG_PROBE_PAGED) != 0u) {
         let lights = probe_shadow_lights(p);
-        var mask = vec4<f32>(1.0);
-        for (var c = 0u; c < 4u; c = c + 1u) {
-            mask[c] = paged_visibility(p, lights[c]);
-        }
-        return mask;
+        return vec4<f32>(
+            paged_visibility(p, lights.x),
+            paged_visibility(p, lights.y),
+            paged_visibility(p, lights.z),
+            paged_visibility(p, lights.w),
+        );
     }
     let hi = vec3<f32>(dims) - vec3<f32>(1.0);
     let outside = (p - lighting.probe_origin.xyz) / lighting.probe_origin.w;
@@ -896,23 +902,25 @@ struct Polygon {
 // A polygon clipped to z >= 0 (Sutherland-Hodgman): a quad gives at most five vertices, and a
 // clipped quad clipped again at most six.
 fn clip_horizon(poly: Polygon) -> Polygon {
-    var out: Polygon;
-    out.n = 0u;
+    // An array of its own, not a `Polygon`'s: D3DCompile takes a write by index into a struct's
+    // array only where it can unroll the loop.
+    var v: array<vec3<f32>, 6>;
+    var n = 0u;
     for (var k = 0u; k < poly.n; k = k + 1u) {
         let a = poly.v[k];
         let b = poly.v[(k + 1u) % poly.n];
-        if (a.z >= 0.0 && out.n < 6u) {
-            out.v[out.n] = a;
-            out.n = out.n + 1u;
+        if (a.z >= 0.0 && n < 6u) {
+            v[n] = a;
+            n = n + 1u;
         }
-        if ((a.z >= 0.0) != (b.z >= 0.0) && out.n < 6u) {
+        if ((a.z >= 0.0) != (b.z >= 0.0) && n < 6u) {
             var c = a + (b - a) * (a.z / (a.z - b.z));
             c.z = 0.0;
-            out.v[out.n] = c;
-            out.n = out.n + 1u;
+            v[n] = c;
+            n = n + 1u;
         }
     }
-    return out;
+    return Polygon(v, n);
 }
 
 // The clamped-cosine integral over a polygon relative to the shading point in the lobe's
@@ -1159,14 +1167,15 @@ fn area_integral(light: GpuLight, p: vec3<f32>, frame: mat3x3<f32>, minv: mat3x3
         poly.v[2] = to_frame * (c + light.cone.xyz - p);
         poly.n = 3u;
     }
-    var mapped = clip_horizon(poly);
-    if (mapped.n < 3u) {
+    let clipped = clip_horizon(poly);
+    if (clipped.n < 3u) {
         return 0.0;
     }
-    for (var k = 0u; k < mapped.n; k = k + 1u) {
-        mapped.v[k] = minv * mapped.v[k];
+    var mapped: array<vec3<f32>, 6>;
+    for (var k = 0u; k < clipped.n; k = k + 1u) {
+        mapped[k] = minv * clipped.v[k];
     }
-    return polygon_integral(mapped);
+    return polygon_integral(Polygon(mapped, clipped.n));
 }
 
 // The frame the table's lobe lives in: T1 towards the view in the tangent plane, T2 = n × T1.
@@ -1452,7 +1461,9 @@ fn write_capture_mask(f: u32, x0: f32, x1: f32, y0: f32, y1: f32, depth: vec2<f3
         );
         let h = vec3<f32>(c.axis_x.w, c.axis_y.w, c.axis_z.w);
         if (obb_touches_box(centre, axes, h, lo, hi)) {
-            mask[i / 32u] = mask[i / 32u] | (1u << (i % 32u));
+            // Not `mask[i / 32u]`: D3DCompile would unroll this loop, which takes it half a minute.
+            let bit = 1u << (i % 32u);
+            mask = mask | select(vec2<u32>(bit, 0u), vec2<u32>(0u, bit), i >= 32u);
         }
     }
     froxel_lights[at] = mask.x;
@@ -1531,7 +1542,9 @@ fn fs_gtao(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
                 }
                 let falloff = clamp(1.0 - len2 / (radius * radius), 0.0, 1.0);
                 let c = mix(-1.0, dot(delta, v) * inverseSqrt(len2), falloff);
-                horizon[side] = max(horizon[side], c);
+                // Not `horizon[side] = ..`: for a write by index Direct3D 12's D3DCompile unrolls
+                // the loops around it, and gives up on these.
+                horizon = max(horizon, select(vec2<f32>(c, -1.0), vec2<f32>(-1.0, c), side == 1u));
             }
         }
         // Side 0 searched along +dir (h2), side 1 along -dir (h1).

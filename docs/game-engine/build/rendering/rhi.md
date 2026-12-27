@@ -3972,8 +3972,10 @@ is `rhi.api` (Automatic, Vulkan, Direct3D 12, Metal, OpenGL). It picks the API `
 **Scope.** Outline, from engine feedback; expand before starting. The engine uses
 Microsoft's newer compiler when `dxcompiler.dll` is beside the game's executable, and `D3DCompile` otherwise, and
 says which (RHI-55). So a game can ship that file today with no engine change. `wgpu` calls `D3DCompile` old, slow and
-unmaintained. Still to find out on a real Windows computer: what the newer one saves at first launch and in a
-frame, and that every engine shader compiles with it. Then decide, by a ruling, whether the packager puts
+unmaintained. Found in Wine (LGT-65, RHI-58): all 499 shader programs that the web storage tests use compile with
+the newer one (1.9.2602, shader model 6.0) in about two minutes of one core, the slowest in 4 seconds, where `D3DCompile`
+takes minutes over the lighting resolve alone. Still to find out on a real Windows computer: that they draw the same, and
+what it saves at first launch and in a frame. Then decide, by a ruling, whether the packager puts
 version 1.8.2502 or later in every Windows package, with its licence notice.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).
@@ -4021,32 +4023,59 @@ compiles them again: RHI-54.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | RHI-50 | todo |
+| P6 | L | RHI-50 | review |
 
 **Goal.** The rest of entry 25. `wgpu` gives a driver cache on Vulkan only, so on Direct3D 12 every launch compiles every
 shader from its text.
 
-**Ruling (the Decision Maker, 2026-12-26, not Ollie).** Its own package, because it needs a Windows computer to test and a
-mistake could draw wrongly or crash the graphics driver. `reviews/engine-feedback-6-ruling.md`.
+**Rulings (the Decision Maker, 2026-12-26, not Ollie).** Its own package: `reviews/engine-feedback-6-ruling.md`. The
+design, the `unsafe` code, the dependencies, **off by default**, and `review` on runs in Wine instead of the Windows runs
+first asked for: `reviews/engine-feedback-8-ruling.md`.
 
-**Scope.**
-- Write each shader's HLSL with the same `naga` that `wgpu` uses, compile it with the same compiler and arguments, and
-  load the result through `wgpu`'s `PASSTHROUGH_SHADERS`. The root signature stays `wgpu`'s.
-- The key holds the HLSL text, the entry point, the stage and shader model, every flag (debug and 16-bit types
-  included), and the compiler's kind and version.
-- A file of its own beside the `.mpso` one, with a magic number, a version, a checksum and a size cap, written
-  atomically. A bad file means compiling again.
-- Shader validation equal to `wgpu`'s comes first. Anything unusual takes `wgpu`'s normal path, and a setting turns the
-  cache off.
-- A test that fails when the `wgpu` version changes, until the register mapping has been checked again.
-- The `unsafe` code needs a safety ruling before it is written.
+**Built (review).**
+- `rhi.dx12_shader_cache`, off by default. It works with `D3DCompile`; with `dxcompiler.dll` beside the game nothing is
+  kept (RHI-56).
+- `wgpu` compiles a pipeline the first time, and the driver must accept it. When no compile waits, the compile thread
+  writes the same HLSL with the same `naga`, compiles it with the `D3DCompile` that is already loaded, and keeps the
+  bytes. At the next start the pipeline is made from them through `PASSTHROUGH_SHADERS`; the root signature stays
+  `wgpu`'s.
+- A pipeline is used from the file only when it was accepted before, under a hash of its whole description, and when
+  the HLSL derived again is the one kept for each stage. The file belongs to one set of device features and limits,
+  `wgpu` version and compiler file. Anything else compiles as before.
+- The file is `.dxbc`, beside the `.mpso` one: a checksum, a cap of 64 MB, each shader's own header checked. A bad file
+  is dropped.
+- Pipelines with binding arrays or overrides are left to `wgpu`. So is every pipeline in a debug build or with `api_validation`:
+  `wgpu` cannot check a passthrough shader's late buffer sizes at a draw.
+- Also mended, on every native API: a pipeline the driver refused was marked ready. It now fails with the driver's words.
+
+**Tests.** The file and the HLSL on every desktop: damage at every byte, another context, the binding map, a new
+`wgpu` version. On Direct3D 12: cold and warm starts with a hit count, code the driver refuses, and the text against
+`wgpu`'s log. The loader has a fuzz target, `dx12_shaders_decode`.
+
+**Run in Wine 9** (vkd3d on Mesa's software Vulkan, with Microsoft's `d3dcompiler_47.dll`).
+- The HLSL is `wgpu`'s, letter for letter: 201 different shader texts from the `euc_rhi` and `euc_renderer` test
+  programs were compared with the text `wgpu` logged for them.
+- Ten test programs ran cold, then again with the file: `euc_rhi`'s own, `gpu`, `cts` and `lost`; `euc_renderer`'s
+  `cards`, `deferred`, `extra_views`, `render_scale` and `static_instances`; `euc_env_render`'s `atmosphere`. The same
+  tests passed both times, but for two of `cts`. `background_compiles_leave_pending` failed the second time, because a
+  kept pipeline settled before it was counted: put right since, on code that has not run on Direct3D 12 again.
+  `hot_reload_swaps_leave_pipelines_flat` counts shader modules, so it depends on which pipelines came from the file.
+  Nothing was refused. Every other failure is one of RHI-57's.
+- Cold and second times, in seconds: `atmosphere` 324 and 191, `cards` 61 and 39, `static_instances` 65 and 49,
+  `render_scale` 103 and 80, `extra_views` 14 and 7, `deferred` 136 and 132, `cts` 583 and 529. The four cores were
+  busy with other work, so these show a direction, not a measure.
+- `d3dcompiler_47.dll` is version 10.0.28000.2957, SHA-256 `5c9b1848cf5bf5c9c0e31390b495bed9da865e26aa4d0480c01ea7f6cd489884`.
+
+**Limits.** Closing the game waits for the shader being kept at that moment, which can take minutes for the ones RHI-58
+names. With the cache on, a pipeline from the file has no shader module of ours, so the two conformance tests that count
+modules may see none and fail: `hot_reload_swaps_leave_pipelines_flat` failed cold and passed the second time, and
+`shared_shader_modules_outlive_one_pipeline` failed both times. They pass with the cache off.
+
+**Before `done`, on a real Windows computer.** The conformance and render tests with the cache off, cold and warm; the
+Direct3D 12 debug layer silent; the first and second launch times. Turning it on by default needs those and a new ruling.
 
 **Why not a changed `wgpu`.** A `[patch.crates-io]` applies only in the top workspace, so a game's own would not get it
 (`reviews/wthr09-dlclose-ruling-2026-12-19.md`). An open request asks `wgpu` for the same: gfx-rs/wgpu issue 8526.
-
-**Tests, all on a real Windows computer.** The conformance suite and the render tests match with the cache on and off,
-for both compilers; a damaged file and a changed compiler recompile; the first and second launch times are recorded.
-It cannot go to `review` without them. See RHI-51 for the choice of compiler.
 
 **Out of scope.** Metal has the same gap.
 
@@ -4072,5 +4101,58 @@ went through.
 **Tests.** `the_newer_d3d12_compiler_is_taken_only_from_the_programs_folder`. The rest is Windows only and has not run.
 
 **Before `done`.** A Windows computer: the log's line with the file beside the game, without it, and with a broken one.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-56 Keep the newer compiler's shaders too
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | RHI-54, RHI-51 | todo |
+
+**Scope.** Outline; expand before starting. RHI-54 keeps nothing when `dxcompiler.dll` is beside the game. Compile and
+keep its DXIL the same way, with that file's hash in the context. It needs a real Windows computer: Wine 9 cannot run
+DXIL. It waits for RHI-51, which decides whether packages carry that file.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-57 Render tests that fail on Direct3D 12 in Wine
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | RHI-50 | todo |
+
+**Scope.** Outline, from RHI-54's runs; expand before starting. Nobody had run the render tests on Direct3D 12. In Wine 9
+these fail (those of them run without RHI-54's cache fail there as well):
+- `euc_rhi` `cts`: seven indirect draws and dispatches (`commands::*indirect*`, `multi_draw_runs_every_packed_draw`,
+  `negative_base_vertices_subtract`), `a_device_opens_on_the_best_adapter`, `a_one_layer_view_binds_as_2d`.
+- `euc_rhi`: `indexed_indirect_and_count_draws_render`, `attachment_views_are_kept_per_mip_and_layer`.
+- `euc_renderer`: both of `forward_light`, `refused_frame`, `mirrored_instances_show_their_outer_faces`,
+  `etc2_formats_upload_as_they_are_where_the_device_has_etc2` (the device is lost), three of `translucency`, two of
+  `view_fade`, three of `visbuffer`, and one of `page_pipelines` that only ran out of time.
+- `euc_env_render`: `the_sky_cubemap_matches_the_cpu_reference`, `flat_clouds_lay_the_cached_layer_over_the_sky`. Four
+  more of `clouds` and one of `fog` failed before LGT-65, some because the lighting did not compile; run them again.
+- Not run: `euc_lighting`, `euc_materials`, `euc_vfx`, `euc_terrain_render`, `euc_post` and the rest.
+
+Most draw through indirect draws and come out empty, so the likely cause is one: how Wine's Direct3D 12 runs `wgpu`'s
+`ExecuteIndirect`. That is a guess. Run them on a real Windows computer first: what passes there is Wine's, and what
+fails is the engine's or `wgpu`'s.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-58 Shaders that Windows' own compiler takes long over
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | LGT-65, RHI-51 | todo |
+
+**Scope.** Outline, from LGT-65's runs; expand before starting. On Direct3D 12 without `dxcompiler.dll`, a first start
+waits for `D3DCompile`. Measured one or two at a time on 4 slow cores in Wine: over 25 minutes for each of the two
+two-region forms of `lighting.capture_encode` (stopped there; only reflection captures made in the game use them) and
+43 s for the other, 271 s for the full `lighting.resolve`, 74 s for `env.ocean`, and 83 to 94 s for the largest three
+of `env.water`. The newer compiler takes 1 to 4 seconds over each. If RHI-51 puts that file in every Windows package
+this matters only for games that leave it out, so decide RHI-51 first. Otherwise split the resolve by what a view
+uses, as `lighting.resolve_lean` does: the time comes from the disc lights together with the flags the lean one leaves
+out.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).

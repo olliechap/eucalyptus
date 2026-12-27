@@ -7,7 +7,7 @@
 //! Writes are atomic (temporary file and rename), so a crash leaves the old file or the new one.
 //!
 //! Driver blobs are never shipped in packages or read from another machine: only the file this
-//! machine wrote at its own `rhi.pso_cache_path` is loaded. The one `unsafe` call in the crate,
+//! machine wrote at its own `rhi.pso_cache_path` is loaded. The one `unsafe` call here,
 //! in [`driver_cache`], relies on that.
 //!
 //! Layout, little-endian:
@@ -325,34 +325,39 @@ pub(crate) fn driver_cache(
     Some(unsafe { device.create_pipeline_cache(&desc) })
 }
 
+/// The checked-in seeds of the fuzz target `target` match what this build writes, and its entry
+/// survives them. `EUC_FUZZ_BLESS=1` rewrites them; a plain run never writes into the repository.
+#[cfg(test)]
+pub(crate) fn check_seeds(target: &str, seeds: &[(&str, Vec<u8>)], entry: fn(&[u8])) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fuzz/seeds")
+        .join(target);
+    let bless = std::env::var_os("EUC_FUZZ_BLESS").is_some();
+    for (name, bytes) in seeds {
+        entry(bytes);
+        let path = dir.join(name);
+        if bless {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        }
+        let on_disk = std::fs::read(&path)
+            .unwrap_or_else(|err| panic!("{}: {err}; run with EUC_FUZZ_BLESS=1", path.display()));
+        assert!(
+            on_disk == *bytes,
+            "{name} is stale; run with EUC_FUZZ_BLESS=1"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const PRINT: Fingerprint = FUZZ_PRINT;
 
-    /// The checked-in fuzz seeds match what `encode` writes today. `EUC_FUZZ_BLESS=1` rewrites
-    /// them; a plain run never writes into the repository.
     #[test]
     fn fuzz_seeds_are_current() {
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fuzz/seeds/pso_decode");
-        let bless = std::env::var_os("EUC_FUZZ_BLESS").is_some();
-        for (name, bytes) in fuzz_seeds() {
-            fuzz_decode(&bytes);
-            let path = dir.join(name);
-            if bless {
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(&path, &bytes).unwrap();
-            }
-            let on_disk = std::fs::read(&path).unwrap_or_else(|err| {
-                panic!("{}: {err}; run with EUC_FUZZ_BLESS=1", path.display())
-            });
-            assert!(
-                on_disk == bytes,
-                "{name} is stale; run with EUC_FUZZ_BLESS=1"
-            );
-        }
+        check_seeds("pso_decode", &fuzz_seeds(), fuzz_decode);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! store too, so a game cannot come to depend on an answer arriving at once.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::{known_dir, read_file, write_atomic, KnownDir, PlatformError};
 
@@ -146,6 +147,15 @@ pub struct PostedScore {
     pub rank: Option<u32>,
 }
 
+/// Scores posted and still waiting to be sent ([`PlatformServices::scores_waiting`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScoresWaiting {
+    pub count: usize,
+    /// How long until the store's limit lets the next one go. Zero when only the one before it
+    /// is in the way, or none waits.
+    pub next: Duration,
+}
+
 /// What [`PlatformServices::pump`] hands back.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServiceEvent {
@@ -212,6 +222,11 @@ pub trait PlatformServices {
 
     /// Posts a score to `board`, which keeps each player's best. The answer is a
     /// [`ServiceEvent::ScorePosted`].
+    ///
+    /// A store may limit how often scores are sent: Steam takes 10 in 10 minutes. More than that
+    /// wait their turn while the game pumps ([`Self::scores_waiting`]). What still waits when
+    /// the game closes is not sent, so a game that must not lose one keeps it in its save until
+    /// it is answered and posts it again at the next start.
     fn post_score(&mut self, board: &str, score: i32) -> Result<ServiceRequest, ServiceError> {
         self.post_score_with(board, score, &[])
     }
@@ -225,6 +240,12 @@ pub trait PlatformServices {
         score: i32,
         details: &[i32],
     ) -> Result<ServiceRequest, ServiceError>;
+
+    /// The posted scores not sent yet, and how long the next has to wait. A results page can say
+    /// so instead of showing a rank that is not there.
+    fn scores_waiting(&self) -> ScoresWaiting {
+        ScoresWaiting::default()
+    }
 
     /// Reads a page of `board`. The answer is a [`ServiceEvent::Scores`].
     fn read_scores(&mut self, board: &str, page: ScorePage)

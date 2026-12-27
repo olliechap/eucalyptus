@@ -28,7 +28,7 @@
 
 **Done (canvas blend presets, REND-19, done).** `BlendMode` has five presets: `Alpha`, `Premultiplied` and `Additive`, then `Multiply` (colour `src * dst`, the destination's alpha kept, so the shader outputs a factor and a premultiplied target stays premultiplied) and `Max` (`max(src, dst)` per channel with `One` factors, for coverage masks). The two new ones are appended, so the existing presets keep their discriminants, pipeline keys, `.mpso` entries and prewarm lists; a unit test pins those keys, and the CTS checks both new presets on unorm, sRGB (blending in linear) and `R8Unorm` targets. `euc_materials`' PSO manifest names all five.
 
-**Done (fuzzing, RHI-20, done).** `engine/fuzz` holds a `cargo fuzz` target, `pso_decode`, on the `.mpso` loader. It sits outside the engine workspace on its own nightly, reaches the loader through the hidden `euc_rhi::fuzzing` entry (`fuzzing` feature), and starts from five checked-in seeds that a unit test keeps current. The `pso_manifest.ron` parser in the fuzz row is not covered yet.
+**Done (fuzzing, RHI-20, done).** `engine/fuzz` holds a `cargo fuzz` target, `pso_decode`, on the `.mpso` loader. It sits outside the engine workspace on its own nightly, reaches the loader through the hidden `euc_rhi::fuzzing` entry (`fuzzing` feature), and starts from five checked-in seeds that a unit test keeps current. `dx12_shaders_decode` does the same for the `.dxbc` file (RHI-54). The `pso_manifest.ron` parser in the fuzz row is not covered yet.
 
 **Done (low-latency fallback, RHI-07, done).** `FallbackLatency` is the vendor-neutral `LatencyProvider`. It implements the kernel's `FramePacingHook`, which answers this spec's interface request. It tracks each presented frame's submission serial and reports when the GPU finished it, as the kernel's new `LatencyPoint::GpuDone`. With `rhi.low_latency` on, its sleep before input sampling waits until at most one earlier frame is on the GPU. Then it waits until that frame should finish, less the CPU's input-to-present time, so the new frame reaches the GPU as it goes idle. A sleep gives up after 100 ms. The client turns it on from `rhi.low_latency` (`auto` follows `gameplay.competitive`), and the setting is live. Vendor SDK providers (RHI-14), the waitable swapchain and present-to-scanout timing are not built.
 
@@ -90,9 +90,11 @@
 
 **Built (the graphics API asked for, RHI-50, review).** `rhi.api` and `Instance::adapters_for_surface` put one API's adapters first and keep the rest to fall back on. The newer Direct3D 12 shader compiler is used when `dxcompiler.dll` is beside the game (RHI-51).
 
-**Built (pipelines together, RHI-52, and saved while playing, RHI-53, review).** `PipelineCache::batch` compiles what a builder asks for on up to 8 threads and says how far it is. The `.mpso` file is saved about a second after new pipelines stop coming, once a frame has drawn. On Direct3D 12 it holds the list of pipelines only, not compiled shaders (RHI-54, not built).
+**Built (pipelines together, RHI-52, and saved while playing, RHI-53, review).** `PipelineCache::batch` compiles what a builder asks for on up to 8 threads and says how far it is. The `.mpso` file is saved about a second after new pipelines stop coming, once a frame has drawn. On Direct3D 12 it holds the list of pipelines only; the shaders are RHI-54.
 
 **Built (which Direct3D 12 compiler, RHI-55, review).** `dxcompiler.dll` is used only from the executable's own folder, by its full path; `Instance::dx12_compiler()` says which compiler was picked, and the client logs it. Not yet run on Windows.
+
+**Built (Direct3D 12's compiled shaders on disk, RHI-54, review; off by default).** `rhi.dx12_shader_cache` keeps what `D3DCompile` made in a `.dxbc` file beside the `.mpso` one, and later starts load it through `wgpu`'s passthrough shaders. A pipeline comes from it only when the driver accepted it before and its HLSL, derived again, is the same; the file belongs to one set of device features and limits, `wgpu` version and compiler file. Debug builds and `api_validation` compile as before. Run in Wine only, never on a real Windows computer. With `dxcompiler.dll` nothing is kept (RHI-56).
 
 **Built (a smaller picture enlarged, POST-40, review).** `Enlarger` keeps an image to draw into and fills a larger target from it.
 

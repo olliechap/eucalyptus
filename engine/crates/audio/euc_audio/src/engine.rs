@@ -19,12 +19,13 @@ use crate::event::{
     SoundEventId, SpatialMode, StealPolicy, SwitchId, VoicePriority,
 };
 use crate::music::{Action, Level, MusicSet, MusicState};
-use crate::output::{FeedLink, OutputHost, OutputStream};
+use crate::output::{open_stream, FeedLink, HostRef, OutputHost, StreamRef};
 use crate::ring::{channel, Consumer, Producer};
 use crate::rt::{
     AudioRenderer, GainMatrix, Media, RtCommand, RtEchoParams, RtEvent, RtShared, VoiceStart,
     MAX_BUSES,
 };
+use crate::search::{Found, Look, Search};
 use crate::source::{GameSource, LiveSound, SoundSource, SourceFormat};
 use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
@@ -33,6 +34,9 @@ use crate::stream::{Refiller, StreamFeed};
 use crate::{
     db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance, BUS_SPEED_RANGE,
 };
+
+/// How long a voice that was never heard waits at its start for a slot (AUD-33).
+const SLOT_WAIT_MS: u32 = 250;
 
 /// Fade used when a voice is stolen or promoted.
 pub const STEAL_FADE_MS: u32 = 10;
@@ -294,6 +298,8 @@ struct GameVoice {
     position: f64,
     /// The frame up to which a virtual voice's position is counted.
     clock: u64,
+    /// Whether it waits at its start (AUD-33).
+    waits: Waits,
     start_frame: u64,
     rt: Option<(u32, u32)>,
     demoting: bool,
@@ -311,6 +317,20 @@ struct GameVoice {
     /// A voice of the music system (AUD-08): its key there and its level over time. It is
     /// always real, and stays locked to the clock from `start_frame`.
     music: Option<(u64, Level)>,
+}
+
+/// Whether a voice that has not been heard yet stays at its start, rather than counting the time
+/// since it was asked for (AUD-33). It does until the first update that could start it, so a slow
+/// frame between the two cuts nothing off.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// No update has seen it.
+    First,
+    /// An update chose it to be heard, but another voice was still fading out of its slot. It
+    /// waits for the next update, and for later ones up to this frame.
+    Slot(u64),
+    /// It was heard, or was left silent, and keeps time.
+    No,
 }
 
 #[derive(Clone, Copy)]
@@ -344,24 +364,33 @@ pub(crate) enum Backend {
     Held(AudioRenderer, HostRef),
     /// A stream plays.
     Playing(Playing),
-    /// The device went away (AUD-30): the engine looks for another each update, and mixes on
-    /// the calling thread meanwhile. The renderer is `None` until the old stream lets it go.
-    Lost(Option<AudioRenderer>, Option<FeedLink>, HostRef),
+    /// There is no device now (AUD-30, AUD-32): a search looks for one, and the engine mixes on
+    /// the calling thread meanwhile.
+    Lost(Lost),
 }
-
-/// A host kept beside the pin on its code.
-type HostRef = Pinned<Box<dyn OutputHost>>;
 
 /// A stream on an open device.
 pub(crate) struct Playing {
     /// Dropped before the link takes the renderer back.
-    stream: Pinned<Box<dyn OutputStream>>,
+    stream: StreamRef,
     link: FeedLink,
     host: HostRef,
 }
 
-/// The least time between two tries to open a device after one went away.
-const REOPEN_EVERY: Duration = Duration::from_secs(1);
+/// An engine that has no device now.
+pub(crate) struct Lost {
+    /// `None` until the stream that went away lets it go.
+    renderer: Option<AudioRenderer>,
+    /// The link of that stream.
+    link: Option<FeedLink>,
+    search: Search,
+    /// What the search opened, until the renderer is back.
+    found: Option<Found>,
+}
+
+/// A device plays at least this long before another is looked for, so one that opens and fails
+/// at once is not opened over and over.
+const REOPEN_AFTER: Duration = Duration::from_secs(1);
 
 /// The open output, when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -462,7 +491,7 @@ pub struct AudioEngine {
     refiller: Option<Refiller>,
     /// Whether the game paused the output ([`AudioEngine::set_output_paused`]).
     paused: bool,
-    /// When a device was last opened, or last looked for after one went away.
+    /// When a device was last opened.
     opened_at: Option<Instant>,
 }
 
@@ -473,6 +502,13 @@ fn bus_speed(speed: f32) -> f32 {
     } else {
         speed.clamp(*BUS_SPEED_RANGE.start(), *BUS_SPEED_RANGE.end())
     }
+}
+
+/// `host` with a pin on its code.
+fn pinned_host(host: impl OutputHost) -> HostRef {
+    let host: Box<dyn OutputHost> = Box::new(host);
+    let pin = OutputHost::code_pin(&*host, "the audio engine's output host");
+    Pinned::new(host, pin)
 }
 
 impl AudioEngine {
@@ -598,12 +634,34 @@ impl AudioEngine {
     /// channels when the device has exactly that many, else stereo, which a device with more
     /// speakers plays on its front pair and a device with one as the mean of both.
     ///
-    /// When the device goes away the engine opens the next one the host finds, from
-    /// [`AudioEngine::update`], and sounds go on where they were. Until there is one,
-    /// [`AudioEngine::mixes_here`] is true.
+    /// When the device goes away the engine looks for the next one on a thread of its own, so
+    /// `host` is called there, and [`AudioEngine::update`] goes on with it from where the sounds
+    /// were. Until there is one, [`AudioEngine::mixes_here`] is true.
     pub fn open_host(config: AudioConfig, host: impl OutputHost) -> Result<Self, AudioError> {
         let (mut engine, renderer, host) = Self::for_host(config, host)?;
-        engine.start_output(renderer, host, Backend::Held)?;
+        engine.start_output(renderer, host)?;
+        Ok(engine)
+    }
+
+    /// As [`AudioEngine::open_host`] for a computer that has no output now: the engine is made
+    /// without one and looks for one every few seconds, on a thread of its own, so a headset
+    /// plugged in later is heard. Until then [`AudioEngine::mixes_here`] is true. Its speakers
+    /// are not known yet, so the mixer renders stereo at the rate `config` asks for.
+    pub fn wait_for_host(config: AudioConfig, host: impl OutputHost) -> Result<Self, AudioError> {
+        let host = pinned_host(host);
+        let mut config = config;
+        if config.output.channels() != OutputProfile::Stereo.channels() {
+            config.output = OutputProfile::Stereo;
+        }
+        let (rate, channels) = (config.sample_rate, config.output.channels());
+        let (mut engine, renderer) = Self::build(config, rate, channels)?;
+        let look = engine.look(host, None, REOPEN_AFTER);
+        engine.backend = Backend::Lost(Lost {
+            renderer: Some(renderer),
+            link: None,
+            search: Search::start(look),
+            found: None,
+        });
         Ok(engine)
     }
 
@@ -624,9 +682,7 @@ impl AudioEngine {
         config: AudioConfig,
         host: impl OutputHost,
     ) -> Result<(Self, AudioRenderer, HostRef), AudioError> {
-        let host: Box<dyn OutputHost> = Box::new(host);
-        let pin = OutputHost::code_pin(&*host, "the audio engine's output host");
-        let mut host = Pinned::new(host, pin);
+        let mut host = pinned_host(host);
         let info = host.find(&config)?;
         let mut config = config;
         if usize::from(info.channels) != config.output.channels() {
@@ -639,41 +695,63 @@ impl AudioEngine {
     }
 
     /// Starts the device `host` found last (`self.output`) and gives it the renderer. An error
-    /// leaves the engine as `otherwise` makes it.
+    /// leaves the engine holding both until the next gesture.
     fn start_output(
         &mut self,
         renderer: AudioRenderer,
         mut host: HostRef,
-        otherwise: fn(AudioRenderer, HostRef) -> Backend,
     ) -> Result<(), AudioError> {
-        let Some(info) = &self.output else {
-            self.backend = otherwise(renderer, host);
-            return Err(AudioError::NoDevice);
+        let opened = match &self.output {
+            Some(info) => open_stream(
+                &mut host,
+                info,
+                self.channels,
+                self.config.sample_rate,
+                &self.shared,
+            ),
+            None => Err(AudioError::NoDevice),
         };
-        let (mut link, feed) =
-            FeedLink::new(info, self.channels, self.config.sample_rate, &self.shared);
-        let stream = match host.start(feed) {
-            Ok(stream) => stream,
-            Err(e) => {
-                self.backend = otherwise(renderer, host);
-                return Err(e);
+        match opened {
+            Ok((stream, link)) => {
+                self.play_on(renderer, stream, link, host);
+                Ok(())
             }
-        };
+            Err(e) => {
+                self.backend = Backend::Held(renderer, host);
+                Err(e)
+            }
+        }
+    }
+
+    /// Plays on a stream that has just started.
+    fn play_on(
+        &mut self,
+        renderer: AudioRenderer,
+        stream: StreamRef,
+        mut link: FeedLink,
+        host: HostRef,
+    ) {
         if self.paused {
             let _ = stream.set_paused(true);
         }
-        let pin = OutputStream::code_pin(&*stream, "the audio engine's output stream");
         link.play(renderer);
-        self.backend = Backend::Playing(Playing {
-            stream: Pinned::new(stream, pin),
-            link,
-            host,
-        });
+        self.backend = Backend::Playing(Playing { stream, link, host });
         self.opened_at = Some(Instant::now());
         if self.refiller.is_none() {
             self.refiller = Refiller::start(self.config.stream_buffer_ms);
         }
-        Ok(())
+    }
+
+    /// What a search needs to open a device for this engine.
+    fn look(&self, host: HostRef, gone: Option<StreamRef>, wait: Duration) -> Look {
+        Look {
+            host,
+            gone,
+            wait,
+            config: self.config.clone(),
+            channels: self.channels,
+            shared: Arc::clone(&self.shared),
+        }
     }
 
     /// Whether the output waits for the player's first gesture (a browser's autoplay
@@ -683,9 +761,15 @@ impl AudioEngine {
         matches!(self.backend, Backend::Held(..))
     }
 
+    /// Whether the engine has no device now and looks for one: after one went away, or since
+    /// [`AudioEngine::wait_for_host`].
+    pub fn looks_for_device(&self) -> bool {
+        matches!(self.backend, Backend::Lost(_))
+    }
+
     /// Whether nothing else pulls samples now, so the caller must [`AudioEngine::mix`] each
     /// frame's worth to keep sounds moving: a headless engine, an output that waits for a
-    /// gesture, or one whose device went away. While this is false, call
+    /// gesture, or one with no device now. While this is false, call
     /// [`AudioEngine::update`] each frame instead.
     pub fn mixes_here(&self) -> bool {
         match &self.backend {
@@ -710,7 +794,7 @@ impl AudioEngine {
         else {
             unreachable!("the output waits");
         };
-        self.start_output(renderer, host, Backend::Held)
+        self.start_output(renderer, host)
     }
 
     /// Pauses the output device, or plays it again (PLAT-38: a browser page that is hidden).
@@ -731,7 +815,9 @@ impl AudioEngine {
         Ok(())
     }
 
-    /// Opens the next device once the one that played has gone away (AUD-30).
+    /// Goes on to the next device once the one that played has gone away, or to the first that
+    /// appears (AUD-30, AUD-32). The search closes the old stream, looks and opens on a thread of
+    /// its own: a system may take many milliseconds over each.
     fn follow_output(&mut self) {
         if matches!(&self.backend, Backend::Playing(p) if p.link.is_lost()) {
             let Backend::Playing(Playing { stream, link, host }) =
@@ -739,41 +825,38 @@ impl AudioEngine {
             else {
                 unreachable!("a stream plays");
             };
-            drop(stream);
             self.output = None;
-            self.backend = Backend::Lost(link.take_back(), Some(link), host);
+            let played = self.opened_at.map_or(REOPEN_AFTER, |at| at.elapsed());
+            let wait = REOPEN_AFTER.saturating_sub(played);
+            self.backend = Backend::Lost(Lost {
+                renderer: None,
+                link: Some(link),
+                search: Search::start(self.look(host, Some(stream), wait)),
+                found: None,
+            });
         }
-        let Backend::Lost(renderer, link, _) = &mut self.backend else {
+        let Backend::Lost(lost) = &mut self.backend else {
             return;
         };
-        if let (None, Some(link)) = (&renderer, &link) {
-            *renderer = link.take_back();
+        if let (None, Some(link)) = (&lost.renderer, &lost.link) {
+            lost.renderer = link.take_back();
         }
-        let due = self.opened_at.is_none_or(|at| at.elapsed() >= REOPEN_EVERY);
-        if renderer.is_none() || !due {
+        if lost.found.is_none() {
+            lost.found = lost.search.poll();
+        }
+        if lost.renderer.is_none() || lost.found.is_none() {
             return;
         }
-        self.opened_at = Some(Instant::now());
-        let Backend::Lost(Some(renderer), _, mut host) =
-            std::mem::replace(&mut self.backend, Backend::Split)
+        let Backend::Lost(Lost {
+            renderer: Some(renderer),
+            found: Some(found),
+            ..
+        }) = std::mem::replace(&mut self.backend, Backend::Split)
         else {
-            unreachable!("the renderer is back");
+            unreachable!("both are there");
         };
-        let lost = |renderer, host| Backend::Lost(Some(renderer), None, host);
-        // A device that does not open is tried again, or the next one the host finds.
-        let opened = match host.find(&self.config) {
-            Ok(info) => {
-                self.output = Some(info);
-                self.start_output(renderer, host, lost).is_ok()
-            }
-            Err(_) => {
-                self.backend = lost(renderer, host);
-                false
-            }
-        };
-        if !opened {
-            self.output = None;
-        }
+        self.output = Some(found.info);
+        self.play_on(renderer, found.stream, found.link, found.host);
     }
 
     // ---------------------------------------------------------------- buses
@@ -1725,6 +1808,7 @@ impl AudioEngine {
                 looping: pick.looping,
                 position: 0.0,
                 clock: now.max(start_frame.unwrap_or(0)),
+                waits: Waits::First,
                 start_frame: start_frame.unwrap_or(0),
                 rt: None,
                 demoting: false,
@@ -1984,6 +2068,7 @@ impl AudioEngine {
             looping,
             position: 0.0,
             clock: now,
+            waits: Waits::First,
             start_frame: 0,
             rt: None,
             demoting: false,
@@ -2852,6 +2937,11 @@ impl AudioEngine {
             v.audibility = mix.audibility;
             v.doppler = mix.doppler;
             if v.rt.is_none() && !v.finished {
+                // A voice that was never heard starts from its beginning, however long ago it was
+                // asked for (AUD-33); music stays in time.
+                if v.waits != Waits::No && v.music.is_none() {
+                    v.clock = v.clock.max(now);
+                }
                 // Virtual voices keep time so they resume in the right place.
                 if now > v.clock {
                     v.position += (now - v.clock) as f64 * mix.step;
@@ -3079,6 +3169,18 @@ impl AudioEngine {
                 reader,
             ));
         }
+        for (i, v) in self.voices.iter_mut().enumerate() {
+            if mixes[i].is_none() {
+                // Its media is still decoding: no update could have started it yet.
+                continue;
+            }
+            v.waits = match v.waits {
+                _ if v.rt.is_some() || !selected[i] => Waits::No,
+                Waits::First => Waits::Slot(now + u64::from(SLOT_WAIT_MS * rate / 1000)),
+                Waits::Slot(until) if now < until => v.waits,
+                _ => Waits::No,
+            };
+        }
         self.order = order;
         for command in commands {
             self.send(command);
@@ -3130,7 +3232,10 @@ impl AudioEngine {
         match &mut self.backend {
             Backend::Headless(renderer)
             | Backend::Held(renderer, _)
-            | Backend::Lost(Some(renderer), ..) => {
+            | Backend::Lost(Lost {
+                renderer: Some(renderer),
+                ..
+            }) => {
                 renderer.process(out);
                 Ok(())
             }

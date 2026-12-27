@@ -389,7 +389,8 @@ struct TaaOut {
     @location(0) color: vec4<f32>,
     // `history_distance` of the closest depth, then `taa_history_alpha` again (`TAA_AUX`).
     @location(1) aux: vec2<f32>,
-    // The motion the lock was set with.
+    // The motion the lock was set with. Under render scale, what the surface moved of its own
+    // (`own_motion`), kept for every pixel and not only a locked one (POST-41).
     @location(2) lock_motion: vec2<f32>,
 };
 
@@ -399,6 +400,11 @@ const LOCK_DECAY: f32 = 0.125;
 // A lock ends when the pixel's motion differs from the motion it was set with by more than half
 // an output pixel: the feature moved on, and a lock left behind would trail it.
 const LOCK_MAX_DIVERGENCE: f32 = 0.5;
+// Under render scale (POST-41): how far apart, in output pixels a frame, two surfaces' own motion
+// is before one is taken to have moved off the other, and the most a surface that stands still
+// shows. The history a moving thing leaves on the ground it uncovers was a trail for forty frames.
+const OWN_MOTION_APART: f32 = 0.2;
+const OWN_MOTION_STILL: f32 = 0.1;
 // How far a pixel stands out from both its neighbours, as a share of the largest of the three, to
 // be a thin feature of the surface (POST-38): in depth, base colour and emitted light.
 const SURFACE_SHARE: vec3<f32> = vec3<f32>(0.002, 0.1, 0.1);
@@ -429,6 +435,19 @@ fn view_distance(d: f32) -> f32 {
         return near / d;
     }
     return near * far / (near + d * (far - near));
+}
+
+// The reverse-Z depth at a view distance.
+fn device_depth(distance: f32) -> f32 {
+    let near = u_view.params.x;
+    let far = u_view.params.y;
+    if (u_view.camera_pos.w == 0.0) {
+        return 1.0 - (distance - near) / (far - near);
+    }
+    if (far == 0.0) {
+        return near / distance;
+    }
+    return near * (far - distance) / (distance * (far - near));
 }
 
 // The depth history (`TAA_AUX`'s red, a half float, POST-22) holds the linear view distance,
@@ -583,7 +602,9 @@ fn sample_weight(d: vec2<f32>) -> f32 {
 // depth two render pixels from `p`, just outside the 3x3 (POST-24). The closest depth of a 3x3
 // steps between two surfaces as the jitter moves a nearer surface's edge in and out of it; with
 // the nearer surface still beside the 3x3 the history is not uncovered, and is kept and clipped.
-fn nearer_beside(p: vec2<i32>, last: vec2<i32>, found: f32) -> bool {
+// Under render scale (`scaled`) a nearer surface that moves otherwise than this pixel does has
+// moved off it (POST-41): uncovered, however near it still is.
+fn nearer_beside(p: vec2<i32>, last: vec2<i32>, found: f32, scaled: bool, motion: vec2<f32>) -> bool {
     for (var dy = -2; dy <= 2; dy = dy + 1) {
         for (var dx = -2; dx <= 2; dx = dx + 1) {
             if (abs(dx) < 2 && abs(dy) < 2) {
@@ -592,7 +613,13 @@ fn nearer_beside(p: vec2<i32>, last: vec2<i32>, found: f32) -> bool {
             let q = clamp(p + vec2<i32>(dx, dy), vec2<i32>(0), last);
             let distance = history_distance(textureLoad(depth_tex, q, 0));
             if (distance > 0.0 && abs(distance - found) <= params.taa.z * found + 0.01) {
-                return true;
+                if (!scaled) {
+                    return true;
+                }
+                let apart = (textureLoad(motion_tex, q, 0).xy - motion) * u_view.output.xy;
+                if (length(apart) <= OWN_MOTION_APART) {
+                    return true;
+                }
             }
         }
     }
@@ -677,6 +704,13 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     if (nearest <= 0.0) {
         motion = camera_motion(uv, 0.0);
     }
+    // What the surface moved of its own, less the camera's part, in screen UV. The lock history
+    // holds last frame's while that was drawn under render scale too.
+    var own_motion = vec2<f32>(0.0);
+    if (scaled && nearest > 0.0) {
+        own_motion = motion - camera_motion(uv, nearest);
+    }
+    let own_kept = scaled && any(u_view.prev_viewport.xy != u_view.output.xy);
     let prev_uv = uv - motion;
     var history = current;
     let steps = taa_history_step(params.taa.y);
@@ -700,9 +734,17 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
         let lock_valid = keep_lock && (view_flags.flags.x & 2u) != 0u;
         let prev_lock = select(0.0, taa_history_lock(prev_alpha), lock_valid);
         lock_motion = textureLoad(lock_history, prev_p, 0).xy;
-        let lock_live = prev_lock > 0.0
-            && reactive <= 0.0
-            && length((motion - lock_motion) * out_size) <= LOCK_MAX_DIVERGENCE;
+        var stays = length((motion - lock_motion) * out_size) <= LOCK_MAX_DIVERGENCE;
+        if (own_kept) {
+            stays = length((own_motion - lock_motion) * out_size) <= OWN_MOTION_APART;
+            if (depth > 0.0 && prev_distance > 0.0) {
+                // The camera moves a surface at last frame's depth past this one.
+                let there = camera_motion(uv, device_depth(prev_distance));
+                let apart = (camera_motion(uv, depth) - there) * out_size;
+                stays = stays && length(apart) <= LOCK_MAX_DIVERGENCE;
+            }
+        }
+        let lock_live = prev_lock > 0.0 && reactive <= 0.0 && stays;
         lock = select(0.0, prev_lock, lock_live);
         var force_clip = false;
         // Where this surface was last frame, if it did not move: its depth then.
@@ -723,7 +765,7 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
                     // A locked thin feature in front that this frame's samples missed is not a
                     // disocclusion.
                     visible = true;
-                } else if (found < expected && nearer_beside(p, last, found)) {
+                } else if (found < expected && nearer_beside(p, last, found, scaled, motion)) {
                     // A nearer surface's jittered edge (an alpha-cut card's, POST-24) left the
                     // 3x3 but is still beside it: not a disocclusion. Dropping the history here
                     // showed the edge pixel's one aliased sample whenever the jitter moved it.
@@ -738,6 +780,13 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
                     force_clip = true;
                 }
             }
+        }
+        // Something that moved was drawn here last frame and what is here now stands still: just
+        // uncovered, also where the two are too close for the depth test, such as a foot on the
+        // ground (POST-41).
+        if (own_kept && lock_valid && length(own_motion * out_size) < OWN_MOTION_STILL
+            && length(lock_motion * out_size) > OWN_MOTION_APART) {
+            visible = false;
         }
         if (visible) {
             hist_len = taa_history_n(prev_alpha) / steps;
@@ -774,7 +823,9 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     var next_lock = max(lock - LOCK_DECAY, 0.0);
     if (reactive <= 0.0 && is_ridge(p, last) && is_surface_feature(p, last)) {
         next_lock = 1.0;
-        lock_motion = motion;
+        lock_motion = select(motion, own_motion, scaled);
+    } else if (scaled && next_lock <= 0.0) {
+        lock_motion = own_motion;
     }
     if (!keep_lock) {
         next_lock = 0.0;

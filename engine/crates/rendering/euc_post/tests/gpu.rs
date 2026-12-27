@@ -1329,6 +1329,36 @@ enum Scene {
     /// Bright posts several output pixels wide on the dark wall, upright and very slightly
     /// turned, like a table's legs: long straight edges that should be smooth (POST-39).
     Posts,
+    /// Legs a few output pixels wide going past in front of a patterned floor at different speeds,
+    /// each in its own lane, some standing well clear of the floor and some close to it, with the
+    /// camera still: the floor each has just uncovered should not keep a trail (POST-41).
+    Walkers,
+}
+
+/// The lanes of [`Scene::Walkers`]: how far a leg goes each frame in output pixels, and its
+/// distance from the camera (the floor is at 10).
+const LANES: [(f32, f32); 8] = [
+    (0.3, 8.0),
+    (0.7, 8.0),
+    (1.3, 8.0),
+    (2.6, 8.0),
+    (0.3, 9.8),
+    (0.7, 9.8),
+    (1.3, 9.8),
+    (2.6, 9.8),
+];
+
+/// A leg of [`Scene::Walkers`] in lane `i` at `frame`: where it is and its size. The lanes share
+/// the picture's height, each with two legs.
+fn walker(i: usize, frame: u32) -> (Vec3, Vec3) {
+    let (speed, depth) = LANES[i / 2];
+    // The picture is `2 depth tan(fov / 2)` wide: one output pixel is this wide there.
+    let pixel = 2.0 * depth * 0.5f32.tan() / OUT as f32;
+    let y = (OUT as f32 / 2.0 - 8.0 - 16.0 * (i / 2) as f32) * pixel;
+    let across = OUT as f32 - 16.0;
+    let x = (speed * frame as f32 + 11.0 + 0.5 * across * (i % 2) as f32) % across;
+    let centre = Vec3::new((x - 0.5 * across) * pixel, y, -depth);
+    (centre, Vec3::new(4.0 * pixel, 12.0 * pixel, 0.02))
 }
 
 const WIRE: Vec3 = Vec3::new(0.035, 8.0, 0.035);
@@ -1343,6 +1373,19 @@ impl Scene {
                 rig.add_box(Vec3::new(-2.0, 0.0, -8.0), WIRE, 0.9),
                 rig.add_box(Vec3::new(-2.6, -2.0, -8.0), MOVING_BOX, 0.7),
             ];
+        }
+        if self == Scene::Walkers {
+            // Slabs of the floor, light and dark in turn, a few pixels wide.
+            for i in 0..22 {
+                let x = -5.5 + 0.5 * i as f32;
+                rig.add_box(Vec3::new(x, 0.0, -10.0), Vec3::new(0.25, 12.0, 0.002), 0.25);
+            }
+            return (0..2 * LANES.len())
+                .map(|i| {
+                    let (centre, size) = walker(i, 0);
+                    rig.add_box(centre, size, 0.9)
+                })
+                .collect();
         }
         if self == Scene::Posts {
             for i in 0..5 {
@@ -1385,8 +1428,26 @@ impl Scene {
     fn pose(self, rig: &mut Rig, movers: &[InstanceId], size: u32, frame: u32) -> View {
         let x = match self {
             Scene::Pan => f64::from(frame) * 0.017,
-            Scene::ThinWires | Scene::PaintedLines | Scene::MovingWire | Scene::Posts => 0.0,
+            Scene::ThinWires
+            | Scene::PaintedLines
+            | Scene::MovingWire
+            | Scene::Posts
+            | Scene::Walkers => 0.0,
         };
+        if self == Scene::Walkers {
+            for (i, &leg) in movers.iter().enumerate() {
+                let (c, size) = walker(i, frame);
+                rig.r
+                    .scene_mut()
+                    .set_transform(
+                        leg,
+                        at(c.x.into(), c.y.into(), c.z.into()),
+                        Quat::IDENTITY,
+                        size,
+                    )
+                    .expect("leg");
+            }
+        }
         if let [wire, cube] = *movers {
             let step = -2.0 + f64::from(frame) * 0.068;
             let scene = rig.r.scene_mut();
@@ -2026,6 +2087,30 @@ fn taau_draws_straight_edges_without_dots() {
     }
 }
 
+/// POST-41: a leg that walks past leaves no trail on the floor it uncovers, whether it stands well
+/// clear of the floor or close to it. The bounds are the lavapipe measurements (0.0330 mean FLIP at
+/// 0.5 and 0.0360 at 0.67, 0.44% and 0.55% of pixels ghosted) plus about 15%, set by the delegated Decision Maker; before POST-41 they
+/// were 0.0589 and 0.0554, 0.60% and 0.56%. FSR 1 measured 0.0756 and 0.0632.
+#[test]
+fn taau_leaves_no_trail_on_the_ground_a_walker_uncovers() {
+    const FRAMES: u32 = 48;
+    let Some(ev) = scene_exposure(Scene::Walkers) else {
+        return;
+    };
+    let size = OUT * SUPERSAMPLE;
+    let goldens = run(Scene::Walkers, manual(ev), size, FRAMES, false).expect("a device");
+    for (scale, most, ghost) in [(0.5, 0.038, 0.0051), (0.67, 0.0415, 0.0064)] {
+        let mut stack = manual(ev);
+        stack.taa.enabled = true;
+        stack.upscale.scale = scale;
+        let images = run(Scene::Walkers, stack, OUT, FRAMES, true).expect("a device");
+        let scores = score(&images, &goldens);
+        eprintln!("Walkers at {scale}: {scores:?}");
+        assert!(scores.flip <= most, "{scale}: {scores:?}");
+        assert!(scores.ghost <= ghost, "{scale}: {scores:?}");
+    }
+}
+
 #[test]
 fn taau_does_not_trail_a_moving_thin_wire() {
     for (scale, frames) in [(0.67, 36), (0.5, 64)] {
@@ -2143,7 +2228,7 @@ fn upscalers_compared_on_the_quality_scenes() {
     for (scene, scale, c) in &rows {
         let (fsr, bilinear) = (c.fsr, c.bilinear);
         match scene {
-            Scene::ThinWires | Scene::PaintedLines | Scene::Pan | Scene::Posts => {
+            Scene::ThinWires | Scene::PaintedLines | Scene::Pan | Scene::Posts | Scene::Walkers => {
                 let bound = match (scene, *scale == 0.67) {
                     (Scene::ThinWires, true) => FSR_67_WIRES_FLIP,
                     (Scene::ThinWires, false) => FSR_50_WIRES_FLIP,

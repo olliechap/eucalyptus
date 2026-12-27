@@ -2760,7 +2760,7 @@ day, and opening the store page.
   the overlay is not running, so the game can open a web page itself, and `Unsupported` in `LocalStore`.
 
 **Limits.** Steam shows a board made this way on the community pages only once it has a Community Name on the
-Steamworks site. Steam takes 10 scores in 10 minutes from one player.
+Steamworks site. Steam takes 10 scores in 10 minutes from one player: PLAT-51.
 
 **Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-7-ruling.md`.
 
@@ -2768,5 +2768,39 @@ Steamworks site. Steam takes 10 scores in 10 minutes from one player.
 pages name the store flag but not its value; the engine passes 0 for "do not add to the cart".
 
 **Before `done`.** PLAT-46's person check, with these three calls added.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-51 Scores inside Steam's limit, and the calls checked against its bindings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-50 | review |
+
+**Goal.** What entry 1 still asked for: whether the calls match Valve's current library, and its limit on how often a
+player can send scores.
+
+**Built (review).**
+- [Steam takes 10 scores in 10 minutes, one at a time](https://partner.steamgames.com/doc/api/ISteamUserStats). The
+  eleventh now waits in `SteamStore` and goes when it may, in any 10 minutes, while the game pumps.
+- `PlatformServices::scores_waiting()` gives how many wait and how long the next one has to.
+
+**Checked by reading (2026-12-26).** The SDK's newest release is
+[1.65, of 2026-07-23](https://steamcommunity.com/groups/steamworks/announcements/detail/678504885369439021). The bindings
+generated from an SDK, [`steamworks-sys` 0.13.0](https://docs.rs/steamworks-sys/0.13.0), have all five versioned accessors
+the engine calls, the same `InitFlat` results, the same score upload and the 4-byte packing on Linux. Valve's
+[API overview](https://partner.steamgames.com/doc/sdk/api) says a client keeps answering older interface versions.
+
+**Not checked.** That SDK 1.65's library still exports those accessors (one without them is refused by name at the
+start), the packing on Windows, the store flag 0, and anything against Steam itself.
+
+**Limits.** A score that still waits when the game closes is not sent; the game keeps it until it is answered. The
+count starts again with the game, so Steam may refuse a score posted soon after a restart.
+
+**Tests.** `scores_past_steams_limit_wait_their_turn`, over the fake library.
+
+**Decided (the Decision Maker, 2026-12-26, not Ollie).** `reviews/engine-feedback-8-ruling.md`.
+
+**Before `done`.** PLAT-46's person check, with the SDK's current library, and 12 scores posted in a row.
 
 **Spec.** [platform.md](../../modules/core/platform.md).

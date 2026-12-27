@@ -110,6 +110,41 @@ fn offscreen_run_draws_without_an_event_loop() {
     assert_eq!(drawn.load(Ordering::SeqCst), 3);
 }
 
+/// KERN-61: a game made in steps starts once its maker is done, also in a screenshot run, and an
+/// error in a step stops the run.
+#[test]
+fn a_game_made_in_steps_starts_when_it_is_whole() {
+    use euc_client::{run_in_steps, MakeStep};
+    euc_platform::running_test::enter_this_thread();
+    let drawn = Arc::new(AtomicUsize::new(0));
+    let mut desc = desc().two_d();
+    desc.offscreen = true;
+    let (count, mut steps) = (drawn.clone(), 0);
+    run_in_steps(desc, move |_| {
+        steps += 1;
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        Ok(match steps {
+            1..5 => MakeStep::NotYet {
+                fraction: steps as f32 / 5.0,
+                line: "Growing the forest".into(),
+            },
+            _ => MakeStep::Done(Frames {
+                left: 2,
+                drawn: count.clone(),
+            }),
+        })
+    })
+    .unwrap();
+    assert_eq!(drawn.load(Ordering::SeqCst), 2);
+
+    let mut desc = self::desc().two_d();
+    desc.offscreen = true;
+    let failed = run_in_steps(desc, |_| {
+        Err::<MakeStep<Frames>, _>("no room for a forest".to_string())
+    });
+    assert_eq!(failed.unwrap_err(), "no room for a forest");
+}
+
 /// A canvas handle the game cloned before a device loss still draws its textures after it: the
 /// client builds the new canvas feature from the same handle and uploads its CPU copies again.
 #[test]
