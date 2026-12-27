@@ -33,14 +33,14 @@ fn main() {
     let allocated = GLOBAL.report().allocations - before;
     assert_eq!((found, allocated), (10, 0), "answers at a seam, allocated");
     let mut whole = euc_physics::faults::whole_queries();
-    // Two boxes stand flush in the last scene: each is asked, and once more past the seam.
+    // Two stand flush in the last scenes: each is asked, and once more past the seam.
     let warm = whole();
     (0..8).for_each(|_| assert_eq!(whole(), warm));
     let before = GLOBAL.report().allocations;
     let (bands, found) = whole();
     let allocated = GLOBAL.report().allocations - before;
-    assert_eq!((found, allocated), (18, 0), "answers of a scene, allocated");
-    assert!(bands >= 18, "{bands} of them by the band");
+    assert_eq!((found, allocated), (24, 0), "answers of a scene, allocated");
+    assert!(bands >= 24, "{bands} of them by the band");
     // With parry's query asked first, as before PHYS-49, the same scene allocates.
     euc_physics::faults::set_probe_off(true);
     let before = GLOBAL.report().allocations;

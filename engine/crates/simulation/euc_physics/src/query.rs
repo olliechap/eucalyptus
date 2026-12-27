@@ -2681,8 +2681,14 @@ impl SceneQuery {
             && exact_band()
             && core_query()
         {
-            let statics = self.trees().into_iter().flat_map(|t| t.by_aabb(&aabb));
-            let statics = statics
+            // A sheet just past the capsule is one that a push must not go through (PHYS-50).
+            let wide = aabb.loosened(seam::BEYOND);
+            let sheets = self.trees().into_iter().flat_map(|t| t.by_aabb(&wide));
+            let sheets = sheets.filter(|e| seam::is_sheet(&*e.shape));
+            let solids = self.trees().into_iter().flat_map(|t| t.by_aabb(&aabb));
+            let solids = solids.filter(|e| !seam::is_sheet(&*e.shape));
+            let statics = solids
+                .chain(sheets)
                 .filter(|e| e.kind == BodyKind::Static && !e.character && filter.passes(e))
                 .map(|e| ((e.collider, e.part), &e.pose, &*e.shape));
             let seams = seam::pushes(at, capsule, prediction, statics);

@@ -635,8 +635,8 @@ pub fn seam_queries() -> impl FnMut() -> usize {
 
 /// PHYS-49: whole contact queries of a scene that end at the band: a character capsule with its
 /// core sunk 1e-5 m, 1 cm and r/2 into a box, a hull, a compound at its seam, a mesh, a height
-/// field, and two boxes that stand flush (PHYS-48). The closure asks them all and says how many
-/// the band answered and how many gave a contact, of 18. For `tests/band_alloc.rs`, which counts
+/// field, two boxes that stand flush (PHYS-48), and a box beside a field and a mesh (PHYS-50). The closure asks them all and says how many
+/// the band answered and how many gave a contact, of 24. For `tests/band_alloc.rs`, which counts
 /// what a warm run allocates.
 #[doc(hidden)]
 pub fn whole_queries() -> impl FnMut() -> (u64, usize) {
@@ -666,7 +666,22 @@ pub fn whole_queries() -> impl FnMut() -> (u64, usize) {
     let pair = crate::CookedShapeRef::decode(&pair).expect("a compound");
     let square = [(-4.0, -4.0), (4.0, -4.0), (4.0, 4.0), (-4.0, 4.0)];
     let middle = Vec3::ZERO;
-    let scenes: [Vec<(Vec3, ShapeRef)>; 6] = [
+    // A field and a mesh that end at x = 0, level with the slab beside them (PHYS-50).
+    let field = ShapeRef::HeightField {
+        rows: 5,
+        cols: 5,
+        heights: vec![0.5; 25],
+        scale: Vec3::new(4.0, 1.0, 8.0),
+    };
+    let mesh = ShapeRef::TriMesh {
+        vertices: square.map(|(x, z)| Vec3::new(x / 2.0, 0.5, z)).to_vec(),
+        indices: vec![[0, 2, 1], [0, 3, 2]],
+    };
+    let beside = |sheet| {
+        let slab = (Vec3::new(1.0, 0.0, 0.0), slab());
+        vec![slab, (Vec3::new(-2.0, 0.0, 0.0), sheet)]
+    };
+    let scenes: [Vec<(Vec3, ShapeRef)>; 8] = [
         vec![(middle, slab())],
         vec![(
             middle,
@@ -695,6 +710,8 @@ pub fn whole_queries() -> impl FnMut() -> (u64, usize) {
             (Vec3::new(-1.0, 0.0, 0.0), slab()),
             (Vec3::new(1.0, 0.0, 0.0), slab()),
         ],
+        beside(field),
+        beside(mesh),
     ];
     // Each scene stands 20 m from the last, 1 km out.
     let place = |i: usize| WorldPos(DVec3::new(1000.0 + 20.0 * i as f64, 0.0, 1000.0));

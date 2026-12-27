@@ -4982,7 +4982,7 @@ at 0 allocations when warm, one at a seam between two colliders among them; PHYS
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-48 | todo |
+| P4 | M | PHYS-48 | review |
 
 **Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §6 (PHYS-48, condition 3b), at done sweep 8.
 PHYS-48's union of separate static colliders at a seam leaves sheets (meshes and height fields)
@@ -4993,6 +4993,33 @@ mesh floor, is the same seam, and each collider then pushes out of its own neare
 the solids and leaves the sheet only by its front, never through it, as PHYS-31's band does for a
 sheet alone.
 The three ways of PHYS-48 are compared here too: a wall beside a terrain is not gone through.
+
+**Built.** `local_frame/band/seam.rs` takes the meshes and height fields about the core beside the
+solids, and compares PHYS-48's three ways out with them. A sheet is left only by a front of what is
+crossed of it. A push leads into one if the core goes through a triangle of it from the front on its
+way, or is deeper behind it at the end than it was. For this the whole capsule's way counts, and
+triangles up to 1 m past the capsule: a core that is behind a mesh wall has no way back. A way that
+goes through is never taken, and one that ends under a floor is weighed with the way back up.
+
+Of 3,000 places in each of these, half of them 500 m out, all turned at random, after 8 ticks of
+standing still, how many end more than 5 cm in a solid, under a floor or behind a wall:
+
+| Scene | Before | Now |
+|---|---|---|
+| Panel 10 to 50 cm thick against a mesh wall | 1,480 | 0 |
+| The same 20 cm before it | 1,468 | 0 |
+| Floor that ends at a mesh wall | 959 | 0 |
+| Corner of a height field, a mesh wall and a wall | 132 | 0 |
+| Block or wall beside, on or in a field or a mesh floor, level or sloped (10 scenes) | 0 | 0 |
+
+In the last the way out is shorter, by up to 5 %: a block whose top is level with a floor is left by
+its top, where it was left by its side and then the floor's.
+
+A core in a sheet alone, or in a solid with nothing in the way, keeps its answer bit for bit. It
+costs nothing until a core is inside something.
+
+**Known limits.** A mesh wall more than 1 m past the capsule is not seen. A sheet that no single
+front leads out of, such as the bottom of a narrow valley, keeps the band's answer.
 
 **Tests.** D31's rows with a cuboid flush against a height field and against a mesh floor (both
 orientations, −1e-5 to −r/2, at 0 and 500 m): never through, never into the neighbour, finite and

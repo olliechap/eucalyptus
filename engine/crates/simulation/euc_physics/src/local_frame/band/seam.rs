@@ -13,15 +13,19 @@
 //! core is as deep in it after it has left the wall. One collider alone, and those that are not in each other's way,
 //! keep their own answers, bit for bit.
 //!
-//! As for the parts of one compound, all is in `f64` with the capsule's centre as origin. Sheets, and solids that the
-//! band does not cover, are left out (PHYS-50).
+//! A mesh or a height field is left only by its front (PHYS-50). A push leads into it if on its way the core goes through
+//! one of its triangles from the front, or if it is deeper behind it at the end than it was. The whole capsule's way counts here,
+//! for a core that has gone through a mesh wall would not find back.
+//!
+//! As for the parts of one compound, all is in `f64` with the capsule's centre as origin. Solids that the band does not
+//! cover are left out.
 
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::shape::{Capsule, Shape};
 
 use super::{
-    dot, least_push, moved, parts_of, pushed, rotate, scale, sub, travel, Frame, Parts, Scratch,
-    Solid, D3, MAX_ROUNDS, SCRATCH,
+    add, cross, dot, least_push, moved, parts_of, pushed, rotate, scale, sub, travel, unit, Frame,
+    Scratch, Sheet, Solid, D3, MAX_ROUNDS, SCRATCH,
 };
 use crate::ColliderHandle;
 
@@ -45,6 +49,10 @@ pub(crate) struct Seams {
     known: Vec<usize>,
     /// The axes that are tried one after another.
     ways: Vec<D3>,
+    /// The sheets that a push leads into.
+    ways_into: Vec<usize>,
+    sets: Vec<SheetSet>,
+    swept: Solid,
 }
 
 /// The pushes out of the static colliders that the core is in and that are in each other's way. The caller gives the lists
@@ -74,18 +82,201 @@ impl Seams {
 /// How much deeper in something a push may leave the core before it leads into it, for rounding (metres).
 const DEEPER: f64 = 1e-6;
 
-/// The solids about the core, and lists to work in.
+/// How far past the capsule's box a sheet's triangles are looked at, for a push that ends farther off (metres).
+pub(crate) const BEYOND: f32 = 1.0;
+
+/// Whether it is a mesh or a height field, which has a front and no inside.
+pub(crate) fn is_sheet(shape: &dyn Shape) -> bool {
+    shape.as_trimesh().is_some() || shape.as_heightfield().is_some()
+}
+
+/// A mesh or a height field: its triangles near the core, in the scratch's list.
+pub(super) struct SheetSet {
+    owner: Owner,
+    from: usize,
+    to: usize,
+}
+
+/// The solids and sheets about the core, and lists to work in. A sheet's number is after those of the solids.
 struct Around<'s> {
     solids: &'s [Solid],
+    sheets: &'s [Sheet],
+    sets: &'s [SheetSet],
+    /// The capsule's radius: how much farther than its core it goes.
+    radius: f64,
+    /// What a triangle sweeps through, as a solid.
+    swept: &'s mut Solid,
     axes: &'s mut Vec<D3>,
     probe: &'s mut Vec<D3>,
     joined: &'s mut Vec<usize>,
     ways: &'s mut Vec<D3>,
+    ways_into: &'s mut Vec<usize>,
+}
+
+/// How deep the core is behind a sheet that it has crossed: that pierces it, or for a height field is under it.
+fn crossed(sheet: &[Sheet], seg: [D3; 2]) -> Option<f64> {
+    let (mut deepest, mut is_crossed) = (0.0f64, false);
+    for s in sheet {
+        if let Some((depth, is_pierced)) = s.depth(seg) {
+            deepest = deepest.max(depth);
+            is_crossed |= is_pierced || s.under_counts;
+        }
+    }
+    is_crossed.then_some(deepest)
+}
+
+/// How far along `n` the core has to go to be in front of the sheet, over all that it meets on the way. Below zero if it
+/// is there, and infinite if that way does not lead there.
+fn out_of(sheet: &[Sheet], seg: [D3; 2], n: D3) -> f64 {
+    let mut gone = 0.0;
+    for _ in 0..MAX_ROUNDS {
+        let here = moved(seg, n, gone);
+        if crossed(sheet, here).is_none_or(|d| d < DEEPER) {
+            return if gone > 0.0 { gone } else { f64::NEG_INFINITY };
+        }
+        let mut more = 0.0f64;
+        for s in sheet {
+            if let Some((depth, _)) = s.depth(here) {
+                let along = dot(s.n, n);
+                if along <= 1e-6 {
+                    return f64::INFINITY;
+                }
+                more = more.max(depth / along);
+            }
+        }
+        gone += more;
+    }
+    f64::INFINITY
+}
+
+impl Sheet {
+    /// Writes over `out` what the triangle goes through on its way by `along`, which is not in its plane.
+    fn sweep(&self, along: D3, out: &mut Solid) {
+        let lists = [&mut out.pts, &mut out.faces, &mut out.edges];
+        lists.into_iter().for_each(Vec::clear);
+        out.pts.extend(self.v);
+        out.pts.extend(self.v.map(|v| add(v, along)));
+        out.faces.push(self.n);
+        for k in 0..3 {
+            let edge = sub(self.v[(k + 1) % 3], self.v[k]);
+            out.faces.extend(unit(cross(edge, along)));
+            out.edges.push(edge);
+        }
+        out.edges.push(along);
+    }
 }
 
 impl Around<'_> {
+    fn count(&self) -> usize {
+        self.solids.len() + self.sets.len()
+    }
+
+    /// The triangles of the sheet of this number, if it is one.
+    fn sheet(&self, i: usize) -> Option<&[Sheet]> {
+        let set = self.sets.get(i.checked_sub(self.solids.len())?)?;
+        Some(&self.sheets[set.from..set.to])
+    }
+
+    fn owner(&self, i: usize) -> Owner {
+        match i.checked_sub(self.solids.len()) {
+            Some(sheet) => self.sets[sheet].owner,
+            None => self.solids[i].owner,
+        }
+    }
+
+    /// The border of one with round edges, and which part of its shape it is.
+    fn round_and_index(&self, i: usize) -> (f64, u32) {
+        self.solids.get(i).map_or((0.0, 0), |s| (s.round, s.index))
+    }
+
+    /// Whether the core is in it.
+    fn is_inside(&mut self, i: usize, seg: [D3; 2]) -> bool {
+        match self.sheet(i) {
+            Some(sheet) => crossed(sheet, seg).is_some(),
+            None => self.solids[i].separation(seg, self.probe) < FLUSH,
+        }
+    }
+
+    /// Adds the ways that lead out of it: a sheet is left only by the front of what is crossed.
+    fn axes(&self, i: usize, seg: [D3; 2], ways: &mut Vec<D3>) {
+        match self.sheet(i) {
+            Some(sheet) => {
+                let behind = sheet.iter().filter(|s| s.depth(seg).is_some());
+                ways.extend(behind.map(|s| s.n));
+            }
+            None => self.solids[i].axes(sub(seg[1], seg[0]), ways),
+        }
+    }
+
+    /// How far along `n` the core has to go to clear all of `from`, and which needs the most. Not finite if it can not.
+    fn travel(&self, from: &[usize], seg: [D3; 2], n: D3) -> (D3, f64, usize) {
+        let (mut need, mut deepest) = (f64::NEG_INFINITY, from[0]);
+        for &i in from {
+            let t = match self.sheet(i) {
+                Some(sheet) => out_of(sheet, seg, n),
+                None => travel(self.solids, &[i], seg, n).1,
+            };
+            if t > need {
+                (need, deepest) = (t, i);
+            }
+        }
+        (n, need, deepest)
+    }
+
+    /// The least push out of all of `from` at once, whatever else it leads into.
+    fn least_push(&mut self, seg: [D3; 2], from: &[usize]) -> Option<(D3, f64, usize)> {
+        if from.iter().all(|i| *i < self.solids.len()) {
+            return least_push(self.solids, from, seg, self.axes);
+        }
+        let mut ways = std::mem::take(self.axes);
+        ways.clear();
+        from.iter().for_each(|i| self.axes(*i, seg, &mut ways));
+        let mut best: Option<(D3, f64, usize)> = None;
+        for n in &ways {
+            let (n, t, deepest) = self.travel(from, seg, *n);
+            if !t.is_finite() || best.is_some_and(|b| t >= b.1) {
+                continue;
+            }
+            // Not through a sheet that it is out of, either.
+            let far = self.full(t.max(0.0), deepest);
+            let mut sheets = from.iter().filter(|i| **i >= self.solids.len());
+            if !sheets.any(|i| self.is_led_into(*i, seg, n, far)) {
+                best = Some((n, t.max(0.0), deepest));
+            }
+        }
+        *self.axes = ways;
+        best
+    }
+
+    /// Whether a push along `n` takes the core through a sheet from the front, or deeper behind it than it was. All of the
+    /// capsule goes `far`, and not only its core: what the core reaches by then counts.
+    fn is_led_into(&mut self, i: usize, seg: [D3; 2], n: D3, far: f64) -> bool {
+        let Some(set) = i.checked_sub(self.solids.len()).map(|i| &self.sets[i]) else {
+            return false;
+        };
+        let sheet = &self.sheets[set.from..set.to];
+        let deep = |seg| crossed(sheet, seg).unwrap_or(0.0);
+        if deep(moved(seg, n, far)) > deep(seg) + DEEPER {
+            return true;
+        }
+        let back = scale(n, -far);
+        sheet.iter().any(|s| {
+            dot(n, s.n) < -1e-6 && {
+                s.sweep(back, self.swept);
+                self.swept.separation(seg, self.probe) < -DEEPER
+            }
+        })
+    }
+
     /// Fills `joined` with what a push of the core out of `from` leads into. `deepest` is the one of them that it just clears.
     fn lead(&mut self, seg: [D3; 2], (n, t, deepest): (D3, f64, usize), from: &[usize]) {
+        let (border, _) = self.round_and_index(deepest);
+        let far = self.full(t, deepest);
+        let sheets = self.solids.len()..self.count();
+        let mut joined_sheets = std::mem::take(self.ways_into);
+        joined_sheets.clear();
+        joined_sheets
+            .extend(sheets.filter(|i| !from.contains(i) && self.is_led_into(*i, seg, n, far)));
         let Around {
             solids,
             probe,
@@ -93,7 +284,6 @@ impl Around<'_> {
             ..
         } = self;
         let front = dot(n, seg[0]).max(dot(n, seg[1]));
-        let border = solids[deepest].round;
         let mut is_in_the_way = |s: &Solid| {
             // Two round ones touch with their borders.
             let t = t + border + s.round;
@@ -106,18 +296,23 @@ impl Around<'_> {
         joined.clear();
         joined
             .extend((0..solids.len()).filter(|i| !from.contains(i) && is_in_the_way(&solids[*i])));
+        joined.extend_from_slice(&joined_sheets);
+        *self.ways_into = joined_sheets;
+    }
+
+    /// How far all of the capsule goes when its core goes `t` to clear the deepest.
+    fn full(&self, t: f64, deepest: usize) -> f64 {
+        t + self.round_and_index(deepest).0 + self.radius
     }
 
     /// The least push out of all of `from` at once that leads into nothing.
     fn least_free(&mut self, seg: [D3; 2], from: &[usize]) -> Option<(D3, f64, usize)> {
         let mut ways = std::mem::take(self.ways);
         ways.clear();
-        let dir = sub(seg[1], seg[0]);
-        from.iter()
-            .for_each(|i| self.solids[*i].axes(dir, &mut ways));
+        from.iter().for_each(|i| self.axes(*i, seg, &mut ways));
         let mut best: Option<(D3, f64, usize)> = None;
         for n in &ways {
-            let (_, t, deepest) = travel(self.solids, from, seg, *n);
+            let (_, t, deepest) = self.travel(from, seg, *n);
             let push = (*n, t.max(0.0), deepest);
             if push.1.is_finite() && best.is_none_or(|b| push.1 < b.1) {
                 self.lead(seg, push, from);
@@ -134,7 +329,7 @@ impl Around<'_> {
     fn least_of_all(&mut self, seg: [D3; 2], inside: &mut Vec<usize>) -> Option<(D3, f64, usize)> {
         let mut best = None;
         for _ in 0..MAX_ROUNDS {
-            let push = least_push(self.solids, inside, seg, self.axes)?;
+            let push = self.least_push(seg, inside)?;
             best = Some(push);
             self.lead(seg, push, inside);
             if self.joined.is_empty() {
@@ -156,18 +351,32 @@ fn find<'a>(
     scratch.clear();
     scratch.seams.pushes.clear();
     scratch.seams.taken.clear();
+    scratch.seams.sets.clear();
     for (owner, pose, shape) in statics {
-        if shape.as_trimesh().is_some()
-            || shape.as_heightfield().is_some()
-            || shape.as_triangle().is_some()
-        {
+        let is_sheet = is_sheet(shape);
+        let first = scratch.live;
+        let sheet = scratch.sheets.len();
+        let frame = Frame::new(at, capsule, pose);
+        let reach = if is_sheet {
+            prediction + BEYOND
+        } else {
+            prediction
+        };
+        if parts_of(&frame, capsule, shape, reach, scratch).is_none() {
+            scratch.live = first;
+            scratch.sheets.truncate(sheet);
             continue;
         }
-        let first = scratch.live;
-        let frame = Frame::new(at, capsule, pose);
-        if parts_of(&frame, capsule, shape, prediction, scratch) != Some(Parts::Solids) {
-            scratch.live = first;
-            continue;
+        if scratch.sheets.len() > sheet {
+            for s in &mut scratch.sheets[sheet..] {
+                s.n = rotate(pose.rotation, s.n, false);
+                s.v = s.v.map(|v| rotate(pose.rotation, v, false));
+            }
+            scratch.seams.sets.push(SheetSet {
+                owner: Some(owner),
+                from: sheet,
+                to: scratch.sheets.len(),
+            });
         }
         // From the shape's axes to the world's.
         for solid in &mut scratch.solids[first..scratch.live] {
@@ -181,6 +390,7 @@ fn find<'a>(
     let Scratch {
         solids,
         live,
+        sheets,
         axes,
         probe,
         inside,
@@ -193,38 +403,45 @@ fn find<'a>(
         taken,
         known,
         ways,
+        ways_into,
+        sets,
+        swept,
     } = seams;
     let solids = &mut solids[..*live];
     // The tree gives them in an order of its own.
     solids.sort_unstable_by_key(|s| (s.owner, s.index));
-    let solids = &*solids;
+    sets.sort_unstable_by_key(|s| s.owner);
     let mut around = Around {
         solids,
+        sheets,
+        sets,
+        radius: f64::from(capsule.radius),
+        swept,
         axes,
         probe,
         joined,
         ways,
+        ways_into,
     };
     let here = Pose::from_translation(at.translation);
     let world = Frame::new(at, capsule, &Pose::IDENTITY);
     let mut next = 0;
-    while next < solids.len() {
-        let owner = solids[next].owner;
-        let own = next..next
-            + solids[next..]
-                .iter()
-                .take_while(|s| s.owner == owner)
-                .count();
-        next = own.end;
+    while next < around.count() {
+        let owner = around.owner(next);
+        let own = next;
+        while next < around.count() && around.owner(next) == owner {
+            next += 1;
+        }
+        let own = own..next;
         if taken.contains(&owner) {
             continue;
         }
         inside.clear();
-        inside.extend(own.filter(|i| solids[*i].separation(world.seg, around.probe) < FLUSH));
+        inside.extend(own.filter(|i| around.is_inside(*i, world.seg)));
         if inside.is_empty() {
             continue;
         }
-        let Some(own) = least_push(solids, inside, world.seg, around.axes) else {
+        let Some(own) = around.least_push(world.seg, inside) else {
             continue;
         };
         around.lead(world.seg, own, inside);
@@ -233,7 +450,22 @@ fn find<'a>(
         }
         known.clear();
         known.extend_from_slice(around.joined);
-        let then = around.least_free(moved(world.seg, own.0, own.1), known);
+        // One that goes through a mesh is not led back.
+        let is_lost = |around: &mut Around, seg| {
+            let mut sheets = known.iter().filter(|i| **i >= around.solids.len());
+            sheets.any(|i| !around.is_inside(*i, seg))
+        };
+        let has_sheet = known.iter().any(|i| *i >= around.solids.len());
+        let gone = if has_sheet {
+            around.full(own.1, own.2)
+        } else {
+            own.1
+        };
+        let there = moved(world.seg, own.0, gone);
+        let then = match is_lost(&mut around, there) {
+            true => None,
+            false => around.least_free(there, known),
+        };
         let two = then.map_or(f64::INFINITY, |then| own.1 + then.1);
         let alone = around.least_free(world.seg, inside);
         let count = inside.len();
@@ -245,27 +477,22 @@ fn find<'a>(
         let Some((n, t, deepest)) = best.filter(|b| two > b.1 - FLUSH) else {
             continue;
         };
-        let deepest = &solids[deepest];
+        let (round, index) = around.round_and_index(deepest);
         let r = f64::from(capsule.radius);
-        let push = pushed(
-            &here,
-            &Pose::IDENTITY,
-            &world,
-            r,
-            (n, t),
-            deepest.round,
-            deepest.index,
-        );
-        if let (Some(push), Some((collider, _))) = (push, deepest.owner) {
+        let push = pushed(&here, &Pose::IDENTITY, &world, r, (n, t), round, index);
+        if let (Some(push), Some((collider, _))) = (push, around.owner(deepest)) {
             pushes.push((push.dist, push.normal2, collider));
             for i in inside.iter() {
-                if !taken.contains(&solids[*i].owner) {
-                    taken.push(solids[*i].owner);
+                if !taken.contains(&around.owner(*i)) {
+                    taken.push(around.owner(*i));
                 }
             }
         }
     }
 }
+
+#[cfg(test)]
+mod sheet_tests;
 
 #[cfg(test)]
 mod tests {
