@@ -722,6 +722,34 @@ fn a_games_spring_that_carries_a_load_gains_nothing() {
     }
 }
 
+/// A push that ends while the game still pushes otherwise is let go over about a second: a sled that is drawn on by its velocity,
+/// and was pressed to the ground, hardly hops.
+#[test]
+fn a_push_that_ends_leaves_little() {
+    let jobs = JobSystem::new(0);
+    let mut w = world(true);
+    floor(&mut w);
+    let sled = cube(&mut w, at(0.0, 0.1, 0.0), vec3(0.5, 0.1, 0.5), 20.0);
+    let hung = cube(&mut w, at(0.0, 0.35, 0.0), Vec3::ONE * 0.05, 1.0);
+    let middle = vec3(0.0, 0.2, 0.0);
+    tie(&mut w, [sled, hung], middle, JointKind::Fixed);
+    let mut hops = [0.0f32; 2];
+    for tick in 0..360 {
+        let is_pressed = tick < 180;
+        let down = if is_pressed { 1.0 } else { 0.0 };
+        let (v, spin) = w.body_velocity(sled).unwrap();
+        w.set_velocity(sled, vec3(2.0, v.y - down, 0.0), spin)
+            .unwrap();
+        w.step(&jobs, DT);
+        if !is_pressed {
+            let hop = &mut hops[usize::from(tick >= 240)];
+            *hop = hop.max(place(&w, sled).y - 0.1);
+        }
+    }
+    println!("hops by {} m, and later by {} m", hops[0], hops[1]);
+    assert!(hops[0] < 0.01 && hops[1] < 0.002, "{hops:?}");
+}
+
 /// How long a push has gone on is in a full snapshot.
 #[test]
 fn a_pushed_plank_goes_on_bit_for_bit() {

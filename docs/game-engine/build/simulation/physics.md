@@ -2503,7 +2503,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 - *The setting.* `physics.backend: engine` turns the whole in-house step on, in `PhysicsWorldDesc::from_settings`, `apply_settings` and `apply_cvars`. `rapier` stayed the default until PHYS-74. `physics.substeps` is that backend's only.
 - *One speed limit* (`src/solve/limit.rs`): 400 m/s, as on the backend, and 1,000 rad/s, for every dynamic body, loose or on joints. A loose body is slowed in each substep before it is moved, and what the last bounce of a tick gave as the tick ends; its direction stays.
   Bodies on joints had 500 m/s and 5,000 rad/s, and keep their guard for straight speeds; one that turns too fast is slowed and its joints go on, or a motor would throw its wheel off. What begins a tick faster is slowed first, and bodies that joints tie together all by one share. Kinematic bodies and projectiles have no limit.
-- *`MPSN` version 3 is fixed.* What the step keeps has a number of its own (1) and its length before it, and another number is refused with `SnapshotMismatch`: PHYS-67 and PHYS-72 may change it by raising the number. A snapshot fits a world of the same substeps in a tick, which the in-house step does not take from `physics.substeps`.
+- *`MPSN` version 3 is fixed.* What the step keeps has a number of its own (1; 2 since PHYS-77) and its length before it, and another number is refused with `SnapshotMismatch`: PHYS-67 and PHYS-72 may change it by raising the number. A snapshot fits a world of the same substeps in a tick, which the in-house step does not take from `physics.substeps`.
   Versions 1 and 2 are as they were to the byte.
 - *The gate.* `cargo run -p xtask -- test-physics-step`, a step of `xtask ci`, runs the suites of `euc_physics` and `euc_vehicles`, `prediction` of `euc_netcode` and `vehicle` of `euc_gameplay_net` once more on the in-house step, and `beside` and `unreached` in release. With `--affected` it runs what the change reaches.
   Five tests that assert the backend's default or bytes name its step themselves, so both runs pass whole.
@@ -6249,36 +6249,52 @@ Since that table was made small swings gain no energy any more (PHYS-74), so mea
 **Gates.** In the 192 runs, as a test in release with fewer in debug: at each slack the deck moves by at most 4 mm in the median and 10 at the most, and no car creeps over 10 mm. Arms, tables and heaps sleep as often as before. The city on one core is no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
 
 **Built.** Two causes, each mended once.
-- *A push each tick was a knock.* A car's wheels give a plank of 60 kg nearly 2 m/s down at once, 60 times a second. A plank that hangs jumped by millimetres before its joints turned it back. What a game pushes on a body on joints about as hard as the tick before now works through the tick as a force, as it did on a body that the ground holds (`src/solve/rest.rs`). A push of over twice the last one's speed is still a knock.
-- *Joints chased rounding.* The place of a body is rounded by about a micrometre. Each substep pulled that together, and what is off along a deck that is drawn nearly straight moves it a hundred times as far across. So it never lay still, and swung on for minutes. A joint that is off by 0.01 mm or 0.00001 radians, or by what the numbers round where the body is, is left so (`NEAR`, `src/solve/joint.rs`).
+- *A push each tick was a knock.* A car's wheels give a plank of 60 kg nearly 2 m/s down at once, 60 times a second. A plank that hangs jumped by millimetres before its joints turned it back. What a game has pushed a body on joints by, on average over about the last second, now works through the tick as a force (`Known::steady`, `src/world/step.rs`, and `src/solve/rest.rs`). It is taken out of the body's velocity whole in every tick in which the game pushes, and what is left of the push acts at once. On a body that the ground holds the whole push is a force, as before.
+  So a push that lasts is a force after about a second, and one that changes from tick to tick is a knock. That is what a game's own spring needs: given as a force it acts 5/12 of a tick late, gains energy, and at 2 Hz without damping goes from 0.13 to 15 m in ten seconds.
+  The review asked for a share of today's push in place of the average itself. There a spring that carries a weight never comes to rest: at 4 Hz it still swings by 39 mm after 30 s, for 41 at first.
+- *Joints chased rounding.* The place of a body is rounded by about a micrometre. Each substep pulled that together, and what is off along a deck that is drawn nearly straight moves it a hundred times as far across. So it never lay still, and swung on for minutes. A joint that is off by 0.01 mm or 0.00001 radians is left so, and far from the origin one whose places are off by no more than the numbers round there (`NEAR`, `src/solve/joint.rs`).
 
 `BRAKED_TURN` stays at 0.25: without it, and with softer joints, the deck went on.
 
 | Banks nearer by | The deck before, median and most | Now | The car creeps now, the most |
 |---|---|---|---|
-| 0 | 0.4, 3.5 mm | 0.10, 0.2 | 2.3 mm |
-| 5 mm | 12.6, 20.6 | 0.02, 1.2 | 3.9 |
-| 1 cm | 15.9, 42.6 | 0.02, 0.3 | 2.3 |
-| 2 cm | 14.6, 30.3 | 0.01, 0.2 | 1.4 |
-| 5 cm | 0.8, 10.2 | 0.01, 0.7 | 1.9 |
-| 10 cm | 2.9, 9.7 | 0.01, 0.4 | 0.9 |
-| 20 cm | 2.4, 24.6 | 0.07, 2.3 | 3.3 |
-| 30 cm | 4.6, 57.6 | 0.17, 1.7 | 1.7 |
+| 0 | 0.4, 3.5 mm | 0.09, 0.2 | 2.5 mm |
+| 5 mm | 12.6, 20.6 | 0.02, 0.1 | 0.8 |
+| 1 cm | 15.9, 42.6 | 0.02, 0.2 | 1.6 |
+| 2 cm | 14.6, 30.3 | 0.02, 0.3 | 1.7 |
+| 5 cm | 0.8, 10.2 | 0.02, 1.4 | 3.8 |
+| 10 cm | 2.9, 9.7 | 0.02, 1.1 | 1.6 |
+| 20 cm | 2.4, 24.6 | 0.10, 0.9 | 1.3 |
+| 30 cm | 4.6, 57.6 | 0.31, 1.1 | 4.5 |
 
 | What | Bound | Found |
 |---|---|---|
 | The deck, at each slack | 4 mm in the median, 10 at the most | above |
 | The car | 10 mm | above |
 | Asleep after 15 s, of 240 arms and 240 tables | as many as before | 113 and 133; 113 and 125 before |
-| The city on one core, 80 steps, instructions | 2% | +0.2% |
+| The city on one core, 80 steps, instructions | 2% | +0.7% |
+| Restoring 64 bodies in contact, the median of 8 runs | 5% | 0.117 ms, as before; 2,000 in contact in regions 6.97 ms for 6.37 |
 
 **Not the fault of PHYS-75.** As many loaded arms and tables go on moving as before.
 
 **Known limit.** With no slack at all and a stiff box of 1,350 kg for the car, or one plank that heavy, a deck of twelve still goes up and down by 9 to 25 mm (27 before for the box). There no shape of the deck carries the load: it is held by what the joints are off, and the equations are solved in too few digits to take the bounce out in four passes. With eight it is 5 mm. 5 mm of slack in 12 m is enough.
 
-**A restore over a region's edge.** A body that crosses an edge has a new handle in the backend, so what it does after a restore differs in the last bits now and then: from tick 300 on in 52 of 200 heaps of `a_heap_in_a_region_goes_back_bit_for_bit` that are moved by a millimetre each, 42 before, by at most 2 µm. The test's own heap goes back bit for bit both ways. PHYS-67 takes that away.
+**Known of pushes that end.** While the game still pushes a body otherwise, a push that ended is let go over about a second. A sled that is drawn on by its velocity, and was pressed down by 1 m/s a tick, hops by 7 mm when that ends and is 97 mm behind. A body whose velocity is set every tick, with a chain hanging on it, sinks a little faster (4.82 m in 10 s for 4.21). A spring without any damping may grow by up to 0.3% a second, at about 0.4 Hz; one with 0.5% never does.
 
-**Tests.** `a_loaded_bridge_lies_still` (`euc_vehicles`, the 192 runs in release and 8 in debug), `a_loaded_deck_comes_to_rest` near the origin and 1 km out, `a_steady_push_on_what_hangs_is_no_knock`. All three fail without the change.
+**A restore over a region's edge.** A body that crosses an edge has a new handle in the backend, so what it does after a restore differs in the last bits now and then: and that is **more often than before**. Of 200 heaps of `a_heap_in_a_region_goes_back_bit_for_bit`, with the edge moved on by a millimetre each time:
+
+| | Before | Now | 100 mm nearer the origin, before | Now |
+|---|---|---|---|---|
+| Differ when gone back to at once | 4 | 28 | 42 | 52 |
+| Differ when gone back to a second later | 95 | 147 | 152 | 114 |
+| The most | 0.9 µm | 1.9 µm | 1.0 µm | 1.9 µm |
+| Over the test's bound of 0.1 mm | 0 | 0 | 0 | 0 |
+
+Likely, but not proven: a joint used to pull such a difference away, and now leaves it when it is inside the margin. The test's own heap goes back bit for bit both ways. PHYS-67 takes that away.
+
+**Tests.** `a_loaded_bridge_lies_still` (`euc_vehicles`, the 192 runs in release and 8 in debug), `a_loaded_deck_comes_to_rest` near the origin and 1 km out, `a_steady_push_on_what_hangs_is_no_knock`. All three fail without the change. For what the first form got wrong: `a_games_spring_gains_nothing_on_a_joint`, `a_games_spring_that_carries_a_load_gains_nothing`, `a_push_that_ends_leaves_little`, and `a_pushed_plank_goes_on_bit_for_bit` for snapshots.
+
+**Reviewed.** `reviews/phys77-ruling.md` (Decision Maker, 2026-12-27): approved with changes, all made. Its addendum approves the average in place of a share.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
 

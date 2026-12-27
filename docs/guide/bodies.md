@@ -44,8 +44,8 @@ have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none ei
 What hangs on a joint swings on for minutes and then comes to rest by itself. For a door or lamp that should stop sooner,
 raise its `angular_damping`.
 
-A push that you give every tick to something on joints, as wheels, wind or a thruster do, works evenly through the tick. One
-that comes suddenly is a knock.
+A push that you give every tick to something on joints, as wheels, wind or a thruster do, works evenly through the tick once
+it has gone on for about a second. One that comes suddenly, or changes from tick to tick, acts at once.
 
 ## Lifts, crushers and closing doors
 

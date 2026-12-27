@@ -136,3 +136,53 @@ Then PHYS-77 is `done` by this ruling. Until then it stays in `review`. If a gat
 ## Not run
 
 Debug builds, clippy, `xtask ci`, the backend's step, instruction counts, allocations, ARM and WebAssembly. The changes were tried in a copy outside the repository that is gone. There `steady` was kept as a velocity a tick and not in snapshots, which is the same for ticks of one length. With changes 1 and 2 all of `joints` and `ground` and the three tests of `joint_record` that are not ignored passed. `replay` passed with change 1 alone.
+
+# Addendum: the form of change 1
+
+Decision Maker (`claude-opus-5-6`), 2026-12-27, on `a094e0f58`. A delegated ruling, not the owner's own.
+
+**Approved: the average is taken out whole, and not as a share.** It replaces the form in change 1. My form was wrong for a spring that carries a weight: a share with ends to it is not even from tick to tick, and holds the swing up. In the new form what is a force depends on the past pushes alone and adds up like them, so that it can be worked out as well as tried. Change 2 is in as asked. Changes 3 to 5 and "What closes it" stand, with the points below.
+
+**Springs, worked out** (six substeps at 60 Hz, a body alone, the push by where it is and how fast it goes). Up to 8 Hz:
+
+| Damping | The most that a swing grows |
+|---|---|
+| none | 0.3% a second, at about 0.4 Hz; from about 1.2 Hz on it shrinks |
+| 0.5% and more | never |
+
+A knock each tick keeps a spring without damping as it is. The same holds with three substeps at 128 Hz. Near 12 Hz, where a knock each tick is about to fail too, one with 50% fails a little sooner. That is accepted. The two spring tests give the figures handed in (M).
+
+**What was asked about** (M; "before" is a knock each tick, as before this package):
+
+| | Before | My form | The new one |
+|---|---|---|---|
+| A thruster stops at 36 m/s: how far it goes in the next second | 35.637 m | 35.638 | 35.638 |
+| It falls to a ten-thousandth instead | 35.638 | 35.639 | 35.588 |
+| It turns round instead | 29.596 | 29.600 | 29.576 |
+| A box on a joint, pressed to the floor by 2 m/s a tick, then torn up as hard for two ticks: how high it is | 93 mm | 93 | 119 |
+| The same box pressed on, then hardly at all, or hardly and aside | 0.4 mm | 0.4 | 0.4 |
+| A plank pressed by 2 m/s a tick, then let go: how far it swings in the next second | 30 mm | 30 | 30 |
+| Pressed on by a ten-thousandth | 30 | 30 | 12 |
+| Pushed up as hard for good | 465 | 471 | 465 |
+| A chain's head held still by a velocity of zero: how far it sinks in 10 s | 4.21 m | 4.82 | 4.82 |
+| Sent to and fro by its velocity, turned round each second: the same | 3.66 | 4.55 | 5.02 |
+| Drawn to a place and back by its velocity: how far it is off at the end | 13 mm | 18 | 19 |
+| A door turned by its velocity, then the other way, after 2 s more | 0.393 rad | 0.393 | 0.400 |
+| A sled drawn at 2 m/s by its velocity, pressed down by 1 m/s a tick until it is let go: how high it hops | 0 | 0 | 6.8 mm |
+| How far behind it is a second and more later | 0 | 5 mm | 97 mm |
+
+- *A push that stops* leaves nothing. With no push at all in a tick nothing is taken out.
+- *One that stops while the game still pushes otherwise* is let go over about a second: in each tick the body is knocked back by what is left of the average and brought up to speed again. It ends each tick at the right speed. It is a little behind, and what is pressed to the ground may hop. The hop is about 7 mm for each m/s that a tick was pushed by, so 1 mm for a push as strong as gravity. Accepted: it is small, is over in a second and gains nothing.
+- *A sudden push the other way* goes farther by the same measure, once. Accepted.
+- *A push that turns* now has an average of its own, which is right.
+- Limits on how much of the average is taken, at 2, 4 and 10 times the push, were tried. At 2 and 4 the loaded spring of 4 Hz lasts again, and at 10 the sled still hops by 5 mm. None is taken.
+
+**The bridge**: 192 runs again, the deck 1.4 mm at the most and the car's creep 4.5 (M). As handed in.
+
+## What is still to do
+
+1. Changes 3 to 5. The build spec describes this form and not mine, says why, and gives the sled's hop and the spring without damping as what is known.
+2. Of the tests: the bounds stay. The one for the load may stay at a tenth. Add `a_push_that_ends_leaves_little`: the sled above hops by less than 10 mm in the second after it is let go, and by less than 2 mm from a second after on (found: 6.8 and 0.7).
+3. The time to take and restore 64 bodies is measured with the 24 bytes, not the 12 I allowed for. The bound of 5% stands.
+
+**Not run**: what the first part names, and `replay`, `snapshots`, `solve_alloc` and the rest of the suites on this commit, which the release run covers.
