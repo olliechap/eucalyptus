@@ -55,8 +55,8 @@ use crate::exits::{free_exit, Way};
 use crate::surroundings::CARRY_S;
 use crate::{
     pawn_capsule, CharacterMovement, DamageTaker, ExternalStep, InteractOutcome, Interacted,
-    Interactor, LifeState, MovementMode, MovementParams, PawnInput, WarpedMontage, WarpedMove,
-    WarpedMoveEnd, WarpedMoveKind,
+    Interactor, LifeState, MovementMode, MovementParams, PawnInput, SeatShot, WarpedMontage,
+    WarpedMove, WarpedMoveEnd, WarpedMoveKind,
 };
 
 /// Forwards riders' input to their mounts, gets riders off on use, and throws riders off mounts
@@ -130,6 +130,9 @@ pub struct MountSeat {
     /// How a camera that follows a rider here frames it. Without one it frames the rider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<SeatCamera>,
+    /// Whether the rider may shoot from here.
+    #[serde(default, skip_serializing_if = "SeatShot::is_free")]
+    pub shoot: SeatShot,
 }
 
 /// Where a camera that follows a seat's rider looks from. It goes by the mount as it is drawn, so
@@ -168,6 +171,7 @@ impl MountSeat {
             on_entity: false,
             exit: None,
             camera: None,
+            shoot: SeatShot::Free,
         }
     }
 
@@ -181,11 +185,12 @@ impl MountSeat {
             lean: None,
             exit: None,
             camera: None,
+            shoot: SeatShot::Free,
         }
     }
 
     /// Where a user reaches for it, in the mount's frame.
-    fn reached_at(&self) -> Vec3 {
+    pub(crate) fn reached_at(&self) -> Vec3 {
         self.camera
             .map_or(self.offset.translation, |camera| camera.seat)
     }
@@ -325,6 +330,13 @@ impl Riding {
     pub fn thrown(&self) -> bool {
         self.thrown
     }
+}
+
+/// The seat that `riding` is on, also of a mount that is gone.
+pub(crate) fn seat_row<'a>(world: &'a World, riding: &'a Riding) -> Option<&'a MountSeat> {
+    let mountable = world.get::<Mountable>(riding.mount);
+    let seat = mountable.and_then(|m| m.seat(riding.seat));
+    seat.or(riding.on_entity.as_ref())
 }
 
 /// On a client's rider: its [`Riding`] says what the server decided, and nothing here acts on it.

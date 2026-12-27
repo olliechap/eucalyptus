@@ -80,6 +80,7 @@ pub mod save_world;
 pub mod scenario;
 pub mod script_api;
 mod seat_camera;
+mod seat_shots;
 mod shake;
 mod sight;
 mod surroundings;
@@ -198,6 +199,7 @@ pub use scenario::{
 };
 pub use script_api::register_script_api;
 pub use seat_camera::seat_view;
+pub use seat_shots::{may_shoot, LeftSeat, SeatShot, ShootArc, ShootsFrom, ShotPasses};
 pub use shake::{CameraClock, KickAt, ShakeAt, ShakeSettingsFeed, ShakeTriggers, ViewAspect};
 pub use sight::{
     follow_sight_blocker, live_sight_blockers, sight_blocked, sight_blockers_at, sight_tick,

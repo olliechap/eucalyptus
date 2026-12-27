@@ -2,8 +2,8 @@
 
 use euc_ecs::{ChildOf, Component, Entity, Event, With, World};
 use euc_gameplay::{
-    resolve_hit, send_damage, Carried, DamageRequest, DamageSource, ExternalStep, GameplayClock,
-    PawnActions, PawnInput, ViewKick,
+    look_of, may_shoot, resolve_hit, send_damage, Carried, DamageRequest, DamageSource,
+    ExternalStep, GameplayClock, PawnActions, PawnInput, Riding, ShotPasses, ViewKick,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_physics::{
@@ -222,11 +222,6 @@ pub fn hit_owner(world: &World, entity: Entity) -> Entity {
         .map_or(entity, |z| z.owner)
 }
 
-/// Whether a hit is one of the shooter's own colliders (hit-zone colliders on its bones too).
-fn own_hit(world: &World, owner: Entity, h: &RayHit) -> bool {
-    matches!(h.entity, Some(e) if e == owner || resolve_hit(world, e).is_some_and(|(o, _)| o == owner))
-}
-
 /// The bodies a client draws away from where they are simulated, as one shooter sees them
 /// (NETC-06): each entity with a `VisualOffset` (a remote entity drawn at render time, or a
 /// corrected one being eased) other than the shooter, with its body and its simulated and drawn
@@ -309,7 +304,7 @@ impl DrawnBodies {
     }
 }
 
-/// The first hit along `ray` not part of `owner`: at the drawn poses with `drawn`, else in
+/// The first hit along `ray` that a shot of `owner` does not go through: at the drawn poses with `drawn`, else in
 /// `owner`'s [`HitscanView`] or the live world.
 /// The filter every bullet trace starts from: every layer, solids only. The shooter's own body
 /// is excluded per trace. Anti-cheat's line-of-sight sampler re-traces with its layers
@@ -329,6 +324,7 @@ fn trace_in(
     if let Some(body) = physics.body_of(owner) {
         filter = filter.exclude_body(body);
     }
+    let passes = ShotPasses::of(world, owner);
     let mut hits = Vec::new();
     let Some(drawn) = drawn else {
         match world.resource::<HitscanView>().filter(|v| v.owner == owner) {
@@ -336,7 +332,7 @@ fn trace_in(
             Some(HitscanView { query: None, .. }) => return None,
             None => physics.query().raycast_all(ray, &filter, &mut hits),
         }
-        return hits.into_iter().find(|h| !own_hit(world, owner, h));
+        return hits.into_iter().find(|h| !passes.passes(world, h.entity));
     };
     // The live world once with the drawn bodies left out, then each drawn body alone with the
     // ray moved into its simulated frame; the nearest hit wins, reported at the drawn pose.
@@ -345,7 +341,7 @@ fn trace_in(
     query.raycast_all(ray, &filter, &mut hits);
     let mut best = hits
         .into_iter()
-        .find(|h| !own_hit(world, owner, h) && !moved.iter().any(|(b, _, _)| *b == h.body));
+        .find(|h| !passes.passes(world, h.entity) && !moved.iter().any(|(b, _, _)| *b == h.body));
     for (body, sim, at) in moved {
         // The ray in the body's simulated frame: q = at.p + R (p − sim.p), R = at.r · sim.r⁻¹.
         let back = |v: Vec3| sim.rotation.rotate(at.rotation.inverse().rotate(v));
@@ -358,6 +354,7 @@ fn trace_in(
             &filter.only_body(*body),
         );
         if let Some(h) = alone
+            && !passes.passes(world, h.entity)
             && best.as_ref().is_none_or(|b| h.distance < b.distance)
         {
             let ahead = |v: Vec3| at.rotation.rotate(sim.rotation.inverse().rotate(v));
@@ -554,6 +551,25 @@ pub fn weapon_actions(world: &World, entity: Entity, w: &Weapon) -> PawnActions 
     }
 }
 
+/// Whether the seat that `owner` is on keeps it from using a weapon of `def` along its look now
+/// (GAME-78): [`may_shoot`], and nobody swings in a vehicle.
+pub fn seat_holds_fire(world: &World, owner: Entity, def: &crate::WeaponDef) -> bool {
+    if world.get::<Riding>(owner).is_none() {
+        return false;
+    }
+    let swings = matches!(def.delivery, Delivery::Melee { .. });
+    if swings && ShotPasses::of(world, owner).mount.is_some() {
+        return true;
+    }
+    look_of(world, owner).is_some_and(|look| !may_shoot(world, owner, look))
+}
+
+/// Takes the trigger out of `actions`, and ends a burst. A reload and a cooldown go on.
+pub fn hold_fire(w: &mut Weapon, actions: &mut PawnActions) {
+    (actions.fire, actions.aim) = (false, false);
+    w.burst_left = 0;
+}
+
 /// The rounds `owner` has in reserve for `def`: unlimited when it takes no ammo item.
 pub fn reserve_for(world: &World, owner: Entity, def: &crate::WeaponDef) -> u32 {
     reserve_of(world, owner, def.ammo_item.as_deref())
@@ -717,7 +733,10 @@ pub fn run_weapons(world: &mut World) {
         let Some(def) = library.get(w.def).cloned() else {
             continue;
         };
-        let actions = weapon_actions(world, entity, &w);
+        let mut actions = weapon_actions(world, entity, &w);
+        if seat_holds_fire(world, w.owner, &def) {
+            hold_fire(&mut w, &mut actions);
+        }
         let reserve = reserve_for(world, w.owner, &def);
         step_weapon(&mut w, &def, actions, reserve, &clock, &mut step);
         apply_weapon_step(world, entity, &mut w, &library, &step);

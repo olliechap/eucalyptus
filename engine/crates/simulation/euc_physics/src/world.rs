@@ -2283,16 +2283,21 @@ impl PhysicsWorld {
         self.state.collider_meta.get(&collider).map(|m| m.body)
     }
 
+    /// The colliders of `body`, in their handles' order.
     pub fn colliders_of(&self, body: BodyHandle) -> Vec<ColliderHandle> {
-        if let Some(g) = self.grid.as_deref() {
-            return g.colliders_of(body);
-        }
-        self.state
-            .collider_meta
-            .iter()
-            .filter(|(_, m)| m.body == body)
-            .map(|(h, _)| *h)
-            .collect()
+        let mut out = match self.grid.as_deref() {
+            Some(g) => g.colliders_of(body),
+            // By the body's own list, not by a search through every collider there is.
+            None => {
+                let rigid = self.state.bodies.get(raw_body(body));
+                let all = rigid.into_iter().flat_map(|b| b.colliders());
+                all.map(|c| collider_handle(*c))
+                    .filter(|h| self.state.collider_meta.contains_key(h))
+                    .collect()
+            }
+        };
+        out.sort_unstable();
+        out
     }
 
     /// Whether the collider is recorded for rewound hit checks.

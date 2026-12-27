@@ -2,6 +2,7 @@
 //! every fate is the same as the inline batch's, at any worker count.
 
 use euc_ecs::{World, WorldDesc};
+use euc_gameplay::ShotPasses;
 use euc_gameplay_weapons::*;
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_physics::*;
@@ -84,6 +85,11 @@ fn shots(world: &mut World) -> Vec<(euc_ecs::Entity, ProjectileShot)> {
                 drag: 0.01,
                 ticks_left: 3,
                 travelled: 0.0,
+                passes: ShotPasses {
+                    shooter: owner,
+                    mount: None,
+                    seen: None,
+                },
             };
             (owner, shot)
         })

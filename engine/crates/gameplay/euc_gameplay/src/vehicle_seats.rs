@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::riding::{throw_off, too_fast, under, velocity_of};
 use crate::{
-    MountRefusal, MountSeat, Mountable, RidePhase, Riding, SeatCamera, SeatLean, VehicleIntent,
-    WarpedMontage,
+    MountRefusal, MountSeat, Mountable, RidePhase, Riding, SeatCamera, SeatLean, SeatShot,
+    VehicleIntent, WarpedMontage,
 };
 
 /// Throws riders off and sees to vehicles without a driver. After `gameplay.riders`, before
@@ -54,11 +54,16 @@ pub struct SeatFit {
     pub max_speed_mps: Option<f32>,
     /// [`Mountable::driver_first`].
     pub driver_first: bool,
+    /// Whether, and how far round, whoever drives may shoot: [`MountSeat::shoot`]. For one seat
+    /// alone, change it in what [`seats_of`] gives.
+    pub driver_shoots: SeatShot,
+    /// The same for everybody else.
+    pub passengers_shoot: SeatShot,
 }
 
 impl Default for SeatFit {
     /// A pose that sits 0.9 m above the character's origin, no montages and no lean; the driver's
-    /// seat first, up to 2 m/s.
+    /// seat first, up to 2 m/s. Nobody shoots.
     fn default() -> Self {
         Self {
             origin: Vec3::new(0.0, -0.9, 0.0),
@@ -67,6 +72,8 @@ impl Default for SeatFit {
             lean: None,
             max_speed_mps: Some(MOST_MPS),
             driver_first: true,
+            driver_shoots: SeatShot::Never,
+            passengers_shoot: SeatShot::Never,
         }
     }
 }
@@ -78,6 +85,10 @@ pub fn seats_of(desc: &VehicleDesc, fit: &SeatFit) -> Mountable {
         let at = vec3(seat.position);
         MountSeat {
             drives: seat.role == SeatRole::Driver,
+            shoot: match seat.role {
+                SeatRole::Driver => fit.driver_shoots,
+                _ => fit.passengers_shoot,
+            },
             lean: fit.lean.clone(),
             exit: Some(index),
             camera: Some(SeatCamera {

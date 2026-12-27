@@ -499,6 +499,7 @@ fn server_refuses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_gameplay::ShotPasses;
 
     /// `value` after the quantised codec, as a client that does not own it gets it.
     fn wire(value: &NetProjectile) -> NetProjectile {
@@ -544,6 +545,11 @@ mod tests {
             drag: 0.0,
             ticks_left: 10,
             travelled: 0.0,
+            passes: ShotPasses {
+                shooter: nobody,
+                mount: None,
+                seen: None,
+            },
         };
         let net = NetProjectile::capture(&s, 7);
         assert_eq!(net.position(), s.position, "stored exact (REPL-25)");
