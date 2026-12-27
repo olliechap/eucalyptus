@@ -1989,18 +1989,31 @@ to be passed on is hit, and is to be told to get ahead; turning round on a way i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VEH-30 | todo |
+| P5 | M | VEH-30 | done |
 
 **Goal.** A chaser whose quarry turned round comes round on its way too, alone and with others. The caller gives it the way in the other order.
 
 **Tests.** Bounds by the Decision Maker (`reviews/veh24-ruling.md`).
 
-| What | Bound | Today |
-|---|---|---|
-| Alone, from 0, 8 and 15 m/s; car, SUV and motorbike on ways 7, 10 and 14 m wide, truck on 10 and 14 m | round in 15 s, the truck in 25; no corner off the way | 22 of 27 leave it, and every truck, by up to 19 m |
-| Four that box a quarry in, on ways 10 and 14 m wide; 16 runs | off the way by 1 m at most; no contact between chasers over 9 m/s | 11 of 16 leave it, by up to 31 m |
+| What | Bound | Before | Now |
+|---|---|---|---|
+| Alone, from 0, 8 and 15 m/s; car, SUV and motorbike on ways 7, 10 and 14 m wide, truck on 10 and 14 m | round in 15 s, the truck in 25; no corner off the way | 22 of 27 leave it, and every truck, by up to 19 m | none leaves it; car, SUV and motorbike round in 2.9 to 10.0 s, the truck in 10.0 to 24.3 s, and about 26 s from some other starts |
+| Four that box a quarry in, on ways 10 and 14 m wide; 16 runs | off the way by 1 m at most; no contact between chasers over 9 m/s | 11 of 16 leave it, by up to 31 m | 0.00 m by their own driving; at most 4.3 m/s. In 2 runs the quarry shoves the one at its side off, by 3.9 and 5.9 m, and goes further off itself |
+| The same four, 30 s: of the runs in which the quarry gets away, all are round in at least 9 of 10; in 2 of 16 at most one is over 1 m off, by 6.5 m at most | as said | 9 of 10, by 26 s | 10 of 10, by 25 s; those 2 |
+| On a way that begins 0 or 10 m behind it, from 0 and 15 m/s | no corner off the way, round in 15 s, the truck in 26 | up to 10.1 m off | none leaves it |
+| Shut in with 1 m free at each end, told of it or not | says that it is stuck | never | after 6 to 16 s |
+| A motorbike with a car or a wall that it is told of 2 to 7 m ahead, from 0 and 5 m/s | no contact | hits it at 2.2 m/s | 0.06 m left at least; it says that it is stuck, or goes by |
+| Beyond the bounds: in a bend of 40 m from standing at 100 to 260 degrees to the way, up to 1.5 m aside, on 8 m, the truck on 12 m; 120 runs | no corner further off than at the start, round in 30 s | – | all |
 
-**Change.** `src/pursuit.rs`, its tests.
+In bends (`stays_on_its_way_in_bends`) 44 of 54 now hold the quarry, 41 before, and 3 leave their way by at most 0.56 m, 1 by 0.29 before. A call as it turns takes 2 to 4 µs.
+
+**How.** A chaser whose nose points against its way slows down beside the edge that it turns away from. It then goes round with its wheels at the stop, ahead and back by turns, and stops each time before a corner leaves the way or meets something. Beside an edge or a wreck where it cannot swing it goes straight first.
+A two-wheeler goes on until its circle fits. Something that it was not told of and that holds it makes it change after `stuck_s`. One that gets no further round for 5 s says that it is stuck, and goes on trying.
+Two that turn beside each other end nose to nose, so whoever is further on goes first. Before it begins, a chaser waits up to about 2.5 s for anything near it and further on that does not point along the way, a wreck, oncoming traffic and the quarry too. One that already turns does not wait, and two that are exactly level both go. A chaser reckons that a mate ahead of it on the way slows down as the quarry does.
+
+**Limits that stay.** A quarry that turns off the way takes with it whoever holds that side; the two are locked together. On a way that is not about 1 m wider than the vehicle is long, the vehicle leaves it by what is missing.
+
+**Change.** `src/pursuit.rs`, `src/pursuit/turns.rs` (new), `tests/pursuit_turns.rs` (new), `tests/pursuit_box.rs`, `tests/pursuit.rs`, `tests/bench.rs`, `tests/support/chase.rs`.
 
 **Spec.** Evolution path v1 (P5); population's law response.
 
