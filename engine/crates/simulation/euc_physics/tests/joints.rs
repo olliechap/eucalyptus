@@ -468,13 +468,15 @@ fn a_chain_carries_a_heavy_load() {
     assert!(place(&w, last).x < -1.0, "it did not swing");
 }
 
-/// 30 ragdolls dropped on each other fall asleep: half of the ways of dropping them within 5.5 s, nine in ten within 7 and all
-/// within 12. A debug build tries one.
+/// 30 ragdolls dropped on each other fall asleep. Of 576 ways of dropping them half sleep within 4.8 s, one in 25 takes over
+/// 7 and one in 100 over 12, and it was so before PHYS-76 too. The limits find heaps that all
+/// take a second longer, and mostly four times as many that take over 7 s. Twice as many they hardly find. A debug build
+/// tries one.
 #[test]
 fn a_heap_of_ragdolls_sleeps() {
     let jobs = JobSystem::new(0);
     let desc = humanoid();
-    let seeds = if cfg!(debug_assertions) { 1 } else { 24 };
+    let seeds = if cfg!(debug_assertions) { 1 } else { 48 };
     let mut times = Vec::new();
     for seed in 0..seeds {
         let mut w = world(true);
@@ -499,7 +501,7 @@ fn a_heap_of_ragdolls_sleeps() {
             w.step(&jobs, DT);
             dolls.iter().all(|d| w.ragdoll_asleep(d))
         });
-        times.push(slept.expect("still awake after 15 s") as f64 * DT);
+        times.push(slept.map_or(f64::INFINITY, |t| t as f64 * DT));
         for b in dolls.iter().flat_map(|d| &d.bodies) {
             let y = place(&w, *b).y;
             assert!((0.0..3.0).contains(&y), "{y}");
@@ -507,11 +509,86 @@ fn a_heap_of_ragdolls_sleeps() {
     }
     times.sort_by(f64::total_cmp);
     println!("asleep after {times:.1?} s");
-    assert!(times[times.len() - 1] < 12.0, "{times:?}");
+    let over = |s: f64| times.iter().filter(|t| **t > s).count();
+    assert!(over(12.0) * 16 <= seeds, "{times:?}");
     if seeds > 1 {
+        assert!(over(7.0) * 8 <= seeds, "{times:?}");
         assert!(times[seeds / 2] < 5.5, "{times:?}");
-        assert!(times[seeds * 9 / 10] < 7.0, "{times:?}");
     }
+}
+
+/// Ties two bodies at `middle` that do not touch each other.
+fn tie(w: &mut PhysicsWorld, [a, b]: [BodyHandle; 2], middle: Vec3, kind: JointKind) {
+    let joint = JointDesc {
+        contacts_enabled: false,
+        ..joint(w, a, b, middle, kind)
+    };
+    w.create_joint(&joint).unwrap();
+}
+
+/// Hinged links held out from a post, bent as far as their limits let them, with a load at the end.
+fn loaded_arm(w: &mut PhysicsWorld, mut r: impl FnMut(f32, f32) -> f32) -> Vec<BodyHandle> {
+    let links = 2 + r(0.0, 9.0) as usize;
+    let (limit, load) = (r(0.03, 0.15), r(1.0, 10.0));
+    let hinge = JointKind::Revolute {
+        axis: Vec3::X,
+        limits: Some([-limit, limit]),
+    };
+    let post = w.create_body(&BodyDesc::fixed(at(0.0, 6.0, 0.0))).unwrap();
+    let mut all = vec![post];
+    for i in 0..links {
+        let z = 0.2 * i as f32;
+        let link = cube(w, at(0.0, 6.0, z + 0.1), vec3(0.02, 0.02, 0.09), 0.3);
+        tie(w, [all[i], link], vec3(0.0, 6.0, z), hinge.clone());
+        all.push(link);
+    }
+    let z = 0.2 * links as f32;
+    let weight = cube(w, at(0.0, 6.0, z + 0.2), Vec3::ONE * 0.15, 0.3 * load);
+    tie(w, [all[links], weight], vec3(0.0, 6.0, z), JointKind::Fixed);
+    all.push(weight);
+    all.split_off(1)
+}
+
+/// A table on four welded legs with a load on it.
+fn loaded_table(w: &mut PhysicsWorld, mut r: impl FnMut(f32, f32) -> f32) -> Vec<BodyHandle> {
+    let top = cube(w, at(0.0, 0.83, 0.0), vec3(0.5, 0.03, 0.5), 20.0);
+    let mut all = vec![top];
+    for (x, z) in [(-0.4, -0.4), (0.4, -0.4), (-0.4, 0.4), (0.4, 0.4)] {
+        let leg = cube(w, at(x, 0.4, z), vec3(0.04, 0.4, 0.04), 4.0);
+        tie(w, [top, leg], vec3(x, 0.8, z), JointKind::Fixed);
+        all.push(leg);
+    }
+    let place = at(r(-0.2, 0.2), 1.07, r(-0.2, 0.2));
+    all.push(cube(w, place, Vec3::ONE * 0.2, r(4.0, 400.0)));
+    all
+}
+
+/// How many of 60 arms and tables fall asleep within 15 s: about half, with every pass too, and far fewer where passes are
+/// left out too early (PHYS-65).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a spread over 120 worlds: release only")]
+fn what_carries_a_load_on_joints_sleeps() {
+    let jobs = JobSystem::new(0);
+    let sleep = |is_arm: bool| {
+        let sleeps = |seed: &u64| {
+            let mut rng = Rng::stream(77 + seed, StreamId(3));
+            let r = |low: f32, high: f32| low + (high - low) * rng.f32();
+            let mut w = world(true);
+            floor(&mut w);
+            let all = match is_arm {
+                true => loaded_arm(&mut w, r),
+                false => loaded_table(&mut w, r),
+            };
+            (0..900).any(|_| {
+                w.step(&jobs, DT);
+                all.iter().all(|b| w.is_sleeping(*b).unwrap())
+            })
+        };
+        (0..60).filter(sleeps).count()
+    };
+    let (arms, tables) = (sleep(true), sleep(false));
+    println!("asleep of 60: {arms} arms, {tables} tables");
+    assert!(arms >= 22 && tables >= 23, "{arms} arms, {tables} tables");
 }
 
 /// What the joints push is in a full snapshot, so what is restored goes on bit for bit.
@@ -751,6 +828,124 @@ fn a_restore_ends_a_hold() {
         run(&mut w, &jobs, 60);
         let off = (place(&w, weight) - vec3(0.0, 5.0, 0.0)).length() - 1.0;
         assert!(off.abs() < 0.01, "{in_house} {on_regions}: {off}");
+    }
+}
+
+/// A full snapshot knows who is held and who was held last: a world that it is restored into goes on as the one it was taken from.
+#[test]
+fn a_restore_goes_back_into_a_hold() {
+    let jobs = JobSystem::new(0);
+    for (in_house, on_regions) in [(false, false), (false, true), (true, false), (true, true)] {
+        let grid = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            in_house_detection: in_house,
+            in_house_step: in_house,
+            regions: on_regions.then_some(grid),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let weight = cube(&mut w, at(1.0, 5.0, 0.0), Vec3::ONE * 0.2, 1.0);
+        let ball = JointDesc {
+            frame_a: moved(vec3(-1.0, 0.0, 0.0)),
+            frame_b: moved(vec3(0.0, 5.0, 0.0)),
+            ..JointDesc::new(weight, None, JointKind::Spherical)
+        };
+        w.create_joint(&ball).unwrap();
+        w.step(&jobs, DT);
+        w.hold_body(weight);
+        let held = w.snapshot();
+        w.step(&jobs, DT);
+        let rested = w.snapshot();
+        let is_held = |w: &PhysicsWorld| (w.is_held(weight), w.is_held_from_next_step(weight));
+        assert_eq!(is_held(&w), (true, false));
+        run(&mut w, &jobs, 60);
+        assert_eq!(is_held(&w), (false, false));
+        let went_on = w.state_hash();
+
+        w.restore(&held).unwrap();
+        assert_eq!(is_held(&w), (true, true), "{in_house} {on_regions}");
+        run(&mut w, &jobs, 61);
+        assert_eq!(w.state_hash(), went_on, "{in_house} {on_regions}");
+        w.restore(&rested).unwrap();
+        assert_eq!(is_held(&w), (true, false), "{in_house} {on_regions}");
+        run(&mut w, &jobs, 60);
+        assert_eq!(w.state_hash(), went_on, "{in_house} {on_regions}");
+        assert!((place(&w, weight) - vec3(1.0, 5.0, 0.0)).length() > 0.1);
+    }
+}
+
+/// What slept on a joint that has gone since falls after a restore, whatever the joint held it to.
+#[test]
+fn what_slept_on_a_joint_that_is_gone_falls_after_a_restore() {
+    let jobs = JobSystem::new(0);
+    for (in_house, on_regions) in [(false, false), (false, true), (true, false), (true, true)] {
+        // To the world, to a static, to a kinematic body; and the static itself goes.
+        for (hook, is_hook_gone) in [(0, false), (1, false), (1, true), (2, false)] {
+            for steps in [0, 1, 40] {
+                let grid = RegionGrid::new(at(-128.0, 0.0, 0.0), 256.0).unwrap();
+                let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+                    deterministic: true,
+                    in_house_detection: in_house,
+                    in_house_step: in_house,
+                    regions: on_regions.then_some(grid),
+                    ..PhysicsWorldDesc::default()
+                })
+                .unwrap();
+                let what = format!("{in_house} {on_regions} {hook} {is_hook_gone} {steps}");
+                let to = match hook {
+                    0 => None,
+                    1 => Some(BodyDesc::fixed(at(0.0, 5.0, 0.0))),
+                    _ => Some(BodyDesc::kinematic(at(0.0, 5.0, 0.0))),
+                }
+                .map(|desc| w.create_body(&desc).unwrap());
+                // Two, one under the other: the lower one has to be woken too.
+                let hung = [4.0, 3.0].map(|y| cube(&mut w, at(0.0, y, 0.0), Vec3::ONE * 0.2, 1.0));
+                let frame_b = if to.is_some() {
+                    Vec3::ZERO
+                } else {
+                    Vec3::Y * 5.0
+                };
+                let top = w.create_joint(&JointDesc {
+                    frame_a: moved(Vec3::Y),
+                    frame_b: moved(frame_b),
+                    ..JointDesc::new(hung[0], to, JointKind::Spherical)
+                });
+                w.create_joint(&JointDesc {
+                    frame_a: moved(Vec3::Y),
+                    ..JointDesc::new(hung[1], Some(hung[0]), JointKind::Spherical)
+                })
+                .unwrap();
+                run(&mut w, &jobs, 240);
+                assert!(hung.iter().all(|b| w.is_sleeping(*b).unwrap()), "{what}");
+                let before = w
+                    .snapshot_filtered(&PhysicsSnapshotFilter::moving())
+                    .unwrap();
+                // Its bytes tell it too, but for the older kinds that the backend's step writes.
+                let before = if in_house {
+                    PhysicsSnapshot::from_bytes(&before.to_bytes()).unwrap()
+                } else {
+                    before
+                };
+                if is_hook_gone {
+                    w.destroy_body(to.unwrap()).unwrap();
+                } else {
+                    w.destroy_joint(top.unwrap()).unwrap();
+                }
+                run(&mut w, &jobs, steps);
+                let mut present = PhysicsSnapshot::default();
+                w.restore_present(&before, &mut present).unwrap();
+                // What was restored is a snapshot as good as the first.
+                for _ in 0..2 {
+                    run(&mut w, &jobs, 60);
+                    for (b, y) in hung.iter().zip([4.0, 3.0]) {
+                        let fell = y - place(&w, *b).y;
+                        assert!((fell - 4.98).abs() < 0.15, "{what}: {fell}");
+                    }
+                    w.restore(&present).unwrap();
+                }
+            }
+        }
     }
 }
 

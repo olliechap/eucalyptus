@@ -101,7 +101,7 @@ pub enum PursuitGoal {
     ///
     /// From behind, chasers that are no faster than the quarry, or only three of them, seldom hold it:
     /// one that goes straight on they do not catch. Send four, faster ones, or have them begin beside
-    /// it.
+    /// it. Four faster ones from behind hold about two in three.
     ///
     /// With [`PursuitTuning::most_ram_mps`] 0 a chaser goes where it would, for this and to stop it,
     /// but keeps clear of the quarry.

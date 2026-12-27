@@ -197,14 +197,9 @@ impl GridSnapshot {
 /// The joints whose two bodies `out` keeps (a joint to the world is never kept, as without a
 /// grid), in handle order.
 fn push_joints(maps: &GridMaps, out: &mut BodyStates) {
-    let kept = |h: BodyHandle| out.bodies.binary_search_by(|b| b.handle.cmp(&h)).is_ok();
-    let joints: Vec<JointHandle> = maps
-        .joints
-        .iter()
-        .filter(|(_, _, j)| kept(j.a) && j.b.is_some_and(kept))
-        .map(|(i, g, _)| JointHandle::new(i, g))
-        .collect();
-    out.joints = joints;
+    for (i, g, j) in maps.joints.iter() {
+        out.push_joint(JointHandle::new(i, g), [Some(j.a), j.b]);
+    }
 }
 
 pub(super) fn route_of(maps: &GridMaps, body: BodyHandle) -> Result<BodyRoute, PhysicsError> {
@@ -1053,6 +1048,7 @@ impl PhysicsWorld {
         let g = self.g();
         out.bodies.clear();
         out.joints.clear();
+        out.hung.clear();
         out.regioned = true;
         let push = |h: BodyHandle, route: BodyRoute, out: &mut BodyStates| {
             if let Some(s) = g.region(route.region).one_body_state(route.inner) {
@@ -1238,6 +1234,12 @@ impl PhysicsWorld {
         if let Some(kept) = &states.kept {
             g.settle_copies(&moving, kept);
         }
+        let hung = states.hung.iter().filter(|(j, _)| !g.contains_joint(*j));
+        for body in hung.map(|(_, b)| *b).collect::<Vec<_>>() {
+            if let Ok(route) = route_of(&g.maps, body) {
+                g.region_mut(route.region).wake_up(route.inner)?;
+            }
+        }
         Ok(())
     }
 
@@ -1320,7 +1322,7 @@ impl PhysicsWorld {
     /// A tick for a region with nothing to move: the tick advances and held bodies are
     /// released, as a step would, without running the backend. `record` as in a full step.
     pub(super) fn skip_step(&mut self, record: bool) {
-        self.rested.clear();
+        self.state.rested.clear();
         self.release_held();
         self.events.clear();
         self.state.tick += 1;

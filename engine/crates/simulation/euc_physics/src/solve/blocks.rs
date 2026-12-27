@@ -67,6 +67,33 @@ struct Rounds {
     axis: [V; 2],
 }
 
+impl Rounds {
+    const NONE: Rounds = Rounds {
+        radius: [F::ZERO; 2],
+        axis: [V::ZERO; 2],
+    };
+}
+
+impl Normal {
+    const NONE: Normal = Normal {
+        lever: Lever::NONE,
+        mass: F::ZERO,
+        is_here: F::ZERO,
+        impulse: F::ZERO,
+        gap: F::ZERO,
+        met: F::ZERO,
+        began: F::ZERO,
+        last: F::ZERO,
+        most: F::ZERO,
+        total: F::ZERO,
+        speed: F::ZERO,
+        reach: F::ZERO,
+        arms: [V::ZERO; 2],
+        round: Rounds::NONE,
+        apart: F::ZERO,
+    };
+}
+
 /// Four manifolds that share no body that moves.
 #[derive(Clone)]
 struct Block {
@@ -79,6 +106,9 @@ struct Block {
     /// The most points of any lane.
     count: usize,
     is_round: bool,
+    /// Whether each lane's first body is fixed and at rest, as the ground is, for which there is less to do. What does is told
+    /// so by `STILL`.
+    is_still: bool,
     normal: Line,
     friction: F,
     points: [Normal; 4],
@@ -140,39 +170,54 @@ fn minus([a, b]: [V; 2], [c, d]: [V; 2]) -> [V; 2] {
 type Inertia = [[V; 3]; 2];
 
 impl Lever {
+    const NONE: Lever = Lever {
+        arms: [V::ZERO; 2],
+        turns: [V::ZERO; 2],
+    };
+
     #[inline(always)]
-    fn new(inertia: &Inertia, arms: [V; 2]) -> Lever {
+    fn new<const STILL: bool>(inertia: &Inertia, arms: [V; 2]) -> Lever {
         let turn = |i: usize| {
             let [x, y, z] = inertia[i];
             x * arms[i].x + y * arms[i].y + z * arms[i].z
         };
         Lever {
             arms,
-            turns: [turn(0), turn(1)],
+            turns: [if STILL { V::ZERO } else { turn(0) }, turn(1)],
         }
     }
 
     #[inline(always)]
-    fn along(inertia: &Inertia, arms: [V; 2], along: V) -> Lever {
-        Lever::new(inertia, arms.map(|arm| arm.cross(along)))
+    fn along<const STILL: bool>(inertia: &Inertia, arms: [V; 2], along: V) -> Lever {
+        Lever::new::<STILL>(inertia, arms.map(|arm| arm.cross(along)))
     }
 
     /// How fast the bodies turn apart along it.
     #[inline(always)]
-    fn speed(&self, [a, b]: &Two) -> F {
-        b[1].dot(self.arms[1]) - a[1].dot(self.arms[0])
+    fn speed<const STILL: bool>(&self, [a, b]: &Two) -> F {
+        let second = b[1].dot(self.arms[1]);
+        match STILL {
+            true => second,
+            false => second - a[1].dot(self.arms[0]),
+        }
     }
 
     #[inline(always)]
-    fn give(&self, [a, b]: &mut Two, impulse: F) {
-        a[1] -= self.turns[0] * impulse;
+    fn give<const STILL: bool>(&self, [a, b]: &mut Two, impulse: F) {
+        if !STILL {
+            a[1] -= self.turns[0] * impulse;
+        }
         b[1] += self.turns[1] * impulse;
     }
 
     /// How fast an impulse of 1 along `other` makes them turn along this.
     #[inline(always)]
-    fn from(&self, other: &Lever) -> F {
-        self.arms[0].dot(other.turns[0]) + self.arms[1].dot(other.turns[1])
+    fn from<const STILL: bool>(&self, other: &Lever) -> F {
+        let second = self.arms[1].dot(other.turns[1]);
+        match STILL {
+            true => second,
+            false => self.arms[0].dot(other.turns[0]) + second,
+        }
     }
 
     fn pick(is: Mask, yes: &Lever, no: &Lever) -> Lever {
@@ -185,6 +230,11 @@ impl Lever {
 }
 
 impl Line {
+    const NONE: Line = Line {
+        along: V::ZERO,
+        moves: [V::ZERO; 2],
+    };
+
     fn new(along: V, light: &[V; 2]) -> Line {
         Line {
             along,
@@ -193,13 +243,18 @@ impl Line {
     }
 
     #[inline(always)]
-    fn speed(&self, [a, b]: &Two) -> F {
-        (b[0] - a[0]).dot(self.along)
+    fn speed<const STILL: bool>(&self, [a, b]: &Two) -> F {
+        match STILL {
+            true => b[0].dot(self.along),
+            false => (b[0] - a[0]).dot(self.along),
+        }
     }
 
     #[inline(always)]
-    fn give(&self, [a, b]: &mut Two, impulse: F) {
-        a[0] -= self.moves[0] * impulse;
+    fn give<const STILL: bool>(&self, [a, b]: &mut Two, impulse: F) {
+        if !STILL {
+            a[0] -= self.moves[0] * impulse;
+        }
         b[0] += self.moves[1] * impulse;
     }
 
@@ -221,6 +276,8 @@ fn length(v: [F; 2]) -> F {
 #[derive(Clone, Copy)]
 struct Hold {
     rate: F,
+    /// How much faster for each metre past [`DEEP`].
+    deep: F,
     most: F,
     mass: F,
     give: F,
@@ -229,47 +286,54 @@ struct Hold {
 }
 
 impl Block {
-    /// Blank, but for which bodies and how many points.
-    fn new(rows: &[Order], manifolds: &[Manifold], bodies: &[Body]) -> Block {
+    const BLANK: Block = Block {
+        manifolds: [0; LANES],
+        lanes: 0,
+        from: [[0; LANES]; 2],
+        to: [[0; LANES]; 2],
+        count: 0,
+        is_round: false,
+        is_still: false,
+        normal: Line::NONE,
+        friction: F::ZERO,
+        points: [Normal::NONE; 4],
+        across: [Line::NONE; 2],
+        slides: [Lever::NONE; 2],
+        drag_mass: [F::ZERO; 3],
+        loose: F::ZERO,
+        drag: [F::ZERO; 2],
+        about: Lever::NONE,
+        twist_mass: F::ZERO,
+        twist: F::ZERO,
+        middle: [V::ZERO; 2],
+        round: Rounds::NONE,
+        line: V::ZERO,
+        is_second: Mask::NONE,
+        light: [V::ZERO; 2],
+        restitution: F::ZERO,
+        owed: F::ZERO,
+    };
+
+    /// Which bodies a blank one has and how many points.
+    fn name(&mut self, rows: &[Order], manifolds: &[Manifold], bodies: &[Body]) {
         let spare = bodies.len() as u32;
-        let mut block = Block {
-            manifolds: [0; LANES],
-            lanes: rows.len(),
-            from: [[spare; LANES]; 2],
-            to: [[spare; LANES]; 2],
-            count: 0,
-            is_round: false,
-            normal: Line::default(),
-            friction: F::ZERO,
-            points: [Normal::default(); 4],
-            across: [Line::default(); 2],
-            slides: [Lever::default(); 2],
-            drag_mass: [F::ZERO; 3],
-            loose: F::ZERO,
-            drag: [F::ZERO; 2],
-            about: Lever::default(),
-            twist_mass: F::ZERO,
-            twist: F::ZERO,
-            middle: [V::ZERO; 2],
-            round: Rounds::default(),
-            line: V::ZERO,
-            is_second: Mask::of([false; LANES]),
-            light: [V::ZERO; 2],
-            restitution: F::ZERO,
-            owed: F::ZERO,
-        };
+        (self.from, self.to) = ([[spare; LANES]; 2], [[spare; LANES]; 2]);
+        self.lanes = rows.len();
+        self.is_still = rows.iter().all(|row| {
+            let first = &bodies[manifolds[row.manifold as usize].bodies[0] as usize];
+            first.is_fixed() && first.linear == Vec3::ZERO && first.angular == Vec3::ZERO
+        });
         for (lane, row) in rows.iter().enumerate() {
             let m = &manifolds[row.manifold as usize];
-            block.manifolds[lane] = row.manifold;
-            block.count = block.count.max(m.count);
+            self.manifolds[lane] = row.manifold;
+            self.count = self.count.max(m.count);
             for (side, b) in m.bodies.iter().enumerate() {
-                block.from[side][lane] = *b;
+                self.from[side][lane] = *b;
                 if !bodies[*b as usize].is_fixed() {
-                    block.to[side][lane] = *b;
+                    self.to[side][lane] = *b;
                 }
             }
         }
-        block
     }
 
     /// Takes in its manifolds.
@@ -350,17 +414,17 @@ impl Block {
 
         let inertia = self.inertia(motions);
         let middle = minus(self.middle, core);
-        self.push_by(Mask::ALL, &inertia, middle, self.line, |k, p| {
+        self.push_by::<false>(Mask::ALL, &inertia, middle, self.line, |k, p| {
             minus(p.arms, cores[k])
         });
-        let two = self.speeds(|b| {
+        let two = self.speeds::<false>(|b| {
             bodies.get(b).map_or(Speed::NONE, |b| Speed {
                 linear: b.linear,
                 angular: b.angular,
             })
         });
         for p in &mut self.points[..self.count] {
-            p.speed = self.normal.speed(&two) + p.lever.speed(&two);
+            p.speed = self.normal.speed::<false>(&two) + p.lever.speed::<false>(&two);
         }
     }
 
@@ -374,7 +438,7 @@ impl Block {
     /// Works out what the pushes of the lanes in `is` do to the bodies. `arms` gives each point's, from the centres, `middle` those of
     /// friction, and `line` is what a round body lies along.
     #[inline(always)]
-    fn push_by(
+    fn push_by<const STILL: bool>(
         &mut self,
         is: Mask,
         inertia: &Inertia,
@@ -385,14 +449,17 @@ impl Block {
         let n = self.normal.along;
         let straight = self.normal.from(&self.normal);
         for (k, p) in self.points[..self.count].iter_mut().enumerate() {
-            let lever = Lever::along(inertia, arms(k, p), n);
-            let mass = (straight + lever.from(&lever)).inverse() * p.is_here;
+            let lever = Lever::along::<STILL>(inertia, arms(k, p), n);
+            let mass = (straight + lever.from::<STILL>(&lever)).inverse() * p.is_here;
             p.mass = is.pick(mass, p.mass);
             p.lever = Lever::pick(is, &lever, &p.lever);
         }
-        let slides = self.across.map(|t| Lever::along(inertia, middle, t.along));
-        let k = [(0, 0), (0, 1), (1, 1)]
-            .map(|(i, j)| self.across[i].from(&self.across[j]) + slides[i].from(&slides[j]));
+        let slides = self
+            .across
+            .map(|t| Lever::along::<STILL>(inertia, middle, t.along));
+        let k = [(0, 0), (0, 1), (1, 1)].map(|(i, j)| {
+            self.across[i].from(&self.across[j]) + slides[i].from::<STILL>(&slides[j])
+        });
         // In shares of the whole, for the products of very heavy bodies' would be lost.
         let loose = (k[0] + k[2]).inverse();
         let [p, q, r] = k.map(|k| k * loose);
@@ -410,13 +477,13 @@ impl Block {
         }
         // What a patch's twist is about: the normal, or for a round body that lies along a line, what of the normal is
         // square to that line. Else the twist takes some of the spin that it rolls with, and it steers.
-        let about = Lever::new(inertia, [(n - line * line.dot(n)).unit(); 2]);
-        self.twist_mass = is.pick(about.from(&about).inverse(), self.twist_mass);
+        let about = Lever::new::<STILL>(inertia, [(n - line * line.dot(n)).unit(); 2]);
+        self.twist_mass = is.pick(about.from::<STILL>(&about).inverse(), self.twist_mass);
         self.about = Lever::pick(is, &about, &self.about);
     }
 
     #[inline(always)]
-    fn speeds(&self, of: impl Fn(usize) -> Speed) -> Two {
+    fn speeds<const STILL: bool>(&self, of: impl Fn(usize) -> Speed) -> Two {
         let two = |side: usize| {
             let of = each_lane(&self.from[side], |b| of(b as usize));
             [
@@ -424,17 +491,17 @@ impl Block {
                 V::of(each_lane(&of, |s| s.angular)),
             ]
         };
-        [two(0), two(1)]
+        [if STILL { [V::ZERO; 2] } else { two(0) }, two(1)]
     }
 
     #[inline(always)]
-    fn take(&self, speeds: &[Speed]) -> Two {
-        self.speeds(|b| speeds[b])
+    fn take<const STILL: bool>(&self, speeds: &[Speed]) -> Two {
+        self.speeds::<STILL>(|b| speeds[b])
     }
 
     #[inline(always)]
-    fn put(&self, speeds: &mut [Speed], two: &Two) {
-        for (to, [linear, angular]) in self.to.iter().zip(two) {
+    fn put<const STILL: bool>(&self, speeds: &mut [Speed], two: &Two) {
+        for (to, [linear, angular]) in self.to.iter().zip(two).skip(usize::from(STILL)) {
             for (lane, b) in to.iter().enumerate() {
                 speeds[*b as usize] = Speed {
                     linear: linear.lane(lane),
@@ -444,36 +511,42 @@ impl Block {
         }
     }
 
-    fn warm_start(&self, speeds: &mut [Speed]) {
-        let mut two = self.take(speeds);
+    fn warm_start<const STILL: bool>(&self, speeds: &mut [Speed]) {
+        let mut two = self.take::<STILL>(speeds);
         for p in &self.points[..self.count] {
-            self.normal.give(&mut two, p.impulse);
-            p.lever.give(&mut two, p.impulse);
+            self.normal.give::<STILL>(&mut two, p.impulse);
+            p.lever.give::<STILL>(&mut two, p.impulse);
         }
         for i in 0..2 {
-            self.across[i].give(&mut two, self.drag[i]);
-            self.slides[i].give(&mut two, self.drag[i]);
+            self.across[i].give::<STILL>(&mut two, self.drag[i]);
+            self.slides[i].give::<STILL>(&mut two, self.drag[i]);
         }
-        self.about.give(&mut two, self.twist);
-        self.put(speeds, &two);
+        self.about.give::<STILL>(&mut two, self.twist);
+        self.put::<STILL>(speeds, &two);
     }
 
     /// Works out the gaps again from where the bodies are.
-    fn look(&mut self, motions: &[Motion]) {
+    fn look<const STILL: bool>(&mut self, motions: &[Motion]) {
         let n = self.normal.along;
         let of = [0, 1].map(|side| each_lane(&self.from[side], |b| &motions[b as usize]));
         let [a, b] = of.map(|m| V::of(each_lane(&m, |m| m.moved)));
         let turns = of.map(|m| Turn::of(each_lane(&m, |m| m.turn)));
         let apart = (b - a).dot(n);
         // The normal as each body sees it, for the arms turn with their bodies.
-        let seen = turns.map(|t| t.back().turned(n));
+        let sees = |t: Turn| t.back().turned(n);
+        let seen = [if STILL { n } else { sees(turns[0]) }, sees(turns[1])];
         let is_turned: [bool; LANES] = std::array::from_fn(|i| of.iter().any(|m| m[i].is_turned));
         let is_turned = Mask::of(is_turned);
         if is_turned.any() {
             let inertia = self.inertia(motions);
             let is_round = self.is_round;
             let arms = |arms: &[V; 2], round: &Rounds| {
-                let now = [0, 1].map(|i| turns[i].turned(arms[i]));
+                let first = if STILL {
+                    arms[0]
+                } else {
+                    turns[0].turned(arms[0])
+                };
+                let now = [first, turns[1].turned(arms[1])];
                 if !is_round {
                     return now;
                 }
@@ -482,7 +555,7 @@ impl Block {
             };
             let middle = arms(&self.middle, &self.round);
             let line = Turn::pick(self.is_second, turns[1], turns[0]).turned(self.line);
-            self.push_by(is_turned, &inertia, middle, line, |_, p| {
+            self.push_by::<STILL>(is_turned, &inertia, middle, line, |_, p| {
                 arms(&p.arms, &p.round)
             });
         }
@@ -498,10 +571,15 @@ impl Block {
 
     /// The push of each point: where they are apart, what stops the bodies when the gap is closed, and else by `hold`.
     #[inline(always)]
-    fn press(&mut self, two: &mut Two, per_second: F, hold: &Hold) {
+    fn press<const STILL: bool>(
+        &mut self,
+        two: &mut Two,
+        per_second: F,
+        hold: &Hold,
+        mut is_on: Mask,
+    ) {
         // A hard knock is shared out among the points before friction sees it, or the first of them would spin the
         // body and send it off sideways.
-        let mut is_on = Mask::ALL;
         let bounces = self.restitution.above(F::ZERO);
         let is_bouncy = bounces.any();
         let waits = bounces & hold.waits;
@@ -509,25 +587,27 @@ impl Block {
             let mut is_hard = F::ZERO;
             for p in &mut self.points[..self.count] {
                 let is_open = p.gap.above(F::ZERO);
+                let deep = hold.deep * (p.gap + F::all(DEEP)).min(F::ZERO);
                 let want = is_open.pick(
                     waits.pick(F::ZERO, p.gap * per_second),
-                    (hold.rate * p.gap).max(-hold.most),
+                    (hold.rate * p.gap + deep).max(-hold.most),
                 );
                 let mass = p.mass * is_open.pick(F::ONE, hold.mass);
                 let was = p.impulse;
                 let give = is_open.pick(F::ZERO, hold.give) * was;
-                let speed = self.normal.speed(two) + p.lever.speed(two);
+                let speed = self.normal.speed::<STILL>(two) + p.lever.speed::<STILL>(two);
                 p.met = is_on.pick(p.met.min(speed), p.met);
                 let now = (was - mass * (speed + want) - give).max(F::ZERO);
                 let is_far = waits & is_open & !was.above(F::ZERO);
                 p.impulse = (is_on & !is_far).pick(now, was);
                 p.most = p.most.max(p.impulse);
                 let more = p.impulse - was;
-                self.normal.give(two, more);
-                p.lever.give(two, more);
+                self.normal.give::<STILL>(two, more);
+                p.lever.give::<STILL>(two, more);
                 if is_bouncy {
                     let is_new = !p.began.above(F::ZERO);
-                    let took = more * (speed + self.normal.speed(two) + p.lever.speed(two));
+                    let took = more
+                        * (speed + self.normal.speed::<STILL>(two) + p.lever.speed::<STILL>(two));
                     self.owed -= is_new.keep(took);
                 }
                 is_hard = is_hard.max(more.abs() - p.mass * F::all(HARD));
@@ -539,16 +619,19 @@ impl Block {
         }
     }
 
-    /// Friction, by how hard the points press as yet.
+    /// Friction in the lanes that are on, by how hard the points press as yet. Gives the most
+    /// that it may be, and the lanes that slide.
     #[inline(always)]
-    fn rub(&mut self, two: &mut Two) {
+    fn rub<const STILL: bool>(&mut self, two: &mut Two, is_on: Mask) -> (F, Mask) {
         let (mut pressed, mut turning) = (F::ZERO, F::ZERO);
         for p in &self.points[..self.count] {
             pressed += p.impulse;
             turning += p.impulse * p.reach;
         }
-        let most = self.friction * pressed;
-        let [u, v] = [0, 1].map(|i| self.across[i].speed(two) + self.slides[i].speed(two));
+        let slip = self.friction * pressed;
+        let most = slip;
+        let [u, v] =
+            [0, 1].map(|i| self.across[i].speed::<STILL>(two) + self.slides[i].speed::<STILL>(two));
         let [p, q, r] = self.drag_mass;
         let was = self.drag;
         let stuck = [was[0] - (p * u + q * v), was[1] - (q * u + r * v)];
@@ -558,16 +641,55 @@ impl Block {
         let by = size.above(most).pick(most * size.inverse(), F::ONE);
         let is_sliding = length(stuck).above(most);
         for i in 0..2 {
-            self.drag[i] = is_sliding.pick(slid[i] * by, stuck[i]);
+            let drag = is_sliding.pick(slid[i] * by, stuck[i]);
+            self.drag[i] = is_on.pick(drag, was[i]);
             let more = self.drag[i] - was[i];
-            self.across[i].give(two, more);
-            self.slides[i].give(two, more);
+            self.across[i].give::<STILL>(two, more);
+            self.slides[i].give::<STILL>(two, more);
         }
         let most = self.friction * turning;
         let was = self.twist;
-        let twist = was - self.twist_mass * self.about.speed(two);
-        self.twist = twist.max(-most).min(most);
-        self.about.give(two, self.twist - was);
+        let twist = was - self.twist_mass * self.about.speed::<STILL>(two);
+        self.twist = is_on.pick(twist.max(-most).min(most), was);
+        self.about.give::<STILL>(two, self.twist - was);
+        (slip, is_sliding)
+    }
+
+    #[inline(always)]
+    fn push_out<const STILL: bool>(&mut self, speeds: &mut [Speed], rate: F, hold: &Hold) {
+        let mut two = self.take::<STILL>(speeds);
+        self.press::<STILL>(&mut two, rate, hold, Mask::ALL);
+        self.rub::<STILL>(&mut two, Mask::ALL);
+        self.put::<STILL>(speeds, &two);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn hold_again<const STILL: bool>(&mut self, two: &mut Two, rate: F, hold: &Hold, is_on: Mask) {
+        self.rub::<STILL>(two, is_on);
+        self.press::<STILL>(two, rate, hold, is_on);
+    }
+
+    #[inline(always)]
+    fn hold<const STILL: bool>(&mut self, speeds: &mut [Speed], rate: F, hold: &Hold) {
+        let mut two = self.take::<STILL>(speeds);
+        let (was, is_sliding) = self.rub::<STILL>(&mut two, Mask::ALL);
+        self.press::<STILL>(&mut two, rate, hold, Mask::ALL);
+        // Friction went by a push that has changed since: what was stopped only now rubbed too little, and what was
+        // being pushed out too much.
+        let little = self.points[0].mass * F::all(LITTLE);
+        let mut now = little;
+        for p in &self.points[..self.count] {
+            now += self.friction * p.impulse;
+        }
+        let [u, v] = self.drag;
+        let is_too_much = (u * u + v * v).above(now * now);
+        let is_too_little = is_sliding & now.above(was + little + little);
+        let is_wrong = !(!is_too_much & !is_too_little);
+        if is_wrong.any() {
+            self.hold_again::<STILL>(&mut two, rate, hold, is_wrong);
+        }
+        self.put::<STILL>(speeds, &two);
     }
 
     /// Ends a substep. See [`Blocks::tally`].
@@ -578,8 +700,8 @@ impl Block {
             .iter()
             .fold(F::ZERO, |most, p| most.max(knock - p.met));
         let brought = is_met.above(F::ZERO).any().then(|| {
-            let [a, b] = self.take(began);
-            let [c, d] = self.take(brought);
+            let [a, b] = self.take::<false>(began);
+            let [c, d] = self.take::<false>(brought);
             [minus(c, a), minus(d, b)]
         });
         for p in &mut self.points[..self.count] {
@@ -587,7 +709,8 @@ impl Block {
             let is_new = !p.began.above(F::ZERO);
             p.last = is_new.keep(p.impulse);
             if let Some(brought) = &brought {
-                let own = (self.normal.speed(brought) + p.lever.speed(brought)).min(F::ZERO);
+                let own = (self.normal.speed::<false>(brought) + p.lever.speed::<false>(brought))
+                    .min(F::ZERO);
                 let is_knock = knock.above(p.met) & knock.above(p.met - own);
                 p.impulse = is_knock.pick(p.impulse.min(p.began), p.impulse);
             }
@@ -616,16 +739,16 @@ impl Block {
     }
 
     fn give_back(&mut self, speeds: &mut [Speed], does: Mask) {
-        let was = self.take(speeds);
+        let was = self.take::<false>(speeds);
         let mut two = was;
         for p in &self.points[..self.count] {
-            self.normal.give(&mut two, p.last);
-            p.lever.give(&mut two, p.last);
+            self.normal.give::<false>(&mut two, p.last);
+            p.lever.give::<false>(&mut two, p.last);
         }
         let speed = |two: &Two| {
             let points = self.points[..self.count].iter();
             points.fold(F::ZERO, |all, p| {
-                all + p.last * (self.normal.speed(two) + p.lever.speed(two))
+                all + p.last * (self.normal.speed::<false>(two) + p.lever.speed::<false>(two))
             })
         };
         // A share `s` of the whole push gives `s * now + s * s * ease / 2`.
@@ -638,10 +761,10 @@ impl Block {
         for p in &mut self.points[..self.count] {
             let push = does.keep(share * p.last);
             p.total += push;
-            self.normal.give(&mut two, push);
-            p.lever.give(&mut two, push);
+            self.normal.give::<false>(&mut two, push);
+            p.lever.give::<false>(&mut two, push);
         }
-        self.put(speeds, &two);
+        self.put::<false>(speeds, &two);
     }
 
     fn store(&self, manifolds: &mut [Manifold]) {
@@ -661,10 +784,11 @@ impl Block {
 /// How far out along the normal the surface of each body is from what is under it, by the normals `seen` by the bodies.
 #[inline(always)]
 fn under_seen(seen: [V; 2], round: &Rounds) -> [F; 2] {
-    [0, 1].map(|i| {
+    let out = |i: usize| {
         let (n, axis) = (seen[i], round.axis[i]);
         (n - axis * axis.dot(n)).unit().dot(n) * round.radius[i]
-    })
+    };
+    [out(0), out(1)]
 }
 
 impl Rounds {
@@ -712,6 +836,8 @@ pub(super) struct Blocks {
     order: Vec<Order>,
     /// The colours that each body has, a bit each: of those with another that moves, and of those with one that does not.
     used: Vec<[u64; 2]>,
+    /// The first of the blocks of those with one that does not.
+    ground: usize,
 }
 
 impl Blocks {
@@ -742,6 +868,7 @@ impl Blocks {
         }
         self.order.sort_unstable();
         self.blocks.clear();
+        self.ground = 0;
         for rows in self.order.chunk_by(|a, b| a.colour == b.colour) {
             // Those of the last colour may share a body.
             let lanes = if rows[0].colour % (FULL + 1) == FULL {
@@ -750,15 +877,26 @@ impl Blocks {
                 LANES
             };
             for rows in rows.chunks(lanes) {
-                let mut block = Block::new(rows, manifolds, bodies);
-                block.fill(manifolds, bodies, motions);
-                self.blocks.push(block);
+                // Written where it stays, for it is large.
+                self.blocks.push(Block::BLANK);
+                if let Some(block) = self.blocks.last_mut() {
+                    block.name(rows, manifolds, bodies);
+                    block.fill(manifolds, bodies, motions);
+                }
+            }
+            if rows[0].colour <= FULL {
+                self.ground = self.blocks.len();
             }
         }
     }
 
     pub fn warm_start(&self, speeds: &mut [Speed]) {
-        self.blocks.iter().for_each(|b| b.warm_start(speeds));
+        for block in &self.blocks {
+            match block.is_still {
+                true => block.warm_start::<true>(speeds),
+                false => block.warm_start::<false>(speeds),
+            }
+        }
     }
 
     /// The pass before the bodies move. Overlaps are pushed out by `soft`, no faster than `most`, and open gaps
@@ -767,16 +905,22 @@ impl Blocks {
     pub fn push_out(&mut self, speeds: &mut [Speed], soft: Soft, most: f32, rate: f32) {
         let hold = Hold {
             rate: F::all(soft.rate),
+            deep: F::ZERO,
             most: F::all(most),
             mass: F::all(soft.mass),
             give: F::all(soft.give),
             waits: !Mask::ALL,
         };
-        for block in &mut self.blocks {
-            let mut two = block.take(speeds);
-            block.press(&mut two, F::all(rate), &hold);
-            block.rub(&mut two);
-            block.put(speeds, &two);
+        let ground = Hold {
+            deep: F::all(DEEP_RATE),
+            ..hold
+        };
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            let hold = if i < self.ground { &hold } else { &ground };
+            match block.is_still {
+                true => block.push_out::<true>(speeds, F::all(rate), hold),
+                false => block.push_out::<false>(speeds, F::all(rate), hold),
+            }
         }
     }
 
@@ -784,22 +928,28 @@ impl Blocks {
     pub fn hold(&mut self, speeds: &mut [Speed], rate: f32) {
         let hold = Hold {
             rate: F::ZERO,
+            deep: F::ZERO,
             most: F::ZERO,
             mass: F::ONE,
             give: F::ZERO,
             waits: Mask::ALL,
         };
         for block in &mut self.blocks {
-            let mut two = block.take(speeds);
-            block.rub(&mut two);
-            block.press(&mut two, F::all(rate), &hold);
-            block.put(speeds, &two);
+            match block.is_still {
+                true => block.hold::<true>(speeds, F::all(rate), &hold),
+                false => block.hold::<false>(speeds, F::all(rate), &hold),
+            }
         }
     }
 
     /// Works out the gaps again from where the bodies are.
     pub fn look(&mut self, motions: &[Motion]) {
-        self.blocks.iter_mut().for_each(|b| b.look(motions));
+        for block in &mut self.blocks {
+            match block.is_still {
+                true => block.look::<true>(motions),
+                false => block.look::<false>(motions),
+            }
+        }
     }
 
     /// Ends a substep: adds what the points pushed in it to the tick's. The push that stopped a point which met
@@ -831,10 +981,18 @@ const FULL: u32 = 63;
 /// not pressed yet has its middle.
 const NEAR: f32 = 1e-3;
 
+/// Overlaps with the ground deeper than this, in metres, are pushed out faster, by [`DEEP_RATE`] a second of what is past it. What rests is
+/// not so deep, but for under thousands of times its own weight. The spring that lets a stack lie still would leave a corner that a blow drove 6 cm into the ground there for half a second.
+const DEEP: f32 = 0.02;
+const DEEP_RATE: f32 = 10.0;
+
 /// How often one pass goes over the points of a patch at most, and the change of speed, in metres per second, under
 /// which once is enough.
 const SWEEPS: usize = 4;
 const HARD: f32 = 1.0;
+
+/// How far off friction may be left in a substep, as a change of speed in metres per second.
+const LITTLE: f32 = 0.02;
 
 /// A determinant, in shares, that rounding may have made of nothing.
 const LOST: f32 = 1e-5;

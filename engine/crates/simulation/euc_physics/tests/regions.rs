@@ -43,6 +43,9 @@ impl Rng {
 fn pile() -> (PhysicsWorld, BodyHandle) {
     let mut world = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
+        // The backend's step, whose bits these are.
+        in_house_detection: false,
+        in_house_step: false,
         ..PhysicsWorldDesc::default()
     })
     .unwrap();

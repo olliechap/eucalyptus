@@ -22,12 +22,15 @@
 //! that the ground has the last word. The same input gives the same bits, and nothing here uses a function
 //! whose bits differ from machine to machine.
 
+use euc_kernel::JobSystem;
 use euc_math::{Quat, Vec3};
 
 mod blocks;
 mod contact;
 mod joint;
+mod limit;
 mod motion;
+mod parts;
 #[cfg(feature = "test-faults")]
 pub mod probe;
 mod push;
@@ -38,11 +41,13 @@ mod wide;
 
 pub(crate) use contact::{Manifold, Point, Round};
 pub(crate) use joint::{Held, Joint, Motor};
+pub(crate) use limit::{FASTEST, WHIRL};
 pub(crate) use motion::Body;
 pub(crate) use rest::{spread, Kick, Rests};
 
 use blocks::Blocks;
 use motion::{Motion, Speed};
+use parts::Parts;
 use spin::Spins;
 use ties::{Grip, Ties};
 
@@ -74,8 +79,9 @@ pub(crate) struct Settings {
     pub stop_friction: f32,
     /// How much a joint's load brakes the turning it leaves free, in seconds. A body that hangs from it askew is turned
     /// back by so much a radian, and a turn of so much a second is braked by that much times this. Without it a rope of
-    /// planks under a load trembles for ever. A weight on a metre loses 7% of its swing a second to it, and one on ten
-    /// metres 0.7%.
+    /// planks under a load trembles for ever. It brakes no harder than at 0.25 rad/s: a weight on a metre that swings slower loses
+    /// 7% of its swing a second to it, and one on ten metres 0.7%. A larger swing on a metre loses about a twentieth of a radian
+    /// in 7 s.
     pub joint_brake: f32,
     /// `passes` for bodies that joints hold. A contact on a limb does not know what the limb hangs on, and takes more of
     /// them.
@@ -118,8 +124,13 @@ pub(crate) struct Scratch {
     /// The speeds as a substep began, and with what forces and lasting contacts then brought.
     began: Vec<Speed>,
     brought: Vec<Speed>,
+    /// The speeds as a pass began.
+    before: Vec<Speed>,
+    /// What is left of each body's speed where some are too fast.
+    shares: Vec<f32>,
     blocks: Blocks,
     ties: Ties,
+    parts: Parts,
 }
 
 /// A spring's share of a correction: how fast it wants out for each metre of overlap, how much of the full
@@ -152,6 +163,23 @@ impl Soft {
     }
 }
 
+/// How many bodies an island without joints has at the least to be solved by [`solve_large`].
+pub(crate) const LARGE: usize = 1025;
+
+/// As [`solve`] does, but cuts what must be one island without joints in parts that are solved side by side.
+pub(crate) fn solve_large(
+    settings: &Settings,
+    dt: f32,
+    bodies: &mut [Body],
+    manifolds: &mut [Manifold],
+    scratch: &mut Scratch,
+    jobs: &JobSystem,
+) {
+    limit::slow(bodies, &[], &mut scratch.shares);
+    let parts = &mut scratch.parts;
+    parts.solve(settings, dt, bodies, manifolds, jobs);
+}
+
 /// Moves `bodies` by `dt` seconds. `manifolds` are where they touch, or may within the tick, and `joints` what
 /// holds them together. Each takes last tick's impulses in and gives this one's out.
 pub(crate) fn solve(
@@ -168,10 +196,14 @@ pub(crate) fn solve(
         speeds,
         began,
         brought,
+        before,
+        shares,
         blocks,
         ties,
+        ..
     } = scratch;
     let h = dt / settings.substeps.max(1) as f32;
+    limit::slow(bodies, joints, shares);
     ties.brace(joints, bodies, h);
     motions.clear();
     motions.extend(bodies.iter().map(Motion::new));
@@ -179,10 +211,7 @@ pub(crate) fn solve(
     motions.push(Motion::new(&Body::default()));
     spins.begin(bodies, h);
     speeds.clear();
-    speeds.extend(bodies.iter().map(|b| Speed {
-        linear: b.linear,
-        angular: b.angular,
-    }));
+    speeds.extend(bodies.iter().map(Speed::from));
     speeds.push(Speed::NONE);
     ties.begin(joints, bodies, motions, h, settings.joint_brake);
     blocks.begin(manifolds, bodies, motions);
@@ -223,12 +252,20 @@ pub(crate) fn solve(
         blocks.push_out(speeds, soft, settings.push_speed, 1.0 / h);
         ties.calm(bodies, speeds);
         spins.go(speeds, motions, h);
-        ties.look(joints, motions);
+        ties.look(joints, motions, speeds, h);
         blocks.look(motions);
-        for _ in 0..passes {
+        for pass in 1..=passes {
+            let may_end = !joints.is_empty() && !ties.has_loops() && pass < passes;
+            if may_end {
+                before.clone_from(speeds);
+            }
             ties.pass(speeds, &hold, h);
             ties.calm(bodies, speeds);
             blocks.hold(speeds, 1.0 / h);
+            // Alone in its island, so no other island's end waits for it.
+            if may_end && !before.iter().zip(&*speeds).any(|(a, b)| a.differs(b)) {
+                break;
+            }
         }
         ties.calm(bodies, speeds);
         blocks.tally(settings.knock_speed, began, brought);

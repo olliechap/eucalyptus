@@ -411,8 +411,9 @@ fn boxes<'a>(
     }
 }
 
-/// 20 of them.
+/// Many runs of one box.
 struct Held {
+    runs: u64,
     /// How many stand within the time and are held.
     done: usize,
     touches: Vec<(f32, f32)>,
@@ -420,18 +421,20 @@ struct Held {
 }
 
 impl Held {
-    fn new(boxes: &Boxes<'_>, within_s: f32) -> Self {
-        let found = seeds(20, |seed| boxes.run(Some(seed)));
+    fn new(boxes: &Boxes<'_>, within_s: f32, runs: u64) -> Self {
+        let found = seeds(runs, |seed| boxes.run(Some(seed)));
         let done = |found: &&Boxed| found.stands_s < within_s && found.held;
         Self {
+            runs,
             done: found.iter().filter(done).count(),
             touches: found.iter().flat_map(|f| f.touches.clone()).collect(),
             mates: found.into_iter().flat_map(|f| f.mates).collect(),
         }
     }
 
-    fn hard(&self) -> usize {
-        self.touches.iter().filter(|(by, _)| *by > 5.0).count()
+    /// How many pushes came at over so much.
+    fn over(&self, mps: f32) -> usize {
+        self.touches.iter().filter(|(by, _)| *by > mps).count()
     }
 
     fn fastest(&self) -> f32 {
@@ -442,20 +445,21 @@ impl Held {
         most(self.touches.iter().map(|(_, own)| *own))
     }
 
-    fn mates_hard(&self) -> usize {
-        self.mates.iter().filter(|by| **by > 5.0).count()
+    fn mates_over(&self, mps: f32) -> usize {
+        self.mates.iter().filter(|by| **by > mps).count()
     }
 
     fn says(&self, what: &str) {
         println!(
-            "{what}: {} of 20; {} of {} pushes over 5 m/s, at most {:.1}, own part {:.1}; mates {} \
+            "{what}: {} of {}; {} of {} pushes over 5 m/s, at most {:.1}, own part {:.1}; mates {} \
              of {} over 5 m/s, at most {:.1}",
             self.done,
-            self.hard(),
+            self.runs,
+            self.over(5.0),
             self.touches.len(),
             self.fastest(),
             self.own_part(),
-            self.mates_hard(),
+            self.mates_over(5.0),
             self.mates.len(),
             most(self.mates.iter().copied()),
         );
@@ -466,21 +470,35 @@ impl Held {
 fn holds_a_car_that_steers_at_random() {
     let car = examples::car().unwrap();
     let hatchback = examples::hatchback().unwrap();
-    for (what, from, within_s, least) in [
-        ("from beside", BESIDE, 15.0, 18),
-        ("from behind", BEHIND, 30.0, 16),
-    ] {
-        let boxes = boxes((&car, &hatchback), &from, within_s + 5.0);
-        let held = Held::new(&boxes, within_s);
-        held.says(what);
-        assert!(held.done >= least);
-        // What the chaser does itself. The rest is the quarry's, which swerves into some of them, and
-        // has a floor, as the chasers have that meet each other.
-        assert!(held.own_part() <= boxes.ram + 1.0);
-        assert!(held.hard() * 10 <= held.touches.len() && held.fastest() < 9.0);
-        assert!(held.mates_hard() * 8 <= held.mates.len());
-        assert!(most(held.mates) < 9.0);
-    }
+    // What the chaser does itself. The rest is the quarry's, which swerves into some of them.
+    let most_own = PursuitTuning::default().most_ram_mps + 1.0;
+    let beside = Held::new(&boxes((&car, &hatchback), &BESIDE, 20.0), 15.0, 20);
+    beside.says("from beside");
+    assert!(beside.done >= 18);
+    assert!(beside.own_part() <= most_own);
+    assert!(beside.over(5.0) == 0 && beside.mates_over(5.0) == 0);
+
+    // Two in three are held, on either physics step, and about one push in a hundred is a hard one.
+    // These limits find a chase that got worse; they are not the bounds, which the build spec has
+    // (VEH-32). Shares, not the fastest: that grows with the number of runs.
+    // reviews/phys72-pursuit-limits-ruling.md
+    let behind = Held::new(&boxes((&car, &hatchback), &BEHIND, 35.0), 30.0, 100);
+    behind.says("from behind");
+    let (pushes, mates) = (behind.touches.len(), behind.mates.len());
+    let own = behind.touches.iter().filter(|(_, own)| *own > most_own);
+    let own = own.count();
+    let fast = behind.touches.iter().filter(|(by, _)| *by >= 9.0).count();
+    let mates_fast = behind.mates.iter().filter(|by| **by >= 9.0).count();
+    println!(
+        "{fast} pushes at 9 m/s or over, own part over {most_own} in {own}, {mates_fast} mates at 9 \
+         or over"
+    );
+    assert!(behind.done >= 54);
+    assert!(behind.over(5.0) * 6 <= pushes);
+    assert!(fast * 100 <= 3 * pushes);
+    assert!(own * 100 <= 3 * pushes);
+    assert!(behind.mates_over(5.0) * 6 <= mates);
+    assert!(mates_fast * 50 <= mates);
 }
 
 /// An equal car, and three cars: reported.
@@ -500,7 +518,7 @@ fn holds_others() {
             tyres,
             ..boxes((&car, quarry), &from[..count], 35.0)
         };
-        Held::new(&boxes, 30.0).says(what);
+        Held::new(&boxes, 30.0, 20).says(what);
     }
 }
 
@@ -552,13 +570,13 @@ fn stays_on_its_way_in_bends() {
         }
     }
     let from = [15.0, 22.0, 29.0, 36.0].map(|z| (0.0, z));
-    let run = |count: usize, goal| {
+    let run = |count: usize, goal, faster: f32| {
         seeds(all.len() as u64, |k| {
             let (half, radius, speed, side) = all[k as usize];
             let bends = [(60.0, 0.0), (radius * 1.5, side / radius), (700.0, 0.0)];
             let track = Track::new(&bends);
             let boxes = Boxes {
-                speed,
+                speed: speed + faster,
                 way: Some((&track, half)),
                 drives: true,
                 goal,
@@ -576,18 +594,26 @@ fn stays_on_its_way_in_bends() {
             .filter(|off| *off > 0.05);
         (off.clone().count(), most(off))
     };
-    let stops = run(1, Some(PursuitGoal::Stop));
+    let stops = run(1, Some(PursuitGoal::Stop), 0.0);
     println!(
         "stop: leaves its way {:?} before the quarry stands, {:?} in all",
         out(&stops, 0),
         out(&stops, 1)
     );
     assert_eq!(out(&stops, 0).0, 0);
-    let boxes = run(4, None);
+    let boxes: Vec<_> = [0.0, 0.06, 0.12]
+        .into_iter()
+        .flat_map(|faster| run(4, None, faster))
+        .collect();
     let (left, far) = out(&boxes, 1);
     let held = boxes.iter().filter(|(_, held)| *held).count();
-    println!("box: {left} of 54 leave their way, by {far:.2} m, {held} held");
-    assert!(left <= 3 && far <= 1.0 && held >= 40);
+    let far_off = boxes.iter().filter(|(off, _)| off[1] > 1.0).count();
+    println!(
+        "box: {left} of 162 leave their way, {far_off} by over 1 m, at most {far:.2} m, {held} held"
+    );
+    // One in sixteen leaves its way and four in five hold, on either physics step. The bounds are in
+    // the build spec (VEH-32); these limits find a chase that got worse.
+    assert!(left <= 20 && far_off <= 5 && held >= 114);
 }
 
 /// A two-wheeler keeps alongside and never touches. Nor does a car that is told not to.

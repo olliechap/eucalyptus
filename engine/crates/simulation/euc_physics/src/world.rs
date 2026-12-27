@@ -55,7 +55,8 @@ use step::kept::Same;
 pub const MAX_REWIND_TICKS: u16 = 64;
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 12] = [
+pub const SETTING_KEYS: [&str; 13] = [
+    "physics.backend",
     "physics.gravity",
     "physics.sim_workers",
     "physics.deterministic",
@@ -111,11 +112,12 @@ pub struct PhysicsWorldDesc {
     /// The region width [`PhysicsWorldDesc::grid_at`] uses, in whole metres.
     /// `physics.region_size_m`; read only when a game asks for a grid.
     pub region_size_m: f64,
-    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. Off, and
-    /// no setting: `physics.backend` says what a game may choose.
+    /// Finds the step's contacts with the in-house kernel (PHYS-09c) instead of the backend's. A game chooses
+    /// the whole step with `physics.backend`.
     #[doc(hidden)]
     pub in_house_detection: bool,
-    /// Takes the whole step in-house (PHYS-10b), where [`PhysicsWorldDesc::in_house_detection`] is on too. The backend then only finds which colliders are near each other. Off, and no setting, as that is.
+    /// Takes the whole step in-house (PHYS-10b), where [`PhysicsWorldDesc::in_house_detection`] is on too. The backend then only finds which colliders are near each other. Off
+    /// where `physics.backend` is `rapier`.
     #[doc(hidden)]
     pub in_house_step: bool,
 }
@@ -144,11 +146,11 @@ impl Default for PhysicsWorldDesc {
             #[cfg(feature = "test-faults")]
             in_house_detection: crate::faults::in_house_detection(),
             #[cfg(not(feature = "test-faults"))]
-            in_house_detection: false,
+            in_house_detection: true,
             #[cfg(feature = "test-faults")]
             in_house_step: crate::faults::in_house_step(),
             #[cfg(not(feature = "test-faults"))]
-            in_house_step: false,
+            in_house_step: true,
         }
     }
 }
@@ -178,6 +180,13 @@ impl PhysicsWorldDesc {
         }
         if let Some(on) = get("physics.deterministic").and_then(|v| v.as_bool()) {
             self.deterministic = on;
+        }
+        // Another value than the two is no choice of this build's, and leaves what is set.
+        let backend = get("physics.backend").and_then(|v| v.as_str().map(str::to_owned));
+        match backend.as_deref() {
+            Some("engine") => (self.in_house_detection, self.in_house_step) = (true, true),
+            Some("rapier") => (self.in_house_detection, self.in_house_step) = (false, false),
+            _ => {}
         }
         if let Some(n) = num("physics.substeps") {
             self.substeps = n.clamp(1.0, 16.0) as u8;
@@ -481,6 +490,12 @@ struct State {
     shapes: Option<Arc<Shapes>>,
     /// The pairs and their contacts, with the step in-house (PHYS-10b).
     own: Option<step::Own>,
+    /// The bodies held out of this tick's step ([`PhysicsWorld::hold_body`]), which are turned off in `bodies`.
+    held: BTreeSet<BodyHandle>,
+    /// The bodies held out of the last step, until the next one starts: no scene query hits
+    /// them and no rewind slot records them, so the tick a body is made in ends as it would
+    /// with the body not made yet.
+    rested: BTreeSet<BodyHandle>,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -600,6 +615,7 @@ impl PhysicsSnapshot {
             states.kept = None;
             states.bodies.clear();
             states.joints.clear();
+            states.hung.clear();
         }
         self.content = Content::Bodies(states);
         let header = read?;
@@ -625,6 +641,7 @@ fn fill_body_states(
 ) -> Result<(), PhysicsError> {
     out.bodies.clear();
     out.joints.clear();
+    out.hung.clear();
     let mut moves = state.moves.iter().peekable();
     let mut push = |bodies: &mut Vec<BodyState>, handle: BodyHandle, kind, rb: &rp::RigidBody| {
         while moves.next_if(|(h, _)| **h < handle).is_some() {}
@@ -699,14 +716,9 @@ fn fill_body_states(
             }
         }
     }
-    let kept = |h: BodyHandle| out.bodies.binary_search_by(|b| b.handle.cmp(&h)).is_ok();
     for h in state.joint_meta.keys() {
-        if state
-            .impulse_joints
-            .get(raw_joint(*h))
-            .is_some_and(|j| kept(body_handle(j.body1())) && kept(body_handle(j.body2())))
-        {
-            out.joints.push(*h);
+        if let Some(j) = state.impulse_joints.get(raw_joint(*h)) {
+            out.push_joint(*h, [j.body1(), j.body2()].map(body_handle).map(Some));
         }
     }
     Ok(())
@@ -765,14 +777,8 @@ pub struct PhysicsWorld {
     /// Whether the `physics.step` system steps this world (NETC-13).
     step_mode: crate::ecs::StepMode,
     /// Entities (by bits) whose next body from the ECS sync is left out of the step that
-    /// follows ([`PhysicsWorld::hold_first_step`]), and the bodies held out of this tick's
-    /// step. Both sorted, so the order never depends on the order of the requests.
+    /// follows ([`PhysicsWorld::hold_first_step`]). Sorted, so the order never depends on the order of the requests.
     hold_requests: BTreeSet<u64>,
-    held: BTreeSet<BodyHandle>,
-    /// The bodies held out of the last step, until the next one starts: no scene query hits
-    /// them and no rewind slot records them, so the tick a body is made in ends as it would
-    /// with the body not made yet.
-    rested: BTreeSet<BodyHandle>,
     /// Whether [`PhysicsWorld::rebind_entity`] may be used ([`PhysicsWorld::set_allow_rebind`]).
     allow_rebind: bool,
     /// The last batch epoch handed out (see `State::batch_epoch`).
@@ -1272,6 +1278,8 @@ impl PhysicsWorld {
                 bulk: bulk::BulkState::default(),
                 seam: seams::RegionSeam::default(),
                 shapes,
+                held: BTreeSet::new(),
+                rested: BTreeSet::new(),
                 own: desc.steps_in_house().then(step::Own::default),
             },
             detector,
@@ -1285,8 +1293,6 @@ impl PhysicsWorld {
             subset: SubsetScratch::default(),
             step_mode: crate::ecs::StepMode::Full,
             hold_requests: BTreeSet::new(),
-            held: BTreeSet::new(),
-            rested: BTreeSet::new(),
             allow_rebind: false,
             batch_epochs: 0,
             desc,
@@ -1397,7 +1403,7 @@ impl PhysicsWorld {
         let any_jump = !self.rewind_jumps.is_empty();
         for (h, &(body, kind)) in &st.hit_index {
             // A body held out of this step is recorded from the next (NETC-22).
-            if self.rested.contains(&body) {
+            if self.state.rested.contains(&body) {
                 continue;
             }
             let Some(c) = st.colliders.get(raw_collider(*h)) else {
@@ -1779,7 +1785,7 @@ impl PhysicsWorld {
         if let Some(g) = self.grid.as_deref() {
             return g.body(body).and_then(|(w, b)| w.body_motion(b));
         }
-        if self.meta(body).ok()?.kind != BodyKind::Dynamic || self.held.contains(&body) {
+        if self.meta(body).ok()?.kind != BodyKind::Dynamic || self.state.held.contains(&body) {
             return None;
         }
         let rb = self.state.bodies.get(raw_body(body))?;
@@ -1853,6 +1859,11 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// Gives a body a velocity, in metres and radians per second.
+    ///
+    /// No dynamic body keeps more than 400 m/s: what is faster is slowed to it in the next step and goes on the same way. On the
+    /// step that `physics.backend: engine` chooses none turns faster than 1,000 rad/s either, and bodies on joints are slowed
+    /// together; on the other none turns by more than 45 degrees a tick.
     pub fn set_velocity(
         &mut self,
         body: BodyHandle,
@@ -2456,7 +2467,7 @@ impl PhysicsWorld {
         }
         let dt = self.tick_dt(dt);
         self.state.seam.unsettled = false;
-        self.rested.clear();
+        self.state.rested.clear();
         self.update_swept_ccd(None);
         let collector = self.advance(jobs, dt, None);
         self.release_held();
@@ -2519,7 +2530,7 @@ impl PhysicsWorld {
         if checked.is_ok() {
             let dt = self.tick_dt(dt);
             self.state.seam.unsettled = false;
-            self.rested.clear();
+            self.state.rested.clear();
             let collector = if self.desc.steps_in_house() {
                 scratch.forced.clear();
                 let collector = self.advance(jobs, dt, Some(&scratch.listed));
@@ -2623,7 +2634,7 @@ impl PhysicsWorld {
             && rb.is_dynamic()
         {
             rb.set_enabled(false);
-            self.held.insert(body);
+            self.state.held.insert(body);
             self.invalidate(false);
         }
     }
@@ -2643,7 +2654,7 @@ impl PhysicsWorld {
             && rb.is_dynamic()
         {
             rb.set_enabled(false);
-            self.held.insert(body);
+            self.state.held.insert(body);
             self.invalidate(false);
         }
     }
@@ -2651,13 +2662,14 @@ impl PhysicsWorld {
     /// After a step: the held bodies take part from the next one, and unused requests go.
     /// Until that step starts they stay out of scene queries and the rewind slot.
     fn release_held(&mut self) {
-        for body in &self.held {
-            if let Some(rb) = self.state.bodies.get_mut(raw_body(*body)) {
+        let st = &mut self.state;
+        for body in &st.held {
+            if let Some(rb) = st.bodies.get_mut(raw_body(*body)) {
                 rb.set_enabled(true);
             }
         }
-        std::mem::swap(&mut self.held, &mut self.rested);
-        self.held.clear();
+        std::mem::swap(&mut st.held, &mut st.rested);
+        st.held.clear();
         self.hold_requests.clear();
     }
 
@@ -2667,7 +2679,7 @@ impl PhysicsWorld {
         if let Some(g) = self.grid.as_deref() {
             return g.is_held(body);
         }
-        self.held.contains(&body) || self.rested.contains(&body)
+        self.state.held.contains(&body) || self.state.rested.contains(&body)
     }
 
     /// Whether `body` is held out of the step that follows. Unlike [`PhysicsWorld::is_held`] it
@@ -2677,7 +2689,7 @@ impl PhysicsWorld {
         if let Some(g) = self.grid.as_deref() {
             return g.is_held_from_next_step(body);
         }
-        self.held.contains(&body)
+        self.state.held.contains(&body)
     }
 
     fn tick_dt(&self, dt: f64) -> f32 {
@@ -2783,10 +2795,7 @@ impl PhysicsWorld {
     fn turn_off_held_joints(&mut self) -> Vec<rp::ImpulseJointHandle> {
         let joints = &mut self.state.impulse_joints;
         let mut off = Vec::new();
-        // A full snapshot restored since may have it take part again: it is not told who is held.
-        let bodies = &self.state.bodies;
-        let is_off = |b: &&BodyHandle| bodies.get(raw_body(**b)).is_some_and(|b| !b.is_enabled());
-        for body in self.held.iter().filter(is_off) {
+        for body in &self.state.held {
             let of = joints.attached_joints(raw_body(*body));
             off.extend(of.map(|(_, _, h, _)| h));
         }
@@ -3450,7 +3459,7 @@ impl PhysicsWorld {
         let mut h = Fnv::new();
         h.u64(1); // snapshot layout version
         h.u64(u64::from(self.desc.tick_hz));
-        h.u64(u64::from(self.desc.substeps));
+        h.u64(u64::from(self.desc.substeps_in_tick()));
         // A grid world's snapshots fit only a world with the same grid; a world without one
         // keeps its layout.
         if let Some(g) = &self.desc.regions {
@@ -3642,8 +3651,9 @@ impl PhysicsWorld {
         };
         kept.bodies.clear();
         kept.joints.clear();
-        // The restore leaves out what is gone.
+        // The restore leaves out what is gone, and wakes what slept on it.
         kept.kept.clone_from(&states.kept);
+        kept.hung.clone_from(&states.hung);
         if self.grid.is_some() {
             let gone = self.grid_present(states, &mut kept);
             present.tick = snapshot.tick;
@@ -3768,6 +3778,15 @@ impl PhysicsWorld {
         if let Some(kept) = &states.kept {
             let moving = states.bodies.iter().filter(|s| s.kind != BodyKind::Static);
             st.restore_kept(moving.map(|s| s.handle), kept);
+        }
+        for (_, body) in states
+            .hung
+            .iter()
+            .filter(|(j, _)| st.impulse_joints.get(raw_joint(*j)).is_none())
+        {
+            if let Some(rb) = st.bodies.get_mut(raw_body(*body)) {
+                rb.wake_up(true);
+            }
         }
         Ok(())
     }

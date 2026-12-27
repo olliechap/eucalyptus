@@ -38,6 +38,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Follow, aim, shake and cut the camera in 3D; first person; photo mode | [3D camera](camera-3d.md) |
 | Load a 3D character, animate it, change how it walks, jumps and climbs | [3D characters](characters-3d.md) |
 | Light a 3D scene; sky, fog, exposure, shadows | [3D lighting](lighting-3d.md) |
+| Choose what moves the bodies, make lifts and fast things safe | [Bodies and the physics step](bodies.md) |
 | Change the finished picture with a shader of my own; mark things for it | [3D lighting](lighting-3d.md#change-the-finished-picture) |
 | Path an enemy or a crowd round a 3D level | [3D navigation](navigation-3d.md) |
 | Slow motion, a freeze on a big hit, a pause | [Slow motion and hit stop](time.md) |

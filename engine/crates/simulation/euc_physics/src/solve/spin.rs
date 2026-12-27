@@ -5,6 +5,7 @@
 
 use euc_math::{Quat, Vec3};
 
+use super::limit::{FASTEST, WHIRL};
 use super::motion::{Body, Motion, Speed, Sym};
 use super::wide::{Mask, Turn, F, LANES, V};
 
@@ -24,6 +25,8 @@ struct Four {
     /// Which of them do not keep their angular velocity: those that are not as easily turned about every axis, nor held about
     /// any.
     is_free: Mask,
+    /// Which of them are pushed, and so may become only so fast.
+    is_pushed: Mask,
     /// The region's axes that they may turn about.
     turns: V,
 }
@@ -73,6 +76,9 @@ impl Four {
             inverse,
             half: half.each(inverse) * F::all(h * 0.5),
             is_free,
+            is_pushed: Mask::of(std::array::from_fn(|i| {
+                bodies.get(i).is_some_and(|b| !b.is_fixed())
+            })),
             turns: of(|b| b.turns),
         }
     }
@@ -83,7 +89,13 @@ impl Four {
         let half = self.half;
         let mut mid = start;
         let mut is_on = self.is_free;
-        for _ in 0..NEWTON {
+        for i in 0..NEWTON {
+            if i == SLOW_NEWTON {
+                is_on = is_on & start.dot(start).above(F::all(SLOW * SLOW));
+                if !is_on.any() {
+                    break;
+                }
+            }
             // What is off in `mid = start + half * (mid.y mid.z, mid.z mid.x, mid.x mid.y)`, and how that changes.
             let twos = V {
                 x: mid.y * mid.z,
@@ -120,12 +132,35 @@ impl Four {
         is_good.pick_v(end * scale, start)
     }
 
+    /// The speeds with what is over the limit scaled down to it, and whether any was.
+    #[inline(always)]
+    fn capped(&self, linear: V, angular: V) -> (V, V, bool) {
+        let sizes = [linear.dot(linear), angular.dot(angular)];
+        let over = |size: F, most: f32| size.above(F::all(most * most)) & self.is_pushed;
+        let (is_fast, is_whirling) = (over(sizes[0], FASTEST), over(sizes[1], WHIRL));
+        if !is_fast.any() && !is_whirling.any() {
+            return (linear, angular, false);
+        }
+        let down =
+            |is: Mask, v: V, size: F, most: f32| is.pick_v(v * F::all(most).over(size.sqrt()), v);
+        (
+            down(is_fast, linear, sizes[0], FASTEST),
+            down(is_whirling, angular, sizes[1], WHIRL),
+            true,
+        )
+    }
+
     /// Goes on for `h` seconds.
     fn go(&mut self, speeds: &mut [Speed], motions: &mut [Motion], h: f32) {
         let of = |v: fn(&Speed) -> Vec3| {
             V::of(std::array::from_fn(|i| speeds.get(i).map_or(Vec3::ZERO, v)))
         };
-        let (linear, angular) = (of(|s| s.linear), of(|s| s.angular));
+        let (linear, angular, is_slowed) = self.capped(of(|s| s.linear), of(|s| s.angular));
+        if is_slowed {
+            for (i, speed) in speeds.iter_mut().enumerate() {
+                (speed.linear, speed.angular) = (linear.lane(i), angular.lane(i));
+            }
+        }
         self.moved += linear * F::all(h);
         for (i, motion) in motions.iter_mut().enumerate() {
             motion.moved = self.moved.lane(i);
@@ -210,10 +245,15 @@ impl Spins {
     pub fn store(&self, speeds: &[Speed], bodies: &mut [Body]) {
         let bodies = bodies.chunks_mut(LANES).zip(speeds.chunks(LANES));
         for (four, (bodies, speeds)) in self.0.iter().zip(bodies) {
-            for (i, (body, speed)) in bodies.iter_mut().zip(speeds).enumerate() {
+            let of = |v: fn(&Speed) -> Vec3| {
+                V::of(std::array::from_fn(|i| speeds.get(i).map_or(Vec3::ZERO, v)))
+            };
+            // The last passes and bounces come after the last move.
+            let (linear, angular, _) = four.capped(of(|s| s.linear), of(|s| s.angular));
+            for (i, body) in bodies.iter_mut().enumerate() {
                 body.centre += four.moved.lane(i);
                 body.rotation = four.axes.lane(i);
-                (body.linear, body.angular) = (speed.linear, speed.angular);
+                (body.linear, body.angular) = (linear.lane(i), angular.lane(i));
             }
         }
     }
@@ -222,5 +262,7 @@ impl Spins {
 /// The cosine of half the angle, 0.02 radians, by which a body turns before its inertia is worked out again.
 const TURNED: f32 = 0.99995;
 
-/// How many of Newton's steps [`Four::middle`] takes. Two are enough for 50 radians a second.
+/// How many of Newton's steps [`Four::middle`] takes, and how many for a body that turns slower than `SLOW`, in radians a second.
 const NEWTON: u32 = 3;
+const SLOW_NEWTON: u32 = 2;
+const SLOW: f32 = 30.0;

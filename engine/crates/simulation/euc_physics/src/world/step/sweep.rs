@@ -558,6 +558,18 @@ impl Sweeper<'_> {
         is_sensor: bool,
         epa: &mut EPA,
     ) -> Option<f32> {
+        // A plane that it was before and is still before, it did not go through.
+        let [start, end] = [0.0, 1.0].map(|t| piece.sweep.transform_at(t));
+        let stays = |point: Vector, into: Vector| {
+            [end, start]
+                .iter()
+                .all(|at| piece.is_before(at, point, into))
+        };
+        let is_before =
+            |f: Face| stays(f.point, -f.normal) || (!f.is_one_sided && stays(f.point, f.normal));
+        if !is_sensor && face.is_some_and(is_before) {
+            return None;
+        }
         let slop = self.hooks.apart;
         let proxies = piece.proxy.as_ref().zip(ToiProxy::from_shape(part));
         // When, where, and which way into the part.
@@ -595,18 +607,11 @@ impl Sweeper<'_> {
         if at * went <= NO_WAY {
             return None;
         }
-        let [start, end] = [0.0, 1.0].map(|t| piece.sweep.transform_at(t));
         // The way into an edge says little: a body that slides meets the next triangle of the same ground from the
-        // side, and a round one meets any at a slant. A plane that it was before and is still before, it did not go through.
-        let stays = |point: Vector, into: Vector| {
-            [start, end]
-                .iter()
-                .all(|at| piece.is_before(at, point, into))
-        };
+        // side, and a round one meets any at a slant. So of a face its plane counts, as above.
         let is_stopped = piece.is_before(&end, point, into)
             || match face {
-                Some(f) if f.is_one_sided => stays(f.point, -f.normal),
-                Some(f) => stays(f.point, f.normal) || stays(f.point, -f.normal),
+                Some(_) => false,
                 None => touch(epa, (piece.shape, &end), (part, pose), slop).is_some_and(|c| {
                     let is_near = c.into.dot(into) > FACING;
                     // What a load had pressed in as the tick began is the contacts' to push out.
