@@ -28,11 +28,11 @@ use crate::camera::{CameraFrame, CameraMotion, CameraPose, CameraRig, CameraView
 use crate::present::CameraPresentation;
 use crate::seat_camera::SeatFrame;
 use crate::{
-    eye_of, pawn_capsule, shoulder_pose, step_movement, ActiveGameMode, AimRig, AimStance,
-    CharacterMovement, Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam,
-    GameplayError, MoveEnvironment, MovementMode, MovementParams, MovementPush, Pawn, PawnEye,
-    PawnInput, PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules,
-    Respawned, RootMotion, Saves, SetSprintMeter, SprintStamina,
+    eye_of, pawn_capsule, step_movement, ActiveGameMode, AimRig, AimStance, CharacterMovement,
+    Checkpoint, CheckpointReached, ControllerInput, ExternalStep, FreeRoam, GameplayError,
+    MoveEnvironment, MovementMode, MovementParams, MovementPush, Pawn, PawnEye, PawnInput,
+    PawnStep, Persistent, PlayerController, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
+    RootMotion, Saves, SetSprintMeter, SprintStamina,
 };
 
 pub const CONTROLLERS: &str = "gameplay.controllers";
@@ -717,7 +717,15 @@ pub(crate) fn follow_pose(
     let (pose, eye, aim) = match previous {
         // The tick's own values: today's path.
         None => {
-            let pose = shoulder_pose(query, &filter, &aim_rig, &stance, feet, yaw, crouched);
+            let pose = crate::aim::shoulder_of(
+                world,
+                target,
+                (query, &filter),
+                (&aim_rig, &stance),
+                feet,
+                yaw,
+                crouched,
+            );
             // A pawn looks from its one eye, the one its shots leave; anything else from the
             // rig's.
             let eye = if world.get::<Pawn>(target).is_some() {
@@ -742,7 +750,12 @@ pub(crate) fn follow_pose(
                 ..stance
             };
             let pose = crate::aim::shoulder_pose_dropped(
-                query, &filter, &aim_rig, &between, feet, yaw, drop,
+                (query, &filter, crate::aim::past_the_mount(world, target)),
+                &aim_rig,
+                &between,
+                feet,
+                yaw,
+                drop,
             );
             let height = if world.get::<Pawn>(target).is_some() {
                 world

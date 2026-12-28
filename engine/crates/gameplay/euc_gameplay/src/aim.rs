@@ -16,11 +16,11 @@
 use euc_ecs::{Component, Entity, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_physics::{
-    LayerMask, PhysicsWorld, QueryFilter, Ray, SceneQuery, ShapeRef, WorldTransform,
+    LayerMask, PhysicsWorld, Projectile, QueryFilter, Ray, SceneQuery, ShapeRef, WorldTransform,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{look_angles, resolve_hit, CharacterMovement, PawnInput};
+use crate::{look_angles, CharacterMovement, PawnInput, ShotPasses};
 
 /// On a pawn: its standing eye height above the feet. The camera, every weapon delivery and
 /// bots' aim read it through [`eye_of`]. A pawn without one has the default.
@@ -277,14 +277,16 @@ pub fn shoulder_pose(
     crouched: bool,
 ) -> ShoulderPose {
     let drop = if crouched { rig.crouch_drop } else { 0.0 };
-    shoulder_pose_dropped(query, filter, rig, stance, feet, yaw, drop)
+    shoulder_pose_dropped((query, filter, None), rig, stance, feet, yaw, drop)
 }
 
 /// [`shoulder_pose`] with the pivot lowered by `drop` metres instead of by the crouch flag: the
 /// camera blends the drop between two ticks (GAME-28). Simulation uses [`shoulder_pose`].
+///
+/// A pawn on a seat, given with its world, has its shoulder past its own vehicle and whoever sits
+/// in it ([`ShotPasses`]).
 pub(crate) fn shoulder_pose_dropped(
-    query: &SceneQuery,
-    filter: &QueryFilter,
+    (query, filter, seated): (&SceneQuery, &QueryFilter, Option<(&World, ShotPasses)>),
     rig: &AimRig,
     stance: &AimStance,
     feet: WorldPos,
@@ -305,14 +307,48 @@ pub(crate) fn shoulder_pose_dropped(
     let dir = right * if offset < 0.0 { -1.0 } else { 1.0 };
     let reach = offset.abs();
     let filter = filter.layers(LayerMask(filter.layers.0 & rig.probe_layers.0));
-    let ball = ShapeRef::sphere(rig.probe_radius.max(0.01));
-    let reach = query
-        .sweep(&ball, pivot, Quat::IDENTITY, dir, reach, &filter)
-        .map_or(reach, |h| h.distance.clamp(0.0, reach));
+    let radius = rig.probe_radius.max(0.01);
+    let stop = match seated {
+        Some((world, passes)) => {
+            let p = Projectile {
+                from: pivot,
+                velocity: dir * reach,
+                radius,
+                dt: 1.0,
+            };
+            passes.sweep(world, query, filter, &p, &[], &[])
+        }
+        None => {
+            let ball = ShapeRef::sphere(radius);
+            query.sweep(&ball, pivot, Quat::IDENTITY, dir, reach, &filter)
+        }
+    };
+    let reach = stop.map_or(reach, |h| h.distance.clamp(0.0, reach));
     ShoulderPose {
         pivot,
         shoulder: pivot.offset(dir * reach),
     }
+}
+
+/// [`shoulder_pose`] of `pawn` as it is, on foot or on a seat.
+pub(crate) fn shoulder_of(
+    world: &World,
+    pawn: Entity,
+    (query, filter): (&SceneQuery, &QueryFilter),
+    (rig, stance): (&AimRig, &AimStance),
+    feet: WorldPos,
+    yaw: f32,
+    crouched: bool,
+) -> ShoulderPose {
+    let drop = if crouched { rig.crouch_drop } else { 0.0 };
+    let past = past_the_mount(world, pawn);
+    shoulder_pose_dropped((query, filter, past), rig, stance, feet, yaw, drop)
+}
+
+/// For [`shoulder_pose_dropped`]: `pawn`, when it sits on something that its shots go through.
+pub(crate) fn past_the_mount(world: &World, pawn: Entity) -> Option<(&World, ShotPasses)> {
+    let passes = ShotPasses::of(world, pawn);
+    passes.mount.map(|_| (world, passes))
 }
 
 /// The result of an aim solve.
@@ -329,7 +365,7 @@ pub struct AimSolve {
     pub dir: Vec3,
 }
 
-/// The first point along `ray` that is not part of `pawn`, skipping its own hit-zone colliders.
+/// The first point along `ray` that a shot of `pawn` does not go through.
 fn first_hit(
     world: &World,
     query: &SceneQuery,
@@ -338,12 +374,10 @@ fn first_hit(
     ray: &Ray,
 ) -> Option<WorldPos> {
     let mut hits = Vec::new();
+    let passes = ShotPasses::of(world, pawn);
     query.raycast_all(ray, filter, &mut hits);
     hits.into_iter()
-        .find(|h| {
-            !matches!(h.entity, Some(e) if e == pawn
-                || resolve_hit(world, e).is_some_and(|(o, _)| o == pawn))
-        })
+        .find(|h| !passes.passes(world, h.entity))
         .map(|h| h.position)
 }
 
@@ -390,7 +424,15 @@ pub fn solve_aim_with(
     }
     let (query, filter) = pawn_query(world, pawn)?;
     let (yaw, _) = look_angles(look);
-    let pose = shoulder_pose(&query, &filter, &rig, &stance, feet, yaw, crouched);
+    let pose = shoulder_of(
+        world,
+        pawn,
+        (&query, &filter),
+        (&rig, &stance),
+        feet,
+        yaw,
+        crouched,
+    );
     // Start the line where it passes closest to the eye, so nothing behind the pawn's head is
     // the target.
     let skip = eye.relative_to(pose.shoulder).dot(look).max(0.0);
@@ -431,8 +473,14 @@ pub fn look_angles_to(world: &World, pawn: Entity, eye: WorldPos, point: WorldPo
     // The shoulder moves with yaw only, so a few rounds settle it.
     let mut angles = from_eye;
     for _ in 0..4 {
-        let pose = shoulder_pose(
-            &query, &filter, &rig, &stance, t.position, angles.0, crouched,
+        let pose = shoulder_of(
+            world,
+            pawn,
+            (&query, &filter),
+            (&rig, &stance),
+            t.position,
+            angles.0,
+            crouched,
         );
         let d = point.relative_to(pose.shoulder);
         if d.length() < 1e-3 {

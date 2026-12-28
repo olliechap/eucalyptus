@@ -93,7 +93,7 @@ impl Grid {
     }
 
     /// The colliders of `body`, by the engine's handles.
-    fn colliders_on(&self, route: BodyRoute) -> Vec<ColliderHandle> {
+    pub(super) fn colliders_on(&self, route: BodyRoute) -> Vec<ColliderHandle> {
         let Some(rb) = self
             .region(route.region)
             .state

@@ -1260,7 +1260,9 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Photo mode: `euc_gameplay::open_photo_mode` flies `euc_gameplay_camera::FreeCamera`, kept out of walls and in a range, over a world that `TimeFlow::pause` stops (GAME-75, review).
 - Races: `euc_narrative::race` (feature `race`) puts pawns, vehicles and ridden mounts on a grid, holds them until "go", puts out by rules and back at the last gate, and goes on after a load; `euc_vehicles::place_vehicles` and `euc_gameplay::place_pawn` put things elsewhere, standing (GAME-74, review).
 - Vehicle seats: `seats_of` makes a `Mountable` of a `VehicleDesc`; the nearest door or the wheel first, `change_seat`, `bail_out`, a speed above which nobody gets on or off, thrown off by a crash, a parked vehicle left braked, `drive_seated`, `control_mode`, and the follow camera from the seat (GAME-15, done).
-- Seats over the network: a player's own `use`, the wheel gives the vehicle to who takes it, `NetSeat`, riders drawn on the vehicle as that is drawn (`euc_physics::DrawnOn`), no weapons from a seat yet (GAME-73, review).
+- Seats over the network: a player's own `use`, the wheel gives the vehicle to who takes it, `NetSeat`, riders drawn on the vehicle as that is drawn (`euc_physics::DrawnOn`) (GAME-73, review).
+- Shots at networked vehicles and the people in them hit where the shooter saw them (GAME-80, review).
+- Weapons from a vehicle's seat: the seat's arc, shots that pass one's own vehicle and who sits in it, and a passenger's shots judged from where they saw the car (GAME-78, review); projectiles with the velocity of the seat, where a weapon says so (GAME-81, review).
 - `PlayerController`, `Pawn`, possession, `GameMode` with `FreeRoam`; `MoveIntent` from input, bots or replays.
 - `CharacterMovement` capsule: walk, sprint, crouch, slide, jump and fall with coyote time and buffer, vault and mantle, climb with stamina (hang when empty), ladders; `External` mode.
 - Riding kinematic bodies; data-driven `MovementParams` from `.move.ron` with cvars; root motion input.

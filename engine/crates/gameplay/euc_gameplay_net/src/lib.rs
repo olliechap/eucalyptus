@@ -100,6 +100,7 @@ mod projectile;
 mod record;
 mod ride;
 mod riders;
+mod seat_shot;
 mod seats;
 mod sight;
 mod validation;

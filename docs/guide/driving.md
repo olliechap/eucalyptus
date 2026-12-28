@@ -66,6 +66,27 @@ on their seats.
 - **A race** puts everybody on a grid and holds them until "go": [Races](races.md).
 - **Bots** get in by `start_mount`, and then write the car's `VehicleInput` themselves.
 
+## Shooting from a seat
+
+Nobody shoots from a vehicle unless its seats say so. `SeatFit::driver_shoots` and `passengers_shoot` say it for all of
+them, and `MountSeat::shoot` for one:
+
+```rust
+use euc_gameplay::{SeatFit, SeatShot, ShootArc};
+
+let mut fit = SeatFit::default();
+// Out of the right-hand window and behind: 0 is ahead, 90 left, -90 right, in the car's frame.
+fit.passengers_shoot = SeatShot::Arc(ShootArc { yaw_deg: (-170.0, -10.0), pitch_deg: (-30.0, 60.0) });
+fit.driver_shoots = SeatShot::Never;                     // as it is by default
+```
+
+- **Look out of the arc** and there is no trigger, and a burst ends. A reload goes on. `may_shoot` says so for the reticle. Online it goes by where the vehicle is simulated and the shot by where the player sees it, so the two can differ at the arc's edge while the car turns, and it does not know of a trigger that is still held from before.
+- **A shot goes through the shooter's own vehicle and whoever sits in it,** with bullets and projectiles, enemies included: people in one car cannot hurt each other with guns. It is one-way. A shot from outside still stops at the collider.
+- **The eye must be clear.** With a wall or a roof of the world between the seat and the pawn's eye, there is no shot.
+- **No melee** from a vehicle's seat, and no shot while getting in or out.
+- **Projectiles go where the reticle is,** as if the car stood still, so a slow grenade thrown ahead from a fast car is overtaken. `inherits: 1.0` in a weapon's `Projectile` has them leave with the car's velocity as well, as in the world, and something in between with a part of it. The player then has to aim off.
+- **Ridden animals** are as they were: `MountSeat::shoot` is `Free` unless you set it, and their own body stops shots.
+
 ## Each tick
 
 ```rust
@@ -134,7 +155,8 @@ whoever takes the wheel drives.
 - **A prompt on the client** needs the `Interactable` there too: insert it as the vehicle arrives. A client's `use` on it does nothing by itself.
 - **Changing seat and jumping out at speed** are for the server: send a message of your own, and call `change_seat` or `bail_out` there.
 - **Who sits where** is the same on a client: `seat_of`, `riders_of`, `control_mode`, `Mounted` and `Dismounted`.
-- **No shooting from a seat online.** From getting in on, a pawn's weapon has no trigger, and a trigger held through getting out counts again once it was let go. A reload goes on. On one machine a seated pawn can shoot (GAME-78 settles both).
+- **A shot stops at the vehicle's collider,** where the shooter saw it, and hits a rider only where they show past it. Give an open car, or one with windows, a collider that leaves them open.
+- **A passenger shoots** from the seat on the car as they see it, and hits what they saw. Give the same `SeatFit` on both sides (`NetSeatFit`): sides that differ in who may shoot correct each other. The same for the vehicle's model: a driver whose client cannot predict the vehicle sees none of their own shots, while the server fires them. A trigger held through getting in, changing seat or getting out counts again once it was let go; a reload goes on.
 - **Animals and other mounts with a skeleton** take no player's pawn online yet (GAME-72), and races are not run online.
 
 ## How it sounds

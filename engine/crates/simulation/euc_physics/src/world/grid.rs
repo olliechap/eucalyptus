@@ -337,6 +337,12 @@ impl Grid {
         &self.grid
     }
 
+    /// The region `body` is in, and its handle there.
+    pub(super) fn route(&self, body: BodyHandle) -> Option<(RegionId, BodyHandle)> {
+        let route = route_of(&self.maps, body).ok()?;
+        Some((route.region, route.inner))
+    }
+
     pub(super) fn region(&self, id: RegionId) -> &PhysicsWorld {
         self.regions
             .get(&id)
@@ -401,13 +407,10 @@ impl Grid {
             .map(|c| c.body)
     }
 
+    /// The colliders of `body`, in no order.
     pub(super) fn colliders_of(&self, body: BodyHandle) -> Vec<ColliderHandle> {
-        self.maps
-            .colliders
-            .iter()
-            .filter(|(_, _, c)| c.body == body)
-            .map(|(i, g, _)| ColliderHandle::new(i, g))
-            .collect()
+        let route = route_of(&self.maps, body);
+        route.map_or_else(|_| Vec::new(), |route| self.colliders_on(route))
     }
 
     pub(super) fn is_hit_relevant(&self, collider: ColliderHandle) -> bool {

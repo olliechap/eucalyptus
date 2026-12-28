@@ -144,6 +144,7 @@ fn weapon_def(case: &HitCase) -> WeaponDef {
             drag,
             radius_m,
             lifetime_s: 5.0,
+            inherits: 0.0,
         },
         CaseWeapon::Melee {
             reach_m,
