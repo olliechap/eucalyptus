@@ -373,12 +373,17 @@ fn cpu_rows_match_the_pass() {
     s.skinning.palette_rows(s.instance, &mut rows);
     assert_eq!(rows, Vec::<[f32; 12]>::new(), "the bind pose has none");
     let mut apart = 0.0f32;
-    for angle in [0.5, 1.4, 3.0] {
+    // The last pose's second joint is scaled unevenly too, so its rows are no rotation.
+    for (angle, uneven) in [(0.5, false), (1.4, false), (3.0, false), (1.4, true)] {
         let mut both = Vec::new();
+        let mut joints = pose(angle);
+        if uneven {
+            joints[1].scale = Vec3::new(1.3, 1.0, 0.8);
+        }
         for method in [SkinningMethod::Linear, SkinningMethod::DualQuat] {
             s.skinning.set_method(method);
             s.skinning
-                .set_pose(s.r.scene_mut(), s.instance, &matrices(&pose(angle)))
+                .set_pose(s.r.scene_mut(), s.instance, &matrices(&joints))
                 .unwrap();
             frame(&mut s.r);
             s.skinning.palette_rows(s.instance, &mut rows);
@@ -394,7 +399,7 @@ fn cpu_rows_match_the_pass() {
                 };
                 let (joints, weights) = (s.mesh.joints[i], s.mesh.weights[i]);
                 let [p, n, t] = skin_vertex_rows(&bind, joints, weights, &rows, method);
-                let why = format!("{method:?} at {angle}, vertex {i}");
+                let why = format!("{method:?} at {angle}, uneven {uneven}, vertex {i}");
                 assert!(near(got.position, v3(p), 1e-4), "{why}: {got:?} {p:?}");
                 assert!(near(got.normal, v3(n), 1e-4), "{why}: {got:?} {n:?}");
                 let [x, y, z, _] = got.tangent;

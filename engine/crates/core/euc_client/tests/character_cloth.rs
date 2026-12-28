@@ -145,13 +145,8 @@ fn pins_follow_the_characters_method() {
             })
             .collect();
         let cape = stage.cape(entity);
-        // Linear until a frame has drawn it.
-        let expected = if tick == 0 {
-            pins(&figure, &rows)
-        } else {
-            mine.clone()
-        };
-        assert_eq!(pinned(&cape), expected, "tick {tick}");
+        // Before the first frame has drawn it, too.
+        assert_eq!(pinned(&cape), mine, "tick {tick}");
         apart = apart.max(farthest(&mine, &pins(&figure, &rows)));
         if tick == 0 {
             publish_tick_alpha(&mut stage.world, 1.0, 0, 0);

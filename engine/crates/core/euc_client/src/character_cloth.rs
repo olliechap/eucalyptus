@@ -23,8 +23,8 @@ use euc_animation::{
     model_placement_of, placement_of, Pose, RagdollRig, Skeleton, SkinningPalette, SOCKETS,
 };
 use euc_char_render::{
-    CharacterCloth, CharacterClothDesc, CharacterError, Characters, ClothPart, ClothPose, ClothUse,
-    CrowdFrame, SkinnedCharacter, SkinningMethod,
+    CharacterCloth, CharacterClothDesc, CharacterError, CharacterMeshId, Characters, ClothPart,
+    ClothPose, ClothUse, CrowdFrame, SkinnedCharacter, SkinningMethod,
 };
 use euc_ecs::{
     Component, Entity, IntoSystem, QueryState, Resource, ScheduleLabel, With, Without, World,
@@ -314,7 +314,13 @@ impl Scratch {
     }
 
     /// Copies what `entity`'s garment needs from the world.
-    fn prepare(&mut self, world: &World, entity: Entity, dt: f32) {
+    fn prepare(
+        &mut self,
+        world: &World,
+        entity: Entity,
+        dt: f32,
+        method: impl Fn(CharacterMeshId) -> Option<SkinningMethod>,
+    ) {
         let (Some(skeleton), Some(pose), Some(character)) = (
             skeleton_of(world, entity),
             world.get::<Pose>(entity),
@@ -334,7 +340,10 @@ impl Scratch {
         job.tick = self.tick;
         job.snaps = snaps;
         job.step = used.is_none_or(|u| u.shown);
-        job.skinning = used.map(|u| u.skinning).unwrap_or_default();
+        // Before its first frame, what its mesh is set to.
+        let last = used.map(|u| u.skinning);
+        let method = last.or_else(|| method(character.mesh));
+        job.skinning = method.unwrap_or_default();
         job.position = at.position;
         job.rotation = at.rotation;
         job.scale = character.scale;
@@ -376,7 +385,9 @@ impl Scratch {
             .resource::<PhysicsWorld>()
             .map_or(1.0 / 60.0, |p| p.desc().tick_dt());
         for i in 0..self.entities.len() {
-            self.prepare(world, self.entities[i], dt);
+            self.prepare(world, self.entities[i], dt, |mesh| {
+                characters.mesh_skinning(mesh)
+            });
         }
         let tick = self.tick;
         self.jobs.retain(|_, job| job.tick == tick);
@@ -534,7 +545,6 @@ pub fn wear_garment(
 mod tests {
     use euc_animation::fixture::walker;
     use euc_animation::{AnimGraphInstance, BoneFlag, ModelFacing};
-    use euc_char_render::CharacterMeshId;
     use euc_ecs::WorldDesc;
     use euc_math::DVec3;
     use euc_renderer::MaterialId;
@@ -621,7 +631,7 @@ mod tests {
             ];
             world.insert(entity, pose).unwrap();
             scratch.tick += 1;
-            scratch.prepare(&world, entity, DT);
+            scratch.prepare(&world, entity, DT, |_| None);
             let colliders = &scratch.jobs[&entity.to_bits()].colliders;
             assert_eq!(colliders.len(), 3);
             let mut centres = Vec::new();

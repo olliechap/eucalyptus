@@ -318,7 +318,7 @@ impl Rig {
     }
 
     fn stats(&self) -> (u32, u32) {
-        let ClothStats { drawn, skinned } = self.characters.cloth_stats();
+        let ClothStats { drawn, skinned, .. } = self.characters.cloth_stats();
         (drawn, skinned)
     }
 }

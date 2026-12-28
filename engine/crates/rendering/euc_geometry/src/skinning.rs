@@ -1856,7 +1856,8 @@ pub fn skin_tangent_dq(tangent: Vec3, joints: &[Transform], weights: SkinWeights
 }
 
 /// A joint's rotation without its scale, its mean scale and its translation, from its affine rows:
-/// the pass's `rigid`.
+/// the pass's `rigid`, but for the rotation's length, which [`dq_blend`] makes 1. A joint scaled
+/// unevenly gives another.
 fn rigid_row(r: &[f32; 12]) -> Transform {
     let column = |c: usize| Vec3::new(r[c], r[c + 4], r[c + 8]).length();
     let s = (column(0) + column(1) + column(2)) / 3.0;

@@ -5501,17 +5501,16 @@ under `EUC_RHI_WEB_PROFILE=1`, and the merge check pass.
 **Review.** An agent who did not write it opens eight frames of a caped character walking through the band.
 
 **Built.** As planned, with `Skinning::palette_rows`, which copies the palette a character is drawn with this frame.
-- `ClothUse::skinning` carries the method, so a garment no frame has drawn yet has its pins skinned linearly until
-  the tick after its first frame (`pins_follow_the_characters_method`, in `euc_client`).
+- `ClothUse::skinning` carries the method. Before a garment's first frame the tick takes what its mesh is set to
+  (`mesh_skinning`), and linear where that is nothing (`pins_follow_the_characters_method`, in `euc_client`).
 - A warm frame in the stretch is held to no allocation as CHAR-42's change of mesh is, by
   `changing_mesh_makes_no_room`, for the reason given there. The palette goes into a list the store keeps.
 - The other tests are in `euc_geometry/tests/skinning.rs`, `src/lod.rs` and `tests/cloth_lods.rs`. The farthest a
   vertex moved in a frame of `walking_away_moves_no_vertex_far` is 11.3 mm, of 12.2 allowed.
 - The look check's pictures come from `easing_shots_for_the_look_check` (`EUC_CAPE_SHOTS=<dir>`).
-- A morph target moves a skinned garment and not a simulated one, so one that has morphs still changes by the
-  morph's reach where the skinned mesh takes over.
 
-**Still open.** A character pushed out of `Near` by the caps, not by distance, still cuts: more than 64
+**Still open.** A morph target moves a skinned garment and not a simulated one, so one that has morphs still
+changes by the morph's reach where the skinned mesh takes over. A character pushed out of `Near` by the caps, not by distance, still cuts: more than 64
 characters near the camera.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), LOD selection.
