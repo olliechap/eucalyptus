@@ -1046,18 +1046,18 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - Hinges and sliders heed the rotation of `frame_a` and `frame_b` (PHYS-79, done; `reviews/phys79-ruling.md`), on both steps. A game that turned them, which did nothing before, sees the axis and the 0 of the limits turn with them. Where they are not turned nothing changes.
 - Tall stacks nearly always stop swaying within 5 s, and what rolls comes to rest by itself, a ball at 5 m/s after about 110 m (PHYS-78, done); `physics.rolling_resistance` sets how soon. On the in-house step the bits of all worlds in which something rolls or rocks change.
 - A physics material may have a rolling resistance of its own, so a ball stops on grass and hardly slows on steel (PHYS-81, done).
-- A snapshot and restore of 2,000 bodies takes half as long on the engine's own step, and a third over a corner of regions (PHYS-67, review): 0.19 ms apart, 0.8 in contact and 2.3 over a corner. The row of 0.1 ms apart is still missed.
+- A snapshot and restore of 2,000 bodies takes half as long on the engine's own step, and a third over a corner of regions (PHYS-67, done): 0.19 ms apart, 0.8 in contact and 2.3 over a corner. The row of 0.1 ms apart is still missed.
 - On a region grid, a moving body has a copy over an edge only where something there can come near it (PHYS-82d, review): a city street's step costs a quarter to a third less, and a restore over a corner takes 1.24 ms and not 2.06. On a region grid the bits of worlds change where a body near others crosses an edge, and a sleeping row may fall asleep sooner there.
 - What touches a part of a mesh or a cell of terrain slides, bounces and rolls by that part's material, and an impact names it (PHYS-83, review).
-- Heaps over a region's edge go back bit for bit when a body-state snapshot is restored (PHYS-82a, review), and what the engine's own step keeps of contacts in one is a third smaller. Snapshots with the older layout of that section are refused.
-- A client whose physics settings differ from its server's in what decides a tick, such as `physics.backend`, is refused with the setting's name (NETC-59, review). For a game that moves to this commit: replication's wire version is 8, so older clients, servers and recordings are refused.
-- A ragdoll's joints nearly always hold their limits within 0.05 rad when it lands, is struck or is flung at a wall, on the engine's own step (PHYS-12c, review); 13 of 16,000 ways do not. On that step the bits of worlds change in which bodies on joints touch something.
+- Heaps over a region's edge go back bit for bit when a body-state snapshot is restored (PHYS-82a, done), and what the engine's own step keeps of contacts in one is a third smaller. Snapshots with the older layout of that section are refused.
+- A client whose physics settings differ from its server's in what decides a tick, such as `physics.backend`, is refused with the setting's name (NETC-59, done). For a game that moves to this commit: replication's wire version is 8, so older clients, servers and recordings are refused.
+- A ragdoll's joints nearly always hold their limits within 0.05 rad when it lands, is struck or is flung at a wall, on the engine's own step (PHYS-12c, done); 13 of 16,000 ways do not. On that step the bits of worlds change in which bodies on joints touch something.
 - Frozen debris costs a step far less while other things move, and `DebrisLod` says how much of a client's debris may move by how long its steps take (PHYS-13b, done). A storm of 20,000 moving pieces is far over its budget.
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.
 - **P4 (v2):** region islands and seams; moving a live world's origin; cooked BVHs and height-field quadtrees; vehicle hooks.
-- **P5:** XPBD cloth (PHYS-12a, review), ragdoll drives (PHYS-12b, review), ragdolls on the in-house solver (PHYS-12c, review), destruction bulk API (PHYS-13a, review), debris at scale (PHYS-13b, done).
+- **P5:** XPBD cloth (PHYS-12a, review), ragdoll drives (PHYS-12b, review), ragdolls on the in-house solver (PHYS-12c, done), destruction bulk API (PHYS-13a, review), debris at scale (PHYS-13b, done).
 - **P7 (v3):** articulations, GPU cloth and debris, cross-shard handoff.
 
 #### 25. Vehicles: `euc_vehicles` (L3)

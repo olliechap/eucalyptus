@@ -37,7 +37,7 @@
   PHYS-06d, PHYS-06e, done).
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
-- Ragdolls on the in-house step, whose joints nearly always hold their limits within 0.05 rad (PHYS-12c, review).
+- Ragdolls on the in-house step, whose joints nearly always hold their limits within 0.05 rad (PHYS-12c, done).
 - Static colliders stream with world partition's cells (PHYS-06c, review).
 - **Missing:** cooking, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
@@ -2971,7 +2971,7 @@ snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c, PHYS-12b | review |
+| P5 | M | PHYS-11c, PHYS-12b | done |
 
 **Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability, and
 a hard snap passes a joint limit by at most 0.05 rad (0.17 on the backend PHYS-12b uses).
@@ -6198,7 +6198,7 @@ joint's bodies. It is to name them, and wake them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c | review |
+| P5 | M | PHYS-11c | done |
 
 **Scope.** Found by PHYS-10e's review, as "bodies of the engine's own". It was thought that most of what a restore costs is the backend's: that it works out the mass properties in the world of each body that is moved.
 Counted, that is an eighth of it for bodies that touch nothing, and a twentieth of it for those that touch. The rest was the engine's own, and this package takes that down. Bodies of the engine's own are PHYS-82a to 82d.
@@ -6267,7 +6267,7 @@ After the new count (PHYS-82d): 1.5 is met. 0.4 in contact is withdrawn as a gat
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-67 | review |
+| P5 | M | PHYS-67 | done |
 
 **Scope.** The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). That order is to go by the engine's handles, which stay when a body changes its region.
 Kept patches are a third smaller where no point is round. Both change what the step keeps in `MPSN` version 3, so they land together and its number rises once.
