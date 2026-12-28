@@ -3577,7 +3577,7 @@ measured the row. As specified, and:
 - With `retry_mission` reading `storage` directly, `a_retry_waits_for_the_checkpoint_save` fails.
 
 Still open:
-- Person check: `bench_save_snapshot` is over its 4 ms limit. GAME-83 brings it down, or a person accepts it.
+- `bench_save_snapshot` was over its 4 ms limit here. GAME-83 has brought it down to 0.35 ms.
 - Still open: the nightly `gate.perf` does not run `bench_save_snapshot`, because it turns no feature on. Until
   GAME-83, run it by hand on the reference runner.
 - `retry_mission` calls `restore_save` with no `CellStore`, as before, so a retry in a streamed world leaves its cells
@@ -3592,7 +3592,7 @@ several jobs. A thumbnail. Handing streamed cells back on a mission retry (**Sti
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-60, GAME-45, WPART-13 | todo |
+| P5 | M | GAME-60, GAME-45, WPART-13 | review |
 
 **Goal.** An autosave in a streamed world cannot be seen, however long the game has been played.
 
@@ -3767,6 +3767,33 @@ which is the next step if a game has so many live entities that reading them is 
 Slicing. Items of streamed entities (GAME-82). A mission retry that hands cells back.
 
 **Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets; world-partition persistence hooks.
+
+**Built (review).** As above. On a 4-core container in release, medians of 15:
+
+| What | Before | Now |
+|---|---|---|
+| `bench_save_snapshot`: 25 live cells, 1,000 stored ones, 40 changed entities each | 85 ms | 0.35 ms |
+| The same with no stored cells | 2.1 ms | 0.31 ms |
+| The same with 10,000 stored cells | | 0.73 ms |
+| `finish`, off the tick: the first with those 1,000 cells, and the second | | 57 ms, 4.2 ms |
+| 40 s at 300 km/h, up to 4,000 live props: the tick of a save, and the longest | | 1.4 ms, 2.3 to 2.8 ms |
+
+- The files are byte for byte those of the code before: `play()` in `tests/save_cells.rs` (SHA-256
+  `405b0ffeb14a90bc...`) and the bench's scene (`58a2a880e1885ae4...`), compared once by hand.
+- 1,000 stored cells keep 7.9 MB of bytes, about 200 for each changed entity.
+- Step 7 is not needed: the case with no stored cells is under 1 ms. `euc_ecs` is not touched.
+- The longest tick of the drive is over the 2 ms of the "Save stress" row in this container. It has four times the
+  live entities of the snapshot row, and without saves the longest tick is 0.4 ms.
+- `a_tombstone_a_cell_took_is_not_global` was there already, as `a_tombstone_a_cell_holds_leaves_the_global_list`: a
+  guid in a stored cell, one in a live cell, one in neither. `a_delta_that_does_not_encode_fails_its_save_only` is
+  `a_cell_that_does_not_encode_fails_its_save_only`, with a store that fails; `SharedDelta`'s side of it, a failure that
+  is not kept, is in `a_decoded_delta_keeps_only_bytes_of_this_version`. Both threads' tests are in
+  `tests/background_saves.rs`.
+- Controls: bytes kept through a change, bytes kept by a copy, and older bytes kept by a load each fail their test.
+- Provisional on: GAME-60 (review).
+
+Still open:
+- Person check: the reference runner gives `bench_save_snapshot` and the drive ("Save stress").
 
 ### GAME-61 Raw sections in saves, and a game's own schema
 

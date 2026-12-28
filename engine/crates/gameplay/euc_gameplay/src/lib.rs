@@ -192,12 +192,13 @@ pub use riding::{
 };
 pub use save::{
     apply_tombstones, capture_save, capture_save_with, destroy, engine_migrations, persist,
-    persist_unidentified, restore_save, restore_save_with, CellDelta, CellStore, DirSaveStorage,
-    GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, RideSave, SaveCodec,
-    SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage,
-    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MAX_SAVE_PAYLOAD, MIGRATE_ADD_ITEMS,
-    MIGRATE_ADD_TOMBSTONES, MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_CHUNK,
-    SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
+    persist_unidentified, restore_save, restore_save_with, CapturedSave, CellDelta, CellStore,
+    DirSaveStorage, FinishedCells, GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent,
+    ReadCells, Restored, RideSave, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind,
+    SaveOutcome, SaveParticipant, SaveStorage, SaveTicket, SavedCells, Saves, SubsystemBlob,
+    Tombstones, MAX_SAVE_PAYLOAD, MIGRATE_ADD_ITEMS, MIGRATE_ADD_TOMBSTONES,
+    MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_CHUNK, SAVE_FORMAT, SAVE_MINTER_ID,
+    SAVE_SCHEMA,
 };
 pub use saved_items::{place_saved_items, ItemCount, ItemsSave, SavedItems, SlotSave};
 pub use scenario::{

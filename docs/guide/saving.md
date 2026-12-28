@@ -42,10 +42,13 @@ The tick copies the state. A thread of the service's own encodes and writes the 
 does not stop the picture. This needs a `SimJobs` with workers. In a browser, or without workers, the
 file is written in the tick that takes the save.
 
-In a world that streams its cells the tick also encodes every cell the player ever changed, and that
-can be seen: about 85 ms for 1,000 cells of 40 changed things each, at every autosave and checkpoint
-(GAME-83 mends it). Until then, set `autosave_interval_secs` to 0 and `checkpoint_saves` to `false`
-there, and save where a pause does not show.
+In a world that streams its cells the tick also reads everything that is loaded, so a save costs more
+the more is loaded, and not the longer the game has gone on: about 0.35 ms for 1,000 loaded things,
+with 1,000 other cells changed long ago. Without workers, a save also encodes each cell that changed
+since the last one, so the first save after a long time without can be seen.
+
+A `CellStore` of your own keeps working. Give it a `read_cells` that only reads the world, and
+compares and encodes in `rest`, to have the same.
 
 - An outcome can come some ticks later, and how many depends on the disk. Show it to the player, and
   decide nothing in the simulation by it: a replay would come out differently.
@@ -65,5 +68,4 @@ A request that no tick has run yet is not saved by either: run one more tick, or
 
 ## Not built yet
 
-- Saves without a hitch in a world that streams its cells (GAME-83, above).
 - No thumbnail in a save. No items of streamed entities, nor dropped ones (GAME-82).

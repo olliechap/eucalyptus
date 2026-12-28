@@ -13,7 +13,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 
-use crate::{SaveCodec, SaveError, SaveGame, SaveKind, SaveOutcome, SaveStorage, SaveTicket};
+use crate::{CapturedSave, SaveCodec, SaveError, SaveKind, SaveOutcome, SaveStorage, SaveTicket};
 
 /// How many captured saves may wait or run. The tick that brings one more waits for the oldest:
 /// a slow disk must not grow memory without end, and no save is dropped.
@@ -25,14 +25,14 @@ pub(crate) struct Captured {
     pub slot: String,
     pub kind: SaveKind,
     /// A capture that failed is handed over too, so that its outcome keeps its place.
-    pub game: Result<SaveGame, SaveError>,
+    pub game: Result<CapturedSave, SaveError>,
     pub codec: SaveCodec,
     pub storage: Arc<dyn SaveStorage>,
 }
 
 impl Captured {
-    /// Encodes and writes the save. A panic in the codec or the storage is an error like any
-    /// other: the next save goes ahead.
+    /// Finishes, encodes and writes the save. A panic in the cells, the codec or the storage is an
+    /// error like any other: the next save goes ahead.
     fn finish(self) -> SaveOutcome {
         let Captured {
             ticket,
@@ -45,7 +45,7 @@ impl Captured {
         let result = catch_unwind(AssertUnwindSafe(|| {
             // Both moved in, so that a panic as the last of a storage is dropped is caught too.
             let (codec, storage) = (codec, storage);
-            storage.write(&slot, &codec.encode(&game?)?)
+            storage.write(&slot, &codec.encode(&game?.finish()?)?)
         }))
         .unwrap_or_else(|panic| {
             let why = panic

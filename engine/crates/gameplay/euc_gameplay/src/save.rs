@@ -376,6 +376,19 @@ pub struct SavedCells {
     pub owned: BTreeSet<EntityGuid>,
 }
 
+/// What finishing a [`ReadCells`] gives: the cells, ascending by cell, and
+/// [`SavedCells::tombstones`].
+pub type FinishedCells = (Vec<CellDelta>, Vec<EntityGuid>);
+
+/// What a [`CellStore`] read of the cells on the tick, and what is left to do with it.
+pub struct ReadCells {
+    /// [`SavedCells::owned`]: needed at once, to leave these out of the pawns.
+    pub owned: BTreeSet<EntityGuid>,
+    /// Compares and encodes. It runs where the save is encoded, which for a save in the
+    /// background is a thread of its own, some ticks later.
+    pub rest: Box<dyn FnOnce() -> Result<FinishedCells, SaveError> + Send>,
+}
+
 /// Where a streamed world's cells keep their changes (GAME-45): registered on [`Saves::cells`]
 /// by a game that streams its world, as participants are. `euc_gameplay::save_world` (feature
 /// `world`) implements it over world partition.
@@ -386,6 +399,19 @@ pub trait CellStore: Send + Sync + 'static {
         world: &World,
         tombstones: &BTreeSet<EntityGuid>,
     ) -> Result<SavedCells, SaveError>;
+    /// [`Self::save_cells`] in two parts, so that a save costs the tick only the first: read the
+    /// world here, and do the rest in [`ReadCells::rest`]. The default does it all here.
+    fn read_cells(
+        &self,
+        world: &World,
+        tombstones: &BTreeSet<EntityGuid>,
+    ) -> Result<ReadCells, SaveError> {
+        let saved = self.save_cells(world, tombstones)?;
+        Ok(ReadCells {
+            owned: saved.owned,
+            rest: Box::new(move || Ok((saved.cells, saved.tombstones))),
+        })
+    }
     /// Hands a save's cells and its global tombstones back before the cells stream in. Called
     /// before the load changes the world: a refusal leaves the world as it was.
     fn load_cells(
@@ -1190,87 +1216,120 @@ pub fn capture_save(
 /// [`capture_save`] with the cells of a streamed world: `cells` fills `SaveGame::cells` and the
 /// global tombstones, and the persistent entities it owns are left out of the pawns (their
 /// cells' deltas hold them).
-// `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
-#[allow(deprecated)]
 pub fn capture_save_with(
     world: &World,
     participants: &[Arc<dyn SaveParticipant>],
     cells: Option<&dyn CellStore>,
     header: SaveHeader,
 ) -> Result<SaveGame, SaveError> {
-    let tombstones: BTreeSet<EntityGuid> = world
-        .resource::<Tombstones>()
-        .map(|t| t.guids.clone())
-        .unwrap_or_default();
-    let saved = match cells {
-        Some(store) => store.save_cells(world, &tombstones)?,
-        None => SavedCells {
-            tombstones: tombstones.iter().copied().collect(),
-            ..SavedCells::default()
-        },
-    };
-    let mut pawns = Vec::new();
-    for e in world.entities_with::<Persistent>() {
-        let guid = *world.get::<EntityGuid>(e).ok_or(SaveError::NoGuid(e))?;
-        if saved.owned.contains(&guid) {
-            continue;
+    CapturedSave::read(world, participants, cells, header)?.finish()
+}
+
+/// A save as the tick took it ([`Saves::capture`]): what is left needs no world, so it can be
+/// finished on any thread, at any later time.
+pub struct CapturedSave {
+    /// Without its cells and its tombstones where `rest` gives them.
+    game: SaveGame,
+    /// [`ReadCells::rest`].
+    rest: Option<Box<dyn FnOnce() -> Result<FinishedCells, SaveError> + Send>>,
+}
+
+impl CapturedSave {
+    /// Compares and encodes the cells that the tick read. A cell that does not encode is
+    /// [`SaveError::Cells`].
+    pub fn finish(self) -> Result<SaveGame, SaveError> {
+        let Self { mut game, rest } = self;
+        if let Some(rest) = rest {
+            (game.cells, game.global.tombstones) = rest()?;
         }
-        let Some(&transform) = world.get::<WorldTransform>(e) else {
-            continue;
-        };
-        let mut transform = transform;
-        let mut movement = world
-            .get::<CharacterMovement>(e)
-            .map(|m| CharacterMovement {
-                ground_body: None,
-                ..m.clone()
-            });
-        // A rider on its way on is saved seated; one on its way off, standing where it gets off.
-        let riding = match crate::riding::save_view(world, e) {
-            crate::riding::SaveView::None => None,
-            crate::riding::SaveView::Seated { mount, seat } => Some(RideSave { mount, seat }),
-            crate::riding::SaveView::Standing(at) => {
-                if let Some(at) = at {
-                    transform.position = at;
-                }
-                if let Some(m) = &mut movement {
-                    m.mode = crate::MovementMode::Falling;
-                    m.mode_time = 0.0;
-                    m.velocity = euc_math::Vec3::ZERO;
-                }
-                None
+        Ok(game)
+    }
+
+    // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
+    #[allow(deprecated)]
+    fn read(
+        world: &World,
+        participants: &[Arc<dyn SaveParticipant>],
+        cells: Option<&dyn CellStore>,
+        header: SaveHeader,
+    ) -> Result<Self, SaveError> {
+        static NONE: BTreeSet<EntityGuid> = BTreeSet::new();
+        let tombstones = world.resource::<Tombstones>().map_or(&NONE, |t| &t.guids);
+        let (owned, rest) = match cells {
+            Some(store) => {
+                let read = store.read_cells(world, tombstones)?;
+                (read.owned, Some(read.rest))
             }
+            None => (BTreeSet::new(), None),
         };
-        pawns.push(PawnSave {
-            guid,
-            transform,
-            movement,
-            respawn: world.get::<RespawnPoint>(e).copied(),
-            riding,
-            items: crate::saved_items::capture(world, e)?,
-            carried: world.get::<Carried>(e).map(|c| c.items.clone()),
-        });
+        let mut pawns = Vec::new();
+        for e in world.entities_with::<Persistent>() {
+            let guid = *world.get::<EntityGuid>(e).ok_or(SaveError::NoGuid(e))?;
+            if owned.contains(&guid) {
+                continue;
+            }
+            let Some(&transform) = world.get::<WorldTransform>(e) else {
+                continue;
+            };
+            let mut transform = transform;
+            let mut movement = world
+                .get::<CharacterMovement>(e)
+                .map(|m| CharacterMovement {
+                    ground_body: None,
+                    ..m.clone()
+                });
+            // A rider on its way on is saved seated; one on its way off, standing where it gets off.
+            let riding = match crate::riding::save_view(world, e) {
+                crate::riding::SaveView::None => None,
+                crate::riding::SaveView::Seated { mount, seat } => Some(RideSave { mount, seat }),
+                crate::riding::SaveView::Standing(at) => {
+                    if let Some(at) = at {
+                        transform.position = at;
+                    }
+                    if let Some(m) = &mut movement {
+                        m.mode = crate::MovementMode::Falling;
+                        m.mode_time = 0.0;
+                        m.velocity = euc_math::Vec3::ZERO;
+                    }
+                    None
+                }
+            };
+            pawns.push(PawnSave {
+                guid,
+                transform,
+                movement,
+                respawn: world.get::<RespawnPoint>(e).copied(),
+                riding,
+                items: crate::saved_items::capture(world, e)?,
+                carried: world.get::<Carried>(e).map(|c| c.items.clone()),
+            });
+        }
+        pawns.sort_by_key(|p| p.guid);
+        let minter = world.resource::<GuidMinter>().map(GuidMinter::state);
+        let mut subsystems = Vec::new();
+        for participant in participants {
+            subsystems.push(SubsystemBlob {
+                key: participant.key(),
+                version: participant.version(),
+                data: participant.save(world)?,
+            });
+        }
+        let tombstones = match rest {
+            Some(_) => Vec::new(),
+            None => tombstones.iter().copied().collect(),
+        };
+        let game = SaveGame {
+            header,
+            global: GlobalSave {
+                pawns,
+                minter,
+                tombstones,
+            },
+            subsystems,
+            cells: Vec::new(),
+        };
+        Ok(Self { game, rest })
     }
-    pawns.sort_by_key(|p| p.guid);
-    let minter = world.resource::<GuidMinter>().map(GuidMinter::state);
-    let mut subsystems = Vec::new();
-    for participant in participants {
-        subsystems.push(SubsystemBlob {
-            key: participant.key(),
-            version: participant.version(),
-            data: participant.save(world)?,
-        });
-    }
-    Ok(SaveGame {
-        header,
-        global: GlobalSave {
-            pawns,
-            minter,
-            tombstones: saved.tombstones,
-        },
-        subsystems,
-        cells: saved.cells,
-    })
 }
 
 /// What [`restore_save`] did to the live world.
@@ -1611,8 +1670,9 @@ impl Saves {
         self.storage.read(slot)
     }
 
-    /// The world as a save holds it now, with nothing encoded or written.
-    pub fn capture(world: &World, kind: SaveKind) -> Result<SaveGame, SaveError> {
+    /// The world as a save holds it now: all of a save that needs the world. Nothing is compared,
+    /// encoded or written until [`CapturedSave::finish`].
+    pub fn capture(world: &World, kind: SaveKind) -> Result<CapturedSave, SaveError> {
         let saves = world.resource::<Saves>().ok_or_else(no_saves)?;
         let header = SaveHeader {
             game_version: saves.game_version.clone(),
@@ -1620,14 +1680,14 @@ impl Saves {
             playtime_secs: saves.playtime_secs,
             kind,
         };
-        capture_save_with(world, &saves.participants, saves.cells.as_deref(), header)
+        CapturedSave::read(world, &saves.participants, saves.cells.as_deref(), header)
     }
 
     /// Captures and writes a save now, on this thread, after the saves asked for `slot`.
     pub fn save_now(world: &World, slot: &str, kind: SaveKind) -> Result<(), SaveError> {
         let saves = world.resource::<Saves>().ok_or_else(no_saves)?;
         saves.writer.wait_slot(slot);
-        let bytes = saves.codec.encode(&Self::capture(world, kind)?)?;
+        let bytes = saves.codec.encode(&Self::capture(world, kind)?.finish()?)?;
         saves.storage.write(slot, &bytes)
     }
 

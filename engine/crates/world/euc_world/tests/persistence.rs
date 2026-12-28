@@ -10,8 +10,8 @@ use euc_reflect::{FromReflect, Patch, PatchOp, Path, Reflect, Value, VERSIONED_M
 use euc_world::{
     payload_kind_hash, Activation, CellDelta, CellDeltas, CellId, CellState, CellStreamer,
     DataLayerId, DataLayerKind, GridDesc, InstanceTransform, LayerState, ManifestLayer,
-    PartitionRole, PayloadRecord, PlannerConfig, ScriptedIo, SourcePriority, StreamConfig,
-    StreamingSource, WorldError, WorldManifest, WorldPartition, CELL_DELTA_TYPE_PATH,
+    PartitionRole, PayloadRecord, PlannerConfig, ScriptedIo, SharedDelta, SourcePriority,
+    StreamConfig, StreamingSource, WorldError, WorldManifest, WorldPartition, CELL_DELTA_TYPE_PATH,
     CELL_DELTA_VERSION, ENTITIES_KIND, INSTANCES_KIND, LEVEL_KIND,
 };
 use euc_world_cook::{
@@ -1933,4 +1933,179 @@ fn a_version_1_delta_that_already_removes_components_is_refused() {
     let err = CellDelta::decode(&bytes).unwrap_err();
     assert!(matches!(err, WorldError::BadDelta(_)), "{err}");
     assert!(err.to_string().contains("removed_components"), "{err}");
+}
+
+// ---------- A capture in two parts (GAME-83) ----------
+
+/// The bytes of a stored delta, by their address, encoding them if nobody has.
+fn stored_bytes(rig: &Rig, c: CellId) -> *const u8 {
+    let mut stored = rig.activation.stored_deltas().iter_shared();
+    let (_, delta) = stored.find(|(at, _)| *at == c).unwrap();
+    delta.encoded().unwrap().as_ptr()
+}
+
+#[test]
+fn a_read_finished_later_is_the_world_of_its_tick() {
+    let a = cell(10, 10);
+    let mut rig = Rig::new(&[entities_of(a, None, props(a, 4))], 2_000);
+    rig.load(a);
+    rig.set_serial(guid(a, 0, 0), 100);
+    rig.destroy(guid(a, 0, 1));
+    let then = rig.deltas();
+    let read = rig.activation.read_deltas(&rig.world);
+
+    rig.set_serial(guid(a, 0, 0), 200);
+    rig.set_serial(guid(a, 0, 2), 300);
+    rig.destroy(guid(a, 0, 3));
+    let now = rig.activation.read_deltas(&rig.world);
+    rig.unload(a);
+    drop(rig.activation);
+    // On a thread of its own, with the partition gone.
+    let read = std::thread::spawn(move || read.finish()).join().unwrap();
+    assert_eq!(read, then);
+    let now = now.finish();
+    assert_ne!(now, then, "a later read has what came later");
+    assert_eq!(now.get(a).unwrap().removed.len(), 2);
+}
+
+#[test]
+fn a_cell_that_activates_under_a_save_does_not_change_it() {
+    // A stored delta, whose cell comes back and is changed.
+    let a = cell(10, 10);
+    let mut rig = Rig::new(&[entities_of(a, None, props(a, 4))], 2_000);
+    rig.load(a);
+    rig.set_serial(guid(a, 0, 0), 100);
+    rig.unload(a);
+    let then = rig.deltas();
+    let read = rig.activation.read_deltas(&rig.world);
+    rig.load(a);
+    rig.set_serial(guid(a, 0, 0), 200);
+    rig.unload(a);
+    assert_ne!(rig.deltas(), then);
+    assert_eq!(read.finish(), then);
+
+    // A live cell, whose baseline a layer writes over.
+    let lamp = guid(a, 0, 0);
+    let mut rig = Rig::new(&lamp_world(a), 2_000);
+    rig.load(a);
+    rig.set_serial(lamp, 7);
+    let then = rig.deltas();
+    let read = rig.activation.read_deltas(&rig.world);
+    rig.streamer.set_layer_state(NIGHT, LayerState::Active);
+    rig.settle(&[a]);
+    assert_eq!(rig.prop(lamp).height_m, 9.0);
+    assert_eq!(read.finish(), then);
+}
+
+#[test]
+fn a_stored_cell_is_encoded_once() {
+    let [a, b] = [cell(10, 10), cell(20, 20)];
+    let payloads = [a, b].map(|c| entities_of(c, None, props(c, 4)));
+    let mut rig = Rig::new(&payloads, 2_000);
+    for c in [a, b] {
+        rig.load(c);
+        rig.set_serial(guid(c, 0, 0), 100);
+        rig.unload(c);
+    }
+    let encoded = |rig: &Rig| {
+        let stored = rig.activation.stored_deltas().iter_shared();
+        stored.map(|(_, d)| d.is_encoded()).collect::<Vec<_>>()
+    };
+    assert_eq!(encoded(&rig), [false, false], "unloading encodes nothing");
+    let read = rig.activation.read_deltas(&rig.world);
+    assert_eq!(encoded(&rig), [false, false], "nor does the read");
+    // The save's own handle on the delta fills the one that is stored.
+    let finished = read.finish();
+    let first: Vec<_> = finished
+        .iter_shared()
+        .map(|(_, d)| d.encoded().unwrap().as_ptr())
+        .collect();
+    assert_eq!(encoded(&rig), [true, true]);
+    assert_eq!([stored_bytes(&rig, a), stored_bytes(&rig, b)][..], first);
+
+    // With the save done, nobody but the store holds them.
+    let was = finished.get(a).unwrap().clone();
+    drop(finished);
+
+    // The cell that was visited is encoded again, and the other is not.
+    rig.load(a);
+    rig.set_serial(guid(a, 0, 0), 200);
+    rig.unload(a);
+    assert_eq!(encoded(&rig), [false, true]);
+    assert_eq!(stored_bytes(&rig, b), first[1]);
+    let delta = rig.activation.stored_deltas().get(a).unwrap();
+    let shared = SharedDelta::new(delta.clone());
+    assert_eq!(shared.encoded().unwrap(), delta.encode().unwrap());
+    assert_ne!(*delta, was);
+}
+
+#[test]
+fn a_decoded_delta_keeps_only_bytes_of_this_version() {
+    let bytes = sample_delta().encode().unwrap();
+    let current = SharedDelta::decode(&bytes).unwrap();
+    assert!(current.is_encoded());
+    assert_eq!(current.encoded().unwrap(), bytes);
+    assert_eq!(*current, sample_delta());
+
+    // An older header, and an older layout.
+    for old in [
+        include_str!("goldens/cell_delta_pre_refl14.hex"),
+        include_str!("goldens/cell_delta_v1.hex"),
+    ] {
+        let older = SharedDelta::decode(&unhex(old)).unwrap();
+        assert!(!older.is_encoded());
+        assert_eq!(older.encoded().unwrap(), bytes);
+    }
+
+    // A delta that does not encode says so each time.
+    let mut bad = CellDelta::default();
+    bad.removed.insert(EntityGuid(0));
+    let bad = SharedDelta::new(bad);
+    for _ in 0..2 {
+        assert!(matches!(bad.encoded(), Err(WorldError::BadDelta(_))));
+        assert!(!bad.is_encoded());
+    }
+}
+
+/// What a read gives is what the store holds once every cell has unloaded.
+#[test]
+fn an_unload_and_a_read_agree() {
+    let cells = [cell(10, 10), cell(11, 10), cell(12, 10)];
+    let payloads = cells.map(|c| entities_of(c, None, props(c, 6)));
+    let mut changed = 0;
+    for seed in 0..200 {
+        let mut rng = Rng::stream(seed, StreamId::from_name("game83.agree"));
+        let mut rig = Rig::new(&payloads, 1 + rng.range_u32(0..9));
+        rig.activation.always_persist(tag_path());
+        for c in cells {
+            rig.load(c);
+        }
+        for step in 0..12 {
+            let c = cells[rng.range_u32(0..3) as usize];
+            let g = guid(c, 0, rng.range_u32(0..6));
+            let Some(e) = rig.by_guid(g) else { continue };
+            match rng.range_u32(0..6) {
+                0 => rig.destroy(g),
+                1 => rig.world.insert(e, Tag { note: step }).unwrap(),
+                2 => {
+                    let _ = rig.world.remove::<Label>(e);
+                }
+                3 => {
+                    rig.activation.release_entity(&rig.world, e);
+                    let to = cells[rng.range_u32(0..3) as usize];
+                    let _ = rig.activation.adopt_entity(&rig.world, to, e);
+                }
+                4 => rig.cycle(c),
+                _ => rig.world.get_mut::<Prop>(e).unwrap().serial = step + 100,
+            }
+        }
+        let read = rig.activation.read_deltas(&rig.world);
+        for c in cells {
+            rig.unload(c);
+        }
+        let read = read.finish();
+        assert_eq!(&read, rig.activation.stored_deltas(), "seed {seed}");
+        changed += read.len();
+    }
+    assert!(changed > 400, "{changed} changed cells");
 }

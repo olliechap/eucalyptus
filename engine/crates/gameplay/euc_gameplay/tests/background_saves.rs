@@ -1,10 +1,11 @@
 //! GAME-60: a requested save is captured in the tick, and encoded and written on a thread of the
 //! save service's own. The waits themselves are tested in `src/save_writer.rs`.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 
-use euc_ecs::World;
+use euc_ecs::{EntityGuid, World};
 use euc_gameplay::harness::{TraversalHarness, FACE_PLUS_X};
 use euc_gameplay::*;
 use euc_kernel::{JobMode, JobSystem};
@@ -301,4 +302,107 @@ fn a_background_save_changes_no_state() {
         states
     };
     assert!(run(0) == run(4));
+}
+
+/// A cell store whose rest logs its thread, and fails while `broken`.
+#[derive(Clone, Default)]
+struct Cells(Arc<Mutex<CellsLog>>);
+
+#[derive(Default)]
+struct CellsLog {
+    broken: bool,
+    /// The name of each thread that finished a read.
+    finished: Vec<Option<String>>,
+}
+
+impl CellStore for Cells {
+    fn save_cells(
+        &self,
+        world: &World,
+        tombstones: &BTreeSet<EntityGuid>,
+    ) -> Result<SavedCells, SaveError> {
+        let ReadCells { owned, rest } = self.read_cells(world, tombstones)?;
+        let (cells, tombstones) = rest()?;
+        Ok(SavedCells {
+            cells,
+            tombstones,
+            owned,
+        })
+    }
+
+    fn read_cells(
+        &self,
+        _: &World,
+        tombstones: &BTreeSet<EntityGuid>,
+    ) -> Result<ReadCells, SaveError> {
+        let log = Arc::clone(&self.0);
+        let tombstones = tombstones.iter().copied().collect();
+        let rest = move || {
+            let mut log = log.lock().unwrap();
+            let thread = std::thread::current();
+            log.finished.push(thread.name().map(String::from));
+            if log.broken {
+                return Err(SaveError::Cells("cell 0x7: it does not encode".into()));
+            }
+            let data = vec![1, 2, 3];
+            Ok((vec![CellDelta { cell: 7, data }], tombstones))
+        };
+        Ok(ReadCells {
+            owned: BTreeSet::new(),
+            rest: Box::new(rest),
+        })
+    }
+
+    fn load_cells(
+        &self,
+        _: &mut World,
+        _: &[CellDelta],
+        _: &[EntityGuid],
+    ) -> Result<(), SaveError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn cells_are_finished_on_the_save_thread() {
+    let here = std::thread::current().name().map(String::from);
+    for (workers, thread) in [(2, Some("euc-saves".to_string())), (0, here)] {
+        let storage = Storage::default();
+        let cells = Cells::default();
+        let mut h = game(workers, storage.clone());
+        saves(&mut h).cells = Some(Arc::new(cells.clone()));
+        save(&mut h, "slot");
+        assert_eq!(finish(&mut h)[0].result, Ok(()));
+        assert_eq!(cells.0.lock().unwrap().finished, [thread]);
+        assert_eq!(storage.game("slot").cells[0].cell, 7);
+    }
+}
+
+#[test]
+fn a_cell_that_does_not_encode_fails_its_save_only() {
+    let storage = Storage::default();
+    let cells = Cells::default();
+    let mut h = game(2, storage.clone());
+    saves(&mut h).cells = Some(Arc::new(cells.clone()));
+    save(&mut h, "slot");
+    assert_eq!(finish(&mut h)[0].result, Ok(()));
+    let good = storage.slots.read("slot").unwrap();
+
+    cells.0.lock().unwrap().broken = true;
+    step(&mut h, 30);
+    let ticket = save(&mut h, "slot");
+    let outcome = finish(&mut h).remove(0);
+    assert_eq!(outcome.ticket, ticket);
+    let failed = outcome.result;
+    assert!(matches!(&failed, Err(SaveError::Cells(why)) if why.contains("0x7")));
+    assert_eq!(
+        storage.slots.read("slot").unwrap(),
+        good,
+        "the last good file"
+    );
+
+    cells.0.lock().unwrap().broken = false;
+    save(&mut h, "slot");
+    assert_eq!(finish(&mut h)[0].result, Ok(()));
+    assert_ne!(storage.slots.read("slot").unwrap(), good);
 }
