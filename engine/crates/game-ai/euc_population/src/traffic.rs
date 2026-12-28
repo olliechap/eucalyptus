@@ -548,10 +548,12 @@ impl TrafficFlow {
             car.advance(moved, lanes);
         }
         for (car, e) in self.cars.iter_mut().zip(&self.entries) {
-            if let Some((hop, Hold::Way)) = e.held
-                && car.speed_mps < STANDING_MPS
-                && !car.ahead[..hop].iter().flatten().any(Hop::is_junction)
-            {
+            let stands_for_way = matches!(e.held, Some((hop, Hold::Way))
+                if car.speed_mps < STANDING_MPS
+                    && !car.ahead[..hop].iter().flatten().any(Hop::is_junction));
+            // One that goes first by its time keeps counting until it enters, or another that is
+            // held would overtake it, and the two would take turns at creeping.
+            if stands_for_way || has_waited_enough(car.gave_way_s) {
                 car.gave_way_s += self.dt;
             }
             if car.speed_mps >= STANDING_MPS {
@@ -1411,7 +1413,7 @@ mod roads;
 
 #[cfg(test)]
 mod tests {
-    use super::roads::{lane_at, End, Roads, ONE_WAY};
+    use super::roads::{cross, lane_at, End, Roads, ONE_WAY};
     use super::*;
 
     #[test]
@@ -1451,5 +1453,60 @@ mod tests {
         }
         assert!(held_before_the_edge);
         assert_eq!(flow.cars[0].lane, last);
+    }
+
+    /// A standing car on `lane` that goes straight on at the junction ahead.
+    fn straight_on(g: &LaneGraph, id: u64, (lane, s_m): (LaneId, f32)) -> TrafficCar {
+        let car = |seed| TrafficCar {
+            id: AgentId(id),
+            seed,
+            lane,
+            s_m,
+            speed_mps: 0.0,
+            length_m: 4.5,
+            driver: DriverParams::default(),
+        };
+        let straight = |seed: &u64| {
+            let mut flow = TrafficFlow::new(60).unwrap();
+            flow.insert(g, car(*seed)).unwrap();
+            let [begins, ends] = flow.cars[0].ahead[0].unwrap().headings;
+            begins.dot(ends) > 0.9
+        };
+        car((0..64).find(straight).unwrap())
+    }
+
+    #[test]
+    fn two_that_have_waited_do_not_swap() {
+        let mut g = cross(100.0).graph();
+        let slots: Vec<SignalSlotId> = g.signal_slots().collect();
+        for slot in slots {
+            g.set_signal_state(slot, SignalState::Off);
+        }
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let from_west = lane_at(&g, -16.0, 1.75, 1.0, 0.0);
+        let from_north = lane_at(&g, -1.75, -16.0, 0.0, 1.0);
+        flow.insert(&g, straight_on(&g, 0, from_west)).unwrap();
+        flow.insert(&g, straight_on(&g, 1, from_north)).unwrap();
+        flow.cars[0].gave_way_s = 20.02;
+        flow.cars[1].gave_way_s = 20.0;
+        let mut entered = [None; 2];
+        let mut through = [None; 2];
+        for tick in 0..20 * 60 {
+            flow.step(&g);
+            for i in 0..2 {
+                let c = &flow.cars[i];
+                if c.crossing {
+                    entered[i].get_or_insert(tick);
+                } else if c.turns > 0 {
+                    through[i].get_or_insert(tick);
+                }
+            }
+            if entered[0].is_none() {
+                assert!(flow.entries[0].held.is_none(), "held at tick {tick}");
+                assert!(entered[1].is_none());
+            }
+        }
+        assert!(entered[0].is_some_and(|t| t < 3 * 60), "{entered:?}");
+        assert!(through.iter().all(Option::is_some), "{through:?}");
     }
 }

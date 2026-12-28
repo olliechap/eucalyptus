@@ -936,7 +936,7 @@ fn ten_minutes_without_a_touch() {
         let drove = drove.unwrap();
         let most_s = match lights {
             Lights::Default => 150,
-            _ => 240,
+            _ => 90,
         };
         assert!(drove.longest_stand_s < most_s, "{lights:?}: {drove:?}");
         assert!(drove.least_turns >= 5, "{lights:?}: {drove:?}");

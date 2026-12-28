@@ -2182,10 +2182,14 @@ vehicles (POP-14 and dispatch). Lights for people on foot (with POP-06).
 - **Two arms at once move twice as many cars only where they go straight on:** 74 against 37 in 5 min. With turns
   drawn, as traffic does, it is 46 against 37, so 1.24 times and not 1.4. A third of the cars turn across, and one that
   waits holds up the ones behind it in the one lane there is. The test asks for 1.8 and 1.2.
-- In the closed town of 16 junctions 150 cars pass 1,838 junctions in 10 min (1,745 before); with no lights, 2,602.
+- **Two that had both given way for 20 s took each other's turn.** The one let in stopped counting, so the other overtook
+  it in the order, and they swapped every few ticks and crept. Now the time of a car past 20 s grows until it enters
+  (`two_that_have_waited_do_not_swap`; found by `reviews/pop22-ruling.md`). With no lights 150 cars went from 2,602 to 2,813
+  junctions in 10 min and the longest stand from 158 s to 33 s; 225 cars from 5,374 to 5,736 and from 181 s to 55 s.
+- In the closed town of 16 junctions 150 cars pass 1,838 junctions in 10 min (1,745 before); with no lights, 2,813.
 - **`a_full_town_keeps_moving` has 225 cars, not 250.** Neither locks. With 250 and the default lights the unluckiest car passes
-  4 junctions in 20 min and not 5 (longest stand 93 s), and with no lights one stands 241 s. At `1bb2b25e` 250 cars passed 9 or
-  more (142 s). So in a very full town the unluckiest car does worse than before; the town as a whole does not. The
+  4 junctions in 20 min and not 5 (longest stand 93 s), and with no lights all pass 16 or more
+  (45 s). At `1bb2b25e` 250 cars passed 9 or more (142 s). So in a very full town the unluckiest car does worse than before; the town as a whole does not. The
   test looks for touches in every sixth tick.
 - The curves are kept from one tick to the next while the graph stays as it is, at most 8 for each car. Looked up
   afresh in every tick they took a quarter of the time at 2,025 junctions.
@@ -2201,9 +2205,10 @@ vehicles (POP-14 and dispatch). Lights for people on foot (with POP-06).
 - `lights_go_out_and_come_back` is a test of its own. The amber rule asks only that the car has given way and is the first at its
   line, not that it stands: once it moves it would be held again.
 - Letting the car that has given way longest go first, among equals, was tried and is worse: 150 cars passed 835
-  junctions in ten minutes, not 1,838, and stood up to 269 s, not 67. The order stays as ruled.
-- So was leaving a car that is already in out of its followers' place in the order: with the lights 1,882 junctions, but
-  with none 2,553, not 2,602, and a stand of 301 s, not 158.
+  junctions in ten minutes, not 1,838, and stood up to 269 s, not 67. The order stays as ruled. That was measured before
+  the fault above was fixed.
+- Leaving a car that is already in out of its followers' place in the order was tried too: with the lights 1,882
+  junctions, but with none 2,715, not 2,813, and a stand of 45 s, not 33.
 - How many cars were near and how many pairs were compared was measured with a counter that is not in the code.
 
 Measured on the 4-core container this was built in:
@@ -2286,15 +2291,127 @@ cannot see.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-16 | todo |
+| P4 | M | POP-16 | todo |
 
-**Scope.** Outline, filed by `reviews/pop16-review.md`; expand before starting. A car's claim holds another one only
-until its rear is past the last place where the two ways are too near, not until it is out of the junction. The place
-comes with the comparison of the two curves, for each pair, with the bend of both bodies. Ways that join one lane part
-only at its start, so they stay as they are. A car that is held may also start while the other is still leaving, if it
-cannot reach the shared place before then. The rule that a car which is let in never has to stop inside the junction
-stays. Gate: every touch test of POP-16, real vehicles too, and more junctions passed by 150 cars with no lights than
-now.
+**Goal.** A car starts into a junction while another one is still leaving it, if it cannot reach the place their ways
+share before the other is past it. No two cars touch, no two wait for each other, and more cars get through.
+
+**Read first.** `reviews/pop22-ruling.md` and `reviews/pop16-ruling.md` (D2 to D4). `src/junctions.rs`. In
+`src/traffic.rs`: `list_joining`, `gives_way`, `claim`, the join at the end of `decide_entries`, `next_speed`,
+`Car::advance`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/junctions.rs` | `Curve::shared`: start and end on both ways, in place of `conflicts`. `rear_m`: where a body's rear counts |
+| `src/traffic.rs` | When a car crossed its line; where its rear is in a claim; the stop inside; who follows whom into a lane |
+| `tests/traffic.rs`, `tests/traffic_vehicles.rs`, `tests/traffic_alloc.rs` | Below |
+| `docs/guide/traffic.md`, the module spec, `progress.md` | See "Changes elsewhere" |
+
+**API.** Nothing public but one count:
+
+```rust
+pub struct TrafficStats {
+    /* as before, and */
+    /// Cars that stand inside a junction.
+    pub standing_inside: u32,
+}
+```
+
+Inside the crate:
+
+```rust
+/// The part of a way where a car on it could touch one on the other, in metres from the line.
+pub(crate) struct Shared { pub start_m: f32, pub end_m: f32 }
+
+impl Curve {
+    /// The part of each of the two ways, or None where they stay apart.
+    pub fn shared(&self, length_m: f32, other: &Self, other_length_m: f32) -> Option<[Shared; 2]>;
+}
+```
+
+**Steps.**
+
+1. *Before anything else*, F1 of the ruling, as its own commit, with its test and new numbers for the towns.
+2. *`shared`.* D1. The box check first, as now. If both ways lead to one lane, `end_m` is the whole length on both;
+   the claim knows the lane. Only `sqrt`.
+3. *When it crossed.* The flow counts its ticks. A car notes the tick in which its front passes a junction's line, and
+   `Covered` keeps it for a connector behind the front. Of two cars that conflict, the one with the smaller tick is
+   first, then the smaller id; the tie cannot happen between arms, but the order must be whole. The tick goes in
+   `state_hash`.
+4. *What a claim holds.* Also the tick (none before the line), how far along the connector the rear is (`rear_m`, D1),
+   the speed, the speed gained in the last tick, and the most it wants there. A car's gain in the last tick is a new
+   field, in the hash too.
+5. *Asking.* In `gives_way`, for each claim that conflicts: past the end, go on to the next. Not over its line, or a
+   reservation: held. Else both rules of D3: held if one fails; if both hold, note the stop `start_m - 0.5` and go on.
+   The car is let in if no claim holds it. Its `Entry` keeps the nearest stop, as metres from its front.
+6. *Cars that are in.* Each tick, each car that is in gets its stop again, from the claims of cars that crossed before
+   it (all that have crossed, if it has not). When the first one is past the end the stop is gone. No guess here: only
+   the place.
+7. *Driving.* `next_speed`: `most = most.min(stopping_speed(stop))`. Nothing else. No new kind of hold.
+8. *Joining.* D4. For each car, look for the nearest one ahead of it in the join order that has no stop, or is of its
+   own arm.
+9. *Unchanged*: signals, `occupies`, clearing until the junction is empty, the order of D4 of POP-16, the gap (D5),
+   room, followers, the 20 s and its reservation, `held_at`.
+10. *Keep it cheap.* Work a pair out once a tick. Over the numbers under "Bench", keep a pair's places while both cars
+    and the graph stay, in scratch that does not allocate.
+11. *Docs* and the film.
+
+**Tests.** In `tests/traffic.rs` unless said. *By hand*: make the change, see it fail, put it back, and say so in the
+PR.
+
+| Test | Shows | Control |
+|---|---|---|
+| `shared_places` (unit, `junctions.rs`) | Two straight ways that cross at 14 m lines: 5.5 to 8 m long, with the crossing inside. Longer for 12 m on a turn. To the whole length for ways that join. None for ways apart. The same for (a, b) and (b, a) | Each point of a way outside the place is at least the distance from the whole other way; one part further in is not |
+| `the_next_one_starts_in_time` | D6's scene, no lights. The second front is over its line by 7.5 s and the third by 12 s; nobody touches; no car goes below 0.1 m/s after it crossed | *By hand*: hold until the rear is out. The third then takes over 15 s |
+| `a_car_that_stops_inside_is_not_hit` | A second car has started behind a first. Then a car is put in the first one's way out, so that it stops on the shared place. The second stops before it, no touch in 30 s. Once the way is free both get through | *By hand*: no stop inside. They touch |
+| `a_tail_past_the_place_holds_nobody` | The same, but the first one stops with its rear past the end and still in the junction. The second drives through | *By hand*: hold until the rear is out |
+| `two_that_join_do_not_lock` | The first one turns across from the west, the second takes the near turn from the east into the same lane and is nearer to it. Both through in 20 s, no touch | *By hand*: follow a car that has a stop |
+| `oncoming_cars_do_not_brake_for_a_turner` | `a_turn_across_waits_for_a_gap`, with one more car that comes as soon after the turner as the gap allows. It keeps 0.9 of its wanted speed | *By hand*: hold until the rear is out |
+| `ten_minutes_without_a_touch`, `drivers_of_every_kind_do_not_touch`, `a_skew_junction_keeps_cars_apart`, `a_full_town_keeps_moving` | As now. The 150 cars with no lights pass at least 1.1 times the junctions they did after F1; with lights not fewer. Cars stand inside for less than 1 % of all standing | *By hand*: no stop inside; and `end_m` 3 m too small. Each must fail at least one |
+| `vehicles_do_not_touch` (`traffic_vehicles.rs`) | Real boxes, lights and none | *By hand*: `end_m` 3 m too small, or say that this one does not fail |
+| `cars_behind_do_not_lock_two_turners`, `two_turners_that_cross_do_not_lock`, `a_long_line_does_not_shut_a_turn_out`, `a_full_street_does_not_block_the_one_that_crosses_it` | As now. In the last, still nobody stands inside. In the second, "one after the other" at 8 m may be less than a second apart: ask that the later front stays before its start | As now |
+| `the_same_seed_gives_the_same_traffic`, `traffic_alloc.rs` | As now, lights and none | As now |
+
+Do not loosen a touch test. If one fails, make the slack larger and tell me by how much.
+
+**Bench.** No new row, no baseline changed. Nothing else running.
+
+| Bench | Now | Look into it over | Hard limit |
+|---|---|---|---|
+| `bench_minimal_traffic` | 0.034 ms | 0.06 ms | 0.3 ms (target 0.15) |
+| `bench_traffic_density` | 0.17 to 0.18 ms | 0.22 ms | 1 ms (target 0.5) |
+| `bench_traffic_vehicles` | 0.077 to 0.082 ms | 0.11 ms | 1.5 ms (target 1) |
+| `bench_signals` | 0.002 ms | no change expected | 0.1 ms (target 0.05) |
+
+**Settings.** None. The half metre, the half second and the part's length are constants with a comment each.
+
+**Goldens.** None.
+
+**Done when.** The tests pass and each control by hand fails as told; the benches are under their targets; the guide
+and the spec say what is built.
+
+**Review.** The Decision Maker, with:
+- junctions passed, least per car and longest stand for 150 and 225 cars, with and without lights: at `7e640d3b`,
+  after F1, and at the end;
+- `two_arms_at_once_move_more`, both cases;
+- the three times of `the_next_one_starts_in_time`;
+- seconds that cars stood inside, and how often a stop inside made a car brake;
+- pairs looked at in the mean tick, the four benches, and what each control gave;
+- the same film as for POP-16: the middle junction over the whole time, and one light with a turner.
+
+**Not in it.** Green before the junction is empty. Creeping over the line to wait for a gap. Cars the game took,
+parked cars and the player (POP-14). Two lanes that let a turner be passed (POP-15).
+
+**Limits to write down.**
+- A car may stop inside a junction, before the place it shares, when the one that crossed before it slows down.
+- While it stands there it holds its own way, so others wait for it too.
+- A car that joins a lane still waits until the one before it is out of the junction, but may roll up to it.
+- The first car holds a place that it has not reached yet, however far off. There is no going through ahead of it.
+- As before: a street that loads or goes with a car at its line, and blocks shorter than a car.
+
+**Spec.** "Traffic": junctions; what to build item 11.
 
 ## Module rules for implementers
 
