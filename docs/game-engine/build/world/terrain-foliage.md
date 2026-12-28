@@ -5732,23 +5732,27 @@ its mesh by the engine. A `foliage.remove` tool. Traffic cars, which follow thei
 Task slicing.
 
 **Built (review).** `measure_foliage_colliders`, medians in release on a 4-core container. The middle cell of
-`forest_dense(3)` has 79 solid instances, not the 600 to 1,500 that the ruling expected, so a second cell has 1,500 of
-them (900 trunks, 600 rocks of 20 points in 16 sizes) among 8,108 bushes and ferns.
+`forest_dense(3)` has 79 solid instances, not the 600 to 1,500 that the ruling expected, so two more cells have 1,500 of
+them each (900 trunks, 600 rocks of 20 points) among 8,108 bushes and ferns: one with 16 sizes of rock, one with the 75
+from scale 0.4 to 2.0.
 
-| Figure | Limit | `forest_dense(3)` | 1,500 solid |
-|---|---|---|---|
-| Parts, distinct hulls | | 79, 34 | 1,500, 16 |
-| The job | 3 ms | 1.87 ms | 4.32 ms |
-| Tick thread at load: scan and copy | 0.05 ms | 0.009 ms | 0.015 ms |
-| Tick thread at activation: the insert | 0.1 ms | 0.019 ms | 0.043 ms |
-| One tree felled (without colliders) | 0.1 ms | 0.042 ms (0.022) | 0.080 ms (0.026) |
-| Activation with about 100 felled (without colliders) | 1 ms | 0.17 ms (0.10), 78 felled | 1.51 ms (0.13), 99 felled |
-| Memory of the batch | 2 MB | 121 KB | 855 KB |
+| Figure | Limit | `forest_dense(3)` | 1,500, 16 sizes | 1,500, 75 sizes |
+|---|---|---|---|---|
+| Parts, distinct hulls | | 79, 34 | 1,500, 16 | 1,500, 75 |
+| The job | 3 ms | 1.88 ms | **4.31 ms** | **7.09 ms** |
+| Tick thread at load: scan and copy | 0.05 ms | 0.009 ms | 0.016 ms | 0.017 ms |
+| Tick thread at activation: the insert | 0.1 ms | 0.018 ms | 0.053 ms | 0.071 ms |
+| One tree felled (without colliders) | 0.1 ms | 0.044 ms (0.023) | 0.090 ms (0.029) | 0.098 ms (0.026) |
+| Activation with about 100 felled (without colliders) | 1 ms | 0.18 ms (0.10), 78 felled | **1.50 ms** (0.13) | **1.58 ms** (0.13) |
+| Memory of the batch | 2 MB | 121 KB | 855 KB | 989 KB |
 
-A step of 100 awake boxes on 25 cells takes 0.262 ms, and 0.274 ms (4.6 % more) with 1,500 parts in each cell.
-Two figures of the second cell are over their limits: the job, which runs in the background, and an activation with 99
-felled. Nearly all of both is physics' own preparing and cutting of a batch (4.0 of the 4.3 ms), which this package does
-not change.
+A step of 100 awake boxes on 25 cells takes 0.263 ms, and 0.273 ms (4 % more) with 1,500 parts in each cell.
+
+The figures in bold are misses, recorded and accepted for cells about 19 times as thick as the dense forest
+(`reviews/terr44-review.md`). They miss rows of the world-partition spec too, which hold for all cells of a tick
+together: decode jobs, 4 ms of worker time; activation on the main thread, 1.0 ms. Nearly all of both is physics' own
+preparing and cutting of a batch, which this package does not change: PHYS-86. Each size of a hull costs a cell about
+0.05 ms. The reference machine has measured none of this.
 
 Where it differs from the text above, or adds to it:
 - **`euc_terrain` exports `ConvexHull`,** so that a game can write a hull out without a crate of its own for it.

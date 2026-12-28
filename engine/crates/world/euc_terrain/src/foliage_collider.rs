@@ -31,7 +31,7 @@ use euc_physics_format::{
 use euc_world::{CellId, GridDesc};
 
 use crate::foliage::{encode_scale, FoliageInstance, FoliageInstances};
-use crate::prepare::{free, no_collider, Batch};
+use crate::prepare::{free, no_collider, Batch, Prepare};
 use crate::{
     CollisionClass, FoliageInstanceId, FoliageTier, FoliageType, TerrainError, MAX_FOLIAGE_SCALE,
     MIN_FOLIAGE_SCALE,
@@ -317,6 +317,14 @@ fn hull_that_fits(hull: &ConvexHull, scale: f32) -> Result<Vec<u8>, String> {
     scaled_hull(hull, scale)
 }
 
+impl Prepare for Source {
+    type Made = Made;
+
+    fn prepare(self) -> Result<Made, String> {
+        Ok(prepare(&self))
+    }
+}
+
 /// Makes the cell's batch: all the work that grows with its trees.
 fn prepare(from: &Source) -> Made {
     let (data, parts, left_out) = parts_of(from);
@@ -488,7 +496,7 @@ impl Trees {
             regions: physics.region_grid().copied(),
             world_origin: physics.origin(),
         };
-        let batch = Batch::start(PREPARE_JOB, move || Ok(prepare(&source)), world)?;
+        let batch = Batch::start(PREPARE_JOB, source, world)?;
         self.staged.insert(cell, batch);
         Ok(())
     }
@@ -580,6 +588,9 @@ pub(crate) fn deactivate(cell: CellId, world: &mut World) {
 /// Takes the parts of `cell`'s instances at `indices` out of physics. Those that are not solid
 /// have none.
 pub(crate) fn take_out(world: &mut World, cell: CellId, indices: &[u32]) {
+    if indices.is_empty() {
+        return;
+    }
     let list = world
         .resource::<FoliageInstances>()
         .and_then(|instances| instances.list(cell));

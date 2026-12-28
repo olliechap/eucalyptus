@@ -48,6 +48,7 @@ let ground = ground.with_foliage(trees);        // before the call that register
 - A trunk is enough for a tree: nothing meets its branches. Its round lower end is under the ground, so make
   `height_m` the height that a player can reach or drive into, or the whole trunk.
 - A hull comes from a cooked `.mphys`, or write out a `ConvexHull`. At its largest scale it is at most 20 m across.
+  Each different size of a hull in a cell takes about 0.05 ms to prepare, so give small rocks a `Ball`.
 - **Call `check`** in a test or at the start. A solid type without a shape is one that players walk through, and nothing
   else tells you. It also refuses a shape for a bush: `CollisionClass::Soft` does not slow anybody yet.
 - `on_layer` and `with_user_tag` set the collision layer and the tag of all of them.
@@ -61,14 +62,20 @@ let hit = physics.query().raycast(&ray, &QueryFilter::default())?;
 let id = world.resource::<StreamedFoliage>()?.instance_of(hit.body, hit.part)?;
 let trees = world.resource::<FoliageInstances>()?;
 let (tree, removal) = (*trees.instance(id)?, trees.removal(id)?);
-remove_foliage(world, activation, removal)?;
+remove_foliage(world, activation, removal).ok()?;
 ```
 
 The tree is out of the list and out of physics when `remove_foliage` returns, and what leaned on it falls. With
-persistence on (`Activation::enable_persistence`) it stays out when the cell loads again and from a save. Other players
-hear of it by the `FoliageRemoved` event: send its bytes, and call `remove_foliage` with it there too. The tree that
+persistence on (`Activation::enable_persistence`) it stays out when the cell loads again and from a save. The tree that
 topples is the game's: make a body from `tree`'s offset, turn and scale. The whole of this is a tested example on
 `StreamedFoliage` in the crate's docs.
+
+**Online,** `remove_foliage` sends a `FoliageRemoved` event on the server. Send its bytes to the players, and call
+`remove_foliage` with it there.
+
+- A player whose game has not loaded that cell gets `FoliageRemoval::NotFound`, and nothing is recorded. Keep the event
+  and apply it once the cell is active, or send the cell's removals with its delta. Otherwise the tree stands there.
+- `remove_foliage` sends the event again on the receiving side. Do not pass that one on.
 
 ## Good to know
 

@@ -642,4 +642,7 @@ fn a_list_put_in_by_a_tool_does_not_fell_the_old_ones_trees() {
         assert!(ray(&w, Vec3::new(x, 5.0, 0.0), Vec3::Y * -1.0).is_some());
     }
     assert_eq!(foliage(&w).refused(), 1);
+    // Again there is nothing to take out, and so nothing that did not come out.
+    assert_eq!(apply_foliage_removals(&mut w, c), 0);
+    assert_eq!(foliage(&w).refused(), 1);
 }

@@ -34,6 +34,12 @@ pub(crate) struct Slot<T> {
     cancelled: AtomicBool,
 }
 
+/// What a job makes a `Made` from, copied on the tick thread.
+pub(crate) trait Prepare: Send + 'static {
+    type Made: Send + 'static;
+    fn prepare(self) -> Result<Self::Made, String>;
+}
+
 /// A `T` that a job makes: a prepared batch, and what its owner keeps beside it.
 pub(crate) enum Batch<T> {
     Preparing(Arc<Slot<T>>, JobHandle),
@@ -41,14 +47,14 @@ pub(crate) enum Batch<T> {
 }
 
 impl<T: Send + 'static> Batch<T> {
-    /// Starts `make` as a job, or runs it here when there is no pool to do it.
+    /// Starts a job that makes `source` into the `T`, or does it here when there is no pool.
     pub(crate) fn start(
         desc: JobDesc,
-        make: impl FnOnce() -> Result<T, String> + Send + 'static,
+        source: impl Prepare<Made = T>,
         world: &World,
     ) -> Result<Batch<T>, String> {
         let Some(jobs) = pool(world) else {
-            return Ok(Batch::Ready(make()?));
+            return Ok(Batch::Ready(source.prepare()?));
         };
         let slot = Arc::new(Slot {
             result: Mutex::new(None),
@@ -57,7 +63,7 @@ impl<T: Send + 'static> Batch<T> {
         let to = Arc::clone(&slot);
         let job = jobs.spawn(desc, move || {
             if !to.cancelled.load(Ordering::Relaxed) {
-                let result = make();
+                let result = source.prepare();
                 *to.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             }
         });

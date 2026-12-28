@@ -26,7 +26,7 @@ use euc_physics_format::HeightField;
 use euc_world::{CellId, GridDesc};
 
 use crate::foliage_collider::FoliageColliders;
-use crate::prepare::{free, no_collider, Batch};
+use crate::prepare::{free, no_collider, Batch, Prepare};
 use crate::{HeightfieldTile, TerrainError, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS};
 
 const PREPARE_JOB: JobDesc = JobDesc {
@@ -163,6 +163,14 @@ struct Source {
     world_origin: WorldPos,
 }
 
+impl Prepare for Source {
+    type Made = PreparedStaticBatch;
+
+    fn prepare(self) -> Result<PreparedStaticBatch, String> {
+        prepare(self)
+    }
+}
+
 /// Builds a tile's height field and prepares its batch: all the work that grows with the tile.
 fn prepare(from: Source) -> Result<PreparedStaticBatch, String> {
     let holes = from.holes.iter().any(|byte| *byte != 0).then(|| {
@@ -275,7 +283,7 @@ impl Ground {
             regions: physics.region_grid().copied(),
             world_origin: physics.origin(),
         };
-        let batch = Batch::start(PREPARE_JOB, move || prepare(source), world)?;
+        let batch = Batch::start(PREPARE_JOB, source, world)?;
         if let Some(old) = self.staged.insert(cell, batch) {
             free(old, world);
         }

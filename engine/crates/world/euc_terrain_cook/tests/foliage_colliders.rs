@@ -541,18 +541,19 @@ fn the_forest_is_solid() {
     assert!(under * 20 < soft, "{under} of {soft}");
 }
 
-/// A forest's cell with 1,500 solid instances in it, 900 trunks and 600 rocks in 40 sizes, all
+/// A forest's cell with 1,500 solid instances in it, 900 trunks and 600 rocks in `sizes` sizes, all
 /// north of a clearing, and as many bushes and ferns as the forest's own has.
-fn thick(c: CellId, forest: &FoliageCellData) -> FoliageCellData {
+fn thick(c: CellId, forest: &FoliageCellData, sizes: u32) -> FoliageCellData {
     let place = |n: u32| {
         let (column, row) = (n % 50, n / 50);
         [column as f32 * 2.5 - 61.0, 40.0, row as f32 * 3.4 - 38.0]
     };
     let solid = (0..1_500).map(|n| {
         let kind = if n % 5 < 3 { CONIFER } else { ROCK };
-        // Sizes from 0.6 to 1.4.
+        // Two of every five are rocks. 75 sizes are from 0.4 to 2.0.
+        let rock = n / 5 * 2 + n % 5 % 3;
         FoliageInstance {
-            scale_code: 105 + (n % 40) as u8,
+            scale_code: 85 + (rock % sizes) as u8,
             ..FoliageInstance::new(kind, place(n), Quat::IDENTITY, 1.0)
         }
     });
@@ -581,7 +582,8 @@ fn measure_foliage_colliders() {
     let forest = forest_cell();
     for (name, list) in [
         ("forest_dense(3)", forest.clone()),
-        ("thick", thick(c, &forest)),
+        ("thick", thick(c, &forest, 16)),
+        ("thick, rocks of every size", thick(c, &forest, 75)),
     ] {
         let is_hull = |i: &&FoliageInstance| i.type_index == ROCK;
         let sizes: std::collections::BTreeSet<u8> =
@@ -684,7 +686,7 @@ fn measure_foliage_colliders() {
             ground.on_loaded(c, None, &tile.encode(), world).unwrap();
             ground.on_activate(c, world);
             if trees {
-                let list = thick(c, &forest).encode();
+                let list = thick(c, &forest, 16).encode();
                 kind.on_loaded(c, None, &list, world).unwrap();
                 kind.on_activate(c, world);
             }
