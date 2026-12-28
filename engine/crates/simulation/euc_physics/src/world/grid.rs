@@ -47,6 +47,8 @@ pub(super) struct JointRoute {
     pub(super) inner: JointHandle,
     pub(super) a: BodyHandle,
     pub(super) b: Option<BodyHandle>,
+    /// Where one without a second body is held.
+    pub(super) anchor: WorldPos,
 }
 
 /// The joints' slots, found by either body too.
@@ -630,6 +632,7 @@ impl PhysicsWorld {
         let inner = g.ensure_region(desc_world, id, tick).create_body(desc)?;
         let (i, gn) = g.maps.bodies.insert(BodyRoute { region: id, inner });
         let handle = BodyHandle::new(i, gn);
+        g.region_mut(id).rank_body(inner, handle);
         Arc::make_mut(&mut g.maps.handles).add_body(id, inner, handle);
         if let Some(e) = desc.entity {
             g.maps.entity_bodies.insert(e.to_bits(), handle);
@@ -771,6 +774,7 @@ impl PhysicsWorld {
             body,
         });
         let handle = ColliderHandle::new(i, gn);
+        g.region_mut(route.region).rank_collider(inner, handle);
         g.maps.collider_descs.insert(handle, desc.clone());
         Arc::make_mut(&mut g.maps.handles).add_collider(route.region, inner, handle);
         g.touch_static(body);
@@ -846,6 +850,7 @@ impl PhysicsWorld {
         }
         let g = self.grid.as_deref_mut().expect("grid world");
         let mut inner = desc.clone();
+        let mut anchor = origin;
         let mut held = |h: BodyHandle| {
             g.inner_for_joint(h, region)
                 .ok_or(PhysicsError::StaleHandle(h.to_bits()))
@@ -856,9 +861,8 @@ impl PhysicsWorld {
             // A joint to the world gives its world frame from the world's origin; the region's
             // anchor sits at the region's origin.
             finite_vec("frame_b", desc.frame_b.translation)?;
-            inner.frame_b.translation = origin
-                .offset(desc.frame_b.translation)
-                .relative_to(g.grid.origin(region));
+            anchor = origin.offset(desc.frame_b.translation);
+            inner.frame_b.translation = anchor.relative_to(g.grid.origin(region));
         }
         let joint = g.region_mut(region).create_joint(&inner)?;
         let (i, gn) = g.maps.joints.insert(JointRoute {
@@ -866,8 +870,11 @@ impl PhysicsWorld {
             inner: joint,
             a: desc.body_a,
             b: desc.body_b,
+            anchor,
         });
-        Ok(JointHandle::new(i, gn))
+        let handle = JointHandle::new(i, gn);
+        g.region_mut(region).rank_joint(joint, handle);
+        Ok(handle)
     }
 
     pub(super) fn grid_destroy_joint(&mut self, joint: JointHandle) -> Result<(), PhysicsError> {
@@ -953,6 +960,9 @@ impl PhysicsWorld {
         let w = g.region_mut(route.region);
         w.destroy_body(route.inner)?;
         w.state.seam.unsettled = true;
+        let w = g.region_mut(to);
+        w.rank_body(inner, body);
+        made.iter().for_each(|(h, c)| w.rank_collider(*c, *h));
         // The old region's handles stay retired for the rewind window: its buffer still holds
         // the body's past poses there.
         let handles = Arc::make_mut(&mut g.maps.handles);
@@ -1067,7 +1077,7 @@ impl PhysicsWorld {
                 let moving = matches!(selection, BodySelection::Moving);
                 for (i, gn, route) in g.maps.bodies.iter() {
                     if moving
-                        && g.region(route.region).body_kind(route.inner) == Some(BodyKind::Static)
+                        && g.region(route.region).kind_here(route.inner) == Some(BodyKind::Static)
                     {
                         continue;
                     }
@@ -1117,7 +1127,7 @@ impl PhysicsWorld {
                 .get(s.handle.index(), s.handle.generation())
                 .ok_or(PhysicsError::SnapshotMismatch)?;
             let elsewhere = route.region != s.region;
-            if g.region(route.region).body_kind(route.inner) != Some(s.kind)
+            if g.region(route.region).kind_here(route.inner) != Some(s.kind)
                 || (elsewhere && s.kind == BodyKind::Static)
             {
                 return Err(PhysicsError::SnapshotMismatch);
@@ -1160,6 +1170,8 @@ impl PhysicsWorld {
             }
         }
         let moves: Vec<(BodyHandle, RegionId)> = moves.into_iter().collect();
+        let gone = moves.iter().map(|m| m.1);
+        let gone: BTreeSet<RegionId> = gone.filter(|r| !g.regions.contains_key(r)).collect();
         self.transfer(&moves);
         let g = self.grid.as_deref_mut().expect("grid world");
         let mut per_region: BTreeMap<RegionId, BodyStates> = BTreeMap::new();
@@ -1169,12 +1181,11 @@ impl PhysicsWorld {
             .filter(|s| s.kind != BodyKind::Static)
             .map(|s| s.handle)
             .collect();
+        let mut parts = BTreeMap::new();
         if let Some(kept) = &states.kept {
             // The copies that contacts are with, before the statics that move here are to be copied again.
             g.sync_statics();
-            for (id, kept) in g.split_kept(kept) {
-                per_region.entry(id).or_default().kept = Some(kept);
-            }
+            parts = g.split_kept(kept);
             g.forget_copies(&moving);
         }
         g.seams.statics.extend(statics);
@@ -1220,6 +1231,12 @@ impl PhysicsWorld {
                         content: Content::Bodies(std::mem::take(mine)),
                     };
                     w.restore(&snap)?;
+                    if let (Some(part), Content::Bodies(mine)) = (parts.get(id), &snap.content) {
+                        let moving = mine.bodies.iter().filter(|s| s.kind != BodyKind::Static);
+                        let moving = moving.map(|s| s.handle);
+                        w.state
+                            .restore_kept(moving, &part.kept, part.pairs(), part.rounds);
+                    }
                 }
                 None => {
                     // No body here is restored: the region's buffer drops its newer slots and
@@ -1236,6 +1253,11 @@ impl PhysicsWorld {
         }
         if let Some(kept) = &states.kept {
             g.settle_copies(&moving, kept);
+            g.settle_statics(&gone);
+            for (body, _) in &moves {
+                let route = route_of(&g.maps, *body)?;
+                g.region_mut(route.region).state.settle_moved(route.inner);
+            }
         }
         let hung = states.hung.iter().filter(|(j, _)| !g.contains_joint(*j));
         for body in hung.map(|(_, b)| *b).collect::<Vec<_>>() {

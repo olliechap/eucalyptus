@@ -244,7 +244,10 @@ impl PhysicsWorld {
             return Ok(false);
         }
         if let Some(j) = joints.get_mut(raw_joint(joint), false) {
-            j.data = new;
+            j.data = rp::GenericJoint {
+                user_data: j.data.user_data,
+                ..new
+            };
         }
         Ok(true)
     }

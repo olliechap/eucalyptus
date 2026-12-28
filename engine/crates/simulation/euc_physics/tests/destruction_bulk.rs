@@ -795,6 +795,33 @@ fn pieces_fly_over_a_region_edge() {
     assert!(two.stats().transfers > 0);
 }
 
+/// Away from every edge, a region is the world without a grid about its middle, piece for piece and bit for bit.
+#[test]
+fn a_wall_in_the_middle_of_a_region_breaks_as_without_a_grid() {
+    let jobs = JobSystem::new(0);
+    let grid = RegionGrid::new(at(100.0, 0.0, 100.0), 2048.0).unwrap();
+    let desc = PhysicsWorldDesc {
+        origin: grid.origin(grid.region_of(at(0.0, 0.0, 0.0))),
+        ..worlds()[0].desc().clone()
+    };
+    let on_grid = PhysicsWorldDesc {
+        origin: WorldPos::ORIGIN,
+        regions: Some(grid),
+        ..desc.clone()
+    };
+    let [alone, in_region] = [desc, on_grid].map(|d| {
+        let mut w = PhysicsWorld::new(d).unwrap();
+        let pieces = blow_up(&mut w, &jobs, 0.0);
+        let ticks = (0..120).map(|_| {
+            run(&mut w, &jobs, 1);
+            pieces.iter().map(|p| w.body_pose(p.body)).collect()
+        });
+        ticks.collect::<Vec<Vec<_>>>()
+    });
+    let first = alone.iter().zip(&in_region).position(|(a, b)| a != b);
+    assert_eq!(first, None);
+}
+
 /// Whatever they are thrown with, the pieces nearly always sleep within 5 s, stacks of four too: in all but 2 of 400 other worlds, and those
 /// in 5.5. Without a brake on what rocks one world in four has some that sway for up to 9 s (PHYS-78).
 #[test]

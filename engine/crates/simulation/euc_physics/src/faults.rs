@@ -102,6 +102,7 @@ thread_local! {
     static SEAMS_KEPT: Cell<bool> = Cell::new(before("phys09d"));
     static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
     static ALL_PAIRS: Cell<bool> = const { Cell::new(false) };
+    static LOOKS: Cell<Option<usize>> = const { Cell::new(None) };
     static JOINT_BRAKE_OFF: Cell<bool> = Cell::new(before("jointbrake"));
     static STOP_FRICTION_OFF: Cell<bool> = Cell::new(before("stopfriction"));
     static HULLSHIFT_OFF: Cell<bool> =
@@ -139,6 +140,16 @@ pub fn set_all_pairs(on: bool) -> bool {
 
 pub(crate) fn all_pairs() -> bool {
     ALL_PAIRS.with(Cell::get)
+}
+
+/// Has a body-state snapshot and its restore find what each body touches by a look at all that touches where that is at most so many
+/// times the bodies (PHYS-67), or, with `None`, as they do by themselves. Nothing but the time that it takes may differ.
+pub fn set_looks(times: Option<usize>) -> Option<usize> {
+    LOOKS.with(|c| c.replace(times))
+}
+
+pub(crate) fn looks() -> Option<usize> {
+    LOOKS.with(Cell::get)
 }
 
 /// Restores the behaviour before PHYS-21 on this thread (`true`), or turns it back off: a

@@ -1534,125 +1534,144 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// mass-enter pacing moves none of these runs (`with_mass_enter_off_the_payloads_are_as_before_repl_31`),
 /// and the switch proofs run with it off. Each constant's value before REPL-31 is in the comment
 /// above it.
+///
+/// NETC-59 moved every digest once more, only through the `Hello`: version 8 and the byte that says it has no settings. With
+/// the old `Hello` in this build all of them were as before. Each constant's value before is in the comment above it.
 // Before REPL-25: [0xea54_8fdc_c877_0d8f, 0x7372_6369_1f70_e7ba, 0x4c82_effb_ee01_d820].
 // Before REPL-31: [0x6fe1_b5e8_b448_9369, 0x7f0d_4e55_5ff1_c9fa, 0xcbfe_61d1_c8a6_aec4].
+// Before NETC-59: [0x3185_bb35_b703_3956, 0x5b9e_2a66_26cd_7665, 0x13a0_a7bd_7dc4_9581].
 const PINNED: [u64; 3] = [
-    0x3185_bb35_b703_3956,
-    0x5b9e_2a66_26cd_7665,
-    0x13a0_a7bd_7dc4_9581,
+    0x6eaf_6e3e_d439_65bc,
+    0x90da_7e51_9124_9271,
+    0xfdd8_b91f_a3aa_d5ed,
 ];
 /// The digests with REPL-33's rule off.
 // Before REPL-25: [0xfa23_4f92_80a6_5b7d, 0x7372_6369_1f70_e7ba, 0x474c_0b4f_24be_6f6a].
 // Before REPL-31: [0xba05_19ea_538b_745e, 0x7f0d_4e55_5ff1_c9fa, 0x92f5_d33b_95af_f25c].
+// Before NETC-59: [0xbb68_86a6_f7f4_75a9, 0x5b9e_2a66_26cd_7665, 0x6bc9_b46b_cb34_e643].
 const RULE_OFF: [u64; 3] = [
-    0xbb68_86a6_f7f4_75a9,
-    0x5b9e_2a66_26cd_7665,
-    0x6bc9_b46b_cb34_e643,
+    0xe0d3_77c8_31a9_cbdf,
+    0x90da_7e51_9124_9271,
+    0xf109_be09_7544_fbff,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-33 (TRAN-31's pins).
 // Before REPL-25: [0xea54_8fdc_c877_0d8f, 0x7372_6369_1f70_e7ba, 0xd03c_1f94_94cf_4875].
 // Before REPL-31: [0x6fe1_b5e8_b448_9369, 0x7f0d_4e55_5ff1_c9fa, 0xd9c0_c468_def6_ffb6].
+// Before NETC-59: [0x3185_bb35_b703_3956, 0x5b9e_2a66_26cd_7665, 0x6f45_e644_5c43_99c1].
 const BEFORE_TRAN_33: [u64; 3] = [
-    0x3185_bb35_b703_3956,
-    0x5b9e_2a66_26cd_7665,
-    0x6f45_e644_5c43_99c1,
+    0x6eaf_6e3e_d439_65bc,
+    0x90da_7e51_9124_9271,
+    0x7168_f72d_5fd6_bdcd,
 ];
 // Before REPL-25: [0xfa23_4f92_80a6_5b7d, 0x7372_6369_1f70_e7ba, 0xb21d_7a5f_09ac_678e].
 // Before REPL-31: [0xba05_19ea_538b_745e, 0x7f0d_4e55_5ff1_c9fa, 0xb6c8_1b5f_ea09_c94b].
+// Before NETC-59: [0xbb68_86a6_f7f4_75a9, 0x5b9e_2a66_26cd_7665, 0xd137_a3a4_1afd_6e40].
 const RULE_OFF_BEFORE_TRAN_33: [u64; 3] = [
-    0xbb68_86a6_f7f4_75a9,
-    0x5b9e_2a66_26cd_7665,
-    0xd137_a3a4_1afd_6e40,
+    0xe0d3_77c8_31a9_cbdf,
+    0x90da_7e51_9124_9271,
+    0xc4cf_889d_b47d_9560,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-31 (J10's pins).
 // Before REPL-25: [0xe4f1_51b4_8f32_6acb, 0xd9e0_1dd8_39c5_78f2, 0xc630_9a66_a36c_8fab].
 // Before REPL-31: [0x177f_69e3_2b6c_e797, 0xeb16_86eb_34cc_f229, 0x5b62_c4da_f716_e32a].
+// Before NETC-59: [0x73dc_cf44_5697_9cee, 0x0a77_77c7_7042_bfd2, 0xb309_14bc_5993_e7b3].
 const BEFORE_TRAN_31: [u64; 3] = [
-    0x73dc_cf44_5697_9cee,
-    0x0a77_77c7_7042_bfd2,
-    0xb309_14bc_5993_e7b3,
+    0x38fa_0414_d336_41ce,
+    0xe129_5959_5e77_39e6,
+    0x3f3f_f86c_74f7_1833,
 ];
 // Before REPL-25: [0x4a42_fa2c_c997_288b, 0xd9e0_1dd8_39c5_78f2, 0xcf4d_2195_cc03_8c9c].
 // Before REPL-31: [0xcbb8_3792_c173_8c2b, 0xeb16_86eb_34cc_f229, 0xf5c4_c6a7_ff22_7f21].
+// Before NETC-59: [0x2c22_7820_c1a8_ab62, 0x0a77_77c7_7042_bfd2, 0x4f78_afa7_bee7_8e98].
 const RULE_OFF_BEFORE_TRAN_31: [u64; 3] = [
-    0x2c22_7820_c1a8_ab62,
-    0x0a77_77c7_7042_bfd2,
-    0x4f78_afa7_bee7_8e98,
+    0x9285_c47b_bd92_7768,
+    0xe129_5959_5e77_39e6,
+    0x9083_4bf9_7970_ac90,
 ];
 /// `PINNED` and `RULE_OFF` before J10 (J9's pins).
 // Before REPL-25: [0x8441_c880_e123_f94f, 0x6852_21d5_49c9_2df3, 0xece2_de37_8400_51a9].
 // Before REPL-31: [0x0163_953f_015c_bd73, 0x2eab_1b23_a26e_a60e, 0xcdc0_b72d_e556_8d63].
+// Before NETC-59: [0xdc8f_7e4a_e401_011e, 0x118e_9819_e9b5_950d, 0x84c2_dee7_121d_e0a6].
 const BEFORE_J10: [u64; 3] = [
-    0xdc8f_7e4a_e401_011e,
-    0x118e_9819_e9b5_950d,
-    0x84c2_dee7_121d_e0a6,
+    0xcf35_e3eb_ed9f_3036,
+    0xd709_de3d_ae87_9dd9,
+    0xe672_3ce1_2d22_8b50,
 ];
 // Before REPL-25: [0x788f_e052_3906_0531, 0x6852_21d5_49c9_2df3, 0xa0a9_c12e_e9ef_ac37].
 // Before REPL-31: [0x4265_970a_7eec_84cc, 0x2eab_1b23_a26e_a60e, 0x7258_38f1_87ee_829e].
+// Before NETC-59: [0xee92_d7f1_35c6_fd21, 0x118e_9819_e9b5_950d, 0x4c18_f66c_182b_5d39].
 const RULE_OFF_BEFORE_J10: [u64; 3] = [
-    0xee92_d7f1_35c6_fd21,
-    0x118e_9819_e9b5_950d,
-    0x4c18_f66c_182b_5d39,
+    0xbdf1_5fe2_99a7_a65f,
+    0xd709_de3d_ae87_9dd9,
+    0xb16c_1b7c_98e5_c93b,
 ];
 /// `PINNED` and `RULE_OFF` before J9 (TRAN-26's pins, which TRAN-25 kept).
 // Before REPL-25: [0x0699_a52d_4541_74f1, 0x435e_ee40_bd3a_ec59, 0x9883_d80c_0c65_935a].
 // Before REPL-31: [0x3118_6222_d5ac_b4a7, 0x3f53_e5ad_120e_3bf2, 0x52b9_1e16_949a_f6fb].
+// Before NETC-59: [0x1a40_fc7e_ea5b_d502, 0x36fe_962b_e00f_9bf9, 0x23ae_10f4_b0ad_cf7e].
 const BEFORE_J9: [u64; 3] = [
-    0x1a40_fc7e_ea5b_d502,
-    0x36fe_962b_e00f_9bf9,
-    0x23ae_10f4_b0ad_cf7e,
+    0x12d7_7e62_b384_c09a,
+    0x3206_c63d_318b_2555,
+    0x48f5_405b_e302_6f72,
 ];
 // Before REPL-25: [0x55ce_301a_7647_e43b, 0x435e_ee40_bd3a_ec59, 0xaa98_75d4_5e1a_e2f7].
 // Before REPL-31: [0x2bf5_e701_a549_a866, 0x3f53_e5ad_120e_3bf2, 0x4000_7402_7d03_42ca].
+// Before NETC-59: [0x972b_2e83_575c_3793, 0x36fe_962b_e00f_9bf9, 0x361e_bfd7_30c8_d4b5].
 const RULE_OFF_BEFORE_J9: [u64; 3] = [
-    0x972b_2e83_575c_3793,
-    0x36fe_962b_e00f_9bf9,
-    0x361e_bfd7_30c8_d4b5,
+    0x2dde_3244_f176_df51,
+    0x3206_c63d_318b_2555,
+    0x9861_81be_fd2c_b811,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-26 (TRAN-24's pins).
 // Before REPL-25: [0x5488_081c_12e7_499a, 0x4787_b3ec_974c_2f64, 0x8a5d_7443_66d5_7320].
 // Before REPL-31: [0xe2ae_93f4_50ed_8a0e, 0xe182_589b_dcba_18d6, 0x7042_29be_09e7_fad0].
+// Before NETC-59: [0x8c6e_71d7_fdeb_835f, 0x21f6_d0fb_383e_502b, 0xe0db_b34e_cf4f_2f39].
 const BEFORE_TRAN_26: [u64; 3] = [
-    0x8c6e_71d7_fdeb_835f,
-    0x21f6_d0fb_383e_502b,
-    0xe0db_b34e_cf4f_2f39,
+    0x8341_c8f4_08e0_063d,
+    0x3fc0_c5de_9cba_964d,
+    0x809b_52ae_3d92_f12d,
 ];
 // Before REPL-25: [0xedfb_9ca8_eba4_0d8f, 0x4787_b3ec_974c_2f64, 0x052b_1ecf_60e1_b113].
 // Before REPL-31: [0xddc2_5b19_6642_564d, 0xe182_589b_dcba_18d6, 0xfde6_01c4_ba39_f964].
+// Before NETC-59: [0x490c_af9e_fa1a_e15a, 0x21f6_d0fb_383e_502b, 0x5a06_d34a_3063_f391].
 const RULE_OFF_BEFORE_TRAN_26: [u64; 3] = [
-    0x490c_af9e_fa1a_e15a,
-    0x21f6_d0fb_383e_502b,
-    0x5a06_d34a_3063_f391,
+    0x5280_40ba_5e6e_89d2,
+    0x3fc0_c5de_9cba_964d,
+    0xf64a_4e6d_a809_7b8f,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-24.
 // Before REPL-25: [0xbba7_d785_f270_3014, 0x62df_53be_b4c9_61d6, 0x3be4_0fd1_9c4f_a46d].
 // Before REPL-31: [0x62aa_8b60_e350_1233, 0x27f4_eb09_ead9_28dc, 0x78bf_4397_3906_9b96].
+// Before NETC-59: [0x3a2d_9c90_f6ec_448c, 0xfe4d_82f6_54ce_84a9, 0xaa5f_aef6_a093_03a7].
 const BEFORE_TRAN_24: [u64; 3] = [
-    0x3a2d_9c90_f6ec_448c,
-    0xfe4d_82f6_54ce_84a9,
-    0xaa5f_aef6_a093_03a7,
+    0xfe58_032d_373c_9ba0,
+    0xb2cf_3764_b97b_d301,
+    0x3128_a4e0_8423_e487,
 ];
 // Before REPL-25: [0xba07_fb47_7ce0_4f3e, 0x62df_53be_b4c9_61d6, 0xcb40_738e_668f_b8d0].
 // Before REPL-31: [0xdb19_0a03_87bf_a008, 0x27f4_eb09_ead9_28dc, 0x7773_39ba_0f62_6ec2].
+// Before NETC-59: [0x3627_71eb_5712_d7c5, 0xfe4d_82f6_54ce_84a9, 0xd9aa_3731_9b90_6d59].
 const RULE_OFF_BEFORE_TRAN_24: [u64; 3] = [
-    0x3627_71eb_5712_d7c5,
-    0xfe4d_82f6_54ce_84a9,
-    0xd9aa_3731_9b90_6d59,
+    0xbfb7_a5f6_85b9_f7bf,
+    0xb2cf_3764_b97b_d301,
+    0xafe6_6bea_c5b4_51b9,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-21 (REPL-10's first pins).
 // Before REPL-25: [0x392b_26a0_f44f_726b, 0x62df_53be_b4c9_61d6, 0xa266_c4da_89e8_8a53].
 // Before REPL-31: [0x5472_a700_637e_feeb, 0x27f4_eb09_ead9_28dc, 0x62ef_8fff_6d4a_7961].
+// Before NETC-59: [0x3f24_b3f5_8385_85da, 0xfe4d_82f6_54ce_84a9, 0x018c_47e9_1b0c_ac62].
 const BEFORE_TRAN_21: [u64; 3] = [
-    0x3f24_b3f5_8385_85da,
-    0xfe4d_82f6_54ce_84a9,
-    0x018c_47e9_1b0c_ac62,
+    0x1c3a_af7f_5fee_2324,
+    0xb2cf_3764_b97b_d301,
+    0x86b6_27c2_f190_ec52,
 ];
 // Before REPL-25: [0xba07_fb47_7ce0_4f3e, 0x62df_53be_b4c9_61d6, 0x7ca2_7327_bc08_afc8].
 // Before REPL-31: [0xdb19_0a03_87bf_a008, 0x27f4_eb09_ead9_28dc, 0xfa36_d63f_ffb0_9493].
+// Before NETC-59: [0x3627_71eb_5712_d7c5, 0xfe4d_82f6_54ce_84a9, 0x37a0_3e12_7098_9aa0].
 const RULE_OFF_BEFORE_TRAN_21: [u64; 3] = [
-    0x3627_71eb_5712_d7c5,
-    0xfe4d_82f6_54ce_84a9,
-    0x37a0_3e12_7098_9aa0,
+    0xbfb7_a5f6_85b9_f7bf,
+    0xb2cf_3764_b97b_d301,
+    0xc9bd_dc19_bcad_1900,
 ];
 // Before REPL-10 (TRAN-21's pins): [0x5841_ff42_7f62_819d, 0x5698_1fa0_6e7b_8098,
 // 0x3944_e9a6_be87_9a21]; with the rule off [0xa6a5_9b26_e2b4_9d3d, 0x5698_1fa0_6e7b_8098,

@@ -86,7 +86,13 @@ pub(crate) struct Settings {
     /// `passes` for bodies that joints hold. A contact on a limb does not know what the limb hangs on, and takes more of
     /// them.
     pub joint_passes: u32,
-    /// The same where something that hangs together carries over so many times what it weighs. What a table hands on from its load to
+    /// How often at the most joints and contacts are gone over before the bodies are moved. A contact that stops a limb does
+    /// not know what the limb hangs on, and would turn it past its limits: a calf that lands, by a quarter of a radian.
+    pub pull_passes: u32,
+    /// They are gone over again while the contacts change a body by more than this, in metres per second, or twice it in
+    /// radians per second. What lies still is gone over once.
+    pub pull_even: f32,
+    /// The same as `joint_passes` where something that hangs together carries over so many times what it weighs. What a table hands on from its load to
     /// its legs comes there a little more with each pass, and with too few it rocks under the load for ever.
     pub laden: f32,
     pub laden_passes: u32,
@@ -121,6 +127,8 @@ impl Default for Settings {
             stop_friction: 0.5,
             joint_brake: 0.015,
             joint_passes: 4,
+            pull_passes: 8,
+            pull_even: 0.2,
             laden: 3.0,
             laden_passes: 12,
             roll_brake: 0.01,
@@ -255,6 +263,10 @@ pub(crate) fn solve(
         false if ties.is_laden(bodies, manifolds, settings.laden) => settings.laden_passes,
         false => settings.joint_passes,
     };
+    let pull_passes = match joints.is_empty() || manifolds.is_empty() {
+        true => 1,
+        false => settings.pull_passes.max(1),
+    };
     let brake = Brake::new(settings);
     for _ in 0..settings.substeps.max(1) {
         began.clone_from(speeds);
@@ -265,11 +277,21 @@ pub(crate) fn solve(
         ties.note();
         blocks.warm_start(speeds, motions, &brake);
         brought.clone_from(speeds);
-        ties.pass(speeds, &pull, h);
-        // Before what the bodies touch is given any of it.
-        ties.calm(bodies, speeds);
-        blocks.push_out(speeds, soft, settings.push_speed, 1.0 / h);
-        ties.calm(bodies, speeds);
+        for pass in 1..=pull_passes {
+            ties.pass(speeds, &pull, h);
+            // Before what the bodies touch is given any of it.
+            ties.calm(bodies, speeds);
+            let may_go_on = pass < pull_passes;
+            if may_go_on {
+                before.clone_from(speeds);
+            }
+            blocks.push_out(speeds, soft, settings.push_speed, 1.0 / h);
+            ties.calm(bodies, speeds);
+            let is_off = |(a, b): (&Speed, &Speed)| a.is_off(b, settings.pull_even);
+            if may_go_on && !before.iter().zip(&*speeds).any(is_off) {
+                break;
+            }
+        }
         spins.go(speeds, motions, h);
         ties.look(joints, motions, speeds, h);
         blocks.look(motions);

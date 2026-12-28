@@ -167,7 +167,7 @@ pub struct Setup {
     /// The server world, its registry and the pawns, before anything connects.
     pub server: fn(&mut World, &ReplicationRegistry, &[Entity]),
     pub client: fn(&mut World),
-    /// Whether each client's physics take the step that the server's do not (`physics.backend`, PHYS-11c).
+    /// Whether each client's physics take the step that the server's do not (`physics.backend`), for which it is refused (NETC-59).
     pub client_on_other_step: bool,
     /// Each pawn's feet and yaw by index; `None` lines them up on lane C facing +X.
     pub place: Option<fn(usize) -> (euc_math::WorldPos, f32)>,

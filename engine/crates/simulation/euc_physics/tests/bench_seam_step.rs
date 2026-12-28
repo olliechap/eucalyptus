@@ -262,6 +262,38 @@ fn bench_seam_line_2k() {
     );
 }
 
+/// 1,000 awake boxes that lie in a pit on the edge, in columns of ten that hardly touch: many small groups, each with others
+/// beside it that it may meet (PHYS-82a).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_seam_heap() {
+    let _alone = exclusive();
+    compare(
+        "heap",
+        120,
+        |w| {
+            for side in [-1.0, 1.0] {
+                let wall = ShapeRef::cuboid(Vec3::new(0.5, 10.0, 20.0));
+                add(w, &BodyDesc::fixed(at(3.8 * side, 10.0, 0.0)), wall);
+                let wall = ShapeRef::cuboid(Vec3::new(20.0, 10.0, 0.5));
+                add(w, &BodyDesc::fixed(at(0.0, 10.0, 3.8 * side)), wall);
+            }
+            for i in 0..1_000 {
+                let place = |i: i32| f64::from(i % 10) * 0.6 - 2.7;
+                // Not one of them right above another.
+                let off = |k: f64| (f64::from(i) * k).fract() * 0.1 - 0.05;
+                let p = at(
+                    place(i) + off(0.618034),
+                    0.3 + 0.55 * f64::from(i / 100),
+                    place(i / 10) + off(0.754878),
+                );
+                add(w, &awake(p), ShapeRef::cuboid(Vec3::ONE * 0.25));
+            }
+        },
+        |_, _| {},
+    );
+}
+
 /// A joined train 200 m long that goes 1.5 km at 40 m/s over city cells of 1,000 static boxes each in one batch, on regions of
 /// 256 m: what each step takes in the middle and at the worst, with no regions and with. No region's margin holds the train, so
 /// the one it is in copies the cells under it as it goes (PHYS-53).

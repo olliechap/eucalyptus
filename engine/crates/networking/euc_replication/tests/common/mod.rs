@@ -644,7 +644,7 @@ pub fn hello(version: u16, schema: u64, classes: u64, tick_rate: u16, server_tic
     hello_ring(version, schema, classes, tick_rate, server_tick, 128)
 }
 
-/// A version 2 `Hello` with `ring_ticks`.
+/// A `Hello` with `ring_ticks`.
 pub fn hello_ring(
     version: u16,
     schema: u64,
@@ -660,6 +660,8 @@ pub fn hello_ring(
     out.extend_from_slice(&tick_rate.to_le_bytes());
     out.extend_from_slice(&server_tick.to_le_bytes());
     out.extend_from_slice(&ring_ticks.to_le_bytes());
+    // No settings.
+    out.push(0);
     out
 }
 

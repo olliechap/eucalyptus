@@ -163,6 +163,38 @@ impl Default for PhysicsWorldDesc {
 }
 
 impl PhysicsWorldDesc {
+    /// What decides a tick, by the names of the settings and as text: a client that predicts must have the same as its server
+    /// (NETC-59). What a world is made of (materials, layers, regions) is its game's to keep the same.
+    pub fn deciding(&self) -> Vec<(&'static str, String)> {
+        // Minus nothing is nothing.
+        let text = |v: f32| format!("{:?}", v + 0.0);
+        let is_in_house = self.steps_in_house();
+        let g = self.gravity;
+        vec![
+            (
+                "physics.backend",
+                if is_in_house { "engine" } else { "rapier" }.to_owned(),
+            ),
+            (
+                "physics.ccd_swept_speed_mps",
+                text(self.ccd_swept_speed_mps),
+            ),
+            ("physics.gravity", [g.x, g.y, g.z].map(text).join(" ")),
+            (
+                "physics.sleep_linear_threshold",
+                text(self.sleep_linear_threshold),
+            ),
+            ("physics.sleep_time_s", text(self.sleep_time_s)),
+            ("physics.tick_hz", self.tick_hz.to_string()),
+            // The engine's step has a number of substeps of its own, and the backend's brakes nothing that rolls.
+            if is_in_house {
+                ("physics.rolling_resistance", text(self.rolling_resistance))
+            } else {
+                ("physics.substeps", self.substeps.to_string())
+            },
+        ]
+    }
+
     /// The defaults with every live physics setting applied.
     pub fn from_settings(values: &Resolved) -> Self {
         let mut desc = Self::default();
@@ -893,6 +925,39 @@ fn rolling_of(collider: &rp::Collider) -> Option<f32> {
     (bits >> 64 & 1 == 1).then(|| f32::from_bits((bits >> 32) as u32))
 }
 
+/// Where a collider's rank is in its user data, above what [`rolling_bits`] put there, and where a body's is, above its
+/// entity.
+const COLLIDER_RANK: u32 = 65;
+const BODY_RANK: u32 = 64;
+
+/// A thing's place among others, by the engine's handle, which it keeps from region to region: 63 bits, and none is 0.
+/// Two that differ only in the top of their generations have the same.
+fn rank_bits(index: u32, generation: u32) -> u128 {
+    1 << 61 | u128::from(index) << 29 | u128::from(generation & (u32::MAX >> 3))
+}
+
+/// The same for a collider. Those whose body is fixed when they are made come first, for the solver is quicker with contacts whose
+/// first body stands still. Freezing and thawing leave it, for pairs are in order of it.
+fn collider_rank_bits(index: u32, generation: u32, is_still: bool) -> u128 {
+    u128::from(!is_still) << 62 | rank_bits(index, generation)
+}
+
+/// User data with `rank` at `from`, in place of one that it may have: a piece broken out of a wall keeps its data and gets
+/// another handle.
+fn ranked(data: u128, from: u32, rank: u128) -> u128 {
+    data & ((1 << from) - 1) | rank << from
+}
+
+/// A collider's rank, 0 for one that has no handle but its region's.
+pub(crate) fn rank_of(collider: &rp::Collider) -> u64 {
+    (collider.user_data >> COLLIDER_RANK) as u64
+}
+
+/// The same for a body.
+fn body_rank(body: &rp::RigidBody) -> u64 {
+    (body.user_data >> BODY_RANK) as u64
+}
+
 /// Layer filtering through the collision matrix. The layer lives in the collider's user data.
 struct Hooks<'a> {
     matrix: &'a CollisionMatrix,
@@ -1363,12 +1428,12 @@ impl PhysicsWorld {
 
     /// One body's state, as a body-state snapshot holds it.
     fn one_body_state(&self, handle: BodyHandle) -> Option<BodyState> {
-        let meta = self.state.body_meta.get(&handle)?;
+        let kind = self.kind_here(handle)?;
         let rb = self.state.bodies.get(raw_body(handle))?;
         let next = rb.next_position();
         Some(BodyState {
             handle,
-            kind: meta.kind,
+            kind,
             translation: m3(rb.translation()),
             rotation: mquat(*rb.rotation()),
             linvel: m3(rb.linvel()),
@@ -1377,9 +1442,22 @@ impl PhysicsWorld {
             time_since_can_sleep: rb.activation().time_since_can_sleep,
             next_translation: m3(next.translation),
             next_rotation: mquat(next.rotation),
-            moved: self.state.moves.get(&handle).copied(),
+            moved: (kind == BodyKind::Kinematic)
+                .then(|| self.state.moves.get(&handle).copied())
+                .flatten(),
             region: RegionId::ZERO,
         })
+    }
+
+    /// A body's kind, by the backend's, which is only another while a step holds it.
+    fn kind_here(&self, body: BodyHandle) -> Option<BodyKind> {
+        let kind = match self.state.bodies.get(raw_body(body))?.body_type() {
+            rp::RigidBodyType::Fixed => BodyKind::Static,
+            rp::RigidBodyType::Dynamic => BodyKind::Dynamic,
+            _ => BodyKind::Kinematic,
+        };
+        debug_assert_eq!(Some(kind), self.body_kind(body));
+        Some(kind)
     }
 
     /// One body's part of [`PhysicsWorld::state_hash`], without its handle.
@@ -2637,7 +2715,8 @@ impl PhysicsWorld {
             meta.entity = Some(to);
         }
         if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
-            rb.user_data = u128::from(to.to_bits());
+            let rank = rb.user_data >> BODY_RANK << BODY_RANK;
+            rb.user_data = rank | u128::from(to.to_bits());
         }
         if st.entity_bodies.get(&from.to_bits()) == Some(&body) {
             st.entity_bodies.remove(&from.to_bits());
@@ -3665,28 +3744,34 @@ impl PhysicsWorld {
             let metas = &self.state.collider_meta;
             // A removal the restore undid: every one for a full restore; for a body-state
             // restore, those of restored bodies whose collider exists again.
-            let restored: Option<BTreeSet<BodyHandle>> = match &snapshot.content {
+            let restored = match &snapshot.content {
                 Content::Full(_) | Content::Grid(_) => None,
-                Content::Bodies(states) => Some(states.bodies.iter().map(|b| b.handle).collect()),
+                Content::Bodies(states) => Some(&states.bodies[..]),
+            };
+            let is_among = |bodies: &[BodyState], body: BodyHandle| {
+                bodies.binary_search_by_key(&body, |b| b.handle).is_ok()
             };
             buf.restore(
                 snapshot.tick,
                 |e| match &restored {
                     None => true,
-                    Some(bodies) => bodies.contains(&e.body) && metas.contains_key(&e.collider),
+                    Some(bodies) => is_among(bodies, e.body) && metas.contains_key(&e.collider),
                 },
                 // A static changed after the snapshot: a full restore undoes every change; a
                 // body-state restore undoes a teleport of a restored body, not an attachment.
                 |body, _, attached| match &restored {
                     None => true,
-                    Some(bodies) => !attached && bodies.contains(&body),
+                    Some(bodies) => !attached && is_among(bodies, body),
                 },
             );
-            match &snapshot.content {
-                Content::Full(_) | Content::Grid(_) => self.rewind_jump_all = true,
-                Content::Bodies(states) => self
-                    .rewind_jumps
-                    .extend(states.bodies.iter().map(|b| b.handle)),
+            match restored {
+                None => self.rewind_jump_all = true,
+                // Only what is recorded, which is all that they are asked of.
+                Some(bodies) => {
+                    let hit = self.state.hit_index.values().map(|(body, _)| *body);
+                    self.rewind_jumps
+                        .extend(hit.filter(|b| is_among(bodies, *b)));
+                }
             }
         }
         // The static query tree is rebuilt only when a restore moves a static body.
@@ -3847,7 +3932,7 @@ impl PhysicsWorld {
         }
         if let Some(kept) = &states.kept {
             let moving = states.bodies.iter().filter(|s| s.kind != BodyKind::Static);
-            st.restore_kept(moving.map(|s| s.handle), kept);
+            st.restore_kept(moving.map(|s| s.handle), kept, kept.pairs(), &kept.rounds);
         }
         for (_, body) in states
             .hung
@@ -3989,6 +4074,30 @@ impl PhysicsWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is compared between a client and its server (NETC-59): no zero's sign, and nothing that the step does not use.
+    #[test]
+    fn what_decides_a_tick_is_told_once_and_without_a_zeros_sign() {
+        let of = |gravity, in_house_step| {
+            PhysicsWorldDesc {
+                gravity,
+                // A run on the backend's step has it off, and the in-house step needs it.
+                in_house_detection: true,
+                in_house_step,
+                ..PhysicsWorldDesc::default()
+            }
+            .deciding()
+        };
+        let down = Vec3::new(0.0, -9.81, 0.0);
+        assert_eq!(of(Vec3::Y * -9.81, true), of(down, true));
+        assert_eq!(of(-(Vec3::Y * 9.81), true), of(down, true));
+        for in_house in [true, false] {
+            let all = of(down, in_house);
+            let has = |name| all.iter().any(|(n, _)| *n == name);
+            assert_eq!(has("physics.rolling_resistance"), in_house);
+            assert_eq!(has("physics.substeps"), !in_house);
+        }
+    }
 
     /// A body-state snapshot taken into the same `PhysicsSnapshot` again keeps its buffers.
     #[test]

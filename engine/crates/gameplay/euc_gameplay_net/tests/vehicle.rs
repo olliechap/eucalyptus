@@ -120,23 +120,26 @@ fn a_lossy_link_never_corrects_a_driver_far() {
     assert!(most <= 0.05, "{:?}", log.corrections);
 }
 
-/// A client whose physics take the other step (`physics.backend`) is let in: nothing compares the settings yet (NETC-59). It
-/// drives, and is put right by centimetres now and then. PHYS-11c.
+/// A client whose physics take the other step (`physics.backend`) is refused, and told for which setting (NETC-59). When it was
+/// let in it drove, and was put right by up to 2 cm two or three times in ten seconds.
 #[test]
-fn a_client_on_the_other_step_is_let_in_and_corrected() {
+fn a_client_on_the_other_step_is_refused_by_name() {
     let setup = Setup {
         client_on_other_step: true,
         ..driving(drive)
     };
-    let (mut scene, car, mut log) = drive_alone(clean(50.0), setup);
-    run(&mut scene, &mut log, car, 590);
-    let most = log.corrections.iter().fold(0.0f32, |m, c| m.max(c.1));
-    let count = log.corrections.len();
-    println!(
-        "{count} corrections, {most} m at most: {:?}",
-        log.corrections
-    );
-    assert!(count > 0 && most < 0.05, "{:?}", log.corrections);
+    let mut scene = Scene::with(1, clean(50.0), false, setup);
+    let why = scene.try_connect_and_own().unwrap_err();
+    println!("{why}");
+    let core = scene.clients[0].replication.lock().unwrap();
+    let differs = core.setting_mismatch().expect("no setting is named");
+    println!("{differs:?}");
+    assert_eq!(differs.name, "physics.backend");
+    let mut both = [&*differs.local, &*differs.remote];
+    both.sort_unstable();
+    assert_eq!(both, ["engine", "rapier"]);
+    drop(core);
+    assert!(scene.conn(0).is_none(), "it is still connected");
 }
 
 /// Drives off, brakes to a stand, backs, stands and drives off again: by the brake (INPUT-10), and

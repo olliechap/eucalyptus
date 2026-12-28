@@ -713,6 +713,8 @@ impl ReplayReader {
             tick_rate: h.tick_rate,
             server_tick: self.layout.chunks[index].first_tick,
             ring_ticks: h.ring_ticks,
+            // Nothing is predicted in a replay.
+            settings: Vec::new(),
         };
         let mut report = ApplyReport::default();
         self.check_sinks(client)?;

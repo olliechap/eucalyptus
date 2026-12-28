@@ -16,7 +16,7 @@ use rapier3d::prelude as rp;
 
 use super::*;
 use crate::narrow::{is_free, weigh, Placed, Push, Seen, Weighed, Weighing};
-use crate::world::turns_out;
+use crate::world::{rank_of, turns_out};
 
 /// In a manifold's user data: those of its points, a bit each from the first, that the solver was not given.
 type Unsent = u32;
@@ -26,6 +26,8 @@ const NEAREST: f32 = 1e-3;
 
 struct Ground {
     collider: rp::ColliderHandle,
+    /// Its place among others.
+    rank: u64,
     form: Form,
     at: Placement,
     /// What tells its shape from another.
@@ -234,6 +236,7 @@ impl Detector {
                         ground.push(Ground {
                             shape: [address(c.shape()) as u64, size[0], size[1], size[2]],
                             collider: other,
+                            rank: rank_of(c),
                             form,
                             at: placed(c.position()),
                         });
@@ -243,7 +246,8 @@ impl Detector {
                     ground.truncate(first);
                     continue;
                 }
-                ground[first..].sort_unstable_by_key(|g| key(g.collider));
+                // In the same order in every region.
+                ground[first..].sort_unstable_by_key(|g| (g.rank, key(g.collider)));
                 let pieces = &ground[first..];
                 list.push(Listed {
                     collider: *handle,
@@ -346,8 +350,9 @@ impl Detector {
         if of.replace((mover, *here)) != Some((mover, *here)) {
             seen.fill(Seen::default());
         }
+        let own = (rank_of(colliders.get(own)?), key(own));
         let own = ground
-            .binary_search_by_key(&key(own), |g| key(g.collider))
+            .binary_search_by_key(&own, |g| (g.rank, key(g.collider)))
             .ok()?;
         let mover = colliders.get(mover)?;
         let form = self.shapes.form(mover.shape())?;

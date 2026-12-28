@@ -28,6 +28,7 @@ impl Grid {
     fn adopt_body(&mut self, region: RegionId, inner: BodyHandle, desc: &BodyDesc) -> BodyHandle {
         let (i, g) = self.maps.bodies.insert(BodyRoute { region, inner });
         let body = BodyHandle::new(i, g);
+        self.region_mut(region).rank_body(inner, body);
         Arc::make_mut(&mut self.maps.handles).add_body(region, inner, body);
         if let Some(e) = desc.entity {
             self.maps.entity_bodies.insert(e.to_bits(), body);
@@ -47,6 +48,10 @@ impl Grid {
         made: &[ColliderHandle],
         descs: impl Iterator<Item = ColliderDesc>,
     ) -> Vec<ColliderHandle> {
+        let world = self
+            .regions
+            .get_mut(&region)
+            .expect("a region that has colliders");
         let handles = Arc::make_mut(&mut self.maps.handles);
         made.iter()
             .zip(descs)
@@ -57,6 +62,7 @@ impl Grid {
                     body,
                 });
                 let h = ColliderHandle::new(i, g);
+                world.rank_collider(*inner, h);
                 handles.add_collider(region, *inner, h);
                 self.maps.collider_descs.insert(h, desc);
                 h

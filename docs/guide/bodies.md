@@ -24,8 +24,10 @@ let desc = PhysicsWorldDesc::from_settings(&settings);   // reads physics.backen
 PhysicsPlugin::new(desc).install_in(&app, &mut world)?;
 ```
 
-A client and its server should run the same one. Nothing refuses a client that differs. In a drive
-that we tried it was put right by up to 2 cm now and then; heaps and ragdolls would differ by more. The choice changes the bits of a replay or of a test's
+A client and its server must run the same one, and have gravity, the tick rate, the sleep settings, `physics.rolling_resistance` and
+`physics.ccd_swept_speed_mps` the same: with netcode's plugins each refuses the other where one differs. The log names the setting with both
+values, and so does `ReplicationClient::setting_mismatch`, for a message to the player. A game adds rules of its own with
+`AgreedSettings::add_to`. The choice changes the bits of a replay or of a test's
 golden hash.
 
 `physics.substeps` is for `rapier` only. `PhysicsWorldDesc::substeps_in_tick` says how many there are on
