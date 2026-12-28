@@ -131,6 +131,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/gameplay/gameplay-framework.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_gameplay::bench_session_record",
+      "metric": "Recording a game without a network, added to a tick (16 driven cars, 40 pawns on foot, 40 registered types)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0004,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/gameplay/gameplay-framework.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

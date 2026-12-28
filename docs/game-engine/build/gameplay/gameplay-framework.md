@@ -1527,18 +1527,41 @@ Watching while the same world plays on.
 
 **Built.** As written, with these differences and results:
 
-- `ReplicationRecorder` has a `begin_tick` too, called before the game's part of a tick. It sets the world's `Recording` resource, by which
-  the mirrors' system knows that the tick is recorded and which it is. A file started in the middle of a tick begins with the next.
+- `ReplicationRecorder` has a `begin_tick` too, called before the game's part of a tick. It sets the world's
+  `Recording` resource, by which the mirrors' system knows that the tick is recorded and which it is. A file started
+  in the middle of a tick begins with the next.
+- In a file's first tick `begin_tick` also gives what is to be recorded its `NetId`, so that the first tick shows
+  everybody in their seats. A vehicle made during a tick has its name from the next on, and whoever sits in it is on
+  foot where their seat is until then.
 - `NetPawnMotion` is not put on: only a pawn's owner is sent it, so no file has it. The other mirrors are.
-- A pawn in a vehicle without a name yet is recorded on foot where its seat is, which is so for everybody seated in a recording's
-  first tick.
 - Getting out of a vehicle is stamped as a jump, as a server stamps it.
-- The vehicles' agreement hash is looked up without taking its resource out of the world, on servers too: that allocated for each
-  vehicle in each tick.
-- `bench_session_record`, release, in a cloud container: 0.146 ms a tick (median; target 0.15, limit 0.4), 0.040 of it the mirrors. A
-  keyframe's tick 0.228 ms. A minute's file 3.0 MB. `finish` 0.9 ms with the file in memory, under the 2 ms of step 7, so it
-  waits for the writer.
+- A pawn whose vehicle is despawned during the tick, before `SESSION_RECORD`, is on foot at its seat's place in that
+  tick, with a cut. A server waits a tick there. One despawned later in the tick is a known limit: when that tick is a
+  keyframe's (one in 600), the file has the pawn on foot where it got in.
+- The system is ordered after `race.follow`, by name, and before `anim.evaluate`: a race writes places after the
+  respawns, and mounts and sockets write them after that.
+- The vehicles' agreement hash is looked up without taking its resource out of the world, on servers too: that
+  allocated for each vehicle in each tick.
+- `bench_session_record`, release, in a cloud container and not on the reference machine: 0.145 ms a tick (median of
+  three runs; a fourth gave 0.156), 0.04 of it the mirrors. The target is 0.15, so there is no margin; the limit is
+  0.4. The worst tick took 0.27 to 0.39 ms, a keyframe's 0.22. A minute's file is 3.0 MB. `finish` takes 0.7 ms with
+  the file in memory, under the 2 ms of step 7, so it waits for the writer. The bench checks at its end that every car
+  is on the floor, moving, with its driver.
 - `a_save_does_not_see_the_recording` passed as it was.
+
+**Rulings.** `reviews/next2-ruling.md`; code review `reviews/game79-review.md`, with the budget row and its baseline entry.
+
+### GAME-84 A race in a networked world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | GAME-73, GAME-74 | todo |
+
+**Scope.** Found reviewing GAME-79 (`reviews/game79-review.md`, 1), by reading the code. `race.follow` writes places after
+the respawns, and a server's `RESPAWN_MIRRORS`, `RECORD_MOTION` and `SYNC_RIDES_LATE` have no order against it, nor has
+`RECORD_BEFORE_RESPAWN` against `race.before_respawn`. A Deterministic world with `add_race_systems` and
+`GameplayNetPlugin`'s server side is then refused at its first tick. Order them, and test a race on a networked server:
+the grid, a reset, and what the clients see of both.
 
 ### GAME-76 Blind feel tests: motorbike and mount
 

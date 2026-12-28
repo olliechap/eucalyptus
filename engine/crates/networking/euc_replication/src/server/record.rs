@@ -1005,6 +1005,11 @@ impl ReplicationServer {
         })
     }
 
+    /// Whether a recording waits for its first tick.
+    pub(crate) fn replay_is_new(&self) -> bool {
+        self.recorder.as_ref().is_some_and(|r| r.pending.is_some())
+    }
+
     /// The recording's state; `None` when none was started.
     pub fn replay_status(&self) -> Option<ReplayStatus> {
         let r = self.recorder.as_ref()?;

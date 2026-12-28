@@ -104,13 +104,18 @@ impl ReplicationRecorder {
         self.server.finish_replay()
     }
 
-    /// Before the game's part of `tick`: sets the world's [`Recording`].
-    pub fn begin_tick(&self, world: &mut World, tick: u64) {
+    /// Before the game's part of `tick`: sets the world's [`Recording`]. In a file's first tick it
+    /// also gives everything that is to be recorded its [`crate::NetId`], so that the first tick can
+    /// say who sits in what.
+    pub fn begin_tick(&mut self, world: &mut World, tick: u64) {
         let now = Recording(self.is_recording().then_some(tick));
         match world.resource_mut::<Recording>() {
             Some(was) => *was = now,
             None if now.0.is_some() => world.insert_resource(now),
             None => {}
+        }
+        if now.0.is_some() && self.server.replay_is_new() {
+            self.server.assign_ahead(world);
         }
     }
 

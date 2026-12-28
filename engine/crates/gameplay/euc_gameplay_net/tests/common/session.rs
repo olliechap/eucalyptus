@@ -116,26 +116,49 @@ impl Session {
 
     /// A player: controller and pawn.
     pub fn player(&self, at: WorldPos, yaw: f32) -> (Entity, Entity) {
+        let (controller, pawn) = self.unnamed_player(at, yaw);
+        self.name_pawn(pawn);
+        (controller, pawn)
+    }
+
+    /// Records the pawn, or makes it networked.
+    pub fn name_pawn(&self, pawn: Entity) {
         let class = self.class("pawn");
-        let kind = self.kind;
+        self.world(|w| match self.kind {
+            Kind::Bare => {}
+            Kind::Recordable => record_pawn(w, pawn, class).unwrap(),
+            Kind::Server => make_networked(w, pawn, class).unwrap(),
+        });
+    }
+
+    /// Records the car, or makes it networked.
+    pub fn name_car(&self, car: Entity) {
+        let class = self.class("vehicle");
+        self.world(|w| match self.kind {
+            Kind::Bare => {}
+            Kind::Recordable => record_vehicle(w, car, class).unwrap(),
+            Kind::Server => make_networked_vehicle(w, car, class).unwrap(),
+        });
+    }
+
+    /// A player that the game has not named to the recording.
+    pub fn unnamed_player(&self, at: WorldPos, yaw: f32) -> (Entity, Entity) {
         self.world(|w| {
             let n = w.query::<Entity>().iter(w).count() as u64;
             let params = MovementParams::default();
             let made = spawn_player(w, PlayerId(n), ControllerKind::LocalHuman, params, at, yaw);
-            let (controller, pawn) = made.unwrap();
-            match kind {
-                Kind::Bare => {}
-                Kind::Recordable => record_pawn(w, pawn, class).unwrap(),
-                Kind::Server => make_networked(w, pawn, class).unwrap(),
-            }
-            (controller, pawn)
+            made.unwrap()
         })
     }
 
     /// A car with seats, that points down -Z.
     pub fn car(&self, at: WorldPos, speed: f32) -> Entity {
-        let class = self.class("vehicle");
-        let kind = self.kind;
+        let car = self.unnamed_car(at, speed);
+        self.name_car(car);
+        car
+    }
+
+    pub fn unnamed_car(&self, at: WorldPos, speed: f32) -> Entity {
         self.world(|w| {
             let spawn = VehicleSpawn {
                 velocity: Velocity {
@@ -146,11 +169,6 @@ impl Session {
             };
             let e = spawn_vehicle(w, &spawn).unwrap();
             w.insert(e, seats_of(&car(), &SeatFit::default())).unwrap();
-            match kind {
-                Kind::Bare => {}
-                Kind::Recordable => record_vehicle(w, e, class).unwrap(),
-                Kind::Server => make_networked_vehicle(w, e, class).unwrap(),
-            }
             e
         })
     }

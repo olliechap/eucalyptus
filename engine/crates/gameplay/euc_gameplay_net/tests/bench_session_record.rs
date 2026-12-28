@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 use cars::*;
 use euc_ecs::{Component, Entity, ScheduleLabel, SystemDesc, World};
-use euc_gameplay::{start_mount_on, LOUDNESS, RESPAWN};
+use euc_gameplay::{seat_of, start_mount_on, LOUDNESS, RESPAWN};
 use euc_gameplay_net::SESSION_RECORD;
+use euc_physics::{Velocity, WorldTransform};
 use euc_replication::{ReplayDesc, ReplicationRegistryBuilder, WhenBehind};
 use euc_verify_harness::bench;
 use session::*;
@@ -150,6 +151,18 @@ fn bench_session_record() {
             systems.push(ms(system));
         });
     }
+    // What was measured is cars on the floor, driven.
+    session.world(|w| {
+        for (i, car) in cars.iter().enumerate() {
+            let height = w.get::<WorldTransform>(*car).unwrap().position.0.y - FLOOR_Y;
+            assert!((height - RIDE_M).abs() < 0.3, "car {i} is {height} m up");
+            let speed = w.get::<Velocity>(*car).unwrap().linear.length();
+            assert!(speed > 2.0, "car {i} goes {speed} m/s");
+            let seat = seat_of(w, pawns[i]).map(|(on, _)| on);
+            assert_eq!(seat, Some(*car), "car {i}");
+        }
+    });
+    let worst = samples.iter().copied().fold(0.0, f64::max);
     bench::record("euc_gameplay::bench_session_record", "ms", &samples);
     let began = Instant::now();
     let manifest = recorder.finish().unwrap().unwrap();
@@ -160,6 +173,7 @@ fn bench_session_record() {
         median(samples),
         median(systems)
     );
+    println!("the worst tick {worst:.4} ms");
     println!("a keyframe's tick {:.4} ms", median(keyframes));
     println!(
         "a minute's file {} bytes",

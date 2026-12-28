@@ -324,8 +324,9 @@ fn get_out(world: &mut World, pawn: Entity) {
 }
 
 /// Writes who sits where for a recording without a network (GAME-79), and nothing that the game
-/// reads. A pawn in a vehicle that has no name yet is on foot until it has one. True in a tick in
-/// which the pawn got out: others see it cut to where it stands.
+/// reads. A pawn in a vehicle that has no name yet is on foot until it has one, and so is one whose
+/// vehicle went during the tick. True in a tick in which the pawn got out: others see it cut to
+/// where it is.
 pub(crate) fn record_seat(world: &mut World, pawn: Entity) -> bool {
     let was = world.get::<NetSeat>(pawn).copied().unwrap_or_default();
     let on = sits(world, pawn);
@@ -334,10 +335,6 @@ pub(crate) fn record_seat(world: &mut World, pawn: Entity) -> bool {
         return false;
     }
     let Some((mount, seat)) = named else {
-        // Of a vehicle that went during the tick, `gameplay.riders` stands it up in the next.
-        if on_a_seat(world, pawn).is_some_and(|(mount, _)| !world.is_alive(mount)) {
-            return false;
-        }
         let away = world.get::<Riding>(pawn).is_some();
         let foot = NetSeat {
             safe: true,

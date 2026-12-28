@@ -18,13 +18,10 @@ use euc_kernel::FramePhase;
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::NetTeleport;
 use euc_physics::{
-    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, RigidBody, Velocity, WorldTransform,
+    Collider, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, Velocity, WorldTransform,
 };
 use euc_replication::{NetId, Recording, ReplicationRegistryBuilder};
-use euc_vehicles::{
-    place_vehicle, VehicleDamage, VehicleInput, VehiclePlace, VehicleTelemetry, VehiclesPlugin,
-    Wheels,
-};
+use euc_vehicles::{place_vehicle, VehicleDamage, VehiclePlace, VehicleTelemetry, VehiclesPlugin};
 use session::*;
 
 const TICKS: u64 = 1_200;
@@ -32,13 +29,18 @@ const TICKS: u64 = 1_200;
 /// A play with each thing in it that a server's side changes.
 struct Play {
     session: Session,
-    /// Controller and pawn: a driver, a passenger, one that root motion moves, one that respawns.
+    /// Controller and pawn: a driver, a passenger, one that root motion moves, one that respawns,
+    /// one that is never recorded and one that is for a while.
     players: Vec<(Entity, Entity)>,
     car: Entity,
+    /// As the last two pawns.
+    others: [Entity; 2],
     late: Option<Entity>,
     crashed: bool,
 }
 
+const FROM: u64 = 200;
+const UNTIL: u64 = 400;
 const COMES: u64 = 820;
 const GOES: u64 = 1_050;
 
@@ -48,24 +50,43 @@ impl Play {
         session.world(|w| {
             slab(w, at(30.0, 2.0, -30.0), Vec3::new(10.0, 3.0, 1.0));
         });
+        // In turn with the recorded ones, so that a list of either has gaps.
+        let unseen = session.unnamed_player(at(-30.0, 0.0, 0.0), 0.0);
+        let crowd = session.unnamed_car(at(80.0, RIDE_M, 0.0), 0.0);
         let car = session.car(at(30.0, RIDE_M, 0.0), 0.0);
-        let players = [
+        let mut players = [
             at(28.4, 0.0, 0.0),
             at(31.6, 0.0, 0.0),
             at(-10.0, 0.0, 0.0),
             at(-20.0, 0.0, 0.0),
         ]
-        .map(|feet| session.player(feet, 0.0));
+        .map(|feet| session.player(feet, 0.0))
+        .to_vec();
+        let awhile = session.unnamed_player(at(-32.0, 0.0, 0.0), 0.0);
+        let others = [crowd, session.unnamed_car(at(86.0, RIDE_M, 0.0), 0.0)];
+        players.extend([unseen, awhile]);
+        if kind == Kind::Server {
+            session.name_pawn(unseen.1);
+            session.name_pawn(awhile.1);
+            others.iter().for_each(|car| session.name_car(*car));
+        }
         session.world(|w| {
-            for (_, pawn) in players {
-                w.insert(pawn, SprintStamina::full(StaminaParams::default()))
+            for (_, pawn) in &players {
+                w.insert(*pawn, SprintStamina::full(StaminaParams::default()))
                     .unwrap();
             }
+            let rig = w.spawn();
+            let follows = camera::CameraRig {
+                target: Some(players[3].1),
+                ..Default::default()
+            };
+            w.insert(rig, follows).unwrap();
         });
         Self {
             session,
-            players: players.to_vec(),
+            players,
             car,
+            others,
             late: None,
             crashed: false,
         }
@@ -76,8 +97,16 @@ impl Play {
         if t == COMES {
             self.late = Some(self.session.car(at(50.0, RIDE_M, 0.0), 0.0));
         }
+        if self.session.kind == Kind::Recordable && t == FROM {
+            self.session.name_pawn(pawn(5));
+            self.session.name_car(self.others[1]);
+        }
         let (car, late) = (self.car, self.late);
         self.session.world(|w| {
+            if t == UNTIL && self.session.kind == Kind::Recordable {
+                stop_recording(w, pawn(5));
+                stop_recording(w, self.others[1]);
+            }
             match t {
                 30 => drop(start_mount_on(w, pawn(0), car, 0).unwrap()),
                 40 => drop(start_mount_on(w, pawn(1), car, 1).unwrap()),
@@ -103,16 +132,21 @@ impl Play {
             if (900..GOES).contains(&t) {
                 drive_car(w, late.unwrap(), 0.6, 0.0, 0.3);
             }
+            for other in self.others {
+                drive_car(w, other, 0.4, 0.0, 0.2);
+            }
             // A step that its animation takes.
             if t % 40 < 20 {
                 let delta = RootMotionDelta {
                     translation_m: [0.0, 0.0, -0.02],
                     yaw_rad: 0.01,
-                    ..RootMotionDelta::default()
                 };
                 w.insert(pawn(2), delta).unwrap();
             }
             walk(w, self.players[3].0, 0.5, 1.0);
+            // Into each other.
+            walk(w, self.players[4].0, 1.6 + t as f32 * 0.01, 1.0);
+            walk(w, self.players[5].0, -1.6 - t as f32 * 0.01, 1.0);
         });
         let before = self.speed();
         self.session.tick();
@@ -123,6 +157,54 @@ impl Play {
         self.session
             .world(|w| w.get::<Velocity>(self.car).unwrap().linear.length())
     }
+
+    /// What the game has: every component that its world can write down, by name, without what is
+    /// registered with replication; those that it cannot; and physics' own state.
+    fn state(&self) -> Vec<(String, String)> {
+        let text = self.session.world(|w| w.snapshot_ron().unwrap());
+        let mut parts = text.split("(type_name:\"");
+        let entities = parts.next().unwrap().to_string();
+        let mut out = vec![("entities".to_string(), entities)];
+        for part in parts {
+            let (name, rows) = part.split_once('"').unwrap();
+            if !self.session.registry.components().any(|c| c.name == name) {
+                out.push((name.to_string(), rows.to_string()));
+            }
+        }
+        self.session.world(|w| {
+            let mut rest = String::new();
+            let mut all: Vec<Entity> = w.query::<Entity>().iter(w).collect();
+            all.sort_unstable_by_key(|e| e.to_bits());
+            for e in all {
+                line::<RootMotionDelta>(&mut rest, w, e);
+                line::<euc_animation::RiderSeat>(&mut rest, w, e);
+                line::<SprintStamina>(&mut rest, w, e);
+                line::<ExternalStep>(&mut rest, w, e);
+                line::<NetworkedSeats>(&mut rest, w, e);
+                line::<VehicleDamage>(&mut rest, w, e);
+                line::<VehicleTelemetry>(&mut rest, w, e);
+            }
+            let viewer = w.resource::<euc_animation::AnimLodViewer>().map(|v| v.0);
+            writeln!(rest, "{viewer:?}").unwrap();
+            let hash = w.resource::<PhysicsWorld>().unwrap().state_hash();
+            writeln!(rest, "{hash}").unwrap();
+            out.push(("the rest".to_string(), rest));
+        });
+        out
+    }
+
+    /// What a server's side puts on or takes away: its hulls are for shots, its seats are its own,
+    /// a camera is nobody's.
+    fn is_a_servers(&self) -> [bool; 3] {
+        self.session.world(|w| {
+            [
+                w.get::<Collider>(self.car).unwrap().hit_relevant,
+                w.get::<NetworkedSeats>(self.car).is_some(),
+                w.resource::<CameraLodViewer>().is_none()
+                    && w.resource::<euc_animation::AnimLodViewer>().is_none(),
+            ]
+        })
+    }
 }
 
 fn line<T: Component + std::fmt::Debug>(out: &mut String, w: &World, e: Entity) {
@@ -131,69 +213,44 @@ fn line<T: Component + std::fmt::Debug>(out: &mut String, w: &World, e: Entity) 
     }
 }
 
-/// What the game has: every number of every entity, and physics' own state.
-fn state(w: &mut World) -> String {
-    let mut all: Vec<Entity> = w.query::<Entity>().iter(w).collect();
-    all.sort_unstable_by_key(|e| e.to_bits());
-    let mut out = String::new();
-    writeln!(
-        out,
-        "{}",
-        w.resource::<PhysicsWorld>().unwrap().state_hash()
-    )
-    .unwrap();
-    for e in all {
-        writeln!(out, "{e:?}").unwrap();
-        line::<WorldTransform>(&mut out, w, e);
-        line::<Velocity>(&mut out, w, e);
-        line::<RigidBody>(&mut out, w, e);
-        line::<Collider>(&mut out, w, e);
-        line::<CharacterMovement>(&mut out, w, e);
-        line::<MovementParams>(&mut out, w, e);
-        line::<PawnInput>(&mut out, w, e);
-        line::<Pawn>(&mut out, w, e);
-        line::<PlayerController>(&mut out, w, e);
-        line::<RootMotion>(&mut out, w, e);
-        line::<RootMotionDelta>(&mut out, w, e);
-        line::<Riding>(&mut out, w, e);
-        line::<euc_animation::RiderSeat>(&mut out, w, e);
-        line::<Mountable>(&mut out, w, e);
-        line::<SprintStamina>(&mut out, w, e);
-        line::<AimRig>(&mut out, w, e);
-        line::<AimStance>(&mut out, w, e);
-        line::<ExternalStep>(&mut out, w, e);
-        line::<NetworkedSeats>(&mut out, w, e);
-        line::<RespawnPoint>(&mut out, w, e);
-        line::<VehicleInput>(&mut out, w, e);
-        line::<Wheels>(&mut out, w, e);
-        line::<VehicleDamage>(&mut out, w, e);
-        line::<VehicleTelemetry>(&mut out, w, e);
-    }
-    out
-}
-
 #[test]
 fn a_game_plays_the_same_while_it_is_recorded() {
     let mut bare = Play::new(Kind::Bare);
     let mut recorded = Play::new(Kind::Recordable);
     let mut server = Play::new(Kind::Server);
+    let order = |play: &Play| {
+        play.session
+            .world(|w| w.planned_order(euc_ecs::ScheduleLabel::Tick))
+    };
+    let mut with = order(&recorded);
+    assert!(with.contains(&SESSION_RECORD));
+    with.retain(|name| *name != SESSION_RECORD);
+    assert_eq!(with, order(&bare), "no system comes, goes or moves");
+
     let file = recorded.session.record(120);
-    let mut differs = None;
+    // The tick from which a server's side has each of its things, and its pawn stands elsewhere.
+    let mut differs = [None; 4];
     for t in 0..TICKS {
         bare.tick(t);
         recorded.tick(t);
-        let (a, b) = (bare.session.world(state), recorded.session.world(state));
-        if a != b {
-            let (x, y) = a.lines().zip(b.lines()).find(|(x, y)| x != y).unwrap();
-            panic!("tick {t}:\n{x}\n{y}");
+        server.tick(t);
+        let (a, b) = (bare.state(), recorded.state());
+        assert_eq!(a.len(), b.len(), "tick {t}");
+        for ((name, a), (other, b)) in a.iter().zip(&b) {
+            assert_eq!(name, other);
+            assert!(a == b, "tick {t}, {name}:\n{a}\n{b}");
         }
-        if differs.is_none() {
-            server.tick(t);
-            let c = server.session.world(state);
-            // What the server's side puts on is not what is meant.
-            let stood = |s: &str| s.lines().next().map(str::to_string);
-            if stood(&a) != stood(&c) {
-                differs = Some(t);
+        for play in [&bare, &recorded] {
+            assert_eq!(play.is_a_servers(), [false; 3], "tick {t}");
+        }
+        let away = {
+            let [a, b] = [&bare, &server].map(|p| p.session.place(p.players[2].1).position);
+            a.relative_to(b).length() > 0.05
+        };
+        let has = server.is_a_servers();
+        for (i, now) in has.into_iter().chain([away]).enumerate() {
+            if now {
+                differs[i].get_or_insert(t);
             }
         }
         let on = |i: usize| {
@@ -201,6 +258,13 @@ fn a_game_plays_the_same_while_it_is_recorded() {
             bare.session.world(|w| seat_of(w, pawn).is_some())
         };
         match t {
+            0 => {
+                let names: Vec<&str> = a.iter().map(|(name, _)| name.as_str()).collect();
+                for name in ["ControllerInput", "PawnEye", "CameraRig", "RespawnPoint"] {
+                    let name = format!("euc_gameplay::{name}");
+                    assert!(names.contains(&name.as_str()), "{name} is compared");
+                }
+            }
             100 => assert!(on(0) && on(1), "both sit"),
             700 => assert!(!on(0) && !on(1), "both are out"),
             1_000 => assert!(on(1), "in the second car"),
@@ -220,8 +284,11 @@ fn a_game_plays_the_same_while_it_is_recorded() {
         ),
         "and it shows"
     );
-    println!("a server's side differs from tick {differs:?}");
-    assert!(differs.is_some(), "the control plays the same");
+    println!("a server's hulls, seats, camera and root motion differ from {differs:?}");
+    assert!(
+        differs.iter().all(Option::is_some),
+        "the control plays the same: {differs:?}"
+    );
     assert!(!recorded.session.finish(file).is_empty());
 }
 
@@ -287,6 +354,11 @@ fn jumps_are_cut() {
         let placed = session.car(at(50.0, RIDE_M, 0.0), 0.0);
         let (_, respawns) = session.player(at(-10.0, 0.0, 0.0), 0.0);
         let (walks, puts) = session.player(at(-20.0, 0.0, 0.0), 0.0);
+        let (_, sits) = session.player(at(48.4, 0.0, 0.0), 0.0);
+        session
+            .world(|w| start_mount_on(w, sits, placed, 0))
+            .unwrap();
+        session.ticks(5);
         let file = session.record(60);
         for t in 0..240 {
             session.world(|w| {
@@ -323,19 +395,21 @@ fn jumps_are_cut() {
                     _ => {}
                 }
             });
-            let before = [fast, placed, respawns, puts].map(|e| seq(&session, e));
+            let before = [fast, placed, respawns, puts, sits].map(|e| seq(&session, e));
             session.tick();
-            let after = [fast, placed, respawns, puts].map(|e| seq(&session, e));
+            let after = [fast, placed, respawns, puts, sits].map(|e| seq(&session, e));
             let cut = std::array::from_fn(|i| after[i].wrapping_sub(before[i]));
             let want = match t {
-                60 => [0, 0, 1, 0],
-                100 => [0, 1, 0, 0],
-                140 => [0, 0, 0, 1],
-                180 => [0, 0, 0, u8::from(drawn)],
-                _ => [0; 4],
+                60 => [0, 0, 1, 0, 0],
+                // Whoever sits in it goes with it.
+                100 => [0, 1, 0, 0, 0],
+                140 => [0, 0, 0, 1, 0],
+                180 => [0, 0, 0, u8::from(drawn), 0],
+                _ => [0; 5],
             };
             assert_eq!(cut, want, "drawn {drawn}, tick {t}");
         }
+        assert!(session.world(|w| seat_of(w, sits).is_some()));
         let speed = session.world(|w| w.get::<Velocity>(fast).unwrap().linear.length());
         assert!(speed > 40.0, "{speed}");
         session.finish(file);
@@ -363,7 +437,7 @@ fn getting_in_and_out_is_seen() {
     let car = session.car(at(30.0, RIDE_M, 0.0), 0.0);
     let (_, driver) = session.player(at(28.4, 0.0, 0.0), 0.0);
     let (_, other) = session.player(at(31.6, 0.0, 0.0), 0.0);
-    let (_, late) = session.player(at(48.4, 0.0, 0.0), 0.0);
+    let (_, late) = session.player(at(44.0, 0.0, 0.0), 0.0);
     let file = session.record(60);
     let mut new = None;
     let mut game = Vec::new();
@@ -378,7 +452,10 @@ fn getting_in_and_out_is_seen() {
             90 => change_seat(w, other, 0).unwrap(),
             110 => request_dismount(w, other, None).unwrap(),
             // In the tick in which the car is made.
-            150 => drop(start_mount_on(w, late, new.unwrap(), 0).unwrap()),
+            150 => {
+                place_pawn(w, late, at(48.4, 0.0, 0.0), 0.0);
+                start_mount_on(w, late, new.unwrap(), 0).unwrap();
+            }
             _ => {}
         });
         let mirror = |w: &mut World, pawn| {
@@ -395,6 +472,15 @@ fn getting_in_and_out_is_seen() {
             if (got_in + 1..got_out).contains(&t) {
                 assert_eq!(after[i].0, before[i].0, "pawn {i}, tick {t}");
             }
+        }
+        if t == 150 {
+            session.world(|w| {
+                assert!(w.get::<Riding>(late).is_some());
+                // Not where it was before it got in.
+                let is = w.get::<NetPawn>(late).unwrap().feet();
+                let off = is.relative_to(at(48.4, 0.0, 0.0)).length();
+                assert!(off < 0.1, "{is:?}");
+            });
         }
         game.push(session.world(|w| {
             [driver, other, late].map(|pawn| {
@@ -519,6 +605,39 @@ fn a_second_recording_starts_clean() {
     assert_eq!(pawns, [Some(0), None]);
 }
 
+/// It has its name before the tick, and is gone before the tick is written.
+#[test]
+fn what_goes_in_the_first_tick_is_not_in_the_file() {
+    let mut session = Session::new(Kind::Recordable);
+    let stays = session.car(at(30.0, RIDE_M, 0.0), 0.0);
+    let goes = session.car(at(40.0, RIDE_M, 0.0), 0.0);
+    session.world(|w| {
+        let desc = euc_ecs::SystemDesc {
+            name: "test.despawn",
+            reads: &[],
+            writes: &[],
+        };
+        w.add_system_after(SESSION_RECORD, desc, move |w| {
+            if w.is_alive(goes) {
+                w.despawn(goes).unwrap();
+            }
+        });
+    });
+    let file = session.record(60);
+    session.ticks(90);
+    let want = session.place(stays).position;
+    let mut play = watch(session.finish(file), nothing);
+    for tick in 0..90 {
+        play.app.step_ticks(1);
+        let all = vehicles(&mut play.world.lock().unwrap());
+        assert_eq!(all.len(), 1, "tick {tick}");
+    }
+    let mut w = play.world.lock().unwrap();
+    let car = vehicles(&mut w)[0];
+    let is = w.get::<NetVehicle>(car).unwrap().position();
+    assert!(is.relative_to(want).length() < 0.01);
+}
+
 #[test]
 fn a_save_does_not_see_the_recording() {
     let save = |recorded: bool| {
@@ -616,12 +735,17 @@ fn nothing_is_written_while_nothing_is_recorded() {
 /// Physics alone; with gameplay; with vehicles; and in another order.
 #[test]
 fn every_kind_of_world_builds_its_schedule() {
-    for (gameplay, vehicles, first) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (true, true, false),
-        (true, true, true),
+    // Gameplay, vehicles, animation, a race; and which of them come after the recorder.
+    for (gameplay, vehicles, animation, race, first) in [
+        (false, false, false, false, false),
+        (true, false, true, false, false),
+        (false, true, false, false, false),
+        (false, true, true, false, false),
+        (false, true, true, false, true),
+        (true, true, true, false, false),
+        (true, true, true, false, true),
+        (true, true, true, true, false),
+        (true, true, true, true, true),
     ] {
         let mut world = World::new(euc_ecs::WorldDesc::default());
         world.set_executor(euc_ecs::ExecutorMode::Deterministic);
@@ -633,10 +757,15 @@ fn every_kind_of_world_builds_its_schedule() {
         if gameplay {
             GameplayPlugin::default().install(&mut world).unwrap();
             CombatPlugin.install(&mut world);
+        }
+        if animation {
             euc_animation::AnimationPlugin::default().install(&mut world);
         }
         if vehicles {
             VehiclesPlugin.install(&mut world).unwrap();
+        }
+        if race {
+            euc_narrative::race::add_race_systems(&mut world);
         }
         if !first {
             SessionRecordPlugin.install(&mut world).unwrap();
@@ -644,9 +773,14 @@ fn every_kind_of_world_builds_its_schedule() {
         world.insert_resource(Recording(Some(1)));
         world.run_schedule();
         let report = world.schedule_report(euc_ecs::ScheduleLabel::Tick);
-        let what = format!("{gameplay} {vehicles} {first}: {report:?}");
+        let what = format!("{gameplay} {vehicles} {animation} {race} {first}: {report:?}");
         assert!(report.cycles.is_empty(), "{what}");
         assert!(!what.contains(SESSION_RECORD), "{what}");
+        if race {
+            let order = world.planned_order(euc_ecs::ScheduleLabel::Tick);
+            let place = |name: &str| order.iter().position(|n| *n == name).unwrap();
+            assert!(place(euc_narrative::race::RACE_FOLLOW) < place(SESSION_RECORD));
+        }
     }
 }
 

@@ -81,8 +81,8 @@ last slots and leave it out of the racers. Drawing it is yours: `ghost.position(
 
 ## Watch it again
 
-Record the race and play it back: [Watching replays](replays.md#record-a-game-that-is-not-networked). A race against bots needs
-no server for it.
+Record the race and play it back: [Watching replays](replays.md#record-a-game-that-is-not-networked).
+A race against bots needs no server for it.
 
 ## Save and load
 

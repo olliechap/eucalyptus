@@ -33,6 +33,10 @@ use crate::{
 /// pawns and vehicles.
 pub const SESSION_RECORD: &str = "gameplay_net.session_record";
 
+/// `euc_narrative`'s system that puts racers back on what they race on. This crate does not depend
+/// on that one; `every_kind_of_world_builds_its_schedule` fails when the name changes.
+const RACE_FOLLOW: &str = "race.follow";
+
 /// How far from the origin a pawn on foot is recorded where it is.
 const PAWN_REACH_M: f64 = 1024.0;
 /// What moved further in a tick than this and twice what its speed takes it was put there.
@@ -112,12 +116,18 @@ impl SessionRecordPlugin {
                 euc_gameplay::INTERACTION,
                 euc_gameplay::CHECKPOINTS,
                 euc_gameplay::RESPAWN,
+                RACE_FOLLOW,
                 SESSION_RECORD,
                 euc_gameplay_weapons::WEAPON_LOUDNESS,
                 euc_gameplay::LOUDNESS,
                 euc_gameplay::CAMERA_SHAKE,
                 euc_gameplay::CAMERA,
             ],
+        );
+        // Mounts, sockets and motion matching write places after it.
+        world.chain(
+            ScheduleLabel::Tick,
+            &[SESSION_RECORD, euc_animation::EVALUATE],
         );
         Ok(())
     }
@@ -242,11 +252,13 @@ fn follow_pawn(world: &mut World, pawn: Entity) {
     crate::plugin::publish_carried(world, pawn, carried);
 }
 
+type RecordedVehicle = (With<NetVehicle>, With<Vehicle>);
+
 /// [`SESSION_RECORD`], with its queries and lists kept between ticks.
 #[derive(Default)]
 struct Recorded {
     pawns: Option<QueryState<Entity, With<NetPawn>>>,
-    vehicles: Option<QueryState<Entity, (With<NetVehicle>, With<Vehicle>)>>,
+    vehicles: Option<QueryState<Entity, RecordedVehicle>>,
     list: Vec<Entity>,
     scratch: Vec<u8>,
     last: Option<u64>,

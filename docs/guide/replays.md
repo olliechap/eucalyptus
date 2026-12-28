@@ -12,8 +12,8 @@ euc_gameplay_replay = { git = "…", rev = "…" }
 
 ## Record a game that is not networked
 
-A race against bots, or anything else on one machine. The game plays exactly as it would without the recording: do not give it
-`GameplayNetPlugin`, which changes how pawns move.
+A race against bots, or anything else on one machine. The game plays exactly as it would without the recording: do not
+give it `GameplayNetPlugin`, which changes how pawns move.
 
 ```rust
 use euc_gameplay_net::{record_pawn, record_vehicle, SessionRecordPlugin};
@@ -51,19 +51,27 @@ recorder.lock().unwrap().start(ReplayDesc::new(replay_id), Box::new(file))?;
 let result = recorder.lock().unwrap().finish();          // Some(Err(..)): the file is cut short
 ```
 
-- Keep the one recorder for as long as the world lives, and start and finish as many files with it as you like. While none is
-  written it costs nothing.
-- What was not named with a call is not in the file: leave out a crowd in the distance. `stop_recording(&mut world, entity)` takes
-  something out again; what is despawned goes by itself.
+- Keep the one recorder for as long as the world lives, and start and finish as many files with it as you like. While
+  none is written, pawns and vehicles cost nothing.
+- What was not named with a call is not in the file: leave out a crowd in the distance. `stop_recording(&mut world,
+  entity)` takes something out again; what is despawned goes by itself.
 - Your own components are recorded as they are, on whatever has a `record_` call or a `NetReplicate`.
 - A respawn or a placed car is cut to in the replay. There is nothing to mark.
-- The app finishes a running file as it exits. `status()` says whether a file that was started is still being written, and why not.
+- A system of yours that moves pawns or vehicles after the respawns goes before `SESSION_RECORD`:
+  `world.chain(ScheduleLabel::Tick, &[RESPAWN, "my.system", SESSION_RECORD])`. Races are in order already.
+- Despawn a vehicle that has somebody in it between ticks, or in a system before `SESSION_RECORD`. Later in the tick
+  than that, a replay can show its driver on foot where they got in, for one tick.
+- The app finishes a running file as it exits. `status()` says whether a file that was started is still being written,
+  and why not.
+- `RecorderPlugin` locks the recorder and then the world. Do the same if you need both at once.
+- Do not install `GameplayNetPlugin` in this world later either: only `SessionRecordPlugin::install` checks for it.
 - A browser cannot record: `start` returns an error there.
-- Weather: install `NetWeatherPlugin` with `NetSide::Server` in the game's world, and with `NetSide::Client` in the one that plays
-  the file ([Weather in a networked game](time.md#weather-in-a-networked-game)). Do it before the game starts and whether or not
-  you will record, so that the game is the same either way.
-- A pawn on foot is recorded within 1,024 m of the origin and a vehicle, with whoever sits in it, within 8,192 m. Past that it
-  stands at the edge, and the log says so once.
+- Weather: add `NetWeatherPlugin::register_replication(&mut b)?` to the registration above. Install `NetWeatherPlugin`
+  with `NetSide::Server` in the game's world, and with `NetSide::Client` in the one that plays the file ([Weather in a
+  networked game](time.md#weather-in-a-networked-game)). Do it before the game starts and whether or not you will
+  record, so that the game is the same either way. It works in every tick, recorded or not.
+- A pawn on foot is recorded within 1,024 m of the origin and a vehicle, with whoever sits in it, within 8,192 m. Past
+  that it stands at the edge, and the log says so once.
 - Shots, tracers, effects and the weapon in somebody's hand are not recorded.
 
 Recording 16 cars, their drivers and 40 pawns takes about 0.15 ms of a tick and 3 MB a minute.
