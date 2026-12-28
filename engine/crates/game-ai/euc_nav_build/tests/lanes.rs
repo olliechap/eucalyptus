@@ -1028,3 +1028,126 @@ fn the_follower_drives_every_route_with_zero_lane_departures() {
     println!("{driven} routes, worst deviation {worst} m");
     assert!(worst < 1.0, "worst {worst}");
 }
+
+#[test]
+fn a_write_reaches_only_a_loaded_junctions_slots() {
+    let mut chunks = cook();
+    let b = chunks.pop().unwrap();
+    let a = chunks.pop().unwrap();
+    let slot = |junction, arm| SignalSlotId {
+        junction: JunctionId(junction),
+        arm,
+    };
+    let four: Vec<SignalSlotId> = (0..4).map(|arm| slot(J_FOUR, arm)).collect();
+    let three: Vec<SignalSlotId> = (0..3).map(|arm| slot(J_T, arm)).collect();
+    let mut g = LaneGraph::new(LaneSettings::default());
+    assert_eq!(g.signal_slots().count(), 0);
+    g.insert_chunk(a).unwrap();
+    assert_eq!(g.signal_slots().collect::<Vec<_>>(), four);
+
+    // The T junction is not loaded, and the crossing has no arm 9: both writes are dropped.
+    for lost in [slot(J_T, 1), slot(J_FOUR, 9)] {
+        g.set_signal_state(lost, SignalState::Green);
+        assert_eq!(g.signal_state(lost), SignalState::Off);
+    }
+    assert_eq!(g.signal_slots().collect::<Vec<_>>(), four);
+
+    // With its chunk loaded the same write is read back, and only on its own slot.
+    g.insert_chunk(b.clone()).unwrap();
+    assert_eq!(
+        g.signal_slots().collect::<Vec<_>>(),
+        [four.clone(), three].concat()
+    );
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Off);
+    g.set_signal_state(slot(J_T, 1), SignalState::Green);
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Green);
+    assert_eq!(g.signal_state(slot(J_T, 0)), SignalState::Off);
+
+    // Gone with the chunk, and `Off` when it comes back.
+    assert!(g.remove_chunk(CELL_B));
+    assert_eq!(g.signal_slots().collect::<Vec<_>>(), four);
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Off);
+    g.insert_chunk(b).unwrap();
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Off);
+}
+
+#[test]
+fn the_revision_moves_with_the_chunks() {
+    let chunks = cook();
+    let mut g = LaneGraph::new(LaneSettings::default());
+    let mut last = g.revision();
+    let mut moved = |g: &LaneGraph| {
+        let was = std::mem::replace(&mut last, g.revision());
+        assert!(g.revision() >= was, "the revision went down");
+        g.revision() > was
+    };
+    g.insert_chunk(chunks[0].clone()).unwrap();
+    assert!(moved(&g), "a chunk came");
+    g.insert_chunk(chunks[1].clone()).unwrap();
+    assert!(moved(&g), "another came");
+    g.insert_chunk(chunks[0].clone()).unwrap();
+    assert!(moved(&g), "one was replaced");
+
+    // Nothing that leaves the lanes as they are moves it.
+    let slot = SignalSlotId {
+        junction: JunctionId(J_FOUR),
+        arm: 0,
+    };
+    g.set_signal_state(slot, SignalState::Red);
+    assert!(!moved(&g), "a signal changed");
+    let any = g.lanes().next().unwrap().0;
+    g.set_congestion(any, 3.0);
+    assert!(!moved(&g), "congestion changed");
+    let mut refused = chunks[0].clone();
+    refused.key = LaneChunkKey(0xC);
+    assert!(g.insert_chunk(refused).is_err());
+    assert!(!moved(&g), "a chunk was refused");
+    assert!(!g.remove_chunk(LaneChunkKey(0xC)));
+    assert!(!moved(&g), "a chunk that is not there was removed");
+
+    assert!(g.remove_chunk(CELL_B));
+    assert!(moved(&g), "a chunk went");
+}
+
+#[test]
+fn a_connector_is_read_along_its_curve() {
+    let mut g = graph();
+    let (mut junction, mut continued) = (0, 0);
+    let mut kept = None;
+    for (id, from) in g.lanes() {
+        for c in g.successors(id) {
+            if c.kind == ConnectorKind::Continue {
+                assert!(g.connector_at(c, 0.0).is_none());
+                continued += 1;
+                continue;
+            }
+            junction += 1;
+            let to = g.lane(c.to).unwrap();
+            let (start, out) = g.connector_at(c, 0.0).unwrap();
+            let (end, into) = g.connector_at(c, c.length_m).unwrap();
+            assert!(start.distance(from.point_at(from.length_m())) < 0.02);
+            assert!(end.distance(to.point_at(0.0)) < 0.02);
+            assert!(
+                out.dot(from.direction_at(from.length_m())) > 0.95,
+                "{out:?}"
+            );
+            assert!(into.dot(to.direction_at(0.0)) > 0.95, "{into:?}");
+            // Half way is half way along the curve: the two halves add up to it.
+            let (mid, _) = g.connector_at(c, c.length_m * 0.5).unwrap();
+            let halves = start.distance(mid) + mid.distance(end);
+            assert!(halves <= f64::from(c.length_m) + 0.02);
+            // Past either end is the end.
+            assert_eq!(g.connector_at(c, -5.0).unwrap().0, start);
+            assert!(g.connector_at(c, 1.0e6).unwrap().0.distance(end) < 0.02);
+            if from.chunk() == CELL_B {
+                kept = Some(*c);
+            }
+        }
+    }
+    assert!(junction > 10 && continued > 0, "{junction} {continued}");
+    // One kept from before its chunk went gives nothing.
+    let kept = kept.unwrap();
+    assert!(g.connector_at(&kept, 0.0).is_some());
+    g.remove_chunk(CELL_B);
+    assert!(g.connector_at(&kept, 0.0).is_none());
+}

@@ -52,7 +52,12 @@ impl Default for DriverParams {
 
 impl DriverParams {
     fn validate(&self, district: DistrictId) -> Result<(), PopulationError> {
-        let fields = [
+        check_ranges(district, "driver.", &self.ranges())
+    }
+
+    /// Every field with its name and the least and the most it may be.
+    pub(crate) fn ranges(&self) -> [(&'static str, f32, f32, f32); 9] {
+        [
             ("desired_speed_factor", self.desired_speed_factor, 0.5, 1.5),
             ("time_headway_s", self.time_headway_s, 0.5, 3.0),
             ("min_gap_m", self.min_gap_m, 0.5, 10.0),
@@ -67,8 +72,7 @@ impl DriverParams {
             ),
             ("aggression", self.aggression, 0.0, 1.0),
             ("honk_per_min", self.honk_per_min, 0.0, 60.0),
-        ];
-        check_ranges(district, "driver.", &fields)
+        ]
     }
 }
 

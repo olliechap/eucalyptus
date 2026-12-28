@@ -2,8 +2,8 @@
 
 Population for the living city: profiles, districts and the density field (POP-01), streamed
 district and capacity payloads (POP-10), the virtual agent store and its coarse simulation
-(POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), and later traffic, density spawning, pedestrians
-and dispatch. Spec:
+(POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), cars and signals on the
+lane graph (POP-02), and later density spawning, pedestrians and dispatch. Spec:
 `docs/game-engine/modules/game-ai/population.md`. Build spec:
 `docs/game-engine/build/game-ai/population.md`.
 
@@ -33,6 +33,12 @@ and dispatch. Spec:
 - Live members carry `PopulationMember` and `MemberPose`; a game gives them a body through
   `MemberHooks`. Promotion happens only out of every source's view and demotion never in view
   (`tests/tiers.rs`); a member keeps its `AgentId` and seed for life.
+- Traffic (`src/traffic.rs`, `src/signals.rs`) is a model with no entities. Keep it so that nothing
+  but the model holds two cars apart: every acceleration comes from where all cars were when the tick
+  began, and there is no clamp. If two overlap, find out why; do not push them apart. One arm of a
+  junction has green at a time, and green waits for `TrafficFlow::occupies`. A car that is held must
+  be able to stop at 3 m/s², or it counts as one that cannot and runs the light. After a change to
+  the model run `tests/traffic.rs`; its overlap check is its own, not the flow's.
 - Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

@@ -181,7 +181,7 @@ junctions with their own curves and signal slots, and runs joined across cell ed
 is A* over lanes on time, and a pure-pursuit helper turns a route and a position into a target
 point and speed. The graph is made of per-cell chunks from the start, so streaming it is a thin
 adapter (NAV-16). The traffic half of the old gate (P4 traffic with zero lane departures) needs
-population's traffic (POP-02) and moves to NAV-17; this WP's gate is the lane golden and a
+population's traffic (POP-13) and moves to NAV-17; this WP's gate is the lane golden and a
 scripted follower that drives routes through junctions and lane changes with zero departures.
 
 **Read first.** Module spec: What to build item 15, "Lane and sidewalk graphs", the Lanes part of
@@ -1093,13 +1093,15 @@ Integration points, world-partition).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06, NAV-16, POP-02 | todo |
+| P4 | S | NAV-06, NAV-16, POP-13 | todo |
 
 **Scope.** Filed by NAV-06, the half of its old gate that needs population's traffic: P4
-traffic (POP-02's vehicles routed with `LaneGraph::route` and steered with
+traffic (POP-13's vehicles routed with `LaneGraph::route` and steered with
 `lane_follow_target`) runs on a cooked P4 road network with zero lane departures, measured
 from each vehicle's distance to its route path against its lane's half width. Fix what the run
-finds in the lane graph or the follower.
+finds in the lane graph or the follower. A car on a path (POP-13) cannot stray from it, so the gate
+means something only for cars that steer (POP-14, P5); whoever expands POP-14 settles this
+package's milestone.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Task slicing step 9).
 

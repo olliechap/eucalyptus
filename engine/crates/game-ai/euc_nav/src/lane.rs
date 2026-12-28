@@ -520,8 +520,10 @@ pub struct LaneGraph {
     successors: Vec<Vec<LaneConnector>>,
     approach: Vec<Option<SignalSlotId>>,
     congestion: Vec<f32>,
+    /// One entry for each signal slot of the loaded junctions.
     signals: BTreeMap<SignalSlotId, SignalState>,
     max_speed_mps: f32,
+    revision: u64,
 }
 
 fn find_near(map: &BTreeMap<(LaneKey, i64), u32>, key: LaneKey, s_m: f32) -> Option<u32> {
@@ -545,6 +547,12 @@ impl LaneGraph {
 
     pub fn set_settings(&mut self, settings: LaneSettings) {
         self.settings = settings;
+    }
+
+    /// Goes up each time a chunk comes or goes. Lane ids and connectors kept from before may be
+    /// stale.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Loaded lanes.
@@ -644,6 +652,15 @@ impl LaneGraph {
                 l.right = right;
             }
         }
+        for j in &chunk.junctions {
+            for arm in &j.signal_arms {
+                let slot = SignalSlotId {
+                    junction: j.id,
+                    arm: *arm,
+                };
+                self.signals.insert(slot, SignalState::Off);
+            }
+        }
         self.chunks.insert(
             chunk.key,
             LoadedChunk {
@@ -700,6 +717,7 @@ impl LaneGraph {
 
     /// Joins every loaded lane to what follows it. Runs after each insert and remove.
     fn refresh(&mut self) {
+        self.revision += 1;
         for list in &mut self.successors {
             list.clear();
         }
@@ -772,6 +790,40 @@ impl LaneGraph {
         Some((chunk.origin, &c.points))
     }
 
+    /// The place `offset_m` along a connector's curve, clamped to it, and the way it goes there.
+    /// None for a continuation, which has no curve, and for a connector whose chunk or lane has
+    /// gone.
+    pub fn connector_at(
+        &self,
+        connector: &LaneConnector,
+        offset_m: f32,
+    ) -> Option<(WorldPos, Vec3)> {
+        let (key, index) = connector.curve?;
+        let chunk = self.chunks.get(&key)?;
+        let c = chunk.connectors.get(index as usize)?;
+        // A chunk that came again under its key may hold another connector at this index.
+        let to = self.lane(connector.to)?;
+        if to.key != c.to || c.min_radius_m != connector.min_radius_m {
+            return None;
+        }
+        let mut left = offset_m.max(0.0);
+        let mut at = None;
+        for w in c.points.windows(2) {
+            let step = w[1] - w[0];
+            let length = step.length();
+            if length <= 0.0 {
+                continue;
+            }
+            let dir = step / length;
+            if left <= length {
+                return Some((chunk.origin.offset(w[0] + dir * left), dir));
+            }
+            left -= length;
+            at = Some((chunk.origin.offset(w[1]), dir));
+        }
+        at
+    }
+
     /// The nearest lane of the given kinds to `pos` and the offset along it. With a non-zero
     /// `heading`, lanes running more than 90 degrees from it are skipped.
     pub fn nearest_lane(
@@ -817,14 +869,14 @@ impl LaneGraph {
     /// Written by population's traffic controller. Writes to slots of junctions that are not
     /// loaded are dropped.
     pub fn set_signal_state(&mut self, slot: SignalSlotId, state: SignalState) {
-        let known = self.chunks.values().any(|c| {
-            c.junctions
-                .iter()
-                .any(|j| j.id == slot.junction && j.signal_arms.contains(&slot.arm))
-        });
-        if known {
-            self.signals.insert(slot, state);
+        if let Some(held) = self.signals.get_mut(&slot) {
+            *held = state;
         }
+    }
+
+    /// The signal slots of the loaded junctions, ascending.
+    pub fn signal_slots(&self) -> impl Iterator<Item = SignalSlotId> + '_ {
+        self.signals.keys().copied()
     }
 
     /// Seconds of delay population measures on a lane; routes weigh it by

@@ -48,7 +48,7 @@ impl VirtualFlags {
     pub const ON_DUTY: u8 = 1 << 1;
     /// Part of an active incident (POP-07).
     pub const IN_INCIDENT: u8 = 1 << 2;
-    /// A parked vehicle (traffic, POP-02).
+    /// A parked vehicle (parking, POP-17).
     pub const PARKED: u8 = 1 << 3;
 
     pub const fn contains(self, bits: u8) -> bool {

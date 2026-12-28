@@ -44,8 +44,10 @@ mod payload;
 mod plugin;
 mod profile;
 mod route;
+mod signals;
 mod store;
 mod tiers;
+mod traffic;
 mod virtual_sim;
 
 pub use agent::{
@@ -81,16 +83,19 @@ pub use profile::{
     POPULATION_PROFILE_VERSION,
 };
 pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
+pub use signals::{SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;
 pub use tiers::{
     tier_for, LiveView, TierChange, TierDistances, TierPlan, TierPlanner, TierRules, TierSource,
     ViewCone, VIEW_MARGIN_RAD,
 };
+pub use traffic::{Traffic, TrafficCar, TrafficFlow, TrafficPose, TrafficStats};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
     MAX_CHANGES_PER_STEP, MAX_DWELL_S,
 };
 
+use euc_nav::LaneId;
 use euc_world::CellId;
 
 /// Why population data was refused.
@@ -117,7 +122,13 @@ pub enum PopulationError {
     /// Per-cell data given for a cell that is not a leaf cell of the map's grid.
     #[error("{0:?} is not a leaf cell of the grid")]
     NotALeafCell(CellId),
-    /// Two virtual agents with one id.
-    #[error("agent {0:?} is already in the store")]
+    /// Two virtual agents, or two cars, with one id.
+    #[error("agent {0:?} is already there")]
     DuplicateAgent(AgentId),
+    /// A car put on a lane that is not loaded, or that is not a car lane.
+    #[error("{0:?} is not a loaded car lane")]
+    UnknownLane(LaneId),
+    /// A car put where it, the car ahead or one behind would have to brake too hard.
+    #[error("there is no room for car {0:?} there")]
+    NoRoom(AgentId),
 }

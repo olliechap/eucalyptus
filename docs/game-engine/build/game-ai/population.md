@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -19,7 +19,8 @@ partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload ki
 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
 dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a
-headless session, density per tile and heatmaps. The other
+headless session, density per tile and heatmaps. Cars that follow the lanes and stop at
+signals are POP-02 (review), a model with no entities; POP-13 makes them vehicles. The other
 WPs are outlines. Settings: 18 keys, 9 live.
 
 ## Work packages
@@ -36,7 +37,7 @@ profile, a density scale, driver parameters, police presence, a response ETA flo
 district map over world partition's leaf cells (a 16 m raster per cell plus polygon overrides).
 A density field turns those, the world clock and the weather into a target count of pedestrians
 and vehicles for every 32 m spawn tile within range of a set of sources, in a fixed order and
-without allocating once warm. Nothing spawns: spawning is POP-04, traffic POP-02.
+without allocating once warm. Nothing spawns: spawning is POP-04, traffic POP-02 and POP-13.
 
 **Read first.** Module spec: What to build items 1 to 3, "Density and spawning" (first bullet),
 the API sketch (Profiles and districts), Data formats (profile asset, district map, spawn
@@ -285,17 +286,257 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-28): `reviews/done-sweep/batch27-ruling-B.md`, with #586 retro-reviewed and clear (`reviews/done-sweep/retro-POP-01.md`), its `engine/layers.ron` rows approved (A2) and its choices accepted (P-POP-01b); carry: the budget table to POP-02; record `reviews/done-sweep/POP-01.md`, on the full ci at 1d9f28ee (`ci-logs/done-sweep/main-ci-1d9f28ee.log`, "ci ok"; later changes to its crates are additive, per the ruling). Every dependency is `done`.
 
-### POP-02 Traffic
+### POP-02 Cars and signals on the lane graph
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POP-01, NAV-06, VEH-09 | todo |
+| P4 | M | POP-01, NAV-06, NAV-19 | review |
 
-**Scope.** 150 vehicles with IDM car following, MOBIL lane changes, signals and parking, within 1 ms.
+**Goal.** 150 cars drive the lane graph: each at its driver's speed, behind the car in front, round junctions, and
+stopping at signals that change. No two cars overlap, no junction jams, and the same seed gives the same traffic. This
+is the model only. POP-13 makes the cars vehicles.
 
-**Budgets.** Its benches need the population budget table (the "P5 target" and "P7 target" columns) in a form `budgets-sync` reads, or the sync taught two target columns (`reviews/done-sweep/batch27-ruling-B.md`, POP-01; `reviews/done-sweep/retro-POP-01.md` N1).
+**Read first.** `reviews/next3-ruling.md`. Population spec: "Traffic", the API sketch (Traffic), invariants 4 to 6,
+POP-D4. `euc_nav`'s `src/lane.rs`; its `src/lane_follow.rs` for how a speed is kept for a bend. `DriverParams` in
+`euc_population/src/district.rs`, `src/store.rs` for `state_hash`, `tests/virtual_alloc.rs`. `block()` in
+`euc_nav_build/tests/lanes.rs`, for how roads are cooked in a test. NAV-19 in the navigation build spec.
 
-**Spec.** Task slicing step 2.
+**Change.**
+
+| File | Change |
+|---|---|
+| `euc_nav` `src/lane.rs` | `revision`, `signal_slots`, `connector_at`; a signal write is one lookup. |
+| `euc_nav_build` `tests/lanes.rs` | Tests of those four. |
+| `euc_population` `src/signals.rs` (new) | `SignalPlan`, `TrafficController`. |
+| `euc_population` `src/traffic.rs` (new) | `TrafficFlow`, `Traffic`: the cars and the step. |
+| `euc_population` `src/lib.rs`, `AGENT.md` | Exports; two `PopulationError` variants; the crate's rules. |
+| `euc_population` `tests/support/roads.rs` (new) | Streets for tests: a grid, a merge, a long road, a dead end. |
+| `euc_population` `tests/traffic.rs`, `tests/traffic_alloc.rs`, `tests/bench.rs` (new), `Cargo.toml` | Below. |
+| `verify/baselines/reference/euc_population.json` (new, protected) | Written by `budgets-sync --write`. |
+| Population spec, navigation spec, this file, `progress.md` | Below, under Changes elsewhere. |
+
+**API.**
+
+```rust
+// euc_nav, on LaneGraph
+
+/// Goes up each time a chunk comes or goes. Lane ids and connectors kept from before may be stale.
+pub fn revision(&self) -> u64;
+/// The signal slots of the loaded junctions, ascending.
+pub fn signal_slots(&self) -> impl Iterator<Item = SignalSlotId> + '_;
+/// The place `offset_m` along a connector's curve and the way it goes there. None for a continuation or a stale one.
+pub fn connector_at(&self, connector: &LaneConnector, offset_m: f32) -> Option<(WorldPos, Vec3)>;
+
+// euc_population, signals.rs
+
+/// One arm's turn. POP-16 lets a phase hold more than one arm.
+pub struct SignalPhase { pub arm: u8, pub green_s: f32 }
+/// The arms of a junction in the order they get green.
+pub struct SignalPlan { pub phases: Vec<SignalPhase> }
+
+/// The signals of every loaded junction.
+pub struct TrafficController { /* a plan, a phase and the tick it ends, by junction */ }
+impl TrafficController {
+    pub fn new(tick_hz: u32) -> Result<Self, PopulationError>;
+    /// The junction's plan: the game's, or the one it was given when it loaded.
+    pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
+    /// Kept while the junction is not loaded. Starts when the arm that has green is done.
+    pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan) -> Result<(), PopulationError>;
+    /// One tick. Writes the slots that changed.
+    pub fn update(&mut self, lanes: &mut LaneGraph, flow: &TrafficFlow);
+}
+
+// euc_population, traffic.rs
+
+/// A car to put on a lane. `s_m` is how far along the lane its front is.
+pub struct TrafficCar {
+    pub id: AgentId, pub seed: u64, pub lane: LaneId, pub s_m: f32,
+    pub speed_mps: f32, pub length_m: f32, pub driver: DriverParams,
+}
+/// Where a car's front is.
+pub struct TrafficPose { pub pos: WorldPos, pub forward: Vec3, pub speed_mps: f32 }
+/// What the last step found.
+pub struct TrafficStats { pub cars: u32, pub standing: u32, pub held_by_signal: u32, pub held_by_room: u32 }
+
+/// The cars. Ascending by id, whatever order they came in.
+pub struct TrafficFlow { /* cars, and the scratch the step reuses */ }
+impl TrafficFlow {
+    pub fn new(tick_hz: u32) -> Result<Self, PopulationError>;
+    pub fn insert(&mut self, lanes: &LaneGraph, car: TrafficCar) -> Result<(), PopulationError>;
+    pub fn remove(&mut self, id: AgentId) -> bool;
+    pub fn pose(&self, lanes: &LaneGraph, id: AgentId) -> Option<TrafficPose>;
+    pub fn ids(&self) -> impl Iterator<Item = AgentId> + '_;
+    /// Whether any part of a car is in the junction.
+    pub fn occupies(&self, junction: JunctionId) -> bool;
+    /// Cars that stand at the end of the road: a dead end, or the edge of what is loaded. Theirs to remove.
+    pub fn at_end(&self) -> &[AgentId];
+    /// Cars taken out in the last step because the lane under them went.
+    pub fn lost(&self) -> &[AgentId];
+    pub fn stats(&self) -> TrafficStats;
+    pub fn state_hash(&self) -> u64;
+    pub fn step(&mut self, lanes: &LaneGraph);
+}
+
+/// Both, in the order they must run. A resource.
+pub struct Traffic { pub signals: TrafficController, pub flow: TrafficFlow }
+impl Traffic {
+    pub fn new(tick_hz: u32) -> Result<Self, PopulationError>;
+    /// One fixed tick: signals, then cars.
+    pub fn step(&mut self, lanes: &mut LaneGraph);
+}
+
+// PopulationError gains
+UnknownLane(LaneId), NoRoom(AgentId)
+```
+
+`DuplicateAgent` is the error for an id that is there already. `Invalid` is the error for a number out of range.
+
+**Steps.**
+
+1. **Navigation.** `insert_chunk` puts an `Off` entry in the graph's map of signals for every signal arm, and `unload`
+   takes them out, as it does today. `set_signal_state` then changes an entry that is there and drops any other. The
+   revision goes up in `refresh`. A write still changes nothing for a junction that is not loaded.
+2. **Signals.**
+   - When the revision changed, match the controller's junctions to `signal_slots()`. A junction that stayed keeps its
+     phase and its time. A new one gets the game's plan or the default: each arm in turn, 12 s of green. It starts at
+     the phase `junction id % phases`, so a town does not change all at once.
+   - A phase is green for its time, then amber, then red for all for 1 s, then red until `flow.occupies` is false. Then
+     the next arm gets green.
+   - Amber lasts a quarter of a second for each m/s of the fastest lane on that arm, and 3 s at least. Red waits only
+     for cars that could not stop (D6), so this is long enough for a driver at 1.5 times the limit.
+   - A junction with one signal arm stays green.
+   - `set_plan` refuses no phases, an arm twice, and a green that is not 1 to 120 s. When its junction loads, a plan
+     that leaves out an arm or names one that is not there gives way to the default, and `plan` then shows the default.
+3. **A car's way.** Its lane or connector, how far its front is along it, and the connectors it has drawn ahead, eight
+   at most, in a fixed array. It also keeps those behind it that its body still covers. A draw takes one of the lane's
+   `successors` that lead to a car lane, evenly, from `Rng::stream(seed, StreamId(turns made))`. When the revision
+   changed, every connector ahead is looked up again by the lane it leads to. One that is gone is drawn again. A car
+   whose own lane is gone, or a lane its body covers, is taken out and listed in `lost`.
+4. **Who is where.** One sorted list of (piece of road, distance along it, id). A car is entered for every piece of
+   road its body touches: on the one before, at that one's length plus what the front has gone past it. All connectors
+   out of one lane count as one piece here, by distance from that lane's end, because they lie on each other where they
+   begin. So a car waits behind one that turns off until all of that one has left the junction.
+5. **Who may enter a junction.** First, by its signal: green or `Off` lets a car go; at amber and red it is held unless
+   stopping needs more than 3 m/s² (`v² / 2d`). Then by room, for each lane led to, nearest car first, ties by id. The
+   room is where the last car there will have stopped at 3 m/s², less its length; it is the whole lane when it is
+   empty. Cars on a connector to it take their length and `min_gap_m` first. A car that does not fit is held, unless it
+   cannot stop. The first car for an empty lane always fits, or a lane shorter than a car would block for ever.
+6. **Who is in front.** The nearest of: the first car on the way ahead; where it is held; the end of the way drawn; and
+   the next car for the same lane from beside it. The last is measured by distance to the join: of two cars let into
+   one lane, the one further off follows the nearer one. Braking for that is no harder than `comfort_decel_m_s2` while
+   the join is further off than the car needs to stop at 3 m/s².
+7. **How fast.** The Intelligent Driver Model with the car's `DriverParams`. The desired speed is the limit times
+   `desired_speed_factor`, and on a connector no more than `sqrt(lateral_accel_mps2 × min_radius_m)`. A slower piece
+   ahead is slowed for in time, as `LaneFollower::target` does it. Braking is never harder than 8 m/s². Speed never
+   goes below 0. Multiply for powers; `sqrt` is the only function used.
+8. **All at once.** Every car's acceleration comes from where all of them were when the tick began. Then all move.
+   There is no clamp that keeps cars apart. If two overlap the model is wrong, and a test must say so.
+9. **Putting a car on.** `insert` refuses: a lane that is not loaded or not a car lane; `s_m` shorter than the car or
+   past the lane's end; a length not 1 to 25 m; a speed at which it cannot stop at 3 m/s² by the lane's end; a driver
+   out of range; and a place without room. There is room when the car ahead is `min_gap_m` off and neither has to brake
+   harder than 3 m/s², looking back over the ways of the cars behind.
+10. Benches, budget table, docs.
+
+**Tests.** In `tests/traffic.rs` unless it says otherwise. The controls marked *by hand* are done once by breaking the
+code, and noted in **Built**.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_write_reaches_only_a_loaded_junctions_slots` (`euc_nav_build`) | Slots are listed when a chunk comes, gone when it goes; a write elsewhere is dropped | The same write with the chunk loaded is read back |
+| `the_revision_moves_with_the_chunks` (`euc_nav_build`) | Up on insert, replace and remove | Same after a signal or congestion write, a refused chunk, a remove of none |
+| `a_connector_is_read_along_its_curve` (`euc_nav_build`) | Starts at the end of one lane, ends at the start of the next | A continuation gives none |
+| `a_car_keeps_the_models_distance` | Behind a car at a steady 10 m/s, limit 13.9: a gap of 19.9 m within 2% | With `time_headway_s` 1.0 it is 14.0 m |
+| `a_car_stops_at_red_and_goes_at_green` | Stands within 5 m before the line, never past it; moves within 1 s of green | All slots `Off`: it does not stop |
+| `one_arm_at_a_time_has_green` | Over ten cycles never two arms green or amber; each arm gets its green | A game's plan with two arms swapped changes the order |
+| `green_waits_for_an_empty_junction` | A car that stands in the junction holds every arm at red | Without it green comes after the pause |
+| `a_full_street_does_not_block_the_one_that_crosses_it` | Cars at a dead end fill a street; none stands in the junction; the other street flows | By hand: without the room rule cars stand in it |
+| `two_lanes_join_without_touching` | 40 cars from two lanes into one: no overlap, all get through | By hand: without the distance to the join they overlap |
+| `ten_minutes_without_a_touch` | 150 cars on a closed grid of 16 junctions, 36,000 ticks: no overlap at any tick; no car stands longer than 150 s; every car turns 5 times | Signals never updated (`Off`): the same check finds overlaps |
+| `a_car_that_turns_off_is_not_clipped` | One car turns, the next goes straight on: no overlap | By hand: a key for each connector and they overlap |
+| `a_slow_bend_is_slowed_for` | At a connector's start no car is faster than its bend allows, by 0.5 m/s | A straight connector is taken at the limit |
+| `a_street_that_unloads_takes_its_cars` | They are in `lost` once; the rest go on; with the street back, new cars drive it | Unloading a street with no cars loses none |
+| `the_same_seed_gives_the_same_traffic` | Equal `state_hash` at each 600th tick, cars put on in the opposite order too | Another seed differs |
+| `insert_refuses_what_cannot_be` | One case for each rule of step 9 | Beside each, the nearest case that is taken |
+| `tests/traffic_alloc.rs` (no harness) | After a warm minute, 600 ticks of `Traffic::step` allocate nothing | An `insert` of a car more than before is counted |
+
+The overlap check draws each car as a rectangle 1.8 m wide from its front back along its way. It looks at every pair
+within 30 m. Cars in lanes beside each other must not count: check that first, with two that stand abreast.
+
+**Bench.** In `tests/bench.rs`, ignored, with `euc_verify_harness::bench`, as in `euc_weather/tests/bench.rs`.
+
+| Bench | Measures | Target | Hard limit |
+|---|---|---|---|
+| `bench_minimal_traffic` | One `TrafficFlow::step`, 150 cars, warm, on the grid of 16 junctions | 0.15 ms | 0.3 ms |
+| `bench_signals` | One `TrafficController::update`, 2,025 junctions of four arms, warm, with the changes that fall due | 0.05 ms | 0.1 ms |
+
+Average each over at least 1,000 ticks in a row, or a tick when nothing changes would be all it measures. The tick
+after a revision change costs more; print it, and put it in the spec if it is over 0.5 ms. No entities are involved,
+so no registered types are needed. If a hard limit is missed, stop and say so. Do not raise it.
+
+**Settings.** None. How long a green lasts is a junction's plan, which is data. `pop.signal_actuation` and
+`pop.signal_actuation_queue` stay not live until POP-16.
+
+**Goldens.** None.
+
+**Done when.** The tests above pass; the suites of `euc_nav`, `euc_nav_build`, `euc_nav_world` and `euc_population` pass
+with `lane_block.txt` unchanged; both benches are inside their hard limits; `xtask check-deps`, `check-server`,
+`check-settings`, `check-det-math`, `check-code-pins`, `check-feature-tests` and `budgets-sync` pass; and
+`cargo run -p xtask -- ci --affected --test-jobs 4` is green.
+
+**Review.** That `ten_minutes_without_a_touch` fails with the signals off. That nothing keeps cars apart but the model.
+That a held car stays held. That no `HashMap`, closure or trait object is kept.
+
+**Not in it.** Entities, the plugin, `KinematicPath` and the streamed graph (POP-13). Cars with bodies, and cars that
+see the player (POP-14). Lane changes, and routes to a place (POP-15). Two arms at once, giving way without signals,
+longer greens, green waves, congestion and `force_phase` (POP-16). Parking (POP-17). Making cars to meet the density
+field (POP-11). Buses, bikes and trams. Slowing for a bend inside a lane: only connectors carry a radius.
+
+**Limits to write down.** With no controller running, slots are `Off` and cars from two arms can meet. On a closed ring
+of streets that is full to the last metre nothing can move, as in life; POP-11 must not fill it that far.
+
+**Spec.** Task slicing step 2; "Traffic".
+
+**Built (review).** As specified. The rulings are `reviews/next3-ruling.md`; the review is `reviews/pop02-review.md`.
+
+Measured on the 4-core container this was built in: `bench_minimal_traffic` 0.021 ms (worst tick
+0.19 ms), `bench_signals` 0.0012 ms (worst 0.16 ms, when all 2,025 junctions change in one tick). The
+tick after a chunk came or went: 0.05 ms for the 150 cars, 2.2 ms for signals over 2,025 junctions,
+which is in the module spec.
+
+What was added to the text above, or read more closely:
+
+- **A car that waits in vain draws again.** One that has stood 2 s at a green light for want of room
+  draws another way (`PATIENCE_S`). Cars keep the way they drew, so four streets round a block that are
+  each full of cars for the next one wait on each other for ever, though the town is half empty. That
+  happened: 100 cars of mixed drivers on the test grid all stood still after 16 minutes, with no car in
+  a junction. With the second draw they drive on (`cars_that_wait_for_each_other_find_another_way`).
+- **A held car brakes as much as the stop needs.** The model with a driver's own numbers can brake too
+  late for a line: its braking grows to `comfort_decel_m_s2`, which may be 9, and past 3 m/s² the car
+  would count as one that cannot stop, and run the red light. For a line a driver plans for 2 m/s² at
+  most, and brakes `v² / 2d` once that is more. For a car ahead a driver plans for 6 m/s² at most, as
+  braking is never harder than 8.
+- **Room is for the car, its `min_gap_m` and 1 m.** The model creeps up to its last standing distance,
+  so without the metre a tail stays in the junction by a few centimetres and holds every arm at red.
+  A street's room runs on through its continuations, or a cell edge just behind a junction would shut it.
+- **A car decides about the junctions within four times the distance its driver wants to a standing
+  car**, which is always further than it needs to stop, and not about the ones past that.
+- **A dead end can be made by the roads.** Where a street of two lanes each way only turns a corner into
+  one of one lane, the road cook gives one of its lanes no way out. Cars stand there, in `at_end`, until
+  POP-15 lets them change lanes. The test grid has no such corner.
+- `set_plan` on a junction that is loaded checks the plan against its arms at once, by the rule for one
+  that loads.
+- A car's body may cover twelve pieces of road behind its front; what lies past them is forgotten.
+
+Tests beyond the table: `drivers_of_every_kind_do_not_touch` (100 cars of 3 to 15 m with drivers from
+the whole of every range, five minutes), `the_check_sees_a_touch_and_not_two_abreast`,
+`a_plan_is_kept_and_checked`, `a_lone_arm_stays_green`, and the one named above.
+
+Controls done by hand, each by breaking the code once: without the room rule a car stands in the
+junction (tick 3,217); without the distance to the join two cars touch where the lanes meet; with a
+key for each connector the car behind drives into one that turns off; without the second draw none of
+44 cars leaves the full block.
+
+Person check: none of its own. A person first sees these cars with POP-13.
 
 ### POP-03 Virtual store and coarse simulation
 
@@ -547,7 +788,7 @@ Still open:
   `("euc_population", "euc_nav")`, a protected area.
 - Person check (delegated, Decision Maker, 2026-11-28): decided as built, reviews/done-sweep/batch30-ruling.md P4. The choices above, chiefly routes cached by tile pair with agents snapping to
   their ends, far agents moving on a straight line between checks, and the direct-trip speeds.
-- Not built: per-lane congestion aggregates from virtual traffic (POP-02), schedules, places and
+- Not built: per-lane congestion aggregates from virtual traffic (POP-16), schedules, places and
   home/work (POP-08), notable-agent memory (POP-08), the 64-byte SoA record (POP-09; a record is
   about 180 bytes with its indexes now), re-routing a near trip that started direct, and a plugin that runs the
   sim and reads `pop.virtual_hz_near`, `pop.virtual_hz_far` and
@@ -1169,7 +1410,7 @@ Person checks made (delegated): the `.mdist` v1 (`MDST`) and `.mpopcap` v1 (`MPC
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-04, POP-02 | todo |
+| P4 | M | POP-04, POP-13 | todo |
 
 **Scope.** Split from POP-04. Compare the density field's target with the agents per spawn tile
 and fill deficits with new agents at spawn points (lane slots for vehicles, sidewalk nodes for
@@ -1274,6 +1515,59 @@ Still open:
 **Spec.** [population.md](../../modules/game-ai/population.md), POP-04.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 3, with `reviews/done-sweep/retro-b34-prs.md` §2; the sweep hash approved (P4); D1; carry: the ARM and Windows run to VER-23 (P1); record `reviews/done-sweep/POP-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
+
+### POP-13 Traffic is vehicles
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-02, POP-04, VEH-09 | todo |
+
+**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. A live member of
+kind Vehicle gets a car in the flow and a vehicle on a `KinematicPath` made from its way. Its
+virtual record takes over when it leaves. It runs on the tick over the streamed graph, which the
+game hands in. To settle: which of flow and path holds the place, so they do not drift apart; the
+peer edge to `euc_vehicles`; what clients of a networked game see. Gate: 150 vehicles within the P4
+row.
+
+### POP-14 Cars near the player drive themselves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POP-13, BEH-12 | todo |
+
+**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Reduced and Full
+cars steer through behaviour's driver task, and the flow sees them, the player's car and people on
+the road as cars in front. To settle: who holds a car's place while it has a body, and the milestone
+of NAV-17, which measures these cars. Until then a player drives through traffic.
+
+### POP-15 Lane changes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-13 | todo |
+
+**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. MOBIL with
+`politeness` and `change_threshold_m_s2`, overtaking, and `LaneGraph::route`. Until then a car in a
+lane that leads nowhere at a corner stands there (POP-02).
+
+### POP-16 Busier junctions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-13 | todo |
+
+**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Phases of more than
+one arm, giving way, junctions without signals, `pop.signal_actuation` and its queue, offsets along
+a road, `force_phase`, and congestion per lane through `LaneGraph::set_congestion`.
+
+### POP-17 Parking
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-13, POP-11 | todo |
+
+**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Parked cars by
+district, their owners, and cars that park and leave.
 
 ## Module rules for implementers
 
