@@ -1169,7 +1169,7 @@ fn two_arms_at_once_move_more() {
     };
     // Twice as many where all go straight on. Where the draw decides, a car that waits to turn
     // across holds up the ones behind it in the one lane there is.
-    for (straight, more) in [(true, 1.8), (false, 1.2)] {
+    for (straight, more) in [(true, 1.8), (false, 1.4)] {
         let (two, four) = (through(false, straight), through(true, straight));
         assert!(f64::from(two) >= more * f64::from(four), "{two} and {four}");
     }

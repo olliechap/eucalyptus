@@ -10,18 +10,17 @@
 
 ## Where the code stands
 
-`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the
-district map over world partition's leaf cells, spawn-tile capacity and the density field.
-Cooked district and capacity payloads stream with world
-partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the
-`DistrictMap` and `CapacityMap`. The virtual store and its coarse simulation are POP-03
-(review): records for every member without an entity, stepped at 1 Hz near a source and
-0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
-alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
-dwell, through `PopulationPlugin`. Cars made to meet the density field are POP-11 (review). View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a
-headless session, density per tile and heatmaps. Cars that follow the lanes and stop at
-signals are POP-02 (review), a model with no entities; POP-13 (review) makes them vehicles, and POP-16 and POP-22 (review)
-lets them give way to each other at junctions. The other WPs are outlines. Settings: 18 keys, 11 live.
+`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the district map over
+world partition's leaf cells, spawn-tile capacity and the density field. Cooked district and capacity payloads stream
+with world partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the `DistrictMap`
+and `CapacityMap`. The virtual store and its coarse simulation are POP-03 (review): records for every member without
+an entity, stepped at 1 Hz near a source and 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual
+agents come alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s dwell, through
+`PopulationPlugin`. Cars made to meet the density field are POP-11 (review). View cones and `pop_spawn` are on `det`
+(POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a headless session, density per tile
+and heatmaps. Cars that follow the lanes and stop at signals are POP-02 (review), a model with no entities; POP-13
+(review) makes them vehicles, and POP-16 and POP-22 (review) let them give way to each other at junctions. The other
+WPs are outlines. Settings: 18 keys, 11 live.
 
 ## Work packages
 
@@ -2182,15 +2181,16 @@ vehicles (POP-14 and dispatch). Lights for people on foot (with POP-06).
 - **Two arms at once move twice as many cars only where they go straight on:** 74 against 37 in 5 min. With turns
   drawn, as traffic does, it is 46 against 37, so 1.24 times and not 1.4. A third of the cars turn across, and one that
   waits holds up the ones behind it in the one lane there is. The test asks for 1.8 and 1.2.
-- **Two that had both given way for 20 s took each other's turn.** The one let in stopped counting, so the other overtook
-  it in the order, and they swapped every few ticks and crept. Now the time of a car past 20 s grows until it enters
-  (`two_that_have_waited_do_not_swap`; found by `reviews/pop22-ruling.md`). With no lights 150 cars went from 2,602 to 2,813
-  junctions in 10 min and the longest stand from 158 s to 33 s; 225 cars from 5,374 to 5,736 and from 181 s to 55 s.
+- **Two that had both given way for 20 s took each other's turn.** The one let in stopped counting, so the other
+  overtook it in the order, and they swapped every few ticks and crept. Now the time of a car past 20 s grows until it
+  enters (`two_that_have_waited_do_not_swap`; found by `reviews/pop22-ruling.md`). With no lights 150 cars went from
+  2,602 to 2,813 junctions in 10 min and the longest stand from 158 s to 33 s; 225 cars from 5,374 to 5,736 and from
+  181 s to 55 s.
 - In the closed town of 16 junctions 150 cars pass 1,838 junctions in 10 min (1,745 before); with no lights, 2,813.
-- **`a_full_town_keeps_moving` has 225 cars, not 250.** Neither locks. With 250 and the default lights the unluckiest car passes
-  4 junctions in 20 min and not 5 (longest stand 93 s), and with no lights all pass 16 or more
-  (45 s). At `1bb2b25e` 250 cars passed 9 or more (142 s). So in a very full town the unluckiest car does worse than before; the town as a whole does not. The
-  test looks for touches in every sixth tick.
+- **`a_full_town_keeps_moving` has 225 cars, not 250.** Neither locks. With 250 and the default lights the unluckiest
+  car passes 4 junctions in 20 min and not 5 (longest stand 93 s), and with no lights all pass 16 or more (45 s). At
+  `1bb2b25e` 250 cars passed 9 or more (142 s). So in a very full town the unluckiest car does worse than before; the
+  town as a whole does not. The test looks for touches in every sixth tick.
 - The curves are kept from one tick to the next while the graph stays as it is, at most 8 for each car. Looked up
   afresh in every tick they took a quarter of the time at 2,025 junctions.
 - `a_turn_across_waits_for_a_gap` has six cars, not ten: ten take longer than the 20 s after which the turner goes first.
@@ -2416,21 +2416,26 @@ parked cars and the player (POP-14). Two lanes that let a turner be passed (POP-
 **Built, and what differs from the text above.** No protected file, crate edge, code-pin row or crate. The ruling is
 `reviews/pop22-ruling.md`.
 
-- **The distance to spare (1.5 stops and a metre) counts only for a car that was held in the last tick.** One that was let in
-  keeps its way with less: it can stop at its line, so it can stop at the later place too, and the stop inside still
-  holds. With the distance asked of it in every tick, an oncoming car was held again a second before its line and did 11.9 m/s
-  in `oncoming_cars_do_not_brake_for_a_turner`; now 13.2.
+- **The distance to spare (1.5 stops and a metre) counts only for a car that was held in the last tick.** One that was
+  let in keeps its way with less: it can stop at its line, so it can stop at the later place too, and the stop inside
+  still holds. With the distance asked of it in every tick, an oncoming car was held again a second before its line
+  and did 11.9 m/s in `oncoming_cars_do_not_brake_for_a_turner`; now 13.2.
 - The three fronts of `the_next_one_starts_in_time` cross at 2.0, 5.6 and 9.4 s.
 - `two_that_join_do_not_lock` is through without the join rule too: by the time the second one is let in, the first is
   nearer to the lane. The unit test `a_car_that_waits_inside_is_not_followed` sets the two up as the rule means them,
   and locks without it.
 - `wherever_the_first_one_stops_it_is_not_hit` is new: the first one comes to stand in 12 places along the shared one.
-- *By hand*, a place 3 m too short fails that test (cars go that should stand), and 4 m too short makes them touch. No town
-  test fails with either, nor without the stop inside: the guess is so seldom wrong there. `a_car_that_stops_inside_is_not_hit`
-  and the new test fail without the stop. Holding until the rear is out fails `the_next_one_starts_in_time`,
-  `a_tail_past_the_place_holds_nobody` and `oncoming_cars_do_not_brake_for_a_turner`.
+- *By hand*, a place 3 m too short fails that test (cars go that should stand), and 4 m too short makes them touch. No
+  town test fails with either, nor without the stop inside: the guess is so seldom wrong there.
+  `a_car_that_stops_inside_is_not_hit` and the new test fail without the stop. Holding until the rear is out fails
+  `the_next_one_starts_in_time`, `a_tail_past_the_place_holds_nobody` and `oncoming_cars_do_not_brake_for_a_turner`.
 - `a_full_town_keeps_moving` has 250 cars again, as POP-16 first asked.
 - `two_turners_that_cross_do_not_lock` did not need to change.
+- **Two lanes of one arm that join, with a car between them** (`reviews/pop22-review.md`, M1). A crosses its line, X
+  crosses behind it and waits for it, C comes beside A, joins the same lane nearer to it and waits for X: A then
+  follows C, and all three stand for ever. Set up by hand they did. Now C is held at its line while a car beside it
+  that joins the same lane is in and crossed before X (`two_that_join_wait_for_the_one_between`; without the rule C
+  goes at tick 120).
 - `standing_inside` counts cars whose *front* stands in a junction.
 - No pair is kept between ticks: it was not needed.
 
@@ -2444,12 +2449,15 @@ parked cars and the player (POP-14). Two lanes that let a turner be passed (POP-
 | 250 cars, no lights | (241 s) | 5,888 (16; 45 s) | 7,969 (21; 35 s) |
 
 Two arms at once: 74 against 37 straight on, 56 against 37 with turns drawn. No car stood inside in any of these runs.
-In 10 min of 150 cars a stop inside was set for 2.1 % (lights) and 7.9 % (none) of the ticks of a car, and braked it in 1 to 2 % of those; a mean
-tick looks at 17 and 77 pairs of ways.
+In 10 min of 150 cars a stop inside was set for 2.1 % (lights) and 7.9 % (none) of the ticks of a car, and braked it
+in 1 to 2 % of those; a mean tick looks at 17 and 77 pairs of ways.
+
+A single tick of `bench_minimal_traffic` took 1.1 ms in two of five runs. That is the machine: 15,000 ticks run twelve
+times over from one state never have the same slow tick, and the slowest at its best takes 0.062 ms.
 
 | Bench, 4-core container | Now | Before |
 |---|---|---|
-| `bench_minimal_traffic` | 0.039 to 0.040 ms, worst tick 0.07 to 0.15, once 1.06 | 0.031 to 0.034 ms |
+| `bench_minimal_traffic` | 0.039 to 0.041 ms, worst tick 0.07 to 0.25, twice 1.1 | 0.031 to 0.034 ms |
 | `bench_signals` | 0.002 ms, worst tick 0.017 to 0.019; after a chunk came 2.2 to 2.3 ms | the same |
 | `bench_traffic_density` | 0.180 to 0.183 ms, worst tick 0.74, once 1.57 | 0.170 to 0.178 ms |
 | `bench_traffic_vehicles` | 0.091 to 0.095 ms, worst tick 0.25 to 0.38 | 0.077 to 0.082 ms |

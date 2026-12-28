@@ -249,6 +249,7 @@ struct Spot {
 struct Claim {
     arm: u8,
     curve: u32,
+    from: LaneId,
     to: LaneId,
     length_m: f32,
     /// For a car whose front has crossed its line.
@@ -290,6 +291,7 @@ impl Claim {
         Self {
             arm: signal.arm,
             curve: NONE,
+            from: car.lane,
             to: connector.to,
             length_m: car.length_m,
             inside: None,
@@ -966,6 +968,7 @@ impl TrafficFlow {
             return;
         };
         claim.curve = curve;
+        claim.from = from;
         if let Some(inside) = &mut claim.inside {
             inside.rear_m = self.curves[curve as usize].rear_m(inside.rear_m, claim.length_m);
         }
@@ -1045,10 +1048,32 @@ impl TrafficFlow {
             if other.past_s(out_m) + SPARE_S > there_s {
                 return true;
             }
+            if self.joins_one_before(spot, j, other.since) {
+                return true;
+            }
             stop_m = stop_m.min(left_m);
         }
         let e = &mut self.entries[j.car as usize];
         e.stop_m = e.stop_m.min(stop_m);
+        false
+    }
+
+    /// Whether a car that comes beside `j` and joins the same lane is in, and crossed its line
+    /// before the one that did at `since`. That one may wait for it, and it would follow `j`: if
+    /// `j` then waited inside for the third, none of them could go.
+    fn joins_one_before(&self, spot: usize, j: &Joining, since: (u64, AgentId)) -> bool {
+        let mut at = self.spots[spot].claim;
+        while at != NONE {
+            let claim = &self.claims[at as usize];
+            at = claim.before;
+            if claim.arm == j.signal.arm
+                && claim.to == j.lane
+                && claim.from != j.from
+                && claim.inside.is_some_and(|inside| inside.since < since)
+            {
+                return true;
+            }
+        }
         false
     }
 
@@ -1596,7 +1621,7 @@ mod roads;
 
 #[cfg(test)]
 mod tests {
-    use super::roads::{cross, lane_at, End, Roads, ONE_WAY};
+    use super::roads::{cross, lane_at, End, Roads, ONE_WAY, TWO_ONE_WAY};
     use super::*;
 
     #[test]
@@ -1715,6 +1740,44 @@ mod tests {
         for _ in 0..20 * 60 {
             flow.step(&g);
         }
+        assert!(flow.cars.iter().all(|c| c.turns > 0 && !c.crossing));
+    }
+
+    #[test]
+    fn two_that_join_wait_for_the_one_between() {
+        // Two lanes from the west join one to the east, and a street from the north crosses them.
+        let mut r = Roads::default();
+        let j = r.junction(0.0, 0.0);
+        r.street(End::Open(-120.0, 0.0), End::At(j), TWO_ONE_WAY);
+        r.street(End::At(j), End::Open(120.0, 0.0), ONE_WAY);
+        r.street(End::Open(0.0, -120.0), End::At(j), ONE_WAY);
+        r.street(End::At(j), End::Open(0.0, 120.0), ONE_WAY);
+        let g = r.graph();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let west = |z| lane_at(&g, -16.0, z, 1.0, 0.0);
+        let north = lane_at(&g, 0.0, -16.0, 0.0, 1.0);
+        flow.insert(&g, bound(&g, 0, west(-1.75), Vec3::X)).unwrap();
+        flow.insert(&g, bound(&g, 1, north, Vec3::Z)).unwrap();
+        flow.insert(&g, bound(&g, 2, west(1.75), Vec3::X)).unwrap();
+        // The first is 3 m over its line, and the one that crosses comes over its own behind it.
+        for (i, in_m) in [(0, 3.0), (1, 0.1)] {
+            let c = &mut flow.cars[i];
+            c.advance(c.to_piece_end_m() + in_m, 1 + i as u64, &g);
+        }
+        flow.tick = 2;
+        let mut both_in = 0;
+        for tick in 0..30 * 60 {
+            let covers = |c: &Car| c.covers.iter().flatten().any(|b| b.connector.is_some());
+            let is_in = |c: &Car| c.crossing || covers(c);
+            if is_in(&flow.cars[0]) && is_in(&flow.cars[1]) {
+                both_in += 1;
+                flow.step(&g);
+                assert!(flow.entries[2].held.is_some(), "not held at tick {tick}");
+            } else {
+                flow.step(&g);
+            }
+        }
+        assert!(both_in > 60, "{both_in}");
         assert!(flow.cars.iter().all(|c| c.turns > 0 && !c.crossing));
     }
 }
