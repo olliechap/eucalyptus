@@ -251,7 +251,11 @@ fn a_target_outside_the_limits_rests_at_them() {
     );
     // On the way the leg swings through the limit: the backend's limits give at speed, driven
     // or not. Springs toward 2.5 rad itself took it 0.54 rad past.
-    assert!(snap < 0.25, "past the limits by {snap}");
+    let most = match PhysicsWorldDesc::default().in_house_step {
+        true => 0.05,
+        false => 0.25,
+    };
+    assert!(snap < most, "past the limits by {snap}");
 }
 
 #[test]

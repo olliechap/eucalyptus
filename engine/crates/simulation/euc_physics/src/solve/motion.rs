@@ -107,8 +107,13 @@ impl Speed {
 
     /// Whether it is another by more than a pass over a joint's island is worth.
     pub fn differs(&self, other: &Speed) -> bool {
+        self.is_off(other, EVEN)
+    }
+
+    /// Whether it is another by more than `most` metres per second, or twice that in radians per second.
+    pub fn is_off(&self, other: &Speed, most: f32) -> bool {
         let is_far = |a: Vec3, b: Vec3, most: f32| (a - b).dot(a - b) > most * most;
-        is_far(self.linear, other.linear, EVEN) || is_far(self.angular, other.angular, 2.0 * EVEN)
+        is_far(self.linear, other.linear, most) || is_far(self.angular, other.angular, 2.0 * most)
     }
 }
 

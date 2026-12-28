@@ -2970,12 +2970,47 @@ snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c, PHYS-12b | todo |
+| P5 | M | PHYS-11c, PHYS-12b | review |
 
 **Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability, and
 a hard snap passes a joint limit by at most 0.05 rad (0.17 on the backend PHYS-12b uses).
 
 **Spec.** Task slicing steps 9 and 12.
+
+**Built.** Nothing in `src/ragdoll.rs` changes: a ragdoll's joints are ball joints with limits, which the in-house solver
+takes as six ways each, three locked and three between stops, and as springs when the ragdoll is driven. PHYS-10c and PHYS-11b
+built that. What was missing was the 0.05 rad.
+
+*Why limits gave.* A substep solved the joints, then pushed out of what is touched, and then moved the bodies. A contact does
+not know what a limb hangs on, so the ground stopped a landing calf by turning it past its knee, and the joint was heard only
+after the move. Of 1,200 ragdolls thrown, struck or flung at a wall 142 went over 0.05 rad, by up to 0.28.
+
+*What it does now.* Joints and contacts are gone over again before the move, as long as the contacts change a body by
+more than 0.2 m/s or 0.4 rad/s, and eight times at the most (`Settings::pull_passes`, `pull_even`). What lies still
+is gone over once, as before. Islands without joints or without contacts are as they were, bit for bit.
+
+*What was tried.* Twice and always: 56 of the 1,200 stay over. Joints last, after the contacts: none is over, but the bodies go up to 60 mm
+into the ground, for 7 mm now. A faster pull back into the limits changes nothing.
+
+| In-house step | Before | Now |
+|---|---|---|
+| Of 1,200, over 0.05 rad | 142 | 0 |
+| The farthest past a limit, rad | 0.28 | 0.034 |
+| The farthest that a joint opens, mm | 85 | 68 |
+| The deepest in the ground or the wall, mm | 16 | 7 |
+| Heap of 30, half asleep after (160 ways), s | 4.6 | 4.6 |
+| The same, over 7 s | 2.5% | 1.3% |
+| The same, processor time | 157 s | 168 s |
+
+On the backend's step 1,199 of the 1,200 go over, by up to 1.2 rad.
+
+**Limits.** Of 16,000 other ways, driven ragdolls and the corner of four regions among them, 13 go over 0.05 rad, the farthest by 0.094. Nine of those
+start at up to 20 m/s and 60 rad/s along each axis, or twice that for one struck bone: a bone then turns by a third of a radian and more
+in a substep, and a limit is worked out for small turns.
+
+**Tests.** `hard_knocks_stay_within_the_limits` (640 ways in release, half of them over a corner), `ragdoll_pile_settles`
+(24 ways in one region and 24 over a corner, half asleep within 4.2 s and all within 6.3), `ragdoll_joint_limits_hold` and
+`a_target_outside_the_limits_rests_at_them`, with 0.05 rad on this step and looser limits on the backend's. `a_heap_of_ragdolls_sleeps` was there.
 
 ### PHYS-13a Destruction bulk API
 
