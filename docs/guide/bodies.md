@@ -41,9 +41,13 @@ have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none ei
 
 ## Things that roll and rock
 
-On `engine` a ball, cylinder or capsule rolls to a stop by itself, as a hard one does on a hard floor: it loses 0.07 m/s in a second (a cylinder
-0.065), so one at 5 m/s goes 180 m. It stays where it is on a slope of up to half a degree. For grass or sand raise its `angular_damping`. A tall stack that was
-pushed and did not fall rocks for up to 5 s.
+On `engine` a ball, cylinder or capsule rolls to a stop by itself. `physics.rolling_resistance` says how soon: at its default, 0.01, a ball loses 0.07 m/s
+in a second, and with the default `angular_damping` one at 5 m/s goes about 110 m. For pool or a pinball table lower it; it is for the whole world, so for one ball
+on grass raise its `angular_damping`. At 0 a ball in a hollow rolls to and fro for ever, and what it touches never sleeps. A client and its
+server must have the same value. A ball at rest stays on a slope of up to half a degree, and asleep on somewhat steeper ones; one that rolls already goes on.
+
+A tall stack that was pushed and did not fall rocks for a while, nearly always for less than 5 s. What ends that also makes things a little harder to
+knock over: tall ones take up to about 13% more speed, and small ones, as a domino of 5 cm, about a quarter more steady push.
 
 ## Things that swing
 

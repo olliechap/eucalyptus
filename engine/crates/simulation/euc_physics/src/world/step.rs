@@ -1284,6 +1284,7 @@ impl PhysicsWorld {
         let settings = solve::Settings {
             gravity: self.desc.gravity,
             substeps,
+            roll_brake: self.desc.rolling_resistance,
             ..solve::Settings::default()
         };
         #[cfg(feature = "test-faults")]

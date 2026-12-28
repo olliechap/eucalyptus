@@ -90,10 +90,11 @@ pub(crate) struct Settings {
     /// its legs comes there a little more with each pass, and with too few it rocks under the load for ever.
     pub laden: f32,
     pub laden_passes: u32,
-    /// How much what a round body rolls on brakes it, as a share of its weight and radius, as a hard ball on a hard floor. Without it
+    /// How much what a round body rolls on brakes it, as a share of its weight at its radius. A plausible middle value. Without it
     /// what rolls to and fro in a hollow never rests, nor does what it touches.
     pub roll_brake: f32,
-    /// How much a body or a stack that rocks from edge to edge is braked while it rises, as a share of what its weight turns it back by.
+    /// How much a body or a stack that rocks from edge to edge is braked while it rises, as a share of what its weight turns it back by. It is
+    /// there for sleep and not because real ones do.
     /// The knocks take little from a tall one: a slab five times as high as it is thick keeps nine tenths of its energy at each.
     pub rock_brake: f32,
     /// What meets slower than this does not bounce, in metres per second.

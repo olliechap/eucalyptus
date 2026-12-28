@@ -1254,3 +1254,29 @@ fn a_tall_stack_stops_swaying() {
         assert!(place(&w, bricks[3]).y > 1.7, "{i} fell");
     }
 }
+
+/// `rolling_resistance` stops a ball where the reckoning says so, and at 0 lets it go on at its speed.
+#[test]
+fn a_ball_rolls_as_far_as_the_world_says() {
+    let jobs = JobSystem::new(0);
+    let far = |rolling_resistance: f32| {
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            rolling_resistance,
+            ..world().desc().clone()
+        })
+        .unwrap();
+        floor(&mut w);
+        let b = roll(&mut w, Round::Ball, 0.25, 1.0);
+        run(&mut w, &jobs, 600);
+        (place(&w, b).x, w.body_velocity(b).unwrap().0.x)
+    };
+    let (x, v) = far(0.0);
+    assert!((x - 10.0).abs() < 0.01 && (v - 1.0).abs() < 1e-3, "{x} {v}");
+    // By 5/7 of the resistance times g, from 1 m/s.
+    let (x, v) = far(0.05);
+    let expected = 0.5 / (0.05 * 9.81 / 1.4);
+    assert!(
+        (x / expected - 1.0).abs() < 0.02 && v.abs() < 1e-3,
+        "{x} for {expected}, {v}"
+    );
+}

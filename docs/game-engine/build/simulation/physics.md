@@ -6405,11 +6405,11 @@ Find where the swaying gets its energy or why so little of it is lost. PHYS-76 t
 **Gates.** The limits of the two tests go back to those on the backend's step: 300 ticks and 1.3 m high in `pieces_fly_over_a_region_edge`, over 200 worlds, and none awake in `a_heap_of_every_shape_settles`, over 60 starts. The city and the heaps of PHYS-72 are no slower by over 2%. If each cause found has been worked on once and a gate is missed, it closes with its numbers.
 
 **What was found.** Nothing feeds either of them.
-- *The stack rocks as one, from edge to edge, as a real one does.* Of a rigid slab 2 m high and 0.4 m thick each knock leaves 89% of the energy. The step leaves less, 75 to 80%, of a slab as of four bricks. The backend's step takes about as much from the slab, and far more from the bricks, for they sink into each other there.
+- *The stack rocks as one, from edge to edge, as a real one does.* Of a rigid slab 2 m high and 0.4 m thick each knock leaves 89% of the energy. The step left less even before this, 75 to 80%, of a slab as of four bricks. With the brake it is less again: that is chosen for sleep, not because real ones do. The backend's step takes about as much from the slab, and far more from the bricks, for they sink into each other there.
 - *What is awake in the heap mostly lies still.* Of 13 in those 60 starts 9 have no speed at all: they touch a cylinder or a capsule that rolls to and fro in a hollow, at 1 to 2 rad/s and for ever, for nothing slowed what rolls. The others are dumb-bells on their round ends. The backend's step is no measure: there 32 of the 60 have some awake, up to eight.
 
 **Built.** Two brakes on how bodies tilt against each other (`Block::brake`, `src/solve/blocks.rs`), once a substep, by how hard they press.
-- *What rolls* (`roll_brake`) is held back by a hundredth of its weight at its radius: a ball loses 0.07 m/s in a second and one at 5 m/s goes 180 m. A hard ball on a hard floor does about that. Two that are round roll on each other as one of the radius that both make.
+- *What rolls* (`roll_brake`) is held back by a hundredth of its weight at its radius: a ball loses 0.07 m/s in a second. One at 5 m/s goes 109 m with the default `angular_damping`, and 178 m undamped. It is a plausible middle value, and `physics.rolling_resistance` sets it for a world, from 0 to 0.1. For a value per material see PHYS-81. Two that are round roll on each other as one of the radius that both make.
 - *What rocks* (`rock_brake`) is held back by three tenths of what its weight turns it back by, while its centre rises. Only where it stands on at most two points and on something level enough (45°), and turns by over 0.05 rad/s; from 1 rad/s on by less, for that tumbles.
 
 Each limit is there for a fault that was seen without it: a brake on all contacts kept 78 of 200 small stacks trembling, one on what falls too held boxes up that were about to tip over, and one on contacts from the side took the turn out of cars that push each other.
@@ -6421,23 +6421,29 @@ Each limit is there for a fault that was seen without it: a brake on all contact
 | 60 heaps of every shape, some but round ones awake after 18 s | 7 | 0 |
 | 1,600 heaps of 40 boxes, some awake after 17 s | 3 | 3 |
 | Falling and settled heap of 1,000, instructions over 240 steps | 8.57 thousand million | 8.38 |
-| City with ragdolls and without, one core, medians of three by turns | 20.9, 13.3 ms | 17.7, 12.5 |
-| Heap of 4,000 on one core; and the backend's step, which did not change, in the same runs | 26.0; 20.4 | 27.6; 21.1 |
+| City with ragdolls, one core, four rounds by turns | 21.9 ms | 20.9 |
+| City without | 13.7 | 12.8 |
+| Heap of 4,000, instructions over 150 steps | 27.99 thousand million | 27.59 |
 
-The times are from before what lies still was passed over sooner, which is in the count of instructions.
+The city and the heap of 4,000 are the review's. In 400 other worlds of bricks it found 2 awake past 5 s, the last at 5.5 s, for 82 without the brakes.
+
+**What it costs.** Things are harder to knock over: a slab of 2 by 0.4 m, a cabinet and a monolith take 12 to 13% more speed, a crate of 1 m and a domino of 5 cm 6 to 7%, and
+that domino 27% more steady push (review). Crates over an edge, leaning planks and dominoes in a row fall as before.
 
 **Gate that is not met.** 1.3 m high in `pieces_fly_over_a_region_edge`. In 100 of the 200 worlds a stack of four stays standing, as it did, and sleeps. It falls over on the backend's step. That is no fault, and the test keeps 1.8 m.
 
-**What changes for a game.** Balls, cylinders and capsules come to rest by themselves on level ground, and on a slope of up to about half a degree. Vehicles do not change by a bit in the pursuit tests: wheels are no bodies. All bits of worlds in which something rolls or rocks change.
+**What changes for a game.** Balls, cylinders and capsules come to rest by themselves on level ground, and stay on a slope of up to about half a degree. One at rest stays asleep on 1° too, and one that rolls already goes on at 0.6°. Vehicles do not change by a bit in the pursuit tests: wheels are no bodies. All bits of worlds in which something rolls or rocks change.
 
 **Tests.** New: `a_tall_stack_stops_swaying` (`tests/step.rs`) and `pieces_that_land_on_each_other_sleep` (`tests/destruction_bulk.rs`). `a_heap_of_every_shape_settles` has 30 starts and none awake. Changed:
 - Tests of rolling reckon with the brake; the solver's own have it off.
-- `what_carries_a_load_on_joints_sleeps`: 2 mm for 1. Of 2,400 tables 23 are awake before and up to 1.4 mm in half a second, and with an earlier form of the brake 21 and 1.7. The 240 of the test had 0.93 by luck.
+- `what_carries_a_load_on_joints_sleeps`: 2 mm for 1. Of 2,400 tables 23 were awake before and went up to 1.4 mm in half a second, and now 15 and up to 1.8. The 240 of the test had 0.93 by luck.
 - `round_bodies_roll`: on tiles 5 mm for 1, and a cylinder on a mesh 5 mm for 4 and 0.5 m/s across. Over 400 speeds each they hop and veer as they did before; the four in the test had been lucky.
 - `events_across_a_seam_are_those_of_one_region` rolls at 8.6 m/s for 9: at 4 speeds of 100 two bodies sleep a tick apart, before 3.
 - The solver's golden bits in `the_same_heap_gives_the_same_bits`.
 
-**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+**Reviewed.** `reviews/phys78-ruling.md` (Decision Maker, 2026-12-28): approved with changes, all made. The gate of 1.3 m is missed and accepted.
+
+**Done when.** Both steps for the first of these; `cargo test -p euc_physics -p euc_vehicles`; `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
 
 ### PHYS-80 PHYS-31's band leaves a thin closed mesh by its underside
 
@@ -6467,6 +6473,17 @@ Of 3,000 places in the top of a slab, with the foot of the core up to 17 cm deep
 **Gates.** None of the 3,000 goes down through the slab, nor of those with a box wall on it or beside it. Every pin and row of PHYS-31, 48 and 50 holds.
 
 **Done when.** `cargo test -p euc_physics --features test-faults`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-81 Rolling resistance by material
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-78 | todo |
+
+**Scope.** Filed by `reviews/phys78-ruling.md`. `physics.rolling_resistance` is one value for a world. Give `PhysicsMaterial` its own, combined for a pair as friction is, so that a ball slows on
+grass and hardly on steel. A material without one has the world's, and worlds without such materials keep their bits.
+
+**Done when.** A ball stops on one of two materials where the reckoning says so, within 2%; `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
 
 ### PHYS-79 Rings of hinges with limits gain nothing
 

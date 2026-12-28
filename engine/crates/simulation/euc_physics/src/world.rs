@@ -55,7 +55,7 @@ use step::kept::Same;
 pub const MAX_REWIND_TICKS: u16 = 64;
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 13] = [
+pub const SETTING_KEYS: [&str; 14] = [
     "physics.backend",
     "physics.gravity",
     "physics.sim_workers",
@@ -63,6 +63,7 @@ pub const SETTING_KEYS: [&str; 13] = [
     "physics.substeps",
     "physics.sleep_linear_threshold",
     "physics.sleep_time_s",
+    "physics.rolling_resistance",
     "physics.ccd_swept_speed_mps",
     "physics.batch_ray_bucket",
     "physics.max_active_bodies",
@@ -85,6 +86,10 @@ pub struct PhysicsWorldDesc {
     pub origin: WorldPos,
     pub sleep_linear_threshold: f32,
     pub sleep_time_s: f32,
+    /// How much a ball, cylinder or capsule that rolls is held back, as a share of its weight at its radius: 0.01 takes 0.07 m/s a second from
+    /// a ball. At 0 one that rolls to and fro in a hollow never stops, and what it touches never sleeps. Not on the `rapier` backend.
+    /// `physics.rolling_resistance`.
+    pub rolling_resistance: f32,
     /// Bodies with [`Ccd::Swept`] use time-of-impact sweeps above this speed. Speculative
     /// contacts reach as far as a body moves in one tick at this speed.
     pub ccd_swept_speed_mps: f32,
@@ -132,6 +137,7 @@ impl Default for PhysicsWorldDesc {
             origin: WorldPos::ORIGIN,
             sleep_linear_threshold: 0.05,
             sleep_time_s: 0.5,
+            rolling_resistance: 0.01,
             ccd_swept_speed_mps: 30.0,
             batch_ray_bucket: 64,
             impact_impulse_threshold: 1.0,
@@ -196,6 +202,9 @@ impl PhysicsWorldDesc {
         }
         if let Some(v) = num("physics.sleep_time_s") {
             self.sleep_time_s = v.max(0.0) as f32;
+        }
+        if let Some(v) = num("physics.rolling_resistance") {
+            self.rolling_resistance = v.clamp(0.0, 0.1) as f32;
         }
         if let Some(v) = num("physics.ccd_swept_speed_mps") {
             self.ccd_swept_speed_mps = v.max(0.0) as f32;
@@ -266,6 +275,7 @@ impl PhysicsWorldDesc {
         for (name, value) in [
             ("sleep_linear_threshold", self.sleep_linear_threshold),
             ("sleep_time_s", self.sleep_time_s),
+            ("rolling_resistance", self.rolling_resistance),
             ("ccd_swept_speed_mps", self.ccd_swept_speed_mps),
             ("impact_impulse_threshold", self.impact_impulse_threshold),
         ] {

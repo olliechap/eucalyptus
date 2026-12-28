@@ -795,8 +795,8 @@ fn pieces_fly_over_a_region_edge() {
     assert!(two.stats().transfers > 0);
 }
 
-/// Whatever they are thrown with, all the pieces sleep within 5 s, stacks of four too. Without a brake on what rocks one world in four has
-/// some that sway for up to 9 s (PHYS-78).
+/// Whatever they are thrown with, the pieces nearly always sleep within 5 s, stacks of four too: in all but 2 of 400 other worlds, and those
+/// in 5.5. Without a brake on what rocks one world in four has some that sway for up to 9 s (PHYS-78).
 #[test]
 fn pieces_that_land_on_each_other_sleep() {
     let jobs = JobSystem::new(0);
