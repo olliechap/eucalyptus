@@ -859,10 +859,13 @@ impl PhysicsWorld {
             } else {
                 self.desc.materials.get(l.meta.material).density_kg_m3
             });
+            let of = l.meta.triangle_materials.as_ref();
+            let cover = Cover::new(c.shared_shape(), of, l.meta.material);
             let st = &mut self.state;
             let raw = st
                 .colliders
                 .insert_with_parent(c, raw_body(body), &mut st.bodies);
+            st.covers.put(raw, cover, &st.colliders);
             self.grow_radius(body, raw);
             let h = collider_handle(raw);
             let st = &mut self.state;

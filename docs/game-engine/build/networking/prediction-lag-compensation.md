@@ -2455,7 +2455,7 @@ overall than main on two seeds or more, the WP says so first. `cargo run -p xtas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-11c | review |
+| P5 | S | PHYS-11c | done |
 
 **Goal.** Filed by PHYS-11c. A game chooses its physics step with `physics.backend`, and a client whose setting
 differs from the server's is let in: the handshake compares the message layouts and not the

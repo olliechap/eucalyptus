@@ -6,6 +6,7 @@ use std::sync::Arc;
 use rapier3d::parry::shape::SharedShape;
 use rapier3d::prelude as rp;
 
+use super::cover::COVERED;
 use super::{combine, rolling_bits, v3, GeometryChanged, PhysicsWorld, Published};
 use crate::query::{BatchLayer, LeafKey, QueryEntry, QueryTree};
 use crate::static_batch::{BatchCollider, Cut, PreparedStaticBatch};
@@ -139,7 +140,14 @@ impl PhysicsWorld {
         let body = st.bodies.insert(fixed.clone());
         let colliders = builders
             .into_iter()
-            .map(|c| Some(st.colliders.insert_with_parent(c?, body, &mut st.bodies)))
+            .zip(&batch.0.colliders)
+            .map(|(built, c)| {
+                let raw = st
+                    .colliders
+                    .insert_with_parent(built?, body, &mut st.bodies);
+                st.covers.put(raw, c.cover.clone(), &st.colliders);
+                Some(raw)
+            })
             .collect();
         let mut pieces = Taken::default();
         for (n, c) in batch.0.colliders.iter().enumerate() {
@@ -202,6 +210,14 @@ impl PhysicsWorld {
     /// The backend collider for one of a batch's colliders, or for a piece of it (`shape`).
     fn batch_collider(&self, c: &BatchCollider, shape: SharedShape) -> rp::ColliderBuilder {
         let mat = self.desc.materials.get(c.material).clone();
+        let (mut hooks, mut covered) = (
+            rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
+            0,
+        );
+        if c.cover.is_some() {
+            covered = COVERED;
+            hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        }
         rp::ColliderBuilder::new(shape)
             .position(c.pose)
             .friction(mat.dynamic_friction)
@@ -211,10 +227,8 @@ impl PhysicsWorld {
             // A fixed body needs no mass, and a density would have the backend sum every
             // part's mass properties here.
             .density(0.0)
-            .user_data(u128::from(c.layer.index()) | rolling_bits(mat.rolling_resistance))
-            .active_hooks(
-                rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
-            )
+            .user_data(u128::from(c.layer.index()) | covered | rolling_bits(mat.rolling_resistance))
+            .active_hooks(hooks)
             .contact_force_event_threshold(self.desc.impact_impulse_threshold / self.desc.tick_dt())
     }
 

@@ -3,7 +3,7 @@
 //!
 //! The collider is the surface [`crate::Terrain::sample`] reads: the tile's own quantised
 //! heights, split along the same diagonal, with its holes, and with each quad's physics material
-//! on every query hit. Contacts use one material for the whole tile, its heaviest layer's.
+//! on every query hit and in every contact.
 //!
 //! **Off the tick thread.** Building a height field and its query tree costs in its quads, so a
 //! background job on the world's [`SimJobs`] does it, as `euc_world_physics` does for cooked

@@ -460,11 +460,14 @@ impl Sweeper<'_> {
         let to = b.parent().filter(|to| *to != body)?;
         let rb = st.bodies.get(to)?;
         let is_bullet = rb.is_dynamic() && rb.is_ccd_enabled();
+        // The copy of a loose body of another region is not swept against where the body would not be.
+        let is_loose_copy = b.user_data & (seams::GHOST | seams::SOLID) == seams::GHOST;
         if self
             .slots
             .get(index(to))
             .is_none_or(|s| s.kind == Kind::Absent)
             || (all && is_bullet)
+            || (!all && is_loose_copy)
         {
             return None;
         }

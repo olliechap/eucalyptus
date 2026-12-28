@@ -185,10 +185,20 @@ impl Grid {
         kept: &'a Kept,
     ) -> BTreeMap<RegionId, Part<'a>> {
         let mut out: BTreeMap<RegionId, Part> = BTreeMap::new();
+        // Room for a fair share and a half, for to grow a list of this length costs more than to fill it.
+        let share = |all: usize| all.min(all / self.regions.len().max(1) * 3 / 2 + 8);
+        let [bodies, pairs] = [kept.bodies.len(), kept.pairs.len()].map(share);
+        let part = || {
+            let mut part = Part::default();
+            part.kept.bodies.reserve(bodies);
+            part.kept.pairs.reserve(pairs);
+            part.patches.reserve(pairs);
+            part
+        };
         for b in &kept.bodies {
             if let Ok(route) = route_of(&self.maps, b.body) {
                 out.entry(route.region)
-                    .or_default()
+                    .or_insert_with(part)
                     .kept
                     .bodies
                     .push(KeptBody {
@@ -228,7 +238,7 @@ impl Grid {
             let ([Some(a), Some(b)], true) = (inner, is_here) else {
                 continue;
             };
-            let to = out.entry(pair.region).or_default();
+            let to = out.entry(pair.region).or_insert_with(part);
             to.kept.pairs.push(KeptPair {
                 colliders: [a, b],
                 is_inner: [true; 2],
@@ -400,19 +410,23 @@ impl Grid {
         let mut now: Vec<Pair> = now
             .map(|p| pair_of(p.colliders[0], p.colliders[1]))
             .collect();
-        now.sort_unstable();
+        // They come region by region, each in an order near this one.
+        now.sort();
         now.dedup();
         // Most touch in both.
-        let mut gone = Vec::new();
+        let (mut gone, mut new) = (Vec::new(), Vec::new());
         let told = &self.seams.touching.pairs;
         if looks_through(told.len(), restored.len()) {
             let mut left = now.iter().peekable();
             for p in told.keys() {
-                while left.next_if(|n| *n < p).is_some() {}
-                if left.peek() != Some(&p) {
+                while let Some(n) = left.next_if(|n| *n < p) {
+                    new.push(*n);
+                }
+                if left.next_if_eq(&p).is_none() {
                     gone.push(*p);
                 }
             }
+            new.extend(left);
             gone.retain(|p| {
                 [p.0, p.1].into_iter().any(|c| {
                     let route = self.collider_route(c);
@@ -429,14 +443,14 @@ impl Grid {
                 .filter_map(|(id, c)| self.maps.handles.collider(id, c))
                 .flat_map(|c| self.seams.touching.of(c));
             gone.extend(theirs.filter(|p| now.binary_search(p).is_err()));
+            new = now;
+            new.retain(|p| !told.contains_key(p));
         }
         // The end of a contact with what is gone has yet to be told.
         gone.retain(|p| self.side(p.0).is_some() && self.side(p.1).is_some());
         for p in gone {
             self.seams.touching.remove(p);
         }
-        let mut new = now;
-        new.retain(|p| !self.seams.touching.pairs.contains_key(p));
         for (a, b) in new {
             if let (Some(sa), Some(sb)) = (self.side(a), self.side(b)) {
                 self.seams.touching.insert((a, b), [sa, sb]);
