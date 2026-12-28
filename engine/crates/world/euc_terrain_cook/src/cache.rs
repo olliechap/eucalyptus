@@ -31,12 +31,13 @@ use euc_terrain::{
     CollisionClass, DensityCurve, FoliageCellData, FoliageTier, FoliageType, HeightfieldTile,
     ScatterRule, ShadowMode, SplineKind, SplineRoad, Terrain, TerrainLayerId,
 };
+use euc_weather::{active_shelter, ShelterMask};
 use euc_world::{CellId, DataLayerId, GridDesc};
 
 use crate::far::{far_grid, far_source, far_source_leaves, far_tile};
 use crate::shelter::{
-    is_paved, profile_reach_m, ShelterInputs, ShelterPlan, ShelterStep, GROUND_REACH_M,
-    TERRAIN_SHELTER_STEP,
+    is_paved, profile_reach_m, texels_apart, ShelterConflict, ShelterInputs, ShelterPlan,
+    ShelterStep, GROUND_REACH_M, TERRAIN_SHELTER_STEP,
 };
 use crate::source_files::{list_source_cells, read_source_cell};
 use crate::{
@@ -275,8 +276,12 @@ pub struct TerrainCook {
     /// The `"shelter"` payloads of data layers, by layer, then cell: whole masks, only of cells
     /// where the layer's is not the cell's own.
     pub shelter_layers: Vec<(DataLayerId, CellId, Vec<u8>)>,
+    /// The cells where layers active together give another mask than a cook with all of them on,
+    /// ascending, in a cook with [`TerrainCooker::with_shelter_check`].
+    pub shelter_conflicts: Vec<ShelterConflict>,
     /// The steps cooked this time, in the order they ran (tiles, far sources and far tiles
-    /// level by level, foliage, shelter, then each layer's shelter; ascending within each).
+    /// level by level, foliage, shelter, each layer's shelter, then the check's; ascending within
+    /// each).
     pub rebuilt: Vec<(TerrainStep, CellId)>,
     /// Steps answered from the cache.
     pub cached: u32,
@@ -315,6 +320,8 @@ pub struct TerrainCooker<'a> {
     roads: Vec<Road>,
     foliage: Option<FoliagePlan<'a>>,
     shelter: Option<ShelterPlan<'a>>,
+    /// Each data layer's priority, in a cook that checks them against each other.
+    check: Option<BTreeMap<DataLayerId, i16>>,
     runner: &'a StepRunner,
     far_levels: u8,
     workers: usize,
@@ -376,6 +383,7 @@ impl<'a> TerrainCooker<'a> {
             roads,
             foliage,
             shelter: None,
+            check: None,
             runner,
             far_levels: 0,
             workers: 1,
@@ -396,6 +404,16 @@ impl<'a> TerrainCooker<'a> {
         let types = self.foliage.as_ref().map_or(0, |f| f.inputs.types.len());
         self.shelter = Some(ShelterPlan::new(self.grid, inputs, types)?);
         Ok(self)
+    }
+
+    /// Also checks a cook with shelter for data layers whose masks do not add up (TERR-43): each
+    /// cell that the states of two or more layers touch is cooked once more with all of them on
+    /// and compared with what the running world makes of their masks, by the priorities the
+    /// world's manifest gives them (0 for one not named). Two of three layers that disagree while
+    /// all three agree are not found.
+    pub fn with_shelter_check(mut self, priorities: BTreeMap<DataLayerId, i16>) -> Self {
+        self.check = Some(priorities);
+        self
     }
 
     /// Threads over the cells of one step kind. The output never depends on it.
@@ -600,20 +618,20 @@ impl<'a> TerrainCooker<'a> {
                 }
             }
             let cells: Vec<CellId> = asked.iter().copied().collect();
-            let inputs = |cell: CellId, layer: Option<usize>| {
+            let inputs = |cell: CellId, layers: &[usize]| {
                 let near = match crowns_m {
                     Some(reach) => self.cells_near(cell, reach, &all),
                     None => Vec::new(),
                 };
                 let crowns = plan.crowns(cell, near.iter().filter_map(|c| lists.get(c)));
-                let roofs = plan.roofs(cell, layer);
+                let roofs = plan.roofs(cell, layers);
                 Ok(self.shelter_inputs(cell, &all, &tiles, roofs, crowns))
             };
             let masks = self.run_kind(
                 TerrainStep::Shelter,
                 &ShelterStep,
                 &cells,
-                |cell| inputs(cell, None),
+                |cell| inputs(cell, &[]),
                 double,
                 &mut cook,
                 &mut mismatches,
@@ -627,7 +645,7 @@ impl<'a> TerrainCooker<'a> {
                     TerrainStep::Shelter,
                     &ShelterStep,
                     &cells,
-                    |cell| inputs(cell, Some(at)),
+                    |cell| inputs(cell, &[at]),
                     double,
                     &mut cook,
                     &mut mismatches,
@@ -639,6 +657,52 @@ impl<'a> TerrainCooker<'a> {
                         .filter(|(cell, mask)| own.get(cell) != Some(mask))
                         .map(|(cell, mask)| (layer, cell, mask)),
                 );
+            }
+            if let Some(priorities) = &self.check {
+                let mut shared = plan.shared_cells();
+                shared.retain(|cell, _| asked.contains(cell));
+                let cells: Vec<CellId> = shared.keys().copied().collect();
+                let masks = self.run_kind(
+                    TerrainStep::Shelter,
+                    &ShelterStep,
+                    &cells,
+                    |cell| inputs(cell, &shared[&cell]),
+                    double,
+                    &mut cook,
+                    &mut mismatches,
+                )?;
+                let mut by_cell: BTreeMap<CellId, Vec<(DataLayerId, &[u8])>> = BTreeMap::new();
+                for (layer, cell, mask) in &cook.shelter_layers {
+                    by_cell.entry(*cell).or_default().push((*layer, mask));
+                }
+                let decode = |bytes: &[u8]| {
+                    ShelterMask::decode(bytes)
+                        .map_err(|err| TerrainCookError::Shelter(err.to_string()))
+                };
+                let mut conflicts = Vec::new();
+                for (cell, all_on) in cells.into_iter().zip(masks) {
+                    // As the running world has them: only the masks that were written.
+                    let mut written = Vec::new();
+                    for (layer, mask) in by_cell.get(&cell).into_iter().flatten() {
+                        let priority = priorities.get(layer).copied().unwrap_or(0);
+                        written.push((*layer, priority, decode(mask)?));
+                    }
+                    let written: Vec<_> = written.iter().map(|(l, p, m)| (*l, *p, m)).collect();
+                    let base = own.get(&cell).map(|mask| decode(mask)).transpose()?;
+                    let Some(active) = active_shelter(base.as_ref(), &written) else {
+                        continue;
+                    };
+                    let texels = texels_apart(&active, &decode(&all_on)?);
+                    if texels > 0 {
+                        let layers = shared[&cell].iter().map(|at| plan.layer(*at).0).collect();
+                        conflicts.push(ShelterConflict {
+                            cell,
+                            layers,
+                            texels,
+                        });
+                    }
+                }
+                cook.shelter_conflicts = conflicts;
             }
         }
         cook.foliage.retain(|(cell, _)| asked.contains(cell));

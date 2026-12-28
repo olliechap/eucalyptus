@@ -987,6 +987,39 @@ impl SpawnCommands<'_, '_> {
         entity
     }
 
+    /// Reserves an entity for each of `bundles` and gives them their bundles at the sync point, in
+    /// one command (ECS-46). The world ends as after [`Self::spawn_bundle`] for each in turn, with
+    /// the same ids. Where nothing in the bundle has a hook, is sparse or is a relation, the
+    /// columns are found and grown once for all of them, so this is the way to spawn many.
+    ///
+    /// ```
+    /// use euc_ecs::{Component, SpawnCommands, World, WorldDesc};
+    /// struct Health(u32);
+    /// impl Component for Health {}
+    /// struct Speed(f32);
+    /// impl Component for Speed {}
+    /// fn crowd(mut commands: SpawnCommands) {
+    ///     let made = commands.spawn_batch((0..100).map(|n| (Health(n), Speed(1.5))));
+    ///     assert_eq!(made.len(), 100);
+    /// }
+    /// let mut world = World::new(WorldDesc::default());
+    /// world.add_fn_system(crowd)?;
+    /// world.run_schedule();
+    /// assert_eq!(world.query::<&Health>().iter(&world).count(), 100);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn spawn_batch<B: Bundle>(&mut self, bundles: impl IntoIterator<Item = B>) -> Vec<Entity> {
+        // First, so that an iterator that panics has reserved nothing.
+        let bundles: Vec<B> = bundles.into_iter().collect();
+        let entities: Vec<Entity> = bundles.iter().map(|_| self.reserver.reserve()).collect();
+        if !entities.is_empty() {
+            let spawned = entities.clone();
+            self.commands
+                .push(move |world| world.insert_batch(&spawned, bundles));
+        }
+        entities
+    }
+
     /// Reserves an entity and hands it to `build` at the sync point.
     pub fn spawn_with(
         &mut self,

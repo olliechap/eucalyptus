@@ -71,6 +71,20 @@ fn teleports_are_ready_within_the_fade() {
     // (WPART-49).
     assert_eq!(report.pop_in_events, 0);
     assert_eq!((report.late_proxy_ticks, report.late_proxy_events), (0, 0));
+    // The resident payload row, for the proxies of two places at once (WPART-50): each holds its
+    // 2 KiB mesh here, and at the 1 MB a 512 atlas adds they stay inside the row too.
+    assert!(report.peak_resident_proxies > 500, "{report:?}");
+    assert_eq!(
+        report.peak_proxy_resident_bytes,
+        u64::from(report.peak_resident_proxies) * 2_048
+    );
+    assert!(report.peak_proxy_in_flight_bytes > 0);
+    let with_atlases = StreamReport {
+        peak_proxy_resident_bytes: u64::from(report.peak_resident_proxies) * 1_100_000,
+        ..report.clone()
+    };
+    let limits = StreamLimits::target(slice());
+    assert_eq!(with_atlases.check(&limits), Vec::<String>::new());
     // Every content cell came with the pin, before the source: none was needed at a time, and
     // the cells that only carry proxies ask for nothing (WPART-48).
     assert_eq!((report.deadlines_met, report.deadlines_missed), (0, 0));
@@ -432,6 +446,20 @@ fn the_gates_fail_when_streaming_is_made_worse() {
         (target.max_late_proxy_ticks, hard.max_late_proxy_ticks),
         (0, 0)
     );
+    // The proxies alone are held to the resident payload row (WPART-50).
+    assert_eq!(
+        (
+            target.max_proxy_resident_bytes,
+            hard.max_proxy_resident_bytes
+        ),
+        (6_000_000_000, 8_000_000_000)
+    );
+    let mut heavy = run(&short(drive_300(), 1));
+    heavy.peak_proxy_resident_bytes = 6_000_000_001;
+    assert!(heavy.check(&hard).is_empty());
+    let broken = heavy.check(&target);
+    assert_eq!(broken.len(), 1, "{broken:?}");
+    assert!(broken[0].contains("6000000001 bytes of proxies resident, limit 6000000000"));
     // Interiors have the same two rows (reviews/wpart15-ruling.md D6).
     assert_eq!(
         (

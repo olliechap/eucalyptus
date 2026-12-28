@@ -145,27 +145,39 @@ fn iterate(world: &mut World, query: &mut QueryState<(&'static A, &'static mut B
     sum
 }
 
-/// Spawns `count` entities with a bundle of five components through one system's commands.
-fn spawn_batch(count: usize) -> World {
-    struct Count(usize);
+/// Spawns `count` entities with a bundle of five components through one system's commands: as one
+/// batch, or with a `spawn_bundle` for each.
+fn spawn_with_commands(count: usize, batched: bool) -> World {
+    struct Count(usize, bool);
     impl euc_ecs::Resource for Count {}
     fn spawner(count: Res<Count>, mut commands: SpawnCommands) {
-        for index in 0..count.0 {
+        let bundles = (0..count.0).map(|index| {
             let f = index as f32;
-            commands.spawn_bundle((
+            (
                 Pos([f, 0.0, 0.0]),
                 Vel::default(),
                 Health(1, 1),
                 Facing(f),
                 Team(1),
-            ));
+            )
+        });
+        if count.1 {
+            commands.spawn_batch(bundles);
+        } else {
+            for bundle in bundles {
+                commands.spawn_bundle(bundle);
+            }
         }
     }
     let mut world = World::new(WorldDesc::default());
-    world.insert_resource(Count(count));
+    world.insert_resource(Count(count, batched));
     world.add_fn_system(spawner).unwrap();
     world.run_schedule();
     world
+}
+
+fn spawn_batch(count: usize) -> World {
+    spawn_with_commands(count, true)
 }
 
 /// `spawn_batch` with all five components tracked for removal records (ECS-19).
@@ -560,6 +572,7 @@ fn fixtures_run_in_smoke_mode() {
     assert_eq!(world.last_plan().len(), 1, "every shard in one wave");
     assert_eq!(world.alive_count(), SMOKE);
 
+    assert_eq!(spawn_with_commands(SMOKE, false).alive_count(), SMOKE);
     let mut world = spawn_batch(SMOKE);
     assert_eq!(world.alive_count(), SMOKE);
     let entities: Vec<Entity> = world.entities().collect();
@@ -733,6 +746,16 @@ fn bench_spawn_batch() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = euc_verify_harness::bench::exclusive();
     measure("euc_ecs::bench_spawn_batch", || spawn_batch(100_000));
+}
+
+/// The same entities with a `spawn_bundle` each, to compare: no row of its own (ECS-46).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_spawn_bundles() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    measure("euc_ecs::bench_spawn_bundles", || {
+        spawn_with_commands(100_000, false)
+    });
 }
 
 #[test]

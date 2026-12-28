@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::id::{AssetId, ContentHash, UserId};
 
-/// Who or what made an asset version.
+/// Who or what made an asset version. A field it does not have is refused ([`crate::MetaFile`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Origin {
     /// A person, in a tool of their choice.
     Human { user: UserId, tool: Option<String> },
@@ -95,6 +96,7 @@ pub enum OriginKind {
 
 /// One version of an asset: the bytes it produced and where they came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProvenanceEntry {
     /// The source bytes this entry describes.
     pub produced: ContentHash,

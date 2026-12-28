@@ -4654,7 +4654,7 @@ cook, a cell alone); `the_mask_bytes_are_pinned`; `a_destroyed_roof_is_a_whole_m
 **Still open.**
 - Nothing outside the crate calls `with_shelter` yet: `eucalyptus-cook world`, `TerrainDocument` and
   the `terrain_*` tools do not write the `"shelter"` payload, so a game passes its meshes and lists
-  the blobs in its manifest itself.
+  the blobs in its manifest itself. The command and the document do since TERR-43 (review).
 - The slope, hollow and clearance numbers are a first reading of the spec's words, not tuned against
   a picture; ENV-09 is the first to draw them.
 - A kerb counts as the side of a hollow from 2 m away, so the second metre from it still holds a
@@ -4669,13 +4669,94 @@ terrain-foliage: cook `ShelterMask`); this module's cook.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TERR-39, WPART-35 | todo |
+| P5 | M | TERR-39, WPART-35, WTHR-17 | review |
 
-**Scope.** Filed by `reviews/p5/batch3-ruling.md` (point 4). `TerrainDocument` holds crown sizes and
+**Goal.** Filed by `reviews/p5/batch3-ruling.md` (point 4). `TerrainDocument` holds crown sizes and
 layer states. A `eucalyptus-cook terrain` command takes the world's static meshes and writes and
 lists the `"shelter"` payloads. It warns where the masks of active layers combine to something other
 than a cook with all of them on (two roofs over one spot, each taken away by its own layer;
 `reviews/p5/batch4-ruling.md` point 5). Add a bench. No new crate edge without a ruling.
+
+**Read first.** `reviews/terr43-ruling.md`; TERR-39; WTHR-17; WPART-35 (the world file).
+
+**Change.** `euc_terrain_cook`: new `src/terrain_command.rs`, `src/placed.rs` and
+`src/bin/eucalyptus-cook-terrain.rs`; `src/shelter.rs`, `src/cache.rs` (the check), `src/edit.rs`;
+the `command` feature, a default one that the workspace entry leaves out. `euc_world_cook`:
+`src/world_command.rs` (`placed_world`, which shares its reader with `world hlod`; `shelters` in the
+world file; the report names masks it drops), `src/manifest.rs`. `euc_weather`: `active_shelter`.
+`engine/layers.ron`: the peer `("euc_terrain_cook", "euc_world_cook")`.
+
+**API.**
+
+```rust
+// euc_weather: the running world's rule, which `ShelterKind` uses too
+pub fn active_shelter(base: Option<&ShelterMask>, layers: &[(DataLayerId, i16, &ShelterMask)]) -> Option<ShelterMask>;
+// euc_world_cook
+pub fn placed_world(cooker: &Cooker, project: &Path, content: &Path, world_file: &Path) -> Result<PlacedWorld, String>;
+pub fn manifest_name(world: AssetId) -> String;
+impl ManifestBuilder { pub fn from_manifest<B: AsRef<[u8]>>(manifest: &WorldManifest<B>) -> Self;
+                       pub fn take_payloads(&mut self, kind: u64) -> Vec<(CellId, PayloadRecord)>; }
+// euc_terrain_cook
+pub struct ShelterState { pub layer: DataLayerId, pub hides: BTreeSet<u64> }
+pub struct ShelterConflict { pub cell: CellId, pub layers: Vec<DataLayerId>, pub texels: u32 }
+impl ShelterInputs { pub fn of_world(canopies, states, meshes) -> ShelterInputs; }
+impl TerrainCooker<'a> { pub fn with_shelter_check(self, priorities: BTreeMap<DataLayerId, i16>) -> Self; }
+pub struct TerrainCook { /* + */ pub shelter_conflicts: Vec<ShelterConflict> }
+impl TerrainDocument { pub fn set_shelter(&mut self, canopies, states) -> Result<(), TerrainCookError>;
+                       pub fn canopies(&self); pub fn shelter_states(&self);
+                       pub fn shelter_inputs(&self, meshes) -> ShelterInputs;
+                       pub fn placed_edits(&self) -> Vec<TerrainEdit>; }
+pub struct TerrainPlaced { pub splines, pub placements, pub exclusions } // TerrainPlaced::replay(edits)
+pub fn cook_terrain_shelter(project, content, world_file, terrain_file, out) -> Result<TerrainShelterReport, String>;
+pub fn shelter_asset_id(world: AssetId, cell: CellId, layer: Option<DataLayerId>) -> AssetId;
+```
+
+`eucalyptus-cook terrain shelter --world FILE --terrain FILE --out DIR [--project DIR] [--content DIR]`.
+The terrain file is RON; `src/terrain_command.rs` documents it.
+
+**Steps.**
+1. The world file's static meshes outside interiors become triangles in world space, placed as the
+   HLOD places them. An object's `shelters: false` leaves it out, and one in a data layer stands in that
+   layer's mask alone.
+2. The terrain file names the folder of the saved tiles, the foliage types and rules, the crowns, the
+   layer states and an edit log of what is placed. `TerrainDocument::placed_edits` writes that log from
+   the state the document is in.
+3. The manifest in `--out` is refused unless its grid, layers and static meshes are the world file's.
+   The masks are written first, then the manifest with them listed, then the files of masks that no
+   longer are go.
+4. The check cooks each cell that two or more layers' states touch once more with all of them on, and
+   compares it with what the running world makes of the masks that were written.
+
+**Tests.** `tests/command.rs`: `the_masks_are_written_listed_and_read_by_the_running_world` (through
+`ShelterKind`; the same files again, all from the cache; put back after `world hlod`),
+`masks_that_no_longer_are_lose_their_files`, `what_does_not_fit_the_world_is_refused_by_its_name`,
+`the_command_prints_its_report_and_warns_apart`. `tests/shelter.rs`:
+`layers_that_do_not_add_up_are_found`, `a_document_holds_what_shelters_its_ground`. `tests/edit.rs`:
+`what_is_placed_is_written_from_the_state_and_played_back`. `euc_world_cook`:
+`a_manifest_reads_back_into_its_builder`, and the rooms test for interiors and portals.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_terrain_cook -p euc_world_cook -p euc_weather`, `euc_terrain_cook` with
+`--no-default-features` too; `xtask check-deps` and `check-server`.
+
+**Built (review).** As above. Provisional on: TERR-39 and WTHR-17 (`review`). The edge, the terrain
+file's shape, the listing and the check are the Decision Maker's, not Ollie's:
+`reviews/terr43-ruling.md`.
+
+**Measured.** `bench_shelter_cell` (release, 4-core cloud container): 11.0 ms for one leaf cell's mask
+cooked past the cache, under a roof of 20,000 triangles over the whole cell and 200 crowns, with its
+tile and foliage list read from the cache. It has no budget row: no spec gives the step a number.
+
+Still open:
+- **`world hlod` drops the masks.** It writes a manifest without them, since a roof may have moved, and
+  says so; the other command then runs again. A mask that no longer applies by then is in no
+  manifest to be found from, so its `.shelter` file stays in `--out`: disk space, nothing reads it.
+- Two of three layers that disagree while all three agree are not found: the check turns on every layer
+  that touches the cell, not each pair.
+- The command writes no tiles and no foliage: `"terrain"` and `"foliage"` payloads are still the
+  game's to list. The `terrain_*` tools have no call for crowns or states.
+- `xtask ci` was not run for this WP alone.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); TERR-39.
 

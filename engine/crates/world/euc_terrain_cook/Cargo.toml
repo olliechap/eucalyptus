@@ -10,7 +10,21 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+# `eucalyptus-cook terrain` (TERR-43).
+[[bin]]
+name = "eucalyptus-cook-terrain"
+path = "src/bin/eucalyptus-cook-terrain.rs"
+required-features = ["command"]
+
+[[test]]
+name = "command"
+required-features = ["command"]
+
 [features]
+default = ["command"]
+# The cook command: it reads a world file and the project's cook, which the cook steps do not need.
+# The workspace entry leaves it out, so no crate that depends on this one links the world cook.
+command = ["dep:euc_asset_pipeline", "dep:euc_world_cook"]
 # The `terrain_*` agent surface over a host's headless sessions (TERR-12): tools builds only.
 # `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:euc_ecs", "dep:serde_json"]
@@ -31,6 +45,9 @@ serde = { workspace = true }
 euc_ddc = { workspace = true }
 # Source tiles are written inside their folder and atomically (ADB-10).
 euc_asset_db = { workspace = true }
+# The command's: the world file's placed meshes and its manifest, and the project's cook cache.
+euc_world_cook = { workspace = true, optional = true }
+euc_asset_pipeline = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_world = { workspace = true }
 euc_terrain = { workspace = true }

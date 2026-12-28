@@ -26,22 +26,27 @@
 //!
 //! A proxy is read before it is in range (WPART-49): [`crate::WorldPartition`] has the runtime
 //! look ahead of a moving source as the planner does, and read the proxies in range of a pinned
-//! region. One in range and not resident is late, and counted.
+//! region. One in range and not resident is late, and counted. A read made ahead of time is due
+//! when a source is predicted to bring the proxy into range, so that a disk that orders by
+//! deadline takes it in turn with the cells' reads; one already in range is due the next tick,
+//! after the cells needed now (WPART-50).
 //!
 //! This module decides and loads; it draws nothing. [`HlodRuntime::shown`] is the list a
 //! renderer-side feature draws, with each proxy's opacity.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use euc_math::DAabb;
+use euc_math::{DAabb, WorldPos};
 
 use crate::hlod::{HlodAtlas, HLOD_ATLAS_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND};
 use crate::planner::{
-    ground_distance, lookahead_samples, turn_margin_m, LookaheadSample, EDGE_PAD_M,
+    ground_distance, lookahead_samples, ticks_to_come_within, ticks_to_turn_to, turn_margin_m,
+    LookaheadSample, EDGE_PAD_M,
 };
 use crate::{
     CellId, CellIo, CellRecord, CellState, CellStreamer, GridDesc, HlodDesc, IoPoll, IoTicket,
-    PayloadRecord, PayloadRequest, PlannerConfig, PlannerSource, RegionPin, WorldManifest,
+    MotionModel, PayloadRecord, PayloadRequest, PlannerConfig, PlannerSource, RegionPin,
+    WorldManifest,
 };
 
 /// True for the payload kinds that make up a proxy, which a cell's own load never reads.
@@ -165,6 +170,18 @@ impl Proxy {
     fn resident(&self) -> bool {
         self.desc.is_some()
     }
+
+    /// The mesh and atlas bytes held. The descriptor is decoded, and its bytes let go.
+    fn held_bytes(&self) -> u64 {
+        let len = |bytes: &Option<Vec<u8>>| bytes.as_ref().map_or(0, |b| b.len() as u64);
+        len(&self.mesh) + len(&self.atlas)
+    }
+
+    /// Whether nothing is to be waited for: it is resident, or has failed to load at least once,
+    /// which nobody should wait for behind a fade (WPART-49).
+    fn settled(&self) -> bool {
+        self.resident() || self.retry_at > 0
+    }
 }
 
 /// Loads, selects and fades the HLOD proxies of one world.
@@ -185,8 +202,16 @@ pub struct HlodRuntime {
     counters: HlodCounters,
     /// Scratch: this tick's proxies in range, with the distance to the nearest source.
     near: BTreeMap<CellId, f64>,
-    /// Scratch: this tick's proxies out of range that a source is predicted to bring into it.
-    ahead: BTreeSet<CellId>,
+    /// Scratch: this tick's proxies out of range that a source is predicted to bring into it,
+    /// each not asked for yet with the ticks until the first does; `u32::MAX` for the others.
+    ahead: BTreeMap<CellId, u32>,
+    /// Where the sources are, and where the scripted ones say they will be, as of the last update:
+    /// the places a region is waited for without a pin (WPART-50).
+    places: Vec<WorldPos>,
+    /// Mesh and atlas bytes of the resident proxies, and stored bytes of the proxy reads not
+    /// back yet, as of the last update.
+    resident_bytes: u64,
+    in_flight_bytes: u64,
     samples: Vec<LookaheadSample>,
     /// The proxies in range of each pinned region, listed when it is first seen.
     pinned: BTreeMap<RegionPin, Vec<CellId>>,
@@ -352,6 +377,17 @@ impl HlodRuntime {
     /// Number of resident proxies.
     pub fn resident_count(&self) -> usize {
         self.proxies.values().filter(|p| p.resident()).count()
+    }
+
+    /// Bytes the resident proxies hold, meshes and atlases, as of the last update. They are in no
+    /// other count of what streaming holds (WPART-50).
+    pub fn resident_bytes(&self) -> u64 {
+        self.resident_bytes
+    }
+
+    /// Stored bytes of the proxy reads asked for and not yet back, as of the last update.
+    pub fn in_flight_bytes(&self) -> u64 {
+        self.in_flight_bytes
     }
 
     /// The proxies in range of a source and not resident, as of the last update, ascending: each
@@ -535,6 +571,7 @@ impl HlodRuntime {
         self.ahead.clear();
         self.no_proxy_now.clear();
         let mut samples = std::mem::take(&mut self.samples);
+        self.find_places(sources, read_ahead, &mut samples);
         let mut boxes = Vec::new();
         // A cell the runtime already tracks has a proxy, and one in range last tick without a
         // proxy still has none: only cells new to the range are looked up (WPART-32).
@@ -634,17 +671,76 @@ impl HlodRuntime {
                         continue;
                     }
                     let bounds = cell.bounds(grid);
-                    if samples.iter().any(|sample| {
+                    if !samples.iter().any(|sample| {
                         ground_distance(sample.position, bounds)
                             <= radius + f64::from(sample.spread_m)
                     }) {
-                        self.ahead.insert(cell);
+                        continue;
                     }
+                    // When it is needed matters only to a read still to be asked for.
+                    let asked = proxies
+                        .get(&cell)
+                        .is_some_and(|proxy| proxy.resident() || !proxy.reads.is_empty());
+                    let due = read_ahead.filter(|_| !asked).and_then(|ahead| {
+                        let planner = ahead.planner;
+                        let on_its_way =
+                            ticks_to_come_within(source, planner, &samples, bounds, radius);
+                        let turning = ticks_to_turn_to(source, planner, distance - radius);
+                        on_its_way.into_iter().chain(turning).min()
+                    });
+                    let due = due.unwrap_or(u32::MAX);
+                    let soonest = self.ahead.entry(cell).or_insert(due);
+                    *soonest = due.min(*soonest);
                 }
             }
         }
         self.samples = samples;
         std::mem::swap(&mut self.no_proxy, &mut self.no_proxy_now);
+    }
+
+    /// Notes where the sources are, and where a scripted one says it will be: a cinematic has its
+    /// next shots' places there.
+    fn find_places(
+        &mut self,
+        sources: &[PlannerSource],
+        read_ahead: Option<ReadAhead<'_>>,
+        samples: &mut Vec<LookaheadSample>,
+    ) {
+        self.places.clear();
+        for source in sources {
+            samples.clear();
+            match read_ahead {
+                // The cell size spaces only the samples of a source that is extrapolated.
+                Some(ahead) if source.motion == MotionModel::Scripted => {
+                    lookahead_samples(source, ahead.planner, 1.0, samples);
+                    self.places.extend(samples.iter().map(|s| s.position));
+                }
+                _ => self.places.push(source.position),
+            }
+        }
+    }
+
+    /// Whether the proxies in range of each source in `bounds`, and of each place in it a scripted
+    /// source says it will be at, are in, as [`Self::pin_ready`] has it. Every one of them is being
+    /// read already, except those memory pressure holds back, which are not waited for (WPART-50).
+    pub(crate) fn sources_ready(&self, bounds: DAabb, grid: &GridDesc) -> bool {
+        let places: Vec<DAabb> = self
+            .places
+            .iter()
+            .map(|&at| DAabb { min: at, max: at })
+            .filter(|at| box_distance(*at, bounds) <= 0.0)
+            .collect();
+        if places.is_empty() {
+            return true;
+        }
+        self.proxies.iter().all(|(cell, proxy)| {
+            if !proxy.wanted || proxy.settled() {
+                return true;
+            }
+            let radius = f64::from(self.config.radius_m[usize::from(cell.level())]);
+            let at = cell.bounds(grid);
+            places.iter().all(|place| box_distance(at, *place) > radius)
+        })
     }
 
     /// Lists the proxies in range of each region pinned since the last tick: those a source
@@ -693,11 +789,9 @@ impl HlodRuntime {
             // Pinned since the last update: not looked at yet.
             return self.proxy_levels == 0;
         };
-        cells.iter().all(|cell| {
-            self.proxies
-                .get(cell)
-                .is_some_and(|proxy| proxy.resident() || proxy.retry_at > 0)
-        })
+        cells
+            .iter()
+            .all(|cell| self.proxies.get(cell).is_some_and(Proxy::settled))
     }
 
     /// Asks for proxies that came into range or soon will, takes the reads that are back, and
@@ -719,7 +813,7 @@ impl HlodRuntime {
             proxy.in_range = true;
             proxy.wanted = true;
         }
-        for &cell in self.ahead.iter().chain(self.pinned.values().flatten()) {
+        for &cell in self.ahead.keys().chain(self.pinned.values().flatten()) {
             self.proxies.entry(cell).or_default().wanted = true;
         }
         let mut gone = Vec::new();
@@ -750,13 +844,22 @@ impl HlodRuntime {
                     continue;
                 };
                 proxy.requested_tick = tick;
+                // Never due this tick, so that the cells needed now go first: where nothing was read
+                // ahead there are hundreds of proxies in range, and few such cells. One that only a
+                // pinned region wants has no due tick, as its cells have none (WPART-50).
+                let due_in = match self.ahead.get(&cell) {
+                    _ if proxy.in_range => Some(1),
+                    Some(&ticks) if ticks < u32::MAX => Some(ticks.max(1)),
+                    _ => None,
+                };
+                let due_tick = due_in.map(|ticks| tick.saturating_add(u64::from(ticks)));
                 for record in payloads {
                     let ticket = io.request(&PayloadRequest {
                         cell,
                         asset: record.asset,
                         level: record.level,
                         stored_bytes: record.stored_bytes,
-                        due_tick: None,
+                        due_tick,
                     });
                     self.counters.requests += 1;
                     proxy.reads.push(Read {
@@ -843,9 +946,15 @@ impl HlodRuntime {
         }
     }
 
-    /// Counts the proxies in range that are not resident.
+    /// Counts the proxies in range that are not resident, and the bytes of them all.
     fn count_late(&mut self) {
+        (self.resident_bytes, self.in_flight_bytes) = (0, 0);
         for proxy in self.proxies.values_mut() {
+            self.resident_bytes += proxy.held_bytes();
+            let pending = proxy.reads.iter().filter(|read| read.ticket.is_some());
+            self.in_flight_bytes += pending
+                .map(|read| u64::from(read.record.stored_bytes))
+                .sum::<u64>();
             let late = proxy.in_range && !proxy.resident();
             self.counters.late_proxy_ticks += u64::from(late);
             self.counters.late_proxy_events += u64::from(late && !proxy.late);

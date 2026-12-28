@@ -15,7 +15,7 @@
 | Group | world |
 | Layer | L3 World and systems |
 | Crate(s) | `euc_terrain` (runtime), `euc_terrain_cook` (tile, virtual-texture and scatter bake processors, feature `tools`), `euc_terrain_render` (client: the render features) |
-| Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders), [time-weather](time-weather.md) (`euc_terrain_cook` only: the `ShelterMask` it writes); the three rendering crates only with the `client` feature |
+| Depends on | [core/*](../core/ecs.md), [assets/*](../assets/asset-pipeline.md), [world-partition](world-partition.md), [renderer](../rendering/renderer.md) (render features, via traits), [geometry](../rendering/geometry.md) (foliage instancing and culling), [materials-shaders](../rendering/materials-shaders.md) (terrain domain), [physics](../simulation/physics.md) (heightfield colliders), [time-weather](time-weather.md) (`euc_terrain_cook` only: the `ShelterMask` it writes); `euc_terrain_cook`'s command also reads the world file through `euc_world_cook` (TERR-43); the three rendering crates only with the `client` feature |
 | Used by | [procedural-generation](procedural-generation.md), [environment](../rendering/environment.md) (cook: heightfield; `euc_env_water` reads `Terrain` as the bed under water and `SplineRoad` rivers, ENV-02), world-editor (studio). Via data, no crate edge: [navigation](../game-ai/navigation.md) and [population](../game-ai/population.md) read our cooked data; [vehicles](../simulation/vehicles.md) and [audio-engine](../audio/audio-engine.md) (`euc_audio_world`) get surface types from physics materials; [vfx](../rendering/vfx.md) stamps persistent marks into our virtual texture |
 | Phase first needed | P4 (v1), v2 by P6, v3 by P7 |
 | Status | Design |
@@ -233,8 +233,19 @@ cover). Puddle capacity falls with the ground's steepest slope: even ground hold
 from 2% on a road, where the ground is the road's own profile so its camber sheds and its gutters
 pool. A hollow gives back up to one puddle, so nothing pools from 20% (4% on a road); humps hold less. A `ShelterLayer` (a destruction state) gives a whole mask of its own for
 the cells it changes. The bytes depend on neither the order of the inputs nor the thread count.
-The caller gives the meshes and lists the payloads: `eucalyptus-cook world`, `TerrainDocument` and
-the agent tools do not use it yet.
+The caller gives the meshes and lists the payloads; the command below does both.
+
+The shelter cook command (TERR-43, review; `reviews/terr43-ruling.md`): `eucalyptus-cook terrain
+shelter --world FILE --terrain FILE --out DIR` cooks the masks of a world file under its static
+meshes, writes them as `<asset>.shelter` and lists them in the manifest `eucalyptus-cook world hlod
+--out DIR` wrote, which it refuses when it is not of the world file as it is. The terrain file (RON)
+names the tile folder, the foliage types and rules, the crowns, what each data layer's state hides,
+and an edit log of the splines and placed foliage, which `TerrainDocument::placed_edits` writes. An
+object's `shelters: false` leaves it out. `TerrainDocument` keeps the crowns and states too
+(`set_shelter`, `shelter_inputs`). `TerrainCooker::with_shelter_check` finds the cells where the masks
+of layers active together are not the cook with all of them on, such as two roofs over one spot each
+taken away by its own layer; the command warns of them, and the way out is a layer cooked for both. It
+tries all the layers that touch a cell together, not each pair. `bench_shelter_cell` times one cell.
 
 Erosion (TERR-25, done): `BrushOp::Erode` erodes a stroke's footprint once, and
 `TerrainEdit::Erode` (`ErodeRegion`) a rectangle; each is thermal (`Erosion::Thermal`, talus

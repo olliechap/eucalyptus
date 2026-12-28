@@ -438,3 +438,153 @@ fn a_spawned_bundle_matches_spawn_with() {
         assert_eq!(run(true, mode), run(false, mode));
     }
 }
+
+/// Spawns `count` bundles of one shape, one by one or as a batch.
+macro_rules! spawn_all {
+    ($single:expr, $commands:expr, $count:expr, $make:expr) => {{
+        let make = $make;
+        if $single {
+            (0..$count)
+                .map(|n| $commands.spawn_bundle(make(n)))
+                .collect::<Vec<Entity>>()
+        } else {
+            $commands.spawn_batch((0..$count).map(make))
+        }
+    }};
+}
+
+/// The seed, and whether to spawn one by one: the system may run on another thread than the test.
+struct Plan(Seeded, bool);
+impl Resource for Plan {}
+
+/// One batch of a seeded shape and size among other commands.
+fn spawn_some(mut plan: ResMut<Plan>, live: Query<Entity>, mut commands: SpawnCommands) {
+    let single = plan.1;
+    let rng = &mut plan.0;
+    let live: Vec<Entity> = live.iter().collect();
+    let some = |rng: &mut Seeded| match live.len() {
+        0 => None,
+        len => Some(live[rng.below(len as u32) as usize]),
+    };
+    // Before the batch, so its ids take freed slots at the next run, and a bare entity stands in
+    // the table the batch leaves.
+    for _ in 0..rng.below(4) {
+        if let Some(entity) = some(rng) {
+            commands.despawn(entity);
+        }
+    }
+    for _ in 0..rng.below(3) {
+        commands.spawn();
+    }
+    let count = [0, 1, 2, 7, 40][rng.below(5) as usize];
+    let base = rng.below(1000);
+    let name = move |n| Name(format!("n{}", base + n));
+    let other = some(rng);
+    let made = match rng.below(9) {
+        0 => spawn_all!(single, commands, count, |n| (Num(base + n),)),
+        1 => spawn_all!(single, commands, count, |n| (
+            name(n),
+            Unit,
+            Num(n),
+            Fixed(3)
+        )),
+        2 => spawn_all!(single, commands, count, |n| (Num(n), name(n))),
+        // Not one run: a sparse one, hooks that despawn, remove and insert, a type named twice,
+        // guids that clash, and a parent that may be dead by then.
+        3 => spawn_all!(single, commands, count, |n| (Num(n), Sparse(4), name(n))),
+        4 => spawn_all!(single, commands, count, |n| (
+            Num(n),
+            Loud(base + n),
+            name(n)
+        )),
+        5 => spawn_all!(single, commands, count, |n| (Num(n), Unit, Num(n + 1))),
+        6 => spawn_all!(single, commands, count, |n| (
+            Unit,
+            EntityGuid(u64::from(1 + (base + n) % 50)),
+            Num(n)
+        )),
+        7 => spawn_all!(single, commands, count, |n| (Quiet(n), Num(n))),
+        _ => match other {
+            Some(parent) => {
+                spawn_all!(single, commands, count, |n| (Num(n), ChildOf(parent), Unit))
+            }
+            None => Vec::new(),
+        },
+    };
+    for entity in made.iter().step_by(3) {
+        commands.insert_bundle(*entity, (Num(5), Unit));
+    }
+    if let Some(entity) = made.last() {
+        commands.despawn(*entity);
+    }
+}
+
+/// ECS-46: a batch leaves the world a `spawn_bundle` for each leaves, down to the rows, ticks,
+/// tables, ids and hook calls, in both executors.
+#[test]
+fn a_batch_leaves_the_world_single_spawns_leave() {
+    let run = |seed: u64, single: bool, mode: ExecutorMode| -> Vec<String> {
+        ONE_BY_ONE.with(|one| one.set(single));
+        LOG.with(|log| log.borrow_mut().clear());
+        let mut world = World::new(WorldDesc::default());
+        world.set_executor(mode);
+        world.register_component::<Sparse>("Sparse", true);
+        let num = world.register_component::<Num>("Num", false);
+        world.track_removals(num);
+        world.insert_resource(Plan(Seeded(seed), single));
+        world.add_fn_system(spawn_some).unwrap();
+        let mut trace = Vec::new();
+        for _ in 0..12 {
+            world.run_schedule();
+            let log = LOG.with(|log| std::mem::take(&mut *log.borrow_mut()));
+            let removed = world.removals_since(0).map(|all| all.collect::<Vec<_>>());
+            trace.push(format!("{log:#?}\n{removed:?}\n{}", dump(&world)));
+        }
+        trace
+    };
+    for seed in 0..150 {
+        let mode = [ExecutorMode::Deterministic, ExecutorMode::Parallel][(seed % 2) as usize];
+        let single = run(seed, true, mode);
+        let batched = run(seed, false, mode);
+        for (step, (single, batched)) in single.iter().zip(&batched).enumerate() {
+            assert!(
+                single == batched,
+                "seed {seed} step {step}\none by one: {single}\nbatch: {batched}"
+            );
+        }
+    }
+    ONE_BY_ONE.with(|one| one.set(false));
+}
+
+/// ECS-46: the whole batch goes over at once, past several chunks, and each value drops once.
+#[test]
+fn a_batch_stores_every_value_once() {
+    let drops = Arc::new(Mutex::new(Vec::new()));
+    let mut world = World::new(WorldDesc::default());
+    // The entities stand in the middle of the table without columns.
+    let bare: Vec<Entity> = (0..3).map(|_| world.spawn()).collect();
+    let made: Vec<Entity> = (0..5_000).map(|_| world.spawn()).collect();
+    let after = world.spawn();
+    let bundles = |from: u32| -> Vec<(Num, Fuse)> {
+        (from..from + 5_000)
+            .map(|n| (Num(n), Fuse(n, false, Arc::clone(&drops))))
+            .collect()
+    };
+    world.insert_batch(&made, bundles(0));
+    for (n, entity) in (0..).zip(&made) {
+        assert_eq!(world.get::<Num>(*entity), Some(&Num(n)));
+        assert_eq!(world.get::<Fuse>(*entity).unwrap().0, n);
+    }
+    assert!(bare.iter().chain([&after]).all(|e| world.is_alive(*e)));
+    assert!(drops.lock().unwrap().is_empty());
+    // The plan is there now: a second batch is stored whole, with one dead entity in it.
+    let more: Vec<Entity> = (0..5_000).map(|_| world.spawn()).collect();
+    world.despawn(more[2_500]).unwrap();
+    world.insert_batch(&more, bundles(5_000));
+    assert_eq!(*drops.lock().unwrap(), [7_500]);
+    assert_eq!(world.query::<&Fuse>().iter(&world).count(), 9_999);
+    drop(world);
+    let mut all = drops.lock().unwrap().clone();
+    all.sort_unstable();
+    assert!(all.iter().copied().eq(0..10_000));
+}

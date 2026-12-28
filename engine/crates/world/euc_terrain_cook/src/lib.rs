@@ -19,7 +19,8 @@
 //! tile and foliage list as a cached step keyed by what it reads, from a [`TerrainSources`]
 //! (a [`SourceSet`] in memory or a [`SourceDir`] on disk). The shelter mask (TERR-39):
 //! [`TerrainCooker::with_shelter`] also cooks each cell's `"shelter"` payload, the sky exposure
-//! and puddle capacity `euc_weather` reads, and a data layer's where it differs. Writes from generators (PROC-21):
+//! and puddle capacity `euc_weather` reads, and a data layer's where it differs; `eucalyptus-cook terrain shelter` (TERR-43, the `command`
+//! feature) does so for a world file and lists them in its manifest. Writes from generators (PROC-21):
 //! [`TerrainSourceWriter`] writes heights and layer weights into whole cells and replaces only
 //! the parts its [`SourceWriteRecord`] says it wrote and that nobody has changed since.
 //!
@@ -57,6 +58,7 @@ mod foliage;
 pub mod forest;
 mod heightmap;
 mod junctions;
+mod placed;
 mod preview;
 mod road_mesh;
 mod roads;
@@ -64,6 +66,8 @@ mod shelter;
 mod source_files;
 mod source_writer;
 mod spline_writer;
+#[cfg(feature = "command")]
+mod terrain_command;
 
 use std::collections::BTreeMap;
 
@@ -101,14 +105,15 @@ pub use heightmap::{heightmap_samples, MAX_HEIGHTMAP_SIDE};
 pub use junctions::{
     find_junctions, open_spans, Junction, JunctionArm, JunctionParams, JunctionSpan,
 };
+pub use placed::TerrainPlaced;
 pub use preview::{
     draw_rule_preview, PreviewChange, PreviewInstance, RuleChange, RulePreview, MAX_PREVIEW_CELLS,
 };
 pub use road_mesh::{cook_road_data, extrude_roads, RoadMeshChunk, RoadMeshParams};
 pub use roads::{ground_cover_splines, RoadCurve, Station, STATION_SPACING_M};
 pub use shelter::{
-    ShelterCanopy, ShelterInputs, ShelterLayer, ShelterMesh, HOLLOW_M, ROAD_SHED_SLOPE, SHED_SLOPE,
-    SHELTER_CLEARANCE_M, TERRAIN_SHELTER_STEP,
+    ShelterCanopy, ShelterConflict, ShelterInputs, ShelterLayer, ShelterMesh, ShelterState,
+    HOLLOW_M, ROAD_SHED_SLOPE, SHED_SLOPE, SHELTER_CLEARANCE_M, TERRAIN_SHELTER_STEP,
 };
 pub use source_files::{
     decode_source_tile, encode_source_tile, read_source_dir, source_cell_dir, write_source_dir,
@@ -123,6 +128,8 @@ pub use spline_writer::{
     spline_hash, KeptSpline, KeptSplineBecause, SplineWrite, SplineWriteReport,
     TerrainSplineWriter, WrittenSpline,
 };
+#[cfg(feature = "command")]
+pub use terrain_command::{cook_terrain_shelter, shelter_asset_id, TerrainShelterReport};
 
 /// Greatest source height, up or down, the cook accepts: the grid's vertical half extent.
 pub const MAX_SOURCE_HEIGHT_M: f32 = GridDesc::VERTICAL_HALF_EXTENT_M as f32;

@@ -56,6 +56,11 @@
 //! colliders of an object in an interior are its host cell's: they are there whenever the host
 //! is, not only while the interior is.
 //!
+//! `eucalyptus-cook terrain shelter` (`euc_terrain_cook`, TERR-43) reads the same file through
+//! [`placed_world`] and adds each cell's `shelter` payload to the manifest this command wrote:
+//! `shelters: false` leaves an object out of it. This command never carries those over, since a
+//! roof may have moved, and says so when there were some: run the other one again.
+//!
 //! A material is a content path, or `path#material/Name` for a material inside a scene (an
 //! OBJ's or a glTF's). With [`HlodSettings::atlas_px`] above 0 the command bakes each proxy's
 //! material atlas (WPART-16) from the same cook's cooked materials and textures, and writes it
@@ -74,8 +79,8 @@ use euc_ecs::EntityGuid;
 use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::Values;
 use euc_world::{
-    CellId, DataLayerId, DataLayerKind, GridDesc, InteriorId, ManifestLayer, PortalId, PortalKind,
-    PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED,
+    payload_kind_hash, CellId, DataLayerId, DataLayerKind, GridDesc, InteriorId, ManifestLayer,
+    PortalId, PortalKind, WorldManifest, PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED,
 };
 use serde::Deserialize;
 
@@ -83,8 +88,8 @@ use crate::{
     build_interior_static_meshes, build_static_colliders, build_static_meshes,
     physics_region_size_m, rebuild_reasons, scale_cooked_shape, ColliderShape, HlodCookRecord,
     HlodCooker, HlodMaterialBytes, HlodRebuild, HlodSettings, HlodSource, InteriorDesc,
-    InteriorStaticMesh, ManifestBuilder, PortalDesc, StaticColliderObject, StaticMeshError,
-    StaticMeshObject,
+    InteriorStaticMesh, ManifestBuilder, PortalDesc, StaticColliderObject, StaticMeshBuild,
+    StaticMeshError, StaticMeshObject,
 };
 
 /// Where a world's last HLOD cook record is kept, under the project.
@@ -248,6 +253,10 @@ struct ObjectFile {
     /// Whether its mesh's cooked collider, if it has one, is in the world.
     #[serde(default = "yes")]
     collides: bool,
+    /// Whether it keeps the rain off what is under it, in `eucalyptus-cook terrain shelter`
+    /// (TERR-43).
+    #[serde(default = "yes")]
+    shelters: bool,
     /// The physics material's id.
     #[serde(default)]
     physics_material: u16,
@@ -257,6 +266,55 @@ struct ObjectFile {
     /// What a physics query's hit on it reports as its user tag.
     #[serde(default)]
     user_tag: u32,
+}
+
+impl ObjectFile {
+    fn rotation(&self) -> Quat {
+        let (x, y, z, w) = self.rotation;
+        Quat { x, y, z, w }
+    }
+
+    fn scale(&self) -> Vec3 {
+        let (x, y, z) = self.scale;
+        Vec3::new(x, y, z)
+    }
+
+    /// Its static mesh in `cell`, drawn with `material`, its first one.
+    fn static_mesh(
+        &self,
+        cell: CellId,
+        mesh: AssetId,
+        material: Option<AssetId>,
+    ) -> StaticMeshObject {
+        StaticMeshObject {
+            guid: self.guid,
+            cell,
+            layer: self.layer.map(DataLayerId),
+            mesh,
+            material: material.unwrap_or(AssetId::NONE),
+            position: world_pos(self.position),
+            rotation: self.rotation(),
+            scale: self.scale(),
+            flags: self.flags,
+        }
+    }
+
+    /// A corner of its mesh in the world, as the HLOD places it: the offset is added in `f64`, so a
+    /// far cell keeps its precision.
+    fn place(&self, corner: [f32; 3]) -> WorldPos {
+        let scale = self.scale();
+        let turned = self.rotation().rotate(Vec3::new(
+            corner[0] * scale.x,
+            corner[1] * scale.y,
+            corner[2] * scale.z,
+        ));
+        let (x, y, z) = self.position;
+        world_pos((
+            x + f64::from(turned.x),
+            y + f64::from(turned.y),
+            z + f64::from(turned.z),
+        ))
+    }
 }
 
 fn yes() -> bool {
@@ -305,6 +363,8 @@ pub struct WorldHlodReport {
     /// colliders in them, interiors' included (PHYS-06c).
     pub collider_payloads: usize,
     pub static_colliders: usize,
+    /// The `shelter` payloads the manifest that was there listed and the new one does not.
+    pub shelter_dropped: usize,
     /// Where the world manifest went, with `--out`.
     pub manifest: Option<PathBuf>,
 }
@@ -336,6 +396,13 @@ impl WorldHlodReport {
                 self.collider_payloads, self.static_colliders
             ));
         }
+        if self.shelter_dropped > 0 {
+            out.push(format!(
+                "the new manifest leaves out {} shelter masks: run `eucalyptus-cook terrain \
+                 shelter` again",
+                self.shelter_dropped
+            ));
+        }
         for rebuild in &self.rebuilt {
             let which = if rebuild.impostors { "" } else { " (merged)" };
             out.push(format!(
@@ -345,6 +412,231 @@ impl WorldHlodReport {
         }
         out
     }
+}
+
+/// A world file with what the project's own cook makes of its content: what the world commands
+/// start from.
+struct WorldRead {
+    file: WorldFile,
+    world: AssetId,
+    grid: GridDesc,
+    layers: Vec<ManifestLayer>,
+    interiors: Vec<InteriorDesc>,
+    /// Each object's cell, and its interior.
+    places: Vec<(CellId, Option<InteriorId>)>,
+    db: AssetDb,
+    report: euc_asset_pipeline::CookReport,
+}
+
+impl WorldRead {
+    fn cook(
+        cooker: &Cooker,
+        project: &Path,
+        content: &Path,
+        world_file: &Path,
+    ) -> Result<WorldRead, String> {
+        let text = std::fs::read_to_string(world_file)
+            .map_err(|e| format!("{}: {e}", world_file.display()))?;
+        let file: WorldFile =
+            euc_reflect::from_ron(&text).map_err(|e| format!("{}: {e}", world_file.display()))?;
+        let world = u128::from_str_radix(file.world.trim_start_matches("0x"), 16)
+            .map(AssetId)
+            .map_err(|_| format!("world {:?} is not a hex asset id", file.world))?;
+        let grid = GridDesc::new(
+            file.grid.leaf_size_m,
+            file.grid.levels,
+            file.grid.size_log2,
+            file.grid.slab_height_m,
+        )
+        .map_err(|e| e.to_string())?;
+        let interiors: Vec<InteriorDesc> = file.interiors.iter().map(InteriorFile::desc).collect();
+        let layers: Vec<ManifestLayer> = file
+            .layers
+            .iter()
+            .map(|layer| ManifestLayer {
+                id: DataLayerId(layer.id),
+                kind: layer.kind,
+                priority: layer.priority,
+                replicated: layer.replicated,
+            })
+            .collect();
+        // What the world file alone can say is wrong is said before anything is cooked.
+        let mut guids = BTreeSet::new();
+        let mut places = Vec::with_capacity(file.objects.len());
+        for object in &file.objects {
+            if !guids.insert(object.guid) {
+                return Err(StaticMeshError::DuplicateGuid(object.guid).to_string());
+            }
+            if let Some(layer) = object.layer
+                && !layers.iter().any(|l| l.id.0 == layer)
+            {
+                return Err(format!(
+                    "object {}: data layer {layer} is not in the world's layers",
+                    object.guid
+                ));
+            }
+            places.push(place(object, &grid, &interiors)?);
+        }
+
+        // The meshes come from the project's own cook, so they are the bytes a build ships.
+        let mut db = AssetDb::open(
+            content,
+            DbSettings::load(project).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let report = cooker
+            .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
+            .map_err(|e| e.to_string())?;
+        Ok(WorldRead {
+            file,
+            world,
+            grid,
+            layers,
+            interiors,
+            places,
+            db,
+            report,
+        })
+    }
+
+    /// The cooked mesh `object` names.
+    fn mesh(&self, object: &ObjectFile) -> Result<&euc_asset_pipeline::Artifact, String> {
+        let guid = object.guid;
+        let found: Vec<_> = self
+            .report
+            .sources
+            .iter()
+            .filter(|source| source.path == object.mesh)
+            .flat_map(|source| &source.artifacts)
+            .filter(|artifact| artifact.type_id == types::MESH)
+            .filter(|artifact| {
+                object
+                    .sub
+                    .as_ref()
+                    .is_none_or(|sub| artifact.sub_path.as_ref() == Some(sub))
+            })
+            .collect();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!(
+                "object {guid}: {} cooked no mesh{}",
+                object.mesh,
+                object
+                    .sub
+                    .as_ref()
+                    .map_or(String::new(), |sub| format!(" called {sub}"))
+            )),
+            _ => Err(format!(
+                "object {guid}: {} cooked {} meshes; name one with `sub`",
+                object.mesh,
+                found.len()
+            )),
+        }
+    }
+
+    /// The asset at a content path, or the material inside a scene at `path#material/Name`, that
+    /// object `guid` names.
+    fn asset(&self, guid: u64, path: &str) -> Result<AssetId, String> {
+        let missing = || format!("object {guid}: no asset at {path}");
+        if let Some((source, sub)) = path.split_once('#') {
+            // A material inside a scene: the cook's artifact at that sub path.
+            return self
+                .report
+                .sources
+                .iter()
+                .filter(|s| s.path == source)
+                .flat_map(|s| &s.artifacts)
+                .find(|a| a.sub_path.as_deref() == Some(sub))
+                .map(|a| a.id)
+                .ok_or_else(missing);
+        }
+        self.db.by_path(path).ok_or_else(missing)
+    }
+}
+
+/// A static mesh of a world file outside its interiors, where it stands (TERR-43).
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlacedMesh {
+    pub guid: u64,
+    /// The data layer it belongs to.
+    pub layer: Option<DataLayerId>,
+    /// Its `shelters` field: whether it keeps the rain off what is under it.
+    pub shelters: bool,
+    pub positions: Vec<WorldPos>,
+    /// Three a triangle.
+    pub indices: Vec<u32>,
+}
+
+/// A world file's meshes in world space, for the cooks of other modules (TERR-43).
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlacedWorld {
+    pub world: AssetId,
+    pub grid: GridDesc,
+    pub layers: Vec<ManifestLayer>,
+    /// By guid, ascending.
+    pub meshes: Vec<PlacedMesh>,
+    /// The guids of the objects in interiors, which `meshes` leaves out.
+    pub inside: BTreeSet<u64>,
+    /// The `static_meshes` payloads `world hlod` writes for the same file.
+    pub statics: StaticMeshBuild,
+}
+
+/// The world `world_file` describes, with the meshes the project's own cook makes: what
+/// `eucalyptus-cook world hlod` places, as triangles in world space.
+pub fn placed_world(
+    cooker: &Cooker,
+    project: &Path,
+    content: &Path,
+    world_file: &Path,
+) -> Result<PlacedWorld, String> {
+    let read = WorldRead::cook(cooker, project, content, world_file)?;
+    let mut decoded: BTreeMap<AssetId, (Vec<[f32; 3]>, Vec<u32>)> = BTreeMap::new();
+    let mut meshes = Vec::new();
+    let mut inside = BTreeSet::new();
+    let mut statics = Vec::new();
+    for (object, &(cell, interior)) in read.file.objects.iter().zip(&read.places) {
+        let guid = object.guid;
+        if interior.is_some() {
+            inside.insert(guid);
+            continue;
+        }
+        let artifact = read.mesh(object)?;
+        let first = object.materials.first();
+        let material = first.map(|path| read.asset(guid, path)).transpose()?;
+        statics.push(object.static_mesh(cell, artifact.id, material));
+        if let std::collections::btree_map::Entry::Vacant(slot) = decoded.entry(artifact.id) {
+            let mesh = euc_asset_pipeline::decode_cooked_mesh(&artifact.bytes)
+                .map_err(|e| format!("object {guid}: its mesh {e}"))?;
+            mesh.validate()
+                .map_err(|e| format!("object {guid}: its mesh {e}"))?;
+            let ranges = crate::hlod::submesh_ranges(&mesh);
+            let indices = ranges.iter().flat_map(|range| {
+                let first = range.first_index as usize;
+                &mesh.indices[first..first + range.index_count as usize]
+            });
+            let indices = indices.copied().collect();
+            slot.insert((mesh.positions, indices));
+        }
+        let (corners, indices) = &decoded[&artifact.id];
+        meshes.push(PlacedMesh {
+            guid,
+            layer: object.layer.map(DataLayerId),
+            shelters: object.shelters,
+            positions: corners.iter().map(|p| object.place(*p)).collect(),
+            indices: indices.clone(),
+        });
+    }
+    meshes.sort_by_key(|mesh| mesh.guid);
+    let statics =
+        build_static_meshes(&read.grid, read.world, &statics).map_err(|e| e.to_string())?;
+    Ok(PlacedWorld {
+        world: read.world,
+        grid: read.grid,
+        layers: read.layers,
+        meshes,
+        inside,
+        statics,
+    })
 }
 
 /// Cooks the HLOD and the static meshes of the world `world_file` describes for the project
@@ -358,53 +650,12 @@ pub fn cook_world_hlod(
     out: Option<&Path>,
     settings: &HlodSettings,
 ) -> Result<WorldHlodReport, String> {
-    let text = std::fs::read_to_string(world_file)
-        .map_err(|e| format!("{}: {e}", world_file.display()))?;
-    let file: WorldFile =
-        euc_reflect::from_ron(&text).map_err(|e| format!("{}: {e}", world_file.display()))?;
-    let world = u128::from_str_radix(file.world.trim_start_matches("0x"), 16)
-        .map(AssetId)
-        .map_err(|_| format!("world {:?} is not a hex asset id", file.world))?;
-    let grid = GridDesc::new(
-        file.grid.leaf_size_m,
-        file.grid.levels,
-        file.grid.size_log2,
-        file.grid.slab_height_m,
-    )
-    .map_err(|e| e.to_string())?;
-    let interiors: Vec<InteriorDesc> = file.interiors.iter().map(InteriorFile::desc).collect();
-    let portals: Vec<PortalDesc> = file.portals.iter().map(PortalFile::desc).collect();
-    // What the world file alone can say is wrong is said before anything is cooked.
-    let mut guids = BTreeSet::new();
-    let mut places = Vec::with_capacity(file.objects.len());
-    for object in &file.objects {
-        if !guids.insert(object.guid) {
-            return Err(StaticMeshError::DuplicateGuid(object.guid).to_string());
-        }
-        places.push(place(object, &grid, &interiors)?);
-    }
-
-    // The meshes come from the project's own cook, so they are the bytes a build ships.
     let cooker = Cooker::new(project, content).map_err(|e| e.to_string())?;
+    let read = WorldRead::cook(&cooker, project, content, world_file)?;
+    let (file, world, grid, report) = (&read.file, read.world, read.grid, &read.report);
+    let (interiors, places, layers) = (&read.interiors, &read.places, &read.layers);
+    let portals: Vec<PortalDesc> = file.portals.iter().map(PortalFile::desc).collect();
     let region_size_m = region_size_m(project)?;
-    let mut db = AssetDb::open(
-        content,
-        DbSettings::load(project).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let report = cooker
-        .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
-        .map_err(|e| e.to_string())?;
-    let layers: Vec<ManifestLayer> = file
-        .layers
-        .iter()
-        .map(|layer| ManifestLayer {
-            id: DataLayerId(layer.id),
-            kind: layer.kind,
-            priority: layer.priority,
-            replicated: layer.replicated,
-        })
-        .collect();
     let mut meshes: BTreeMap<AssetId, Vec<u8>> = BTreeMap::new();
     let mut materials: BTreeMap<AssetId, HlodMaterialBytes> = BTreeMap::new();
     // Every cooked artifact by id, for the materials and the textures they name.
@@ -421,50 +672,9 @@ pub fn cook_world_hlod(
     // Each collider's object, its bytes with the object's scale in them, and its cell.
     let mut scaled: BTreeMap<ScaledCollider, Vec<u8>> = BTreeMap::new();
     let mut colliding: Vec<(&ObjectFile, CellId, ScaledCollider)> = Vec::new();
-    for (object, &(cell, interior)) in file.objects.iter().zip(&places) {
+    for (object, &(cell, interior)) in file.objects.iter().zip(places) {
         let guid = object.guid;
-        let layer = object.layer.map(DataLayerId);
-        if let Some(layer) = layer
-            && !layers.iter().any(|l| l.id == layer)
-        {
-            return Err(format!(
-                "object {guid}: data layer {} is not in the world's layers",
-                layer.0
-            ));
-        }
-        let found: Vec<_> = report
-            .sources
-            .iter()
-            .filter(|source| source.path == object.mesh)
-            .flat_map(|source| &source.artifacts)
-            .filter(|artifact| artifact.type_id == types::MESH)
-            .filter(|artifact| {
-                object
-                    .sub
-                    .as_ref()
-                    .is_none_or(|sub| artifact.sub_path.as_ref() == Some(sub))
-            })
-            .collect();
-        let mesh = match found.as_slice() {
-            [one] => *one,
-            [] => {
-                return Err(format!(
-                    "object {guid}: {} cooked no mesh{}",
-                    object.mesh,
-                    object
-                        .sub
-                        .as_ref()
-                        .map_or(String::new(), |sub| format!(" called {sub}"))
-                ))
-            }
-            _ => {
-                return Err(format!(
-                    "object {guid}: {} cooked {} meshes; name one with `sub`",
-                    object.mesh,
-                    found.len()
-                ))
-            }
-        };
+        let mesh = read.mesh(object)?;
         meshes.insert(mesh.id, mesh.bytes.clone());
         if object.collides
             && let Some(collider) = collider_of(&report.sources, &object.mesh, mesh)
@@ -478,23 +688,7 @@ pub fn cook_world_hlod(
             }
             colliding.push((object, cell, key));
         }
-        let asset = |path: &str| {
-            if let Some((source, sub)) = path.split_once('#') {
-                // A material inside a scene: the cook's artifact at that sub path.
-                return report
-                    .sources
-                    .iter()
-                    .filter(|s| s.path == source)
-                    .flat_map(|s| &s.artifacts)
-                    .find(|a| a.sub_path.as_deref() == Some(sub))
-                    .map(|a| a.id)
-                    .ok_or_else(|| format!("object {guid}: no asset at {path}"));
-            }
-            db.by_path(path)
-                .ok_or_else(|| format!("object {guid}: no asset at {path}"))
-        };
-        let (rx, ry, rz, rw) = object.rotation;
-        let (sx, sy, sz) = object.scale;
+        let asset = |path: &str| read.asset(guid, path);
         let material_ids: Vec<AssetId> = object
             .materials
             .iter()
@@ -522,60 +716,42 @@ pub fn cook_world_hlod(
             mesh: mesh.id,
             mesh_hash: mesh.hash,
             position: world_pos(object.position),
-            rotation: Quat {
-                x: rx,
-                y: ry,
-                z: rz,
-                w: rw,
-            },
-            scale: Vec3::new(sx, sy, sz),
+            rotation: object.rotation(),
+            scale: object.scale(),
             materials: material_ids,
             material_hashes,
             impostor: object.impostor.as_deref().map(asset).transpose()?,
         };
-        let mesh = StaticMeshObject {
-            guid,
-            cell,
-            layer,
-            mesh: source.mesh,
-            material: source.materials.first().copied().unwrap_or(AssetId::NONE),
-            position: source.position,
-            rotation: source.rotation,
-            scale: source.scale,
-            flags: object.flags,
-        };
+        let first = source.materials.first().copied();
+        let mesh = object.static_mesh(cell, source.mesh, first);
         if let Some(interior) = interior {
             interior_statics.push(InteriorStaticMesh { interior, mesh });
             continue;
         }
         statics.push(mesh);
-        if layer.is_none() {
+        if object.layer.is_none() {
             sources.push(source);
         }
     }
     let statics = build_static_meshes(&grid, world, &statics).map_err(|e| e.to_string())?;
     let colliders: Vec<StaticColliderObject<'_>> = colliding
         .iter()
-        .map(|(object, cell, key)| {
-            let (x, y, z, w) = object.rotation;
-            StaticColliderObject {
-                guid: object.guid,
-                cell: *cell,
-                layer: object.layer.map(DataLayerId),
-                shape: ColliderShape::Cooked(&scaled[key]),
-                position: world_pos(object.position),
-                rotation: Quat { x, y, z, w },
-                material: object.physics_material,
-                collision_layer: object.collision_layer,
-                user_tag: object.user_tag,
-            }
+        .map(|(object, cell, key)| StaticColliderObject {
+            guid: object.guid,
+            cell: *cell,
+            layer: object.layer.map(DataLayerId),
+            shape: ColliderShape::Cooked(&scaled[key]),
+            position: world_pos(object.position),
+            rotation: object.rotation(),
+            material: object.physics_material,
+            collision_layer: object.collision_layer,
+            user_tag: object.user_tag,
         })
         .collect();
     let colliders = build_static_colliders(&grid, region_size_m, world, &colliders)
         .map_err(|e| e.to_string())?;
-    let interior_statics =
-        build_interior_static_meshes(&grid, world, &interiors, &interior_statics)
-            .map_err(|e| e.to_string())?;
+    let interior_statics = build_interior_static_meshes(&grid, world, interiors, &interior_statics)
+        .map_err(|e| e.to_string())?;
 
     let runner = cooker.step_runner();
     let cook = HlodCooker {
@@ -594,13 +770,13 @@ pub fn cook_world_hlod(
     // or portals: `finish` holds their rules.
     let manifest_bytes = if out.is_some() || !interiors.is_empty() || !portals.is_empty() {
         let mut builder = ManifestBuilder::new(grid);
-        for layer in &layers {
+        for layer in layers {
             builder.add_layer(*layer);
         }
         cook.build.add_to_manifest(&mut builder);
         statics.add_to_manifest(&mut builder);
         colliders.add_to_manifest(&mut builder);
-        for interior in &interiors {
+        for interior in interiors {
             builder.add_interior(*interior);
         }
         for portal in &portals {
@@ -634,6 +810,7 @@ pub fn cook_world_hlod(
     };
     write(&record_path, &record.encode())?;
     let mut manifest = None;
+    let mut shelter_dropped = 0;
     if let (Some(out), Some(bytes)) = (out, manifest_bytes) {
         let cells = statics.payloads.iter().map(|p| (p.asset, &p.bytes));
         let rooms = interior_statics.payloads.iter();
@@ -644,7 +821,17 @@ pub fn cook_world_hlod(
             let name = format!("{:032x}.static_colliders", payload.asset.0);
             write(&out.join(name), &payload.bytes)?;
         }
-        let path = out.join(format!("{:032x}.manifest", world.0));
+        let path = out.join(manifest_name(world));
+        shelter_dropped = std::fs::read(&path)
+            .ok()
+            .and_then(|old| WorldManifest::open(old).ok())
+            .map_or(0, |old| {
+                let shelter = payload_kind_hash("shelter");
+                let listed = old
+                    .cells()
+                    .flat_map(|cell| old.payloads(&cell).collect::<Vec<_>>());
+                listed.filter(|payload| payload.kind == shelter).count()
+            });
         write(&path, &bytes)?;
         manifest = Some(path);
         for proxy in &cook.build.proxies {
@@ -684,8 +871,14 @@ pub fn cook_world_hlod(
         interior_static_meshes: interior_statics.payloads.iter().map(|p| p.meshes).sum(),
         collider_payloads: colliders.payloads.len(),
         static_colliders: colliders.payloads.iter().map(|p| p.colliders).sum(),
+        shelter_dropped,
         manifest,
     })
+}
+
+/// The file name of `world`'s manifest in a cook's output folder.
+pub fn manifest_name(world: AssetId) -> String {
+    format!("{:032x}.manifest", world.0)
 }
 
 /// The project's physics region size, or the default's when it saves none.

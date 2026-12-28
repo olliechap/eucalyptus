@@ -520,3 +520,29 @@ fn a_cell_with_both_zeros_cooks_to_the_same_bytes() {
     let manifest = WorldManifest::open(plain.as_slice()).unwrap();
     assert_eq!(manifest.cell_count(), 1);
 }
+
+/// TERR-43: a manifest read back into a builder gives the same bytes, and one kind can be taken
+/// out of it with the cells that held nothing else.
+#[test]
+fn a_manifest_reads_back_into_its_builder() {
+    let bytes = build(GridDesc::default(), &small_world()).unwrap();
+    let manifest = WorldManifest::open(bytes.as_slice()).unwrap();
+    let mut builder = ManifestBuilder::from_manifest(&manifest);
+    assert_eq!(builder.finish().unwrap(), bytes);
+
+    // `b` holds nothing but its nav payload; `a` holds more than its terrain.
+    assert_eq!(
+        builder.take_payloads(NAV),
+        [(cell(0, 513, 512), payload(NAV, None, 0xB1, 700))]
+    );
+    assert_eq!(builder.take_payloads(TERRAIN).len(), 1);
+    assert_eq!(builder.take_payloads(NAV), []);
+    let fewer: Vec<Step> = small_world()
+        .into_iter()
+        .filter(|step| !matches!(step, Step::Payload(_, p) if p.kind == NAV || p.kind == TERRAIN))
+        .collect();
+    assert_eq!(
+        builder.finish().unwrap(),
+        build(GridDesc::default(), &fewer).unwrap()
+    );
+}
