@@ -4081,6 +4081,8 @@ mod tests {
         let of = |gravity, in_house_step| {
             PhysicsWorldDesc {
                 gravity,
+                // A run on the backend's step has it off, and the in-house step needs it.
+                in_house_detection: true,
                 in_house_step,
                 ..PhysicsWorldDesc::default()
             }
