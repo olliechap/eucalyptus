@@ -28,7 +28,8 @@
 //! Bakes from cooked content (LGT-22): [`cell_scene`] builds a leaf cell's scene from a cooked
 //! world (its `static_meshes` and `static_lighting` payloads, cooked meshes and materials) and
 //! [`CellBaker`] bakes its probe volumes, lightmaps and captures through the steps above
-//! (`cell.rs`); `eucalyptus-cook light bake` runs it on a world on disk.
+//! (`cell.rs`); `eucalyptus-cook light bake` runs it on a folder `eucalyptus-cook world
+//! hlod` wrote, and with `--list` lists what it made in the world's manifest (LGT-66).
 //!
 //! `euc_lighting::bake_probes`, which renders cube maps through the live renderer, stays in
 //! `euc_lighting` as the in-editor preview bake: it shades with everything the renderer has
@@ -83,8 +84,8 @@ pub use cell_payloads::{
     InteriorPayload,
 };
 pub use command::{
-    cook_light_bake, cook_light_bake_at, parse_cell, BakeQuality, LightBakeReport,
-    WORLD_MANIFEST_FILE,
+    cook_light_bake, cook_light_bake_at, parse_cell, BakePayloads, BakeQuality, LightBakeReport,
+    ListedPayloads,
 };
 pub use lighting_payload::{
     StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS, STATIC_LIGHTING_KIND,

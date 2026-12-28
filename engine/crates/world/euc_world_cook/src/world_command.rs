@@ -61,6 +61,14 @@
 //! `shelters: false` leaves an object out of it. This command never carries those over, since a
 //! roof may have moved, and says so when there were some: run the other one again.
 //!
+//! `eucalyptus-cook light bake --list` (`euc_lighting_bake`, LGT-66) bakes the folder this command
+//! writes with `--out`. For it the folder also holds each cooked mesh an object uses, as
+//! `<asset>.mesh`, and each cell's height range in the manifest covers the boxes of its objects
+//! outside interiors, data layers' included, and the bounds of the interiors it hosts. Baked
+//! lighting is dropped like shelter masks, and the report says so. The order is this command,
+//! `terrain shelter`, `light bake --list`. Every file is written whole or not at all, and the
+//! manifest last, so it never lists a file that is not there.
+//!
 //! A material is a content path, or `path#material/Name` for a material inside a scene (an
 //! OBJ's or a glTF's). With [`HlodSettings::atlas_px`] above 0 the command bakes each proxy's
 //! material atlas (WPART-16) from the same cook's cooked materials and textures, and writes it
@@ -72,7 +80,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use euc_asset_db::{types, AssetDb, AssetId, DbSettings};
+use euc_asset_db::{types, write_atomic, AssetDb, AssetId, DbSettings};
 use euc_asset_pipeline::collider_cook::ColliderCookSettings;
 use euc_asset_pipeline::{CookMode, CookTarget, Cooker};
 use euc_ecs::EntityGuid;
@@ -91,6 +99,15 @@ use crate::{
     InteriorStaticMesh, ManifestBuilder, PortalDesc, StaticColliderObject, StaticMeshBuild,
     StaticMeshError, StaticMeshObject, HLOD_ATLAS_PADDING_PX,
 };
+
+/// The payload kinds `eucalyptus-cook light bake --list` adds to a world. This crate does not
+/// depend on lighting; `euc_lighting_bake`'s tests hold these to its names.
+const LIGHTING_KINDS: [&str; 4] = [
+    "baked_lighting",
+    "baked_lighting_key",
+    "reflection_captures",
+    "reflection_capture",
+];
 
 /// Where a world's last HLOD cook record is kept, under the project.
 pub const HLOD_RECORD_DIR: &str = ".eucalyptus/hlod";
@@ -369,6 +386,9 @@ pub struct WorldHlodReport {
     pub grown_atlases: usize,
     /// The `shelter` payloads the manifest that was there listed and the new one does not.
     pub shelter_dropped: usize,
+    /// The baked lighting payloads the manifest that was there listed and the new one does not
+    /// (LGT-66).
+    pub lighting_dropped: usize,
     /// Where the world manifest went, with `--out`.
     pub manifest: Option<PathBuf>,
 }
@@ -412,6 +432,13 @@ impl WorldHlodReport {
                 "the new manifest leaves out {} shelter masks: run `eucalyptus-cook terrain \
                  shelter` again",
                 self.shelter_dropped
+            ));
+        }
+        if self.lighting_dropped > 0 {
+            out.push(format!(
+                "the new manifest leaves out {} baked lighting payloads: run `eucalyptus-cook \
+                 light bake --list` again",
+                self.lighting_dropped
             ));
         }
         for rebuild in &self.rebuilt {
@@ -785,6 +812,7 @@ pub fn cook_world_hlod(
             builder.add_layer(*layer);
         }
         cook.build.add_to_manifest(&mut builder);
+        add_heights(&mut builder, &read, &meshes)?;
         statics.add_to_manifest(&mut builder);
         colliders.add_to_manifest(&mut builder);
         for interior in interiors {
@@ -821,46 +849,48 @@ pub fn cook_world_hlod(
     };
     write(&record_path, &record.encode())?;
     let mut manifest = None;
-    let mut shelter_dropped = 0;
+    let (mut shelter_dropped, mut lighting_dropped) = (0, 0);
     if let (Some(out), Some(bytes)) = (out, manifest_bytes) {
+        let write = |name: String, bytes: &[u8]| {
+            write_atomic(&out.join(name), bytes).map_err(|e| e.to_string())
+        };
+        // Every mesh an object uses, for `light bake`.
+        for (asset, bytes) in &meshes {
+            write(format!("{:032x}.mesh", asset.0), bytes)?;
+        }
         let cells = statics.payloads.iter().map(|p| (p.asset, &p.bytes));
         let rooms = interior_statics.payloads.iter();
         for (asset, bytes) in cells.chain(rooms.map(|p| (p.asset, &p.bytes))) {
-            write(&out.join(format!("{:032x}.static_meshes", asset.0)), bytes)?;
+            write(format!("{:032x}.static_meshes", asset.0), bytes)?;
         }
         for payload in &colliders.payloads {
             let name = format!("{:032x}.static_colliders", payload.asset.0);
-            write(&out.join(name), &payload.bytes)?;
+            write(name, &payload.bytes)?;
         }
-        let path = out.join(manifest_name(world));
-        shelter_dropped = std::fs::read(&path)
-            .ok()
-            .and_then(|old| WorldManifest::open(old).ok())
-            .map_or(0, |old| {
-                let shelter = payload_kind_hash("shelter");
-                let listed = old
-                    .cells()
-                    .flat_map(|cell| old.payloads(&cell).collect::<Vec<_>>());
-                listed.filter(|payload| payload.kind == shelter).count()
-            });
-        write(&path, &bytes)?;
-        manifest = Some(path);
         for proxy in &cook.build.proxies {
-            write(
-                &out.join(format!("{:032x}.mesh", proxy.mesh_id.0)),
-                &proxy.mesh,
-            )?;
-            write(
-                &out.join(format!("{:032x}.hlod_desc", proxy.desc_id.0)),
-                &proxy.desc_bytes,
-            )?;
+            write(format!("{:032x}.mesh", proxy.mesh_id.0), &proxy.mesh)?;
+            let desc = format!("{:032x}.hlod_desc", proxy.desc_id.0);
+            write(desc, &proxy.desc_bytes)?;
             if !proxy.atlas.is_empty() {
                 write(
-                    &out.join(format!("{:032x}.hlod_atlas", proxy.atlas_id.0)),
+                    format!("{:032x}.hlod_atlas", proxy.atlas_id.0),
                     &proxy.atlas,
                 )?;
             }
         }
+        let path = out.join(manifest_name(world));
+        // One that does not open lists nothing.
+        if let Some(old) = std::fs::read(&path)
+            .ok()
+            .and_then(|old| WorldManifest::open(old).ok())
+        {
+            let mut old = ManifestBuilder::from_manifest(&old);
+            shelter_dropped = take_kinds(&mut old, &["shelter"]);
+            lighting_dropped = take_kinds(&mut old, &LIGHTING_KINDS);
+        }
+        // Last: a manifest never lists a file that is not there.
+        write(manifest_name(world), &bytes)?;
+        manifest = Some(path);
     }
     Ok(WorldHlodReport {
         world,
@@ -895,8 +925,76 @@ pub fn cook_world_hlod(
             .filter(|p| p.desc.atlas_px > settings.atlas_px)
             .count(),
         shelter_dropped,
+        lighting_dropped,
         manifest,
     })
+}
+
+/// Takes the payloads of `kinds` out of the cells and interiors, and counts them.
+fn take_kinds(builder: &mut ManifestBuilder, kinds: &[&str]) -> usize {
+    kinds.iter().fold(0, |count, kind| {
+        let kind = payload_kind_hash(kind);
+        count + builder.take_payloads(kind).len() + builder.take_interior_payloads(kind).len()
+    })
+}
+
+/// Gives each cell of `builder` the height of what it holds (LGT-66): the box of each object
+/// outside interiors, data layers' included, and the bounds of the interiors it hosts.
+fn add_heights(
+    builder: &mut ManifestBuilder,
+    read: &WorldRead,
+    meshes: &BTreeMap<AssetId, Vec<u8>>,
+) -> Result<(), String> {
+    let mut boxes: BTreeMap<AssetId, Option<[[f32; 3]; 2]>> = BTreeMap::new();
+    for (object, &(cell, interior)) in read.file.objects.iter().zip(&read.places) {
+        if interior.is_some() {
+            continue;
+        }
+        let guid = object.guid;
+        let id = read.mesh(object)?.id;
+        if let std::collections::btree_map::Entry::Vacant(slot) = boxes.entry(id) {
+            let mesh = euc_asset_pipeline::decode_cooked_mesh(&meshes[&id])
+                .map_err(|e| format!("object {guid}: its mesh {e}"))?;
+            slot.insert(mesh.positions.iter().fold(None, |bounds, p| {
+                let [low, high] = bounds.unwrap_or([*p; 2]);
+                Some([
+                    std::array::from_fn(|i| low[i].min(p[i])),
+                    std::array::from_fn(|i| high[i].max(p[i])),
+                ])
+            }));
+        }
+        let Some(bounds) = boxes[&id] else {
+            continue;
+        };
+        let corners = (0..8usize).map(|corner| {
+            object.place(std::array::from_fn(|axis| bounds[corner >> axis & 1][axis]))
+        });
+        let (low, high) = corners.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+            (low.min(at.0.y), high.max(at.0.y))
+        });
+        builder.include_height(cell, round_down(low), round_up(high));
+    }
+    for interior in &read.interiors {
+        let host = read.grid.assign(interior.bounds).cell;
+        let (low, high) = (interior.bounds.min.0.y, interior.bounds.max.0.y);
+        builder.include_height(host, round_down(low), round_up(high));
+    }
+    Ok(())
+}
+
+/// The greatest `f32` that is not above `y`.
+fn round_down(y: f64) -> f32 {
+    let near = y as f32;
+    if f64::from(near) > y {
+        near.next_down()
+    } else {
+        near
+    }
+}
+
+/// The least `f32` that is not below `y`.
+fn round_up(y: f64) -> f32 {
+    -round_down(-y)
 }
 
 /// The file name of `world`'s manifest in a cook's output folder.

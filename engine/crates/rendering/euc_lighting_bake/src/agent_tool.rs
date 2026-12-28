@@ -12,7 +12,7 @@ use euc_agent_surface::{Args, ToolError};
 use euc_lighting::LightBaker;
 use serde_json::{json, Value};
 
-use crate::command::{cook_light_bake_at, parse_cell, BakeQuality};
+use crate::command::{cook_light_bake_at, parse_cell, BakePayloads, BakeQuality};
 
 /// Bakes cooked worlds of the project at `root`, with its content at `root/content`.
 pub struct ProjectBaker {
@@ -49,7 +49,7 @@ impl LightBaker for ProjectBaker {
         if !world.is_dir() {
             return Err(ToolError::not_found(
                 format!("cooked world `{}`", args.required_str("world")?),
-                "Name a folder that holds manifest.mwm and its payloads, as a world cook writes it.",
+                "Name a folder that holds <world>.manifest and its payloads, as `eucalyptus-cook world hlod --out` writes it.",
             ));
         }
         if !bake.is_file() {
@@ -63,6 +63,17 @@ impl LightBaker for ProjectBaker {
             .str("payloads")
             .map(|p| self.path(p, "/payloads"))
             .transpose()?;
+        let payloads = match (&payloads, args.bool("list").unwrap_or(false)) {
+            (Some(_), true) => {
+                return Err(ToolError::invalid(
+                    "/list",
+                    "`list` writes the payloads into the world folder; leave `payloads` out",
+                ))
+            }
+            (Some(dir), false) => BakePayloads::Folder(dir),
+            (None, true) => BakePayloads::World,
+            (None, false) => BakePayloads::None,
+        };
         let quality = match args.str("quality") {
             None => BakeQuality::Project,
             Some(name) => BakeQuality::parse(name).ok_or_else(|| {
@@ -86,7 +97,7 @@ impl LightBaker for ProjectBaker {
             &bake,
             &cells,
             out.as_deref(),
-            payloads.as_deref(),
+            payloads,
             quality,
         )
         .map_err(ToolError::failed)?;
@@ -132,6 +143,10 @@ impl LightBaker for ProjectBaker {
         });
         if !interiors.is_empty() {
             out["interiors"] = Value::Array(interiors);
+        }
+        if let Some(done) = report.listed {
+            out["listed"] = json!(done.listed);
+            out["removed"] = json!(done.removed);
         }
         Ok(out)
     }

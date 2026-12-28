@@ -47,12 +47,13 @@ pub fn light_bake_input() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "world": { "type": "string", "minLength": 1, "description": "A cooked world folder relative to the project root: manifest.mwm and each payload and cooked mesh it names, as a cook writes them." },
+            "world": { "type": "string", "minLength": 1, "description": "A cooked world folder relative to the project root: <world>.manifest and each payload and cooked mesh it names, as eucalyptus-cook world hlod --out writes them. With more than one world in it, the bake file's `world` picks one." },
             "bake": { "type": "string", "minLength": 1, "description": "The bake file (RON) relative to the project root: the time-of-day keys and each material's bake values, as eucalyptus-cook light bake reads it." },
             "cells": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+/[0-9]+/[0-9]+/[0-9]+$" }, "maxItems": 4096, "description": "Leaf cells as L/X/Y/S (level, x, y, slab), each with the interiors over or under it; every leaf cell and every interior when left out." },
             "quality": { "enum": ["project", "preview", "standard", "high"], "default": "project", "description": "Rays a probe, samples a lightmap texel and samples a capture texel: `project` keeps the project's values and the bake file's, as eucalyptus-cook light bake bakes." },
             "out": { "type": "string", "minLength": 1, "description": "A folder relative to the project root to write each result to, named as eucalyptus-cook light bake --out names them." },
-            "payloads": { "type": "string", "minLength": 1, "description": "A folder relative to the project root to write each cell's and interior's streamed baked lighting payloads to (the bake file's `world` names the world's asset id)." }
+            "payloads": { "type": "string", "minLength": 1, "description": "A folder relative to the project root to write each cell's and interior's streamed baked lighting payloads to. No manifest lists them; not with `list`." },
+            "list": { "type": "boolean", "default": false, "description": "Changes the world folder: writes each cell's and interior's streamed baked lighting payloads into it and lists them in its manifest, so the running world streams them, and removes the files of baked lighting it lists no more. With `cells`, only the baked cells' and interiors' payloads are replaced." }
         },
         "required": ["world", "bake"],
         "additionalProperties": false
@@ -310,14 +311,14 @@ impl AgentSurface for LightSurface {
                 ToolDesc::new(
                     "light_bake",
                     "Bake a cooked world's lighting",
-                    "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures; then per interior a lightmap of its own a key. The same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell and per interior, what it baked and how many of its steps came from the cache; `steps` counts both, and `interiors` is left out when there are none. Runs to the end before it returns.",
+                    "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures; then per interior a lightmap of its own a key. The same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell and per interior, what it baked and how many of its steps came from the cache; `steps` counts both, and `interiors` is left out when there are none. With `list`, also how many payloads the world's manifest now lists from this bake and how many old files were removed. Runs to the end before it returns.",
                     Permission::AssetWrite,
                 )
                 .example(
                     "Bake one cell for a quick look",
                     json!({"world": "cooked/world", "bake": "config/bake.ron", "cells": ["0/1/8/0"], "quality": "preview"}),
                 )
-                .output(json!({"type": "object", "properties": {"quality": {"type": "string"}, "cells": {"type": "array", "items": {"type": "object", "properties": {"cell": {"type": "string"}, "probe_volumes": {"type": "integer"}, "lightmaps": {"type": "integer"}, "captures": {"type": "integer"}, "steps": {"type": "integer"}, "cache_hits": {"type": "integer"}, "mismatches": {"type": "integer"}}, "required": ["cell", "probe_volumes", "lightmaps", "captures", "steps", "cache_hits", "mismatches"]}}, "interiors": {"type": "array", "items": {"type": "object", "properties": {"interior": {"type": "integer"}, "lightmaps": {"type": "integer"}, "steps": {"type": "integer"}, "cache_hits": {"type": "integer"}, "mismatches": {"type": "integer"}}, "required": ["interior", "lightmaps", "steps", "cache_hits", "mismatches"]}}, "steps": {"type": "integer"}, "cache_hits": {"type": "integer"}}, "required": ["quality", "cells", "steps", "cache_hits"]}))
+                .output(json!({"type": "object", "properties": {"quality": {"type": "string"}, "cells": {"type": "array", "items": {"type": "object", "properties": {"cell": {"type": "string"}, "probe_volumes": {"type": "integer"}, "lightmaps": {"type": "integer"}, "captures": {"type": "integer"}, "steps": {"type": "integer"}, "cache_hits": {"type": "integer"}, "mismatches": {"type": "integer"}}, "required": ["cell", "probe_volumes", "lightmaps", "captures", "steps", "cache_hits", "mismatches"]}}, "interiors": {"type": "array", "items": {"type": "object", "properties": {"interior": {"type": "integer"}, "lightmaps": {"type": "integer"}, "steps": {"type": "integer"}, "cache_hits": {"type": "integer"}, "mismatches": {"type": "integer"}}, "required": ["interior", "lightmaps", "steps", "cache_hits", "mismatches"]}}, "steps": {"type": "integer"}, "cache_hits": {"type": "integer"}, "listed": {"type": "integer"}, "removed": {"type": "integer"}}, "required": ["quality", "cells", "steps", "cache_hits"]}))
                 .input(light_bake_input()),
             );
         }

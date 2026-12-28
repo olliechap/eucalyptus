@@ -39,6 +39,8 @@ euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 # A cell bake reads a cooked world: its manifest, grid and `static_meshes` payloads (LGT-22).
 euc_world = { workspace = true }
+# `light bake --list` adds its payloads to the manifest the world cook wrote (LGT-66).
+euc_world_cook = { workspace = true }
 # The bake file `eucalyptus-cook light bake` reads (LGT-22).
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -47,8 +49,6 @@ thiserror = { workspace = true }
 # LGT-35's tests call `light_bake` through a registry, as the engine server does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
-# LGT-22's tests write the cooked worlds they bake with the world cook's manifest writer.
-euc_world_cook = { workspace = true }
 # LGT-31's golden compares rendered images by FLIP.
 euc_verify = { workspace = true }
 # LGT-30's size budget row records its sample through the perf gate's bench log.

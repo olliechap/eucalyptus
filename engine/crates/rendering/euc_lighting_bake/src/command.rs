@@ -2,10 +2,10 @@
 //! cells through the project's [`Cooker`]: its cache, local and shared, its workers, its
 //! double-cook sample and its host tag ([`Cooker::step_runner`]).
 //!
-//! The world is a directory a cook wrote: `manifest.mwm` and each payload and cooked mesh the
-//! manifest names as a file `<asset id, 32 hex digits>.<anything>`. The bake file (RON) gives
-//! what a cooked world does not hold yet, the time-of-day keys and each material's bake values;
-//! everything else comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
+//! The world is a folder `eucalyptus-cook world hlod --out` wrote (LGT-66): `<world>.manifest`,
+//! whose name gives the world's asset id, and each payload and cooked mesh the manifest names as
+//! a file `<asset id, 32 hex digits>.<anything>`. The bake file (RON) gives what a cooked world
+//! does not hold yet, the time-of-day keys and each material's bake values; everything else comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
 //!
 //! ```ron
 //! (
@@ -19,7 +19,7 @@
 //!     lightmaps: true,          // optional
 //!     capture_samples: 64,      // optional; 0 bakes no captures
 //!     seed: 0,                  // optional
-//!     world: "e0c41157",        // the world's asset id, hex; needed for --payloads
+//!     world: "e0c41157",        // optional: which world, hex, of a folder that holds several
 //! )
 //! ```
 //!
@@ -28,29 +28,81 @@
 //! `--payloads DIR` the command writes each baked cell's streamed payloads there (LGT-37):
 //! `<asset id, 32 hex>.mblc` (the cell's `baked_lighting` index) and `.mblk` (a key's
 //! `baked_lighting_key`), and for a cell with baked captures `.mrci` (its `reflection_captures`
-//! index) and `.mrcp` (each `reflection_capture` part, LGT-27), for the world cook to list in
-//! the manifest.
+//! index) and `.mrcp` (each `reflection_capture` part, LGT-27), and lists them nowhere.
+//!
+//! `--list` writes the same payloads into the world's folder and lists them in its manifest, so
+//! the running world streams them. The payloads are written first and the manifest last, each
+//! whole or not at all; then the files of baked lighting that is listed no more are removed.
+//! With `--cell` only the baked cells' and interiors' payloads are replaced. A new `world hlod`
+//! leaves the baked lighting out of its manifest, and `terrain shelter` keeps it, so the order is
+//! `world hlod`, `terrain shelter`, `light bake --list`.
 //!
 //! Interiors are baked after the cells (WPART-46): all of them, or with `--cell` those over a
 //! listed cell. One with lightmapped meshes gets `interior-<id>.<key>.lightmap` files and its own
 //! `.mblc` and `.mblk` payloads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use euc_asset_db::AssetId;
+use euc_asset_db::{write_atomic, AssetId};
 use euc_asset_pipeline::Cooker;
-use euc_world::{CellId, PayloadRecord, WorldManifest};
+use euc_world::{
+    payload_kind_hash, CellId, InteriorId, PayloadRecord, WorldManifest, STATIC_MESHES_KIND,
+};
+use euc_world_cook::{manifest_name, ManifestBuilder};
 use serde::Deserialize;
 
 use crate::cell::{
     over_footprint, BakeContent, CellBake, CellBakeSettings, CellBaker, InteriorBake, TimeKey,
 };
-use crate::cell_payloads::{baked_cell_payloads, baked_interior_payloads};
-use crate::{BakeMaterial, BakeSun};
+use crate::cell_payloads::{
+    baked_cell_payloads, baked_interior_payloads, CellPayload, InteriorPayload,
+};
+use crate::{BakeMaterial, BakeSun, STATIC_LIGHTING_KIND};
 
-/// The manifest's file name in a world directory.
-pub const WORLD_MANIFEST_FILE: &str = "manifest.mwm";
+/// The manifest's name before LGT-66, which is no longer read.
+const OLD_MANIFEST_FILE: &str = "manifest.mwm";
+
+/// How to mend a folder that lacks what its manifest names.
+const COOK_AGAIN: &str = "run `eucalyptus-cook world hlod --out` with this folder again";
+
+/// Each payload kind a bake makes, and its files' extension.
+const PAYLOAD_KINDS: [(&str, &str); 4] = [
+    (euc_lighting::BAKED_LIGHTING_NAME, "mblc"),
+    (euc_lighting::BAKED_LIGHTING_KEY_NAME, "mblk"),
+    (euc_lighting::REFLECTION_CAPTURES_NAME, "mrci"),
+    (euc_lighting::REFLECTION_CAPTURE_NAME, "mrcp"),
+];
+
+/// The file name of a baked lighting payload.
+fn payload_name(record: &PayloadRecord) -> Result<String, String> {
+    PAYLOAD_KINDS
+        .iter()
+        .find(|(name, _)| payload_kind_hash(name) == record.kind)
+        .map(|(_, extension)| format!("{:032x}.{extension}", record.asset.0))
+        .ok_or_else(|| format!("payload {:032x} is not baked lighting", record.asset.0))
+}
+
+/// Where a bake's streamed payloads go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BakePayloads<'a> {
+    /// Nowhere.
+    #[default]
+    None,
+    /// To this folder, listed in no manifest (`--payloads`).
+    Folder(&'a Path),
+    /// To the world's own folder, listed in its manifest (`--list`).
+    World,
+}
+
+/// What `--list` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListedPayloads {
+    /// Baked lighting payloads written and listed by this run.
+    pub listed: usize,
+    /// Files of payloads that are listed no more, removed.
+    pub removed: usize,
+}
 
 type V3 = (f32, f32, f32);
 
@@ -127,7 +179,7 @@ impl DirContent {
         let path = self
             .files
             .get(&asset)
-            .ok_or_else(|| format!("no file for asset {:032x}", asset.0))?;
+            .ok_or_else(|| format!("no file for asset {:032x}; {COOK_AGAIN}", asset.0))?;
         std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
@@ -154,10 +206,13 @@ pub struct LightBakeReport {
     pub cells: Vec<CellBake>,
     /// The interiors baked, those with nothing to bake included (WPART-46).
     pub interiors: Vec<InteriorBake>,
+    /// With `--list`, what it listed and removed (LGT-66).
+    pub listed: Option<ListedPayloads>,
 }
 
 impl LightBakeReport {
-    /// Short lines for a terminal: one a cell, one an interior with a lightmap, then the totals.
+    /// Short lines for a terminal: one a cell, one an interior with a lightmap, one for what was
+    /// listed, then the totals.
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.cells.len() + 1);
         let (mut steps, mut hits, mut bad) = (0, 0, 0);
@@ -189,6 +244,11 @@ impl LightBakeReport {
                 room.steps()
             ));
         }
+        if let Some(ListedPayloads { listed, removed }) = self.listed {
+            out.push(format!(
+                "listed {listed} payloads in the world's manifest, removed {removed} files"
+            ));
+        }
         let rooms = match rooms {
             0 => String::new(),
             n => format!(", {n} interiors"),
@@ -206,9 +266,10 @@ impl LightBakeReport {
 /// project at `project`, whose content is at `content`, with `bake_file`'s keys and materials.
 /// With `out`, writes each result there: `<cell bits, 16 hex>.<key>.probes` (`MPRB`),
 /// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`), and for an interior
-/// `interior-<id>.<key>.lightmap`. With `payloads`, writes
-/// each cell's streamed payloads there (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`, and its
-/// streamed reflection captures (LGT-27): `.mrci` (the index) and `.mrcp` (each part).
+/// `interior-<id>.<key>.lightmap`. `payloads` says where each cell's and interior's streamed
+/// payloads go (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`, and streamed reflection captures
+/// (LGT-27): `.mrci` (the index) and `.mrcp` (each part). A bake that fails changes nothing in
+/// `world_dir`.
 pub fn cook_light_bake(
     project: &Path,
     content: &Path,
@@ -216,7 +277,7 @@ pub fn cook_light_bake(
     bake_file: &Path,
     cells: &[CellId],
     out: Option<&Path>,
-    payloads: Option<&Path>,
+    payloads: BakePayloads<'_>,
 ) -> Result<LightBakeReport, String> {
     cook_light_bake_at(
         project,
@@ -304,7 +365,7 @@ pub fn cook_light_bake_at(
     bake_file: &Path,
     cells: &[CellId],
     out: Option<&Path>,
-    payloads: Option<&Path>,
+    payloads: BakePayloads<'_>,
     quality: BakeQuality,
 ) -> Result<LightBakeReport, String> {
     let text =
@@ -340,17 +401,12 @@ pub fn cook_light_bake_at(
         .iter()
         .map(|k| k.to_sun.map(|(x, y, z)| euc_math::Vec3::new(x, y, z)))
         .collect();
-    let world_id = match (Some(&file.world).filter(|w| !w.is_empty()), payloads) {
-        (Some(w), _) => {
-            Some(hex_id(w).ok_or_else(|| format!("world {w:?} is not a hex asset id"))?)
-        }
-        (None, Some(_)) => {
-            return Err("--payloads needs the bake file's `world`, the world's asset id".into())
-        }
-        (None, None) => None,
-    };
-    let directions = payloads
-        .map(|_| crate::cell_payloads::key_directions(&keys, &to_sun))
+    let named = Some(&file.world).filter(|w| !w.is_empty());
+    let named = named
+        .map(|w| hex_id(w).ok_or_else(|| format!("world {w:?} is not a hex asset id")))
+        .transpose()?;
+    let directions = (payloads != BakePayloads::None)
+        .then(|| crate::cell_payloads::key_directions(&keys, &to_sun))
         .transpose()
         .map_err(|e| e.to_string())?;
     let mut settings = CellBakeSettings::load(keys, project).map_err(|e| e.to_string())?;
@@ -362,34 +418,13 @@ pub fn cook_light_bake_at(
     quality.apply(&mut settings);
 
     // The world: its manifest and every file named by an asset id.
-    let manifest_path = world_dir.join(WORLD_MANIFEST_FILE);
+    let (world, manifest_path) = find_world(world_dir, named)?;
     let bytes =
         std::fs::read(&manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    let manifest =
-        WorldManifest::open(bytes).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
-    let mut files = BTreeMap::new();
-    let entries =
-        std::fs::read_dir(world_dir).map_err(|e| format!("{}: {e}", world_dir.display()))?;
-    for entry in entries {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let stem = name.split('.').next().unwrap_or("");
-        if stem.len() != 32 {
-            continue;
-        }
-        if let Some(id) = hex_id(stem)
-            && let Some(other) = files.insert(id, path.clone())
-        {
-            return Err(format!(
-                "asset {:032x} has two files: {} and {}",
-                id.0,
-                other.display(),
-                path.display()
-            ));
-        }
-    }
+    let manifest = WorldManifest::open(bytes.as_slice())
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let files = files_by_id(world_dir)?;
+    check_folder(&manifest, &files)?;
     let content_files = DirContent { files, materials };
 
     let cooker = Cooker::new(project, content).map_err(|e| e.to_string())?;
@@ -442,39 +477,249 @@ pub fn cook_light_bake_at(
             }
         }
     }
-    if let (Some(dir), Some(world), Some(directions)) = (payloads, world_id, &directions) {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let write = |record: &PayloadRecord, bytes: &[u8]| {
-            let kind = |name: &str| record.kind == euc_world::payload_kind_hash(name);
-            let ext = if kind(euc_lighting::BAKED_LIGHTING_NAME) {
-                "mblc"
-            } else if kind(euc_lighting::REFLECTION_CAPTURES_NAME) {
-                "mrci"
-            } else if kind(euc_lighting::REFLECTION_CAPTURE_NAME) {
-                "mrcp"
-            } else {
-                "mblk"
-            };
-            let path = dir.join(format!("{:032x}.{ext}", record.asset.0));
-            std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
-        };
+    let mut listed = None;
+    if let Some(directions) = &directions {
+        let mut made = MadePayloads::default();
         for cell in &baked {
+            made.cells.insert(cell.cell);
             let payloads = baked_cell_payloads(world, cell, directions);
-            for p in payloads.map_err(|e| e.to_string())? {
-                write(&p.record, &p.bytes)?;
-            }
+            made.of_cells.extend(payloads.map_err(|e| e.to_string())?);
         }
         for room in &interiors {
+            made.interiors.insert(room.interior);
             let payloads = baked_interior_payloads(world, room, directions);
-            for p in payloads.map_err(|e| e.to_string())? {
-                write(&p.record, &p.bytes)?;
-            }
+            made.of_interiors
+                .extend(payloads.map_err(|e| e.to_string())?);
+        }
+        match payloads {
+            BakePayloads::None => {}
+            BakePayloads::Folder(dir) => made.write(dir)?,
+            BakePayloads::World => listed = Some(made.list(world_dir, &manifest_path, &bytes)?),
         }
     }
     Ok(LightBakeReport {
         cells: baked,
         interiors,
+        listed,
     })
+}
+
+/// The manifest in `dir` and its world's id: `named`'s, or the only one there.
+fn find_world(dir: &Path, named: Option<AssetId>) -> Result<(AssetId, PathBuf), String> {
+    let mut worlds = BTreeMap::new();
+    let mut old = false;
+    for name in names(dir)? {
+        old |= name == OLD_MANIFEST_FILE;
+        if let Some(id) = name.strip_suffix(".manifest").and_then(file_id) {
+            worlds.insert(id, name);
+        }
+    }
+    let shown = dir.display();
+    let list = || worlds.values().cloned().collect::<Vec<_>>().join(", ");
+    match (named, worlds.len()) {
+        (_, 0) => {
+            let rename = if old {
+                format!(
+                    "; `{OLD_MANIFEST_FILE}` is no longer read: rename it `<world id>.manifest`"
+                )
+            } else {
+                String::new()
+            };
+            Err(format!(
+                "no world manifest in {shown}: `eucalyptus-cook world hlod --out` writes \
+                 `<world>.manifest`{rename}"
+            ))
+        }
+        (Some(world), _) => match worlds.get(&world) {
+            Some(name) => Ok((world, dir.join(name))),
+            None => Err(format!(
+                "no {} in {shown}, which the bake file's `world` names; it holds {}",
+                manifest_name(world),
+                list()
+            )),
+        },
+        (None, 1) => {
+            let (world, name) = worlds.pop_first().expect("one world");
+            Ok((world, dir.join(name)))
+        }
+        (None, _) => Err(format!(
+            "{shown} holds {} world manifests: {}; the bake file's `world` picks one",
+            worlds.len(),
+            list()
+        )),
+    }
+}
+
+/// The names of the files in `dir`, in order.
+fn names(dir: &Path) -> Result<Vec<String>, String> {
+    let shown = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(shown)? {
+        if let Ok(name) = entry.map_err(shown)?.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// 32 hex digits, as a cook writes an asset's id in a file name.
+fn file_id(digits: &str) -> Option<AssetId> {
+    let hex = digits.len() == 32 && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then(|| hex_id(digits)).flatten()
+}
+
+/// Every file of `dir` named by an asset id, but for the manifests and what a stopped
+/// [`write_atomic`] left.
+fn files_by_id(dir: &Path) -> Result<BTreeMap<AssetId, PathBuf>, String> {
+    let mut files: BTreeMap<AssetId, PathBuf> = BTreeMap::new();
+    for name in names(dir)? {
+        let mut parts = name.split('.');
+        let Some(id) = parts.next().and_then(file_id) else {
+            continue;
+        };
+        let extension = parts.next_back().unwrap_or("");
+        let unfinished = extension.strip_prefix("tmp").and_then(file_id).is_some();
+        if extension == "manifest" || unfinished {
+            continue;
+        }
+        let path = dir.join(&name);
+        if let Some(other) = files.insert(id, path.clone()) {
+            return Err(format!(
+                "asset {:032x} has two files: {} and {}",
+                id.0,
+                other.display(),
+                path.display()
+            ));
+        }
+    }
+    Ok(files)
+}
+
+/// Refuses a folder that lacks a payload the bake reads, or has another length of it than the
+/// manifest says.
+fn check_folder<B: AsRef<[u8]>>(
+    manifest: &WorldManifest<B>,
+    files: &BTreeMap<AssetId, PathBuf>,
+) -> Result<(), String> {
+    let check = |place: String, payload: PayloadRecord| {
+        if payload.layer.is_some()
+            || ![STATIC_MESHES_KIND, STATIC_LIGHTING_KIND].contains(&payload.kind)
+        {
+            return Ok(());
+        }
+        let Some(path) = files.get(&payload.asset) else {
+            return Err(format!(
+                "{place}: no file for its payload {:032x}; {COOK_AGAIN}",
+                payload.asset.0
+            ));
+        };
+        let length = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        if length != u64::from(payload.stored_bytes) {
+            return Err(format!(
+                "{place}: {} has {length} bytes and the manifest says {}; {COOK_AGAIN}",
+                path.display(),
+                payload.stored_bytes
+            ));
+        }
+        Ok(())
+    };
+    for cell in manifest.cells() {
+        for payload in manifest.payloads(&cell) {
+            check(format!("cell {}", cell.id), payload)?;
+        }
+    }
+    for room in manifest.interiors() {
+        for payload in manifest.interior_payloads(&room) {
+            check(format!("interior {}", room.id.0), payload)?;
+        }
+    }
+    Ok(())
+}
+
+/// The streamed payloads of one run, and what it baked, those without a payload included.
+#[derive(Default)]
+struct MadePayloads {
+    cells: BTreeSet<CellId>,
+    interiors: BTreeSet<InteriorId>,
+    of_cells: Vec<CellPayload>,
+    of_interiors: Vec<InteriorPayload>,
+}
+
+impl MadePayloads {
+    fn files(&self) -> impl Iterator<Item = (&PayloadRecord, &Vec<u8>)> {
+        let cells = self.of_cells.iter().map(|p| (&p.record, &p.bytes));
+        cells.chain(self.of_interiors.iter().map(|p| (&p.record, &p.bytes)))
+    }
+
+    /// Writes each payload to `dir`, whole or not at all.
+    fn write(&self, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for (record, bytes) in self.files() {
+            write_atomic(&dir.join(payload_name(record)?), bytes).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Writes the payloads to the world's folder `dir` and lists them in its manifest at `path`,
+    /// in place of what the same cells and interiors had. `read` is the manifest the bake read:
+    /// another one there now is a newer cook's, and nothing is written over it.
+    fn list(&self, dir: &Path, path: &Path, read: &[u8]) -> Result<ListedPayloads, String> {
+        let in_file = |e: String| format!("{}: {e}", path.display());
+        if std::fs::read(path).map_err(|e| in_file(e.to_string()))? != read {
+            return Err(in_file(
+                "the world was cooked again while this bake ran: run it again".into(),
+            ));
+        }
+        let manifest = WorldManifest::open(read).map_err(|e| in_file(e.to_string()))?;
+        let mut builder = ManifestBuilder::from_manifest(&manifest);
+        let mut gone = Vec::new();
+        for (kind, _) in PAYLOAD_KINDS {
+            let kind = payload_kind_hash(kind);
+            for (cell, record) in builder.take_payloads(kind) {
+                if self.cells.contains(&cell) {
+                    gone.push(record);
+                } else {
+                    builder.add_payload(cell, record);
+                }
+            }
+            for (interior, record) in builder.take_interior_payloads(kind) {
+                if self.interiors.contains(&interior) {
+                    gone.push(record);
+                } else {
+                    builder.add_interior_payload(interior, record);
+                }
+            }
+        }
+        for payload in &self.of_cells {
+            builder.add_payload(payload.cell, payload.record);
+        }
+        for payload in &self.of_interiors {
+            builder.add_interior_payload(payload.interior, payload.record);
+        }
+        let bytes = builder.finish().map_err(|e| in_file(e.to_string()))?;
+
+        // The payloads first: a manifest never lists one that is not there.
+        self.write(dir)?;
+        write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+
+        let listed: BTreeSet<AssetId> = self.files().map(|(record, _)| record.asset).collect();
+        let mut removed = 0;
+        for record in gone.iter().filter(|r| !listed.contains(&r.asset)) {
+            let old = dir.join(payload_name(record)?);
+            match std::fs::remove_file(&old) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", old.display())),
+            }
+        }
+        Ok(ListedPayloads {
+            listed: listed.len(),
+            removed,
+        })
+    }
 }
 
 /// Reads `L/X/Y/S` (level, x, y, slab) as a cell.
@@ -489,4 +734,54 @@ pub fn parse_cell(text: &str) -> Option<CellId> {
         y.parse().ok()?,
         s.parse().ok()?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bake can take hours: a manifest that is not the one it read is a newer cook's.
+    #[test]
+    fn a_world_cooked_again_meanwhile_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("euc-light-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let world = AssetId(7);
+        let path = dir.join(manifest_name(world));
+        let grid = euc_world::GridDesc::new(16.0, 2, 4, 64.0).unwrap();
+        let cell = CellId::new(0, 8, 8, 0).unwrap();
+        let mut builder = ManifestBuilder::new(grid);
+        builder.include_height(cell, 0.0, 1.0);
+        let read = builder.finish().unwrap();
+        builder.include_height(cell, 0.0, 2.0);
+        let newer = builder.finish().unwrap();
+        std::fs::write(&path, &newer).unwrap();
+
+        let made = MadePayloads {
+            cells: BTreeSet::from([cell]),
+            of_cells: vec![CellPayload {
+                cell,
+                record: PayloadRecord {
+                    kind: payload_kind_hash(euc_lighting::BAKED_LIGHTING_NAME),
+                    layer: None,
+                    asset: AssetId(9),
+                    level: 0,
+                    stored_bytes: 3,
+                    raw_bytes: 3,
+                },
+                bytes: vec![1, 2, 3],
+            }],
+            ..MadePayloads::default()
+        };
+        let err = made.list(&dir, &path, &read).unwrap_err();
+        assert!(err.contains("cooked again while this bake ran"), "{err}");
+        assert_eq!(names(&dir).unwrap(), [manifest_name(world)]);
+        assert_eq!(std::fs::read(&path).unwrap(), newer);
+
+        // Control: the manifest it read takes the payload.
+        let listed = made.list(&dir, &path, &newer).unwrap();
+        assert_eq!((listed.listed, listed.removed), (1, 0));
+        assert_eq!(names(&dir).unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

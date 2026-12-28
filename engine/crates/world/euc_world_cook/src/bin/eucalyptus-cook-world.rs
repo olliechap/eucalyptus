@@ -12,8 +12,16 @@ const USAGE: &str = "usage:
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
 
 hlod cooks the HLOD proxies of the world FILE describes through the project's cook cache,
-reports the steps it cooked again and why, and with --out writes each proxy there. The
-world.hlod_* settings come from DIR/config/world-partition.ron.";
+reports the steps it cooked again and why, and with --out writes the world's folder: each
+proxy, the static meshes and colliders of its cells, the cooked meshes they use, and
+<world>.manifest, which lists them. The world.hlod_* settings come from
+DIR/config/world-partition.ron.
+
+Two commands add to that folder, and a new hlod run leaves out what they added, so run them
+again after it, in this order:
+  eucalyptus-cook world hlod
+  eucalyptus-cook terrain shelter
+  eucalyptus-cook light bake --list";
 
 fn main() -> ExitCode {
     let all: Vec<String> = std::env::args().skip(1).collect();

@@ -47,7 +47,8 @@ const USAGE: &str = "usage:
   eucalyptus-cook fbx-worker
   eucalyptus-cook world hlod --world FILE [--project DIR] [--content DIR] [--out DIR]
   eucalyptus-cook terrain shelter --world FILE --terrain FILE --out DIR [--project DIR] [--content DIR]
-  eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR]
+  eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR] [--payloads DIR | --list]
+    (a world is cooked in this order: world hlod --out DIR, terrain shelter --out DIR, light bake --world DIR --list)
   eucalyptus-cook tilemap import|chunks --map PATH [--level NAME|--world NAME] [--options FILE] [--project DIR] [--content DIR] [--out FILE]
     (any other command runs eucalyptus-cook-<command> from beside this binary)
 

@@ -5254,14 +5254,14 @@ interior), `src/statics.rs` (`interior_instance`). Tests as above.
 **Still open:**
 - Within one probe spacing of an outside wall, what is lit by probes (characters, meshes without lightmap
   UVs, fog) still takes daylight from outside: LGT-67.
-- A world the two commands cook gets none of this until LGT-66.
+- Done for worlds the two commands cook: LGT-66.
 - Moving a chair retraces the probes of every cell within the margin, and their lightmaps, not the room's
   alone, because they share the light.
 - A room hosted above the leaf level gets probes only from leaf cells the manifest lists (LGT-22's limit).
 - A moving door's opening is baked open.
 - A leaf cell given no height range has 0 to 0 in the manifest, which cannot be told from flat ground at 0,
   so with a room at 500 m its probes cover 0 to 504 m at the widest spacing, and past about 1,020 m the bake
-  is refused as over its budget. The world cook gives a leaf no range today: LGT-66.
+  is refused as over its budget. The world cook gives cells their range since LGT-66.
 - Real-GPU run and real content: VER-23.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals");

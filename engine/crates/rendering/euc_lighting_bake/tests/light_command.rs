@@ -12,14 +12,16 @@ use euc_asset_pipeline::{encode_cooked_mesh, MeshIr};
 use euc_lighting::components::{LightCommon, PointLight};
 use euc_lighting_bake::{
     generate_lightmap_uvs, LightmapMesh, StaticLight, StaticLighting, UvSettings,
-    STATIC_LIGHTING_KIND, WORLD_MANIFEST_FILE,
+    STATIC_LIGHTING_KIND,
 };
 use euc_math::{DAabb, Quat, Vec3, WorldPos};
 use euc_world::{
     CellId, GridDesc, InteriorId, PayloadRecord, PortalId, PortalKind, PortalRecord, StaticMesh,
     StaticMeshes, STATIC_MESHES_KIND,
 };
-use euc_world_cook::{InteriorDesc, ManifestBuilder};
+use euc_world_cook::{manifest_name, InteriorDesc, ManifestBuilder};
+
+const WORLD: AssetId = AssetId(0xe0c4_1157);
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("euc-light-cmd-{name}-{}", std::process::id()));
@@ -178,7 +180,7 @@ fn write_world_with(dir: &Path, room: bool) {
         );
         files.insert(asset, bytes);
     }
-    std::fs::write(dir.join(WORLD_MANIFEST_FILE), manifest.finish().unwrap()).unwrap();
+    std::fs::write(dir.join(manifest_name(WORLD)), manifest.finish().unwrap()).unwrap();
     for (id, bytes) in files {
         std::fs::write(dir.join(format!("{:032x}.bin", id.0)), bytes).unwrap();
     }
@@ -339,7 +341,7 @@ fn payloads_are_written_and_the_same_each_run() {
     assert_eq!(decoded.receivers.len(), 1);
     assert_eq!(decoded.casters, vec![0]);
     // A night key baked with the moon as its sun is named by the sun's direction; a sunless
-    // key needs a direction, and --payloads the world's id.
+    // key needs a direction. The bake file need not name the world.
     let sunless = two_keys.replace(
         "sun: Some((direction: (0.0, 0.8, 0.6)",
         "to_sun: None, sun: Some((direction: (0.0, 0.8, 0.6)",
@@ -353,9 +355,10 @@ fn payloads_are_written_and_the_same_each_run() {
     std::fs::write(&bake, sunless).unwrap();
     let (ok, _, err) = call("p3");
     assert!(!ok && err.contains("no sun"), "{err}");
-    std::fs::write(&bake, BAKE).unwrap();
-    let (ok, _, err) = call("p4");
-    assert!(!ok && err.contains("world"), "{err}");
+    std::fs::write(&bake, two_keys.replace("    world: \"e0c41157\",\n", "")).unwrap();
+    let (ok, text, err) = call("p4");
+    assert!(ok, "{text}{err}");
+    assert_eq!(listing(&root.join("p4")), a);
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -448,7 +451,23 @@ fn bad_input_is_refused() {
     assert!(!ok && err.contains("bake.ron"), "{err}");
     std::fs::write(&bake, BAKE).unwrap();
     let (ok, _, err) = run(&["bake", "--world", &w, "--bake", &b, "--project", &w]);
-    assert!(!ok && err.contains(WORLD_MANIFEST_FILE), "{err}");
+    assert!(!ok && err.contains("no world manifest in"), "{err}");
+    // `--list` writes into the world, `--payloads` elsewhere.
+    let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-cook-light"))
+        .args([
+            "bake",
+            "--world",
+            &w,
+            "--bake",
+            &b,
+            "--list",
+            "--payloads",
+            &w,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exclude each other"));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -582,6 +601,53 @@ mod light_bake_tool {
         args["cells"] = json!(["0/8/8/0"]);
         let one = bake(&mut reg, args).unwrap();
         assert!(one.get("interiors").is_none(), "{one}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// LGT-66: `list` changes the world folder as `--list` does.
+    #[test]
+    fn the_tool_lists_as_the_command_does() {
+        let root = scratch("tool-list");
+        let (by_command, by_tool) = (project(&root, "command"), project(&root, "tool"));
+        for p in [&by_command, &by_tool] {
+            write_world_with(&p.join("cooked/world"), true);
+        }
+        let (ok, text, err) = run(&[
+            "bake",
+            "--world",
+            &by_command.join("cooked/world").display().to_string(),
+            "--list",
+            "--bake",
+            &by_command.join("bake.ron").display().to_string(),
+            "--project",
+            &by_command.display().to_string(),
+        ]);
+        assert!(ok, "{text}{err}");
+        // Two cells' indexes and keys, and the room's.
+        assert!(
+            text.contains(
+                "listed 6 payloads in the world's manifest, removed 0 files\nlight bake:"
+            ),
+            "{text}"
+        );
+        let mut reg = registry(&by_tool, Grants::all());
+        let mut args = json!({ "world": "cooked/world", "bake": "bake.ron", "list": true });
+        let before = listing(&by_tool.join("cooked/world"));
+        let done = bake(&mut reg, args.clone()).unwrap();
+        assert_eq!((&done["listed"], &done["removed"]), (&json!(6), &json!(0)));
+        let after = listing(&by_tool.join("cooked/world"));
+        assert_eq!(after.len(), before.len() + 6);
+        assert_eq!(after, listing(&by_command.join("cooked/world")));
+
+        args["payloads"] = json!("elsewhere");
+        let err = bake(&mut reg, args.clone()).unwrap_err().to_string();
+        assert!(err.contains("/list"), "{err}");
+        assert!(!by_tool.join("elsewhere").exists());
+        // Without `list` nothing is said of it.
+        args["list"] = json!(false);
+        let plain = bake(&mut reg, args).unwrap();
+        assert!(plain.get("listed").is_none() && plain.get("removed").is_none());
+        assert_eq!(listing(&by_tool.join("elsewhere")).len(), 6);
         let _ = std::fs::remove_dir_all(root);
     }
 
