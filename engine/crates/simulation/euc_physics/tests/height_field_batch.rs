@@ -165,7 +165,7 @@ fn a_field_given_as_values_is_the_ground_of_its_bytes() {
 
 #[test]
 fn a_bad_field_is_refused_as_its_bytes_are() {
-    let bad: [(&str, Change); 14] = [
+    let bad: [(&str, Change); 15] = [
         ("one row", |b| b.field.rows = 1),
         ("too many columns", |b| b.field.cols = 5_000),
         ("too few heights", |b| {
@@ -178,6 +178,9 @@ fn a_bad_field_is_refused_as_its_bytes_are() {
         ("a negative step", |b| b.field.height_step = -0.01),
         ("bounds past what a number holds", |b| {
             b.field.height_step = f32::MAX;
+        }),
+        ("no height at all to steps past what a number holds", |b| {
+            (b.field.scale[1], b.field.height_step) = (0.0, f32::MAX);
         }),
         ("too few holes", |b| {
             b.field.holes.as_mut().unwrap().pop();

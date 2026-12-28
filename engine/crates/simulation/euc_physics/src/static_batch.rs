@@ -278,7 +278,7 @@ impl PreparedStaticBatch {
     /// [`Self::prepare`], or without a grid [`Self::prepare_at`] `world_origin`, for one height
     /// field given as values. It is the same ground as a batch read from the field's bytes, in a
     /// part of the time, since no bytes are made. Its handles are others: a batch has one of the
-    /// two everywhere, on every peer.
+    /// two everywhere, on every peer, and a world that is given both holds the ground twice.
     pub fn prepare_height_field(
         batch: HeightFieldBatch,
         grid: Option<&RegionGrid>,
