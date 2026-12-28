@@ -140,13 +140,6 @@ impl Touching {
         new
     }
 
-    /// The same, and a pair that is there takes these sides.
-    fn put(&mut self, pair: Pair, sides: [Side; 2]) {
-        if self.pairs.insert(pair, sides).is_none() {
-            self.turned.insert((pair.1, pair.0));
-        }
-    }
-
     fn remove(&mut self, pair: Pair) -> Option<[Side; 2]> {
         self.turned.remove(&(pair.1, pair.0));
         self.pairs.remove(&pair)
@@ -325,6 +318,21 @@ fn rebase(from: WorldPos, to: WorldPos, v: Vector) -> Vector {
 
 fn rebase_pose(from: WorldPos, to: WorldPos, p: &Pose) -> Pose {
     Pose::from_parts(rebase(from, to, p.translation), p.rotation)
+}
+
+/// Puts a copy where its body is and will be, at its speeds.
+fn put_copy(ghost: &mut rp::RigidBody, [now, next]: [Pose; 2], [lin, ang]: [Vector; 2]) {
+    // Each setter leaves a value that is already set alone, so a still body's copy does
+    // not wake what lies beside it.
+    if *ghost.position() != now {
+        ghost.set_position(now, true);
+    }
+    if ghost.body_type() == rp::RigidBodyType::KinematicPositionBased {
+        ghost.set_next_kinematic_position(next);
+    } else {
+        ghost.set_linvel(lin, true);
+        ghost.set_angvel(ang, true);
+    }
 }
 
 /// A body taken out of a region's world with everything the world kept about it.
@@ -631,7 +639,10 @@ impl Grid {
     }
 
     pub(super) fn is_static(&self, body: BodyHandle) -> bool {
-        self.body(body).and_then(|(w, b)| w.body_kind(b)) == Some(BodyKind::Static)
+        let body = self
+            .body(body)
+            .and_then(|(w, b)| w.state.bodies.get(raw_body(b)));
+        body.is_some_and(rp::RigidBody::is_fixed)
     }
 
     /// The region that holds a joint between these bodies: a static never moves for a joint, so
@@ -1727,17 +1738,7 @@ impl Grid {
         let Some(ghost) = st.bodies.get_mut(g.raw) else {
             return;
         };
-        // Each setter leaves a value that is already set alone, so a still body's copy does
-        // not wake what lies beside it.
-        if *ghost.position() != now {
-            ghost.set_position(now, true);
-        }
-        if ghost.body_type() == rp::RigidBodyType::KinematicPositionBased {
-            ghost.set_next_kinematic_position(next);
-        } else {
-            ghost.set_linvel(lin, true);
-            ghost.set_angvel(ang, true);
-        }
+        put_copy(ghost, [now, next], [lin, ang]);
     }
 
     /// The engine's handle of a region collider, its own or a ghost's. `None` for a static

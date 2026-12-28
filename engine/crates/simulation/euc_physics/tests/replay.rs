@@ -236,7 +236,7 @@ fn a_heap_on_a_corner_goes_back_closely() {
 
 /// A body that is gone, and a joint, are left out, and the rest go back with what they still touch. The
 /// lift is told to go on from where it was later, so what it did before going back must not show.
-/// On regions about one try in 50 differs by less than 0.0001 mm, by a body near an edge (PHYS-67), and these three do not.
+/// On regions about one try in 50 differs by less than 0.0001 mm, by a body near an edge (PHYS-82), and these three do not.
 #[test]
 fn what_is_gone_is_left_out() {
     let jobs = JobSystem::new(0);
@@ -260,6 +260,86 @@ fn what_is_gone_is_left_out() {
         heap.tick -= 12;
         let is_same = first == heap.run(&jobs, 12);
         assert!(is_same, "{grid:?} at {tick}");
+    }
+}
+
+impl Heap {
+    /// Does to the world, between a snapshot and its restore, what a game may: a body goes and another takes its slot, one of a
+    /// dumb-bell's balls is taken for a new one, a body near the middle gets a collider more, and two are joined.
+    fn disturb(&mut self, round: usize) {
+        let moving = PhysicsSnapshotFilter::moving();
+        let bodies = self.world.snapshot_filtered(&moving).unwrap().bodies();
+        let mut dynamic = bodies.iter().filter(|b| b.kind == BodyKind::Dynamic);
+        let gone = dynamic.nth(4 + round * 5).unwrap();
+        let [bell, near, a, b] = [3, 8, 11, 16].map(|i| dynamic.clone().nth(i + round).unwrap());
+        self.world.destroy_body(gone.handle).unwrap();
+        let there = self
+            .world
+            .create_body(&BodyDesc::dynamic(at(0.1, 2.5, 0.1)))
+            .unwrap();
+        let ball = ColliderDesc::new(ShapeRef::sphere(0.2));
+        self.world.attach_collider(there, &ball).unwrap();
+        let old = self.world.colliders_of(bell.handle)[0];
+        self.world.detach_collider(old).unwrap();
+        for body in [bell, near] {
+            let more = ColliderDesc {
+                local: moved(Vec3::new(0.0, 0.1, 0.0)),
+                ..ball.clone()
+            };
+            self.world.attach_collider(body.handle, &more).unwrap();
+        }
+        let joint = JointDesc::new(a.handle, Some(b.handle), JointKind::Distance { max: 2.0 });
+        self.world.create_joint(&joint).unwrap();
+    }
+}
+
+/// Goes back three times as the heap falls and settles, to a snapshot of one in `every` of the bodies that move, and gives all that can
+/// be seen of it: the snapshot, the world that has gone back, and what it does after.
+fn seen_going_back(grid: Option<(f64, Vec3)>, every: usize, is_disturbed: bool) -> Vec<Vec<u8>> {
+    let jobs = JobSystem::new(0);
+    let mut heap = Heap::new(grid);
+    let mut seen = Vec::new();
+    for (round, ticks) in [40, 30, 60].into_iter().enumerate() {
+        heap.run(&jobs, ticks);
+        let moving = PhysicsSnapshotFilter::moving();
+        let all = heap.world.snapshot_filtered(&moving).unwrap().bodies();
+        let some = all.iter().step_by(every).map(|b| b.handle).collect();
+        let some = PhysicsSnapshotFilter {
+            bodies: BodySelection::Only(some),
+        };
+        let snapshot = heap.world.snapshot_filtered(&some).unwrap();
+        heap.run(&jobs, 9);
+        if is_disturbed {
+            heap.disturb(round);
+            heap.run(&jobs, 2);
+            heap.disturb(round);
+        }
+        let mut present = PhysicsSnapshot::default();
+        heap.world.restore_present(&snapshot, &mut present).unwrap();
+        let back = heap.world.snapshot_filtered(&moving).unwrap();
+        let after = heap.run(&jobs, 9);
+        seen.extend([snapshot.to_bytes(), present.to_bytes(), back.to_bytes()]);
+        seen.push(format!("{after:?} {:?}", heap.touches).into_bytes());
+    }
+    seen
+}
+
+/// What bodies touch is found by a look at each of them or at all that touches, whichever is sooner, and it is the same: in the
+/// snapshot, in the world that goes back to it, and after.
+#[cfg(feature = "test-faults")]
+#[test]
+fn either_way_to_look_finds_the_same() {
+    for grid in [None, Some((8.0, Vec3::ZERO)), Some((2.0, Vec3::ZERO))] {
+        for (every, is_disturbed) in [1, 3, 20].into_iter().flat_map(|n| [(n, false), (n, true)]) {
+            let runs = [0, usize::MAX].map(|times| {
+                let was = faults::set_looks(Some(times));
+                let seen = seen_going_back(grid, every, is_disturbed);
+                faults::set_looks(was);
+                seen
+            });
+            let is_same = runs[0] == runs[1];
+            assert!(is_same, "{grid:?}, one in {every}, {is_disturbed}");
+        }
     }
 }
 

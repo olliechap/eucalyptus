@@ -1363,12 +1363,12 @@ impl PhysicsWorld {
 
     /// One body's state, as a body-state snapshot holds it.
     fn one_body_state(&self, handle: BodyHandle) -> Option<BodyState> {
-        let meta = self.state.body_meta.get(&handle)?;
+        let kind = self.kind_here(handle)?;
         let rb = self.state.bodies.get(raw_body(handle))?;
         let next = rb.next_position();
         Some(BodyState {
             handle,
-            kind: meta.kind,
+            kind,
             translation: m3(rb.translation()),
             rotation: mquat(*rb.rotation()),
             linvel: m3(rb.linvel()),
@@ -1377,9 +1377,22 @@ impl PhysicsWorld {
             time_since_can_sleep: rb.activation().time_since_can_sleep,
             next_translation: m3(next.translation),
             next_rotation: mquat(next.rotation),
-            moved: self.state.moves.get(&handle).copied(),
+            moved: (kind == BodyKind::Kinematic)
+                .then(|| self.state.moves.get(&handle).copied())
+                .flatten(),
             region: RegionId::ZERO,
         })
+    }
+
+    /// A body's kind, by the backend's, which is only another while a step holds it.
+    fn kind_here(&self, body: BodyHandle) -> Option<BodyKind> {
+        let kind = match self.state.bodies.get(raw_body(body))?.body_type() {
+            rp::RigidBodyType::Fixed => BodyKind::Static,
+            rp::RigidBodyType::Dynamic => BodyKind::Dynamic,
+            _ => BodyKind::Kinematic,
+        };
+        debug_assert_eq!(Some(kind), self.body_kind(body));
+        Some(kind)
     }
 
     /// One body's part of [`PhysicsWorld::state_hash`], without its handle.
@@ -3664,28 +3677,34 @@ impl PhysicsWorld {
             let metas = &self.state.collider_meta;
             // A removal the restore undid: every one for a full restore; for a body-state
             // restore, those of restored bodies whose collider exists again.
-            let restored: Option<BTreeSet<BodyHandle>> = match &snapshot.content {
+            let restored = match &snapshot.content {
                 Content::Full(_) | Content::Grid(_) => None,
-                Content::Bodies(states) => Some(states.bodies.iter().map(|b| b.handle).collect()),
+                Content::Bodies(states) => Some(&states.bodies[..]),
+            };
+            let is_among = |bodies: &[BodyState], body: BodyHandle| {
+                bodies.binary_search_by_key(&body, |b| b.handle).is_ok()
             };
             buf.restore(
                 snapshot.tick,
                 |e| match &restored {
                     None => true,
-                    Some(bodies) => bodies.contains(&e.body) && metas.contains_key(&e.collider),
+                    Some(bodies) => is_among(bodies, e.body) && metas.contains_key(&e.collider),
                 },
                 // A static changed after the snapshot: a full restore undoes every change; a
                 // body-state restore undoes a teleport of a restored body, not an attachment.
                 |body, _, attached| match &restored {
                     None => true,
-                    Some(bodies) => !attached && bodies.contains(&body),
+                    Some(bodies) => !attached && is_among(bodies, body),
                 },
             );
-            match &snapshot.content {
-                Content::Full(_) | Content::Grid(_) => self.rewind_jump_all = true,
-                Content::Bodies(states) => self
-                    .rewind_jumps
-                    .extend(states.bodies.iter().map(|b| b.handle)),
+            match restored {
+                None => self.rewind_jump_all = true,
+                // Only what is recorded, which is all that they are asked of.
+                Some(bodies) => {
+                    let hit = self.state.hit_index.values().map(|(body, _)| *body);
+                    self.rewind_jumps
+                        .extend(hit.filter(|b| is_among(bodies, *b)));
+                }
             }
         }
         // The static query tree is rebuilt only when a restore moves a static body.
@@ -3846,7 +3865,7 @@ impl PhysicsWorld {
         }
         if let Some(kept) = &states.kept {
             let moving = states.bodies.iter().filter(|s| s.kind != BodyKind::Static);
-            st.restore_kept(moving.map(|s| s.handle), kept);
+            st.restore_kept(moving.map(|s| s.handle), kept, kept.pairs());
         }
         for (_, body) in states
             .hung

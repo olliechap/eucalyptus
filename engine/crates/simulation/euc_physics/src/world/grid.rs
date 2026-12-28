@@ -1067,7 +1067,7 @@ impl PhysicsWorld {
                 let moving = matches!(selection, BodySelection::Moving);
                 for (i, gn, route) in g.maps.bodies.iter() {
                     if moving
-                        && g.region(route.region).body_kind(route.inner) == Some(BodyKind::Static)
+                        && g.region(route.region).kind_here(route.inner) == Some(BodyKind::Static)
                     {
                         continue;
                     }
@@ -1117,7 +1117,7 @@ impl PhysicsWorld {
                 .get(s.handle.index(), s.handle.generation())
                 .ok_or(PhysicsError::SnapshotMismatch)?;
             let elsewhere = route.region != s.region;
-            if g.region(route.region).body_kind(route.inner) != Some(s.kind)
+            if g.region(route.region).kind_here(route.inner) != Some(s.kind)
                 || (elsewhere && s.kind == BodyKind::Static)
             {
                 return Err(PhysicsError::SnapshotMismatch);
@@ -1169,12 +1169,11 @@ impl PhysicsWorld {
             .filter(|s| s.kind != BodyKind::Static)
             .map(|s| s.handle)
             .collect();
+        let mut parts = BTreeMap::new();
         if let Some(kept) = &states.kept {
             // The copies that contacts are with, before the statics that move here are to be copied again.
             g.sync_statics();
-            for (id, kept) in g.split_kept(kept) {
-                per_region.entry(id).or_default().kept = Some(kept);
-            }
+            parts = g.split_kept(kept);
             g.forget_copies(&moving);
         }
         g.seams.statics.extend(statics);
@@ -1220,6 +1219,11 @@ impl PhysicsWorld {
                         content: Content::Bodies(std::mem::take(mine)),
                     };
                     w.restore(&snap)?;
+                    if let (Some(part), Content::Bodies(mine)) = (parts.get(id), &snap.content) {
+                        let moving = mine.bodies.iter().filter(|s| s.kind != BodyKind::Static);
+                        let moving = moving.map(|s| s.handle);
+                        w.state.restore_kept(moving, &part.kept, part.pairs());
+                    }
                 }
                 None => {
                     // No body here is restored: the region's buffer drops its newer slots and

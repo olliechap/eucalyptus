@@ -1,9 +1,9 @@
 //! What each region's in-house step keeps, in the engine's handles, for body-state snapshots (PHYS-10e).
 
 use super::super::grid::GridMaps;
-use super::super::step::kept::Names;
+use super::super::step::kept::{looks_through, Names};
 use super::*;
-use crate::snapshot::kept::{Kept, KeptBody, KeptJoint, KeptPair};
+use crate::snapshot::kept::{Kept, KeptBody, KeptJoint, KeptPair, KeptPatch};
 
 /// The engine's names for what is in a region.
 struct InRegion<'a> {
@@ -85,6 +85,22 @@ fn keep_bodies<'a>(
     }
 }
 
+/// A region's part of what is kept.
+#[derive(Default)]
+pub(in crate::world) struct Part<'a> {
+    /// Without the patches.
+    pub kept: Kept,
+    /// Those of each pair, where they are in the whole.
+    patches: Vec<&'a [KeptPatch]>,
+}
+
+impl Part<'_> {
+    pub fn pairs(&self) -> impl Iterator<Item = (&KeptPair, &[KeptPatch])> {
+        let patches = self.patches.iter().copied();
+        self.kept.pairs.iter().zip(patches)
+    }
+}
+
 impl Grid {
     /// What bodies about to go to other regions keep, for [`Grid::put_kept`] once they are there.
     pub(super) fn take_kept(&self, moves: &[(BodyHandle, RegionId)]) -> Kept {
@@ -135,7 +151,8 @@ impl Grid {
             let mut here: Vec<BodyHandle> = here.collect();
             here.sort_unstable();
             if let Some(w) = self.regions.get_mut(&id) {
-                w.state.restore_kept(here.into_iter(), &kept);
+                w.state
+                    .restore_kept(here.into_iter(), &kept.kept, kept.pairs());
             }
         }
     }
@@ -161,23 +178,34 @@ impl Grid {
 
     /// `kept` by the regions that hold the bodies now, in each region's own handles. A copy that a contact needs and that is
     /// gone is made again.
-    pub(in crate::world) fn split_kept(&mut self, kept: &Kept) -> BTreeMap<RegionId, Kept> {
-        let mut out: BTreeMap<RegionId, Kept> = BTreeMap::new();
+    pub(in crate::world) fn split_kept<'a>(
+        &mut self,
+        kept: &'a Kept,
+    ) -> BTreeMap<RegionId, Part<'a>> {
+        let mut out: BTreeMap<RegionId, Part> = BTreeMap::new();
         for b in &kept.bodies {
             if let Ok(route) = route_of(&self.maps, b.body) {
-                out.entry(route.region).or_default().bodies.push(KeptBody {
-                    body: route.inner,
-                    ..*b
-                });
+                out.entry(route.region)
+                    .or_default()
+                    .kept
+                    .bodies
+                    .push(KeptBody {
+                        body: route.inner,
+                        ..*b
+                    });
             }
         }
         for j in &kept.joints {
             let route = self.maps.joints.get(j.joint.index(), j.joint.generation());
             if let Some(route) = route {
-                out.entry(route.region).or_default().joints.push(KeptJoint {
-                    joint: route.inner,
-                    ..*j
-                });
+                out.entry(route.region)
+                    .or_default()
+                    .kept
+                    .joints
+                    .push(KeptJoint {
+                        joint: route.inner,
+                        ..*j
+                    });
             }
         }
         for (pair, patches) in kept.pairs() {
@@ -199,14 +227,14 @@ impl Grid {
                 continue;
             };
             let to = out.entry(pair.region).or_default();
-            to.pairs.push(KeptPair {
+            to.kept.pairs.push(KeptPair {
                 colliders: [a, b],
                 is_inner: [true; 2],
                 ..*pair
             });
-            to.patches.extend_from_slice(patches);
+            to.patches.push(patches);
         }
-        for k in out.values_mut() {
+        for Part { kept: k, .. } in out.values_mut() {
             k.substep = kept.substep;
             k.bodies.sort_by_key(|b| b.body);
         }
@@ -222,7 +250,7 @@ impl Grid {
                 continue;
             };
             let place = route_of(&self.maps, left.body).ok();
-            let bodies = place.and_then(|r| Some((out.get_mut(&r.region)?, r.inner)));
+            let bodies = place.and_then(|r| Some((&mut out.get_mut(&r.region)?.kept, r.inner)));
             if let Some((k, inner)) = bodies
                 && let Ok(at) = k.bodies.binary_search_by_key(&inner, |b| b.body)
             {
@@ -253,82 +281,159 @@ impl Grid {
     /// Forgets what the copies of `restored`, moving bodies in handle order, touch in every region.
     pub(in crate::world) fn forget_copies(&mut self, restored: &[BodyHandle]) {
         for w in self.regions.values_mut() {
-            let State { own, seam, .. } = &mut w.state;
+            let State {
+                own,
+                seam,
+                colliders,
+                ..
+            } = &mut w.state;
             let Some(own) = own else {
                 continue;
             };
-            for g in restored.iter().filter_map(|b| seam.ghosts.get(b)) {
-                let colliders = g.colliders.iter().map(|(c, _)| *c);
-                own.forget(colliders);
-            }
+            let copies = copies_of(&seam.ghosts, restored);
+            own.forget_all(copies.map(|(_, g)| (g.raw, &g.colliders[..])), colliders);
         }
     }
 
     /// Puts the copies of `restored` where the bodies are again, and what touches in `kept` in the place of what the world has
     /// told of them since.
     pub(in crate::world) fn settle_copies(&mut self, restored: &[BodyHandle], kept: &Kept) {
-        let ghosts: Vec<GhostPose> = self
-            .regions
-            .iter()
-            .flat_map(|(to, w)| {
-                let ghosts = &w.state.seam.ghosts;
-                let here = restored.iter().filter(|b| ghosts.contains_key(b));
-                here.map(|b| (*to, *b))
-            })
-            .filter_map(|(to, body)| {
-                Some(GhostPose {
-                    to,
-                    body,
-                    route: route_of(&self.maps, body).ok()?,
-                    held_still: false,
-                })
-            })
-            .collect();
         let changed: BTreeSet<BodyHandle> = kept
             .bodies
             .iter()
             .filter(|b| b.is_changed)
             .map(|b| b.body)
             .collect();
-        for g in &ghosts {
-            self.sync_ghost(g);
-            let Some(w) = self.regions.get_mut(&g.to) else {
-                continue;
-            };
-            if let Some(ghost) = w.state.seam.ghosts.get(&g.body) {
-                let (raw, of) = (ghost.raw, ghost.of);
-                w.state
-                    .settle_copy(raw, of == BodyKind::Dynamic || changed.contains(&g.body));
+        let routes: Vec<Option<BodyRoute>> = restored
+            .iter()
+            .map(|b| route_of(&self.maps, *b).ok())
+            .collect();
+        let regions: Vec<RegionId> = self.regions.keys().copied().collect();
+        let mut settled = Vec::new();
+        let mut others = Vec::new();
+        for to in regions {
+            let origin = self.grid.origin(to);
+            for (i, g) in copies_of(&self.regions[&to].state.seam.ghosts, restored) {
+                let Some(route) = routes[i] else {
+                    continue;
+                };
+                let is_changed = g.of == BodyKind::Dynamic || changed.contains(&restored[i]);
+                let source = &self.regions[&route.region].state.bodies;
+                let rb = source.get(raw_body(route.inner));
+                // One that is as it was made, as nearly all are, only goes there.
+                let same = |rb: &&rp::RigidBody| {
+                    !g.new && g.from == route.region && g.source == rb.colliders()
+                };
+                match rb.filter(same) {
+                    Some(rb) => {
+                        let from = self.grid.origin(route.region);
+                        let poses = [rb.position(), rb.next_position()];
+                        let poses = poses.map(|p| rebase_pose(from, origin, p));
+                        let speeds = [rb.linvel(), rb.angvel()];
+                        settled.push((g.raw, poses, speeds, is_changed));
+                    }
+                    None => others.push((restored[i], route, is_changed)),
+                }
+            }
+            if let Some(w) = self.regions.get_mut(&to) {
+                for (raw, poses, speeds, is_changed) in settled.drain(..) {
+                    if let Some(ghost) = w.state.bodies.get_mut(raw) {
+                        put_copy(ghost, poses, speeds);
+                    }
+                    w.state.settle_copy(raw, is_changed);
+                }
+            }
+            for (body, route, is_changed) in others.drain(..) {
+                self.sync_ghost(&GhostPose {
+                    to,
+                    body,
+                    route,
+                    held_still: false,
+                });
+                if let Some(w) = self.regions.get_mut(&to)
+                    && let Some(ghost) = w.state.seam.ghosts.get(&body)
+                {
+                    let raw = ghost.raw;
+                    w.state.settle_copy(raw, is_changed);
+                }
             }
         }
-        let colliders = restored.iter().filter_map(|b| {
-            let r = route_of(&self.maps, *b).ok()?;
-            let bodies = &self.regions.get(&r.region)?.state.bodies;
-            Some((r.region, bodies.get(raw_body(r.inner))?.colliders()))
-        });
-        let touched: Vec<Pair> = colliders
-            .flat_map(|(id, all)| all.iter().map(move |c| (id, collider_handle(*c))))
-            .filter_map(|(id, c)| self.maps.handles.collider(id, c))
-            .flat_map(|c| self.seams.touching.of(c))
-            // The end of a contact with what is gone has yet to be told.
-            .filter(|p| self.side(p.0).is_some() && self.side(p.1).is_some())
-            .collect();
+        self.settle_touching(restored, &routes, kept);
+    }
+
+    /// What touches in `kept` takes the place of what the world has told of `restored` since.
+    fn settle_touching(
+        &mut self,
+        restored: &[BodyHandle],
+        routes: &[Option<BodyRoute>],
+        kept: &Kept,
+    ) {
         let now = kept.pairs.iter().filter(|p| p.is_touching);
         let now = now.filter(|p| p.is_inner == [false; 2]);
         let mut now: Vec<Pair> = now
             .map(|p| pair_of(p.colliders[0], p.colliders[1]))
             .collect();
         now.sort_unstable();
+        now.dedup();
         // Most touch in both.
-        for p in touched {
-            if now.binary_search(&p).is_err() {
-                self.seams.touching.remove(p);
+        let mut gone = Vec::new();
+        let told = &self.seams.touching.pairs;
+        if looks_through(told.len(), restored.len()) {
+            let mut left = now.iter().peekable();
+            for p in told.keys() {
+                while left.next_if(|n| *n < p).is_some() {}
+                if left.peek() != Some(&p) {
+                    gone.push(*p);
+                }
             }
+            gone.retain(|p| {
+                [p.0, p.1].into_iter().any(|c| {
+                    let route = self.collider_route(c);
+                    route.is_some_and(|r| restored.binary_search(&r.body).is_ok())
+                })
+            });
+        } else {
+            let colliders = routes.iter().flatten().filter_map(|r| {
+                let bodies = &self.regions.get(&r.region)?.state.bodies;
+                Some((r.region, bodies.get(raw_body(r.inner))?.colliders()))
+            });
+            let theirs = colliders
+                .flat_map(|(id, all)| all.iter().map(move |c| (id, collider_handle(*c))))
+                .filter_map(|(id, c)| self.maps.handles.collider(id, c))
+                .flat_map(|c| self.seams.touching.of(c));
+            gone.extend(theirs.filter(|p| now.binary_search(p).is_err()));
         }
-        for (a, b) in now {
+        // The end of a contact with what is gone has yet to be told.
+        gone.retain(|p| self.side(p.0).is_some() && self.side(p.1).is_some());
+        for p in gone {
+            self.seams.touching.remove(p);
+        }
+        let mut new = now;
+        new.retain(|p| !self.seams.touching.pairs.contains_key(p));
+        for (a, b) in new {
             if let (Some(sa), Some(sb)) = (self.side(a), self.side(b)) {
-                self.seams.touching.put((a, b), [sa, sb]);
+                self.seams.touching.insert((a, b), [sa, sb]);
             }
         }
     }
+}
+
+/// Those of a region's copies that are of `restored`, in handle order as those are, each with its place there.
+fn copies_of<'a>(
+    ghosts: &'a BTreeMap<BodyHandle, Ghost>,
+    restored: &'a [BodyHandle],
+) -> impl Iterator<Item = (usize, &'a Ghost)> + Clone {
+    let is_few = !looks_through(ghosts.len(), restored.len());
+    let few = is_few.then(|| restored.iter().enumerate());
+    let few = few.into_iter().flatten();
+    let few = few.filter_map(|(i, b)| Some((i, ghosts.get(b)?)));
+    let mut at = 0;
+    let all = (!is_few).then(|| ghosts.iter());
+    let all = all.into_iter().flatten().filter_map(move |(b, g)| {
+        while restored.get(at).is_some_and(|r| r < b) {
+            at += 1;
+        }
+        (restored.get(at) == Some(b)).then_some((at, g))
+    });
+    few.chain(all)
 }

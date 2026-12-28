@@ -28,6 +28,72 @@ pub(in crate::world) struct Same;
 
 impl Names for Same {}
 
+/// Some of a world's bodies, to ask of one whether it is among them.
+struct Chosen {
+    /// Each one's generation, by index.
+    generations: Vec<Option<u32>>,
+    count: usize,
+}
+
+/// What is among so many things for each chosen body is found by a look at all of them, sooner than body by body.
+const LOOKS: usize = 16;
+
+/// Whether to look through all of `count` things for those of `chosen` bodies.
+pub(in crate::world) fn looks_through(count: usize, chosen: usize) -> bool {
+    #[cfg(feature = "test-faults")]
+    if let Some(times) = crate::faults::looks() {
+        return count <= chosen.saturating_mul(times);
+    }
+    count <= chosen * LOOKS
+}
+
+impl Chosen {
+    fn new(own: &Own) -> Chosen {
+        Chosen {
+            generations: vec![None; own.known.len()],
+            count: 0,
+        }
+    }
+
+    fn add(&mut self, body: Body) {
+        let (i, generation) = body.into_raw_parts();
+        let i = i as usize;
+        if self.generations.len() <= i {
+            self.generations.resize(i + 1, None);
+        }
+        self.generations[i] = Some(generation);
+        self.count += 1;
+    }
+
+    fn has(&self, body: Body) -> bool {
+        let (i, generation) = body.into_raw_parts();
+        self.generations.get(i as usize) == Some(&Some(generation))
+    }
+
+    /// Whether one of the pair's colliders is on one of them, and still there.
+    fn has_of(&self, pair: &Pair, colliders: &rp::ColliderSet) -> bool {
+        let mut sides = pair.bodies.iter().zip(&pair.colliders);
+        sides.any(|(b, c)| self.has(*b) && colliders.contains(*c))
+    }
+
+    /// Whether to look through all of `count` things for theirs.
+    fn looks_through(&self, count: usize) -> bool {
+        looks_through(count, self.count)
+    }
+
+    /// The joints on them, each once or twice, in no order.
+    fn joints(&self, st: &State, out: &mut Vec<rp::ImpulseJointHandle>, bodies: &[Body]) {
+        let joints = &st.impulse_joints;
+        if self.looks_through(joints.len()) {
+            let theirs = |j: &rp::ImpulseJoint| self.has(j.body1()) || self.has(j.body2());
+            out.extend(joints.iter().filter(|(_, j)| theirs(j)).map(|(h, _)| h));
+        } else {
+            let each = bodies.iter().flat_map(|b| joints.attached_joints(*b));
+            out.extend(each.map(|(_, _, h, _)| h));
+        }
+    }
+}
+
 impl State {
     /// Adds to `out` what the in-house step keeps of `bodies`, in the order of their handles: how each was left, its contacts and
     /// what its joints hold.
@@ -43,8 +109,8 @@ impl State {
         if out.substep == 0.0 {
             out.substep = own.substep;
         }
-        let mut pairs = Vec::new();
-        let mut joints = Vec::new();
+        let mut chosen = Chosen::new(own);
+        let mut there = Vec::with_capacity(bodies.size_hint().1.unwrap_or(0));
         for h in bodies {
             let raw = raw_body(h);
             let Some(rb) = self.bodies.get(raw) else {
@@ -53,13 +119,8 @@ impl State {
             let Some(body) = names.body(h) else {
                 continue;
             };
-            for c in rb.colliders() {
-                let [first, second] = own.places_of(*c);
-                pairs.extend(first.map(|i| i as u32));
-                pairs.extend(own.turned[second].iter().map(|(_, i)| *i));
-            }
-            let attached = self.impulse_joints.attached_joints(raw);
-            joints.extend(attached.map(|(_, _, h, _)| joint_handle(h)));
+            chosen.add(raw);
+            there.push(raw);
             let known = own.known.get(index(raw));
             let known = known.filter(|k| k.generation == h.generation());
             out.bodies.push(match known {
@@ -83,8 +144,25 @@ impl State {
                 },
             });
         }
-        pairs.sort_unstable();
-        pairs.dedup();
+        let mut pairs = Vec::new();
+        if chosen.looks_through(own.pairs.len()) {
+            let all = own.pairs.iter().enumerate();
+            let theirs = all.filter(|(_, p)| chosen.has_of(p, &self.colliders));
+            pairs.extend(theirs.map(|(i, _)| i as u32));
+        } else {
+            for rb in there.iter().filter_map(|b| self.bodies.get(*b)) {
+                for c in rb.colliders() {
+                    let [first, second] = own.places_of(*c);
+                    pairs.extend(first.map(|i| i as u32));
+                    pairs.extend(own.turned[second].iter().map(|(_, i)| *i));
+                }
+            }
+            pairs.sort_unstable();
+            pairs.dedup();
+        }
+        let mut joints = Vec::new();
+        chosen.joints(self, &mut joints, &there);
+        let mut joints: Vec<_> = joints.into_iter().map(joint_handle).collect();
         for i in pairs {
             let pair = &own.pairs[i as usize];
             // One that was never near enough is found anew all the same.
@@ -105,23 +183,23 @@ impl State {
                 centres: pair.centres,
                 patches: pair.held.len() as u32,
             });
+            let first = out.patches.len();
             let patches = pair.patches.iter().zip(&pair.held);
-            out.patches.extend(patches.map(|(patch, held)| {
-                let mut manifold = held.manifold;
+            out.patches.extend(patches.map(|(patch, held)| KeptPatch {
+                patch: *patch,
+                manifold: held.manifold,
+                of: held.of,
+            }));
+            // Where they are, for to copy them takes most of the time.
+            for KeptPatch { manifold, of, .. } in &mut out.patches[first..] {
                 manifold.bodies = [0; 2];
                 let count = manifold.count;
                 manifold.points[..count]
                     .iter_mut()
                     .for_each(|p| p.total = 0.0);
                 manifold.points[count..].fill(solve::Point::default());
-                let mut of = held.of;
                 of[count..].fill(0);
-                KeptPatch {
-                    patch: *patch,
-                    manifold,
-                    of,
-                }
-            }));
+            }
         }
         joints.sort_unstable();
         joints.dedup();
@@ -140,29 +218,27 @@ impl State {
     }
 
     /// Puts back what [`State::keep`] gave of `restored`, moving bodies whose state is set already, all by this world's
-    /// own handles and in their order, as `kept`'s bodies are. What they touched since is forgotten, and what is gone is left out.
-    pub(in crate::world) fn restore_kept(
+    /// own handles and in their order, as `kept`'s bodies are. `pairs` are taken in place of `kept`'s. What they touched since is forgotten, and what is gone is left out.
+    pub(in crate::world) fn restore_kept<'a>(
         &mut self,
         restored: impl Iterator<Item = BodyHandle>,
         kept: &Kept,
+        pairs: impl Iterator<Item = (&'a KeptPair, &'a [KeptPatch])>,
     ) {
         let Some(mut own) = self.own.take() else {
             return;
         };
         let mut bodies = kept.bodies.iter().peekable();
-        let mut ties = Vec::new();
+        let mut chosen = Chosen::new(&own);
+        let mut there = Vec::with_capacity(kept.bodies.len());
         for h in restored {
             let raw = raw_body(h);
-            ties.extend(
-                self.impulse_joints
-                    .attached_joints(raw)
-                    .map(|(_, _, h, _)| h),
-            );
             let Some(rb) = self.bodies.get(raw) else {
                 continue;
             };
+            chosen.add(raw);
+            there.push(raw);
             let colliders = rb.colliders();
-            own.forget(colliders.iter().copied());
             let known = own.known_of(raw);
             known.is_displaced = true;
             while bodies.next_if(|k| k.body < h).is_some() {}
@@ -183,6 +259,15 @@ impl State {
             known.kicked = k.kicked;
             known.steady = k.steady;
         }
+        if chosen.looks_through(own.pairs.len()) {
+            own.forget_chosen(&chosen, &self.colliders);
+        } else {
+            for rb in there.iter().filter_map(|b| self.bodies.get(*b)) {
+                own.forget(rb.colliders().iter().copied());
+            }
+        }
+        let mut ties = Vec::new();
+        chosen.joints(self, &mut ties, &there);
         // From one length of tick to another as the step itself does it.
         let by = if own.substep > 0.0 && kept.substep > 0.0 && own.substep != kept.substep {
             (own.substep / kept.substep).min(LONGER)
@@ -197,7 +282,7 @@ impl State {
             own.tie(h).hold = Hold::default();
         }
         // Woken as the step wakes what lay on something that was taken away, its time to sleep begun anew.
-        let left = own.put_pairs(kept, by, &self.colliders);
+        let left = own.put_pairs(pairs, by, &self.colliders);
         for body in &left {
             if let Some(rb) = self.bodies.get_mut(*body) {
                 rb.wake_up(true);
@@ -250,6 +335,28 @@ impl State {
 }
 
 impl Own {
+    /// Forgets what these bodies touch, each given with its colliders.
+    pub(in crate::world) fn forget_all<'a, T: 'a>(
+        &mut self,
+        bodies: impl Iterator<Item = (Body, &'a [(Collider, T)])> + Clone,
+        colliders: &rp::ColliderSet,
+    ) {
+        let mut chosen = Chosen::new(self);
+        bodies.clone().for_each(|(b, _)| chosen.add(b));
+        if chosen.looks_through(self.pairs.len()) {
+            self.forget_chosen(&chosen, colliders);
+        } else {
+            bodies.for_each(|(_, all)| self.forget(all.iter().map(|(c, _)| *c)));
+        }
+    }
+
+    fn forget_chosen(&mut self, chosen: &Chosen, colliders: &rp::ColliderSet) {
+        let pairs = self.pairs.iter_mut();
+        pairs
+            .filter(|p| chosen.has_of(p, colliders))
+            .for_each(Pair::forget);
+    }
+
     /// Forgets what these colliders touch, as if the tree had just found it.
     pub(in crate::world) fn forget(&mut self, colliders: impl Iterator<Item = Collider>) {
         for c in colliders {
@@ -286,16 +393,29 @@ impl Own {
     }
 
     /// Puts in kept contacts, and gives the bodies that lay on something that is gone.
-    fn put_pairs(&mut self, kept: &Kept, by: f32, colliders: &rp::ColliderSet) -> Vec<Body> {
+    fn put_pairs<'a>(
+        &mut self,
+        pairs: impl Iterator<Item = (&'a KeptPair, &'a [KeptPatch])>,
+        by: f32,
+        colliders: &rp::ColliderSet,
+    ) -> Vec<Body> {
         let mut left = Vec::new();
         let known = self.pairs.len();
-        for (k, patches) in kept.pairs() {
+        // They come in the order that they are in here, but where handles have changed.
+        let mut next = 0;
+        for (k, patches) in pairs {
             let [a, b] = k.colliders.map(raw_collider);
             let is_turned = key(b) < key(a);
             let pair = if is_turned { [b, a] } else { [a, b] };
-            let old = self.pairs[..known]
-                .binary_search_by_key(&pair.map(key), |p| p.colliders.map(key))
-                .ok();
+            let is_next = self.pairs[..known]
+                .get(next)
+                .is_some_and(|p| p.colliders == pair);
+            let old = is_next.then_some(next).or_else(|| {
+                self.pairs[..known]
+                    .binary_search_by_key(&pair.map(key), |p| p.colliders.map(key))
+                    .ok()
+            });
+            next = old.map_or(next, |at| at + 1);
             let at = match old {
                 Some(at) => at,
                 None => {
