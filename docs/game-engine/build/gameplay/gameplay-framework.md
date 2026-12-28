@@ -3592,16 +3592,176 @@ several jobs. A thumbnail. Handing streamed cells back on a mission retry (**Sti
 |---|---|---|---|
 | P5 | M | GAME-60, GAME-45, WPART-13 | todo |
 
-**Scope.** Outline, split from GAME-60 by `reviews/game60-ruling.md`; expand before starting. On the tick, a save clones
-and encodes the delta of every cell that ever changed. Keep the delta of a cell that is not live in its encoded form,
-shared and not copied, so that a capture takes a pointer for each and reads only the live cells; compress it off the
-tick. To settle: who encodes when a cell unloads, given that activation is sliced and has no thread; how
-`stored_deltas`, `CellDeltas` and `load_deltas` change for their callers; the removed guids a save needs from each
-delta without decoding it; where a delta that fails to encode is reported; how live cells get cheaper as well, or are
-sliced: without stored cells the capture took 2.1 ms in a container, over the 2 ms target. Gates: `bench_save_snapshot` within 2 ms, 4 ms at most, in GAME-60's scene; the timing half of the Save stress
-row, no hitch over 2 ms on the main thread while saving at 300 km/h; saves byte for byte as before.
+**Goal.** An autosave in a streamed world cannot be seen, however long the game has been played.
 
-**Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets; world-partition persistence.
+**Read first.** `reviews/game83-ruling.md`, `reviews/game60-ruling.md`; `euc_world`'s `src/activate/persist.rs`;
+`euc_gameplay`'s `src/save_world.rs`, `src/save_writer.rs`, and `CellStore`, `capture_save_with` and `Saves` in
+`src/save.rs`; `tests/bench_save.rs`.
+
+**Change.**
+
+| File | Change |
+|---|---|
+| `euc_world` `src/activate/persist.rs` | `SharedDelta`, `EntityRead`, `DeltaRead`, `read_deltas`; the store shares. |
+| `euc_world` `src/activate.rs`, `src/lib.rs` | Exports; the module docs. |
+| `euc_gameplay` `src/save.rs` | `ReadCells`, `CellStore::read_cells`, `CapturedSave`; `Saves::capture` gives one. |
+| `euc_gameplay` `src/save_world.rs` | `read_partition_cells`; loads hand their bytes on. |
+| `euc_gameplay` `src/save_writer.rs` | `Captured::game` is a `CapturedSave`, finished inside the catch. |
+| `euc_world` `tests/persistence.rs`, `euc_gameplay` `tests/save_cells.rs`, `tests/bench_save.rs` | Below. |
+| Docs | "Changes elsewhere" in the ruling. |
+
+If `persist.rs` grows too long, the new types go into `src/activate/persist/shared.rs`.
+
+**API.**
+
+```rust
+// euc_world
+
+/// A cell's delta that is shared and not copied, with its bytes once somebody has asked for them.
+#[derive(Clone, Debug)]
+pub struct SharedDelta(/* Arc of the CellDelta and a OnceLock of its bytes */);
+
+impl SharedDelta {
+    pub fn new(delta: CellDelta) -> Self;
+    /// [`CellDelta::decode`], keeping `bytes` when they are this build's encoding of the delta.
+    pub fn decode(bytes: &[u8]) -> Result<Self, WorldError>;
+    /// The delta's encoding, made the first time. A failure is not kept.
+    pub fn encoded(&self) -> Result<&[u8], WorldError>;
+    /// Whether the bytes are there already.
+    pub fn is_encoded(&self) -> bool;
+}
+// Deref to CellDelta. PartialEq compares the deltas, not the bytes.
+
+impl CellDeltas {
+    // get, set, take, iter, len, is_empty: as today, and:
+    pub fn set_shared(&mut self, cell: CellId, delta: SharedDelta);
+    pub fn iter_shared(&self) -> impl Iterator<Item = (CellId, &SharedDelta)> + '_;
+}
+
+/// Every cell's delta as of one tick, read but not yet compared. Owned and `Send`: finish it anywhere.
+pub struct DeltaRead { /* stored: Vec<(CellId, SharedDelta)>, live: the reads, unplaced */ }
+
+impl DeltaRead {
+    /// What `Activation::capture_deltas` gives.
+    pub fn finish(self) -> CellDeltas;
+}
+
+impl Activation {
+    /// The part of [`Self::capture_deltas`] that needs the world.
+    pub fn read_deltas(&self, world: &World) -> DeltaRead;
+}
+// And on WorldPartition. `capture_deltas` stays: `self.read_deltas(world).finish()`.
+
+// euc_gameplay
+
+/// What a [`CellStore`] read on the tick, and what is left to do with it.
+pub struct ReadCells {
+    /// As [`SavedCells::owned`]: needed at once, to leave these out of the pawns.
+    pub owned: BTreeSet<EntityGuid>,
+    /// The cells, ascending, and the global tombstones, sorted. Runs where the save is encoded.
+    pub rest: Box<dyn FnOnce() -> Result<(Vec<CellDelta>, Vec<EntityGuid>), SaveError> + Send>,
+}
+
+pub trait CellStore: Send + Sync + 'static {
+    // save_cells and load_cells as today, and:
+    /// [`Self::save_cells`] in two parts, so that a save costs the tick only the first. The default does it all.
+    fn read_cells(&self, world: &World, tombstones: &BTreeSet<EntityGuid>) -> Result<ReadCells, SaveError>;
+}
+
+/// A save as the tick took it.
+pub struct CapturedSave { /* private: the SaveGame without its cells, and the ReadCells */ }
+
+impl CapturedSave {
+    /// Compares and encodes what the tick read.
+    pub fn finish(self) -> Result<SaveGame, SaveError>;
+}
+
+impl Saves {
+    pub fn capture(world: &World, kind: SaveKind) -> Result<CapturedSave, SaveError>;
+}
+```
+
+`capture_save`, `capture_save_with`, `save_partition_cells` and `load_partition_cells` keep their signatures and
+results. `Saves::capture` changes its result; only GAME-60's bench and `Saves` itself call it.
+
+**Steps.**
+
+1. **Split the capture.** `TrackedSet::read(shared, world, guid) -> Option<EntityRead>`, where `EntityRead` is one of:
+   dead (authored or adopted); adopted, with its values; authored, with the baseline, the value now of each baseline
+   path, and the values of the `always` paths. A path in the baseline has three outcomes, a value, none, or
+   unreadable, and all three must survive the split. `EntityRead::apply(self, id, &mut CellDelta, &mut
+   PersistCounters)` does the rest, word for word as `capture` does it. `before_write` calls both. No test changes.
+2. **Share.** `Tracked::baseline` becomes an `Arc`, changed through `Arc::make_mut`. The store holds `SharedDelta`.
+   `CellPersist::delta` is a `SharedDelta` with one way to change it, which makes it its own first and forgets its
+   bytes. No other code may reach the delta mutably.
+3. **`read_deltas`.** The stored ones into a `Vec`, a clone of the `Arc` each. For each live cell: its delta's `Arc` and
+   the `EntityRead` of every entity it follows. `finish` applies the reads in guid order and drops empty deltas.
+4. **Loads.** `load_partition_cells` uses `SharedDelta::decode` and `set_shared`, with the same errors as now.
+5. **`read_partition_cells`.** On the tick, with the partition's lock: the check that persistence is on,
+   `read_deltas`, `owned`, and `tombstones` copied once into a `Vec`. In `rest`: `finish`, the claimed guids, the
+   bytes of each cell through `encoded`, the global list. `save_partition_cells` calls it and runs `rest`.
+   `capture_save_with` passes the world's `Tombstones` by reference and does not clone them.
+6. **`CapturedSave`.** Everything in `capture_save_with` but `rest`. `Captured::finish` calls `CapturedSave::finish`
+   inside its `catch_unwind`, before `codec.encode`. `save_now` finishes on its own thread, as today.
+7. **Measure.** If the case with no stored cells is over 1 ms in the container, resolve each component's name once per
+   `read_deltas` and not once per entity: add `World::value_reader(&self, name: &str) -> Result<ValueReader,
+   EcsError>` to `euc_ecs`, a `Copy` handle with `read(&self, world, entity) -> Option<Value>`. Give the figure
+   before and after. Otherwise leave `euc_ecs` alone.
+8. The bench, the docs.
+
+**Tests** (each control must fail if the rule is taken out).
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_read_finished_later_is_the_world_of_its_tick` | Changes after the read are not in it | A later read |
+| `a_cell_that_activates_under_a_save_does_not_change_it` | D5, for a stored delta and for a live baseline | |
+| `a_stored_cell_is_encoded_once` | Two saves: one slice, by address | A cell visited between: new bytes |
+| `a_loaded_save_brings_its_bytes` | `is_encoded` right after a load | An older header: not until a save |
+| `an_unload_and_a_read_agree` | 200 seeded runs: `finish` gives what the store holds after unloading | |
+| `the_tick_encodes_nothing` | None encoded after `Saves::capture`, all after `finish` | |
+| `cells_are_finished_on_the_save_thread` | `rest` notes its thread: `euc-saves` | No workers: the caller's |
+| `a_delta_that_does_not_encode_fails_its_save_only` | `SaveError::Cells`, the old file whole | The next save |
+| `a_store_without_read_cells_still_works` | The default, with the same bytes as `PartitionCells` | |
+| `a_tombstone_a_cell_took_is_not_global` | A guid in a stored cell, one in a live cell, one in neither | |
+
+- `the_scene_is_saved_whole` finishes its capture and expects what it does now.
+- Every existing test of `euc_world`, `euc_terrain_cook`, `euc_voxel` and `euc_gameplay` passes with its expectations
+  unchanged. `a_busy_partition_fails_the_save_without_waiting` still fails at the capture.
+- **The bytes.** Once, by hand: write the save of `play()` in `tests/save_cells.rs` and of the bench's scene with this
+  change and at `25b1f9d6`, and compare the files. They must be equal. Built says so, with their hashes. Do not
+  add them as goldens.
+
+**Bench.** `bench_save_snapshot` keeps its name, scene and row, and times `Saves::capture`, dropping the result outside
+the timed part if the harness allows it, and saying so if not. Printed for the record, medians of 15:
+
+- the capture with no stored cells, with 1,000 and with 10,000;
+- the first `finish` with 1,000 stored cells, and the second;
+- the bytes that the stored cells keep encoded;
+- the longest tick while a source moves at 300 km/h through cells that are changed as they load, with a save every
+  second and with none. This is the timing half of the "Save stress" row.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.**
+
+- `cargo test -p euc_world`, `-p euc_terrain_cook`, `-p euc_voxel`, `-p euc_gameplay` with and without `world`, and
+  `-p euc_narrative`; clippy with and without `world`; the wasm32 check; `check-plan`; `doc_freshness`.
+- `bench_save_snapshot` in release in the container: at most 4 ms, with 2 ms the target. The case with 1,000 stored
+  cells is at most 0.5 ms above the case with none.
+- If a figure is missed, the WP still goes to `review`, and Built begins "Built (review; the snapshot row is not met)"
+  with the parts of the capture timed one by one.
+- "Person check:" the reference runner gives the row and the "Save stress" row. If the row is met there, GAME-60's
+  `Person check:` line is answered too.
+- The merge gate of `AGENTS.md`.
+
+**Review.** Look hardest at: `EntityRead::apply` against the old `capture`, line by line; that nothing changes a
+`SharedDelta` and leaves its bytes; what happens to the counters.
+
+**Not in scope.** Compressing stored deltas in memory. Skipping live components whose change stamp has not moved,
+which is the next step if a game has so many live entities that reading them is too slow. Loads off the tick.
+Slicing. Items of streamed entities (GAME-82). A mission retry that hands cells back.
+
+**Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets; world-partition persistence hooks.
 
 ### GAME-61 Raw sections in saves, and a game's own schema
 
@@ -4020,10 +4180,11 @@ line. A bench.
 **Spec.** Gameplay-framework "Abilities, effects and attributes (GAS-class)": ability tasks.
 
 **Built (2026-12-28).** As above, with these notes.
-- Reading transforms made `gameplay.abilities` unordered against `anim.mounts`, `anim.sockets` and
-  `anim.motion_match` in a world with `CombatPlugin` and `AnimationPlugin` but no `GameplayPlugin`, which a debug
-  build refuses. `CombatPlugin` now chains `gameplay.abilities` before `anim.evaluate`. `GameplayPlugin` had that
-  order already.
+- Reading physics and transforms left `gameplay.abilities` unordered in worlds with `CombatPlugin` but no
+  `GameplayPlugin`: against `anim.mounts`, `anim.sockets` and `anim.motion_match`, and against `vehicles.telemetry`
+  and `vehicles.damage`. Any world in the default `Deterministic` executor refuses such a schedule, in release too.
+  `CombatPlugin` now chains the abilities before `anim.evaluate` and the vehicle pair before `gameplay.effects`,
+  the order that `GameplayPlugin` gives (`the_abilities_are_ordered_without_the_gameplay_plugin`).
 - The seeded runs and the restore are in `tests/ability_trace.rs`, which has the world with physics.
 - The restart test runs with and without a `WaitSecs` before the trace. Only without one has the new instance the
   key of the old: that is the one that fails when the ability is ended after the logic.

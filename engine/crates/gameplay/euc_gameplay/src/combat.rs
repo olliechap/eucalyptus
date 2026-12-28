@@ -89,6 +89,11 @@ impl CombatPlugin {
             euc_ecs::ScheduleLabel::Tick,
             &[ABILITIES, euc_animation::EVALUATE],
         );
+        #[cfg(feature = "vehicles")]
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_vehicles::TELEMETRY, euc_vehicles::DAMAGE, EFFECTS],
+        );
     }
 }
 

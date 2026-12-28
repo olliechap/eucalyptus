@@ -676,3 +676,27 @@ fn restoring_the_components_before_the_trace_finds_the_same_target() {
     s.w.insert_resource(clock);
     assert_eq!(run(&mut s), first);
 }
+
+/// The task reads physics and transforms, so the abilities are ordered against all that writes
+/// them, also in a world without the gameplay plugin.
+#[test]
+fn the_abilities_are_ordered_without_the_gameplay_plugin() {
+    for combat_first in [false, true] {
+        let mut w = World::new(WorldDesc::default());
+        PhysicsPlugin::new(PhysicsWorldDesc::default())
+            .install(&mut w)
+            .unwrap();
+        if combat_first {
+            CombatPlugin.install(&mut w);
+        }
+        euc_animation::AnimationPlugin::default().install(&mut w);
+        #[cfg(feature = "vehicles")]
+        euc_vehicles::VehiclesPlugin.install(&mut w).unwrap();
+        if !combat_first {
+            CombatPlugin.install(&mut w);
+        }
+        let report = w.schedule_report(euc_ecs::ScheduleLabel::Tick);
+        assert!(report.ambiguities.is_empty(), "{:?}", report.ambiguities);
+        assert!(report.cycles.is_empty(), "{:?}", report.cycles);
+    }
+}

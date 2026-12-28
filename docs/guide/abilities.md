@@ -67,7 +67,7 @@ a hit zone counts as its owner. The first thing met decides: a wall in front blo
 character that the tags refuse. Only `reach_m` is required:
 
 - `radius_m` (0 to 2) also finds a target that far beside the line, when the line finds none. Keep it
-  less than a character's own radius, or walls beside the target get in the way.
+  less than a character's own radius, or it catches on the walls that the owner stands beside.
 - `layers` are the collision layers it meets, as bits. It looks through the others.
 - `required_tags` and `blocked_by_tags` say who can be a target. **A dead character is one** until
   `blocked_by_tags` names a tag that your game gives the dead.
