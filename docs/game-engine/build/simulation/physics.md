@@ -37,6 +37,7 @@
   PHYS-06d, PHYS-06e, done).
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
+- Ragdolls on the in-house step, whose joints nearly always hold their limits within 0.05 rad (PHYS-12c, review).
 - Static colliders stream with world partition's cells (PHYS-06c, review).
 - **Missing:** cooking, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
@@ -3004,13 +3005,23 @@ into the ground, for 7 mm now. A faster pull back into the limits changes nothin
 
 On the backend's step 1,199 of the 1,200 go over, by up to 1.2 rad.
 
+*What a landing costs.* 7% is over the whole fall of a heap. Where 60 ragdolls land together at 8 m/s the mean step rises by about a fifth and
+the dearest twentieth of the steps by about half. A substep takes at most 12 passes where it took 5, and 20 where it took 13
+under a heavy load. What is crushed for good goes on taking them. Sixteen before the move would leave 2 of 7,040 ways over 0.05 rad
+in place of 7, and take the dearest twentieth from about 23 to 30 ms, so it is eight.
+
 **Limits.** Of 16,000 other ways, driven ragdolls and the corner of four regions among them, 13 go over 0.05 rad, the farthest by 0.094. Nine of those
-start at up to 20 m/s and 60 rad/s along each axis, or twice that for one struck bone: a bone then turns by a third of a radian and more
-in a substep, and a limit is worked out for small turns.
+start at up to 20 m/s and 60 rad/s along each axis, or twice that for one struck bone; slower ones are among them too, one at 3 m/s.
+Most go over because the eight passes run out before joints and contacts agree: of 7,040 ways 7 are over with 8 passes, 4 with 12
+and 2 with 16. That a limit is worked out for small turns may explain what is left, but that is not shown.
+
+**The gate is met** (`reviews/phys12c-ruling.md`, the Decision Maker's): the snap by `a_target_outside_the_limits_rests_at_them`, 0 rad past, which it
+was before this change too, and the piles by `ragdoll_pile_settles` and `a_heap_of_ragdolls_sleeps`.
 
 **Tests.** `hard_knocks_stay_within_the_limits` (640 ways in release, half of them over a corner), `ragdoll_pile_settles`
 (24 ways in one region and 24 over a corner, half asleep within 4.2 s and all within 6.3), `ragdoll_joint_limits_hold` and
 `a_target_outside_the_limits_rests_at_them`, with 0.05 rad on this step and looser limits on the backend's. `a_heap_of_ragdolls_sleeps` was there.
+`hard_knocks_stay_within_the_limits` is the one that fails without the change.
 
 ### PHYS-13a Destruction bulk API
 

@@ -1047,13 +1047,13 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - Tall stacks nearly always stop swaying within 5 s, and what rolls comes to rest by itself, a ball at 5 m/s after about 110 m (PHYS-78, review); `physics.rolling_resistance` sets how soon. On the in-house step the bits of all worlds in which something rolls or rocks change.
 - A physics material may have a rolling resistance of its own, so a ball stops on grass and hardly slows on steel (PHYS-81, review).
 - A snapshot and restore of 2,000 bodies takes half as long on the engine's own step, and a third over a corner of regions (PHYS-67, review): 0.19 ms apart, 0.8 in contact and 2.3 over a corner. The rows of 0.1, 0.4 and 1.5 ms are still missed (PHYS-82).
-- A ragdoll's joints hold their limits within 0.05 rad when it lands, is struck or is flung at a wall, on the engine's own step (PHYS-12c, review). On that step the bits of worlds change in which bodies on joints touch something.
+- A ragdoll's joints nearly always hold their limits within 0.05 rad when it lands, is struck or is flung at a wall, on the engine's own step (PHYS-12c, review); 13 of 16,000 ways do not. On that step the bits of worlds change in which bodies on joints touch something.
 - Frozen debris costs a step far less while other things move, and `DebrisLod` says how much of a client's debris may move by how long its steps take (PHYS-13b, review). A storm of 20,000 moving pieces is far over its budget.
 
 **To do**
 - **P3:** rewind buffers and `step_subset`; allocation-free queries and Morton-ordered batch rays; island and BVH debug draw; the rest of the agent surface.
 - **P4 (v2):** region islands and seams; moving a live world's origin; cooked BVHs and height-field quadtrees; vehicle hooks.
-- **P5:** XPBD cloth (PHYS-12a, review), ragdoll drives (PHYS-12b, review), ragdolls on the in-house solver (PHYS-12c), destruction bulk API (PHYS-13a, review), debris at scale (PHYS-13b, review).
+- **P5:** XPBD cloth (PHYS-12a, review), ragdoll drives (PHYS-12b, review), ragdolls on the in-house solver (PHYS-12c, review), destruction bulk API (PHYS-13a, review), debris at scale (PHYS-13b, review).
 - **P7 (v3):** articulations, GPU cloth and debris, cross-shard handoff.
 
 #### 25. Vehicles: `euc_vehicles` (L3)
