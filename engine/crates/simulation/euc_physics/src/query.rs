@@ -23,6 +23,7 @@ use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
 use crate::ball_cast::{cast_field_ray, cast_ray, entry_box, RayCast, RayTouch};
 use crate::capsule_pair;
 use crate::convert::{m3, pose, v3};
+use crate::local_frame::{band::seam, probe};
 use crate::types::{
     BodyHandle, BodyKind, CharacterContact, CharacterContacts, ColliderHandle, CollisionLayer,
     LayerMask, PhysicsError, PhysicsMaterialId, ShapeRef, StaticBatchId,
@@ -410,12 +411,23 @@ pub(crate) fn core_contact(
     shape2: &dyn Shape,
     prediction: f32,
 ) -> Option<pq::Contact> {
+    let ask = || core_contact_within(at, capsule, pose2, shape2, prediction, single_handover());
     HANDED_OVER.set(false);
-    let c = core_contact_within(at, capsule, pose2, shape2, prediction, single_handover());
-    // PHYS-31: where the query above handed a flat-faced shape over to the whole capsule (its
-    // core under `CORE_EXACT_GAP`, or inside), the `f64` band (`local_frame::band`) answers; a
-    // shape it does not cover keeps the result above. The test is the core's own distance at
-    // the handover, not the result's, which can be 0.3 m off there.
+    // PHYS-31: where the query hands a flat-faced shape over to the whole capsule (its core
+    // under `CORE_EXACT_GAP`, or inside), the `f64` band (`local_frame::band`) answers; a shape
+    // it does not cover keeps the query's own result. The test is the core's own distance at
+    // the handover, not the result's, which can be 0.3 m off there. The first look stops at the
+    // handover: parry's query on the whole capsule, which allocates, is made only for a shape the
+    // band does not cover (PHYS-49).
+    let banded = exact_band() && hands_over(shape2);
+    let probed = banded && probe::probes();
+    let looking = probed.then(probe::Probe::start);
+    let c = ask();
+    drop(looking);
+    if !banded {
+        return c;
+    }
+    let handed_over = HANDED_OVER.get();
     // A lone triangle's segment query can also find nothing a few 1e-5 m off its edge (GJK on
     // two flat shapes; `phys31_rows`): the band, which measures it in `f64`, takes it too.
     let lost = c.is_none() && shape2.as_triangle().is_some();
@@ -424,9 +436,7 @@ pub(crate) fn core_contact(
     // takes any result that points under it.
     let under = shape2.as_heightfield().is_some()
         && c.is_some_and(|c| c.normal2.dot(pose2.rotation * Vector::Y) < 0.0);
-    if (HANDED_OVER.get() || lost || under)
-        && exact_band()
-        && hands_over(shape2)
+    if (handed_over || lost || under)
         && let Some(band) =
             crate::local_frame::band::band_contact(at, capsule, pose2, shape2, prediction)
     {
@@ -434,7 +444,11 @@ pub(crate) fn core_contact(
         crate::faults::count_band();
         return band;
     }
-    c
+    if probed && handed_over {
+        ask()
+    } else {
+        c
+    }
 }
 
 thread_local! {
@@ -527,6 +541,9 @@ fn core_contact_within(
         ) {
             return match c {
                 Some(c) if c.dist + capsule.radius < CORE_EXACT_GAP => {
+                    if probe::probing() {
+                        return probe::noted();
+                    }
                     crate::local_frame::composite::as_pr1(|| {
                         core_contact_within(at, capsule, pose2, shape2, prediction, CORE_HANDOVER)
                     })
@@ -580,13 +597,10 @@ fn core_contact_within(
         return best;
     }
     let r = capsule.radius;
-    let mut c = counted(pq::contact(
-        at,
-        &capsule.segment,
-        pose2,
-        shape2,
-        prediction + r,
-    ))??;
+    let mut c = match probe::contact(at, &capsule.segment, pose2, shape2, prediction + r) {
+        Ok(c) => c?,
+        Err(probe::Overlap) => return probe::noted(),
+    };
     // The capsule overlapping a cylinder whose axis is parallel to it (a level pawn and an
     // upright pillar): neither the segment's query nor the whole capsule's finds the shorter
     // way out once the segment is deep, and the exact answer is closed-form at any overlap
@@ -604,6 +618,9 @@ fn core_contact_within(
         crate::faults::count_old_epa();
     }
     if c.dist < handover && hands_over(shape2) {
+        if probe::probing() {
+            return probe::noted();
+        }
         note_handover();
         #[cfg(feature = "test-faults")]
         crate::faults::count_handover();
@@ -756,7 +773,7 @@ pub fn query_errors() -> u64 {
 }
 
 /// `result`'s value, or `None` after counting and logging its error.
-fn counted<T>(result: Result<T, pq::Unsupported>) -> Option<T> {
+pub(crate) fn counted<T>(result: Result<T, pq::Unsupported>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(_) => {
@@ -2668,9 +2685,75 @@ impl SceneQuery {
         crate::faults::count_contact_query();
         let aabb = shape.compute_aabb(at).loosened(prediction);
         out.clear();
+        self.gather_contacts(shape, at, (prediction, &aabb), filter, &[], out);
+        // A core inside a static solid is rare. Its push may lead into another beside it (PHYS-48).
+        if let Some(capsule) = shape.as_capsule()
+            && out.iter().any(|(dist, _, _, source)| {
+                *source == PushSource::Static && *dist < seam::FLUSH as f32 - capsule.radius
+            })
+            && exact_band()
+            && core_query()
+        {
+            // A sheet just past the capsule is one that a push must not go through (PHYS-50). Most pushes end near.
+            let wide = aabb.loosened(seam::BEYOND);
+            let mut owners = self.statics_about(&aabb, &wide, filter).map(|s| s.0);
+            let first = owners.next();
+            // One alone keeps its own answer.
+            if owners.all(|owner| Some(owner) == first) {
+                out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+                return;
+            }
+            let mut has_sheets = self.statics_about(&aabb, &wide, filter);
+            let has_sheets = has_sheets.any(|s| seam::is_sheet(s.2));
+            // How far the solids push says how far to look for sheets, and those may push farther.
+            let solids = self.statics_about(&aabb, &aabb, filter);
+            let mut seams = seam::pushes(at, capsule, prediction, None, solids);
+            let mut reach = has_sheets.then(|| seams.reach());
+            while let Some(beyond) = reach {
+                seams.keep();
+                let wide = aabb.loosened(beyond);
+                let statics = self.statics_about(&aabb, &wide, filter);
+                seams = seam::pushes(at, capsule, prediction, Some(beyond), statics);
+                reach = Some(seams.reach()).filter(|r| *r > beyond);
+            }
+            if !seams.pushes.is_empty() {
+                out.clear();
+                self.gather_contacts(shape, at, (prediction, &aabb), filter, &seams.taken, out);
+                let pushes = seams.pushes.iter();
+                out.extend(pushes.map(|&(dist, n, c)| (dist, n, c, PushSource::Static)));
+            }
+            seams.keep();
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
+    }
+
+    /// The static colliders in the box, and the meshes and height fields in the wide one, for [`seam::pushes`].
+    fn statics_about<'a>(
+        &'a self,
+        aabb: &'a Aabb,
+        wide: &'a Aabb,
+        filter: &'a QueryFilter,
+    ) -> impl Iterator<Item = ((ColliderHandle, u32), &'a Pose, &'a dyn Shape)> + 'a {
+        let near = self.trees().into_iter().flat_map(move |t| t.by_aabb(wide));
+        near.filter(|e| e.kind == BodyKind::Static && !e.character)
+            .filter(move |e| filter.passes(e))
+            .filter(move |e| seam::is_sheet(&*e.shape) || aabb_meets(&e.aabb, aabb))
+            .map(|e| ((e.collider, e.part), &e.pose, &*e.shape))
+    }
+
+    /// Adds the contact with each collider in the box, but for the static ones in `taken`.
+    fn gather_contacts(
+        &self,
+        shape: &dyn Shape,
+        at: &Pose,
+        (prediction, aabb): (f32, &Aabb),
+        filter: &QueryFilter,
+        taken: &[seam::Owner],
+        out: &mut Vec<(f32, Vector, ColliderHandle, PushSource)>,
+    ) {
         for tree in self.trees() {
-            for e in tree.by_aabb(&aabb) {
-                if !filter.passes_any_contact(e) {
+            for e in tree.by_aabb(aabb) {
+                if !filter.passes_any_contact(e) || taken.contains(&Some((e.collider, e.part))) {
                     continue;
                 }
                 let contact = filter.contact_with(e);
@@ -2699,7 +2782,6 @@ impl SceneQuery {
                 }
             }
         }
-        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
     }
 
     /// Every collider surface in the box `min`..`max` as triangles, relative to `origin`, in

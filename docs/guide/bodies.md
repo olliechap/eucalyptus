@@ -44,6 +44,9 @@ have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none ei
 What hangs on a joint swings on for minutes and then comes to rest by itself. For a door or lamp that should stop sooner,
 raise its `angular_damping`.
 
+A push that you give every tick to something on joints, as wheels, wind or a thruster do, works evenly through the tick once
+it has gone on for about a second. One that comes suddenly, or changes from tick to tick, acts at once.
+
 ## Lifts, crushers and closing doors
 
 No step can hold a body in less room than it has. A lift that presses a crate against a ceiling pushes it out
@@ -51,8 +54,12 @@ through itself. Stop the lift when it is blocked, or take the crate away.
 
 ## Not built yet
 
-- On `engine`, an arm that lies on its joint limits under a load, or a loaded table on jointed legs, may
-  tremble or sway for ever. It is worse on `rapier`. Build such a thing as one body.
-- On `engine`, a deck of planks pulled straight between two banks may tremble by one to three centimetres under a
-  car. Give it 5 cm of slack in 12 m or more. On `rapier` the same deck lies nearly still but sinks by a metre.
+- On `engine`, a table on jointed legs may tremble by millimetres for ever with over ten times its own weight on it, and so
+  may a loaded arm or table that touches or hangs on something joined in a ring. Build such a thing as one body. On
+  `rapier` loaded tables, and arms that lie on their joint limits, mostly never rest.
+- On `engine`, a ring of hinges with limits that spins freely may gain speed by itself, up to ten times its energy in a
+  few seconds. Use ball joints with limits instead. Only an `angular_damping` of 2 or more holds nearly all of them.
+- On `engine`, a deck of planks pulled quite straight between two banks may tremble by one to three centimetres under a
+  heavy stiff box. Give it a centimetre of slack in 12 m. A car on it lies still either way. On `rapier` the same deck
+  sinks by a metre.
 - Refusing a client whose step differs from the server's.

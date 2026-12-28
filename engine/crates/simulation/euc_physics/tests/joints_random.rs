@@ -219,6 +219,139 @@ fn finite(x: f32) -> f32 {
     }
 }
 
+/// Limbs with limits, spun in space, gain no energy and hold together: in trees, with two joints between each two, and in rings
+/// (PHYS-75). Limits that were solved exactly in rings too had one in nine fly off. Rings of hinges hold together,
+/// but gain up to ten times their energy in 3.5 s, and did before (PHYS-79): twenty times is only so that it does not get worse.
+#[test]
+fn limbs_in_trees_and_rings_gain_nothing() {
+    let jobs = JobSystem::new(0);
+    for (kind, seed) in (0..3).flat_map(|kind| (0..some(600, 40)).map(move |seed| (kind, seed))) {
+        let mut dice = Dice::new(40 + kind, seed);
+        let mut w = PhysicsWorld::new(desc(0.0)).unwrap();
+        let count = 4 + dice.below(7);
+        let wide = [0.05, 0.3, 1.0][seed % 3];
+        // Every other ring is of hinges.
+        let is_linkage = kind == 2 && seed % 2 == 1;
+        // In a ring they lie on its corners.
+        let half = vec3(0.09, 0.04, 0.04);
+        let share = std::f32::consts::TAU / count as f32;
+        let far = 0.1 / (share * 0.5).tan();
+        let spin = dice.vec3(10.0);
+        // Which one each hangs on, and at which of its ends: in a tree any before it.
+        let mut on = vec![(0, 0.1)];
+        let mut places = vec![Vec3::ZERO];
+        for i in 1..count {
+            let (a, from) = match kind {
+                0 => (dice.below(i), [0.1, -0.1][dice.below(2)]),
+                _ => (i - 1, 0.1),
+            };
+            on.push((a, from));
+            places.push(places[a] + vec3(from + 0.1, 0.0, 0.0));
+        }
+        if kind == 2 {
+            on[0].0 = count - 1;
+        }
+        let mut all = Vec::new();
+        for (i, along) in places.iter().enumerate() {
+            let (place, turn) = match kind {
+                2 => {
+                    let angle = share * i as f32;
+                    let turn = Quat::from_axis_angle(Vec3::Z, angle);
+                    (turn.rotate(vec3(0.0, -far, 0.0)), turn)
+                }
+                _ => (*along, Quat::IDENTITY),
+            };
+            let kg = 10f32.powf(dice.from(-0.5, 0.5));
+            let body = BodyDesc {
+                mass: MassProps::Explicit {
+                    mass: kg,
+                    center_of_mass: Vec3::ZERO,
+                    inertia: inertia(half, kg),
+                },
+                angular_damping: 0.0,
+                rotation: turn,
+                ..BodyDesc::dynamic(at(place.x, place.y, place.z))
+            };
+            let b = w.create_body(&body).unwrap();
+            w.set_velocity(b, spin.cross(place), spin + dice.vec3(5.0))
+                .unwrap();
+            all.push((b, kg));
+        }
+        let mut ends = Vec::new();
+        for (b, (a, from)) in on.into_iter().enumerate() {
+            if b == 0 && kind != 2 {
+                continue;
+            }
+            // The limits are about how they lie now.
+            let bend = Quat::from_axis_angle(Vec3::Z, if kind == 2 { share } else { 0.0 });
+            let limits = |dice: &mut Dice| [dice.from(-wide, 0.0), dice.from(0.0, wide)];
+            let sides: &[f32] = if kind == 1 { &[-0.03, 0.03] } else { &[0.0] };
+            let is_hinge = match kind {
+                0 => dice.below(2) == 0,
+                1 => true,
+                _ => is_linkage,
+            };
+            let kind = if is_hinge {
+                JointKind::Revolute {
+                    axis: Vec3::Z,
+                    limits: Some(limits(&mut dice)),
+                }
+            } else {
+                JointKind::SphericalLimited {
+                    twist: limits(&mut dice),
+                    swing_y: limits(&mut dice),
+                    swing_z: limits(&mut dice),
+                }
+            };
+            for z in sides {
+                let [on_a, on_b] = [vec3(from, 0.0, *z), vec3(-0.1, 0.0, *z)];
+                w.create_joint(&JointDesc {
+                    frame_a: Transform {
+                        rotation: bend,
+                        ..moved(on_a)
+                    },
+                    frame_b: moved(on_b),
+                    contacts_enabled: false,
+                    ..JointDesc::new(all[a].0, Some(all[b].0), kind.clone())
+                })
+                .unwrap();
+                ends.push([(all[a].0, on_a), (all[b].0, on_b)]);
+            }
+        }
+        let energy = |w: &PhysicsWorld| -> f32 {
+            let each = all.iter().map(|(b, kg)| {
+                let (v, spin) = w.body_velocity(*b).unwrap();
+                let own = w.body_pose(*b).unwrap().1.inverse().rotate(spin);
+                let i = inertia(half, *kg);
+                let turning = i.x * own.x * own.x + i.y * own.y * own.y + i.z * own.z * own.z;
+                0.5 * (kg * v.dot(v) + turning)
+            });
+            each.sum()
+        };
+        // They begin at speeds that their joints do not allow, so the first ticks are for that.
+        (0..30).for_each(|_| w.step(&jobs, DT));
+        let first = energy(&w);
+        for tick in 30..240 {
+            w.step(&jobs, DT);
+            let now = energy(&w);
+            let most = if is_linkage { 20.0 } else { 1.015 };
+            // One that was slow enough to sleep has none left.
+            assert!(
+                now <= most * first,
+                "{kind}, {seed}, {tick}: {now} of {first} J"
+            );
+            for two in &ends {
+                let [a, b] = two.map(|(b, on)| {
+                    let (place, turn) = w.body_pose(b).unwrap();
+                    place.offset(turn.rotate(on))
+                });
+                let apart = b.relative_to(a).length();
+                assert!(apart < 0.02, "{kind}, {seed}, {tick}: {apart} m apart");
+            }
+        }
+    }
+}
+
 /// Two boxes on one joint with limits, thrown and turning, gain no energy, wherever the joint is.
 #[test]
 fn limbs_gain_nothing() {

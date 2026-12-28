@@ -149,6 +149,8 @@ pub(super) struct Lock {
     /// How far the bodies are off: now, and for a spring as the substep began.
     pub off: f32,
     began: f32,
+    /// No farther off than this it is left so.
+    near: f32,
     /// How fast it lets them go on for each unit that it pushes. 0 for one that is shut.
     pub slack: f32,
     /// How fast a spring wants them to go for each unit that it is off.
@@ -162,6 +164,10 @@ pub(super) struct Lock {
     /// Whether it is a spring that pushes all it can.
     pub is_spent: bool,
     pub impulse: f32,
+    /// Which of the joint's stops it stands in for, and which way that one pushes: 1 at its low end, -1 at the high one, 0 for a
+    /// lock or a spring.
+    stop: usize,
+    pub forward: f32,
 }
 
 /// The slack of a spring that is spent, for each unit of its own ease: it pushes no more and no less.
@@ -174,8 +180,11 @@ impl Lock {
         match self.is_spring {
             true if self.is_spent => (0.0, 0.0),
             true => (self.pull * self.began - self.speed, self.slack),
+            // A stop is come up to within the substep, and no farther.
+            false if self.off * self.forward > 0.0 => (self.off * grip.hurry, self.slack),
             false => {
-                let mend = (grip.rate * self.off).clamp(-grip.push_speed, grip.push_speed);
+                let off = self.off - self.off.clamp(-self.near, self.near);
+                let mend = (grip.rate * off).clamp(-grip.push_speed, grip.push_speed);
                 (mend, self.slack)
             }
         }
@@ -227,6 +236,8 @@ pub(super) struct Stop {
     spring: Option<[Bend; 2]>,
     /// Forward at the low end and back at the high one.
     impulse: f32,
+    /// Whether a lock stands in for it.
+    is_in: bool,
 }
 
 impl Stop {
@@ -247,7 +258,8 @@ pub(super) struct Row {
     pub bodies: [usize; 2],
     /// From the first body's place to the second's, as the tick began.
     apart: Vec3,
-    locks: [Lock; WAYS],
+    /// The locks and springs, then the stops that are pressed.
+    locks: [Lock; 2 * WAYS],
     lock_count: usize,
     stops: [Stop; WAYS],
     stop_count: usize,
@@ -270,6 +282,10 @@ pub(super) struct Row {
     pub is_limited: bool,
 }
 
+/// How far off a joint is left as it is, in metres and radians. Where the bodies are is rounded by up to a tenth of this near
+/// the origin. Pulled together for that too, a chain or a deck that is drawn nearly straight would never lie still: what is
+/// off along it by so little moves it a hundred times as far across.
+const NEAR: f32 = 1e-5;
 /// A most that a spring pushes in a substep that is none.
 const BOUNDLESS: f32 = 1e30;
 /// The turning, in radians per second, past which a load brakes no harder. Slow trembling is braked in full. A swing is
@@ -349,6 +365,9 @@ impl Row {
         (self.brake, self.brake_rate) = (joint.held.brake, 0.0);
         self.brake_axes = [Vec3::ZERO; 2];
         self.is_limited = false;
+        // Far out the bodies' places are rounded by more, but not how they lie.
+        let far = centres.map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
+        let astray = NEAR.max((far[0] + far[1]) * f32::EPSILON);
         // The turning ones first: what is left of a push at the end of an arm once those have had theirs is all of its
         // own, and none of it is lost to rounding.
         for way in [3, 4, 5, 0, 1, 2] {
@@ -369,6 +388,7 @@ impl Row {
                 pull: spring.map_or(0.0, |s| h * s.stiffness * slack),
                 heed: spring.map_or(0.0, |s| h * s.damping * slack),
                 most,
+                near: if way < 3 { astray } else { NEAR },
                 is_spring: spring.is_some(),
                 is_spent: impulse.abs() >= most,
                 impulse,
@@ -426,6 +446,56 @@ impl Row {
         self.look(joint, motions);
     }
 
+    /// Has the stops that are pressed solved with the locks, as long as there is `room`. Returns how many came in.
+    pub fn press(&mut self, room: usize) -> usize {
+        let mut count = 0;
+        for i in 0..self.stop_count {
+            let stop = &mut self.stops[i];
+            if stop.is_in || stop.impulse == 0.0 || stop.spring.is_some() || count == room {
+                continue;
+            }
+            stop.is_in = true;
+            let forward = stop.impulse.signum();
+            let gap = stop.gaps[usize::from(forward < 0.0)];
+            self.locks[self.lock_count] = Lock {
+                way: stop.way,
+                push: stop.push,
+                off: gap * forward,
+                near: NEAR,
+                impulse: std::mem::take(&mut stop.impulse),
+                stop: i,
+                forward,
+                ..Lock::default()
+            };
+            self.lock_count += 1;
+            count += 1;
+        }
+        count
+    }
+
+    /// Lets go of the stops that would pull. Returns how many.
+    pub fn let_go(&mut self, speeds: &mut [Wrench]) -> usize {
+        if !self.locks().iter().any(|l| l.impulse * l.forward < 0.0) {
+            return 0;
+        }
+        let mut two = self.bodies.map(|b| speeds[b]);
+        let before = self.lock_count;
+        let mut kept = 0;
+        for i in 0..before {
+            let lock = self.locks[i];
+            if lock.impulse * lock.forward < 0.0 {
+                lock.push.give(&mut two, -lock.impulse);
+                self.stops[lock.stop].is_in = false;
+            } else {
+                self.locks[kept] = lock;
+                kept += 1;
+            }
+        }
+        self.lock_count = kept;
+        self.put(speeds, two);
+        before - kept
+    }
+
     /// Works out what is off, and what pushes do, from where the bodies are.
     pub fn look(&mut self, joint: &Joint, motions: &[Motion]) {
         let moving = self.bodies.map(|b| &motions[b]);
@@ -469,6 +539,9 @@ impl Row {
         let [x, y, z] = [3, 4, 5].map(|way: usize| joint.motors[way].map_or(0.0, |m| m.speed));
         let whirl = Vec3::new(x, y, z);
         for lock in &mut self.locks[..self.lock_count] {
+            if lock.forward != 0.0 {
+                continue;
+            }
             let i = lock.way % 3;
             if let (true, Some(spring)) = (lock.is_spring, joint.motors[lock.way]) {
                 lock.speed = lock.heed * spring.speed;
@@ -535,6 +608,13 @@ impl Row {
                 }
             };
         }
+        for lock in &mut self.locks[..self.lock_count] {
+            if lock.forward != 0.0 {
+                let stop = &self.stops[lock.stop];
+                lock.push = stop.push;
+                lock.off = stop.gaps[usize::from(lock.forward < 0.0)] * lock.forward;
+            }
+        }
     }
 
     /// Where pushes along the first body's axes act, from each body's centre, and from the first's place of the joint to the
@@ -555,7 +635,7 @@ impl Row {
         let moving = self.bodies.map(|b| &motions[b]);
         let (arms, apart) = self.reach(joint, moving);
         for lock in &mut self.locks[..self.lock_count] {
-            if lock.way < 3 && !lock.is_spring {
+            if lock.way < 3 && !lock.is_spring && lock.forward == 0.0 {
                 // All three hold here, so any three directions do.
                 lock.off = apart.dot(lock.push.at(moving, arms));
             } else {
@@ -660,7 +740,7 @@ impl Row {
     /// Whether no stop pushes, or would by how the bodies go now. A substep is `h` seconds.
     pub fn is_idle(&self, speeds: &[Wrench], h: f32) -> bool {
         let two = self.bodies.map(|b| speeds[b]);
-        self.stops().iter().all(|stop| {
+        self.stops().iter().filter(|s| !s.is_in).all(|stop| {
             let ([low, high], went) = (stop.ends(), stop.push.speed(&two) * h);
             stop.impulse == 0.0 && low > 0.0 && high > 0.0 && -went <= low && went <= high
         })
@@ -683,6 +763,10 @@ impl Row {
             // Once none changes, none will.
             if same == count {
                 break;
+            }
+            if stops[i].is_in {
+                same += 1;
+                continue;
             }
             let own = stops[i].with[i];
             let mass = inverse(own);
@@ -765,7 +849,11 @@ impl Row {
             return;
         }
         let turning = self.stops[..self.stop_count].iter().filter(|s| s.way >= 3);
-        let pressed: f32 = turning.map(|s| s.impulse.abs()).sum();
+        let held = (self.locks().iter()).filter(|l| l.forward != 0.0 && l.way >= 3);
+        let pressed: f32 = (turning.map(|s| s.impulse))
+            .chain(held.map(|l| l.impulse))
+            .map(f32::abs)
+            .sum();
         let most = pressed * friction;
         let was = self.drag;
         let mut now = was - ((two[1][1] - two[0][1]).vec()) * self.drag_mass;
@@ -804,10 +892,11 @@ impl Row {
         for lock in self.locks() {
             match lock.is_spring {
                 true => joint.held.motors[lock.way] = lock.impulse,
+                false if lock.forward != 0.0 => joint.held.stops[lock.way] = lock.impulse,
                 false => joint.held.locks[lock.way] = lock.impulse,
             }
         }
-        for stop in &self.stops[..self.stop_count] {
+        for stop in self.stops().iter().filter(|s| !s.is_in) {
             joint.held.stops[stop.way] = stop.impulse;
         }
         joint.total = self.total;

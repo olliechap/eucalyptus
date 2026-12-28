@@ -70,6 +70,7 @@ impl State {
                     is_roused: k.is_roused,
                     speed: k.speed,
                     kicked: k.kicked,
+                    steady: k.steady,
                 },
                 None => KeptBody {
                     body,
@@ -78,6 +79,7 @@ impl State {
                     is_roused: false,
                     speed: speed(rb),
                     kicked: 0.0,
+                    steady: [Vec3::ZERO; 2],
                 },
             });
         }
@@ -179,6 +181,7 @@ impl State {
             known.is_roused = k.is_roused;
             known.speed = k.speed;
             known.kicked = k.kicked;
+            known.steady = k.steady;
         }
         // From one length of tick to another as the step itself does it.
         let by = if own.substep > 0.0 && kept.substep > 0.0 && own.substep != kept.substep {
@@ -193,11 +196,16 @@ impl State {
         for h in ties {
             own.tie(h).hold = Hold::default();
         }
-        for body in own.put_pairs(kept, by, &self.colliders) {
-            own.rouse(body);
+        // Woken as the step wakes what lay on something that was taken away, its time to sleep begun anew.
+        let left = own.put_pairs(kept, by, &self.colliders);
+        for body in &left {
+            if let Some(rb) = self.bodies.get_mut(*body) {
+                rb.wake_up(true);
+            }
         }
         // A region where all sleep takes no step unless it is told to.
-        self.seam.unsettled |= own.has_guests || own.known.iter().any(|k| k.is_roused);
+        self.seam.unsettled |=
+            own.has_guests || !left.is_empty() || own.known.iter().any(|k| k.is_roused);
         for k in &kept.joints {
             let raw = raw_joint(k.joint);
             let Some(joint) = self.impulse_joints.get(raw) else {

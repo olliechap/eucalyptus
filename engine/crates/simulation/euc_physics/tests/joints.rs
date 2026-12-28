@@ -563,14 +563,225 @@ fn loaded_table(w: &mut PhysicsWorld, mut r: impl FnMut(f32, f32) -> f32) -> Vec
     all
 }
 
-/// How many of 60 arms and tables fall asleep within 15 s: about half, with every pass too, and far fewer where passes are
-/// left out too early (PHYS-65).
+/// Twelve planks between two walls, the middle one heavy, and the walls nearer than the planks are long by `slack`.
+fn deck(w: &mut PhysicsWorld, middle: WorldPos, slack: f32, heavy: f32) -> Vec<BodyHandle> {
+    let half = vec3(1.5, 0.05, 0.49);
+    let wall = w.create_body(&BodyDesc::fixed(middle)).unwrap();
+    let mut all = vec![wall];
+    for i in 0..12 {
+        let kg = if i == 6 { heavy } else { 60.0 };
+        let place = middle.offset(vec3(0.0, 0.0, 5.5 - i as f32));
+        all.push(cube(w, place, half, kg));
+    }
+    let end = 6.0 - slack / 2.0;
+    for i in 0..13 {
+        let (a, from) = match i {
+            0 => (all[0], end),
+            _ => (all[i], -0.5),
+        };
+        let (b, to) = match i {
+            12 => (all[0], -end),
+            _ => (all[i + 1], 0.5),
+        };
+        for x in [-1.4, 1.4] {
+            let joint = JointDesc {
+                frame_a: moved(vec3(x, 0.0, from)),
+                frame_b: moved(vec3(x, 0.0, to)),
+                contacts_enabled: false,
+                ..JointDesc::new(a, Some(b), JointKind::Spherical)
+            };
+            w.create_joint(&joint).unwrap();
+        }
+    }
+    all.split_off(1)
+}
+
+/// How far any of `bodies` goes up and down in five seconds, 15 s on. Each tick `each` comes first.
+fn sways(
+    w: &mut PhysicsWorld,
+    bodies: &[BodyHandle],
+    mut each: impl FnMut(&mut PhysicsWorld),
+) -> f32 {
+    let jobs = JobSystem::new(0);
+    let mut seen = vec![(f32::MAX, f32::MIN); bodies.len()];
+    for tick in 0..1200 {
+        each(w);
+        w.step(&jobs, DT);
+        if tick < 900 {
+            continue;
+        }
+        for (b, (low, high)) in bodies.iter().zip(&mut seen) {
+            let up = place(w, *b).y;
+            (*low, *high) = (low.min(up), high.max(up));
+        }
+    }
+    seen.iter()
+        .map(|(low, high)| high - low)
+        .fold(0.0, f32::max)
+}
+
+/// What is off by rounding alone is not pulled together, near the origin or far from it, or a deck that hangs from both ends
+/// would sway on by centimetres for ever.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a spread over 120 worlds: release only")]
+fn a_loaded_deck_comes_to_rest() {
+    for far in [0.0, 1000.0] {
+        for slack in [0.02, 0.1, 0.3] {
+            let mut w = world(true);
+            let all = deck(&mut w, at(far, 0.0, 0.0), slack, 1350.0);
+            let most = sways(&mut w, &all, |_| {});
+            println!("{far} m out, {slack} m of slack: {most} m");
+            assert!(most < 0.004, "{most}");
+        }
+    }
+}
+
+/// What a game pushes as hard every tick works through the tick, on a body that hangs on joints too, and not as a knock each
+/// time. Two planks are pushed down as by the axles of a car.
+#[test]
+fn a_steady_push_on_what_hangs_is_no_knock() {
+    for slack in [0.005, 0.05] {
+        let mut w = world(true);
+        let all = deck(&mut w, at(0.0, 0.0, 0.0), slack, 60.0);
+        let (front, rear) = (all[4], all[7]);
+        let most = sways(&mut w, &all, |w| {
+            for b in [front, rear] {
+                let (place, _) = w.body_pose(b).unwrap();
+                w.apply_impulse(b, vec3(0.0, -6600.0 / 60.0, 0.0), place)
+                    .unwrap();
+            }
+        });
+        println!("{slack} m of slack: {most} m");
+        assert!(most < 0.001, "{most}");
+    }
+}
+
+/// A body of 10 kg with another of `load` on a ball joint, on a spring that the game works out from where the body is and pushes with each
+/// tick. How far the body goes at the most in the first second and in the last.
+fn sprung(hertz: f32, damping: f32, load: f32, gravity: f32, seconds: usize) -> [f32; 2] {
+    let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+        gravity: vec3(0.0, -gravity, 0.0),
+        deterministic: true,
+        in_house_detection: true,
+        in_house_step: true,
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap();
+    let jobs = JobSystem::new(0);
+    let mass = 10.0;
+    let b = cube(&mut w, at(0.0, 0.0, 0.0), Vec3::ONE * 0.2, mass);
+    let hung = cube(&mut w, at(0.0, -0.5, 0.0), Vec3::ONE * 0.05, load);
+    tie(
+        &mut w,
+        [b, hung],
+        vec3(0.0, -0.3, 0.0),
+        JointKind::Spherical,
+    );
+    w.set_velocity(b, vec3(0.0, 1.0, 0.0), Vec3::ZERO).unwrap();
+    w.set_velocity(hung, vec3(0.0, 1.0, 0.0), Vec3::ZERO)
+        .unwrap();
+    let swing = std::f32::consts::TAU * hertz;
+    let mut most = [0.0f32; 2];
+    for tick in 0..60 * seconds {
+        let up = place(&w, b).y;
+        if tick < 60 {
+            most[0] = most[0].max(up.abs());
+        } else if tick >= 60 * (seconds - 1) {
+            most[1] = most[1].max(up.abs());
+        }
+        let v = w.body_velocity(b).unwrap().0.y;
+        let push = -swing * swing * up - 2.0 * damping * swing * v;
+        let force = (push + gravity) * (mass + load);
+        let (centre, _) = w.body_pose(b).unwrap();
+        w.apply_impulse(b, vec3(0.0, force / 60.0, 0.0), centre)
+            .unwrap();
+        w.step(&jobs, DT);
+    }
+    most
+}
+
+/// A push that changes from tick to tick acts at once, or a spring that a game makes of it would act late and be driven.
+#[test]
+fn a_games_spring_gains_nothing_on_a_joint() {
+    for hertz in [1.0, 2.0, 3.0, 5.0, 8.0] {
+        let [first, last] = sprung(hertz, 0.0, 0.1, 0.0, 10);
+        println!("{hertz} Hz: {first} m, then {last} m");
+        assert!(last < 1.25 * first, "{hertz} Hz: {first}, {last}");
+        let [first, last] = sprung(hertz, 0.05, 0.1, 0.0, 10);
+        println!("{hertz} Hz, damped: {first} m, then {last} m");
+        assert!(last < 0.1 * first, "{hertz} Hz: {first}, {last}");
+    }
+}
+
+/// Nor one that carries the body and as heavy a load against their weight.
+#[test]
+fn a_games_spring_that_carries_a_load_gains_nothing() {
+    for hertz in [1.0, 2.0, 4.0] {
+        let [first, last] = sprung(hertz, 0.02, 10.0, 9.81, 30);
+        println!("{hertz} Hz: {first} m, then {last} m");
+        assert!(last < 0.1 * first, "{hertz} Hz: {first}, {last}");
+    }
+}
+
+/// A push that ends while the game still pushes otherwise is let go over about a second: a sled that is drawn on by its velocity,
+/// and was pressed to the ground, hardly hops.
+#[test]
+fn a_push_that_ends_leaves_little() {
+    let jobs = JobSystem::new(0);
+    let mut w = world(true);
+    floor(&mut w);
+    let sled = cube(&mut w, at(0.0, 0.1, 0.0), vec3(0.5, 0.1, 0.5), 20.0);
+    let hung = cube(&mut w, at(0.0, 0.35, 0.0), Vec3::ONE * 0.05, 1.0);
+    let middle = vec3(0.0, 0.2, 0.0);
+    tie(&mut w, [sled, hung], middle, JointKind::Fixed);
+    let mut hops = [0.0f32; 2];
+    for tick in 0..360 {
+        let is_pressed = tick < 180;
+        let down = if is_pressed { 1.0 } else { 0.0 };
+        let (v, spin) = w.body_velocity(sled).unwrap();
+        w.set_velocity(sled, vec3(2.0, v.y - down, 0.0), spin)
+            .unwrap();
+        w.step(&jobs, DT);
+        if !is_pressed {
+            let hop = &mut hops[usize::from(tick >= 240)];
+            *hop = hop.max(place(&w, sled).y - 0.1);
+        }
+    }
+    println!("hops by {} m, and later by {} m", hops[0], hops[1]);
+    assert!(hops[0] < 0.01 && hops[1] < 0.002, "{hops:?}");
+}
+
+/// How long a push has gone on is in a full snapshot.
+#[test]
+fn a_pushed_plank_goes_on_bit_for_bit() {
+    let jobs = JobSystem::new(0);
+    let mut w = world(true);
+    let all = deck(&mut w, at(0.0, 0.0, 0.0), 0.05, 60.0);
+    let on = |w: &mut PhysicsWorld, ticks: usize| {
+        for _ in 0..ticks {
+            let (place, _) = w.body_pose(all[4]).unwrap();
+            w.apply_impulse(all[4], vec3(3.0, -110.0, 0.0), place)
+                .unwrap();
+            w.step(&jobs, DT);
+        }
+        w.snapshot().to_bytes()
+    };
+    on(&mut w, 40);
+    let middle = w.snapshot();
+    let first = on(&mut w, 40);
+    on(&mut w, 25);
+    w.restore(&middle).unwrap();
+    assert!(first == on(&mut w, 40));
+}
+
+/// An arm that lies on its stops and a table on jointed legs, under up to ten times what each of them weighs, fall asleep within 15 s, and
+/// one that does not hardly moves (PHYS-75). Before that half of them went on for ever, by centimetres.
+#[test]
 fn what_carries_a_load_on_joints_sleeps() {
     let jobs = JobSystem::new(0);
+    let seeds: u64 = if cfg!(debug_assertions) { 8 } else { 240 };
     let sleep = |is_arm: bool| {
-        let sleeps = |seed: &u64| {
+        let mut asleep = 0;
+        for seed in 0..seeds {
             let mut rng = Rng::stream(77 + seed, StreamId(3));
             let r = |low: f32, high: f32| low + (high - low) * rng.f32();
             let mut w = world(true);
@@ -579,16 +790,109 @@ fn what_carries_a_load_on_joints_sleeps() {
                 true => loaded_arm(&mut w, r),
                 false => loaded_table(&mut w, r),
             };
-            (0..900).any(|_| {
+            let is_asleep = (0..900).any(|_| {
                 w.step(&jobs, DT);
                 all.iter().all(|b| w.is_sleeping(*b).unwrap())
-            })
-        };
-        (0..60).filter(sleeps).count()
+            });
+            if is_asleep {
+                asleep += 1;
+                continue;
+            }
+            let was: Vec<_> = all.iter().map(|b| place(&w, *b)).collect();
+            for _ in 0..30 {
+                w.step(&jobs, DT);
+                for (b, was) in all.iter().zip(&was) {
+                    let went = (place(&w, *b) - *was).length();
+                    assert!(went < 1e-3, "{seed}, an arm: {is_arm}: {went} m");
+                }
+            }
+        }
+        asleep
     };
     let (arms, tables) = (sleep(true), sleep(false));
-    println!("asleep of 60: {arms} arms, {tables} tables");
-    assert!(arms >= 22 && tables >= 23, "{arms} arms, {tables} tables");
+    println!("asleep of {seeds}: {arms} arms, {tables} tables");
+    assert!(
+        arms.min(tables) >= seeds * 9 / 10,
+        "{arms} arms, {tables} tables"
+    );
+}
+
+/// The same tables rest on a floor that goes along, as on a ferry: what is slow is told by what a load lies on (PHYS-75).
+#[test]
+fn a_loaded_table_rests_on_a_floor_that_goes_along() {
+    let jobs = JobSystem::new(0);
+    for seed in 0..8u64 {
+        let mut rng = Rng::stream(77 + seed, StreamId(3));
+        let r = |low: f32, high: f32| low + (high - low) * rng.f32();
+        let mut w = world(true);
+        let desc = BodyDesc::new(BodyKind::Kinematic, at(0.0, -0.5, 0.0));
+        let ferry = w.create_body(&desc).unwrap();
+        let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
+        w.attach_collider(ferry, &ColliderDesc::new(slab)).unwrap();
+        let all = loaded_table(&mut w, r);
+        for b in &all {
+            w.set_velocity(*b, vec3(2.0, 0.0, 0.0), Vec3::ZERO).unwrap();
+        }
+        let on = |w: &PhysicsWorld, b: BodyHandle| place(w, b) - place(w, ferry);
+        let mut was = Vec::new();
+        for tick in 1..=930 {
+            let to = at(tick as f32 / 30.0, -0.5, 0.0);
+            w.set_kinematic_target(ferry, to, Quat::IDENTITY).unwrap();
+            w.step(&jobs, DT);
+            if tick == 900 {
+                was = all.iter().map(|b| on(&w, *b)).collect();
+            }
+            for (b, was) in all.iter().zip(&was) {
+                let went = (on(&w, *b) - *was).length();
+                assert!(went < 3e-3, "{seed}: {went} m");
+            }
+        }
+    }
+}
+
+/// A chain holds in whatever order its joints were made, for a game makes them as it likes.
+#[test]
+fn joints_hold_in_whatever_order_they_were_made() {
+    const LINKS: usize = 12;
+    let jobs = JobSystem::new(0);
+    for turn in 0..12u64 {
+        let mut order: Vec<usize> = (0..LINKS).collect();
+        if turn == 1 {
+            order.reverse();
+        } else if turn > 1 {
+            let mut rng = Rng::stream(turn, StreamId(5));
+            for i in (1..LINKS).rev() {
+                order.swap(i, (rng.f32() * (i + 1) as f32) as usize);
+            }
+        }
+        let mut w = world(true);
+        let mut all = vec![w.create_body(&BodyDesc::fixed(at(0.0, 9.0, 0.0))).unwrap()];
+        for i in 0..LINKS {
+            let z = 0.2 * i as f32 + 0.1;
+            all.push(cube(&mut w, at(0.0, 9.0, z), vec3(0.02, 0.02, 0.09), 0.3));
+        }
+        let kind = JointKind::Revolute {
+            axis: Vec3::X,
+            limits: Some([-0.1, 0.1]),
+        };
+        for i in order {
+            let middle = vec3(0.0, 9.0, 0.2 * i as f32);
+            tie(&mut w, [all[i], all[i + 1]], middle, kind.clone());
+        }
+        let mut most = 0.0f32;
+        for _ in 0..180 {
+            w.step(&jobs, DT);
+            for i in 1..LINKS {
+                let [a, b] = [(all[i], 0.1), (all[i + 1], -0.1)].map(|(b, z)| {
+                    let turn = w.body_pose(b).unwrap().1;
+                    place(&w, b) + turn.rotate(vec3(0.0, 0.0, z))
+                });
+                most = most.max((b - a).length());
+            }
+        }
+        println!("order {turn}: {most} m apart");
+        assert!(most < 0.02, "order {turn}: {most} m");
+    }
 }
 
 /// What the joints push is in a full snapshot, so what is restored goes on bit for bit.

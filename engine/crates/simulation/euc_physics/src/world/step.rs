@@ -47,6 +47,8 @@ const FACES: f32 = 0.9;
 const LONGER: f32 = 8.0;
 /// A push of over twice the last tick's is a blow. As the square.
 const BLOW: f32 = 4.0;
+/// How long a push has to go on before it works through the tick on a body on joints, in seconds, about.
+const LASTS: f32 = 1.0;
 /// How far a point may have moved, in metres, and still be the one of the same name. A feature of a mesh may be at one
 /// end of a barrel now and have been at its middle.
 const SAME: f32 = 0.02;
@@ -105,6 +107,8 @@ struct Known {
     speed: [Vec3; 2],
     /// How much the game had added to its velocity before the last step, squared.
     kicked: f32,
+    /// What the game has added to its velocity and its turning on average over about the last [`LASTS`] seconds, per second.
+    steady: [Vec3; 2],
     colliders: usize,
     /// Asleep and at rest, rather than on its way there.
     is_settled: bool,
@@ -307,7 +311,7 @@ struct Work {
     bodies: Vec<solve::Body>,
     /// One for each of `bodies`, and how much the game added to the speed of each that is no kinematic one, squared.
     kicks: Vec<Kick>,
-    kicked: Vec<f32>,
+    kicked: Vec<(f32, [Vec3; 2])>,
     /// The places of the kinematic bodies, by index.
     driven: Vec<(u32, u32)>,
     manifolds: Vec<Manifold>,
@@ -352,6 +356,7 @@ impl Own {
             speed: [Vec3::ZERO; 2],
             colliders: usize::MAX,
             kicked: 0.0,
+            steady: [Vec3::ZERO; 2],
             is_settled: false,
             is_moved: false,
             is_displaced: false,
@@ -375,7 +380,7 @@ impl Own {
         if let Some(known) = self.known.get_mut(index(body)) {
             known.is_settled = rb.is_sleeping();
             known.speed = speed(rb);
-            known.kicked = 0.0;
+            (known.kicked, known.steady) = (0.0, [Vec3::ZERO; 2]);
             known.is_roused = false;
         }
     }
@@ -1223,6 +1228,7 @@ impl PhysicsWorld {
             self.stepper = s;
             return collector;
         }
+        lead(st, &s.slots, dt);
         find_pairs(st, &mut own, &mut s, events);
         let near = count_ground(&own, &mut s);
         detector.look_around(
@@ -1811,17 +1817,25 @@ impl Work {
             let [linear, angular] = known.speed;
             let linear = body.linear - linear;
             let size = linear.dot(linear);
+            let angular = body.angular - angular;
+            let mut steady = known.steady;
+            if dt > 0.0 {
+                for (steady, now) in steady.iter_mut().zip([linear, angular]) {
+                    *steady += (now * (1.0 / dt) - *steady) * (dt / (LASTS + dt));
+                }
+            }
             self.kicks.push(Kick {
                 linear,
-                angular: body.angular - angular,
+                angular,
                 is_blow: size > BLOW * known.kicked,
+                lasting: known.steady.map(|v| v * dt),
             });
-            self.kicked.push(size);
+            self.kicked.push((size, steady));
             self.bodies.push(body);
         }
         for (_, i) in &s.solved[share.of(1)] {
             let pair = &own.pairs[*i as usize];
-            let bodies = pair.bodies.map(|h| self.place(st, s.slots, h, dt));
+            let bodies = pair.bodies.map(|h| self.place(st, s.slots, h));
             for held in pair.held.iter().filter(|h| h.manifold.count > 0) {
                 self.manifolds.push(Manifold {
                     bodies,
@@ -1836,7 +1850,7 @@ impl Work {
             let Some((h, Some(joint))) = joint else {
                 continue;
             };
-            let bodies = [joint.body1(), joint.body2()].map(|h| self.place(st, s.slots, h, dt));
+            let bodies = [joint.body1(), joint.body2()].map(|h| self.place(st, s.slots, h));
             let joint = solver_joint(st, h, joint, bodies, &self.bodies, tie.hold);
             self.joints.push(joint);
         }
@@ -1844,6 +1858,7 @@ impl Work {
             &mut self.bodies,
             &self.kicks,
             &self.manifolds,
+            &self.joints,
             settings,
             dt,
             &mut self.rests,
@@ -1878,7 +1893,7 @@ impl Work {
     }
 
     /// The place of body `h` in the share, where a moving kinematic body is given one when it has none yet.
-    fn place(&mut self, st: &State, slots: &[Slot], h: Body, dt: f32) -> u32 {
+    fn place(&mut self, st: &State, slots: &[Slot], h: Body) -> u32 {
         let slot = &slots[index(h)];
         match slot.kind {
             Kind::Dynamic => slot.place,
@@ -1889,7 +1904,7 @@ impl Work {
                     Err(at) => {
                         let place = self.bodies.len() as u32;
                         self.driven.insert(at, (i, place));
-                        self.bodies.push(driven(&st.bodies, h, dt));
+                        self.bodies.push(driven(&st.bodies, h));
                         self.kicks.push(Kick::default());
                         place
                     }
@@ -1914,7 +1929,8 @@ impl Work {
         }
         let bodies = self.bodies[1..].iter().zip(&self.kicked).zip(&self.ends);
         for ((_, h), ((body, kicked), end)) in s.bodies[share.of(0)].iter().zip(bodies) {
-            own.known[index(*h)].kicked = *kicked;
+            let known = &mut own.known[index(*h)];
+            (known.kicked, known.steady) = *kicked;
             let Some(rb) = st.bodies.get_mut(*h) else {
                 continue;
             };
@@ -2076,21 +2092,16 @@ fn solver_joint(
 }
 
 /// A kinematic body on its way, as the solver has it.
-fn driven(bodies: &rp::RigidBodySet, h: Body, dt: f32) -> solve::Body {
+fn driven(bodies: &rp::RigidBodySet, h: Body) -> solve::Body {
     let Some(rb) = bodies.get(h) else {
         return solve::Body::default();
     };
     let com = rb.mass_properties().local_mprops.local_com;
-    let (linear, angular) = if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
-        velocity(rb.position(), rb.next_position(), com, 1.0 / dt)
-    } else {
-        (rb.linvel(), rb.angvel())
-    };
     solve::Body {
         centre: m3(rb.position().transform_point(com)),
         rotation: mquat(*rb.rotation()),
-        linear: m3(linear),
-        angular: m3(angular),
+        linear: m3(rb.linvel()),
+        angular: m3(rb.angvel()),
         ..solve::Body::default()
     }
 }
@@ -2132,7 +2143,7 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
         if s.slots[i].kind == Kind::Dynamic {
             known.is_settled = !s.slots[root].has[2];
             if known.is_settled {
-                known.kicked = 0.0;
+                (known.kicked, known.steady) = (0.0, [Vec3::ZERO; 2]);
                 rb.sleep();
             }
         }
@@ -2141,13 +2152,20 @@ fn settle(st: &mut State, own: &mut Own, s: &mut Stepper, dt: f32) {
     }
 }
 
-/// Puts a kinematic body where it was told to be, with the velocity that took it there.
-fn drive(rb: &mut rp::RigidBody, dt: f32) {
-    let kind = rb.body_type();
-    let com = rb.mass_properties().local_mprops.local_com;
-    if kind == rp::RigidBodyType::KinematicPositionBased {
-        let to = *rb.next_position();
-        let (linear, angular) = velocity(rb.position(), &to, com, 1.0 / dt);
+/// Gives the bodies driven by their pose the velocity that takes them where they were told to be in this tick, before
+/// contacts are looked for with it. The last tick's would find others, and a restore does not bring it back.
+fn lead(st: &mut State, slots: &[Slot], dt: f32) {
+    let kind = rp::RigidBodyType::KinematicPositionBased;
+    for (i, slot) in slots.iter().enumerate() {
+        if !matches!(slot.kind, Kind::Driven | Kind::Still) {
+            continue;
+        }
+        let body = st.bodies.get_unknown_gen_mut(i as u32);
+        let Some((rb, _)) = body.filter(|(rb, _)| rb.body_type() == kind) else {
+            continue;
+        };
+        let com = rb.mass_properties().local_mprops.local_com;
+        let (linear, angular) = velocity(rb.position(), rb.next_position(), com, 1.0 / dt);
         if rb.linvel() != linear || rb.angvel() != angular {
             // The backend lets no one set the velocity of a body that is driven by its pose.
             rb.set_body_type(rp::RigidBodyType::KinematicVelocityBased, false);
@@ -2155,14 +2173,18 @@ fn drive(rb: &mut rp::RigidBody, dt: f32) {
             rb.set_angvel(angular, false);
             rb.set_body_type(kind, false);
         }
-        if *rb.position() != to {
-            rb.set_position(to, false);
-        }
+    }
+}
+
+/// Puts a kinematic body where it was told to be, or where its velocity takes it.
+fn drive(rb: &mut rp::RigidBody, dt: f32) {
+    let to = if rb.body_type() == rp::RigidBodyType::KinematicPositionBased {
+        *rb.next_position()
     } else {
-        let to = rb.predict_position_using_velocity(dt);
-        if *rb.position() != to {
-            rb.set_position(to, false);
-        }
+        rb.predict_position_using_velocity(dt)
+    };
+    if *rb.position() != to {
+        rb.set_position(to, false);
     }
 }
 

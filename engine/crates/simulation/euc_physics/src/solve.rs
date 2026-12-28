@@ -86,6 +86,10 @@ pub(crate) struct Settings {
     /// `passes` for bodies that joints hold. A contact on a limb does not know what the limb hangs on, and takes more of
     /// them.
     pub joint_passes: u32,
+    /// The same where something that hangs together carries over so many times what it weighs. What a table hands on from its load to
+    /// its legs comes there a little more with each pass, and with too few it rocks under the load for ever.
+    pub laden: f32,
+    pub laden_passes: u32,
     /// What meets slower than this does not bounce, in metres per second.
     pub bounce_speed: f32,
     /// What meets faster than this is a knock, in metres per second, whose push is over with it and not expected
@@ -109,6 +113,8 @@ impl Default for Settings {
             stop_friction: 0.5,
             joint_brake: 0.015,
             joint_passes: 4,
+            laden: 3.0,
+            laden_passes: 12,
             bounce_speed: 1.0,
             knock_speed: 0.6,
         }
@@ -227,6 +233,7 @@ pub(crate) fn solve(
         stop: taut,
         push_speed: settings.push_speed,
         friction: settings.stop_friction,
+        hurry: 1.0 / h,
     };
     let hold = Grip {
         rate: 0.0,
@@ -235,6 +242,7 @@ pub(crate) fn solve(
     };
     let passes = match joints.is_empty() {
         true => settings.passes,
+        false if ties.is_laden(bodies, manifolds, settings.laden) => settings.laden_passes,
         false => settings.joint_passes,
     };
     for _ in 0..settings.substeps.max(1) {

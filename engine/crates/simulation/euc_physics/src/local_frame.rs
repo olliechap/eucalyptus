@@ -32,6 +32,7 @@ pub(crate) mod composite;
 pub(crate) mod precise;
 #[cfg(any(test, feature = "test-faults"))]
 pub(crate) mod precise_time;
+pub(crate) mod probe;
 pub(crate) use composite::composite_contact;
 
 /// How much farther than the nearest real face every clip face is: PHYS-24's deepest supported
@@ -51,6 +52,10 @@ pub(crate) fn clips() -> bool {
 }
 
 type D3 = [f64; 3];
+
+/// What a query against one shape answers: its contact within the prediction, if any, or, only
+/// while probing (PHYS-49), that the two overlap.
+type Asked = Result<Option<pq::Contact>, probe::Overlap>;
 
 fn d(v: Vector) -> D3 {
     [f64::from(v.x), f64::from(v.y), f64::from(v.z)]
@@ -228,9 +233,9 @@ impl Frame {
 
     /// `shape` (first) against `other` (second), both in this frame, returned in the caller's
     /// order (`other` first), still in this frame.
-    fn contact(shape: &dyn Shape, other: &dyn Shape, prediction: f32) -> Option<pq::Contact> {
-        let c = pq::contact(&Pose::IDENTITY, shape, &Pose::IDENTITY, other, prediction).ok()??;
-        Some(Frame::swapped(c))
+    fn contact(shape: &dyn Shape, other: &dyn Shape, prediction: f32) -> Asked {
+        let c = probe::contact(&Pose::IDENTITY, shape, &Pose::IDENTITY, other, prediction)?;
+        Ok(c.map(Frame::swapped))
     }
 
     /// `c` (from the shape to the segment or capsule) seen from the capsule's side.
@@ -295,7 +300,7 @@ fn core_steps_with(
 /// contact from the shape to `other` (the segment, or the whole capsule at the handover).
 fn core_steps_by(
     frame: &Frame,
-    query: &dyn Fn(&dyn Shape, f32) -> Option<pq::Contact>,
+    query: &dyn Fn(&dyn Shape, f32) -> Asked,
     (a, b): (D3, D3),
     r: f32,
     prediction: f32,
@@ -303,17 +308,24 @@ fn core_steps_by(
     hands_over: bool,
 ) -> Option<pq::Contact> {
     let (a, b) = (f(a), f(b));
-    let mut c = query(&Segment::new(a, b), prediction + r)?;
+    let mut c = match query(&Segment::new(a, b), prediction + r) {
+        Ok(c) => c?,
+        // Only while probing (PHYS-49).
+        Err(probe::Overlap) => return probe::noted(),
+    };
     #[cfg(feature = "test-faults")]
     if c.dist < r {
         crate::faults::count_old_epa();
     }
     if hands_over && c.dist < handover {
         // As `core_contact`: a box or hull hands over to the whole capsule's query.
+        if probe::probing() {
+            return probe::noted();
+        }
         crate::query::note_handover();
         #[cfg(feature = "test-faults")]
         crate::faults::count_handover();
-        return Some(frame.out(query(&Capsule::new(a, b, r), prediction)?));
+        return Some(frame.out(query(&Capsule::new(a, b, r), prediction).ok()??));
     }
     c.dist -= r;
     c.point1 += c.normal1 * r;
@@ -399,9 +411,15 @@ fn hull_steps(
     };
     let moved = Moved { shape: poly, by: c };
     let query = |other: &dyn Shape, p: f32| {
-        let other = other.as_support_map()?;
-        let c = pq::details::contact_support_map_support_map(&Pose::IDENTITY, &moved, other, p)?;
-        Some(Frame::swapped(c))
+        let Some(other) = other.as_support_map() else {
+            return Ok(None);
+        };
+        let c = if probe::probing() {
+            probe::apart(&Pose::IDENTITY, &moved, other, p)?
+        } else {
+            pq::details::contact_support_map_support_map(&Pose::IDENTITY, &moved, other, p)
+        };
+        Ok(c.map(Frame::swapped))
     };
     let (a, b) = (sub(a, frame.centre), sub(b, frame.centre));
     core_steps_by(&frame, &query, (a, b), r, prediction, handover, hands_over)
@@ -432,6 +450,8 @@ mod tests {
     mod phys31_rows;
     mod phys32_precise;
     mod phys34_time;
+    #[cfg(feature = "test-faults")]
+    mod phys49_same;
 
     #[test]
     fn a_real_face_is_reproduced_bit_for_bit() {

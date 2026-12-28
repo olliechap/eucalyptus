@@ -85,7 +85,8 @@ fn memory(is_regioned: bool) -> Vec<u8> {
     b.u8(&[0b010]); // changed, settled, roused
     b.f32(&[0.5, -0.5, 0.25, 0.1, 0.2, 0.3]); // its velocity and turning
     b.f32(&[7.0]); // the last push, squared
-                   // The pair.
+    b.f32(&[-3.0, 2.0, 1.5, 4.0, 0.0, -1.0]); // what lasts of the pushes, a second
+                                              // The pair.
     b.u32(&if is_regioned {
         [2, (-1i32) as u32]
     } else {
@@ -221,6 +222,7 @@ fn states(is_regioned: bool) -> BodyStates {
                 is_roused: false,
                 speed: [v(0.5, -0.5, 0.25), v(0.1, 0.2, 0.3)],
                 kicked: 7.0,
+                steady: [v(-3.0, 2.0, 1.5), v(4.0, 0.0, -1.0)],
             }],
             pairs: vec![KeptPair {
                 region: region(2, -1),
@@ -263,9 +265,9 @@ fn states(is_regioned: bool) -> BodyStates {
 /// If this fails, what the step keeps is laid out otherwise: raise [`kept::NUMBER`] and write the new layout here.
 #[test]
 fn version_3_is_unchanged() {
-    assert_eq!(kept::NUMBER, 1);
+    assert_eq!(kept::NUMBER, 2);
     for is_regioned in [false, true] {
-        let bytes = whole(1, memory(is_regioned).len(), is_regioned);
+        let bytes = whole(2, memory(is_regioned).len(), is_regioned);
         let states = states(is_regioned);
         let mut written = vec![0xaa];
         write_into(0xfeed, 42, &states, &mut written);
@@ -285,15 +287,15 @@ fn version_3_is_unchanged() {
 fn another_memory_of_the_step_is_refused() {
     let length = memory(true).len();
     let read = |bytes: &[u8]| read_into(bytes, &mut BodyStates::default()).map(|h| h.tick);
-    for number in [0, 2, u16::MAX] {
+    for number in [0, 1, 3, u16::MAX] {
         let refused = read(&whole(number, length, true));
         assert!(matches!(refused, Err(PhysicsError::SnapshotMismatch)));
     }
     for wrong in [0, length - 1, length + 1, u32::MAX as usize] {
-        let refused = read(&whole(1, wrong, true));
+        let refused = read(&whole(2, wrong, true));
         assert!(matches!(refused, Err(PhysicsError::SnapshotCorrupt(_))));
     }
-    let mut longer = whole(1, length + 1, true);
+    let mut longer = whole(2, length + 1, true);
     longer.push(0);
     let refused = read(&longer);
     assert!(matches!(refused, Err(PhysicsError::SnapshotCorrupt(_))));
