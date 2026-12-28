@@ -6275,26 +6275,59 @@ Kept patches are a third smaller where no point is round. Both change what the s
 **Tests.** The 150 heaps over a corner go back bit for bit, from before they have settled too, and so do the tries of `what_is_gone_is_left_out`; if some do not, the cause is named and it goes back to the Decision Maker.
 No bit changes without a grid, and each golden that changes on one is listed. A patch with a round point goes back bit for bit, bytes with the old number are refused, and hostile ones never panic. `bench_city_step` and `bench_heap_step` are at most 2% slower, and no restore is slower.
 
-**Built.** With regions, a body, collider or joint has a rank: the engine's handle, which it keeps from region to region, in the backend's user data (`rank_bits` in `src/world.rs`). Pairs, which of two comes first, the bodies and joints of an island and the ground beside a contact are in order of their ranks. Without regions there is none, and the order is what it was.
+**Built.** With regions, a body, collider or joint has a rank: the engine's handle, which it keeps from region to region, in the backend's user data (`rank_bits` in `src/world.rs`), with what stands still first. Pairs, which of two comes first, the bodies and joints of an island and the ground beside a contact are in order of their ranks. Without regions there is none, and the order is what it was.
 That alone left most heaps apart. These were the causes, each found by comparing the first bits that differed, and all are gone:
 1. *The order of pairs and bodies*, as the scope says.
 2. *The order of joints*, which went by region's handles too.
 3. *Groups at an edge* were gathered through all pairs that the tree had found, which a restore does not bring back. Now through those that touch, or whose contacts the last step looked for: a snapshot has those.
-4. *Pairs that the tree still had*, though their boxes no longer met, were looked at in the world that went on and not in the restored one. With regions such a pair is dropped. Without them the same is there, unmeasured and as it was, for no bit was to change.
+4. *Pairs that the tree still had*, though their boxes no longer met, were looked at in the world that went on and not in the restored one. With regions such a pair is dropped. Without them the same may be there in principle and is left as it was: none of 150 heaps that began otherwise turned went back otherwise.
 5. *A joint to the world* had its anchor turned from region to region, and was rounded each time. The place itself is kept now.
 6. *What a restore makes anew*, a body brought back from another region or a static's copy in a region made again, counted as changed, and woke what lay on it. Now it counts only if it was changed.
 
 A round contact's radii and axes are kept beside the patches and only where there are any. What the step keeps has the number 3; 2 is refused with `SnapshotMismatch`.
 
-**Measured.** 0 of 150 heaps over a corner go back otherwise, where all did, and 0 of 210 with the corner 1 and 3 m aside; 0 of 180 tries of `what_is_gone_is_left_out` there. No golden file changed, with regions or without. Instructions of `bench_city_step`'s world 0.3% more and of `bench_heap_step`'s 0.7%.
-Restores on a quiet machine, the middle of twelve runs by turns, before and now: in contact 0.743 and 0.726 ms, over the corner 2.34 and 2.29, 64 of them 0.043 and 0.043. Bodies apart take the same instructions as before.
+**Measured.** 0 of 150 heaps over a corner go back otherwise, where all did, and 0 of 210 with the corner 1 and 3 m aside; 0 of 180 tries of `what_is_gone_is_left_out` there. No golden file changed, with regions or without.
+Without regions every bit is as before: the state of each tick, hashed on the code before and on this, is the same for the city, a heap of 1,000 boxes, eight broken walls, and 20 heaps with joints that go back ten times each. Taken on the last commit that changes code.
+
+Instructions of 12 steps, in millions:
+
+| | Before | Now | |
+|---|---|---|---|
+| City, no regions | 1,994 | 2,001 | +0.3% |
+| Heap of 1,000, no regions | 418 | 421 | +0.7% |
+| City, regions of 2,048 m, a corner in its middle | 2,769 | 2,778 | +0.3% |
+| City, regions of 64 m | 2,990 | 2,978 | -0.4% |
+| Heap, regions of 2,048 m, a corner in its middle | 565.1 | 564.8 | -0.1% |
+| Heap, regions of 32 m | 542.3 | 542.6 | +0.1% |
+
+Restores on a quiet machine, the middle of twelve runs by turns, before and now: in contact 0.743 and 0.726 ms, over the corner 2.34 and 2.29, 64 of them 0.043 and 0.043, with a shortest run of 0.034 and 0.042. The three take 2.2% more instructions together and by an estimate 1% more cycles: less memory is copied, and more is done to it. Bodies apart take the same instructions as before, and were not timed.
+
+**What moves together over an edge** was found from all pairs of the tree. From only those that touch, a heap at rest falls into many groups, of which each round of the search joined a few, and the heap's step took 46% more. Now each thing is asked once a tick (`Asked` in `src/world/seams.rs`), a round links all pairs that can meet and not only those that part, and the bodies near an edge are looked through by cells in height too.
+Two things follow. A group may be larger, and stay where its lowest handle is or be cut where it was not. And one pair that parts anywhere links those found at every edge in that tick, so what happens at one edge may change which region a group at another goes to.
+Over 600 ticks, before and now: the heap changes region 763 times and 763, all in the first 100 ticks, with regions of 2,048 m and of 32; the city with regions of 64 m 324 times and 331. No group was cut in any, and the most rounds in a tick were 22 and 22 for the heap and 2 and 2 for the city.
+
+`bench_seam_step`, instructions of its steps on a grid, in millions, with a new row for a heap on an edge (`bench_seam_heap`):
+
+| | Before | Now | |
+|---|---|---|---|
+| `field_4k` | 1,357 | 1,358 | +0.1% |
+| `crossings` | 2,551 | 2,555 | +0.2% |
+| `crossings_20k` | 203.7 | 204.5 | +0.4% |
+| `sleeping_pile` | 91.2 | 89.4 | -1.9% |
+| `line_2k` | 1,715 | 1,703 | -0.7% |
+| `train` | 9,550 | 9,610 | +0.6% |
+| `heap` | 670 | 635 | -5.2% |
+
+The train took 2.6% more at first: its ground is made after its cars, and by rank it came second in each pair, where the solver cannot leave a body that stands still out. So a collider whose body is fixed when it is made ranks before all others. Freezing debris and thawing it leave its rank.
 
 **Found on the way.** A piece broken out of a wall kept the wall's rank under its own, so that the order was a scrambled one, and towers of four pieces rocked for up to 1.75 s longer in 25 of 400 worlds (`pieces_that_land_on_each_other_sleep`). With the rank put right it is 0 of 400 with the edge where the test has it, 2 of 400 (up to 0.75 s) with a corner there, and the test is as it was.
 `a_wall_in_the_middle_of_a_region_breaks_as_without_a_grid` holds the two worlds bit for bit equal, and fails with the fault put back. With the ranks shuffled in 20 ways, the same in both worlds, 35 of 400 towers are late without regions and 30 with them.
 
-**Not here.** A collider whose shape or material was changed for another, with as many colliders as before, just before a restore brings its sleeping body back over an edge, does not wake what lies on it.
+**Not here.** A collider whose shape or material was changed for another, with as many colliders as before, just before a restore brings its sleeping body back over an edge, does not wake what lies on it, which may hang in the air until something does. A collider put in place of another while its body is frozen ranks as still, so if the body is thawed, a snapshot taken, and the body teleported over an edge and brought back by a restore, the last bits may differ.
 
 **Tests.** `tests/replay.rs`: `a_heap_on_a_corner_goes_back_bit_for_bit` (in place of `.._goes_back_closely`) with the corner in five places, `a_heap_in_a_region_goes_back_bit_for_bit` both ways, and `what_is_gone_is_left_out` over the corner too. `src/snapshot/by_hand.rs`: a patch with a round point and one without, and other numbers refused.
+
+**Reviewed.** `reviews/phys82a-ruling.md` (Decision Maker, 2026-12-28): approved with five changes, all made. The step on a grid, which it asked for, showed the 46%.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`, in release and debug; `cargo run -p xtask -- ci --affected`.
 

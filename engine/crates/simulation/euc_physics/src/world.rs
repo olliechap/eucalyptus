@@ -933,13 +933,19 @@ const BODY_RANK: u32 = 64;
 /// A thing's place among others, by the engine's handle, which it keeps from region to region: 63 bits, and none is 0.
 /// Two that differ only in the top of their generations have the same.
 fn rank_bits(index: u32, generation: u32) -> u128 {
-    1 << 62 | u128::from(index) << 30 | u128::from(generation & (u32::MAX >> 2))
+    1 << 61 | u128::from(index) << 29 | u128::from(generation & (u32::MAX >> 3))
 }
 
-/// User data with this rank at `from`, in place of one that it may have: a piece broken out of a wall keeps its data and
-/// gets another handle.
-fn ranked(data: u128, from: u32, index: u32, generation: u32) -> u128 {
-    data & ((1 << from) - 1) | rank_bits(index, generation) << from
+/// The same for a collider. Those whose body is fixed when they are made come first, for the solver is quicker with contacts whose
+/// first body stands still. Freezing and thawing leave it, for pairs are in order of it.
+fn collider_rank_bits(index: u32, generation: u32, is_still: bool) -> u128 {
+    u128::from(!is_still) << 62 | rank_bits(index, generation)
+}
+
+/// User data with `rank` at `from`, in place of one that it may have: a piece broken out of a wall keeps its data and gets
+/// another handle.
+fn ranked(data: u128, from: u32, rank: u128) -> u128 {
+    data & ((1 << from) - 1) | rank << from
 }
 
 /// A collider's rank, 0 for one that has no handle but its region's.

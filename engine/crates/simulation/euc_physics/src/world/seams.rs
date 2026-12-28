@@ -238,8 +238,32 @@ struct Near {
     crosses: bool,
     /// Whether it is awake, or a kinematic body on its way.
     active: bool,
-    /// Its cell on x and z when links are looked for, wider than any two bodies' reach.
-    cell: (i64, i64),
+    /// Its cell on x, z and y when links are looked for, wider than any two bodies' reach.
+    cell: Cell,
+}
+
+type Cell = (i64, i64, i64);
+
+/// Where in the bodies sorted by their cells those in a body's own cell and beside it are: nine columns of three cells. For one
+/// body after another in that order, so that each end only ever goes on.
+#[derive(Default)]
+struct Beside([std::ops::Range<usize>; 9]);
+
+impl Beside {
+    fn go(&mut self, near: &[Near], (x, z, y): Cell) -> &[std::ops::Range<usize>; 9] {
+        for (i, range) in (0..).zip(&mut self.0) {
+            let (x, z) = (x + i / 3 - 1, z + i % 3 - 1);
+            let is_before = |at: usize, cell| near.get(at).is_some_and(|n| n.cell < cell);
+            while is_before(range.start, (x, z, y - 1)) {
+                range.start += 1;
+            }
+            range.end = range.end.max(range.start);
+            while is_before(range.end, (x, z, y + 2)) {
+                range.end += 1;
+            }
+        }
+        &self.0
+    }
 }
 
 /// Buffers reused from step to step.
@@ -264,6 +288,78 @@ pub(super) struct SeamScratch {
     /// `step_subset`: the members of groups that moved or were split.
     forced: Vec<BodyHandle>,
     wanted: Vec<GhostPose>,
+    /// What the rounds of one tick ask again and again.
+    asked: Asked,
+}
+
+/// What does not change while the groups of one tick are looked for, kept from the first round that asked.
+#[derive(Default)]
+struct Asked {
+    /// Which look this is, never 0.
+    look: u32,
+    /// By the body's index.
+    bodies: Vec<Known>,
+    neighbours: Vec<BodyHandle>,
+    /// By the place in [`SeamScratch::near`]: where in `boxes` its own are.
+    boxed: Vec<Option<[u32; 2]>>,
+    boxes: Vec<WorldBox>,
+    /// Two of one region whose boxes meet, by their places, for each first that was to move. Not those that are linked.
+    meets: Vec<[u32; 2]>,
+    /// Whose have been in `meets`.
+    has_met: Vec<bool>,
+    /// Where each body is to go, by its index, with the round that said so.
+    goes: Vec<(u32, RegionId)>,
+    round: u32,
+}
+
+/// One body for [`Asked`], if `look` is this one.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    look: u32,
+    member: Option<Member>,
+    /// Where in [`Asked::neighbours`] its own are, once they were asked for.
+    neighbours: Option<[u32; 2]>,
+    is_dynamic: bool,
+    is_active: bool,
+}
+
+impl Asked {
+    /// Forgets all of the last tick's.
+    fn begin(&mut self, near: usize) {
+        self.look = self.look.wrapping_add(1);
+        if self.look == 0 {
+            self.bodies.fill(Known::default());
+            self.look = 1;
+        }
+        self.neighbours.clear();
+        self.boxes.clear();
+        self.meets.clear();
+        self.boxed.clear();
+        self.boxed.resize(near, None);
+        self.has_met.clear();
+        self.has_met.resize(near, false);
+    }
+
+    /// Notes where each of `moves` goes.
+    fn begin_round(&mut self, moves: &[(BodyHandle, RegionId)]) {
+        self.round = self.round.wrapping_add(1);
+        if self.round == 0 {
+            self.goes.iter_mut().for_each(|g| g.0 = 0);
+            self.round = 1;
+        }
+        for (body, to) in moves {
+            let i = body.index() as usize;
+            if self.goes.len() <= i {
+                self.goes.resize(i + 1, (0, *to));
+            }
+            self.goes[i] = (self.round, *to);
+        }
+    }
+
+    fn goes(&self, body: BodyHandle) -> Option<RegionId> {
+        let (round, to) = self.goes.get(body.index() as usize)?;
+        (*round == self.round).then_some(*to)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -466,19 +562,21 @@ impl PhysicsWorld {
     /// Notes the engine's handle of a body made here, by which the step puts bodies in order.
     pub(super) fn rank_body(&mut self, inner: BodyHandle, engine: BodyHandle) {
         if let Some(rb) = self.state.bodies.get_mut(raw_body(inner)) {
-            rb.user_data = ranked(rb.user_data, BODY_RANK, engine.index(), engine.generation());
+            let rank = rank_bits(engine.index(), engine.generation());
+            rb.user_data = ranked(rb.user_data, BODY_RANK, rank);
         }
     }
 
     /// The same for a collider.
     pub(super) fn rank_collider(&mut self, inner: ColliderHandle, engine: ColliderHandle) {
-        if let Some(c) = self.state.colliders.get_mut(raw_collider(inner)) {
-            c.user_data = ranked(
-                c.user_data,
-                COLLIDER_RANK,
-                engine.index(),
-                engine.generation(),
-            );
+        let State {
+            colliders, bodies, ..
+        } = &mut self.state;
+        if let Some(c) = colliders.get_mut(raw_collider(inner)) {
+            let on = c.parent().and_then(|b| bodies.get(b));
+            let is_still = on.is_some_and(|rb| rb.is_fixed());
+            let rank = collider_rank_bits(engine.index(), engine.generation(), is_still);
+            c.user_data = ranked(c.user_data, COLLIDER_RANK, rank);
         }
     }
 
@@ -925,7 +1023,7 @@ impl Grid {
                     radius,
                     crosses,
                     active: w.is_active(*inner, meta.kind),
-                    cell: (0, 0),
+                    cell: (0, 0, 0),
                 };
                 if further
                     && !self
@@ -998,6 +1096,7 @@ impl Grid {
             n.cell = (
                 (n.at.0.x / cell).floor() as i64,
                 (n.at.0.z / cell).floor() as i64,
+                (n.at.0.y / cell).floor() as i64,
             );
         }
         s.near.sort_unstable_by_key(|n| (n.cell, n.body));
@@ -1011,15 +1110,11 @@ impl Grid {
         let [ours, theirs] = &mut s.boxes;
         // From the awake ones, so a sleeping pile costs its sort alone.
         let awake = |n: &Near| n.active && n.kind == BodyKind::Dynamic;
+        let mut beside = Beside::default();
         for (i, a) in s.near.iter().enumerate().filter(|(_, n)| awake(n)) {
             let mut boxed = false;
-            for dx in -1..=1 {
-                let (x, z) = (a.cell.0 + dx, a.cell.1);
-                let from = s.near.partition_point(|n| n.cell < (x, z - 1));
-                for (j, b) in s.near.iter().enumerate().skip(from) {
-                    if b.cell > (x, z + 1) {
-                        break;
-                    }
+            for range in beside.go(&s.near, a.cell) {
+                for (j, b) in range.clone().zip(&s.near[range.clone()]) {
                     // Each pair of awake bodies once.
                     if a.route.region == b.route.region
                         || b.kind != BodyKind::Dynamic
@@ -1044,67 +1139,108 @@ impl Grid {
         s.links.sort_unstable();
     }
 
-    /// Links each body about to leave a region with those there that it can meet in the coming tick and that do
-    /// not go where it goes, and says whether there were any. Two bodies of one region that are
+    /// Links each body about to leave a region with those there that it can meet in the coming tick, if any of those does not go
+    /// where it goes, and says whether any does not. Two bodies of one region that are
     /// not in contact yet are not linked by [`Grid::find_links`], since one step finds and
     /// solves their contact, unless one of them leaves.
     fn find_partings(&self, s: &mut SeamScratch, matrix: &CollisionMatrix, subset: bool) -> bool {
         if s.moves.is_empty() {
             return false;
         }
-        let goes = |b: BodyHandle| {
-            let i = s.moves.binary_search_by_key(&b, |m| m.0).ok()?;
-            Some(s.moves[i].1)
+        let SeamScratch {
+            near,
+            links,
+            moves,
+            boxes: [found, _],
+            asked,
+            ..
+        } = s;
+        asked.begin_round(moves);
+        let mut boxes_of = |asked: &mut Asked, i: usize| {
+            let [from, to] = *asked.boxed[i].get_or_insert_with(|| {
+                self.boxes(&near[i], subset, found);
+                let from = asked.boxes.len() as u32;
+                asked.boxes.append(found);
+                [from, asked.boxes.len() as u32]
+            });
+            from as usize..to as usize
         };
-        let before = s.links.len();
-        let [ours, theirs] = &mut s.boxes;
-        for a in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
-            let Some(to) = goes(a.body) else {
+        let mut beside = Beside::default();
+        for (i, a) in near.iter().enumerate() {
+            if a.kind != BodyKind::Dynamic || asked.has_met[i] || asked.goes(a.body).is_none() {
                 continue;
-            };
-            self.boxes(a, subset, ours);
-            for dx in -1..=1 {
-                let (x, z) = (a.cell.0 + dx, a.cell.1);
-                let from = s.near.partition_point(|n| n.cell < (x, z - 1));
-                for b in s.near[from..].iter().take_while(|n| n.cell <= (x, z + 1)) {
-                    if a.route.region != b.route.region
+            }
+            asked.has_met[i] = true;
+            let ours = boxes_of(asked, i);
+            for range in beside.go(near, a.cell) {
+                for (j, b) in range.clone().zip(&near[range.clone()]) {
+                    // Two are found from the first of them, and the body itself is marked too.
+                    if asked.has_met[j]
+                        || a.route.region != b.route.region
                         || b.kind != BodyKind::Dynamic
-                        || a.body == b.body
                         || !(a.active || b.active)
                         || a.at.distance(b.at) > a.reach + b.reach
-                        || goes(b.body) == Some(to)
                     {
                         continue;
                     }
-                    self.boxes(b, subset, theirs);
-                    if any_meet(ours, theirs, matrix, subset) {
-                        s.links.push((a.body, b.body));
-                        s.links.push((b.body, a.body));
+                    let theirs = boxes_of(asked, j);
+                    let boxes = &asked.boxes;
+                    if any_meet(&boxes[ours.clone()], &boxes[theirs], matrix, subset) {
+                        asked.meets.push([i as u32, j as u32]);
                     }
                 }
             }
         }
-        // Linked bodies are in one group, which goes to one region, or is cut and then linked already.
-        s.links.sort_unstable();
-        s.links.dedup();
-        s.links.len() > before
+        let is_parted = asked.meets.iter().any(|pair| {
+            let [a, b] = pair.map(|i| asked.goes(near[i as usize].body));
+            a != b
+        });
+        if is_parted {
+            // All of them, for a chain of such pairs would take a round for each. Linked bodies are in one group, which goes to one
+            // region, or is cut and then linked already.
+            for pair in asked.meets.drain(..) {
+                let [a, b] = pair.map(|i| near[i as usize].body);
+                links.push((a, b));
+                links.push((b, a));
+            }
+            links.sort_unstable();
+            links.dedup();
+        }
+        is_parted
     }
 
-    fn member(&self, body: BodyHandle) -> Option<(Member, BodyRoute)> {
+    fn known(&self, asked: &mut Asked, body: BodyHandle) -> Known {
+        let i = body.index() as usize;
+        if asked.bodies.len() <= i {
+            asked.bodies.resize(i + 1, Known::default());
+        }
+        let known = &mut asked.bodies[i];
+        if known.look != asked.look {
+            *known = self.know(body).unwrap_or_default();
+            known.look = asked.look;
+        }
+        *known
+    }
+
+    fn know(&self, body: BodyHandle) -> Option<Known> {
         let route = self.maps.bodies.get(body.index(), body.generation())?;
         let w = self.regions.get(&route.region)?;
         let rb = w.state.bodies.get(raw_body(route.inner))?;
         let at = w.world_pos(rb.translation());
-        Some((
-            Member {
+        let kind = w.state.body_meta.get(&route.inner).map(|b| b.kind);
+        Some(Known {
+            look: 0,
+            member: Some(Member {
                 body,
                 region: route.region,
                 home: self.grid.region_of(at),
                 at,
                 cluster: u32::MAX,
-            },
-            route,
-        ))
+            }),
+            neighbours: None,
+            is_dynamic: kind == Some(BodyKind::Dynamic),
+            is_active: kind.is_some_and(|k| w.is_active(route.inner, k)),
+        })
     }
 
     /// Calls `f` for every moving body of `route`'s region that `route`'s body is jointed to,
@@ -1186,7 +1322,7 @@ impl Grid {
             if !active && !linked {
                 continue;
             }
-            let Some((m, _)) = self.member(seed) else {
+            let Some(m) = self.known(&mut s.asked, seed).member else {
                 continue;
             };
             if m.home == m.region && !linked {
@@ -1215,36 +1351,46 @@ impl Grid {
             mark,
             epoch,
             group,
+            asked,
             ..
         } = s;
         group.clear();
-        let mut reach = |group: &mut Vec<Member>, body: BodyHandle| {
+        let mut reach = |asked: &mut Asked, group: &mut Vec<Member>, body: BodyHandle| {
             let i = body.index() as usize;
             if mark.len() <= i {
                 mark.resize(i + 1, 0);
             }
             if mark[i] != *epoch
-                && let Some((m, _)) = self.member(body)
+                && let Some(m) = self.known(asked, body).member
             {
                 mark[i] = *epoch;
                 group.push(m);
             }
         };
-        reach(group, seed);
+        reach(asked, group, seed);
         let (mut next, mut active, mut dynamic) = (0, false, false);
         while let Some(m) = group.get(next).copied() {
             next += 1;
-            let Some(route) = self.maps.bodies.get(m.body.index(), m.body.generation()) else {
-                continue;
-            };
-            let w = &self.regions[&route.region];
-            let kind = w.state.body_meta.get(&route.inner).map(|b| b.kind);
-            dynamic |= kind == Some(BodyKind::Dynamic);
-            active |= kind.is_some_and(|k| w.is_active(route.inner, k));
-            self.neighbours(route, Some((matrix, subset)), |b| reach(group, b));
+            let known = self.known(asked, m.body);
+            dynamic |= known.is_dynamic;
+            active |= known.is_active;
+            let [from, to] = known.neighbours.unwrap_or_else(|| {
+                let from = asked.neighbours.len() as u32;
+                if let Some(route) = self.maps.bodies.get(m.body.index(), m.body.generation()) {
+                    let contacts = Some((matrix, subset));
+                    self.neighbours(route, contacts, |b| asked.neighbours.push(b));
+                }
+                let range = [from, asked.neighbours.len() as u32];
+                asked.bodies[m.body.index() as usize].neighbours = Some(range);
+                range
+            });
+            for i in from..to {
+                let other = asked.neighbours[i as usize];
+                reach(asked, group, other);
+            }
             let from = links.partition_point(|l| l.0 < m.body);
             for l in links[from..].iter().take_while(|l| l.0 == m.body) {
-                reach(group, l.1);
+                reach(asked, group, l.1);
             }
         }
         // A sleeping group stays as it is: nothing would be simulated differently.
@@ -2114,6 +2260,7 @@ impl PhysicsWorld {
         let g = self.grid.as_deref_mut().expect("grid world");
         let mut s = std::mem::take(&mut g.scratch);
         g.find_near(&mut s, dt, listed);
+        s.asked.begin(s.near.len());
         g.find_links(&mut s, &matrix, listed.is_some());
         g.find_moves(&mut s, &matrix, listed.is_some());
         // Every round adds a link, and there are only so many pairs.
