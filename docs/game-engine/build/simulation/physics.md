@@ -6290,7 +6290,7 @@ A round contact's radii and axes are kept beside the patches and only where ther
 Restores on a quiet machine, the middle of twelve runs by turns, before and now: in contact 0.743 and 0.726 ms, over the corner 2.34 and 2.29, 64 of them 0.043 and 0.043. Bodies apart take the same instructions as before.
 
 **Found on the way.** A piece broken out of a wall kept the wall's rank under its own, so that the order was a scrambled one, and towers of four pieces rocked for up to 1.75 s longer in 25 of 400 worlds (`pieces_that_land_on_each_other_sleep`). With the rank put right it is 0 of 400 with the edge where the test has it, 2 of 400 (up to 0.75 s) with a corner there, and the test is as it was.
-`a_wall_in_the_middle_of_a_region_breaks_as_without_a_grid` holds the two worlds bit for bit equal, and fails with the fault put back.
+`a_wall_in_the_middle_of_a_region_breaks_as_without_a_grid` holds the two worlds bit for bit equal, and fails with the fault put back. With the ranks shuffled in 20 ways, the same in both worlds, 35 of 400 towers are late without regions and 30 with them.
 
 **Not here.** A collider whose shape or material was changed for another, with as many colliders as before, just before a restore brings its sleeping body back over an edge, does not wake what lies on it.
 
