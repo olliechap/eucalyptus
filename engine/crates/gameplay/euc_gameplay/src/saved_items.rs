@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Inventory, InventoryError, ItemCatalog, SaveError};
 
-/// An entity's items in a save.
+/// An entity's items in a save. A load of any record empties the live bag before it fills it, also
+/// one that holds only `unplaced` items, saved when the entity had no bag; a save with no record
+/// ([`PawnSave::items`](crate::PawnSave::items) is `None`) leaves the bag alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemsSave {
     /// The [`InventoryLayout::name`](crate::InventoryLayout::name) of the bag when it was saved,
@@ -44,7 +46,9 @@ pub struct ItemCount {
 /// [`place_saved_items`] tries again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SavedItems {
-    /// The whole record: the entity had no `Inventory`, or the world no [`ItemCatalog`].
+    /// The whole record: the entity had no `Inventory`, or the world no [`ItemCatalog`]. Call
+    /// [`place_saved_items`] in the tick the bag is given: a save taken before that keeps what the
+    /// bag holds, such as a starting kit, beside these items.
     Waiting(ItemsSave),
     /// The rest was placed. An item is here because the catalog no longer has it, or because the
     /// bag has no room for it.

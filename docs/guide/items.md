@@ -104,7 +104,8 @@ let still_left = place_saved_items(&mut world, player)?;
 ```
 
 An entity the load itself spawned has no bag, so its items wait. Give it one, then call
-`place_saved_items`: what it returns is 0 when everything fits.
+`place_saved_items` in the same tick: a save taken in between keeps a starting kit beside the saved
+items. It returns 0 when everything fits.
 
 ```rust
 world.insert(e, Inventory::new(layout))?;
@@ -116,7 +117,8 @@ Renaming an item is a step of the game's own on older saves. The engine's schema
 ```rust
 const RENAME_LAMP: Migration = Migration { from: 0, apply: |save| {
     for pawn in save["global"]["pawns"].as_array_mut().ok_or("no pawns")? {
-        for slot in pawn.pointer_mut("/items/slots").and_then(|s| s.as_array_mut()).into_iter().flatten() {
+        let slots = pawn.pointer_mut("/items/slots").and_then(|s| s.as_array_mut());
+        for slot in slots.into_iter().flatten() {
             if slot["item"] == "lamp" { slot["item"] = "lantern".into(); }
         }
         // `/items/unplaced` has an `item` too, and `carried` is a map from item to count.

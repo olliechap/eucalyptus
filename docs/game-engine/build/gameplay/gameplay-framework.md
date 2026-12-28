@@ -3568,7 +3568,6 @@ the `gameplay_save` target is clean; `cargo run -p xtask -- ci --affected --test
   numbers and bytes.
 - Provisional on: GAME-16 (review).
 
-
 ### GAME-62 Networked inventory
 
 | Milestone | Size | Depends on | Status |
@@ -3706,7 +3705,6 @@ inventories (GAME-62). Attributes, effects and active abilities in saves.
   gone is saved as `unplaced` with no slots.
 - `other equip` alone leaves items only when the general slots are full, so that cause's cases use a full bag.
 - Provisional on: GAME-16, GAME-17 (review), and GAME-61 in the same change.
-
 
 ### GAME-64 Session-world agent commands
 
