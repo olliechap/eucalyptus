@@ -2,8 +2,7 @@
 //! a resident tile of the world's `Terrain` and out again (TERR-02), with its collider made on
 //! the spot, put in physics and taken out (TERR-03): a game does that part on a job, so the
 //! number is more than its tick thread pays. The terrain spec's budget is 0.15 ms a cell (hard
-//! limit 0.3 ms), which PHYS-85 is to meet; the perf gate judges the samples this records. Run it
-//! by hand optimised:
+//! limit 0.3 ms); the perf gate judges the samples this records. Run it by hand optimised:
 //! `cargo test --release -p euc_terrain --test bench_activation -- --ignored --nocapture`.
 
 use std::time::Instant;

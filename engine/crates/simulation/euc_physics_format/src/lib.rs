@@ -880,46 +880,7 @@ pub fn canonical(shape: &CookedShape) -> Result<CookedShape, FormatError> {
             })
         }
         CookedShape::HeightField(f) => {
-            let side = MIN_HEIGHTFIELD_SIDE..=MAX_HEIGHTFIELD_SIDE;
-            if !side.contains(&f.rows) || !side.contains(&f.cols) {
-                return Err(FormatError::Shape(format!(
-                    "a height field of {} x {} samples",
-                    f.rows, f.cols
-                )));
-            }
-            if f.heights.len() != f.rows as usize * f.cols as usize {
-                return Err(FormatError::Arrays(
-                    "heights do not match rows times columns".into(),
-                ));
-            }
-            if !f
-                .scale
-                .iter()
-                .chain([&f.height_min, &f.height_step])
-                .all(|v| v.is_finite())
-            {
-                return Err(FormatError::NonFinite("height field"));
-            }
-            if f.height_step < 0.0 {
-                return Err(FormatError::Shape("a negative height step".into()));
-            }
-            let cells = f.cells();
-            if let Some(h) = &f.holes {
-                if h.len() != hole_words(f.rows, f.cols) {
-                    return Err(FormatError::Arrays("holes do not match the cells".into()));
-                }
-                let spare = h.len() * 32 - cells;
-                if spare > 0 && h[h.len() - 1] >> (32 - spare) != 0 {
-                    return Err(FormatError::Arrays(
-                        "hole bits past the last cell are set".into(),
-                    ));
-                }
-            }
-            if f.materials.as_ref().is_some_and(|m| m.len() != cells) {
-                return Err(FormatError::Arrays(
-                    "cell materials do not match the cells".into(),
-                ));
-            }
+            check_height_field(f)?;
             let z = |v: f32| if v == 0.0 { 0.0 } else { v };
             CookedShape::HeightField(HeightField {
                 scale: f.scale.map(z),
@@ -929,6 +890,59 @@ pub fn canonical(shape: &CookedShape) -> Result<CookedShape, FormatError> {
             })
         }
     })
+}
+
+/// What a height field must be to be written ([`encode`]) and what a reader checks, for one given
+/// as values: its counts and lengths, and finite sizes, heights and bounds.
+pub fn check_height_field(f: &HeightField) -> Result<(), FormatError> {
+    let side = MIN_HEIGHTFIELD_SIDE..=MAX_HEIGHTFIELD_SIDE;
+    if !side.contains(&f.rows) || !side.contains(&f.cols) {
+        return Err(FormatError::Shape(format!(
+            "a height field of {} x {} samples",
+            f.rows, f.cols
+        )));
+    }
+    if f.heights.len() != f.rows as usize * f.cols as usize {
+        return Err(FormatError::Arrays(
+            "heights do not match rows times columns".into(),
+        ));
+    }
+    if !f
+        .scale
+        .iter()
+        .chain([&f.height_min, &f.height_step])
+        .all(|v| v.is_finite())
+    {
+        return Err(FormatError::NonFinite("height field"));
+    }
+    if f.height_step < 0.0 {
+        return Err(FormatError::Shape("a negative height step".into()));
+    }
+    let cells = f.cells();
+    if let Some(h) = &f.holes {
+        if h.len() != hole_words(f.rows, f.cols) {
+            return Err(FormatError::Arrays("holes do not match the cells".into()));
+        }
+        let spare = h.len() * 32 - cells;
+        if spare > 0 && h[h.len() - 1] >> (32 - spare) != 0 {
+            return Err(FormatError::Arrays(
+                "hole bits past the last cell are set".into(),
+            ));
+        }
+    }
+    if f.materials.as_ref().is_some_and(|m| m.len() != cells) {
+        return Err(FormatError::Arrays(
+            "cell materials do not match the cells".into(),
+        ));
+    }
+    // The lowest and the highest step are at the bounds, whichever way `scale[1]` points.
+    let steps = f.heights.iter();
+    let (lo, hi) = steps.fold((u16::MAX, 0), |(lo, hi), q| (lo.min(*q), hi.max(*q)));
+    let height = |q: u16| (f.height_min + f32::from(q) * f.height_step) * f.scale[1];
+    if !(height(lo).is_finite() && height(hi).is_finite()) {
+        return Err(FormatError::NonFinite("bounding box"));
+    }
+    Ok(())
 }
 
 fn canonical_hull(h: &ConvexHull) -> Result<ConvexHull, FormatError> {

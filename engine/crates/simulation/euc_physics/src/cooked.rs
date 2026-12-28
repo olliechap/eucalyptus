@@ -258,7 +258,7 @@ fn check_hull(hull: &ConvexHull) -> Result<(), PhysicsError> {
 
 /// A height field's materials by cell, in the order the backend numbers its triangles: cell
 /// `(row, col)` is at `col * (rows - 1) + row`. The format's are row by row.
-fn cell_materials(field: &HeightField) -> Option<Arc<[PhysicsMaterialId]>> {
+pub(crate) fn cell_materials(field: &HeightField) -> Option<Arc<[PhysicsMaterialId]>> {
     let materials = field.materials.as_ref()?;
     let (rows, cols) = (field.rows as usize - 1, field.cols as usize - 1);
     Some(
@@ -283,6 +283,40 @@ fn hull_shape(hull: &ConvexHull) -> Option<SharedShape> {
     SharedShape::convex_mesh(points, &indices)
 }
 
+/// A field's heights in metres before `scale[1]`, row by row.
+pub(crate) fn field_heights(field: &HeightField) -> Vec<f32> {
+    let height = |q: &u16| field.height_min + f32::from(*q) * field.height_step;
+    field.heights.iter().map(height).collect()
+}
+
+/// The backend's shape of a field whose [`field_heights`] are `heights`.
+pub(crate) fn field_shape(field: &HeightField, heights: &[f32]) -> SharedShape {
+    let (rows, cols) = (field.rows as usize, field.cols as usize);
+    // Column-major for the backend, as `ShapeRef::HeightField`.
+    let mut data = vec![0.0; rows * cols];
+    for (r, row) in heights.chunks_exact(cols).enumerate() {
+        for (c, height) in row.iter().enumerate() {
+            data[r + c * rows] = *height;
+        }
+    }
+    let [sx, sy, sz] = field.scale;
+    let mut shape = rapier3d::parry::shape::HeightField::new(
+        Array2::new(rows, cols, data),
+        Vector::new(sx, sy, sz),
+    );
+    if field.holes.is_some() {
+        for r in 0..field.rows - 1 {
+            for c in 0..field.cols - 1 {
+                if field.is_hole(r, c) {
+                    let status = HeightFieldCellStatus::CELL_REMOVED;
+                    shape.set_cell_status(r as usize, c as usize, status);
+                }
+            }
+        }
+    }
+    SharedShape(Arc::new(shape))
+}
+
 /// Builds the backend shape: hulls as convex meshes (no hull computation), a compound of those
 /// at identity, the trimesh as stored, and the heightfield dequantised with holes as removed
 /// cells.
@@ -302,35 +336,7 @@ pub(crate) fn backend_shape(cooked: &CookedShapeRef) -> Result<SharedShape, Phys
                 .collect();
             SharedShape::trimesh(vertices, mesh.triangles.clone()).ok()
         }
-        CookedShape::HeightField(field) => {
-            let (rows, cols) = (field.rows as usize, field.cols as usize);
-            // Column-major for the backend, as `ShapeRef::HeightField`.
-            let mut data = vec![0.0; rows * cols];
-            for r in 0..field.rows {
-                for c in 0..field.cols {
-                    data[r as usize + c as usize * rows] = field.height(r, c);
-                }
-            }
-            let [sx, sy, sz] = field.scale;
-            let mut shape = rapier3d::parry::shape::HeightField::new(
-                Array2::new(rows, cols, data),
-                Vector::new(sx, sy, sz),
-            );
-            if field.holes.is_some() {
-                for r in 0..field.rows - 1 {
-                    for c in 0..field.cols - 1 {
-                        if field.is_hole(r, c) {
-                            shape.set_cell_status(
-                                r as usize,
-                                c as usize,
-                                HeightFieldCellStatus::CELL_REMOVED,
-                            );
-                        }
-                    }
-                }
-            }
-            Some(SharedShape(Arc::new(shape)))
-        }
+        CookedShape::HeightField(field) => Some(field_shape(field, &field_heights(field))),
     }));
     match built {
         Ok(Some(shape)) => Ok(shape),

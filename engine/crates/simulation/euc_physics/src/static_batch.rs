@@ -18,15 +18,18 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_physics_format::{canonical_static_batch, encode_static_batch, PartShape, StaticBatchData};
+use euc_physics_format::{
+    canonical_static_batch, check_height_field, encode_static_batch, FormatError, HeightField,
+    PartShape, StaticBatchData, StaticBatchPart,
+};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::shape::SharedShape;
 
 use crate::ball_cast::entry_box;
 use crate::convert::{rot, shared_shape};
-use crate::cooked::{backend_shape, CookedShapeRef};
-use crate::detect::Shapes;
+use crate::cooked::{backend_shape, cell_materials, field_heights, field_shape, CookedShapeRef};
+use crate::detect::{hash_of_field, hash_shorts, Shapes};
 use crate::query::{QueryEntry, QueryTree};
 use crate::region::{RegionGrid, RegionId, SEAM_MARGIN_M};
 use crate::types::{
@@ -122,6 +125,134 @@ fn bad(why: impl Into<String>) -> PhysicsError {
     PhysicsError::InvalidShape(format!("static batch: {}", why.into()))
 }
 
+/// One height field that is a static batch of its own, given as values
+/// ([`PreparedStaticBatch::prepare_height_field`]): a tile of streamed ground, say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeightFieldBatch {
+    pub field: HeightField,
+    /// Where the middle of the field is, at height 0. It is not turned.
+    pub origin: WorldPos,
+    pub layer: CollisionLayer,
+    /// The material of the whole field, for contacts, and for hits where it has none by cell.
+    pub material: PhysicsMaterialId,
+    /// On every query hit.
+    pub user_tag: u32,
+}
+
+/// What a batch is built from, however it was given: checked, and with its backend shapes made.
+struct Content {
+    origin: WorldPos,
+    /// Names the batch: its handles are taken from it.
+    hash: [u8; 32],
+    parts: Vec<StaticBatchPart>,
+    shapes: Vec<MadeShape>,
+    hulls: Vec<(SharedShape, Arc<[[u16; 3]]>)>,
+    /// The forms of shapes that were made with the shape.
+    forms: Shapes,
+    /// About how many bytes the shapes hold.
+    shape_bytes: usize,
+}
+
+/// A shape that [`PartShape::Cooked`] names, with its materials by triangle or by cell.
+struct MadeShape {
+    shape: SharedShape,
+    materials: Option<Arc<[PhysicsMaterialId]>>,
+}
+
+impl Content {
+    /// Decodes the shapes of a batch, whose hash is that of its file form.
+    fn of_data(data: &StaticBatchData) -> Result<Content, PhysicsError> {
+        let canon = canonical_static_batch(data).map_err(|e| bad(e.to_string()))?;
+        if canon.parts.is_empty() {
+            return Err(bad("no parts"));
+        }
+        let bytes = encode_static_batch(&canon).map_err(|e| bad(e.to_string()))?;
+        let mut shapes = Vec::with_capacity(canon.shapes.len());
+        let mut hulls = Vec::new();
+        for (i, s) in canon.shapes.iter().enumerate() {
+            let c = CookedShapeRef::decode(s).map_err(|e| bad(format!("shape {i}: {e}")))?;
+            let shape = backend_shape(&c)?;
+            crate::convert::check_caps(&*shape.0).map_err(|e| bad(format!("shape {i}: {e}")))?;
+            hulls.extend(c.hull_triangles(&shape));
+            let materials = c.entry_materials().cloned();
+            shapes.push(MadeShape { shape, materials });
+        }
+        let [x, y, z] = canon.origin;
+        Ok(Content {
+            origin: WorldPos(DVec3::new(x, y, z)),
+            hash: *blake3::hash(&bytes).as_bytes(),
+            shape_bytes: canon.shapes.iter().map(Vec::len).sum(),
+            parts: canon.parts,
+            shapes,
+            hulls,
+            forms: Shapes::default(),
+        })
+    }
+
+    /// Makes the shape and the contact form of one field, whose heights are hashed once for the
+    /// two of them. The hash is of the values, and never that of a file form.
+    fn of_field(batch: HeightFieldBatch) -> Result<Content, PhysicsError> {
+        let HeightFieldBatch {
+            mut field,
+            origin,
+            layer,
+            material,
+            user_tag,
+        } = batch;
+        // As the file form has them: no negative zero, and no holes where there are none.
+        let zero = |v: f32| if v == 0.0 { 0.0 } else { v };
+        let at = [origin.0.x, origin.0.y, origin.0.z];
+        let at = at.map(|v| if v == 0.0 { 0.0 } else { v });
+        if !at.iter().all(|v| v.is_finite()) {
+            return Err(bad(FormatError::NonFinite("batch origin").to_string()));
+        }
+        field.scale = field.scale.map(zero);
+        (field.height_min, field.height_step) = (zero(field.height_min), zero(field.height_step));
+        check_height_field(&field).map_err(|e| bad(format!("shape 0: {e}")))?;
+        field.holes = field.holes.filter(|holes| holes.iter().any(|w| *w != 0));
+
+        let surface = hash_of_field(&field, field.holes.as_deref());
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"euc_physics height field batch 1");
+        hasher.update(&surface);
+        for v in at {
+            hasher.update(&v.to_le_bytes());
+        }
+        hasher.update(&[layer.index()]);
+        hasher.update(&material.0.to_le_bytes());
+        hasher.update(&user_tag.to_le_bytes());
+        hash_shorts(&mut hasher, field.materials.as_deref().unwrap_or_default());
+
+        let heights = field_heights(&field);
+        let shape = field_shape(&field, &heights);
+        crate::convert::check_caps(&*shape.0).map_err(|e| bad(format!("shape 0: {e}")))?;
+        let materials = cell_materials(&field);
+        let forms = Shapes::default();
+        let shape_bytes = heights.len() * size_of::<f32>() + field.cells();
+        if keeps_forms() {
+            // One the kernel refuses is left out, as below.
+            let _ = forms.add_field(&shape, surface, heights, field.holes.take());
+        }
+        let part = StaticBatchPart {
+            shape: PartShape::Cooked(0),
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            material: material.0,
+            layer: layer.index(),
+            user_tag,
+        };
+        Ok(Content {
+            origin: WorldPos(DVec3::new(at[0], at[1], at[2])),
+            hash: *hasher.finalize().as_bytes(),
+            parts: vec![part],
+            shapes: vec![MadeShape { shape, materials }],
+            hulls: Vec::new(),
+            forms,
+            shape_bytes,
+        })
+    }
+}
+
 /// What a part's shape is to the backend: a child of its layer's compound, several children
 /// (a cooked convex decomposition), or a collider of its own.
 enum Backend {
@@ -141,7 +272,20 @@ impl PreparedStaticBatch {
         data: &StaticBatchData,
         grid: Option<&RegionGrid>,
     ) -> Result<PreparedStaticBatch, PhysicsError> {
-        Self::build(data, grid, WorldPos::ORIGIN)
+        Self::build(Content::of_data(data)?, grid, WorldPos::ORIGIN)
+    }
+
+    /// [`Self::prepare`], or without a grid [`Self::prepare_at`] `world_origin`, for one height
+    /// field given as values. It is the same ground as a batch read from the field's bytes, in a
+    /// part of the time, since no bytes are made. Its handles are others: a batch has one of the
+    /// two everywhere, on every peer.
+    pub fn prepare_height_field(
+        batch: HeightFieldBatch,
+        grid: Option<&RegionGrid>,
+        world_origin: WorldPos,
+    ) -> Result<PreparedStaticBatch, PhysicsError> {
+        finite_origin(world_origin)?;
+        Self::build(Content::of_field(batch)?, grid, world_origin)
     }
 
     /// [`Self::prepare`] for worlds without a grid whose origin
@@ -154,38 +298,29 @@ impl PreparedStaticBatch {
         data: &StaticBatchData,
         world_origin: WorldPos,
     ) -> Result<PreparedStaticBatch, PhysicsError> {
-        let o = world_origin.0;
-        if !(o.x.is_finite() && o.y.is_finite() && o.z.is_finite()) {
-            return Err(bad("the world origin is not finite"));
-        }
-        Self::build(data, None, world_origin)
+        finite_origin(world_origin)?;
+        Self::build(Content::of_data(data)?, None, world_origin)
     }
 
     fn build(
-        data: &StaticBatchData,
+        content: Content,
         grid: Option<&RegionGrid>,
         world_origin: WorldPos,
     ) -> Result<PreparedStaticBatch, PhysicsError> {
-        let canon = canonical_static_batch(data).map_err(|e| bad(e.to_string()))?;
-        if !canon.origin.iter().all(|v| v.is_finite()) {
-            return Err(bad("the origin is not finite"));
-        }
-        if canon.parts.is_empty() {
-            return Err(bad("no parts"));
-        }
-        let bytes = encode_static_batch(&canon).map_err(|e| bad(e.to_string()))?;
-        let hash = blake3::hash(&bytes);
-        let h = hash.as_bytes();
+        let Content {
+            origin,
+            hash: h,
+            parts,
+            shapes,
+            hulls,
+            forms,
+            shape_bytes,
+        } = content;
         let h0 = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
         let h1 = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
         let index = BATCH_INDEX_BIT | (h0 & !BATCH_INDEX_BIT);
         let body = BodyHandle::new(index, h1);
 
-        let origin = WorldPos(DVec3::new(
-            canon.origin[0],
-            canon.origin[1],
-            canon.origin[2],
-        ));
         let (frame, home) = match grid {
             Some(g) => {
                 let home = g.region_of(origin);
@@ -194,29 +329,17 @@ impl PreparedStaticBatch {
             None => (world_origin, RegionId::ZERO),
         };
 
-        let mut cooked = Vec::with_capacity(canon.shapes.len());
-        for (i, s) in canon.shapes.iter().enumerate() {
-            let c = CookedShapeRef::decode(s).map_err(|e| bad(format!("shape {i}: {e}")))?;
-            let shape = backend_shape(&c)?;
-            crate::convert::check_caps(&*shape.0).map_err(|e| bad(format!("shape {i}: {e}")))?;
-            cooked.push((c, shape));
-        }
-
-        let hulls = cooked.iter().flat_map(|(c, shape)| c.hull_triangles(shape));
-        let hulls: Vec<_> = hulls.collect();
-
         // The batch origin in the entries' frame, in f64.
         let at = origin.0;
         let fr = frame.0;
-        let mut entries = Vec::with_capacity(canon.parts.len());
+        let mut entries = Vec::with_capacity(parts.len());
         let mut groups: BTreeMap<(u8, u16), Vec<(Pose, SharedShape)>> = BTreeMap::new();
         let mut colliders: Vec<BatchCollider> = Vec::new();
         // Each part's place: its compound's key or its own collider's number, and its children.
         type LayerMaterial = (u8, u16);
-        let mut places: Vec<(Option<LayerMaterial>, u32, u32)> =
-            Vec::with_capacity(canon.parts.len());
+        let mut places: Vec<(Option<LayerMaterial>, u32, u32)> = Vec::with_capacity(parts.len());
         let mut layers = LayerMask::NONE;
-        for (i, p) in canon.parts.iter().enumerate() {
+        for (i, p) in parts.iter().enumerate() {
             let what = |w: &str| format!("part {i}: {w}");
             let layer = CollisionLayer::new(p.layer).ok_or_else(|| bad(what("layer")))?;
             let material = PhysicsMaterialId(p.material);
@@ -227,7 +350,7 @@ impl PreparedStaticBatch {
             let local = Pose::from_parts(Vector::new(tx, ty, tz), rot(q));
             let (shape, backend, triangle_materials) = match p.shape {
                 PartShape::Cooked(s) => {
-                    let (c, shape) = &cooked[s as usize];
+                    let MadeShape { shape, materials } = &shapes[s as usize];
                     let backend = if let Some(compound) = shape.as_compound() {
                         Backend::Children(
                             compound
@@ -241,7 +364,7 @@ impl PreparedStaticBatch {
                     } else {
                         Backend::Child(shape.clone())
                     };
-                    (shape.clone(), backend, c.entry_materials().cloned())
+                    (shape.clone(), backend, materials.clone())
                 }
                 prim => {
                     let s =
@@ -334,7 +457,6 @@ impl PreparedStaticBatch {
             .collect();
         compounds.append(&mut colliders);
 
-        let forms = Shapes::default();
         if keeps_forms() {
             for (hull, triangles) in &hulls {
                 let _ = forms.add_hull(hull, triangles);
@@ -366,9 +488,9 @@ impl PreparedStaticBatch {
         let memory = std::mem::size_of::<Prepared>()
             + tree.memory_bytes()
             + compounds.len() * std::mem::size_of::<BatchCollider>()
-            + canon.shapes.iter().map(Vec::len).sum::<usize>()
+            + shape_bytes
             // A compound's own hierarchy, about two nodes per child.
-            + canon.parts.len() * 2 * 64
+            + parts as usize * 2 * 64
             + hulls.iter().map(|(_, t)| std::mem::size_of_val(&**t)).sum::<usize>()
             + forms.memory_bytes();
         Ok(PreparedStaticBatch(
@@ -562,6 +684,14 @@ fn cut(shape: &SharedShape, parts: &[(u32, u32)]) -> Option<Cut> {
     Some(Cut { pieces, piece_of })
 }
 
+fn finite_origin(world_origin: WorldPos) -> Result<(), PhysicsError> {
+    let o = world_origin.0;
+    if !(o.x.is_finite() && o.y.is_finite() && o.z.is_finite()) {
+        return Err(bad("the world origin is not finite"));
+    }
+    Ok(())
+}
+
 /// Whether a batch brings its contact forms (PHYS-84): always, but for a test's control.
 fn keeps_forms() -> bool {
     #[cfg(feature = "test-faults")]
@@ -608,7 +738,6 @@ fn _assert_send_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use euc_physics_format::StaticBatchPart;
 
     fn data(n: usize) -> StaticBatchData {
         StaticBatchData {

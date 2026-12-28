@@ -6725,10 +6725,26 @@ The last moves the query tree in its parts, as PHYS-51 recorded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-84, TERR-03 | todo |
+| P4 | S | PHYS-84, TERR-03 | review |
 
 **Scope.** Filed by `reviews/terr03-addendum-ruling.md`. `PreparedStaticBatch` gets a constructor for one height field given as checked data. It makes no `.mphys` or `MPSB` bytes, and its handles come from one hash of the field's canonical values, its place, layer, material and tag. The same hash can name the contact form, so the heights are hashed once. `euc_terrain` uses it. A batch read from bytes keeps its handles. Settle first that no part of the engine needs the two paths' handles to be equal.
 
 **Tests.** The same surface, materials, holes and contacts as the batch from bytes, the same refusals, and equal handles on 1 and 4 threads.
 
 **Done when.** `bench_tile_activation` has a median under 0.3 ms in release. If it does not, bring the breakdown: a person then decides about the row. Report the hero tile's time as well. `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Built (review).** `PreparedStaticBatch::prepare_height_field` takes a `HeightFieldBatch`: the field, its place, layer, material and tag. `euc_physics_format::check_height_field` is the check that writing a field makes, now also on its own. A batch from bytes goes through the same code after its shapes are made.
+
+- **Handles.** No part of the engine needs the two paths' handles to be equal. Only `euc_terrain` prepares the ground of a tile, on a server and on a client alike, and no cook writes a tile's collider as a batch. A batch read from bytes has the handles it had.
+- **One hash.** The surface (counts, sizes, steps, holes) is hashed once. That names the contact form, and with the place, layer, material, tag and cell materials it gives the handles. A mask without a hole counts as none, and a negative zero as zero.
+- **A contact form of the same surface from bytes** is another entry in the world's registry, since its hash is another. Both are right, and a world has one of the two.
+
+In release on a 4-core container:
+
+| | Before | After |
+|---|---|---|
+| `bench_tile_activation` (target 0.15 ms, limit 0.3) | 0.58 ms | 0.15 to 0.20 ms over four runs |
+| Tick thread with 2 workers: load; activate to unload | 0.027; 0.012 ms | 0.021; 0.010 ms |
+| Hero tile, all on the spot | 9.7 ms | 3.1 ms |
+
+**Tests.** `tests/height_field_batch.rs`: `a_field_given_as_values_is_the_ground_of_its_bytes`, 2,000 rays and 30 bodies over 180 steps, equal bit for bit, without a grid, off the origin and on the corner of four regions, with holes and eight materials; `a_bad_field_is_refused_as_its_bytes_are`, 15 cases with the same words; `handles_come_from_the_content_and_nothing_else`, on 1 and 4 threads, with 12 changes that each give another; and `a_field_makes_its_contact_form_once_and_off_the_tick`.

@@ -179,8 +179,8 @@ impl TerrainTileKind {
     ///
     /// The collider is made on a background job of the world's `SimJobs`, and the thread that
     /// ticks pays for a copy of the tile and the insert. Without workers it pays for all of it,
-    /// in the tick that loads the cell: about half a millisecond for a tile of 129 samples, and
-    /// many times that for one of 513. A browser build is without them.
+    /// in the tick that loads the cell: about 0.2 ms for a tile of 129 samples, and 3 ms for one
+    /// of 513. A browser build is without them.
     #[cfg(feature = "physics")]
     #[must_use]
     pub fn with_colliders(mut self, colliders: crate::TerrainColliders) -> TerrainTileKind {

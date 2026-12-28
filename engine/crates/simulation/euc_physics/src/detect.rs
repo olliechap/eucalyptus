@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use euc_math::{Quat, Vec3};
+use euc_physics_format::HeightField as CookedField;
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
 use rapier3d::parry::query::{
@@ -111,7 +112,7 @@ impl Form {
 }
 
 /// A shape's content, hashed.
-type Hash = [u8; 32];
+pub(crate) type Hash = [u8; 32];
 
 #[derive(Clone)]
 struct Known {
@@ -185,6 +186,17 @@ fn hash_words(hasher: &mut blake3::Hasher, words: impl Iterator<Item = u32>) {
     hasher.update(&block[..at]);
 }
 
+/// [`hash_words`], for values of 16 bits.
+pub(crate) fn hash_shorts(hasher: &mut blake3::Hasher, shorts: &[u16]) {
+    let mut block = [0u8; HASH_BLOCK];
+    for shorts in shorts.chunks(HASH_BLOCK / 2) {
+        for (bytes, short) in block.as_chunks_mut().0.iter_mut().zip(shorts) {
+            *bytes = short.to_le_bytes();
+        }
+        hasher.update(&block[..shorts.len() * 2]);
+    }
+}
+
 fn hash_floats(hasher: &mut blake3::Hasher, floats: impl IntoIterator<Item = f32>) {
     hash_words(hasher, floats.into_iter().map(f32::to_bits));
 }
@@ -196,6 +208,18 @@ fn hash_points(hasher: &mut blake3::Hasher, points: &[Vector]) {
 
 fn hash_corners(hasher: &mut blake3::Hasher, corners: impl Iterator<Item = u32>) {
     hash_words(hasher, corners);
+}
+
+/// The hash of a height field given as values, by its surface: not its materials. It covers all
+/// that [`field_form`] reads, and is never the hash [`Shapes::make`] gives the same surface.
+pub(crate) fn hash_of_field(field: &CookedField, holes: Option<&[u32]>) -> Hash {
+    hash_of(5, &mut |h| {
+        hash_words(h, [field.rows, field.cols].into_iter());
+        hash_floats(h, field.scale);
+        hash_floats(h, [field.height_min, field.height_step]);
+        hash_shorts(h, &field.heights);
+        hash_words(h, holes.into_iter().flatten().copied());
+    })
 }
 
 /// A shape that is only its sizes.
@@ -285,12 +309,22 @@ fn field_holes(field: &HeightField) -> Option<Vec<u32>> {
     })
 }
 
-fn field_form(field: &HeightField, holes: Option<Vec<u32>>) -> Result<Form, PhysicsError> {
+/// A field's heights, row by row.
+fn field_heights(field: &HeightField) -> Vec<f32> {
     let heights = field.heights();
     let (rows, cols) = (heights.nrows(), heights.ncols());
     let by_row = (0..rows * cols).map(|i| heights[(i / cols, i % cols)]);
+    by_row.collect()
+}
+
+fn field_form(
+    field: &HeightField,
+    heights: Vec<f32>,
+    holes: Option<Vec<u32>>,
+) -> Result<Form, PhysicsError> {
+    let (rows, cols) = (field.heights().nrows(), field.heights().ncols());
     let size = m3(field.scale());
-    let field = Field::new(rows as u32, cols as u32, by_row.collect(), size, holes);
+    let field = Field::new(rows as u32, cols as u32, heights, size, holes);
     let field = field.map_err(|e| refused("a height field", e))?;
     Ok(Form::Field(Arc::new(field)))
 }
@@ -349,11 +383,33 @@ impl Shapes {
         let Some((hash, form)) = self.make(&*shape.0, triangles)? else {
             return Ok(None);
         };
+        Ok(Some((hash, self.keep(shape, hash, form))))
+    }
+
+    /// Registers a height field whose content has been hashed already ([`hash_of_field`]), so
+    /// that nobody reads it again. `heights` are `shape`'s, row by row.
+    pub fn add_field(
+        &self,
+        shape: &SharedShape,
+        hash: Hash,
+        heights: Vec<f32>,
+        holes: Option<Vec<u32>>,
+    ) -> Result<(), PhysicsError> {
+        let Some(field) = shape.as_heightfield() else {
+            return self.add(shape);
+        };
+        if let Some((hash, form)) = self.of_content(hash, || field_form(field, heights, holes))? {
+            self.keep(shape, hash, form);
+        }
+        Ok(())
+    }
+
+    fn keep(&self, shape: &SharedShape, hash: Hash, form: Form) -> Form {
         let mut registry = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let registry = &mut *registry;
         let form = registry.by_content.entry(hash).or_insert(form).clone();
         registry.known.insert(
-            at,
+            address(&*shape.0),
             Known {
                 backend: Arc::downgrade(&shape.0),
                 hash,
@@ -361,7 +417,7 @@ impl Shapes {
             },
         );
         registry.tidy();
-        Ok(Some((hash, form)))
+        form
     }
 
     /// About how many bytes the forms hold, each counted once.
@@ -430,7 +486,7 @@ impl Shapes {
                     hash_floats(h, heights.data().iter().copied());
                     hash_corners(h, holes.iter().flatten().copied());
                 });
-                self.of_content(hash, || field_form(field, holes))
+                self.of_content(hash, || field_form(field, field_heights(field), holes))
             }
             TypedShape::Compound(compound) => {
                 let mut hasher = blake3::Hasher::new();

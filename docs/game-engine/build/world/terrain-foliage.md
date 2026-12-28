@@ -684,11 +684,11 @@ a field without cell materials changes. The gate measures distance to triangles.
 **Not in scope.** Colliders for trees and rocks (TERR-44). Friction and restitution per quad (PHYS-83). Far tiles.
 A tile edited while its cell is live. Water. Turning the feature on in a game or in the engine tools.
 
-**Built (review; the tile activation row is not met).** `bench_tile_activation`, the whole cycle with the collider
-prepared on the spot, takes 0.58 ms, the median in release on a 4-core container (0.49 to 0.59 over three runs), for a target of 0.15 ms and a limit
-of 0.3. With 2 workers the thread that ticks pays 0.027 ms at the load and 0.012 ms from activate to unload. A hero
-tile takes 9.7 ms on the spot; no row covers it. The reference runner has measured none of this. A browser build,
-which has no workers, pays all of it in the tick that loads the cell.
+**Built (review).** `bench_tile_activation`, the whole cycle with the collider prepared on the spot, takes 0.15 to
+0.20 ms, the median in release on a 4-core container over four runs, for a target of 0.15 ms and a limit of 0.3. It
+took 0.58 ms until PHYS-85. With 2 workers the thread that ticks pays 0.021 ms at the load and 0.010 ms from activate
+to unload. A hero tile takes 3.1 ms on the spot (9.7 before PHYS-85); no row covers it. The reference runner has
+measured none of this. A browser build, which has no workers, pays all of it in the tick that loads the cell.
 
 Where it differs from the text above, or adds to it (`reviews/terr03-addendum-ruling.md`):
 - **Contact forms** were made on the thread that ticks at every insert. PHYS-84 mended that first.
@@ -704,7 +704,7 @@ Where it differs from the text above, or adds to it (`reviews/terr03-addendum-ru
   `euc_terrain/tests/layer_ground.rs` for the data layers and the failed load.
 
 Still open:
-- Person check: `bench_tile_activation` is over its 0.3 ms limit. PHYS-85 brings it down, or a person accepts it.
+- Person check: the reference runner gives `bench_tile_activation`, which PHYS-85 brought under its limit here.
 - A layer's staged tile that another layer's tile replaces is lost, even if the newer one is then given up: the first
   layer goes live without its tile (TERR-02's "the last one loaded wins").
 

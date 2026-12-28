@@ -18,15 +18,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::{Resource, World};
 use euc_kernel::{JobDesc, JobHandle, JobMode, JobSystem, TaskPriority};
-use euc_math::WorldPos;
+use euc_math::{DVec3, WorldPos};
 use euc_memory::MemTag;
 use euc_physics::{
-    CollisionLayer, MaterialTable, PhysicsMaterialId, PhysicsWorld, PreparedStaticBatch,
-    RegionGrid, SimJobs, StaticBatchId,
+    CollisionLayer, HeightFieldBatch, MaterialTable, PhysicsMaterialId, PhysicsWorld,
+    PreparedStaticBatch, RegionGrid, SimJobs, StaticBatchId,
 };
-use euc_physics_format::{
-    encode, CookedShape, HeightField, PartShape, StaticBatchData, StaticBatchPart,
-};
+use euc_physics_format::HeightField;
 use euc_world::{CellId, GridDesc};
 
 use crate::{HeightfieldTile, TerrainError, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS};
@@ -149,7 +147,7 @@ struct Source {
     /// Each layer slot's material, slot 0 being the tile's heaviest layer.
     materials: [PhysicsMaterialId; MAX_TILE_LAYERS],
     /// The cell's middle, at the height of quantised height 0.
-    origin: [f64; 3],
+    origin: WorldPos,
     layer: CollisionLayer,
     user_tag: u32,
     regions: Option<RegionGrid>,
@@ -184,30 +182,23 @@ fn prepare(from: Source) -> Result<PreparedStaticBatch, String> {
         holes,
         materials,
     };
-    let shape = encode(&CookedShape::HeightField(field), [0; 16]).map_err(|e| e.to_string())?;
-    let data = StaticBatchData {
+    let batch = HeightFieldBatch {
+        field,
         origin: from.origin,
-        shapes: vec![shape],
-        parts: vec![StaticBatchPart {
-            shape: PartShape::Cooked(0),
-            translation: [0.0; 3],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            material: whole,
-            layer: from.layer.index(),
-            user_tag: from.user_tag,
-        }],
+        layer: from.layer,
+        material: PhysicsMaterialId(whole),
+        user_tag: from.user_tag,
     };
-    match &from.regions {
-        None => PreparedStaticBatch::prepare_at(&data, from.world_origin)
-            .map_err(|err| format!("no collider for the tile: {err}")),
-        Some(regions) => PreparedStaticBatch::prepare(&data, Some(regions)).map_err(|err| {
-            format!(
-                "no collider for the tile: {err} (`physics.region_size_m` is {} m here, and must \
-                 be a whole number of the world's leaf cells, counted from its corner)",
-                regions.size_m
-            )
-        }),
-    }
+    let regions = from.regions.as_ref();
+    let batch = PreparedStaticBatch::prepare_height_field(batch, regions, from.world_origin);
+    batch.map_err(|err| match regions {
+        None => format!("no collider for the tile: {err}"),
+        Some(regions) => format!(
+            "no collider for the tile: {err} (`physics.region_size_m` is {} m here, and must \
+             be a whole number of the world's leaf cells, counted from its corner)",
+            regions.size_m
+        ),
+    })
 }
 
 /// Where a preparing job leaves its batch.
@@ -327,7 +318,7 @@ impl Ground {
             holes: tile.holes().to_vec(),
             quads: tile.quad_material().to_vec(),
             materials: self.materials(tile),
-            origin: [middle.x, tile.height_offset_m(), middle.z],
+            origin: WorldPos(DVec3::new(middle.x, tile.height_offset_m(), middle.z)),
             layer: self.colliders.layer,
             user_tag: self.colliders.user_tag,
             regions: physics.region_grid().copied(),
