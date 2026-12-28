@@ -729,7 +729,7 @@ fn a_rewound_view_sees_the_wall_that_stood() {
 }
 
 /// A wall over the edge, broken into 16 bodies that fly both ways across it.
-fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem) -> Vec<BodyParts> {
+fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem, faster: f32) -> Vec<BodyParts> {
     floor(w);
     let cell = batch(
         w,
@@ -749,7 +749,7 @@ fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem) -> Vec<BodyParts> {
             let (col, row) = ((i % 4) as f64, (i / 4) as f64);
             let out = if i % 2 == 0 { 4.0 } else { -4.0 };
             let desc = BodyDesc {
-                linear_velocity: Vec3::new(out, 2.0, (i % 3) as f32),
+                linear_velocity: Vec3::new(out + faster, 2.0, (i % 3) as f32),
                 ..BodyDesc::dynamic(at(col - 1.5, 0.25 + 0.5 * row, 0.0))
             };
             (&p[..], desc)
@@ -762,7 +762,7 @@ fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem) -> Vec<BodyParts> {
 fn pieces_fly_over_a_region_edge() {
     let jobs = JobSystem::new(0);
     let [mut one, mut two] = worlds();
-    let (a, b) = (blow_up(&mut one, &jobs), blow_up(&mut two, &jobs));
+    let (a, b) = (blow_up(&mut one, &jobs, 0.0), blow_up(&mut two, &jobs, 0.0));
     // They start on both sides, each in the region that holds it.
     let regions: BTreeSet<RegionId> = b.iter().filter_map(|p| two.body_region(p.body)).collect();
     assert_eq!(regions.len(), 2);
@@ -779,14 +779,10 @@ fn pieces_fly_over_a_region_edge() {
         gaps.fold(0.0, f64::max)
     };
     assert!(near(&one, &two) < 1e-3);
-    // Bricks that land four high, as in 74 of 200 such worlds on the in-house step, sway for up to 9 s before they sleep.
-    let (ticks, top) = if PhysicsWorldDesc::default().in_house_step {
-        (600, 1.8)
-    } else {
-        (300, 1.3)
-    };
-    run(&mut one, &jobs, ticks);
-    run(&mut two, &jobs, ticks);
+    // The in-house step leaves stacks of four standing, in half of such worlds. The backend's falls over.
+    let top = if one.desc().in_house_step { 1.8 } else { 1.3 };
+    run(&mut one, &jobs, 300);
+    run(&mut two, &jobs, 300);
     for (w, pieces) in [(&one, &a), (&two, &b)] {
         for p in pieces {
             let y = w.body_pose(p.body).unwrap().0 .0.y;
@@ -797,6 +793,25 @@ fn pieces_fly_over_a_region_edge() {
         assert_eq!(seen(w), loose(w));
     }
     assert!(two.stats().transfers > 0);
+}
+
+/// Whatever they are thrown with, all the pieces sleep within 5 s, stacks of four too. Without a brake on what rocks one world in four has
+/// some that sway for up to 9 s (PHYS-78).
+#[test]
+fn pieces_that_land_on_each_other_sleep() {
+    let jobs = JobSystem::new(0);
+    for i in 0..if cfg!(debug_assertions) { 2 } else { 50 } {
+        for mut w in worlds() {
+            if !w.desc().in_house_step {
+                return;
+            }
+            let pieces = blow_up(&mut w, &jobs, 0.02 * i as f32);
+            run(&mut w, &jobs, 300);
+            for p in &pieces {
+                assert_eq!(w.is_sleeping(p.body), Some(true), "{i}");
+            }
+        }
+    }
 }
 
 #[test]

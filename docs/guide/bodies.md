@@ -39,6 +39,12 @@ rolls no faster than 1,000 times its radius a second: 20 m/s for one of 2 cm, 5 
 and brakes down to that. Bullets are not bodies: use projectiles, which
 have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none either.
 
+## Things that roll and rock
+
+On `engine` a ball, cylinder or capsule rolls to a stop by itself, as a hard one does on a hard floor: it loses 0.07 m/s in a second (a cylinder
+0.065), so one at 5 m/s goes 180 m. It stays where it is on a slope of up to half a degree. For grass or sand raise its `angular_damping`. A tall stack that was
+pushed and did not fall rocks for up to 5 s.
+
 ## Things that swing
 
 What hangs on a joint swings on for minutes and then comes to rest by itself. For a door or lamp that should stop sooner,

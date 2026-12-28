@@ -1044,6 +1044,7 @@ Roadmap: P1 S planar collisions · P2 **v1** · P3 ↑ rewind, batched queries, 
 - A character's contact query allocates nothing when its core is inside a shape: the exact answer no longer waits for parry's, which allocated and was thrown away. Answers are the same to the bit (PHYS-49, review).
 - A character that has sunk into a panel or a floor against a mesh wall is no longer pushed through the wall, and one in a block whose top is level with a terrain or a mesh floor leaves by its top (PHYS-50, review). A foot in a thin closed mesh floor leaves by its top and not its underside, a head in a closed ceiling goes back below it, and a closed mesh room keeps who is in it (PHYS-80, review). Bits of a character's move change where its core is in a mesh, or in a height field with steep slopes that face apart.
 - Hinges and sliders heed the rotation of `frame_a` and `frame_b` (PHYS-79, review; `reviews/phys79-ruling.md`), on both steps. A game that turned them, which did nothing before, sees the axis and the 0 of the limits turn with them. Where they are not turned nothing changes.
+- Tall stacks stop swaying within 5 s, and what rolls comes to rest by itself, a ball at 5 m/s after 180 m (PHYS-78, review). On the in-house step the bits of all worlds in which something rolls or rocks change.
 - Frozen debris costs a step far less while other things move, and `DebrisLod` says how much of a client's debris may move by how long its steps take (PHYS-13b, review). A storm of 20,000 moving pieces is far over its budget.
 
 **To do**

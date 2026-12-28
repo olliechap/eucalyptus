@@ -428,17 +428,27 @@ fn round_bodies_roll() {
                         low * 1e3,
                         high * 1e3
                     );
-                    assert!((v.x - speed).abs() < speed * 1e-3, "{v:?}");
-                    // Along the border of two tiles it leaves the line by itself, as with the backend.
-                    let across = if matches!(on, Ground::Tiles) {
-                        0.02
-                    } else {
-                        0.0
+                    // It is braked by a hundredth of its weight, which slows its turning too: a ball's is 2/5 of its mass at its
+                    // radius, and a cylinder's half, and a capsule's between.
+                    let braked = 0.01 * 9.81 * ticks as f32 / 60.0;
+                    let expected = speed - braked / 1.4..speed - braked / 1.5;
+                    let off = (expected.start - v.x).max(v.x - expected.end);
+                    assert!(off < speed * 1e-3, "{v:?}, {expected:?}");
+                    // Along the border of two tiles it leaves the line by itself, as with the backend. A cylinder that hops comes down
+                    // askew: one of 2 cm at two speeds in five, by up to 0.5 m/s.
+                    let across = match (on, form) {
+                        (Ground::Tiles, _) => 0.02,
+                        (Ground::Mesh, Round::Cylinder) => 0.5,
+                        _ => 0.0,
                     };
                     assert!(v.z.abs() < across + speed * 1e-3, "{v:?}");
-                    // A cylinder hops from triangle to triangle, as far as chance has it.
-                    let is_hopping = matches!((on, form), (Ground::Mesh, Round::Cylinder));
-                    let hop = if is_hopping { 4e-3 } else { 1e-3 };
+                    // A cylinder hops from triangle to triangle, and what rolls along a border of tiles does, as far as chance has it.
+                    let is_hopping = match on {
+                        Ground::Slab => false,
+                        Ground::Tiles => true,
+                        Ground::Mesh => matches!(form, Round::Cylinder),
+                    };
+                    let hop = if is_hopping { 5e-3 } else { 1e-3 };
                     assert!(low > -1e-3 && high < hop, "{low} {high}");
                 }
             }
@@ -467,7 +477,7 @@ fn few_cylinders_hop_on_a_mesh() {
     assert!(hops[hops.len() / 2] < 1e-3 && hops[hops.len() - 1] < 4e-3);
 }
 
-/// A ball that lands spinning leaves rolling, at 2/7 of its rim's speed, wherever in a tick it lands.
+/// A ball that lands spinning leaves rolling, at 2/7 of its rim's speed less what its rolling is braked by, wherever in a tick it lands.
 #[test]
 fn spinning_balls_land_rolling() {
     let jobs = JobSystem::new(0);
@@ -495,7 +505,9 @@ fn spinning_balls_land_rolling() {
         run(&mut w, &jobs, 75);
         assert!(place(&w, b).y < radius + 0.01, "it has not landed");
         let (v, _) = w.body_velocity(b).unwrap();
-        worst = worst.max((v.x / rolling - 1.0).abs());
+        let rolls_for = 1.25 - (2.0 * (3.2 + f32::from(i) * 0.004) / 9.81).sqrt();
+        let expected = rolling - 0.01 * 9.81 / 1.4 * rolls_for;
+        worst = worst.max((v.x / expected - 1.0).abs());
     }
     println!("at most {:.4}% off", worst * 1e2);
     assert!(worst < 1e-3);
@@ -649,7 +661,8 @@ fn round_bodies_roll_on_each_other() {
         };
         let theory = (share * 9.81 * (start - place(&w, b).y)).sqrt();
         println!("{form:?}: {} m/s, {theory} by theory", v.length());
-        assert!((v.length() / theory - 1.0).abs() < 0.02);
+        // 1.3% of it goes to the brake on what rolls.
+        assert!((v.length() / theory - 1.0).abs() < 0.03);
         w.destroy_body(b).unwrap();
     }
 }
@@ -1208,5 +1221,36 @@ fn a_knock_rubs_by_how_hard_it_is() {
                 );
             }
         }
+    }
+}
+
+/// Four bricks on each other, 2 m high and 0.4 m thick, pushed at the top so that they rock from edge to edge as one. The knocks take little
+/// from it, and the brake on what rocks has it asleep within 4 s, where it took up to 6.6 (PHYS-78).
+#[test]
+fn a_tall_stack_stops_swaying() {
+    let jobs = JobSystem::new(0);
+    for i in 0..if cfg!(debug_assertions) { 3 } else { 30 } {
+        let mut w = world();
+        floor(&mut w);
+        let r = |k: usize| ((k * 7919 + i * 104_729 + 13) % 1000) as f32 / 1000.0 - 0.5;
+        let bricks: Vec<_> = (0..4)
+            .map(|k| {
+                let y = 0.25 + 0.5 * k as f32;
+                let body = BodyDesc::dynamic(at(0.2 * r(k), y, 0.1 * r(k + 50)));
+                add(&mut w, &body, ShapeRef::cuboid(vec3(0.5, 0.25, 0.2)))
+            })
+            .collect();
+        run(&mut w, &jobs, 5);
+        let spin = 0.3 * (1.0 + 0.5 * r(77));
+        for (k, b) in bricks.iter().enumerate() {
+            let y = 0.25 + 0.5 * k as f32;
+            w.set_velocity(*b, vec3(0.0, 0.0, spin * y), vec3(spin, 0.0, 0.0))
+                .unwrap();
+        }
+        run(&mut w, &jobs, 240);
+        for b in &bricks {
+            assert_eq!(w.is_sleeping(*b), Some(true), "{i}");
+        }
+        assert!(place(&w, bricks[3]).y > 1.7, "{i} fell");
     }
 }

@@ -272,6 +272,25 @@ fn length(v: [F; 2]) -> F {
     most * (x * x + y * y).sqrt()
 }
 
+/// How much what bodies roll or rock on brakes them. See [`super::Settings`].
+#[derive(Clone, Copy)]
+pub(super) struct Brake {
+    roll: F,
+    rock: F,
+    /// The unit direction of gravity.
+    down: V,
+}
+
+impl Brake {
+    pub fn new(settings: &super::Settings) -> Brake {
+        Brake {
+            roll: F::all(settings.roll_brake),
+            rock: F::all(settings.rock_brake),
+            down: V::of([settings.gravity.normalize_or_zero(); LANES]),
+        }
+    }
+}
+
 /// How the overlaps of a pass are held: how fast they are pushed out at the most, and by what spring.
 #[derive(Clone, Copy)]
 struct Hold {
@@ -511,8 +530,14 @@ impl Block {
         }
     }
 
-    fn warm_start<const STILL: bool>(&self, speeds: &mut [Speed]) {
+    fn warm_start<const STILL: bool>(
+        &self,
+        speeds: &mut [Speed],
+        motions: &[Motion],
+        brake: &Brake,
+    ) {
         let mut two = self.take::<STILL>(speeds);
+        self.brake::<STILL>(&mut two, motions, brake);
         for p in &self.points[..self.count] {
             self.normal.give::<STILL>(&mut two, p.impulse);
             p.lever.give::<STILL>(&mut two, p.impulse);
@@ -523,6 +548,77 @@ impl Block {
         }
         self.about.give::<STILL>(&mut two, self.twist);
         self.put::<STILL>(speeds, &two);
+    }
+
+    /// Slows what rolls on the other, or rocks on an edge of it, by how hard they pressed last.
+    #[inline(always)]
+    fn brake<const STILL: bool>(&self, two: &mut Two, motions: &[Motion], brake: &Brake) {
+        let n = self.normal.along;
+        let turn = if STILL {
+            two[1][1]
+        } else {
+            two[1][1] - two[0][1]
+        };
+        let tilt = turn - n * turn.dot(n);
+        let square = tilt.dot(tilt);
+        // What is under it is not braked, and that is nearly all that lies in a heap.
+        let least = if self.is_round { STEADY } else { FROM };
+        let does = square.above(F::all(least * least));
+        if does.any() {
+            let speed = square.sqrt();
+            let tilt = tilt * speed.inverse();
+            self.brake_tilt::<STILL>(two, motions, brake, does, tilt, speed);
+        }
+    }
+
+    /// `tilt` is the unit direction that they turn about, and `speed` how fast.
+    #[inline(never)]
+    fn brake_tilt<const STILL: bool>(
+        &self,
+        two: &mut Two,
+        motions: &[Motion],
+        brake: &Brake,
+        does: Mask,
+        tilt: V,
+        speed: F,
+    ) {
+        let n = self.normal.along;
+        let mut pressed = F::ZERO;
+        let mut arms = [V::ZERO; 2];
+        let mut points = F::ZERO;
+        for p in &self.points[..self.count] {
+            pressed += p.impulse;
+            points += p.impulse.above(F::ZERO).keep(F::ONE);
+            for (all, arm) in arms.iter_mut().zip(p.arms) {
+                *all += arm * p.impulse;
+            }
+        }
+        // How hard they are pushed back from the way that each turns, as while its centre goes up. What falls is left alone, or it would
+        // hang in the air before it tips over. What is fixed has no say.
+        let back = |i: usize| {
+            let moves = self.light[i].dot(self.light[i]).above(F::ZERO);
+            let push = -tilt.dot(arms[i].cross(n));
+            moves.pick(push.max(F::ZERO), F::all(f32::INFINITY))
+        };
+        let radius = (self.round.radius[0].inverse() + self.round.radius[1].inverse()).inverse();
+        // What stands on a face, or leans on three corners, does not tip, and to brake it would only disturb what holds it. Nor does what
+        // is pushed from the side, as a car by another.
+        let stands = n.dot(brake.down).abs().above(F::all(UPRIGHT));
+        let tips = stands & !points.above(F::all(2.0));
+        let slower = (F::all(QUICK) * speed.inverse()).min(F::ONE);
+        let rocks = tips.keep(back(0).min(back(1)) * brake.rock * slower);
+        let most = radius
+            .above(F::ZERO)
+            .pick(pressed * radius * brake.roll, rocks);
+        let from = radius.above(F::ZERO).pick(F::ZERO, F::all(FROM));
+        let most = most
+            * ((speed - from) * F::all(1.0 / SLOW))
+                .max(F::ZERO)
+                .min(F::ONE);
+        let inertia = self.inertia(motions);
+        let lever = Lever::new::<STILL>(&inertia, [tilt; 2]);
+        let whole = lever.from::<STILL>(&lever).inverse() * speed;
+        lever.give::<STILL>(two, -does.keep(most.min(whole)));
     }
 
     /// Works out the gaps again from where the bodies are.
@@ -890,11 +986,12 @@ impl Blocks {
         }
     }
 
-    pub fn warm_start(&self, speeds: &mut [Speed]) {
+    /// Gives the bodies last substep's pushes again, once what rolls or rocks is braked by them.
+    pub fn warm_start(&self, speeds: &mut [Speed], motions: &[Motion], brake: &Brake) {
         for block in &self.blocks {
             match block.is_still {
-                true => block.warm_start::<true>(speeds),
-                false => block.warm_start::<false>(speeds),
+                true => block.warm_start::<true>(speeds, motions, brake),
+                false => block.warm_start::<false>(speeds, motions, brake),
             }
         }
     }
@@ -973,6 +1070,17 @@ impl Blocks {
         self.blocks.iter().for_each(|b| b.store(manifolds));
     }
 }
+
+/// How slowly bodies tilt against each other, in radians a second, that are not braked for it, and are braked by less.
+const STEADY: f32 = 1e-3;
+
+const SLOW: f32 = 0.05;
+/// The same for what rocks, for it leans on others too as a rule, and to brake what trembles there would keep it trembling.
+const FROM: f32 = 0.05;
+/// The least cosine between what a body stands on and level ground.
+const UPRIGHT: f32 = 0.7;
+/// What rocks faster than this, in radians a second, is braked by less again: it falls over, or tumbles.
+const QUICK: f32 = 1.0;
 
 /// The colour of all that found none free, which are solved one at a time.
 const FULL: u32 = 63;
