@@ -9,9 +9,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use euc_ecs::World;
 use euc_kernel::{JobDesc, TaskPriority};
 use euc_memory::{MemTag, MemorySystem};
-use euc_physics::{PhysicsWorld, PhysicsWorldDesc, SimJobs};
-use euc_terrain::{HeightfieldTile, StreamedGround, Terrain, TerrainColliders, TerrainTileKind};
-use euc_world::{CellPayloadKind, DataLayerId};
+use euc_math::WorldPos;
+use euc_physics::{PhysicsWorld, PhysicsWorldDesc, RegionGrid, SimJobs};
+use euc_terrain::{
+    HeightfieldTile, StreamedGround, Terrain, TerrainColliders, TerrainTileKind, TileParts,
+};
+use euc_world::{CellId, CellPayloadKind, DataLayerId, GridDesc, WorldError};
 use support::{cell, corner, down, grid, parts, physics, put, world, wp};
 
 const A: DataLayerId = DataLayerId(1);
@@ -152,4 +155,87 @@ fn a_tile_that_fails_to_load_leaves_no_batch() {
     assert_eq!(ground(&world), 9.0);
     kind.on_deactivate(c, &mut world);
     kind.on_unloaded(c, &mut world);
+}
+
+/// A physics world on regions of `size` metres from the corner of `grid`'s world.
+fn regions(grid: &GridDesc, size: f64) -> PhysicsWorld {
+    let min = grid.world_bounds().min.0;
+    PhysicsWorld::new(PhysicsWorldDesc {
+        regions: Some(RegionGrid::new(wp(min.x, 0.0, min.z), size).unwrap()),
+        ..PhysicsWorldDesc::default()
+    })
+    .unwrap()
+}
+
+/// Loads a tile whose collider cannot be made, and gives the error: the load's when the job is
+/// done on the spot, and otherwise the wait's.
+fn refused(
+    kind: &mut TerrainTileKind,
+    layer: Option<DataLayerId>,
+    tile: &HeightfieldTile,
+    world: &mut World,
+) -> WorldError {
+    let workers = world.resource::<SimJobs>().unwrap().0.worker_count();
+    let loaded = kind.on_loaded(tile.cell(), layer, &tile.encode(), world);
+    assert_eq!(loaded.is_ok(), workers > 0);
+    if let Err(err) = loaded {
+        return err;
+    }
+    loop {
+        match kind.staged_ready(tile.cell(), layer, world) {
+            Ok(false) => std::thread::yield_now(),
+            Ok(true) => panic!("the collider was made"),
+            Err(err) => return err,
+        }
+    }
+}
+
+#[test]
+fn a_tile_whose_collider_cannot_be_made_does_not_go_live() {
+    let _alone = alone();
+    let charge = || MemorySystem::reserved_bytes(MemTag::WorldTerrain);
+    // Cells of 256 m on regions of 300: this one's middle is 40 m past a border, which it
+    // crosses by 88 m, more than a region's margin.
+    let grid = GridDesc::new(256.0, 8, 12, 64.0).unwrap();
+    let c = CellId::new(0, 302, 302, 0).unwrap();
+    let level = |metres| {
+        let flat = parts(c, 129, 0, metres, |_, _| 0);
+        HeightfieldTile::new(TileParts {
+            spacing_m: 2.0,
+            ..flat
+        })
+        .unwrap()
+    };
+    let middle: WorldPos = c.bounds(&grid).center();
+    let ground = |world: &World| down(world, middle.0.x, middle.0.z).map(|hit| hit.position.0.y);
+    for workers in [0, 2] {
+        let mut kind = TerrainTileKind::tiles(grid).with_colliders(TerrainColliders::new());
+        let mut world = world(workers, PhysicsWorldDesc::default());
+        world.insert_resource(regions(&grid, 2_048.0));
+        put(&mut kind, &mut world, &level(5));
+        assert_eq!(ground(&world), Some(5.0));
+
+        // A layer's tile over a live one: the ground stays.
+        let good = world.remove_resource::<PhysicsWorld>().unwrap();
+        world.insert_resource(regions(&grid, 300.0));
+        let err = refused(&mut kind, Some(A), &level(9), &mut world).to_string();
+        assert!(err.contains("physics.region_size_m"), "{err}");
+        assert_eq!(kind.staged(), 0);
+        world.insert_resource(good);
+        kind.on_layer_activate(c, A, &mut world);
+        assert_eq!(ground(&world), Some(5.0));
+        let at = world.resource::<Terrain>().unwrap().sample(middle);
+        assert_eq!(at.height_m, 5.0);
+        assert_eq!(charge(), level(5).heap_bytes());
+        kind.on_deactivate(c, &mut world);
+        kind.on_unloaded(c, &mut world);
+
+        // A whole cell: it fails, and nothing of it is left.
+        world.insert_resource(regions(&grid, 300.0));
+        let err = refused(&mut kind, None, &level(5), &mut world).to_string();
+        assert!(err.contains("physics.region_size_m"), "{err}");
+        assert_eq!(kind.staged(), 0);
+        kind.on_unloaded(c, &mut world);
+        assert_eq!((charge(), ground(&world)), (0, None));
+    }
 }

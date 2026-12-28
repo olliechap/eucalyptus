@@ -705,6 +705,8 @@ Where it differs from the text above, or adds to it (`reviews/terr03-addendum-ru
 
 Still open:
 - Person check: `bench_tile_activation` is over its 0.3 ms limit. PHYS-85 brings it down, or a person accepts it.
+- A layer's staged tile that another layer's tile replaces is lost, even if the newer one is then given up: the first
+  layer goes live without its tile (TERR-02's "the last one loaded wins").
 
 **Spec.** Terrain-foliage: Task slicing step 4, the physics row of Integration points, invariants 1 and 7.
 

@@ -211,8 +211,9 @@ impl TerrainTileKind {
             }
         });
         let bytes = resident.map_or(0, HeightfieldTile::heap_bytes);
-        // No more than the staged tile's charge covered, so a refusal is only a budget that has
-        // shrunk since; the old charge then stays until the cell goes.
+        // The new charge is reserved before the old one is given back, so a resident tile that is
+        // the larger can be refused when other cells have taken the room. The staged tile's charge
+        // then stays until the cell goes.
         let _ = self.charges.set(cell, self.name(), bytes);
     }
 
