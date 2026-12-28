@@ -1,5 +1,5 @@
-//! A cell bake's results as cell payloads (LGT-37): what a world cook lists in its manifest
-//! beside the cell's other payloads, so the run time streams baked lighting with the cell.
+//! A cell bake's results as cell payloads (LGT-37): what `light bake --list` lists in
+//! the world's manifest beside the cell's other payloads, so the run time streams baked lighting with the cell.
 //!
 //! Per baked cell, one `baked_lighting` index ([`BakedCellLighting`]) and one
 //! `baked_lighting_key` payload a time key ([`BakedKeyLighting`]), with asset ids derived from

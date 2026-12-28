@@ -5,7 +5,8 @@
 //! The world is a folder `eucalyptus-cook world hlod --out` wrote (LGT-66): `<world>.manifest`,
 //! whose name gives the world's asset id, and each payload and cooked mesh the manifest names as
 //! a file `<asset id, 32 hex digits>.<anything>`. The bake file (RON) gives what a cooked world
-//! does not hold yet, the time-of-day keys and each material's bake values; everything else comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
+//! does not hold yet, the time-of-day keys and each material's bake values; everything else
+//! comes from the project's `config/lighting-gi.ron` ([`CellBakeSettings::load`]):
 //!
 //! ```ron
 //! (
@@ -268,8 +269,9 @@ impl LightBakeReport {
 /// `.<key>.lightmap` (the cooked lightmap) and `.<n>.capture` (`MRCP`), and for an interior
 /// `interior-<id>.<key>.lightmap`. `payloads` says where each cell's and interior's streamed
 /// payloads go (LGT-37): `<asset id, 32 hex>.mblc` and `.mblk`, and streamed reflection captures
-/// (LGT-27): `.mrci` (the index) and `.mrcp` (each part). A bake that fails changes nothing in
-/// `world_dir`.
+/// (LGT-27): `.mrci` (the index) and `.mrcp` (each part). A bake that fails before it writes its
+/// payloads changes nothing in `world_dir`; one that fails while it writes them is repaired by
+/// running it again.
 pub fn cook_light_bake(
     project: &Path,
     content: &Path,
@@ -740,6 +742,58 @@ pub fn parse_cell(text: &str) -> Option<CellId> {
 mod tests {
     use super::*;
 
+    fn record(kind: &str, asset: u128, bytes: u32) -> PayloadRecord {
+        PayloadRecord {
+            kind: payload_kind_hash(kind),
+            layer: None,
+            asset: AssetId(asset),
+            level: 0,
+            stored_bytes: bytes,
+            raw_bytes: bytes,
+        }
+    }
+
+    /// A new index for `cell`, as asset 9.
+    fn made(cell: CellId) -> MadePayloads {
+        MadePayloads {
+            cells: BTreeSet::from([cell]),
+            of_cells: vec![CellPayload {
+                cell,
+                record: record(euc_lighting::BAKED_LIGHTING_NAME, 9, 3),
+                bytes: vec![1, 2, 3],
+            }],
+            ..MadePayloads::default()
+        }
+    }
+
+    /// Each lighting kind, captures' too, is taken out and loses its file.
+    #[test]
+    fn every_kind_that_is_listed_no_more_loses_its_file() {
+        let dir = std::env::temp_dir().join(format!("euc-light-kinds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(manifest_name(AssetId(7)));
+        let grid = euc_world::GridDesc::new(16.0, 2, 4, 64.0).unwrap();
+        let cell = CellId::new(0, 8, 8, 0).unwrap();
+        let mut builder = ManifestBuilder::new(grid);
+        for (i, (kind, extension)) in PAYLOAD_KINDS.iter().enumerate() {
+            let asset = 0x20 + i as u128;
+            builder.add_payload(cell, record(kind, asset, 1));
+            std::fs::write(dir.join(format!("{asset:032x}.{extension}")), b"x").unwrap();
+        }
+        let read = builder.finish().unwrap();
+        std::fs::write(&path, &read).unwrap();
+        assert_eq!(names(&dir).unwrap().len(), 5);
+
+        let listed = made(cell).list(&dir, &path, &read).unwrap();
+        assert_eq!((listed.listed, listed.removed), (1, 4));
+        assert_eq!(
+            names(&dir).unwrap(),
+            [manifest_name(AssetId(7)), format!("{:032x}.mblc", 9)]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A bake can take hours: a manifest that is not the one it read is a newer cook's.
     #[test]
     fn a_world_cooked_again_meanwhile_is_not_overwritten() {
@@ -757,22 +811,7 @@ mod tests {
         let newer = builder.finish().unwrap();
         std::fs::write(&path, &newer).unwrap();
 
-        let made = MadePayloads {
-            cells: BTreeSet::from([cell]),
-            of_cells: vec![CellPayload {
-                cell,
-                record: PayloadRecord {
-                    kind: payload_kind_hash(euc_lighting::BAKED_LIGHTING_NAME),
-                    layer: None,
-                    asset: AssetId(9),
-                    level: 0,
-                    stored_bytes: 3,
-                    raw_bytes: 3,
-                },
-                bytes: vec![1, 2, 3],
-            }],
-            ..MadePayloads::default()
-        };
+        let made = made(cell);
         let err = made.list(&dir, &path, &read).unwrap_err();
         assert!(err.contains("cooked again while this bake ran"), "{err}");
         assert_eq!(names(&dir).unwrap(), [manifest_name(world)]);

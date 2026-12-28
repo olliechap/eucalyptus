@@ -13,13 +13,14 @@ const USAGE: &str = "usage:
   eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR] [--cell L/X/Y/S]... [--out DIR] [--payloads DIR | --list]
 
 bake bakes the leaf cells of the cooked world in DIR, as `eucalyptus-cook world hlod --out DIR`
-wrote it (<world>.manifest and its payloads and meshes, each named by its asset id), through the project's cook cache: per time key of the bake FILE a
-probe volume and a lightmap, and the cell's reflection captures. Interiors follow, a lightmap
-per time key each. --cell bakes only that cell and the interiors over it (repeat it for more);
---out writes each result there; --payloads writes each cell's and interior's streamed baked
-lighting payloads there and lists them nowhere; --list writes them into the world's own folder
-and lists them in its manifest, so the running world streams them. A folder with more than one
-world needs the bake FILE's `world`, the world's asset id.
+wrote it (<world>.manifest and its payloads and meshes, each named by its asset id), through the
+project's cook cache: per time key of the bake FILE a probe volume and a lightmap, and the cell's
+reflection captures. Interiors follow, a lightmap per time key each. --cell bakes only that cell
+and the interiors over it (repeat it for more); --out writes each result there; --payloads writes
+each cell's and interior's streamed baked lighting payloads there and lists them nowhere; --list
+writes them into the world's own folder and lists them in its manifest, so the running world
+streams them. A folder with more than one world needs the bake FILE's `world`, the world's asset
+id.
 
 Cook a world in this order; a new hlod run leaves out what the other two added:
   eucalyptus-cook world hlod

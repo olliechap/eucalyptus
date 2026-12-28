@@ -6145,7 +6145,8 @@ impl CellBake { pub fn steps(&self) -> usize; pub fn cache_hits(&self) -> usize;
 6. Settings: the new keys below, read from `config/lighting-gi.ron` as LGT-30's are; the
    lightmap density and size keys are read too.
 7. `eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--cell L/X/Y/S]...
-   [--out DIR]`: the world directory holds `manifest.mwm` (`<world>.manifest` since LGT-66) and every payload and cooked mesh as
+   [--out DIR]`: the world directory holds `manifest.mwm` (`<world>.manifest` since LGT-66)
+   and every payload and cooked mesh as
    `<asset id, 32 hex>.<anything>`; the bake file (RON) lists the time keys and the materials'
    bake values by asset id. It bakes through the project's cache (`Cooker::step_runner`),
    prints a line per cell with how many of its steps came from the cache, and with `--out`
@@ -8449,8 +8450,9 @@ their extensions for `--payloads`, `--list` and the removal.
 - A leaf cell the manifest does not list gets no probes, also when a larger object of a higher cell stands in
   it (LGT-22's limit). A leaf that only a shelter mask lists keeps the range 0 to 0, whatever the terrain's
   height.
-- A cook that stops between its first payload and its manifest leaves new files under an old manifest. A
-  length that differs is refused; one that is the same is not noticed. Running the cook again repairs it.
+- A cook, or a `light bake --list`, that stops between its first payload and its manifest leaves new files
+  under an old manifest. A `static_meshes` or `static_lighting` length that differs is refused; one that is
+  the same is not noticed. Running the same command again repairs it.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Agent surface,
 Implementation status); [world-partition.md](../../modules/world/world-partition.md) (Implementation status).
