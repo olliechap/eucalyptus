@@ -10,7 +10,7 @@
 //!     tiles: "terrain/town",                  // the folder of the saved source tiles
 //!     placed: Some("terrain/town.mted"),      // optional: splines, placements, erased zones
 //!     seed: 7,                                // the rules' world seed
-//!     types: [(name: "oak", min_spacing_m: 5.0, scale_range: (0.8, 1.3))],
+//!     types: [(id: 0, name: "oak", min_spacing_m: 5.0, scale_range: (0.8, 1.3))],
 //!     rules: [(
 //!         of: "oak", density_per_m2: 0.01, seed: 1,
 //!         layer_weights: [(1, [(0.2, 0.0), (0.6, 1.0)])],
@@ -22,8 +22,9 @@
 //! )
 //! ```
 //!
-//! `types` is the world's whole foliage table in its order, since placements name a type by its
-//! place in it; `tier`, `align_to_normal`, `scale_range`, `altitude_m` and `noise` are optional too.
+//! `types` is the world's whole foliage table, in any order. A type's `id` is its place in it, which
+//! placements and saves name it by ([`FoliageType::id`]), so it is never left out: a new type takes
+//! the next number, and one taken out of the world keeps its entry. `tier`, `align_to_normal`, `scale_range`, `altitude_m` and `noise` are optional too.
 //! `placed` is an edit log of [`TerrainDocument::placed_edits`](crate::TerrainDocument::placed_edits).
 //! Without the parts that are optional the command runs and says what it did without: no crowns
 //! shelter anything, and no road's camber sheds water.
@@ -45,7 +46,8 @@ use std::path::Path;
 use euc_asset_db::{write_atomic, AssetId};
 use euc_asset_pipeline::Cooker;
 use euc_terrain::{
-    DensityCurve, FoliageTier, FoliageType, ScatterNoise, ScatterRule, SplineKind, TerrainLayerId,
+    foliage_table, DensityCurve, FoliageTier, FoliageType, ScatterNoise, ScatterRule, SplineKind,
+    TerrainLayerId,
 };
 use euc_weather::SHELTER_KIND;
 use euc_world::{
@@ -89,6 +91,10 @@ enum TierFile {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TypeFile {
+    /// Required, and refused by name when it is missing: were it the type's place in the list, a
+    /// type written in between would renumber the rest.
+    #[serde(default, deserialize_with = "written")]
+    id: Option<u16>,
     name: String,
     #[serde(default)]
     tier: TierFile,
@@ -97,6 +103,22 @@ struct TypeFile {
     scale_range: (f32, f32),
     #[serde(default)]
     align_to_normal: f32,
+}
+
+/// A field that is written plain, `id: 3`, and is `None` only when it is left out.
+fn written<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    u16::deserialize(d).map(Some)
+}
+
+impl TypeFile {
+    fn id(&self) -> Result<u16, String> {
+        self.id.ok_or_else(|| {
+            format!(
+                "foliage type {:?} has no `id`: its number for the life of the world, from 0 up",
+                self.name
+            )
+        })
+    }
 }
 
 fn unit_range() -> (f32, f32) {
@@ -193,18 +215,11 @@ impl RuleFile {
 }
 
 impl TerrainFile {
-    /// The place of the foliage type `name` in the table; `what` names it in the error.
+    /// The id of the foliage type `name`; `what` names it in the error.
     fn type_index(&self, what: &str, name: &str) -> Result<u16, String> {
-        let mut found = self
-            .types
-            .iter()
-            .enumerate()
-            .filter(|(_, of)| of.name == name)
-            .map(|(at, _)| at);
+        let mut found = self.types.iter().filter(|of| of.name == name);
         match (found.next(), found.next()) {
-            (Some(at), None) => {
-                u16::try_from(at).map_err(|_| "more than 65,536 foliage types".to_string())
-            }
+            (Some(of), None) => of.id(),
             (None, _) => Err(format!("a {what} is of {name:?}, which is no foliage type")),
             (Some(_), Some(_)) => Err(format!(
                 "a {what} is of {name:?}, which two foliage types are called"
@@ -242,13 +257,14 @@ impl TerrainFile {
                     TierFile::Persistent => FoliageTier::Persistent,
                     TierFile::GroundCover => FoliageTier::GroundCover,
                 };
-                FoliageType {
+                Ok(FoliageType {
                     scale_range: of.scale_range,
                     align_to_normal: of.align_to_normal,
-                    ..FoliageType::new(&of.name, tier, of.min_spacing_m)
-                }
+                    ..FoliageType::new(of.id()?, &of.name, tier, of.min_spacing_m)
+                })
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
+        let types = foliage_table(types).map_err(|e| e.to_string())?;
         let rules = self
             .rules
             .iter()

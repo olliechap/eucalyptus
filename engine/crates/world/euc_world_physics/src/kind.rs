@@ -5,7 +5,8 @@
 //! [`SimJobs`](euc_physics::SimJobs) does it. The kind answers
 //! [`staged_ready`](CellPayloadKind::staged_ready) once the job has ended, and until then the
 //! cell spawns nothing. Another job frees the batch when the cell goes. The tick thread copies the
-//! payload's bytes for the job, and inserts the prepared batch: about 0.03 ms for 5,000 colliders.
+//! payload's bytes for the job, and inserts the prepared batch: about 0.04 ms for 5,000 colliders,
+//! whether or not the world has seen their shapes (PHYS-84).
 //! A tick thread that waits on the same pool for something else can still be given the job to run
 //! while it waits, until such a wait takes jobs by priority (KERN-11d).
 //!

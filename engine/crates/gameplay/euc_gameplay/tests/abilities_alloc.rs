@@ -1,4 +1,4 @@
-//! GAME-18: in steady state, with abilities only waiting (on ticks and on signals), the
+//! GAME-18: in steady state, with abilities only waiting (on ticks and on signals, one after a trace), the
 //! `gameplay.abilities` runner allocates nothing. Its own test binary without libtest's harness,
 //! so nothing else allocates on another thread while the counting allocator counts.
 
@@ -23,7 +23,7 @@ fn main() {
     let defs = vec![
         AbilityDef::from_ron(
             r#"(id: "channel", granted_tags_while_active: ["State.Channeling"],
-                tasks: [WaitSecs(secs: 100.0)])"#,
+                tasks: [TraceTarget(reach_m: 9.0, on_miss: Keep), WaitSecs(secs: 100.0)])"#,
         )
         .unwrap(),
         AbilityDef::from_ron(

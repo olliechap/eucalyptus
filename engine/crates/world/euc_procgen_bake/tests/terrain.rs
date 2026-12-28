@@ -79,8 +79,8 @@ fn leaning_graph() -> ProcGraph {
 
 fn types() -> Vec<FoliageType> {
     vec![
-        FoliageType::new("tree_oak", FoliageTier::Persistent, 2.0),
-        FoliageType::new("pine", FoliageTier::Persistent, 2.0),
+        FoliageType::new(0, "tree_oak", FoliageTier::Persistent, 2.0),
+        FoliageType::new(1, "pine", FoliageTier::Persistent, 2.0),
     ]
 }
 
@@ -138,6 +138,22 @@ fn tiles(set: &SourceSet) -> Vec<SourceTile> {
     set.cells()
         .map(|c| set.tile(c).expect("tile").clone())
         .collect()
+}
+
+#[test]
+fn a_foliage_table_out_of_place_is_refused() {
+    let spec = terrain_spec();
+    let result = bake(&spec, &graph(), &OverrideSet::empty("test_zone"), 1);
+    let (sources, meta) = empty();
+    let mut moved = types();
+    moved.reverse();
+    let refused = write(&result, &spec, &sources, &meta, &moved, None).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("\"pine\" has id 1 and is at place 0"),
+        "{refused}"
+    );
 }
 
 #[test]

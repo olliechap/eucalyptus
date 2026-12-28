@@ -1,7 +1,7 @@
 //! One canonical name per reflected type (ECS-22): the world keys reflected components and
 //! resources by path, and accepts a short name only while it is unambiguous.
 
-use euc_ecs::{Component, EcsError, Resource, World, WorldDesc};
+use euc_ecs::{Component, EcsError, EntityGuid, Resource, World, WorldDesc};
 use euc_reflect::{FromReflect, Reflect, Value};
 
 mod a {
@@ -256,4 +256,34 @@ fn restore_refuses_short_keyed_columns() {
     // `restore_ron_known` skips and names it, as before.
     let (_, skipped) = target.restore_ron_known(&old).unwrap();
     assert_eq!(skipped, ["Health"]);
+}
+
+/// GAME-83: a reader found once gives what [`World::get_value`] gives, for every entity and name.
+#[test]
+fn a_value_reader_reads_what_get_value_does() {
+    let mut world = World::new(WorldDesc::default());
+    world.register_reflect::<Stamina>();
+    world.register_reflect::<a::Health>();
+    world.register_reflect::<b::Health>();
+    let whole = world.spawn();
+    world.insert(whole, Stamina { points: 3 }).unwrap();
+    world.insert(whole, a::Health { current: 1 }).unwrap();
+    world.insert(whole, EntityGuid(77)).unwrap();
+    let (bare, dead) = (world.spawn(), world.spawn());
+    world.insert(dead, Stamina { points: 9 }).unwrap();
+    world.despawn(dead).unwrap();
+
+    for name in ["type_paths::Stamina", "Stamina", A, B, "EntityGuid"] {
+        let reader = world.value_reader(name).unwrap();
+        for entity in [whole, bare, dead] {
+            assert_eq!(Ok(reader.read(entity)), world.get_value(entity, name));
+        }
+        assert_eq!(reader.read(whole).is_some(), name != B, "{name}");
+        assert_eq!((reader.read(bare), reader.read(dead)), (None, None));
+    }
+    for name in ["Nope", "Health"] {
+        let refused = world.value_reader(name).err();
+        assert!(refused.is_some());
+        assert_eq!(refused, world.get_value(whole, name).err());
+    }
 }

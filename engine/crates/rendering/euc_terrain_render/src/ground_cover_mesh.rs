@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn mesh_types_have_a_class_and_the_table_maps_them() {
-        let ty = FoliageType::new("stone", FoliageTier::GroundCover, 0.25);
+        let ty = FoliageType::new(0, "stone", FoliageTier::GroundCover, 0.25);
         let tuft = Some(GroundCoverTypeDraw::new(&ty));
         let draw = vec![
             tuft,

@@ -463,6 +463,8 @@ fn load_errors() {
         r#"(id: "a", cost: Some("nope"))"#,
         r#"(id: "a", blocked_by_tags: ["Not.A.Tag"])"#,
         r#"(id: "a", tasks: [WaitSignal(tag: "Not.A.Tag")])"#,
+        r#"(id: "a", tasks: [TraceTarget(reach_m: 5.0, required_tags: ["Not.A.Tag"])])"#,
+        r#"(id: "a", tasks: [TraceTarget(reach_m: 5.0, blocked_by_tags: ["Not.A.Tag"])])"#,
         r#"(id: "a", tasks: [ApplyEffect(effect: "heal"), RemoveEffect(effect: "heal")])"#,
     ];
     for b in bad {
@@ -482,6 +484,23 @@ fn load_errors() {
     ] {
         assert!(AbilityDef::from_ron(b).is_err(), "{b}");
     }
+    for trace in [
+        "reach_m: 0.0",
+        "reach_m: -1.0",
+        "reach_m: 1000.5",
+        "reach_m: inf",
+        "reach_m: NaN",
+        "reach_m: 5.0, radius_m: -0.1",
+        "reach_m: 5.0, radius_m: 2.1",
+        "reach_m: 5.0, radius_m: NaN",
+        "reach_m: 5.0, layers: (0)",
+    ] {
+        let b = format!(r#"(id: "a", tasks: [End, TraceTarget({trace})])"#);
+        let error = AbilityDef::from_ron(&b).unwrap_err().to_string();
+        assert!(error.contains("`a`") && error.contains("task 1"), "{error}");
+    }
+    let most = r#"(id: "a", tasks: [TraceTarget(reach_m: 1000.0, radius_m: 2.0)])"#;
+    AbilityDef::from_ron(most).unwrap();
     let twice = vec![
         AbilityDef::from_ron(r#"(id: "a")"#).unwrap(),
         AbilityDef::from_ron(r#"(id: "a")"#).unwrap(),
@@ -725,6 +744,14 @@ fn the_validator_cross_checks_abilities_effects_tags_and_items() {
             "content/bad_tag.ability.ron",
             r#"(id: "bad_tag", tasks: [WaitSignal(tag: "Input.Nope")])"#,
         ),
+        (
+            "content/aimed.ability.ron",
+            r#"(id: "aimed", tasks: [TraceTarget(reach_m: 9.0, required_tags: ["State.Casting"])])"#,
+        ),
+        (
+            "content/bad_trace.ability.ron",
+            r#"(id: "bad_trace", tasks: [TraceTarget(reach_m: 9.0, blocked_by_tags: ["No.Such"])])"#,
+        ),
         // Defined twice.
         ("content/zap2.ability.ron", r#"(id: "zap")"#),
         (
@@ -748,9 +775,20 @@ fn the_validator_cross_checks_abilities_effects_tags_and_items() {
         [
             "content/bad_cd.ability.ron",
             "content/bad_tag.ability.ron",
+            "content/bad_trace.ability.ron",
             "content/scroll.item.ron",
             "content/zap2.ability.ron",
         ],
         "{findings:#?}"
     );
+}
+
+/// Without a tag table the tags are those that the files name, a trace's too.
+#[test]
+fn the_validator_takes_the_tags_of_a_trace_without_a_table() {
+    let trace = r#"(id: "aimed", tasks: [TraceTarget(
+        reach_m: 9.0, required_tags: ["Team.Friend"], blocked_by_tags: ["State.Dead"])])"#;
+    let paths = ["content/aimed.ability.ron".to_string()];
+    let (findings, checked) = validate_gameplay_assets(&paths, |_| Ok(trace.into()));
+    assert_eq!((findings.len(), checked), (0, 1), "{findings:#?}");
 }

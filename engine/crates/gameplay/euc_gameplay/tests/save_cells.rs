@@ -439,15 +439,14 @@ fn a_schema_3_save_with_tombstones_stays_gone_cell_by_cell() {
 }
 
 #[test]
-fn a_schema_4_save_is_refused_by_a_schema_3_build() {
+fn a_save_with_cells_is_refused_by_a_schema_3_build() {
     let game = play();
     game.save().unwrap();
-    assert_eq!(SAVE_SCHEMA, 4);
     let old = SaveCodec::new(3, vec![MIGRATE_SAVE_IDS_TO_GUIDS, MIGRATE_ADD_TOMBSTONES]);
     assert_eq!(
         old.decode(&game.bytes()),
         Err(SaveError::NewerSchema {
-            found: 4,
+            found: SAVE_SCHEMA,
             supported: 3
         })
     );
@@ -785,4 +784,88 @@ fn saves_taken_while_cells_stream_load_back_as_they_were() {
             }
         }
     }
+}
+
+// ---------- A capture in two parts (GAME-83) ----------
+
+/// Whether each stored delta of the partition has its bytes.
+fn encoded(game: &Game) -> Vec<bool> {
+    let partition = game.partition.lock().unwrap();
+    let stored = partition.activation().stored_deltas();
+    stored.iter_shared().map(|(_, d)| d.is_encoded()).collect()
+}
+
+#[test]
+fn the_tick_encodes_nothing() {
+    let game = play();
+    let captured = Saves::capture(&game.world, SaveKind::Manual).unwrap();
+    assert_eq!(encoded(&game), [false]);
+    let saved = captured.finish().unwrap();
+    assert_eq!(saved.cells.len(), 2, "the stored cell and the live one");
+    assert_eq!(encoded(&game), [true]);
+}
+
+#[test]
+fn a_captured_save_is_the_world_of_its_tick() {
+    let [a, b] = cells();
+    let mut game = play();
+    let then = Saves::capture(&game.world, SaveKind::Manual).unwrap();
+    let captured = Saves::capture(&game.world, SaveKind::Manual).unwrap();
+    let then = then.finish().unwrap();
+    game.set_serial(guid(b, 3), 301);
+    game.walk_to(here());
+    game.set_serial(guid(a, 1), 101);
+    let later = Saves::capture(&game.world, SaveKind::Manual).unwrap();
+    assert_ne!(later.finish().unwrap().cells, then.cells);
+    assert_eq!(captured.finish().unwrap(), then);
+}
+
+#[test]
+fn a_loaded_save_brings_its_bytes() {
+    let game = play();
+    game.save().unwrap();
+    let back = Game::load(&game.bytes());
+    assert_eq!(encoded(&back), [true, true]);
+
+    // Bytes of an older layout are not this build's: the first save encodes the cells.
+    let old = unhex(include_str!("goldens/save_cells_pre_refl14.hex"));
+    let back = Game::load(&old);
+    let before = encoded(&back);
+    assert!(!before.is_empty() && !before.contains(&true));
+    back.save().unwrap();
+    assert!(!encoded(&back).contains(&false));
+}
+
+/// A game's own store from before saves were taken in two parts.
+struct OldStore(PartitionCells);
+
+impl CellStore for OldStore {
+    fn save_cells(
+        &self,
+        world: &World,
+        tombstones: &BTreeSet<EntityGuid>,
+    ) -> Result<SavedCells, SaveError> {
+        self.0.save_cells(world, tombstones)
+    }
+
+    fn load_cells(
+        &self,
+        world: &mut World,
+        cells: &[CellDelta],
+        tombstones: &[EntityGuid],
+    ) -> Result<(), SaveError> {
+        self.0.load_cells(world, cells, tombstones)
+    }
+}
+
+#[test]
+fn a_store_without_read_cells_still_works() {
+    let game = play();
+    game.save().unwrap();
+    let mut old = play();
+    let store = PartitionCells::new(Arc::clone(&old.partition)).unwrap();
+    let saves = old.world.resource_mut::<Saves>().unwrap();
+    saves.cells = Some(Arc::new(OldStore(store)));
+    old.save().unwrap();
+    assert_eq!(old.bytes(), game.bytes());
 }

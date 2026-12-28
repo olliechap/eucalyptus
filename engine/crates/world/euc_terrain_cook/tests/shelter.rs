@@ -77,8 +77,8 @@ fn slab(id: u64, [x0, x1]: [f64; 2], [z0, z1]: [f64; 2], y: f64) -> ShelterMesh 
 fn trees(at: &[(f64, f64, f32)]) -> FoliageInputs {
     FoliageInputs {
         types: vec![
-            FoliageType::new("bush", FoliageTier::Persistent, 1.0),
-            FoliageType::new("oak", FoliageTier::Persistent, 1.0),
+            FoliageType::new(0, "bush", FoliageTier::Persistent, 1.0),
+            FoliageType::new(1, "oak", FoliageTier::Persistent, 1.0),
         ],
         rules: Vec::new(),
         seed: 3,

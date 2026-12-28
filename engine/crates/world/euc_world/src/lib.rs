@@ -79,8 +79,8 @@ pub use activate::{
 };
 // Persistence hooks (WPART-13).
 pub use activate::{
-    cell_delta_migrations, CellDelta, CellDeltas, PersistCounters, CELL_DELTA_TYPE_PATH,
-    CELL_DELTA_VERSION,
+    cell_delta_migrations, CellDelta, CellDeltas, DeltaRead, PersistCounters, SharedDelta,
+    CELL_DELTA_TYPE_PATH, CELL_DELTA_VERSION,
 };
 pub use bridge::IoBridge;
 pub use debug::{draw_debug_cells, DebugCell, DebugLookahead};

@@ -6677,3 +6677,75 @@ Four passes for islands of over 1,024 bodies would meet the bound at 1.03 to 1.0
 **Reviewed.** `reviews/phys76-ruling.md` (Decision Maker, 2026-12-27): approved with four changes, all made. The closed forms were checked beside the searches on 3,000,000 random pairs, and the step on 500 random worlds. Both goldens are approved, the bars are not lowered, and four passes are rightly left out.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-84 A static batch brings its contact forms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-06b | review |
+
+**Goal.** Putting a prepared batch into a world makes no contact form and hashes no shape on the tick thread, whether or not the world has seen its shapes.
+
+**Why.** Found by TERR-03 (`reviews/terr03-addendum-ruling.md`): the insert made the contact kernel's form of each new shape on the tick thread, against PHYS-06b's rule that this thread does no work that grows with the batch. `bench_cell_insert` could not see it, since every sample put in a batch that the world had seen in its warm-up.
+
+**Change.**
+1. `PreparedStaticBatch` makes the forms of its shapes when it is prepared, and those of its pieces when its cuts are made (`destructible`, `prepare_part_removal` or a first cut). The world takes them over in `insert_static_batch`, and those of the pieces at the first cut.
+2. `memory_bytes` counts the forms made in prepare.
+3. `hash_words` reads in blocks of 16 KB, and a height field's hash covers its hole bits, 32 to a word, in place of a word for each cell. The hash is never stored or sent.
+4. `bench_cell_insert` and `cell_insert_destructible` put a batch in each sample whose shapes and parts the world has not seen.
+
+**Built (review).** As above; the pieces of PHYS-56 (review) are covered too, which this depends on in fact and cannot name in the table, being of a later milestone. The world's registry of shapes now also drops what nothing uses when it takes a batch's forms over; up to 64 unused ones can stay, more in a large world, as before. `attach_collider` makes its form on the spot, as before. A world with in-house detection off pays for forms it does not use, on the worker.
+
+In release on a 4-core container, medians, 5,000 parts into a world of 200 batches with the next `query()`:
+
+| | Before | After |
+|---|---|---|
+| `bench_cell_insert` (target 0.2 ms, limit 0.5) | 2.80 ms | 0.041 ms |
+| Marked destructible | 5.41 ms | 0.124 ms |
+| World off the origin, batch prepared for it | 2.81 ms | 0.044 ms |
+| World off the origin, batch prepared for `(0, 0, 0)` | 4.41 ms | 1.67 ms |
+
+The last moves the query tree in its parts, as PHYS-51 recorded.
+
+**Tests.** `tests/batch_forms.rs`: `an_insert_makes_no_contact_form`, without a grid, on the corner of four regions and destructible, with a control; `the_first_part_out_makes_one_form`, of what is left of the piece; `forms_from_prepare_change_no_contact`, equal state hashes at each of 240 steps with and without; `a_shape_the_kernel_refuses_is_refused_by_the_insert`, the same error as before and the world left as it was; and `shapes_of_batches_that_left_are_forgotten`, 1,000 batches in and out, with a control. `hash_words_is_the_hash_of_the_bytes` in `src/detect/tests.rs`. No physics golden or determinism hash moved.
+
+**Done when.** `cargo test -p euc_physics -p euc_world_physics`; `bench_cell_insert` in release; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+### PHYS-83 Contacts read the triangle's material
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-02, TERR-03 | todo |
+
+**Scope.** Filed by `reviews/terr03-ruling.md`. Friction and restitution of a contact with a mesh or a height field come from the triangle it touches, and contact events name that material. Today they are the collider's one material's. Settle first what it costs a step, and that a surface without materials costs nothing more.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+### PHYS-85 Prepare a height field without its file form
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-84, TERR-03 | review |
+
+**Scope.** Filed by `reviews/terr03-addendum-ruling.md`. `PreparedStaticBatch` gets a constructor for one height field given as checked data. It makes no `.mphys` or `MPSB` bytes, and its handles come from one hash of the field's canonical values, its place, layer, material and tag. The same hash can name the contact form, so the heights are hashed once. `euc_terrain` uses it. A batch read from bytes keeps its handles. Settle first that no part of the engine needs the two paths' handles to be equal.
+
+**Tests.** The same surface, materials, holes and contacts as the batch from bytes, the same refusals, and equal handles on 1 and 4 threads.
+
+**Done when.** `bench_tile_activation` has a median under 0.3 ms in release. If it does not, bring the breakdown: a person then decides about the row. Report the hero tile's time as well. `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Built (review).** `PreparedStaticBatch::prepare_height_field` takes a `HeightFieldBatch`: the field, its place, layer, material and tag. `euc_physics_format::check_height_field` is the check that writing a field makes, now also on its own. A batch from bytes goes through the same code after its shapes are made.
+
+- **Handles.** No part of the engine needs the two paths' handles to be equal. Only `euc_terrain` prepares the ground of a tile, on a server and on a client alike, and no cook writes a tile's collider as a batch. A batch read from bytes has the handles it had.
+- **Files too.** The check also refuses, in files too, a flat-scaled field (`scale[1]` of 0) whose steps overflow. It passed before.
+- **One hash.** The surface (counts, sizes, steps, holes) is hashed once. That names the contact form, and with the place, layer, material, tag and cell materials it gives the handles. A mask without a hole counts as none, and a negative zero as zero.
+- **A contact form of the same surface from bytes** is another entry in the world's registry, since its hash is another. Both are right, and a world has one of the two.
+
+In release on a 4-core container:
+
+| | Before | After |
+|---|---|---|
+| `bench_tile_activation` (target 0.15 ms, limit 0.3) | 0.58 ms | 0.15 to 0.20 ms over four runs |
+| Tick thread with 2 workers: load; activate to unload | 0.027; 0.012 ms | 0.021; 0.010 ms |
+| Hero tile, all on the spot | 9.7 ms | 3.1 ms |
+
+**Tests.** `tests/height_field_batch.rs`: `a_field_given_as_values_is_the_ground_of_its_bytes`, 2,000 rays and 30 bodies over 180 steps, equal bit for bit, without a grid, off the origin and on the corner of four regions, with holes and eight materials; `a_bad_field_is_refused_as_its_bytes_are`, 16 cases with the same words; `handles_come_from_the_content_and_nothing_else`, on 1 and 4 threads, with 12 changes that each give another; and `a_field_makes_its_contact_form_once_and_off_the_tick`.

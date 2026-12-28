@@ -70,8 +70,8 @@ fn flat(n: u32) -> Terrain {
     ground(n, |_, _| 10.0, |_, _| Vec::new(), &[])
 }
 
-fn tree(spacing: f32) -> FoliageType {
-    FoliageType::new("tree", FoliageTier::Persistent, spacing)
+fn tree(id: u16, spacing: f32) -> FoliageType {
+    FoliageType::new(id, "tree", FoliageTier::Persistent, spacing)
 }
 
 /// World X and Z of an instance of `cell`.
@@ -96,7 +96,7 @@ fn all_points(cells: &[FoliageCellData]) -> Vec<(f64, f64, u16, u8)> {
 fn two_types() -> FoliageScatter {
     FoliageScatter::new(
         grid(),
-        vec![tree(3.0), tree(1.0)],
+        vec![tree(0, 3.0), tree(1, 1.0)],
         vec![ScatterRule::new(0, 0.2, 1), ScatterRule::new(1, 1.0, 2)],
         77,
     )
@@ -228,7 +228,7 @@ fn density_follows_the_rule_on_flat_ground() {
     for density in [0.01f32, 0.05] {
         let scatter = FoliageScatter::new(
             grid(),
-            vec![tree(0.5)],
+            vec![tree(0, 0.5)],
             vec![ScatterRule::new(0, density, 9)],
             3,
         )
@@ -249,7 +249,7 @@ fn density_follows_the_rule_on_flat_ground() {
     // Zero density places nothing.
     let none = FoliageScatter::new(
         grid(),
-        vec![tree(1.0)],
+        vec![tree(0, 1.0)],
         vec![ScatterRule::new(0, 0.0, 1)],
         3,
     )
@@ -279,7 +279,7 @@ fn slope_altitude_and_layer_curves_shape_where_instances_grow() {
     };
     let terrain = ground(2, height, layers, &[]);
     let cook = |rule: ScatterRule| {
-        let scatter = FoliageScatter::new(grid(), vec![tree(1.0)], vec![rule], 5).unwrap();
+        let scatter = FoliageScatter::new(grid(), vec![tree(0, 1.0)], vec![rule], 5).unwrap();
         all_points(&scatter.cook_all(&terrain).unwrap())
     };
     // Slope: none steeper than 30°.
@@ -362,7 +362,7 @@ fn no_instance_grows_on_a_road_in_a_hole_or_in_an_exclusion_zone() {
         .unwrap();
     let scatter = FoliageScatter::new(
         grid(),
-        vec![tree(1.0)],
+        vec![tree(0, 1.0)],
         vec![ScatterRule {
             spline_distance: Some((SplineKind::Road, DensityCurve::rising(2.0, 2.01).unwrap())),
             ..ScatterRule::new(0, 0.5, 1)
@@ -393,7 +393,7 @@ fn no_instance_grows_on_a_road_in_a_hole_or_in_an_exclusion_zone() {
     // A spline kind with no splines is far from everything.
     let rivers = FoliageScatter::new(
         grid(),
-        vec![tree(1.0)],
+        vec![tree(0, 1.0)],
         vec![ScatterRule {
             spline_distance: Some((SplineKind::River, DensityCurve::rising(2.0, 3.0).unwrap())),
             ..ScatterRule::new(0, 0.5, 1)
@@ -442,7 +442,7 @@ fn hand_placements_are_kept_and_clear_their_spacing() {
     ];
     let scatter = FoliageScatter::new(
         grid(),
-        vec![tree(6.0), tree(1.0)],
+        vec![tree(0, 6.0), tree(1, 1.0)],
         vec![ScatterRule::new(1, 1.0, 1)],
         1,
     )
@@ -484,11 +484,11 @@ fn instances_sit_on_the_cooked_ground_and_follow_their_type() {
     let types = vec![
         FoliageType {
             scale_range: (0.5, 2.0),
-            ..tree(2.0)
+            ..tree(0, 2.0)
         },
         FoliageType {
             align_to_normal: 1.0,
-            ..tree(2.0)
+            ..tree(1, 2.0)
         },
     ];
     let scatter = FoliageScatter::new(
@@ -549,8 +549,8 @@ fn ground_cover_rules_are_not_cooked() {
     let scatter = FoliageScatter::new(
         grid(),
         vec![
-            FoliageType::new("grass", FoliageTier::GroundCover, 0.25),
-            tree(4.0),
+            FoliageType::new(0, "grass", FoliageTier::GroundCover, 0.25),
+            tree(1, 4.0),
         ],
         vec![ScatterRule::new(0, 10.0, 1), ScatterRule::new(1, 0.02, 2)],
         1,
@@ -570,23 +570,23 @@ fn bad_rules_and_placements_are_refused() {
     };
     assert!(foliage(FoliageScatter::new(
         grid(),
-        vec![tree(1.0)],
+        vec![tree(0, 1.0)],
         vec![ScatterRule::new(1, 0.1, 1)],
         0
     )));
     assert!(foliage(FoliageScatter::new(
         grid(),
-        vec![tree(1.0)],
+        vec![tree(0, 1.0)],
         vec![ScatterRule::new(0, -1.0, 1)],
         0
     )));
     assert!(foliage(FoliageScatter::new(
         grid(),
-        vec![tree(100.0)],
+        vec![tree(0, 100.0)],
         vec![],
         0
     )));
-    let ok = || FoliageScatter::new(grid(), vec![tree(1.0)], vec![], 0).unwrap();
+    let ok = || FoliageScatter::new(grid(), vec![tree(0, 1.0)], vec![], 0).unwrap();
     let place = |type_index, x: f64, scale| FoliagePlacement {
         type_index,
         position: WorldPos(DVec3::new(x, 0.0, 0.0)),
@@ -668,4 +668,17 @@ fn forest_dense_whole_world() {
         cooked.as_secs_f64() * 1000.0 / cells.len() as f64,
     );
     assert!(total >= 2_000_000, "{total} instances");
+}
+
+#[test]
+fn a_table_out_of_place_is_refused() {
+    let refused = |types| {
+        FoliageScatter::new(grid(), types, vec![], 0)
+            .unwrap_err()
+            .to_string()
+    };
+    let moved = refused(vec![tree(1, 1.0), tree(0, 1.0)]);
+    assert!(moved.contains("has id 1 and is at place 0"), "{moved}");
+    let gap = refused(vec![tree(0, 1.0), tree(2, 1.0)]);
+    assert!(gap.contains("has id 2 and is at place 1"), "{gap}");
 }

@@ -651,13 +651,15 @@ impl GroundCoverRules {
     /// The `GroundCover` rules of `rules`, whose types are in `types`. Refuses more than
     /// [`MAX_GROUND_COVER_RULES`] of them, one listing more than
     /// [`MAX_GROUND_COVER_RULE_LAYERS`] layers, one whose spline-distance curve goes on past
-    /// [`MAX_GROUND_COVER_SPLINE_M`], and a bad rule or type.
+    /// [`MAX_GROUND_COVER_SPLINE_M`], a bad rule or type, and a table whose types are not at the
+    /// places their ids say ([`check_foliage_table`](crate::check_foliage_table)).
     pub fn new(
         world_seed: u64,
         types: &[FoliageType],
         rules: &[ScatterRule],
     ) -> Result<GroundCoverRules, TerrainError> {
         let bad = TerrainError::BadFoliage;
+        crate::check_foliage_table(types)?;
         let mut kept = Vec::new();
         for rule in rules {
             rule.validate()?;
@@ -1081,12 +1083,12 @@ mod tests {
         tile(2, 3, |_, _| 0.0, |_, _| [255, 0], |_, _| false)
     }
 
-    fn grass() -> FoliageType {
-        FoliageType::new("grass", FoliageTier::GroundCover, 0.25)
+    fn grass(id: u16) -> FoliageType {
+        FoliageType::new(id, "grass", FoliageTier::GroundCover, 0.25)
     }
 
     fn rules(rules: Vec<ScatterRule>) -> GroundCoverRules {
-        GroundCoverRules::new(7, &[grass(), grass(), grass()], &rules).unwrap()
+        GroundCoverRules::new(7, &[grass(0), grass(1), grass(2)], &rules).unwrap()
     }
 
     /// The chunks of cell (2, 3).
@@ -1365,7 +1367,7 @@ mod tests {
         scatter_ground_cover(&view, &all, chunks()[1], &grid(), &mut b);
         assert_eq!(a, b);
         // Another world seed grows another set; a chunk outside the cell grows nothing.
-        let other = GroundCoverRules::new(8, &[grass()], &[ScatterRule::new(0, 2.0, 10)]).unwrap();
+        let other = GroundCoverRules::new(8, &[grass(0)], &[ScatterRule::new(0, 2.0, 10)]).unwrap();
         scatter_ground_cover(&view, &other, chunks()[1], &grid(), &mut b);
         assert_ne!(a, b);
         scatter_ground_cover(
@@ -1457,8 +1459,8 @@ mod tests {
 
     #[test]
     fn rules_that_ground_cover_cannot_read_are_refused() {
-        let tree = FoliageType::new("tree", FoliageTier::Persistent, 4.0);
-        let types = [grass(), tree];
+        let tree = FoliageType::new(1, "tree", FoliageTier::Persistent, 4.0);
+        let types = [grass(0), tree];
         // Persistent rules are the cook's: left out.
         let kept = GroundCoverRules::new(1, &types, &[ScatterRule::new(1, 0.1, 1)]).unwrap();
         assert!(kept.is_empty());
@@ -1476,6 +1478,12 @@ mod tests {
         assert!(GroundCoverRules::new(1, &types, &many).is_err());
         assert!(GroundCoverRules::new(1, &types, &[ScatterRule::new(4, 1.0, 1)]).is_err());
         assert!(GroundCoverRules::new(1, &types, &[ScatterRule::new(0, -1.0, 1)]).is_err());
+        // A table out of place.
+        let moved = [types[1].clone(), types[0].clone()];
+        assert!(matches!(
+            GroundCoverRules::new(1, &moved, &[]),
+            Err(TerrainError::BadFoliageTable(_))
+        ));
         // Tiles the scatter cannot read.
         let coarse = GridDesc::new(96.0, 3, 4, 64.0).unwrap();
         assert!(GroundCoverTile::new(&flat(), &coarse).is_err());

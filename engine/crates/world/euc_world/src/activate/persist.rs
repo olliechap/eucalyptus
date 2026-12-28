@@ -18,8 +18,11 @@
 //! **baseline**, kept as bytes while the entity is live). A cell nobody touched has an empty
 //! delta, and the same edits give the same delta whatever order they were made in. The work
 //! happens as each entity is despawned, so it is sliced by the activation budget like the
-//! despawn itself. [`Activation::capture_deltas`] does the same for the cells that are live,
-//! without unloading them, for a save.
+//! despawn itself. For a save, [`Activation::read_deltas`] reads the cells that are live
+//! without unloading them, and [`DeltaRead::finish`] does the comparing wherever it is called.
+//!
+//! A stored delta is a [`SharedDelta`]: whoever reads the deltas gets a pointer and not a copy,
+//! and its bytes are made once, by the first save that asks for them (GAME-83).
 //!
 //! Applying is the reverse and happens as each entity is spawned, before its cell is active:
 //! a removed entity is skipped whichever payload, layer or level instance holds it, a changed
@@ -30,8 +33,8 @@
 //! component stores a `WorldPos` in `f64`; a component that caches something relative to the
 //! local origin is kept out with [`Activation::never_persist`] (module invariant 4).
 //!
-//! The store ([`CellDeltas`]) is plain data. A save system reads it with `capture_deltas`,
-//! writes each cell's [`CellDelta::encode`] bytes wherever it likes, and hands them back with
+//! The store ([`CellDeltas`]) is plain data. A save system reads it with `read_deltas`,
+//! writes each cell's [`SharedDelta::encoded`] bytes wherever it likes, and hands them back with
 //! [`Activation::load_deltas`]; this crate sits below the save system and never calls it.
 //! Tombstones a save recorded before cells kept their own (a guid with no cell) go in
 //! [`CellDeltas::unplaced`]: the first cell found to author one takes it into its delta.
@@ -53,6 +56,7 @@
 //! encode back to themselves, and never panics.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use euc_ecs::{Entity, EntityGuid, World};
 use euc_reflect::{
@@ -62,6 +66,11 @@ use euc_reflect::{
 
 use super::Activation;
 use crate::{CellId, WorldError, WorldPartition};
+
+mod shared;
+
+use shared::Readers;
+pub use shared::{DeltaRead, SharedDelta};
 
 /// The version of the delta's layout this build writes. Version 2 added `removed_components`
 /// (WPART-36).
@@ -399,6 +408,11 @@ impl CellDelta {
 
     /// [`Self::decode`] with the caller's migrations.
     pub fn decode_with(bytes: &[u8], migrations: &MigrationSet) -> Result<Self, WorldError> {
+        Self::decode_checked(bytes, migrations).map(|(delta, _)| delta)
+    }
+
+    /// [`Self::decode_with`], and whether `bytes` are what [`Self::encode`] gives for the delta.
+    fn decode_checked(bytes: &[u8], migrations: &MigrationSet) -> Result<(Self, bool), WorldError> {
         let fail = |err: &dyn std::fmt::Display| WorldError::BadDelta(err.to_string());
         let registry = delta_registry();
         let value =
@@ -422,12 +436,13 @@ impl CellDelta {
         // migration brought forward are not compared: they were written by an older layout.
         let current = encode_versioned(delta_info(), &value, &registry).map_err(|e| fail(&e))?;
         let header = current.len() - euc_reflect::to_binary(&value).len();
-        if bytes.get(..header) == current.get(..header) && delta.encode()? != bytes {
+        let this_version = bytes.get(..header) == current.get(..header);
+        if this_version && delta.encode()? != bytes {
             return Err(WorldError::BadDelta(
                 "the bytes are not the canonical encoding".into(),
             ));
         }
-        Ok(delta)
+        Ok((delta, this_version))
     }
 }
 
@@ -436,7 +451,7 @@ impl CellDelta {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CellDeltas {
     /// By cell; never holds an empty delta after [`Self::set`].
-    cells: BTreeMap<CellId, CellDelta>,
+    cells: BTreeMap<CellId, SharedDelta>,
     /// Destroyed authored entities whose cell is not known: a save from before cells kept
     /// their own tombstones lists them globally. The cell that authors one takes it into its
     /// `removed` when it next activates.
@@ -450,11 +465,16 @@ impl CellDeltas {
 
     /// The delta of `cell`, if it has one.
     pub fn get(&self, cell: CellId) -> Option<&CellDelta> {
-        self.cells.get(&cell)
+        self.cells.get(&cell).map(|delta| &**delta)
     }
 
     /// Sets the delta of `cell`; an empty one clears it.
     pub fn set(&mut self, cell: CellId, delta: CellDelta) {
+        self.set_shared(cell, SharedDelta::new(delta));
+    }
+
+    /// [`Self::set`] with a delta that somebody else may hold too, and its bytes if it has them.
+    pub fn set_shared(&mut self, cell: CellId, delta: SharedDelta) {
         if delta.is_empty() {
             self.cells.remove(&cell);
         } else {
@@ -464,11 +484,20 @@ impl CellDeltas {
 
     /// Takes the delta of `cell` out.
     pub fn take(&mut self, cell: CellId) -> Option<CellDelta> {
+        self.take_shared(cell).map(SharedDelta::into_delta)
+    }
+
+    fn take_shared(&mut self, cell: CellId) -> Option<SharedDelta> {
         self.cells.remove(&cell)
     }
 
     /// The cells with a delta, ascending by id.
     pub fn iter(&self) -> impl Iterator<Item = (CellId, &CellDelta)> + '_ {
+        self.iter_shared().map(|(cell, delta)| (cell, &**delta))
+    }
+
+    /// [`Self::iter`], with the deltas as they are shared.
+    pub fn iter_shared(&self) -> impl Iterator<Item = (CellId, &SharedDelta)> + '_ {
         self.cells.iter().map(|(cell, delta)| (*cell, delta))
     }
 
@@ -525,8 +554,8 @@ pub(super) struct PersistShared {
 struct Tracked {
     entity: Entity,
     /// What activation wrote, per component path, as `to_binary`. Empty for an adopted
-    /// entity, which is saved in full.
-    baseline: BTreeMap<String, Vec<u8>>,
+    /// entity, which is saved in full. Shared with the reads a save has not finished.
+    baseline: Arc<BTreeMap<String, Vec<u8>>>,
     adopted: bool,
 }
 
@@ -542,7 +571,7 @@ struct TrackedSet {
 /// entities leave, and the entities it follows.
 #[derive(Debug, Default)]
 pub(super) struct CellPersist {
-    pub(super) delta: CellDelta,
+    delta: SharedDelta,
     tracked: TrackedSet,
     /// The last added entity spawned from the delta, so the pass resumes across ticks.
     added_done: Option<EntityGuid>,
@@ -556,108 +585,6 @@ fn replace_root(value: Value) -> Patch {
 }
 
 impl TrackedSet {
-    /// Reads `guid`'s entity back into `delta`: its patches against the baseline, or its
-    /// full components when it was adopted. An entity that is no longer alive is recorded
-    /// as removed. Returns whether the entity was alive.
-    fn capture(
-        &self,
-        shared: &PersistShared,
-        counters: &mut PersistCounters,
-        world: &World,
-        guid: u64,
-        delta: &mut CellDelta,
-    ) -> bool {
-        let Some(tracked) = self.by_guid.get(&guid) else {
-            return false;
-        };
-        let id = EntityGuid(guid);
-        if !world.is_alive(tracked.entity) {
-            delta.changed.remove(&id);
-            delta.removed_components.remove(&id);
-            if tracked.adopted {
-                // It was never authored here, so there is nothing to keep from coming back.
-                delta.added.remove(&id);
-            } else {
-                delta.removed.insert(id);
-                counters.removals_recorded += 1;
-            }
-            return false;
-        }
-        counters.entities_captured += 1;
-        if tracked.adopted {
-            let mut values = BTreeMap::new();
-            for path in world.reflected_names() {
-                if shared.never.contains(path) {
-                    continue;
-                }
-                if let Ok(Some(value)) = world.get_value(tracked.entity, path) {
-                    values.insert(path.to_string(), value);
-                }
-            }
-            delta.added.insert(id, values);
-            return true;
-        }
-        let mut patches = BTreeMap::new();
-        // A removal of a component activation has since taken away too (a layer that added
-        // it went) cannot be seen now: it is kept, for when the layer brings it back.
-        let mut removed: BTreeSet<String> = delta
-            .removed_components
-            .get(&id)
-            .map(|kept| {
-                kept.iter()
-                    .filter(|path| !tracked.baseline.contains_key(*path))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (path, before) in &tracked.baseline {
-            // A component the game removed is recorded by path and taken away again on load
-            // (WPART-36).
-            let now = match world.get_value(tracked.entity, path) {
-                Ok(Some(now)) => now,
-                Ok(None) => {
-                    removed.insert(path.clone());
-                    continue;
-                }
-                Err(_) => continue,
-            };
-            if euc_reflect::to_binary(&now) == *before {
-                continue;
-            }
-            let Ok(before) = euc_reflect::from_binary(before) else {
-                continue;
-            };
-            let patch = Patch::diff(&before, &now);
-            if !patch.is_empty() {
-                patches.insert(path.clone(), patch);
-            }
-        }
-        for path in &shared.always {
-            if tracked.baseline.contains_key(path) || shared.never.contains(path) {
-                continue;
-            }
-            if let Ok(Some(now)) = world.get_value(tracked.entity, path) {
-                patches.insert(path.clone(), replace_root(now));
-            }
-        }
-        if patches.is_empty() {
-            delta.changed.remove(&id);
-        } else {
-            delta.changed.insert(id, patches);
-        }
-        if removed.is_empty() {
-            delta.removed_components.remove(&id);
-        } else {
-            let before = delta.removed_components.get(&id);
-            counters.component_removals_recorded += removed
-                .iter()
-                .filter(|path| before.is_none_or(|before| !before.contains(*path)))
-                .count() as u64;
-            delta.removed_components.insert(id, removed);
-        }
-        true
-    }
-
     fn forget(&mut self, guid: u64) {
         if let Some(tracked) = self.by_guid.remove(&guid) {
             self.by_entity.remove(&tracked.entity.to_bits());
@@ -698,7 +625,7 @@ impl CellPersist {
     /// A cell's state as it starts to activate: the delta the store holds for it.
     pub(super) fn begin(shared: &mut PersistShared, cell: CellId) -> Self {
         Self {
-            delta: shared.store.take(cell).unwrap_or_default(),
+            delta: shared.store.take_shared(cell).unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -711,9 +638,10 @@ impl CellPersist {
         }
         let id = EntityGuid(guid);
         if shared.store.unplaced.remove(&id) {
-            self.delta.removed.insert(id);
-            self.delta.changed.remove(&id);
-            self.delta.removed_components.remove(&id);
+            let delta = self.delta.make_mut();
+            delta.removed.insert(id);
+            delta.changed.remove(&id);
+            delta.removed_components.remove(&id);
             shared.counters.tombstones_placed += 1;
         }
         if self.delta.removed.contains(&id) {
@@ -751,7 +679,7 @@ impl CellPersist {
             guid,
             Tracked {
                 entity,
-                baseline,
+                baseline: Arc::new(baseline),
                 adopted: false,
             },
         );
@@ -784,10 +712,10 @@ impl CellPersist {
         if !shared.enabled {
             return;
         }
-        let mut counters = shared.counters;
-        self.tracked
-            .capture(shared, &mut counters, world, guid, &mut self.delta);
-        shared.counters = counters;
+        if let Some(read) = self.tracked.read(shared, &mut Readers::new(world), guid) {
+            let delta = self.delta.make_mut();
+            read.apply(EntityGuid(guid), delta, &mut shared.counters);
+        }
     }
 
     /// Activation wrote `paths` on `guid`'s entity: those values are the baseline now, and
@@ -820,13 +748,12 @@ impl CellPersist {
                 // Activation took the component away (a layer that added it went, WPART-36):
                 // it is not the player's to have removed.
                 Ok(None) => {
-                    tracked.baseline.remove(path);
+                    Arc::make_mut(&mut tracked.baseline).remove(path);
                     continue;
                 }
                 Err(_) => continue,
             };
-            tracked
-                .baseline
+            Arc::make_mut(&mut tracked.baseline)
                 .insert(path.to_string(), euc_reflect::to_binary(&value));
             if let Some(patch) = patches.and_then(|patches| patches.get(path)) {
                 apply_patch(&mut shared.counters, world, entity, path, patch);
@@ -874,11 +801,12 @@ impl CellPersist {
             .get(&guid)
             .is_some_and(|tracked| tracked.adopted);
         self.tracked.forget(guid);
-        self.delta.changed.remove(&id);
-        self.delta.added.remove(&id);
-        self.delta.removed_components.remove(&id);
+        let delta = self.delta.make_mut();
+        delta.changed.remove(&id);
+        delta.added.remove(&id);
+        delta.removed_components.remove(&id);
         if !adopted {
-            self.delta.removed.insert(id);
+            delta.removed.insert(id);
         }
     }
 
@@ -892,12 +820,12 @@ impl CellPersist {
             guid.0,
             Tracked {
                 entity,
-                baseline: BTreeMap::new(),
+                baseline: Arc::default(),
                 adopted: true,
             },
         );
         // Listed at once, so a cell that fails before it is captured still knows of it.
-        self.delta.added.entry(guid).or_default();
+        self.delta.make_mut().added.entry(guid).or_default();
     }
 
     /// The next added entity of the delta that has not been spawned, with its components.
@@ -950,19 +878,7 @@ impl CellPersist {
         for guid in left {
             self.before_write(shared, world, guid);
         }
-        shared.store.set(cell, self.delta);
-    }
-
-    /// The delta as it would be if the cell unloaded now.
-    fn snapshot(&self, shared: &PersistShared, world: &World) -> CellDelta {
-        let mut delta = self.delta.clone();
-        // A snapshot is a read: its work is not counted.
-        let mut counters = PersistCounters::default();
-        for guid in self.tracked.by_guid.keys() {
-            self.tracked
-                .capture(shared, &mut counters, world, *guid, &mut delta);
-        }
-        delta
+        shared.store.set_shared(cell, self.delta);
     }
 }
 
@@ -1033,17 +949,10 @@ impl Activation {
 
     /// Every cell's delta as of now, for a save: the stored ones, and for each live cell
     /// what it would leave if it unloaded this tick. Nothing is unloaded or changed. The
-    /// live cells are read in full in this call, so take it where a save's cost is
-    /// acceptable. Empty when persistence is off.
+    /// live cells are read and compared in this call: a save that must not hold up the tick
+    /// takes [`Self::read_deltas`] and finishes it elsewhere. Empty when persistence is off.
     pub fn capture_deltas(&self, world: &World) -> CellDeltas {
-        let mut out = self.persist.store.clone();
-        if !self.persist.enabled {
-            return out;
-        }
-        for (cell, live) in &self.cells {
-            out.set(*cell, live.persist.snapshot(&self.persist, world));
-        }
-        out
+        self.read_deltas(world).finish()
     }
 
     /// The deltas of the cells that are not live, and the unplaced tombstones.

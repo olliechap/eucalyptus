@@ -102,7 +102,7 @@ pub use snapshot::{
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub use solve::probe as solve_probe;
-pub use static_batch::PreparedStaticBatch;
+pub use static_batch::{HeightFieldBatch, PreparedStaticBatch};
 pub use tick_interp::{
     drawn_snaps, publish_tick_alpha, record_previous, register_tick_interpolation,
     reset_tick_alpha, DrawnCuts, NoTickInterpolation, PreviousTransform, TickAlpha,

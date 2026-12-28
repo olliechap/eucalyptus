@@ -147,7 +147,7 @@ fn bench_shelter_cell() {
     let sources = SourceSet::new(GridDesc::default(), vec![hills]).unwrap();
     let at = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
     let foliage = FoliageInputs {
-        types: vec![FoliageType::new("oak", FoliageTier::Persistent, 1.0)],
+        types: vec![FoliageType::new(0, "oak", FoliageTier::Persistent, 1.0)],
         rules: Vec::new(),
         seed: 1,
         placements: (0..200)

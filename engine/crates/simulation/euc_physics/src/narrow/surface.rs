@@ -36,6 +36,17 @@ pub(crate) struct Mesh {
 }
 
 impl Mesh {
+    /// About how many bytes it holds.
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(&*self.vertices)
+            + size_of_val(&*self.triangles)
+            + size_of_val(&*self.fan_starts)
+            + size_of_val(&*self.fans)
+            + size_of_val(&*self.backed)
+            + self.tree.memory_bytes()
+    }
+
     /// A triangle's index is its place in `triangles`. One with no area is kept and never touched.
     pub fn new(vertices: &[Vec3], triangles: &[[u32; 3]]) -> Result<Mesh, SurfaceError> {
         if triangles.is_empty() {
@@ -219,6 +230,14 @@ pub(crate) struct Field {
 const BLOCK: u32 = 16;
 
 impl Field {
+    /// About how many bytes it holds.
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(&*self.heights)
+            + self.holes.as_deref().map_or(0, size_of_val)
+            + size_of_val(&*self.blocks)
+    }
+
     pub fn new(
         rows: u32,
         cols: u32,

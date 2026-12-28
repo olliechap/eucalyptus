@@ -54,6 +54,15 @@ const COPLANAR: f64 = 4e-6;
 const CONVEX: f64 = 1e-4;
 
 impl Hull {
+    /// About how many bytes it holds.
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(&*self.vertices)
+            + size_of_val(&*self.faces)
+            + size_of_val(&*self.loops)
+            + size_of_val(&*self.edges)
+    }
+
     /// From a closed convex surface of outward, counter-clockwise triangles, as `.mphys` stores one.
     pub fn new(vertices: &[Vec3], triangles: &[[u16; 3]]) -> Result<Hull, HullError> {
         let n = vertices.len();
