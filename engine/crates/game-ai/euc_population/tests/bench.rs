@@ -176,12 +176,6 @@ fn moving(town: &Town) -> (usize, usize) {
     (live.len(), live.iter().filter(goes).count())
 }
 
-fn greens(g: &LaneGraph) -> Vec<bool> {
-    g.signal_slots()
-        .map(|s| g.signal_state(s) == SignalState::Green)
-        .collect()
-}
-
 #[test]
 fn the_fixtures_do_their_work() {
     let (mut g, mut traffic) = town();
@@ -191,14 +185,19 @@ fn the_fixtures_do_their_work() {
     assert_ne!(traffic.flow.state_hash(), before);
 
     let (mut g, mut traffic) = signals(4);
-    let start = greens(&g);
-    assert_eq!(start.iter().filter(|on| **on).count(), 16);
-    for _ in 0..TICKS {
+    let slots: Vec<_> = g.signal_slots().collect();
+    let state =
+        |g: &LaneGraph| -> Vec<SignalState> { slots.iter().map(|s| g.signal_state(*s)).collect() };
+    // Every arm of the 16 junctions has had green and red.
+    let mut had = vec![(false, false); slots.len()];
+    for _ in 0..40 * HZ {
         traffic.signals.update(&mut g, &traffic.flow);
+        for (had, now) in had.iter_mut().zip(state(&g)) {
+            had.0 |= now == SignalState::Green;
+            had.1 |= now == SignalState::Red;
+        }
     }
-    let now = greens(&g);
-    assert_eq!(now.iter().filter(|on| **on).count(), 16);
-    assert_ne!(start, now, "every junction has gone on to its next arm");
+    assert!(had.iter().all(|h| *h == (true, true)), "{had:?}");
 }
 
 #[test]

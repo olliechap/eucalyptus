@@ -40,6 +40,7 @@ mod capacity;
 mod density;
 mod district;
 mod ids;
+mod junctions;
 mod kinds;
 mod lane_router;
 mod map;
@@ -91,7 +92,7 @@ pub use profile::{
     POPULATION_PROFILE_VERSION,
 };
 pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
-pub use signals::{SignalPhase, SignalPlan, TrafficController};
+pub use signals::{ArmSet, SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;
 pub use tiers::{
     tier_for, LiveView, TierChange, TierDistances, TierPlan, TierPlanner, TierRules, TierSource,

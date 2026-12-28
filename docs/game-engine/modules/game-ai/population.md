@@ -71,7 +71,7 @@ Agents in a live tier are only rescheduled. Tests: `tests/virtual_sim.rs` (exact
 0.1 Hz step counts, bands following sources, far arrivals, routes, the route budget, live
 tiers, the determinism gate: 2,000 agents, 10,000 ticks, inline, two and five workers and the
 shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step allocates
-nothing). Not built: congestion aggregates per lane (POP-16), schedules and places
+nothing). Not built: congestion aggregates per lane (POP-20), schedules and places
 (POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
 
 **Built, in review (tiers, POP-04).** Virtual agents become entities and back. `tier_for`
@@ -119,9 +119,9 @@ timing yet), `pop.override` and `pop.clear_override` (POP-08), `pop.incident` (P
 
 **Built, in review (cars and signals on the lane graph, POP-02).** `Traffic` is a model with no
 entities: a `TrafficController` that writes navigation's signal slots, and a `TrafficFlow` of cars
-that follow the lanes. One arm of a junction has green at a time (its plan's order and greens, 12 s
+that follow the lanes. The phases of a junction have green one after the other (its plan's order and greens, 12 s
 each by default), then amber for as long as a car that cannot stop needs, then red until no part of a
-car is in the junction, so two arms' cars never meet there. Each car draws its turns from its own
+car is in the junction. Each car draws its turns from its own
 seed, keeps the Intelligent Driver Model's distance with its `DriverParams`, slows in time for a
 connector's bend, stops at amber and red unless it would have to brake harder than 3 m/s², and
 enters a junction only if it can leave it. Of two cars that join one lane the one further from the
@@ -129,11 +129,8 @@ join follows the nearer. One that waits 2 s at a green light for want of room dr
 cars round a full block would wait for each other for ever. Every car moves from where all were when
 the tick began, and nothing but the model keeps them apart. A car in front hides neither a line nor a bend. Cars at a dead end or at the edge of what
 is loaded are listed (`at_end`), and so are those taken out because their street unloaded (`lost`).
-Tests: `tests/traffic.rs` (150 cars for ten minutes on 16 junctions with no two touching, which fails
-with the signals off; 100 cars of every length and kind of driver), `tests/traffic_alloc.rs`.
-Measured in a 4-core container: 0.022 ms a tick for 150 cars, 0.0016 ms for the signals of 2,025
-junctions. The tick after a chunk comes or goes costs the signals 2.1 ms at that size. Limits: with no
-controller running every slot is `Off` and cars of two arms can meet; a closed ring of streets with no
+Tests: `tests/traffic.rs` (150 cars for ten minutes on 16 junctions with no two touching; 100 cars of every length and kind of driver), `tests/traffic_alloc.rs`.
+What it costs is with POP-16 below. Limits: a closed ring of streets with no
 way out that is full to the last metre stands still.
 
 **Built, in review (traffic is vehicles, POP-13).** With `TrafficVehicles` in the world, a table from
@@ -178,9 +175,32 @@ worst tick 0.83 ms. Limits:
 - `pop_set_clock` pins what the tools read, not what is made.
 - After a load the streets fill afresh, with other cars.
 
+**Built, in review (busier junctions, POP-16).** Two arms that face each other have green together; every other arm has
+its own phase. A plan's phase holds an `ArmSet` of any arms, even ones that cross. `SignalPlan::none()` puts the lights
+out. Lights do not decide who meets whom: a car asks for its way through a junction about 4 s before its line, always
+before it is too near to stop, and gets it only if no car has claimed a way from another arm that comes too close to its own. It keeps
+the claim until its rear is out. So no two cars touch in a junction, whatever the lights show. Ways are compared by the
+distance of their curves, more for a long body on a tight bend. First goes a car that has given way for 20 s,
+then, without lights, the one from the road with the higher limit, then straight on before a turn, then the nearer. A car also
+waits for one that goes before it and would come before it is out, which is a gap of 4 to 7 s. Cars behind one that
+waits wait too, or two that turn across each other could wait for each other's followers. One that has given way
+through a green may still go at amber. A junction starts at a phase and a part of its green that come from its id, so a town
+does not change in step. Tests: `tests/traffic.rs`, `tests/traffic_vehicles.rs`: 150 cars for ten minutes with lights, with
+none and with every arm green for ever; 225 cars for twenty minutes with none standing longer than 162 and 181 s. Two arms at
+once let through twice as many cars that go straight on, and 1.24 times as many with turns drawn. Measured in a
+4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
+or goes costs the signals up to 3.0 ms at that size. Limits:
+- A car claims its whole way until its rear is out, so one that turns waits a little longer than a driver would.
+- In a street of one lane a car that waits to turn across holds up the ones behind it (POP-15, POP-19).
+- Claims know the traffic's own cars only, not the player, a parked car or one the game took (POP-14).
+- With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
+- A long lorry that turns the near way takes turns with oncoming traffic.
+- Where a street loads or goes with a car at its line, the car may get another way and claims that.
+- A car stands with its tail in the junction behind it in a block shorter than itself; two such blocks in a ring can lock.
+
 **Still to do.** Cars with bodies near the player (POP-14), lane
-changes (POP-15), giving way, busier junctions and congestion (POP-16), parking (POP-17), spawns hidden by
-buildings (POP-18), pedestrians, dispatch, schedules and overrides (P5).
+changes (POP-15), parking (POP-17), spawns hidden by buildings (POP-18), longer greens, green waves and
+`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians, dispatch, schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.
 
@@ -370,8 +390,8 @@ signals and cars step, each vehicle's path and `MemberPose` are written, then ti
   - Longitudinal: **Intelligent Driver Model** (Treiber, Hennecke, Helbing 2000) with per-district
     parameters (desired speed factor, time headway 1.0–1.8 s, max accel, comfortable decel).
   - Lane change: **MOBIL** (Kesting, Treiber, Helbing 2007) with politeness factor per driver archetype.
-  - Junctions: gap acceptance with critical gap 4–6 s, conflict-zone reservation to prevent
-    gridlock, yield to emergency vehicles within 60 m (pull to lane edge).
+  - Junctions: gap acceptance with a critical gap of the time the car needs to be out (4–7 s for a car),
+    reservation of its way through (claims) to keep cars apart, yield to emergency vehicles within 60 m (pull to lane edge).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
   aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
   on jammed streets).
@@ -537,20 +557,29 @@ impl VirtualAgentStore {
 
 // ---------- Traffic ----------
 /// Resource: owns signal plans and writes navigation LaneGraph signal states each tick.
-/// Built in POP-02 except where a line names POP-16.
+/// Built in POP-02 except where a line names another package.
 pub struct TrafficController { /* junction plans, phase timers */ }
 impl TrafficController {
     pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
     pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan) -> Result<(), PopulationError>;
-    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32); // POP-16: missions, emergencies
-    pub fn congestion(&self, lane: LaneId) -> f32;                                  // POP-16: 0 free .. 1 jammed
+    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32) -> Result<(), PopulationError>; // POP-19: missions, emergencies
+    pub fn congestion(&self, lane: LaneId) -> f32;                                  // POP-20: 0 free .. 1 jammed
     /// One fixed tick. Green waits until `flow` has no car in the junction.
     pub fn update(&mut self, lanes: &mut LaneGraph, flow: &TrafficFlow);
 }
 
-/// One arm's turn. A phase of more than one arm is POP-16.
-pub struct SignalPhase { pub arm: u8, pub green_s: f32 }
-/// POP-16 adds an offset for coordination along a road, and actuation.
+/// Arms of a junction, 0 to 63.
+pub struct ArmSet(u64);
+impl ArmSet {
+    pub const fn none() -> Self;
+    pub fn with(self, arm: u8) -> Option<Self>;
+    pub fn of(arms: &[u8]) -> Option<Self>;
+    pub fn has(self, arm: u8) -> bool;
+    pub fn iter(self) -> impl Iterator<Item = u8>;
+}
+/// The arms that have green together. They may cross: cars give way to each other.
+pub struct SignalPhase { pub arms: ArmSet, pub green_s: f32 }
+/// No phases (`SignalPlan::none()`): no lights. POP-19 adds an offset along a road, and longer greens.
 pub struct SignalPlan { pub phases: Vec<SignalPhase> }
 
 /// The cars that follow the lanes, ascending by id.

@@ -46,6 +46,7 @@ pub enum End {
 struct Junction {
     x: f32,
     z: f32,
+    radius_m: f32,
     arms: Vec<JunctionArmInput>,
 }
 
@@ -84,19 +85,33 @@ impl Roads {
     }
 
     pub fn junction(&mut self, x: f32, z: f32) -> usize {
+        self.junction_of(x, z, RADIUS_M)
+    }
+
+    /// A junction whose lines are `radius_m` from its centre.
+    pub fn junction_of(&mut self, x: f32, z: f32, radius_m: f32) -> usize {
         self.junctions.push(Junction {
             x,
             z,
+            radius_m,
             arms: Vec::new(),
         });
         self.junctions.len() - 1
     }
 
     pub fn street(&mut self, from: End, to: End, lanes: &[(f32, LaneTravel)]) {
+        self.street_of(from, to, lanes, LIMIT_MPS);
+    }
+
+    /// A street with its own limit.
+    pub fn street_of(&mut self, from: End, to: End, lanes: &[(f32, LaneTravel)], limit_mps: f32) {
         let road = self.streets;
         self.streets += 1;
         let place = |e: End| match e {
-            End::At(j) => (self.junctions[j].x, self.junctions[j].z, RADIUS_M),
+            End::At(j) => {
+                let j = &self.junctions[j];
+                (j.x, j.z, j.radius_m)
+            }
             End::Open(x, z) => (x, z, 0.0),
         };
         let (a, b) = (place(from), place(to));
@@ -145,7 +160,7 @@ impl Roads {
                     kind: LaneKind::Car,
                     travel: *travel,
                     width_m: 3.5,
-                    speed_limit_mps: LIMIT_MPS,
+                    speed_limit_mps: limit_mps,
                     s_start_m: s0,
                     s_end_m: s1,
                     points,
@@ -162,7 +177,7 @@ impl Roads {
             let input = JunctionInput {
                 id: id as u32,
                 pos: Vec3::new(j.x - o.0.x as f32, 0.0, j.z - o.0.z as f32),
-                radius_m: RADIUS_M,
+                radius_m: j.radius_m,
                 arms: j.arms,
             };
             self.cell(j.x, j.z).junctions.push(input);
@@ -220,8 +235,13 @@ pub fn long_grid(along: usize, side: usize, block: f32) -> Roads {
 
 /// Four arms of `reach` metres, one lane each way, round junction 0 at the origin.
 pub fn cross(reach: f32) -> Roads {
+    cross_of(reach, RADIUS_M)
+}
+
+/// As [`cross`], with the lines `radius_m` from the centre.
+pub fn cross_of(reach: f32, radius_m: f32) -> Roads {
     let mut r = Roads::default();
-    let j = r.junction(0.0, 0.0);
+    let j = r.junction_of(0.0, 0.0, radius_m);
     for (x, z) in [(-reach, 0.0), (0.0, -reach), (reach, 0.0), (0.0, reach)] {
         r.street(End::Open(x, z), End::At(j), TWO_WAY);
     }

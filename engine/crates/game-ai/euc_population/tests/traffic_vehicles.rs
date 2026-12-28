@@ -15,7 +15,7 @@ use euc_physics::WorldTransform;
 use euc_population::{
     population_tick, population_tick_on_lanes, ActivityRef, AgentId, AgentKind, ArchetypeId,
     LiveMembers, MemberHooks, NoHooks, NoRouter, PopTier, PopulationMember, PopulationSources,
-    PopulationStats, TierRules, TierSource, TrafficVehicles, ViewCone, VirtualAgent,
+    PopulationStats, SignalPlan, TierRules, TierSource, TrafficVehicles, ViewCone, VirtualAgent,
     VirtualAgentStore,
 };
 use euc_vehicles::{Fidelity, KinematicPath, Vehicle, VehicleLod};
@@ -190,7 +190,25 @@ fn touches(town: &Town) -> Option<(f64, AgentId, AgentId)> {
 
 #[test]
 fn vehicles_do_not_touch() {
+    std::thread::scope(|scope| {
+        for lights in [true, false] {
+            scope.spawn(move || no_two_touch(lights));
+        }
+    });
+}
+
+fn no_two_touch(lights: bool) {
     let mut town = Town::new(grid(4, 100.0).graph(), anywhere(), NoHooks);
+    if !lights {
+        let junctions: Vec<_> = town.lanes.junctions().map(|(id, _, _)| id).collect();
+        let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
+        for id in junctions {
+            traffic
+                .signals_mut()
+                .set_plan(id, SignalPlan::none())
+                .unwrap();
+        }
+    }
     town.fill(100, 18.0, 6);
     town.sources(everywhere(150.0, 150.0));
     let mut found: BTreeMap<(AgentId, AgentId), (f64, u64, Slab, Slab)> = BTreeMap::new();
@@ -209,7 +227,7 @@ fn vehicles_do_not_touch() {
     }
     assert_eq!(town.live().len(), 100);
     for ((a, b), (deep, tick, x, y)) in &found {
-        println!("{a:?} and {b:?} by {deep:.2} m at {tick}: {x:.1?} {y:.1?}");
+        println!("lights {lights}: {a:?} and {b:?} by {deep:.2} m at {tick}: {x:.1?} {y:.1?}");
     }
     assert!(found.is_empty(), "{} pairs touch", found.len());
 

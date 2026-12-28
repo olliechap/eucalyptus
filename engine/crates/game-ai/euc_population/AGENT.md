@@ -33,12 +33,14 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
 - Live members carry `PopulationMember` and `MemberPose`; a game gives them a body through
   `MemberHooks`. Promotion happens only out of every source's view and demotion never in view
   (`tests/tiers.rs`); a member keeps its `AgentId` and seed for life.
-- Traffic (`src/traffic.rs`, `src/signals.rs`) is a model with no entities. Keep it so that nothing
-  but the model holds two cars apart: every acceleration comes from where all cars were when the tick
-  began, and there is no clamp. If two overlap, find out why; do not push them apart. One arm of a
-  junction has green at a time, and green waits for `TrafficFlow::occupies`. A car that is held must
-  be able to stop at 3 m/s², or it counts as one that cannot and runs the light; so its line counts even with a car in front. After a change to
-  the model run `tests/traffic.rs`; its overlap check is its own, not the flow's.
+- Traffic (`src/traffic.rs`, `src/junctions.rs`, `src/signals.rs`) is a model with no entities. Keep it
+  so that nothing but the model holds two cars apart: every acceleration comes from where all cars were
+  when the tick began, and there is no clamp. If two overlap, find out why; do not push them apart. In a
+  junction claims keep them apart, not the lights: a car claims its way before it is too near to stop
+  and keeps it until its rear is out, and nothing may let one in past a claim. A car that is held must
+  be able to stop at 3 m/s², or it counts as one that cannot and runs the light; so its line counts even
+  with a car in front. After a change to the model run `tests/traffic.rs`; its overlap check is its own,
+  not the flow's.
 - `src/traffic_vehicles.rs` makes the cars vehicles. The flow holds the place, the `KinematicPath` only
   draws it: each tick's speed is the way left to the flow's place, so a path is never patched to put a
   vehicle right. Nobody comes or goes in view (`tiers::unseen`), at the place on the lane too. If two

@@ -1,5 +1,6 @@
 //! A small town whose streets are full of cars: population's traffic on a grid of nine
-//! junctions with signals, drawn as boxes, because the engine ships no art.
+//! junctions, drawn as boxes, because the engine ships no art. The middle junction has no
+//! lights: cars give way there.
 //! `docs/guide/traffic.md` says how a game does the same.
 //!
 //! ```text
@@ -37,8 +38,9 @@ use euc_population::{
     install_population, population_tick_on_lanes, AgentId, ArchetypeId, ArchetypeRole, CapacityMap,
     DensityCurve, DistrictId, DistrictMap, DistrictRules, DriverParams, Errand, LiveMembers,
     NoHooks, PopulationConfig, PopulationDriver, PopulationProfile, PopulationSources,
-    PopulationTables, PopulationTiers, TierRules, TierSource, TileCapacity, TrafficDensity,
-    TrafficModel, TrafficVehicles, ViewCone, VirtualAgent, VirtualPlanner, WeightedArchetype,
+    PopulationTables, PopulationTiers, SignalPlan, TierRules, TierSource, TileCapacity,
+    TrafficDensity, TrafficModel, TrafficVehicles, ViewCone, VirtualAgent, VirtualPlanner,
+    WeightedArchetype,
 };
 use euc_renderer::{GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData};
 use euc_vehicles::{examples, Vehicle, VehicleModel, VehicleModels, VehiclesPlugin};
@@ -49,6 +51,8 @@ const TICK_HZ: u32 = 60;
 /// Junctions a side of the grid, and how far apart they are.
 const SIDE: usize = 3;
 const BLOCK_M: f32 = 100.0;
+/// The junction without lights.
+const MIDDLE: usize = SIDE * SIDE / 2;
 /// The most cars there are.
 const CARS: u32 = 60;
 /// How long the source has no view, so that the town fills.
@@ -163,8 +167,7 @@ impl Town {
         let driver = PopulationDriver::new(Stay, NoHooks);
         install_population(&mut world, GridDesc::default(), config, driver)
             .map_err(|e| e.to_string())?;
-        let traffic = TrafficVehicles::new(TICK_HZ, table).map_err(|e| e.to_string())?;
-        world.insert_resource(traffic);
+        let mut traffic = TrafficVehicles::new(TICK_HZ, table).map_err(|e| e.to_string())?;
 
         // How dense traffic is: one district everywhere, 30 cars a km all day, and who drives.
         // A game whose streets stream gets the map and the capacity from its cells.
@@ -184,6 +187,11 @@ impl Town {
         let tables =
             PopulationTables::new(vec![profile], vec![rules]).map_err(|e| e.to_string())?;
         let lanes = roads::grid(SIDE, BLOCK_M).graph();
+        traffic
+            .signals_mut()
+            .set_plan(roads::junction(MIDDLE), SignalPlan::none())
+            .map_err(|e| e.to_string())?;
+        world.insert_resource(traffic);
         let mut capacity = CapacityMap::new(GridDesc::default(), TileCapacity::default())
             .map_err(|e| e.to_string())?;
         capacity.set_lanes(&lanes).map_err(|e| e.to_string())?;
@@ -480,7 +488,8 @@ fn paint(client: &mut Client) -> Result<(GeometryId, Paints), String> {
     Ok((cube, paints))
 }
 
-/// A post beside each lane's line, with a light on it, and the line.
+/// A post beside each lane's line, with a light on it, and the line. No post where there are no
+/// lights.
 fn add_signals(
     client: &mut Client,
     lanes: &LaneGraph,
@@ -508,6 +517,9 @@ fn add_signals(
             let post = line.offset(right * 2.1);
             let white = paints.bodies[1];
             add(line, turned, Vec3::new(3.2, 0.03, 0.4), white)?;
+            if junction == roads::junction(MIDDLE) {
+                continue;
+            }
             let up = |m: f32| post.offset(Vec3::Y * m);
             add(up(1.3), turned, Vec3::new(0.12, 2.6, 0.12), paints.glass)?;
             let light = add(up(2.8), turned, Vec3::new(0.45, 0.6, 0.45), paints.red)?;

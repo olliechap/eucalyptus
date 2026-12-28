@@ -4,13 +4,20 @@
 //! The model has no entities. It reads a [`LaneGraph`] and keeps its own cars, each a front on
 //! a lane or on a junction's connector, a length, a speed and the way it has drawn ahead. The
 //! Intelligent Driver Model keeps the distance to the car in front. Every car's acceleration
-//! comes from where all of them were when the tick began, and then all move: nothing else keeps
-//! two cars apart.
+//! comes from where all of them were when the tick began, and then all move.
+//!
+//! In a junction claims keep them apart (POP-16). A car asks for its way through before it is
+//! too near to stop, and gets it if no other car has claimed one that crosses it. It keeps the
+//! claim until its rear is out. Signals only say who may ask.
 
 use euc_ecs::Resource;
 use euc_math::{mix64, Rng, StreamId, Vec3, WorldPos};
-use euc_nav::{ConnectorKind, JunctionId, LaneConnector, LaneGraph, LaneId, LaneKind, SignalState};
+use euc_nav::{
+    ConnectorKind, JunctionId, LaneConnector, LaneGraph, LaneId, LaneKind, SignalSlotId,
+    SignalState,
+};
 
+use crate::junctions::{has_waited_enough, near_m, takes_s, Curve, Place};
 use crate::signals::TrafficController;
 use crate::{AgentId, DriverParams, PopulationError};
 
@@ -39,6 +46,8 @@ const MIN_SPEED_MPS: f32 = 0.5;
 /// draws another way. With the first draw kept, cars that wait for each other round a block
 /// would wait for ever.
 const PATIENCE_S: f32 = 2.0;
+/// No index.
+const NONE: u32 = u32::MAX;
 /// How far a car looks, in the distances its driver wants to a standing car.
 const LOOK: f32 = 4.0;
 /// How far apart the points of a connector's curve are in a [`Road`].
@@ -89,6 +98,8 @@ pub struct TrafficStats {
     pub held_by_signal: u32,
     /// Cars on their way to a line where they wait for room behind the junction.
     pub held_by_room: u32,
+    /// Cars on their way to a line where they wait for another one's way through the junction.
+    pub held_by_way: u32,
 }
 
 /// A piece of road cars are ordered on: a lane, or every connector out of one, which lie on
@@ -114,11 +125,21 @@ struct Hop {
     connector_mps: f32,
     lane_mps: f32,
     lane_length_m: f32,
+    /// The way it begins and the way it ends.
+    headings: [Vec3; 2],
 }
 
 impl Hop {
     fn is_junction(&self) -> bool {
-        matches!(self.connector.kind, ConnectorKind::Junction { .. })
+        self.signal().is_some()
+    }
+
+    /// The signal at the line before the connector, if it goes through a junction.
+    fn signal(&self) -> Option<SignalSlotId> {
+        match self.connector.kind {
+            ConnectorKind::Junction { signal, .. } => Some(signal),
+            ConnectorKind::Continue => None,
+        }
     }
 }
 
@@ -154,6 +175,10 @@ struct Car {
     turns: u64,
     /// How long it has stood waiting for room since it last moved.
     waited_s: f32,
+    /// How long in all it has stood giving way at the line it is held at.
+    gave_way_s: f32,
+    /// The lane at whose end it was held in the last tick.
+    held_at: Option<LaneId>,
     /// Ways given up for want of room; part of the stream of the next draw.
     given_up: u32,
     /// The connectors drawn, nearest first, then `None`.
@@ -174,17 +199,56 @@ struct OnPiece {
     car: u32,
 }
 
-/// A car on its way to the lane behind a junction.
+/// A car on its way through a junction to the lane behind it.
 #[derive(Clone, Copy, Debug)]
 struct Joining {
     /// From the front to where the lane begins.
     to_join_m: f32,
     /// From the front to the line; 0 on the connector.
     to_line_m: f32,
+    /// The lane the connector leaves, and the one it leads to.
+    from: LaneId,
     lane: LaneId,
     id: AgentId,
     car: u32,
     hop: u32,
+    signal: SignalSlotId,
+    state: SignalState,
+    /// It is on the connector, or can no longer stop before it.
+    is_in: bool,
+    /// It asks for its way now.
+    near: bool,
+    place: Place,
+}
+
+/// What the cars let into a junction have to do with each other.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    junction: JunctionId,
+    /// The last of [`TrafficFlow::claims`] here.
+    claim: u32,
+}
+
+/// A car's way through a junction.
+#[derive(Clone, Copy, Debug)]
+struct Claim {
+    arm: u8,
+    curve: u32,
+    length_m: f32,
+    /// When it is at its line, for a car that has not asked yet; none for one that has its way.
+    comes_s: Option<f32>,
+    before: u32,
+}
+
+/// The cars on their way to one line.
+#[derive(Clone, Copy, Debug, Default)]
+struct Line {
+    /// The place of the last one looked at, if there was one.
+    place: Option<Place>,
+    /// Somebody has been looked at.
+    began: bool,
+    /// One of them is held here, and so are those behind it.
+    held: bool,
 }
 
 /// What a car's [`Road`] is made of. It changes when the front passes onto another piece, and
@@ -211,6 +275,10 @@ pub(crate) struct Road {
 enum Hold {
     Signal,
     Room,
+    /// Behind a car that is held at the same line.
+    Behind,
+    /// Another car's way crosses its own.
+    Way,
 }
 
 /// What a car's place in the junctions ahead comes to.
@@ -240,6 +308,17 @@ pub struct TrafficFlow {
     /// Road promised at the start of each lane, by the lane's slot.
     promised: Vec<f32>,
     speeds: Vec<f32>,
+    /// The junctions cars are in or near, ascending.
+    spots: Vec<Spot>,
+    claims: Vec<Claim>,
+    /// The curves of the connectors looked at lately, and where each is, by its two lanes. They
+    /// are kept while the graph stays as it is: looking one up takes nine points.
+    curves: Vec<Curve>,
+    curve_at: Vec<((LaneId, LaneId), u32)>,
+    /// By the slot of the lane that ends at the line.
+    lines: Vec<Line>,
+    /// By car: its place at the junction before.
+    later: Vec<Option<Place>>,
 }
 
 impl TrafficFlow {
@@ -259,6 +338,12 @@ impl TrafficFlow {
             entries: Vec::new(),
             promised: Vec::new(),
             speeds: Vec::new(),
+            spots: Vec::new(),
+            claims: Vec::new(),
+            curves: Vec::new(),
+            curve_at: Vec::new(),
+            lines: Vec::new(),
+            later: Vec::new(),
         })
     }
 
@@ -314,6 +399,8 @@ impl TrafficFlow {
             moved_m: car.speed_mps * self.dt,
             turns: 0,
             waited_s: 0.0,
+            gave_way_s: 0.0,
+            held_at: None,
             given_up: 0,
             ahead: [None; WAY],
             dead_end: false,
@@ -416,6 +503,8 @@ impl TrafficFlow {
             add(u64::from(c.s_m.to_bits()) << 32 | u64::from(c.speed_mps.to_bits()));
             add(c.turns);
             add(u64::from(c.given_up) << 32 | u64::from(c.waited_s.to_bits()));
+            let held_at = c.held_at.map_or(0, |lane| u64::from(lane.to_bits()) + 1);
+            add(held_at << 32 | u64::from(c.gave_way_s.to_bits()));
             for hop in c.ahead.iter().flatten() {
                 add(u64::from(hop.connector.to.to_bits()));
             }
@@ -428,6 +517,8 @@ impl TrafficFlow {
         self.lost.clear();
         if self.seen != lanes.revision() {
             self.seen = lanes.revision();
+            self.curves.clear();
+            self.curve_at.clear();
             let lost = &mut self.lost;
             self.cars.retain_mut(|c| {
                 let kept = c.stands_on(lanes);
@@ -453,6 +544,13 @@ impl TrafficFlow {
             car.advance(moved, lanes);
         }
         for (car, e) in self.cars.iter_mut().zip(&self.entries) {
+            car.held_at = e.held.and_then(|(hop, _)| car.leaves_at(hop));
+            if let Some((hop, Hold::Way)) = e.held
+                && car.speed_mps < STANDING_MPS
+                && !car.ahead[..hop].iter().flatten().any(Hop::is_junction)
+            {
+                car.gave_way_s += self.dt;
+            }
             if car.speed_mps >= STANDING_MPS {
                 car.waited_s = 0.0;
             } else if e.held == Some((0, Hold::Room)) {
@@ -517,75 +615,65 @@ impl TrafficFlow {
                 beside_mps2: f32::INFINITY,
             },
         );
-        self.promised.clear();
+        // Both are as new from the last tick, but for their size: a town has many more lanes than
+        // cars near it.
         self.promised.resize(lanes.slot_count(), 0.0);
-        self.joining.clear();
-        for (i, c) in self.cars.iter().enumerate() {
-            let look = c.look_m();
-            let mut to_line_m = c.to_piece_end_m();
-            for (hop, h) in c.ahead.iter().flatten().enumerate() {
-                let crossing = hop == 0 && c.crossing;
-                let to_join_m = if crossing {
-                    to_line_m
-                } else {
-                    to_line_m + h.connector.length_m
-                };
-                if h.is_junction() {
-                    if !crossing && to_line_m > look {
-                        break;
-                    }
-                    self.joining.push(Joining {
-                        to_join_m,
-                        to_line_m: if crossing { 0.0 } else { to_line_m },
-                        lane: h.connector.to,
-                        id: c.id,
-                        car: i as u32,
-                        hop: hop as u32,
-                    });
-                    if crossing {
-                        self.promised[h.connector.to.slot() as usize] += c.needs_m();
-                    }
-                }
-                to_line_m = to_join_m + h.lane_length_m;
-            }
-        }
-        self.joining.sort_unstable_by(|a, b| {
-            a.to_join_m
-                .total_cmp(&b.to_join_m)
-                .then(a.id.cmp(&b.id))
-                .then(a.hop.cmp(&b.hop))
-        });
+        self.lines.resize(lanes.slot_count(), Line::default());
+        self.list_joining(lanes);
+        self.order_joining();
 
         let joining = std::mem::take(&mut self.joining);
         for j in &joining {
             let i = j.car as usize;
+            // Past a line it stops at, a car takes nobody's place.
+            if j.is_in || self.entries[i].held.is_some() {
+                continue;
+            }
+            let line = &mut self.lines[j.from.slot() as usize];
+            let first = !std::mem::replace(&mut line.began, true);
+            let behind = line.held;
             let c = &self.cars[i];
-            // Past a line it stops at, a car takes nobody's place. One that crosses is in.
-            if self.entries[i].held.is_some() || (j.hop == 0 && c.crossing) {
-                continue;
-            }
-            let Some(hop) = &c.ahead[j.hop as usize] else {
-                continue;
-            };
-            let stops = stopping_m(c.speed_mps) <= j.to_line_m;
-            let slot = j.lane.slot() as usize;
-            let hold = match hop.connector.kind {
-                ConnectorKind::Junction { signal, .. }
-                    if matches!(
-                        lanes.signal_state(signal),
-                        SignalState::Amber | SignalState::Red
-                    ) =>
-                {
-                    Some(Hold::Signal)
-                }
-                _ if !self.fits(lanes, c, j.lane, self.promised[slot]) => Some(Hold::Room),
-                _ => None,
-            };
-            if hold.is_some() && stops {
-                self.entries[i].held = hold.map(|h| (j.hop as usize, h));
+            let lit = matches!(j.state, SignalState::Amber | SignalState::Red);
+            // The first at the line, if it has given way through the green, still goes at amber.
+            let late = first && c.gave_way_s > 0.0 && j.state == SignalState::Amber;
+            let promised_m = self.promised[j.lane.slot() as usize];
+            let hold = if lit && !late {
+                Some(Hold::Signal)
+            } else if !self.fits(lanes, c, j.lane, promised_m) {
+                Some(Hold::Room)
+            } else if behind {
+                Some(Hold::Behind)
+            } else if j.near && self.gives_way(lanes, j) {
+                Some(Hold::Way)
             } else {
-                self.promised[slot] += c.needs_m();
+                None
+            };
+            let c = &self.cars[i];
+            let Some(hop) = c.ahead[j.hop as usize] else {
+                continue;
+            };
+            let (length_m, needs_m) = (c.length_m, c.needs_m());
+            let mut comes_s = None;
+            if let Some(hold) = hold {
+                self.entries[i].held = Some((j.hop as usize, hold));
+                self.lines[j.from.slot() as usize].held = true;
+                // One that has waited long enough keeps its way free of cars that could still
+                // stop, or a line without a gap would shut it out for ever.
+                if hold != Hold::Way || !has_waited_enough(c.gave_way_s) {
+                    continue;
+                }
+            } else {
+                if !j.near {
+                    let accel = c.driver.max_accel_m_s2;
+                    comes_s = Some(takes_s(j.to_line_m, c.speed_mps, accel, c.lane_mps).0);
+                }
+                self.promised[j.lane.slot() as usize] += needs_m;
             }
+            self.claim(lanes, j.signal, j.from, &hop.connector, length_m, comes_s);
+        }
+        for j in &joining {
+            self.promised[j.lane.slot() as usize] = 0.0;
+            self.lines[j.from.slot() as usize] = Line::default();
         }
         self.joining = joining;
 
@@ -618,6 +706,211 @@ impl TrafficFlow {
             let e = &mut self.entries[behind.car as usize];
             e.beside_mps2 = e.beside_mps2.min(a);
         }
+    }
+
+    /// Lists the cars on their way through each junction and claims the ways of those that are
+    /// in.
+    fn list_joining(&mut self, lanes: &LaneGraph) {
+        self.joining.clear();
+        self.spots.clear();
+        self.claims.clear();
+        // The most there can be, so that only another car makes them grow.
+        let most = self.cars.len() * (WAY + BODY);
+        self.joining.reserve(self.cars.len() * WAY);
+        self.spots.reserve(most);
+        self.claims.reserve(most);
+        let ways = self.cars.len() * WAY;
+        if self.curves.len() > ways {
+            self.curves.clear();
+            self.curve_at.clear();
+        }
+        self.curves.reserve(2 * ways);
+        self.curve_at.reserve(2 * ways);
+        let spot = |junction| Spot {
+            junction,
+            claim: NONE,
+        };
+        for (i, c) in self.cars.iter().enumerate() {
+            let covered = c.covers.iter().flatten().filter_map(|b| b.connector);
+            self.spots
+                .extend(covered.map(|(_, junction)| spot(junction)));
+            let stopping = stopping_m(c.speed_mps);
+            let near = near_m(c.speed_mps, c.driver.max_accel_m_s2, stopping);
+            let look = c.look_m().max(near);
+            let mut to_line_m = c.to_piece_end_m();
+            let mut from = c.lane;
+            for (hop, h) in c.ahead.iter().flatten().enumerate() {
+                let crossing = hop == 0 && c.crossing;
+                let to_join_m = if crossing {
+                    to_line_m
+                } else {
+                    to_line_m + h.connector.length_m
+                };
+                if let Some(signal) = h.signal() {
+                    if !crossing && to_line_m > look {
+                        break;
+                    }
+                    let state = lanes.signal_state(signal);
+                    let no_lights = state == SignalState::Off;
+                    let limit = lanes.lane(from).filter(|_| no_lights);
+                    self.joining.push(Joining {
+                        to_join_m,
+                        to_line_m: if crossing { 0.0 } else { to_line_m },
+                        from,
+                        lane: h.connector.to,
+                        id: c.id,
+                        car: i as u32,
+                        hop: hop as u32,
+                        signal,
+                        state,
+                        is_in: crossing || (to_line_m < stopping && c.held_at != Some(from)),
+                        near: to_line_m <= near,
+                        place: Place::new(
+                            c.gave_way_s,
+                            limit.map(|l| l.speed_limit_mps()),
+                            h.headings,
+                        ),
+                    });
+                    self.spots.push(spot(signal.junction));
+                }
+                to_line_m = to_join_m + h.lane_length_m;
+                from = h.connector.to;
+            }
+        }
+        self.spots.sort_unstable_by_key(|s| s.junction);
+        self.spots.dedup_by_key(|s| s.junction);
+
+        for i in 0..self.joining.len() {
+            let j = self.joining[i];
+            let c = &self.cars[j.car as usize];
+            if let (true, Some(hop)) = (j.is_in, c.ahead[j.hop as usize]) {
+                self.promised[j.lane.slot() as usize] += c.needs_m();
+                self.claim(lanes, j.signal, j.from, &hop.connector, c.length_m, None);
+            }
+        }
+        for i in 0..self.cars.len() {
+            for k in 0..BODY {
+                let c = &self.cars[i];
+                let Some(b) = c.covers[k] else { break };
+                let Some((to, _)) = b.connector else { continue };
+                let ways = lanes.successors(b.lane).iter();
+                if let Some(way) = ways.clone().find(|w| w.to == to)
+                    && let ConnectorKind::Junction { signal, .. } = way.kind
+                {
+                    self.claim(lanes, signal, b.lane, way, c.length_m, None);
+                }
+            }
+        }
+    }
+
+    /// Puts the cars in the order they are looked at. A car comes after the one ahead of it at
+    /// a line, and at a second junction not before it did at the first.
+    fn order_joining(&mut self) {
+        self.joining.sort_unstable_by(|a, b| {
+            a.to_line_m
+                .total_cmp(&b.to_line_m)
+                .then(a.id.cmp(&b.id))
+                .then(a.hop.cmp(&b.hop))
+        });
+        self.later.clear();
+        self.later.resize(self.cars.len(), None);
+        for j in &mut self.joining {
+            let line = &mut self.lines[j.from.slot() as usize];
+            let mine = &mut self.later[j.car as usize];
+            for before in [line.place, *mine].into_iter().flatten() {
+                j.place = j.place.later(before);
+            }
+            *mine = Some(j.place);
+            line.place = Some(j.place);
+        }
+        self.joining.sort_unstable_by(|a, b| {
+            a.place
+                .order(&b.place)
+                .then(a.to_line_m.total_cmp(&b.to_line_m))
+                .then(a.id.cmp(&b.id))
+                .then(a.hop.cmp(&b.hop))
+        });
+    }
+
+    /// Where the curve of a connector is in the list, put there if it is not.
+    fn curve(&mut self, lanes: &LaneGraph, from: LaneId, connector: &LaneConnector) -> Option<u32> {
+        let key = (from, connector.to);
+        let slot = match self.curve_at.binary_search_by_key(&key, |c| c.0) {
+            Ok(at) => return Some(self.curve_at[at].1),
+            Err(slot) => slot,
+        };
+        let at = self.curves.len() as u32;
+        self.curves.push(Curve::of(lanes, from, connector)?);
+        self.curve_at.insert(slot, (key, at));
+        Some(at)
+    }
+
+    fn spot(&self, junction: JunctionId) -> Option<usize> {
+        let spots = &self.spots;
+        spots.binary_search_by_key(&junction, |s| s.junction).ok()
+    }
+
+    /// Notes that a car has its way through a junction, or that it comes in `comes_s`.
+    fn claim(
+        &mut self,
+        lanes: &LaneGraph,
+        signal: SignalSlotId,
+        from: LaneId,
+        connector: &LaneConnector,
+        length_m: f32,
+        comes_s: Option<f32>,
+    ) {
+        let Some(spot) = self.spot(signal.junction) else {
+            return;
+        };
+        let Some(curve) = self.curve(lanes, from, connector) else {
+            return;
+        };
+        let before = std::mem::replace(&mut self.spots[spot].claim, self.claims.len() as u32);
+        self.claims.push(Claim {
+            arm: signal.arm,
+            curve,
+            length_m,
+            comes_s,
+            before,
+        });
+    }
+
+    /// Whether a car that asks for its way finds it claimed, or finds no gap before one that
+    /// goes first.
+    fn gives_way(&mut self, lanes: &LaneGraph, j: &Joining) -> bool {
+        let c = &self.cars[j.car as usize];
+        let (Some(spot), Some(hop)) = (self.spot(j.signal.junction), c.ahead[j.hop as usize])
+        else {
+            return false;
+        };
+        let (length_m, accel) = (c.length_m, c.driver.max_accel_m_s2);
+        let (line_s, line_mps) = takes_s(j.to_line_m, c.speed_mps, accel, c.lane_mps);
+        let through_m = hop.connector.length_m + length_m;
+        let most_mps = hop.connector_mps;
+        let clear_s = line_s + takes_s(through_m, line_mps, accel, most_mps).0;
+        let mut mine = None;
+        let mut at = self.spots[spot].claim;
+        while at != NONE {
+            let claim = self.claims[at as usize];
+            at = claim.before;
+            // One arm's ways do not cross, and one that joins another follows it.
+            if claim.arm == j.signal.arm || claim.comes_s.is_some_and(|s| s >= clear_s) {
+                continue;
+            }
+            if mine.is_none() {
+                mine = self.curve(lanes, j.from, &hop.connector);
+            }
+            let Some(mine) = mine else {
+                return false;
+            };
+            let other = &self.curves[claim.curve as usize];
+            let mine = &self.curves[mine as usize];
+            if mine.conflicts(length_m, other, claim.length_m) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the car would be out of the junction behind it once it stood in `lane`, of
@@ -723,6 +1016,7 @@ impl TrafficFlow {
             standing: self.cars.iter().filter(standing).count() as u32,
             held_by_signal: held(Hold::Signal),
             held_by_room: held(Hold::Room),
+            held_by_way: held(Hold::Way),
         };
         self.at_end.clear();
         for c in self.cars.iter().filter(standing) {
@@ -783,6 +1077,14 @@ impl Car {
             lane(hop.connector.to, out);
         }
         out.piece_m = self.piece_length_m();
+    }
+
+    /// The lane that ends where the connector `ahead[hop]` begins.
+    fn leaves_at(&self, hop: usize) -> Option<LaneId> {
+        match hop {
+            0 => Some(self.lane),
+            n => self.ahead[n - 1].map(|h| h.connector.to),
+        }
     }
 
     /// The piece the front is on.
@@ -946,6 +1248,7 @@ impl Car {
                 .min(bend.max(MIN_SPEED_MPS * MIN_SPEED_MPS).sqrt()),
             lane_mps,
             lane_length_m: b.length_m(),
+            headings: [a.direction_at(a.length_m()), b.direction_at(0.0)],
         })
     }
 
@@ -1041,6 +1344,7 @@ impl Car {
                 self.draw(lanes);
             } else {
                 self.crossing = true;
+                self.gave_way_s = 0.0;
             }
         }
         let mut past = self.s_m;

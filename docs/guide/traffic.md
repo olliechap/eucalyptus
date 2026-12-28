@@ -106,8 +106,26 @@ notable.
 
 ## Signals
 
-They run by themselves: one arm of a junction at a time, 12 s each. Read them with `LaneGraph::signal_state` to draw your lamps,
-and change a junction with `traffic.signals_mut().set_plan(junction, plan)`.
+They run by themselves: two arms that face each other have green together, every other arm by itself, 12 s each. Read them
+with `LaneGraph::signal_state` to draw your lamps. To change a junction, give it a plan:
+
+```rust
+let phase = |arms: &[u8], green_s| SignalPhase {
+    arms: ArmSet::of(arms).expect("arms are 0 to 63"),
+    green_s,
+};
+let phases = vec![phase(&[0, 2], 20.0), phase(&[1], 8.0), phase(&[3], 8.0)];
+let signals = traffic.signals_mut();
+signals.set_plan(junction, SignalPlan { phases })?; // every arm in one phase
+signals.set_plan(side_street, SignalPlan::none())?; // no lights
+```
+
+- **A light says who may go; the cars keep apart by themselves.** One that turns across oncoming traffic waits for a gap. You
+  may give green to arms that cross.
+- **Without lights** the car from the road with the higher speed limit goes first, then the one that goes straight on, then
+  the nearer. `signal_state` is `Off`: draw no lamp. Every junction has lights until you say otherwise.
+- After 20 s of giving way a car goes first, so nobody waits for ever.
+- `traffic.flow().stats().held_by_way` counts the cars that give way now.
 
 ## Online
 
@@ -120,8 +138,9 @@ come and go in plain sight from `min_spawn_m`, 25 m.
 - **Cars have no body.** Players walk and drive through them and shots pass through. Online it is worse: a client gives them
   bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
   streets with traffic for now (POP-14).
-- They see neither the player nor people on the road (POP-14), do not change lanes or overtake (POP-15), and have no
-  give-way junctions or two arms at green (POP-16). There are no parked cars (POP-17).
+- They see neither the player nor people on the road (POP-14), do not change lanes or overtake (POP-15).
+  There are no parked cars (POP-17), greens do not grow with the line of cars, and there is no `force_phase` for a
+  mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
 - A car on the street wanders. It does not drive to where its record was going.
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
   counts those that found none; they try again after 2 s.

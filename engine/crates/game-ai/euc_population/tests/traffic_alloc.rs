@@ -1,4 +1,5 @@
-//! A warm traffic tick allocates nothing (POP-02): signals and cars, once the step's scratch
+//! A warm traffic tick allocates nothing (POP-02, POP-16): signals and cars, with lights
+//! and without, once the step's scratch
 //! has grown to the cars. Its own test binary without libtest's harness, so nothing else
 //! allocates while the counting allocator counts.
 
@@ -7,14 +8,25 @@ mod roads;
 
 use euc_memory::CountingAllocator;
 use euc_nav::LaneId;
-use euc_population::{AgentId, DriverParams, Traffic, TrafficCar};
+use euc_population::{AgentId, DriverParams, SignalPlan, Traffic, TrafficCar};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 fn main() {
+    warm_ticks(true);
+    warm_ticks(false);
+}
+
+fn warm_ticks(lights: bool) {
     let mut g = roads::grid(4, 100.0).graph();
     let mut traffic = Traffic::new(60).unwrap();
+    if !lights {
+        for (junction, _, _) in g.junctions() {
+            let none = SignalPlan::none();
+            traffic.signals.set_plan(junction, none).unwrap();
+        }
+    }
     let lanes: Vec<LaneId> = g
         .lanes()
         .filter(|(_, l)| l.length_m() > 25.0)
@@ -37,12 +49,12 @@ fn main() {
     }
     let turned = traffic.flow.state_hash();
     let before = GLOBAL.report();
-    for _ in 0..600 {
+    for _ in 0..3_600 {
         traffic.step(&mut g);
     }
     let allocations = GLOBAL.report().allocations - before.allocations;
     assert_ne!(traffic.flow.state_hash(), turned, "nothing moved");
-    assert_eq!(allocations, 0, "600 warm ticks allocated");
+    assert_eq!(allocations, 0, "3,600 warm ticks allocated");
 
     // The count sees a car more than there was room for.
     let mut allocations = 0;
@@ -57,5 +69,5 @@ fn main() {
         }
     }
     assert!(allocations > 0, "a new car was not counted");
-    println!("traffic_alloc: ok, 600 ticks, 0 allocations");
+    println!("traffic_alloc: ok, lights {lights}, 3,600 ticks, 0 allocations");
 }

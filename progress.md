@@ -1223,13 +1223,14 @@ Roadmap: P1–P3 — · P4 **v1** road traffic · P5 v2 pedestrians, law respons
 - Virtual agents: a `VirtualAgentStore` of every member without an entity (stable `AgentId`, seed, tier, activity and motion; by id and by leaf cell) and a `VirtualSim` that steps agents within 1.5 km of a source at 1 Hz along coarse routes (`LaneRouter` on navigation's lane graph, cached per tile pair) and the rest at 0.1 Hz, on a timing wheel, the same at any worker count (POP-03, done).
 - Tiers: virtual agents become entities (`PopulationMember`, the game's `MemberHooks`) out of every view near a source and go back when it leaves, keeping id, position, activity and trip; a 20 % band and a 2 s dwell, agents in view held one tier higher, spawn and despawn caps; `PopulationPlugin` reads eleven `pop.*` settings (POP-04, done).
 - View cones decide their edge with `det::cos` and `pop_spawn` places agents with `det::soft`, so strict mode sees and spawns the same everywhere; a source guard keeps platform transcendentals out of the crate (POP-12, done).
-- Cars and signals on the lane graph: `Traffic` steps 150 cars in 0.022 ms, one arm of a junction at a time, no two touching over ten minutes on 16 junctions; a model with no entities (POP-02, in review).
+- Cars and signals on the lane graph: `Traffic` steps 150 cars, no two touching over ten minutes on 16 junctions; a model with no entities (POP-02, in review).
+- Junctions: arms that face each other are green together, a car that turns across waits for a gap, a junction can have no lights, and lights do not change in step; claims keep cars apart whatever the lights show; 0.034 ms a tick for 150 cars (POP-16, in review).
 - Traffic as vehicles: members of a game's table drive the streets as Kinematic vehicles (`TrafficVehicles`, `population_tick_on_lanes`), come alive on a lane out of view and go back to their records, 150 of them in 0.078 ms a tick; no bodies yet; `euc_client`'s `traffic` example draws a town (POP-13, in review).
 - Traffic made to the density of the districts: `TrafficDensity` counts by district twice a second and makes and lets go of cars out of view, with a look-ahead for moving sources; on a drive at 120 km/h the count is within 2.1 % and 98 % of the wanted cars are ahead, 0.134 ms a tick at 2,025 junctions (POP-11, in review).
 - Agent surface: `pop_*` tools over headless sessions (`PopSurface`, feature `tools`, registered by `euc_engine_mcp`): `pop_setup` generates a city of district rings and wandering virtual agents (or paints a game's tables), `pop_stats`, `pop_density` (one spawn tile's target, actual and error), `pop_heatmap` (eleven layers over up to 128 × 128 tiles, with an optional grey PNG), `pop_agent`, `pop_agents`, `pop_set_sources`, `pop_spawn`, `pop_set_clock` (POP-05, done).
 
 **To do**
-- **P4 (v1):** traffic only: lane changes (POP-15), busier junctions (POP-16), parking (POP-17), ≤ 1 ms.
+- **P4 (v1):** traffic only: lane changes (POP-15), parking (POP-17), lights that answer the traffic (POP-19), congestion (POP-20), ≤ 1 ms.
 - **P5 (v2):** pedestrians, schedules, police, wildlife; 1,000 pedestrians and 400 vehicles.
 - **P7 (v3):** 2,000 pedestrians, 800 vehicles, 100k+ virtual agents.
 

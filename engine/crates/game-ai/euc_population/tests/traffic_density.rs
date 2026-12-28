@@ -376,7 +376,7 @@ fn less_density_empties_out_of_view() {
     assert_eq!(seen, 0);
     let (stats, few, _) = minute(1.0);
     println!("{stats:?}, {few} went");
-    assert!(few * 3 < went, "{few} of {went}");
+    assert!(few * 2 < went, "{few} of {went}");
 }
 
 #[test]
