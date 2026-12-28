@@ -20,7 +20,7 @@ use euc_agent_surface::{
 use euc_ecs::{Resource, World};
 use euc_math::{det, DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_reflect::settings::{Catalogue, Values};
-use euc_weather::{Curve24h, WeatherKind, WorldClock};
+use euc_weather::{Curve24h, WeatherKind};
 use euc_world::{CellId, GridDesc};
 use serde_json::{json, Value};
 
@@ -588,21 +588,12 @@ fn inputs_json(inputs: &DensityInputs) -> Value {
 /// scale 1.
 fn density_inputs(world: &World, pos: WorldPos) -> DensityInputs {
     let pin = world.resource::<ClockPin>().copied().unwrap_or_default();
-    let clock = world.resource::<WorldClock>();
-    let weather = world
-        .resource::<euc_weather::WeatherGrid>()
-        .map(|grid| grid.sample(pos).kind);
+    let inputs = DensityInputs::of_world(world, pos, pin.scale.unwrap_or(1.0));
     DensityInputs {
-        hour: pin
-            .hour
-            .or_else(|| clock.map(WorldClock::hour))
-            .unwrap_or(12.0),
-        weekday: pin
-            .weekday
-            .or_else(|| clock.map(|c| (c.day() % 7) as u8))
-            .unwrap_or(0),
-        weather: pin.weather.or(weather).unwrap_or(WeatherKind::Clear),
-        scale: pin.scale.unwrap_or(1.0),
+        hour: pin.hour.unwrap_or(inputs.hour),
+        weekday: pin.weekday.unwrap_or(inputs.weekday),
+        weather: pin.weather.unwrap_or(inputs.weather),
+        ..inputs
     }
 }
 
@@ -1119,7 +1110,11 @@ fn set_sources(world: &mut World, id: &str, args: Args<'_>) -> Result<Value, Too
                 ))
             }
         };
-        sources.push(TierSource { pos, view });
+        sources.push(TierSource {
+            pos,
+            view,
+            velocity_mps: Vec3::ZERO,
+        });
     }
     world.insert_resource(PopulationSources(sources));
     Ok(json!({ "sources": sources_json(world) }))

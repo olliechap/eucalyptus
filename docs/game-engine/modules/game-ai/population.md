@@ -87,12 +87,12 @@ applies the plan through one command buffer: a promotion spawns an entity with a
 `PopulationMember` (id, kind, tier, archetype, notable, appearance seed, activity, last seen)
 and calls the game's `MemberHooks`; a demotion writes the pose and activity back to the record,
 where a trip under way carries on to its destination by its arrival tick. A killed member leaves
-the store unless notable. `PopulationPlugin` installs the resources, reads nine `pop.*`
+the store unless notable. `PopulationPlugin` installs the resources, reads eleven `pop.*`
 settings (`PopulationConfig::from_settings`) and runs it in `FramePhase::Tick`. Tests:
 `tests/tiers.rs` (the gate: promote then demote keeps id, position and activity exactly; trips
 across tiers; zero flips inside the band; spawns out of view and past the minimum; agents in
-view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
-density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
+view kept; caps; killed members; the plugin on an app). Not built: occlusion (POP-18),
+spawn budget presets.
 
 **Done (view cones through `det`, POP-12).** `ViewCone::sees` compares against
 `det::cos(half_angle_rad)`, so in strict mode the same agents are in view on every platform;
@@ -155,9 +155,32 @@ example shows a town. Measured in a 4-core container: 0.078 ms a tick for 150 ca
 - A car the game took is still a member: the game keeps its `MemberPose` current.
 - A car with no other way than a lane that leads nowhere stands at its end while it is seen (POP-15).
 
+**Built, in review (traffic made to the density, POP-11).** With `TrafficDensity` in the world beside
+`TrafficVehicles`, `PopulationTables`, `DistrictMap` and `CapacityMap`, `population_tick_on_lanes` makes cars until
+each district round the sources has what its profile wants at the hour, weekday and weather. Twice a second it counts
+the flow's cars against the density field by district; an area (a district's part of a leaf cell) only says where a car
+comes or goes, for a tile holds about one car. Between counts it puts cars on hidden places of the lanes, at most 4 a
+tick after the game's own members, first where a moving source is going. A district with more than 1.1 times its
+target lets made cars go, out of view, the farthest first. A made member has `VirtualFlags::MADE` and an id from
+`MADE_IDS`; its record goes with its car unless it is notable. The game's own members count and are never touched. No
+area is filled past 40 cars a km, nor all together past `max_cars` (150). A game without streamed cells fills the
+capacity with `CapacityMap::set_lanes`. `TierSource::velocity_mps` makes members come alive round the place 4 s
+ahead too, at most Minimal, and from 15 m/s keeps them `pop.min_spawn_dist_m.vehicle` off in front. The error is
+`TrafficDensityStats::density_error`. Tests: `tests/traffic_density.rs`; on a drive at 14 and 33 m/s the worst error is
+2.5 % and 98 % of the wanted cars are ahead. Measured in a 4-core container: 0.134 ms a tick at 2,025 junctions,
+worst tick 0.83 ms. Limits:
+- The count can be right while the road in view is short: cars reach a view only from outside it.
+  `short_in_view` says so. A view that reaches past 400 m, or past the streets that are loaded, keeps the road
+  ahead empty (POP-18 helps in a city).
+- Bus lanes count towards the target, and cars do not use them.
+- A road through a district with no density loses its cars out of view.
+- Districts are counted over all players together: two far apart in one district share its account.
+- `pop_set_clock` pins what the tools read, not what is made.
+- After a load the streets fill afresh, with other cars.
+
 **Still to do.** Cars with bodies near the player (POP-14), lane
-changes (POP-15), giving way, busier junctions and congestion (POP-16), parking (POP-17), density
-spawning (POP-11), pedestrians, dispatch, schedules and overrides (P5).
+changes (POP-15), giving way, busier junctions and congestion (POP-16), parking (POP-17), spawns hidden by
+buildings (POP-18), pedestrians, dispatch, schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.
 
@@ -305,8 +328,9 @@ signals and cars step, each vehicle's path and `MemberPose` are written, then ti
   source. For each tile: `target = base_density(district, archetype) × time_curve(clock) ×
   weather_mod × event_mod × wanted_mod × budget_scale`, and capacity is the tile's sidewalk area
   or lane length (precomputed at cook time from navigation data).
-- The **spawn manager** walks tiles in deficit, ordered by (distance to source ascending, deficit
-  descending), and picks spawn points that are (a) outside every player's view frustum expanded by
+- The **spawn manager** counts by district and places by area (a district's part of a leaf cell), for a
+  tile holds about one car (POP-11). It takes areas a moving source heads for first, then the shortest of
+  agents, and picks spawn points that are (a) outside every player's view frustum expanded by
   10°, or occluded by a cheap visibility test (precomputed cell PVS where available, else one
   raycast); (b) ≥ 25 m from players on foot, ≥ 80 m ahead of fast vehicles; (c) on a reachable
   poly/lane; (d) not inside another agent. Spawns are emitted as batched ECS commands (`spawn_batch`).
@@ -698,11 +722,12 @@ Target is P5 (v2) unless the row says otherwise.
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
 | Spawns per tick (client) | ≤ 40 | ≤ 40 | 60 | cvar + metric |
 | Visible pop-in events (spawn/despawn inside view, per hour of scripted drive at 120 km/h) | 0 | 0 | 0 | Verification bot with frustum checker |
-| Density error, densest district (actual vs target, 30 s window) | ≤ 15% | ≤ 10% | 25% | `pop.density_error` metric |
+| Density error, densest district (actual vs target, 30 s window) | ≤ 15% | ≤ 10% | 25% | `euc.population.density_error` (permille): over 60 counts in 30 s, abs(sum of live − sum of target) / sum of target, of the district with the most a km among those that want 10 or more |
 | Police first unit arrival vs ETA floor | ≥ floor, ≤ floor + 20 s | same | — | Dispatcher drill test |
 | Population memory (excl. entity components) | ≤ 48 MB | ≤ 96 MB | 128 MB | `MemTag::Population` |
 | Server: persistent online shard virtual agents | — | 500k at ≤ 1.0 ms/tick (60 Hz) | 1.5 ms | Server soak |
 | P4 (v1) traffic: 150 vehicles on the lanes: signals, cars, paths and tiers (`euc_vehicles` has its own row) | ≤ 1 ms | — | 1.5 ms | `bench_traffic_vehicles` |
+| Traffic made to the density on a drive at 120 km/h, 150 vehicles, 2k junctions | ≤ 0.5 ms | — | 1 ms | `bench_traffic_density` |
 | Allocations on per-tick paths | 0 | 0 | 0 | allocation-counting harness |
 
 ## Open-source starting points

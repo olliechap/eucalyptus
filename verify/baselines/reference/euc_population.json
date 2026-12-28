@@ -53,6 +53,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_population::bench_traffic_density",
+      "metric": "Traffic made to the density on a drive at 120 km/h, 150 vehicles, 2k junctions",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

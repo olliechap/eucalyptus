@@ -11,12 +11,14 @@ use euc_reflect::settings::Resolved;
 use euc_vehicles::make_vehicle;
 use euc_world::GridDesc;
 
-use crate::traffic_vehicles::{NewCar, COMES_PER_TICK, TRIES_PER_TICK};
+use crate::tiers::nearest;
+use crate::traffic_density::MADE_TRIES_PER_TICK;
+use crate::traffic_vehicles::{NewCar, Onlookers, COMES_PER_TICK, TRIES_PER_TICK};
 use crate::{
     CoarseRouter, Errand, LaneRouter, LiveMembers, LiveView, MemberHooks, MemberPose, NoRouter,
-    PopulationError, PopulationMember, TierChange, TierPlanner, TierRules, TierSource,
-    TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualFlags, VirtualPlanner, VirtualSim,
-    VirtualSimConfig, VirtualStats,
+    PopTier, PopulationError, PopulationMember, TierChange, TierPlanner, TierRules, TierSource,
+    TrafficDensity, TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualFlags, VirtualPlanner,
+    VirtualSim, VirtualSimConfig, VirtualStats,
 };
 
 /// The plugin's name in the app.
@@ -34,16 +36,28 @@ pub struct PopulationSources(pub Vec<TierSource>);
 impl Resource for PopulationSources {}
 
 /// The tier rules and the virtual simulation's configuration.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PopulationConfig {
     pub tiers: TierRules,
     pub virtual_sim: VirtualSimConfig,
+    /// `pop.density_scale`: multiplies every density.
+    pub density_scale: f32,
+}
+
+impl Default for PopulationConfig {
+    fn default() -> Self {
+        Self {
+            tiers: TierRules::default(),
+            virtual_sim: VirtualSimConfig::default(),
+            density_scale: 1.0,
+        }
+    }
 }
 
 impl PopulationConfig {
     /// The defaults with a game's resolved `pop.*` settings over them, on a `tick_hz` tick: the
-    /// tier distances, the virtual rates, the spawn and despawn caps and the spawn distance on
-    /// foot. A value of the wrong kind or out of range is refused.
+    /// tier distances, the virtual rates, the spawn and despawn caps, the two spawn distances
+    /// and the density scale. A value of the wrong kind or out of range is refused.
     pub fn from_settings(values: &Resolved, tick_hz: u32) -> Result<Self, PopulationError> {
         let mut config = Self::default();
         let num = |key: &'static str, min: f64, max: f64| -> Result<Option<f64>, PopulationError> {
@@ -89,14 +103,26 @@ impl PopulationConfig {
         if let Some(x) = num("pop.min_spawn_dist_m.on_foot", 0.0, 500.0)? {
             t.min_spawn_m = x;
         }
+        if let Some(x) = num("pop.min_spawn_dist_m.vehicle", 0.0, 1000.0)? {
+            t.min_spawn_ahead_m = x;
+        }
         // The spec's 2 s dwell, in this tick's ticks.
         t.dwell_ticks = u64::from(tick_hz) * 2;
+        if let Some(x) = num("pop.density_scale", 0.0, 2.0)? {
+            config.density_scale = x as f32;
+        }
         config.validate()?;
         Ok(config)
     }
 
     pub fn validate(&self) -> Result<(), PopulationError> {
         self.tiers.validate()?;
+        if !(self.density_scale.is_finite() && self.density_scale >= 0.0) {
+            return Err(PopulationError::Invalid(format!(
+                "density_scale {} is not finite, or is negative",
+                self.density_scale
+            )));
+        }
         VirtualSim::new(self.virtual_sim).map(|_| ())
     }
 }
@@ -127,10 +153,12 @@ impl PopulationDriver {
     }
 }
 
-/// The tier rules and the planner's scratch. A resource.
+/// The tier rules, the density scale and the planner's scratch. A resource.
 #[derive(Debug)]
 pub struct PopulationTiers {
     pub rules: TierRules,
+    /// Multiplies every density [`TrafficDensity`] fills the streets to.
+    pub density_scale: f32,
     planner: TierPlanner,
 }
 
@@ -151,6 +179,9 @@ pub struct PopulationStats {
     pub lost: u32,
     /// Traffic members that found no lane, no room or no hidden place, and stay virtual for now.
     pub put_off: u32,
+    /// Traffic members [`TrafficDensity`] made, and made ones whose record went with their car.
+    pub made: u32,
+    pub unmade: u32,
 }
 
 impl Resource for PopulationStats {}
@@ -164,12 +195,13 @@ pub fn install_population(
     config: PopulationConfig,
     driver: PopulationDriver,
 ) -> Result<(), PopulationError> {
-    config.tiers.validate()?;
+    config.validate()?;
     let sim = VirtualSim::new(config.virtual_sim)?;
     world.insert_resource(VirtualAgentStore::new(grid));
     world.insert_resource(sim);
     world.insert_resource(PopulationTiers {
         rules: config.tiers,
+        density_scale: config.density_scale,
         planner: TierPlanner::new(),
     });
     world.insert_resource(LiveMembers::default());
@@ -211,7 +243,7 @@ pub fn population_tick(
 }
 
 /// [`population_tick`], with routes on `lanes` and, if the world has [`TrafficVehicles`], the
-/// traffic on them. Call it once a tick, before the world's schedule or before
+/// traffic on them, made to the density of the districts if it has [`TrafficDensity`] too. Call it once a tick, before the world's schedule or before
 /// [`euc_vehicles::VehicleSet::PREPARE`] in it.
 pub fn population_tick_on_lanes(
     world: &mut World,
@@ -310,8 +342,9 @@ fn tick_with(
             Some(a) if a.is_notable() => {
                 store.demote(id, a.pos, a.activity, tick);
             }
-            Some(_) => {
+            Some(a) => {
                 store.remove(id);
+                stats.unmade += u32::from(a.is_passing());
             }
             None => {}
         }
@@ -358,7 +391,12 @@ fn tick_with(
             .get::<PopulationMember>(entity)
             .map(|m| m.activity)
             .unwrap_or(crate::ActivityRef::NONE);
-        store.demote(change.id, change.pos, activity, tick);
+        if store.get(change.id).is_some_and(|a| a.is_passing()) {
+            store.remove(change.id);
+            stats.unmade += 1;
+        } else {
+            store.demote(change.id, change.pos, activity, tick);
+        }
         if let Some(traffic) = &mut traffic {
             traffic.forget(change.id);
         }
@@ -375,7 +413,12 @@ fn tick_with(
     // takes the turn of the farthest of them, if there is none to spare and it is nearer.
     let mut comes: Vec<(TierChange, Option<NewCar>)> = Vec::new();
     let mut others = plan.promote.as_slice();
+    let mut makes = world.remove_resource::<TrafficDensity>();
     if let (Some(traffic), Some(lanes)) = (&mut traffic, lanes) {
+        let onlookers = Onlookers {
+            sources: &sources,
+            rules: &rules,
+        };
         let mut tries = 0;
         for change in drivers {
             let spare = others.len() + comes.len() < rules.spawns_per_tick as usize;
@@ -394,7 +437,7 @@ fn tick_with(
                 continue;
             }
             tries += 1;
-            match traffic.come(world, lanes, &sources, &rules, &agent, change.pos) {
+            match traffic.come(world, lanes, onlookers, &agent, change.pos) {
                 None => {
                     store.put_off(change.id, tick);
                     stats.put_off += 1;
@@ -408,6 +451,48 @@ fn tick_with(
                 }
             }
         }
+        // Then those that fill the streets, with what is left over.
+        if let Some(makes) = &mut makes
+            && makes.count(
+                world,
+                &store,
+                traffic,
+                lanes,
+                onlookers,
+                tiers.density_scale,
+            )
+        {
+            for _ in 0..MADE_TRIES_PER_TICK {
+                if comes.len() == COMES_PER_TICK as usize
+                    || others.len() + comes.len() >= rules.spawns_per_tick as usize
+                {
+                    break;
+                }
+                let Some(made) = makes.make(world, &store, traffic, lanes, onlookers) else {
+                    break;
+                };
+                let Some((agent, to, car)) = made else {
+                    continue;
+                };
+                let change = TierChange {
+                    id: agent.id,
+                    from: PopTier::Virtual,
+                    to,
+                    pos: agent.pos,
+                    distance_m: nearest(&sources, &rules, agent.pos),
+                    visible: false,
+                };
+                if store.insert(agent).is_err() {
+                    traffic.forget(agent.id);
+                    continue;
+                }
+                stats.made += 1;
+                comes.push((change, Some(car)));
+            }
+        }
+    }
+    if let Some(makes) = makes {
+        world.insert_resource(makes);
     }
     comes.extend(others.iter().map(|change| (*change, None)));
     for (change, car) in comes {
@@ -562,6 +647,22 @@ mod tests {
             (v.tick_hz, v.near_hz, v.far_hz, v.near_radius_m),
             (30, 2.0, 0.2, 1000.0)
         );
+        let c = PopulationConfig::from_settings(
+            &resolved(&[
+                ("pop.min_spawn_dist_m.vehicle", SettingValue::Int(120)),
+                ("pop.density_scale", SettingValue::Float(0.5)),
+            ]),
+            60,
+        )
+        .unwrap();
+        assert_eq!((c.tiers.min_spawn_ahead_m, c.density_scale), (120.0, 0.5));
+        for density_scale in [-0.5, f32::NAN] {
+            let bad = PopulationConfig {
+                density_scale,
+                ..PopulationConfig::default()
+            };
+            assert!(bad.validate().is_err());
+        }
         // Distances that do not rise are refused.
         let bad = resolved(&[("pop.tier_distances_m.active", SettingValue::Int(500))]);
         assert!(PopulationConfig::from_settings(&bad, 60).is_err());

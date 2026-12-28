@@ -12,9 +12,11 @@ use euc_nav::{LaneGraph, LaneKind};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, SimJobs, WorldTransform};
 use euc_population::{
     install_population, population_tick_on_lanes, ActivityRef, AgentId, AgentKind, ArchetypeId,
-    DriverParams, Errand, LiveMembers, MemberHooks, PopulationConfig, PopulationDriver,
-    PopulationSources, PopulationStats, TierRules, TierSource, TrafficFlow, TrafficModel,
-    TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualPlanner,
+    ArchetypeRole, CapacityMap, DensityCurve, DistrictId, DistrictMap, DistrictPolygon,
+    DistrictRules, DriverParams, Errand, LiveMembers, MemberHooks, PopulationConfig,
+    PopulationDriver, PopulationProfile, PopulationSources, PopulationStats, PopulationTables,
+    TierRules, TierSource, TileCapacity, TrafficDensity, TrafficFlow, TrafficModel,
+    TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualPlanner, WeightedArchetype,
 };
 use euc_vehicles::{examples, Vehicle, VehicleModel, VehicleModels, VehiclesPlugin};
 use euc_world::GridDesc;
@@ -208,6 +210,7 @@ pub fn everywhere(x: f64, z: f64) -> Vec<TierSource> {
     vec![TierSource {
         pos: at(x, z),
         view: None,
+        velocity_mps: Vec3::ZERO,
     }]
 }
 
@@ -216,6 +219,62 @@ pub fn anywhere() -> TierRules {
     TierRules {
         min_spawn_m: 0.0,
         ..TierRules::default()
+    }
+}
+
+/// Archetypes 1 to 3 of [`models`], as a district mixes them.
+pub const MIX: &[(u32, f32)] = &[(1, 2.0), (2, 2.0), (3, 1.0)];
+
+/// A profile of `per_km` cars all day.
+pub fn profile(name: &str, per_km: f32, mix: &[(u32, f32)]) -> PopulationProfile {
+    let weighted = |(archetype, weight): &(u32, f32)| WeightedArchetype {
+        archetype: ArchetypeId(*archetype),
+        role: ArchetypeRole::Vehicle,
+        weight: *weight,
+    };
+    PopulationProfile {
+        name: name.into(),
+        archetypes: mix.iter().map(weighted).collect(),
+        vehicles: DensityCurve::flat(per_km),
+        ..PopulationProfile::default()
+    }
+}
+
+impl Town {
+    /// Traffic made to these profiles: the first everywhere, each other in its box of
+    /// (x, z) to (x, z).
+    pub fn dense(
+        &mut self,
+        everywhere: PopulationProfile,
+        boxes: Vec<(PopulationProfile, [f64; 4])>,
+        seed: u64,
+    ) {
+        let grid = GridDesc::default();
+        let mut map = DistrictMap::new(grid, DistrictId(1));
+        let mut districts = vec![DistrictRules::new(DistrictId(1), "all", &everywhere.name)];
+        let mut profiles = vec![everywhere];
+        for (i, (profile, [x0, z0, x1, z1])) in boxes.into_iter().enumerate() {
+            let id = DistrictId(2 + i as u16);
+            districts.push(DistrictRules::new(id, &profile.name, &profile.name));
+            profiles.push(profile);
+            map.add_polygon(DistrictPolygon {
+                district: id,
+                priority: 1,
+                points: vec![[x0, z0], [x1, z0], [x1, z1], [x0, z1]],
+            })
+            .unwrap();
+        }
+        let mut capacity = CapacityMap::new(grid, TileCapacity::default()).unwrap();
+        capacity.set_lanes(&self.lanes).unwrap();
+        self.world
+            .insert_resource(PopulationTables::new(profiles, districts).unwrap());
+        self.world.insert_resource(map);
+        self.world.insert_resource(capacity);
+        self.world.insert_resource(TrafficDensity::new(seed));
+    }
+
+    pub fn density(&self) -> &TrafficDensity {
+        self.world.resource::<TrafficDensity>().unwrap()
     }
 }
 

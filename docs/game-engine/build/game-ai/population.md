@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -18,10 +18,10 @@ partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload ki
 (review): records for every member without an entity, stepped at 1 Hz near a source and
 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
-dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a
+dwell, through `PopulationPlugin`. Cars made to meet the density field are POP-11 (review). View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a
 headless session, density per tile and heatmaps. Cars that follow the lanes and stop at
 signals are POP-02 (review), a model with no entities; POP-13 (review) makes them vehicles. The other
-WPs are outlines. Settings: 18 keys, 9 live.
+WPs are outlines. Settings: 18 keys, 11 live.
 
 ## Work packages
 
@@ -1176,7 +1176,8 @@ Person checks made (delegated): the tool descriptions approved; `catalogue.json`
 |---|---|---|---|
 | P5 | L | POP-04, BEH-14, NAV-09 | todo |
 
-**Scope.** 1,000 pedestrians at P5 caps wired to behaviour LOD. Gate: P5 soak.
+**Scope.** 1,000 pedestrians at P5 caps wired to behaviour LOD. Makes people to the density field's target with
+POP-11's accounts: sidewalk nodes as slots, `MADE` records. Gate: P5 soak.
 
 **Spec.** Task slicing step 5.
 
@@ -1202,7 +1203,7 @@ edge the population spec's Depends on already names.
 
 **Scope.** Daily schedules, saved state, designer overrides. Gate: save round trip. Provides
 `PopulationOverrides::push` and `pop` and `PopulationOverride` as the population spec's API
-sketch names them; narrative's scene overrides bind to them in NARR-22.
+sketch names them; narrative's scene overrides bind to them in NARR-22. Leaves `MADE` records out of saves.
 
 **Spec.** Task slicing step 7.
 
@@ -1419,16 +1420,251 @@ Person checks made (delegated): the `.mdist` v1 (`MDST`) and `.mpopcap` v1 (`MPC
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-04, POP-13 | todo |
+| P4 | M | POP-04, POP-10, POP-13 | review |
 
-**Scope.** Split from POP-04. Compare the density field's target with the agents per spawn tile
-and fill deficits with new agents at spawn points (lane slots for vehicles, sidewalk nodes for
-pedestrians once POP-06 has them) out of view and past `pop.min_spawn_dist_m` (ahead of fast
-sources by their look-ahead), and retire surpluses out of view; `pop.density_scale` and the
-`pop.density_error` metric. A traffic member comes alive only on a lane with room; count a `put_off`
-(`PopulationStats`) as a street that is full (POP-13). Gate: density error within the P5 row on a scripted drive.
+**Goal.** A game says how dense traffic is in each district, and the streets round the player hold that many cars: by
+day and night, in rain, standing or at 120 km/h. Cars come and go out of view. The game's own members are never touched.
 
-**Spec.** What to build items 4 and 5; "Density and spawning".
+**Read first.** `reviews/pop11-ruling.md`. In `euc_population`: `src/density.rs`, `src/capacity.rs`, `src/profile.rs`,
+`src/traffic_vehicles.rs`, `src/tiers.rs`, `src/plugin.rs`, `density_inputs` in `src/agent_surface.rs`.
+`VehicleLodStats::publish` in `euc_vehicles/src/lod.rs`, for the shape of the metrics.
+
+**Change.**
+
+| File | Change |
+|---|---|
+| `euc_population` `src/traffic_density.rs` (new) | `TrafficDensity`: the count, what to make and where, who goes, the error. |
+| `euc_population` `src/traffic_vehicles.rs` | `come` in two parts; a car that is to leave; `leaving` lists it. |
+| `euc_population` `src/tiers.rs` | `velocity_mps`; the place ahead; `min_spawn_ahead_m`. The comment on occlusion names POP-18. |
+| `euc_population` `src/plugin.rs` | The manager's turn in the tick; made records go; `density_scale`; two settings. |
+| `euc_population` `src/capacity.rs`, `src/density.rs`, `src/agent.rs` | `set_lanes`; `DensityInputs::of_world`; `MADE`, `MADE_IDS`. |
+| `euc_population` `src/agent_surface.rs` | Uses `of_world`, with its pins on top. Its sources have velocity zero. |
+| `euc_population` `src/lib.rs`, `Cargo.toml`, `AGENT.md` | Exports; `euc_diagnostics` (layer 0, no row). |
+| `euc_nav` `src/lane.rs` | `Lane::bounds()`: the middle and reach it already keeps. |
+| `euc_population` `tests/traffic_density.rs` (new), `tests/support/*`, `tests/bench.rs` | Below. |
+| Everywhere a `TierSource` is written out (tests, the example, `euc_client/tests/population_tiers.rs`) | The new field. |
+| `euc_client` `examples/traffic.rs`, `docs/guide/traffic.md` | Step 9. |
+| `population.settings.ron` | `live: true` on two keys; the comment at the top. |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write`. |
+
+**API.**
+
+```rust
+// euc_nav
+impl Lane {
+    /// The middle of the box round the lane, and the furthest a point of it is from there.
+    pub fn bounds(&self) -> (WorldPos, f32);
+}
+
+// euc_population
+pub struct TierSource {
+    pub pos: WorldPos,
+    pub view: Option<ViewCone>,
+    /// How it moves. Members come alive round where it will be in 4 s too. Zero for one that stands.
+    pub velocity_mps: Vec3,
+}
+
+pub struct TierRules {
+    /* as before */
+    /// `pop.min_spawn_dist_m.vehicle`: as `min_spawn_m`, in front of a source at 15 m/s or more. 80.
+    pub min_spawn_ahead_m: f64,
+}
+
+pub struct PopulationConfig { /* as before */ pub density_scale: f32 /* pop.density_scale, 1 */ }
+pub struct PopulationTiers { pub rules: TierRules, pub density_scale: f32, /* planner */ }
+
+impl VirtualFlags {
+    /// Made by `TrafficDensity`; its record goes when its car does, unless it is notable.
+    pub const MADE: u8 = 1 << 4;
+}
+/// Made members are numbered from here. A game's own ids stay below.
+pub const MADE_IDS: u64 = 1 << 48;
+
+impl CapacityMap {
+    /// Sets the capacity of every cell these lanes touch, from their lengths: for a game whose cells do not
+    /// bring it. Car and bus lanes, and sidewalks, as `LaneChunk::tile_capacity` counts them.
+    pub fn set_lanes(&mut self, lanes: &LaneGraph) -> Result<(), PopulationError>;
+}
+
+impl DensityInputs {
+    /// The world's hour, weekday and weather at `pos`; noon, 0 and clear for what it does not have.
+    pub fn of_world(world: &World, pos: WorldPos, scale: f32) -> Self;
+}
+
+/// Makes traffic to meet the density of the districts. A resource. Needs `TrafficVehicles`, `PopulationTables`,
+/// `DistrictMap` and `CapacityMap` in the world, and does nothing without them.
+#[derive(Clone, Debug)]
+pub struct TrafficDensity {
+    /// The most cars it asks for round all sources together. Where the districts want more, all get the same share.
+    pub max_cars: u32, // 150
+    /* seed, next id, tries, field, areas, slots, 60 counts */
+}
+impl TrafficDensity {
+    pub fn new(world_seed: u64) -> Self;
+    /// The field of the last count.
+    pub fn field(&self) -> &DensityField;
+    pub fn stats(&self) -> TrafficDensityStats;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrafficDensityStats {
+    /// Cars wanted and there at the last count.
+    pub target: f32,
+    pub live: u32,
+    /// Cars missing at the last count in areas with no hidden place to put one.
+    pub short_in_view: u32,
+    /// Of the densest district, over 30 s; 0.1 is 10 %.
+    pub density_error: Option<f32>,
+}
+impl TrafficDensityStats { pub fn publish(&self, metrics: &Metrics); }
+/// `euc.population.density_error` (permille), `traffic_target`, `traffic_live`, `traffic_short_in_view`.
+pub const POPULATION_METRICS: [MetricDesc; 4];
+
+pub struct PopulationStats {
+    /* as before */
+    /// Traffic members made this tick, and made ones whose record went.
+    pub made: u32,
+    pub unmade: u32,
+}
+```
+
+**Steps.**
+
+1. **Sources that move.** The three rules of D5, in `nearest` and `unseen`, so that the planner, `come` and the manager
+   all use them. The planner also takes candidates from the cells round the place ahead. A velocity that is not finite
+   is zero. With every velocity zero, each plan is the one it was.
+2. **`come` in two parts.** One finds the lane near a record. The other takes a lane and `s_m`, and does all the
+   rest: length, a way on, both ends unseen, speed, room, path. The first calls the second.
+3. **`set_lanes`.** Cut each lane in pieces of 1 m at most, each counted in the tile its middle is in. Sidewalk is
+   capped at the tile's ground. Cells that no lane touches keep what they have.
+4. **The count**, on the first tick and then each half second (`tick_hz / 2`), after the plan:
+   1. Update the field. Sources: every `TierSource` and its place ahead, radius `minimal_m`. Scale:
+      `PopulationTiers::density_scale`.
+   2. A tile's district is the one at its middle, and its area is that district and its leaf cell. An area's target is
+      the sum of its tiles, and at most 40 cars a km of its lanes: a street fuller than that stands still (POP-02).
+      Then, if all targets together are over `max_cars`, multiply every one by `max_cars / sum`.
+   3. Count the flow's cars by the tile their front is in. Outside the field, or in a district the tables do not
+      know, a car counts nowhere.
+   4. Write each district's two numbers to the ring of 60, and work out the error (D6).
+   5. Take back every "is to leave" mark. A district with more cars than 1.1 times its target, rounded up, marks as many
+      as bring it down to its target: made ones only (D3), nose unseen now, from the area with the most too many
+      first, in it the farthest first, then by id.
+   6. For the districts that are short, list the slots: every 16 m on each car lane that has a way on and is near
+      enough by `bounds()`, where the tile is in the field, the tier there would not be Virtual, and `unseen` holds.
+      Sort by area, lane and place.
+5. **The turn**, each tick, after the game's own traffic (D4). Up to 4 tries, while `COMES_PER_TICK` and
+   `spawns_per_tick` have room. For each:
+   - take the districts with `live + 0.5 <= target`, and in them the areas with slots that are short
+     of cars. First come areas a moving source heads for: more than 3/4 of `minimal_m` from it and within 45
+     degrees of its way. Among equals, the one that is shortest of cars, then by district and cell;
+   - draw a slot of the area, up to 8 m forward or back, an archetype, and take the next free id;
+   - call the second part of `come`. If it gives a car: insert the record, promote it at the tier its distance gives,
+     and count it in. If not, count a refusal; at 4 the area is out until the next count.
+
+   A made record dwells where it is until `u64::MAX`, so the game's planner is never asked about it.
+6. **The end.** Where the plan demotes a made member that is not notable (D3), remove the record after the hook is
+   queued, and count it in `unmade`. A live member whose entity is gone is removed already; count it too if it was made.
+7. **`population_tick`** without lanes makes nobody and counts nothing.
+8. **The bench**, then the spec's row, then `budgets-sync --write`.
+9. **Example and guide.** The example drops its records: one district, 30 cars a km all day, `set_lanes`,
+   `TrafficDensity::new(7)` with `max_cars` 60. The view stays off for the first 5 s. The guide: the four resources in
+   one block; a game with cells and one without; its own members beside the made ones; "keep a car: `mark_notable`";
+   the velocity; and, in bold, that a view that reaches past `pop.tier_distances_m.minimal`, or past the loaded
+   streets, leaves the road ahead empty: use 350 m, or read `traffic_short_in_view`.
+
+The vectors of the count are kept from one to the next. Making a car allocates, as it did.
+
+**Tests.** In `euc_population/tests/traffic_density.rs` unless said, ticked in full, in the world of
+`tests/support/town.rs`. The long town has 25 by 11 junctions, 100 m apart, with 5 cars a km in a middle band of 500 m
+and 2 beside it.
+
+| Test | Shows | Control |
+|---|---|---|
+| `the_density_holds_on_a_drive` | **The gate.** 2.2 km along the band at 14 and at 33 m/s, a view of 400 m, 20 s to fill without a view. From the first full window on, `density_error` is 0.15 or less. The mean share of the wanted cars in the view within 300 m is 0.5 or more. No box comes or goes in view, or nearer than 25 m, or than 80 m in front at 33 m/s. | The same drive with velocity zero has under 0.2 ahead, and `short_in_view` is above 0. *By hand*: leave `unseen` out of the slots and of `come`, and cars come in view. |
+| `a_dense_district_stays_dense` | A source stands 5 minutes where 8 cars a km meet 2. In the last 3 minutes the dense side is within 15 %. | *By hand*: one account for all districts. |
+| `the_games_members_stay` | 40 of the game's records near by, then density 0 for 2 minutes: all 40 ids are in the store and their cars drive. Made cars beside them are gone. With 40 of 50 wanted, 10 are made. | The made ones going is the control. *By hand*: leave `MADE` out of step 4.5. |
+| `a_made_record_goes_with_its_car` | At every tick the made records in the store are the made cars alive. Drive 2 km off: none is left but the one marked notable, which comes alive again on the way back with its id and seed. | The notable one. |
+| `less_density_empties_out_of_view` | Scale 1 to 0.3: within a minute the count is right, and nobody went in view. A seen car drives on. | At scale 1 for that minute, few go. |
+| `hour_and_mix` | Hourly multipliers of 1 and 0.2: the count follows the clock. Over 200 cars, a mix of 3 to 1 comes out within 0.65 to 0.85, and each district has its own. An archetype without a model gives no car. | Two districts with their profiles changed over. |
+| `streets_are_never_packed` | The grid of 16 junctions, 1,000 a km wanted and `max_cars` 1,000: no more than 44 a km after 5 minutes, and at least a fifth of them move. With `max_cars` 30, no more than 33. | *By hand*: no limit of 40. |
+| `the_same_seed_the_same_cars` | 0 and 3 workers, 2 minutes of the drive: the same store hash, flow hash and ids. | Another seed differs. |
+| `an_id_that_is_taken` | The game holds `MADE_IDS` and the one after: both keep their records, and cars are made. | |
+| `nobody_is_made_unasked` | Without `TrafficDensity`, or without one of the four other resources, nobody is made. A density of people makes nobody. | With all five, cars. |
+| `lanes_give_their_length` (`tests/density.rs`) | `set_lanes`: the tiles' sum is the car lanes' length within 0.1 %, a lane across two tiles is split where it crosses, a bike lane adds nothing. | *By hand*: count each lane in the tile it starts in. |
+| `a_moving_source_reaches_ahead` (`src/tiers.rs`) | A member 480 m ahead of 33 m/s comes alive as Minimal, stays, and 480 m behind does not come. At 300 m/s the place ahead is 400 m off. At 33 m/s, 60 m in front is refused and 60 m behind is not; at 14 m/s neither is. | Velocity zero gives the old plan. |
+| `settings_reach_the_rules` (`src/plugin.rs`) | Both keys; out of range is refused. | The defaults. |
+
+The tests of POP-04 and POP-13 pass with velocity zero and no other change.
+
+**Bench.** `bench_traffic_density` in `tests/bench.rs`, in ms a tick: the 45 by 45 grid of `bench_signals` and the
+vehicles, 40 registered types and `Paint` hook of `bench_traffic_vehicles`. The source goes to and fro along a middle
+street at 33 m/s with a view of 350 m, and the density wants 150 cars. Fill it, then time 1,000 calls of
+`population_tick_on_lanes` a sample. Print the worst tick and how many cars were made. The plain fixture check: over
+120 live, and cars are made and go on the drive. Target 0.5 ms, hard limit 1 ms. If the worst tick is over 1 ms, tell me
+before review: the count would then be spread over ticks.
+
+New row in the spec's budgets:
+
+```markdown
+| Traffic made to the density on a drive at 120 km/h, 150 vehicles, 2k junctions | ≤ 0.5 ms | — | 1 ms | `bench_traffic_density` |
+```
+
+**Settings.** `pop.density_scale` and `pop.min_spawn_dist_m.vehicle` get `live: true`. The 4 s, 15 m/s, 16 m, 40 a km,
+half second, 1.1 and 4 tries are constants beside the code.
+
+**Goldens.** None.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target; the example fills
+its streets by itself; the affected pre-merge check, `check-server`, `check-code-pins` and `check-feature-tests` pass.
+
+**Review.** The Decision Maker, with the numbers of the gate at both speeds: worst error, mean and worst share ahead,
+cars made and gone. Person check: the example as in POP-13; look for streets that fill, and nothing that
+appears or vanishes in the picture.
+
+**Not in it.** People (POP-06). Places hidden by buildings, and lanes the player is likely to take (POP-18). Parked cars
+(POP-17). Wanted, event and override terms (POP-07, POP-08). `SpawnBudget`, its presets and a scale that follows the
+frame time. Drivers by district: `DistrictRules::driver` stays unread by traffic. The same car again when the player
+comes back. Virtual traffic away from the player. A heatmap on the screen, or a new `pop_*` tool.
+
+**Limits to write down.**
+
+- The count can be right while the road in view is short: cars reach a view only from outside it. `short_in_view` says
+  so. A player who stands and looks one way sees about what drives in.
+- A view that reaches past 400 m, or past the streets that are loaded (384 m and the look-ahead), keeps the road ahead
+  empty. POP-18 helps in a city; on an open plain nothing does but a shorter view.
+- Bus lanes count towards the target, and cars do not use them.
+- A road through a district with no density loses its cars out of view.
+- Districts are counted over all players together. Two far apart in one district share its account.
+- `pop_set_clock` pins what the tools read, not what the manager reads.
+- After a load the streets fill afresh, with other cars.
+
+**Spec.** What to build items 4 and 5; "Density and spawning"; "Data flow per tick"; Performance budgets.
+
+**Built, and what differs from the text above.** The baseline entry is the Decision Maker's approval
+(`reviews/pop11-ruling.md`).
+
+- A member near the place ahead counts as `reduced_m` and the band off (180 m), not `reduced_m`: at 150 m the band
+  keeps a member that was Reduced so for as long as the source drives towards it.
+- The minimum distance is still measured from where a source is, never from the place ahead.
+- The places are looked for in the tick after the count. In one tick the two took up to 1.15 ms at 2,025 junctions.
+- The cars that leave are taken in turn from the area that then has the most too many, so no area is emptied first.
+- A made car's district is its area's, by the middle of the tile. A car that is refused uses up a try, but no id.
+- **Found in POP-13:** a record on a piece of lane too short for its car never came alive again. Streets are cut
+  where cells meet, so there are such pieces. `come` now passes over up to 3 of them to the lane they lead to
+  (`a_piece_of_street_too_short_for_a_car`).
+- `a_dense_district_stays_dense` counts the cars on the dense side itself too: with one account for all districts
+  the error is right and the dense side has 82 % of its cars.
+- `the_density_holds_on_a_drive` and its control are two tests, so that they run side by side.
+
+Measured on the 4-core container this was built in, on the drive of the gate:
+
+| Speed | Worst error | Ahead, mean | Ahead, worst half second | Made | Gone | Ahead without the look-ahead |
+|---|---|---|---|---|---|---|
+| 14 m/s | 2.5 % | 98 % | 44 % | 304 | 240 | 5 % |
+| 33 m/s | 2.1 % | 98 % | 37 % | 287 | 224 | 1 % |
+
+`bench_traffic_density` 0.134 ms a tick, worst tick 0.75 to 0.83 ms. The packed grid holds 156 cars on 3.9 km, and
+64 of them move. All eight controls done by hand fail as they should.
 
 ### POP-12 View cones through `det::cos`
 
@@ -1788,7 +2024,18 @@ same tick), `force_phase`, and congestion per lane through `LaneGraph::set_conge
 | P4 | M | POP-13, POP-11 | todo |
 
 **Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Parked cars by
-district, their owners, and cars that park and leave.
+district, their owners, and cars that park and leave. Parked cars are not in POP-11's count; a car that parks leaves
+the flow.
+
+### POP-18 Spawns hidden by buildings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POP-11 | todo |
+
+**Scope.** Outline, filed by `reviews/pop11-ruling.md`; expand before starting. A place inside the view that a building
+hides counts as unseen: visibility bits per tile in `.mpopcap` (POP-10 left them out), else one ray. Settle who casts
+it, for population has no edge to physics outside tests. Then lanes the player is likely to take come first.
 
 ## Module rules for implementers
 

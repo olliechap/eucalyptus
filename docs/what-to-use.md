@@ -204,7 +204,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | A race: a grid, a countdown that holds everybody, wrecks and false starts, back to the last gate | `euc_narrative::race::start_race` (feature `race`): [Races](guide/races.md) |
 | Watching a recorded match or race: a time line, following anyone, flying round it | `euc_gameplay_replay::ReplayViewer`: [Watching replays](guide/replays.md) |
 | Recording a match or race that has no network, to watch it again | `euc_replication::{ReplicationRecorder, RecorderPlugin}` with `euc_gameplay_net::SessionRecordPlugin`: [Record a game that is not networked](guide/replays.md#record-a-game-that-is-not-networked) |
-| Streets full of cars that follow the lanes and stop at signals | `euc_population::{TrafficVehicles, population_tick_on_lanes}` (guide: [Traffic](guide/traffic.md)) |
+| Streets full of cars that follow the lanes and stop at signals | `euc_population::{TrafficVehicles, TrafficDensity, population_tick_on_lanes}` (guide: [Traffic](guide/traffic.md)) |
 | Putting a pawn or a vehicle somewhere else, standing | `euc_gameplay::{place_pawn, standing_place}`, `euc_vehicles::place_vehicle` |
 | Actions bound to keys and pads, contexts with priorities | `euc_input` actions and `ContextDef` (RON) |
 | Fire once on press | `Trigger::Pressed` |

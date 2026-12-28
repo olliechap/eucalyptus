@@ -52,11 +52,13 @@ mod signals;
 mod store;
 mod tiers;
 mod traffic;
+mod traffic_density;
 mod traffic_vehicles;
 mod virtual_sim;
 
 pub use agent::{
     agent_seed, ActivityRef, AgentId, PopTier, RouteId, VirtualAgent, VirtualFlags, VirtualMotion,
+    MADE_IDS,
 };
 #[cfg(feature = "tools")]
 pub use agent_surface::{
@@ -96,6 +98,7 @@ pub use tiers::{
     ViewCone, VIEW_MARGIN_RAD,
 };
 pub use traffic::{Traffic, TrafficCar, TrafficFlow, TrafficPose, TrafficStats};
+pub use traffic_density::{TrafficDensity, TrafficDensityStats, POPULATION_METRICS};
 pub use traffic_vehicles::{TrafficModel, TrafficVehicles};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,

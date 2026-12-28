@@ -32,6 +32,8 @@ euc_nav = { workspace = true }
 # Traffic's cars are Kinematic vehicles on paths (POP-13).
 euc_vehicles = { workspace = true }
 euc_asset_db = { workspace = true }
+# The density error and the counts of made cars (POP-11).
+euc_diagnostics = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

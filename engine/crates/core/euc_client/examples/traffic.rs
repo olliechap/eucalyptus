@@ -34,10 +34,11 @@ use euc_physics::{
 };
 use euc_platform::KeyCode;
 use euc_population::{
-    install_population, population_tick_on_lanes, ActivityRef, AgentId, AgentKind, ArchetypeId,
-    DriverParams, Errand, LiveMembers, NoHooks, PopulationConfig, PopulationDriver,
-    PopulationSources, TierSource, TrafficModel, TrafficVehicles, ViewCone, VirtualAgent,
-    VirtualAgentStore, VirtualPlanner,
+    install_population, population_tick_on_lanes, AgentId, ArchetypeId, ArchetypeRole, CapacityMap,
+    DensityCurve, DistrictId, DistrictMap, DistrictRules, DriverParams, Errand, LiveMembers,
+    NoHooks, PopulationConfig, PopulationDriver, PopulationProfile, PopulationSources,
+    PopulationTables, TierSource, TileCapacity, TrafficDensity, TrafficModel, TrafficVehicles,
+    ViewCone, VirtualAgent, VirtualPlanner, WeightedArchetype,
 };
 use euc_renderer::{GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData};
 use euc_vehicles::{examples, Vehicle, VehicleModel, VehicleModels, VehiclesPlugin};
@@ -48,9 +49,9 @@ const TICK_HZ: u32 = 60;
 /// Junctions a side of the grid, and how far apart they are.
 const SIDE: usize = 3;
 const BLOCK_M: f32 = 100.0;
-const CARS: usize = 60;
-/// How long the source has no view, so that the town fills: a record that finds no room tries
-/// again after two seconds.
+/// The most cars there are.
+const CARS: u32 = 60;
+/// How long the source has no view, so that the town fills.
 const FILLS_TICKS: u64 = 5 * TICK_HZ as u64;
 /// Half a lane's width more than the outermost lanes' middles, on the widest street.
 const HALF_ROAD_M: f32 = 7.5;
@@ -83,11 +84,12 @@ impl View {
         TierSource {
             pos: eye,
             view: sees.then(|| ViewCone::from_fov(target.relative_to(eye), across, 1_000.0)),
+            velocity_mps: Vec3::ZERO,
         }
     }
 }
 
-/// The records of this town have nowhere to be: they wait to be cars.
+/// Nobody in this town has anywhere to be but the cars, which wander.
 struct Stay;
 
 impl VirtualPlanner for Stay {
@@ -162,28 +164,33 @@ impl Town {
         let traffic = TrafficVehicles::new(TICK_HZ, table).map_err(|e| e.to_string())?;
         world.insert_resource(traffic);
 
-        // The records: who may drive here, and where they are to begin with.
+        // How dense traffic is: one district everywhere, 30 cars a km all day, and who drives.
+        // A game whose streets stream gets the map and the capacity from its cells.
+        let drivers = [(1, 2.0), (2, 2.0), (3, 1.0)].map(|(archetype, weight)| WeightedArchetype {
+            archetype: ArchetypeId(archetype),
+            role: ArchetypeRole::Vehicle,
+            weight,
+        });
+        let profile = PopulationProfile {
+            name: "town".into(),
+            archetypes: drivers.into(),
+            vehicles: DensityCurve::flat(30.0),
+            ..PopulationProfile::default()
+        };
+        let town = DistrictId(1);
+        let rules = DistrictRules::new(town, "Town", "town");
+        let tables =
+            PopulationTables::new(vec![profile], vec![rules]).map_err(|e| e.to_string())?;
         let lanes = roads::grid(SIDE, BLOCK_M).graph();
-        let mut places = Vec::new();
-        for (_, lane) in lanes.lanes() {
-            let steps = (lane.length_m() / 14.0) as u32;
-            places.extend((1..steps).map(|k| lane.point_at(14.0 * k as f32)));
-        }
-        let store = world
-            .resource_mut::<VirtualAgentStore>()
-            .ok_or("no population")?;
-        for i in 0..CARS {
-            let agent = VirtualAgent::new(
-                AgentId(i as u64),
-                AgentKind::Vehicle,
-                ArchetypeId([1, 2, 1, 2, 3][i % 5]),
-                7,
-                places[i * places.len() / CARS],
-                ActivityRef(1),
-                u64::MAX,
-            );
-            store.insert(agent).map_err(|e| e.to_string())?;
-        }
+        let mut capacity = CapacityMap::new(GridDesc::default(), TileCapacity::default())
+            .map_err(|e| e.to_string())?;
+        capacity.set_lanes(&lanes).map_err(|e| e.to_string())?;
+        world.insert_resource(tables);
+        world.insert_resource(DistrictMap::new(GridDesc::default(), town));
+        world.insert_resource(capacity);
+        let mut density = TrafficDensity::new(7);
+        density.max_cars = CARS;
+        world.insert_resource(density);
         Ok(Self {
             world,
             lanes,
@@ -542,7 +549,7 @@ mod tests {
                 town.tick(view);
             }
             let cars = town.cars().len();
-            assert!(cars * 10 >= CARS * 8, "{cars}");
+            assert!(cars * 10 >= CARS as usize * 8, "{cars}");
             for _ in 0..20 * TICK_HZ {
                 town.tick(view);
             }

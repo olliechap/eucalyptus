@@ -3,7 +3,7 @@
 Population for the living city: profiles, districts and the density field (POP-01), streamed
 district and capacity payloads (POP-10), the virtual agent store and its coarse simulation
 (POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), cars and signals on the
-lane graph (POP-02), those cars as vehicles (POP-13), and later density spawning, pedestrians and dispatch. Spec:
+lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' density (POP-11), and later pedestrians and dispatch. Spec:
 `docs/game-engine/modules/game-ai/population.md`. Build spec:
 `docs/game-engine/build/game-ai/population.md`.
 
@@ -43,7 +43,11 @@ lane graph (POP-02), those cars as vehicles (POP-13), and later density spawning
   draws it: each tick's speed is the way left to the flow's place, so a path is never patched to put a
   vehicle right. Nobody comes or goes in view (`tiers::unseen`), at the place on the lane too. If two
   vehicles touch in a bend, report where; do not widen the gaps. Tests: `tests/traffic_vehicles.rs`.
-- Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
+- `src/traffic_density.rs` makes cars to the density field. It counts by district and only places by area. A
+  record it makes is in the store only while its car is alive (`VirtualAgent::is_passing`); records without
+  `VirtualFlags::MADE` are the game's and never touched. The count alone does not show an empty road: after a change
+  run `the_density_holds_on_a_drive` and read the share ahead. Tests: `tests/traffic_density.rs`.
+- Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test
   data for sessions, not a game's; tools read whatever population resources a session's world

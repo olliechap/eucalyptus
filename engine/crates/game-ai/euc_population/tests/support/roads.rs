@@ -188,16 +188,21 @@ pub fn graph_of(chunks: Vec<LaneChunk>) -> LaneGraph {
 /// street that runs along x has two lanes each way, but not the last: where such a street only
 /// turns a corner, one of its lanes leads nowhere.
 pub fn grid(side: usize, block: f32) -> Roads {
+    long_grid(side, side, block)
+}
+
+/// As [`grid`], `along` junctions along x by `side` along z.
+pub fn long_grid(along: usize, side: usize, block: f32) -> Roads {
     let mut r = Roads::default();
     for j in 0..side {
-        for i in 0..side {
+        for i in 0..along {
             r.junction(i as f32 * block, j as f32 * block);
         }
     }
     for j in 0..side {
-        for i in 0..side {
-            let at = j * side + i;
-            if i + 1 < side {
+        for i in 0..along {
+            let at = j * along + i;
+            if i + 1 < along {
                 let lanes = if j % 2 == 1 && j + 1 < side {
                     FOUR_LANES
                 } else {
@@ -206,7 +211,7 @@ pub fn grid(side: usize, block: f32) -> Roads {
                 r.street(End::At(at), End::At(at + 1), lanes);
             }
             if j + 1 < side {
-                r.street(End::At(at), End::At(at + side), TWO_WAY);
+                r.street(End::At(at), End::At(at + along), TWO_WAY);
             }
         }
     }

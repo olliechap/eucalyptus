@@ -16,11 +16,11 @@ mod town;
 use std::time::Instant;
 
 use euc_ecs::{Component, Entity, World};
-use euc_math::WorldPos;
+use euc_math::{Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalState};
 use euc_population::{
-    population_tick_on_lanes, AgentId, DriverParams, MemberHooks, PopulationMember, Traffic,
-    TrafficCar, TrafficFlow,
+    population_tick_on_lanes, AgentId, DriverParams, MemberHooks, PopulationMember, TierRules,
+    TierSource, Traffic, TrafficCar, TrafficFlow, ViewCone,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::KinematicPath;
@@ -114,6 +114,56 @@ fn town_of_vehicles() -> Town {
         town.tick();
     }
     town
+}
+
+/// 2,025 junctions whose traffic is made, seen from a car that goes to and fro along a street in
+/// the middle at 120 km/h.
+struct Drive {
+    town: Town,
+    made: u32,
+}
+
+impl Drive {
+    fn new() -> Self {
+        let mut town = Town::new(roads::grid(45, 100.0).graph(), TierRules::default(), Paint);
+        register_others(&mut town.world);
+        town.dense(town::profile("all", 12.0, town::MIX), Vec::new(), 1);
+        town.sources(town::everywhere(1_000.0, 2_200.0));
+        for _ in 0..5 * HZ {
+            town.tick();
+        }
+        let mut drive = Self { town, made: 0 };
+        for _ in 0..5 * HZ {
+            drive.look();
+            drive.town.tick();
+        }
+        drive
+    }
+
+    fn look(&mut self) {
+        let there_and_back = 33.0 * self.town.tick as f64 / f64::from(HZ) % 4_800.0;
+        let (x, way) = if there_and_back < 2_400.0 {
+            (1_000.0 + there_and_back, Vec3::X)
+        } else {
+            (5_800.0 - there_and_back, -Vec3::X)
+        };
+        self.town.sources(vec![TierSource {
+            pos: town::at(x, 2_200.0),
+            view: Some(ViewCone::from_fov(way, 1.4, 350.0)),
+            velocity_mps: way * 33.0,
+        }]);
+    }
+
+    /// A whole tick, and what population's part of it took in ms.
+    fn tick(&mut self) -> f64 {
+        self.look();
+        let start = Instant::now();
+        let stats = self.town.populate();
+        let ms = start.elapsed().as_secs_f64() * 1_000.0;
+        self.made += stats.made;
+        self.town.world.run_schedule();
+        ms
+    }
 }
 
 /// Cars that are alive, and those of them whose vehicle moves.
@@ -223,6 +273,39 @@ fn bench_minimal_traffic() {
     again.step(&g);
     let after = start.elapsed().as_secs_f64() * 1_000.0;
     println!("worst tick {worst:.4} ms, the tick after a chunk went {after:.4} ms");
+}
+
+#[test]
+fn the_drive_of_the_bench_makes_cars() {
+    let mut drive = Drive::new();
+    for _ in 0..10 * HZ {
+        drive.tick();
+    }
+    let live = drive.town.live().len();
+    assert!(live > 120, "{live}");
+    assert!(drive.made > 20, "{}", drive.made);
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_traffic_density() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut drive = Drive::new();
+    let mut worst = 0.0f64;
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let ms = drive.tick();
+                worst = worst.max(ms);
+                spent += ms;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_traffic_density", "ms", &samples);
+    println!("worst tick {worst:.4} ms, {} cars made", drive.made);
 }
 
 #[test]

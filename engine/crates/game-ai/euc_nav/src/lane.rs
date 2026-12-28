@@ -398,6 +398,11 @@ impl Lane {
         (a.lerp(b, t.clamp(0.0, 1.0)), (b - a).normalize_or_zero())
     }
 
+    /// The middle of the box round the lane, and the furthest a point of it is from there.
+    pub fn bounds(&self) -> (WorldPos, f32) {
+        (self.origin.offset(self.middle), self.reach_m)
+    }
+
     /// The point `offset_m` along the centre line, clamped to the lane.
     pub fn point_at(&self, offset_m: f32) -> WorldPos {
         self.origin.offset(self.local_at(offset_m).0)

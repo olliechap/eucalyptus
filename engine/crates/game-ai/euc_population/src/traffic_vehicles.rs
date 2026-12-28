@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, Resource, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
-use euc_nav::{LaneGraph, LaneKind, LaneKindMask};
+use euc_nav::{LaneGraph, LaneId, LaneKind, LaneKindMask};
 use euc_vehicles::{
     Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleModel, VehicleModels, VehicleSpawn,
 };
@@ -26,6 +26,8 @@ pub(crate) const COMES_PER_TICK: u32 = 4;
 pub(crate) const TRIES_PER_TICK: usize = 4;
 /// A member further from every lane than this gets no car.
 const LANE_WITHIN_M: f64 = 12.0;
+/// Pieces of lane too short for a car that it passes over to come on the next.
+const SHORT_PIECES: usize = 3;
 /// The least a new car leaves of its lane behind it and in front of it.
 const BEHIND_M: f32 = 0.5;
 const AHEAD_M: f32 = 1.0;
@@ -57,12 +59,35 @@ struct Run {
     rear: WorldPos,
     /// The road under it went. It stands where it is until it can go unseen.
     lost: bool,
+    /// There are too many: it drives on, and goes when it can go unseen.
+    leaves: bool,
 }
 
 impl Run {
     /// How far along its path the front axle is when the front is `s_m` along its piece.
     fn axle_m(&self, s_m: f32) -> f32 {
         (self.begins_m + s_m * self.stretch - self.overhang_m).max(0.0)
+    }
+}
+
+/// Who is to have a car.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NewDriver {
+    pub id: AgentId,
+    pub seed: u64,
+    pub archetype: ArchetypeId,
+}
+
+/// Who may see a car come.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Onlookers<'a> {
+    pub sources: &'a [TierSource],
+    pub rules: &'a TierRules,
+}
+
+impl Onlookers<'_> {
+    pub(crate) fn unseen(&self, pos: WorldPos) -> bool {
+        unseen(self.sources, self.rules, pos)
     }
 }
 
@@ -160,7 +185,7 @@ impl TrafficVehicles {
             if run.lost {
                 stand(world, entity);
             }
-            if (run.lost || traffic.flow.at_end().binary_search(id).is_ok())
+            if (run.lost || run.leaves || traffic.flow.at_end().binary_search(id).is_ok())
                 && let Some(path) = world.get::<KinematicPath>(entity)
             {
                 run.rear = back_along(path, run.length_m - run.overhang_m).unwrap_or(run.rear);
@@ -209,13 +234,31 @@ impl TrafficVehicles {
     }
 
     /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
-    /// where its tail is: those at the end of the road, and those whose road went.
+    /// where its tail is: those at the end of the
+    /// road, those whose road went, and those that are too many.
     pub(crate) fn leaving(&self) -> Vec<(AgentId, WorldPos)> {
         let at_end = self.traffic.flow.at_end();
         let leaves = |(id, run): (&AgentId, &Run)| {
-            (run.lost || at_end.binary_search(id).is_ok()).then_some((*id, run.rear))
+            (run.lost || run.leaves || at_end.binary_search(id).is_ok()).then_some((*id, run.rear))
         };
         self.runs.iter().filter_map(leaves).collect()
+    }
+
+    /// Whether members of this archetype get a car.
+    pub(crate) fn has_model(&self, archetype: ArchetypeId) -> bool {
+        self.models.contains_key(&archetype)
+    }
+
+    /// Ticks a second.
+    pub(crate) fn tick_hz(&self) -> f32 {
+        1.0 / self.dt
+    }
+
+    /// These cars, ascending, are too many from now on, and no others.
+    pub(crate) fn set_leaving(&mut self, leaving: &[AgentId]) {
+        for (id, run) in &mut self.runs {
+            run.leaves = leaving.binary_search(id).is_ok();
+        }
     }
 
     /// Puts a member's car on the lane nearest to `pos`. None if there is no lane, no room, or
@@ -224,34 +267,68 @@ impl TrafficVehicles {
         &mut self,
         world: &World,
         lanes: &LaneGraph,
-        sources: &[TierSource],
-        rules: &TierRules,
+        onlookers: Onlookers,
         agent: &VirtualAgent,
         pos: WorldPos,
     ) -> Option<NewCar> {
         if agent.flags.contains(VirtualFlags::PARKED) {
             return None;
         }
+        let desc = self.desc(world, self.models.get(&agent.archetype)?.vehicle)?;
+        let room_m = 2.0 * desc.chassis.half_extents_m[2] + BEHIND_M + AHEAD_M;
+        let (mut id, mut offset_m) =
+            lanes.nearest_lane(pos, Vec3::ZERO, LaneKindMask::of(LaneKind::Car))?;
+        if lanes.lane(id)?.point_at(offset_m).distance(pos) > LANE_WITHIN_M {
+            return None;
+        }
+        // A street is cut where the cells meet, and a piece can be too short for a car: then it
+        // comes on the next one, or its record would wait there for good.
+        for _ in 0..SHORT_PIECES {
+            if lanes.lane(id)?.length_m() >= room_m {
+                break;
+            }
+            (id, offset_m) = (
+                lanes
+                    .successors(id)
+                    .iter()
+                    .find(|c| is_car(lanes, c.to))?
+                    .to,
+                0.0,
+            );
+        }
+        let driver = NewDriver {
+            id: agent.id,
+            seed: agent.seed,
+            archetype: agent.archetype,
+        };
+        self.come_on(world, lanes, onlookers, driver, id, offset_m)
+    }
+
+    /// Puts a car on a lane with its front about `offset_m` along. None if the lane is too short
+    /// or leads nowhere, if there is no room, or if either end of the car would be seen to come.
+    pub(crate) fn come_on(
+        &mut self,
+        world: &World,
+        lanes: &LaneGraph,
+        onlookers: Onlookers,
+        agent: NewDriver,
+        id: LaneId,
+        offset_m: f32,
+    ) -> Option<NewCar> {
         let model = *self.models.get(&agent.archetype)?;
         let desc = self.desc(world, model.vehicle)?;
         let [_, half_height, half_length] = desc.chassis.half_extents_m;
         let length_m = 2.0 * half_length;
 
-        let (id, offset_m) =
-            lanes.nearest_lane(pos, Vec3::ZERO, LaneKindMask::of(LaneKind::Car))?;
         let lane = lanes.lane(id)?;
-        let is_car = |to| lanes.lane(to).is_some_and(|l| l.kind() == LaneKind::Car);
         let last_m = lane.length_m() - AHEAD_M;
-        if lane.point_at(offset_m).distance(pos) > LANE_WITHIN_M
-            || last_m < length_m + BEHIND_M
-            || !lanes.successors(id).iter().any(|c| is_car(c.to))
-        {
+        if last_m < length_m + BEHIND_M || !goes_on(lanes, id) {
             return None;
         }
         let s_m = offset_m.max(length_m + BEHIND_M).min(last_m);
         let (front, forward) = (lane.point_at(s_m), lane.direction_at(s_m));
         let rear = lane.point_at(s_m - length_m);
-        if ![front, rear].iter().all(|at| unseen(sources, rules, *at)) {
+        if ![front, rear].iter().all(|at| onlookers.unseen(*at)) {
             return None;
         }
         let stops_mps = STOPS_WELL * stopping_speed(lane.length_m() - s_m);
@@ -280,6 +357,7 @@ impl TrafficVehicles {
             length_m,
             rear,
             lost: false,
+            leaves: false,
         };
         let Some(path) = path_of(
             &mut run,
@@ -326,6 +404,15 @@ impl TrafficVehicles {
         }
         found
     }
+}
+
+/// Whether a car can drive on from the end of a lane.
+pub(crate) fn goes_on(lanes: &LaneGraph, id: LaneId) -> bool {
+    lanes.successors(id).iter().any(|c| is_car(lanes, c.to))
+}
+
+fn is_car(lanes: &LaneGraph, id: LaneId) -> bool {
+    lanes.lane(id).is_some_and(|l| l.kind() == LaneKind::Car)
 }
 
 fn stand(world: &mut World, entity: Entity) {

@@ -50,6 +50,8 @@ impl VirtualFlags {
     pub const IN_INCIDENT: u8 = 1 << 2;
     /// A parked vehicle (parking, POP-17).
     pub const PARKED: u8 = 1 << 3;
+    /// Made by [`crate::TrafficDensity`]; its record goes when its car does, unless it is notable.
+    pub const MADE: u8 = 1 << 4;
 
     pub const fn contains(self, bits: u8) -> bool {
         self.0 & bits == bits
@@ -60,6 +62,9 @@ impl VirtualFlags {
         VirtualFlags(self.0 | bits)
     }
 }
+
+/// Members made by [`crate::TrafficDensity`] are numbered from here. A game's own ids stay below.
+pub const MADE_IDS: u64 = 1 << 48;
 
 /// A route shared through the store's [`crate::RouteCache`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Reflect)]
@@ -131,6 +136,13 @@ impl VirtualAgent {
 
     pub fn is_notable(&self) -> bool {
         self.flags.contains(VirtualFlags::NOTABLE)
+    }
+
+    /// Whether its record goes with its car: it was made to fill a street, and nobody has had to
+    /// do with it since.
+    pub(crate) fn is_passing(&self) -> bool {
+        const KEPT: u8 = VirtualFlags::NOTABLE | VirtualFlags::ON_DUTY | VirtualFlags::IN_INCIDENT;
+        self.flags.contains(VirtualFlags::MADE) && self.flags.0 & KEPT == 0
     }
 }
 

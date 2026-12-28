@@ -225,6 +225,7 @@ fn looking(pos: WorldPos, forward: Vec3) -> TierSource {
     TierSource {
         pos,
         view: Some(ViewCone::from_fov(forward, 1.2, 350.0)),
+        velocity_mps: Vec3::ZERO,
     }
 }
 
@@ -302,7 +303,11 @@ fn the_end_of_the_road() {
             range_m: 1_000.0,
         });
         let pos = WorldPos(euc_math::DVec3::new(0.0, 60.0, 260.0));
-        town.sources(vec![TierSource { pos, view }]);
+        town.sources(vec![TierSource {
+            pos,
+            view,
+            velocity_mps: Vec3::ZERO,
+        }]);
     };
     sees(&mut town, false);
     town.tick();
@@ -327,6 +332,22 @@ fn the_end_of_the_road() {
     }
     assert!(town.live().is_empty(), "it is not put back there");
     assert!(put_off >= 4, "but tried each dwell: {put_off}");
+}
+
+#[test]
+fn a_piece_of_street_too_short_for_a_car() {
+    // The cells meet at 320, 6 m before the junction's line.
+    let mut town = Town::new(grid(5, 100.0).graph(), anywhere(), NoHooks);
+    let (lane, _) = lane_at(&town.lanes, 101.75, 316.0, 0.0, -1.0);
+    assert!(town.lanes.lane(lane).unwrap().length_m() < 7.0);
+    town.add(record(0, 3, at(101.75, 316.0), 1));
+    town.sources(everywhere(200.0, 200.0));
+    town.tick();
+    let truck = town
+        .entity(0)
+        .expect("it comes on the lane behind the junction");
+    let (_, z) = town.slab(truck).nose();
+    assert!((270.0..280.0).contains(&z), "{z}");
 }
 
 #[test]
@@ -361,6 +382,7 @@ fn a_truck_goes_when_its_tail_is_out_of_view_too() {
         town.sources(vec![TierSource {
             pos: eye,
             view: Some(cone),
+            velocity_mps: Vec3::ZERO,
         }]);
         let sees = |p: (f64, f64)| cone.sees(eye, at(p.0, p.1));
         (sees(nose), sees(tail))
@@ -386,7 +408,11 @@ fn a_street_unloads() {
             range_m: 1_000.0,
         });
         let pos = at(100.0, 100.0);
-        town.sources(vec![TierSource { pos, view }]);
+        town.sources(vec![TierSource {
+            pos,
+            view,
+            velocity_mps: Vec3::ZERO,
+        }]);
     };
     see(&mut town, false);
     for _ in 0..10 * HZ {
@@ -454,6 +480,7 @@ fn the_game_takes_a_car() {
                 half_angle_rad: 4.0,
                 range_m: 1_000.0,
             }),
+            velocity_mps: Vec3::ZERO,
         };
         town.sources(everywhere(150.0, 50.0));
         town.tick();
@@ -531,7 +558,11 @@ fn other_vehicles_are_as_before() {
         for tick in 1..=600u64 {
             let pos = at(tick as f64 * 2.0 - 500.0, 0.0);
             town.world
-                .insert_resource(PopulationSources(vec![TierSource { pos, view: None }]));
+                .insert_resource(PopulationSources(vec![TierSource {
+                    pos,
+                    view: None,
+                    velocity_mps: Vec3::ZERO,
+                }]));
             if on_lanes {
                 population_tick_on_lanes(&mut town.world, tick, &mut town.lanes, None);
             } else {
