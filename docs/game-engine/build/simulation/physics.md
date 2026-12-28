@@ -3162,7 +3162,7 @@ Not here: debris LOD and `bench_debris_20k` (PHYS-13b). Nothing calls this yet (
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-13a, PHYS-10d, PHYS-53 | review |
+| P5 | M | PHYS-13a, PHYS-10d, PHYS-53 | done |
 
 **Scope.** A body frozen while awake leaves the solver's active list at once (it costs about 0.26 us a
 step until then, PHYS-13a). `bench_debris_20k` and debris LOD on the in-house solver. A step-time trigger for the
@@ -6598,7 +6598,7 @@ Of 477 tries over 159 ticks none differs now, where 12 did, by up to 0.2 m. On r
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-75 | review |
+| P5 | M | PHYS-75 | done |
 
 **Scope.** Left by PHYS-75, where the two are described. No joints are in them. A stack of four bricks, 2 m high, sways at about 0.15 rad/s for up to 9 s, and of a heap of every shape up to four still tremble after 18 s in 7 of 60 starts.
 Find where the swaying gets its energy or why so little of it is lost. PHYS-76 tried more passes, more and less sag and more damping on big heaps, and has what each costs.
@@ -6650,7 +6650,7 @@ that domino 27% more steady push (review). Crates over an edge, leaning planks a
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-50 | review |
+| P4 | S | PHYS-50 | done |
 
 **Scope.** Filed by `reviews/phys50-ruling.md`. A character whose core is in the top of a closed mesh slab 8 to 40 cm thick is pushed down through it, in 2,978 of 3,000 places. The core is behind the triangles of the underside too, and the band (`sheet_push` in `local_frame/band.rs`) takes those for the deepest crossing, though the core has not gone through them. Leave out what the core is behind without piercing it, where that faces away from the push, as `seam.rs` does.
 
@@ -6679,7 +6679,7 @@ Of 3,000 places in the top of a slab, with the foot of the core up to 17 cm deep
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-78 | review |
+| P5 | S | PHYS-78 | done |
 
 **Scope.** Filed by `reviews/phys78-ruling.md`. `physics.rolling_resistance` is one value for a world. Give `PhysicsMaterial` its own, combined for a pair as friction is, so that a ball slows on
 grass and hardly on steel. A material without one has the world's, and worlds without such materials keep their bits.
@@ -6704,7 +6704,7 @@ goes the same way after a restore. It has no regions: there a collider's copy is
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-75 | review |
+| P5 | M | PHYS-75 | done |
 
 **Scope.** Found by PHYS-75. 4 to 10 boxes in a ring, on hinges with limits of 0.05 to 1 rad, are spun in space with nothing that slows them. Of 600, 497 have over 1.5% more energy after 3.5 s than after half a second, and the worst ten times as much. With ball joints with limits none has over 0.7% more, and with limits that are never met none gains at all. The joints part by at most 8 mm. It is only the in-house step that was tried: count the backend too.
 In a ring of hinges most limits hold what others hold already. A stop is solved for what its own joint's locks make of it, and the ring is closed after it. Look there first. To solve stops with the locks in a ring flings it off (PHYS-75).
