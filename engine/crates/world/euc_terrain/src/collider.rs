@@ -6,38 +6,32 @@
 //! on every query hit and in every contact.
 //!
 //! **Off the tick thread.** Building a height field and its query tree costs in its quads, so a
-//! background job on the world's [`SimJobs`] does it, as `euc_world_physics` does for cooked
+//! background job on the world's `SimJobs` does it, as `euc_world_physics` does for cooked
 //! colliders. The tick thread copies what the job needs, about 50 KB for a tile of 129 samples,
 //! and inserts the prepared batch. The cell waits for the job (`staged_ready`). A pool with no
 //! workers, or in one of the ordered modes, prepares on the spot, so a test, a replay or a
 //! browser build has the same tick every run.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::{Resource, World};
-use euc_kernel::{JobDesc, JobHandle, JobMode, JobSystem, TaskPriority};
+use euc_kernel::{JobDesc, TaskPriority};
 use euc_math::{DVec3, WorldPos};
 use euc_memory::MemTag;
 use euc_physics::{
     CollisionLayer, HeightFieldBatch, MaterialTable, PhysicsMaterialId, PhysicsWorld,
-    PreparedStaticBatch, RegionGrid, SimJobs, StaticBatchId,
+    PreparedStaticBatch, RegionGrid, StaticBatchId,
 };
 use euc_physics_format::HeightField;
 use euc_world::{CellId, GridDesc};
 
+use crate::prepare::{free, Batch};
 use crate::{HeightfieldTile, TerrainError, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS};
 
 const PREPARE_JOB: JobDesc = JobDesc {
     name: "euc.terrain.collider",
     priority: TaskPriority::Background,
     tag: MemTag::Physics,
-};
-
-const FREE_JOB: JobDesc = JobDesc {
-    name: "euc.terrain.collider_free",
-    ..PREPARE_JOB
 };
 
 /// How the ground is put into physics: the physics material of each terrain layer, and the
@@ -201,56 +195,6 @@ fn prepare(from: Source) -> Result<PreparedStaticBatch, String> {
     })
 }
 
-/// Where a preparing job leaves its batch.
-#[derive(Default)]
-struct Slot {
-    result: Mutex<Option<Result<PreparedStaticBatch, String>>>,
-    /// The tile was dropped: a job that has not started does nothing.
-    cancelled: AtomicBool,
-}
-
-enum Batch {
-    Preparing(Arc<Slot>, JobHandle),
-    Ready(PreparedStaticBatch),
-}
-
-impl Batch {
-    /// Takes the job's result if it has ended. `Ok(false)` while it runs.
-    fn poll(&mut self) -> Result<bool, String> {
-        let Batch::Preparing(slot, job) = self else {
-            return Ok(true);
-        };
-        if !job.is_done() {
-            return Ok(false);
-        }
-        let result = slot
-            .result
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let batch = result.unwrap_or_else(|| Err("the job preparing it panicked".into()))?;
-        *self = Batch::Ready(batch);
-        Ok(true)
-    }
-}
-
-/// The world's pool, if it runs jobs nobody waits for.
-fn pool(world: &World) -> Option<&JobSystem> {
-    let jobs = &world.resource::<SimJobs>()?.0;
-    (jobs.worker_count() > 0 && jobs.mode() == JobMode::Normal).then_some(jobs)
-}
-
-/// Drops a batch that is not in the physics world, on a job where one can.
-fn free(batch: Batch, world: &World) {
-    if let Batch::Preparing(slot, _) = &batch {
-        // Now, not when the job gets to it: the tile's own may be waiting in the same queue.
-        slot.cancelled.store(true, Ordering::Relaxed);
-    }
-    if let Some(jobs) = pool(world) {
-        let _ = jobs.spawn(FREE_JOB, move || drop(batch));
-    }
-}
-
 /// The `"terrain"` kind's half that puts its tiles in physics.
 pub(crate) struct Ground {
     colliders: TerrainColliders,
@@ -324,20 +268,7 @@ impl Ground {
             regions: physics.region_grid().copied(),
             world_origin: physics.origin(),
         };
-        let batch = match pool(world) {
-            None => Batch::Ready(prepare(source)?),
-            Some(jobs) => {
-                let slot = Arc::new(Slot::default());
-                let to = Arc::clone(&slot);
-                let job = jobs.spawn(PREPARE_JOB, move || {
-                    if !to.cancelled.load(Ordering::Relaxed) {
-                        let result = prepare(source);
-                        *to.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
-                    }
-                });
-                Batch::Preparing(slot, job)
-            }
-        };
+        let batch = Batch::start(PREPARE_JOB, move || prepare(source), world)?;
         if let Some(old) = self.staged.insert(cell, batch) {
             free(old, world);
         }

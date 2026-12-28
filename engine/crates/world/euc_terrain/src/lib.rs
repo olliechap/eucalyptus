@@ -50,6 +50,8 @@ mod ground_cover;
 mod layer;
 mod nav;
 mod payload;
+#[cfg(feature = "physics")]
+mod prepare;
 mod road;
 mod terrain;
 mod tile;
