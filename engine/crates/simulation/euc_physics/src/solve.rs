@@ -91,7 +91,8 @@ pub(crate) struct Settings {
     pub laden: f32,
     pub laden_passes: u32,
     /// How much what a round body rolls on brakes it, as a share of its weight at its radius. A plausible middle value. Without it
-    /// what rolls to and fro in a hollow never rests, nor does what it touches.
+    /// what rolls to and fro in a hollow never rests, nor does what it touches. Each manifold has its own, which is this where its
+    /// materials have none.
     pub roll_brake: f32,
     /// How much a body or a stack that rocks from edge to edge is braked while it rises, as a share of what its weight turns it back by. It is
     /// there for sleep and not because real ones do.

@@ -5,6 +5,7 @@ use euc_ecs::Entity;
 use euc_kernel::JobSystem;
 use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
 use euc_physics::*;
+use euc_physics_format::{PartShape, StaticBatchData, StaticBatchPart};
 
 const DT: f64 = 1.0 / 60.0;
 const QUARTER: f32 = std::f32::consts::FRAC_PI_2;
@@ -1279,4 +1280,92 @@ fn a_ball_rolls_as_far_as_the_world_says() {
         (x / expected - 1.0).abs() < 0.02 && v.abs() < 1e-3,
         "{x} for {expected}, {v}"
     );
+}
+
+/// A material's own rolling resistance holds where the other has none, and the greater of two, whichever of the pair is which and on a
+/// batch too. One that has none leaves the world's.
+#[test]
+fn a_ball_rolls_as_far_as_the_materials_say() {
+    let jobs = JobSystem::new(0);
+    let far = |ball: Option<f32>, ground: Option<f32>, is_batch: bool, is_first: bool| {
+        let mut desc = world().desc().clone();
+        let [ball, ground] = [ball, ground].map(|rolling_resistance| {
+            let of = PhysicsMaterial {
+                rolling_resistance,
+                ..PhysicsMaterial::default()
+            };
+            desc.materials.add(of).unwrap()
+        });
+        let mut w = PhysicsWorld::new(desc).unwrap();
+        let slab = ShapeRef::cuboid(vec3(50.0, 0.5, 50.0));
+        let under = at(0.0, -0.5, 0.0);
+        let lay = |w: &mut PhysicsWorld| match is_batch {
+            true => {
+                let data = StaticBatchData {
+                    parts: vec![StaticBatchPart {
+                        shape: PartShape::Cuboid([50.0, 0.5, 50.0]),
+                        translation: [0.0, -0.5, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        material: ground.0,
+                        layer: 0,
+                        user_tag: 0,
+                    }],
+                    ..StaticBatchData::default()
+                };
+                let made = PreparedStaticBatch::prepare(&data, None).unwrap();
+                w.insert_static_batch(&made).unwrap();
+            }
+            false => {
+                made_of(w, ground, &BodyDesc::fixed(under), slab.clone());
+            }
+        };
+        if !is_first {
+            lay(&mut w);
+        }
+        let body = BodyDesc {
+            linear_velocity: vec3(1.0, 0.0, 0.0),
+            angular_velocity: vec3(0.0, 0.0, -4.0),
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            can_sleep: false,
+            ..BodyDesc::dynamic(at(0.0, 0.25, 0.0))
+        };
+        let b = made_of(&mut w, ball, &body, ShapeRef::sphere(0.25));
+        if is_first {
+            lay(&mut w);
+        }
+        run(&mut w, &jobs, 120);
+        // Another world goes on from there as this one does.
+        let kept = w.snapshot();
+        run(&mut w, &jobs, 600);
+        let there = place(&w, b);
+        w.restore(&kept).unwrap();
+        run(&mut w, &jobs, 600);
+        assert_eq!(place(&w, b), there);
+        there.x
+    };
+    for is_batch in [false, true] {
+        for is_first in [false, true] {
+            for (ball, ground, holds) in [
+                (None, Some(0.05), 0.05),
+                (Some(0.05), None, 0.05),
+                (Some(0.02), Some(0.05), 0.05),
+                (Some(0.05), Some(0.02), 0.05),
+                (Some(0.001), None, 0.001),
+                (None, Some(0.001), 0.001),
+                (Some(0.0), None, 0.0),
+                (None, None, 0.01),
+            ] {
+                let x = far(ball, ground, is_batch, is_first);
+                let slows = holds * 9.81 / 1.4;
+                // It has stopped, or is 12 s on its way.
+                let t = (1.0_f32 / slows).min(12.0);
+                let expected = t - 0.5 * slows * t * t;
+                assert!(
+                    (x / expected - 1.0).abs() < 0.02,
+                    "{x} for {expected}: {ball:?} on {ground:?}, {is_batch} {is_first}"
+                );
+            }
+        }
+    }
 }

@@ -41,6 +41,8 @@ pub(crate) struct Manifold {
     pub friction: f32,
     /// The share of the speed they meet at that they part with.
     pub restitution: f32,
+    /// How much what rolls here is braked, as [`super::Settings::roll_brake`].
+    pub roll: f32,
     /// The friction on the second body, in newton seconds a substep, and its twist about the normal. Last
     /// tick's in and this one's out.
     pub drag: Vec3,

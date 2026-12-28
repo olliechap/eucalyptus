@@ -6478,10 +6478,24 @@ Of 3,000 places in the top of a slab, with the foot of the core up to 17 cm deep
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-78 | todo |
+| P5 | S | PHYS-78 | review |
 
 **Scope.** Filed by `reviews/phys78-ruling.md`. `physics.rolling_resistance` is one value for a world. Give `PhysicsMaterial` its own, combined for a pair as friction is, so that a ball slows on
 grass and hardly on steel. A material without one has the world's, and worlds without such materials keep their bits.
+The rule for a pair was replaced by `reviews/phys81-ruling.md`, as below.
+
+**Built.** `PhysicsMaterial::rolling_resistance` is an `Option<f32>`. Where one of a pair has it that holds, where both have it the greater, and where neither has it the
+world's. It goes with the collider, in its user data, so that batches, regions and restores have it without more. A snapshot and the wire are as they were. Each manifold brings the
+solver its own value.
+
+*Not as friction is.* A combine mode would mostly say something wrong here. `Multiply` would make a ten-thousandth of two hundredths, and change every world that has it. With `Average`
+grass at 0.05 would be 0.03 for a ball whose maker said nothing. `Min`, which ice has for its friction, would let a ball on it take the ice's. What is softer is what gives way and takes the energy, so the
+greater of two is the nearest, and what says nothing has no say.
+
+*Checked* by `a_ball_rolls_as_far_as_the_materials_say`: eight pairs of values, with the ground a body or a batch, made first or second. Each is within 2% of the reckoning, and
+goes the same way after a restore. It has no regions: there a collider's copy is a clone, with the same user data.
+
+**Reviewed.** `reviews/phys81-ruling.md` (Decision Maker, 2026-12-28): approved with changes, all made. What each triangle of a mesh is made of does not count, as for friction.
 
 **Done when.** A ball stops on one of two materials where the reckoning says so, within 2%; `cargo test -p euc_physics`; `cargo run -p xtask -- ci --affected`.
 

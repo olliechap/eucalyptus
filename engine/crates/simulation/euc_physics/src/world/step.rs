@@ -161,6 +161,8 @@ struct Pair {
     is_met: bool,
     /// Whether its contacts push.
     is_solid: bool,
+    /// The rolling resistance that its materials have, if either has one.
+    rolls: Option<f32>,
     forms: Option<[Form; 2]>,
     /// Where the second was from the first and how far ahead was looked, when the patches were found.
     asked: Option<(Pose, f32)>,
@@ -1088,6 +1090,10 @@ impl Pair {
         let (a, b) = (a?, b?);
         Some(Pair {
             is_sensor: a.is_sensor() || b.is_sensor(),
+            rolls: match (rolling_of(a), rolling_of(b)) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            },
             ..Pair::blank(pair, [a.parent()?, b.parent()?])
         })
     }
@@ -1101,6 +1107,7 @@ impl Pair {
             is_touching: false,
             is_met: false,
             is_solid: false,
+            rolls: None,
             forms: None,
             asked: None,
             small: (Vec3::ZERO, 0.0, 0),
@@ -1932,6 +1939,7 @@ impl Work {
             for held in pair.held.iter().filter(|h| h.manifold.count > 0) {
                 self.manifolds.push(Manifold {
                     bodies,
+                    roll: pair.rolls.unwrap_or(settings.roll_brake),
                     ..held.manifold
                 });
             }

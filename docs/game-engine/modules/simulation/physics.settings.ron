@@ -122,7 +122,7 @@
         (
             key: "physics.rolling_resistance",
             name: "Rolling resistance",
-            help: "How much balls, cylinders and capsules are held back as they roll, as a share of their weight. At 0 a ball rolls for ever, and one in a hollow keeps what it touches awake. A client and its server must have the same. The rapier backend ignores it.",
+            help: "How much balls, cylinders and capsules are held back as they roll, as a share of their weight. At 0 a ball rolls for ever, and one in a hollow keeps what it touches awake. A physics material that has its own goes before it. A client and its server must have the same. The rapier backend ignores it.",
             section: "Solver",
             kind: Float(min: 0, max: 0.1),
             default: 0.01,

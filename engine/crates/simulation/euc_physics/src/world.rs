@@ -87,7 +87,8 @@ pub struct PhysicsWorldDesc {
     pub sleep_linear_threshold: f32,
     pub sleep_time_s: f32,
     /// How much a ball, cylinder or capsule that rolls is held back, as a share of its weight at its radius: 0.01 takes 0.07 m/s a second from
-    /// a ball. At 0 one that rolls to and fro in a hollow never stops, and what it touches never sleeps. Not on the `rapier` backend.
+    /// a ball. At 0 one that rolls to and fro in a hollow never stops, and what it touches never sleeps. A material's own
+    /// goes before it. Not on the `rapier` backend.
     /// `physics.rolling_resistance`.
     pub rolling_resistance: f32,
     /// Bodies with [`Ccd::Swept`] use time-of-impact sweeps above this speed. Speculative
@@ -879,6 +880,17 @@ fn combine(mode: CombineMode) -> rp::CoefficientCombineRule {
         CombineMode::Max => rp::CoefficientCombineRule::Max,
         CombineMode::Multiply => rp::CoefficientCombineRule::Multiply,
     }
+}
+
+/// A material's rolling resistance, to put in its collider's user data above the layer and the seams' flags.
+fn rolling_bits(of: Option<f32>) -> u128 {
+    of.map_or(0, |v| (1 << 64) | u128::from(v.to_bits()) << 32)
+}
+
+/// What [`rolling_bits`] put there.
+fn rolling_of(collider: &rp::Collider) -> Option<f32> {
+    let bits = collider.user_data;
+    (bits >> 64 & 1 == 1).then(|| f32::from_bits((bits >> 32) as u32))
 }
 
 /// Layer filtering through the collision matrix. The layer lives in the collider's user data.
@@ -2144,7 +2156,7 @@ impl PhysicsWorld {
                 mat.density_kg_m3
             })
             .sensor(desc.sensor)
-            .user_data(u128::from(desc.layer.index()))
+            .user_data(u128::from(desc.layer.index()) | rolling_bits(mat.rolling_resistance))
             .active_hooks(hooks);
         if desc.sensor {
             // Kinematic characters must be able to enter static triggers.

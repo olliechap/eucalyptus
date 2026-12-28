@@ -252,6 +252,7 @@ impl World {
                 count: patch.points().len(),
                 friction: self.friction,
                 restitution: self.restitution,
+                roll: self.settings.roll_brake,
                 ..Manifold::default()
             };
             let round = [(p.0, &at_a), (q.0, &at_b)]

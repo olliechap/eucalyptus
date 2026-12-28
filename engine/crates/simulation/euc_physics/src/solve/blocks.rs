@@ -132,6 +132,7 @@ struct Block {
     /// Each body's inverse mass.
     light: [V; 2],
     restitution: F,
+    roll: F,
     /// Twice the energy that the points took in this substep, if they bounce.
     owed: F,
 }
@@ -272,10 +273,9 @@ fn length(v: [F; 2]) -> F {
     most * (x * x + y * y).sqrt()
 }
 
-/// How much what bodies roll or rock on brakes them. See [`super::Settings`].
+/// How much what bodies rock on brakes them. See [`super::Settings`].
 #[derive(Clone, Copy)]
 pub(super) struct Brake {
-    roll: F,
     rock: F,
     /// The unit direction of gravity.
     down: V,
@@ -284,7 +284,6 @@ pub(super) struct Brake {
 impl Brake {
     pub fn new(settings: &super::Settings) -> Brake {
         Brake {
-            roll: F::all(settings.roll_brake),
             rock: F::all(settings.rock_brake),
             down: V::of([settings.gravity.normalize_or_zero(); LANES]),
         }
@@ -330,6 +329,7 @@ impl Block {
         is_second: Mask::NONE,
         light: [V::ZERO; 2],
         restitution: F::ZERO,
+        roll: F::ZERO,
         owed: F::ZERO,
     };
 
@@ -369,6 +369,7 @@ impl Block {
             }
             self.normal.along.set(lane, m.normal);
             (self.friction.0[lane], self.restitution.0[lane]) = (m.friction, m.restitution);
+            self.roll.0[lane] = m.roll;
             self.twist.0[lane] = m.twist;
             drag.set(lane, m.drag);
 
@@ -609,7 +610,7 @@ impl Block {
         let rocks = tips.keep(back(0).min(back(1)) * brake.rock * slower);
         let most = radius
             .above(F::ZERO)
-            .pick(pressed * radius * brake.roll, rocks);
+            .pick(pressed * radius * self.roll, rocks);
         let from = radius.above(F::ZERO).pick(F::ZERO, F::all(FROM));
         let most = most
             * ((speed - from) * F::all(1.0 / SLOW))
