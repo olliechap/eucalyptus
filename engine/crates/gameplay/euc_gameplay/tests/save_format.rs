@@ -44,6 +44,8 @@ fn game_with_blob(blob: usize) -> SaveGame {
                     checkpoint: Some(1),
                 }),
                 riding: None,
+                items: None,
+                carried: None,
             }],
             minter: None,
             tombstones: vec![EntityGuid(9)],
@@ -573,6 +575,30 @@ fn corpus_payload(schema: u32) -> serde_json::Value {
             "subsystems": blob,
             "cells": [{ "cell": 1048578, "data": [5, 6, 7] }],
         }),
+        // Schema 5: a pawn holds items.
+        5 => serde_json::json!({
+            "header": header,
+            "global": {
+                "pawns": [
+                    {
+                        "guid": 4, "transform": transform, "movement": null, "respawn": respawn,
+                        "items": {
+                            "layout": "pack",
+                            "slots": [
+                                { "slot": 0, "item": "bolt", "count": 20 },
+                                { "slot": 3, "item": "lamp", "count": 1 },
+                            ],
+                            "unplaced": [{ "item": "old_coin", "count": 7 }],
+                        },
+                        "carried": { "key.red": 1, "scrap": 40 },
+                    },
+                ],
+                "minter": { "minter_id": 0, "next": 3 },
+                "tombstones": [18],
+            },
+            "subsystems": blob,
+            "cells": [{ "cell": 1048578, "data": [5, 6, 7] }],
+        }),
         other => panic!("no hand-written payload for schema {other}: add the file the build that raised SAVE_SCHEMA wrote"),
     }
 }
@@ -582,7 +608,7 @@ fn corpus_file(schema: u32, format: u16) -> PathBuf {
 }
 
 /// The corpus files every build must read: each pair of schema and format that a build wrote.
-const CORPUS: [(u32, u16); 6] = [(1, 1), (2, 1), (3, 1), (4, 1), (4, 2), (4, 3)];
+const CORPUS: [(u32, u16); 7] = [(1, 1), (2, 1), (3, 1), (4, 1), (4, 2), (4, 3), (5, 3)];
 
 fn bless() -> bool {
     std::env::var_os("EUC_BLESS").is_some()

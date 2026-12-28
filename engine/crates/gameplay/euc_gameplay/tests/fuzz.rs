@@ -5,8 +5,8 @@
 use euc_ecs::{EntityGuid, GuidMinterState};
 use euc_gameplay::harness::wp;
 use euc_gameplay::{
-    CellDelta, GlobalSave, PawnSave, RespawnPoint, SaveCodec, SaveGame, SaveHeader, SaveKind,
-    SubsystemBlob,
+    CellDelta, GlobalSave, ItemCount, ItemsSave, PawnSave, RespawnPoint, SaveCodec, SaveGame,
+    SaveHeader, SaveKind, SlotSave, SubsystemBlob,
 };
 use euc_memory::CountingAllocator;
 use euc_physics::WorldTransform;
@@ -59,6 +59,19 @@ fn rich_game() -> SaveGame {
             pawns: vec![
                 PawnSave {
                     riding: None,
+                    items: Some(ItemsSave {
+                        layout: "pack".into(),
+                        slots: vec![SlotSave {
+                            slot: 2,
+                            item: "bolt".into(),
+                            count: 20,
+                        }],
+                        unplaced: vec![ItemCount {
+                            item: "old_coin".into(),
+                            count: 7,
+                        }],
+                    }),
+                    carried: Some([("scrap".to_string(), 40)].into()),
                     guid: EntityGuid(3),
                     transform: WorldTransform::at(wp(1.0, 2.0, 3.0)),
                     movement: None,
@@ -70,6 +83,8 @@ fn rich_game() -> SaveGame {
                 },
                 PawnSave {
                     riding: None,
+                    items: None,
+                    carried: None,
                     guid: EntityGuid(0x55),
                     transform: WorldTransform::at(wp(1e6, -2.0, 0.125)),
                     movement: None,

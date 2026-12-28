@@ -439,15 +439,14 @@ fn a_schema_3_save_with_tombstones_stays_gone_cell_by_cell() {
 }
 
 #[test]
-fn a_schema_4_save_is_refused_by_a_schema_3_build() {
+fn a_save_with_cells_is_refused_by_a_schema_3_build() {
     let game = play();
     game.save().unwrap();
-    assert_eq!(SAVE_SCHEMA, 4);
     let old = SaveCodec::new(3, vec![MIGRATE_SAVE_IDS_TO_GUIDS, MIGRATE_ADD_TOMBSTONES]);
     assert_eq!(
         old.decode(&game.bytes()),
         Err(SaveError::NewerSchema {
-            found: 4,
+            found: SAVE_SCHEMA,
             supported: 3
         })
     );

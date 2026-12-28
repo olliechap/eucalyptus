@@ -1316,6 +1316,7 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - every sight blocker goes through `spawn_sight_blocker`, which refuses smoke past 64 live, logged and counted; sight and drawing count the same 64 (VFX-25, done).
 - A streamed world's cell deltas in save files: a `CellStore` on `Saves`, `save_world::PartitionCells` over world partition behind the `world` feature; cell content's tombstones and pawns saved in its cell; schema 4 (GAME-45, done).
 - Save format 3: subsystem and cell bytes stored raw after a JSON head, and a schema number of the game's own (GAME-61, review).
+- Inventories and carried counts in saves, by item name; what a patch leaves no room for stays in `SavedItems`; schema 5 (GAME-63, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).

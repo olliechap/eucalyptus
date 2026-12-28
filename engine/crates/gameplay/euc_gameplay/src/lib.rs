@@ -77,6 +77,7 @@ mod save;
 /// The [`CellStore`] over world partition (GAME-45): a streamed world's cell deltas in saves.
 #[cfg(feature = "world")]
 pub mod save_world;
+mod saved_items;
 pub mod scenario;
 pub mod script_api;
 mod seat_camera;
@@ -189,10 +190,11 @@ pub use save::{
     persist_unidentified, restore_save, restore_save_with, CellDelta, CellStore, DirSaveStorage,
     GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, RideSave, SaveCodec,
     SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage,
-    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MAX_SAVE_PAYLOAD,
+    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MAX_SAVE_PAYLOAD, MIGRATE_ADD_ITEMS,
     MIGRATE_ADD_TOMBSTONES, MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_CHUNK,
     SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
 };
+pub use saved_items::{place_saved_items, ItemCount, ItemsSave, SavedItems, SlotSave};
 pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
     ScenarioStep,

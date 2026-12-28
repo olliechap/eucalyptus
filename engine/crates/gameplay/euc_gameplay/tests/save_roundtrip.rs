@@ -1,6 +1,6 @@
 //! GAME-16's round-trip gate (gameplay spec, Testing: "Round-trip every persistent component"):
 //! seeded worlds of persistent entities, with every part a pawn save holds (transform, movement,
-//! respawn point), authored and minted guids, tombstones and a participant's blob, are captured,
+//! respawn point, inventory, carried counts), authored and minted guids, tombstones and a participant's blob, are captured,
 //! written, read, restored into a fresh world and captured again: the two saves are equal. The
 //! cell part of the round trip is in `tests/save_cells.rs` (feature `world`).
 
@@ -11,6 +11,7 @@ use euc_gameplay::harness::wp;
 use euc_gameplay::*;
 use euc_math::{Quat, Rng, StreamId, Vec3};
 use euc_physics::WorldTransform;
+use euc_reflect::LocKey;
 
 const WORLDS: u32 = 300;
 
@@ -68,10 +69,61 @@ fn random_movement(rng: &mut Rng) -> CharacterMovement {
     m
 }
 
+fn pack_and_catalog() -> (Arc<InventoryLayout>, ItemCatalog) {
+    let item = |id: &str, max_stack, equip: Option<&str>| ItemDef {
+        id: id.into(),
+        name: LocKey::from_id(id),
+        category: None,
+        max_stack,
+        weight_kg: 0.1,
+        equip: equip.map(Into::into),
+        use_ability: None,
+    };
+    let layout = InventoryLayout {
+        name: "pack".into(),
+        slots: vec![
+            SlotKind::General,
+            SlotKind::Equipment("hand".into()),
+            SlotKind::General,
+            SlotKind::General,
+        ],
+        max_weight_kg: Some(4.0),
+    };
+    let items = vec![item("bolt", 20, None), item("lamp", 1, Some("hand"))];
+    (Arc::new(layout), ItemCatalog::new(items).unwrap())
+}
+
+/// A bag filled by the calls a game makes, with gaps and part stacks.
+fn random_bag(rng: &mut Rng, world: &mut World, e: Entity, layout: &Arc<InventoryLayout>) {
+    world.insert(e, Inventory::new(Arc::clone(layout))).unwrap();
+    let lamps = give(world, e, "lamp", rng.range_u32(0..2)).unwrap();
+    give(world, e, "bolt", rng.range_u32(0..50)).unwrap();
+    let mut ops = Vec::new();
+    if lamps == 1 && rng.chance(0.5) {
+        ops.push(InventoryOp::Equip { from: 0, to: 1 });
+    }
+    if world.get::<Inventory>(e).unwrap().slot(3).is_none()
+        && world
+            .get::<Inventory>(e)
+            .unwrap()
+            .slot(2)
+            .is_some_and(|s| s.count > 1)
+    {
+        ops.push(InventoryOp::Split {
+            from: 2,
+            to: 3,
+            count: 1,
+        });
+    }
+    apply_txn(world, e, &InventoryTxn { txn_id: 1, ops }).unwrap();
+}
+
 /// A random world: authored and minted persistent entities, some destroyed, and notes.
 fn random_world(rng: &mut Rng, notes: &Arc<Mutex<Vec<u8>>>) -> World {
     let mut world = World::new(WorldDesc::default());
     let count = rng.range_u32(0..24);
+    let (layout, catalog) = pack_and_catalog();
+    world.insert_resource(catalog);
     let mut authored: Vec<Entity> = Vec::new();
     for i in 0..count {
         let e = world.spawn();
@@ -100,6 +152,15 @@ fn random_world(rng: &mut Rng, notes: &Arc<Mutex<Vec<u8>>>) -> World {
                     },
                 )
                 .unwrap();
+        }
+        if rng.chance(0.4) {
+            random_bag(rng, &mut world, e, &layout);
+        }
+        if rng.chance(0.3) {
+            let mut carried = Carried::default();
+            carried.add("scrap", rng.range_u32(0..100));
+            carried.add("key.red", 1);
+            world.insert(e, carried).unwrap();
         }
         if rng.chance(0.5) {
             // Authored: a level's guid.
@@ -141,6 +202,18 @@ fn every_saved_part_round_trips_through_a_file_and_a_fresh_world() {
         let mut fresh = World::new(WorldDesc::default());
         restore_save(&mut fresh, &read, &back_participants).unwrap();
         assert_eq!(*notes_back.lock().unwrap(), *notes.lock().unwrap());
+        // Spawned entities have no bag until the game gives them one; half the time it does.
+        if round % 2 == 0 {
+            let (layout, catalog) = pack_and_catalog();
+            fresh.insert_resource(catalog);
+            for pawn in saved.global.pawns.iter().filter(|p| p.items.is_some()) {
+                let e = fresh.guid_entity(pawn.guid).unwrap();
+                fresh
+                    .insert(e, Inventory::new(Arc::clone(&layout)))
+                    .unwrap();
+                assert_eq!(place_saved_items(&mut fresh, e), Ok(0));
+            }
+        }
         let again = capture_save(&fresh, &back_participants, header()).unwrap();
         assert_eq!(
             again, saved,

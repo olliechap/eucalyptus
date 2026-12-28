@@ -18,6 +18,8 @@ fn game() -> SaveGame {
         global: GlobalSave {
             pawns: vec![PawnSave {
                 riding: None,
+                items: None,
+                carried: None,
                 guid: EntityGuid(3),
                 transform: WorldTransform::at(wp(1.0, 2.0, 3.0)),
                 movement: None,

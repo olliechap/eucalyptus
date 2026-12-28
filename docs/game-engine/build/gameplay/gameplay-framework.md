@@ -2900,7 +2900,7 @@ loaded into a fresh world and partition and streamed back),
 `a_persistent_entity_a_cell_owns_is_saved_in_its_cell_not_as_a_pawn`,
 `a_schema_3_save_with_tombstones_stays_gone_cell_by_cell` (the migration fixture: a schema 3
 file with tombstones from two cells loads, each cell takes its own as it streams in, and a save
-between the two keeps only the unplaced one global), `a_schema_4_save_is_refused_by_a_schema_3_build`,
+between the two keeps only the unplaced one global), `a_schema_4_save_is_refused_by_a_schema_3_build` (now `a_save_with_cells_is_refused_by_a_schema_3_build`),
 `loading_into_live_cells_is_refused_and_leaves_the_world_alone`,
 `a_damaged_cell_delta_is_refused`, `a_busy_partition_fails_the_save_without_waiting`,
 `the_same_play_gives_the_same_save_bytes`, `without_a_store_cells_are_written_empty`.
@@ -3587,7 +3587,7 @@ of a dedicated server (invariant 2), the anti-dupe path, fuzzing of `InventoryTx
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-16, GAME-17, GAME-61 | todo |
+| P5 | M | GAME-16, GAME-17, GAME-61 | review |
 
 **Goal.** A pawn's `Inventory` and `Carried` come back from a save, slot for slot. After a patch that changes
 items or bags, what no longer fits is kept and reported, never lost.
@@ -3696,6 +3696,17 @@ passes; the guide, spec and `progress.md` are updated.
 inventories (GAME-62). Attributes, effects and active abilities in saves.
 
 **Spec.** Gameplay-framework Save/load in a streamed world.
+
+**Built (2026-12-28).** As above, with these notes.
+- The types, `place_saved_items` and the capture and restore are in a module of their own,
+  `src/saved_items.rs`; `inventory.rs` gained the call that fills one slot.
+- `SavedItems::items` lists what an entity's record holds, for a game to show.
+- Two cases the text left open, both settled so that nothing is lost. A `Waiting` beside a bag that nobody
+  placed is saved as the bag's slots with the waiting items in `unplaced`. A `Left` on an entity whose bag is
+  gone is saved as `unplaced` with no slots.
+- `other equip` alone leaves items only when the general slots are full, so that cause's cases use a full bag.
+- Provisional on: GAME-16, GAME-17 (review), and GAME-61 in the same change.
+
 
 ### GAME-64 Session-world agent commands
 

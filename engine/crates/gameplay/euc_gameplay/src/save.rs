@@ -64,7 +64,7 @@ use euc_ecs::{Component, Entity, EntityGuid, GuidMinter, GuidMinterState, Resour
 use euc_physics::WorldTransform;
 use serde::{Deserialize, Serialize};
 
-use crate::{CharacterMovement, RespawnPoint};
+use crate::{Carried, CharacterMovement, ItemsSave, RespawnPoint, SavedItems};
 
 pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
 /// Container format this build writes; it reads every format up to it. Format 1 stored the
@@ -82,8 +82,8 @@ const SAVE_ZSTD_LEVEL: u8 = 3;
 /// Payload schema this build writes. Raise it, and add a [`Migration`] to [`engine_migrations`],
 /// when `SaveGame` changes. Schema 2 (GAME-31) keys entities by guid instead of `save_id`;
 /// schema 3 (GAME-43) adds tombstones; schema 4 (GAME-45) moves cell content's tombstones and
-/// pawns into the cells' deltas.
-pub const SAVE_SCHEMA: u32 = 4;
+/// pawns into the cells' deltas; schema 5 (GAME-63) lets a pawn hold items.
+pub const SAVE_SCHEMA: u32 = 5;
 /// The [`GuidMinter`] id the save owns: persistent entities spawned in play get their runtime
 /// guids from it.
 pub const SAVE_MINTER_ID: u32 = 0;
@@ -128,6 +128,10 @@ pub enum SaveError {
     /// The save's guid minter could not mint or resume.
     #[error("save guid minter: {0}")]
     Minter(String),
+    /// An [`Inventory`](crate::Inventory) at capture holds an item that no
+    /// [`ItemCatalog`](crate::ItemCatalog) names: a save would leave it out.
+    #[error("saved items: {0}")]
+    Items(String),
     /// The [`CellStore`] could not save or load the cells: the partition is busy, has live
     /// cells on a load, or keeps no deltas.
     #[error("save cells: {0}")]
@@ -180,6 +184,13 @@ pub struct PawnSave {
     /// the bytes it had before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub riding: Option<RideSave>,
+    /// Its [`Inventory`](crate::Inventory) and [`SavedItems`] (GAME-63); `None` when it had
+    /// neither, and in a save from before schema 5, whose load leaves the live bag alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<ItemsSave>,
+    /// Its [`Carried::items`] (GAME-63). The limits are the game's and are not saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried: Option<BTreeMap<String, u32>>,
 }
 
 /// A rider's seat in a save: its mount by guid and the seat's index in its `Mountable`.
@@ -315,6 +326,14 @@ fn migrate_cell_tombstones(value: &mut serde_json::Value) -> Result<(), String> 
         .ok_or_else(|| "damaged: the save has no global tombstones list".into())
 }
 
+/// Schema 4 to 5 (GAME-63): the payload is unchanged; a schema 5 pawn may hold `items` and
+/// `carried`. The bump makes a build that reads only schema 4 refuse a schema 5 file, which it
+/// would load without the items.
+pub const MIGRATE_ADD_ITEMS: Migration = Migration {
+    from: 4,
+    apply: |_| Ok(()),
+};
+
 /// The engine's save migrations, oldest first; [`SaveCodec::default`] has them. A game's own steps
 /// do not go on this list: they have a schema number of their own, [`SaveCodec::with_game`].
 pub fn engine_migrations() -> Vec<Migration> {
@@ -322,6 +341,7 @@ pub fn engine_migrations() -> Vec<Migration> {
         MIGRATE_SAVE_IDS_TO_GUIDS,
         MIGRATE_ADD_TOMBSTONES,
         MIGRATE_CELL_TOMBSTONES,
+        MIGRATE_ADD_ITEMS,
     ]
 }
 
@@ -1226,6 +1246,8 @@ pub fn capture_save_with(
             movement,
             respawn: world.get::<RespawnPoint>(e).copied(),
             riding,
+            items: crate::saved_items::capture(world, e)?,
+            carried: world.get::<Carried>(e).map(|c| c.items.clone()),
         });
     }
     pawns.sort_by_key(|p| p.guid);
@@ -1267,6 +1289,9 @@ pub struct Restored {
     /// [`Persistent`] and saved state), not as the level authored it; reloading the level first
     /// brings back the whole entity. A load that drops any warns once with this count.
     pub dropped_tombstones: usize,
+    /// Entities with a [`SavedItems`] after the load: items that wait for a bag or no longer fit
+    /// one. A load that leaves items out of a bag warns once.
+    pub items_left: usize,
 }
 
 /// Whether `guid` is a runtime guid minted by the save's minter, [`SAVE_MINTER_ID`].
@@ -1283,6 +1308,11 @@ fn minted_by_save(guid: EntityGuid) -> bool {
 /// spawned after the save, and is despawned; authored and derived guids are left alone. The
 /// world's [`GuidMinter`] resumes from the saved state, or from the live one when that is
 /// further on, so it never mints a guid either has given out.
+///
+/// Saved items replace what a live entity's [`Inventory`](crate::Inventory) and [`Carried`] hold;
+/// what its bag cannot take stays in [`SavedItems`]. A load sends no
+/// [`ItemEquipped`](crate::ItemEquipped): a game sets what its equipment does from the slots after
+/// one.
 ///
 /// [`restore_save_with`] with no [`CellStore`]: a save's cells are not applied, and a load that
 /// leaves any warns once.
@@ -1381,6 +1411,30 @@ pub fn restore_save_with(
         if let Some(r) = saved.respawn {
             let _ = world.insert(e, r);
         }
+        if let Some(items) = &saved.items {
+            crate::saved_items::restore(world, e, items);
+        }
+        if let Some(items) = &saved.carried {
+            let mut carried = world.get::<Carried>(e).cloned().unwrap_or_default();
+            carried.items.clone_from(items);
+            let _ = world.insert(e, carried);
+        }
+    }
+    let holders = world.entities_with::<SavedItems>();
+    restored.items_left = holders.len();
+    let left: BTreeSet<&str> = holders
+        .iter()
+        .filter_map(|&e| world.get::<SavedItems>(e))
+        .flat_map(SavedItems::items)
+        .map(|(item, _)| item)
+        .collect();
+    if !left.is_empty() {
+        tracing::warn!(
+            target: "euc.gameplay",
+            entities = restored.items_left,
+            items = ?left.iter().take(5).collect::<Vec<_>>(),
+            "saved items are not in a bag: they stay in SavedItems and in the next save"
+        );
     }
     // Riders (ANIM-25), once every saved entity is in place: stand-ups first, so a seat a live
     // rider holds is free for the one the save has on it.
