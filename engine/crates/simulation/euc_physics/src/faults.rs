@@ -100,6 +100,7 @@ thread_local! {
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
     static EXACT_FIELD_RAYS_OFF: Cell<bool> = Cell::new(before("phys58"));
     static SEAMS_KEPT: Cell<bool> = Cell::new(before("phys09d"));
+    static ALL_COPIES: Cell<bool> = const { Cell::new(false) };
     static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
     static ALL_PAIRS: Cell<bool> = const { Cell::new(false) };
     static LOOKS: Cell<Option<usize>> = const { Cell::new(None) };
@@ -273,6 +274,16 @@ pub fn set_seams_kept(kept: bool) -> bool {
 
 pub(crate) fn seams_kept() -> bool {
     SEAMS_KEPT.with(Cell::get)
+}
+
+/// Has every dynamic body within the margin of a region copied into it (`true`), whether or not it can meet anything there, as before
+/// PHYS-82d, in worlds that this thread steps, or turns that back off.
+pub fn set_all_copies(on: bool) -> bool {
+    ALL_COPIES.with(|c| c.replace(on))
+}
+
+pub(crate) fn all_copies() -> bool {
+    ALL_COPIES.with(Cell::get)
 }
 
 /// Takes away what a load brakes a joint by (`brake`), and the friction of limits that are pressed (`stops`), in worlds that this

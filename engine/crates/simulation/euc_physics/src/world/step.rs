@@ -230,6 +230,8 @@ struct Slot {
     is_fixed: bool,
     /// Made, moved or given other colliders since the last step.
     is_changed: bool,
+    /// The copy of another region's dynamic body that is asleep there. That it is made here or put elsewhere wakes nothing.
+    is_sleepers_copy: bool,
     /// Whether its pairs are looked at.
     is_live: bool,
     /// Lost or met something that wakes it.
@@ -1357,7 +1359,7 @@ impl PhysicsWorld {
             (&st.bodies, &st.colliders),
             &st.impulse_joints,
             |c| near.get(key(c).0 as usize).is_some_and(|n| *n > 1),
-            |a, b| hooks.layers_meet(Some(a), Some(b)),
+            |a, b| hooks.is_ground(a, b),
         );
         let settings = solve::Settings {
             gravity: self.desc.gravity,
@@ -1436,7 +1438,9 @@ fn note_changes(
                 events.push(p.event(false, rp::CollisionEventFlags::REMOVED));
                 for body in p.bodies.iter().filter(|_| !p.is_sensor) {
                     let is_out = bodies.get(*body).is_some_and(|rb| is_held(*body, rb));
-                    if is_out {
+                    // The copy of what is only farther off now rouses it as that itself would, and it may fall asleep as soon.
+                    let is_parted = p.colliders.iter().any(|c| st.seam.parted.contains(c));
+                    if is_out || is_parted {
                         roused.push(*body);
                     } else if let Some(rb) = bodies.get_mut(*body) {
                         rb.wake_up(true);
@@ -1525,10 +1529,13 @@ fn note_changes(
             Kind::Still
         };
         is_any_turned |= is_fixed && is_changed;
+        // No other body is of this type.
+        let is_loose_copy = rb.body_type() == rp::RigidBodyType::KinematicVelocityBased;
         s.slots[i] = Slot {
             kind,
             is_fixed,
             is_changed,
+            is_sleepers_copy: is_loose_copy && rb.user_data & seams::SLEEPS != 0,
             is_roused: std::mem::take(&mut known.is_roused),
             root: i as u32,
             ..Slot::default()
@@ -1564,7 +1571,8 @@ fn note_changes(
     for p in own.mobile().filter(|p| p.is_touching && !p.is_sensor) {
         for (this, other) in [(0, 1), (1, 0)] {
             let of = index(p.bodies[other]);
-            if s.slots[of].is_changed && !is_asleep(&s.slots[of], &own.known[of]) {
+            let slot = &s.slots[of];
+            if slot.is_changed && !slot.is_sleepers_copy && !is_asleep(slot, &own.known[of]) {
                 s.slots[index(p.bodies[this])].is_roused = true;
             }
         }
@@ -1772,7 +1780,8 @@ fn find_contacts(
         // Two that were put there asleep stay so.
         let wakes = |b: &Body| {
             let slot = &s.slots[index(*b)];
-            slot.is_live || (slot.is_changed && slot.kind != Kind::Dynamic)
+            let is_put = slot.kind != Kind::Dynamic && !slot.is_sleepers_copy;
+            slot.is_live || (slot.is_changed && is_put)
         };
         if pair.is_touching && !pair.is_sensor && pair.bodies.iter().any(wakes) {
             for body in pair.bodies {

@@ -294,6 +294,46 @@ fn bench_seam_heap() {
     );
 }
 
+/// 2,000 awake boxes in a field over the corner, each with a sensor round it and none swept, and then 20 more that are swept: a
+/// sensor is looked at with the swept bodies only (PHYS-82d).
+#[test]
+#[ignore = "a benchmark"]
+fn bench_seam_pickups() {
+    let _alone = exclusive();
+    for (name, swept) in [("pickups", 0), ("pickups_and_20_swept", 20)] {
+        compare(
+            name,
+            30,
+            |w| {
+                for i in 0..2_000 + swept {
+                    let p = at(
+                        f64::from(i % 45) * 2.5 - 55.0,
+                        0.3,
+                        f64::from(i / 45) * 2.5 - 55.0,
+                    );
+                    if i >= 2_000 {
+                        let body = BodyDesc {
+                            ccd: Ccd::Swept,
+                            linear_velocity: Vec3::new(0.0, 0.0, 60.0),
+                            gravity_scale: 0.0,
+                            ..awake(p)
+                        };
+                        add(w, &body, ShapeRef::sphere(0.2));
+                        continue;
+                    }
+                    let b = add(w, &awake(p), ShapeRef::cuboid(Vec3::ONE * 0.3));
+                    let sensor = ColliderDesc {
+                        sensor: true,
+                        ..ColliderDesc::new(ShapeRef::sphere(1.0))
+                    };
+                    w.attach_collider(b, &sensor).unwrap();
+                }
+            },
+            |_, _| {},
+        );
+    }
+}
+
 /// A joined train 200 m long that goes 1.5 km at 40 m/s over city cells of 1,000 static boxes each in one batch, on regions of
 /// 256 m: what each step takes in the middle and at the worst, with no regions and with. No region's margin holds the train, so
 /// the one it is in copies the cells under it as it goes (PHYS-53).

@@ -36,6 +36,17 @@ fn plain_world() -> PhysicsWorld {
     PhysicsWorld::new(desc(None, at(0.0, 0.0, Z))).unwrap()
 }
 
+/// Either world on the engine's own step, whatever the run is on: for what the backend's does not do.
+fn own_step(size: Option<f64>) -> PhysicsWorld {
+    let origin = size.map_or(at(0.0, 0.0, Z), |_| WorldPos::ORIGIN);
+    PhysicsWorld::new(PhysicsWorldDesc {
+        in_house_detection: true,
+        in_house_step: true,
+        ..desc(size, origin)
+    })
+    .unwrap()
+}
+
 /// SplitMix64.
 struct Rng(u64);
 
@@ -2096,4 +2107,616 @@ fn a_restore_leaves_a_pile_asleep_on_a_static_of_the_next_region() {
         w.step(&jobs, DT);
     }
     assert!((pos(&w, pile[0]).y - 0.5).abs() < 0.01);
+}
+
+// ------------------------------------------------------------------ copies
+
+/// A corner of four regions with a bit of everything on it: a heap, fast bodies, long ones, bodies with sensors of their own,
+/// joined and sleeping ones, movers, and with `cut` a row of slabs that is longer than a region's frame, so that it is cut at
+/// the edges and touches across them.
+struct Corner {
+    world: PhysicsWorld,
+    loose: Vec<BodyHandle>,
+    movers: Vec<(BodyHandle, WorldPos, Vec3)>,
+}
+
+fn corner(seed: u64, cut: bool) -> Corner {
+    let mut rng = Rng(seed);
+    let mut w = own_step(Some(256.0));
+    let mut ecs = World::new(WorldDesc::default());
+    let mut named = |body: BodyDesc| BodyDesc {
+        entity: Some(ecs.spawn()),
+        ..body
+    };
+    for (x, z) in [
+        (-128.0, -128.0),
+        (-128.0, 128.0),
+        (128.0, -128.0),
+        (128.0, 128.0),
+    ] {
+        add(
+            &mut w,
+            named(BodyDesc::fixed(at(x, -0.5, z))),
+            ColliderDesc::new(ShapeRef::cuboid(Vec3::new(128.0, 0.5, 128.0))),
+        );
+    }
+    let mut loose: Vec<BodyHandle> = Vec::new();
+    let mut movers = Vec::new();
+    for i in 0..140 {
+        let (wide, up) = match i % 12 {
+            0 | 4 | 8 => (2.0, 0.6 + f64::from(i / 12) * 0.9),
+            3 | 6 | 9 => (40.0, 1.0 + f64::from(i % 7)),
+            _ => (6.0, 1.0 + f64::from(i % 7)),
+        };
+        let p = at(rng.range(wide), up, rng.range(wide));
+        let what = rng.next() % 12;
+        let fast = match what {
+            0..3 => 150.0,
+            10.. => 0.0,
+            _ => 6.0,
+        };
+        let v = Vec3::new(rng.range(fast) as f32, 0.0, rng.range(fast) as f32);
+        if what == 9 {
+            let shape = ShapeRef::cuboid(Vec3::new(3.0, 0.5, 1.0));
+            let collider = ColliderDesc {
+                sensor: i % 2 == 0,
+                ..ColliderDesc::new(shape)
+            };
+            let b = add(&mut w, named(BodyDesc::kinematic(p)), collider);
+            movers.push((b, p, v));
+            continue;
+        }
+        let shape = match what {
+            3 => ShapeRef::cuboid(Vec3::new(20.0, 0.2, 0.3)),
+            0 | 4 | 5 => ShapeRef::sphere(0.4),
+            _ => ShapeRef::cuboid(Vec3::new(0.5, 0.4, 0.45)),
+        };
+        let body = BodyDesc {
+            linear_velocity: v,
+            ..BodyDesc::dynamic(p)
+        };
+        let b = add(&mut w, named(body), ColliderDesc::new(shape));
+        if what == 1 || what == 6 {
+            let sensor = ColliderDesc {
+                sensor: true,
+                ..ColliderDesc::new(ShapeRef::sphere(3.0))
+            };
+            w.attach_collider(b, &sensor).unwrap();
+        }
+        if what == 7
+            && let Some(a) = loose.last().copied()
+        {
+            let (from, to) = (pos(&w, a), pos(&w, b));
+            let arm = Vec3::new(
+                (from.x - to.x) as f32,
+                (from.y - to.y) as f32,
+                (from.z - to.z) as f32,
+            );
+            w.create_joint(&JointDesc {
+                frame_b: Transform {
+                    translation: arm,
+                    ..Transform::IDENTITY
+                },
+                ..JointDesc::new(a, Some(b), JointKind::Spherical)
+            })
+            .unwrap();
+        }
+        if what == 11 {
+            w.put_to_sleep(b).unwrap();
+        }
+        loose.push(b);
+    }
+    for i in 0..if cut { 45 } else { 0 } {
+        let slab = BodyDesc {
+            gravity_scale: 0.0,
+            ..BodyDesc::dynamic(at(-4_400.0 + 199.9 * f64::from(i), 9.0, 0.3))
+        };
+        let shape = ShapeRef::cuboid(Vec3::new(100.0, 0.5, 0.5));
+        add(&mut w, named(slab), ColliderDesc::new(shape));
+    }
+    Corner {
+        world: w,
+        loose,
+        movers,
+    }
+}
+
+/// PHYS-82d: a dynamic body is copied only into the regions of those that it can come near, and nothing moves or is told
+/// otherwise than with a copy of each in every region within the margin: not in a step, nor in one of a part of the bodies, nor
+/// after going back.
+#[test]
+#[cfg(feature = "test-faults")]
+fn fewer_copies_change_nothing() {
+    fewer_copies(&[0, 1], 30);
+}
+
+/// A row on an edge goes to the one region and then to the other. In the first of these ticks an end of it is far past the edge,
+/// beside the last piece, which is too far from any edge to be looked at but for that.
+#[test]
+#[cfg(feature = "test-faults")]
+fn what_is_put_far_past_an_edge_is_seen_there() {
+    let run = |all: bool| {
+        let was = faults::set_all_copies(all);
+        let jobs = JobSystem::new(0);
+        let mut w = own_step(Some(256.0));
+        floor(&mut w, 100.0);
+        let mut ecs = World::new(WorldDesc::default());
+        for i in 0..17 {
+            let piece = BodyDesc {
+                entity: Some(ecs.spawn()),
+                ..BodyDesc::dynamic(at(60.0 - 8.0 * f64::from(i), 0.5, Z))
+            };
+            let shape = ShapeRef::cuboid(Vec3::new(4.0, 0.5, 0.5));
+            add(&mut w, piece, ColliderDesc::new(shape));
+        }
+        let mut told = Vec::new();
+        for _ in 0..60 {
+            w.step(&jobs, DT);
+            told.push((w.state_hash(), w.stats().sleeping, w.events().to_vec()));
+        }
+        assert_eq!(w.stats().sleeping, 17);
+        faults::set_all_copies(was);
+        told
+    };
+    assert_eq!(run(false), run(true));
+}
+
+/// The WP's full size.
+#[test]
+#[ignore = "release: 40 worlds for 560 ticks, twice"]
+#[cfg(feature = "test-faults")]
+fn fewer_copies_change_nothing_at_full_size() {
+    fewer_copies(&(0..40).collect::<Vec<_>>(), 80);
+}
+
+#[cfg(feature = "test-faults")]
+fn fewer_copies(seeds: &[u64], ticks: usize) {
+    let run = |seed: u64, all: bool| {
+        let was = faults::set_all_copies(all);
+        let jobs = JobSystem::new(0);
+        let cut = seed.is_multiple_of(2);
+        let Corner {
+            world: mut w,
+            loose,
+            movers,
+        } = corner(seed, cut);
+        let third: Vec<BodyHandle> = loose.iter().copied().step_by(3).collect();
+        let (mut told, mut copies, mut cuts) = (Vec::new(), 0, 0);
+        let mut go = |w: &mut PhysicsWorld, ticks: usize, part: bool| {
+            for t in 0..ticks {
+                for (b, p, v) in &movers {
+                    let by = (w.tick() as f64 * 0.03).sin();
+                    let to = DVec3::new(
+                        p.0.x + f64::from(v.x) * by,
+                        p.0.y,
+                        p.0.z + f64::from(v.z) * by,
+                    );
+                    w.set_kinematic_target(*b, WorldPos(to), Quat::IDENTITY)
+                        .unwrap();
+                }
+                if t % 8 == 7 {
+                    w.step_subset(&jobs, DT, &third).unwrap();
+                } else {
+                    w.step(&jobs, DT);
+                }
+                // Going back with a part of a world is not exact where a body has gone to another region since, as those of a
+                // row that is cut do.
+                let events = if part {
+                    String::new()
+                } else {
+                    format!("{:?}", w.events())
+                };
+                let state = if part && cut { 0 } else { w.state_hash() };
+                told.push((state, events));
+                copies += w.stats().ghosts;
+                cuts += w.stats().split_groups;
+            }
+        };
+        go(&mut w, ticks, false);
+        let whole = w.snapshot();
+        let moving = w.snapshot_filtered(&PhysicsSnapshotFilter::moving());
+        let some = w.snapshot_filtered(&PhysicsSnapshotFilter::only(third.iter().copied()));
+        go(&mut w, ticks, false);
+        w.restore(&some.unwrap()).unwrap();
+        go(&mut w, ticks / 2, true);
+        w.restore(&moving.unwrap()).unwrap();
+        go(&mut w, ticks / 2, true);
+        w.restore(&whole).unwrap();
+        go(&mut w, 4 * ticks, false);
+        faults::set_all_copies(was);
+        (told, copies, cuts)
+    };
+    for seed in seeds.iter().copied() {
+        let (want, every, cuts) = run(seed, true);
+        let (got, few, _) = run(seed, false);
+        let first = want.iter().zip(&got).position(|(a, b)| a != b);
+        assert_eq!(first, None, "world {seed}: the first tick that differs");
+        assert!(few < every, "{few} copies of {every}");
+        assert_eq!(cuts > 0, seed % 2 == 0, "world {seed} is cut {cuts} times");
+    }
+}
+
+/// A sensor on a loose body tells of loose bodies of the next region that come into it and leave it in the same ticks as without
+/// regions, at any speed, and once more after going back to any tick. Bodies by an edge that nothing comes near have no copies.
+#[test]
+fn a_loose_sensor_tells_across_a_seam() {
+    let run = |mut w: PhysicsWorld| {
+        let jobs = JobSystem::new(0);
+        let mut ecs = World::new(WorldDesc::default());
+        let mut thrown = |[x, y]: [f64; 2], speed: f32, collider: ColliderDesc| {
+            let body = BodyDesc {
+                gravity_scale: 0.0,
+                linear_velocity: Vec3::new(0.0, 0.0, speed),
+                entity: Some(ecs.spawn()),
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(x, y, Z - f64::from(speed) * 0.4))
+            };
+            add(&mut w, body, collider)
+        };
+        let sensor = ColliderDesc {
+            sensor: true,
+            ..ColliderDesc::new(ShapeRef::sphere(2.0))
+        };
+        thrown([-1.5, 5.0], 0.0, sensor);
+        for (y, speed) in [(4.2, 15.0), (5.0, 40.0), (5.8, 90.0)] {
+            thrown([0.35, y], speed, cube(0.3));
+        }
+        let told = |w: &PhysicsWorld| -> Vec<String> {
+            w.events().iter().map(|e| format!("{e:?}")).collect()
+        };
+        let (mut out, mut copies) = (Vec::new(), Vec::new());
+        for t in 0..60 {
+            let before = w.snapshot_filtered(&PhysicsSnapshotFilter::moving());
+            w.step(&jobs, DT);
+            let first = told(&w);
+            copies.push(w.stats().ghosts);
+            for _ in 0..t % 7 {
+                w.step(&jobs, DT);
+            }
+            w.restore(&before.unwrap()).unwrap();
+            w.step(&jobs, DT);
+            assert_eq!(told(&w), first, "tick {t} again");
+            out.extend(first.into_iter().map(|e| (t, e)));
+        }
+        assert_eq!(w.stats().transfers, 0);
+        (out, copies)
+    };
+    let (want, _) = run(own_step(None));
+    let (got, copies) = run(own_step(Some(256.0)));
+    assert_eq!(got, want);
+    assert_eq!(want.len(), 6, "{want:?}");
+    assert!(copies.iter().any(|c| *c > 0));
+    assert_eq!((copies[0], copies[59]), (0, 0));
+}
+
+/// A ball that a heavy one strikes and sends back passes, in that same tick, through a thin sensor on a loose body of the next
+/// region: it was not on its way so far when the tick began.
+#[test]
+fn a_struck_ball_is_told_of_by_a_sensor_across_a_seam() {
+    let run = |mut desc: PhysicsWorldDesc, ccd: Ccd, from: f64| {
+        let bouncy = PhysicsMaterial {
+            name: "bouncy".into(),
+            restitution: 1.0,
+            ..PhysicsMaterial::default()
+        };
+        let material = desc.materials.add(bouncy).unwrap();
+        let mut w = PhysicsWorld::new(desc).unwrap();
+        let jobs = JobSystem::new(0);
+        let mut ecs = World::new(WorldDesc::default());
+        let mut floating = |x: f64, speed: f32, collider: ColliderDesc| {
+            let body = BodyDesc {
+                ccd,
+                gravity_scale: 0.0,
+                linear_velocity: Vec3::new(speed, 0.0, 0.0),
+                entity: Some(ecs.spawn()),
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(x, 5.0, Z))
+            };
+            add(&mut w, body, collider)
+        };
+        let gate = ShapeRef::cuboid(Vec3::new(0.05, 0.2, 0.2));
+        let gate = ColliderDesc {
+            sensor: true,
+            ..ColliderDesc::new(gate)
+        };
+        floating(0.4, 0.0, gate);
+        let ball = |radius: f32| ColliderDesc {
+            material,
+            ..ColliderDesc::new(ShapeRef::sphere(radius))
+        };
+        floating(from, -40.0, ball(0.1));
+        floating(from - 3.73, 60.0, ball(0.6));
+        let mut out = Vec::new();
+        for _ in 0..8 {
+            w.step(&jobs, DT);
+            let sensed = w.events().iter().map(|e| format!("{e:?}"));
+            out.extend(sensed.filter(|e| e.contains("Trigger")));
+        }
+        // A ball may end a tick right at the gate, so it may be told of a tick later in one of the two.
+        out.sort();
+        out
+    };
+    for ccd in [Ccd::Swept, Ccd::Speculative] {
+        let mut passed = 0;
+        for i in 0..20 {
+            let from = -0.9 + 0.04 * f64::from(i);
+            let want = run(desc(None, at(0.0, 0.0, Z)), ccd, from);
+            assert_eq!(
+                run(desc(Some(256.0), WorldPos::ORIGIN), ccd, from),
+                want,
+                "{ccd:?} from {from}"
+            );
+            passed += usize::from(want.len() == 4);
+        }
+        // What is not swept against loose bodies is told of only where a tick ends in the gate.
+        assert!(passed > 10 || ccd != Ccd::Swept, "{passed}");
+    }
+}
+
+/// A row that no region holds is cut at the edges, and what one piece of it does in its region is to the bit what it does
+/// alone: the copies of its neighbours, which it touches, hold nothing up (PHYS-82d).
+#[test]
+fn a_copy_of_a_loose_body_is_no_ground() {
+    let jobs = JobSystem::new(0);
+    for seed in 0..5 {
+        let run = |row: std::ops::Range<i32>| {
+            let mut rng = Rng(seed);
+            let mut w = grid_world(256.0);
+            let mut ours = None;
+            let down = -1.0 + rng.range(0.4) as f32;
+            // A bar comes down on the edge of a stone, and the next one of the row has its top flush with that.
+            let stone = ShapeRef::cuboid(Vec3::new(3.0, 0.5, 0.9));
+            let place = at(253.0, -0.5, Z - 1.1);
+            add(&mut w, BodyDesc::fixed(place), ColliderDesc::new(stone));
+            for i in row {
+                let middle = 128.0 + 256.0 * f64::from(i);
+                let (at, shape, speed, rotation) = if i % 2 == 0 {
+                    let along = Quat::from_axis_angle(
+                        Vec3::new(0.0, 0.0, 1.0),
+                        std::f32::consts::FRAC_PI_2,
+                    );
+                    (
+                        at(middle, 0.5, Z),
+                        ShapeRef::capsule(126.5, 0.5),
+                        down,
+                        along,
+                    )
+                } else {
+                    let slab = ShapeRef::cuboid(Vec3::new(134.0, 0.5, 0.5));
+                    (at(middle, -0.5, Z + 0.3), slab, 0.0, Quat::IDENTITY)
+                };
+                let bar = BodyDesc {
+                    can_sleep: false,
+                    gravity_scale: 0.0,
+                    linear_velocity: Vec3::new(0.0, speed, 0.0),
+                    rotation,
+                    ..BodyDesc::dynamic(at)
+                };
+                let b = add(&mut w, bar, ColliderDesc::new(shape));
+                if i == 0 {
+                    ours = Some(b);
+                }
+            }
+            let (mut way, mut cuts) = (Vec::new(), 0);
+            for _ in 0..20 {
+                w.step(&jobs, DT);
+                cuts = cuts.max(w.stats().split_groups);
+                way.push(w.body_pose(ours.unwrap()));
+            }
+            (way, cuts)
+        };
+        let (alone, cuts) = run(0..1);
+        assert_eq!(cuts, 0);
+        let (in_row, cuts) = run(-20..20);
+        assert_eq!(cuts, 1);
+        assert_eq!(in_row, alone, "seed {seed}");
+    }
+}
+
+/// Ground on each side of an edge that does not reach over it, with an awake box on each that keeps its region going, and a step:
+/// ground that is new wakes what lies on it.
+fn ground_each_side(w: &mut PhysicsWorld) {
+    for side in [-1.0, 1.0] {
+        let half = Vec3::new(9.9, 0.5, 9.9);
+        let ground = BodyDesc::fixed(at(10.0 * side, -0.5, Z));
+        add(w, ground, ColliderDesc::new(ShapeRef::cuboid(half)));
+        let awake = BodyDesc {
+            can_sleep: false,
+            ..BodyDesc::dynamic(at(12.0 * side, 0.5, Z))
+        };
+        add(w, awake, cube(0.5));
+    }
+    w.step(&JobSystem::new(0), DT);
+}
+
+/// Two boxes that are put down asleep and touch over an edge stay asleep, as where there are no regions: that each has a copy
+/// beside the other from then on wakes neither (PHYS-82d).
+#[test]
+fn what_is_put_asleep_on_an_edge_stays_asleep() {
+    let jobs = JobSystem::new(0);
+    let run = |mut w: PhysicsWorld| {
+        ground_each_side(&mut w);
+        let mut ecs = World::new(WorldDesc::default());
+        for x in [-0.499, 0.499] {
+            let body = BodyDesc {
+                entity: Some(ecs.spawn()),
+                ..BodyDesc::dynamic(at(x, 0.5, Z))
+            };
+            let b = add(&mut w, body, cube(0.5));
+            w.put_to_sleep(b).unwrap();
+        }
+        let mut told = Vec::new();
+        for _ in 0..5 {
+            w.step(&jobs, DT);
+            assert_eq!(w.stats().sleeping, 2);
+            told.push(format!("{:?}", w.events()));
+        }
+        told
+    };
+    let want = run(own_step(None));
+    assert_eq!(run(own_step(Some(256.0))), want);
+}
+
+/// A row that no region holds goes whole to where most of it is. A piece far inside the region that it leaves is still told of
+/// by a sensor that stays there, in the tick in which it goes too (PHYS-82d).
+#[test]
+fn a_sensor_beside_what_leaves_from_far_inside_tells_nothing() {
+    let jobs = JobSystem::new(0);
+    let run = |mut w: PhysicsWorld| {
+        let mut ecs = World::new(WorldDesc::default());
+        let mut floating = |x: f64, speed: f32, collider: ColliderDesc| {
+            let body = BodyDesc {
+                gravity_scale: 0.0,
+                linear_velocity: Vec3::new(speed, 0.0, 0.0),
+                entity: Some(ecs.spawn()),
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(x, 5.0, Z))
+            };
+            add(&mut w, body, collider)
+        };
+        let piece = ColliderDesc::new(ShapeRef::cuboid(Vec3::new(4.0, 0.5, 0.5)));
+        // 24 pieces from x = -200 on, that go to meet 40 from x = -7.5 on.
+        let short: Vec<BodyHandle> = (0..24)
+            .map(|i| floating(-196.0 + 8.0 * f64::from(i), 3.0, piece.clone()))
+            .collect();
+        for i in 0..40 {
+            floating(-3.5 + 8.0 * f64::from(i), 0.0, piece.clone());
+        }
+        let sensor = ColliderDesc {
+            sensor: true,
+            ..ColliderDesc::new(ShapeRef::sphere(1.0))
+        };
+        floating(-196.0 + 8.0 * 9.0, 0.0, sensor);
+        let from = w.body_region(short[9]);
+        let mut told = Vec::new();
+        let mut left = None;
+        for t in 0..30 {
+            w.step(&jobs, DT);
+            let events = w.events().iter().map(|e| format!("{e:?}"));
+            told.extend(events.filter(|e| e.contains("Trigger")).map(|e| (t, e)));
+            if left.is_none() && w.body_region(short[9]) != from {
+                left = Some(t);
+            }
+        }
+        (told, left)
+    };
+    let (want, _) = run(plain_world());
+    let (got, left) = run(grid_world(256.0));
+    assert!(left.is_some_and(|t| t > 1), "{left:?}");
+    assert_eq!(got, want);
+}
+
+/// A box beside an edge goes back alone to when it touched another, which has gone over that edge since. That the other's copy
+/// goes does not have the first wait to sleep all over again: it does as with a copy of each that is within the margin
+/// (PHYS-82d).
+#[test]
+#[cfg(feature = "test-faults")]
+fn what_goes_back_from_what_went_over_an_edge_sleeps_as_soon() {
+    let run = |all: bool| {
+        let was = faults::set_all_copies(all);
+        let jobs = JobSystem::new(0);
+        let mut w = own_step(Some(256.0));
+        ground_each_side(&mut w);
+        let [goes, stays, by] = [(-2.0, 0.0), (-3.0, 0.0), (-0.6, 5.0)]
+            .map(|(x, z)| add(&mut w, BodyDesc::dynamic(at(x, 0.5, Z + z)), cube(0.5)));
+        for _ in 0..20 {
+            w.step(&jobs, DT);
+        }
+        let touching = w
+            .snapshot_filtered(&PhysicsSnapshotFilter::only([stays]))
+            .unwrap();
+        // Over the edge, beside a box there, so that a copy of it is left on this side; and then along the edge.
+        for x in [80.0, 0.6] {
+            let to = at(x, 0.5, Z + 5.0);
+            w.teleport_body(goes, to, Quat::IDENTITY).unwrap();
+            w.step(&jobs, DT);
+        }
+        assert_ne!(w.body_region(goes), w.body_region(by));
+        w.restore(&touching).unwrap();
+        w.teleport_body(goes, at(0.6, 0.5, Z - 5.0), Quat::IDENTITY)
+            .unwrap();
+        let states: Vec<_> = (0..40)
+            .map(|_| {
+                w.step(&jobs, DT);
+                (w.is_sleeping(stays), w.state_hash())
+            })
+            .collect();
+        faults::set_all_copies(was);
+        states
+    };
+    let want = run(true);
+    assert_eq!(want[9].0, Some(true));
+    assert_eq!(run(false), want);
+}
+
+/// Of two boxes that sleep one on the other the lower is put aside, near enough to have a copy beside the upper: from one side of
+/// an edge to further on that side, and from the other side over the edge. The upper one wakes and falls, as where there are no regions (PHYS-82d).
+#[test]
+fn what_leant_on_a_box_put_aside_over_an_edge_falls() {
+    let jobs = JobSystem::new(0);
+    let run = |mut w: PhysicsWorld, from: f64| {
+        ground_each_side(&mut w);
+        let [low, high] = [(from, 0.5), (0.3, 1.5)]
+            .map(|(x, y)| add(&mut w, BodyDesc::dynamic(at(x, y, Z)), cube(0.5)));
+        w.put_to_sleep(low).unwrap();
+        w.put_to_sleep(high).unwrap();
+        for _ in 0..3 {
+            w.step(&jobs, DT);
+        }
+        assert_eq!(w.stats().sleeping, 2);
+        let is_one = w.body_region(low) == w.body_region(high);
+        w.teleport_body(low, at(-1.0, 0.5, Z), Quat::IDENTITY)
+            .unwrap();
+        for _ in 0..40 {
+            w.step(&jobs, DT);
+        }
+        (pos(&w, high).y, is_one)
+    };
+    for from in [-0.3, 0.1] {
+        let (want, _) = run(own_step(None), from);
+        assert!(want < 0.6, "{want}");
+        let (got, is_one) = run(own_step(Some(256.0)), from);
+        assert_eq!(is_one, from > 0.0);
+        assert!((got - want).abs() < 0.01, "{got} {want}");
+    }
+}
+
+/// A body with a sensor that is moved at once from beside a body of the next region to far from it tells in the next step that
+/// it left it, as where there are no regions (PHYS-82d).
+#[test]
+fn a_sensor_moved_away_from_an_edge_tells_that_it_left() {
+    let jobs = JobSystem::new(0);
+    let run = |mut w: PhysicsWorld| {
+        let mut ecs = World::new(WorldDesc::default());
+        let mut floating = |x: f64, speed: f32, collider: ColliderDesc| {
+            let body = BodyDesc {
+                gravity_scale: 0.0,
+                linear_velocity: Vec3::new(speed, 0.0, 0.0),
+                entity: Some(ecs.spawn()),
+                can_sleep: false,
+                ..BodyDesc::dynamic(at(x, 5.0, Z))
+            };
+            add(&mut w, body, collider)
+        };
+        let sensor = ColliderDesc {
+            sensor: true,
+            ..ColliderDesc::new(ShapeRef::sphere(2.0))
+        };
+        let ours = floating(-1.0, 0.0, sensor);
+        floating(0.5, 0.0, cube(0.3));
+        let mut told = Vec::new();
+        for t in 0..6 {
+            if t == 3 {
+                w.teleport_body(ours, at(-30.0, 5.0, Z), Quat::IDENTITY)
+                    .unwrap();
+            }
+            w.step(&jobs, DT);
+            told.extend(w.events().iter().map(|e| (t, format!("{e:?}"))));
+        }
+        assert_eq!(w.stats().transfers, 0);
+        told
+    };
+    let want = run(plain_world());
+    assert_eq!(want.len(), 2, "{want:?}");
+    assert_eq!(run(grid_world(256.0)), want);
 }

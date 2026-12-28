@@ -455,6 +455,8 @@ struct BodyMeta {
     sleeping: bool,
     /// The farthest any collider attached so far reaches from the body's origin (PHYS-06e).
     radius: f32,
+    /// Whether any of those was a sensor (PHYS-82d).
+    has_sensor: bool,
 }
 
 /// A collider checked and ready to insert.
@@ -1015,6 +1017,13 @@ impl Hooks<'_> {
                 .unwrap_or_default()
         };
         self.matrix.collides(layer(a), layer(b))
+    }
+
+    /// Whether `ground`, of a body that is not dynamic, may hold `c` up. The copy of another region's dynamic body is moved like a
+    /// kinematic one, and holds nothing.
+    fn is_ground(&self, c: &rp::Collider, ground: &rp::Collider) -> bool {
+        ground.user_data & (seams::GHOST | seams::SOLID) != seams::GHOST
+            && self.layers_meet(Some(c), Some(ground))
     }
 
     fn solid_ghost(&self, ctx: &rp::PairFilterContext) -> bool {
@@ -1730,6 +1739,7 @@ impl PhysicsWorld {
                 entity: desc.entity,
                 sleeping: false,
                 radius: 0.0,
+                has_sensor: false,
             },
         );
         if let Some(entity) = desc.entity {
@@ -2297,6 +2307,7 @@ impl PhysicsWorld {
         if let Some(c) = st.colliders.get(raw)
             && let Some(m) = st.body_meta.get_mut(&body)
         {
+            m.has_sensor |= c.is_sensor();
             let local = c
                 .shape()
                 .compute_aabb(&c.position_wrt_parent().copied().unwrap_or_default());
@@ -2911,7 +2922,7 @@ impl PhysicsWorld {
                 (&st.bodies, &st.colliders),
                 &st.impulse_joints,
                 |_| true,
-                |a, b| hooks.layers_meet(Some(a), Some(b)),
+                |a, b| hooks.is_ground(a, b),
             );
         }
         self.pipeline.step(
