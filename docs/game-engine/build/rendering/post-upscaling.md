@@ -2900,7 +2900,7 @@ longer takes a neighbour's motion when that neighbour moves otherwise. Native re
 
 The scores of thin wires, a camera pan and a moving wire are unchanged.
 
-**Limits.** Single bright dots remain on freshly uncovered ground, until its samples have filled in. The fine grid seen
+**Limits.** Single bright dots remain on freshly uncovered ground, until its samples have filled in (fewer since POST-47). The fine grid seen
 on a character's shoulders was not reproduced in the engine's scenes, so it may remain.
 
 **Tests.** `taau_leaves_no_trail_on_the_ground_a_walker_uncovers`, which the old shader fails.
@@ -3034,5 +3034,88 @@ their times, no texture or buffer was made once each preset had settled, and mem
 work at every quality. Both follow a barrier, so their time may hold the barrier's own cost. The jump itself is gone (SET-24).
 
 **To do.** If a log shows it again: a GPU capture (Intel GPA) of one slow frame on that chip.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-47 Fewer single bright dots on uncovered ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | POST-41 | review |
+
+**Goal.** From a game's feedback list, entry 28. Under render scale, single bright dots stayed on ground that a moving thing had just
+uncovered.
+
+**Cause.** A young pixel shows one sample. A bright one stands alone until more have come.
+
+**Built (review).** Under render scale, until a pixel has three samples' worth, its light is held near the second
+brightest of its surroundings. On its first frame a wider look around it is mixed in too. Native resolution draws what it drew.
+
+**Measured** (Mesa's software Vulkan, against a 16 times supersample, before to after).
+
+| Scene | Scale | Pixels that are single dots | Mean FLIP |
+|---|---|---|---|
+| Specks (new: figures over speckled ground) | 0.5 | 0.104% to 0.039% | 0.0646 to 0.0669 |
+| Specks | 0.67 | 0.043% to 0.012% | 0.0588 to 0.0603 |
+| Posts | 0.5 | 0.545% to 0.554% | 0.0357 to 0.0359 |
+| Posts | 0.67 | 0.051% to 0.052% | 0.0276 to 0.0276 |
+| Painted lines | 0.5 | 0.555% to 0.573% | 0.0192 to 0.0194 |
+| Painted lines | 0.67 | 0.444% to 0.447% | 0.0193 to 0.0193 |
+
+Walking figures, thin wires, the pan and the moving wire moved by about 0.001 or less.
+
+**Limits.** The Specks scene's own mean FLIP got 3% worse: real specks on uncovered ground also take a few frames
+longer to show. A few dots remain. This was seen in the engine's scene, not in the game's picture, so the entry stays open until the
+game has looked at its own.
+
+**Tests.** `taau_shows_few_single_dots_on_uncovered_ground`, which the old shader fails.
+
+**Decided (the Decision Maker, 2026-12-28, not Ollie).** `reviews/engine-feedback-12-ruling.md`.
+
+**Before `done`.** With POST-41's: the game looks at its hero at half size, dots and shoulders.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-48 Steady marks beside the finished picture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | POST-42 | review |
+
+**Goal.** From a game's feedback list, entry 47. A feature that reads `POST_GRADED` gets a steady picture, but the ids beside
+it carry the nudge that temporal anti-aliasing gives the camera each frame, so an outline flickered along every edge.
+
+**Why not a corrected position.** An id is one point of the picture a frame. Moving the place it is read by the nudge gave
+876 to 940 changes in the test, against 908 without it. Points can only be steadied over time.
+
+**Built (review).** `POST_MARKS`, a texture the size of the finished picture whose red, green and blue are the share of each pixel
+that `FLAG_USER_0`, `1` and `2` cover. It is drawn only while a feature reads it. Under temporal anti-aliasing it is a running
+mean of up to 64 frames that follows each pixel's motion, is held to what the pixel's surroundings show now, and starts again where a
+mark changed. If its pipeline cannot be made, that is reported once and there is no texture.
+
+**Measured** (a still picture under TAA, changes of a pixel's mark, added up over 16 frames of a 96 by 64 picture): 908 to 0 at full size,
+1,840 to 6 at half. After a change, pixels that differ from the settled marks:
+
+| Change | Scale | After 1 frame | 4 | 8 | 64 |
+|---|---|---|---|---|---|
+| A mark put on a still thing | 1.0 | 27 | 25 | 0 | 0 |
+| The same | 0.5 | 6 | 3 | 28 | 0 |
+| A marked thing stops after moving | 1.0 | 2 | 2 | 1 | 0 |
+| The same | 0.5 | 23 | 20 | 6 | 1 |
+
+All of them lie beside an edge; none is a trail.
+
+**Cost.** At 1920 by 1080 on software Vulkan with 4 slow cores, 31 to 33 ms, where TAA took 75 to 81 and the last
+step 30 to 32. Not measured on a real GPU.
+
+**Limits.** Things without ids (terrain, ground cover, far impostors, see-through things) have no marks. Ids and depth
+themselves have no steady version. A marked thing thinner than about a third of a render pixel can still flicker; not tested.
+
+**Tests.** `marks_hold_still_under_temporal_anti_aliasing`, `marks_follow_a_change_and_a_moving_thing`, and
+`marks_stay_on_their_things_at_half_the_render_scale`.
+
+**Decided (the Decision Maker, 2026-12-28, not Ollie).** `reviews/engine-feedback-12-ruling.md`.
+
+**Before `done`.** The pass's time on a real GPU, and a person looks at an outline on a still page.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).

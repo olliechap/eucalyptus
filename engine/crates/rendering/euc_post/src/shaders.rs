@@ -601,6 +601,15 @@ fn sample_weight(d: vec2<f32>) -> f32 {
     return exp(-SAMPLE_FALLOFF * dot(d, d));
 }
 
+// A pixel just uncovered under render scale has one frame's samples, often of one bright speck
+// that is really beside it, and showed as a single bright dot for some frames (POST-47). So its
+// first frame leans on what is around it: a filter this much wider, counted as one near sample,
+// which later frames outweigh. And until it holds this many near samples, a sample that stands
+// alone among its 3x3 counts only in part.
+const AROUND_WIDER: f32 = 2.0;
+const AROUND_WEIGHT: f32 = 1.0;
+const YOUNG_SAMPLES: f32 = 3.0;
+
 // Whether a surface at view distance `found` (last frame's closest depth here) is in this frame's
 // depth two render pixels from `p`, just outside the 3x3 (POST-24). The closest depth of a 3x3
 // steps between two surfaces as the jitter moves a nearer surface's edge in and out of it; with
@@ -675,6 +684,11 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     let ratio = select(u_view.output.zw, vec2<f32>(1.0), at_render);
     var filtered = vec3<f32>(0.0);
     var filter_sum = 0.0;
+    var around = vec3<f32>(0.0);
+    var around_sum = 0.0;
+    // The brightest luma of the 3x3 and the next.
+    var brightest = 0.0;
+    var second = 0.0;
     let exposure = max(state.exposure, 1e-12);
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
@@ -693,12 +707,17 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
                 let w = sample_weight(d);
                 filtered = filtered + raw * w;
                 filter_sum = filter_sum + w;
+                let wide = sample_weight(d / AROUND_WIDER);
+                around = around + raw * wide;
+                around_sum = around_sum + wide;
             }
             let c = to_ycocg(raw * exposure);
             m1 = m1 + c;
             m2 = m2 + c * c;
             lo = min(lo, c);
             hi = max(hi, c);
+            second = max(second, min(c.x, brightest));
+            brightest = max(brightest, c.x);
             let d = textureLoad(depth_tex, q, 0);
             if (d > nearest) {
                 nearest = d;
@@ -833,6 +852,15 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     // whole kept the first frame's share large for good, and its far samples stayed as dots.
     let said = select(1.0, filter_sum / (SAMPLE_AREA * ratio.x), scaled);
     let n = min(hist_len + said, params.taa.y);
+    if (scaled && hist_len <= 0.0) {
+        let beside = around / max(around_sum, 1e-6);
+        current = (filtered + AROUND_WEIGHT * beside) / (filter_sum + AROUND_WEIGHT);
+    }
+    let young = min(YOUNG_SAMPLES, params.taa.y);
+    if (scaled && n < young) {
+        let most = mix(second, brightest, n / young);
+        current = current * min(1.0, most / max(to_ycocg(current * exposure).x, 1e-6));
+    }
     var alpha = 1.0;
     if (hist_len > 0.0) {
         alpha = said / n;
@@ -1785,5 +1813,82 @@ fn cs_bake(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let u = vec3<f32>(id) / f32(n - 1u);
     textureStore(out_lut, vec3<i32>(id), vec4<f32>(grade_color(shaper_decode(u)), 1.0));
+}
+"#;
+
+/// Group 2 of `post.marks` (POST-48): the ids, the depth, the motion, last frame's marks (one empty
+/// texel when there are none) and a linear sampler. After `VIEW_WGSL`, `SCENE_WGSL` and
+/// `USER_FLAGS_WGSL`.
+pub const MARKS_WGSL: &str = r#"
+@group(2) @binding(0) var ids_tex: texture_2d<u32>;
+@group(2) @binding(1) var depth_tex: texture_depth_2d;
+@group(2) @binding(2) var motion_tex: texture_2d<f32>;
+@group(2) @binding(3) var history_tex: texture_2d<f32>;
+@group(2) @binding(4) var lin: sampler;
+
+// The marks are the mean of at most this many frames, twice the longest run of camera nudges.
+const MARKS_FRAMES: f32 = 64.0;
+
+@fragment
+fn fs_marks(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / u_view.output.xy;
+    let last = vec2<i32>(u_view.viewport.xy) - vec2<i32>(1);
+    let middle = vec2<i32>(floor(uv * u_view.viewport.xy + u_view.jitter.xy));
+    var now = vec3<f32>(0.0);
+    var sum = 0.0;
+    var least = vec3<f32>(1.0);
+    var most = vec3<f32>(0.0);
+    var nearest = -1.0;
+    var nearest_px = clamp(middle, vec2<i32>(0), last);
+    for (var y = -1; y <= 1; y = y + 1) {
+        for (var x = -1; x <= 1; x = x + 1) {
+            let px = clamp(middle + vec2<i32>(x, y), vec2<i32>(0), last);
+            let id = textureLoad(ids_tex, px, 0).x & SLOT_MASK;
+            var marks = vec3<f32>(0.0);
+            if (id != 0u) {
+                let flags = vec3<u32>(user_flags(id - 1u));
+                let bits = vec3<u32>(INSTANCE_USER_0, INSTANCE_USER_1, INSTANCE_USER_2);
+                marks = select(vec3<f32>(0.0), vec3<f32>(1.0), (flags & bits) != vec3<u32>(0u));
+            }
+            // From the place to where this pixel's sample really was.
+            let d = vec2<f32>(px) + vec2<f32>(0.5) - u_view.jitter.xy - uv * u_view.viewport.xy;
+            let weight = exp(-2.0 * dot(d, d));
+            now = now + marks * weight;
+            sum = sum + weight;
+            least = min(least, marks);
+            most = max(most, marks);
+            let depth = textureLoad(depth_tex, px, 0);
+            if (depth > nearest) {
+                nearest = depth;
+                nearest_px = px;
+            }
+        }
+    }
+    now = now / sum;
+    // The sky has no motion of its own: it takes the camera's.
+    var motion = textureLoad(motion_tex, nearest_px, 0).xy;
+    if (nearest <= 0.0) {
+        let p = u_view.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+        let before = u_view.prev_view_proj * p;
+        let ndc = before.xy / before.w;
+        motion = uv - vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    }
+    let from_uv = uv - motion;
+    var frames = 0.0;
+    var kept = vec3<f32>(0.0);
+    if (all(from_uv >= vec2<f32>(0.0)) && all(from_uv <= vec2<f32>(1.0))) {
+        let history = textureSampleLevel(history_tex, lin, from_uv, 0.0);
+        frames = round(history.a * MARKS_FRAMES);
+        // Where nothing near is marked now nothing was left behind, and the other way round.
+        kept = clamp(history.rgb, least, most);
+        // One nudge of the camera mostly moves a share by less than half. More is a mark that was put on
+        // or taken off, or a thing that moved: the mean starts again.
+        let apart = abs(kept - now);
+        if (max(apart.x, max(apart.y, apart.z)) > 0.5) {
+            frames = 0.0;
+        }
+    }
+    frames = min(frames + 1.0, MARKS_FRAMES);
+    return vec4<f32>(mix(kept, now, 1.0 / frames), frames / MARKS_FRAMES);
 }
 "#;

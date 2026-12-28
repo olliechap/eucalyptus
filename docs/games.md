@@ -291,6 +291,11 @@ shaders with the newer compiler; without it Windows' own is used (RHI-51). Only 
 game's log says which compiler it was. `Client::failed_adapters()` lists the adapters that could not run the game, so
 it can tell the player that it is on a slower one.
 
+A laptop with a separate card draws on that card, not on the graphics built into its processor (RHI-59). It is faster
+and uses more battery. `--adapter NAME` (any part of the name) or `ClientDesc::adapter` puts another card first, and the log
+lists every card and says which one draws. A player whose first start was on the built-in chip keeps the quality preset saved
+then: the game does not raise it by itself, so offer them the automatic choice again.
+
 Put that file beside a 3D game that may run on Direct3D 12. Windows' own compiler took minutes over some of
 the engine's shaders (RHI-58), and the newer one a few seconds. Both were measured in Wine on slow cores, not yet on real
 Windows, and nobody has checked that the engine draws the same with the newer one.

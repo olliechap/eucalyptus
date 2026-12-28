@@ -6,14 +6,16 @@
 use std::sync::{Arc, Mutex};
 
 use euc_math::{DVec3, WorldPos};
-use euc_post::{PostFeature, PostHandle, LENS_COLOR, POST_COLOR, POST_GRADED, POST_LIGHT};
+use euc_post::{
+    PostFeature, PostHandle, LENS_COLOR, POST_COLOR, POST_GRADED, POST_LIGHT, POST_MARKS,
+};
 use euc_renderer::deferred::create_pipeline;
-use euc_renderer::shaders::{FULLSCREEN_WGSL, SCENE_WGSL, USER_FLAGS_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BuildContext, FrameInput, InsertionPoint, InstanceDesc, InstanceId, MaterialId, MaterialParams,
     MeshData, PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, Renderer,
     RendererDesc, ResourceUse, TextureRead, UseKind, View, ViewId, ViewTarget, FLAG_USER_0,
-    FLAG_USER_1, FLAG_USER_2, GBUFFER_IDS, OUTPUT, SCENE_HDR,
+    FLAG_USER_1, FLAG_USER_2, OUTPUT, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
@@ -26,18 +28,14 @@ const H: u32 = 64;
 
 /// Turns the pixels of instances with a game flag to their negative, and copies the rest.
 const NEGATIVE_WGSL: &str = r#"
-@group(2) @binding(0) var picture: texture_2d<f32>;
-@group(2) @binding(1) var ids: texture_2d<u32>;
+@group(1) @binding(0) var picture: texture_2d<f32>;
+@group(1) @binding(1) var marks: texture_2d<f32>;
 
 @fragment
 fn fs_negative(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(picture, vec2<i32>(pos.xy), 0);
-    // The G-buffer is at the render size, which `r.post.scale` makes smaller than the output.
-    let uv = pos.xy / vec2<f32>(textureDimensions(picture));
-    let last = vec2<i32>(u_view.viewport.xy) - vec2<i32>(1);
-    let px = min(vec2<i32>(uv * u_view.viewport.xy), last);
-    let id = textureLoad(ids, px, 0).x & SLOT_MASK;
-    if (id != 0u && user_flags(id - 1u) == INSTANCE_USER_1) {
+    // Red, green and blue are `FLAG_USER_0`, 1 and 2.
+    if (textureLoad(marks, vec2<i32>(pos.xy), 0).g > 0.5) {
         return vec4<f32>(1.0 - c.rgb, c.a);
     }
     return c;
@@ -73,6 +71,7 @@ impl RenderFeature for Negative {
     fn uses(&self) -> Vec<ResourceUse> {
         vec![
             ResourceUse::new(InsertionPoint::Post, POST_GRADED, UseKind::Read),
+            ResourceUse::new(InsertionPoint::Post, POST_MARKS, UseKind::Read),
             ResourceUse::new(InsertionPoint::Post, POST_LIGHT, UseKind::Read),
             ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Write),
         ]
@@ -81,7 +80,7 @@ impl RenderFeature for Negative {
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let entries = [
             BindingType::TEXTURE_2D_UNFILTERED,
-            BindingType::TEXTURE_2D_UINT,
+            BindingType::TEXTURE_2D_UNFILTERED,
         ];
         let layout = ctx
             .device
@@ -93,13 +92,12 @@ impl RenderFeature for Negative {
                     .map(|(ty, slot)| BindGroupLayoutEntry::new(slot, ShaderStages::FRAGMENT, ty))
                     .collect(),
             ))?;
-        let source =
-            format!("{VIEW_WGSL}{SCENE_WGSL}{USER_FLAGS_WGSL}{FULLSCREEN_WGSL}{NEGATIVE_WGSL}");
+        let source = [VIEW_WGSL, FULLSCREEN_WGSL, NEGATIVE_WGSL].concat();
         let vertex = ctx.shaders.stage(&source, "vs_fullscreen");
         let mut desc = GraphicsPipelineDesc::new("test.negative", vertex);
         desc.fragment = Some(ctx.shaders.stage(&source, "fs_negative"));
         desc.color_targets = vec![ColorTarget::new(ctx.output_format)];
-        desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+        desc.layouts = vec![ctx.view_layout, layout];
         let pipeline = create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))?;
         self.gpu = Some((pipeline, layout));
         Ok(())
@@ -121,17 +119,21 @@ impl RenderFeature for Negative {
         let Some((pipeline, layout)) = self.gpu.filter(|_| !shared.idle) else {
             return;
         };
-        // Without post's picture, leave the output to whoever else draws it.
-        if graph.texture(POST_GRADED).is_none() {
+        // Without post's picture, or its marks, leave the output
+        // to whoever else draws it.
+        if [POST_GRADED, POST_MARKS]
+            .iter()
+            .any(|name| graph.texture(name).is_none())
+        {
             return;
         }
-        let (view_layout, scene_group) = (ctx.view_layout, ctx.scene_group);
+        let view_layout = ctx.view_layout;
         graph.add_pass(
             "test.negative",
             InsertionPoint::Post,
             PassKind::Raster,
             move |pass| {
-                let [picture, ids] = [POST_GRADED, GBUFFER_IDS].map(|name| {
+                let [picture, ids] = [POST_GRADED, POST_MARKS].map(|name| {
                     pass.texture(name)
                         .map(|t| pass.read_texture(t, TextureRead::Sampled))
                 });
@@ -156,9 +158,8 @@ impl RenderFeature for Negative {
                         view_layout,
                         [BindingResource::buffer(view)],
                     );
-                    ctx.encoder.set_bind_group(1, scene_group);
                     ctx.bind_sequential(
-                        2,
+                        1,
                         "test.negative",
                         layout,
                         [picture, ids].map(BindingResource::Texture),
@@ -340,9 +341,9 @@ fn a_feature_changes_the_finished_picture_in_a_window_and_offscreen() {
             .set_material_user_flags(rig.material, FLAG_USER_1)
             .unwrap();
         near(middles(&rig.picture(windowed)), [left, negative(right)]);
-        // A shader sees an instance's flags and its material's together.
+        // An instance's flags and its material's count together, each in its own channel.
         scene_flags(&mut rig, FLAG_USER_2);
-        near(middles(&rig.picture(windowed)), [left, right]);
+        near(middles(&rig.picture(windowed)), [left, negative(right)]);
 
         // A frame in which the feature draws nothing still has a picture.
         rig.shared.lock().unwrap().idle = true;
@@ -399,6 +400,104 @@ fn marks_stay_on_their_things_at_half_the_render_scale() {
         .set_material_user_flags(rig.material, FLAG_USER_1)
         .unwrap();
     near(middles(&rig.picture(true)), [left, negative(right)]);
+}
+
+/// POST-48: with temporal anti-aliasing on, the marks stay where they are in a still picture, at full
+/// size and at half. Read without the jitter they moved a pixel to and fro along every edge.
+#[test]
+fn marks_hold_still_under_temporal_anti_aliasing() {
+    for scale in [1.0, 0.5] {
+        let Some(mut rig) = Rig::new(true) else {
+            return;
+        };
+        rig.post.update(|stack| stack.taa.enabled = true);
+        rig.post.force_render_scale(Some(scale));
+        let scene = rig.r.scene_mut();
+        scene.set_user_flags(rig.left, FLAG_USER_1).unwrap();
+        // Until the picture itself has settled.
+        for _ in 0..40 {
+            rig.picture(true);
+        }
+        let mut before = rig.picture(true);
+        let mut flips = 0;
+        for _ in 0..16 {
+            let now = rig.picture(true);
+            // The negative of a dark cube is far brighter than the cube.
+            let pairs = now.chunks(4).zip(before.chunks(4));
+            flips += pairs.filter(|(a, b)| a[1].abs_diff(b[1]) > 60).count();
+            before = now;
+        }
+        eprintln!("{scale}: {flips} pixels changed");
+        let most = if scale == 1.0 { 8 } else { 16 };
+        assert!(flips <= most, "{scale}: {flips}");
+    }
+}
+
+/// The pixels of `got` whose mark differs from the `settled` picture's, and how many of those are not
+/// beside an edge of the settled marks.
+fn wrong_marks(got: &[u8], settled: &[u8]) -> (usize, usize) {
+    let differs = |a: &[u8], b: &[u8], i: u32| {
+        let i = i as usize * 4 + 1;
+        a[i].abs_diff(b[i]) > 60
+    };
+    let (mut wrong, mut far) = (0, 0);
+    for (x, y) in (1..H - 1).flat_map(|y| (1..W - 1).map(move |x| (x, y))) {
+        let here = y * W + x;
+        if !differs(got, settled, here) {
+            continue;
+        }
+        wrong += 1;
+        let around = (y - 1..=y + 1).flat_map(|v| (x - 1..=x + 1).map(move |u| v * W + u));
+        let g = |i: u32| settled[i as usize * 4 + 1];
+        let edge = around.map(g).any(|v| v.abs_diff(g(here)) > 60);
+        far += usize::from(!edge);
+    }
+    (wrong, far)
+}
+
+/// POST-48: marks that change, and marks on a thing that moves and stops, soon settle.
+#[test]
+fn marks_follow_a_change_and_a_moving_thing() {
+    for scale in [1.0, 0.5] {
+        for moves in [false, true] {
+            let Some(mut rig) = Rig::new(true) else {
+                return;
+            };
+            rig.post.update(|stack| stack.taa.enabled = true);
+            rig.post.force_render_scale(Some(scale));
+            let left = rig.left;
+            let flag = |rig: &mut Rig| {
+                let scene = rig.r.scene_mut();
+                scene.set_user_flags(left, FLAG_USER_1).unwrap();
+            };
+            if moves {
+                flag(&mut rig);
+            }
+            for i in 0..30 {
+                // About a third of a pixel a frame.
+                let x = -1.0 - 0.02 * f64::from(i);
+                if moves {
+                    let scene = rig.r.scene_mut();
+                    let one = euc_math::Vec3::new(1.0, 1.0, 1.0);
+                    scene
+                        .set_transform(left, at(x, 0.0, -4.0), euc_math::Quat::IDENTITY, one)
+                        .unwrap();
+                }
+                rig.picture(true);
+            }
+            flag(&mut rig);
+            let frames: Vec<Vec<u8>> = (0..160).map(|_| rig.picture(true)).collect();
+            let settled = &frames[159];
+            let after = [1, 4, 8, 64].map(|n: usize| wrong_marks(&frames[n - 1], settled));
+            eprintln!(
+                "{scale} moves {moves}: wrong, and far from an edge, after 1, 4, 8, 64: {after:?}"
+            );
+            let [_, _, (few, _), (left_over, _)] = after;
+            assert!(after.iter().all(|(_, far)| *far == 0), "{after:?}");
+            let most = if scale == 1.0 { (4, 2) } else { (36, 4) };
+            assert!(few <= most.0 && left_over <= most.1, "{after:?}");
+        }
+    }
 }
 
 #[test]

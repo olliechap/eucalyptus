@@ -4156,3 +4156,33 @@ uses, as `lighting.resolve_lean` does: the time comes from the disc lights toget
 out.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md).
+
+### RHI-59 The faster graphics card first, and a card by name
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | RHI-50 | review |
+
+**Goal.** From a game's feedback list, entry 46. A laptop that lists its built-in graphics before its separate card ran the
+game on the built-in one: `adapters_for_surface` never looked at what kind of card an adapter is.
+
+**Built (review).**
+- `best_adapter` and `adapters_for_surface` share one order of kinds: a separate card, then built-in graphics, then virtual
+  and other kinds alike. The API asked for, software last and OpenGL last still count first.
+- `--adapter NAME` and `ClientDesc::adapter` put the cards whose name holds that text first. When none does, the log
+  says so and the usual order stands.
+- The log lists every card found with its kind and API, and names the one that draws.
+
+**Limits.**
+- A laptop now draws on its separate card unless told otherwise, which uses more battery. `--adapter` changes it.
+- A player whose first start was on the built-in chip keeps the preset saved then. The game does not raise it by itself.
+- The name counts before `--backend`: with both, the named card goes first, on that API where it has it.
+
+**Tests.** `an_api_asked_for_goes_first_and_the_rest_stay_to_fall_back_on` holds a laptop that lists its built-in chip first.
+The client's tests hold the name's match and the log's list.
+
+**Decided (the Decision Maker, 2026-12-28, not Ollie).** `reviews/engine-feedback-12-ruling.md`.
+
+**Before `done`.** A laptop with two cards starts on the separate one, and its log lists both.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md).

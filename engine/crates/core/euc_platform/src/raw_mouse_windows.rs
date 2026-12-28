@@ -12,6 +12,9 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+};
 use windows_sys::Win32::UI::Input::{
     GetRawInputBuffer, GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT,
     RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
@@ -24,6 +27,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::input::{now_ns, DeviceId, RawInputEvent};
 use crate::raw_mouse::{decode_raw_mouse, RawSink, RawSource};
+use crate::MouseButton;
 
 /// HID usage page and usage of a mouse.
 const USAGE_PAGE_GENERIC: u16 = 0x01;
@@ -83,6 +87,26 @@ impl Drop for MmcssGames {
             unsafe { AvRevertMmThreadCharacteristics(self.0) };
         }
     }
+}
+
+/// The mouse buttons the system says are down, bit `button as u8`. Like raw input, it names the
+/// physical buttons, whatever the player swapped. It may be called from any thread.
+pub(crate) fn buttons_down() -> u8 {
+    let keys = [
+        (VK_LBUTTON, MouseButton::Left),
+        (VK_RBUTTON, MouseButton::Right),
+        (VK_MBUTTON, MouseButton::Middle),
+        (VK_XBUTTON1, MouseButton::Back),
+        (VK_XBUTTON2, MouseButton::Forward),
+    ];
+    let mut down = 0;
+    for (key, button) in keys {
+        // SAFETY: a plain query by key code. The top bit, the sign, is "down now".
+        if unsafe { GetAsyncKeyState(i32::from(key)) } < 0 {
+            down |= 1 << button as u8;
+        }
+    }
+    down
 }
 
 impl WindowsRawInput {

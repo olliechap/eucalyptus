@@ -152,7 +152,8 @@ pub use storage::{open_web_storage, WebStorage};
 pub use watchdog::{mark_zone, Watchdog, WatchdogClock};
 #[cfg(feature = "window")]
 pub use winit_input::{
-    push_text_from_window_event, raw_from_device_event, raw_from_window_event, set_text_input,
+    fetch_input, push_text_from_window_event, raw_from_device_event, raw_from_window_event,
+    set_text_input,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -21,7 +21,7 @@
 use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 
@@ -220,6 +220,10 @@ pub(crate) struct RawShared {
     /// Events count only while the game owns the mouse (the cursor is captured and the
     /// window has focus).
     pub(crate) active: AtomicBool,
+    /// Buttons down as read, whether they counted or not, bit `button as u8`. It and `active` are
+    /// read and written in one order (`SeqCst`): the thread notes a button, then looks whether it
+    /// counts, and the game sets `active`, then looks here, so one of them sees the button.
+    down: AtomicU8,
     coalesced: AtomicU64,
     dropped: AtomicU64,
     read: AtomicU64,
@@ -245,7 +249,15 @@ impl RawSink {
     /// Adds one event read from a device. While the game does not own the mouse it is dropped.
     pub fn offer(&mut self, event: RawInputEvent) {
         self.shared.read.fetch_add(1, Ordering::Relaxed);
-        if !self.shared.active.load(Ordering::Relaxed) {
+        if let RawInputKind::MouseButton { button, pressed } = event.kind {
+            let bit = 1 << button as u8;
+            if pressed {
+                self.shared.down.fetch_or(bit, Ordering::SeqCst);
+            } else {
+                self.shared.down.fetch_and(!bit, Ordering::SeqCst);
+            }
+        }
+        if !self.shared.active.load(Ordering::SeqCst) {
             return;
         }
         self.flush();
@@ -410,7 +422,17 @@ impl RawMouseThread {
 
     /// Whether events count: on while the game owns the mouse.
     pub fn set_active(&self, active: bool) {
-        self.shared.active.store(active, Ordering::Relaxed);
+        self.shared.active.store(active, Ordering::SeqCst);
+    }
+
+    /// The buttons down now, bit `button as u8`, whether or not their presses counted. On Windows
+    /// the system says: the thread may have missed a release (a prompt on the secure desktop).
+    pub fn buttons_down(&self) -> u8 {
+        #[cfg(windows)]
+        if self.backend == MouseBackend::WindowsRawInput {
+            return crate::raw_mouse_windows::buttons_down();
+        }
+        self.shared.down.load(Ordering::SeqCst)
     }
 
     pub fn active(&self) -> bool {

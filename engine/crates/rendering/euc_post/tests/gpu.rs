@@ -1383,6 +1383,15 @@ enum Scene {
     /// each in its own lane, some standing well clear of the floor and some close to it, with the
     /// camera still: the floor each has just uncovered should not keep a trail (POST-41).
     Walkers,
+    /// [`Scene::Walkers`] over a dark floor strewn with bright specks about a pixel wide: a single
+    /// sample of one should not stand out on the floor a leg has just uncovered (POST-47).
+    Specks,
+}
+
+impl Scene {
+    fn has_walkers(self) -> bool {
+        matches!(self, Scene::Walkers | Scene::Specks)
+    }
 }
 
 /// The lanes of [`Scene::Walkers`]: how far a leg goes each frame in output pixels, and its
@@ -1424,12 +1433,25 @@ impl Scene {
                 rig.add_box(Vec3::new(-2.6, -2.0, -8.0), MOVING_BOX, 0.7),
             ];
         }
+        if self == Scene::Specks {
+            // One output pixel is 0.085 wide on the floor. The places are scattered, not a grid,
+            // which could line up with the samples.
+            for i in 0..700u32 {
+                let part = |step: f32| (i as f32 * step).fract();
+                let x = 10.8 * part(0.754_877_7) - 5.4;
+                let y = 10.8 * part(0.569_840_3) - 5.4;
+                let wide = 0.05 + 0.08 * part(0.618_034);
+                rig.add_box(Vec3::new(x, y, -10.0), Vec3::new(wide, wide, 0.002), 0.9);
+            }
+        }
         if self == Scene::Walkers {
             // Slabs of the floor, light and dark in turn, a few pixels wide.
             for i in 0..22 {
                 let x = -5.5 + 0.5 * i as f32;
                 rig.add_box(Vec3::new(x, 0.0, -10.0), Vec3::new(0.25, 12.0, 0.002), 0.25);
             }
+        }
+        if self.has_walkers() {
             return (0..2 * LANES.len())
                 .map(|i| {
                     let (centre, size) = walker(i, 0);
@@ -1482,9 +1504,10 @@ impl Scene {
             | Scene::PaintedLines
             | Scene::MovingWire
             | Scene::Posts
-            | Scene::Walkers => 0.0,
+            | Scene::Walkers
+            | Scene::Specks => 0.0,
         };
-        if self == Scene::Walkers {
+        if self.has_walkers() {
             for (i, &leg) in movers.iter().enumerate() {
                 let (c, size) = walker(i, frame);
                 rig.r
@@ -2137,6 +2160,47 @@ fn taau_draws_straight_edges_without_dots() {
     }
 }
 
+/// The share of pixels that are single bright dots which should not be there: brighter than all
+/// eight around them, and than the reference, each by more than 0.06 luma.
+fn single_dots(images: &[Image8], goldens: &[Image8]) -> f32 {
+    let at = |image: &Image8, x: u32, y: u32| luma8(image, (y * OUT + x) as usize);
+    let mut dots = 0u32;
+    for (image, golden) in images.iter().zip(goldens) {
+        for (x, y) in (1..OUT - 1).flat_map(|y| (1..OUT - 1).map(move |x| (x, y))) {
+            let around = (y - 1..=y + 1)
+                .flat_map(|v| (x - 1..=x + 1).map(move |u| (u, v)))
+                .filter(|&other| other != (x, y))
+                .map(|(u, v)| at(image, u, v))
+                .fold(0.0, f32::max);
+            let most = at(image, x, y) - 0.06;
+            dots += u32::from(most > around && most > at(golden, x, y));
+        }
+    }
+    dots as f32 / (images.len() as u32 * (OUT - 2) * (OUT - 2)) as f32
+}
+
+/// POST-47: a bright speck on ground just uncovered does not flash up as a single bright dot. The
+/// bounds are the lavapipe measurements (0.039% of pixels at 0.5 and 0.012% at 0.67) plus about
+/// 30%, set by the delegated Decision Maker; before POST-47 they were 0.104% and 0.043%.
+#[test]
+fn taau_shows_few_single_dots_on_uncovered_ground() {
+    const FRAMES: u32 = 48;
+    let Some(ev) = scene_exposure(Scene::Specks) else {
+        return;
+    };
+    let size = OUT * SUPERSAMPLE;
+    let goldens = run(Scene::Specks, manual(ev), size, FRAMES, false).expect("a device");
+    for (scale, most) in [(0.5, 0.000_5), (0.67, 0.000_16)] {
+        let mut stack = manual(ev);
+        stack.taa.enabled = true;
+        stack.upscale.scale = scale;
+        let images = run(Scene::Specks, stack, OUT, FRAMES, true).expect("a device");
+        let dots = single_dots(&images, &goldens);
+        eprintln!("Specks at {scale}: {dots} {:?}", score(&images, &goldens));
+        assert!(dots <= most, "{scale}: {dots}");
+    }
+}
+
 /// POST-41: a leg that walks past leaves no trail on the floor it uncovers, whether it stands well
 /// clear of the floor or close to it. The bounds are the lavapipe measurements (0.0330 mean FLIP at
 /// 0.5 and 0.0360 at 0.67, 0.44% and 0.55% of pixels ghosted) plus about 15%, set by the delegated Decision Maker; before POST-41 they
@@ -2273,7 +2337,12 @@ fn upscalers_compared_on_the_quality_scenes() {
     for (scene, scale, c) in &rows {
         let (fsr, bilinear) = (c.fsr, c.bilinear);
         match scene {
-            Scene::ThinWires | Scene::PaintedLines | Scene::Pan | Scene::Posts | Scene::Walkers => {
+            Scene::ThinWires
+            | Scene::PaintedLines
+            | Scene::Pan
+            | Scene::Posts
+            | Scene::Walkers
+            | Scene::Specks => {
                 let bound = match (scene, *scale == 0.67) {
                     (Scene::ThinWires, true) => FSR_67_WIRES_FLIP,
                     (Scene::ThinWires, false) => FSR_50_WIRES_FLIP,

@@ -101,6 +101,8 @@
 
 **Built (the GPU's pace, one thing's history and a lower FSR floor, POST-43 to 45, review).** `PostHandle::gpu_pace` times the frame and a pass of fixed work without waiting, for automatic quality. `PostHandle::drop_history` drops TAA's history in a ball, for a thing swapped for another in its place. FSR 1 draws down to 33% of the output, where it scores a little worse than at 50%, and better than bilinear except on a moving thin wire.
 
+**Built (fewer single dots, POST-47, and steady marks, POST-48, review).** Under render scale a young pixel is held near its surroundings, so a lone bright sample no longer stands out. `POST_MARKS` holds the share of each pixel that the three user flags cover, at the picture's size and steady under TAA, while a feature reads it.
+
 ## Purpose and scope
 
 `euc_post` turns the lit, jittered, internal-resolution HDR scene into the final display image:

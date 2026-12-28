@@ -11,6 +11,24 @@ use winit::keyboard::PhysicalKey;
 use crate::input::{DeviceId, RawInput, RawInputEvent, RawInputKind, TouchPhase};
 use crate::{KeyCode, MouseButton};
 
+/// Has the system hand this thread the mouse and keyboard input it holds, so that the next look
+/// at the queue finds it. Call it on the window's thread before asking for the next frame.
+///
+/// A game that asks for a frame in each frame always has a paint message waiting. Windows gives
+/// input first all the same. Wine looks for new input only when the queue is empty or after two
+/// hundred messages, so a slow game there got its input many seconds late and all at once
+/// (PLAT-53). It does nothing off Windows.
+pub fn fetch_input() {
+    #[cfg(windows)]
+    // SAFETY: waits for no handles and for no time; it only looks at this thread's own queue.
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MsgWaitForMultipleObjectsEx, MWMO_INPUTAVAILABLE, QS_ALLINPUT,
+        };
+        MsgWaitForMultipleObjectsEx(0, std::ptr::null(), 0, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+}
+
 /// Pixel scroll deltas (touchpads) count this many pixels per wheel line.
 const PIXELS_PER_LINE: f32 = 40.0;
 

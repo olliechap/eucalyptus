@@ -384,19 +384,13 @@ impl Instance {
 
     /// The adapter a game would pick: discrete, then integrated, then anything, then software.
     pub fn best_adapter(&self) -> Option<AdapterId> {
-        let rank = |info: &AdapterInfo| match info.device_type {
-            DeviceType::Discrete => 0,
-            DeviceType::Integrated => 1,
-            DeviceType::Virtual | DeviceType::Other => 2,
-            DeviceType::Cpu => 3,
-        };
         let backend = |info: &AdapterInfo| match info.backend {
             BackendKind::Vulkan | BackendKind::Dx12 | BackendKind::Metal => 0,
             _ => 1,
         };
         self.adapters()
             .into_iter()
-            .min_by_key(|info| (rank(info), backend(info), info.id.0))
+            .min_by_key(|info| (speed_rank(info.device_type), backend(info), info.id.0))
             .map(|info| info.id)
     }
 
@@ -447,7 +441,7 @@ impl Instance {
     }
 
     /// The best listed adapter that can present to `surface`: hardware before software, native
-    /// APIs before GL.
+    /// APIs before GL, a card of its own before one built into the processor.
     fn rank_for_surface(&self, surface: &crate::Surface) -> Option<AdapterId> {
         self.adapters_for_surface(surface, BackendPreference::Auto)
             .first()
@@ -455,8 +449,9 @@ impl Instance {
     }
 
     /// Every listed adapter that can present to `surface`, best first: those of the API `prefer`
-    /// names, then the rest, each hardware before software and native APIs before GL. So a
-    /// caller whose first choice cannot start a device goes on down the list (RHI-50).
+    /// names, then the rest, each hardware before software, native APIs before GL, and a card of
+    /// its own before one built into the processor (a laptop often has both, RHI-59). So a caller
+    /// whose first choice cannot start a device goes on down the list (RHI-50).
     pub fn adapters_for_surface(
         &self,
         surface: &crate::Surface,
@@ -512,6 +507,16 @@ impl Instance {
     }
 }
 
+/// How fast an adapter of this type is likely to be, the fastest first.
+fn speed_rank(device_type: DeviceType) -> u8 {
+    match device_type {
+        DeviceType::Discrete => 0,
+        DeviceType::Integrated => 1,
+        DeviceType::Virtual | DeviceType::Other => 2,
+        DeviceType::Cpu => 3,
+    }
+}
+
 /// Sorts `found` best first, for [`Instance::adapters_for_surface`].
 fn rank_adapters(found: &mut [AdapterInfo], prefer: BackendPreference) {
     found.sort_by_key(|info| {
@@ -519,6 +524,7 @@ fn rank_adapters(found: &mut [AdapterInfo], prefer: BackendPreference) {
             prefer.kind().is_some_and(|kind| info.backend != kind),
             info.device_type == DeviceType::Cpu,
             info.backend == BackendKind::Gl,
+            speed_rank(info.device_type),
             info.id.0,
         )
     });
@@ -3943,6 +3949,22 @@ mod browser_tests {
         assert_eq!(order(BackendPreference::Gl), [0, 2, 3, 1]);
         // An API the machine has not got changes nothing.
         assert_eq!(order(BackendPreference::Metal), [2, 3, 0, 1]);
+
+        // A laptop with two cards, the weaker listed first, as Vulkan and Direct3D 12 give them.
+        let mut laptop = vec![
+            make(0, BackendKind::Vulkan, DeviceType::Integrated),
+            make(1, BackendKind::Vulkan, DeviceType::Discrete),
+            make(2, BackendKind::Dx12, DeviceType::Integrated),
+            make(3, BackendKind::Dx12, DeviceType::Discrete),
+            make(4, BackendKind::Dx12, DeviceType::Cpu),
+            make(5, BackendKind::Gl, DeviceType::Discrete),
+        ];
+        let mut order = |prefer| {
+            rank_adapters(&mut laptop, prefer);
+            laptop.iter().map(|i| i.id.0).collect::<Vec<_>>()
+        };
+        assert_eq!(order(BackendPreference::Auto), [1, 3, 0, 2, 5, 4]);
+        assert_eq!(order(BackendPreference::Dx12), [3, 2, 4, 1, 0, 5]);
         for (name, api) in [
             ("auto", BackendPreference::Auto),
             ("vulkan", BackendPreference::Vulkan),
