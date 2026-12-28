@@ -1654,6 +1654,10 @@ comes back. Virtual traffic away from the player. A heatmap on the screen, or a 
   (`a_piece_of_street_too_short_for_a_car`).
 - `a_dense_district_stays_dense` counts the cars on the dense side itself too: with one account for all districts
   the error is right and the dense side has 82 % of its cars.
+- "Use 350 m" for the view is right only at High. The guide says at most 7/8 of the rules' `minimal_m`, and the
+  example does so (`reviews/pop11-review.md`).
+- Places are listed for every area that is short, also in a district that is full, or `short_in_view` counts cars that
+  nobody misses (`short_in_view_is_about_the_view`).
 - `the_density_holds_on_a_drive` and its control are two tests, so that they run side by side.
 
 Measured on the 4-core container this was built in, on the drive of the gate:
@@ -1665,6 +1669,10 @@ Measured on the 4-core container this was built in, on the drive of the gate:
 
 `bench_traffic_density` 0.134 ms a tick, worst tick 0.75 to 0.83 ms. The packed grid holds 156 cars on 3.9 km, and
 64 of them move. All eight controls done by hand fail as they should.
+
+After the review's fixes the bench takes 0.116 to 0.122 ms a tick, worst tick 0.67 to 0.77 ms in six runs on a quiet
+machine (1.23 ms once with a compiler running beside it). `short_in_view` is 0 without a view and up to 22 with one that
+reaches too far; its control reads 25 without a view.
 
 ### POP-12 View cones through `det::cos`
 
@@ -1974,6 +1982,8 @@ approvals (`reviews/pop13-ruling.md`).
 - The planner takes the traffic resource, not a closure that says who drives. A closure could hold a plugin's code.
 - `bench_traffic_vehicles` starts when all 150 cars are live, which is a minute or a little more: a record beside a busy
   line waits for a gap.
+- Since POP-11 `come` passes over up to 3 pieces of lane too short for the car, to the lane they lead to: a record on
+  one never came alive again.
 - The example's source has no view for 5 s, not 2: a record that finds no room waits 2 s and tries again.
 - The old draw was behind one number in the POP-02 tests: in `a_full_street_does_not_block_the_one_that_crosses_it` the
   street south was 300 m, which goes on past a cell edge, so no car would have drawn the short street east. It is 150 m.

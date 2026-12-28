@@ -37,8 +37,8 @@ use euc_population::{
     install_population, population_tick_on_lanes, AgentId, ArchetypeId, ArchetypeRole, CapacityMap,
     DensityCurve, DistrictId, DistrictMap, DistrictRules, DriverParams, Errand, LiveMembers,
     NoHooks, PopulationConfig, PopulationDriver, PopulationProfile, PopulationSources,
-    PopulationTables, TierSource, TileCapacity, TrafficDensity, TrafficModel, TrafficVehicles,
-    ViewCone, VirtualAgent, VirtualPlanner, WeightedArchetype,
+    PopulationTables, PopulationTiers, TierRules, TierSource, TileCapacity, TrafficDensity,
+    TrafficModel, TrafficVehicles, ViewCone, VirtualAgent, VirtualPlanner, WeightedArchetype,
 };
 use euc_renderer::{GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData};
 use euc_vehicles::{examples, Vehicle, VehicleModel, VehicleModels, VehiclesPlugin};
@@ -77,13 +77,15 @@ impl View {
         }
     }
 
-    fn source(self, sees: bool) -> TierSource {
+    /// A view that reaches further than the cars come alive would keep the far streets empty.
+    fn source(self, sees: bool, rules: &TierRules) -> TierSource {
         let (eye, target) = self.eye_and_target();
         // The cone round a picture twice as wide as it is high.
         let across = 2.0 * ((FOV_Y * 0.5).tan() * 2.0).atan();
+        let range_m = rules.distances.minimal_m * 7.0 / 8.0;
         TierSource {
             pos: eye,
-            view: sees.then(|| ViewCone::from_fov(target.relative_to(eye), across, 1_000.0)),
+            view: sees.then(|| ViewCone::from_fov(target.relative_to(eye), across, range_m)),
             velocity_mps: Vec3::ZERO,
         }
     }
@@ -204,7 +206,9 @@ impl Town {
     fn tick(&mut self, view: View) {
         self.places.record(&mut self.world);
         self.ticks += 1;
-        let source = view.source(self.ticks > FILLS_TICKS);
+        let tiers = self.world.resource::<PopulationTiers>();
+        let rules = &tiers.expect("population is installed").rules;
+        let source = view.source(self.ticks > FILLS_TICKS, rules);
         self.world.insert_resource(PopulationSources(vec![source]));
         population_tick_on_lanes(&mut self.world, self.ticks, &mut self.lanes, None);
         self.world.run_schedule();

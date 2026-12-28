@@ -164,6 +164,34 @@ fn a_source_that_hides_its_speed_drives_into_an_empty_road() {
     }
 }
 
+/// `short_in_view` is about the view: a full town whose source sees nothing is short nowhere.
+#[test]
+fn short_in_view_is_about_the_view() {
+    let most = |view: Option<ViewCone>, mps: f64| {
+        let mut town = long_town(0, 11);
+        let mut most = 0;
+        for tick in 0..80 * HZ {
+            let drives = tick >= 20 * HZ;
+            let x = 300.0 + mps * f64::from(tick.saturating_sub(20 * HZ)) / f64::from(HZ);
+            town.sources(vec![TierSource {
+                pos: at(x, 500.0),
+                view: view.filter(|_| drives),
+                velocity_mps: Vec3::ZERO,
+            }]);
+            town.tick();
+            if drives {
+                most = most.max(town.density().stats().short_in_view);
+            }
+        }
+        most
+    };
+    let unseen = most(None, 0.0);
+    let seen = most(Some(ViewCone::from_fov(Vec3::X, FOV, 500.0)), 14.0);
+    println!("without a view {unseen}, with one {seen}");
+    assert!(unseen <= 3, "{unseen}");
+    assert!(seen >= 5, "{seen}");
+}
+
 /// A source that stands at (x, z) and looks along x.
 fn standing(x: f64, z: f64) -> Vec<TierSource> {
     vec![TierSource {

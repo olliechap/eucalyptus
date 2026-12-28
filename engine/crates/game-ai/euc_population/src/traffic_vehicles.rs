@@ -234,8 +234,8 @@ impl TrafficVehicles {
     }
 
     /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
-    /// where its tail is: those at the end of the
-    /// road, those whose road went, and those that are too many.
+    /// where its tail is: those at the end of the road, those whose road went, and those that are
+    /// too many.
     pub(crate) fn leaving(&self) -> Vec<(AgentId, WorldPos)> {
         let at_end = self.traffic.flow.at_end();
         let leaves = |(id, run): (&AgentId, &Run)| {

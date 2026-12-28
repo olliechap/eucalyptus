@@ -170,7 +170,7 @@ ahead too, at most Minimal, and from 15 m/s keeps them `pop.min_spawn_dist_m.veh
 2.5 % and 98 % of the wanted cars are ahead. Measured in a 4-core container: 0.134 ms a tick at 2,025 junctions,
 worst tick 0.83 ms. Limits:
 - The count can be right while the road in view is short: cars reach a view only from outside it.
-  `short_in_view` says so. A view that reaches past 400 m, or past the streets that are loaded, keeps the road
+  `short_in_view` says so. A view that reaches past `pop.tier_distances_m.minimal`, or past the streets that are loaded, keeps the road
   ahead empty (POP-18 helps in a city).
 - Bus lanes count towards the target, and cars do not use them.
 - A road through a district with no density loses its cars out of view.

@@ -425,7 +425,7 @@ impl TrafficDensity {
         let in_area = |c: &Counted| (c.district, c.area);
         let cars = &mut self.cars;
         cars.retain(|c| too_many(&districts[c.district as usize]));
-        cars.sort_by(|a, b| {
+        cars.sort_unstable_by(|a, b| {
             in_area(a)
                 .cmp(&in_area(b))
                 .then(b.distance_m.total_cmp(&a.distance_m))
@@ -439,7 +439,7 @@ impl TrafficDensity {
             car.excess = -self.areas[area as usize].short() - before;
             before += 1.0;
         }
-        cars.sort_by(|a, b| {
+        cars.sort_unstable_by(|a, b| {
             (a.district.cmp(&b.district))
                 .then(b.excess.total_cmp(&a.excess))
                 .then(b.distance_m.total_cmp(&a.distance_m))
@@ -462,39 +462,38 @@ impl TrafficDensity {
         traffic.set_leaving(&self.leaving);
     }
 
-    /// The hidden places for a car in the districts that are short of them.
+    /// The hidden places for a car in the areas that are short of them. An area of a full district
+    /// has them too, though no car is made there, so that `short_in_view` counts only what is seen.
     fn find_slots(&mut self, lanes: &LaneGraph, onlookers: Onlookers, map: &DistrictMap) {
         self.slots.clear();
-        if self.districts.iter().any(District::is_short) {
-            for (id, lane) in lanes.lanes() {
-                if lane.kind() != LaneKind::Car {
-                    continue;
+        for (id, lane) in lanes.lanes() {
+            if lane.kind() != LaneKind::Car {
+                continue;
+            }
+            let (middle, reach_m) = lane.bounds();
+            let near = |s: &DensitySource| {
+                let off = middle.relative_to(s.pos);
+                let within = s.radius_m as f32 + reach_m;
+                off.x * off.x + off.z * off.z <= within * within
+            };
+            if !self.around.iter().any(near) || !goes_on(lanes, id) {
+                continue;
+            }
+            let mut s_m = SLOT_EVERY_M / 2.0;
+            while s_m < lane.length_m() {
+                let pos = lane.point_at(s_m);
+                if let Some(area) = self.area_at(map, pos)
+                    && self.areas[area as usize].short() > 0.0
+                    && come_tier(onlookers, pos) != PopTier::Virtual
+                    && onlookers.unseen(pos)
+                {
+                    self.slots.push(Slot {
+                        area,
+                        lane: id,
+                        s_m,
+                    });
                 }
-                let (middle, reach_m) = lane.bounds();
-                let near = |s: &DensitySource| {
-                    let off = middle.relative_to(s.pos);
-                    let within = s.radius_m as f32 + reach_m;
-                    off.x * off.x + off.z * off.z <= within * within
-                };
-                if !self.around.iter().any(near) || !goes_on(lanes, id) {
-                    continue;
-                }
-                let mut s_m = SLOT_EVERY_M / 2.0;
-                while s_m < lane.length_m() {
-                    let pos = lane.point_at(s_m);
-                    if let Some(area) = self.area_at(map, pos)
-                        && self.districts[self.areas[area as usize].district as usize].is_short()
-                        && come_tier(onlookers, pos) != PopTier::Virtual
-                        && onlookers.unseen(pos)
-                    {
-                        self.slots.push(Slot {
-                            area,
-                            lane: id,
-                            s_m,
-                        });
-                    }
-                    s_m += SLOT_EVERY_M;
-                }
+                s_m += SLOT_EVERY_M;
             }
         }
         // The lanes come in the order of their ids, and stay so.

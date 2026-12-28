@@ -243,8 +243,8 @@ pub fn population_tick(
 }
 
 /// [`population_tick`], with routes on `lanes` and, if the world has [`TrafficVehicles`], the
-/// traffic on them, made to the density of the districts if it has [`TrafficDensity`] too. Call it once a tick, before the world's schedule or before
-/// [`euc_vehicles::VehicleSet::PREPARE`] in it.
+/// traffic on them, made to the density of the districts if it has [`TrafficDensity`] too. Call it
+/// once a tick, before the world's schedule or before [`euc_vehicles::VehicleSet::PREPARE`] in it.
 pub fn population_tick_on_lanes(
     world: &mut World,
     tick: u64,

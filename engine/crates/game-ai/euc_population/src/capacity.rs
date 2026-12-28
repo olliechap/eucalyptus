@@ -151,7 +151,8 @@ impl CapacityMap {
     /// Sets the capacity of every cell these lanes touch, from their lengths: for a game whose
     /// cells do not bring it. It counts what [`euc_nav::LaneChunk::tile_capacity`] counts: car
     /// and bus lanes, each way, and sidewalks by their width, at most the tile's ground. Cells
-    /// that no lane touches keep what they have.
+    /// that no lane touches keep what they have, so make a new map when a street goes: its cars
+    /// would still be wanted.
     pub fn set_lanes(&mut self, lanes: &LaneGraph) -> Result<(), PopulationError> {
         let area = SpawnTile::size_m(&self.grid) * SpawnTile::size_m(&self.grid);
         let mut cells: BTreeMap<CellId, CellCapacity> = BTreeMap::new();

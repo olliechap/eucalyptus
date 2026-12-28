@@ -48,7 +48,7 @@ let rules = DistrictRules::new(old_town, "Old town", "centre");
 world.insert_resource(PopulationTables::new(vec![centre], vec![rules])?);
 world.insert_resource(DistrictMap::new(grid, old_town)); // that one district everywhere
 let mut capacity = CapacityMap::new(grid, TileCapacity::default())?;
-capacity.set_lanes(&lanes)?; // again when your streets change
+capacity.set_lanes(&lanes)?; // again when streets come; when streets go, make a new map first
 world.insert_resource(capacity);
 world.insert_resource(TrafficDensity::new(world_seed));
 ```
@@ -82,10 +82,11 @@ world.run_schedule();
   `let mut streets = world.remove_resource::<StreamedLaneGraph>()…`, pass `streets.graph_mut()`, and put it back.
 - **Give the source a view.** Cars come and go only where no source sees them and past `min_spawn_m`. For a loading
   screen, leave the view out for a few seconds and the streets fill at once.
-- **Look no further than 350 m.** Cars come alive out of view within `pop.tier_distances_m.minimal` (400 m). **A view that
-  reaches past that, or past the streets that are loaded, leaves the road ahead empty.** Give `ViewCone` a range of
-  350 m even if the camera sees further. `TrafficDensity::stats().short_in_view` counts the cars it had no hidden
-  place for.
+- **Look no further than the cars come alive.** They come out of view within `pop.tier_distances_m.minimal`: 240 m at
+  Low, 320 m at Medium and 400 m at High. **A view that reaches past that, or past the streets that are loaded, leaves
+  the road ahead empty.** Give `ViewCone` a range of at most 7/8 of `PopulationTiers::rules.distances.minimal_m`
+  (350 m at High), even if the camera sees further. `TrafficDensity::stats().short_in_view` counts the cars it had no
+  hidden place for.
 - **Give the source its velocity.** Then the streets ahead of a fast car fill before it gets there. Without it a
   driver sees an empty road.
 - **`PopulationPlugin` has no lanes.** Under it the cars stand still. Call the tick yourself.
@@ -122,8 +123,8 @@ come and go in plain sight from `min_spawn_m`, 25 m.
 - They see neither the player nor people on the road (POP-14), do not change lanes or overtake (POP-15), and have no
   give-way junctions or two arms at green (POP-16). There are no parked cars (POP-17).
 - A car on the street wanders. It does not drive to where its record was going.
-- A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off` counts those that found none;
-  they try again after 2 s.
+- A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
+  counts those that found none; they try again after 2 s.
 - Traffic and its records are not saved. After a load into a new world, put your own records in the store again; the
   streets fill afresh, with other cars.
 - What a building hides counts as seen (POP-18), so in a narrow street cars come from further off than they need to.
