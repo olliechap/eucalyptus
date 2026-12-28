@@ -4,8 +4,10 @@
 
 #[path = "support/roads.rs"]
 mod roads;
+#[path = "support/watch.rs"]
+mod watch;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use euc_nav::{JunctionId, LaneGraph, LaneId, SignalSlotId, SignalState};
 use euc_population::{
@@ -13,10 +15,9 @@ use euc_population::{
     TrafficFlow,
 };
 use roads::*;
+use watch::*;
 
 const HZ: u32 = 60;
-const CAR_M: f32 = 4.5;
-const CAR_WIDTH_M: f64 = 1.8;
 
 fn car(id: u64, seed: u64, (lane, s_m): (LaneId, f32)) -> TrafficCar {
     TrafficCar {
@@ -44,133 +45,6 @@ fn fill(flow: &mut TrafficFlow, g: &LaneGraph, count: usize, every: f32, seed: u
         s_m += every;
     }
     put
-}
-
-type P = (f64, f64);
-
-/// What the tests see of the cars: where each front has been, and so where its body lies.
-#[derive(Default)]
-struct Watch {
-    trails: BTreeMap<AgentId, VecDeque<P>>,
-    /// Of cars that are not [`CAR_M`] long.
-    lengths: BTreeMap<AgentId, f64>,
-    /// Ticks each car has stood without a break.
-    stood: BTreeMap<AgentId, u32>,
-    longest_stand: u32,
-}
-
-/// A box on the ground: its middle, the way it points and its half length.
-#[derive(Clone, Copy)]
-struct Slab {
-    mid: P,
-    dir: P,
-    half: f64,
-}
-
-fn dot(a: P, b: P) -> f64 {
-    a.0 * b.0 + a.1 * b.1
-}
-
-fn overlap(a: &Slab, b: &Slab) -> bool {
-    let d = (b.mid.0 - a.mid.0, b.mid.1 - a.mid.1);
-    let w = CAR_WIDTH_M * 0.5;
-    let reach = |s: &Slab, axis: P| {
-        s.half * dot(s.dir, axis).abs() + w * dot((-s.dir.1, s.dir.0), axis).abs()
-    };
-    [a.dir, (-a.dir.1, a.dir.0), b.dir, (-b.dir.1, b.dir.0)]
-        .iter()
-        .all(|axis| dot(d, *axis).abs() < reach(a, *axis) + reach(b, *axis) - 0.01)
-}
-
-impl Watch {
-    fn see(&mut self, g: &LaneGraph, flow: &TrafficFlow) {
-        for id in flow.ids() {
-            let pose = flow.pose(g, id).unwrap();
-            let p = (pose.pos.0.x, pose.pos.0.z);
-            let trail = self.trails.entry(id).or_insert_with(|| {
-                // Where it was put it lies straight back along its lane.
-                let f = (f64::from(pose.forward.x), f64::from(pose.forward.z));
-                VecDeque::from([p, (p.0 - f.0 * 30.0, p.1 - f.1 * 30.0)])
-            });
-            let far = |a: P, b: P| dot((a.0 - b.0, a.1 - b.1), (a.0 - b.0, a.1 - b.1)) > 0.25;
-            if trail.len() > 1 && !far(trail[1], p) {
-                trail[0] = p;
-            } else {
-                trail.push_front(p);
-            }
-            trail.truncate(80);
-            let stood = self.stood.entry(id).or_default();
-            *stood = if pose.speed_mps < 0.1 { *stood + 1 } else { 0 };
-            self.longest_stand = self.longest_stand.max(*stood);
-        }
-    }
-
-    fn length(&self, id: AgentId) -> f64 {
-        *self.lengths.get(&id).unwrap_or(&f64::from(CAR_M))
-    }
-
-    /// The body, from the front back along the way the front came.
-    fn body(&self, id: AgentId) -> Vec<Slab> {
-        let mut left = self.length(id);
-        let mut out: Vec<Slab> = Vec::new();
-        let trail = &self.trails[&id];
-        let mut from = trail[0];
-        let mut run = 0.0;
-        for (i, p) in trail.iter().enumerate().skip(1) {
-            let d = (from.0 - p.0, from.1 - p.1);
-            run = dot(d, d).sqrt();
-            // Slabs of about a metre follow a bend closely.
-            if run >= left.min(1.0) || i + 1 == trail.len() {
-                let half = run.min(left) * 0.5;
-                let dir = (d.0 / run, d.1 / run);
-                let mid = (from.0 - dir.0 * half, from.1 - dir.1 * half);
-                out.push(Slab { mid, dir, half });
-                left -= half * 2.0;
-                from = (from.0 - dir.0 * half * 2.0, from.1 - dir.1 * half * 2.0);
-                if left < 0.01 {
-                    break;
-                }
-            }
-        }
-        // The last straight piece may be longer than a metre.
-        if left > 0.01 && run > 0.0 {
-            let last = *out.last().unwrap();
-            let half = left * 0.5;
-            let back = last.half + half;
-            let mid = (
-                last.mid.0 - last.dir.0 * back,
-                last.mid.1 - last.dir.1 * back,
-            );
-            out.push(Slab { mid, half, ..last });
-        }
-        out
-    }
-
-    /// The first pair of cars that overlap.
-    fn touching(&self, flow: &TrafficFlow) -> Option<(AgentId, AgentId)> {
-        let mut near: Vec<(f64, AgentId)> =
-            flow.ids().map(|id| (self.trails[&id][0].0, id)).collect();
-        near.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (i, (x, a)) in near.iter().enumerate() {
-            let pa = self.trails[a][0];
-            let mut body = None;
-            for (_, b) in near[i + 1..].iter().take_while(|(bx, _)| bx - x < 30.0) {
-                let pb = self.trails[b][0];
-                let d = (pa.0 - pb.0, pa.1 - pb.1);
-                // Bodies further apart than their two lengths and a width cannot meet.
-                let reach = self.length(*a) + self.length(*b) + CAR_WIDTH_M;
-                if dot(d, d) > reach * reach {
-                    continue;
-                }
-                let one = body.get_or_insert_with(|| self.body(*a));
-                let other = self.body(*b);
-                if one.iter().any(|p| other.iter().any(|q| overlap(p, q))) {
-                    return Some((*a, *b));
-                }
-            }
-        }
-        None
-    }
 }
 
 /// The front's place on the ground, and its speed.
@@ -838,6 +712,8 @@ struct Drive {
     /// Seconds all cars stood, and those of them inside a junction.
     stood_s: u32,
     stood_inside_s: u32,
+    /// Changes of lanes, but for one that ends in the tick in which another begins.
+    changes: u32,
 }
 
 /// Drives `traffic` for `ticks`, or until two cars touch, looking every `every` ticks.
@@ -851,12 +727,15 @@ fn drive(
     let centres: Vec<P> = g.junctions().map(|(_, p, _)| (p.0.x, p.0.z)).collect();
     let mut turns: BTreeMap<AgentId, (Option<usize>, u32)> = BTreeMap::new();
     let mut stood = (0, 0);
+    let (mut changes, mut changing) = (0, 0);
     for tick in 0..ticks {
         traffic.step(g);
         watch.see(g, &traffic.flow);
         let stats = traffic.flow.stats();
         stood.0 += stats.standing;
         stood.1 += stats.standing_inside;
+        changes += stats.changing.saturating_sub(changing);
+        changing = stats.changing;
         if tick % every == 0
             && let Some(pair) = watch.touching(&traffic.flow)
         {
@@ -881,6 +760,7 @@ fn drive(
         longest_stand_s: watch.longest_stand / HZ,
         stood_s: stood.0 / HZ,
         stood_inside_s: stood.1 / HZ,
+        changes,
     })
 }
 
@@ -908,17 +788,36 @@ fn set_lights(g: &LaneGraph, traffic: &mut Traffic, lights: Lights) {
     }
 }
 
+/// Which streets have two lanes each way.
+#[derive(Clone, Copy, Debug)]
+enum Streets {
+    /// One row, whose lanes all go on but at its ends.
+    OneRow,
+    /// All along x, and none along z: a lane ends at every side of the town.
+    AlongX,
+}
+
+impl Streets {
+    fn graph(self) -> LaneGraph {
+        let roads = match self {
+            Streets::OneRow => grid(4, 100.0),
+            Streets::AlongX => wide_grid(4, 100.0),
+        };
+        roads.graph()
+    }
+}
+
 /// `count` cars on 16 junctions.
-fn town(count: usize, lights: Lights) -> (LaneGraph, Traffic) {
-    let g = grid(4, 100.0).graph();
+fn town(streets: Streets, count: usize, lights: Lights, seed: u64) -> (LaneGraph, Traffic) {
+    let g = streets.graph();
     let mut traffic = Traffic::new(HZ).unwrap();
     let every = if count > 200 { 8.0 } else { 12.0 };
     // With one limit for every street, green everywhere is the same run as no lights at all,
     // unless the cars are others.
     let seed = if matches!(lights, Lights::AllGreen) {
-        1_007
+        1_000 + seed
     } else {
-        7
+        seed
     };
     assert_eq!(fill(&mut traffic.flow, &g, count, every, seed), count);
     set_lights(&g, &mut traffic, lights);
@@ -939,7 +838,7 @@ fn side_by_side<T: Copy + Sync>(cases: &[T], run: impl Fn(T) + Sync) {
 fn ten_minutes_without_a_touch() {
     let cases = [Lights::Default, Lights::Off, Lights::AllGreen];
     side_by_side(&cases, |lights| {
-        let (mut g, mut traffic) = town(150, lights);
+        let (mut g, mut traffic) = town(Streets::OneRow, 150, lights, 7);
         let drove = drive(&mut g, &mut traffic, &mut Watch::default(), 36_000, 1);
         println!("150 cars, {lights:?}: {drove:?}");
         let drove = drove.unwrap();
@@ -956,29 +855,84 @@ fn ten_minutes_without_a_touch() {
         assert!(drove.turns >= least, "{lights:?}: {drove:?}");
         assert!(drove.stood_inside_s * 100 < drove.stood_s, "{drove:?}");
         assert!(drove.least_turns >= 5, "{lights:?}: {drove:?}");
+        assert!(drove.changes >= 40, "{lights:?}: {drove:?}");
+    });
+}
+
+#[test]
+fn ten_minutes_where_lanes_end() {
+    let cases = [Lights::Default, Lights::Off, Lights::AllGreen];
+    side_by_side(&cases, |lights| {
+        let (mut g, mut traffic) = town(Streets::AlongX, 150, lights, 7);
+        let drove = drive(&mut g, &mut traffic, &mut Watch::default(), 36_000, 1);
+        println!("150 cars, lanes that end, {lights:?}: {drove:?}");
+        let drove = drove.unwrap();
+        assert!(drove.longest_stand_s < 180, "{lights:?}: {drove:?}");
+        assert!(drove.turns >= 1_800, "{lights:?}: {drove:?}");
+        assert!(drove.stood_inside_s * 100 < drove.stood_s, "{drove:?}");
+        // Without changes some stand at the end of their lanes from the first minute on.
+        assert!(drove.least_turns >= 3, "{lights:?}: {drove:?}");
+        assert!(drove.changes >= 200, "{lights:?}: {drove:?}");
     });
 }
 
 #[test]
 fn a_full_town_keeps_moving() {
-    side_by_side(&[Lights::Default, Lights::Off], |lights| {
-        let (mut g, mut traffic) = town(250, lights);
-        let mut watch = Watch::default();
-        let drove = drive(&mut g, &mut traffic, &mut watch, 72_000, 6).unwrap();
-        println!("250 cars, {lights:?}: {drove:?}");
-        assert!(drove.turns > 3_000, "{lights:?}: {drove:?}");
-        assert!(drove.longest_stand_s < 240, "{lights:?}: {drove:?}");
-        assert!(drove.least_turns >= 5, "{lights:?}: {drove:?}");
+    // With lights a street of one lane now and then waits long for room in full ones, while the
+    // cars of other arms take it. Seed 7 has such a stand of 257 s, in which nobody near changes
+    // lanes; without changes it had 97 s. Over 40 other seeds the longest stands are 51 to 165 s
+    // with changes and 48 to 165 s without. So the limit holds for two of three seeds in a row,
+    // and none may stand much longer.
+    let runs = [
+        (Lights::Default, 7),
+        (Lights::Default, 8),
+        (Lights::Default, 9),
+        (Lights::Off, 7),
+    ];
+    let long = std::sync::atomic::AtomicU32::new(0);
+    side_by_side(&runs, |(lights, seed)| {
+        let drove = full_town(Streets::OneRow, lights, seed);
+        assert!(drove.turns > 3_000, "{lights:?} {seed}: {drove:?}");
+        if matches!(lights, Lights::Default) {
+            assert!(drove.longest_stand_s <= 360, "{seed}: {drove:?}");
+            let is_long = u32::from(drove.longest_stand_s >= 240);
+            long.fetch_add(is_long, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            assert!(drove.longest_stand_s < 240, "{seed}: {drove:?}");
+        }
     });
+    assert!(long.into_inner() <= 1);
+}
+
+#[test]
+fn a_full_town_where_lanes_end_keeps_moving() {
+    side_by_side(&[Lights::Default, Lights::Off], |lights| {
+        let drove = full_town(Streets::AlongX, lights, 7);
+        assert!(drove.turns > 3_000, "{lights:?}: {drove:?}");
+        assert!(drove.longest_stand_s <= 360, "{lights:?}: {drove:?}");
+        assert!(drove.changes > 300, "{lights:?}: {drove:?}");
+    });
+}
+
+/// 250 cars for 20 minutes.
+fn full_town(streets: Streets, lights: Lights, seed: u64) -> Drive {
+    let (mut g, mut traffic) = town(streets, 250, lights, seed);
+    let mut watch = Watch::default();
+    let drove = drive(&mut g, &mut traffic, &mut watch, 72_000, 6).unwrap();
+    println!("250 cars, {streets:?}, {lights:?}, seed {seed}: {drove:?}");
+    assert!(drove.least_turns >= 5, "{lights:?} {seed}: {drove:?}");
+    drove
 }
 
 #[test]
 fn drivers_of_every_kind_do_not_touch() {
-    side_by_side(&[Lights::Default, Lights::Off], drivers_of_every_kind);
+    let cases = [Streets::OneRow, Streets::AlongX]
+        .map(|streets| [(streets, Lights::Default), (streets, Lights::Off)]);
+    side_by_side(cases.as_flattened(), drivers_of_every_kind);
 }
 
-fn drivers_of_every_kind(lights: Lights) {
-    let mut g = grid(4, 100.0).graph();
+fn drivers_of_every_kind((streets, lights): (Streets, Lights)) {
+    let mut g = streets.graph();
     let mut traffic = Traffic::new(HZ).unwrap();
     let mut watch = Watch::default();
     let mut rng = euc_math::Rng::stream(11, euc_math::StreamId(1));
@@ -997,6 +951,8 @@ fn drivers_of_every_kind(lights: Lights) {
                 min_gap_m: between(0.5, 10.0),
                 max_accel_m_s2: between(0.3, 6.0),
                 comfort_decel_m_s2: between(0.5, 9.0),
+                politeness: between(0.0, 1.0),
+                change_threshold_m_s2: between(0.0, 2.0),
                 ..DriverParams::default()
             };
             if put < 100 && s_m < *length && traffic.flow.insert(&g, new).is_ok() {
@@ -1008,7 +964,13 @@ fn drivers_of_every_kind(lights: Lights) {
     assert_eq!(put, 100);
     set_lights(&g, &mut traffic, lights);
     let drove = drive(&mut g, &mut traffic, &mut watch, 18_000, 1).unwrap();
+    println!("every kind of driver, {streets:?}, {lights:?}: {drove:?}");
     assert!(drove.least_turns >= 1);
+    let least = match streets {
+        Streets::OneRow => 10,
+        Streets::AlongX => 40,
+    };
+    assert!(drove.changes >= least, "{streets:?}, {lights:?}: {drove:?}");
 }
 
 #[test]
@@ -1776,8 +1738,8 @@ fn flow_x(flow: &TrafficFlow, chunks: &[euc_nav::LaneChunk], id: u64) -> f64 {
 
 #[test]
 fn the_same_seed_gives_the_same_traffic() {
-    let run = |seed: u64, backwards: bool, lights: Lights| {
-        let mut g = grid(4, 100.0).graph();
+    let run = |seed: u64, backwards: bool, (streets, lights): (Streets, Lights)| {
+        let mut g = streets.graph();
         let mut traffic = Traffic::new(HZ).unwrap();
         set_lights(&g, &mut traffic, lights);
         let mut cars: Vec<TrafficCar> = g
@@ -1801,10 +1763,15 @@ fn the_same_seed_gives_the_same_traffic() {
         }
         hashes
     };
-    for lights in [Lights::Default, Lights::Off] {
-        let one = run(1, false, lights);
-        assert_eq!(one, run(1, true, lights));
-        assert_ne!(one, run(2, false, lights));
+    for case in [
+        (Streets::OneRow, Lights::Default),
+        (Streets::OneRow, Lights::Off),
+        (Streets::AlongX, Lights::Default),
+        (Streets::AlongX, Lights::Off),
+    ] {
+        let one = run(1, false, case);
+        assert_eq!(one, run(1, true, case));
+        assert_ne!(one, run(2, false, case));
     }
 }
 
@@ -1922,4 +1889,532 @@ fn a_draw_avoids_a_lane_that_leads_nowhere() {
             assert!(took.0 > 14.0 && took.1.abs() < 1.0, "seed {seed}: {x} {z}");
         }
     }
+}
+
+/// Two lanes east to a junction with one way out, to the north: the left lane goes on and the
+/// right one, at z 1.75, leads nowhere. `street_m` is the length up to the line.
+fn one_lane_ends(street_m: f32) -> LaneGraph {
+    let mut r = Roads::default();
+    let j = r.junction(0.0, 0.0);
+    r.street(
+        End::Open(-street_m - RADIUS_M, 0.0),
+        End::At(j),
+        TWO_ONE_WAY,
+    );
+    r.street(End::At(j), End::Open(0.0, -200.0), ONE_WAY);
+    let g = r.graph();
+    let ways = |z: f32| {
+        let lane = lane_at(&g, -20.0, z, 1.0, 0.0).0;
+        g.successors(lane).len()
+    };
+    assert_eq!([ways(-1.75), ways(1.75)], [1, 0]);
+    g
+}
+
+#[test]
+fn nobody_stays_in_a_lane_that_ends() {
+    for lights in [Lights::Default, Lights::Off] {
+        let mut g = one_lane_ends(440.0);
+        let mut traffic = Traffic::new(HZ).unwrap();
+        set_lights(&g, &mut traffic, lights);
+        for k in 0..40u64 {
+            let z = if k % 2 == 0 { -1.75 } else { 1.75 };
+            let at = lane_at(&g, -40.0 - 20.0 * (k / 2) as f32, z, 1.0, 0.0);
+            traffic.flow.insert(&g, car(k, k, at)).unwrap();
+        }
+        let mut watch = Watch::default();
+        let mut through = 0;
+        for tick in 0..600 * HZ {
+            traffic.step(&mut g);
+            watch.see(&g, &traffic.flow);
+            let touch = watch.touching(&traffic.flow);
+            assert_eq!(touch, None, "at tick {tick}");
+            for id in traffic.flow.at_end().to_vec() {
+                let (_, z, _) = front(&g, &traffic.flow, id.0);
+                assert!(z < -150.0, "{id:?} stands at the end of its lane");
+                assert!(traffic.flow.remove(id));
+                through += 1;
+            }
+            if through == 40 {
+                println!("{lights:?}: all through after {} s", tick / HZ);
+                break;
+            }
+        }
+        assert_eq!(through, 40, "{lights:?}");
+    }
+}
+
+#[test]
+fn a_full_street_lets_them_in() {
+    // Green for 12 s in 40, and for ever.
+    side_by_side(&[12, 40], |green_s| {
+        let mut g = one_lane_ends(300.0);
+        let slot = slot_of(&g, lane_at(&g, -20.0, -1.75, 1.0, 0.0).0);
+        let mut flow = TrafficFlow::new(HZ).unwrap();
+        let mut watch = Watch::default();
+        let starts = [-1.75, 1.75].map(|z| lane_at(&g, -305.0, z, 1.0, 0.0));
+        let (mut id, mut through, mut out) = (0u64, 0, 0);
+        // How many from the lane that goes on have passed since the last one from the other.
+        let (mut in_a_row, mut most) = (0, 0);
+        for tick in 0..600 * HZ {
+            let green = tick / HZ % 40 < green_s;
+            g.set_signal_state(
+                slot,
+                if green {
+                    SignalState::Green
+                } else {
+                    SignalState::Red
+                },
+            );
+            for (lane, at) in starts.into_iter().enumerate() {
+                let new = TrafficCar {
+                    speed_mps: 6.0,
+                    ..car(id * 2 + lane as u64, id, at)
+                };
+                id += u64::from(flow.insert(&g, new).is_ok());
+            }
+            flow.step(&g);
+            watch.see(&g, &flow);
+            let touch = watch.touching(&flow);
+            assert_eq!(touch, None, "at tick {tick}");
+            assert_eq!(flow.at_end(), [], "one stands at the end of its lane");
+            // They are gone before the end of the street, which would hold them up.
+            let ids: Vec<AgentId> = flow.ids().collect();
+            for gone in ids {
+                if front(&g, &flow, gone.0).1 > -100.0 {
+                    continue;
+                }
+                assert!(flow.remove(gone));
+                watch.trails.remove(&gone);
+                watch.stood.remove(&gone);
+                through += 1;
+                out += gone.0 % 2;
+                in_a_row = if gone.0 % 2 == 1 { 0 } else { in_a_row + 1 };
+                // The first ones come at speed, too near to stop for one that asks.
+                if out >= 2 {
+                    most = most.max(in_a_row);
+                }
+            }
+        }
+        let longest_s = watch.longest_stand / HZ;
+        println!("green {green_s} s in 40: {out} of {through} from the lane that ends, at most {most} between two, longest stand {longest_s} s");
+        // It settles at one for every three that pass.
+        let fails = [longest_s >= 60, most > 4, out < 2, out * 5 < through];
+        assert_eq!(fails, [false; 4], "stand, in a row, two came, of all");
+    });
+}
+
+/// A street from x 0 to `long_m` with these lanes, and a car at half the limit on one of them
+/// ahead of one that drives at the limit.
+fn behind_a_slow_one(
+    long_m: f32,
+    lanes: &[(f32, euc_nav_build::LaneTravel)],
+    z: f32,
+) -> (LaneGraph, TrafficFlow) {
+    let mut r = Roads::default();
+    r.street(End::Open(0.0, 0.0), End::Open(long_m, 0.0), lanes);
+    let g = r.graph();
+    let mut flow = TrafficFlow::new(HZ).unwrap();
+    let mut slow = car(1, 0, lane_at(&g, 80.0, z, 1.0, 0.0));
+    slow.driver.desired_speed_factor = 0.5;
+    slow.driver.politeness = 0.0;
+    slow.speed_mps = 0.5 * LIMIT_MPS;
+    let mut fast = car(0, 0, lane_at(&g, 20.0, z, 1.0, 0.0));
+    fast.speed_mps = 13.5;
+    flow.insert(&g, slow).unwrap();
+    flow.insert(&g, fast).unwrap();
+    (g, flow)
+}
+
+#[test]
+fn a_slow_car_is_overtaken() {
+    for (lanes, z, passes) in [
+        (TWO_ONE_WAY, 1.75, true),
+        (TWO_ONE_WAY, -1.75, true),
+        (ONE_WAY, 0.0, false),
+    ] {
+        let (g, mut flow) = behind_a_slow_one(680.0, lanes, z);
+        let mut watch = Watch::default();
+        let mut slowest = f32::INFINITY;
+        while front(&g, &flow, 0).0 < 600.0 {
+            flow.step(&g);
+            watch.see(&g, &flow);
+            assert_eq!(watch.touching(&flow), None);
+            slowest = slowest.min(front(&g, &flow, 0).2);
+        }
+        let ahead = front(&g, &flow, 0).0 - front(&g, &flow, 1).0;
+        println!(
+            "{} lanes: {ahead} m ahead, slowest {slowest} m/s",
+            lanes.len()
+        );
+        assert_eq!(ahead > 0.0, passes);
+        assert_eq!(slowest > 0.8 * 13.5, passes, "{slowest}");
+    }
+}
+
+#[test]
+fn a_car_that_waits_to_turn_is_passed() {
+    for (lanes, z, passes) in [(FOUR_LANES, 1.75, true), (TWO_WAY, 1.75, false)] {
+        let mut r = Roads::default();
+        let j = r.junction(0.0, 0.0);
+        r.street(End::Open(-300.0, 0.0), End::At(j), lanes);
+        r.street(End::At(j), End::Open(300.0, 0.0), lanes);
+        r.street(End::Open(0.0, -200.0), End::At(j), TWO_WAY);
+        r.street(End::At(j), End::Open(0.0, 200.0), TWO_WAY);
+        let mut g = r.graph();
+        let mut traffic = Traffic::new(HZ).unwrap();
+        traffic
+            .signals
+            .set_plan(junction(0), SignalPlan::none())
+            .unwrap();
+        let mut watch = Watch::default();
+        let oncoming: Vec<(LaneId, f32)> = lanes
+            .iter()
+            .filter(|(offset, _)| *offset < 0.0)
+            .map(|(offset, _)| lane_at(&g, 120.0, *offset, -1.0, 0.0))
+            .collect();
+        let straight: Vec<u64> = oncoming
+            .iter()
+            .map(|at| seed_for(&g, *at, |x, z| x < -16.0 && z.abs() < 7.0))
+            .collect();
+        let mut id = 2;
+        let mut come = |g: &LaneGraph, flow: &mut TrafficFlow| {
+            for (at, seed) in oncoming.iter().zip(&straight) {
+                let c = TrafficCar {
+                    speed_mps: 12.0,
+                    ..car(id, *seed, *at)
+                };
+                id += u64::from(flow.insert(g, c).is_ok());
+            }
+        };
+        for _ in 0..20 * HZ {
+            come(&g, &mut traffic.flow);
+            traffic.step(&mut g);
+        }
+        let turner = lane_at(&g, -16.0, z, 1.0, 0.0);
+        let turner = car(0, seed_for(&g, turner, |_, z| z < -16.0), turner);
+        let behind = lane_at(&g, -96.0, z, 1.0, 0.0);
+        let goes_on = seed_for(&g, behind, |x, z| x > 16.0 && z.abs() < 7.0);
+        let next = TrafficCar {
+            speed_mps: 12.0,
+            ..car(1, goes_on, behind)
+        };
+        traffic.flow.insert(&g, turner).unwrap();
+        traffic.flow.insert(&g, next).unwrap();
+        let mut entered = [None; 2];
+        for tick in 0..60 * HZ {
+            come(&g, &mut traffic.flow);
+            traffic.step(&mut g);
+            watch.see(&g, &traffic.flow);
+            let touch = watch.touching(&traffic.flow);
+            assert_eq!(touch, None, "at tick {tick}");
+            for (id, entered) in entered.iter_mut().enumerate() {
+                if front(&g, &traffic.flow, id as u64).0 > -13.0 {
+                    entered.get_or_insert(tick);
+                }
+            }
+        }
+        println!(
+            "{} lanes: the turner and the next enter at {entered:?}",
+            lanes.len()
+        );
+        let [Some(turner), Some(next)] = entered else {
+            panic!("{entered:?}");
+        };
+        assert_eq!(next < turner, passes, "{entered:?}");
+    }
+}
+
+#[test]
+fn two_go_for_one_gap() {
+    // Side by side behind slow cars in the outer lanes. Both look in the same tick.
+    let run = |ids: [u64; 2], backwards: bool| {
+        let mut r = Roads::default();
+        r.street(End::Open(0.0, 0.0), End::Open(500.0, 0.0), THREE_ONE_WAY);
+        let g = r.graph();
+        let mut flow = TrafficFlow::new(HZ).unwrap();
+        let mut cars = Vec::new();
+        for (k, z) in [-3.5, 3.5].into_iter().enumerate() {
+            let mut slow = car(100 + k as u64, 0, lane_at(&g, 90.0, z, 1.0, 0.0));
+            slow.driver.desired_speed_factor = 0.5;
+            slow.driver.politeness = 0.0;
+            slow.speed_mps = 4.0;
+            cars.push(slow);
+            cars.push(TrafficCar {
+                speed_mps: 11.0,
+                ..car(ids[k], 0, lane_at(&g, 40.0, z, 1.0, 0.0))
+            });
+        }
+        if backwards {
+            cars.reverse();
+        }
+        for c in cars {
+            flow.insert(&g, c).unwrap();
+        }
+        let mut watch = Watch::default();
+        let mut first = None;
+        for tick in 0..15 * HZ {
+            flow.step(&g);
+            watch.see(&g, &flow);
+            let touch = watch.touching(&flow);
+            assert_eq!(touch, None, "at tick {tick}");
+            if flow.stats().changing > 0 && first.is_none() && tick % HZ == 30 {
+                // Who is nearer to the middle lane.
+                let off = ids.map(|id| front(&g, &flow, id).1.abs());
+                assert_eq!(flow.stats().changing, 1, "{off:?}");
+                first = Some(usize::from(off[1] < off[0]));
+            }
+        }
+        (first, flow.state_hash())
+    };
+    let one = run([0, 15], false);
+    assert_eq!(one.0, Some(0));
+    assert_eq!(one, run([0, 15], true));
+    assert_eq!(run([15, 0], false).0, Some(1));
+}
+
+#[test]
+fn the_one_behind_is_not_cut_up() {
+    let mut r = Roads::default();
+    r.street(End::Open(0.0, 0.0), End::Open(400.0, 0.0), TWO_ONE_WAY);
+    let g = r.graph();
+    let (mut worst, mut at_once) = (0.0f32, 0);
+    for k in 0..200 {
+        let gap = 5.0 + 75.0 * k as f32 / 199.0;
+        let mut flow = TrafficFlow::new(HZ).unwrap();
+        let at = |x: f32, z: f32| lane_at(&g, x, z, 1.0, 0.0);
+        let mut slow = car(1, 0, at(150.0, 1.75));
+        slow.driver.desired_speed_factor = 0.5;
+        slow.driver.politeness = 0.0;
+        slow.speed_mps = 3.0;
+        // The id that looks in the first tick.
+        let changer = TrafficCar {
+            speed_mps: 9.0,
+            ..car(14, 0, at(110.0, 1.75))
+        };
+        let next = TrafficCar {
+            speed_mps: LIMIT_MPS,
+            ..car(2, 0, at(110.0 - CAR_M - gap, -1.75))
+        };
+        for c in [slow, changer, next] {
+            flow.insert(&g, c).unwrap();
+        }
+        let mut last = LIMIT_MPS;
+        for tick in 0..8 * HZ {
+            flow.step(&g);
+            at_once += u32::from(tick == 0 && flow.stats().changing == 1);
+            let v = front(&g, &flow, 2).2;
+            worst = worst.max((last - v) * HZ as f32);
+            last = v;
+        }
+        if k == 199 {
+            assert!(at_once > 0, "the largest gap is not taken");
+        }
+    }
+    println!("{at_once} of 200 gaps taken at once, the one behind brakes {worst} m/s² at most");
+    assert!(at_once > 20 && at_once < 180, "{at_once}");
+    assert!(worst < 2.2, "{worst}");
+}
+
+#[test]
+fn a_change_keeps_its_line() {
+    // The cell edge is at 160 m, in the middle of the change; and a bend of 50 m.
+    let mut straight = Roads::default();
+    straight.street(End::Open(0.0, 0.0), End::Open(400.0, 0.0), TWO_ONE_WAY);
+    let mut bend = Roads::default();
+    bend.bend((20.0, 80.0), 60.0, TWO_ONE_WAY);
+    let cases = [
+        ("an edge", straight.graph(), (145.0, 0.0), 190.0, (1.0, 0.0)),
+        ("a bend", bend.graph(), (22.0, 20.0), 63.0, (1.0, 0.0)),
+    ];
+    for (what, g, (x, z), ahead, (dx, dz)) in cases {
+        for side in [-1.75, 1.75] {
+            let mut flow = TrafficFlow::new(HZ).unwrap();
+            let (lane, s_m) = lane_at(&g, x, z + side, dx, dz);
+            let s_m = s_m.max(CAR_M);
+            let start = car(14, 0, (lane, s_m));
+            let start = TrafficCar {
+                speed_mps: 6.0,
+                ..start
+            };
+            // One that stands ahead makes it change.
+            let mut stands = if what == "a bend" {
+                car(1, 0, (lane, ahead))
+            } else {
+                car(1, 0, lane_at(&g, ahead, z + side, dx, dz))
+            };
+            stands.driver.desired_speed_factor = 0.5;
+            stands.driver.max_accel_m_s2 = 0.3;
+            stands.driver.politeness = 0.0;
+            flow.insert(&g, start).unwrap();
+            flow.insert(&g, stands).unwrap();
+            let mut last = flow.pose(&g, AgentId(14)).unwrap();
+            let (mut worst, mut changed, mut lanes_seen) = ((0.0f64, 0.0f32), 0, Vec::new());
+            for _ in 0..12 * HZ {
+                flow.step(&g);
+                let now = flow.pose(&g, AgentId(14)).unwrap();
+                let step = now.pos.relative_to(last.pos).length();
+                let says = 0.5 * (now.speed_mps + last.speed_mps) / HZ as f32;
+                worst.0 = worst.0.max(f64::from(step - says));
+                let turned = now.forward.dot(last.forward).clamp(-1.0, 1.0).acos();
+                worst.1 = worst.1.max(turned.to_degrees());
+                if flow.stats().changing > 0 {
+                    changed += 1;
+                    lanes_seen.push(now.pos.0.x);
+                }
+                last = now;
+                if !flow.at_end().is_empty() || (changed > 0 && flow.stats().changing == 0) {
+                    break;
+                }
+            }
+            println!("{what}, from {side}: {worst:?} m and degrees at most, {changed} ticks in it");
+            assert!(changed > 60, "{what}: {changed}");
+            assert!(worst.0 < 0.02 && worst.1 < 3.0, "{what}: {worst:?}");
+            if what == "an edge" {
+                assert!(lanes_seen[0] < 158.0 && *lanes_seen.last().unwrap() > 162.0);
+            }
+            // It ends on the other lane.
+            let (new, _) = g
+                .nearest_lane(
+                    last.pos,
+                    last.forward,
+                    euc_nav::LaneKindMask::of(euc_nav::LaneKind::Car),
+                )
+                .unwrap();
+            let (at, off) = g.lane(new).unwrap().project(last.pos);
+            println!("  {at} m along, {off} m beside");
+            assert!(off.abs() < 0.02, "{off}");
+        }
+    }
+}
+
+#[test]
+fn one_that_comes_too_late() {
+    let mut g = one_lane_ends(300.0);
+    let mut traffic = Traffic::new(HZ).unwrap();
+    let end = -f64::from(RADIUS_M);
+    for (id, back_m) in [(0, 10.0), (1, 25.0), (2, 40.0)] {
+        let at = lane_at(&g, -RADIUS_M - back_m, 1.75, 1.0, 0.0);
+        traffic.flow.insert(&g, car(id, id, at)).unwrap();
+    }
+    let mut watch = Watch::default();
+    for _ in 0..90 * HZ {
+        traffic.step(&mut g);
+        watch.see(&g, &traffic.flow);
+        assert_eq!(watch.touching(&traffic.flow), None);
+    }
+    assert!(traffic.flow.at_end().contains(&AgentId(0)));
+    let (x, z, _) = front(&g, &traffic.flow, 0);
+    assert!(x < end && x > end - 4.0 && z > 1.0, "{x} {z}");
+    for id in [1, 2] {
+        let (_, z, _) = front(&g, &traffic.flow, id);
+        assert!(z < -150.0, "car {id} is at {z}");
+    }
+}
+
+#[test]
+fn a_street_goes_in_a_change() {
+    let mut r = Roads::default();
+    r.street(End::Open(0.0, 0.0), End::Open(480.0, 0.0), TWO_ONE_WAY);
+    let chunks = r.chunks();
+    let mut g = graph_of(chunks.clone());
+    let mut flow = TrafficFlow::new(HZ).unwrap();
+    let mut slow = car(1, 0, lane_at(&g, 230.0, 1.75, 1.0, 0.0));
+    slow.driver.desired_speed_factor = 0.5;
+    slow.driver.politeness = 0.0;
+    let fast = lane_at(&g, 120.0, 1.75, 1.0, 0.0);
+    flow.insert(&g, slow).unwrap();
+    flow.insert(
+        &g,
+        TrafficCar {
+            speed_mps: 13.0,
+            ..car(0, 0, fast)
+        },
+    )
+    .unwrap();
+    let mut watch = Watch::default();
+    let mut step = |g: &LaneGraph, flow: &mut TrafficFlow| {
+        flow.step(g);
+        watch.see(g, flow);
+        assert_eq!(watch.touching(flow), None);
+    };
+    while flow.stats().changing == 0 || front(&g, &flow, 0).0 < 135.0 {
+        step(&g, &mut flow);
+        assert!(front(&g, &flow, 0).0 < 158.0);
+    }
+    let going = chunk_at(200.0, 0.0);
+    assert!(g.remove_chunk(going));
+    for tick in 0..20 * HZ {
+        step(&g, &mut flow);
+        assert_eq!(
+            flow.lost(),
+            if tick == 0 { vec![AgentId(1)] } else { vec![] }
+        );
+    }
+    let (x, z, v) = front(&g, &flow, 0);
+    println!("stands at {x}, {z}");
+    assert!(
+        v < 0.1 && x > 150.0 && x < 160.1 && z.abs() < 1.7,
+        "{x} {z} {v}"
+    );
+    assert_eq!(flow.stats().changing, 1);
+    let back = chunks.iter().find(|c| c.key == going).unwrap();
+    g.insert_chunk(back.clone()).unwrap();
+    for _ in 0..15 * HZ {
+        step(&g, &mut flow);
+    }
+    let (x, z, _) = front(&g, &flow, 0);
+    assert!(x > 200.0 && (z + 1.75).abs() < 0.01, "{x} {z}");
+    assert_eq!(flow.stats().changing, 0);
+}
+
+#[test]
+fn nobody_waits_inside_for_one_that_asks() {
+    // Between two junctions there are 44 m, and the right one of two lanes ends there.
+    let mut r = Roads::default();
+    let (j, k) = (r.junction(0.0, 0.0), r.junction(72.0, 0.0));
+    r.street(End::Open(-200.0, 0.0), End::At(j), TWO_ONE_WAY);
+    r.street(End::At(j), End::At(k), TWO_ONE_WAY);
+    r.street(End::At(k), End::Open(72.0, -200.0), ONE_WAY);
+    let mut g = r.graph();
+    let mut traffic = Traffic::new(HZ).unwrap();
+    set_lights(&g, &mut traffic, Lights::Off);
+    let starts = [-1.75, 1.75].map(|z| lane_at(&g, -150.0, z, 1.0, 0.0));
+    // The one the second lane leads to ends.
+    let dead = lane_at(&g, 40.0, 1.75, 1.0, 0.0).0;
+    assert!(g.successors(dead).is_empty());
+    let mut watch = Watch::default();
+    let (mut id, mut waited, mut through, mut from_dead) = (0u64, 0, 0, 0);
+    for tick in 0..600 * HZ {
+        for (lane, at) in starts.into_iter().enumerate() {
+            let new = TrafficCar {
+                speed_mps: 6.0,
+                ..car(id * 2 + lane as u64, id, at)
+            };
+            id += u64::from(traffic.flow.insert(&g, new).is_ok());
+        }
+        traffic.step(&mut g);
+        watch.see(&g, &traffic.flow);
+        assert_eq!(watch.touching(&traffic.flow), None, "at tick {tick}");
+        let stats = traffic.flow.stats();
+        assert_eq!(stats.standing_inside, 0, "at tick {tick}");
+        waited += stats.waiting_to_change;
+        let ids: Vec<AgentId> = traffic.flow.ids().collect();
+        for gone in ids {
+            if front(&g, &traffic.flow, gone.0).1 > -100.0 {
+                continue;
+            }
+            assert!(traffic.flow.remove(gone));
+            watch.trails.remove(&gone);
+            watch.stood.remove(&gone);
+            through += 1;
+            from_dead += gone.0 % 2;
+        }
+    }
+    println!(
+        "{from_dead} of {through} from the lane that ends, waited {} s in all, longest {} s",
+        waited / HZ,
+        watch.longest_stand / HZ
+    );
+    assert!(waited > 10 * HZ && from_dead > 30, "{waited} {from_dead}");
 }

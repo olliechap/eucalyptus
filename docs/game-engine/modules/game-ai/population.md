@@ -150,7 +150,6 @@ example shows a town. Measured in a 4-core container: 0.078 ms a tick for 150 ca
 - A live car wanders; it does not drive to its record's destination, but goes there as a record again.
 - A member whose trip goes straight across country gets a car only near a road.
 - A car the game took is still a member: the game keeps its `MemberPose` current.
-- A car with no other way than a lane that leads nowhere stands at its end while it is seen (POP-15).
 
 **Built, in review (traffic made to the density, POP-11).** With `TrafficDensity` in the world beside
 `TrafficVehicles`, `PopulationTables`, `DistrictMap` and `CapacityMap`, `population_tick_on_lanes` makes cars until
@@ -191,7 +190,7 @@ green for ever; 250 cars for twenty minutes. Two arms at once let through twice 
 1.5 times as many with turns drawn. Measured in a
 4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
 or goes costs the signals up to 3.0 ms at that size. Limits:
-- In a street of one lane a car that waits to turn across holds up the ones behind it (POP-15, POP-19).
+- In a street of one lane a car that waits to turn across holds up the ones behind it (POP-19).
 - Claims know the traffic's own cars only, not the player, a parked car or one the game took (POP-14).
 - With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
 - A long lorry that turns the near way takes turns with oncoming traffic.
@@ -213,7 +212,28 @@ was 2,813 with each way held to the end, and 2,141 with the default lights, wher
 - The first car holds a place that it has not reached yet, however far off.
 - A car beside another one that joins its lane waits at its line while a third is between them.
 
-**Still to do.** Cars with bodies near the player (POP-14), lane changes (POP-15), parking (POP-17), spawns hidden by
+**Built, in review (lane changes, POP-15).** Where a street has two lanes or more one way, cars change between them:
+out of a lane that leads nowhere, and round a slower car or one that waits to turn (MOBIL, with each driver's
+`politeness` and `change_threshold_m_s2`). A change is a length of road, 12 m and the body or 3.5 s if that is more, and
+the car is on both lanes until it is done: others follow it on both, and it holds the line of both. It begins only if no
+car behind has to brake harder than 2 m/s² for one that pays or 3 m/s² for one that is needed, and if the cars on their
+way through the junction behind keep the room they were promised. A car in a lane that ends stops before the last place
+where it can turn out; after 2 s the next one beside it that can stop at 2 m/s² lets it in, for at most 10 s of an open
+gap. Tests: `tests/traffic.rs`, `tests/traffic_vehicles.rs`, on a town with lanes that end at every side too. A full
+street lets in one car for every three that pass. 150 cars pass 2,212 junctions in ten minutes with lights and 3,738 with
+none, at 0.050 ms a tick in a 4-core container.
+`TrafficStats::changing` and `waiting_to_change` count them. Limits:
+- A car that has closed up to one that waits cannot go round it: it needs 15 m and more. It changes on the way there or
+  waits.
+- In a queue, a car may stand across two lanes until the queue moves.
+- A dead lane too short to turn out of still ends in a stand, as before. Do not build one under 30 m.
+- A car in the last metres of a lane that ends, seen only when the next cell loads, stands there until it is unseen.
+- A lane that ends is known only within eight pieces of road.
+- A car that lets one in slows the lane it is on.
+- Two cars from both sides into a full middle lane are not fair: one side can wait for minutes.
+- A body of 25 m has no room to spare beside another one in lanes of 3 m.
+
+**Still to do.** Cars with bodies near the player (POP-14), cars that drive to a place (POP-23), parking (POP-17), spawns hidden by
 buildings (POP-18), longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have
 lights (POP-21), pedestrians, dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the
 `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
@@ -404,6 +424,7 @@ signals and cars step, each vehicle's path and `MemberPose` are written, then ti
   - Longitudinal: **Intelligent Driver Model** (Treiber, Hennecke, Helbing 2000) with per-district
     parameters (desired speed factor, time headway 1.0–1.8 s, max accel, comfortable decel).
   - Lane change: **MOBIL** (Kesting, Treiber, Helbing 2007) with politeness factor per driver archetype.
+    Symmetric: no lane is kept to. A change is a length of road, and the car is on both lanes until it is done.
   - Junctions: gap acceptance with a critical gap of the time the car needs to be out (4–7 s for a car),
     reservation of its way through (claims) to keep cars apart, yield to emergency vehicles within 60 m (pull to lane edge).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual

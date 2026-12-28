@@ -33,7 +33,11 @@ const TICKS: u32 = 1_000;
 
 /// 150 cars on the grid of 16 junctions, a minute in.
 fn town() -> (LaneGraph, Traffic) {
-    let mut g = roads::grid(4, 100.0).graph();
+    town_on(roads::grid(4, 100.0))
+}
+
+fn town_on(roads: roads::Roads) -> (LaneGraph, Traffic) {
+    let mut g = roads.graph();
     let mut traffic = Traffic::new(HZ).unwrap();
     let mut id = 0;
     for step in 0..12 {
@@ -272,6 +276,26 @@ fn bench_minimal_traffic() {
     again.step(&g);
     let after = start.elapsed().as_secs_f64() * 1_000.0;
     println!("worst tick {worst:.4} ms, the tick after a chunk went {after:.4} ms");
+
+    // Where lanes end at every side of the town. Not a budget.
+    let (mut g, mut traffic) = town_on(roads::wide_grid(4, 100.0));
+    let (mut spent, mut worst, mut changes, mut changing) = (0.0, 0.0f64, 0, 0);
+    const MINUTES: u32 = 10;
+    for _ in 0..MINUTES * 60 * HZ {
+        traffic.signals.update(&mut g, &traffic.flow);
+        let start = Instant::now();
+        traffic.flow.step(&g);
+        let ms = start.elapsed().as_secs_f64() * 1_000.0;
+        (spent, worst) = (spent + ms, worst.max(ms));
+        let now = traffic.flow.stats().changing;
+        changes += now.saturating_sub(changing);
+        changing = now;
+    }
+    let tick = spent / f64::from(MINUTES * 60 * HZ);
+    println!(
+        "where lanes end: {tick:.4} ms a tick, worst {worst:.4} ms, {} changes a minute",
+        changes / MINUTES
+    );
 }
 
 #[test]

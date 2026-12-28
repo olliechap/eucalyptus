@@ -42,12 +42,16 @@ mod district;
 mod ids;
 mod junctions;
 mod kinds;
+mod lane_change;
 mod lane_router;
 mod map;
 mod member;
 mod payload;
 mod plugin;
 mod profile;
+#[cfg(test)]
+#[path = "../tests/support/roads.rs"]
+mod roads;
 mod route;
 mod signals;
 mod store;

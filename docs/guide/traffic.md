@@ -130,6 +130,18 @@ signals.set_plan(side_street, SignalPlan::none())?; // no lights
 - `traffic.flow().stats().held_by_way` counts the cars that give way now, and `standing_inside` those that stand in a
   junction.
 
+## Lanes
+
+Where a street has two lanes or more one way, cars change lanes by themselves: out of a lane that ends, and round a
+slower car or one that waits to turn. `DriverParams::politeness` (0 to 1) is how much a driver minds holding up the
+others, and `change_threshold_m_s2` how much quicker the other lane must be: 0.3 and 0.1 by default. For a town that
+rarely changes lanes, 1 and 2.
+
+- **Leave 30 m** where a lane ends or only one of two goes on. Cars stop before the end and are let in one by one.
+- Lanes are equal. Nobody keeps to one side, and nobody overtakes against the traffic.
+- `traffic.flow().stats().changing` counts the cars between two lanes, `waiting_to_change` those that stand until they
+  are let out of a lane that ends.
+
 ## Online
 
 Only the server runs traffic. Call `make_networked_vehicle` in `spawned`; clients see the cars like any vehicle somebody else
@@ -141,10 +153,10 @@ come and go in plain sight from `min_spawn_m`, 25 m.
 - **Cars have no body.** Players walk and drive through them and shots pass through. Online it is worse: a client gives them
   bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
   streets with traffic for now (POP-14).
-- They see neither the player nor people on the road (POP-14), do not change lanes or overtake (POP-15).
+- They see neither the player nor people on the road (POP-14).
   There are no parked cars (POP-17), greens do not grow with the line of cars, and there is no `force_phase` for a
   mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
-- A car on the street wanders. It does not drive to where its record was going.
+- A car on the street wanders. It does not drive to where its record was going (POP-23).
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
   counts those that found none; they try again after 2 s.
 - Traffic and its records are not saved. After a load into a new world, put your own records in the store again; the

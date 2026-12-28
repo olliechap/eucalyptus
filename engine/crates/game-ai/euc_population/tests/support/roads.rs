@@ -36,6 +36,13 @@ pub const ONE_WAY: &[(f32, LaneTravel)] = &[(0.0, LaneTravel::Forward)];
 pub const TWO_ONE_WAY: &[(f32, LaneTravel)] =
     &[(-1.75, LaneTravel::Forward), (1.75, LaneTravel::Forward)];
 
+/// Three lanes, one way.
+pub const THREE_ONE_WAY: &[(f32, LaneTravel)] = &[
+    (-3.5, LaneTravel::Forward),
+    (0.0, LaneTravel::Forward),
+    (3.5, LaneTravel::Forward),
+];
+
 #[derive(Clone, Copy)]
 pub enum End {
     /// At a junction's line.
@@ -171,6 +178,36 @@ impl Roads {
         }
     }
 
+    /// A quarter turn to the right in one cell, from (0, `radius_m`) before `centre` heading
+    /// along x, for lanes at these offsets from the middle of the road.
+    pub fn bend(&mut self, centre: (f32, f32), radius_m: f32, lanes: &[(f32, LaneTravel)]) {
+        let road = self.streets;
+        self.streets += 1;
+        let long_m = radius_m * std::f32::consts::FRAC_PI_2;
+        let o = origin(centre.0, centre.1);
+        let runs = lanes.iter().enumerate().map(|(index, (offset, travel))| {
+            let points = (0..=96).map(|k| {
+                let (sin, cos) = (std::f32::consts::FRAC_PI_2 * k as f32 / 96.0).sin_cos();
+                let r = radius_m - offset;
+                let (x, z) = (centre.0 + r * sin, centre.1 - r * cos);
+                Vec3::new(x - o.0.x as f32, 0.0, z - o.0.z as f32)
+            });
+            LaneRunInput {
+                road,
+                lane: index as u8,
+                kind: LaneKind::Car,
+                travel: *travel,
+                width_m: 3.5,
+                speed_limit_mps: LIMIT_MPS,
+                s_start_m: 0.0,
+                s_end_m: long_m,
+                points: points.collect(),
+            }
+        });
+        let runs: Vec<LaneRunInput> = runs.collect();
+        self.cell(centre.0, centre.1).runs.extend(runs);
+    }
+
     pub fn chunks(mut self) -> Vec<LaneChunk> {
         for (id, j) in std::mem::take(&mut self.junctions).into_iter().enumerate() {
             let o = origin(j.x, j.z);
@@ -208,6 +245,32 @@ pub fn grid(side: usize, block: f32) -> Roads {
 
 /// As [`grid`], `along` junctions along x by `side` along z.
 pub fn long_grid(along: usize, side: usize, block: f32) -> Roads {
+    grid_of(along, side, block, |j| {
+        let lanes = if j % 2 == 1 && j + 1 < side {
+            FOUR_LANES
+        } else {
+            TWO_WAY
+        };
+        (lanes, TWO_WAY)
+    })
+}
+
+/// As [`grid`], with two lanes each way in every street along x and one in those along z: at the
+/// corners a lane leads nowhere, and at the sides two lanes turn into one.
+pub fn wide_grid(side: usize, block: f32) -> Roads {
+    grid_of(side, side, block, |_| (FOUR_LANES, TWO_WAY))
+}
+
+/// Lanes of a street: how far right of its middle, and which way.
+pub type Lanes = &'static [(f32, LaneTravel)];
+
+/// `lanes` gives the lanes along x and along z from the junctions of a row.
+fn grid_of(
+    along: usize,
+    side: usize,
+    block: f32,
+    lanes: impl Fn(usize) -> (Lanes, Lanes),
+) -> Roads {
     let mut r = Roads::default();
     for j in 0..side {
         for i in 0..along {
@@ -218,15 +281,10 @@ pub fn long_grid(along: usize, side: usize, block: f32) -> Roads {
         for i in 0..along {
             let at = j * along + i;
             if i + 1 < along {
-                let lanes = if j % 2 == 1 && j + 1 < side {
-                    FOUR_LANES
-                } else {
-                    TWO_WAY
-                };
-                r.street(End::At(at), End::At(at + 1), lanes);
+                r.street(End::At(at), End::At(at + 1), lanes(j).0);
             }
             if j + 1 < side {
-                r.street(End::At(at), End::At(at + along), TWO_WAY);
+                r.street(End::At(at), End::At(at + along), lanes(j).1);
             }
         }
     }

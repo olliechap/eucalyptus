@@ -1,5 +1,5 @@
 //! A warm traffic tick allocates nothing (POP-02, POP-16): signals and cars, with lights
-//! and without, once the step's scratch
+//! and without, cars that change lanes too, once the step's scratch
 //! has grown to the cars. Its own test binary without libtest's harness, so nothing else
 //! allocates while the counting allocator counts.
 
@@ -14,12 +14,14 @@ use euc_population::{AgentId, DriverParams, SignalPlan, Traffic, TrafficCar};
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 fn main() {
-    warm_ticks(true);
-    warm_ticks(false);
+    for lights in [true, false] {
+        warm_ticks(lights, roads::grid(4, 100.0));
+        warm_ticks(lights, roads::wide_grid(4, 100.0));
+    }
 }
 
-fn warm_ticks(lights: bool) {
-    let mut g = roads::grid(4, 100.0).graph();
+fn warm_ticks(lights: bool, roads: roads::Roads) {
+    let mut g = roads.graph();
     let mut traffic = Traffic::new(60).unwrap();
     if !lights {
         for (junction, _, _) in g.junctions() {
@@ -49,12 +51,15 @@ fn warm_ticks(lights: bool) {
     }
     let turned = traffic.flow.state_hash();
     let before = GLOBAL.report();
+    let mut changing = 0;
     for _ in 0..3_600 {
         traffic.step(&mut g);
+        changing += traffic.flow.stats().changing;
     }
     let allocations = GLOBAL.report().allocations - before.allocations;
     assert_ne!(traffic.flow.state_hash(), turned, "nothing moved");
     assert_eq!(allocations, 0, "3,600 warm ticks allocated");
+    assert!(changing > 0, "nobody changed lanes");
 
     // The count sees a car more than there was room for.
     let mut allocations = 0;
