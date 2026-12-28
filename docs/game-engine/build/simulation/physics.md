@@ -6677,3 +6677,36 @@ Four passes for islands of over 1,024 bodies would meet the bound at 1.03 to 1.0
 **Reviewed.** `reviews/phys76-ruling.md` (Decision Maker, 2026-12-27): approved with four changes, all made. The closed forms were checked beside the searches on 3,000,000 random pairs, and the step on 500 random worlds. Both goldens are approved, the bars are not lowered, and four passes are rightly left out.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-84 A static batch brings its contact forms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-06b | review |
+
+**Goal.** Putting a prepared batch into a world makes no contact form and hashes no shape on the tick thread, whether or not the world has seen its shapes.
+
+**Why.** Found by TERR-03 (`reviews/terr03-addendum-ruling.md`): the insert made the contact kernel's form of each new shape on the tick thread, against PHYS-06b's rule that this thread does no work that grows with the batch. `bench_cell_insert` could not see it, since every sample put in a batch that the world had seen in its warm-up.
+
+**Change.**
+1. `PreparedStaticBatch` makes the forms of its shapes when it is prepared, and those of its pieces when its cuts are made (`destructible`, `prepare_part_removal` or a first cut). The world takes them over in `insert_static_batch`, and those of the pieces at the first cut.
+2. `memory_bytes` counts the forms made in prepare.
+3. `hash_words` reads in blocks of 16 KB, and a height field's hash covers its hole bits, 32 to a word, in place of a word for each cell. The hash is never stored or sent.
+4. `bench_cell_insert` and `cell_insert_destructible` put a batch in each sample whose shapes and parts the world has not seen.
+
+**Built (review).** As above; the pieces of PHYS-56 (review) are covered too, which this depends on in fact and cannot name in the table, being of a later milestone. The world's registry of shapes now also drops what nothing uses when it takes a batch's forms over; up to 64 unused ones can stay, more in a large world, as before. `attach_collider` makes its form on the spot, as before. A world with in-house detection off pays for forms it does not use, on the worker.
+
+In release on a 4-core container, medians, 5,000 parts into a world of 200 batches with the next `query()`:
+
+| | Before | After |
+|---|---|---|
+| `bench_cell_insert` (target 0.2 ms, limit 0.5) | 2.80 ms | 0.041 ms |
+| Marked destructible | 5.41 ms | 0.124 ms |
+| World off the origin, batch prepared for it | 2.81 ms | 0.044 ms |
+| World off the origin, batch prepared for `(0, 0, 0)` | 4.41 ms | 1.67 ms |
+
+The last moves the query tree in its parts, as PHYS-51 recorded.
+
+**Tests.** `tests/batch_forms.rs`: `an_insert_makes_no_contact_form`, without a grid, on the corner of four regions and destructible, with a control; `the_first_part_out_makes_one_form`, of what is left of the piece; `forms_from_prepare_change_no_contact`, equal state hashes at each of 240 steps with and without; `a_shape_the_kernel_refuses_is_refused_by_the_insert`, the same error as before and the world left as it was; and `shapes_of_batches_that_left_are_forgotten`, 1,000 batches in and out, with a control. `hash_words_is_the_hash_of_the_bytes` in `src/detect/tests.rs`. No physics golden or determinism hash moved.
+
+**Done when.** `cargo test -p euc_physics -p euc_world_physics`; `bench_cell_insert` in release; `cargo run -p xtask -- ci --affected --test-jobs 4`.

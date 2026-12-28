@@ -23,6 +23,14 @@ pub(crate) enum Piece {
 }
 
 impl Piece {
+    /// About how many bytes the piece holds beyond its own size.
+    pub fn memory_bytes(&self) -> usize {
+        match self {
+            Piece::Hull(hull) => hull.memory_bytes(),
+            _ => 0,
+        }
+    }
+
     pub fn convex(&self) -> Convex<'_> {
         match self {
             Piece::Sphere { radius } => Convex::Sphere { radius: *radius },
@@ -60,6 +68,14 @@ pub(crate) struct Compound {
 }
 
 impl Compound {
+    /// About how many bytes it holds. Its hulls are counted where they are known.
+    pub fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(&*self.pieces)
+            + size_of_val(&*self.sides)
+            + self.tree.memory_bytes()
+    }
+
     pub fn new(pieces: Vec<(Placement, Piece)>) -> Result<Compound, SurfaceError> {
         if pieces.is_empty() {
             return Err(SurfaceError::Count);

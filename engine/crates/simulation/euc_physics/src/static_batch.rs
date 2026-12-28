@@ -26,6 +26,7 @@ use rapier3d::parry::shape::SharedShape;
 use crate::ball_cast::entry_box;
 use crate::convert::{rot, shared_shape};
 use crate::cooked::{backend_shape, CookedShapeRef};
+use crate::detect::Shapes;
 use crate::query::{QueryEntry, QueryTree};
 use crate::region::{RegionGrid, RegionId, SEAM_MARGIN_M};
 use crate::types::{
@@ -88,6 +89,10 @@ pub(crate) struct Prepared {
     pub places: Vec<PartPlace>,
     /// The cooked hulls among the parts, each with its stored triangles, for in-house detection.
     pub hulls: Vec<(SharedShape, Arc<[[u16; 3]]>)>,
+    /// The contact kernel's form of every collider's shape, and of the pieces in `cuts`, made here
+    /// so that an insert only takes them over. One the kernel refuses is left out, and the insert
+    /// that needs it says why.
+    pub forms: Shapes,
     /// By backend collider, made when a world first takes a part out, or ahead of it by
     /// [`PreparedStaticBatch::prepare_part_removal`]. `None` for a collider that is one shape.
     cuts: OnceLock<Vec<Option<Cut>>>,
@@ -329,6 +334,16 @@ impl PreparedStaticBatch {
             .collect();
         compounds.append(&mut colliders);
 
+        let forms = Shapes::default();
+        if keeps_forms() {
+            for (hull, triangles) in &hulls {
+                let _ = forms.add_hull(hull, triangles);
+            }
+            for c in &compounds {
+                let _ = forms.add(&c.shape);
+            }
+        }
+
         let parts = entries.len() as u32;
         let tree = QueryTree::new(entries);
         let aabb = tree.bounds().ok_or_else(|| bad("no parts"))?;
@@ -354,7 +369,8 @@ impl PreparedStaticBatch {
             + canon.shapes.iter().map(Vec::len).sum::<usize>()
             // A compound's own hierarchy, about two nodes per child.
             + canon.parts.len() * 2 * 64
-            + hulls.iter().map(|(_, t)| std::mem::size_of_val(&**t)).sum::<usize>();
+            + hulls.iter().map(|(_, t)| std::mem::size_of_val(&**t)).sum::<usize>()
+            + forms.memory_bytes();
         Ok(PreparedStaticBatch(
             Arc::new(Prepared {
                 origin,
@@ -370,6 +386,7 @@ impl PreparedStaticBatch {
                 colliders: compounds,
                 places,
                 hulls,
+                forms,
                 cuts: OnceLock::new(),
                 memory,
             }),
@@ -445,7 +462,13 @@ impl PreparedStaticBatch {
                 parts[p.collider as usize].push((p.first, p.count));
             }
             let colliders = self.0.colliders.iter().zip(&parts);
-            colliders.map(|(c, parts)| cut(&c.shape, parts)).collect()
+            let cuts: Vec<Option<Cut>> = colliders.map(|(c, parts)| cut(&c.shape, parts)).collect();
+            if keeps_forms() {
+                for (_, piece) in cuts.iter().flatten().flat_map(|cut| &cut.pieces) {
+                    let _ = self.0.forms.add(piece);
+                }
+            }
+            cuts
         })
     }
 
@@ -537,6 +560,18 @@ fn cut(shape: &SharedShape, parts: &[(u32, u32)]) -> Option<Cut> {
         })
         .collect();
     Some(Cut { pieces, piece_of })
+}
+
+/// Whether a batch brings its contact forms (PHYS-84): always, but for a test's control.
+fn keeps_forms() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::batch_forms_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
 }
 
 /// A primitive part's shape as a [`ShapeRef`].

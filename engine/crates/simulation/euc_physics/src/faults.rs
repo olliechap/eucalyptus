@@ -19,7 +19,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
-/// `phys27`, `phys35`, `phys39`, `phys58`, `phys57`, `jointbrake`, `stopfriction`) names
+/// `phys27`, `phys35`, `phys39`, `phys58`, `phys57`, `phys84`, `jointbrake`, `stopfriction`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -57,6 +57,8 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// PHYS-58's `phys58` casts parry's ray at height fields again, but for `raycast_exact`.
 ///
 /// PHYS-57's `phys57` keeps the speculative contacts that a body's motion does not reach.
+///
+/// PHYS-84's `phys84` makes a static batch's contact forms in its insert again.
 ///
 /// `jointbrake` and `stopfriction` take from the in-house step's joints what a load brakes them by, and the friction of
 /// limits that are pressed (PHYS-10c), for PHYS-74's record of what each does.
@@ -1003,4 +1005,44 @@ pub(crate) fn count_tree_leaves(n: usize) {
 /// a static batch's insert to show the insert builds no per-part tree work.
 pub fn tree_leaves_built() -> u64 {
     TREE_LEAVES.with(Cell::get)
+}
+
+thread_local! {
+    static BATCH_FORMS_OFF: Cell<bool> = Cell::new(before("phys84"));
+    static FORMS_KEPT: Cell<bool> = const { Cell::new(false) };
+    static CONTACT_FORMS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Leaves a static batch prepared or cut on this thread without its contact forms, so that the
+/// insert makes them, as before PHYS-84.
+pub fn set_batch_forms_off(off: bool) -> bool {
+    BATCH_FORMS_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn batch_forms_off() -> bool {
+    BATCH_FORMS_OFF.with(Cell::get)
+}
+
+/// Keeps every contact form a world has had, for the control of the test that they are forgotten
+/// (PHYS-84).
+pub fn set_forms_kept(kept: bool) -> bool {
+    FORMS_KEPT.with(|c| c.replace(kept))
+}
+
+pub(crate) fn forms_kept() -> bool {
+    FORMS_KEPT.with(Cell::get)
+}
+
+/// Contact forms of hulls, meshes, height fields and compounds this thread has made since it started.
+pub fn contact_forms_made() -> u64 {
+    CONTACT_FORMS.with(Cell::get)
+}
+
+pub(crate) fn count_contact_form() {
+    CONTACT_FORMS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many shapes, and how many different ones, a world has contact forms of.
+pub fn contact_forms_known(world: &crate::PhysicsWorld) -> (usize, usize) {
+    world.contact_forms_known()
 }

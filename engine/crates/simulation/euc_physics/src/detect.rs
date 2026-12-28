@@ -90,6 +90,16 @@ impl Form {
         Round { radius, axis }
     }
 
+    /// About how many bytes the form holds beyond its own size.
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Form::Piece(piece) => piece.memory_bytes(),
+            Form::Mesh(mesh) => mesh.memory_bytes(),
+            Form::Field(field) => field.memory_bytes(),
+            Form::Compound(compound) => compound.memory_bytes(),
+        }
+    }
+
     fn shape(&self) -> Shape<'_> {
         match self {
             Form::Piece(piece) => Shape::Convex(piece.convex()),
@@ -120,6 +130,23 @@ struct Registry {
     sweep: usize,
 }
 
+impl Registry {
+    /// Forgets the shapes no collider has any more, once there are twice as many as were left the
+    /// last time.
+    fn tidy(&mut self) {
+        #[cfg(feature = "test-faults")]
+        if crate::faults::forms_kept() {
+            return;
+        }
+        if self.known.len() > self.sweep {
+            self.known.retain(|_, k| k.backend.strong_count() > 0);
+            let used: BTreeSet<Hash> = self.known.values().map(|k| k.hash).collect();
+            self.by_content.retain(|hash, _| used.contains(hash));
+            self.sweep = (2 * self.known.len()).max(64);
+        }
+    }
+}
+
 /// The kernel's form of every registered shape that has more to it than a size: one for a world, shared by
 /// the regions of a grid.
 #[derive(Default)]
@@ -140,10 +167,26 @@ fn hash_of(kind: u8, parts: &mut dyn FnMut(&mut blake3::Hasher)) -> Hash {
     *hasher.finalize().as_bytes()
 }
 
-fn hash_floats(hasher: &mut blake3::Hasher, floats: impl IntoIterator<Item = f32>) {
-    for f in floats {
-        hasher.update(&f.to_le_bytes());
+/// How many bytes [`hash_words`] gives the hash at once: as many as it works on side by side.
+const HASH_BLOCK: usize = 16 * 1024;
+
+/// The words' bytes, in blocks: a word at a time costs several times more.
+fn hash_words(hasher: &mut blake3::Hasher, words: impl Iterator<Item = u32>) {
+    let mut block = [0u8; HASH_BLOCK];
+    let mut at = 0;
+    for word in words {
+        block[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        at += 4;
+        if at == block.len() {
+            hasher.update(&block);
+            at = 0;
+        }
     }
+    hasher.update(&block[..at]);
+}
+
+fn hash_floats(hasher: &mut blake3::Hasher, floats: impl IntoIterator<Item = f32>) {
+    hash_words(hasher, floats.into_iter().map(f32::to_bits));
 }
 
 fn hash_points(hasher: &mut blake3::Hasher, points: &[Vector]) {
@@ -152,9 +195,7 @@ fn hash_points(hasher: &mut blake3::Hasher, points: &[Vector]) {
 }
 
 fn hash_corners(hasher: &mut blake3::Hasher, corners: impl Iterator<Item = u32>) {
-    for i in corners {
-        hasher.update(&i.to_le_bytes());
-    }
+    hash_words(hasher, corners);
 }
 
 /// A shape that is only its sizes.
@@ -223,7 +264,8 @@ fn mesh_form(mesh: &TriMesh) -> Result<Form, PhysicsError> {
     Ok(Form::Mesh(Arc::new(mesh)))
 }
 
-fn field_form(field: &HeightField) -> Result<Form, PhysicsError> {
+/// A field's holes, a bit a cell and 32 to a word, row by row. `None` when it has none.
+fn field_holes(field: &HeightField) -> Option<Vec<u32>> {
     let heights = field.heights();
     let (rows, cols) = (heights.nrows(), heights.ncols());
     let status = field.cells_statuses();
@@ -232,7 +274,7 @@ fn field_form(field: &HeightField) -> Result<Form, PhysicsError> {
         at.contains(HeightFieldCellStatus::CELL_REMOVED)
     };
     let cells = (rows - 1) * (cols - 1);
-    let holes = (0..cells).any(is_hole).then(|| {
+    (0..cells).any(is_hole).then(|| {
         let word = |w: usize| {
             (0..32).fold(0, |bits: u32, i| {
                 let cell = w * 32 + i;
@@ -240,7 +282,12 @@ fn field_form(field: &HeightField) -> Result<Form, PhysicsError> {
             })
         };
         (0..cells.div_ceil(32)).map(word).collect()
-    });
+    })
+}
+
+fn field_form(field: &HeightField, holes: Option<Vec<u32>>) -> Result<Form, PhysicsError> {
+    let heights = field.heights();
+    let (rows, cols) = (heights.nrows(), heights.ncols());
     let by_row = (0..rows * cols).map(|i| heights[(i / cols, i % cols)]);
     let size = m3(field.scale());
     let field = Field::new(rows as u32, cols as u32, by_row.collect(), size, holes);
@@ -313,13 +360,23 @@ impl Shapes {
                 form: form.clone(),
             },
         );
-        if registry.known.len() > registry.sweep {
-            registry.known.retain(|_, k| k.backend.strong_count() > 0);
-            let used: BTreeSet<Hash> = registry.known.values().map(|k| k.hash).collect();
-            registry.by_content.retain(|hash, _| used.contains(hash));
-            registry.sweep = (2 * registry.known.len()).max(64);
-        }
+        registry.tidy();
         Ok(Some((hash, form)))
+    }
+
+    /// About how many bytes the forms hold, each counted once.
+    pub fn memory_bytes(&self) -> usize {
+        let registry = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        let each = std::mem::size_of::<Known>() + std::mem::size_of::<Form>();
+        let forms = registry.by_content.values().map(Form::memory_bytes);
+        registry.known.len() * each + forms.sum::<usize>()
+    }
+
+    /// How many shapes, and how many different ones, are known.
+    #[cfg(feature = "test-faults")]
+    pub fn counts(&self) -> (usize, usize) {
+        let registry = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        (registry.known.len(), registry.by_content.len())
     }
 
     fn of_content(
@@ -330,6 +387,11 @@ impl Shapes {
         let registry = self.0.read().unwrap_or_else(PoisonError::into_inner);
         let form = registry.by_content.get(&hash).cloned();
         drop(registry);
+        let make = || {
+            #[cfg(feature = "test-faults")]
+            crate::faults::count_contact_form();
+            make()
+        };
         Ok(Some((hash, form.map_or_else(make, Ok)?)))
     }
 
@@ -357,21 +419,18 @@ impl Shapes {
             }
             TypedShape::HeightField(field) => {
                 let (heights, scale) = (field.heights(), field.scale());
+                let holes = field_holes(field);
                 let hash = hash_of(3, &mut |h| {
                     hash_corners(
                         h,
                         [heights.nrows() as u32, heights.ncols() as u32].into_iter(),
                     );
                     hash_floats(h, [scale.x, scale.y, scale.z]);
-                    for r in 0..heights.nrows() {
-                        hash_floats(h, (0..heights.ncols()).map(|c| heights[(r, c)]));
-                    }
-                    for r in 0..heights.nrows() - 1 {
-                        let status = |c| u32::from(field.cell_status(r, c).bits());
-                        hash_corners(h, (0..heights.ncols() - 1).map(status));
-                    }
+                    // The backend keeps them column by column, which is as good an order.
+                    hash_floats(h, heights.data().iter().copied());
+                    hash_corners(h, holes.iter().flatten().copied());
                 });
-                self.of_content(hash, || field_form(field))
+                self.of_content(hash, || field_form(field, holes))
             }
             TypedShape::Compound(compound) => {
                 let mut hasher = blake3::Hasher::new();
@@ -405,7 +464,8 @@ impl Shapes {
         }
     }
 
-    /// Takes in what another world has registered, for a snapshot of it restored here.
+    /// Takes in what another has registered: a world, for a snapshot of it restored here, or a
+    /// prepared static batch. No form is made.
     pub fn absorb(&self, other: &Shapes) {
         // Never both locks at once: two worlds may be taking in each other.
         let theirs: Vec<(usize, Known)> = {
@@ -421,6 +481,7 @@ impl Shapes {
                 known
             });
         }
+        registry.tidy();
     }
 
     /// The form of a collider's shape.
