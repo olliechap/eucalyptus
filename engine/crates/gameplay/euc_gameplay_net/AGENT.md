@@ -19,5 +19,7 @@ Ruling: `reviews/game13-expansion-review.md` in the project files.
 - Weather (WTHR-06, `src/weather.rs`): the server sends chains, never looks, so a client's grid takes
   the server's own decisions. Whatever changes a chain other than time must mark its region touched in
   `euc_weather`. Numbers a chain depends on go as raw bits. Ruling: `reviews/next2-ruling.md`.
+- Recording without a network (GAME-79, `src/session_record.rs`): it reads the game and writes only components
+  that no system of the game reads. A new mirror goes there only if the viewer shows it.
 - Tests: `cargo test -p euc_gameplay_net` (`tests/pawn.rs` and `tests/fire.rs` run a server and
   clients on the kernel plugins over the loopback link, with the scene in `tests/common`).

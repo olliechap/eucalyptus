@@ -301,7 +301,7 @@ impl ReplicationPlugin {
     }
 }
 
-fn poisoned(what: &str) {
+pub(crate) fn poisoned(what: &str) {
     tracing::warn!("replication skipped a frame: the {what} lock is poisoned");
 }
 

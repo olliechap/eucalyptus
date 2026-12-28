@@ -28,6 +28,7 @@ euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
 euc_netcode = { workspace = true }
 euc_reflect = { workspace = true }
+euc_transport = { workspace = true }
 euc_vehicles = { workspace = true }
 
 [lints.rust]

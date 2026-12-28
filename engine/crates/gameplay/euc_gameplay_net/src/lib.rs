@@ -72,6 +72,10 @@
 //! - Weather (WTHR-06): [`NetWeatherPlugin`], a plugin of its own. The server sends its clock, each
 //!   region's chain, the fronts and the overrides; a client's grid goes on from them by itself.
 //!
+//! - Recording a game with no network (GAME-79): [`SessionRecordPlugin`]. While a file is written,
+//!   the pawns and vehicles named by [`record_pawn`] and [`record_vehicle`] have the same mirrors as
+//!   a server's, and the game plays as it would without them.
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
@@ -105,6 +109,7 @@ mod ride;
 mod riders;
 mod seat_shot;
 mod seats;
+mod session_record;
 mod sight;
 mod validation;
 mod vehicle;
@@ -139,6 +144,10 @@ pub use riders::{NetRiderSeat, FOLLOW_SEATS, PUBLISH_SEATS};
 pub use seats::{
     bot_frames, hand_to_client, hand_to_seat, seat_bot, unseat_bot, BotSeatsPlugin, SeatDevice,
     BOT_FRAMES,
+};
+pub use session_record::{
+    record_pawn, record_vehicle, stop_recording, SessionRecordError, SessionRecordPlugin,
+    SESSION_RECORD,
 };
 pub use sight::{make_networked_smoke, NetSightBlocker, FOLLOW_SIGHT_BLOCKERS};
 pub use validation::{

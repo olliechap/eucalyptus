@@ -674,8 +674,8 @@ pub fn run_schedule(app: &mut App, world: &Arc<Mutex<World>>) {
         });
 }
 
-/// The file that a server writes, from [`record_replay`] until
-/// [`ReplayBytes::finish`].
+/// The file that a server writes, from [`record_replay`] until [`ReplayBytes::finish`], or a
+/// recorder.
 #[derive(Clone, Default)]
 pub struct ReplayBytes(Arc<Mutex<Vec<u8>>>);
 
@@ -706,6 +706,11 @@ impl ReplayBytes {
     pub fn finish(self, scene: &Scene) -> Vec<u8> {
         let mut server = scene.replication.lock().unwrap();
         server.finish_replay().unwrap().unwrap();
+        self.take()
+    }
+
+    /// The file of a recording that has ended.
+    pub fn take(self) -> Vec<u8> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }

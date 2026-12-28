@@ -203,6 +203,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Photo mode: stop the game and fly a camera that stays out of walls | `TimeFlow::pause` and `euc_gameplay::{add_photo_camera, open_photo_mode, update_photo_mode}`; the camera alone is `FreeCamera` (guide: [3D camera](guide/camera-3d.md#photo-mode)) |
 | A race: a grid, a countdown that holds everybody, wrecks and false starts, back to the last gate | `euc_narrative::race::start_race` (feature `race`): [Races](guide/races.md) |
 | Watching a recorded match or race: a time line, following anyone, flying round it | `euc_gameplay_replay::ReplayViewer`: [Watching replays](guide/replays.md) |
+| Recording a match or race that has no network, to watch it again | `euc_replication::{ReplicationRecorder, RecorderPlugin}` with `euc_gameplay_net::SessionRecordPlugin`: [Record a game that is not networked](guide/replays.md#record-a-game-that-is-not-networked) |
 | Putting a pawn or a vehicle somewhere else, standing | `euc_gameplay::{place_pawn, standing_place}`, `euc_vehicles::place_vehicle` |
 | Actions bound to keys and pads, contexts with priorities | `euc_input` actions and `ContextDef` (RON) |
 | Fire once on press | `Trigger::Pressed` |

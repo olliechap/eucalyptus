@@ -899,12 +899,7 @@ fn publish_rigs(world: &mut World) {
             .collect(),
     );
     for e in pawns {
-        let eye = world.get::<PawnEye>(e).copied().unwrap_or_default();
-        let rig = world.get::<AimRig>(e).copied().unwrap_or_default();
-        let net = NetPawnRig::capture(&eye, &rig);
-        if world.get::<NetPawnRig>(e) != Some(&net) {
-            let _ = world.insert(e, net);
-        }
+        publish_rig(world, e);
         publish_params(world, e);
         if world.get::<NetPawn>(e).is_some() && world.get::<ExternalStep>(e).is_none() {
             publish_mirrors(world, e);
@@ -917,9 +912,19 @@ fn publish_rigs(world: &mut World) {
     crate::weapon::publish_weapons(world);
 }
 
+/// A pawn's [`NetPawnRig`] follows its `PawnEye` and `AimRig`, written only when it changed.
+pub(crate) fn publish_rig(world: &mut World, e: Entity) {
+    let eye = world.get::<PawnEye>(e).copied().unwrap_or_default();
+    let rig = world.get::<AimRig>(e).copied().unwrap_or_default();
+    let net = NetPawnRig::capture(&eye, &rig);
+    if world.get::<NetPawnRig>(e) != Some(&net) {
+        let _ = world.insert(e, net);
+    }
+}
+
 /// A pawn's [`NetCarried`] follows the flow it is in, written only when it changed and gone when
 /// nothing carries the pawn.
-fn publish_carried(world: &mut World, e: Entity, flow: Vec3) {
+pub(crate) fn publish_carried(world: &mut World, e: Entity, flow: Vec3) {
     let net = crate::NetCarried::capture(flow);
     if world.get::<crate::NetCarried>(e).copied() == net {
         return;

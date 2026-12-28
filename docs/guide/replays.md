@@ -3,12 +3,70 @@
 How do I let the player watch a recorded race or match: go to any moment of it, follow anyone, fly round it?
 
 A replication server writes the file (`ReplayDesc`, `ReplicationServer::start_replay`, or the `repl.replay.enabled` setting
-with a `ReplayRequest` resource). `euc_gameplay_replay::ReplayViewer` plays it in a world of its own. Only a server records
-today: a game that is not networked has no file to watch yet (GAME-79).
+with a `ReplayRequest` resource). A game with no network writes the same file with
+[a recorder](#record-a-game-that-is-not-networked). `euc_gameplay_replay::ReplayViewer` plays it in a world of its own.
 
 ```toml
 euc_gameplay_replay = { git = "…", rev = "…" }
 ```
+
+## Record a game that is not networked
+
+A race against bots, or anything else on one machine. The game plays exactly as it would without the recording: do not give it
+`GameplayNetPlugin`, which changes how pawns move.
+
+```rust
+use euc_gameplay_net::{record_pawn, record_vehicle, SessionRecordPlugin};
+use euc_replication::{
+    NetClassDesc, RecorderPlugin, ReplayDesc, ReplicationConfig, ReplicationRecorder, ReplicationRegistry,
+};
+
+// One function for the registration: the world that plays the file calls it too.
+fn registry(world: &mut World) -> Result<Arc<ReplicationRegistry>, RegistryError> {
+    let mut b = ReplicationRegistry::builder();
+    SessionRecordPlugin::register_replication(&mut b)?;   // pawns and vehicles
+    b.register::<CarNumber>()?;                            // your own, if you have any
+    b.register_class(NetClassDesc::new("pawn", 150.0))?;
+    b.register_class(NetClassDesc::new("vehicle", 400.0))?;
+    Ok(Arc::new(b.finish(world)?))
+}
+
+// As the game starts, after the physics, vehicles and gameplay plugins.
+SessionRecordPlugin.install(&mut world)?;
+let registry = registry(&mut world)?;
+let (pawn_class, car_class) = (registry.class("pawn").unwrap(), registry.class("vehicle").unwrap());
+let recorder = ReplicationRecorder::new(registry, &ReplicationConfig::default())?;
+let world = Arc::new(Mutex::new(world));
+let plugin = RecorderPlugin::new(Arc::clone(&world), recorder);
+app.add_plugin(&plugin)?;
+let recorder = plugin.recorder();
+
+// For everything that is to be seen, once, when it is spawned. `world` is the locked world.
+record_vehicle(&mut world, car, car_class);
+record_pawn(&mut world, driver, pawn_class);
+
+// On the line, and at the flag. Both between ticks.
+let file = File::create(path)?;
+recorder.lock().unwrap().start(ReplayDesc::new(replay_id), Box::new(file))?;
+let result = recorder.lock().unwrap().finish();          // Some(Err(..)): the file is cut short
+```
+
+- Keep the one recorder for as long as the world lives, and start and finish as many files with it as you like. While none is
+  written it costs nothing.
+- What was not named with a call is not in the file: leave out a crowd in the distance. `stop_recording(&mut world, entity)` takes
+  something out again; what is despawned goes by itself.
+- Your own components are recorded as they are, on whatever has a `record_` call or a `NetReplicate`.
+- A respawn or a placed car is cut to in the replay. There is nothing to mark.
+- The app finishes a running file as it exits. `status()` says whether a file that was started is still being written, and why not.
+- A browser cannot record: `start` returns an error there.
+- Weather: install `NetWeatherPlugin` with `NetSide::Server` in the game's world, and with `NetSide::Client` in the one that plays
+  the file ([Weather in a networked game](time.md#weather-in-a-networked-game)). Do it before the game starts and whether or not
+  you will record, so that the game is the same either way.
+- A pawn on foot is recorded within 1,024 m of the origin and a vehicle, with whoever sits in it, within 8,192 m. Past that it
+  stands at the edge, and the log says so once.
+- Shots, tracers, effects and the weapon in somebody's hand are not recorded.
+
+Recording 16 cars, their drivers and 40 pawns takes about 0.15 ms of a tick and 3 MB a minute.
 
 ## Set it up
 
@@ -95,5 +153,5 @@ exclude it or list it as public.
 
 ## Not built yet
 
-Recording without a server (GAME-79); kill-cams during a match, which need a second world beside the live one; watching a live
+Weapons and shots in the recording of a game that is not networked; kill-cams during a match, which need a second world beside the live one; watching a live
 race (GAME-20); saving a picture or a film.

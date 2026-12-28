@@ -524,6 +524,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Done (replay playback role, REPL-27, done).** `NetRole::ReplayPlayback` runs a connectionless client that plays a replay file one recorded tick per kernel tick, with open, seek, pause and resume behind `ReplicationPlugin::player()`, and needs no transport.
 
+**Done (a recorder without a network, GAME-79, review).** `ReplicationRecorder` is a `ReplicationServer` with an endpoint that nobody polls: it gathers and records, for a world with no server of its own. `RecorderPlugin` runs it in `FramePhase::Tick`, before and after every other callback, so a frame of several ticks records each, needs no transport plugin, and finishes the file when the app exits. While a tick is recorded the world's `Recording` resource holds its number, by which a crate above knows to write its mirrors; a file started in the middle of a tick begins with the next. `start` is an error in a browser, which has no thread to write with. `finish` waits for the writer: 0.9 ms at `bench_session_record`'s scale, with the file in memory.
+
 **Done (replication tooling follow-ups, REPL-37, done).** `client_stats` and `repl_bandwidth` report the top 20 entities by snapshot bytes, and under `tools` `repl_last_verdict` returns the last relevancy policy verdict per client and entity. `bench_repl_16x60` shows no measurable cost from the always-on accounting (REPL-11's N1).
 
 **Done (keyframe hooks, REPL-41, done).** A crate above replication can write its own state into each replay keyframe and read it back on a seek, without replication knowing its type (ruling: `reviews/p4m-repl41-plan-ruling.md`, R1 to R9).

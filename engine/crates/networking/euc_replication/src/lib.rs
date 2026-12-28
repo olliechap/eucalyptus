@@ -143,6 +143,7 @@ mod host;
 mod ids;
 mod plugin;
 mod priority;
+mod recorder;
 mod records;
 mod registry;
 mod relevancy;
@@ -181,6 +182,7 @@ pub use ids::{
     TOP_ENTITIES,
 };
 pub use plugin::{NetRole, ReplayPlayer, ReplicationPlugin, REPLICATION_PLUGIN};
+pub use recorder::{RecorderPlugin, Recording, ReplicationRecorder, RECORDER_PLUGIN};
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub use registry::value_deltas;

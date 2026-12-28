@@ -129,7 +129,10 @@ impl Watching {
     }
 
     pub fn of(file: Vec<u8>) -> Self {
-        let play = Playback::new(&setup(), file);
+        Self::playing(Playback::new(&setup(), file))
+    }
+
+    pub fn playing(play: Playback) -> Self {
         let mut w = play.world.lock().unwrap();
         let own = ready(&mut w);
         let viewer = ReplayViewer::new(&mut w, play.player.clone(), CameraParams::default());
