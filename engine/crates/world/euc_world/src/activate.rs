@@ -27,8 +27,8 @@ mod persist;
 use layers::{place_entity, LiveLayer, Overridden, Placed};
 pub use layers::{CellLayerActivated, CellLayerDeactivated};
 pub use persist::{
-    cell_delta_migrations, CellDelta, CellDeltas, PersistCounters, CELL_DELTA_TYPE_PATH,
-    CELL_DELTA_VERSION,
+    cell_delta_migrations, CellDelta, CellDeltas, DeltaRead, PersistCounters, SharedDelta,
+    CELL_DELTA_TYPE_PATH, CELL_DELTA_VERSION,
 };
 use persist::{CellPersist, PersistShared};
 

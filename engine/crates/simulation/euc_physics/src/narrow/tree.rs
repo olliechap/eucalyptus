@@ -83,6 +83,11 @@ fn widened([low, high]: [[f32; 3]; 2]) -> Bounds {
 }
 
 impl Tree {
+    /// How many bytes its nodes, parts and boxes take.
+    pub fn memory_bytes(&self) -> usize {
+        size_of_val(&*self.nodes) + size_of_val(&*self.parts) + size_of_val(&*self.boxes)
+    }
+
     /// Halves the parts by the middle of their boxes along the longest side, down to leaves of
     /// [`LEAF`].
     pub fn new(boxes: &[Bounds]) -> Tree {

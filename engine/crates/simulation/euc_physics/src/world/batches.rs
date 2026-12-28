@@ -76,6 +76,14 @@ impl PhysicsWorld {
         self.remove_batch_here(id, true)
     }
 
+    /// The contact forms this world and its regions know (PHYS-84).
+    #[cfg(feature = "test-faults")]
+    pub(crate) fn contact_forms_known(&self) -> (usize, usize) {
+        self.detector
+            .as_ref()
+            .map_or((0, 0), |d| d.shapes().counts())
+    }
+
     /// How many static batches the world holds.
     pub fn static_batches(&self) -> usize {
         if let Some(g) = self.grid.as_deref() {
@@ -103,6 +111,9 @@ impl PhysicsWorld {
         }
         let at = self.local("static batch origin", batch.0.origin)?;
         if let Some(d) = &self.detector {
+            // Those of the batch's shapes the kernel has a form of already are known after this,
+            // so the rest only looks them up.
+            d.shapes().absorb(&batch.0.forms);
             for (hull, triangles) in &batch.0.hulls {
                 d.shapes().add_hull(hull, triangles)?;
             }
@@ -282,6 +293,10 @@ impl PhysicsWorld {
                 continue;
             };
             if here.is_empty() {
+                // The pieces' forms were made with them, perhaps after the batch went in.
+                if let Some(d) = &self.detector {
+                    d.shapes().absorb(&batch.0.forms);
+                }
                 if let Some(c) = rec.colliders[n as usize] {
                     self.remove_backend_collider(c);
                 }

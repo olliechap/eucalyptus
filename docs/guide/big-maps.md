@@ -194,7 +194,11 @@ the file is cook output, so change the map's source and cook it again.
 
 ## Updating a map players already have saves on
 
-- **Add foliage types at the end of the table.** A save names a felled tree by its type's place in the
-  world's `FoliageType` list. Inserting, removing or reordering a type brings felled trees back.
+- **Never change a foliage type's `id`.** Saves name a felled tree by it, and where the trees stand
+  depends on it. Give a new type the next number and write it anywhere in the list
+  (`foliage_table` sorts it); a gap, a repeat or a missing `id` is refused. A type you take out of the
+  world keeps its entry, with no rule and no placement. Never give its number to another type: the
+  engine cannot see that a number was used before, and the old type's felled trees would then be
+  looked for among the new one's.
 - **Cook the shader pipelines again when the engine's ground-cover stages change.** The game's cooked
   pipeline payload lists them, and TERR-10 (grass that bends underfoot) changed them.

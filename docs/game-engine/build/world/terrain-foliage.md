@@ -508,7 +508,7 @@ confirm:
   runtime wiring is not built yet) and for the client's feature list.
 - **The render feature does not draw far heightfields** yet: it mirrors leaf tiles only.
 - The bench covers decode, staging and the `Terrain` insert and removal; the collider half of
-  the budget row comes with TERR-03. No `euc.terrain.activate` span is emitted: the kinds are
+  the budget row came with TERR-03. No `euc.terrain.activate` span is emitted: the kinds are
   called on the thread that runs activation, and a span needs a diagnostics dependency the
   shared crate does not have. On the build container the median was 0.011 ms.
 
@@ -519,16 +519,196 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch13-ruling-b.md` B2, with the qa-lead sign-off (delegated) for `verify/baselines/reference/euc_terrain.json` and both person checks met (delegated); the release bench is `ci-logs/done-sweep/extra-b13.log`:15 to :24 (median 0.0087 ms against 0.3 ms); record `reviews/done-sweep/TERR-02.md`, on `main` efaf3d8f (`ci-logs/done-sweep/main-ci-efaf3d8f.log`, "ci ok", no skips; the code was read at efaf3d8f). Every dependency is `done`.
 
-### TERR-03 Physics collider export
+### TERR-03 The ground's colliders
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-02, PHYS-06b | todo |
+| P4 | M | TERR-02, PHYS-06b, PHYS-84 | review |
 
-**Scope.** Height-field colliders per tile through physics' height-field shape. Gate: the sphere-drop
-integration test.
+**Goal.** Things stand on streamed terrain. While a cell is active, its ground is a height field in the session's
+`PhysicsWorld`: the same surface that `Terrain::sample` reads and LOD 0 draws, with its holes, and with each
+quad's physics material on every query hit.
 
-**Spec.** Task slicing step 4.
+**Read first.** `reviews/terr03-ruling.md` and `reviews/terr03-addendum-ruling.md`. Module spec: "Collision, nav and surface exports", "Threading and
+memory", invariants 1, 3 and 7. `euc_terrain/src/payload.rs` and `tile.rs`. `euc_world_physics/src/kind.rs`, whose
+pattern this follows. `euc_physics_format`'s `HeightField`. `euc_physics/src/cooked.rs`, `static_batch.rs`, and
+`material_of` in `query.rs`. PHYS-02 and PHYS-06b in the physics build spec.
+
+**Change.**
+- `euc_physics`: `src/cooked.rs`, `src/query.rs`, `src/world.rs`, `src/static_batch.rs`: a cooked height field's
+  cell materials reach query hits. `tests/materials.rs`.
+- `euc_terrain/Cargo.toml`: feature `physics = ["dep:euc_kernel", "dep:euc_physics", "dep:euc_physics_format",
+  "dep:tracing"]`, not a default. The crate names itself in its dev-dependencies with the feature on, as
+  `euc_physics` does for `test-faults`.
+- `euc_terrain/src/collider.rs` (new, under the feature): the tile's batch, the preparing job, `TerrainColliders`
+  and `StreamedGround`. `src/payload.rs`: the kind drives them. `src/types.rs`: `TerrainError::NoSurfaceMaterial`.
+- `euc_terrain/tests/colliders.rs` (new), `tests/bench_activation.rs`.
+- `euc_terrain_cook/tests/colliders.rs` (new): cells streamed with their ground. The feature and `euc_physics` are
+  dev-dependencies there.
+
+**API.**
+
+```rust
+// euc_terrain, feature `physics`
+/// How the ground is put into physics.
+#[derive(Clone, Debug)]
+pub struct TerrainColliders { /* private */ }
+
+impl TerrainColliders {
+    /// Every quad has the default material.
+    pub fn new() -> TerrainColliders;
+    /// Each layer's material is the one with the lowest id whose `surface` is the layer's.
+    /// A layer with a surface that no material has is refused.
+    pub fn from_layers(layers: &[TerrainLayer], materials: &MaterialTable)
+        -> Result<TerrainColliders, TerrainError>;
+    #[must_use]
+    pub fn with_material(self, layer: TerrainLayerId, material: PhysicsMaterialId) -> Self;
+    /// The collision layer of the ground: 0 unless set.
+    #[must_use]
+    pub fn on_layer(self, layer: CollisionLayer) -> Self;
+    /// The `user_tag` of every hit on the ground: 0 unless set.
+    #[must_use]
+    pub fn with_user_tag(self, tag: u32) -> Self;
+}
+
+impl TerrainTileKind {
+    /// Leaf tiles also bring their colliders. A far tile never does.
+    #[must_use]
+    pub fn with_colliders(self, colliders: TerrainColliders) -> TerrainTileKind;
+}
+
+/// `register_payload_kinds`, with the ground in physics.
+pub fn register_payload_kinds_with_colliders(
+    activation: &mut Activation, grid: GridDesc, colliders: TerrainColliders,
+) -> Result<(), WorldError>;
+
+/// The resource that says which cells have their ground in physics.
+#[derive(Debug, Default)]
+pub struct StreamedGround { /* private */ }
+impl StreamedGround {
+    pub fn cells(&self) -> impl Iterator<Item = CellId> + '_;     // ascending
+    pub fn batch(&self, cell: CellId) -> Option<StaticBatchId>;
+    pub fn memory_bytes(&self) -> usize;
+    /// Times physics refused a tile's batch, each logged with why.
+    pub fn refused(&self) -> u64;
+}
+
+// euc_terrain, always
+TerrainError::NoSurfaceMaterial { layer: String, surface: u16 }
+```
+
+**Steps.**
+1. **Cell materials in `euc_physics`.** `CookedShapeRef::decode` also keeps a height field's `materials`, one per
+   cell, in the backend's order: cell `(row, col)` at `col * (rows - 1) + row`. Attaching a cooked field and
+   preparing a batch both pass them to the query entry. `QueryEntry::material_of(id)` reads `id % cells` for a
+   height field, which covers both triangles and their back faces, and `id` for a mesh as now.
+   `exact_hit` and `ray_hit` take a field's material from the triangle's number. In `ray_hit`'s fallback to the
+   backend's own ray, that number is `hit.subshape`. `RayHit::feature` does not change.
+   `CookedShapeRef::triangle_materials` stays a mesh's only. A `ColliderDesc` that gives a field
+   `triangle_materials` is still refused.
+2. **`SceneQuery::triangles`** passes a field's own triangle number instead of the running count. The order of the
+   triangles does not change: columns outside, rows inside, first triangle then second.
+3. **The tile's batch.** Rows are the tile's Z and columns its X. `scale` is `[size, 1, size]`, heights are the
+   tile's `u16`s, `height_min` is 0 and `height_step` is `height_scale_m`. The hole bytes go into words, or `None`
+   when nothing is cut. The materials are each quad's layer looked up in `TerrainColliders`. The batch's origin is
+   the cell's middle on X and Z and `height_offset_m` on Y. The part has no offset or turn, and `layer_ids[0]`'s
+   material. When every quad has one same material, the part takes that one and the field's `materials` is `None`.
+4. A layer that `TerrainColliders` does not know gets the default material, with one warning per layer id that
+   names it.
+5. **`on_loaded_staged`.** The tile is decoded and staged as now. With colliders on, a missing `PhysicsWorld` fails
+   the load and says so. The kind copies what step 3 needs, about 50 KB, and a `Background` job tagged
+   `MemTag::Physics` builds, encodes and prepares the batch for that world's region grid, or for its origin when
+   it has no grid. With no workers, or in an ordered job mode, it is done on the spot.
+6. **`staged_ready`** says yes when the job has ended. An error fails the cell. One about regions names
+   `physics.region_size_m`. A panicked job is an error too.
+7. **`on_activate`.** The tile goes into `Terrain`. Only if `Terrain` took it does its batch go in, after the batch
+   the cell already has comes out: a data layer's tile replaces both. A batch that physics refuses is logged and
+   counted, and the tile stays.
+8. **`on_deactivate`** takes the batch out with the tile. `on_unloaded` cancels a job that has not started, and a
+   job frees the batch where one can.
+9. Docs, below.
+
+**Tests.** Seeded, and each with the control named here.
+
+In `euc_physics/tests/materials.rs`, on a field of 5 by 8 samples, so that rows and columns cannot be swapped
+unnoticed, with a different material in every cell and one hole:
+- `a_height_fields_hits_report_the_cells_material`: a ray and a ball's sweep in both triangles of every cell, and
+  a capsule's sweep over 5 cells, for a collider and for a batch part. The hole's cell is missed.
+- `triangle_queries_carry_each_cells_material`: every triangle's material is that of the cell its middle is in,
+  with the hole before most of them.
+- `a_height_field_without_cell_materials_keeps_one`.
+
+In `euc_terrain/tests/colliders.rs`:
+- `the_collider_is_the_sampled_surface`: a tile whose heights go up and down by 1 m from sample to sample, 150 km
+  out on a region grid. 2,000 rays straight down, on quad middles, on edges and at random: each is within 1 mm of
+  `Terrain::sample`. Control: at every quad's middle the other diagonal's height is at least 0.1 m away.
+- `neighbours_leave_no_gap`: 500 rays on the edge that two tiles share and 1 on the corner that four do, all hit,
+  within 1 mm.
+- `every_quad_reports_its_layers_material`: 4 layers, 16,384 rays, one a quad at its middle. Cut quads are
+  missed. The material's `surface` equals `Terrain::surface_at`.
+- `a_layers_material_is_found_by_its_surface`: the lowest id wins, `with_material` overrides it, and an unknown
+  surface is refused by the layer's name.
+- `a_hero_tile_gets_its_collider`: 513 samples, 200 rays within 1 mm.
+- `spheres_rest_on_the_ground` (the gate): 1,000 balls of 0.25 m dropped from 1 m on four tiles of seeded ground
+  with grades up to 20%. Balls do not touch each other, and have an angular damping of 5. After 300 steps at
+  60 Hz, the distance from each ball's middle to the nearest of the triangles around it, worked out by the test
+  from the tiles, is the radius within 1 cm, and no ball is under the ground. Measure it as this distance, not
+  as a height above `sample`: on a slope the two differ. Control: the test fails with the batch 2 cm lower.
+
+In `euc_terrain_cook/tests/colliders.rs`, on `ScriptedIo`:
+- `the_ground_comes_and_goes_with_its_cell`, with 0 and 2 workers: no hit before the cell is `Active`, a hit in
+  the tick it is, none after it leaves, and the physics state hash is the one from before. Both runs' hits are
+  equal.
+- `a_server_has_the_ground_and_far_tiles_have_none`.
+- `a_cell_without_a_physics_world_fails`, and without `with_colliders` it loads as today.
+- `a_layers_tile_replaces_the_base_tiles_collider`: one batch after the switch, at the new height.
+- `unloading_while_the_job_waits_leaves_nothing`.
+
+`bench_tile_activation` now includes the collider, prepared on the spot, so that one number is the row's.
+
+**Settings.** None. **Goldens.** None change. If a physics golden or state hash moves, stop: step 1 changes only
+what a hit reports.
+
+**Done when.**
+- `cargo test -p euc_physics -p euc_terrain -p euc_terrain_cook -p euc_world_physics`.
+- `cargo check -p euc_terrain`, and `cargo tree -p euc_terrain -e normal` shows no `rapier3d`.
+- `cargo test --release -p euc_terrain --test bench_activation -- --ignored --nocapture`, with its figures in
+  **Built**. Over the row's 0.3 ms limit this may go to `review` and not to `done`
+  (`reviews/terr03-addendum-ruling.md`).
+- `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Review.** The tick thread copies and inserts, and nothing else that grows with the tile. No hit on a mesh or on
+a field without cell materials changes. The gate measures distance to triangles. Nothing in the default build of
+`euc_terrain` names physics.
+
+**Not in scope.** Colliders for trees and rocks (TERR-44). Friction and restitution per quad (PHYS-83). Far tiles.
+A tile edited while its cell is live. Water. Turning the feature on in a game or in the engine tools.
+
+**Built (review).** `bench_tile_activation`, the whole cycle with the collider prepared on the spot, takes 0.15 to
+0.20 ms, the median in release on a 4-core container over four runs, for a target of 0.15 ms and a limit of 0.3. It
+took 0.58 ms until PHYS-85. With 2 workers the thread that ticks pays 0.021 ms at the load and 0.010 ms from activate
+to unload. A hero tile takes 3.1 ms on the spot (9.7 before PHYS-85); no row covers it. The reference runner has
+measured none of this. A browser build, which has no workers, pays all of it in the tick that loads the cell.
+
+Where it differs from the text above, or adds to it (`reviews/terr03-addendum-ruling.md`):
+- **Contact forms** were made on the thread that ticks at every insert. PHYS-84 mended that first.
+- **A shape sweep's hit** on a height field carries triangle 0 whatever it met, so the cell comes from the hit's own
+  point, and only where a field has cell materials. Rays carry the number that the ruling describes.
+- **A data layer's tile** replaces the ground only when that layer goes live, and only by that layer's own tile. One
+  given up before then is dropped, and the heap charge is the resident tile's again. A layer's tile that did go live
+  stays until the cell goes, as TERR-02 recorded.
+- **The job starts last,** so a tile that fails to load leaves no batch behind.
+- The gate's worst error is 0.34 mm over 1,000 balls, for a limit of 1 cm.
+- Tests beyond the list: `a_sweep_that_starts_in_the_ground_reports_a_cell_it_touches`,
+  `a_kind_without_colliders_puts_none_in_physics`, `a_character_stands_on_the_cells_material` (`euc_physics`), and
+  `euc_terrain/tests/layer_ground.rs` for the data layers and the failed load.
+
+Still open:
+- Person check: the reference runner gives `bench_tile_activation`, which PHYS-85 brought under its limit here.
+- A layer's staged tile that another layer's tile replaces is lost, even if the newer one is then given up: the first
+  layer goes live without its tile (TERR-02's "the last one loaded wins").
+
+**Spec.** Terrain-foliage: Task slicing step 4, the physics row of Integration points, invariants 1 and 7.
 
 ### TERR-04 CDLOD render feature
 
@@ -2126,11 +2306,10 @@ confirm:
   triangles is.
 - **`surface_at` returns `u16`**, the value of physics' `SurfaceType`, not the type: `euc_terrain`
   has no physics dependency until the collider export, and taking rapier into every terrain
-  build for a newtype was not worth it. TERR-03 can return the type when it adds the edge, or
-  `SurfaceType` can move to `euc_physics_format`. `TerrainLayer::surface` is the same `u16`.
+  build for a newtype was not worth it. TERR-03 settled that it stays a number: a type that
+  changed with the `physics` feature would be worse. `TerrainLayer::surface` is the same `u16`.
 - **Per-quad physics materials are not here**: they are the collider's (TERR-03), which reads
-  `TerrainLayer::surface`. Audio, VFX and tyres read the collider, so until TERR-03 they have
-  only `surface_at`.
+  `TerrainLayer::surface`. TERR-03 built them: every query hit on the ground reports its quad's.
 - **Water** is a tag a layer can carry; nothing cooks water bodies yet, so nothing sets it.
 - **Far heightfields are not exported**: nav bakes from leaf tiles only.
 - `euc_terrain` gained a dependency on `euc_reflect` (core) to read its setting.
@@ -3144,23 +3323,93 @@ marks. The expansion must first bring two things for a ruling:
 
 **Spec.** Evolution path v2; Terrain virtual texture (persistent marks).
 
-### TERR-42 A stable foliage type key in saves
+### TERR-42 Foliage types keep their number
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TERR-10 | todo |
+| P4m | S | TERR-10 | review |
 
-**Goal.** Filed by `reviews/done-sweep/sweep11-ruling.md` (TERR-10). A save names a felled tree by
-its type's index in the world's `FoliageType` table, so a release that inserts, removes or reorders
-a type brings back every felled tree of the types it renumbers. Until this is built the table of a
-shipped world is append-only, by rule only.
+**Goal.** Adding, moving or taking out a foliage type cannot bring felled trees back. A type's place in the
+table is an id its author writes, and a table whose ids and places differ is refused.
 
-**Scope.** Either key removals by a stable type id, or have the cook refuse a type table that
-renumbers a shipped one. Do it before a game ships saves; afterwards it is a save migration. The
-key is a save-format choice (module spec, Human review required).
+**Read first.** `reviews/saves-batch-ruling.md` D8 and its findings; `euc_terrain/src/foliage_type.rs`,
+`foliage_removal.rs` (the module docs); `ground_cover.rs` (`GroundCoverRules::new`);
+`euc_terrain_cook/src/foliage.rs` (`FoliageScatter::new`, `offer`), `terrain_command.rs` (`TypeFile`),
+`cache.rs` (`encode_rules`); `euc_procgen_bake/src/terrain.rs` (`foliage_types`).
 
-**Done when.** A test re-cooks a world with a type inserted before a felled tree's type, and the
-tree is still felled or the cook is refused.
+**Change.** The files above and `euc_terrain_cook/src/edit.rs` where it takes a table; every
+`FoliageType::new` call (mechanical); `euc_terrain_cook/tests/foliage_removal.rs`, `tests/command.rs`;
+`docs/guide/big-maps.md`; the terrain spec's Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+pub struct FoliageType {
+    /// The type's number for the life of the world: its place in the table, which instances, edits
+    /// and saves name it by. Never give a used number to another type.
+    pub id: u16,
+    // the rest as now
+}
+impl FoliageType {
+    pub fn new(id: u16, name: &str, tier: FoliageTier, min_spacing_m: f32) -> FoliageType;
+}
+
+/// Sorts types written in any order into a table. Refuses two types with one id, and a gap.
+pub fn foliage_table(types: Vec<FoliageType>) -> Result<Vec<FoliageType>, TerrainError>;
+/// Whether every type is at the place its id says.
+pub fn check_foliage_table(types: &[FoliageType]) -> Result<(), TerrainError>;
+```
+
+**Steps.**
+1. Add `id` and the two functions. The gap's message says what to do: "a type taken out of the world keeps its
+   entry, with no rule and no placement".
+2. `FoliageScatter::new`, `GroundCoverRules::new` and the procgen bake call `check_foliage_table`. They never
+   sort: a caller whose rules name places must see the error.
+3. In the terrain file each type's `id` is required, with no default. A default of "its place" would let an
+   inserted type renumber the rest, which is the fault. The command builds its table with `foliage_table`, so
+   the file's order does not matter; rules and canopies go on naming types by name.
+4. Leave `encode_rules`, `MTFL`, `.mted`, `FoliageKey`, `FoliageRemoved` and the hashes alone. In a table that
+   passed the check, the id is the place, so no cook key or cooked byte changes.
+5. Replace the "append-only" notes in `foliage_type.rs`, `foliage_removal.rs` and `big-maps.md` with the rule:
+   give a new type the next number, in any order; keep the entry of a type taken out; never use a number again.
+   The guide says plainly that the engine cannot see a number given to another type.
+
+**Tests.**
+- `a_type_added_before_a_felled_trees_type_leaves_it_felled` (`foliage_removal.rs`, over cooked ground and
+  `cook_cell`, not a list by hand): cook types oak (0) and pine (1), fell every pine in a cell, and save its
+  delta. Cook again from a table written as birch (2), oak (0), pine (1), birch having a rule of its own. Load
+  the delta. At least 10 felled pines are in the new list, every one of them is removed, and no other instance
+  is. **Control:** the same with the ids given by the written order (birch 0, oak 1, pine 2) and the rules to
+  match: no felled pine stays felled. This shows that the test sees the fault.
+- `a_table_out_of_place_is_refused` by the scatter, the ground-cover rules and the procgen bake.
+- `foliage_table_sorts_and_refuses_repeats_and_gaps`, an empty table and 65,536 types included.
+- `command.rs`: types written in another order give the same mask bytes; a missing `id`, a repeated one and a
+  gap are errors that name the type.
+
+**Goldens.** None changes. If a cooked golden or a cache key changes, an id was given wrongly in the change:
+stop and find it.
+
+**Done when.** The tests pass in `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` and
+`euc_procgen_bake`; `cargo run -p xtask -- ci --affected --test-jobs 4` passes; the docs are updated.
+
+**Review.** Code review. Save key: met by `reviews/saves-batch-ruling.md`. The key itself does not change.
+
+**Not in scope.** A record of shipped tables that would catch a reused number. Types by name in the
+`terrain_*` agent tools, which go on taking the number.
+
+**Still open.** Another type near a tree can crowd it out or make room for it when the world is cooked again.
+A felled tree that is not in the new list has nothing to remove, and a tree that was never there before stands.
+
+**Spec.** Terrain-foliage persistent foliage and removals; Human review required.
+
+**Built (2026-12-28).** As above, with these notes.
+- `TerrainError::BadFoliageTable(String)` is new, since these messages name the types.
+- A missing `id` in the terrain file is refused by the type's name, not by the line of the file.
+- The control's 10 or more pines all stand again. In the gate every felled pine still in the list is removed,
+  and nothing else.
+- The command's test writes the types in another order and rebuilds nothing: no cook key changed. No golden
+  changed.
+
 
 ### TERR-14 v3: voxel patches and micro-displacement
 
@@ -5282,3 +5531,13 @@ Still open:
   cargo-deny and Miri are not installed here.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 6; record `reviews/done-sweep/TERR-22.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
+
+### TERR-44 Tree and rock colliders
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-03, TERR-08, TERR-10 | todo |
+
+**Scope.** Filed by `reviews/terr03-ruling.md`. Solid foliage types get a capsule or a convex collider as parts of one static batch per cell. `Soft` and `None` types get none. A removed instance's part leaves the batch in the tick of its `FoliageRemoved`. Settle first where a type's shape is authored.
+
+**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook -p euc_physics`; `cargo run -p xtask -- ci --affected --test-jobs 4`.

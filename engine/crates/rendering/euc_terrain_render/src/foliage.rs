@@ -585,7 +585,7 @@ mod tests {
             InstanceCullData::NONE
         );
         // From a type: its cull distance and shadows.
-        let mut ty = FoliageType::new("fern", FoliageTier::Persistent, 0.8);
+        let mut ty = FoliageType::new(0, "fern", FoliageTier::Persistent, 0.8);
         ty.cull_distance_m = 120.0;
         ty.shadows = ShadowMode::None;
         let d = FoliageTypeDraw::new(&ty, GeometryId(4), MaterialId::DEFAULT, None);

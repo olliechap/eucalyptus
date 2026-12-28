@@ -18,12 +18,17 @@ pub const MAX_FOLIAGE_SPACING_M: f32 = 32.0;
 pub const MIN_FOLIAGE_SCALE: f32 = 0.0625;
 pub const MAX_FOLIAGE_SCALE: f32 = 15.9;
 
-/// What one kind of tree, bush or rock is. A world's types are a table; an instance names its
-/// type by index in it. Once a world has shipped, its table is append-only: a save names a felled
-/// tree by that index ([`crate::FoliageKey`]), so inserting, removing or reordering a type brings
-/// back the felled trees of every type it renumbers. Add new types at the end.
+/// What one kind of tree, bush or rock is. A world's types are a table, and each type's place in
+/// it is its [`id`](Self::id): instances, edit logs and saves name a type by that number, and where
+/// a rule plants its trees depends on it. [`foliage_table`] builds the table from types written in
+/// any order. What scatters or bakes them refuses one that is out of place, so adding or moving a
+/// type cannot renumber another and bring its felled trees back (TERR-42).
 #[derive(Clone, PartialEq, Debug)]
 pub struct FoliageType {
+    /// The type's number for the life of the world: its place in the table. Give a new type the
+    /// next number. A type taken out of the world keeps its entry, with no rule and no placement.
+    /// Never give a used number to another type: nothing here can see that it was used.
+    pub id: u16,
     pub name: String,
     /// The cook scatters `Persistent` types only; `GroundCover` is scattered on the GPU.
     pub tier: FoliageTier,
@@ -43,8 +48,9 @@ pub struct FoliageType {
 
 impl FoliageType {
     /// A type of scale 1, upright, solid, casting shadows, with no cull distance.
-    pub fn new(name: &str, tier: FoliageTier, min_spacing_m: f32) -> FoliageType {
+    pub fn new(id: u16, name: &str, tier: FoliageTier, min_spacing_m: f32) -> FoliageType {
         FoliageType {
+            id,
             name: name.to_string(),
             tier,
             scale_range: (1.0, 1.0),
@@ -75,6 +81,45 @@ impl FoliageType {
             return Err(bad("a type's cull distance is negative or not finite"));
         }
         Ok(())
+    }
+}
+
+/// Sorts types written in any order into a world's table. Refuses two types with one id, and a gap
+/// in the ids.
+pub fn foliage_table(mut types: Vec<FoliageType>) -> Result<Vec<FoliageType>, TerrainError> {
+    types.sort_by_key(|t| t.id);
+    let bad = |message| Err(TerrainError::BadFoliageTable(message));
+    for (place, t) in types.iter().enumerate() {
+        let id = usize::from(t.id);
+        if id < place {
+            // Every place before this one has its own type.
+            let other = &types[id].name;
+            return bad(format!("{other:?} and {:?} both have id {id}", t.name));
+        }
+        if id > place {
+            return bad(format!(
+                "no type has id {place}, and {:?} has {id}: a type taken out of the world keeps its \
+                 entry, with no rule and no placement",
+                t.name
+            ));
+        }
+    }
+    Ok(types)
+}
+
+/// Whether every type is at the place its id says. What names types by their place calls it: it
+/// cannot sort the table for a caller whose rules already name places.
+pub fn check_foliage_table(types: &[FoliageType]) -> Result<(), TerrainError> {
+    match types
+        .iter()
+        .enumerate()
+        .find(|(place, t)| usize::from(t.id) != *place)
+    {
+        None => Ok(()),
+        Some((place, t)) => Err(TerrainError::BadFoliageTable(format!(
+            "{:?} has id {} and is at place {place}: a type's place is its id",
+            t.name, t.id
+        ))),
     }
 }
 
@@ -305,6 +350,40 @@ mod tests {
     }
 
     #[test]
+    fn foliage_table_sorts_and_refuses_repeats_and_gaps() {
+        let ty = |id: u16| FoliageType::new(id, &format!("t{id}"), FoliageTier::Persistent, 1.0);
+        let table = foliage_table(vec![ty(2), ty(0), ty(1)]).unwrap();
+        assert_eq!(table, [ty(0), ty(1), ty(2)]);
+        assert_eq!(check_foliage_table(&table), Ok(()));
+        assert_eq!(foliage_table(Vec::new()), Ok(Vec::new()));
+        assert_eq!(check_foliage_table(&[]), Ok(()));
+
+        let message = |types| foliage_table(types).unwrap_err().to_string();
+        let mut other = ty(1);
+        other.name = "elm".into();
+        let twice = message(vec![ty(1), ty(0), other]);
+        assert!(
+            twice.contains("\"t1\" and \"elm\" both have id 1"),
+            "{twice}"
+        );
+        for types in [vec![ty(3), ty(0), ty(1)], vec![ty(3)]] {
+            let gap = message(types);
+            assert!(gap.contains("\"t3\" has 3"), "{gap}");
+            assert!(gap.contains("keeps its entry"), "{gap}");
+        }
+        let moved = check_foliage_table(&[ty(1), ty(0)]).unwrap_err();
+        assert!(moved
+            .to_string()
+            .contains("\"t1\" has id 1 and is at place 0"));
+
+        // Every id there is, and one type more.
+        let mut all: Vec<FoliageType> = (0..=u16::MAX).rev().map(ty).collect();
+        assert_eq!(foliage_table(all.clone()).unwrap().len(), 65_536);
+        all.push(ty(7));
+        assert!(foliage_table(all).is_err());
+    }
+
+    #[test]
     fn curves_and_types_out_of_range_are_refused() {
         for points in [
             vec![[0.0, 1.5]],
@@ -316,7 +395,7 @@ mod tests {
         ] {
             assert!(DensityCurve::new(points).is_err());
         }
-        let good = FoliageType::new("pine", FoliageTier::Persistent, 4.0);
+        let good = FoliageType::new(0, "pine", FoliageTier::Persistent, 4.0);
         assert_eq!(good.validate(), Ok(()));
         let mut t = good.clone();
         t.min_spacing_m = 0.1;

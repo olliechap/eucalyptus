@@ -16,9 +16,9 @@ use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy, BvhNode, TraversalAction};
 use rapier3d::parry::query::{
-    self as pq, Ray as PRay, RayCast as _, ShapeCastOptions, ShapeCastStatus,
+    self as pq, PointQuery as _, Ray as PRay, RayCast as _, ShapeCastOptions, ShapeCastStatus,
 };
-use rapier3d::parry::shape::{Capsule, FeatureId, Shape, SharedShape};
+use rapier3d::parry::shape::{Capsule, FeatureId, HeightField, Shape, SharedShape};
 
 use crate::ball_cast::{cast_field_ray, cast_ray, entry_box, RayCast, RayTouch};
 use crate::capsule_pair;
@@ -848,18 +848,48 @@ fn cast_pair(
         toi: hit.time_of_impact,
         normal: (e.pose.rotation * hit.normal2).normalize_or_zero(),
         point: e.pose * hit.witness2,
-        subshape: hit.subshape2,
+        subshape: match e.shape.as_heightfield() {
+            Some(field) if e.triangle_materials.is_some() => field_triangle(field, hit.witness2),
+            _ => hit.subshape2,
+        },
         penetrating: hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist,
     })
 }
 
-/// Calls `push` with every triangle of `shape` placed at `pose`, in the shape's own order.
-fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector; 3])) {
+/// The number of the triangle of `field` nearest to `point`, a point on it in its own frame, the
+/// lowest on a tie: parry's sweep against a height field does not say which triangle it met.
+fn field_triangle(field: &HeightField, point: Vector) -> u32 {
+    let mut best: Option<(f32, u32)> = None;
+    let near = Aabb::new(point, point).loosened(0.01);
+    field.map_elements_in_local_aabb(&near, &mut |number, triangle| {
+        let gap = triangle.distance_to_local_point(point, true);
+        if best.is_none_or(|b| (gap, number) < b) {
+            best = Some((gap, number));
+        }
+    });
+    best.map_or_else(
+        || {
+            let (row, col) = field.closest_cell_at_point(point);
+            (col * field.nrows() + row) as u32
+        },
+        |(_, number)| number,
+    )
+}
+
+/// Calls `push` with every triangle of `shape` placed at `pose`, in the shape's own order, and its
+/// number: its place in that order, but the backend's own number for a height field, whose holes
+/// leave gaps.
+fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut(u32, [Vector; 3])) {
+    let mut index = 0u32;
+    let mut next = |corners: [Vector; 3]| {
+        push(index, corners);
+        index += 1;
+    };
     use rapier3d::parry::shape::TypedShape as T;
     let mut mesh = |(vertices, indices): (Vec<Vector>, Vec<[u32; 3]>)| {
         for [a, b, c] in indices {
             let at = |i: u32| pose.transform_point(vertices[i as usize]);
-            push([at(a), at(b), at(c)]);
+            next([at(a), at(b), at(c)]);
         }
     };
     match shape.as_typed_shape() {
@@ -874,14 +904,14 @@ fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector;
         T::ConvexPolyhedron(s) => mesh(s.to_trimesh()),
         T::RoundConvexPolyhedron(s) => mesh(s.inner_shape.to_trimesh()),
         T::Voxels(s) => mesh(s.to_trimesh()),
-        T::Triangle(t) => push([
+        T::Triangle(t) => next([
             pose.transform_point(t.a),
             pose.transform_point(t.b),
             pose.transform_point(t.c),
         ]),
         T::RoundTriangle(t) => {
             let t = &t.inner_shape;
-            push([
+            next([
                 pose.transform_point(t.a),
                 pose.transform_point(t.b),
                 pose.transform_point(t.c),
@@ -889,7 +919,7 @@ fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector;
         }
         T::TriMesh(s) => {
             for t in s.triangles() {
-                push([
+                next([
                     pose.transform_point(t.a),
                     pose.transform_point(t.b),
                     pose.transform_point(t.c),
@@ -897,12 +927,15 @@ fn shape_triangles(shape: &dyn Shape, pose: &Pose, push: &mut dyn FnMut([Vector;
             }
         }
         T::HeightField(s) => {
-            for t in s.triangles() {
-                push([
-                    pose.transform_point(t.a),
-                    pose.transform_point(t.b),
-                    pose.transform_point(t.c),
-                ]);
+            let (rows, cols) = (s.nrows(), s.ncols());
+            for cell in 0..rows * cols {
+                let (first, second) = s.triangles_at(cell % rows, cell / rows);
+                for (t, number) in [(first, cell), (second, cell + rows * cols)] {
+                    if let Some(t) = t {
+                        let at = |p: Vector| pose.transform_point(p);
+                        push(number as u32, [at(t.a), at(t.b), at(t.c)]);
+                    }
+                }
             }
         }
         T::Compound(c) => {
@@ -941,6 +974,7 @@ pub(crate) struct QueryEntry {
     pub sensor: bool,
     pub user_tag: u32,
     pub material: PhysicsMaterialId,
+    /// A mesh's materials by triangle, or a height field's by cell (TERR-03).
     pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
     /// Recorded for rewind (`ColliderDesc::hit_relevant`).
     pub hit_relevant: bool,
@@ -952,12 +986,26 @@ pub(crate) struct QueryEntry {
 }
 
 impl QueryEntry {
-    /// The material of triangle `index`, or the collider's.
+    /// The material of triangle `index`, or the collider's. A height field has two triangles to
+    /// a cell, and a back face to each, all numbered so that the remainder is the cell.
     pub(crate) fn material_of(&self, index: u32) -> PhysicsMaterialId {
         match &self.triangle_materials {
+            Some(cells) if !cells.is_empty() && self.shape.as_heightfield().is_some() => {
+                cells[index as usize % cells.len()]
+            }
             Some(t) => t.get(index as usize).copied().unwrap_or(self.material),
             _ => self.material,
         }
+    }
+}
+
+/// The material of a ray's hit on triangle `index` of a shape that is not a mesh: only a height
+/// field has more than one.
+fn field_material(e: &QueryEntry, index: u32) -> PhysicsMaterialId {
+    if e.shape.as_heightfield().is_some() {
+        e.material_of(index)
+    } else {
+        e.material
     }
 }
 
@@ -1968,7 +2016,8 @@ impl SceneQuery {
         let (feature, material) = if e.shape.as_trimesh().is_some() {
             (hit.sub, e.material_of(hit.sub))
         } else {
-            (hit.feature, e.material)
+            // A height field's cells have materials of their own; the feature stays its face.
+            (hit.feature, field_material(e, hit.sub))
         };
         let distance = (hit.t as f32).min(max);
         RayHit {
@@ -2001,7 +2050,7 @@ impl SceneQuery {
                 FeatureId::Vertex(i) | FeatureId::Edge(i) | FeatureId::Face(i) => i,
                 _ => 0,
             };
-            (feature, e.material)
+            (feature, field_material(e, hit.subshape))
         };
         Some(RayHit {
             position: self.world(ray.point_at(hit.time_of_impact)),
@@ -2810,12 +2859,10 @@ impl SceneQuery {
         entries.sort_by_key(|e| e.collider);
         let shift = v3(self.origin.relative_to(origin));
         for e in entries {
-            let mut index = 0u32;
-            let mut push = |corners: [Vector; 3]| {
+            let mut push = |index: u32, corners: [Vector; 3]| {
                 let lo = corners[0].min(corners[1]).min(corners[2]);
                 let hi = corners[0].max(corners[1]).max(corners[2]);
                 let material = e.material_of(index);
-                index += 1;
                 if bounds.intersects(&Aabb::new(lo, hi)) {
                     out.push(ColliderTriangle {
                         collider: e.collider,

@@ -106,8 +106,9 @@ pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
 /// `unregister` runs before the swap; the world is replaced after it, so it only needs to
 /// release what lives outside the world. Do not keep statics, thread-locals or `'static`
 /// references into the library: they dangle once it unloads. Start no thread that outlives
-/// `unregister`: a library is unloaded after it, and a thread still running its code would
-/// call into unmapped memory. Code may be registered outside the World only through APIs that
+/// `unregister`, unless something in the world joins it when dropped, as `Saves` does with its
+/// writer: the library is unmapped after both, and a thread still running its code would call
+/// into unmapped memory. Code may be registered outside the World only through APIs that
 /// pin it ([`euc_kernel::code_pin`]), such as the replication keyframe hooks: the host refuses
 /// to unload a plugin while such code is held (SCRIPT-31).
 pub trait GamePlugin: Send + Sync + 'static {
@@ -224,7 +225,7 @@ impl LoadedPlugin {
                     // reference from the library; `intern` copied the names the host keeps,
                     // panic payloads were turned into owned text while the library was mapped,
                     // and the `GamePlugin` contract says a plugin starts no thread that
-                    // outlives `unregister` (SCRIPT-14) and registers code outside the world
+                    // outlives `unregister` and the drop of the world (SCRIPT-14) and registers code outside the world
                     // only through APIs that pin it, and no pin lies in the library: the
                     // registry's lock is held across the check and this unmap (SCRIPT-31).
                     // Exercised by `tests/plugin_reload.rs` with the fixture library.

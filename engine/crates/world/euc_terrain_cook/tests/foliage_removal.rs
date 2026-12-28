@@ -6,10 +6,11 @@ use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_math::Quat;
 use euc_terrain::{
-    foliage_removals_guid, register_payload_kinds, remove_foliage, FoliageCellData,
+    foliage_removals_guid, foliage_table, register_payload_kinds, remove_foliage, FoliageCellData,
     FoliageInstance, FoliageInstanceId, FoliageInstances, FoliageKey, FoliageRemoval,
-    FoliageRemovals, FoliageRemoved, FOLIAGE_KIND,
+    FoliageRemovals, FoliageRemoved, FoliageTier, FoliageType, ScatterRule, Terrain, FOLIAGE_KIND,
 };
+use euc_terrain_cook::{FoliageScatter, SourceSet, SourceTile};
 use euc_world::{
     payload_kind_hash, Activation, CellDelta, CellDeltas, CellId, CellState, CellStreamer,
     GridDesc, PartitionRole, PayloadRecord, ScriptedIo, StreamConfig, WorldManifest,
@@ -205,6 +206,85 @@ fn a_recook_that_renumbers_the_list_removes_the_same_tree() {
     assert_eq!(next.live(a), [0, 1, 2, 4]);
     assert_eq!(next.instances().cell(a)[3].type_index, 1);
     assert_eq!(next.instances().removed_len(), 1);
+}
+
+/// Cell `c` of flat ground, cooked from a table written as `written` lists its types: each a name,
+/// an id and the density of its rule.
+fn cooked(c: CellId, written: &[(&str, u16, f32)]) -> FoliageCellData {
+    let sources = SourceSet::new(
+        GridDesc::default(),
+        vec![SourceTile::from_fn(c, 129, |_, _| 10.0)],
+    )
+    .unwrap();
+    let mut ground = Terrain::new(GridDesc::default());
+    for tile in sources.cook_all().unwrap() {
+        ground.insert_tile(tile).unwrap();
+    }
+    let types = written
+        .iter()
+        .map(|&(name, id, _)| FoliageType::new(id, name, FoliageTier::Persistent, 2.0))
+        .collect();
+    // A rule belongs to its type by name: its seed and density go with it, whatever the number.
+    let rules = written
+        .iter()
+        .map(|&(name, id, density)| ScatterRule::new(id, density, name.len() as u64))
+        .collect();
+    FoliageScatter::new(GridDesc::default(), foliage_table(types).unwrap(), rules, 7)
+        .unwrap()
+        .cook_cell(&ground, c)
+        .unwrap()
+}
+
+#[test]
+fn a_type_added_before_a_felled_trees_type_leaves_it_felled() {
+    const PINE: u16 = 1;
+    let a = cell(0, 0);
+    let mut rig = Rig::new(&[cooked(a, &[("oak", 0, 0.01), ("pine", PINE, 0.02)])]);
+    rig.want(a, true);
+    let pines: Vec<u32> = (0u32..)
+        .zip(rig.instances().cell(a))
+        .filter(|(_, i)| i.type_index == PINE)
+        .map(|(index, _)| index)
+        .collect();
+    let felled: Vec<FoliageKey> = pines.iter().map(|&i| rig.event(a, i).key).collect();
+    for &i in &pines {
+        let event = rig.event(a, i);
+        assert_eq!(rig.remove(event), FoliageRemoval::Removed(1));
+    }
+    let saved = rig.activation.capture_deltas(&rig.world);
+
+    // The next release has birches, written before the others. Its list, and which of its
+    // instances the save removes.
+    let next = |written: &[(&str, u16, f32)]| {
+        let mut rig = Rig::new(&[cooked(a, written)]);
+        rig.activation.load_deltas(saved.clone()).unwrap();
+        rig.want(a, true);
+        let list = rig.instances().cell(a).to_vec();
+        let removed: Vec<bool> = (0..list.len() as u32)
+            .map(|index| {
+                rig.instances()
+                    .is_removed(FoliageInstanceId { cell: a, index })
+            })
+            .collect();
+        (list, removed)
+    };
+    let (list, removed) = next(&[("birch", 2, 0.01), ("oak", 0, 0.01), ("pine", PINE, 0.02)]);
+    assert!(list.iter().any(|i| i.type_index == 2), "birches grow");
+    let was_felled: Vec<bool> = list
+        .iter()
+        .map(|i| felled.contains(&FoliageKey::of(i)))
+        .collect();
+    assert!(was_felled.iter().filter(|&&f| f).count() >= 10);
+    assert_eq!(removed, was_felled);
+
+    // Control: ids given by the written order, as a list's places would. The pines are type 2 now,
+    // and every one of them stands.
+    let (list, removed) = next(&[("birch", 0, 0.01), ("oak", 1, 0.01), ("pine", 2, 0.02)]);
+    assert!(list.iter().filter(|i| i.type_index == 2).count() >= 10);
+    assert!(!list
+        .iter()
+        .zip(&removed)
+        .any(|(i, &removed)| i.type_index == 2 && removed));
 }
 
 #[test]

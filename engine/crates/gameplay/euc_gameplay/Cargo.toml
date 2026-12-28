@@ -25,6 +25,9 @@ euc_agent_surface = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
+# The save thread (GAME-60): how it is started, and its allocation counts.
+euc_memory = { workspace = true }
+euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 euc_physics = { workspace = true }
 euc_animation = { workspace = true }
@@ -60,14 +63,11 @@ disallowed_types = "deny"
 euc_verify_harness = { workspace = true, default-features = false }
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
-euc_platform = { workspace = true }
 # tests/vehicle_sounds.rs hears a car through the mixer (AUD-07).
 euc_audio = { workspace = true }
 euc_audio_world = { workspace = true }
 # A client's wiring of smoke to its `Occluding` emitter, in tests/sight.rs.
 euc_vfx = { workspace = true }
-# tests/present_record_alloc.rs counts allocations, as do the fuzz targets (VER-07).
-euc_memory = { workspace = true }
 # tests/save_cells.rs cooks small worlds to stream (GAME-45).
 euc_world_cook = { workspace = true }
 euc_asset_db = { workspace = true }
@@ -94,4 +94,9 @@ required-features = ["vehicles"]
 
 [[test]]
 name = "save_cells"
+required-features = ["world"]
+
+# GAME-60: `bench_save_snapshot`, over streamed cells.
+[[test]]
+name = "bench_save"
 required-features = ["world"]

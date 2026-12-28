@@ -33,8 +33,8 @@ const OBJECTS: &str = r#"
 "#;
 const TERRAIN: &str = r#"(
     tiles: "terrain/town", placed: Some("terrain/town.mted"), seed: 3,
-    types: [(name: "bush", tier: GroundCover, min_spacing_m: 1.0),
-            (name: "oak", min_spacing_m: 1.0)],
+    types: [(id: 0, name: "bush", tier: GroundCover, min_spacing_m: 1.0),
+            (id: 1, name: "oak", min_spacing_m: 1.0)],
     canopies: [(of: "oak", radius_m: 4.0, underside_m: 3.0, cover: 1.0)],
     states: [(layer: 5, hides: [1, 3]), (layer: 6, hides: [2])],
 )"#;
@@ -218,6 +218,20 @@ fn the_masks_are_written_listed_and_read_by_the_running_world() {
     assert_eq!((again.rebuilt, again.removed), (0, 0));
     assert_eq!(project.outputs(), files);
 
+    // The order the types are written in is nothing: their ids are.
+    let (bush, oak) = (
+        r#"(id: 0, name: "bush", tier: GroundCover, min_spacing_m: 1.0)"#,
+        r#"(id: 1, name: "oak", min_spacing_m: 1.0)"#,
+    );
+    let turned = TERRAIN
+        .replace(bush, "FIRST")
+        .replace(oak, bush)
+        .replace("FIRST", oak);
+    assert_ne!(turned, TERRAIN);
+    project.write("terrain.ron", turned.as_bytes());
+    assert_eq!(project.shelter().unwrap().rebuilt, 0);
+    assert_eq!(project.outputs(), files);
+
     // The world cook writes a manifest without them and says so; this one puts them back.
     let hlod = project.hlod();
     assert_eq!(hlod.shelter_dropped, 2);
@@ -299,6 +313,9 @@ fn what_does_not_fit_the_world_is_refused_by_its_name() {
             "name: \"oak\"",
             "which two foliage types are called",
         ),
+        ("id: 1, ", "", "foliage type \"oak\" has no `id`"),
+        ("id: 1", "id: 0", "\"bush\" and \"oak\" both have id 0"),
+        ("id: 1", "id: 2", "no type has id 1, and \"oak\" has 2"),
         (
             "hides: [2]",
             "hides: [77]",

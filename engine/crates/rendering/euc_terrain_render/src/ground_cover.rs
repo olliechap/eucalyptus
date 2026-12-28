@@ -2687,7 +2687,7 @@ mod tests {
 
     #[test]
     fn the_shadow_reach_follows_the_mode_the_cull_and_the_setting() {
-        let mut ty = FoliageType::new("grass", euc_terrain::FoliageTier::GroundCover, 0.25);
+        let mut ty = FoliageType::new(0, "grass", euc_terrain::FoliageTier::GroundCover, 0.25);
         ty.shadows = ShadowMode::Near;
         let mut d = GroundCoverTypeDraw::new(&ty);
         assert_eq!(d.shadows, ShadowMode::Near);
@@ -2709,7 +2709,7 @@ mod tests {
 
     #[test]
     fn the_shadow_distance_is_a_setting_that_does_not_scatter_again() {
-        let ty = FoliageType::new("grass", euc_terrain::FoliageTier::GroundCover, 0.25);
+        let ty = FoliageType::new(0, "grass", euc_terrain::FoliageTier::GroundCover, 0.25);
         let rules = GroundCoverRules::new(1, std::slice::from_ref(&ty), &[]).unwrap();
         let mut f = GroundCoverFeature::with_runtime(
             None,

@@ -265,3 +265,15 @@ fn a_hull_that_is_not_closed_is_refused() {
     );
     assert!(shapes.get(&*shape.0).is_none());
 }
+
+#[test]
+fn hash_words_is_the_hash_of_the_bytes() {
+    let block = HASH_BLOCK / 4;
+    for count in [0, 1, block - 1, block, block + 1, 10_000] {
+        let words = (0..count as u32).map(|i| i.wrapping_mul(0x9e37_79b9));
+        let bytes: Vec<u8> = words.clone().flat_map(u32::to_le_bytes).collect();
+        let mut hasher = blake3::Hasher::new();
+        hash_words(&mut hasher, words);
+        assert_eq!(hasher.finalize(), blake3::hash(&bytes), "{count} words");
+    }
+}

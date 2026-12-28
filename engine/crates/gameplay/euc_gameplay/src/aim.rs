@@ -366,7 +366,7 @@ pub struct AimSolve {
 }
 
 /// The first point along `ray` that a shot of `pawn` does not go through.
-fn first_hit(
+pub(crate) fn first_hit(
     world: &World,
     query: &SceneQuery,
     filter: &QueryFilter,
@@ -382,7 +382,10 @@ fn first_hit(
 }
 
 /// The physics query and a filter that skips `pawn`'s own body.
-fn pawn_query(world: &World, pawn: Entity) -> Option<(std::sync::Arc<SceneQuery>, QueryFilter)> {
+pub(crate) fn pawn_query(
+    world: &World,
+    pawn: Entity,
+) -> Option<(std::sync::Arc<SceneQuery>, QueryFilter)> {
     let physics = world.resource::<PhysicsWorld>()?;
     let mut filter = QueryFilter::default();
     if let Some(body) = physics.body_of(pawn) {

@@ -377,22 +377,25 @@ its clock to `GroundCoverHandle::set_interactions`; a compute pass, `foliage.int
 times its type's `GroundCoverTypeDraw::interaction`. Trees, bushes and rocks are removed by
 `remove_foliage` with a `FoliageRemoved` event (an 18-byte encoding and a reflected value) that
 names the instance by `FoliageKey` (type and the bits of its offset's x and z), so a re-cook that
-renumbers the list removes the same tree. The type is its index in the world's `FoliageType` table,
-so **a shipped world's foliage type table is append-only**: add types at the end. Inserting, removing
-or reordering one makes older saves match nothing for the types it renumbers, and their felled trees
-stand again (TERR-42 replaces the index with a stable key). `FoliageInstances` keeps removed instances' ids and
+renumbers the list removes the same tree. The type is its `FoliageType::id`, which the
+author writes and which is its place in the world's table for good (TERR-42, review): `foliage_table`
+sorts types written in any order and refuses a repeated id or a gap, the scatter, the ground-cover
+rules and the procgen bake refuse a table out of place, and the terrain file requires each `id`. So
+adding or moving a type leaves every felled tree felled. A type taken out keeps its entry; a number
+given to another type is not caught. `FoliageInstances` keeps removed instances' ids and
 leaves them out of `live`; `FoliageFeature` draws only live ones. A cell's removals are a
 `FoliageRemovals` component on an entity the cell adopts, so world partition's cell delta keeps
 them across unloads and saves, and the `"foliage"` kind applies them as the cell activates.
 
+**Built (the ground's colliders, TERR-03, review).** With `euc_terrain`'s feature `physics`, off by default, `register_payload_kinds_with_colliders` makes the `"terrain"` kind put each leaf tile into the session's `PhysicsWorld` as a height field while its cell is active: the surface `Terrain::sample` reads, with its holes, and with each quad's material on every ray, sweep, projectile and character query. A background job prepares it and the thread that ticks only inserts it. `TerrainColliders::from_layers` finds a layer's material by its `surface`; `StreamedGround` lists the cells with ground in physics. With the collider prepared on the spot a tile takes 0.15 to 0.20 ms in a 4-core container, for a limit of 0.3 (PHYS-85, review; 0.58 before it). Contacts use the tile's heaviest layer's material until PHYS-83, and trees and rocks have no colliders (TERR-44).
+
 **Built (heightmap import, APIPE-11, review).** `heightmap_samples(grid, resolution, origin, width, height, samples, min_m, max_m)` turns a heightmap's 16-bit samples (from the asset pipeline's `decode_heightmap`) into `SourceSamples<f32>` that `TerrainSourceWriter::heights` writes into whole cells: one texel a lattice sample (rows toward +z, no resampling), `min_m + v / 65535 · (max_m − min_m)` computed in `f64` and rounded once, so 0 and 65535 are exactly the ends. It refuses a resolution other than 129 or 513, a side past `MAX_HEIGHTMAP_SIDE` (16,385), a wrong sample count, a range that is not finite, flat, inverted or past `MAX_SOURCE_HEIGHT_M`, samples off the grid's lattice and a heightmap that wholly covers no cell (`TerrainCookError::Heightmap`); cells it covers only in part are the writer's `partly_covered`. Kept with the writer's record (`heightmap:<path>`), a re-import replaces the cells it wrote and keeps the ones a person sculpted since. The doc example goes from samples to source tiles in a content folder. No tool or agent surface yet: one comes when a game asks.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
-feature stops at its last range) and their baked thumbnails, colliders, the plugin that registers
+feature stops at its last range) and their baked thumbnails, tree and rock colliders (TERR-44), the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
-them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, the collider export with its
-per-quad physics materials, captured surface and density views (only the level and weights views are drawn), `FoliageRemoved` as a replicated server event (P4m), the `foliage.remove` tool, bending persistent foliage, and the stroke row on reference hardware (TERR-37 brought a 32-dab stroke to 5.0 to 5.6 ms on a 4-core container, 11.2 ms on one core). For drawing: hero-detail tiles at their own density, the drawn debug
+them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, captured surface and density views (only the level and weights views are drawn), `FoliageRemoved` as a replicated server event (P4m), the `foliage.remove` tool, bending persistent foliage, and the stroke row on reference hardware (TERR-37 brought a 32-dab stroke to 5.0 to 5.6 ms on a 4-core container, 11.2 ms on one core). For drawing: hero-detail tiles at their own density, the drawn debug
 views but the level view, the plugin that adds the feature to a client, golden views. For splines: Bézier curves, authored junction templates and bridges, `WaterBody` input
 from rivers, cluster meshes from the road chunks, and the spline asset with its incremental
 re-cook.
@@ -571,14 +574,16 @@ persistence patches and, in multiplayer, replicated as server events.
 
 ### Collision, nav and surface exports
 
-- **Collision**: on cell activation, the terrain payload kind creates a physics heightfield
-  collider from the cooked tile (same quantised heights, holes as missing quads, per-quad
-  physical material index), converted to [physics](../simulation/physics.md)'s `HeightfieldDesc`. Trees and
-  rocks get capsule/convex colliders by collision class. Server builds load only these exports.
+- **Collision**: with the `physics` feature, the terrain payload kind makes a height field in
+  [physics](../simulation/physics.md) from the cooked tile (same quantised heights, holes as missing quads, a material
+  per quad), prepared on a job when the cell is staged and inserted as it goes live. Trees and
+  rocks get capsule/convex colliders by collision class (TERR-44). Server builds load only these exports.
 - **Navigation input**: per-cell area flags and road lane metadata are cooked as asset data that
   the nav tile builder reads (no crate edge); we never build nav ourselves.
-- **Surface types**: the dominant layer per 1 m quad gives the quad's `PhysicsMaterial`
-  (friction, restitution and physics's `SurfaceType`).
+- **Surface types**: the dominant layer per 1 m quad gives the quad's `PhysicsMaterial`,
+  the one with that layer's `surface` (physics's `SurfaceType`). Queries report the quad's
+  material; the friction and restitution of a contact are those of the tile's heaviest layer until
+  PHYS-83.
 
 ### Height sampling on CPU
 
@@ -641,14 +646,23 @@ pub struct HeightfieldTile {
     pub weights: Box<[[u8; 4]]>,     // up to 8 layers via 2 planes
     pub layer_ids: [TerrainLayerId; 8],
     pub holes: BitBox,               // one bit per quad
-    pub quad_material: Box<[u8]>,    // index into layer physical materials
 }
 
 impl HeightfieldTile {
     pub fn height_at_local(&self, x_m: f32, z_m: f32) -> f32;
-    /// Collider description handed to euc_physics (no physics types stored here).
-    pub fn collider_desc(&self) -> HeightfieldDesc<'_>; // physics's type
 }
+
+// ---------- Colliders (feature `physics`) ----------
+/// How the ground is put into physics: a material for each layer, a collision layer, a user tag.
+/// The payload kind builds the height field from the tile; the tile hands out no physics type.
+pub struct TerrainColliders { /* private */ }
+impl TerrainColliders {
+    pub fn from_layers(layers: &[TerrainLayer], materials: &MaterialTable) -> Result<Self, TerrainError>;
+    pub fn with_material(self, layer: TerrainLayerId, material: PhysicsMaterialId) -> Self;
+}
+pub fn register_payload_kinds_with_colliders(
+    activation: &mut Activation, grid: GridDesc, colliders: TerrainColliders,
+) -> Result<(), WorldError>;
 
 // ---------- Layers ----------
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Reflect)]
@@ -659,18 +673,19 @@ pub struct TerrainLayer {
     pub id: TerrainLayerId,
     pub name: String,
     pub material: AssetRef<Material>,        // terrain material domain (euc_materials)
-    pub physics: AssetRef<PhysicsMaterial>,   // its `surface` is the layer's SurfaceType
+    pub surface: u16,                        // the value of physics's SurfaceType, which finds the layer's PhysicsMaterial
     pub tiling_m: f32,
     pub height_blend_contrast: f32,
     pub accepts_wetness: bool,
     pub accepts_snow: bool,
 }
 
-// `SurfaceType` is owned by euc_physics (`PhysicsMaterial.surface`); `surface_at` returns it.
+// `SurfaceType` is owned by euc_physics (`PhysicsMaterial.surface`); `surface_at` returns its value.
 
 // ---------- Foliage ----------
 #[derive(Asset, Reflect)]
 pub struct FoliageType {
+    pub id: u16,                             // its place in the world's table, for good
     pub name: String,
     pub tier: FoliageTier,                   // GroundCover, Persistent
     pub mesh: FoliageMesh,                   // LodChain(AssetId) or GrassCard { .. }
@@ -816,7 +831,7 @@ CVars owned:
 | [renderer](../rendering/renderer.md) | `RenderFeature` trait, `RenderGraph`/`PassBuilder`, `VirtualTexture`, `View`, `GpuScene` | Terrain, ground-cover and foliage render features; VT page composer |
 | [geometry](../rendering/geometry.md) | Instancing and `CullingPass` for persistent foliage; `ClusterMesh` for road meshes and patches; impostor baking and rendering for foliage types | Instance data (`RenderInstance`) for trees/rocks; foliage meshes to bake impostors from |
 | [materials-shaders](../rendering/materials-shaders.md) | `Material`, `MaterialDomain::Terrain`, `ShaderModule` | Layer inputs for the terrain domain and grass card shaders |
-| [physics](../simulation/physics.md) | `HeightfieldDesc`, `Collider` (capsule, convex), `PhysicsMaterial` (with its `SurfaceType`) | Tiles converted to `HeightfieldDesc` on cell activation; tree and rock colliders as static batches |
+| [physics](../simulation/physics.md) | With the `physics` feature: static batches (`PreparedStaticBatch`), `euc_physics_format`'s `HeightField`, `PhysicsMaterial` (with its `SurfaceType`) | Each active leaf tile as a height field in a static batch of its own (TERR-03); tree and rock colliders as static batches (TERR-44) |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: cooked tiles, area flags and road lane metadata for `LaneGraph`, read as asset data |
 | [procedural-generation](procedural-generation.md) | — (procgen depends on us) | `TerrainSource` (read view of source or cooked tiles), `TerrainSourceWriter` (cook-time writes of heights, weights and holes per cell region, with provenance; separate from `TerrainEditor`), `ScatterRule` evaluation API, `SplineRoad` creation |
 | [time-weather](time-weather.md) | `ShelterMask` and its `SHLT` encoding, read by the cook alone (`euc_terrain_cook` to `euc_weather`; TERR-39) | `ShelterMask` cell blob in time-weather's `SHLT` layout, from our cook |
@@ -841,8 +856,8 @@ CVars owned:
 - `euc_renderer` (answered): `VirtualTextureSystem::create_runtime` registers terrain's
   `VtPageProducer` (`compose_pages`), and `stamp` queues vfx's persistent marks for the producer to
   store and recompose.
-- `euc_physics`: `HeightfieldDesc` accepting quantised `u16` heights with scale/offset, a hole
-  bitmask and per-quad material indices without copying to `f32`.
+- `euc_physics` (answered): a cooked `HeightField` takes quantised `u16` heights with scale and
+  offset, a hole bitmask and a material per quad (TERR-03).
 
 ## Performance budgets
 
@@ -958,7 +973,7 @@ Licences: all permissive (MIT/Apache-2.0/BSD/zlib); GDAL MIT/X, tools-only.
 4. Source tiles stay `f32`; quantisation happens only in the cook.
 5. No per-frame CPU allocation in render features; scatter and VT requests use frame arenas.
 6. Competitive modes never let a quality setting remove foliage that can hide a player (density and distance clamps).
-7. `euc_terrain` never stores physics or renderer types; it hands over descriptors.
+7. `euc_terrain` never stores physics or renderer types; it hands over descriptors. The `physics` feature's payload kind is the one place that holds a prepared batch and its handle.
 
 ### Known traps for agents
 

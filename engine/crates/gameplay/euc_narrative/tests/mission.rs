@@ -3,14 +3,16 @@
 //! it was there; the bot plays the sample heist to the end through the world.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, World, WorldDesc};
 use euc_gameplay::{
     send_damage, ActiveGameMode, AttributeSet, AttributeSetDef, CombatPlugin, ControllerKind,
-    DamageRequest, DamageSource, DamageTaker, HitZone, LifeState, MatchState, MemorySaveStorage,
-    PlayerController, PlayerId, RespawnRequest, SaveKind, Saves, TagRegistry, TagTable,
+    DamageRequest, DamageSource, DamageTaker, GameplayPlugin, HitZone, LifeState, MatchState,
+    MemorySaveStorage, PlayerController, PlayerId, RespawnRequest, RespawnRules, SaveError,
+    SaveKind, SaveStorage, Saves, TagRegistry, TagTable,
 };
 use euc_math::Vec3;
 use euc_narrative::mission::{
@@ -23,6 +25,7 @@ use euc_narrative::quest::{
 };
 use euc_narrative::runner::MissionRunner;
 use euc_narrative::save::JournalSaves;
+use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, SimJobs};
 
 const HEIST: &str = include_str!("data/heist.mquest");
 const SET: &str = r#"(
@@ -464,4 +467,63 @@ fn a_retry_ignores_a_checkpoint_save_from_before_the_checkpoint() {
     );
     assert_eq!(journal(&g.world).checkpoint, Some(1));
     assert!(g.world.resource::<Saves>().unwrap().playtime_secs < 1000.0);
+}
+
+#[derive(Default)]
+struct Slow {
+    slots: MemorySaveStorage,
+    /// Whether the retry has begun, and whether a read came since.
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+}
+
+/// Holds every write until the retry has begun. Then a read that did not wait for the write has
+/// a fifth of a second to come first, and finds nothing.
+impl SaveStorage for Slow {
+    fn write(&self, slot: &str, bytes: &[u8]) -> Result<(), SaveError> {
+        let state = self.state.lock().unwrap();
+        let state = self.changed.wait_while(state, |s| !s.0).unwrap();
+        let early = Duration::from_millis(200);
+        let held = self.changed.wait_timeout_while(state, early, |s| !s.1);
+        drop(held.unwrap());
+        self.slots.write(slot, bytes)
+    }
+
+    fn read(&self, slot: &str) -> Result<Vec<u8>, SaveError> {
+        let found = self.slots.read(slot);
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+        found
+    }
+}
+
+#[test]
+fn a_retry_waits_for_the_checkpoint_save() {
+    let mut g = game(HEIST, true);
+    let storage = Arc::new(Slow::default());
+    g.world.resource_mut::<Saves>().unwrap().storage = storage.clone();
+    g.world.insert_resource(SimJobs::new(2));
+    let physics = PhysicsPlugin::new(PhysicsWorldDesc::default());
+    physics.install(&mut g.world).unwrap();
+    let respawn = RespawnRules {
+        kill_height: -100.0,
+    };
+    GameplayPlugin { respawn }.install(&mut g.world).unwrap();
+    to_checkpoint(&mut g);
+    // The save asked for at the checkpoint is being written, and no reader finds it yet.
+    let saves = g.world.resource_mut::<Saves>().unwrap();
+    assert!(saves.is_saving("checkpoint"));
+    assert!(storage.slots.read("checkpoint").is_err());
+    saves.playtime_secs = 1234.0;
+    hurt(&mut g.world, g.player, 500.0);
+    g.world.run_fixed_ticks(2);
+    assert_eq!(journal(&g.world).state, MissionState::Failed);
+    storage.state.lock().unwrap().0 = true;
+    storage.changed.notify_all();
+    assert_eq!(
+        retry_mission(&mut g.world).unwrap(),
+        MissionRetried { from: Some(1) }
+    );
+    let playtime = g.world.resource::<Saves>().unwrap().playtime_secs;
+    assert!(playtime < 1000.0, "the checkpoint's save was not applied");
 }

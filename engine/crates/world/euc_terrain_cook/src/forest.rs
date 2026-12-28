@@ -214,15 +214,18 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
     ];
 
     let ty =
-        |name: &str, spacing: f32, scale: (f32, f32), align: f32, collision, shadows| FoliageType {
-            scale_range: scale,
-            align_to_normal: align,
-            collision,
-            shadows,
-            ..FoliageType::new(name, FoliageTier::Persistent, spacing)
+        |id: u16, name: &str, spacing: f32, scale: (f32, f32), align: f32, collision, shadows| {
+            FoliageType {
+                scale_range: scale,
+                align_to_normal: align,
+                collision,
+                shadows,
+                ..FoliageType::new(id, name, FoliageTier::Persistent, spacing)
+            }
         };
     let types = vec![
         ty(
+            CONIFER,
             "conifer",
             4.0,
             (0.8, 1.3),
@@ -231,6 +234,7 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
             ShadowMode::All,
         ),
         ty(
+            BROADLEAF,
             "broadleaf",
             5.0,
             (0.8, 1.2),
@@ -239,6 +243,7 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
             ShadowMode::All,
         ),
         ty(
+            BUSH,
             "bush",
             1.5,
             (0.6, 1.2),
@@ -247,6 +252,7 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
             ShadowMode::Near,
         ),
         ty(
+            FERN,
             "fern",
             0.8,
             (0.6, 1.1),
@@ -255,6 +261,7 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
             ShadowMode::None,
         ),
         ty(
+            ROCK,
             "rock",
             1.2,
             (0.4, 2.0),
@@ -265,7 +272,7 @@ pub fn forest_document(cells_per_side: u32) -> TerrainDocument {
         FoliageType {
             collision: CollisionClass::None,
             shadows: ShadowMode::None,
-            ..FoliageType::new("grass", FoliageTier::GroundCover, 0.25)
+            ..FoliageType::new(GRASS, "grass", FoliageTier::GroundCover, 0.25)
         },
     ];
     let curve = |points: Vec<[f32; 2]>| DensityCurve::new(points).expect("a valid curve");

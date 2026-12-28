@@ -1239,6 +1239,21 @@ aimed at (measured: all); a rider's recorded zone within 2 cm of the seat on the
 
 **Code review.** `reviews/game81-review.md`.
 
+### GAME-82 Items of streamed entities, and dropped items, in saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-63, GAME-45 | todo |
+
+**Scope.** Outline, filed by `reviews/saves-batch-ruling.md`; expand before starting. An entity that a
+streamed cell owns loses its `Inventory` when the cell unloads: the component is not reflected, so the
+cell's delta leaves it out. A chest a player filled comes back as authored. An item dropped by
+`InventoryOp::Drop` is not `Persistent`, so a load loses it. To settle when expanding: a reflected form by
+string id that a cell's delta can hold, though `ItemId` needs the catalog to be named; which cell takes a
+dropped item; and when dropped items are cleared away.
+
+**Spec.** Gameplay-framework Save/load in a streamed world.
+
 ### GAME-74 Race starts
 
 | Milestone | Size | Depends on | Status |
@@ -2885,7 +2900,7 @@ loaded into a fresh world and partition and streamed back),
 `a_persistent_entity_a_cell_owns_is_saved_in_its_cell_not_as_a_pawn`,
 `a_schema_3_save_with_tombstones_stays_gone_cell_by_cell` (the migration fixture: a schema 3
 file with tombstones from two cells loads, each cell takes its own as it streams in, and a save
-between the two keeps only the unplaced one global), `a_schema_4_save_is_refused_by_a_schema_3_build`,
+between the two keeps only the unplaced one global), `a_schema_4_save_is_refused_by_a_schema_3_build` (now `a_save_with_cells_is_refused_by_a_schema_3_build`),
 `loading_into_live_cells_is_refused_and_leaves_the_world_alone`,
 `a_damaged_cell_delta_is_refused`, `a_busy_partition_fails_the_save_without_waiting`,
 `the_same_play_gives_the_same_save_bytes`, `without_a_store_cells_are_written_empty`.
@@ -3422,28 +3437,486 @@ nothing. A cancelled move, a fade-in and a move past its midpoint all return fal
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-16 | todo |
+| P5 | M | GAME-16, GAME-61, GAME-49 | review |
 
-**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). A save takes its snapshot
-in one sync point of at most 2 ms and encodes, compresses (GAME-16's 64 KiB chunks, one per job)
-and writes on kernel jobs; deltas of cells not loaded since the last save stay compressed in
-memory. Gate: `bench_save_snapshot` (2 ms target, 4 ms hard limit) and the timing half of the
-spec's Save stress row (no main-thread hitch over 2 ms while saving during heavy streaming).
+**Goal.** A requested save costs the tick only its capture. Encoding, compressing and writing happen on a thread of
+their own. No save is lost, reordered within its slot, or read before it is written.
+
+**Read first.** `reviews/game60-ruling.md`. Module spec: "Save/load in a streamed world", Performance budgets.
+`euc_gameplay/src/save.rs` from `SaveStorage` and `Saves` on, `src/save_world.rs`, `saves` in `src/plugin.rs`.
+`euc_narrative/src/mission.rs`: `retry_mission`, `load_checkpoint_save`. `euc_kernel`: `JobHandle::wait`, `help`.
+
+**Change.**
+- `euc_gameplay/src/save_writer.rs` (new, private): `SaveWriter`, the queue, the thread, the waits.
+- `euc_gameplay/src/save.rs`: `Saves::storage` becomes `Arc<dyn SaveStorage>`; `capture`, `read_slot`, `finish`,
+  `is_saving`; `save_now`, `load_now`, `run` and `take_outcomes` use the writer. Correct the note on
+  `DirSaveStorage` that `euc_platform` has no `write_atomic`; the storage itself stays as it is.
+- `euc_gameplay/Cargo.toml`: `euc_platform` moves from the dev-dependencies to the dependencies, for `spawn_guarded`.
+- `euc_narrative/src/mission.rs`: `load_checkpoint_save` calls `saves.read_slot`.
+- `euc_gameplay/tests/background_saves.rs` and `tests/bench_save.rs` (new), `euc_narrative/tests/mission.rs`.
+- `docs/guide/`: a short page or section, "How do I save without a hitch, and quit safely".
+
+**API.**
+
+```rust
+pub struct Saves {
+    /// Shared with the save thread. A direct `write` here is not ordered with the saves asked for; to read a slot,
+    /// use [`Saves::read_slot`].
+    pub storage: Arc<dyn SaveStorage>,
+    // the other public fields as now
+}
+
+impl Saves {
+    /// The world as a save holds it now, with nothing encoded or written.
+    pub fn capture(world: &World, kind: SaveKind) -> Result<SaveGame, SaveError>;
+    /// The file in `slot`, after every save asked for it has ended.
+    pub fn read_slot(&self, slot: &str) -> Result<Vec<u8>, SaveError>;
+    /// Waits until every captured save has ended. A request no tick has handled yet is not captured.
+    pub fn finish(&mut self);
+    /// Whether a save of `slot` waits or runs. For a "saving" sign; the simulation must not read it.
+    pub fn is_saving(&self, slot: &str) -> bool;
+}
+
+// src/save_writer.rs
+pub(crate) struct Captured {
+    pub ticket: SaveTicket,
+    pub slot: String,
+    pub kind: SaveKind,
+    /// A capture that failed goes through the queue too, so its outcome keeps its place.
+    pub game: Result<SaveGame, SaveError>,
+    pub codec: SaveCodec,
+    pub storage: Arc<dyn SaveStorage>,
+}
+
+impl SaveWriter {
+    /// Queues `save`, or does it on this thread when `background` is false or no thread starts.
+    pub fn submit(&mut self, save: Captured, background: bool);
+    pub fn wait_slot(&self, slot: &str);
+    pub fn wait_all(&self);
+    pub fn is_saving(&self, slot: &str) -> bool;
+    /// The outcomes since the last call, in the order they finished.
+    pub fn collect(&self) -> Vec<SaveOutcome>;
+}
+```
+
+**Steps.**
+1. `SaveWriter`: one mutex over the queue, the slot under way, the finished outcomes and a shutdown flag; one condition
+   variable for new work and one for finished work. The lock is never held while a save is encoded or written. A
+   save leaves "under way" and its outcome is added under one lock, so a waiter that wakes can collect it.
+2. The body of the thread and of an inline save is one function: `game?`, `codec.encode`, `storage.write`, in
+   `catch_unwind`.
+3. An inline save first waits for what is queued, so that a pool swapped in play cannot reorder a slot.
+4. `Saves::run`: collect; count time; ask for the autosave and the checkpoint save; then the requests in order. A
+   save: `persist_unidentified`, `capture`, `submit`. A load: `load_now`, collect, then its own outcome.
+5. `save_now`: `wait_slot`, `capture`, encode, write. `load_now`: `read_slot`, then as now.
+6. `Drop` of the writer: set the flag, wake the thread, let it empty the queue, join it.
+7. The thread's memory tag and counter flush: as the other engine threads do (`euc_kernel`'s worker loop). If that
+   needs `euc_memory`, it is L0 and already linked.
+
+**Tests.** A storage that keeps a log of its calls with their threads, and holds a write until the test lets it go. No
+sleeps. Those that need to see a thread waiting are unit tests in `save_writer.rs`, with a count of waiters.
+- `a_background_save_is_the_inline_save`: the same world on pools with 0 and 2 workers. Equal bytes. The write ran on
+  the tick's thread in the first and on another in the second.
+- `a_tick_does_not_wait_for_a_save`: 60 ticks pass while the write is held, with no outcome. Then `finish`, and
+  `take_outcomes` gives it.
+- `a_save_holds_the_world_as_it_was`: the write is held, the pawn moves 10 m and a participant's value changes. The
+  file has the old values. Control: a second save has the new ones.
+- `saves_of_a_slot_finish_in_the_order_asked`: A, B, A, A, with the third's capture made to fail. Outcomes in that
+  order; slot A holds the last save.
+- `a_load_waits_for_its_slot`: a requested load, `load_now` and `read_slot`, each while a write of that slot is
+  held. The helper lets the write go once a waiter is counted, or when a read comes first, which fails the test.
+  A load of another slot does not wait.
+- `save_now_waits_and_then_writes`: the slot ends with the `save_now` one.
+- `a_failed_write_is_reported_and_the_old_file_stays`, with `DirSaveStorage` in a scratch folder. The next save
+  succeeds.
+- `a_panic_in_the_storage_is_an_outcome`: `Io`; the next save succeeds; a wait on the slot ends.
+- `dropping_the_world_finishes_its_saves`: three queued, the world dropped, all three slots readable.
+- `a_fifth_save_waits_for_the_first`: never more than four held.
+- `with_no_workers_the_outcome_is_in_the_same_tick`, and the same for `JobMode::Deterministic` and `Shuffle`.
+- `a_background_save_changes_no_state`: 300 ticks with an autosave each second on 0 and 4 workers. Equal physics state
+  hashes and pawn states at every tick.
+- In `euc_narrative/tests/mission.rs`, `a_retry_waits_for_the_checkpoint_save`: the checkpoint's write is held when the
+  mission fails; the retry applies that save, shown by its playtime. Control: reading `storage` directly does not
+  find it. GAME-49's tests pass unchanged.
+- Existing: `framework`, `save_format`, `save_cells`, `save_items`, `save_roundtrip`, `fuzz` pass unchanged.
+
+**Bench.** `bench_save_snapshot` in `tests/bench_save.rs`, `#[ignore]`, with `exclusive()` and `measure`, and
+`required-features = ["world"]`. It times `Saves::capture`, which is all a save does on the tick. The scene: a pawn
+with 32 item stacks, 25 live cells of 40 entities with a field changed in each, and 1,000 stored cells of 40
+changed entities. Print beside it, without recording: the same with no stored cells, and the time of `encode`
+with the file's size.
+
+**Settings.** None. **Goldens.** None move.
+
+**Done when.**
+- `cargo test -p euc_gameplay --features world` and `cargo test -p euc_narrative`, with `background_saves` 20 times.
+- Clippy on both with all targets, with and without `world`; a wasm32 check of `euc_gameplay`.
+- The bench in release, its figures and machine in **Built**. If the median is over 4 ms, the WP still goes to
+  `review`; **Built** begins "Built (review; the snapshot row is not met)", and **Still open** has "Person check:
+  `bench_save_snapshot` is over its 4 ms limit. GAME-83 brings it down, or a person accepts it."
+- `cargo run -p xtask -- ci --affected --test-jobs 4`.
+- Implementation status and "Still to do" in the module spec, and `progress.md`, say what is built.
+
+**Review.** The lock order and the drop in `save_writer.rs`; that nothing in the tick reads an outcome.
+
+**Built (review; the snapshot row is not met).** On a 4-core container in release, medians of 15:
+
+| What | Time |
+|---|---|
+| `bench_save_snapshot`: 25 live cells, 1,000 stored ones, 40 changed entities each | 85 ms, for a target of 2 ms and a limit of 4 |
+| The same with no stored cells | 2.1 ms |
+| Encoding that save, now off the tick (a file of 118 kB) | 6.6 ms |
+
+So a game with a long history still hitches at a save, and GAME-83 is what mends it. The reference runner has not
+measured the row. As specified, and:
+- `Saves::is_saving` also counts a request that no tick has taken yet, so that a "saving" sign shows at once.
+- `Saves::finish` collects too, so `outcomes` has what it waited for.
+- The tests that need to see a thread wait are in `src/save_writer.rs`, the others in `tests/background_saves.rs`.
+  `an_inline_save_comes_after_what_is_queued` covers step 3. A second scene test, `the_scene_is_saved_whole`, holds
+  the bench to what it says it saves.
+- With `retry_mission` reading `storage` directly, `a_retry_waits_for_the_checkpoint_save` fails.
+
+Still open:
+- `bench_save_snapshot` was over its 4 ms limit here. GAME-83 has brought it down to 0.35 ms.
+- The nightly `gate.perf` does not run `bench_save_snapshot`, because it turns no feature on. Since GAME-83,
+  `gate.perf_save` runs it.
+- `retry_mission` calls `restore_save` with no `CellStore`, as before, so a retry in a streamed world leaves its cells
+  as they are.
+
+**Not in scope.** What capture costs, and compressed deltas in memory (GAME-83). Loads off the tick. Saves split over
+several jobs. A thumbnail. Handing streamed cells back on a mission retry (**Still open**).
 
 **Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets.
 
-### GAME-61 Reflect-binary save payload
+### GAME-83 A save's cost does not grow with the world's history
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-16 | todo |
+| P5 | M | GAME-60, GAME-45, WPART-13 | review |
 
-**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). The `.msav` payload as the
-spec's Data formats line describes it: zstd-compressed sections (global as reflect binary,
-subsystem blobs, cell deltas) in place of one JSON payload, with a migration and a corpus file.
-A schema change: person check (Human review required, save format and migration changes).
+**Goal.** An autosave in a streamed world cannot be seen, however long the game has been played.
+
+**Read first.** `reviews/game83-ruling.md`, `reviews/game60-ruling.md`; `euc_world`'s `src/activate/persist.rs`;
+`euc_gameplay`'s `src/save_world.rs`, `src/save_writer.rs`, and `CellStore`, `capture_save_with` and `Saves` in
+`src/save.rs`; `tests/bench_save.rs`.
+
+**Change.**
+
+| File | Change |
+|---|---|
+| `euc_world` `src/activate/persist.rs` | `SharedDelta`, `EntityRead`, `DeltaRead`, `read_deltas`; the store shares. |
+| `euc_world` `src/activate.rs`, `src/lib.rs` | Exports; the module docs. |
+| `euc_gameplay` `src/save.rs` | `ReadCells`, `CellStore::read_cells`, `CapturedSave`; `Saves::capture` gives one. |
+| `euc_gameplay` `src/save_world.rs` | `read_partition_cells`; loads hand their bytes on. |
+| `euc_gameplay` `src/save_writer.rs` | `Captured::game` is a `CapturedSave`, finished inside the catch. |
+| `euc_world` `tests/persistence.rs`, `euc_gameplay` `tests/save_cells.rs`, `tests/bench_save.rs` | Below. |
+| Docs | "Changes elsewhere" in the ruling. |
+
+If `persist.rs` grows too long, the new types go into `src/activate/persist/shared.rs`.
+
+**API.**
+
+```rust
+// euc_world
+
+/// A cell's delta that is shared and not copied, with its bytes once somebody has asked for them.
+#[derive(Clone, Debug)]
+pub struct SharedDelta(/* Arc of the CellDelta and a OnceLock of its bytes */);
+
+impl SharedDelta {
+    pub fn new(delta: CellDelta) -> Self;
+    /// [`CellDelta::decode`], keeping `bytes` when they are this build's encoding of the delta.
+    pub fn decode(bytes: &[u8]) -> Result<Self, WorldError>;
+    /// The delta's encoding, made the first time. A failure is not kept.
+    pub fn encoded(&self) -> Result<&[u8], WorldError>;
+    /// Whether the bytes are there already.
+    pub fn is_encoded(&self) -> bool;
+}
+// Deref to CellDelta. PartialEq compares the deltas, not the bytes.
+
+impl CellDeltas {
+    // get, set, take, iter, len, is_empty: as today, and:
+    pub fn set_shared(&mut self, cell: CellId, delta: SharedDelta);
+    pub fn iter_shared(&self) -> impl Iterator<Item = (CellId, &SharedDelta)> + '_;
+}
+
+/// Every cell's delta as of one tick, read but not yet compared. Owned and `Send`: finish it anywhere.
+pub struct DeltaRead { /* stored: Vec<(CellId, SharedDelta)>, live: the reads, unplaced */ }
+
+impl DeltaRead {
+    /// What `Activation::capture_deltas` gives.
+    pub fn finish(self) -> CellDeltas;
+}
+
+impl Activation {
+    /// The part of [`Self::capture_deltas`] that needs the world.
+    pub fn read_deltas(&self, world: &World) -> DeltaRead;
+}
+// And on WorldPartition. `capture_deltas` stays: `self.read_deltas(world).finish()`.
+
+// euc_gameplay
+
+/// What a [`CellStore`] read on the tick, and what is left to do with it.
+pub struct ReadCells {
+    /// As [`SavedCells::owned`]: needed at once, to leave these out of the pawns.
+    pub owned: BTreeSet<EntityGuid>,
+    /// The cells, ascending, and the global tombstones, sorted. Runs where the save is encoded.
+    pub rest: Box<dyn FnOnce() -> Result<(Vec<CellDelta>, Vec<EntityGuid>), SaveError> + Send>,
+}
+
+pub trait CellStore: Send + Sync + 'static {
+    // save_cells and load_cells as today, and:
+    /// [`Self::save_cells`] in two parts, so that a save costs the tick only the first. The default does it all.
+    fn read_cells(&self, world: &World, tombstones: &BTreeSet<EntityGuid>) -> Result<ReadCells, SaveError>;
+}
+
+/// A save as the tick took it.
+pub struct CapturedSave { /* private: the SaveGame without its cells, and the ReadCells */ }
+
+impl CapturedSave {
+    /// Compares and encodes what the tick read.
+    pub fn finish(self) -> Result<SaveGame, SaveError>;
+}
+
+impl Saves {
+    pub fn capture(world: &World, kind: SaveKind) -> Result<CapturedSave, SaveError>;
+}
+```
+
+`capture_save`, `capture_save_with`, `save_partition_cells` and `load_partition_cells` keep their signatures and
+results. `Saves::capture` changes its result; only GAME-60's bench and `Saves` itself call it.
+
+**Steps.**
+
+1. **Split the capture.** `TrackedSet::read(shared, world, guid) -> Option<EntityRead>`, where `EntityRead` is one of:
+   dead (authored or adopted); adopted, with its values; authored, with the baseline, the value now of each baseline
+   path, and the values of the `always` paths. A path in the baseline has three outcomes, a value, none, or
+   unreadable, and all three must survive the split. `EntityRead::apply(self, id, &mut CellDelta, &mut
+   PersistCounters)` does the rest, word for word as `capture` does it. `before_write` calls both. No test changes.
+2. **Share.** `Tracked::baseline` becomes an `Arc`, changed through `Arc::make_mut`. The store holds `SharedDelta`.
+   `CellPersist::delta` is a `SharedDelta` with one way to change it, which makes it its own first and forgets its
+   bytes. No other code may reach the delta mutably.
+3. **`read_deltas`.** The stored ones into a `Vec`, a clone of the `Arc` each. For each live cell: its delta's `Arc` and
+   the `EntityRead` of every entity it follows. `finish` applies the reads in guid order and drops empty deltas.
+4. **Loads.** `load_partition_cells` uses `SharedDelta::decode` and `set_shared`, with the same errors as now.
+5. **`read_partition_cells`.** On the tick, with the partition's lock: the check that persistence is on,
+   `read_deltas`, `owned`, and `tombstones` copied once into a `Vec`. In `rest`: `finish`, the claimed guids, the
+   bytes of each cell through `encoded`, the global list. `save_partition_cells` calls it and runs `rest`.
+   `capture_save_with` passes the world's `Tombstones` by reference and does not clone them.
+6. **`CapturedSave`.** Everything in `capture_save_with` but `rest`. `Captured::finish` calls `CapturedSave::finish`
+   inside its `catch_unwind`, before `codec.encode`. `save_now` finishes on its own thread, as today.
+7. **Measure.** If the case with no stored cells is over 1 ms in the container, resolve each component's name once per
+   `read_deltas` and not once per entity: add `World::value_reader(&self, name: &str) -> Result<ValueReader,
+   EcsError>` to `euc_ecs`, a `Copy` handle with `read(&self, world, entity) -> Option<Value>`. Give the figure
+   before and after. Otherwise leave `euc_ecs` alone.
+8. The nightly run: a perf gate of its own for `-p euc_gameplay --features world --test bench_save`, or a way to run the
+   bench without the feature (`reviews/ci-rows-ruling.md`). The edit to `verify/gates/engine.ron` needs a ruling, as do
+   the code-pin rows that `ReadCells.rest` will need.
+9. The bench, the docs.
+
+**Tests** (each control must fail if the rule is taken out).
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_read_finished_later_is_the_world_of_its_tick` | Changes after the read are not in it | A later read |
+| `a_cell_that_activates_under_a_save_does_not_change_it` | D5, for a stored delta and for a live baseline | |
+| `a_stored_cell_is_encoded_once` | Two saves: one slice, by address | A cell visited between: new bytes |
+| `a_loaded_save_brings_its_bytes` | `is_encoded` right after a load | An older header: not until a save |
+| `an_unload_and_a_read_agree` | 200 seeded runs: `finish` gives what the store holds after unloading | |
+| `the_tick_encodes_nothing` | None encoded after `Saves::capture`, all after `finish` | |
+| `cells_are_finished_on_the_save_thread` | `rest` notes its thread: `euc-saves` | No workers: the caller's |
+| `a_delta_that_does_not_encode_fails_its_save_only` | `SaveError::Cells`, the old file whole | The next save |
+| `a_store_without_read_cells_still_works` | The default, with the same bytes as `PartitionCells` | |
+| `a_tombstone_a_cell_took_is_not_global` | A guid in a stored cell, one in a live cell, one in neither | |
+
+- `the_scene_is_saved_whole` finishes its capture and expects what it does now.
+- Every existing test of `euc_world`, `euc_terrain_cook`, `euc_voxel` and `euc_gameplay` passes with its expectations
+  unchanged. `a_busy_partition_fails_the_save_without_waiting` still fails at the capture.
+- **The bytes.** Once, by hand: write the save of `play()` in `tests/save_cells.rs` and of the bench's scene with this
+  change and at `25b1f9d6`, and compare the files. They must be equal. Built says so, with their hashes. Do not
+  add them as goldens.
+
+**Bench.** `bench_save_snapshot` keeps its name, scene and row, and times `Saves::capture`, dropping the result outside
+the timed part if the harness allows it, and saying so if not. Printed for the record, medians of 15:
+
+- the capture with no stored cells, with 1,000 and with 10,000;
+- the first `finish` with 1,000 stored cells, and the second;
+- the bytes that the stored cells keep encoded;
+- the longest tick while a source moves at 300 km/h through cells that are changed as they load, with a save every
+  second and with none. This is the timing half of the "Save stress" row.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.**
+
+- `cargo test -p euc_world`, `-p euc_terrain_cook`, `-p euc_voxel`, `-p euc_gameplay` with and without `world`, and
+  `-p euc_narrative`; clippy with and without `world`; the wasm32 check; `check-plan`; `doc_freshness`.
+- `bench_save_snapshot` in release in the container: at most 4 ms, with 2 ms the target. The case with 1,000 stored
+  cells is at most 0.5 ms above the case with none.
+- If a figure is missed, the WP still goes to `review`, and Built begins "Built (review; the snapshot row is not met)"
+  with the parts of the capture timed one by one.
+- "Person check:" the reference runner gives the row and the "Save stress" row. If the row is met there, GAME-60's
+  `Person check:` line is answered too.
+- The merge gate of `AGENTS.md`.
+
+**Review.** Look hardest at: `EntityRead::apply` against the old `capture`, line by line; that nothing changes a
+`SharedDelta` and leaves its bytes; what happens to the counters.
+
+**Not in scope.** Compressing stored deltas in memory. Skipping live components whose change stamp has not moved,
+which is the next step if a game has so many live entities that reading them is too slow. Loads off the tick.
+Slicing. Items of streamed entities (GAME-82). A mission retry that hands cells back.
+
+**Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets; world-partition persistence hooks.
+
+**Built (review).** As above. On a 4-core container in release, medians of 15:
+
+| What | Before | Now |
+|---|---|---|
+| `bench_save_snapshot`: 25 live cells, 1,000 stored ones, 40 changed entities each | 85 ms | 0.35 ms |
+| The same with no stored cells | 2.1 ms | 0.31 ms |
+| The same with 10,000 stored cells | | 0.73 ms |
+| `finish`, off the tick: the first with those 1,000 cells, and the second | | 57 ms, 4.2 ms |
+| No stored cells, 40 registered types and 4 of them on each prop | 3.64 ms before the readers | 0.68 ms |
+| 40 s at 300 km/h, up to 4,000 live props: the tick of a save, and the longest | 1.3 to 1.4 ms, 2.3 to 2.8 ms before the readers | 1.2 ms, 2.0 ms |
+
+- The files are byte for byte those of the code before: `play()` in `tests/save_cells.rs` (SHA-256
+  `405b0ffeb14a90bc...`) and the bench's scene (`58a2a880e1885ae4...`), compared once by hand.
+- `gate.perf_save` ran once here: one benchmark judged, within its budget, in 39 s with a warm build.
+- 1,000 stored cells keep 7.9 MB of bytes, about 200 for each changed entity.
+- Step 7 is built, as the review asked (`reviews/game83-review.md`): `World::value_reader` finds a component by name
+  once, `get_value` is built on it, and a read of the cells finds each name once. The scene of the row could not show
+  what the lookup cost, with one registered type; one with 40 does.
+- The longest tick of the drive is at the 2 ms of the "Save stress" row in this container (2.03 ms in the last run). It has four times the
+  live entities of the snapshot row, and without saves the longest tick is 0.4 to 0.5 ms.
+- `a_tombstone_a_cell_took_is_not_global` was there already, as `a_tombstone_a_cell_holds_leaves_the_global_list`: a
+  guid in a stored cell, one in a live cell, one in neither. `a_delta_that_does_not_encode_fails_its_save_only` is
+  `a_cell_that_does_not_encode_fails_its_save_only`, with a store that fails; `SharedDelta`'s side of it, a failure that
+  is not kept, is in `a_decoded_delta_keeps_only_bytes_of_this_version`. Both threads' tests are in
+  `tests/background_saves.rs`.
+- Controls: bytes kept through a change, bytes kept by a copy, and older bytes kept by a load each fail their test.
+- Provisional on: GAME-60 (review).
+
+Still open:
+- Person check: the reference runner gives `bench_save_snapshot` and the longest tick of the drive ("Save stress",
+  2 ms). The gate's log has both. If the drive is over, the next step is a package of its own: a save reads only the
+  live components whose change stamp has moved since the last one. Not slicing (D4).
+- Person check: `cert/pc.ron` EUC-PC-06 passes by `gate.perf`, which does not run `bench_save_snapshot`; decide whether
+  `gate.perf_save` gets a row.
+
+### GAME-61 Raw sections in saves, and a game's own schema
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-16 | review |
+
+**Goal.** A save stores its subsystem blobs and cell deltas as bytes, not as JSON number lists, and a game's
+save migrations have a number the engine never uses. Every older file still loads.
+
+**Read first.** `reviews/saves-batch-ruling.md` D1 to D4 and D9; `reviews/p5/game16-ruling.md`; module spec
+Data formats (`.msav`), "Save/load in a streamed world"; `save.rs` (`SaveCodec`, `Migration`,
+`engine_migrations`); `tests/save_format.rs`; `tests/fuzz.rs`; `tests/framework.rs`
+(`older_schemas_are_migrated`).
+
+**Change.** `euc_gameplay/src/save.rs`; `tests/save_format.rs`, `tests/save_corpus/`, `tests/fuzz.rs`,
+`tests/framework.rs`; the module spec's `.msav` line, Implementation status and "Still to do"; `progress.md`.
+
+**Format 3.** The 18-byte header and the closing blake3 are as now. All numbers are little-endian.
+
+```text
+stored  = game_schema u32 | decoded length u64 | frame lengths u32 each | zstd frames of 64 KiB chunks
+payload = head length u64 | head (JSON) | each subsystem's bytes, in order | each cell's bytes, in order
+head    = { header, global, subsystems: [{ key, version, bytes }], cells: [{ cell, bytes }] }
+```
+
+**API.**
+
+```rust
+pub const SAVE_FORMAT: u16 = 3;
+
+impl SaveCodec {
+    /// The engine's schema and steps, with game schema 0.
+    pub fn new(schema: u32, migrations: Vec<Migration>) -> Self;             // as now
+    /// The game's own schema and steps, which run after the engine's.
+    pub fn with_game(self, schema: u32, migrations: Vec<Migration>) -> Self;
+    pub fn game_schema(&self) -> u32;
+    /// Takes a whole save as JSON, `data` as number lists, and writes it in the current format.
+    pub fn encode_payload(&self, schema: u32, payload: &[u8]) -> Result<Vec<u8>, SaveError>; // as now
+}
+
+pub enum SaveError {
+    // added
+    NewerGameSchema { found: u32, supported: u32 },
+    MissingGameMigration(u32),
+    GameMigration { from: u32, message: String },
+}
+```
+
+`SaveGame`, `SubsystemBlob`, `CellDelta` and `Migration` do not change. The head's types are private.
+
+**Steps.**
+1. Give the format-2 frame reader the bytes after `game_schema`, so formats 2 and 3 share it. Order of checks:
+   magic, format, lengths, hash, engine schema, game schema, then decompress.
+2. Encode: build the head from borrowed data, then append each section's bytes. `MAX_SAVE_PAYLOAD` is checked
+   on the whole payload before compressing.
+3. Decode: check the head's length, then that 8, the head and the stated section lengths add up to exactly the
+   payload, with checked adds. Anything else is `Corrupt`. Allocate nothing from a stated length before this.
+4. Bring every format to D3's view. For format 3 replace each `bytes` with `section`. For formats 1 and 2 take
+   each `data` list out into a section first; one that is not a list of whole numbers from 0 to 255 is
+   `Corrupt`.
+5. Run the engine's steps, then the game's. Then put the sections back: a `section` that is out of range, or
+   used twice, is `Corrupt`. A section no entry names is left out.
+6. Keep the check that what was read can be written back, on the head only.
+7. `encode_payload` uses step 4's code for `data` lists. A payload with no such lists is written as it is, so
+   tests can still make a well-framed file with a bad payload.
+8. Replace `required()` with a list, `CORPUS: [(schema, format)]`: (1, 1), (2, 1), (3, 1), (4, 1), (4, 2),
+   (4, 3). The guard asserts that the last pair is `(SAVE_SCHEMA, SAVE_FORMAT)`. Bless (4, 3). Do not write
+   any older file again.
+9. Docs: `engine_migrations`, `SaveCodec` and `Migration` say that a game uses `with_game`, that its steps see
+   the engine's current shape, and that they never see section bytes.
+
+**Tests.**
+- `format_3_stores_sections_as_raw_bytes`: for blobs of 0, 1,000, 40,000 and 100,000 bytes and two cells, the
+  decoded length is exactly 8 + head + the sections' lengths, the sections' bytes are found at their places,
+  the file reads back equal, and encoding twice gives the same bytes.
+- `the_section_view_is_the_same_from_every_format`: one step that records what it sees is run on the same
+  save in formats 1, 2 (the corpus file) and 3. The three views are equal and hold no `data`.
+- `a_migration_may_drop_or_reorder_sections`: the right bytes stay with the right keys. A step that repeats an
+  index, or names one past the end, is `Corrupt`.
+- `a_games_schema_is_its_own`: a game at 1 writes a file; a codec with the engine's schema raised by one and
+  the game's at 2 runs the engine's step and then the game's, once each, in that order. Control, the
+  way it is done today: a file written with `new(SAVE_SCHEMA + 1, ..)` and read with that number raised by one
+  and both steps listed never runs the engine's step.
+- `a_newer_game_schema_is_refused` before anything is decompressed, and a missing game step is named.
+- `a_damaged_head_is_refused`: a head length past the payload, section lengths one too many and one too few,
+  and lengths that overflow a `u64` when added.
+- The existing damaged-table, hash-first, newer-format and `format_1_still_loads` tests, at format 3. Every
+  corpus file loads to its unchanged `.expected.json`.
+- Fuzz: `gameplay_save` seeds gain a format-2 file (from the corpus) and keep one format-3 file of several
+  frames. Format 3 holds the payload and the sections copied from it, so `per_byte` becomes 12,288 (twice
+  about 5,100, rounded up); the comment gives that sum. If a run goes past it, find
+  the allocation before raising the bound.
+
+**Goldens.** One new corpus file with its expected JSON. No existing one changes.
+
+**Done when.** The tests pass in `euc_gameplay` with and without `world` and in `euc_narrative`; a fuzz run of
+the `gameplay_save` target is clean; `cargo run -p xtask -- ci --affected --test-jobs 4` passes; the spec and
+`progress.md` are updated.
+
+**Review.** Code review. Save format: met by `reviews/saves-batch-ruling.md`.
+
+**Not in scope.** Reflect binary (D2). A thumbnail. Reading only the header for a save menu. Jobs (GAME-60).
+`write_atomic` in platform.
 
 **Spec.** Gameplay-framework Data formats and schemas (`.msav`).
+
+**Built (2026-12-28).** As above, with these notes.
+- `fuzz.rs` keeps `per_byte` at 8,192. The bound is on the largest single allocation, not on their sum, and a
+  section copied out of the payload is no larger than the payload. 6.3 million inputs in 90 s ran clean (seed 20815).
+- `encode_payload` writes a payload that is not a JSON object as the head, as it is. A `data` that is not a list of
+  bytes is `Corrupt` there too.
+- The check that a load can be written back covers the header and the global part. The rest is strings, whole
+  numbers and bytes.
+- Provisional on: GAME-16 (review).
 
 ### GAME-62 Networked inventory
 
@@ -3463,14 +3936,125 @@ of a dedicated server (invariant 2), the anti-dupe path, fuzzing of `InventoryTx
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-17, GAME-16 | todo |
+| P5 | M | GAME-16, GAME-17, GAME-61 | review |
 
-**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 2). A pawn's `Inventory`
-and `Carried` in saves, by string item id and slot index, never `ItemId`; the next `SAVE_SCHEMA`
-with `skip_serializing_if` so older shapes load, an identity migration and a corpus file
-(GAME-16's guard). Coordinate the schema number with GAME-60 and GAME-61.
+**Goal.** A pawn's `Inventory` and `Carried` come back from a save, slot for slot. After a patch that changes
+items or bags, what no longer fits is kept and reported, never lost.
+
+**Read first.** `reviews/saves-batch-ruling.md` D5 to D7 and D9; `reviews/p5/game17-ruling.md` 2;
+`inventory.rs` (`Inventory`, `accepts`, `add`, `ItemCatalog`); `interaction.rs` (`Carried`); `save.rs`
+(`PawnSave`, `capture_save_with`, `restore_save_with`, `Restored`); `tests/save_roundtrip.rs`.
+
+**Change.** `euc_gameplay/src/save.rs`, `src/inventory.rs`, `src/lib.rs` (exports);
+`tests/save_items.rs` (new), `tests/save_roundtrip.rs`, `tests/save_format.rs`, `tests/save_corpus/`;
+`docs/guide/items.md`; the module spec's Implementation status and "Still to do"; `progress.md`.
+
+**API.**
+
+```rust
+pub const SAVE_SCHEMA: u32 = 5;
+/// Schema 4 to 5: the payload is unchanged; a pawn may now hold items.
+pub const MIGRATE_ADD_ITEMS: Migration;
+
+pub struct PawnSave {
+    // added, each `serde(default, skip_serializing_if = "Option::is_none")`
+    pub items: Option<ItemsSave>,
+    /// `Carried::items`. Its limits are the game's and are not saved.
+    pub carried: Option<BTreeMap<String, u32>>,
+}
+
+pub struct ItemsSave {
+    /// `InventoryLayout::name` when it was saved.
+    pub layout: String,
+    /// Filled slots only, ascending.
+    pub slots: Vec<SlotSave>,
+    /// Items an earlier load could not place. Left out when empty.
+    pub unplaced: Vec<ItemCount>,
+}
+pub struct SlotSave { pub slot: u16, pub item: String, pub count: u32 }
+pub struct ItemCount { pub item: String, pub count: u32 }
+
+/// What a load could not put in an entity's `Inventory`. It goes into the next save.
+pub enum SavedItems {
+    /// The entity had no `Inventory`, or the world no `ItemCatalog`.
+    Waiting(ItemsSave),
+    /// The rest was placed.
+    Left(Vec<ItemCount>),
+}
+impl Component for SavedItems {}
+
+/// Tries again: call it after giving a spawned entity its `Inventory`, or once there is room.
+/// Returns how many items are still not placed.
+pub fn place_saved_items(world: &mut World, entity: Entity) -> Result<u64, InventoryError>;
+
+pub struct Restored { /* added */ pub items_left: usize }       // entities with a `SavedItems` after the load
+```
+
+**Steps.**
+1. Capture. With an `Inventory`: its filled slots by the catalog's string ids, and `Left`'s items as
+   `unplaced`. With none and a `Waiting`: that record, unchanged. With neither: `None`. A filled slot whose
+   item the catalog cannot name, or no catalog, fails the save with `SaveError::Items(String)`: a save that
+   quietly leaves items out is worse than one that reports.
+2. Restore. An entity whose save has `items: None` keeps its inventory and any `SavedItems`, as an older save
+   must; `carried: None` keeps `Carried`. Otherwise the live `SavedItems` is removed first.
+3. With a live `Inventory` and a catalog, start from an empty one over the **live** layout, so a starting kit
+   does not add to the saved items:
+   - first pass, by slot: an item goes in its saved slot when the slot exists, is empty and accepts it, up to
+     `max_stack` and the weight limit;
+   - second pass: what is left, then `unplaced`, goes through `add`, in order;
+   - the remainder is `Left`. An id the catalog does not know goes there at once.
+4. With no `Inventory` or no catalog the whole record is `Waiting`. `place_saved_items` runs step 3 for a
+   `Waiting`; for a `Left` it only adds to the live inventory. It removes the component when nothing is left.
+5. `Carried`: the counts replace the live ones and the live limits stay. A count over its limit is kept. An
+   entity without one gets a `Carried` with no limits.
+6. A load sends no `ItemEquipped`: the docs say that a game sets its equipment effects from the slots after a
+   load. One warning per load gives the number of entities and the first few item ids not placed.
+7. `CORPUS` gains (5, 3), blessed by this build: slots, `unplaced` and `carried` all filled.
+8. `items.md`: a short "Saving items" part (what is saved, `place_saved_items`, showing `SavedItems` to the
+   player, renaming an item with a `with_game` step), and inventories leave its "Not built yet".
+
+**Tests** (`tests/save_items.rs` unless said).
+- `an_inventory_comes_back_slot_for_slot`: gaps, part stacks and an equipment slot, into a live entity that
+  has a starting kit. The inventories are equal and there is no `SavedItems`.
+- `items_are_saved_by_name`: a catalog with an item added that sorts first, so every `ItemId` moves. The same
+  items come back. Control: assert that the `ItemId`s did move.
+- `nothing_is_lost_when_the_game_changed`: 500 seeded cases of a changed catalog (items gone, smaller
+  `max_stack`, heavier, other `equip`) and layout (fewer slots, other kinds, other limit). For every id the
+  inventory plus `SavedItems` equals what was saved; every slot kind, stack limit and weight limit holds; and
+  over the cases each cause leaves something at least once. Saving and loading again under the first catalog
+  and layout, with nothing done between, gives the same total for every id.
+- `a_spawned_entity_keeps_its_items_waiting`: a load into an empty world, saved again: the same `items`. Then
+  an `Inventory` and `place_saved_items`: all placed, component gone.
+- `placing_the_rest_adds_and_does_not_replace`: a `Left` with items picked up since.
+- `an_empty_saved_bag_empties_the_live_one`, and `an_older_save_leaves_the_live_bag_alone` (schema 4 file).
+- `carried_comes_back_and_keeps_live_limits`, with a count over its limit.
+- `a_bag_the_catalog_cannot_name_fails_the_save`.
+- Damaged records do not panic and make no items: a slot listed twice, a count of 0, counts that add past
+  `u32::MAX`, a slot past the layout.
+- `save_roundtrip.rs`: random inventories and `Carried` join the worlds. The fuzz seeds gain a pawn with items.
+
+**Goldens.** One new corpus file with its expected JSON. No existing one changes: the new fields are left out
+when empty.
+
+**Done when.** The tests pass with and without `world`; `cargo run -p xtask -- ci --affected --test-jobs 4`
+passes; the guide, spec and `progress.md` are updated.
+
+**Review.** Code review. Save format: met by `reviews/saves-batch-ruling.md`.
+
+**Not in scope.** Inventories of entities a streamed cell owns, and dropped pickups (GAME-82). Networked
+inventories (GAME-62). Attributes, effects and active abilities in saves.
 
 **Spec.** Gameplay-framework Save/load in a streamed world.
+
+**Built (2026-12-28).** As above, with these notes.
+- The types, `place_saved_items` and the capture and restore are in a module of their own,
+  `src/saved_items.rs`; `inventory.rs` gained the call that fills one slot.
+- `SavedItems::items` lists what an entity's record holds, for a game to show.
+- Two cases the text left open, both settled so that nothing is lost. A `Waiting` beside a bag that nobody
+  placed is saved as the bag's slots with the waiting items in `unplaced`. A `Left` on an entity whose bag is
+  gone is saved as `unplaced` with no slots.
+- `other equip` alone leaves items only when the general slots are full, so that cause's cases use a full bag.
+- Provisional on: GAME-16, GAME-17 (review), and GAME-61 in the same change.
 
 ### GAME-64 Session-world agent commands
 
@@ -3496,7 +4080,8 @@ GAME-18 ruling, `reviews/p5/game18-ruling.md` 7).
 `AbilityActivate {ability, key}`, `AbilityConfirm` and `AbilityReject`, with `ActivationKey`
 mapped to `PredictionKey` by slot byte `224 + slot`; rollback of predicted effects by key;
 `gameplay.abilities.max_pending_predictions` made live; `AbilityActivate` decode fuzzing; the
-ability `net_policy` read; predicted item use, coordinated with GAME-62.
+ability `net_policy` read; predicted item use, coordinated with GAME-62. A predicted `TraceTarget` is
+traced on the server where the shooter saw the world, as hitscan is.
 
 **Spec.** Gameplay-framework Abilities, effects and attributes (the prediction sequence).
 
@@ -3504,13 +4089,149 @@ ability `net_policy` read; predicted item use, coordinated with GAME-62.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-18 | todo |
+| P5 | M | GAME-18, GAME-12, GAME-27 | review |
 
-**Scope.** Filed by the GAME-18 ruling (`reviews/p5/game18-ruling.md` 3). A target-trace
-ability task (a `SceneQuery` ray or sweep from the owner's eye) that sets or replaces the
-activation's target, with the reach, filter and miss behaviour as data.
+**Goal.** An ability hits what the player aims at, with no Rust in the game.
 
-**Spec.** Gameplay-framework Abilities, effects and attributes (ability tasks).
+**Read first.** `reviews/game66-ruling.md`, `reviews/p5/game18-ruling.md`, `euc_gameplay`'s `src/abilities.rs`,
+`src/aim.rs` and `ShotPasses` in `src/seat_shots.rs`, `docs/guide/abilities.md`.
+
+**Change.**
+
+| File (`euc_gameplay` unless named) | Change |
+|---|---|
+| `src/ability_trace.rs` (new) | `TraceMiss`, `TargetTrace`, `preview_target`, the resolved trace, the trace. |
+| `src/abilities.rs` | The task, its checks, `ResolvedAbility::traces`, the step in `run_tasks`, the event. |
+| `src/aim.rs` | `first_hit` and `pawn_query` become `pub(crate)`. No change in what they do. |
+| `src/combat.rs` | `gameplay.abilities` also reads `PHYSICS_ACCESS` and `TRANSFORM_ACCESS`. |
+| `src/scenario.rs` | The tag names of a `TraceTarget` are collected with the rest. |
+| `src/lib.rs` | Exports. |
+| `tests/ability_trace.rs` (new), `tests/abilities.rs`, `tests/abilities_alloc.rs` | Below. |
+| Docs | The guide, `docs/what-to-use.md`, the module spec, `progress.md`. |
+
+**API.**
+
+```rust
+pub enum AbilityTask {
+    // ...as today, and:
+    /// Looks along the owner's aim and makes what it meets the activation's target.
+    TraceTarget {
+        /// Metres from the eye. Above 0, at most [`MAX_TRACE_REACH_M`].
+        reach_m: f32,
+        /// How far beside the line a target may be, metres. 0, the default, is the line alone.
+        #[serde(default)]
+        radius_m: f32,
+        /// What the trace meets; anything else is looked through. Default: every layer.
+        #[serde(default)]
+        layers: LayerMask,
+        #[serde(default)]
+        required_tags: Vec<String>,
+        #[serde(default)]
+        blocked_by_tags: Vec<String>,
+        #[serde(default)]
+        on_miss: TraceMiss,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TraceMiss { #[default] End, Keep, Clear, Owner }
+
+/// Format limits, not settings.
+pub const MAX_TRACE_REACH_M: f32 = 1000.0;
+pub const MAX_TRACE_RADIUS_M: f32 = 2.0;
+
+/// What a trace found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetTrace {
+    /// `None` is a miss, whatever `on_miss` then does.
+    pub target: Option<Entity>,
+    /// Where the trace met something, and the surface's normal. `None` when it met nothing.
+    pub point: Option<(WorldPos, Vec3)>,
+}
+
+pub enum AbilityTaskEvent {
+    // ...as today, and:
+    Traced(TargetTrace),
+}
+
+/// What `ability`'s first `TraceTarget` would find for `owner` now. Changes nothing. `None` when
+/// the ability has no such task, or is not in the library.
+pub fn preview_target(world: &World, owner: Entity, ability: AbilityId) -> Option<TargetTrace>;
+```
+
+**Steps.**
+
+1. Add the task and its checks to `AbilityDef::validate`: `reach_m` finite, above 0 and at most 1000; `radius_m`
+   finite, 0 or more and at most 2; `layers` not empty. Each error names the ability and the task's index.
+2. Resolve the tags in `resolve`, with the same error for an unknown tag as `WaitSignal`. Keep the resolved traces in
+   `ResolvedAbility::traces`; `ResolvedTask::TraceTarget` holds an index into it and stays `Copy`.
+3. Write `trace(world: &World, owner, &ResolvedTrace) -> TargetTrace` by D2 to D5 of the ruling. Cast both ray and ball with
+   `ShotPasses::of(world, owner).sweep(..)`: a `Projectile` with `velocity: dir * reach_m`, `dt: 1.0` and the radius.
+   When neither finds a target, `point` is the ray's.
+4. In `run_tasks`: run the trace, set `inst.target` by the result or by `on_miss`, apply D9, `write_back`, then
+   `call_logic` with `Traced`. The loop then goes on.
+5. `preview_target` calls the same `trace`.
+6. The validator, the access sets, the tests, the docs.
+
+**Tests** (`tests/ability_trace.rs`, with a real `PhysicsWorld`; each control must fail if the rule is taken out).
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_trace_makes_what_is_looked_at_the_target` | The effect lands on the pawn ahead | The look turned away |
+| `a_trace_replaces_the_activation_s_target` | The traced one wins | `on_miss: Keep` with nothing ahead |
+| `a_wall_blocks_the_trace` | A miss; `point` is on the wall. The wall has an entity | Without the wall it hits |
+| `a_layer_left_out_is_looked_through` | The same wall, its layer out of `layers` | Every layer: a miss |
+| `the_reach_is_from_the_eye` | A hit just inside `reach_m` | A miss just outside |
+| `a_ball_finds_a_near_miss_and_never_spoils_a_hit` | 0.3 m beside the line; past a pillar | Radius 0 misses one |
+| `a_hit_zone_is_its_owner` | The target is the pawn, not the zone's entity | |
+| `the_owner_and_its_mount_are_passed` | From a seat, past the mount and a passenger | The mount, not sat on |
+| `a_crouched_owner_traces_from_the_lower_eye` | A low wall blocks it | Standing sees over |
+| `an_aim_rig_traces_what_the_reticle_covers` | It takes what `solve_aim` points at | Without the rig, another |
+| `the_aim_line_uses_the_layers_of_the_trace` | A near pane left out does not bend it | With the layer, a miss |
+| `the_filter_reads_tags_by_hierarchy` | Required and blocked tags, a parent tag for its child | |
+| `a_refused_pawn_blocks_the_one_behind` | D4 | Alone, the one behind is hit |
+| `each_miss_does_what_the_data_says` | All four, with the end reason and what ran after | |
+| `without_physics_or_a_look_it_misses` | No panic, `on_miss` runs | |
+| `the_logic_sees_the_new_target_and_the_point` | On a hit and on a miss | |
+| `logic_that_restarts_its_ability_on_a_miss_keeps_the_new_one` | D9. A `WaitSecs` comes before the trace | |
+| `a_trace_after_a_wait_uses_the_look_of_that_tick` | D2 | |
+| `a_preview_changes_nothing_and_agrees` | Equal to the task's result; components, attributes and events unchanged | |
+
+- `tests/abilities.rs`: `load_errors` gains each bad reach and radius, an empty mask and an unknown tag. The
+  validator test gains an ability with a trace, with and without a `tags.ron`. Seeded: 200 runs of moving pawns and
+  walls, twice each, give the same targets, points and end reasons; assert that hits and misses both came up often.
+  Restoring the components mid ability, before its trace, with nothing else moving, gives the same target again.
+- `tests/abilities_alloc.rs`: one waiting ability has already run a `TraceTarget` with `on_miss: Keep`. The count
+  stays 0. The tick of a trace itself may allocate.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_gameplay` and with `--features world`; clippy with and without `world`; the wasm32
+check; `cargo run -p xtask -- check-plan`; `doc_freshness`; the merge gate of `AGENTS.md`. No existing test in
+`tests/abilities.rs` or `tests/aim.rs` changes what it expects.
+
+**Review.** Look hardest at: the ray before the ball; the entity of a hit against its owner; D9; that a world without
+physics still runs.
+
+**Not in scope.** Prediction and rewinding (GAME-65). Several targets, cones and areas. Points on the ground as
+targets, and drawing a reticle or marker. Refunds. Jumps between tasks. Soft lock or picking the nearest to the
+line. A bench.
+
+**Spec.** Gameplay-framework "Abilities, effects and attributes (GAS-class)": ability tasks.
+
+**Built (2026-12-28).** As above, with these notes.
+- Reading physics and transforms left `gameplay.abilities` unordered in worlds with `CombatPlugin` but no
+  `GameplayPlugin`: against `anim.mounts`, `anim.sockets` and `anim.motion_match`, and against `vehicles.telemetry`
+  and `vehicles.damage`. Any world in the default `Deterministic` executor refuses such a schedule, in release too.
+  `CombatPlugin` now chains the abilities before `anim.evaluate` and the vehicle pair before `gameplay.effects`,
+  the order that `GameplayPlugin` gives (`the_abilities_are_ordered_without_the_gameplay_plugin`).
+- The seeded runs and the restore are in `tests/ability_trace.rs`, which has the world with physics.
+- The restart test runs with and without a `WaitSecs` before the trace. Only without one has the new instance the
+  key of the old: that is the one that fails when the ability is ended after the logic.
+- In the seat test the passenger is met by its hit zone, since a rider's own collider leaves the scene.
+- Controls: a ball instead of the ray, the ball's point on a miss, every layer for the aim line, a zone taken as
+  itself and an end after the logic each fail their own test.
+- Provisional on: GAME-18 (review).
 
 ### GAME-67 Ground that is slippery, slow or bouncy
 

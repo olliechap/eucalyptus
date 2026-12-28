@@ -128,6 +128,20 @@
         flake_policy: (retries: Some(0)),
         run: Cargo(["test", "--release", "{crates}", "--", "--ignored", "--test-threads=1", "bench_"]),
     ),
+    // Added in GAME-83. The save snapshot's bench needs euc_gameplay's `world` feature, which gate.perf
+    // does not turn on, so Cargo leaves it out there without a word. Judged as gate.perf's benches
+    // are. The log also has the longest tick at 300 km/h ("Save stress"), which is not judged.
+    // Approved: reviews/ci-rows2-ruling.md, Decision Maker (delegated, 2026-12-28)
+    (
+        id: "gate.perf_save",
+        kind: Perf,
+        scope: (crates: ["euc_gameplay"]),
+        triggers: [Nightly, Release],
+        owner: "qa-lead",
+        timeout_s: 1800,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["test", "--release", "-p", "euc_gameplay", "--features", "world", "--test", "bench_save", "--", "--ignored", "--exact", "bench_save_snapshot", "--test-threads=1", "--nocapture"]),
+    ),
     // Added in BEH-21, approved by qa-lead (2026-11-24). The ten-minute combat bot soak: 36,000
     // ticks of the arena with its bots, judged by check_soak: no bot still for 600 ticks while
     // asked to move, at most two shooters at once on Normal, and every bot fires and walks 20 m.

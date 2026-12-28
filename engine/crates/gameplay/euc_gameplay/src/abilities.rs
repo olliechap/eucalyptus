@@ -15,7 +15,8 @@
 //! Tasks are a linear list of plain data ([`AbilityTask`]): waits ([`AbilityTask::WaitSecs`],
 //! [`AbilityTask::WaitSignal`]) resume in `gameplay.abilities`, which runs after
 //! `gameplay.effects` and before `gameplay.damage`; effects are applied to the owner or the
-//! activation's target and can be removed by a later task or at the end. An active ability is a
+//! activation's target and can be removed by a later task or at the end.
+//! [`AbilityTask::TraceTarget`] makes what the owner aims at the target (GAME-66). An active ability is a
 //! [`ActiveAbility`], plain `Copy` data in the owner's component, so a rollback or a test restores
 //! it by restoring the components. Custom Rust logic ([`AbilityLogic`]) is registered per ability
 //! in [`AbilityLogicRegistry`] and keeps no state of its own.
@@ -28,8 +29,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::{Component, Entity, Event, QueryState, Resource, With, World};
+use euc_physics::LayerMask;
 use serde::{Deserialize, Serialize};
 
+use crate::ability_trace::{trace, ResolvedTrace, TargetTrace, TraceMiss};
 use crate::{
     apply_effect, remove_effect, ActiveEffectHandle, AttributeSet, EffectContext, EffectDuration,
     EffectId, EffectLibrary, GameplayClock, GameplayEffect, GameplayError, ModOp, StackingPolicy,
@@ -92,6 +95,29 @@ pub enum AbilityTask {
     },
     /// Removes what an earlier `ApplyEffect` of this lasting effect applied in this activation.
     RemoveEffect { effect: String },
+    /// Looks along the owner's aim, as its weapon does, and makes what it meets the activation's
+    /// target. The first thing met decides: a wall, or a character that the tags refuse, blocks
+    /// what is behind it. The owner and its own mount are looked through. It does not wait.
+    TraceTarget {
+        /// Metres from the eye. Above 0, at most [`MAX_TRACE_REACH_M`](crate::MAX_TRACE_REACH_M).
+        reach_m: f32,
+        /// How far beside the line a target may be, metres, when the line itself finds none. 0,
+        /// the default, is the line alone; at most [`MAX_TRACE_RADIUS_M`](crate::MAX_TRACE_RADIUS_M).
+        #[serde(default)]
+        radius_m: f32,
+        /// The collision layers the trace meets, as bits; it looks through the others. Every
+        /// layer by default.
+        #[serde(default)]
+        layers: LayerMask,
+        /// A target has all of these.
+        #[serde(default)]
+        required_tags: Vec<String>,
+        /// A target has none of these.
+        #[serde(default)]
+        blocked_by_tags: Vec<String>,
+        #[serde(default)]
+        on_miss: TraceMiss,
+    },
     /// Ends the ability as completed.
     End,
 }
@@ -137,8 +163,8 @@ impl AbilityDef {
         Ok(def)
     }
 
-    /// The checks that need no other asset: the id, the task count, wait times and the
-    /// `RemoveEffect` order.
+    /// The checks that need no other asset: the id, the task count, wait times, a trace's
+    /// numbers and the `RemoveEffect` order.
     pub fn validate(&self) -> Result<(), GameplayError> {
         crate::inventory::check_id("ability", &self.id)?;
         let bad = |why: String| {
@@ -166,6 +192,16 @@ impl AbilityDef {
                     return bad(format!(
                         "task {i} times out after {t} s; it must be above 0"
                     ));
+                }
+                AbilityTask::TraceTarget {
+                    reach_m,
+                    radius_m,
+                    layers,
+                    ..
+                } => {
+                    if let Some(why) = crate::ability_trace::problem(*reach_m, *radius_m, *layers) {
+                        return bad(format!("task {i} {why}"));
+                    }
                 }
                 AbilityTask::RemoveEffect { effect } => {
                     let applied_before = self.tasks[..i].iter().any(
@@ -214,6 +250,8 @@ enum ResolvedTask {
     RemoveEffect {
         effect: EffectId,
     },
+    /// An index into [`ResolvedAbility::traces`].
+    TraceTarget(u8),
     End,
 }
 
@@ -229,6 +267,7 @@ struct ResolvedAbility {
     cooldown_tags: TagSet,
     while_active: Option<EffectId>,
     tasks: Vec<ResolvedTask>,
+    traces: Vec<ResolvedTrace>,
 }
 
 #[derive(Clone, Debug)]
@@ -318,6 +357,11 @@ impl AbilityLibrary {
         self.inner.abilities.is_empty()
     }
 
+    /// The first trace among an ability's tasks.
+    pub(crate) fn first_trace(&self, id: AbilityId) -> Option<&ResolvedTrace> {
+        self.resolved(id)?.traces.first()
+    }
+
     fn resolved(&self, id: AbilityId) -> Option<&ResolvedAbility> {
         self.inner.abilities.get(id.0 as usize)
     }
@@ -384,6 +428,7 @@ fn resolve(
         }
     };
     let mut tasks = Vec::with_capacity(def.tasks.len());
+    let mut traces = Vec::new();
     let mut lasting_applies = 0usize;
     for task in &def.tasks {
         tasks.push(match task {
@@ -425,6 +470,31 @@ fn resolve(
                 }
                 ResolvedTask::RemoveEffect { effect: id }
             }
+            AbilityTask::TraceTarget {
+                reach_m,
+                radius_m,
+                layers,
+                required_tags,
+                blocked_by_tags,
+                on_miss,
+            } => {
+                let filter = |names: &[String]| {
+                    if let Some(name) = names.iter().find(|name| tags.get(name).is_none()) {
+                        return Err(bad(format!("traces for `{name}`, which is not a tag")));
+                    }
+                    tag_set(names, tags)
+                };
+                traces.push(ResolvedTrace {
+                    reach_m: *reach_m,
+                    radius_m: *radius_m,
+                    layers: *layers,
+                    required: filter(required_tags)?,
+                    blocked: filter(blocked_by_tags)?,
+                    on_miss: *on_miss,
+                });
+                // At most `MAX_ABILITY_TASKS`.
+                ResolvedTask::TraceTarget((traces.len() - 1) as u8)
+            }
             AbilityTask::End => ResolvedTask::End,
         });
     }
@@ -465,6 +535,7 @@ fn resolve(
         cooldown_tags,
         while_active,
         tasks,
+        traces,
         def,
     })
 }
@@ -618,7 +689,7 @@ pub struct AbilitySignal {
 impl Event for AbilitySignal {}
 
 /// What happened to a task, for [`AbilityLogic::on_task_event`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AbilityTaskEvent {
     /// A `WaitSecs` ran out.
     Waited,
@@ -634,6 +705,9 @@ pub enum AbilityTaskEvent {
     },
     /// An `ApplyEffect` was refused by the target (its tags or stacking limit).
     EffectRefused { effect: EffectId, target: Entity },
+    /// A `TraceTarget` looked, and this is what it found. [`AbilityCtx::target`] is already what
+    /// the find, or the task's `on_miss`, made it.
+    Traced(TargetTrace),
 }
 
 enum Request {
@@ -692,7 +766,7 @@ impl AbilityCtx<'_> {
 pub trait AbilityLogic: Send + Sync + 'static {
     /// After the commit, before the first task.
     fn on_activate(&self, _ctx: &mut AbilityCtx) {}
-    /// After a wait finishes or an effect task runs.
+    /// After a wait finishes, or an effect task or a trace runs.
     fn on_task_event(&self, _ctx: &mut AbilityCtx, _event: AbilityTaskEvent) {}
     /// After the ability's effects are removed and before [`AbilityEnded`] is sent.
     fn on_end(&self, _ctx: &mut AbilityCtx, _reason: AbilityEndReason) {}
@@ -1101,6 +1175,24 @@ fn run_tasks(
                     }
                 }
                 write_back(world, owner, inst);
+            }
+            ResolvedTask::TraceTarget(index) => {
+                let look = &r.traces[usize::from(index)];
+                let found = trace(world, owner, look);
+                match (found.target, look.on_miss) {
+                    (Some(target), _) => inst.target = Some(target),
+                    // Past the last task, so that the next pass ends it. Ending it here, after
+                    // the logic, could end an instance that the logic has just started: one of
+                    // the same tick has the same key.
+                    (None, TraceMiss::End) => inst.task = r.tasks.len() as u16,
+                    (None, TraceMiss::Keep) => {}
+                    (None, TraceMiss::Clear) => inst.target = None,
+                    (None, TraceMiss::Owner) => inst.target = Some(owner),
+                }
+                write_back(world, owner, inst);
+                call_logic(world, owner, ability, key, |logic, ctx| {
+                    logic.on_task_event(ctx, AbilityTaskEvent::Traced(found))
+                });
             }
         }
     }

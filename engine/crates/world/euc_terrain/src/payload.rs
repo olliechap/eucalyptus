@@ -139,10 +139,13 @@ fn terrain_of<'a>(world: &'a mut World, grid: &GridDesc) -> &'a mut Terrain {
 pub struct TerrainTileKind {
     grid: GridDesc,
     far: bool,
-    /// Decoded tiles of cells that are loaded and not yet active.
-    staged: BTreeMap<CellId, HeightfieldTile>,
+    /// Decoded tiles that are loaded and not yet active, each with the data layer it is from.
+    staged: BTreeMap<CellId, (Option<DataLayerId>, HeightfieldTile)>,
     /// The heap bytes of each cell's tile, staged or resident (TERR-33).
     charges: HeapCharges,
+    /// The tiles' colliders, when they have them (TERR-03).
+    #[cfg(feature = "physics")]
+    ground: Option<crate::collider::Ground>,
 }
 
 impl TerrainTileKind {
@@ -153,6 +156,8 @@ impl TerrainTileKind {
             far: false,
             staged: BTreeMap::new(),
             charges: HeapCharges::default(),
+            #[cfg(feature = "physics")]
+            ground: None,
         }
     }
 
@@ -163,7 +168,53 @@ impl TerrainTileKind {
             far: true,
             staged: BTreeMap::new(),
             charges: HeapCharges::default(),
+            #[cfg(feature = "physics")]
+            ground: None,
         }
+    }
+
+    /// Leaf tiles also bring their colliders: each is a height field in the world's
+    /// `PhysicsWorld` while its cell is active. A cell with a tile then fails in a world that
+    /// has no `PhysicsWorld`. A far tile never has a collider.
+    ///
+    /// The collider is made on a background job of the world's `SimJobs`, and the thread that
+    /// ticks pays for a copy of the tile and the insert. Without workers it pays for all of it,
+    /// in the tick that loads the cell: about 0.2 ms for a tile of 129 samples, and 3 ms for one
+    /// of 513. A browser build is without them.
+    #[cfg(feature = "physics")]
+    #[must_use]
+    pub fn with_colliders(mut self, colliders: crate::TerrainColliders) -> TerrainTileKind {
+        self.ground = (!self.far).then(|| crate::collider::Ground::new(colliders));
+        self
+    }
+
+    /// Whether the tile staged for `cell` is `layer`'s.
+    fn is_staged_by(&self, cell: CellId, layer: Option<DataLayerId>) -> bool {
+        (self.staged.get(&cell)).is_some_and(|(of, _)| *of == layer)
+    }
+
+    /// Drops the tile staged for `cell`, and its batch. A tile that stays resident is charged
+    /// again.
+    fn unstage(&mut self, cell: CellId, world: &World) {
+        if self.staged.remove(&cell).is_none() {
+            return;
+        }
+        #[cfg(feature = "physics")]
+        if let Some(ground) = &mut self.ground {
+            ground.unstage(cell, world);
+        }
+        let resident = world.resource::<Terrain>().and_then(|t| {
+            if self.far {
+                t.far_tile(cell)
+            } else {
+                t.tile(cell)
+            }
+        });
+        let bytes = resident.map_or(0, HeightfieldTile::heap_bytes);
+        // The new charge is reserved before the old one is given back, so a resident tile that is
+        // the larger can be refused when other cells have taken the room. The staged tile's charge
+        // then stays until the cell goes.
+        let _ = self.charges.set(cell, self.name(), bytes);
     }
 
     /// Tiles decoded and waiting for their cells to activate.
@@ -198,10 +249,10 @@ impl CellPayloadKind for TerrainTileKind {
     fn on_loaded_staged(
         &mut self,
         cell: CellId,
-        _layer: Option<DataLayerId>,
+        layer: Option<DataLayerId>,
         bytes: &[u8],
         staging: &CellStaging<'_>,
-        _world: &mut World,
+        world: &mut World,
     ) -> Result<(), WorldError> {
         let kind = self.name();
         let tile = HeightfieldTile::decode(bytes)
@@ -221,25 +272,71 @@ impl CellPayloadKind for TerrainTileKind {
         // TERR-33: what stays on the heap is charged until the kind lets the tile go.
         self.charges.set(cell, kind, tile.heap_bytes())?;
         // A cell with the payload in more than one data layer keeps the last one loaded.
-        self.staged.insert(cell, tile);
+        self.staged.insert(cell, (layer, tile));
+        // TERR-03: last, so that nothing after it fails and leaves a collider without its tile.
+        #[cfg(feature = "physics")]
+        if let (Some(ground), Some((_, tile))) = (&mut self.ground, self.staged.get(&cell))
+            && let Err(reason) = ground.stage(tile, &self.grid, world)
+        {
+            self.unstage(cell, world);
+            return Err(decode_error(cell, kind, reason));
+        }
+        #[cfg(not(feature = "physics"))]
+        let _ = world;
         Ok(())
     }
 
+    #[cfg(feature = "physics")]
+    fn staged_ready(
+        &mut self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        world: &mut World,
+    ) -> Result<bool, WorldError> {
+        // A data layer waits for its own tile alone: another's may have been loaded over it.
+        if layer.is_some() && !self.is_staged_by(cell, layer) {
+            return Ok(true);
+        }
+        let Some(ground) = &mut self.ground else {
+            return Ok(true);
+        };
+        ground.poll(cell).map_err(|reason| {
+            // A data layer that fails leaves the cell active: its tile must not go live later,
+            // with nothing to stand on.
+            self.unstage(cell, world);
+            decode_error(cell, TERRAIN_KIND, reason)
+        })
+    }
+
     fn on_activate(&mut self, cell: CellId, world: &mut World) {
-        let Some(tile) = self.staged.remove(&cell) else {
+        let Some((_, tile)) = self.staged.remove(&cell) else {
             return;
         };
         let terrain = terrain_of(world, &self.grid);
         // A tile that does not fit the world's grid is left out; the cell activates without
         // ground rather than failing after its entities were spawned.
-        let _ = if self.far {
-            terrain.insert_far_tile(tile)
+        let taken = if self.far {
+            terrain.insert_far_tile(tile).is_ok()
         } else {
-            terrain.insert_tile(tile)
+            terrain.insert_tile(tile).is_ok()
         };
+        #[cfg(feature = "physics")]
+        if let Some(ground) = &mut self.ground {
+            if taken {
+                ground.activate(cell, world);
+            } else {
+                ground.unstage(cell, world);
+            }
+        }
+        #[cfg(not(feature = "physics"))]
+        let _ = taken;
     }
 
     fn on_deactivate(&mut self, cell: CellId, world: &mut World) {
+        #[cfg(feature = "physics")]
+        if let Some(ground) = &mut self.ground {
+            ground.deactivate(cell, world);
+        }
         if let Some(terrain) = world.resource_mut::<Terrain>() {
             if self.far {
                 terrain.remove_far_tile(cell);
@@ -250,8 +347,22 @@ impl CellPayloadKind for TerrainTileKind {
         self.charges.release(cell);
     }
 
-    fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
-        self.staged.remove(&cell);
+    fn on_layer_activate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World) {
+        // Not a tile that another layer has loaded over this one's: it may not be ready.
+        if self.is_staged_by(cell, Some(layer)) {
+            self.on_activate(cell, world);
+        }
+    }
+
+    fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, world: &mut World) {
+        // One given up before it went live. A tile that did is the cell's until the cell goes.
+        if self.is_staged_by(cell, Some(layer)) {
+            self.unstage(cell, world);
+        }
+    }
+
+    fn on_unloaded(&mut self, cell: CellId, world: &mut World) {
+        self.unstage(cell, world);
         self.charges.release(cell);
     }
 }
@@ -362,6 +473,56 @@ pub fn register_payload_kinds(
     grid: GridDesc,
 ) -> Result<(), WorldError> {
     activation.register_payload_kind(Box::new(TerrainTileKind::tiles(grid)))?;
+    activation.register_payload_kind(Box::new(TerrainTileKind::far_tiles(grid)))?;
+    activation.register_payload_kind(Box::new(FoliageKind::new()))
+}
+
+/// [`register_payload_kinds`], with the ground in physics: while a cell is active, its leaf tile
+/// is a height field in the world's `PhysicsWorld`, which must be there before a cell loads. Its
+/// region grid, if it has one, is made of whole leaf cells.
+///
+/// ```
+/// use euc_ecs::{World, WorldDesc};
+/// use euc_physics::{PhysicsMaterial, PhysicsWorld, PhysicsWorldDesc, SimJobs, SurfaceType};
+/// use euc_terrain::{
+///     register_payload_kinds_with_colliders, Terrain, TerrainColliders, TerrainLayer,
+///     TerrainLayerId,
+/// };
+/// use euc_world::{Activation, GridDesc, PartitionRole};
+///
+/// // The ground's layers, and physics materials with the same surface types.
+/// let mut rock = TerrainLayer::new(TerrainLayerId(1), "rock", [0.3, 0.3, 0.3]);
+/// rock.surface = 7;
+/// let layers = vec![rock];
+/// let mut desc = PhysicsWorldDesc::default();
+/// desc.materials.add(PhysicsMaterial {
+///     name: "rock".into(),
+///     surface: SurfaceType(7),
+///     ..PhysicsMaterial::default()
+/// })?;
+/// let colliders = TerrainColliders::from_layers(&layers, &desc.materials)?;
+///
+/// let grid = GridDesc::default();
+/// let mut world = World::new(WorldDesc::default());
+/// world.insert_resource(PhysicsWorld::new(desc)?);
+/// world.insert_resource(SimJobs::new(2));
+/// let mut terrain = Terrain::new(grid);
+/// terrain.set_layers(layers)?;
+/// world.insert_resource(terrain);
+///
+/// // Cells streamed through `activation` bring ground to stand on.
+/// let mut activation = Activation::new(PartitionRole::Server);
+/// register_payload_kinds_with_colliders(&mut activation, grid, colliders)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[cfg(feature = "physics")]
+pub fn register_payload_kinds_with_colliders(
+    activation: &mut Activation,
+    grid: GridDesc,
+    colliders: crate::TerrainColliders,
+) -> Result<(), WorldError> {
+    let tiles = TerrainTileKind::tiles(grid).with_colliders(colliders);
+    activation.register_payload_kind(Box::new(tiles))?;
     activation.register_payload_kind(Box::new(TerrainTileKind::far_tiles(grid)))?;
     activation.register_payload_kind(Box::new(FoliageKind::new()))
 }

@@ -340,19 +340,53 @@ impl Inventory {
         }
     }
 
-    /// Adds up to `count` of `item`: onto its own stacks first, then into empty slots, in slot
-    /// order, general slots only, within the weight capacity. Returns how many fit.
-    fn add(&mut self, catalog: &ItemCatalog, item: ItemId, count: u32) -> u32 {
-        let Some(def) = catalog.def(item) else {
-            return 0;
-        };
+    /// How many of `item` the weight capacity has room for.
+    fn room_by_weight(&self, catalog: &ItemCatalog, item: ItemId) -> u32 {
         let unit = u64::from(catalog.weight_g(item));
-        let room_by_weight = match (self.layout.max_weight_g(), unit) {
+        match (self.layout.max_weight_g(), unit) {
             (Some(cap), u) if u > 0 => (u64::from(cap).saturating_sub(self.weight_g(catalog)) / u)
                 .min(u64::from(u32::MAX)) as u32,
             _ => u32::MAX,
+        }
+    }
+
+    /// An empty inventory over the same layout.
+    pub(crate) fn emptied(&self) -> Self {
+        Self::new(Arc::clone(&self.layout))
+    }
+
+    /// Puts up to `count` of `item` in one empty slot, within its kind, the stack limit and the
+    /// weight capacity. Returns how many fit: none when the slot is filled or does not exist.
+    pub(crate) fn fill_slot(
+        &mut self,
+        catalog: &ItemCatalog,
+        slot: u16,
+        item: ItemId,
+        count: u32,
+    ) -> u32 {
+        let i = slot as usize;
+        let Some(def) = catalog.def(item) else {
+            return 0;
         };
-        let mut left = count.min(room_by_weight);
+        if !matches!(self.slots.get(i), Some(None)) || !self.accepts(catalog, i, item) {
+            return 0;
+        }
+        let n = count
+            .min(def.max_stack)
+            .min(self.room_by_weight(catalog, item));
+        if n > 0 {
+            self.slots[i] = Some(Stack { item, count: n });
+        }
+        n
+    }
+
+    /// Adds up to `count` of `item`: onto its own stacks first, then into empty slots, in slot
+    /// order, general slots only, within the weight capacity. Returns how many fit.
+    pub(crate) fn add(&mut self, catalog: &ItemCatalog, item: ItemId, count: u32) -> u32 {
+        let Some(def) = catalog.def(item) else {
+            return 0;
+        };
+        let mut left = count.min(self.room_by_weight(catalog, item));
         let wanted = left;
         for slot in self.slots.iter_mut().flatten() {
             if left == 0 {

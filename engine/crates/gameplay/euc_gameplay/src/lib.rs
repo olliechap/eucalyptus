@@ -40,6 +40,7 @@
 #![forbid(unsafe_code)]
 
 mod abilities;
+mod ability_trace;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod aim;
@@ -77,6 +78,8 @@ mod save;
 /// The [`CellStore`] over world partition (GAME-45): a streamed world's cell deltas in saves.
 #[cfg(feature = "world")]
 pub mod save_world;
+mod save_writer;
+mod saved_items;
 pub mod scenario;
 pub mod script_api;
 mod seat_camera;
@@ -100,6 +103,9 @@ pub use abilities::{
     AbilitySignal, AbilitySystem, AbilityTask, AbilityTaskEvent, AbilityWait, ActivationFailure,
     ActivationKey, ActiveAbility, AppliedEffect, EffectTarget, ABILITY_EXTENSION, MAX_ABILITIES,
     MAX_ABILITY_EFFECTS, MAX_ABILITY_TASKS, MAX_ACTIVE_ABILITIES, MAX_GRANTED_ABILITIES,
+};
+pub use ability_trace::{
+    preview_target, TargetTrace, TraceMiss, MAX_TRACE_RADIUS_M, MAX_TRACE_REACH_M,
 };
 #[cfg(feature = "tools")]
 pub use agent_surface::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
@@ -186,13 +192,15 @@ pub use riding::{
 };
 pub use save::{
     apply_tombstones, capture_save, capture_save_with, destroy, engine_migrations, persist,
-    persist_unidentified, restore_save, restore_save_with, CellDelta, CellStore, DirSaveStorage,
-    GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, RideSave, SaveCodec,
-    SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage,
-    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MAX_SAVE_PAYLOAD,
-    MIGRATE_ADD_TOMBSTONES, MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_CHUNK,
-    SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
+    persist_unidentified, restore_save, restore_save_with, CapturedSave, CellDelta, CellStore,
+    DirSaveStorage, FinishedCells, GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent,
+    ReadCells, Restored, RideSave, SaveCodec, SaveError, SaveGame, SaveHeader, SaveKind,
+    SaveOutcome, SaveParticipant, SaveStorage, SaveTicket, SavedCells, Saves, SubsystemBlob,
+    Tombstones, MAX_SAVE_PAYLOAD, MIGRATE_ADD_ITEMS, MIGRATE_ADD_TOMBSTONES,
+    MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_CHUNK, SAVE_FORMAT, SAVE_MINTER_ID,
+    SAVE_SCHEMA,
 };
+pub use saved_items::{place_saved_items, ItemCount, ItemsSave, SavedItems, SlotSave};
 pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,
     ScenarioStep,

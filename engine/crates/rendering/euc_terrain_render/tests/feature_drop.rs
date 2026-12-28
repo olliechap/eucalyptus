@@ -174,7 +174,7 @@ fn round(device: &Device) {
         },
     )))
     .expect("terrain");
-    let types = [FoliageType::new("grass", FoliageTier::GroundCover, 0.25)];
+    let types = [FoliageType::new(0, "grass", FoliageTier::GroundCover, 0.25)];
     let mut rule = ScatterRule::new(0, 2.0, 1);
     rule.layer_weights = vec![(TerrainLayerId(0), DensityCurve::rising(0.1, 0.9).unwrap())];
     let rules = GroundCoverRules::new(42, &types, &[rule]).unwrap();

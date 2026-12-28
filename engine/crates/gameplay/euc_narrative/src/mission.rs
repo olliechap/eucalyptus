@@ -254,7 +254,8 @@ fn load_checkpoint_save(
 ) -> Option<Option<CheckpointId>> {
     let (game, participants) = {
         let saves = world.resource::<Saves>()?;
-        let bytes = saves.storage.read(&saves.checkpoint_slot).ok()?;
+        // Once the save asked for at the checkpoint is written (GAME-60).
+        let bytes = saves.read_slot(&saves.checkpoint_slot).ok()?;
         (saves.codec.decode(&bytes).ok()?, saves.participants.clone())
     };
     let blob = game
