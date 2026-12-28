@@ -77,6 +77,7 @@ mod save;
 /// The [`CellStore`] over world partition (GAME-45): a streamed world's cell deltas in saves.
 #[cfg(feature = "world")]
 pub mod save_world;
+mod save_writer;
 mod saved_items;
 pub mod scenario;
 pub mod script_api;

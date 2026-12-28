@@ -61,9 +61,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use euc_ecs::{Component, Entity, EntityGuid, GuidMinter, GuidMinterState, Resource, World};
-use euc_physics::WorldTransform;
+use euc_kernel::JobMode;
+use euc_physics::{SimJobs, WorldTransform};
 use serde::{Deserialize, Serialize};
 
+use crate::save_writer::{Captured, SaveWriter};
 use crate::{Carried, CharacterMovement, ItemsSave, RespawnPoint, SavedItems};
 
 pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
@@ -966,8 +968,7 @@ fn check_slot(slot: &str) -> Result<(), SaveError> {
 }
 
 /// Saves as `<slot>.msav` files in one folder. A write goes to a temporary file that is synced
-/// and then renamed over the slot. `euc_platform` has no `write_atomic` yet; when it does,
-/// this storage should call it.
+/// and then renamed over the slot.
 #[derive(Clone, Debug)]
 pub struct DirSaveStorage {
     root: PathBuf,
@@ -1467,6 +1468,10 @@ enum SaveOp {
 }
 
 /// What became of a request.
+///
+/// A save's outcome comes when its file is written, in the tick that took it or in a later one
+/// (GAME-60): which tick depends on the disk. Show it to the player; nothing in the simulation
+/// may read it, or two runs of the same inputs would differ.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SaveOutcome {
     pub ticket: SaveTicket,
@@ -1478,8 +1483,23 @@ pub struct SaveOutcome {
 
 /// The save service resource. Requests run in the `gameplay.saves` system at the end of the
 /// tick; outcomes collect in [`Saves::outcomes`].
+///
+/// **What a save costs the tick** is its capture: the state of the world is copied, participants
+/// included, and a thread of the service's own encodes, compresses and writes it (GAME-60). Saves
+/// are written one at a time in the order asked. What reads or writes a slot waits for the saves
+/// asked for it: a requested load, [`Saves::load_now`], [`Saves::save_now`] and
+/// [`Saves::read_slot`]. At most four saves wait or run; the tick that brings a fifth waits for
+/// the oldest.
+///
+/// In a world with no [`SimJobs`], or whose pool has no workers (as in a browser) or runs in an
+/// ordered mode (as in a replay), a save is written in the tick that takes it.
+///
+/// **Quitting.** Dropping the world, and the service with it, finishes the saves that wait.
+/// `std::process::exit` drops nothing and loses them: call [`Saves::finish`] first.
 pub struct Saves {
-    pub storage: Box<dyn SaveStorage>,
+    /// Shared with the thread that writes saves. A write made here directly is not ordered with
+    /// the saves asked for; to read a slot, use [`Saves::read_slot`].
+    pub storage: Arc<dyn SaveStorage>,
     pub codec: SaveCodec,
     pub participants: Vec<Arc<dyn SaveParticipant>>,
     /// A streamed world's cells (GAME-45); `None` for a world that does not stream.
@@ -1498,6 +1518,7 @@ pub struct Saves {
     pending: Vec<(SaveTicket, String, SaveOp)>,
     outcomes: Vec<SaveOutcome>,
     next_ticket: u64,
+    pub(crate) writer: SaveWriter,
 }
 
 impl Resource for Saves {}
@@ -1505,7 +1526,7 @@ impl Resource for Saves {}
 impl Saves {
     pub fn new(storage: impl SaveStorage) -> Self {
         Self {
-            storage: Box::new(storage),
+            storage: Arc::new(storage),
             codec: SaveCodec::default(),
             participants: Vec::new(),
             cells: None,
@@ -1520,6 +1541,7 @@ impl Saves {
             pending: Vec::new(),
             outcomes: Vec::new(),
             next_ticket: 1,
+            writer: SaveWriter::default(),
         }
     }
 
@@ -1557,33 +1579,63 @@ impl Saves {
         &self.outcomes
     }
 
+    /// Takes the finished requests, those that ended since the last tick among them, so a paused
+    /// game can ask too.
     pub fn take_outcomes(&mut self) -> Vec<SaveOutcome> {
+        self.collect();
         std::mem::take(&mut self.outcomes)
     }
 
-    /// Captures and writes a save now.
-    pub fn save_now(world: &World, slot: &str, kind: SaveKind) -> Result<(), SaveError> {
-        let saves = world
-            .resource::<Saves>()
-            .ok_or_else(|| SaveError::Io("no Saves resource".into()))?;
+    fn collect(&mut self) {
+        self.outcomes.append(&mut self.writer.collect());
+    }
+
+    /// Whether a save of `slot` is asked for, waits or is being written: for a "saving" sign. The
+    /// simulation must not read it.
+    pub fn is_saving(&self, slot: &str) -> bool {
+        self.writer.is_saving(slot)
+            || (self.pending.iter())
+                .any(|(_, asked, op)| asked == slot && matches!(op, SaveOp::Save(_)))
+    }
+
+    /// Waits until every save a tick has taken is written, for a game about to exit the process.
+    /// A request that no tick has handled yet is not among them.
+    pub fn finish(&mut self) {
+        self.writer.wait_all();
+        self.collect();
+    }
+
+    /// The file in `slot`, once every save asked for it has ended.
+    pub fn read_slot(&self, slot: &str) -> Result<Vec<u8>, SaveError> {
+        self.writer.wait_slot(slot);
+        self.storage.read(slot)
+    }
+
+    /// The world as a save holds it now, with nothing encoded or written.
+    pub fn capture(world: &World, kind: SaveKind) -> Result<SaveGame, SaveError> {
+        let saves = world.resource::<Saves>().ok_or_else(no_saves)?;
         let header = SaveHeader {
             game_version: saves.game_version.clone(),
             timestamp_unix_secs: saves.timestamp_unix_secs,
             playtime_secs: saves.playtime_secs,
             kind,
         };
-        let game = capture_save_with(world, &saves.participants, saves.cells.as_deref(), header)?;
-        let bytes = saves.codec.encode(&game)?;
+        capture_save_with(world, &saves.participants, saves.cells.as_deref(), header)
+    }
+
+    /// Captures and writes a save now, on this thread, after the saves asked for `slot`.
+    pub fn save_now(world: &World, slot: &str, kind: SaveKind) -> Result<(), SaveError> {
+        let saves = world.resource::<Saves>().ok_or_else(no_saves)?;
+        saves.writer.wait_slot(slot);
+        let bytes = saves.codec.encode(&Self::capture(world, kind)?)?;
         saves.storage.write(slot, &bytes)
     }
 
-    /// Reads, checks and applies a save now.
+    /// Reads, checks and applies a save now, after the saves asked for `slot`.
     pub fn load_now(world: &mut World, slot: &str) -> Result<(), SaveError> {
         let (game, participants, cells) = {
-            let saves = world
-                .resource::<Saves>()
-                .ok_or_else(|| SaveError::Io("no Saves resource".into()))?;
-            let bytes = saves.storage.read(slot)?;
+            let saves = world.resource::<Saves>().ok_or_else(no_saves)?;
+            let bytes = saves.read_slot(slot)?;
             (
                 saves.codec.decode(&bytes)?,
                 saves.participants.clone(),
@@ -1603,6 +1655,7 @@ impl Saves {
             let Some(saves) = world.resource_mut::<Saves>() else {
                 return;
             };
+            saves.collect();
             saves.playtime_secs += f64::from(dt);
             saves.since_autosave += dt;
             if saves.autosave_interval_secs > 0.0
@@ -1619,21 +1672,51 @@ impl Saves {
             std::mem::take(&mut saves.pending)
         };
         for (ticket, slot, op) in pending {
-            let (kind, result) = match op {
-                SaveOp::Save(kind) => (
-                    Some(kind),
-                    persist_unidentified(world).and_then(|()| Self::save_now(world, &slot, kind)),
-                ),
-                SaveOp::Load => (None, Self::load_now(world, &slot)),
-            };
-            if let Some(saves) = world.resource_mut::<Saves>() {
-                saves.outcomes.push(SaveOutcome {
-                    ticket,
-                    slot,
-                    kind,
-                    result,
-                });
+            match op {
+                SaveOp::Save(kind) => {
+                    let game =
+                        persist_unidentified(world).and_then(|()| Self::capture(world, kind));
+                    let background = in_background(world);
+                    let Some(saves) = world.resource_mut::<Saves>() else {
+                        return;
+                    };
+                    let save = Captured {
+                        ticket,
+                        slot,
+                        kind,
+                        game,
+                        codec: saves.codec.clone(),
+                        storage: Arc::clone(&saves.storage),
+                    };
+                    saves.writer.submit(save, background);
+                    saves.collect();
+                }
+                SaveOp::Load => {
+                    let result = Self::load_now(world, &slot);
+                    let Some(saves) = world.resource_mut::<Saves>() else {
+                        return;
+                    };
+                    saves.collect();
+                    saves.outcomes.push(SaveOutcome {
+                        ticket,
+                        slot,
+                        kind: None,
+                        result,
+                    });
+                }
             }
         }
     }
+}
+
+fn no_saves() -> SaveError {
+    SaveError::Io("no Saves resource".into())
+}
+
+/// Whether the world's saves are written off the tick: with a pool that has workers and runs in
+/// its normal mode. An ordered run has the same outcome in the same tick every time.
+fn in_background(world: &World) -> bool {
+    world
+        .resource::<SimJobs>()
+        .is_some_and(|jobs| jobs.0.worker_count() > 0 && jobs.0.mode() == JobMode::Normal)
 }

@@ -3437,21 +3437,171 @@ nothing. A cancelled move, a fade-in and a move past its midpoint all return fal
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-16, GAME-61 | todo |
+| P5 | M | GAME-16, GAME-61, GAME-49 | review |
 
-**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). A save takes its snapshot
-in one sync point of at most 2 ms and encodes, compresses (GAME-16's 64 KiB chunks, one per job)
-and writes on kernel jobs; deltas of cells not loaded since the last save stay compressed in
-memory. Gate: `bench_save_snapshot` (2 ms target, 4 ms hard limit) and the timing half of the
-spec's Save stress row (no main-thread hitch over 2 ms while saving during heavy streaming).
+**Goal.** A requested save costs the tick only its capture. Encoding, compressing and writing happen on a thread of
+their own. No save is lost, reordered within its slot, or read before it is written.
 
-Fixed by `reviews/saves-batch-ruling.md`: capture stays on the tick at the end of
-`gameplay.saves`, and encoding, compressing and writing go to jobs. Saves to one slot finish in the
-order asked; a load of a slot, and a mission retry, wait for that slot's save (GAME-49 keeps
-passing). `save_now` stays synchronous. With no workers, as in a browser, a save runs inline. An
-outcome's tick may vary, so nothing in the simulation may read it.
+**Read first.** `reviews/game60-ruling.md`. Module spec: "Save/load in a streamed world", Performance budgets.
+`euc_gameplay/src/save.rs` from `SaveStorage` and `Saves` on, `src/save_world.rs`, `saves` in `src/plugin.rs`.
+`euc_narrative/src/mission.rs`: `retry_mission`, `load_checkpoint_save`. `euc_kernel`: `JobHandle::wait`, `help`.
+
+**Change.**
+- `euc_gameplay/src/save_writer.rs` (new, private): `SaveWriter`, the queue, the thread, the waits.
+- `euc_gameplay/src/save.rs`: `Saves::storage` becomes `Arc<dyn SaveStorage>`; `capture`, `read_slot`, `finish`,
+  `is_saving`; `save_now`, `load_now`, `run` and `take_outcomes` use the writer. Correct the note on
+  `DirSaveStorage` that `euc_platform` has no `write_atomic`; the storage itself stays as it is.
+- `euc_gameplay/Cargo.toml`: `euc_platform` moves from the dev-dependencies to the dependencies, for `spawn_guarded`.
+- `euc_narrative/src/mission.rs`: `load_checkpoint_save` calls `saves.read_slot`.
+- `euc_gameplay/tests/background_saves.rs` and `tests/bench_save.rs` (new), `euc_narrative/tests/mission.rs`.
+- `docs/guide/`: a short page or section, "How do I save without a hitch, and quit safely".
+
+**API.**
+
+```rust
+pub struct Saves {
+    /// Shared with the save thread. A direct `write` here is not ordered with the saves asked for; to read a slot,
+    /// use [`Saves::read_slot`].
+    pub storage: Arc<dyn SaveStorage>,
+    // the other public fields as now
+}
+
+impl Saves {
+    /// The world as a save holds it now, with nothing encoded or written.
+    pub fn capture(world: &World, kind: SaveKind) -> Result<SaveGame, SaveError>;
+    /// The file in `slot`, after every save asked for it has ended.
+    pub fn read_slot(&self, slot: &str) -> Result<Vec<u8>, SaveError>;
+    /// Waits until every captured save has ended. A request no tick has handled yet is not captured.
+    pub fn finish(&mut self);
+    /// Whether a save of `slot` waits or runs. For a "saving" sign; the simulation must not read it.
+    pub fn is_saving(&self, slot: &str) -> bool;
+}
+
+// src/save_writer.rs
+pub(crate) struct Captured {
+    pub ticket: SaveTicket,
+    pub slot: String,
+    pub kind: SaveKind,
+    /// A capture that failed goes through the queue too, so its outcome keeps its place.
+    pub game: Result<SaveGame, SaveError>,
+    pub codec: SaveCodec,
+    pub storage: Arc<dyn SaveStorage>,
+}
+
+impl SaveWriter {
+    /// Queues `save`, or does it on this thread when `background` is false or no thread starts.
+    pub fn submit(&mut self, save: Captured, background: bool);
+    pub fn wait_slot(&self, slot: &str);
+    pub fn wait_all(&self);
+    pub fn is_saving(&self, slot: &str) -> bool;
+    /// The outcomes since the last call, in the order they finished.
+    pub fn collect(&self) -> Vec<SaveOutcome>;
+}
+```
+
+**Steps.**
+1. `SaveWriter`: one mutex over the queue, the slot under way, the finished outcomes and a shutdown flag; one condition
+   variable for new work and one for finished work. The lock is never held while a save is encoded or written. A
+   save leaves "under way" and its outcome is added under one lock, so a waiter that wakes can collect it.
+2. The body of the thread and of an inline save is one function: `game?`, `codec.encode`, `storage.write`, in
+   `catch_unwind`.
+3. An inline save first waits for what is queued, so that a pool swapped in play cannot reorder a slot.
+4. `Saves::run`: collect; count time; ask for the autosave and the checkpoint save; then the requests in order. A
+   save: `persist_unidentified`, `capture`, `submit`. A load: `load_now`, collect, then its own outcome.
+5. `save_now`: `wait_slot`, `capture`, encode, write. `load_now`: `read_slot`, then as now.
+6. `Drop` of the writer: set the flag, wake the thread, let it empty the queue, join it.
+7. The thread's memory tag and counter flush: as the other engine threads do (`euc_kernel`'s worker loop). If that
+   needs `euc_memory`, it is L0 and already linked.
+
+**Tests.** A storage that keeps a log of its calls with their threads, and holds a write until the test lets it go. No
+sleeps. Those that need to see a thread waiting are unit tests in `save_writer.rs`, with a count of waiters.
+- `a_background_save_is_the_inline_save`: the same world on pools with 0 and 2 workers. Equal bytes. The write ran on
+  the tick's thread in the first and on another in the second.
+- `a_tick_does_not_wait_for_a_save`: 60 ticks pass while the write is held, with no outcome. Then `finish`, and
+  `take_outcomes` gives it.
+- `a_save_holds_the_world_as_it_was`: the write is held, the pawn moves 10 m and a participant's value changes. The
+  file has the old values. Control: a second save has the new ones.
+- `saves_of_a_slot_finish_in_the_order_asked`: A, B, A, A, with the third's capture made to fail. Outcomes in that
+  order; slot A holds the last save.
+- `a_load_waits_for_its_slot`: a requested load, `load_now` and `read_slot`, each while a write of that slot is
+  held. The helper lets the write go once a waiter is counted, or when a read comes first, which fails the test.
+  A load of another slot does not wait.
+- `save_now_waits_and_then_writes`: the slot ends with the `save_now` one.
+- `a_failed_write_is_reported_and_the_old_file_stays`, with `DirSaveStorage` in a scratch folder. The next save
+  succeeds.
+- `a_panic_in_the_storage_is_an_outcome`: `Io`; the next save succeeds; a wait on the slot ends.
+- `dropping_the_world_finishes_its_saves`: three queued, the world dropped, all three slots readable.
+- `a_fifth_save_waits_for_the_first`: never more than four held.
+- `with_no_workers_the_outcome_is_in_the_same_tick`, and the same for `JobMode::Deterministic` and `Shuffle`.
+- `a_background_save_changes_no_state`: 300 ticks with an autosave each second on 0 and 4 workers. Equal physics state
+  hashes and pawn states at every tick.
+- In `euc_narrative/tests/mission.rs`, `a_retry_waits_for_the_checkpoint_save`: the checkpoint's write is held when the
+  mission fails; the retry applies that save, shown by its playtime. Control: reading `storage` directly does not
+  find it. GAME-49's tests pass unchanged.
+- Existing: `framework`, `save_format`, `save_cells`, `save_items`, `save_roundtrip`, `fuzz` pass unchanged.
+
+**Bench.** `bench_save_snapshot` in `tests/bench_save.rs`, `#[ignore]`, with `exclusive()` and `measure`, and
+`required-features = ["world"]`. It times `Saves::capture`, which is all a save does on the tick. The scene: a pawn
+with 32 item stacks, 25 live cells of 40 entities with a field changed in each, and 1,000 stored cells of 40
+changed entities. Print beside it, without recording: the same with no stored cells, and the time of `encode`
+with the file's size.
+
+**Settings.** None. **Goldens.** None move.
+
+**Done when.**
+- `cargo test -p euc_gameplay --features world` and `cargo test -p euc_narrative`, with `background_saves` 20 times.
+- Clippy on both with all targets, with and without `world`; a wasm32 check of `euc_gameplay`.
+- The bench in release, its figures and machine in **Built**. If the median is over 4 ms, the WP still goes to
+  `review`; **Built** begins "Built (review; the snapshot row is not met)", and **Still open** has "Person check:
+  `bench_save_snapshot` is over its 4 ms limit. GAME-83 brings it down, or a person accepts it."
+- `cargo run -p xtask -- ci --affected --test-jobs 4`.
+- Implementation status and "Still to do" in the module spec, and `progress.md`, say what is built.
+
+**Review.** The lock order and the drop in `save_writer.rs`; that nothing in the tick reads an outcome.
+
+**Built (review; the snapshot row is not met).** On a 4-core container in release, medians of 15:
+
+| What | Time |
+|---|---|
+| `bench_save_snapshot`: 25 live cells, 1,000 stored ones, 40 changed entities each | 85 ms, for a target of 2 ms and a limit of 4 |
+| The same with no stored cells | 2.1 ms |
+| Encoding that save, now off the tick (a file of 118 kB) | 6.6 ms |
+
+So a game with a long history still hitches at a save, and GAME-83 is what mends it. The reference runner has not
+measured the row. As specified, and:
+- `Saves::is_saving` also counts a request that no tick has taken yet, so that a "saving" sign shows at once.
+- `Saves::finish` collects too, so `outcomes` has what it waited for.
+- The tests that need to see a thread wait are in `src/save_writer.rs`, the others in `tests/background_saves.rs`.
+  `an_inline_save_comes_after_what_is_queued` covers step 3. A second scene test, `the_scene_is_saved_whole`, holds
+  the bench to what it says it saves.
+- With `retry_mission` reading `storage` directly, `a_retry_waits_for_the_checkpoint_save` fails.
+
+Still open:
+- Person check: `bench_save_snapshot` is over its 4 ms limit. GAME-83 brings it down, or a person accepts it.
+- `retry_mission` calls `restore_save` with no `CellStore`, as before, so a retry in a streamed world leaves its cells
+  as they are.
+
+**Not in scope.** What capture costs, and compressed deltas in memory (GAME-83). Loads off the tick. Saves split over
+several jobs. A thumbnail. Handing streamed cells back on a mission retry (**Still open**).
 
 **Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets.
+
+### GAME-83 A save's cost does not grow with the world's history
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-60, GAME-45, WPART-13 | todo |
+
+**Scope.** Outline, split from GAME-60 by `reviews/game60-ruling.md`; expand before starting. On the tick, a save clones
+and encodes the delta of every cell that ever changed. Keep the delta of a cell that is not live in its encoded form,
+shared and not copied, so that a capture takes a pointer for each and reads only the live cells; compress it off the
+tick. To settle: who encodes when a cell unloads, given that activation is sliced and has no thread; how
+`stored_deltas`, `CellDeltas` and `load_deltas` change for their callers; the removed guids a save needs from each
+delta without decoding it; where a delta that fails to encode is reported; whether live cells need to be sliced as
+well. Gates: `bench_save_snapshot` within 2 ms, 4 ms at most, in GAME-60's scene; the timing half of the Save stress
+row, no hitch over 2 ms on the main thread while saving at 300 km/h; saves byte for byte as before.
+
+**Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets; world-partition persistence.
 
 ### GAME-61 Raw sections in saves, and a game's own schema
 

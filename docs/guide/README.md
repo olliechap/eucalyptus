@@ -44,6 +44,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Slow motion, a freeze on a big hit, a pause | [Slow motion and hit stop](time.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
+| Save and load the game: autosaves without a hitch, a "saving" sign, quitting safely | [Saving](saving.md) |
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |
 | Stream a 2D map larger than memory around the camera | [Stream a large 2D map](big-maps.md) |
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
