@@ -34,6 +34,8 @@ The misses stand as recorded. VEH-32 counts them again after its change and may 
 
 "Finds" is how often a chase of that rate fails the test.
 
+*Added with VEH-32:* the test of those that come round has a longer road and new limits, in `reviews/veh32-ruling.md`. Most of the runs that left the way by themselves had driven off the end of the short one.
+
 ## After the check
 
 Decision Maker, 2026-12-28, delegated; not the owner's. Of the eight fresh blocks on each step, none broke a limit for the chasers of other kinds or for those that come round. One block, on both steps, broke a limit of the car that steers at random: with ESC and counter-steer off the quarry spun once by itself. That is a property of the quarry and its hands, and not of the chase. It came up in 1 of 880 seeds.

@@ -99,9 +99,9 @@ pub enum PursuitGoal {
     /// Never give two the same place: those that hold a quarry do not keep clear of each other. Nor
     /// do they always miss each other on the way there: from behind, some touch at over 5 m/s.
     ///
-    /// From behind, chasers that are no faster than the quarry, or only three of them, seldom hold it:
-    /// one that goes straight on they do not catch. Send four, faster ones, or have them begin beside
-    /// it. Four faster ones from behind hold about two in three.
+    /// From behind, chasers that are no faster than the quarry hold about every second one: one that
+    /// goes straight on they do not catch. Send four, faster ones, or have them begin beside it. Four
+    /// faster ones from behind hold more than four in five, three of them three in four.
     ///
     /// With [`PursuitTuning::most_ram_mps`] 0 a chaser goes where it would, for this and to stop it,
     /// but keeps clear of the quarry.
@@ -1303,7 +1303,13 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     } else if straight_to {
         Some(seen.at)
     } else {
-        line.point(&driver, &here, wish.right)
+        let bends = match goal {
+            PursuitGoal::Box(slot) if boxes && !on_way && far.is_none() => {
+                close_in::bends(&driver, seen, quarry.yaws, slot, touches)
+            }
+            _ => 0.0,
+        };
+        line.point(&driver, &here, wish.right + bends)
     };
     let aim = Aim {
         point: point.unwrap_or(Vec2::ZERO),

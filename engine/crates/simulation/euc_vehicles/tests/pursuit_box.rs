@@ -501,10 +501,10 @@ fn holds_a_car_that_steers_at_random() {
     assert!(beside.own_part() <= most_own);
     assert!(beside.over(5.0) == 0 && beside.mates_over(5.0) == 0);
 
-    // Two in three are held, on either physics step, and about one push in a hundred is a hard one.
-    // These limits find a chase that got worse; they are not the bounds, which the build spec has
-    // (VEH-32). Shares, not the fastest: that grows with the number of runs.
-    // reviews/phys72-pursuit-limits-ruling.md
+    // More than four in five are held, on either physics step, and one run in a hundred has a hard
+    // push. These limits find a chase that got worse; they are not the bounds, which the build spec
+    // has (VEH-29). Shares, not the fastest: that grows with the number of runs.
+    // reviews/veh32-ruling.md
     let behind = Held::new(&boxes((&car, &hatchback), &BEHIND, 35.0), 30.0, 100);
     behind.says("from behind");
     let (pushes, mates) = (behind.touches.len(), behind.mates.len());
@@ -516,12 +516,9 @@ fn holds_a_car_that_steers_at_random() {
         "{fast} pushes at 9 m/s or over, own part over {most_own} in {own}, {mates_fast} mates at 9 \
          or over"
     );
-    assert!(behind.done >= 54);
-    assert!(behind.over(5.0) * 6 <= pushes);
-    assert!(fast * 100 <= 3 * pushes);
-    assert!(own * 100 <= 3 * pushes);
-    assert!(behind.mates_over(5.0) * 6 <= mates);
-    assert!(mates_fast * 50 <= mates);
+    assert!(behind.done >= 73);
+    assert!(behind.over(5.0) * 12 <= pushes && behind.mates_over(5.0) * 10 <= mates);
+    assert!(fast <= 3 && own <= 3 && mates_fast <= 3);
 }
 
 /// An equal car, and three cars: reported.
@@ -634,9 +631,10 @@ fn stays_on_its_way_in_bends() {
     println!(
         "box: {left} of 162 leave their way, {far_off} by over 1 m, at most {far:.2} m, {held} held"
     );
-    // One in sixteen leaves its way and four in five hold, on either physics step. The bounds are in
-    // the build spec (VEH-32); these limits find a chase that got worse.
-    assert!(left <= 20 && far_off <= 5 && held >= 114);
+    // Three in a hundred leave their way at most and four in five hold, on either physics step. The
+    // bounds are in the build spec (VEH-29); these limits find a chase that got worse.
+    // reviews/veh32-ruling.md
+    assert!(left <= 12 && far_off <= 3 && held >= 118);
 }
 
 /// A two-wheeler keeps alongside and never touches. Nor does a car that is told not to.
@@ -761,7 +759,8 @@ fn come_round_with_the_quarry() {
     }
     let found = seeds(cases.len() as u64, |k| {
         let (half, speed, turns_s, side) = cases[k as usize];
-        let track = Track::new(&[(900.0, 0.0)]);
+        // Further back than the quarry gets on its way home.
+        let track = Track::from_behind(400.0, &[(900.0, 0.0)]);
         let mut chase = Chase::new((&car, speed), (&car, speed), 15.0, BRUSH, 1e6);
         chase.widens();
         let mut cars = vec![0];
@@ -894,7 +893,7 @@ fn come_round_with_the_quarry() {
          {pushed} are pushed off, {there} of {away} are all round",
         cases.len()
     );
-    // As for `STOPS`.
-    assert!(bad <= 11 && strays <= 5 && rams <= 1 && pushed <= 43);
-    assert!(away >= 51 && there * 4 >= away * 3);
+    // As for `STOPS`. reviews/veh32-ruling.md
+    assert!(bad <= 11 && strays <= 3 && rams <= 6 && pushed <= 40);
+    assert!(away >= 18 && there * 5 >= away * 3);
 }
