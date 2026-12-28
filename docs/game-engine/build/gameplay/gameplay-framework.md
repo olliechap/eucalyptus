@@ -3578,6 +3578,8 @@ measured the row. As specified, and:
 
 Still open:
 - Person check: `bench_save_snapshot` is over its 4 ms limit. GAME-83 brings it down, or a person accepts it.
+- Still open: the nightly `gate.perf` does not run `bench_save_snapshot`, because it turns no feature on. Until
+  GAME-83, run it by hand on the reference runner.
 - `retry_mission` calls `restore_save` with no `CellStore`, as before, so a retry in a streamed world leaves its cells
   as they are.
 
@@ -3707,7 +3709,10 @@ results. `Saves::capture` changes its result; only GAME-60's bench and `Saves` i
    `read_deltas` and not once per entity: add `World::value_reader(&self, name: &str) -> Result<ValueReader,
    EcsError>` to `euc_ecs`, a `Copy` handle with `read(&self, world, entity) -> Option<Value>`. Give the figure
    before and after. Otherwise leave `euc_ecs` alone.
-8. The bench, the docs.
+8. The nightly run: a perf gate of its own for `-p euc_gameplay --features world --test bench_save`, or a way to run the
+   bench without the feature (`reviews/ci-rows-ruling.md`). The edit to `verify/gates/engine.ron` needs a ruling, as do
+   the code-pin rows that `ReadCells.rest` will need.
+9. The bench, the docs.
 
 **Tests** (each control must fail if the rule is taken out).
 

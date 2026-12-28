@@ -454,6 +454,7 @@
         (file: "crates/gameplay/euc_gameplay/src/save.rs", item: "fn capture_save_with", class: "call-only", reason: "used during the call"),
         (file: "crates/gameplay/euc_gameplay/src/save.rs", item: "fn restore_save", class: "call-only", reason: "used during the call"),
         (file: "crates/gameplay/euc_gameplay/src/save.rs", item: "fn restore_save_with", class: "call-only", reason: "used during the call"),
+        (file: "crates/gameplay/euc_gameplay/src/save_writer.rs", item: "Captured.storage", class: "world-owned", reason: "a waiting save's share of `Saves.storage`; dropping `Saves` with the world finishes its saves and joins the writer thread"),
         (file: "crates/gameplay/euc_gameplay/src/scenario.rs", item: "fn validate_gameplay_assets", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_gameplay/src/shake.rs", item: "ShakeTriggers::kick_on", class: "world-owned", reason: "kept in ShakeTriggers, a world resource, dropped with the world"),
         (file: "crates/gameplay/euc_gameplay/src/shake.rs", item: "ShakeTriggers.triggers", class: "pending: SCRIPT-32b", reason: "camera shake triggers the gameplay crate keeps"),

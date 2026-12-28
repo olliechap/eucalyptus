@@ -2,7 +2,7 @@
 //! a pawn with 32 stacks of items, 25 live cells of 40 entities with a changed field each, and
 //! 1,000 cells that were changed and have unloaded, with 40 changed entities each. The spec's
 //! budget is 2 ms (hard limit 4 ms), which GAME-83 is to meet; the perf gate judges the samples
-//! this records. Run it by hand optimised:
+//! this records when it is run by hand (the nightly run turns no feature on). Run it optimised:
 //! `cargo test --release -p euc_gameplay --features world --test bench_save -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
