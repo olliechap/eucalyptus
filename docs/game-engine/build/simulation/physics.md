@@ -4897,7 +4897,7 @@ fallback for app-less worlds only. Until then (a) holds.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-31 | review |
+| P4 | M | PHYS-31 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-c-ruling.md` (PHYS-31). PHYS-31's Scope named
 D31's rows (two separate cuboid colliders flush at a seam and entered there,
@@ -4978,7 +4978,7 @@ The answer for one collider, and for those that are not in each other's way, is 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-48 | review |
+| P4 | M | PHYS-48 | done |
 
 **Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §6 (PHYS-48, condition 3a), at done sweep 8
 (`reviews/done-sweep/sweep8-ruling.md`). Since PHYS-48 a warm band answer allocates nothing, but the
@@ -5017,7 +5017,7 @@ at 0 allocations when warm, one at a seam between two colliders among them; PHYS
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-48 | review |
+| P4 | M | PHYS-48 | done |
 
 **Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §6 (PHYS-48, condition 3b), at done sweep 8.
 PHYS-48's union of separate static colliders at a seam leaves sheets (meshes and height fields)
@@ -6333,7 +6333,7 @@ The evidence may be made now, on PHYS-76's end. PHYS-76's gates were missed on o
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c | review |
+| P5 | M | PHYS-11c | done |
 
 **Scope.** Split off PHYS-11c by `reviews/phys11c-route-ruling.md`. An arm that lies on its limits under a load, of one link's mass too, and a table on jointed legs under a heavy one go on moving for ever about half of the time. Of 240 of each after 15 s, and how far those that are awake move in half a second:
 
@@ -6547,7 +6547,7 @@ So the gate is met for rings whose limits can be met, as the 600 were meant to b
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-74 | review |
+| P5 | M | PHYS-74 | done |
 
 **Scope.** Filed by `reviews/phys74-ruling.md`. The middle plank of the bridge of `a_car_crosses_a_plank_bridge_and_stands_on_it` goes up and down as the car stands braked on it, 24 places a row, in 5 s, without the most that the brake of joints has now and with it:
 
