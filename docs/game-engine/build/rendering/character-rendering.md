@@ -5601,6 +5601,10 @@ inside when the camera is in it.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md), Goals item 12.
 
+`web-storage` passes on the whole stack (687 pipelines in 174 tests, none over 8 storage buffers in a stage). The
+listed tests already make `char.gbuffer.two_sided`, since the feature builds all its pipelines at once, so
+`engine/ci/web-storage-targets.ron` did not change and D4's approval was not needed.
+
 ### CHAR-52 Two-sided crowd bodies
 
 | Milestone | Size | Depends on | Status |
