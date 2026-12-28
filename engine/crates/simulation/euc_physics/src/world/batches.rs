@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rapier3d::parry::shape::SharedShape;
 use rapier3d::prelude as rp;
 
-use super::{combine, v3, GeometryChanged, PhysicsWorld, Published};
+use super::{combine, rolling_bits, v3, GeometryChanged, PhysicsWorld, Published};
 use crate::query::{BatchLayer, LeafKey, QueryEntry, QueryTree};
 use crate::static_batch::{BatchCollider, Cut, PreparedStaticBatch};
 use crate::types::{ColliderHandle, PhysicsError, StaticBatchId};
@@ -200,7 +200,7 @@ impl PhysicsWorld {
             // A fixed body needs no mass, and a density would have the backend sum every
             // part's mass properties here.
             .density(0.0)
-            .user_data(u128::from(c.layer.index()))
+            .user_data(u128::from(c.layer.index()) | rolling_bits(mat.rolling_resistance))
             .active_hooks(
                 rp::ActiveHooks::FILTER_CONTACT_PAIRS | rp::ActiveHooks::FILTER_INTERSECTION_PAIR,
             )

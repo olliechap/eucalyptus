@@ -45,7 +45,7 @@ pub(crate) use limit::{FASTEST, WHIRL};
 pub(crate) use motion::Body;
 pub(crate) use rest::{spread, Kick, Rests};
 
-use blocks::Blocks;
+use blocks::{Blocks, Brake};
 use motion::{Motion, Speed};
 use parts::Parts;
 use spin::Spins;
@@ -90,6 +90,14 @@ pub(crate) struct Settings {
     /// its legs comes there a little more with each pass, and with too few it rocks under the load for ever.
     pub laden: f32,
     pub laden_passes: u32,
+    /// How much what a round body rolls on brakes it, as a share of its weight at its radius. A plausible middle value. Without it
+    /// what rolls to and fro in a hollow never rests, nor does what it touches. Each manifold has its own, which is this where its
+    /// materials have none.
+    pub roll_brake: f32,
+    /// How much a body or a stack that rocks from edge to edge is braked while it rises, as a share of what its weight turns it back by. It is
+    /// there for sleep and not because real ones do.
+    /// The knocks take little from a tall one: a slab five times as high as it is thick keeps nine tenths of its energy at each.
+    pub rock_brake: f32,
     /// What meets slower than this does not bounce, in metres per second.
     pub bounce_speed: f32,
     /// What meets faster than this is a knock, in metres per second, whose push is over with it and not expected
@@ -115,6 +123,8 @@ impl Default for Settings {
             joint_passes: 4,
             laden: 3.0,
             laden_passes: 12,
+            roll_brake: 0.01,
+            rock_brake: 0.3,
             bounce_speed: 1.0,
             knock_speed: 0.6,
         }
@@ -245,6 +255,7 @@ pub(crate) fn solve(
         false if ties.is_laden(bodies, manifolds, settings.laden) => settings.laden_passes,
         false => settings.joint_passes,
     };
+    let brake = Brake::new(settings);
     for _ in 0..settings.substeps.max(1) {
         began.clone_from(speeds);
         for ((body, motion), speed) in bodies.iter().zip(motions.iter()).zip(speeds.iter_mut()) {
@@ -252,7 +263,7 @@ pub(crate) fn solve(
         }
         ties.warm_start(speeds);
         ties.note();
-        blocks.warm_start(speeds);
+        blocks.warm_start(speeds, motions, &brake);
         brought.clone_from(speeds);
         ties.pass(speeds, &pull, h);
         // Before what the bodies touch is given any of it.

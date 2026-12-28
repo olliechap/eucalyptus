@@ -190,7 +190,7 @@ fn very_heavy_bodies_stay_finite() {
     }
 }
 
-/// What is round rolls on at its speed, on its line, and does not sink.
+/// What is round rolls on at its speed, on its line, and does not sink, but for the brake on what rolls.
 #[test]
 fn round_bodies_roll() {
     for radius in [0.5, 0.1, 0.02] {
@@ -213,6 +213,7 @@ fn round_bodies_roll() {
                     vec3(500.0, 0.5, 500.0),
                     Quat::IDENTITY,
                 );
+                w.settings.roll_brake = 0.0;
                 let c = w.round(vec3(0.0, radius, 0.0), form);
                 let b = &mut w.bodies[c];
                 b.rotation = Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
@@ -253,6 +254,7 @@ fn spinning_balls_land_rolling() {
             );
             w.friction = 2.0;
             w.ahead = ahead;
+            w.settings.roll_brake = 0.0;
             // It lands at about 8 m/s.
             let height = 3.2 + f32::from(i) * 0.004;
             let c = w.round(vec3(0.0, radius + height, 0.0), Form::Ball(radius));

@@ -14,9 +14,10 @@
 //! single call on such a body (`attach_collider`, say) puts it among the loose statics.
 //!
 //! **Frozen bodies** are static to the engine and to the backend, where a kinematic body keeps its
-//! region stepping and is copied into the regions around it. One frozen while asleep costs a step
-//! nothing. One frozen while awake stays on the backend's list of awake bodies until it is let go
-//! or removed: about 0.26 µs a step, against 1.6 µs for one that moves. PHYS-13b removes that.
+//! region stepping and is copied into the regions around it. While anything moves, one costs a step
+//! 0.03 to 0.05 µs. The backend's step (`PhysicsWorldDesc::in_house_step` off) also keeps one that was
+//! frozen while awake on its list of awake bodies until it is let go or removed: about 0.26 µs a
+//! step, against 1.6 µs for one that moves. The in-house step has no such list (PHYS-13b).
 
 use super::*;
 use crate::query::LeafKey;
@@ -305,8 +306,8 @@ impl PhysicsWorld {
     }
 
     /// Freezes the least important of `bodies` until at most `keep` of them move. A frozen body
-    /// is a static where it is, with its handles, colliders and entity: it costs a step nothing,
-    /// bodies rest on it, and nothing moves it until [`PhysicsWorld::unfreeze_bodies`].
+    /// is a static where it is, with its handles, colliders and entity: it costs a step next to nothing
+    /// (0.03 to 0.05 µs while anything moves), bodies rest on it, and nothing moves it until [`PhysicsWorld::unfreeze_bodies`].
     ///
     /// `bodies` are dynamic, least important first; ones frozen before are passed over and count
     /// as not moving. Sleeping bodies are frozen first, then awake ones, each in the order given.

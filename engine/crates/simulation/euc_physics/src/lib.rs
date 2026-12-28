@@ -27,6 +27,7 @@ mod character;
 mod cloth;
 mod convert;
 mod cooked;
+mod debris;
 mod debug;
 mod detect;
 mod drawn_on;
@@ -71,6 +72,7 @@ pub use cloth::{
     MAX_CLOTH_PLANES, MAX_CLOTH_SPEED, MAX_CLOTH_SUBSTEPS, MAX_CLOTH_VERTICES,
 };
 pub use cooked::CookedShapeRef;
+pub use debris::DebrisLod;
 pub use debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 pub use drawn_on::DrawnOn;
 pub use ecs::{

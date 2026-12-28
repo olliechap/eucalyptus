@@ -215,8 +215,9 @@ budget breach: oldest cosmetic first, then far cosmetic, never relevant pieces i
 ```
 
 Per-region debris budgets (`destruction.max_active_debris`, default 1,500 client / 600 server
-relevant-only) feed physics' debris storm limit; when physics reports step time over target for
-3 ticks, the debris manager freezes the lowest-priority sleeping debris first.
+relevant-only) feed physics' debris storm limit, by count. On a client, when physics' step time is over target for
+3 ticks, the debris manager also freezes cosmetic pieces, sleeping ones first (`DebrisLod`). Relevant
+pieces and servers never freeze by time.
 
 ### Vehicle deformation
 

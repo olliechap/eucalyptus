@@ -422,6 +422,12 @@ pub struct PhysicsMaterial {
     pub friction_combine: CombineMode,
     pub restitution_combine: CombineMode,
     pub surface: SurfaceType,
+    /// How much what rolls on this, or is made of it, is held back, as a share of its weight at its radius: about 0.001 for steel and 0.1
+    /// for long grass. None leaves it to what it touches, and to
+    /// [`PhysicsWorldDesc::rolling_resistance`](crate::PhysicsWorldDesc::rolling_resistance) if that has none either. Where both have one, the
+    /// greater holds. From about the pair's friction on, a ball slides and does not roll. Not on the `rapier` backend.
+    #[serde(default)]
+    pub rolling_resistance: Option<f32>,
 }
 
 impl Default for PhysicsMaterial {
@@ -435,6 +441,7 @@ impl Default for PhysicsMaterial {
             friction_combine: CombineMode::Average,
             restitution_combine: CombineMode::Average,
             surface: SurfaceType(0),
+            rolling_resistance: None,
         }
     }
 }
@@ -475,6 +482,10 @@ impl MaterialTable {
             ("dynamic_friction", material.dynamic_friction),
             ("restitution", material.restitution),
             ("density_kg_m3", material.density_kg_m3),
+            (
+                "rolling_resistance",
+                material.rolling_resistance.unwrap_or(0.0),
+            ),
         ] {
             if !value.is_finite() || value < 0.0 {
                 return Err(PhysicsError::InvalidValue(format!(
@@ -635,7 +646,7 @@ pub struct ColliderDesc {
     /// A material per triangle of a [`ShapeRef::TriMesh`], in index order, so one level mesh
     /// can be concrete, metal and glass. Ray, sweep and triangle queries report the triangle's
     /// material. `None` (the default) uses `material` for the whole collider at no extra cost.
-    /// Contacts still use `material` for friction and restitution.
+    /// Contacts still use `material` for friction, restitution and rolling resistance.
     pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
@@ -686,15 +697,18 @@ impl ColliderDesc {
     }
 }
 
-/// The constraint a joint applies. Axes and anchors are in each body's local frame.
+/// The constraint a joint applies. Axes are in the joint's two frames, `frame_a` and `frame_b`: where those are not turned, each body's own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum JointKind {
     Fixed,
+    /// A hinge. `limits`, in radians, are how far `frame_b` turns from `frame_a` about `axis`, so the frames' rotations set where 0
+    /// is. Limits that joints in a ring cannot all meet pull against each other for as long as the ring lasts, and it may gain speed.
     Revolute {
         #[serde(with = "serde_math::vec3")]
         axis: Vec3,
         limits: Option<[f32; 2]>,
     },
+    /// A slider. `limits`, in metres, are how far `frame_b` is from `frame_a` along `axis`.
     Prismatic {
         #[serde(with = "serde_math::vec3")]
         axis: Vec3,

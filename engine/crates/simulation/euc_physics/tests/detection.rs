@@ -59,7 +59,7 @@ fn hull(size: f32) -> ShapeRef {
 
 /// Every kind of shape, falling on a sheet, terrain and a box, near the edge of a region when there are
 /// any.
-fn heap(w: &mut PhysicsWorld) -> Vec<BodyHandle> {
+fn heap(w: &mut PhysicsWorld, aside: f32) -> Vec<BodyHandle> {
     add(
         w,
         &BodyDesc::fixed(at(0.0, 0.0, 0.0)),
@@ -104,7 +104,7 @@ fn heap(w: &mut PhysicsWorld) -> Vec<BodyHandle> {
     ];
     (0..60)
         .map(|i| {
-            let (x, z) = ((i % 6) as f32 * 1.9 - 1.5, (i / 6 % 3) as f32 - 1.0);
+            let (x, z) = ((i % 6) as f32 * 1.9 - 1.5 + aside, (i / 6 % 3) as f32 - 1.0);
             let mut body = BodyDesc::dynamic(at(x, 0.5 + (i / 18) as f32 * 0.7, z));
             body.rotation = Quat::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 0.1 * i as f32);
             add(w, &body, &things[i % 6])
@@ -169,7 +169,7 @@ fn a_full_snapshot_goes_on_bit_for_bit() {
     let jobs = JobSystem::new(0);
     type Scene = fn(&mut PhysicsWorld) -> Vec<BodyHandle>;
     let grid = RegionGrid::new(at(-125.0, 0.0, 0.0), 256.0).unwrap();
-    let scenes: [(Scene, usize); 3] = [(heap, 50), (slide, 12), (slide, 40)];
+    let scenes: [(Scene, usize); 3] = [(|w| heap(w, 0.0), 50), (slide, 12), (slide, 40)];
     for (scene, ticks) in scenes {
         for regions in [None, Some(grid)] {
             let desc = PhysicsWorldDesc {
@@ -196,38 +196,31 @@ fn a_full_snapshot_goes_on_bit_for_bit() {
     }
 }
 
-/// The heap comes to rest on what is below it: all but a few of the round ones, which roll away.
-///
-/// On the in-house step a few of the others still tremble after 18 s in 7 of 60 starts, 1 mm apart: up to 4 of them, which
-/// go up to 12 mm in 10 s more (PHYS-78).
+/// The heap comes to rest on what is below it: all but a few of the round ones, which roll away. None that lies still is kept awake by one that
+/// rolls to and fro in a hollow, for the brake on what rolls has stopped that (PHYS-78).
 #[test]
 fn a_heap_of_every_shape_settles() {
     let jobs = JobSystem::new(0);
-    let mut w = PhysicsWorld::new(desc(true)).unwrap();
-    let bodies = heap(&mut w);
-    let place = |w: &PhysicsWorld, i: usize| w.body_pose(bodies[i]).unwrap().0;
-    let all_are_up = |w: &PhysicsWorld| {
-        for i in 0..bodies.len() {
-            let p = place(w, i).0;
+    // On the backend's step half of the others have some awake.
+    let starts = match PhysicsWorldDesc::default().in_house_step {
+        true if !cfg!(debug_assertions) => 30,
+        _ => 1,
+    };
+    for start in 0..starts {
+        let mut w = PhysicsWorld::new(desc(true)).unwrap();
+        let bodies = heap(&mut w, 0.002 * start as f32);
+        hashes(&mut w, &jobs, 1080);
+        for (i, b) in bodies.iter().enumerate() {
+            let p = w.body_pose(*b).unwrap().0 .0;
             // Or it rolled over the edge of the slab.
             let is_off = p.x.abs().max(p.z.abs()) > 20.0;
-            assert!(p.y > -0.95 || is_off, "{i} at {p:?}");
+            assert!(p.y > -0.95 || is_off, "{start}: {i} at {p:?}");
+            let is_round = matches!(i % 6, 0 | 1 | 3);
+            assert!(
+                is_round || w.is_sleeping(*b) == Some(true),
+                "{start}: {i} at {p:?} still moves"
+            );
         }
-    };
-    // A dumb-bell on its round end rocks for up to 18 s.
-    hashes(&mut w, &jobs, 1080);
-    all_are_up(&w);
-    let awake: Vec<_> = (0..bodies.len())
-        .filter(|i| !matches!(i % 6, 0 | 1 | 3) && w.is_sleeping(bodies[*i]) != Some(true))
-        .map(|i| (i, place(&w, i)))
-        .collect();
-    let most = if w.desc().in_house_step { 4 } else { 0 };
-    assert!(awake.len() <= most, "{awake:?} still move");
-    hashes(&mut w, &jobs, 600);
-    all_are_up(&w);
-    for (i, was) in awake {
-        let went = place(&w, i).distance(was);
-        assert!(went < 0.03, "{i} goes {went} m");
     }
 }
 
