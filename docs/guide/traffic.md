@@ -116,7 +116,7 @@ let phase = |arms: &[u8], green_s| SignalPhase {
 };
 let phases = vec![phase(&[0, 2], 20.0), phase(&[1], 8.0), phase(&[3], 8.0)];
 let signals = traffic.signals_mut();
-signals.set_plan(junction, SignalPlan { phases })?; // every arm in one phase
+signals.set_plan(junction, SignalPlan { phases })?; // each arm in exactly one phase
 signals.set_plan(side_street, SignalPlan::none())?; // no lights
 ```
 
@@ -124,7 +124,7 @@ signals.set_plan(side_street, SignalPlan::none())?; // no lights
   may give green to arms that cross.
 - **Without lights** the car from the road with the higher speed limit goes first, then the one that goes straight on, then
   the nearer. `signal_state` is `Off`: draw no lamp. Every junction has lights until you say otherwise.
-- After 20 s of giving way a car goes first, so nobody waits for ever.
+- After 20 s of giving way a car goes first, and oncoming cars brake for it, so nobody gives way for ever.
 - `traffic.flow().stats().held_by_way` counts the cars that give way now.
 
 ## Online

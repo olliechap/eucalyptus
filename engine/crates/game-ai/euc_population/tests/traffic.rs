@@ -837,21 +837,22 @@ struct Drive {
     longest_stand_s: u32,
 }
 
-/// Drives `traffic` for `ticks`, or, if it is to `look`, until two cars touch.
+/// Drives `traffic` for `ticks`, or until two cars touch, looking every `every` ticks.
 fn drive(
     g: &mut LaneGraph,
     traffic: &mut Traffic,
     watch: &mut Watch,
     ticks: u32,
-    look: bool,
+    every: u32,
 ) -> Result<Drive, String> {
     let centres: Vec<P> = g.junctions().map(|(_, p, _)| (p.0.x, p.0.z)).collect();
     let mut turns: BTreeMap<AgentId, (Option<usize>, u32)> = BTreeMap::new();
     for tick in 0..ticks {
         traffic.step(g);
         watch.see(g, &traffic.flow);
-        let pair = look.then(|| watch.touching(&traffic.flow)).flatten();
-        if let Some(pair) = pair {
+        if tick % every == 0
+            && let Some(pair) = watch.touching(&traffic.flow)
+        {
             return Err(format!("{pair:?} touch at tick {tick}"));
         }
         if tick % 10 != 0 {
@@ -903,7 +904,14 @@ fn town(count: usize, lights: Lights) -> (LaneGraph, Traffic) {
     let g = grid(4, 100.0).graph();
     let mut traffic = Traffic::new(HZ).unwrap();
     let every = if count > 200 { 8.0 } else { 12.0 };
-    assert_eq!(fill(&mut traffic.flow, &g, count, every, 7), count);
+    // With one limit for every street, green everywhere is the same run as no lights at all,
+    // unless the cars are others.
+    let seed = if matches!(lights, Lights::AllGreen) {
+        1_007
+    } else {
+        7
+    };
+    assert_eq!(fill(&mut traffic.flow, &g, count, every, seed), count);
     set_lights(&g, &mut traffic, lights);
     (g, traffic)
 }
@@ -923,7 +931,7 @@ fn ten_minutes_without_a_touch() {
     let cases = [Lights::Default, Lights::Off, Lights::AllGreen];
     side_by_side(&cases, |lights| {
         let (mut g, mut traffic) = town(150, lights);
-        let drove = drive(&mut g, &mut traffic, &mut Watch::default(), 36_000, true);
+        let drove = drive(&mut g, &mut traffic, &mut Watch::default(), 36_000, 1);
         println!("150 cars, {lights:?}: {drove:?}");
         let drove = drove.unwrap();
         let most_s = match lights {
@@ -940,7 +948,7 @@ fn a_full_town_keeps_moving() {
     side_by_side(&[Lights::Default, Lights::Off], |lights| {
         let (mut g, mut traffic) = town(225, lights);
         let mut watch = Watch::default();
-        let drove = drive(&mut g, &mut traffic, &mut watch, 72_000, false).unwrap();
+        let drove = drive(&mut g, &mut traffic, &mut watch, 72_000, 6).unwrap();
         println!("225 cars, {lights:?}: {drove:?}");
         assert!(drove.turns > 3_000, "{lights:?}: {drove:?}");
         assert!(drove.longest_stand_s < 240, "{lights:?}: {drove:?}");
@@ -983,8 +991,62 @@ fn drivers_of_every_kind(lights: Lights) {
     }
     assert_eq!(put, 100);
     set_lights(&g, &mut traffic, lights);
-    let drove = drive(&mut g, &mut traffic, &mut watch, 18_000, true).unwrap();
+    let drove = drive(&mut g, &mut traffic, &mut watch, 18_000, 1).unwrap();
     assert!(drove.least_turns >= 1);
+}
+
+#[test]
+fn a_skew_junction_keeps_cars_apart() {
+    const REACH_M: f32 = 140.0;
+    let arms = [0.0_f32, 50.0, 180.0, 240.0].map(|deg| {
+        let (z, x) = deg.to_radians().sin_cos();
+        (x, z)
+    });
+    let mut r = Roads::default();
+    let j = r.junction(0.0, 0.0);
+    for (x, z) in arms {
+        r.street(End::Open(x * REACH_M, z * REACH_M), End::At(j), TWO_WAY);
+    }
+    let mut g = r.graph();
+    let mut traffic = Traffic::new(HZ).unwrap();
+    let none = SignalPlan::none();
+    traffic.signals.set_plan(junction(0), none).unwrap();
+    let starts = arms.map(|(x, z)| {
+        // 120 m out, on the lane that goes in.
+        let at = (x * 120.0 + z * 1.75, z * 120.0 - x * 1.75);
+        lane_at(&g, at.0, at.1, -x, -z)
+    });
+    let mut watch = Watch::default();
+    let mut rng = euc_math::Rng::stream(5, euc_math::StreamId(1));
+    let (mut id, mut through, mut long) = (0, [0; 4], 0);
+    let mut next = [4.5, 12.0, 4.5, 12.0];
+    for tick in 0..300 * HZ {
+        for (arm, at) in starts.into_iter().enumerate() {
+            // The arm is in the id, and another car comes whenever there is room for it.
+            let mut new = car(id * 4 + arm as u64, id, at);
+            new.length_m = next[arm];
+            let (new_id, length_m) = (new.id, f64::from(new.length_m));
+            if traffic.flow.insert(&g, new).is_ok() {
+                watch.lengths.insert(new_id, length_m);
+                next[arm] = if rng.f32() < 0.3 { 12.0 } else { 4.5 };
+                id += 1;
+            }
+        }
+        traffic.step(&mut g);
+        watch.see(&g, &traffic.flow);
+        let touch = watch.touching(&traffic.flow);
+        assert_eq!(touch, None, "at tick {tick}");
+        for id in traffic.flow.at_end().to_vec() {
+            assert!(traffic.flow.remove(id));
+            through[(id.0 % 4) as usize] += 1;
+            long += u32::from(watch.length(id) > 10.0);
+            watch.trails.remove(&id);
+            watch.stood.remove(&id);
+        }
+    }
+    println!("skew: through {through:?}, {long} long, {id} came");
+    assert!(through.iter().all(|n| *n >= 5), "{through:?}");
+    assert!(long >= 5, "{long}");
 }
 
 /// A cross with lines `radius_m` from its centre whose arms show what `plan` says.

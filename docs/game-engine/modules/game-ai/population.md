@@ -200,7 +200,7 @@ or goes costs the signals up to 3.0 ms at that size. Limits:
 
 **Still to do.** Cars with bodies near the player (POP-14), lane
 changes (POP-15), parking (POP-17), spawns hidden by buildings (POP-18), longer greens, green waves and
-`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians, dispatch, schedules and overrides (P5).
+`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), claims that end where the ways part (POP-22), pedestrians, dispatch, schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.
 

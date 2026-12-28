@@ -2185,18 +2185,25 @@ vehicles (POP-14 and dispatch). Lights for people on foot (with POP-06).
 - In the closed town of 16 junctions 150 cars pass 1,838 junctions in 10 min (1,745 before); with no lights, 2,602.
 - **`a_full_town_keeps_moving` has 225 cars, not 250.** Neither locks. With 250 and the default lights the unluckiest car passes
   4 junctions in 20 min and not 5 (longest stand 93 s), and with no lights one stands 241 s. At `1bb2b25e` 250 cars passed 9 or
-  more (142 s).
+  more (142 s). So in a very full town the unluckiest car does worse than before; the town as a whole does not. The
+  test looks for touches in every sixth tick.
 - The curves are kept from one tick to the next while the graph stays as it is, at most 8 for each car. Looked up
   afresh in every tick they took a quarter of the time at 2,025 junctions.
 - `a_turn_across_waits_for_a_gap` has six cars, not ten: ten take longer than the 20 s after which the turner goes first.
 - `drivers_of_every_kind_do_not_touch` passes with `bend` at 0 too. `a_lorry_takes_more_room` is what fails.
-- `ten_minutes_without_a_touch` fails without claims in all three runs, the default lights too.
+- `ten_minutes_without_a_touch` fails without claims in all three runs, the default lights too. Its run with every arm
+  green has other cars: every street has one limit, so with the same cars it is the run with no lights.
+- From the review: `a_skew_junction_keeps_cars_apart` (arms at 0, 50, 180 and 240 degrees, bodies of 4.5 and 12 m, no
+  lights, 5 min; fails without claims) and the unit test `a_held_car_keeps_its_line_over_a_cell_edge`. The line a car is
+  held at is noted before the cars move: noted after, a car that passed a cell edge in that tick named the wrong lane.
 - `less_density_empties_out_of_view` (POP-11) compares with 1 in 2 cars, not 1 in 3: at full density 28 cars leave in the
   minute, for they move more.
 - `lights_go_out_and_come_back` is a test of its own. The amber rule asks only that the car has given way and is the first at its
   line, not that it stands: once it moves it would be held again.
 - Letting the car that has given way longest go first, among equals, was tried and is worse: 150 cars passed 835
   junctions in ten minutes, not 1,838, and stood up to 269 s, not 67. The order stays as ruled.
+- So was leaving a car that is already in out of its followers' place in the order: with the lights 1,882 junctions, but
+  with none 2,553, not 2,602, and a stand of 301 s, not 158.
 - How many cars were near and how many pairs were compared was measured with a counter that is not in the code.
 
 Measured on the 4-core container this was built in:
@@ -2241,6 +2248,8 @@ it, for population has no edge to physics outside tests. Then lanes the player i
   cars in the longest line of an arm that has green: cars within 60 m of the line, not let in, slower than half their
   wanted speed or behind one that is. At the setting's number or more, green goes on for 2 s and is asked again, up to
   twice the plan's green. The controller reads the counts of the tick before. Off: fixed times.
+- *Cost.* Nothing is added to `match_junctions` until it looks only at junctions that changed: the tick after a chunk
+  came is at its limit of 3 ms (`reviews/pop16-review.md`).
 - *Offsets.* `SignalPlan` gets `offset_s: Option<f32>`. With one, the first phase starts when `tick` is at the offset
   in a cycle of the plan's length; a longer green takes its time from the phases after it. By default none. A helper
   gives the offsets of a green wave from places along a road and its speed, so it does not depend on what is loaded.
@@ -2272,6 +2281,20 @@ terrain. The road cook says for each junction: lights, main road, or equal; and 
 version of `.mlane` with its golden, so it needs its own ruling. Population takes its default plan from it. Also:
 right before left on equal roads with the side the traffic keeps to, stop signs, and slowing down where a driver
 cannot see.
+
+### POP-22 Claims that end where the ways part
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POP-16 | todo |
+
+**Scope.** Outline, filed by `reviews/pop16-review.md`; expand before starting. A car's claim holds another one only
+until its rear is past the last place where the two ways are too near, not until it is out of the junction. The place
+comes with the comparison of the two curves, for each pair, with the bend of both bodies. Ways that join one lane part
+only at its start, so they stay as they are. A car that is held may also start while the other is still leaving, if it
+cannot reach the shared place before then. The rule that a car which is let in never has to stop inside the junction
+stays. Gate: every touch test of POP-16, real vehicles too, and more junctions passed by 150 cars with no lights than
+now.
 
 ## Module rules for implementers
 

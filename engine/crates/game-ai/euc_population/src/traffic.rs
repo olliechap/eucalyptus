@@ -538,13 +538,16 @@ impl TrafficFlow {
             let v = self.next_speed(i, decel);
             self.speeds.push(v);
         }
+        // Before the cars move: a car that passes a cell edge counts its hops anew.
+        for (car, e) in self.cars.iter_mut().zip(&self.entries) {
+            car.held_at = e.held.and_then(|(hop, _)| car.leaves_at(hop));
+        }
         for (car, v) in self.cars.iter_mut().zip(&self.speeds) {
             let moved = (car.speed_mps + v) * 0.5 * self.dt;
             car.speed_mps = *v;
             car.advance(moved, lanes);
         }
         for (car, e) in self.cars.iter_mut().zip(&self.entries) {
-            car.held_at = e.held.and_then(|(hop, _)| car.leaves_at(hop));
             if let Some((hop, Hold::Way)) = e.held
                 && car.speed_mps < STANDING_MPS
                 && !car.ahead[..hop].iter().flatten().any(Hop::is_junction)
@@ -1399,5 +1402,54 @@ impl Traffic {
     pub fn step(&mut self, lanes: &mut LaneGraph) {
         self.signals.update(lanes, &self.flow);
         self.flow.step(lanes);
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/roads.rs"]
+mod roads;
+
+#[cfg(test)]
+mod tests {
+    use super::roads::{lane_at, End, Roads, ONE_WAY};
+    use super::*;
+
+    #[test]
+    fn a_held_car_keeps_its_line_over_a_cell_edge() {
+        // The cell edge at 160 m is 16 m before the line.
+        let mut r = Roads::default();
+        let j = r.junction(190.0, 0.0);
+        r.street(End::Open(20.0, 0.0), End::At(j), ONE_WAY);
+        r.street(End::At(j), End::Open(400.0, 0.0), ONE_WAY);
+        let mut g = r.graph();
+        let slots: Vec<SignalSlotId> = g.signal_slots().collect();
+        for slot in slots {
+            g.set_signal_state(slot, SignalState::Red);
+        }
+        let (from, s_m) = lane_at(&g, 60.0, 0.0, 1.0, 0.0);
+        let (last, _) = lane_at(&g, 170.0, 0.0, 1.0, 0.0);
+        assert_ne!(from, last);
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let car = TrafficCar {
+            id: AgentId(0),
+            seed: 0,
+            lane: from,
+            s_m,
+            speed_mps: 12.0,
+            length_m: 4.5,
+            driver: DriverParams::default(),
+        };
+        flow.insert(&g, car).unwrap();
+        let mut held_before_the_edge = false;
+        for tick in 0..1_200 {
+            flow.step(&g);
+            let c = &flow.cars[0];
+            if flow.entries[0].held.is_some() {
+                held_before_the_edge |= c.lane == from;
+                assert_eq!(c.held_at, Some(last), "at tick {tick}");
+            }
+        }
+        assert!(held_before_the_edge);
+        assert_eq!(flow.cars[0].lane, last);
     }
 }
