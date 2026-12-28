@@ -22,7 +22,8 @@
 //! keyed by [`FoliageKey`]) kept through world partition's cell deltas ([`remove_foliage`])
 //! (TERR-10); and with the `physics` feature, the ground's colliders
 //! (`register_payload_kinds_with_colliders`): each leaf tile is a height field in the
-//! session's `PhysicsWorld` while its cell is active (TERR-03). The plain-data types the rest of
+//! session's `PhysicsWorld` while its cell is active (TERR-03), and so are the trees and rocks whose
+//! types the game gave a shape (`FoliageColliders`, TERR-44). The plain-data types the rest of
 //! the module is written against are here too: [`TerrainLayerId`], [`FoliageInstanceId`],
 //! [`FoliageTier`], [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and
 //! [`TerrainError`]. Layers as assets are a later work package, and the type that needs them
@@ -43,6 +44,8 @@
 mod collider;
 mod debug;
 mod foliage;
+#[cfg(feature = "physics")]
+mod foliage_collider;
 mod foliage_removal;
 mod foliage_type;
 mod format;
@@ -60,10 +63,15 @@ mod types;
 #[cfg(feature = "physics")]
 pub use collider::{StreamedGround, TerrainColliders};
 pub use debug::{draw_tiles, DebugGrid, TerrainDataView, MAX_DEBUG_GRID_POINTS};
+/// A hull to write out for [`FoliageShape::Hull`].
+#[cfg(feature = "physics")]
+pub use euc_physics_format::ConvexHull;
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
     FOLIAGE_VERSION,
 };
+#[cfg(feature = "physics")]
+pub use foliage_collider::{FoliageColliders, FoliageShape, StreamedFoliage};
 pub use foliage_removal::{
     apply_foliage_removals, foliage_removals_guid, register_foliage_removals, remove_foliage,
     FoliageKey, FoliageRemoval, FoliageRemovals, FoliageRemoved,

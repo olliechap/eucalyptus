@@ -186,6 +186,9 @@ pub enum FoliageRemoval {
 ///
 /// Recording comes first: if the cell refuses the entity (it is not active in `activation`),
 /// nothing changes and the error says why.
+///
+/// With the `physics` feature, a removed instance's collider is out of the world's `PhysicsWorld`
+/// when this returns (TERR-44).
 pub fn remove_foliage(
     world: &mut World,
     activation: &mut Activation,
@@ -246,16 +249,15 @@ pub fn remove_foliage(
             }
         }
     }
-    let newly = world
-        .resource_mut::<FoliageInstances>()
-        .map_or(0, |instances| instances.mark_removed(cell, event.key));
+    let newly = mark_removed(world, cell, &[event.key]);
     world.send_event(event);
     Ok(FoliageRemoval::Removed(newly))
 }
 
 /// Applies the removals recorded for `cell` (its removals entity's keys) to the resident list,
 /// and returns how many instances that removed. The `"foliage"` kind calls it as the cell
-/// activates; a tool that puts a new list in calls it again. Keys that match nothing are left
+/// activates; a tool that puts a new list in calls it again. The instances' colliders go too, unless
+/// the list is not the one they were made from. Keys that match nothing are left
 /// recorded.
 pub fn apply_foliage_removals(world: &mut World, cell: CellId) -> u32 {
     let Some(entity) = world.guid_entity(foliage_removals_guid(cell)) else {
@@ -267,13 +269,22 @@ pub fn apply_foliage_removals(world: &mut World, cell: CellId) -> u32 {
     if (removals.cell_x, removals.cell_y) != (cell.x(), cell.y()) {
         return 0;
     }
-    let keys = removals.keys.clone();
+    let mut keys = removals.keys.clone();
+    // They ascend already, unless the save they came from was changed by something else.
+    keys.sort_unstable();
+    mark_removed(world, cell, &keys)
+}
+
+/// Marks what the ascending `keys` name as removed, takes its colliders out of physics in the
+/// same tick (TERR-44), and returns how many instances that was.
+fn mark_removed(world: &mut World, cell: CellId, keys: &[FoliageKey]) -> u32 {
     let Some(instances) = world.resource_mut::<FoliageInstances>() else {
         return 0;
     };
-    keys.into_iter()
-        .map(|key| instances.mark_removed(cell, key))
-        .sum()
+    let newly = instances.mark_all_removed(cell, keys);
+    #[cfg(feature = "physics")]
+    crate::foliage_collider::take_out(world, cell, &newly);
+    newly.len() as u32
 }
 
 #[cfg(test)]

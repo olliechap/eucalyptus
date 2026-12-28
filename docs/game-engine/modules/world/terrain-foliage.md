@@ -387,12 +387,14 @@ leaves them out of `live`; `FoliageFeature` draws only live ones. A cell's remov
 `FoliageRemovals` component on an entity the cell adopts, so world partition's cell delta keeps
 them across unloads and saves, and the `"foliage"` kind applies them as the cell activates.
 
-**Built (the ground's colliders, TERR-03, review).** With `euc_terrain`'s feature `physics`, off by default, `register_payload_kinds_with_colliders` makes the `"terrain"` kind put each leaf tile into the session's `PhysicsWorld` as a height field while its cell is active: the surface `Terrain::sample` reads, with its holes, and with each quad's material on every ray, sweep, projectile and character query. A background job prepares it and the thread that ticks only inserts it. `TerrainColliders::from_layers` finds a layer's material by its `surface`; `StreamedGround` lists the cells with ground in physics. With the collider prepared on the spot a tile takes 0.15 to 0.20 ms in a 4-core container, for a limit of 0.3 (PHYS-85, review; 0.58 before it). Contacts have the friction, bounce and rolling resistance of the quad they are on too (PHYS-83, review), and trees and rocks have no colliders (TERR-44).
+**Built (the ground's colliders, TERR-03, review).** With `euc_terrain`'s feature `physics`, off by default, `register_payload_kinds_with_colliders` makes the `"terrain"` kind put each leaf tile into the session's `PhysicsWorld` as a height field while its cell is active: the surface `Terrain::sample` reads, with its holes, and with each quad's material on every ray, sweep, projectile and character query. A background job prepares it and the thread that ticks only inserts it. `TerrainColliders::from_layers` finds a layer's material by its `surface`; `StreamedGround` lists the cells with ground in physics. With the collider prepared on the spot a tile takes 0.15 to 0.20 ms in a 4-core container, for a limit of 0.3 (PHYS-85, review; 0.58 before it). Contacts have the friction, bounce and rolling resistance of the quad they are on too (PHYS-83, review).
+
+**Built (tree and rock colliders, TERR-44, review).** With the same feature, `TerrainColliders::with_foliage` makes trees and rocks solid: while a cell is active, each of its instances whose type the game gave a shape (`FoliageColliders::with_shape`: a trunk, a ball or a convex hull) is in the session's `PhysicsWorld` where it is drawn, at its scale and turn, as a part of one static batch per cell. The shapes are the game's, as how a type is drawn is, so a new one cooks nothing again, and `FoliageColliders::check` holds them against the world's types. `StreamedFoliage::instance_of` says which tree a hit met. `remove_foliage` takes the collider out in the same tick, and a tree that was felled is out when its cell or a save loads again. The batch is always made from the whole cooked list, so a player who joins late has the same handles. A cell of 1,500 trees and rocks costs the thread that ticks 0.06 ms to bring in, on a 4-core container. A navmesh does not know of trees yet (TERR-45), and `CollisionClass::Soft` has no effect yet.
 
 **Built (heightmap import, APIPE-11, review).** `heightmap_samples(grid, resolution, origin, width, height, samples, min_m, max_m)` turns a heightmap's 16-bit samples (from the asset pipeline's `decode_heightmap`) into `SourceSamples<f32>` that `TerrainSourceWriter::heights` writes into whole cells: one texel a lattice sample (rows toward +z, no resampling), `min_m + v / 65535 · (max_m − min_m)` computed in `f64` and rounded once, so 0 and 65535 are exactly the ends. It refuses a resolution other than 129 or 513, a side past `MAX_HEIGHTMAP_SIDE` (16,385), a wrong sample count, a range that is not finite, flat, inverted or past `MAX_SOURCE_HEIGHT_M`, samples off the grid's lattice and a heightmap that wholly covers no cell (`TerrainCookError::Heightmap`); cells it covers only in part are the writer's `partly_covered`. Kept with the writer's record (`heightmap:<path>`), a re-import replaces the cells it wrote and keeps the ones a person sculpted since. The doc example goes from samples to source tiles in a content folder. No tool or agent surface yet: one comes when a game asks.
 
 **Still to do.** Everything else: far heightfields drawn (they stream and sample, but the render
-feature stops at its last range) and their baked thumbnails, tree and rock colliders (TERR-44), the plugin that registers
+feature stops at its last range) and their baked thumbnails, trees and rocks in the navmesh (TERR-45), bushes that slow (`CollisionClass::Soft`), the plugin that registers
 the kinds and adds the render feature, layers as assets with material, texture and physics
 material references (layers have maps and a material draws them, MAT-10, but nothing loads
 them from assets), compressed layer maps, the virtual texture, ground-cover meshes from cooked geometry assets and their LODs, captured surface and density views (only the level and weights views are drawn), `FoliageRemoved` as a replicated server event (P4m), the `foliage.remove` tool, bending persistent foliage, and the stroke row on reference hardware (TERR-37 brought a 32-dab stroke to 5.0 to 5.6 ms on a 4-core container, 11.2 ms on one core). For drawing: hero-detail tiles at their own density, the drawn debug
@@ -549,7 +551,7 @@ Two tiers with one data model (`FoliageType` + `ScatterRule`):
 | Tier | Examples | Where placed | Persistence | Collision |
 |---|---|---|---|---|
 | Ground cover | Grass, flowers, small stones, leaf litter | Runtime GPU scatter per visible tile | None (regenerated, deterministic) | None |
-| Persistent | Trees, bushes, rocks, hedges | Cook-time scatter + hand placement | Stable instance IDs per cell | Physics colliders per collision class |
+| Persistent | Trees, bushes, rocks, hedges | Cook-time scatter + hand placement | Stable instance IDs per cell | `Solid` types: the shape the game gives (TERR-44). `Soft` has no effect yet |
 
 **Ground cover** is generated per frame-visible tile into GPU instance buffers: a compute pass
 reads a precomputed Poisson-disc point tile (64 × 64 m, ~16k points, toroidal), jitters by tile
@@ -577,7 +579,8 @@ persistence patches and, in multiplayer, replicated as server events.
 - **Collision**: with the `physics` feature, the terrain payload kind makes a height field in
   [physics](../simulation/physics.md) from the cooked tile (same quantised heights, holes as missing quads, a material
   per quad), prepared on a job when the cell is staged and inserted as it goes live. Trees and
-  rocks get capsule/convex colliders by collision class (TERR-44). Server builds load only these exports.
+  rocks are the parts of a second static batch per cell, a capsule, a ball or a convex hull each, with the shape that
+  the game registered for the type (TERR-44). A removed instance's part leaves the batch in the tick of its removal. Server builds load only these exports.
 - **Navigation input**: per-cell area flags and road lane metadata are cooked as asset data that
   the nav tile builder reads (no crate edge); we never build nav ourselves.
 - **Surface types**: the dominant layer per 1 m quad gives the quad's `PhysicsMaterial`,
@@ -658,6 +661,24 @@ pub struct TerrainColliders { /* private */ }
 impl TerrainColliders {
     pub fn from_layers(layers: &[TerrainLayer], materials: &MaterialTable) -> Result<Self, TerrainError>;
     pub fn with_material(self, layer: TerrainLayerId, material: PhysicsMaterialId) -> Self;
+    pub fn with_foliage(self, foliage: FoliageColliders) -> Self;
+}
+/// The solid part of a foliage type at scale 1, its foot at the origin, y up (TERR-44).
+pub enum FoliageShape {
+    Trunk { radius_m: f32, height_m: f32 },
+    Ball { radius_m: f32, middle_m: f32 },
+    Hull(Arc<ConvexHull>),
+}
+/// Which foliage types are solid, and how. `check` holds the shapes against the world's types.
+pub struct FoliageColliders { /* private */ }
+impl FoliageColliders {
+    pub fn with_shape(self, id: u16, shape: FoliageShape, material: PhysicsMaterialId) -> Result<Self, TerrainError>;
+    pub fn check(&self, types: &[FoliageType]) -> Result<(), TerrainError>;
+}
+/// The resource that says which trees and rocks are in physics.
+pub struct StreamedFoliage { /* private */ }
+impl StreamedFoliage {
+    pub fn instance_of(&self, body: BodyHandle, part: u32) -> Option<FoliageInstanceId>;
 }
 pub fn register_payload_kinds_with_colliders(
     activation: &mut Activation, grid: GridDesc, colliders: TerrainColliders,
@@ -830,7 +851,7 @@ CVars owned:
 | [renderer](../rendering/renderer.md) | `RenderFeature` trait, `RenderGraph`/`PassBuilder`, `VirtualTexture`, `View`, `GpuScene` | Terrain, ground-cover and foliage render features; VT page composer |
 | [geometry](../rendering/geometry.md) | Instancing and `CullingPass` for persistent foliage; `ClusterMesh` for road meshes and patches; impostor baking and rendering for foliage types | Instance data (`RenderInstance`) for trees/rocks; foliage meshes to bake impostors from |
 | [materials-shaders](../rendering/materials-shaders.md) | `Material`, `MaterialDomain::Terrain`, `ShaderModule` | Layer inputs for the terrain domain and grass card shaders |
-| [physics](../simulation/physics.md) | With the `physics` feature: static batches (`PreparedStaticBatch`), `euc_physics_format`'s `HeightField`, `PhysicsMaterial` (with its `SurfaceType`) | Each active leaf tile as a height field in a static batch of its own (TERR-03); tree and rock colliders as static batches (TERR-44) |
+| [physics](../simulation/physics.md) | With the `physics` feature: static batches (`PreparedStaticBatch`), `euc_physics_format`'s `HeightField`, `PhysicsMaterial` (with its `SurfaceType`) | Each active leaf tile as a height field in a static batch of its own (TERR-03); each active cell's solid trees and rocks as one more (TERR-44) |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: cooked tiles, area flags and road lane metadata for `LaneGraph`, read as asset data |
 | [procedural-generation](procedural-generation.md) | — (procgen depends on us) | `TerrainSource` (read view of source or cooked tiles), `TerrainSourceWriter` (cook-time writes of heights, weights and holes per cell region, with provenance; separate from `TerrainEditor`), `ScatterRule` evaluation API, `SplineRoad` creation |
 | [time-weather](time-weather.md) | `ShelterMask` and its `SHLT` encoding, read by the cook alone (`euc_terrain_cook` to `euc_weather`; TERR-39) | `ShelterMask` cell blob in time-weather's `SHLT` layout, from our cook |
@@ -945,7 +966,7 @@ Licences: all permissive (MIT/Apache-2.0/BSD/zlib); GDAL MIT/X, tools-only.
 1. **API skeleton**: types from this doc, compile-only.
 2. **Tile format and sampling**: quantisation, cooked payload writer/reader, `sample`/`sample_batch`. Gate: unit + edge-agreement property tests; fuzz target.
 3. **Cell payload kinds** (`terrain`, `foliage`, `terrain_hlod`) with world-partition fake IO. Gate: activation budget bench.
-4. **Physics collider export**. Gate: sphere-drop integration test.
+4. **Physics collider export**: the ground (TERR-03), trees and rocks (TERR-44). Gate: sphere-drop integration test.
 5. **CDLOD render feature** (tile pool, GPU quadtree, morphing). Gate: crack-free golden views, GPU budget.
 6. **Layers and weight maps**, direct shading first (no VT). Gate: golden views.
 7. **Virtual texture composer** on the renderer's `VirtualTexture`. Gate: VT budgets and miss ratio in `drive_300`.

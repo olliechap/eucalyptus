@@ -5536,8 +5536,245 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-03, TERR-08, TERR-10 | todo |
+| P4 | M | TERR-03, TERR-08, TERR-10 | review |
 
-**Scope.** Filed by `reviews/terr03-ruling.md`. Solid foliage types get a capsule or a convex collider as parts of one static batch per cell. `Soft` and `None` types get none. A removed instance's part leaves the batch in the tick of its `FoliageRemoved`. Settle first where a type's shape is authored.
+**Goal.** Trees and rocks are solid. While a cell is active, each of its instances whose type has a shape is in the
+session's `PhysicsWorld`, where it is drawn, at its scale and turn. A hit says which tree it met. A felled tree is out
+of the way in the tick it is removed, and stays out when its cell or a save loads again.
 
-**Done when.** `cargo test -p euc_terrain -p euc_terrain_cook -p euc_physics`; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+**Read first.** `reviews/next4-ruling.md`. In `euc_terrain`: `src/collider.rs`, `src/payload.rs`,
+`src/foliage_removal.rs`. In `euc_physics`: `src/static_batch.rs`, `replace_statics_with_compounds` in
+`src/world/bulk.rs`. In `euc_physics_format`: `StaticBatchData`, `ConvexHull`. TERR-03, TERR-10 and PHYS-56 in the build
+specs. `euc_terrain_cook/tests/colliders.rs` and `tests/foliage_removal.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_terrain/src/prepare.rs` (new, feature `physics`) | `Slot`, `Batch`, `pool`, `free` and the spawn, moved out of `collider.rs` for the two that use them |
+| `euc_terrain/src/collider.rs` | Uses it. `TerrainColliders::with_foliage` |
+| `euc_terrain/src/foliage_collider.rs` (new, feature `physics`) | `FoliageShape`, `FoliageColliders`, `StreamedFoliage`, the cell's batch, taking parts out |
+| `euc_terrain/src/payload.rs` | `FoliageKind` drives it. A staged list knows its data layer |
+| `euc_terrain/src/foliage_removal.rs` | Both functions also take the parts out |
+| `euc_terrain/src/types.rs`, `src/lib.rs` | `TerrainError::BadFoliageCollider(String)`, exports, the crate's text |
+| `euc_terrain/tests/foliage_colliders.rs` (new) | Shapes, scales, hits |
+| `euc_terrain_cook/tests/foliage_colliders.rs` (new) | Cells, layers, removal, saves, the forest, the measurement |
+| `docs/guide/ground-3d.md` (new), `docs/guide/README.md` | How to stand on streamed ground, trees and rocks |
+
+**API.**
+
+```rust
+// euc_terrain, feature `physics`
+
+/// The solid part of one foliage type, at scale 1, in the instance's own frame: its foot at the origin, y up.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FoliageShape {
+    /// A capsule from the foot up to `height_m`. Its lower round end is under the ground.
+    Trunk { radius_m: f32, height_m: f32 },
+    /// A ball whose middle is `middle_m` above the foot.
+    Ball { radius_m: f32, middle_m: f32 },
+    /// A convex hull.
+    Hull(Arc<ConvexHull>),
+}
+impl FoliageShape {
+    /// The hull in a cooked `.mphys`. Refuses every other kind of shape.
+    pub fn hull(mphys: &[u8]) -> Result<FoliageShape, TerrainError>;
+}
+
+/// Which foliage types are solid, and how. Fixed when the `"foliage"` kind is registered.
+#[derive(Clone, Debug, Default)]
+pub struct FoliageColliders { /* private */ }
+impl FoliageColliders {
+    pub fn new() -> FoliageColliders;
+    /// Gives the type `id` (`FoliageType::id`) a shape. Refuses a shape that cannot be, and a type that has one.
+    pub fn with_shape(self, id: u16, shape: FoliageShape, material: PhysicsMaterialId)
+        -> Result<Self, TerrainError>;
+    /// The collision layer of all of them: 0 unless set.
+    #[must_use]
+    pub fn on_layer(self, layer: CollisionLayer) -> Self;
+    /// The `user_tag` of every hit on them: 0 unless set.
+    #[must_use]
+    pub fn with_user_tag(self, tag: u32) -> Self;
+    /// Holds the shapes against the world's types: see step 3.
+    pub fn check(&self, types: &[FoliageType]) -> Result<(), TerrainError>;
+}
+
+impl TerrainColliders {
+    /// Trees and rocks too. `register_payload_kinds_with_colliders` hands them to the `"foliage"` kind.
+    #[must_use]
+    pub fn with_foliage(self, foliage: FoliageColliders) -> Self;
+}
+impl FoliageKind {
+    /// For a game that registers the kinds one by one.
+    #[must_use]
+    pub fn with_colliders(self, grid: GridDesc, colliders: FoliageColliders) -> FoliageKind;
+}
+
+/// The resource that says which trees and rocks are in physics.
+#[derive(Debug, Default)]
+pub struct StreamedFoliage { /* private */ }
+impl StreamedFoliage {
+    pub fn cells(&self) -> impl Iterator<Item = CellId> + '_;     // ascending
+    pub fn batch(&self, cell: CellId) -> Option<StaticBatchId>;
+    /// The tree or rock that a query hit names by its `body` and `part`. `None` for anything else.
+    pub fn instance_of(&self, body: BodyHandle, part: u32) -> Option<FoliageInstanceId>;
+    pub fn memory_bytes(&self) -> usize;
+    /// Batches and instances that did not go in, and parts that did not come out, each logged with why.
+    pub fn refused(&self) -> u64;
+}
+```
+
+**Steps.**
+
+1. *Move, alone, as the first commit.* The job half of `collider.rs` into `prepare.rs`. The ground's tests pass
+   unchanged, and its job keeps its name.
+2. *Shapes.* `with_shape` refuses a size that is not finite or not above 0, a trunk no taller than its radius, a
+   negative `middle_m`, and a hull that the format refuses. For the last, encode it and decode it with
+   `CookedShapeRef::decode`; no check of its own.
+3. *`check`.* Refuses, by the type's name: a `Persistent` type that is `Solid` and has no shape; a shape for a type that
+   is `Soft`, `None`, `GroundCover` or not in the table; a hull that is over `MAX_HULL_HALF_EXTENT_M` at the top of the
+   type's `scale_range`. It is the game's to call. The kind has no table, so it cannot.
+4. *The cell's parts.* From the staged list, in its order: each instance whose type has a shape. The tick thread copies
+   those instances and nothing else. Beside the batch keep each part's index in the list, ascending. A cell with none
+   starts no job and has no batch, and needs no `PhysicsWorld`.
+5. *The batch*, in the job. Origin: the cell's middle at height 0, which is what an instance's offset counts from. A
+   part: `offset`, `rotation()`, the type's material, the layer and the tag. With `s = scale()`:
+   - `Trunk`: a capsule of radius `r·s` with its straight part from the foot to `(height − r)·s`. So `half_height` is
+     `(height − r)·s / 2`, and the middle is as far up the instance's own axis.
+   - `Ball`: radius `radius·s`, its middle `middle·s` up the same axis.
+   - `Hull`: each point times `s`, encoded once for each type and scale code in the cell.
+
+   An instance whose hull is too large at its scale is left out, logged with its type and index, and counted. Then
+   `prepare` with the region grid, or `prepare_at` the world's origin, as for the ground, and `destructible()`.
+6. *Life of the cell*, as `TerrainTileKind` has it: a job that starts last in `on_loaded_staged`; `staged_ready`; in
+   `on_activate` the list first, then the batch, then the removals; `on_deactivate`; `on_unloaded` cancels. A missing
+   `PhysicsWorld` fails a cell that has parts, and says so. A batch that physics refuses is logged and counted, and the
+   trees stay as they are today.
+7. *Data layers.* Keep the layer beside the staged list, and copy what the tile kind does: a layer goes live with its
+   own list only, one given up before that is dropped with its batch, and the heap charge is the resident list's again.
+   A layer's list that did go live stays until the cell goes, as now.
+8. *Removal.* In `remove_foliage` and `apply_foliage_removals`, note which indices the key names that are not removed
+   yet, before `mark_removed`. Then take their parts out in **one** call to `replace_statics_with_compounds`, with no
+   children. Find a part by binary search in step 4's list. An instance with no part is fine. If physics refuses, log it
+   and count it; the removal stands.
+9. *`instance_of`.* A map from the batch's body to its cell; then step 4's list. It answers for a removed instance too,
+   since a hit may be a tick old.
+10. *Docs*, below.
+
+**Tests.** Seeded. *By hand*: make the change, see it fail, put it back, and say so in the PR.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_trunk_stands_where_it_grows` | 200 trunks of random place, lean and scale. Level rays at half height, across each one's axis, hit at the radius times the scale, within 1 mm | *By hand*: leave out the scale; leave out the turn. Both fail |
+| `a_trunk_has_its_height` | A ray down the axis hits at the height times the scale, within 1 mm. Nothing is hit just above. The foot's round end is under the origin | *By hand*: middle at half the height |
+| `a_ball_and_a_hull_have_their_scale` | A ball, and a hull that is not the same on any two sides, at 5 scales and turned: 100 rays each, against the test's own ray and plane sums, within 1 mm | The hull turned the other way fails |
+| `hulls_of_one_scale_are_shared` | 300 rocks in 4 scale codes put 4 shapes in the batch. Count on the data, before it is prepared | - |
+| `shapes_that_cannot_be_are_refused` | Each refusal of steps 2 and 3, by the type's name | A right table passes |
+| `a_hit_names_its_tree` | Rays, a ball's sweep and an overlap in a cell of 500, with bushes between so that part and index differ: the right `FoliageInstanceId`. A hit on the ground, and on a loose body, gives `None` | *By hand*: return the part as the index |
+| `trees_come_and_go_with_their_cell` | With 0 and 2 workers: no hit before the cell is `Active`, a hit in the tick it is, none after. The physics state hash is then the one from before. Equal hits in both runs | - |
+| `a_felled_tree_is_out_in_the_same_tick` | Hit, `instance_of`, `removal`, `remove_foliage`: the same ray goes through at once, and hits the tree behind. The neighbours stay. A ball that leans on the tree falls. Same with 40 felled in one tick | The tree that was not felled still stops the ray |
+| `a_felled_tree_is_out_when_its_cell_loads_again`, `..._and_from_a_save` | Out in the tick the cell is `Active`, and so after a re-cook that renumbers the list | *By hand*: no taking out in `apply_foliage_removals` |
+| `who_joins_late_has_the_same_handles` | One world fells three trees live. Another loads the cell with the three recorded. Equal body, equal parts on 200 hits | *By hand*: prepare without the felled ones (D4) |
+| `a_layers_trees_replace_the_base` | As the ground's test of layers: one batch after the switch, and none when the cell goes. A layer given up while its job waits leaves the base's | - |
+| `a_cell_without_a_physics_world_fails` | It says why. A cell with bushes only loads. Without colliders all is as today | - |
+| `unloading_while_the_job_waits_leaves_nothing` | As the ground's | - |
+| `a_walker_and_a_car_stop_at_a_tree` | A character that walks at a trunk stays outside it, and slides past when it comes off the middle. A dynamic box at 20 m/s does not pass through | The same runs with no colliders go through |
+| `the_forest_is_solid` | `forest_dense(3)`: every conifer, broadleaf and rock of the middle cell is hit from above. Bushes and ferns are not | - |
+
+Fast things and thin trunks: if the box at 20 m/s goes through a trunk of 0.2 m, that is the step's limit and not this
+package's. Say at which speed, and turn on continuous detection for the test's body.
+
+**Bench.** No new row, no baseline changed. `bench_tile_activation` does not move. `measure_foliage_colliders` (ignored,
+release, with `bench::exclusive()`) prints, for the middle cell of `forest_dense(3)` with a hull of 20 points for the
+rocks:
+
+| Figure | Tell me if over |
+|---|---|
+| Parts and distinct shapes in the cell | no limit; I expect 600 to 1,500 parts |
+| The job: making and preparing the batch | 3 ms |
+| The tick thread at load: the scan and the copy | 0.05 ms |
+| The tick thread at activation: the insert | 0.1 ms |
+| One tree felled; and a cell that loads with 100 felled ones | 0.1 ms; 1 ms |
+| Memory of the batch | 2 MB |
+| A step of 100 awake boxes on 25 such cells, with and without the trees and with no box near one | 10 % more |
+
+These limits are my estimates, from 3 ms to prepare and 0.036 ms to insert 5,000 parts. Over one of them: send the
+number before you make anything faster. The 100 felled ones may be slow in the search by key, which is there today. If
+so, one pass over the list for all keys is in this package.
+
+**Settings.** None. **Goldens.** None. If one moves, stop.
+
+**Done when.**
+- `cargo test -p euc_terrain -p euc_terrain_cook -p euc_physics -p euc_world_physics`.
+- `cargo check -p euc_terrain`, and `cargo tree -p euc_terrain -e normal` shows no `rapier3d`.
+- The measurement is in **Built**, and each control by hand failed as told.
+- `cargo run -p xtask -- ci --affected --test-jobs 4`, and before it `check-code-pins` and `check-feature-tests`.
+
+**Review.** The Decision Maker, with the table of figures. I will look at: that the tick thread does nothing that grows
+with the parts but the copy; that the first commit only moves code; that no path marks an instance removed through these
+two functions and leaves its part; and that the default build of `euc_terrain` names no physics.
+
+**Not in it.** The tree that falls over: a body the game makes from the instance's place, turn and scale. Bushes that
+slow. Crowns and branches. Trees in the navmesh (TERR-45). Trees past the active cells. The hull of a rock cooked from
+its mesh by the engine. A `foliage.remove` tool. Traffic cars, which follow their lane and meet nothing.
+
+**Limits to write down.**
+- A type without a shape is not solid, and nothing says so at run time. Call `check` in a test or at start.
+- Only a removal through `remove_foliage`, or one that is recorded when the cell loads, takes the collider out.
+  `FoliageInstances::mark_removed` and `insert` change the list alone.
+- A crash into a tree raises no `CollisionEvent`: those need an entity on both sides, as for all static batches.
+- Characters on a navmesh do not know of trees, and walk up to them.
+- All peers register the same shapes. The engine does not compare them.
+- A full `PhysicsWorld::restore` to before a cell came, or before a tree fell, leaves the two out of step.
+- A shape is as large as the game says. Nothing compares it with the drawn mesh.
+
+**Spec.** Terrain-foliage: "Collision, nav and surface exports", the API sketch, the physics row of Integration points,
+Task slicing.
+
+**Built (review).** `measure_foliage_colliders`, medians in release on a 4-core container. The middle cell of
+`forest_dense(3)` has 79 solid instances, not the 600 to 1,500 that the ruling expected, so a second cell has 1,500 of
+them (900 trunks, 600 rocks of 20 points in 16 sizes) among 8,108 bushes and ferns.
+
+| Figure | Limit | `forest_dense(3)` | 1,500 solid |
+|---|---|---|---|
+| Parts, distinct hulls | | 79, 34 | 1,500, 16 |
+| The job | 3 ms | 1.87 ms | 4.32 ms |
+| Tick thread at load: scan and copy | 0.05 ms | 0.009 ms | 0.015 ms |
+| Tick thread at activation: the insert | 0.1 ms | 0.019 ms | 0.043 ms |
+| One tree felled (without colliders) | 0.1 ms | 0.042 ms (0.022) | 0.080 ms (0.026) |
+| Activation with about 100 felled (without colliders) | 1 ms | 0.17 ms (0.10), 78 felled | 1.51 ms (0.13), 99 felled |
+| Memory of the batch | 2 MB | 121 KB | 855 KB |
+
+A step of 100 awake boxes on 25 cells takes 0.262 ms, and 0.274 ms (4.6 % more) with 1,500 parts in each cell.
+Two figures of the second cell are over their limits: the job, which runs in the background, and an activation with 99
+felled. Nearly all of both is physics' own preparing and cutting of a batch (4.0 of the 4.3 ms), which this package does
+not change.
+
+Where it differs from the text above, or adds to it:
+- **`euc_terrain` exports `ConvexHull`,** so that a game can write a hull out without a crate of its own for it.
+- **A batch that physics cannot prepare** is logged and counted like one it does not take in, and the cell goes live
+  without it. The ground's fails its cell.
+- **Removals are one pass over the list** for all of a cell's keys, which also gives the indices to take out.
+- **A list that a tool puts in** (`FoliageInstances::insert`) is not the one its cell's batch was made from. A removal
+  then takes no part out, since the numbers may name other trees; it is logged and counted.
+- **A data layer's list with nothing solid** in it takes the old list's colliders away when it goes live.
+- **The world's scale range** is not all that an instance can have: a placement by hand may be larger, and a hull that
+  is then over physics' largest is left out alone.
+
+**Checked by hand**, each put back after it failed: no scale and no turn (`a_trunk_stands_where_it_grows`), the
+middle at half the height (`a_trunk_has_its_height`), the part given as the index (`a_hit_names_its_tree`), nothing
+taken out at load (both `a_felled_tree_is_out_when_its_cell_loads_...`), prepared without the felled ones
+(`who_joins_late_has_the_same_handles`), a layer that takes any staged list
+(`a_layers_list_and_its_colliders_go_live_together`), and no look at which list it is
+(`a_list_put_in_by_a_tool_does_not_fell_the_old_ones_trees`). The box at 20 m/s stops at a trunk of 0.3 m with the
+default continuous detection.
+
+### TERR-45 Trees and rocks in the navmesh
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TERR-44, TERR-11 | todo |
+
+**Scope.** Outline, filed by `reviews/next4-ruling.md`; expand before starting. A navmesh baked from terrain knows
+nothing of trees, so a path leads through trunks. The bake leaves out what a solid instance stands on. To settle: where
+the cook learns a type's radius (the terrain file's `canopies` are a pattern), and what a felled tree does to the mesh.

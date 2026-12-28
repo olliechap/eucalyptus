@@ -128,6 +128,9 @@ pub enum TerrainError {
     /// A layer's surface type is no physics material's (TERR-03).
     #[error("terrain layer {layer:?} has surface {surface}, and no physics material has it")]
     NoSurfaceMaterial { layer: String, surface: u16 },
+    /// A shape that no tree or rock can have, or one that does not go with its type (TERR-44).
+    #[error("bad foliage collider: {0}")]
+    BadFoliageCollider(String),
     /// Bytes that are not a cooked tile payload this build reads.
     #[error("terrain payload does not decode: {0}")]
     PayloadDecode(&'static str),

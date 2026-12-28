@@ -25,7 +25,8 @@ use euc_physics::{
 use euc_physics_format::HeightField;
 use euc_world::{CellId, GridDesc};
 
-use crate::prepare::{free, Batch};
+use crate::foliage_collider::FoliageColliders;
+use crate::prepare::{free, no_collider, Batch};
 use crate::{HeightfieldTile, TerrainError, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS};
 
 const PREPARE_JOB: JobDesc = JobDesc {
@@ -41,6 +42,7 @@ pub struct TerrainColliders {
     materials: BTreeMap<TerrainLayerId, PhysicsMaterialId>,
     layer: CollisionLayer,
     user_tag: u32,
+    foliage: Option<FoliageColliders>,
 }
 
 impl TerrainColliders {
@@ -92,6 +94,18 @@ impl TerrainColliders {
     pub fn with_user_tag(mut self, tag: u32) -> Self {
         self.user_tag = tag;
         self
+    }
+
+    /// Trees and rocks too. [`crate::register_payload_kinds_with_colliders`] hands them to the
+    /// `"foliage"` kind.
+    #[must_use]
+    pub fn with_foliage(mut self, foliage: FoliageColliders) -> Self {
+        self.foliage = Some(foliage);
+        self
+    }
+
+    pub(crate) fn take_foliage(&mut self) -> Option<FoliageColliders> {
+        self.foliage.take()
     }
 }
 
@@ -185,21 +199,14 @@ fn prepare(from: Source) -> Result<PreparedStaticBatch, String> {
     };
     let regions = from.regions.as_ref();
     let batch = PreparedStaticBatch::prepare_height_field(batch, regions, from.world_origin);
-    batch.map_err(|err| match regions {
-        None => format!("no collider for the tile: {err}"),
-        Some(regions) => format!(
-            "no collider for the tile: {err} (`physics.region_size_m` is {} m here, and must \
-             be a whole number of the world's leaf cells, counted from its corner)",
-            regions.size_m
-        ),
-    })
+    batch.map_err(|err| no_collider("the tile", &err, regions))
 }
 
 /// The `"terrain"` kind's half that puts its tiles in physics.
 pub(crate) struct Ground {
     colliders: TerrainColliders,
     /// Batches of tiles that are loaded and not yet active.
-    staged: BTreeMap<CellId, Batch>,
+    staged: BTreeMap<CellId, Batch<PreparedStaticBatch>>,
     /// Batches in the physics world. The world has them too; the clone here is dropped last, on
     /// a job.
     live: BTreeMap<CellId, (StaticBatchId, PreparedStaticBatch)>,

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use euc_ecs::World;
 use euc_kernel::{JobDesc, JobHandle, JobMode, JobSystem, TaskPriority};
 use euc_memory::MemTag;
-use euc_physics::{PreparedStaticBatch, SimJobs};
+use euc_physics::{PhysicsError, RegionGrid, SimJobs};
 
 const FREE_JOB: JobDesc = JobDesc {
     name: "euc.terrain.collider_free",
@@ -15,30 +15,45 @@ const FREE_JOB: JobDesc = JobDesc {
     tag: MemTag::Physics,
 };
 
-/// Where a preparing job leaves its batch.
-#[derive(Default)]
-pub(crate) struct Slot {
-    result: Mutex<Option<Result<PreparedStaticBatch, String>>>,
+/// Why physics makes no batch of `what`, which it was given for `regions`.
+pub(crate) fn no_collider(what: &str, err: &PhysicsError, regions: Option<&RegionGrid>) -> String {
+    match regions {
+        None => format!("no collider for {what}: {err}"),
+        Some(regions) => format!(
+            "no collider for {what}: {err} (`physics.region_size_m` is {} m here, and must be a \
+             whole number of the world's leaf cells, counted from its corner)",
+            regions.size_m
+        ),
+    }
+}
+
+/// Where a preparing job leaves what it made.
+pub(crate) struct Slot<T> {
+    result: Mutex<Option<Result<T, String>>>,
     /// Its owner was dropped: a job that has not started does nothing.
     cancelled: AtomicBool,
 }
 
-pub(crate) enum Batch {
-    Preparing(Arc<Slot>, JobHandle),
-    Ready(PreparedStaticBatch),
+/// A `T` that a job makes: a prepared batch, and what its owner keeps beside it.
+pub(crate) enum Batch<T> {
+    Preparing(Arc<Slot<T>>, JobHandle),
+    Ready(T),
 }
 
-impl Batch {
+impl<T: Send + 'static> Batch<T> {
     /// Starts `make` as a job, or runs it here when there is no pool to do it.
     pub(crate) fn start(
         desc: JobDesc,
-        make: impl FnOnce() -> Result<PreparedStaticBatch, String> + Send + 'static,
+        make: impl FnOnce() -> Result<T, String> + Send + 'static,
         world: &World,
-    ) -> Result<Batch, String> {
+    ) -> Result<Batch<T>, String> {
         let Some(jobs) = pool(world) else {
             return Ok(Batch::Ready(make()?));
         };
-        let slot = Arc::new(Slot::default());
+        let slot = Arc::new(Slot {
+            result: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+        });
         let to = Arc::clone(&slot);
         let job = jobs.spawn(desc, move || {
             if !to.cancelled.load(Ordering::Relaxed) {
@@ -75,7 +90,7 @@ fn pool(world: &World) -> Option<&JobSystem> {
 }
 
 /// Drops a batch that is not in the physics world, on a job where one can.
-pub(crate) fn free(batch: Batch, world: &World) {
+pub(crate) fn free<T: Send + 'static>(batch: Batch<T>, world: &World) {
     if let Batch::Preparing(slot, _) = &batch {
         // Now, not when the job gets to it: the job may be waiting in the same queue.
         slot.cancelled.store(true, Ordering::Relaxed);

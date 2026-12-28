@@ -232,11 +232,22 @@ pub struct FoliageInstances {
     cells: BTreeMap<CellId, StagedSlice<FoliageInstance>>,
     /// Each resident cell's generation ([`FoliageInstances::generation`]).
     generations: BTreeMap<CellId, u64>,
+    /// The generation each resident cell's list was put in at: a removal leaves it alone.
+    lists: BTreeMap<CellId, u64>,
     /// The removed instances of resident cells, by index (TERR-10). A cell with none has no
     /// entry.
     removed: BTreeMap<CellId, BTreeSet<u32>>,
     total: usize,
     removed_total: usize,
+}
+
+/// What a staged list has on the heap: nothing for one in its cell's arena.
+pub(crate) fn list_heap_bytes(list: &StagedSlice<FoliageInstance>) -> u64 {
+    if list.in_arena() {
+        0
+    } else {
+        std::mem::size_of_val::<[FoliageInstance]>(list) as u64
+    }
 }
 
 /// The next generation: one counter for the process, so no two lists ever share one.
@@ -267,8 +278,9 @@ impl FoliageInstances {
     ) -> Option<StagedSlice<FoliageInstance>> {
         self.clear_removed(cell);
         self.total += instances.len();
-        self.generations
-            .insert(cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        self.generations.insert(cell, generation);
+        self.lists.insert(cell, generation);
         let replaced = self.cells.insert(cell, instances);
         if let Some(old) = &replaced {
             self.total -= old.len();
@@ -280,6 +292,7 @@ impl FoliageInstances {
     pub fn remove(&mut self, cell: CellId) -> Option<FoliageCellData> {
         let removed = self.cells.remove(&cell)?;
         self.generations.remove(&cell);
+        self.lists.remove(&cell);
         self.clear_removed(cell);
         self.total -= removed.len();
         Some(FoliageCellData {
@@ -341,23 +354,39 @@ impl FoliageInstances {
     /// cell again without them. This changes only the resident list: [`crate::remove_foliage`]
     /// also records the removal so it outlives the cell.
     pub fn mark_removed(&mut self, cell: CellId, key: FoliageKey) -> u32 {
-        let found: Vec<u32> = self.find(cell, key).collect();
-        let set = self.removed.entry(cell).or_default();
-        let mut newly = 0;
-        for index in found {
-            if set.insert(index) {
-                newly += 1;
-            }
-        }
-        if set.is_empty() {
-            self.removed.remove(&cell);
-        }
-        self.removed_total += newly as usize;
-        if newly > 0 {
+        self.mark_all_removed(cell, &[key]).len() as u32
+    }
+
+    /// [`Self::mark_removed`] for many keys, ascending, in one pass over the list. Returns the
+    /// indices that were not removed before, ascending.
+    pub(crate) fn mark_all_removed(&mut self, cell: CellId, keys: &[FoliageKey]) -> Vec<u32> {
+        let removed = self.removed.get(&cell);
+        let newly: Vec<u32> = (0..)
+            .zip(self.cell(cell))
+            .filter(|(index, instance)| {
+                keys.binary_search(&FoliageKey::of(instance)).is_ok()
+                    && !removed.is_some_and(|set| set.contains(index))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if !newly.is_empty() {
+            self.removed.entry(cell).or_default().extend(&newly);
+            self.removed_total += newly.len();
             self.generations
                 .insert(cell, NEXT_GENERATION.fetch_add(1, Ordering::Relaxed));
         }
         newly
+    }
+
+    /// The generation the cell's list was put in at. Two lists never have the same.
+    #[cfg(feature = "physics")]
+    pub(crate) fn list(&self, cell: CellId) -> Option<u64> {
+        self.lists.get(&cell).copied()
+    }
+
+    /// What a resident cell's list has on the heap: nothing for one in its cell's arena.
+    pub(crate) fn heap_bytes(&self, cell: CellId) -> u64 {
+        self.cells.get(&cell).map_or(0, list_heap_bytes)
     }
 
     /// The event that removes the resident instance `id`: its cell and key. `None` for an id
