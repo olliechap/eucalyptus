@@ -2368,7 +2368,7 @@ what the step keeps costs 35 µs to take and 35 to put back. The rest is as in P
 | In-house, on a corner | 0.75 | 4.1 | 1,326,000 |
 
 A restore of 20 bodies among 20,000 loose statics takes 0.12 ms on a grid (`bench_restore_among_statics`). **Not done:** the mass properties that the backend works out for every body it is told to
-move cannot be left out from outside it. They go when the bodies are the engine's own (PHYS-82).
+move cannot be left out from outside it. They go when the bodies are the engine's own (PHYS-82c).
 
 **Tests.** `tests/replay.rs`: a heap of 40 boxes, balls, capsules and dumb-bells with chains of joints, on a floor and a lift, goes back bit for bit from five moments, from memory and from bytes, at once and
 after a second more, with the contacts that begin and end, in one world and in a region; on the corner of four regions within 0.1 mm once it has settled; what is gone is left out, and what slept on it falls; a contact that is
@@ -2525,7 +2525,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 | The same over the corner of four regions | 0.69 | 4.4 |
 | 64 of them there | 0.01 | 0.09 |
 
-The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine). PHYS-67 halved it, and it is still missed: PHYS-82.
+The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine). PHYS-67 halved it, and it is still missed: PHYS-82c.
 
 **Limits.**
 - *A small thing that rolls fast slips.* A ball or wheel rolls no faster than 1,000 times its radius a second: 20 m/s for 2 cm, 5 for 5 mm. What is thrown faster slides and brakes down to that. `round_bodies_roll` asks for no more, and neither does a motor.
@@ -3196,7 +3196,7 @@ A client's `destruction.max_active_debris`, 1,500, is not shown to be safe eithe
 
 With `DebrisLod` at 4.5 ms the 20,000 are under it in 35 to 38 ticks, with 88 to 135 left to move. The frozen ones take 1 to 2.6 ms of that themselves.
 
-**Not here.** Each static body is still read once or twice in a tick, 0.03 to 0.05 µs, for the bodies are the backend's: PHYS-82.
+**Not here.** Each static body is still read once or twice in a tick, 0.03 to 0.05 µs, for the bodies are the backend's: PHYS-82c.
 
 **Tests.** `what_lies_frozen_is_passed_over_without_a_trace` (`tests/destruction_bulk.rs`): 12 heaps that are frozen, let go, struck, given colliders and taken away at random, without regions and over an edge, have the same bits and events in every tick as with everything looked at (`faults::set_all_pairs`). `a_long_group_finds_statics_that_reach_its_new_ground` (the same file): a train 200 m long over sills up to 50 m from the middle of their turned bodies, against the same; it fails when a static's reach is left out. The unit tests of `src/debris.rs`.
 
@@ -6201,7 +6201,7 @@ joint's bodies. It is to name them, and wake them.
 | P5 | M | PHYS-11c | review |
 
 **Scope.** Found by PHYS-10e's review, as "bodies of the engine's own". It was thought that most of what a restore costs is the backend's: that it works out the mass properties in the world of each body that is moved.
-Counted, that is an eighth of it for bodies that touch nothing, and a twentieth of it for those that touch. The rest was the engine's own, and this package takes that down. Bodies of the engine's own are PHYS-82.
+Counted, that is an eighth of it for bodies that touch nothing, and a twentieth of it for those that touch. The rest was the engine's own, and this package takes that down. Bodies of the engine's own are PHYS-82a to 82d.
 
 **Built.**
 - What bodies touch and are joined by is found by one look at all pairs and joints, where there are at most 16 times as many as bodies, and body by body where there are more. A snapshot of all that moves searched for each collider before.
@@ -6221,7 +6221,7 @@ so the fifth column has what that would be there. It is worked out and not measu
 | 64 of them there | 0.12 | 0.045 | 0.38 | 0.035 | |
 
 On the backend's step, which keeps no contacts, these were 0.22, 0.26, 0.69 and 0.01. What is left is mostly memory and not work: half a kilobyte for each contact that is copied twice, and the backend's bodies, of which each has up to
-three copies over a corner. The first can come down by a third if a point's roundness is left out where it has none, which may save a tenth. The second needs PHYS-82. The three rows go there as they are.
+three copies over a corner. The first can come down by a third if a point's roundness is left out where it has none, which may save a tenth. The second needs PHYS-82a to 82d. The three rows go there as they are.
 
 **Tests.** `either_way_to_look_finds_the_same`: for all, a third and a twentieth of a heap's bodies, on no grid and over the corners of two, both ways give the same snapshot, the same world after a restore and the same nine ticks. So they do where between the two a body went and another took its slot, colliders were changed for others or added, and a joint was made.
 The same loop was run once on the code before this package and on this: 216 hashes, of the snapshots, the worlds after the restore, and the ticks with what touched in them, are all equal.
@@ -6230,14 +6230,9 @@ The same loop was run once on the code before this package and on this: 216 hash
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
 
-### PHYS-82 Bodies of the engine's own
+### What a restore spends (was PHYS-82)
 
-| Milestone | Size | Depends on | Status |
-|---|---|---|---|
-| P5 | L | PHYS-67 | todo |
-
-**First** count what a restore spends in contact and over a corner, the copying included, and say what each part of the plan is to save. Kept patches that are smaller, by a third where no point is round, are one such part. The mass properties are only 5% in contact, so the rows
-may be out of reach. If the count shows that one is, that goes to the owner before the large change is built.
+Was "Bodies of the engine's own", and part of PHYS-67. Split by the Decision Maker (`reviews/phys82-ruling.md`): PHYS-82a, then PHYS-82d, then a new count, and only if that bears them out PHYS-82b and PHYS-82c.
 
 **Counted** (2026-12-28, callgrind with a cache of 32 KB, a snapshot and a restore of 2,000 bodies, on the code of PHYS-67):
 
@@ -6250,25 +6245,72 @@ may be out of reach. If the count shows that one is, that goes to the owner befo
 | Kept contacts and pairs, without the copying | 20% | 32% | 14% |
 | Copies over the edges: finding, naming, settling and sorting them | none | none | 45% or so |
 
-What each part of the plan is to save. Worked out and not measured:
+What bodies of the engine's own were hoped to save. Worked out, and not measured:
 
 | | Apart | In contact | Over a corner |
 |---|---|---|---|
-| No masses in the world until the next step, and no lookups in the backend's sets | 33% | 20% | 16% |
+| Masses in the world put off until the next step, and no lookups in the backend's sets | 33% | 20% | 16% |
 | Bodies as plain arrays, a cache line or two for each and not a dozen: half of going over them | 20% | 11% | 2% |
 | Patches without roundness, a third smaller | none | 6% | 4% |
 | **Milliseconds now, on this machine and on the table's** | 0.19, 0.15 | 0.80, 0.6 | 2.3, 1.8 |
 | **After all three** | 0.09, 0.07 | 0.50, 0.38 | 1.8, 1.4 |
 | The row | 0.1 | 0.4 | 1.5 |
 
-So on the table's machine no row is out of reach, and the last two are met with nothing to spare.
+**It is not shown that any row can be met** (`reviews/phys82-ruling.md`, the Decision Maker's). The table takes instructions for time, but in contact copying is 19% of
+the instructions and 78% of the writes that miss the last cache. The masses are put off and not saved: a rollback always steps next, and the benches stop before that.
+Over a corner 6,000 of the 8,000 poses set are those of copies, for every body within 64 m of an edge has one on the other side, and none of the plan touches that.
 
-**Scope.** Was part of PHYS-67. Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step. Under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1), an eighth of what a restore costs, and what a static body costs a tick, 0.03 to 0.05 µs (PHYS-13b).
-The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). With bodies of the engine's own that order is to go by something that a restore brings back.
+**The rows** stay as they are and are missed: `bench_snapshot_restore` 0.1 ms and never over 0.2, `bench_snapshot_restore_in_contact` 0.4 ms, and 1.5 over the corner of four regions, for 2,000 bodies.
+One that is still missed after the new count goes to the owner as a question of the budget, before PHYS-82c is built.
 
-**Tests.** The suites of both crates on the in-house step, their goldens unchanged but where the order changes on a grid. `bench_snapshot_restore` meets its row of 0.1 ms, and never over 0.2; `bench_snapshot_restore_in_contact` 0.4 ms, and 1.5 over the corner of four regions, for 2,000 bodies. What the step keeps in `MPSN` version 3 gets another number if it changes.
+### PHYS-82a The order of first contacts, and smaller patches
 
-**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`; `cargo run -p xtask -- ci --affected`.
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-67 | todo |
+
+**Scope.** The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). That order is to go by the engine's handles, which stay when a body changes its region.
+Kept patches are a third smaller where no point is round. Both change what the step keeps in `MPSN` version 3, so they land together and its number rises once.
+
+**Tests.** The 150 heaps over a corner go back bit for bit, from before they have settled too, and so do the tries of `what_is_gone_is_left_out`; if some do not, the cause is named and it goes back to the Decision Maker.
+No bit changes without a grid, and each golden that changes on one is listed. A patch with a round point goes back bit for bit, bytes with the old number are refused, and hostile ones never panic. `bench_city_step` and `bench_heap_step` are at most 2% slower, and no restore is slower.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`, in release and debug; `cargo run -p xtask -- ci --affected`.
+
+### PHYS-82d Fewer and cheaper copies over edges
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-82a | todo |
+
+**Scope.** Every moving body within `SEAM_MARGIN_M` (64 m) of an edge has a copy in the region beyond. Look first at copying one only where something there can be reached within the tick. The margin itself stays, for cooked statics depend on it.
+
+**Tests.** Bits, touches and events are those of PHYS-82a, with fast bodies, large ones, joints and sleepers at an edge; if a bit must change it goes back to the Decision Maker. The restore over a corner takes 1.5 ms or less, and at least a quarter less than before to land at all. The city's step on a grid is no slower.
+Then the new count: milliseconds, a restore with the first step after it, and a trial of bodies in plain arrays by itself, timed on 2,000.
+
+**Done when.** As PHYS-82a.
+
+### PHYS-82b A `Bodies` type before the backend's set
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-82d | blocked: waits for the count after PHYS-82d, and a new ruling |
+
+**Waits** for a new ruling: the count after PHYS-82d shows at least 30% off a restore with its first step, or a game shows that it needs it. It lands only when PHYS-82c is approved.
+
+**Scope.** All that asks for a body asks a type of the engine's own, behind which the backend's set sits. No bit and no golden changes on either step, and no bench is more than 1% slower.
+
+### PHYS-82c Bodies of the engine's own
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | PHYS-82b | blocked: waits for the count after PHYS-82d, and a new ruling |
+
+**Waits** as PHYS-82b does.
+
+**Scope.** Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step. Under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1), and what a static body costs a tick, 0.03 to 0.05 µs (PHYS-13b).
+
+**Tests.** The three rows above, and a restore with its first step faster by what the count promised. `bench_resim_window` and the city's step are no slower. All suites on both steps, in release and debug, with the backend's bits unchanged.
 
 ### PHYS-72 The in-house step on one core
 
@@ -6276,7 +6318,7 @@ The order that a body's first contacts are solved in goes by the backend's handl
 |---|---|---|---|
 | P5 | L | PHYS-65 | done |
 
-**Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. PHYS-82 (which was part of PHYS-67) would win little of it: solving is 40% of the step, finding contacts 32%, the step's own code 14% and the backend's functions under 4%.
+**Scope.** Left by PHYS-65, whose review split it off (`reviews/phys65-phys66-ruling.md`). On one core the in-house step takes nearly twice the backend's time in the city. PHYS-82c (which was part of PHYS-67) would win little of it: solving is 40% of the step, finding contacts 32%, the step's own code 14% and the backend's functions under 4%.
 Known to be worth a look: joints (16% of the step), the closest points of two shapes (16%), contacts being solved (15%); shares go out by their number of bodies, and a ragdoll costs several times what as many boxes do, so it goes too late;
 and an island with one joint is never cut, so one ragdoll in a heap of thousands puts it on one core.
 
@@ -6715,7 +6757,7 @@ Since that table was made small swings gain no energy any more (PHYS-74), so mea
 | The most | 0.9 µm | 1.9 µm | 1.0 µm | 1.9 µm |
 | Over the test's bound of 0.1 mm | 0 | 0 | 0 | 0 |
 
-Likely, but not proven: a joint used to pull such a difference away, and now leaves it when it is inside the margin. The test's own heap goes back bit for bit both ways. PHYS-82 takes that away.
+Likely, but not proven: a joint used to pull such a difference away, and now leaves it when it is inside the margin. The test's own heap goes back bit for bit both ways. PHYS-82a takes that away.
 
 **Tests.** `a_loaded_bridge_lies_still` (`euc_vehicles`, the 192 runs in release and 8 in debug), `a_loaded_deck_comes_to_rest` near the origin and 1 km out, `a_steady_push_on_what_hangs_is_no_knock`. All three fail without the change. For what the first form got wrong: `a_games_spring_gains_nothing_on_a_joint`, `a_games_spring_that_carries_a_load_gains_nothing`, `a_push_that_ends_leaves_little`, and `a_pushed_plank_goes_on_bit_for_bit` for snapshots.
 
