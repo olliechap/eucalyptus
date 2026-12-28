@@ -153,7 +153,7 @@ fn ragdoll_pile_settles() {
         _ => 1,
     };
     for regions in [None, Some(corner)] {
-        let mut times: Vec<_> = (0..seeds).map(|s| pile(regions.clone(), s)).collect();
+        let mut times: Vec<_> = (0..seeds).map(|s| pile(regions, s)).collect();
         times.sort_by(f64::total_cmp);
         println!("asleep after {times:.1?} s");
         assert!(times[seeds as usize / 2] < 8.0, "{times:?}");
@@ -267,7 +267,7 @@ fn hard_knocks_stay_within_the_limits() {
             let mut one = || rng.f32() * 2.0 - 1.0;
             Vec3::new(one(), one(), one()) * by
         };
-        let mut w = world_with((seed % 2 == 1).then(|| corner.clone()));
+        let mut w = world_with((seed % 2 == 1).then_some(corner));
         let wall = w.create_body(&BodyDesc::fixed(wp(3.0, 1.0, 0.0))).unwrap();
         let face = ShapeRef::cuboid(Vec3::new(0.5, 40.0, 20.0));
         w.attach_collider(wall, &ColliderDesc::new(face)).unwrap();
