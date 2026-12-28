@@ -1956,6 +1956,18 @@ of a push, 0 for no touch. A two-wheeler asked for either keeps alongside and ne
 
 The misses are VEH-32's. The tests have limits of their own, which find a chase that got worse and are not the bounds: from behind, of 100 seeds, at least 54 held, at most a sixth of the pushes and of the mates over 5 m/s, at most 3 in 100 pushes at 9 or over or with an own part over 5, and 2 in 100 mates at 9 or over; in bends, of 162 runs, at most 20 off their way, 5 of them by over 1 m, and at least 114 held. `reviews/phys72-pursuit-limits-ruling.md`.
 
+**Large samples of Stop**, 2026-12-28, release, 400 seeds, on both steps (VEH-33):
+
+| What | Bound | Engine's step | Rapier's step | |
+|---|---|---|---|---|
+| 15 m/s: assists on; ESC and counter-steer off | 14 and 17 of 20 | 95 %; 94 % | 94.5 %; 93.5 % | met |
+| 25 m/s, assists off, calm hands; assists on | 16 of 20; reported | 98.5 %; 42.5 % | 98.5 %; 41.5 % | met |
+| The quarry alone | 0 of 20 | 0; with ESC and counter-steer off 1 of 1,360 seeds, no. 1139 | the same | met in its 20 seeds |
+| 15 m/s, SUV, sports car, truck; other tyres | reported | 94, 95.5, 56 %; 94 % | 94, 96, 56 %; 94 % | |
+| Closing speed at 15 m/s | at most 5 m/s | over it in 5 of 800 runs, at most 6.3 | the same | **missed** |
+
+The chaser's own part of a push at 15 m/s was at most 4.7 m/s, with a truck (counted with the assists on, and on 540 other seeds with them off), so the pushes over 5 m/s are the quarry's swerves. The tests judge 60 seeds of each by limits of their own (`reviews/veh33-ruling.md`).
+
 **Differences from the plan**, all by the Decision Maker's review (`reviews/veh24-ruling.md`). A chaser leans on the quarry as soon as it is in its own place, not once every other is near its own: waiting for all, 0 or 1 of 20 from behind
 were held. `share_of_grip` does not count for a chaser that touches on open ground. The bound on the closing speed in the box is on the chaser's own part: the quarry swerves into some of them. Stop at 25 m/s with the assists off is asked
 with calm hands, for with the others the quarry spins by itself. What is left is VEH-30's.
@@ -2020,6 +2032,18 @@ to be passed on is hit, and is to be told to get ahead; turning round on a way i
 | A motorbike with a car or a wall that it is told of 2 to 7 m ahead, from 0 and 5 m/s | no contact | hits it at 2.2 m/s | 0.06 m left at least; it says that it is stuck, or goes by |
 | Beyond the bounds: in a bend of 40 m from standing at 100 to 260 degrees to the way, up to 1.5 m aside, on 8 m, the truck on 12 m; 120 runs | no corner further off than at the start, round in 30 s | – | all |
 
+**Large samples of the four that come round**, 2026-12-28, release, 400 runs, the 16 with the quarry's turn begun up to 2.4 s later, on both steps (VEH-33):
+
+| What | Bound | Engine's step | Rapier's step | |
+|---|---|---|---|---|
+| Off the way by over 1 m by their own driving | none | 2 | 3 | **missed** |
+| Off by over 1 m | 2 of 16, 12.5 % | 18 % | 18 % | **missed** |
+| By how much | at most 6.5 m | 7 are over | 12 are over | **missed** |
+| All round, where the quarry gets away | 9 of 10 | 154 of 171, 90 % | 155 of 172, 90 % | met by a hair |
+| Chasers that meet at over 9 m/s | none | 0 | 0 | met |
+
+It hangs on when the turn begins. With turns up to 0.5 s later 8 % are off by over 1 m, 1 run of 800 goes badly, and 89 and 84 % are all round. In 1,280 fresh runs a step 2 of all met at over 9 m/s. The misses stand as recorded: VEH-32 counts them again after its change and may not make them worse, and says what happened where one left the way by itself.
+
 In bends (`stays_on_its_way_in_bends`) 44 of 54 now hold the quarry, 41 before, and 3 leave their way by at most 0.56 m, 1 by 0.29 before. Over 432 runs 6.4 % leave their way and 80.7 % hold (VEH-29, Large samples). A call as it turns takes 2 to 4 µs.
 
 **How.** A chaser whose nose points against its way slows down beside the edge that it turns away from. It then goes round with its wheels at the stop, ahead and back by turns, and stops each time before a corner leaves the way or meets something. Beside an edge or a wreck where it cannot swing it goes straight first.
@@ -2040,7 +2064,7 @@ Two that turn beside each other end nose to nose, so whoever is further on goes 
 
 **Goal.** The bounds of VEH-29 and VEH-30 that large samples showed to be missed. Filed by `reviews/phys72-pursuit-limits-ruling.md`.
 
-**Scope.** Four that come from behind hold two in three, where four in five are asked. Find why the others get away, and why chasers meet at up to 40 m/s. In bends one in sixteen leaves its way.
+**Scope.** Four that come from behind hold two in three, where four in five are asked. Find why the others get away, and why chasers meet at up to 40 m/s. In bends one in sixteen leaves its way. After the change count VEH-33's samples again: none of its misses may be worse by more than two standard errors. Say what happened in the runs of `come_round_with_the_quarry` in which a chaser left the way by over 1 m by its own driving; if the cause is another than this package's, file one.
 
 **Tests.** 400 seeds from behind and 432 runs in bends, on both physics steps: 80 % held; an own part over `most_ram_mps` plus 1 m/s in none; no contact between chasers at 9 m/s or over; at most 5.6 % off their way, none by over 1 m. A bound that proves impossible comes back. The limits in `tests/pursuit_box.rs` are then set anew from the new rates.
 
@@ -2050,13 +2074,17 @@ Two that turn beside each other end nose to nose, so whoever is further on goes 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-31 | todo |
+| P5 | S | VEH-31 | review |
 
 **Goal.** The other pursuit tests that judge by 16 or 20 runs may pass by luck too. Filed by `reviews/phys72-pursuit-limits-ruling.md`.
 
 **Scope.** `spins_a_car_that_steers_at_random`, `spins_a_car_with_others` and `come_round_with_the_quarry`: 200 runs or more of each on both physics steps, the rates in the build spec, and limits that a chase as good as today's passes and a clearly worse one fails. A bound that is missed is written down as missed.
 
 **Spec.** Evolution path v1 (P5).
+
+**Built.** In `tests/pursuit_box.rs` the two that spin a car take 60 seeds and not 20, and `come_round_with_the_quarry` 160 runs and not 16. Before, one limit failed by chance in 3 % of changes that move bits, the fastest push in 10 to 14 %, and those of the four that come round in up to 57 %. Now all of them together do in 1 to 2 %, by reckoning. The limits, what they find and how they were checked on fresh seeds: `reviews/veh33-ruling.md`. The rates are under VEH-29 and VEH-31, with four bounds that are missed.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles --test pursuit_box` on both physics steps, and `cargo run -p xtask -- ci --affected --test-jobs 4`.
 
 ### VEH-25 The launch vehicle list: on four wheels and more
 
