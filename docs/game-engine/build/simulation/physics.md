@@ -2530,7 +2530,7 @@ The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine). P
 **Limits.**
 - *A small thing that rolls fast slips.* A ball or wheel rolls no faster than 1,000 times its radius a second: 20 m/s for 2 cm, 5 for 5 mm. What is thrown faster slides and brakes down to that. `round_bodies_roll` asks for no more, and neither does a motor.
 - *A slider whose load passes 400 m/s*, as on a carrier that is fast already, leaves its line, by up to 0.9 m in a second.
-- *A client and a server on different steps* are let in: nothing compares the setting. In a drive of ten seconds the client was put right two or three times, by 2 cm at the most. To refuse it, or to send the choice, is NETC-59.
+- *A client and a server on different steps* were let in. In a drive of ten seconds the client was put right two or three times, by 2 cm at the most. NETC-59 has them refuse each other.
 
 **Tests.** `tests/limit.rs`: nothing goes over a limit by more than 0.1% after any step (loose, on joints, a ragdoll, pushed without end, struck, with and without regions); a body at 900 m/s and 3,000 rad/s goes on at the limits the same way; five links thrown at 600 stay within 0.08 mm of each other; a kinematic body goes as it is told; wheels that a motor asks for 1,050 to 100,000 rad/s stay within 2% of their radius of their axles.
 `tests/sweep.rs` throws at 400 m/s too, and `at_the_speed_limit_none_goes_through` in `tests/unreached.rs` has none behind a wall. The golden hashes stand. `src/snapshot/by_hand.rs`: version 3 byte for byte, with regions and without, another number and a wrong length. `tests/physics.rs`: the setting, both ways.

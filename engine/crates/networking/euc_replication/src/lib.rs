@@ -121,6 +121,7 @@
 
 #![forbid(unsafe_code)]
 
+mod agreed;
 mod bandwidth;
 mod client;
 mod commands;
@@ -161,6 +162,10 @@ extern crate self as euc_replication;
 #[cfg(doctest)]
 pub mod compile_checks;
 
+pub use agreed::{
+    AgreedSetting, AgreedSettings, AgreedSource, SettingMismatch, MAX_AGREED_BYTES,
+    MAX_AGREED_SETTINGS,
+};
 pub use bandwidth::{bandwidth_outliers, BandwidthOutlier, GOLDEN_RISE};
 pub use client::{OwnershipState, ReplicationClient};
 pub use commands::ReplicationCommandsExt;
@@ -219,6 +224,12 @@ pub use state::{
 #[cfg(feature = "tools")]
 pub use surface::ReplSurface;
 pub use wire::WIRE_VERSION;
+
+impl From<SettingMismatch> for ReplicationError {
+    fn from(m: SettingMismatch) -> Self {
+        Self::SettingMismatch(m)
+    }
+}
 
 use euc_ecs::Component;
 use euc_reflect::Reflect;
@@ -296,6 +307,12 @@ pub enum ReplicationError {
     /// The peer's `Hello` carries another [`WIRE_VERSION`].
     #[error("replication wire version mismatch (local {local}, remote {remote})")]
     ProtocolVersion { local: u16, remote: u16 },
+    /// The peer's `Hello` has one of the [`AgreedSettings`] otherwise.
+    #[error(
+        "the setting `{}` is `{}` here and `{}` at the other end",
+        .0.name, .0.local, .0.remote
+    )]
+    SettingMismatch(SettingMismatch),
     /// The registry's component ids belong to another world.
     #[error("the replication registry was finished in another world")]
     WrongWorld,

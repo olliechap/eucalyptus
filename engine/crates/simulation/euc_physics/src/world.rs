@@ -163,6 +163,43 @@ impl Default for PhysicsWorldDesc {
 }
 
 impl PhysicsWorldDesc {
+    /// What decides a tick, by the names of the settings and as text: a client that predicts must have the same as its server
+    /// (NETC-59). What a world is made of (materials, layers, regions) is its game's to keep the same.
+    pub fn deciding(&self) -> Vec<(&'static str, String)> {
+        let g = self.gravity;
+        let mut all = vec![
+            (
+                "physics.backend",
+                if self.steps_in_house() {
+                    "engine"
+                } else {
+                    "rapier"
+                }
+                .to_owned(),
+            ),
+            (
+                "physics.ccd_swept_speed_mps",
+                format!("{:?}", self.ccd_swept_speed_mps),
+            ),
+            ("physics.gravity", format!("{:?} {:?} {:?}", g.x, g.y, g.z)),
+            (
+                "physics.rolling_resistance",
+                format!("{:?}", self.rolling_resistance),
+            ),
+            (
+                "physics.sleep_linear_threshold",
+                format!("{:?}", self.sleep_linear_threshold),
+            ),
+            ("physics.sleep_time_s", format!("{:?}", self.sleep_time_s)),
+            ("physics.tick_hz", self.tick_hz.to_string()),
+        ];
+        if !self.steps_in_house() {
+            // The engine's step has a number of its own.
+            all.push(("physics.substeps", self.substeps.to_string()));
+        }
+        all
+    }
+
     /// The defaults with every live physics setting applied.
     pub fn from_settings(values: &Resolved) -> Self {
         let mut desc = Self::default();

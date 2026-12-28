@@ -1,5 +1,5 @@
-//! Replication's wire format, version 6 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs, REPL-10
-//! the join's `SpawnBatch`, REPL-25 the full body's exact flag).
+//! Replication's wire format, version 8 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs, REPL-10
+//! the join's `SpawnBatch`, REPL-25 the full body's exact flag, NETC-59 the `Hello`'s settings).
 //!
 //! Every message starts with a `u8` kind, then the tick. Fields use `BitWriter`; the writer pads
 //! to a byte with zeros, and a reader refuses more than 7 trailing bits or any set padding bit.
@@ -9,8 +9,10 @@
 //!
 //! ```text
 //! events (Reliable ordered):
-//!   Hello      { kind 0, version u16 = 6, schema_hash u64, class_table_hash u64, tick_rate u16,
-//!                server_tick u64, ring_ticks u16 (0 from a client) }          // 31 bytes
+//!   Hello      { kind 0, version u16 = 8, schema_hash u64, class_table_hash u64, tick_rate u16,
+//!                server_tick u64, ring_ticks u16 (0 from a client),           // 31 bytes so far
+//!                settings: count u8, [ name: len u8 + bytes, value: len u8 + bytes ] }
+//!                                                          // by name; see `AgreedSettings`
 //!   Spawn      { kind 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
 //!                owned: bool, components: count varuint, [ ComponentNetId, encode(T) ] }
 //!                                                          // full, filtered; owned: by this client
@@ -66,11 +68,12 @@
 use euc_asset_db::AssetId;
 use euc_transport::{BitError, BitReader, BitWriter};
 
+use crate::agreed::{self, AgreedSetting};
 use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 7;
+pub const WIRE_VERSION: u16 = 8;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
@@ -104,7 +107,7 @@ pub(crate) const RPC_ABOUT_BITS: u64 = 32;
 // the arguments by byte.
 const _: () = assert!(RPC_HEADER_BITS.is_multiple_of(8) && RPC_ABOUT_BITS.is_multiple_of(8));
 
-/// `Hello`'s length since version 2.
+/// `Hello`'s length since version 2, before the settings of version 8.
 pub(crate) const HELLO_BYTES: usize = 31;
 /// The server `ring_ticks` a client accepts.
 pub(crate) const RING_TICKS: std::ops::RangeInclusive<u16> = 32..=512;
@@ -588,7 +591,7 @@ fn hello_version(version: u16) -> u16 {
 }
 
 /// The handshake message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Hello {
     pub version: u16,
     pub schema_hash: u64,
@@ -597,6 +600,8 @@ pub(crate) struct Hello {
     pub server_tick: u64,
     /// The server's `repl.ring_ticks`; 0 from a client.
     pub ring_ticks: u16,
+    /// What both ends must have the same, by name; none from a replay's header.
+    pub settings: Vec<AgreedSetting>,
 }
 
 impl Hello {
@@ -609,11 +614,13 @@ impl Hello {
         out.extend_from_slice(&self.tick_rate.to_le_bytes());
         out.extend_from_slice(&self.server_tick.to_le_bytes());
         out.extend_from_slice(&self.ring_ticks.to_le_bytes());
+        agreed::encode(&self.settings, &mut out);
         out
     }
 
     /// Checks, in order: kind 0; the version (its position never changes, so a later version's
-    /// `Hello` is refused as `ProtocolVersion`, not as a length error); the v2 length.
+    /// `Hello` is refused as `ProtocolVersion`, not as a length error); the length up to
+    /// the settings; the settings.
     pub fn decode(bytes: &[u8]) -> Result<Hello, ReplicationError> {
         if bytes.first() != Some(&KIND_HELLO) {
             return Err(protocol("the first `events` message is not a `Hello`"));
@@ -636,9 +643,9 @@ impl Hello {
                 remote: version,
             });
         }
-        if bytes.len() != HELLO_BYTES {
-            return Err(protocol("a `Hello` of the wrong length"));
-        }
+        let (_, settings) = bytes
+            .split_at_checked(HELLO_BYTES)
+            .ok_or(protocol("a `Hello` of the wrong length"))?;
         let missing = || protocol("a `Hello` of the wrong length");
         Ok(Hello {
             version,
@@ -647,6 +654,7 @@ impl Hello {
             tick_rate: u16_at(19).ok_or_else(missing)?,
             server_tick: u64_at(21).ok_or_else(missing)?,
             ring_ticks: u16_at(29).ok_or_else(missing)?,
+            settings: agreed::decode(settings)?,
         })
     }
 }
@@ -786,28 +794,32 @@ mod tests {
             tick_rate: 60,
             server_tick: 77,
             ring_ticks: 128,
+            settings: vec![AgreedSetting {
+                name: "a".into(),
+                value: "1".into(),
+            }],
         };
         let bytes = hello.encode();
-        assert_eq!(bytes.len(), HELLO_BYTES);
+        assert_eq!(bytes.len(), HELLO_BYTES + 5);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
-        // A version 3 `Hello` (the same length) and a version 8 one.
+        // A version 3 `Hello` (the same length) and a version 9 one.
         let mut v3 = bytes.clone();
         v3[1] = 3;
         assert!(matches!(
             Hello::decode(&v3),
             Err(ReplicationError::ProtocolVersion {
-                local: 7,
+                local: 8,
                 remote: 3
             })
         ));
-        let mut v8 = bytes.clone();
-        v8[1] = 8;
-        v8.push(0);
+        let mut v9 = bytes.clone();
+        v9[1] = 9;
+        v9.push(0);
         assert!(matches!(
-            Hello::decode(&v8),
+            Hello::decode(&v9),
             Err(ReplicationError::ProtocolVersion {
-                local: 7,
-                remote: 8
+                local: 8,
+                remote: 9
             })
         ));
         assert!(matches!(

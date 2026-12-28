@@ -10,8 +10,8 @@ use common::*;
 use euc_ecs::{World, WorldDesc};
 use euc_kernel::{App, AppDesc};
 use euc_replication::{
-    replication_channels, NetEntity, NetRole, ReplicationChannels, ReplicationError,
-    ReplicationHost, ReplicationPlugin, REPLICATION_PLUGIN, WIRE_VERSION,
+    replication_channels, AgreedSetting, AgreedSettings, NetEntity, NetRole, ReplicationChannels,
+    ReplicationError, ReplicationHost, ReplicationPlugin, REPLICATION_PLUGIN, WIRE_VERSION,
 };
 use euc_transport::{
     BitWriter, Channel, ChannelDesc, ChannelId, ChannelLayout, Endpoint, EndpointDesc, Key,
@@ -74,8 +74,8 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 7,
-                    remote: 8
+                    local: 8,
+                    remote: 9
                 }
             )
         }),
@@ -84,7 +84,7 @@ fn hello_rules_on_the_client() {
             matches!(
                 e,
                 ReplicationError::ProtocolVersion {
-                    local: 7,
+                    local: 8,
                     remote: 1
                 }
             )
@@ -292,22 +292,22 @@ fn mismatched_wire_version_is_refused() {
     // Both directions: the client refuses a server's, and the server a client's.
     let mut raw = RawServer::new();
     let r = &raw.client.registry;
-    let m = raw.events(hello(8, r.schema_hash(), r.class_table_hash(), 60, 0));
+    let m = raw.events(hello(9, r.schema_hash(), r.class_table_hash(), 60, 0));
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 7,
-            remote: 8
+            local: 8,
+            remote: 9
         })
     ));
     let mut s = Session::new(0);
     let mut c = RawClient::new(&mut s);
     c.until_connected(&mut s);
     let r = &s.server.registry;
-    // A version 8 `Hello` may be longer; it is refused for its version, not its length.
-    let mut v8 = hello(8, r.schema_hash(), r.class_table_hash(), 0, 0);
-    v8.extend_from_slice(&[0; 8]);
-    c.send(s.channels.events, &v8);
+    // A version 9 `Hello` may be longer; it is refused for its version, not its length.
+    let mut v9 = hello(9, r.schema_hash(), r.class_table_hash(), 0, 0);
+    v9.extend_from_slice(&[0; 8]);
+    c.send(s.channels.events, &v9);
     c.run(&mut s, 4);
     assert!(!c.connected());
 }
@@ -322,7 +322,7 @@ fn a_version_4_peer_is_refused_cleanly() {
     assert!(matches!(
         raw.step(&[m]),
         Err(ReplicationError::ProtocolVersion {
-            local: 7,
+            local: 8,
             remote: 4
         })
     ));
@@ -1542,4 +1542,49 @@ fn the_plugin_records_only_with_the_setting_on_and_a_sink() {
     assert_eq!(plugin_recording(false, true, false), (None, Vec::new()));
     // The setting on and no sink: nothing is recorded, and nothing fails.
     assert_eq!(plugin_recording(true, false, false), (None, Vec::new()));
+}
+
+/// Both ends refuse the other for a setting that they have otherwise, and name it; what only one tells of is let be (NETC-59).
+#[test]
+fn a_setting_that_differs_is_refused_by_name() {
+    fn some(_: &World, out: &mut Vec<AgreedSetting>) {
+        for (name, value) in [("game.alone", "1"), ("game.rules", "2")] {
+            out.push(AgreedSetting {
+                name: name.into(),
+                value: value.into(),
+            });
+        }
+    }
+    let with = |mut hello: Vec<u8>, value: &str| {
+        assert_eq!(hello.pop(), Some(0));
+        hello.push(1);
+        for text in ["game.rules", value] {
+            hello.push(text.len() as u8);
+            hello.extend_from_slice(text.as_bytes());
+        }
+        hello
+    };
+    for (value, is_let_in) in [("2", true), ("3", false)] {
+        let mut raw = RawServer::new();
+        AgreedSettings::add_to(&mut raw.client.world, some);
+        let m = raw.events(with(raw.good_hello(), value));
+        let got = raw.step(&[m]);
+        assert_eq!(got.is_ok(), is_let_in, "{got:?}");
+        if let Err(e) = got {
+            let why = "the setting `game.rules` is `2` here and `3` at the other end";
+            assert_eq!(e.to_string(), why);
+        }
+        let named = raw.client.core.setting_mismatch().map(|m| &*m.name);
+        assert_eq!(named, (!is_let_in).then_some("game.rules"));
+
+        let mut s = Session::new(0);
+        AgreedSettings::add_to(&mut s.server.world, some);
+        let r = &s.server.registry;
+        let hello = hello(WIRE_VERSION, r.schema_hash(), r.class_table_hash(), 0, 0);
+        let mut raw = RawClient::new(&mut s);
+        raw.until_connected(&mut s);
+        raw.send(s.channels.events, &with(hello, value));
+        raw.run(&mut s, 5);
+        assert_eq!(raw.connected(), is_let_in, "{value}");
+    }
 }

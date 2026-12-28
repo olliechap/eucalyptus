@@ -12,6 +12,7 @@ use euc_asset_db::AssetId;
 use euc_ecs::{ComponentId, Entity, World};
 use euc_transport::{BitReader, ConnectionId, DisconnectReason, Endpoint, TransportEvents};
 
+use crate::agreed::{self, AgreedSettings, SettingMismatch};
 use crate::relevancy::RelevancyRequests;
 use crate::rpc::Buckets;
 use crate::sink::{Record, ReplicationSink, SinkId, SinkRemoval, SinkValue, Sinks};
@@ -78,6 +79,7 @@ pub struct ReplicationClient {
     digests: Option<crate::digest::DigestRing>,
     hello_sent: bool,
     hello_ok: bool,
+    mismatch: Option<SettingMismatch>,
     server_tick: Option<u64>,
     /// The newest tick heard on `events`, which is ordered: an entity's `Spawn` comes before
     /// any `events` message newer than it.
@@ -290,6 +292,7 @@ impl ReplicationClient {
             digests: None,
             hello_sent: false,
             hello_ok: false,
+            mismatch: None,
             server_tick: None,
             events_tick: None,
             server_tick_rate: None,
@@ -648,6 +651,7 @@ impl ReplicationClient {
             return Ok(report);
         };
         if !self.hello_sent {
+            self.mismatch = None;
             let hello = Hello {
                 version: WIRE_VERSION,
                 schema_hash: self.registry.schema_hash(),
@@ -655,6 +659,7 @@ impl ReplicationClient {
                 tick_rate: 0,
                 server_tick: 0,
                 ring_ticks: 0,
+                settings: AgreedSettings::of(world),
             };
             if let Some(conn) = endpoint.connection_mut(id)
                 && conn.send(self.channels.events, &hello.encode()).is_ok()
@@ -1319,6 +1324,12 @@ impl ReplicationClient {
         self.server_tick
     }
 
+    /// The setting for which the last server's `Hello` was refused, with both values: for a message to the player, or to take the
+    /// server's and connect again. `None` until a server is refused for one, and from the next connection on.
+    pub fn setting_mismatch(&self) -> Option<&SettingMismatch> {
+        self.mismatch.as_ref()
+    }
+
     /// The tick rate the server's `Hello` announced.
     pub fn server_tick_rate(&self) -> Option<u16> {
         self.server_tick_rate
@@ -1433,6 +1444,10 @@ impl ReplicationClient {
             let hello = Hello::decode(bytes)?;
             self.registry
                 .check_remote(hello.schema_hash, hello.class_table_hash)?;
+            if let Err(mismatch) = agreed::check(&AgreedSettings::of(world), &hello.settings) {
+                self.mismatch = Some(mismatch.clone());
+                return Err(mismatch.into());
+            }
             if !TICK_RATES.contains(&hello.tick_rate) {
                 return Err(protocol("a server tick rate outside 10 to 240"));
             }

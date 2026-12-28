@@ -2455,7 +2455,7 @@ overall than main on two seeds or more, the WP says so first. `cargo run -p xtas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | PHYS-11c | todo |
+| P5 | S | PHYS-11c | review |
 
 **Goal.** Filed by PHYS-11c. A game chooses its physics step with `physics.backend`, and a client whose setting
 differs from the server's is let in: the handshake compares the message layouts and not the
@@ -2472,7 +2472,22 @@ of the network. Heaps and ragdolls that a client predicts would differ by more.
 **Tests.** The test above turns round: such a client is refused with the setting's name, or runs
 the server's step and is not corrected.
 
-**Done when.** `cargo test -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
+**Built.** A client that differs is refused, and so is a server by its client.
+- Replication's `Hello` (wire version 8) carries up to 16 settings by name and value, as printable text of up to 48 bytes each. The resource `AgreedSettings` says where a world's come from; they are read when a
+  `Hello` goes out or comes in, so what a game changed before it connects counts. A setting that only one end tells of is not compared.
+- Netcode's plugins tell `PhysicsWorldDesc::deciding`: the step, gravity, the tick rate, both sleep settings, rolling resistance and the sweep speed, and the substeps where the backend's step is taken (the engine's has a number of its own).
+- The refusal is `ReplicationError::SettingMismatch`: "the setting `physics.backend` is `rapier` here and `engine` at the other end". Both ends log it, and `ReplicationClient::setting_mismatch` has it for the game.
+
+*Values and not a hash*, for a hash cannot say which setting it was. The channel layout has named schemas already, but only their combined hash goes over the wire.
+
+*Refused and not taken over.* Both end the corrections: a client on the server's step has none on a clean link (`a_driver_is_not_corrected_on_a_clean_link`), one on the other had two or three in ten seconds, by up to 2 cm.
+A world cannot change its step once it has bodies, and a game builds its world before it connects, so to take the server's settings is the game's to do: it reads both values, builds its world anew and connects again.
+
+**Not here.** Materials, collision layers and regions are not compared, for they are content. A replay's header has no settings, and a replay predicts nothing. Recordings of wire version 7 are refused, as with each version.
+
+**Tests.** `a_client_on_the_other_step_is_refused_by_name`, `a_setting_that_differs_is_refused_by_name` (both ends, and what is let in), and `src/agreed.rs`: there and back, cut at each byte, malformed, too many, and out of order.
+
+**Done when.** `cargo test -p euc_replication -p euc_netcode -p euc_gameplay_net`; `cargo run -p xtask -- ci --affected`.
 
 ### NETC-60 A led body gives way as its own mass would
 

@@ -16,6 +16,7 @@ use euc_transport::{
     Endpoint, MessageId, SendError, TransportEvents, MAX_PACKETS_PER_FLUSH,
 };
 
+use crate::agreed::{self, AgreedSettings};
 use crate::gather::Gatherer;
 use crate::history::{StateBuf, StateHistory};
 use crate::priority::{self, Budget, Candidate};
@@ -1311,7 +1312,7 @@ impl ReplicationServer {
         for (id, _) in &events.disconnected {
             self.clients.remove(id);
         }
-        self.reconcile(endpoint, tick);
+        self.reconcile(world, endpoint, tick);
         for view in self.clients.values_mut() {
             view.nacked = 0;
         }
@@ -1450,8 +1451,9 @@ impl ReplicationServer {
             }
             let checked = Hello::decode(&m.payload).and_then(|h| {
                 self.registry
-                    .check_remote(h.schema_hash, h.class_table_hash)
-                    .map(|()| h)
+                    .check_remote(h.schema_hash, h.class_table_hash)?;
+                agreed::check(&AgreedSettings::of(world), &h.settings)?;
+                Ok(h)
             });
             match checked {
                 Ok(_) => view.hello_ok = true,
@@ -1604,7 +1606,7 @@ impl ReplicationServer {
         }
         self.last_sent = Some(tick);
         self.retired_now.clear();
-        self.reconcile(endpoint, tick);
+        self.reconcile(world, endpoint, tick);
         report.nacks = std::mem::take(&mut self.nacks);
         report.nacks_dropped = std::mem::take(&mut self.nacks_dropped);
         let full = match self.mode {
@@ -2302,7 +2304,7 @@ impl ReplicationServer {
 
     /// Drops state for connections that are gone, adds connected ones, and sends each new one
     /// the server's `Hello`.
-    fn reconcile(&mut self, endpoint: &mut Endpoint, tick: u64) {
+    fn reconcile(&mut self, world: &World, endpoint: &mut Endpoint, tick: u64) {
         self.clients.retain(|id, _| {
             endpoint
                 .connection(*id)
@@ -2326,6 +2328,7 @@ impl ReplicationServer {
                     tick_rate: self.tick_rate,
                     server_tick: tick,
                     ring_ticks: self.ring_ticks,
+                    settings: AgreedSettings::of(world),
                 }
                 .encode()
             });

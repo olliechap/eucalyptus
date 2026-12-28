@@ -209,7 +209,7 @@
 - *Loaded arms and tables* come to rest, unless something that they touch or hang on is joined in a ring (PHYS-75, done): of 240 arms that lie on their limits under a load all sleep within 15 s, and of 240 tables with up to ten times their own weight on them 239. With far more on it a table may tremble by millimetres for ever. On Rapier nine in ten never rest.
 - *Bridges and what else hangs taut* lie still under a car (PHYS-77, done): a push that lasts on a body on joints works through the tick, and joints do not chase rounding.
 - *Lifts that crush* what they carry against a ceiling push it out through themselves. A game stops such a lift, or takes the body away.
-- *A client and its server* should run the same step. Nothing refuses it otherwise (NETC-59): in a drive that was tried the client was put right by up to 2 cm, and heaps and ragdolls would differ by more.
+- *A client and its server* must run the same step, and refuse each other where a setting that decides a tick differs (`PhysicsWorldDesc::deciding`; NETC-59, review).
 - *Handling* of the example vehicles was approved on traces; not driven by a person.
 
 **Built (two faults of the backend's step, PHYS-63 and PHYS-64, done).** Joints break at the force and torque they say, whatever the kind and the number of substeps (`src/world/load.rs`); they held four times as much. A body held out of a step (`hold_body`, `hold_first_step`) has its joints off for that step, where one could be left on, which flung its other body about or stopped the solver with a panic.
