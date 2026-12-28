@@ -23,7 +23,7 @@ use crate::{
 /// Traffic members that come alive in one tick at most, and those that try to. A try looks at
 /// every lane and every car.
 pub(crate) const COMES_PER_TICK: u32 = 4;
-pub(crate) const TRIES_PER_TICK: usize = 16;
+pub(crate) const TRIES_PER_TICK: usize = 4;
 /// A member further from every lane than this gets no car.
 const LANE_WITHIN_M: f64 = 12.0;
 /// The least a new car leaves of its lane behind it and in front of it.
@@ -52,6 +52,9 @@ struct Run {
     stretch: f32,
     /// From its nose back to its front axle.
     overhang_m: f32,
+    length_m: f32,
+    /// Where its tail is; kept up only while it is to go.
+    rear: WorldPos,
     /// The road under it went. It stands where it is until it can go unseen.
     lost: bool,
 }
@@ -157,6 +160,11 @@ impl TrafficVehicles {
             if run.lost {
                 stand(world, entity);
             }
+            if (run.lost || traffic.flow.at_end().binary_search(id).is_ok())
+                && let Some(path) = world.get::<KinematicPath>(entity)
+            {
+                run.rear = back_along(path, run.length_m - run.overhang_m).unwrap_or(run.rear);
+            }
         }
     }
 
@@ -200,12 +208,12 @@ impl TrafficVehicles {
         self.runs.remove(&id);
     }
 
-    /// The cars that are to go as soon as nobody sees them, ascending: those at the end of the
-    /// road, and those whose road went.
-    pub(crate) fn leaving(&self) -> Vec<AgentId> {
+    /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
+    /// where its tail is: those at the end of the road, and those whose road went.
+    pub(crate) fn leaving(&self) -> Vec<(AgentId, WorldPos)> {
         let at_end = self.traffic.flow.at_end();
         let leaves = |(id, run): (&AgentId, &Run)| {
-            (run.lost || at_end.binary_search(id).is_ok()).then_some(*id)
+            (run.lost || at_end.binary_search(id).is_ok()).then_some((*id, run.rear))
         };
         self.runs.iter().filter_map(leaves).collect()
     }
@@ -242,10 +250,8 @@ impl TrafficVehicles {
         }
         let s_m = offset_m.max(length_m + BEHIND_M).min(last_m);
         let (front, forward) = (lane.point_at(s_m), lane.direction_at(s_m));
-        if ![front, lane.point_at(s_m - length_m)]
-            .iter()
-            .all(|at| unseen(sources, rules, *at))
-        {
+        let rear = lane.point_at(s_m - length_m);
+        if ![front, rear].iter().all(|at| unseen(sources, rules, *at)) {
             return None;
         }
         let stops_mps = STOPS_WELL * stopping_speed(lane.length_m() - s_m);
@@ -271,6 +277,8 @@ impl TrafficVehicles {
             begins_m: 0.0,
             stretch: 1.0,
             overhang_m: (half_length + axle_m).max(0.0),
+            length_m,
+            rear,
             lost: false,
         };
         let Some(path) = path_of(
@@ -361,6 +369,23 @@ fn drive(
         at.pos = pose.pos;
     }
     true
+}
+
+/// The place `back_m` behind the front axle on its path, or the path's first point.
+fn back_along(path: &KinematicPath, back_m: f32) -> Option<WorldPos> {
+    let mut left_m = (path.travelled_m() - back_m).max(0.0);
+    let mut points = path.points();
+    let mut last = points.next()?;
+    for point in points {
+        let step = point.relative_to(last);
+        let step_m = step.length();
+        if left_m <= step_m {
+            return Some(last.offset(step * (left_m / step_m)));
+        }
+        left_m -= step_m;
+        last = point;
+    }
+    Some(last)
 }
 
 fn speed_to(path: &KinematicPath, axle_m: f32, dt: f32) -> f32 {

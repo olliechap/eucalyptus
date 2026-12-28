@@ -1721,8 +1721,10 @@ A `pop_*` tool for traffic.
 **Built, and what differs from the text above.** The crate edge and the baseline entry are the Decision Maker's
 approvals (`reviews/pop13-ruling.md`).
 
-- `population_tick_on_lanes` tries at most 16 traffic members a tick (`TRIES_PER_TICK`) for its 4 places. A try looks at
-  every lane and car, and 500 members with no road would all try in one tick. A car that comes takes the place of the
+- `population_tick_on_lanes` tries at most 4 traffic members a tick (`TRIES_PER_TICK`). A try looks at every lane and
+  car, and 400 members with no road would all try in one tick. In a town of 2,025 junctions a tick with 16 refused tries
+  took 0.91 ms (worst 1.14) and one with 4 takes 0.29 ms (worst 0.46). With more than 480 traffic members near the
+  player that find no road or room, the farther ones wait for as long as that lasts. A car that comes takes the place of the
   farthest other member only if none is to spare and it is nearer.
 - `DriverParams` is `Copy` now, because `TrafficModel` is. `euc_population` links `tracing`, for the one warning.
 - The path's three parts are measured as they are gathered, not by `left_m()` after each `extend`; the sums are the same.
@@ -1730,6 +1732,12 @@ approvals (`reviews/pop13-ruling.md`).
   puts the vehicle in the right place all the same, at thousands of metres a second, so the places alone show nothing.
 - `another_way_is_taken`: with the next lane left out of the key no vehicle goes wrong, for the path is made again when
   the front passes the line. The control fails because no path changes while its car stands.
+- A car at the end of the road, or whose street unloaded, goes only when its nose and its tail are both unseen. The
+  text of step 8 gave the one place the planner had, its nose, and a truck could vanish with its back half in view
+  (`reviews/pop13-review.md`; `a_truck_goes_when_its_tail_is_out_of_view_too`).
+- The planner takes the traffic resource, not a closure that says who drives. A closure could hold a plugin's code.
+- `bench_traffic_vehicles` starts when all 150 cars are live, which is a minute or a little more: a record beside a busy
+  line waits for a gap.
 - The example's source has no view for 5 s, not 2: a record that finds no room waits 2 s and tries again.
 - The old draw was behind one number in the POP-02 tests: in `a_full_street_does_not_block_the_one_that_crosses_it` the
   street south was 300 m, which goes on past a cell edge, so no car would have drawn the short street east. It is 150 m.

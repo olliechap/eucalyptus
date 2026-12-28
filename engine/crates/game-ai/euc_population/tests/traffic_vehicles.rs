@@ -330,6 +330,52 @@ fn the_end_of_the_road() {
 }
 
 #[test]
+fn a_truck_goes_when_its_tail_is_out_of_view_too() {
+    let mut r = Roads::default();
+    r.street(End::Open(0.0, 0.0), End::Open(300.0, 0.0), ONE_WAY);
+    let mut town = Town::new(r.graph(), TierRules::default(), NoHooks);
+    town.add(record(0, 3, at(100.0, 0.0), 1));
+    town.sources(everywhere(200.0, 60.0));
+    town.tick();
+    let entity = town.entity(0).unwrap();
+    // It is within `min_spawn_m` of this one, who sees nothing.
+    town.sources(everywhere(300.0, 5.0));
+    for _ in 0..MINUTE {
+        town.tick();
+    }
+    assert_eq!(town.flow().at_end(), [AgentId(0)]);
+    let slab = town.slab(entity);
+    let (nose, tail) = (slab.nose(), slab.along(-slab.half.1));
+    assert!(far(nose, tail) > 8.0, "{slab:?}");
+
+    // Across the road from its nose. The edge of the cone is `edge` round towards the tail.
+    let eye = at(nose.0, nose.1 + 40.0);
+    let to_tail = (nose.0 - tail.0).atan2(40.0) as f32;
+    let look = |town: &mut Town, edge: f32| {
+        let middle = edge + 0.3;
+        let cone = ViewCone {
+            forward: Vec3::new(-middle.sin(), 0.0, -middle.cos()),
+            half_angle_rad: 0.3,
+            range_m: 350.0,
+        };
+        town.sources(vec![TierSource {
+            pos: eye,
+            view: Some(cone),
+        }]);
+        let sees = |p: (f64, f64)| cone.sees(eye, at(p.0, p.1));
+        (sees(nose), sees(tail))
+    };
+    assert_eq!(look(&mut town, 0.5 * to_tail), (false, true));
+    for _ in 0..10 * HZ {
+        town.tick();
+    }
+    assert_eq!(town.entity(0), Some(entity), "its tail is seen");
+    assert_eq!(look(&mut town, 1.2 * to_tail), (false, false));
+    assert_eq!(town.tick().demoted, 1);
+    assert_eq!(town.entity(0), None);
+}
+
+#[test]
 fn a_street_unloads() {
     let mut town = Town::new(grid(3, 100.0).graph(), anywhere(), NoHooks);
     town.fill(40, 20.0, 8);
@@ -508,7 +554,7 @@ fn no_road_no_car() {
     let mut r = Roads::default();
     r.street(End::Open(0.0, 0.0), End::Open(600.0, 0.0), TWO_WAY);
     let mut town = Town::new(r.graph(), anywhere(), NoHooks);
-    for id in 0..500 {
+    for id in 0..400 {
         town.add(record(id, 1, at(50.0 + id as f64 * 0.5, 22.0), 1));
     }
     let walks = |id: u64| {
@@ -535,7 +581,7 @@ fn no_road_no_car() {
         }
         put_off += stats.put_off;
         if tick % dwell == 0 {
-            assert_eq!(u64::from(put_off), 500 * (tick / dwell));
+            assert_eq!(u64::from(put_off), 400 * (tick / dwell));
         }
     }
     assert_eq!(town.live().len(), 400);

@@ -57,7 +57,8 @@ same colour.
 
 Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next tick; the
 cars behind move up. A car you keep is still a member of the population: keep its `MemberPose` where it is, or
-population takes it away as if it had stayed behind.
+population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
+notable.
 
 ## Signals
 
@@ -67,7 +68,8 @@ and change a junction with `traffic.signals_mut().set_plan(junction, plan)`.
 ## Online
 
 Only the server runs traffic. Call `make_networked_vehicle` in `spawned`; clients see the cars like any vehicle somebody else
-drives, and install no `TrafficVehicles`.
+drives, and install no `TrafficVehicles`. Give every player a source with a view: a source without one sees nobody, and cars
+come and go in plain sight from `min_spawn_m`, 25 m.
 
 ## What is not built yet
 
@@ -79,4 +81,4 @@ drives, and install no `TrafficVehicles`.
 - A car on the street wanders. It does not drive to where its record was going.
 - A car comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off` counts those that found none;
   they try again after 2 s.
-- Traffic is not saved. After a load the streets fill again.
+- Traffic and its records are not saved. After a load into a new world, put the records in the store again.

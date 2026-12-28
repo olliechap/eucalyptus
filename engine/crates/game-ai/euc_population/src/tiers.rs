@@ -261,7 +261,7 @@ impl TierPlanner {
     }
 
     /// [`Self::plan`] with traffic: its cars that are leaving go back as soon as no source sees
-    /// them and they are `min_spawn_m` off. The virtual agents that are traffic are
+    /// either end of them and both are `min_spawn_m` off. The virtual agents that are traffic are
     /// not in the plan's promotions; they come beside it, nearest first and with no cap.
     pub(crate) fn plan_with_traffic(
         &mut self,
@@ -290,7 +290,13 @@ impl TierPlanner {
             if visible {
                 plan.seen.push(l.id);
             }
-            let leaves = leaving.binary_search(&l.id).is_ok() && unseen(sources, rules, l.pos);
+            let leaves = leaving
+                .binary_search_by_key(&l.id, |(id, _)| *id)
+                .is_ok_and(|at| {
+                    [l.pos, leaving[at].1]
+                        .iter()
+                        .all(|p| unseen(sources, rules, *p))
+                });
             let to = if leaves {
                 PopTier::Virtual
             } else {
