@@ -125,7 +125,10 @@ signals.set_plan(side_street, SignalPlan::none())?; // no lights
 - **Without lights** the car from the road with the higher speed limit goes first, then the one that goes straight on, then
   the nearer. `signal_state` is `Off`: draw no lamp. Every junction has lights until you say otherwise.
 - After 20 s of giving way a car goes first, and oncoming cars brake for it, so nobody gives way for ever.
-- `traffic.flow().stats().held_by_way` counts the cars that give way now.
+- A car may start while another is still leaving, if that one will be out of its way in time. If it is not, the car
+  stops inside the junction, short of the place where the ways meet.
+- `traffic.flow().stats().held_by_way` counts the cars that give way now, and `standing_inside` those that stand in a
+  junction.
 
 ## Online
 

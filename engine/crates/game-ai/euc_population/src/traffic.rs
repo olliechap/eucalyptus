@@ -7,8 +7,13 @@
 //! comes from where all of them were when the tick began, and then all move.
 //!
 //! In a junction claims keep them apart (POP-16). A car asks for its way through before it is
-//! too near to stop, and gets it if no other car has claimed one that crosses it. It keeps the
-//! claim until its rear is out. Signals only say who may ask.
+//! too near to stop, and gets it if no other car has claimed one that crosses it. Signals only
+//! say who may ask.
+//!
+//! Once the first car's front has crossed its line, another may start in behind it (POP-22).
+//! Until the first one's rear is past the place their ways share, the other never drives faster
+//! than it can stop from before that place, whatever the first one does. So a car only ever
+//! waits for cars that crossed their lines before it.
 
 use euc_ecs::Resource;
 use euc_math::{mix64, Rng, StreamId, Vec3, WorldPos};
@@ -17,7 +22,9 @@ use euc_nav::{
     SignalState,
 };
 
-use crate::junctions::{has_waited_enough, near_m, takes_s, Curve, Place};
+use crate::junctions::{
+    has_waited_enough, near_m, takes_s, Curve, Place, Shared, SLACK_M, SPARE_S,
+};
 use crate::signals::TrafficController;
 use crate::{AgentId, DriverParams, PopulationError};
 
@@ -100,6 +107,8 @@ pub struct TrafficStats {
     pub held_by_room: u32,
     /// Cars on their way to a line where they wait for another one's way through the junction.
     pub held_by_way: u32,
+    /// Cars whose front stands inside a junction.
+    pub standing_inside: u32,
 }
 
 /// A piece of road cars are ordered on: a lane, or every connector out of one, which lie on
@@ -152,6 +161,8 @@ struct Covered {
     lane: LaneId,
     /// For a connector: the lane it leads to and its junction.
     connector: Option<(LaneId, JunctionId)>,
+    /// For a connector: the tick in which the front crossed its line.
+    crossed: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +178,10 @@ struct Car {
     lane_mps: f32,
     /// Whether the front is on the connector `ahead[0]`.
     crossing: bool,
+    /// The tick in which the front crossed the last line it came to.
+    crossed: u64,
+    /// The speed gained in the last tick, over its length.
+    gain_mps2: f32,
     /// How far along its piece the front is.
     s_m: f32,
     /// How far the front went in the last step.
@@ -234,10 +249,54 @@ struct Spot {
 struct Claim {
     arm: u8,
     curve: u32,
+    to: LaneId,
     length_m: f32,
+    /// For a car whose front has crossed its line.
+    inside: Option<Inside>,
     /// When it is at its line, for a car that has not asked yet; none for one that has its way.
     comes_s: Option<f32>,
     before: u32,
+}
+
+/// A car that has crossed its line: where its rear is, and what it was doing.
+#[derive(Clone, Copy, Debug)]
+struct Inside {
+    /// Who crossed before whom.
+    since: (u64, AgentId),
+    /// From the line; where [`Curve::rear_m`] has it.
+    rear_m: f32,
+    speed_mps: f32,
+    gain_mps2: f32,
+    most_mps: f32,
+}
+
+impl Inside {
+    /// The time until the rear is `at_m` from the line, if the car goes on as it does now.
+    fn past_s(&self, at_m: f32) -> f32 {
+        let left_m = at_m - self.rear_m;
+        if self.gain_mps2 > 0.0 {
+            takes_s(left_m, self.speed_mps, self.gain_mps2, self.most_mps).0
+        } else if self.speed_mps > STANDING_MPS {
+            left_m / self.speed_mps
+        } else {
+            f32::INFINITY
+        }
+    }
+}
+
+impl Claim {
+    /// The way of a car that has not crossed its line.
+    fn of(car: &Car, signal: SignalSlotId, connector: &LaneConnector) -> Self {
+        Self {
+            arm: signal.arm,
+            curve: NONE,
+            to: connector.to,
+            length_m: car.length_m,
+            inside: None,
+            comes_s: None,
+            before: NONE,
+        }
+    }
 }
 
 /// The cars on their way to one line.
@@ -288,12 +347,16 @@ struct Entry {
     held: Option<(usize, Hold)>,
     /// The most it may speed up behind a car that joins the same lane from beside it.
     beside_mps2: f32,
+    /// From its front to where it must be able to stop inside a junction, before the place its
+    /// way shares with that of a car which crossed its line first.
+    stop_m: f32,
 }
 
 /// The cars. Ascending by id, whatever order they came in.
 #[derive(Clone, Debug)]
 pub struct TrafficFlow {
     dt: f32,
+    tick: u64,
     seen: u64,
     cars: Vec<Car>,
     lost: Vec<AgentId>,
@@ -327,6 +390,7 @@ impl TrafficFlow {
         check_tick_hz(tick_hz)?;
         Ok(Self {
             dt: 1.0 / tick_hz as f32,
+            tick: 0,
             seen: 0,
             cars: Vec::new(),
             lost: Vec::new(),
@@ -394,6 +458,8 @@ impl TrafficFlow {
             lane_length_m: 0.0,
             lane_mps: 0.0,
             crossing: false,
+            crossed: 0,
+            gain_mps2: 0.0,
             s_m: car.s_m,
             // As if it had driven here.
             moved_m: car.speed_mps * self.dt,
@@ -505,6 +571,7 @@ impl TrafficFlow {
             add(u64::from(c.given_up) << 32 | u64::from(c.waited_s.to_bits()));
             let held_at = c.held_at.map_or(0, |lane| u64::from(lane.to_bits()) + 1);
             add(held_at << 32 | u64::from(c.gave_way_s.to_bits()));
+            add(c.crossed << 32 ^ u64::from(c.gain_mps2.to_bits()));
             for hop in c.ahead.iter().flatten() {
                 add(u64::from(hop.connector.to.to_bits()));
             }
@@ -514,6 +581,7 @@ impl TrafficFlow {
 
     /// One fixed tick. Allocates nothing once its scratch has grown to the cars.
     pub fn step(&mut self, lanes: &LaneGraph) {
+        self.tick += 1;
         self.lost.clear();
         if self.seen != lanes.revision() {
             self.seen = lanes.revision();
@@ -544,8 +612,9 @@ impl TrafficFlow {
         }
         for (car, v) in self.cars.iter_mut().zip(&self.speeds) {
             let moved = (car.speed_mps + v) * 0.5 * self.dt;
+            car.gain_mps2 = (v - car.speed_mps) / self.dt;
             car.speed_mps = *v;
-            car.advance(moved, lanes);
+            car.advance(moved, self.tick, lanes);
         }
         for (car, e) in self.cars.iter_mut().zip(&self.entries) {
             let stands_for_way = matches!(e.held, Some((hop, Hold::Way))
@@ -618,6 +687,7 @@ impl TrafficFlow {
             Entry {
                 held: None,
                 beside_mps2: f32::INFINITY,
+                stop_m: f32::INFINITY,
             },
         );
         // Both are as new from the last tick, but for their size: a town has many more lanes than
@@ -628,6 +698,9 @@ impl TrafficFlow {
         self.order_joining();
 
         let joining = std::mem::take(&mut self.joining);
+        for j in joining.iter().filter(|j| j.is_in) {
+            self.keep_clear(lanes, j);
+        }
         for j in &joining {
             let i = j.car as usize;
             // Past a line it stops at, a car takes nobody's place.
@@ -657,7 +730,7 @@ impl TrafficFlow {
             let Some(hop) = c.ahead[j.hop as usize] else {
                 continue;
             };
-            let (length_m, needs_m) = (c.length_m, c.needs_m());
+            let needs_m = c.needs_m();
             let mut comes_s = None;
             if let Some(hold) = hold {
                 self.entries[i].held = Some((j.hop as usize, hold));
@@ -674,7 +747,11 @@ impl TrafficFlow {
                 }
                 self.promised[j.lane.slot() as usize] += needs_m;
             }
-            self.claim(lanes, j.signal, j.from, &hop.connector, length_m, comes_s);
+            let claim = Claim {
+                comes_s,
+                ..Claim::of(c, j.signal, &hop.connector)
+            };
+            self.claim(lanes, j.from, &hop.connector, claim);
         }
         for j in &joining {
             self.promised[j.lane.slot() as usize] = 0.0;
@@ -695,12 +772,20 @@ impl TrafficFlow {
                 .then(a.to_join_m.total_cmp(&b.to_join_m))
                 .then(a.id.cmp(&b.id))
         });
-        for pair in self.joining.windows(2) {
-            let (front, behind) = (&pair[0], &pair[1]);
+        for (at, behind) in self.joining.iter().enumerate() {
+            // One that waits inside for a car of another arm is not in that car's way, and would
+            // wait for ever if it were followed.
+            let before = self.joining[..at].iter().rev();
+            let front = before
+                .take_while(|front| front.lane == behind.lane)
+                .find(|front| {
+                    front.signal.arm == behind.signal.arm
+                        || self.entries[front.car as usize].stop_m == f32::INFINITY
+                });
             // A way that comes round to a lane again has the car in the list twice.
-            if front.lane != behind.lane || front.car == behind.car {
+            let Some(front) = front.filter(|front| front.car != behind.car) else {
                 continue;
-            }
+            };
             let lead = &self.cars[front.car as usize];
             let c = &self.cars[behind.car as usize];
             let gap = behind.to_join_m - front.to_join_m - lead.length_m;
@@ -790,19 +875,29 @@ impl TrafficFlow {
             let c = &self.cars[j.car as usize];
             if let (true, Some(hop)) = (j.is_in, c.ahead[j.hop as usize]) {
                 self.promised[j.lane.slot() as usize] += c.needs_m();
-                self.claim(lanes, j.signal, j.from, &hop.connector, c.length_m, None);
+                let mut claim = Claim::of(c, j.signal, &hop.connector);
+                if c.crossing && j.hop == 0 {
+                    claim.inside = Some(c.inside(c.crossed, c.s_m));
+                }
+                self.claim(lanes, j.from, &hop.connector, claim);
             }
         }
         for i in 0..self.cars.len() {
+            let mut front_m = self.cars[i].s_m;
             for k in 0..BODY {
                 let c = &self.cars[i];
                 let Some(b) = c.covers[k] else { break };
+                front_m += b.length_m;
                 let Some((to, _)) = b.connector else { continue };
                 let ways = lanes.successors(b.lane).iter();
                 if let Some(way) = ways.clone().find(|w| w.to == to)
                     && let ConnectorKind::Junction { signal, .. } = way.kind
                 {
-                    self.claim(lanes, signal, b.lane, way, c.length_m, None);
+                    let claim = Claim {
+                        inside: Some(c.inside(b.crossed, front_m)),
+                        ..Claim::of(c, signal, way)
+                    };
+                    self.claim(lanes, b.lane, way, claim);
                 }
             }
         }
@@ -855,46 +950,61 @@ impl TrafficFlow {
         spots.binary_search_by_key(&junction, |s| s.junction).ok()
     }
 
-    /// Notes that a car has its way through a junction, or that it comes in `comes_s`.
+    /// Notes that a car has its way through a junction, or when it comes.
     fn claim(
         &mut self,
         lanes: &LaneGraph,
-        signal: SignalSlotId,
         from: LaneId,
         connector: &LaneConnector,
-        length_m: f32,
-        comes_s: Option<f32>,
+        mut claim: Claim,
     ) {
-        let Some(spot) = self.spot(signal.junction) else {
+        let ConnectorKind::Junction { junction, .. } = connector.kind else {
             return;
         };
-        let Some(curve) = self.curve(lanes, from, connector) else {
+        let (Some(spot), Some(curve)) = (self.spot(junction), self.curve(lanes, from, connector))
+        else {
             return;
         };
-        let before = std::mem::replace(&mut self.spots[spot].claim, self.claims.len() as u32);
-        self.claims.push(Claim {
-            arm: signal.arm,
-            curve,
-            length_m,
-            comes_s,
-            before,
-        });
+        claim.curve = curve;
+        if let Some(inside) = &mut claim.inside {
+            inside.rear_m = self.curves[curve as usize].rear_m(inside.rear_m, claim.length_m);
+        }
+        claim.before = std::mem::replace(&mut self.spots[spot].claim, self.claims.len() as u32);
+        self.claims.push(claim);
+    }
+
+    /// The place a way shares with a claimed one: on the way itself, then on the claimed one.
+    fn shared(&self, curve: u32, length_m: f32, to: LaneId, claim: &Claim) -> Option<[Shared; 2]> {
+        let (mine, other) = (
+            &self.curves[curve as usize],
+            &self.curves[claim.curve as usize],
+        );
+        let mut shared = mine.shared(length_m, other, claim.length_m)?;
+        // Ways that join one lane part nowhere.
+        if claim.to == to {
+            for s in &mut shared {
+                s.end_m = f32::INFINITY;
+            }
+        }
+        Some(shared)
     }
 
     /// Whether a car that asks for its way finds it claimed, or finds no gap before one that
-    /// goes first.
+    /// goes first. If not, notes where it must be able to stop inside.
     fn gives_way(&mut self, lanes: &LaneGraph, j: &Joining) -> bool {
         let c = &self.cars[j.car as usize];
         let (Some(spot), Some(hop)) = (self.spot(j.signal.junction), c.ahead[j.hop as usize])
         else {
             return false;
         };
-        let (length_m, accel) = (c.length_m, c.driver.max_accel_m_s2);
-        let (line_s, line_mps) = takes_s(j.to_line_m, c.speed_mps, accel, c.lane_mps);
+        let (length_m, accel, speed_mps) = (c.length_m, c.driver.max_accel_m_s2, c.speed_mps);
+        let was_held = c.held_at == Some(j.from);
+        let (line_s, line_mps) = takes_s(j.to_line_m, speed_mps, accel, c.lane_mps);
         let through_m = hop.connector.length_m + length_m;
         let most_mps = hop.connector_mps;
         let clear_s = line_s + takes_s(through_m, line_mps, accel, most_mps).0;
         let mut mine = None;
+        let mut stop_m = f32::INFINITY;
         let mut at = self.spots[spot].claim;
         while at != NONE {
             let claim = self.claims[at as usize];
@@ -909,13 +1019,71 @@ impl TrafficFlow {
             let Some(mine) = mine else {
                 return false;
             };
-            let other = &self.curves[claim.curve as usize];
-            let mine = &self.curves[mine as usize];
-            if mine.conflicts(length_m, other, claim.length_m) {
+            let Some([here, there]) = self.shared(mine, length_m, j.lane, &claim) else {
+                continue;
+            };
+            // One that has not crossed its line yet goes first, all the way.
+            let Some(other) = claim.inside else {
+                return true;
+            };
+            let past_m = there.end_m + SLACK_M;
+            if other.rear_m >= past_m {
+                continue;
+            }
+            // Behind one that has, it must be able to stop before the place they share, whatever
+            // the other does.
+            let left_m = j.to_line_m + here.start_m - SLACK_M;
+            // One that was held starts only with room to spare; one that was let in can stop
+            // there as long as it can stop at its line, and is not held again for the difference.
+            let spare_m = 1.5 * stopping_m(speed_mps) + 1.0;
+            if here.start_m <= SLACK_M || (was_held && left_m < spare_m) {
                 return true;
             }
+            // And it starts only if the other looks to be gone in time.
+            let out_m = past_m.min(self.curves[claim.curve as usize].length_m());
+            let there_s = line_s + takes_s(here.start_m, line_mps, accel, most_mps).0;
+            if other.past_s(out_m) + SPARE_S > there_s {
+                return true;
+            }
+            stop_m = stop_m.min(left_m);
         }
+        let e = &mut self.entries[j.car as usize];
+        e.stop_m = e.stop_m.min(stop_m);
         false
+    }
+
+    /// Notes where a car that is in must be able to stop: before the place its way shares with
+    /// that of one which crossed its line first, until that one's rear is past it.
+    fn keep_clear(&mut self, lanes: &LaneGraph, j: &Joining) {
+        let c = &self.cars[j.car as usize];
+        let (Some(spot), Some(hop)) = (self.spot(j.signal.junction), c.ahead[j.hop as usize])
+        else {
+            return;
+        };
+        let crossed = c.crossing && j.hop == 0;
+        let since = crossed.then_some((c.crossed, c.id));
+        let to_line_m = if crossed { -c.s_m } else { j.to_line_m };
+        let length_m = c.length_m;
+        let mut at = self.spots[spot].claim;
+        while at != NONE {
+            let claim = self.claims[at as usize];
+            at = claim.before;
+            let Some(other) = claim.inside.filter(|_| claim.arm != j.signal.arm) else {
+                continue;
+            };
+            if since.is_some_and(|since| since < other.since) {
+                continue;
+            }
+            let Some(mine) = self.curve(lanes, j.from, &hop.connector) else {
+                return;
+            };
+            if let Some([here, there]) = self.shared(mine, length_m, j.lane, &claim)
+                && other.rear_m < there.end_m + SLACK_M
+            {
+                let e = &mut self.entries[j.car as usize];
+                e.stop_m = e.stop_m.min(to_line_m + here.start_m - SLACK_M);
+            }
+        }
     }
 
     /// Whether the car would be out of the junction behind it once it stood in `lane`, of
@@ -956,7 +1124,7 @@ impl TrafficFlow {
         let c = &self.cars[i];
         let e = &self.entries[i];
         let look = c.look_m();
-        let mut most = f32::INFINITY;
+        let mut most = stopping_speed(e.stop_m);
         let mut a = c.free_mps2().min(e.beside_mps2);
         // The first car on the way is the one to follow.
         let mut lead = self.next_on(i).map(|p| (p.car, p.front_m - c.s_m));
@@ -1016,12 +1184,14 @@ impl TrafficFlow {
             self.entries.iter().filter(is).count() as u32
         };
         let standing = |c: &&Car| c.speed_mps < STANDING_MPS;
+        let inside = |c: &&Car| c.crossing && c.ahead[0].is_some_and(|h| h.is_junction());
         self.stats = TrafficStats {
             cars: self.cars.len() as u32,
             standing: self.cars.iter().filter(standing).count() as u32,
             held_by_signal: held(Hold::Signal),
             held_by_room: held(Hold::Room),
             held_by_way: held(Hold::Way),
+            standing_inside: self.cars.iter().filter(standing).filter(inside).count() as u32,
         };
         self.at_end.clear();
         for c in self.cars.iter().filter(standing) {
@@ -1082,6 +1252,17 @@ impl Car {
             lane(hop.connector.to, out);
         }
         out.piece_m = self.piece_length_m();
+    }
+
+    /// The car on a connector whose line its front crossed at `tick`, and is `front_m` past.
+    fn inside(&self, tick: u64, front_m: f32) -> Inside {
+        Inside {
+            since: (tick, self.id),
+            rear_m: front_m,
+            speed_mps: self.speed_mps,
+            gain_mps2: self.gain_mps2,
+            most_mps: self.wants_mps(),
+        }
     }
 
     /// The lane that ends where the connector `ahead[hop]` begins.
@@ -1310,7 +1491,7 @@ impl Car {
     }
 
     /// Moves the front on, over the ends of lanes and connectors, and draws what that uses up.
-    fn advance(&mut self, moved_m: f32, lanes: &LaneGraph) {
+    fn advance(&mut self, moved_m: f32, tick: u64, lanes: &LaneGraph) {
         self.s_m += moved_m;
         self.moved_m = moved_m;
         while self.s_m > self.piece_length_m() {
@@ -1336,6 +1517,7 @@ impl Car {
                     length_m,
                     lane: self.lane,
                     connector,
+                    crossed: self.crossed,
                 });
             }
             if self.crossing || hop.connector.length_m <= 0.0 {
@@ -1349,6 +1531,7 @@ impl Car {
                 self.draw(lanes);
             } else {
                 self.crossing = true;
+                self.crossed = tick;
                 self.gave_way_s = 0.0;
             }
         }
@@ -1455,8 +1638,8 @@ mod tests {
         assert_eq!(flow.cars[0].lane, last);
     }
 
-    /// A standing car on `lane` that goes straight on at the junction ahead.
-    fn straight_on(g: &LaneGraph, id: u64, (lane, s_m): (LaneId, f32)) -> TrafficCar {
+    /// A standing car on `lane` that leaves the junction ahead the way `goes`.
+    fn bound(g: &LaneGraph, id: u64, (lane, s_m): (LaneId, f32), goes: Vec3) -> TrafficCar {
         let car = |seed| TrafficCar {
             id: AgentId(id),
             seed,
@@ -1466,27 +1649,22 @@ mod tests {
             length_m: 4.5,
             driver: DriverParams::default(),
         };
-        let straight = |seed: &u64| {
+        let goes_there = |seed: &u64| {
             let mut flow = TrafficFlow::new(60).unwrap();
             flow.insert(g, car(*seed)).unwrap();
-            let [begins, ends] = flow.cars[0].ahead[0].unwrap().headings;
-            begins.dot(ends) > 0.9
+            flow.cars[0].ahead[0].unwrap().headings[1].dot(goes) > 0.9
         };
-        car((0..64).find(straight).unwrap())
+        car((0..64).find(goes_there).unwrap())
     }
 
     #[test]
     fn two_that_have_waited_do_not_swap() {
-        let mut g = cross(100.0).graph();
-        let slots: Vec<SignalSlotId> = g.signal_slots().collect();
-        for slot in slots {
-            g.set_signal_state(slot, SignalState::Off);
-        }
+        let g = cross(100.0).graph();
         let mut flow = TrafficFlow::new(60).unwrap();
         let from_west = lane_at(&g, -16.0, 1.75, 1.0, 0.0);
         let from_north = lane_at(&g, -1.75, -16.0, 0.0, 1.0);
-        flow.insert(&g, straight_on(&g, 0, from_west)).unwrap();
-        flow.insert(&g, straight_on(&g, 1, from_north)).unwrap();
+        flow.insert(&g, bound(&g, 0, from_west, Vec3::X)).unwrap();
+        flow.insert(&g, bound(&g, 1, from_north, Vec3::Z)).unwrap();
         flow.cars[0].gave_way_s = 20.02;
         flow.cars[1].gave_way_s = 20.0;
         let mut entered = [None; 2];
@@ -1508,5 +1686,35 @@ mod tests {
         }
         assert!(entered[0].is_some_and(|t| t < 3 * 60), "{entered:?}");
         assert!(through.iter().all(Option::is_some), "{through:?}");
+    }
+
+    #[test]
+    fn a_car_that_waits_inside_is_not_followed() {
+        // From the west across, and from the east by the near turn, into one lane to the north.
+        let g = cross(100.0).graph();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let from_west = lane_at(&g, -16.0, 1.75, 1.0, 0.0);
+        let from_east = lane_at(&g, 16.0, -1.75, -1.0, 0.0);
+        let north = -Vec3::Z;
+        flow.insert(&g, bound(&g, 0, from_west, north)).unwrap();
+        flow.insert(&g, bound(&g, 1, from_east, north)).unwrap();
+        let ways = [0, 1].map(|i| {
+            let c: &Car = &flow.cars[i];
+            Curve::of(&g, c.lane, &c.ahead[0].unwrap().connector).unwrap()
+        });
+        let [_, near] = ways[0].shared(4.5, &ways[1], 4.5).unwrap();
+        // The first one is 3 m over its line and the other stands before the place they share.
+        for (i, in_m) in [(0, 3.0), (1, near.start_m - SLACK_M - 0.1)] {
+            let c = &mut flow.cars[i];
+            c.advance(c.to_piece_end_m() + in_m, 1 + i as u64, &g);
+        }
+        let to_join = |c: &Car| c.to_piece_end_m();
+        assert!(to_join(&flow.cars[1]) < to_join(&flow.cars[0]));
+        flow.step(&g);
+        assert!(flow.entries[1].stop_m < 0.2);
+        for _ in 0..20 * 60 {
+            flow.step(&g);
+        }
+        assert!(flow.cars.iter().all(|c| c.turns > 0 && !c.crossing));
     }
 }

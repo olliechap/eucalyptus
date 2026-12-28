@@ -179,18 +179,17 @@ worst tick 0.83 ms. Limits:
 its own phase. A plan's phase holds an `ArmSet` of any arms, even ones that cross. `SignalPlan::none()` puts the lights
 out. Lights do not decide who meets whom: a car asks for its way through a junction about 4 s before its line, always
 before it is too near to stop, and gets it only if no car has claimed a way from another arm that comes too close to its own. It keeps
-the claim until its rear is out. So no two cars touch in a junction, whatever the lights show. Ways are compared by the
+the claim until its rear is past the place the ways share (POP-22). So no two cars touch in a junction, whatever the lights show. Ways are compared by the
 distance of their curves, more for a long body on a tight bend. First goes a car that has given way for 20 s,
 then, without lights, the one from the road with the higher limit, then straight on before a turn, then the nearer. A car also
 waits for one that goes before it and would come before it is out, which is a gap of 4 to 7 s. Cars behind one that
 waits wait too, or two that turn across each other could wait for each other's followers. One that has given way
 through a green may still go at amber. A junction starts at a phase and a part of its green that come from its id, so a town
 does not change in step. Tests: `tests/traffic.rs`, `tests/traffic_vehicles.rs`: 150 cars for ten minutes with lights, with
-none and with every arm green for ever; 225 cars for twenty minutes with none standing longer than 162 and 181 s. Two arms at
-once let through twice as many cars that go straight on, and 1.24 times as many with turns drawn. Measured in a
+none and with every arm green for ever; 250 cars for twenty minutes. Two arms at
+once let through twice as many cars that go straight on, and 1.5 times as many with turns drawn. Measured in a
 4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
 or goes costs the signals up to 3.0 ms at that size. Limits:
-- A car claims its whole way until its rear is out, so one that turns waits a little longer than a driver would.
 - In a street of one lane a car that waits to turn across holds up the ones behind it (POP-15, POP-19).
 - Claims know the traffic's own cars only, not the player, a parked car or one the game took (POP-14).
 - With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
@@ -198,9 +197,23 @@ or goes costs the signals up to 3.0 ms at that size. Limits:
 - Where a street loads or goes with a car at its line, the car may get another way and claims that.
 - A car stands with its tail in the junction behind it in a block shorter than itself; two such blocks in a ring can lock.
 
+**Built, in review (claims that end where the ways part, POP-22).** For two ways that come too close there is a first and
+a last point on each where they do. Once a car's front has crossed its line, another may start in behind it. Until the first
+one's rear is past the last point, the other never drives faster than it can stop from half a metre before the first
+point on its own way, whatever the first one does. That alone keeps them apart. It is let in only when the first one looks to be
+gone half a second before it could be there, so stops inside are rare: none in the towns below. A car waits only for cars that crossed
+before it, so no ring of them can form. A car that waits inside is not followed by one of another arm that joins the same
+lane. 150 cars pass 3,712 junctions in ten minutes with no lights, where it was 2,813 with each way held to the end, and 2,141
+with the default lights, where it was 1,838. 0.040 ms a tick for 150 cars. `TrafficStats::standing_inside` counts cars that stand in a
+junction. Limits:
+- A car may stop inside a junction, before the place it shares, when the one that crossed before it slows down. While it stands
+  there it holds its own way, so others wait for it too.
+- A car that joins a lane waits until the one before it is out of the junction, but may roll up to it.
+- The first car holds a place that it has not reached yet, however far off.
+
 **Still to do.** Cars with bodies near the player (POP-14), lane
 changes (POP-15), parking (POP-17), spawns hidden by buildings (POP-18), longer greens, green waves and
-`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), claims that end where the ways part (POP-22), pedestrians, dispatch, schedules and overrides (P5).
+`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians, dispatch, schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
 packages that use them.
 

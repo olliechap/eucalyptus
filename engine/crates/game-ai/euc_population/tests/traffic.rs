@@ -835,6 +835,9 @@ struct Drive {
     least_turns: u32,
     turns: u32,
     longest_stand_s: u32,
+    /// Seconds all cars stood, and those of them inside a junction.
+    stood_s: u32,
+    stood_inside_s: u32,
 }
 
 /// Drives `traffic` for `ticks`, or until two cars touch, looking every `every` ticks.
@@ -847,9 +850,13 @@ fn drive(
 ) -> Result<Drive, String> {
     let centres: Vec<P> = g.junctions().map(|(_, p, _)| (p.0.x, p.0.z)).collect();
     let mut turns: BTreeMap<AgentId, (Option<usize>, u32)> = BTreeMap::new();
+    let mut stood = (0, 0);
     for tick in 0..ticks {
         traffic.step(g);
         watch.see(g, &traffic.flow);
+        let stats = traffic.flow.stats();
+        stood.0 += stats.standing;
+        stood.1 += stats.standing_inside;
         if tick % every == 0
             && let Some(pair) = watch.touching(&traffic.flow)
         {
@@ -872,6 +879,8 @@ fn drive(
         least_turns: turns.values().map(|t| t.1).min().unwrap_or(0),
         turns: turns.values().map(|t| t.1).sum(),
         longest_stand_s: watch.longest_stand / HZ,
+        stood_s: stood.0 / HZ,
+        stood_inside_s: stood.1 / HZ,
     })
 }
 
@@ -939,6 +948,13 @@ fn ten_minutes_without_a_touch() {
             _ => 90,
         };
         assert!(drove.longest_stand_s < most_s, "{lights:?}: {drove:?}");
+        // With each way held until the rear was out of the junction it was 1,838 and 2,813.
+        let least = match lights {
+            Lights::Default => 1_838,
+            _ => 3_095,
+        };
+        assert!(drove.turns >= least, "{lights:?}: {drove:?}");
+        assert!(drove.stood_inside_s * 100 < drove.stood_s, "{drove:?}");
         assert!(drove.least_turns >= 5, "{lights:?}: {drove:?}");
     });
 }
@@ -946,10 +962,10 @@ fn ten_minutes_without_a_touch() {
 #[test]
 fn a_full_town_keeps_moving() {
     side_by_side(&[Lights::Default, Lights::Off], |lights| {
-        let (mut g, mut traffic) = town(225, lights);
+        let (mut g, mut traffic) = town(250, lights);
         let mut watch = Watch::default();
         let drove = drive(&mut g, &mut traffic, &mut watch, 72_000, 6).unwrap();
-        println!("225 cars, {lights:?}: {drove:?}");
+        println!("250 cars, {lights:?}: {drove:?}");
         assert!(drove.turns > 3_000, "{lights:?}: {drove:?}");
         assert!(drove.longest_stand_s < 240, "{lights:?}: {drove:?}");
         assert!(drove.least_turns >= 5, "{lights:?}: {drove:?}");
@@ -1259,6 +1275,220 @@ fn two_turners_that_cross_do_not_lock() {
         assert_eq!(apart < 10, together, "{radius_m} m: {went:?}");
         assert!(together || apart > HZ, "{radius_m} m: {went:?}");
     }
+}
+
+/// Two cars of one junction, the first a step ahead of the second, and what they do.
+struct Pair {
+    g: LaneGraph,
+    traffic: Traffic,
+    /// The lights run; otherwise they show what the test sets.
+    lights: bool,
+    watch: Watch,
+    tick: u32,
+    /// When each front crossed its line.
+    crossed: BTreeMap<u64, u32>,
+    /// The slowest each has been since then, until it was out.
+    slowest_in: BTreeMap<u64, f32>,
+}
+
+impl Pair {
+    fn new((g, traffic): (LaneGraph, Traffic)) -> Self {
+        Self {
+            g,
+            traffic,
+            lights: true,
+            watch: Watch::default(),
+            tick: 0,
+            crossed: BTreeMap::new(),
+            slowest_in: BTreeMap::new(),
+        }
+    }
+
+    fn put(&mut self, new: TrafficCar) {
+        self.watch.lengths.insert(new.id, f64::from(new.length_m));
+        self.traffic.flow.insert(&self.g, new).unwrap();
+    }
+
+    /// One tick, in which nobody may touch.
+    fn step(&mut self) {
+        if self.lights {
+            self.traffic.step(&mut self.g);
+        } else {
+            self.traffic.flow.step(&self.g);
+        }
+        self.watch.see(&self.g, &self.traffic.flow);
+        let touch = self.watch.touching(&self.traffic.flow);
+        assert_eq!(touch, None, "at tick {}", self.tick);
+        let ids: Vec<u64> = self.traffic.flow.ids().map(|id| id.0).collect();
+        for id in ids {
+            let (x, z, v) = front(&self.g, &self.traffic.flow, id);
+            if inside(x, z) {
+                self.crossed.entry(id).or_insert(self.tick);
+                let slowest = self.slowest_in.entry(id).or_insert(v);
+                *slowest = slowest.min(v);
+            }
+        }
+        self.tick += 1;
+    }
+
+    fn step_until(&mut self, most_s: u32, done: impl Fn(&Self) -> bool) {
+        let end = self.tick + most_s * HZ;
+        while !done(self) {
+            assert!(self.tick < end, "crossed {:?}", self.crossed);
+            self.step();
+        }
+    }
+
+    fn at(&self, id: u64) -> (f64, f64, f32) {
+        front(&self.g, &self.traffic.flow, id)
+    }
+}
+
+#[test]
+fn the_next_one_starts_in_time() {
+    let mut p = Pair::new(crossing(300.0, RADIUS_M, SignalPlan::none()));
+    p.traffic.step(&mut p.g);
+    let mut lorry = bound(&p.g, 0, 16.0, 0.0, (WEST, WEST));
+    lorry.length_m = 12.0;
+    lorry.driver.max_accel_m_s2 = 1.0;
+    p.put(lorry);
+    let (south, west) = ((NORTH, NORTH), (EAST, NORTH));
+    let next = [(1, south), (2, west)].map(|(id, way)| bound(&p.g, id, 16.0, 0.0, way));
+    next.into_iter().for_each(|c| p.put(c));
+    for _ in 0..30 * HZ {
+        p.step();
+    }
+    let at_s = [0, 1, 2].map(|id| p.crossed[&id] as f32 / HZ as f32);
+    println!(
+        "fronts cross at {at_s:?} s, slowest inside {:?}",
+        p.slowest_in
+    );
+    assert!(at_s[0] < at_s[1] && at_s[1] < 7.5, "{at_s:?}");
+    assert!(at_s[1] < at_s[2] && at_s[2] < 12.0, "{at_s:?}");
+    assert!(p.slowest_in.values().all(|v| *v > 0.1));
+}
+
+/// A slow body of `length_m` drives west over a junction, 8 m before the next one, and a car
+/// comes north behind it. Then another car stands in the first one's way out, at a red light.
+fn behind_one_that_stops(length_m: f32) -> Pair {
+    let mut r = Roads::default();
+    let (j, next) = (r.junction(0.0, 0.0), r.junction(-36.0, 0.0));
+    r.street_of(End::Open(200.0, 0.0), End::At(j), ONE_WAY, 8.0);
+    r.street_of(End::At(j), End::At(next), ONE_WAY, 8.0);
+    r.street(End::At(next), End::Open(-200.0, 0.0), ONE_WAY);
+    r.street(End::Open(0.0, 200.0), End::At(j), ONE_WAY);
+    r.street(End::At(j), End::Open(0.0, -200.0), ONE_WAY);
+    let g = r.graph();
+    let mut p = Pair::new((g, Traffic::new(HZ).unwrap()));
+    p.lights = false;
+    let at = lane_at(&p.g, 16.0, 0.0, -1.0, 0.0);
+    let mut first = car(0, seed_for(&p.g, at, |x, _| x < -16.0), at);
+    first.length_m = length_m;
+    first.driver.max_accel_m_s2 = 1.0;
+    first.driver.desired_speed_factor = 0.5;
+    p.put(first);
+    p.step_until(10, |p| p.crossed.contains_key(&0));
+    let at = lane_at(&p.g, 0.0, 16.0, 0.0, -1.0);
+    let mut second = car(1, seed_for(&p.g, at, |_, z| z < -16.0), at);
+    second.driver.max_accel_m_s2 = 2.5;
+    p.put(second);
+    p
+}
+
+/// Puts the car in the way that [`behind_one_that_stops`] tells of.
+fn stop_the_first(p: &mut Pair) {
+    show_the_first(p, SignalState::Red);
+    p.put(car(2, 0, lane_at(&p.g, -20.0, 0.0, -1.0, 0.0)));
+}
+
+fn show_the_first(p: &mut Pair, state: SignalState) {
+    let lane = lane_at(&p.g, -20.0, 0.0, -1.0, 0.0).0;
+    let slot = p.g.signal_slot(junction(1), lane).unwrap();
+    p.g.set_signal_state(slot, state);
+}
+
+#[test]
+fn a_car_that_stops_inside_is_not_hit() {
+    let mut p = behind_one_that_stops(12.0);
+    p.step_until(20, |p| p.crossed.contains_key(&1));
+    stop_the_first(&mut p);
+    for _ in 0..30 * HZ {
+        p.step();
+    }
+    let ((x, _, v), (_, z, w)) = (p.at(0), p.at(1));
+    println!("the first stands at {x}, the second at {z}");
+    // The first one's rear is on the way north, and the second stands before that.
+    assert!(v < 0.1 && x + 12.0 > -3.0, "{x} {v}");
+    assert!(w < 0.1 && z > 1.0 && z < 14.0, "{z} {w}");
+    assert_eq!(p.traffic.flow.stats().standing_inside, 2);
+    show_the_first(&mut p, SignalState::Off);
+    p.step_until(20, |p| p.at(0).0 < -50.0 && p.at(1).1 < -20.0);
+}
+
+#[test]
+fn wherever_the_first_one_stops_it_is_not_hit() {
+    // Its rear comes to stand from 5.4 m past the middle of the other way to right on it.
+    let mut stood = 0;
+    let lengths = (0..12).map(|k| 8.2 + 0.5 * k as f32);
+    let count = lengths.len();
+    for length_m in lengths {
+        let mut p = behind_one_that_stops(length_m);
+        p.step_until(20, |p| p.crossed.contains_key(&1));
+        stop_the_first(&mut p);
+        for _ in 0..20 * HZ {
+            p.step();
+        }
+        let z = p.at(1).1;
+        println!("{length_m} m long: the second is at {z}");
+        assert!(!(-14.0..1.0).contains(&z), "{length_m} m long: {z}");
+        stood += usize::from(z > 0.0);
+    }
+    assert!(stood > 3 && stood < count - 1, "{stood} of {count}");
+}
+
+#[test]
+fn a_tail_past_the_place_holds_nobody() {
+    let mut p = behind_one_that_stops(8.0);
+    stop_the_first(&mut p);
+    p.step_until(30, |p| p.at(1).1 < -20.0);
+    let (x, _, v) = p.at(0);
+    println!("the first stands at {x}");
+    assert!(v < 0.1 && x + 8.0 > -14.0 && x + 8.0 < -2.0, "{x} {v}");
+}
+
+#[test]
+fn two_that_join_do_not_lock() {
+    let mut p = Pair::new(crossing(300.0, RADIUS_M, all_green()));
+    p.traffic.step(&mut p.g);
+    let across = bound(&p.g, 0, 16.0, 0.0, (EAST, NORTH));
+    let near = bound(&p.g, 1, 16.0, 0.0, (WEST, NORTH));
+    p.put(across);
+    p.step_until(10, |p| p.crossed.contains_key(&0));
+    p.put(near);
+    p.step_until(20, |p| p.at(0).1 < -25.0 && p.at(1).1 < -25.0);
+    println!("crossed at {:?}, slowest {:?}", p.crossed, p.slowest_in);
+}
+
+#[test]
+fn oncoming_cars_do_not_brake_for_a_turner() {
+    // The nearest one before which the turner still goes.
+    let slowest = (40..120).step_by(2).find_map(|back_m| {
+        let mut p = Pair::new(crossing(300.0, RADIUS_M, all_green()));
+        p.traffic.step(&mut p.g);
+        let turner = bound(&p.g, 0, 16.0, 0.0, (EAST, NORTH));
+        let comes = bound(&p.g, 1, back_m as f32, 13.5, (WEST, WEST));
+        p.put(turner);
+        p.traffic.flow.insert(&p.g, comes).ok()?;
+        let mut slowest = f32::INFINITY;
+        while !p.crossed.contains_key(&1) {
+            p.step();
+            slowest = slowest.min(p.at(1).2);
+        }
+        let first = p.crossed.get(&0).is_some_and(|t| *t < p.crossed[&1]);
+        println!("{back_m} m: the turner is first {first}, the other does {slowest} m/s");
+        first.then_some(slowest)
+    });
+    assert!(slowest.unwrap() > 0.9 * LIMIT_MPS, "{slowest:?}");
 }
 
 #[test]

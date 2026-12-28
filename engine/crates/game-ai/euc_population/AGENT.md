@@ -37,7 +37,9 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   so that nothing but the model holds two cars apart: every acceleration comes from where all cars were
   when the tick began, and there is no clamp. If two overlap, find out why; do not push them apart. In a
   junction claims keep them apart, not the lights: a car claims its way before it is too near to stop
-  and keeps it until its rear is out, and nothing may let one in past a claim. A car that is held must
+  and keeps it until its rear is past the place it shares with the other way. Once its front has crossed
+  the line another car may start in behind it, but may never drive faster than it can stop before that
+  place, whatever the first one does. A guess may decide when it starts, never whether it is safe. A car that is held must
   be able to stop at 3 m/s², or it counts as one that cannot and runs the light; so its line counts even
   with a car in front. After a change to the model run `tests/traffic.rs`; its overlap check is its own,
   not the flow's.
