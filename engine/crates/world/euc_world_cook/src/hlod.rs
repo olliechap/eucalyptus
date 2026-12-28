@@ -33,6 +33,7 @@
 //! the same world gives the same bytes whatever order its objects arrive in.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use euc_asset_db::{AssetId, ContentHash};
 use euc_asset_pipeline::ir::Submesh;
@@ -41,6 +42,7 @@ use euc_asset_pipeline::{
     SimplifySettings,
 };
 use euc_math::{Quat, Vec3, WorldPos};
+use euc_reflect::settings::{SettingValue, Values};
 use euc_world::{
     hlod_origin, is_hlod_atlas_px, CellId, GridDesc, HlodDesc, HlodImpostor, PayloadRecord,
     HLOD_ATLAS_KIND, HLOD_DESC_KIND, HLOD_MESH_KIND,
@@ -90,7 +92,12 @@ impl HlodMeshes for BTreeMap<AssetId, Vec<u8>> {
     }
 }
 
-/// How proxies are built. The defaults are those of the `world.hlod_*` settings.
+/// The side of a proxy's atlas when a project's settings do not say (`world.hlod_atlas_px`).
+pub const HLOD_ATLAS_PX_DEFAULT: u16 = 512;
+
+/// How proxies are built. [`HlodSettings::load`] reads a project's `world.hlod_*` settings. The
+/// `Default` is for a caller with no materials to bake from: the settings' own defaults, but no
+/// atlas.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HlodSettings {
     /// Most triangles in one proxy (`world.hlod_max_triangles`). A hard cap.
@@ -105,7 +112,8 @@ pub struct HlodSettings {
     /// (`world.hlod_impostor_level`). A level above the grid's top means never.
     pub impostor_level: u8,
     /// The side of each proxy's baked material atlas, in texels (`world.hlod_atlas_px`): 0 for
-    /// none, else a power of two from 64 to 4096.
+    /// none, else a power of two from 64 to 4096. An atlas whose charts do not fit it gets
+    /// thinner padding, then a larger side.
     pub atlas_px: u16,
 }
 
@@ -117,6 +125,58 @@ impl Default for HlodSettings {
             min_size_ratio: 1.0 / 128.0,
             impostor_level: 2,
             atlas_px: 0,
+        }
+    }
+}
+
+impl HlodSettings {
+    /// The project's saved values for the world partition module, relative to the project.
+    pub const CONFIG_PATH: &'static str = "config/world-partition.ron";
+
+    /// The project's `world.hlod_*` cook settings. A key that is unset or outside its declared
+    /// range keeps the setting's default, [`HLOD_ATLAS_PX_DEFAULT`] for the atlas. An atlas side
+    /// that is no power of two is passed on, so the cook refuses it and says why.
+    pub fn from_values(values: &Values) -> Self {
+        let mut out = Self {
+            atlas_px: HLOD_ATLAS_PX_DEFAULT,
+            ..Self::default()
+        };
+        let num = |key: &str, min: f64, max: f64| {
+            values
+                .get(key)
+                .and_then(SettingValue::as_f64)
+                .filter(|v| (min..=max).contains(v))
+        };
+        if let Some(v) = num("world.hlod_max_triangles", 256.0, 1_000_000.0) {
+            out.max_triangles = v as u32;
+        }
+        if let Some(v) = num("world.hlod_max_error", 0.0, 0.1) {
+            out.max_error = v as f32;
+        }
+        if let Some(v) = num("world.hlod_min_size_ratio", 0.0, 0.25) {
+            out.min_size_ratio = v as f32;
+        }
+        if let Some(v) = num("world.hlod_impostor_level", 1.0, 16.0) {
+            out.impostor_level = v as u8;
+        }
+        if let Some(v) = num("world.hlod_atlas_px", 0.0, 4096.0) {
+            out.atlas_px = v as u16;
+        }
+        out
+    }
+
+    /// [`HlodSettings::from_values`] of the project's file. A missing file is one with nothing
+    /// set.
+    pub fn load(project: &Path) -> Result<Self, String> {
+        let path = project.join(Self::CONFIG_PATH);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Values::from_ron(&text)
+                .map(|values| Self::from_values(&values))
+                .map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(Self::from_values(&Values::default()))
+            }
+            Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
 }
@@ -184,6 +244,9 @@ pub struct HlodProxyStats {
     /// did not (they take their neighbours' values).
     pub texels_baked: u32,
     pub texels_unmatched: u32,
+    /// Texels kept clear round each chart of the atlas: 4, or 2 or 1 when its charts only fit
+    /// so; 0 without one.
+    pub atlas_padding: u32,
 }
 
 /// One cell's cooked HLOD proxy.
@@ -938,7 +1001,7 @@ pub(crate) fn build_proxy(
         .map(|(low, high)| (0..3).map(|a| high[a] - low[a]).fold(0.0f32, f32::max))
         .unwrap_or(0.0);
     let mut cut = None;
-    let mut atlas: Option<(Vec<u8>, f32)> = None;
+    let mut atlas: Option<(Vec<u8>, u16, f32)> = None;
     if !merged.indices.is_empty() {
         let (mut mesh, simplified) = simplify_mesh(
             &merged,
@@ -960,7 +1023,8 @@ pub(crate) fn build_proxy(
                 stats.charts = baked.charts;
                 stats.texels_baked = baked.texels_baked;
                 stats.texels_unmatched = baked.texels_unmatched;
-                atlas = Some((baked.bytes, baked.emissive_scale));
+                stats.atlas_padding = baked.padding;
+                atlas = Some((baked.bytes, baked.px, baked.emissive_scale));
                 cut = Some((baked.mesh, Vec::new(), error_m));
             } else {
                 // The simplifier drops a submesh it leaves empty: keep the materials of those
@@ -976,7 +1040,7 @@ pub(crate) fn build_proxy(
     }
     let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
     let atlas_id = hlod_atlas_id(world, cell);
-    let (atlas_bytes, emissive_scale) = atlas.unwrap_or_default();
+    let (atlas_bytes, atlas_px, emissive_scale) = atlas.unwrap_or_default();
     let source_count = u32::try_from(source_count).unwrap_or(u32::MAX);
     let (mesh, desc) = match (cut, impostor_bounds) {
         (None, None) => return Ok(None),
@@ -1021,11 +1085,7 @@ pub(crate) fn build_proxy(
                 } else {
                     atlas_id
                 },
-                atlas_px: if atlas_bytes.is_empty() {
-                    0
-                } else {
-                    settings.atlas_px
-                },
+                atlas_px,
                 emissive_scale,
             };
             let mesh = encode_cooked_mesh(&mesh).map_err(|e| fail(e.to_string()))?;

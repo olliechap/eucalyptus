@@ -47,14 +47,16 @@ pub const WALLS: AssetId = AssetId(900);
 pub const ROOF: AssetId = AssetId(901);
 pub const LEAVES: AssetId = AssetId(902);
 pub const CHECKER: AssetId = AssetId(903);
-/// The side WPART-45 makes the default of `world.hlod_atlas_px`.
-pub const ATLAS_PX: u16 = 512;
+/// The default of `world.hlod_atlas_px`.
+pub const ATLAS_PX: u16 = euc_world_cook::HLOD_ATLAS_PX_DEFAULT;
 /// The side the goldens' 80 atlases are baked at, a quarter of [`ATLAS_PX`]'s texels to keep a
 /// debug run short: their 128 x 96 images show an atlas coarser than its texels.
 pub const GOLDEN_ATLAS_PX: u16 = 256;
 /// A side that holds the 96 charts of a level 1 cell of the city, for the tests that need an
 /// atlas and not a picture of one.
 pub const SMALL_ATLAS_PX: u16 = 128;
+/// A side that holds the 192 charts of a [`crowded_city`]'s proxy only with one texel of padding.
+pub const CROWDED_ATLAS_PX: u16 = 64;
 pub const BLESS_ENV: &str = "EUC_WORLD_BLESS";
 
 pub fn at(x: f64, y: f64, z: f64) -> WorldPos {
@@ -320,11 +322,32 @@ pub fn city(side: i32, trees: bool) -> City {
     city_with(side, trees, 0, &BTreeMap::new())
 }
 
+/// Where a leaf cell's houses stand.
+const HOUSES: [(f64, f64); 4] = [(30.0, 30.0), (90.0, 30.0), (30.0, 90.0), (90.0, 90.0)];
+
+/// A city of 2 x 2 leaf cells with twice the houses in each, and atlases of
+/// [`CROWDED_ATLAS_PX`].
+pub fn crowded_city(materials: &BTreeMap<AssetId, HlodMaterialBytes>) -> City {
+    let more = [(60.0, 30.0), (30.0, 60.0), (90.0, 60.0), (60.0, 90.0)];
+    let houses = [HOUSES, more].concat();
+    city_of(2, false, &houses, CROWDED_ATLAS_PX, materials)
+}
+
 /// [`city`] with each proxy's material atlas `atlas_px` texels a side, baked from `materials`
 /// (none with 0).
 pub fn city_with(
     side: i32,
     trees: bool,
+    atlas_px: u16,
+    materials: &BTreeMap<AssetId, HlodMaterialBytes>,
+) -> City {
+    city_of(side, trees, &HOUSES, atlas_px, materials)
+}
+
+fn city_of(
+    side: i32,
+    trees: bool,
+    houses: &[(f64, f64)],
     atlas_px: u16,
     materials: &BTreeMap<AssetId, HlodMaterialBytes>,
 ) -> City {
@@ -351,10 +374,7 @@ pub fn city_with(
     for cz in 0..side {
         for cx in 0..side {
             let (x0, z0) = (f64::from(cx) * leaf, f64::from(cz) * leaf);
-            for (k, (dx, dz)) in [(30.0, 30.0), (90.0, 30.0), (30.0, 90.0), (90.0, 90.0)]
-                .into_iter()
-                .enumerate()
-            {
+            for (k, (dx, dz)) in houses.iter().enumerate() {
                 guid += 1;
                 let position = at(x0 + dx, 0.0, z0 + dz);
                 // Heights from 0.6 to 3 times the base house, the same for the same place.

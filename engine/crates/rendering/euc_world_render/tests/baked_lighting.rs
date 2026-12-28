@@ -6,6 +6,11 @@
 //! come and go with their cells, only the keys the sun's pair names are read, and each cell's
 //! page holds the volume its bake made. The run time needs a device for the GPU scene (lavapipe
 //! in CI) and returns early without one; the cook test needs none.
+//!
+//! WPART-46: the same world with a room in the lit cell, whose lightmapped slab has an atlas of its
+//! own that comes and goes with the room.
+//!
+//! LGT-66: that world as the two cook commands make it, with nothing added by hand.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,23 +22,30 @@ use euc_ecs::{World, WorldDesc};
 use euc_lighting::components::{LightCommon, PointLight};
 use euc_lighting::time_keys::key_blend;
 use euc_lighting::{
-    BakedCellLighting, LightDesc, LightingFeature, LightingHandle, PagedCell, PagedProbes,
+    BakedCellLighting, GiMethod, LightDesc, LightKey, LightingFeature, LightingHandle,
+    LightingSettings, LightmapReceiver, PagedCell, PagedProbes, ShadowMethod, LIT_HDR,
 };
 use euc_lighting_bake::{
-    baked_cell_payloads, generate_lightmap_uvs, BakeContent, BakeMaterial, BakeSun, CellBake,
-    CellBakeSettings, CellBaker, CellPayload, LightmapMesh, LightmapSettings, StaticLight,
-    StaticLighting, TimeKey, UvSettings, STATIC_LIGHTING_KIND,
+    baked_cell_payloads, baked_interior_payloads, generate_lightmap_uvs, BakeContent, BakeMaterial,
+    BakeSun, CellBake, CellBakeSettings, CellBaker, CellPayload, InteriorBake, InteriorPayload,
+    LightmapMesh, LightmapSettings, StaticLight, StaticLighting, TimeKey, UvSettings,
+    STATIC_LIGHTING_KIND,
 };
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_renderer::{FrameInput, GeometryId, MeshData, Renderer, RendererDesc, View, ViewId};
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
+use euc_renderer::{
+    FrameInput, GeometryId, MeshData, QualityTier, Renderer, RendererDesc, View, ViewId,
+};
 use euc_rhi::Device;
 use euc_world::{
-    CellId, CellState, GridDesc, PartitionRole, PayloadRecord, PlannerConfig, PlannerSource,
-    ScriptedIo, SourcePriority, StaticMesh, StaticMeshes, StreamConfig, WorldManifest,
-    WorldPartition, STATIC_MESHES_KIND,
+    CellId, CellState, GridDesc, InteriorId, PartitionRole, PayloadRecord, PlannerConfig,
+    PlannerSource, PortalId, PortalKind, PortalRecord, ScriptedIo, SourcePriority, StaticMesh,
+    StaticMeshes, StreamConfig, WorldManifest, WorldPartition, STATIC_MESHES_KIND,
 };
-use euc_world_cook::ManifestBuilder;
+use euc_world_cook::{InteriorDesc, ManifestBuilder};
 use euc_world_render::{StaticAssets, WorldBakedLighting, WorldStatics};
+
+#[path = "../../euc_lighting_bake/tests/common/slab.rs"]
+mod slab_source;
 
 const GROUND: AssetId = AssetId(0x6_0001);
 const SLAB: AssetId = AssetId(0x6_0002);
@@ -103,6 +115,14 @@ fn placed(mesh: AssetId, position: WorldPos, scale: Vec3) -> StaticMesh {
     }
 }
 
+/// The 4 m slab with its lightmap UVs.
+fn slab() -> LightmapMesh {
+    let slab = LightmapMesh::grid([4.0, 4.0], 2);
+    generate_lightmap_uvs(&slab, &UvSettings::default())
+        .unwrap()
+        .apply(&slab)
+}
+
 /// The cooked world before its bake: each cell's statics and the lit cell's lamp.
 fn world() -> (ManifestBuilder, Content) {
     let mut content = Content::default();
@@ -119,10 +139,7 @@ fn world() -> (ManifestBuilder, Content) {
             Vec::new(),
         ),
     );
-    let slab = LightmapMesh::grid([4.0, 4.0], 2);
-    let lit = generate_lightmap_uvs(&slab, &UvSettings::default())
-        .unwrap()
-        .apply(&slab);
+    let lit = slab();
     content.meshes.insert(
         SLAB,
         cooked(
@@ -217,27 +234,48 @@ struct Cooked {
     payloads: BTreeMap<AssetId, Vec<u8>>,
     bakes: Vec<CellBake>,
     added: Vec<CellPayload>,
+    rooms: Vec<InteriorBake>,
+    room_added: Vec<InteriorPayload>,
+    /// The slab's mesh.
+    slab: AssetId,
 }
 
 /// Bakes the world on `workers` workers and adds its baked lighting payloads to the manifest.
 fn cook(workers: usize) -> Cooked {
-    let (mut manifest, content) = world();
+    cook_world(world(), workers, |_| {})
+}
+
+/// [`cook`] for `world`, its interiors too; `tamper` may change their payloads first.
+fn cook_world(
+    (mut manifest, content): (ManifestBuilder, Content),
+    workers: usize,
+    tamper: impl FnOnce(&mut Vec<InteriorPayload>),
+) -> Cooked {
     let before = WorldManifest::open(manifest.finish().unwrap()).unwrap();
     // A cache folder of this call's own: several tests cook at once (VER-35).
     let dir = euc_verify_harness::scratch_dir(&format!("euc-baked-stream-cache{workers}"));
     let runner = StepRunner::new(Arc::new(DerivedDataCache::open(&dir, 1 << 32).unwrap()))
         .with_workers(workers);
-    let bakes = CellBaker {
+    let baker = CellBaker {
         runner: &runner,
         content: &content,
-    }
-    .bake_world(&before, &settings())
-    .unwrap();
+    };
+    let bakes = baker.bake_world(&before, &settings()).unwrap();
+    let rooms = baker.bake_interiors(&before, &settings()).unwrap();
     let mut added = Vec::new();
     for bake in &bakes {
         added.extend(baked_cell_payloads(WORLD, bake, &key_suns()).unwrap());
     }
+    let mut room_added = Vec::new();
+    for room in &rooms {
+        room_added.extend(baked_interior_payloads(WORLD, room, &key_suns()).unwrap());
+    }
+    tamper(&mut room_added);
     let mut payloads = content.payloads;
+    for p in &room_added {
+        manifest.add_interior_payload(p.interior, p.record);
+        payloads.insert(p.record.asset, p.bytes.clone());
+    }
     for p in &added {
         manifest.add_payload(p.cell, p.record);
         payloads.insert(p.record.asset, p.bytes.clone());
@@ -249,6 +287,9 @@ fn cook(workers: usize) -> Cooked {
         payloads,
         bakes,
         added,
+        rooms,
+        room_added,
+        slab: SLAB,
     }
 }
 
@@ -283,11 +324,17 @@ fn the_cook_is_the_same_bytes_on_any_worker_count() {
 
 struct Assets {
     cube: GeometryId,
+    slab: GeometryId,
+    slab_mesh: AssetId,
 }
 
 impl StaticAssets for Assets {
-    fn geometry(&mut self, _mesh: AssetId) -> Option<GeometryId> {
-        Some(self.cube)
+    fn geometry(&mut self, mesh: AssetId) -> Option<GeometryId> {
+        Some(if mesh == self.slab_mesh {
+            self.slab
+        } else {
+            self.cube
+        })
     }
 }
 
@@ -306,6 +353,11 @@ struct Rig {
 
 impl Rig {
     fn new(latency: u32) -> Option<Rig> {
+        Self::over(latency, || cook(1))
+    }
+
+    /// A rig over what `cook` makes, which is not called without a device.
+    fn over(latency: u32, cook: impl FnOnce() -> Cooked) -> Option<Rig> {
         let device = Device::headless_for_test()?;
         let mut renderer = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let feature = LightingFeature::new();
@@ -314,7 +366,14 @@ impl Rig {
         let meshes = renderer.scene_mut().meshes_mut();
         let cube = meshes.upload(&device, &MeshData::cube(0.5)).unwrap();
         let cube = meshes.single(cube).unwrap();
-        let cooked = cook(1);
+        let lit = slab();
+        let mut mesh = MeshData::new(lit.positions.clone(), lit.indices.clone());
+        mesh.normals = vec![[0.0, 1.0, 0.0]; lit.positions.len()];
+        mesh.uvs = vec![[0.0; 2]; lit.positions.len()];
+        mesh.uv1 = lit.uvs.clone().unwrap();
+        let slab = meshes.upload(&device, &mesh).unwrap();
+        let slab = meshes.single(slab).unwrap();
+        let cooked = cook();
         let mut io = ScriptedIo::new(5);
         io.set_latency(latency, 0);
         for (asset, bytes) in &cooked.payloads {
@@ -348,7 +407,11 @@ impl Rig {
             baked,
             io,
             world: World::new(WorldDesc::default()),
-            assets: Assets { cube },
+            assets: Assets {
+                cube,
+                slab,
+                slab_mesh: cooked.slab,
+            },
             tick: 0,
             cooked,
         })
@@ -374,7 +437,7 @@ impl Rig {
                 &mut self.io,
                 &self.lighting,
                 &self.statics,
-                &mut |l| (l.cell == lamp_cell).then_some(euc_lighting::LightKey::User(7)),
+                &mut |l| (l.cell == lamp_cell).then_some(LightKey::User(7)),
             );
             self.renderer
                 .render(&FrameInput {
@@ -635,4 +698,488 @@ fn lookup_at_cell_borders() {
          seam blend, {:.5} without",
         worst.0, worst.1
     );
+}
+
+/// The room of WPART-46's tests, in the lit cell.
+const ROOM: InteriorId = InteriorId(3);
+/// Where the source stands along the row with the room `Active`, and with it staged only: its
+/// host is `Active` at both.
+const AT_ROOM: f64 = 29.0;
+const AWAY: f64 = 12.5;
+
+/// A point of the room by its offset from its low corner.
+fn in_room(x: f32, y: f32, z: f32) -> WorldPos {
+    corner(leaf(LIT)).offset(Vec3::new(11.0 + x, y, 10.5 + z))
+}
+
+/// [`world`] with a room in the lit cell: a post, then a lightmapped slab.
+fn world_with_room() -> (ManifestBuilder, Content) {
+    let (mut manifest, mut content) = world();
+    manifest.add_interior(InteriorDesc {
+        id: ROOM,
+        bounds: DAabb {
+            min: in_room(0.0, 0.0, 0.0),
+            max: in_room(4.5, 3.0, 5.0),
+        },
+    });
+    manifest.add_portal(PortalRecord {
+        id: PortalId(1),
+        from: ROOM,
+        to: None,
+        kind: PortalKind::Door,
+        flags: 0,
+        door: None,
+        centre: in_room(2.0, 1.0, 0.0),
+        normal: [0.0, 0.0, -1.0],
+        half_extents: [0.5, 1.0],
+    });
+    // The post is an upright tile in the bake and a cube when it is drawn.
+    let mut post = placed(GROUND, in_room(1.0, 0.75, 2.0), Vec3::new(0.5, 1.5, 0.5));
+    post.rotation = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), std::f32::consts::FRAC_PI_2);
+    let bytes = StaticMeshes {
+        cell: leaf(LIT),
+        meshes: vec![post, placed(SLAB, in_room(0.25, 0.51, 0.5), Vec3::ONE)],
+    }
+    .encode()
+    .unwrap();
+    let asset = AssetId(0x20_0000);
+    manifest.add_interior_payload(
+        ROOM,
+        PayloadRecord {
+            kind: STATIC_MESHES_KIND,
+            layer: None,
+            asset,
+            level: 0,
+            stored_bytes: bytes.len() as u32,
+            raw_bytes: bytes.len() as u32,
+        },
+    );
+    content.payloads.insert(asset, bytes);
+    (manifest, content)
+}
+
+fn room_rig(latency: u32) -> Option<Rig> {
+    Rig::over(latency, || cook_world(world_with_room(), 1, |_| {}))
+}
+
+impl Rig {
+    fn room(&self) -> CellState {
+        self.partition.interior_state(ROOM)
+    }
+
+    /// Nothing of the room is placed: no atlas, no keys and no reads.
+    fn assert_no_room(&self) {
+        assert_eq!(self.baked.interior_loaded_keys(ROOM), None);
+        assert_eq!(self.baked.interior_reading_keys(ROOM), Vec::<usize>::new());
+        assert_eq!(self.baked.interior_atlas(ROOM), None);
+        assert_eq!(self.baked.counters().live_interiors, 0);
+    }
+
+    /// The host's atlas and keys, the pages, and every receiver placed.
+    fn host(
+        &self,
+    ) -> (
+        Option<euc_lighting::LightmapId>,
+        Option<Vec<bool>>,
+        u32,
+        u32,
+    ) {
+        (
+            self.baked.atlas(leaf(LIT)),
+            self.baked.loaded_keys(leaf(LIT)),
+            self.lighting.probe_page_stats().pages,
+            self.baked.counters().receivers,
+        )
+    }
+
+    /// The lit HDR texels of a fresh view into the room, as stored.
+    fn hdr(&mut self) -> Vec<u8> {
+        let view = View::perspective(ViewId(5), in_room(2.2, 6.0, -1.5), 0.9, 96, 72)
+            .looking_at(in_room(2.2, 0.5, 2.5));
+        self.lighting.request_capture(&[LIT_HDR]);
+        for _ in 0..2 {
+            self.renderer
+                .render(&FrameInput {
+                    views: std::slice::from_ref(&view),
+                    time: 0.0,
+                })
+                .expect("frame");
+        }
+        assert_eq!(self.renderer.device().take_validation_errors(), Vec::new());
+        self.lighting
+            .read_capture(self.renderer.device(), view.id, LIT_HDR)
+            .expect("capture")
+            .bytes
+    }
+}
+
+#[test]
+fn a_rooms_atlas_comes_and_goes_with_it() {
+    if let Some(rig) = room_rig(1) {
+        the_room_comes_and_goes(rig);
+    }
+}
+
+fn the_room_comes_and_goes(mut rig: Rig) {
+    rig.lighting.set_key_sun(Some(key_suns()[1]));
+    // Staged: the host is live with its own lighting, and nothing of the room is placed.
+    rig.run(AWAY, 16);
+    assert_eq!(rig.room(), CellState::Loaded);
+    assert_eq!(rig.partition.cell_state(leaf(LIT)), CellState::Active);
+    rig.assert_no_room();
+    let before = rig.host();
+    assert_eq!(before.1, Some(vec![false, true, false]));
+    assert_eq!(before.3, 2);
+
+    rig.run(AT_ROOM, 10);
+    assert_eq!(rig.room(), CellState::Active);
+    let atlas = rig.baked.interior_atlas(ROOM).expect("the room's atlas");
+    assert_ne!(Some(atlas), before.0);
+    assert_eq!(
+        rig.baked.interior_loaded_keys(ROOM),
+        Some(vec![false, true, false])
+    );
+    let blend = rig.lighting.time_key_stats().lightmap_keys;
+    assert!(
+        blend
+            .iter()
+            .any(|(id, b)| *id == atlas && b.reads() == vec![1]),
+        "{blend:?}"
+    );
+    // Only the wanted key was asked for.
+    for k in 0..3 {
+        let asset = euc_lighting_bake::interior_baked_lighting_key_asset(WORLD, ROOM, k);
+        assert_eq!(rig.io.requests_for(asset), usize::from(k == 1), "key {k}");
+    }
+    // The room's slab and post beside the host's slab and ground, and no page of the room's.
+    let counters = rig.baked.counters();
+    assert_eq!((counters.live_interiors, counters.receivers), (1, 4));
+    assert_eq!(counters.live_cells as usize, rig.active().len());
+    let pages = rig.lighting.probe_page_stats().pages as usize;
+    assert_eq!(pages, rig.active().len());
+
+    // The room goes, and its host is as it was.
+    rig.run(AWAY, 16);
+    assert_eq!(rig.room(), CellState::Loaded);
+    rig.assert_no_room();
+    assert_eq!(rig.host(), before);
+    let blend = rig.lighting.time_key_stats().lightmap_keys;
+    assert!(blend.iter().all(|(id, _)| *id != atlas), "{blend:?}");
+    assert_eq!(rig.baked.counters().read_failed, 0);
+    assert_eq!(rig.renderer.device().take_validation_errors().len(), 0);
+}
+
+/// The world of [`world_with_room`], without its lamp, as `eucalyptus-cook world hlod --out` and
+/// `eucalyptus-cook light bake --list` cook it from a world file and its content.
+fn cooked_by_the_commands() -> Cooked {
+    let root = euc_verify_harness::scratch_dir("euc-baked-stream-commands");
+    let (content, out) = (root.join("content"), root.join("world"));
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    let write = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write(
+        "content/ground.obj",
+        "o ground\nv 0 0 0\nv 0 0 1\nv 1 0 1\nv 1 0 0\nf 1 2 3\nf 1 3 4\n",
+    );
+    write("content/slab.gltf", &slab_source::gltf());
+    write(
+        "config/lighting-gi.ron",
+        "{ \"r.gi.bake_rays_per_probe\": 16, \"r.gi.bake_margin_m\": 4.0, \
+         \"r.gi.lightmap_texels_per_m\": 1.0 }",
+    );
+
+    let at = |p: WorldPos| format!("({:?}, {:?}, {:?})", p.0.x, p.0.y, p.0.z);
+    let mut objects: Vec<String> = (FIRST..FIRST + CELLS)
+        .map(|x| {
+            format!(
+                "(guid: {x}, cell: (0, {x}, 8, 0), mesh: \"ground.obj\", position: {}, \
+                 scale: (16.0, 1.0, 16.0))",
+                at(corner(leaf(x)))
+            )
+        })
+        .collect();
+    let slab_at = corner(leaf(LIT)).offset(Vec3::new(6.0, 0.01, 6.0));
+    objects.push(format!(
+        "(guid: 100, cell: (0, {LIT}, 8, 0), mesh: \"slab.gltf\", position: {})",
+        at(slab_at)
+    ));
+    // The post is an upright tile in the bake and a cube when it is drawn.
+    objects.push(format!(
+        "(guid: 101, interior: Some({}), mesh: \"ground.obj\", position: {}, \
+         rotation: (0.70710677, 0.0, 0.0, 0.70710677), scale: (0.5, 1.5, 0.5))",
+        ROOM.0,
+        at(in_room(1.0, 0.75, 2.0))
+    ));
+    objects.push(format!(
+        "(guid: 102, interior: Some({}), mesh: \"slab.gltf\", position: {})",
+        ROOM.0,
+        at(in_room(0.25, 0.51, 0.5))
+    ));
+    let world = format!(
+        "(world: \"{:x}\", grid: (leaf_size_m: 16.0, levels: 3, size_log2: 5, \
+         slab_height_m: 64.0), interiors: [(id: {room}, bounds: ({}, {}))], \
+         portals: [(id: 1, from: {room}, kind: Door, centre: {}, normal: (0.0, 0.0, -1.0), \
+         half_extents: (0.5, 1.0))], objects: [{}])",
+        WORLD.0,
+        at(in_room(0.0, 0.0, 0.0)),
+        at(in_room(4.5, 3.0, 5.0)),
+        at(in_room(2.0, 1.0, 0.0)),
+        objects.join(", "),
+        room = ROOM.0,
+    );
+    let world = write("world.ron", &world);
+    euc_world_cook::cook_world_hlod(
+        &root,
+        &content,
+        &world,
+        Some(&out),
+        &euc_world_cook::HlodSettings::default(),
+    )
+    .unwrap();
+
+    let keys: Vec<String> = key_suns()
+        .iter()
+        .map(|d| {
+            format!(
+                "(sun: Some((direction: ({:?}, {:?}, {:?}), illuminance: (5.0, 5.0, 5.0))), \
+                 sky_upper: (0.3, 0.4, 0.6), sky_lower: (0.05, 0.05, 0.05))",
+                d.x, d.y, d.z
+            )
+        })
+        .collect();
+    let bake = write(
+        "bake.ron",
+        &format!("(keys: [{}], capture_samples: 0)", keys.join(", ")),
+    );
+    let report = euc_lighting_bake::cook_light_bake(
+        &root,
+        &content,
+        &out,
+        &bake,
+        &[],
+        None,
+        euc_lighting_bake::BakePayloads::World,
+    )
+    .unwrap();
+
+    let manifest = std::fs::read(out.join(euc_world_cook::manifest_name(WORLD))).unwrap();
+    let mut payloads = BTreeMap::new();
+    for entry in std::fs::read_dir(&out).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e != "manifest") {
+            let id = path.file_stem().unwrap().to_str().unwrap();
+            let id = AssetId(u128::from_str_radix(id, 16).unwrap());
+            assert!(payloads.insert(id, std::fs::read(&path).unwrap()).is_none());
+        }
+    }
+    // The room's two meshes, by guid: the post, then the slab.
+    let read = WorldManifest::open(manifest.as_slice()).unwrap();
+    let room = read.find_interior(ROOM).unwrap();
+    let statics = read
+        .interior_payloads(&room)
+        .find(|p| p.kind == STATIC_MESHES_KIND)
+        .unwrap();
+    let slab = StaticMeshes::decode(&payloads[&statics.asset])
+        .unwrap()
+        .meshes[1]
+        .mesh;
+    Cooked {
+        manifest,
+        payloads,
+        bakes: report.cells,
+        added: Vec::new(),
+        rooms: report.interiors,
+        room_added: Vec::new(),
+        slab,
+    }
+}
+
+/// LGT-66: a world cooked by the two commands streams its baked lighting, rooms included.
+#[test]
+fn a_world_cooked_by_the_commands_streams_its_baked_lighting() {
+    let cooked = cooked_by_the_commands();
+    let read = WorldManifest::open(cooked.manifest.as_slice()).unwrap();
+    let mut records = Vec::new();
+    for cell in read.cells() {
+        records.extend(read.payloads(&cell));
+    }
+    for room in read.interiors() {
+        records.extend(read.interior_payloads(&room));
+    }
+    let (mut indexes, mut keys) = (0, 0);
+    for record in &records {
+        let bytes = &cooked.payloads[&record.asset];
+        assert_eq!(bytes.len(), record.stored_bytes as usize);
+        if record.kind == euc_world::payload_kind_hash(euc_lighting::BAKED_LIGHTING_NAME) {
+            let index = BakedCellLighting::decode(bytes).unwrap();
+            assert_eq!(index.keys.len(), 3);
+            indexes += 1;
+        } else if record.kind == euc_world::payload_kind_hash(euc_lighting::BAKED_LIGHTING_KEY_NAME)
+        {
+            euc_lighting::BakedKeyLighting::decode(bytes).unwrap();
+            keys += 1;
+        }
+    }
+    // The cells and the room.
+    assert_eq!((indexes, keys), (CELLS + 1, 3 * (CELLS + 1)));
+
+    let Some(mut rig) = Rig::over(1, || cooked) else {
+        return;
+    };
+    rig.lighting.set_key_sun(Some(key_suns()[1]));
+    rig.run(AT_ROOM, 16);
+    let active = rig.active();
+    assert!(active.contains(&leaf(LIT)), "{active:?}");
+    for cell in &active {
+        let got = rig.lighting.probe_cell_volume(cell.to_bits(), 1).unwrap();
+        assert_eq!(got, rig.bake(*cell).probes[1].volume, "{cell}");
+    }
+    // From the start again, as the world cooked in memory goes.
+    let Some(fresh) = Rig::over(1, || rig.cooked) else {
+        return;
+    };
+    the_room_comes_and_goes(fresh);
+}
+
+#[test]
+fn a_room_that_leaves_mid_read_cancels_its_reads() {
+    let Some(mut rig) = room_rig(8) else {
+        return;
+    };
+    let suns = key_suns();
+    rig.lighting.set_key_sun(Some(suns[0]));
+    rig.run(AT_ROOM, 40);
+    assert_eq!(
+        rig.baked.interior_loaded_keys(ROOM),
+        Some(vec![true, false, false])
+    );
+    // The sun jumps between noon and evening; the source leaves with both keys on their way.
+    rig.lighting
+        .set_key_sun(Some((suns[1] + suns[2]).normalize_or_zero()));
+    rig.run(AT_ROOM, 2);
+    assert_eq!(rig.baked.interior_reading_keys(ROOM), vec![1, 2]);
+    let in_flight = |rig: &Rig, cells: &[CellId]| -> usize {
+        cells.iter().map(|c| rig.baked.reading_keys(*c).len()).sum()
+    };
+    let before = rig.active();
+    let of_cells = in_flight(&rig, &before);
+    let reads = rig.baked.counters().reads;
+    let cancelled = rig.baked.counters().read_cancelled;
+    let mut ticks = 0;
+    while rig.baked.interior_loaded_keys(ROOM).is_some() {
+        rig.run(AWAY, 1);
+        ticks += 1;
+        assert!(ticks < 6, "the room is still placed");
+    }
+    rig.assert_no_room();
+    // The room's two reads were cancelled, and those of any cell that left with it.
+    let left: Vec<CellId> = before
+        .iter()
+        .copied()
+        .filter(|c| rig.baked.loaded_keys(*c).is_none())
+        .collect();
+    assert!(!left.contains(&leaf(LIT)));
+    let counters = rig.baked.counters();
+    assert_eq!(counters.reads, reads, "nothing else was asked for");
+    let of_cells = (of_cells - in_flight(&rig, &before)) as u64;
+    assert_eq!(of_cells, 2 * left.len() as u64);
+    assert_eq!(counters.read_cancelled - cancelled, 2 + of_cells);
+    assert_eq!(rig.partition.cell_state(leaf(LIT)), CellState::Active);
+    // Back again: it blends keys 1 and 2, as its host does.
+    rig.run(AT_ROOM, 40);
+    let both = Some(vec![false, true, true]);
+    assert_eq!(rig.baked.interior_loaded_keys(ROOM), both);
+    assert_eq!(rig.baked.loaded_keys(leaf(LIT)), both);
+    assert_eq!(rig.baked.counters().read_failed, 0);
+    assert_eq!(rig.renderer.device().take_validation_errors().len(), 0);
+}
+
+#[test]
+fn a_streamed_room_draws_what_a_placed_one_draws() {
+    // The baked method, which reads the atlas and its shadow mask.
+    let light = |rig: &Rig| {
+        rig.lighting.set_settings(LightingSettings {
+            gi_method: GiMethod::Baked,
+            shadow_method: ShadowMethod::Baked,
+            ..LightingSettings::for_tier(QualityTier::High)
+        });
+        rig.lighting.set_key_sun(Some(key_suns()[1]));
+    };
+    let Some(mut streamed) = room_rig(1) else {
+        return;
+    };
+    light(&streamed);
+    streamed.run(AT_ROOM, 20);
+    assert_eq!(streamed.baked.counters().receivers, 4);
+    let from_payloads = streamed.hdr();
+
+    // The room without its baked payloads, and its atlas and receivers placed by hand.
+    let by_hand = |receivers: bool| {
+        let mut rig = Rig::over(1, || cook_world(world_with_room(), 1, Vec::clear)).unwrap();
+        light(&rig);
+        rig.run(AT_ROOM, 10);
+        assert_eq!(rig.room(), CellState::Active);
+        rig.assert_no_room();
+        let bake = &rig.cooked.rooms[0];
+        assert_eq!((bake.interior, bake.host), (ROOM, leaf(LIT)));
+        let maps = bake.lightmaps.iter().map(|l| l.lightmap.clone()).collect();
+        // The one light in the mask after the sun is the host's lamp, light 7.
+        assert_eq!(bake.channel_lights.len(), 1);
+        let atlas = rig
+            .lighting
+            .add_keyed_lightmap(&key_suns(), maps, &[LightKey::User(7)])
+            .unwrap();
+        if receivers {
+            let id = |i| rig.statics.interior_instance(ROOM, i).unwrap().0;
+            let slab = LightmapReceiver::new(id(bake.receiver_instances[0]), atlas, 0);
+            let post = LightmapReceiver::caster(id(bake.caster_instances[0]), atlas);
+            rig.lighting.set_receiver(1, slab);
+            rig.lighting.set_receiver(2, post);
+        }
+        rig.run(AT_ROOM, 10);
+        rig.hdr()
+    };
+    let placed = by_hand(true);
+    assert!(from_payloads == placed, "the two frames differ");
+    assert!(by_hand(false) != placed, "the atlas is not in the frame");
+}
+
+#[test]
+fn an_interiors_index_with_probes_is_refused() {
+    let tampered = || {
+        cook_world(world_with_room(), 1, |payloads| {
+            let index = &mut payloads[0];
+            let mut lighting = BakedCellLighting::decode(&index.bytes).unwrap();
+            assert!(lighting.probes.is_none());
+            let volume = euc_lighting::ProbeVolume::new(in_room(1.0, 1.0, 1.0), 2.0, [2, 1, 2]);
+            lighting.probes = Some(euc_lighting::BakedProbeGrid::of(&volume));
+            lighting.check().unwrap();
+            index.bytes = lighting.encode();
+            index.record.stored_bytes = index.bytes.len() as u32;
+            index.record.raw_bytes = index.bytes.len() as u32;
+        })
+    };
+    let Some(mut rig) = Rig::over(1, tampered) else {
+        return;
+    };
+    assert_eq!(rig.cooked.room_added.len(), 4);
+    rig.run(AT_ROOM, 20);
+    let why = rig
+        .partition
+        .streamer()
+        .interior_failure(ROOM)
+        .expect("the room failed")
+        .to_string();
+    assert!(
+        why.contains("baked_lighting") && why.contains("interior 3"),
+        "{why}"
+    );
+    assert_ne!(rig.room(), CellState::Active);
+    rig.assert_no_room();
+    assert_eq!(rig.partition.cell_state(leaf(LIT)), CellState::Active);
+    assert!(rig.baked.atlas(leaf(LIT)).is_some());
 }

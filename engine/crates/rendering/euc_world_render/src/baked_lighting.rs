@@ -16,6 +16,10 @@
 //! pair is still being read it keeps the keys it has, so the blend (which picks among loaded
 //! keys) never reads a key that is gone; once the pair is loaded, the rest are dropped. Lighting
 //! keeps at most the pair of each cell on the GPU.
+//!
+//! An interior's `baked_lighting` (WPART-46) is an atlas for its own meshes. It is placed, read and
+//! taken away as a cell's is, as the interior comes and goes. It has no probes: what is lit by
+//! probes in a room is lit by its leaf cells', and an index with some is refused.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,8 +34,8 @@ use euc_lighting::{
 use euc_math::Vec3;
 use euc_renderer::InstanceId;
 use euc_world::{
-    CellId, CellIo, CellPayloadKind, DataLayerId, IoPoll, IoTicket, PayloadRecord, PayloadRequest,
-    WorldError, WorldPartition,
+    CellId, CellIo, CellPayloadKind, DataLayerId, InteriorId, IoPoll, IoTicket, PayloadRecord,
+    PayloadRequest, WorldError, WorldManifest, WorldPartition,
 };
 
 use crate::statics::WorldStatics;
@@ -43,6 +47,8 @@ pub struct BakedLightingCounters {
     pub staged: u32,
     /// Cells whose lighting is placed.
     pub live_cells: u32,
+    /// Interiors whose lighting is placed (WPART-46). The counts below are of both.
+    pub live_interiors: u32,
     /// Keys loaded, every cell, and the most any one cell holds.
     pub loaded_keys: u32,
     pub most_keys_a_cell: u32,
@@ -57,6 +63,49 @@ pub struct BakedLightingCounters {
     pub dropped: u64,
     /// Receivers and casters placed now.
     pub receivers: u32,
+}
+
+/// What baked lighting belongs to. Cells sort first, so they get the read budget first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Cell(CellId),
+    /// An interior and its host cell.
+    Interior(InteriorId, CellId),
+}
+
+impl Place {
+    /// The cell its reads are asked for.
+    fn cell(self) -> CellId {
+        match self {
+            Place::Cell(cell) | Place::Interior(_, cell) => cell,
+        }
+    }
+
+    fn payloads<B: AsRef<[u8]>>(self, manifest: &WorldManifest<B>) -> Vec<PayloadRecord> {
+        match self {
+            Place::Cell(cell) => manifest
+                .find(cell)
+                .map(|record| manifest.payloads(&record).collect()),
+            Place::Interior(interior, _) => manifest
+                .find_interior(interior)
+                .map(|record| manifest.interior_payloads(&record).collect()),
+        }
+        .unwrap_or_default()
+    }
+
+    fn instance(self, statics: &WorldStatics, index: u32) -> Placed {
+        match self {
+            Place::Cell(cell) => statics.instance(cell, None, index),
+            Place::Interior(interior, _) => statics.interior_instance(interior, index),
+        }
+    }
+
+    fn receiver_key(self, instance: u32) -> u64 {
+        match self {
+            Place::Cell(cell) => receiver_key(cell, instance),
+            Place::Interior(interior, _) => interior_receiver_key(interior, instance),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -86,8 +135,8 @@ struct Live {
 
 #[derive(Default)]
 struct State {
-    staged: BTreeMap<CellId, Staged>,
-    live: BTreeMap<CellId, Live>,
+    staged: BTreeMap<Place, Staged>,
+    live: BTreeMap<Place, Live>,
     next_generation: u64,
     counters: BakedLightingCounters,
 }
@@ -108,6 +157,25 @@ pub struct WorldBakedLighting {
     state: Arc<Mutex<State>>,
 }
 
+impl State {
+    fn stage(&mut self, place: Place, index: BakedCellLighting) {
+        self.next_generation += 1;
+        let staged = Staged {
+            index: Arc::new(index),
+            wanted: false,
+            generation: self.next_generation,
+        };
+        self.staged.insert(place, staged);
+    }
+
+    fn live_interior(&self, interior: InteriorId) -> Option<&Live> {
+        self.live
+            .iter()
+            .find(|(place, _)| matches!(place, Place::Interior(id, _) if *id == interior))
+            .map(|(_, live)| live)
+    }
+}
+
 impl std::fmt::Debug for WorldBakedLighting {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorldBakedLighting")
@@ -116,11 +184,23 @@ impl std::fmt::Debug for WorldBakedLighting {
     }
 }
 
-/// The receiver key [`LightingHandle::set_receiver`] holds a streamed instance under: the top
-/// bit set, then a mix of the cell and the instance's index (the caller's own keys should leave
-/// the top bit clear).
+/// The receiver key [`LightingHandle::set_receiver`] holds a streamed cell's instance under: the
+/// top bit set and the next clear, then a mix of the cell and the instance's index (the caller's
+/// own keys should leave the top bit clear).
 pub fn receiver_key(cell: CellId, instance: u32) -> u64 {
-    let mut z = cell.to_bits() ^ (u64::from(instance).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    mixed(cell.to_bits(), instance) & !INTERIOR_KEY
+}
+
+/// The receiver key of a streamed interior's instance: the top two bits set, so none is a cell's
+/// ([`receiver_key`]), then the same mix of the interior and the index.
+pub fn interior_receiver_key(interior: InteriorId, instance: u32) -> u64 {
+    mixed(u64::from(interior.0), instance) | INTERIOR_KEY
+}
+
+const INTERIOR_KEY: u64 = 1 << 62;
+
+fn mixed(of: u64, instance: u32) -> u64 {
+    let mut z = of ^ (u64::from(instance).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     (z ^ (z >> 31)) | (1 << 63)
@@ -174,49 +254,43 @@ impl WorldBakedLighting {
         let mut guard = self.lock();
         let state = &mut *guard;
         // Cells that went, or were loaded again, first.
-        let stale: Vec<CellId> = state
+        let stale: Vec<Place> = state
             .live
             .iter()
-            .filter(|(cell, live)| {
+            .filter(|(place, live)| {
                 state
                     .staged
-                    .get(cell)
+                    .get(place)
                     .is_none_or(|s| !s.wanted || s.generation != live.generation)
             })
-            .map(|(cell, _)| *cell)
+            .map(|(place, _)| *place)
             .collect();
-        for cell in stale {
-            if let Some(live) = state.live.remove(&cell) {
-                take_out(cell, live, io, lighting, &mut state.counters);
+        for place in stale {
+            if let Some(live) = state.live.remove(&place) {
+                take_out(place, live, io, lighting, &mut state.counters);
             }
         }
         // Cells that came.
         let grid = *partition.manifest().grid();
-        for (cell, staged) in &state.staged {
-            if !staged.wanted || state.live.contains_key(cell) {
+        for (place, staged) in &state.staged {
+            if !staged.wanted || state.live.contains_key(place) {
                 continue;
             }
             let index = staged.index.clone();
-            let records = partition
-                .manifest()
-                .find(*cell)
-                .map(|record| {
-                    let payloads: Vec<PayloadRecord> =
-                        partition.manifest().payloads(&record).collect();
-                    index
-                        .key_assets
-                        .iter()
-                        .map(|a| payloads.iter().find(|p| p.asset == AssetId(*a)).copied())
-                        .collect()
-                })
-                .unwrap_or_else(|| vec![None; index.keys.len()]);
+            let payloads = place.payloads(partition.manifest());
+            let records = index
+                .key_assets
+                .iter()
+                .map(|a| payloads.iter().find(|p| p.asset == AssetId(*a)).copied())
+                .collect();
             let points: Vec<LightKey> = index
                 .channel_lights
                 .iter()
                 .enumerate()
                 .map(|(i, l)| lights(l).unwrap_or_else(|| unknown_light(i)))
                 .collect();
-            let bits = cell.to_bits();
+            // An interior's index has none: it was refused otherwise.
+            let cell = place.cell();
             let probes = index.probes.is_some_and(|p| {
                 let bounds = cell.bounds(&grid);
                 let desc = ProbeCellDesc {
@@ -225,7 +299,7 @@ impl WorldBakedLighting {
                     keys: index.keys.clone(),
                     points: points[..p.shadow_points as usize].to_vec(),
                 };
-                lighting.set_probe_cell(bits, desc).is_ok()
+                lighting.set_probe_cell(cell.to_bits(), desc).is_ok()
             });
             let atlas = index.lightmap.as_ref().and_then(|l| {
                 lighting
@@ -238,7 +312,7 @@ impl WorldBakedLighting {
             });
             let placements = index.receivers.len() + index.casters.len();
             state.live.insert(
-                *cell,
+                *place,
                 Live {
                     generation: staged.generation,
                     probes,
@@ -255,8 +329,8 @@ impl WorldBakedLighting {
         // Keys: which each cell wants, reads in and out.
         let mut reading: usize = state.live.values().map(|l| l.reads.len()).sum();
         let budget = settings.stream_key_reads.max(1) as usize;
-        for (cell, live) in &mut state.live {
-            let bits = cell.to_bits();
+        for (place, live) in &mut state.live {
+            let bits = place.cell().to_bits();
             let all = vec![true; live.index.keys.len()];
             let mut pair = held_key_blend(
                 live.held,
@@ -303,7 +377,7 @@ impl WorldBakedLighting {
                     continue;
                 };
                 let ticket = io.request(&PayloadRequest {
-                    cell: *cell,
+                    cell: place.cell(),
                     asset: record.asset,
                     level: record.level,
                     stored_bytes: record.stored_bytes,
@@ -346,11 +420,11 @@ impl WorldBakedLighting {
                     .map(|r| (r.instance, Some(r.rect)));
                 let casters = live.index.casters.iter().map(|c| (*c, None));
                 for (slot, (instance, rect)) in receivers.chain(casters).enumerate() {
-                    let now = statics.instance(*cell, None, instance);
+                    let now = place.instance(statics, instance);
                     if now == live.placed[slot] {
                         continue;
                     }
-                    let key = receiver_key(*cell, instance);
+                    let key = place.receiver_key(instance);
                     match now {
                         Some((id, _)) => {
                             let receiver = match rect {
@@ -367,7 +441,9 @@ impl WorldBakedLighting {
         }
         let c = &mut state.counters;
         c.staged = state.staged.len() as u32;
-        c.live_cells = state.live.len() as u32;
+        let cells = state.live.keys().filter(|p| matches!(p, Place::Cell(_)));
+        c.live_cells = cells.count() as u32;
+        c.live_interiors = state.live.len() as u32 - c.live_cells;
         c.loaded_keys = 0;
         c.most_keys_a_cell = 0;
         c.reading = reading as u32;
@@ -386,21 +462,42 @@ impl WorldBakedLighting {
 
     /// The keys a cell has loaded, while its lighting is placed.
     pub fn loaded_keys(&self, cell: CellId) -> Option<Vec<bool>> {
-        self.lock().live.get(&cell).map(|l| l.loaded.clone())
+        let state = self.lock();
+        state.live.get(&Place::Cell(cell)).map(|l| l.loaded.clone())
     }
 
     /// The keys a cell is reading.
     pub fn reading_keys(&self, cell: CellId) -> Vec<usize> {
         self.lock()
             .live
-            .get(&cell)
+            .get(&Place::Cell(cell))
             .map(|l| l.reads.keys().copied().collect())
             .unwrap_or_default()
     }
 
     /// The atlas a cell's lightmaps are in, while placed.
     pub fn atlas(&self, cell: CellId) -> Option<LightmapId> {
-        self.lock().live.get(&cell).and_then(|l| l.atlas)
+        let state = self.lock();
+        state.live.get(&Place::Cell(cell)).and_then(|l| l.atlas)
+    }
+
+    /// The keys an interior has loaded, while its lighting is placed (WPART-46).
+    pub fn interior_loaded_keys(&self, interior: InteriorId) -> Option<Vec<bool>> {
+        let state = self.lock();
+        state.live_interior(interior).map(|l| l.loaded.clone())
+    }
+
+    /// The keys an interior is reading.
+    pub fn interior_reading_keys(&self, interior: InteriorId) -> Vec<usize> {
+        self.lock()
+            .live_interior(interior)
+            .map(|l| l.reads.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The atlas an interior's lightmaps are in, while placed.
+    pub fn interior_atlas(&self, interior: InteriorId) -> Option<LightmapId> {
+        self.lock().live_interior(interior).and_then(|l| l.atlas)
     }
 }
 
@@ -440,9 +537,10 @@ fn drop_key(bits: u64, key: usize, live: &mut Live, lighting: &LightingHandle) {
     live.loaded[key] = false;
 }
 
-/// Takes a cell's lighting away: its reads cancelled, its page, atlas and receivers removed.
+/// Takes a cell's or an interior's lighting away: its reads cancelled, its page, atlas and
+/// receivers removed.
 fn take_out(
-    cell: CellId,
+    place: Place,
     live: Live,
     io: &mut dyn CellIo,
     lighting: &LightingHandle,
@@ -453,7 +551,7 @@ fn take_out(
         counters.read_cancelled += 1;
     }
     if live.probes {
-        lighting.remove_probe_cell(cell.to_bits());
+        lighting.remove_probe_cell(place.cell().to_bits());
     }
     if let Some(atlas) = live.atlas {
         lighting.remove_lightmap(atlas);
@@ -462,7 +560,7 @@ fn take_out(
     let casters = live.index.casters.iter().copied();
     for (slot, instance) in receivers.chain(casters).enumerate() {
         if live.placed[slot].is_some() {
-            lighting.remove_receiver(receiver_key(cell, instance));
+            lighting.remove_receiver(place.receiver_key(instance));
         }
     }
     counters.dropped += live.loaded.iter().filter(|l| **l).count() as u64;
@@ -482,10 +580,23 @@ impl std::fmt::Debug for BakedLightingKind {
 }
 
 impl BakedLightingKind {
-    fn want(&self, cell: CellId, wanted: bool) {
-        if let Some(s) = self.baked.lock().staged.get_mut(&cell) {
+    fn want(&self, place: Place, wanted: bool) {
+        if let Some(s) = self.baked.lock().staged.get_mut(&place) {
             s.wanted = wanted;
         }
+    }
+}
+
+/// The index in `bytes`, loaded for `cell` or an interior it hosts.
+fn decode(cell: CellId, bytes: &[u8]) -> Result<BakedCellLighting, WorldError> {
+    BakedCellLighting::decode(bytes).map_err(|e| refused(cell, e.to_string()))
+}
+
+fn refused(cell: CellId, reason: String) -> WorldError {
+    WorldError::PayloadDecode {
+        cell,
+        kind: BAKED_LIGHTING_NAME,
+        reason,
     }
 }
 
@@ -508,35 +619,21 @@ impl CellPayloadKind for BakedLightingKind {
         if layer.is_some() {
             return Ok(());
         }
-        let index = BakedCellLighting::decode(bytes).map_err(|e| WorldError::PayloadDecode {
-            cell,
-            kind: BAKED_LIGHTING_NAME,
-            reason: e.to_string(),
-        })?;
-        let mut state = self.baked.lock();
-        state.next_generation += 1;
-        let generation = state.next_generation;
-        state.staged.insert(
-            cell,
-            Staged {
-                index: Arc::new(index),
-                wanted: false,
-                generation,
-            },
-        );
+        let index = decode(cell, bytes)?;
+        self.baked.lock().stage(Place::Cell(cell), index);
         Ok(())
     }
 
     fn on_activate(&mut self, cell: CellId, _world: &mut World) {
-        self.want(cell, true);
+        self.want(Place::Cell(cell), true);
     }
 
     fn on_deactivate(&mut self, cell: CellId, _world: &mut World) {
-        self.want(cell, false);
+        self.want(Place::Cell(cell), false);
     }
 
     fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
-        self.baked.lock().staged.remove(&cell);
+        self.baked.lock().staged.remove(&Place::Cell(cell));
     }
 
     fn on_layer_activate(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
@@ -544,6 +641,40 @@ impl CellPayloadKind for BakedLightingKind {
     fn on_layer_deactivate(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
 
     fn on_layer_unloaded(&mut self, _cell: CellId, _layer: DataLayerId, _world: &mut World) {}
+
+    fn supports_interiors(&self) -> bool {
+        true
+    }
+
+    fn on_interior_loaded(
+        &mut self,
+        host: CellId,
+        interior: InteriorId,
+        bytes: &[u8],
+        _world: &mut World,
+    ) -> Result<(), WorldError> {
+        let index = decode(host, bytes)?;
+        if index.probes.is_some() {
+            let why = "an interior's index has probes; a room is lit by its leaf cells'";
+            return Err(refused(host, format!("interior {}: {why}", interior.0)));
+        }
+        let place = Place::Interior(interior, host);
+        self.baked.lock().stage(place, index);
+        Ok(())
+    }
+
+    fn on_interior_activate(&mut self, host: CellId, interior: InteriorId, _world: &mut World) {
+        self.want(Place::Interior(interior, host), true);
+    }
+
+    fn on_interior_deactivate(&mut self, host: CellId, interior: InteriorId, _world: &mut World) {
+        self.want(Place::Interior(interior, host), false);
+    }
+
+    fn on_interior_unloaded(&mut self, host: CellId, interior: InteriorId, _world: &mut World) {
+        let place = Place::Interior(interior, host);
+        self.baked.lock().staged.remove(&place);
+    }
 }
 
 #[cfg(test)]
@@ -558,7 +689,15 @@ mod tests {
         for cell in [a, b] {
             for i in 0..1000 {
                 let k = receiver_key(cell, i);
-                assert!(k >> 63 == 1);
+                assert_eq!(k >> 62, 0b10);
+                assert!(seen.insert(k));
+            }
+        }
+        // Interiors' are apart from every cell's (WPART-46).
+        for interior in [InteriorId(1), InteriorId(2)] {
+            for i in 0..1000 {
+                let k = interior_receiver_key(interior, i);
+                assert_eq!(k >> 62, 0b11);
                 assert!(seen.insert(k));
             }
         }

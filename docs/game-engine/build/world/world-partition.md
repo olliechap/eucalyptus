@@ -29,8 +29,9 @@ manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the deriv
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, done); geometry's
 baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. With
-`HlodSettings::atlas_px` above 0 (`world.hlod_atlas_px` ships 0, and no cook reads it until
-WPART-45) the cook merges a proxy's materials before simplifying and bakes it a CPU material
+`HlodSettings::atlas_px` above 0 (`world.hlod_atlas_px`, 512 by default and read by
+`eucalyptus-cook world hlod` since WPART-45, review)
+the cook merges a proxy's materials before simplifying and bakes it a CPU material
 atlas (albedo, normal, orm, emissive; `MHLD` v3, the `hlod_atlas` payload in `MHAT`), which the
 runtime reads with the proxy (WPART-16, done) and `euc_world_render` draws it with (WPART-42,
 review). The HLOD runtime (WPART-09, done) keeps the proxies near the sources resident, shows one
@@ -3443,8 +3444,8 @@ leaves to keep a debug run short.
 Still open:
 - Person check (delegated to review): MHLD v3 and MHAT v1.
 - Nothing drew an atlas at this WP, so `world.hlod_atlas_px` shipped 0. Atlases are drawn (WPART-42,
-  review); the setting stays 0 until WPART-45. The night mask is WPART-43.
-- Charts under a texel bake nothing and no error says so (WPART-45).
+  review), and the setting is 512 since WPART-45 (review). The night mask is WPART-43.
+- Charts under a texel baked nothing and no error said so: fixed in WPART-45 (review).
 - Cook time on the reference machine and resident bytes on real content: VER-20 and VER-23
   (D7).
 
@@ -4769,7 +4770,7 @@ Still open:
   reviews/p5/rendering-batch-signoffs.md 4.) The world source file's `interiors`, `portals` and `interior`, and `cell` becoming
   optional (module spec, "Human review required").
 - Carried to VER-23: the real-GPU run.
-- WPART-46: baked lighting inside interiors. Its payload kind still refuses interiors.
+- Baked lighting inside interiors: built by WPART-46 (review).
 
 ### WPART-42 Textured HLOD proxies
 
@@ -4861,7 +4862,8 @@ Still open:
 - Person check: (Delegated, Decision Maker, 2026-12-23: carried to VER-23.) A moving camera over
   distant atlas proxies, for shimmer.
 - Carried to VER-23: the real-GPU run and resident bytes on real content.
-- WPART-45: the fallback for charts that do not fit, the atlases that bake empty, and the default.
+- The fallback for charts that do not fit, the atlases that baked empty, and the default: WPART-45
+  (review).
 - From WPART-16's done ruling (`reviews/done-sweep/sweep11-ruling.md`), which asked for both here: a v2
   descriptor under 96 bytes is refused as shorter than its header, not as another version, and nothing at
   runtime checks that a non-zero emissive scale has an emissive texture. Not taken in yet.
@@ -4991,7 +4993,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-42, WPART-50 | todo |
+| P5 | M | WPART-42, WPART-50 | review |
 
 **Goal.** Filed by `reviews/p5/wpart42-ruling.md`. `eucalyptus-cook world hlod` bakes a 512 atlas for
 every proxy with a mesh, and no world the settings allow fails or bakes an empty atlas for its charts.
@@ -5024,7 +5026,7 @@ help adds that a crowded proxy gets thinner padding, then a larger side. Specs, 
 cell: `crowded_charts_take_thinner_padding_then_a_larger_side` (side 256: n 11 gives padding 4, n 12
 gives 2, n 22 gives 1; n 36 gives side 512, padding 2; levels 3, 2, 1, 2) and `every_chart_is_baked`
 (the same four: mean albedo error ≤ 2/255 over the triangles by area, ≤ 1% of area off by more than 20/255,
-normals ≤ 2° on average; n 11 fails before the change). `a_parent_samples_no_level_its_child_does_not_have`.
+normals ≤ 2° on average; half extents 1.1 to 3.1 m; n 11 fails before the change). `a_parent_samples_no_level_its_child_does_not_have`.
 `tests/world_command.rs`: `the_command_bakes_atlases_at_the_projects_setting` (no file: 512; 64 in the
 file: 64; 0: none; 300: refused) and `the_cook_defaults_are_the_settings_files` (`from_values` of nothing
 against the settings file, read with `ModuleSettings::from_ron(include_str!(..))`).
@@ -5032,18 +5034,238 @@ against the settings file, read with `ModuleSettings::from_ron(include_str!(..))
 `atlas_px_zero_builds_todays_proxies` and every golden unchanged.
 
 **Done when.** `cargo test -p euc_world_cook -p euc_world_render`; `xtask check-settings`; `xtask ci`.
-**Still open:** cook time on the reference machine: VER-20 (0.7 to 1.2 s a 512 atlas in release here).
+
+**Built.** `euc_world_cook`: `src/hlod_atlas.rs` (`layout`, `bake`, `HLOD_ATLAS_PX_MAX`), `src/hlod.rs`
+(`HlodSettings::from_values`, `load`), `src/hlod_cache.rs`, `src/world_command.rs`, the
+`eucalyptus-cook-world` binary. `euc_world_render/src/proxies.rs`. Tests as above.
+
+| Boxes | Side | Padding | Levels | Colour, of 255 | Normals |
+|---|---|---|---|---|---|
+| 11 × 11 | 256 | 4 | 3 | 0.00 | 0.32° |
+| 12 × 12 | 256 | 2 | 2 | 0.00 | 0.32° |
+| 22 × 22 | 256 | 1 | 1 | 0.03 | 0.34° |
+| 36 × 36 | 512 | 2 | 2 | 0.00 | 0.32° |
+
+- Without the bake of small triangles 11 × 11 is 3.22 of 255 off, with 5% of its area another colour and
+  normals 4.9° off. The boxes run from 2.2 m to 6.2 m wide: with sizes closer together every chart holds a
+  texel's centre and the test would prove nothing.
+- Against its houses as scene instances (lavapipe): 1.02 of 255 on average at 512 with padding 4, 0.71 at 64
+  with padding 1 and twice the houses; IoU 1.000 for both. 96 charts fit 64 texels with padding 2, so the
+  test takes a denser city than WPART-42's.
+- An atlas of 512 with three levels is 1.03 MB (1.38 MB where something glows), so WPART-50's teleport,
+  with 1,104 proxies resident at once, would hold about 1.14 GB of them, 19% of the 6 GB row. That is
+  worked out, not measured: the streaming harness's proxies are generated stand-ins.
+- Reviewed by the Decision Maker (delegated), 2026-12-27: accepted, with small fixes that are in.
+- Run: all tests of `euc_world_cook` and `euc_world_render` (lavapipe), `euc_terrain_cook`'s `command`,
+  clippy on the first two, `xtask check-settings`, `check-plan` and `check-lockfile`. `xtask ci` was not
+  run for this WP alone.
+
+**Still open:**
+- Cook time on the reference machine: VER-20 (0.7 to 1.2 s a 512 atlas in release here).
+- Resident bytes on real content: VER-23.
 
 ### WPART-46 Baked lighting inside interiors
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-41, LGT-37 | todo |
+| P5 | M | WPART-41, LGT-37 | review |
 
-**Scope.** Outline, filed by `reviews/p5/wpart41-ruling.md`; expand before starting. The baked-lighting
-payload kind supports interiors, and its receivers are found by interior as well as by cell and layer.
+**Goal.** A world's light bake sees its interiors: the probes in a room are baked with the room's own walls
+and furniture round them, and a room's lightmapped meshes get an atlas of their own, which streams in
+and out with the room. Ruling: `reviews/p5/wpart46-ruling.md`.
 
-**Spec.** "Interiors and portals"; `reviews/p5/wpart41-ruling.md`.
+**Read first.** `reviews/p5/wpart46-ruling.md`. Module spec: "Interiors and portals". Lighting's build
+spec: LGT-22 and LGT-37 (API, Built). `euc_lighting_bake/src/{cell,cell_payloads,command,agent_tool}.rs`;
+`euc_lighting/src/baked_cells.rs`; `euc_world_render/src/{baked_lighting,statics}.rs`;
+`euc_world/src/activate/interiors.rs`; `euc_world`'s `InteriorRecord` and
+`WorldManifest::{interiors, find_interior, interior_payloads}`.
+
+**Change.**
+- `euc_lighting_bake`: `src/cell.rs` (`gather`, `cell_scene`, the interior scene and bake),
+  `src/cell_payloads.rs`, `src/command.rs`, `src/agent_tool.rs`, the binary's usage text, `src/lib.rs`.
+- `euc_world_render`: `src/baked_lighting.rs`, `src/statics.rs`, `src/lib.rs`.
+- Docs: the world spec ("Interiors and portals", Implementation status, and the two "Not built: baked
+  lighting inside interiors" sentences), the lighting spec ("Baked fallback", "Data formats and
+  schemas"), WPART-41's Still open, `progress.md`. `euc_lighting/src/baked_cells.rs`: comments only.
+
+**API.**
+
+```rust
+// euc_lighting_bake::cell
+pub struct InteriorScene {
+    pub interior: InteriorId,
+    pub host: CellId,
+    pub scene: BakeScene,              // lit by the first key; origin the middle of the bounds
+    pub receivers: LightmapReceivers,
+    pub receiver_instances: Vec<u32>,  // indexes in the interior's `static_meshes` payload
+    pub caster_instances: Vec<u32>,
+    pub point_sources: Vec<(CellId, u32)>,
+}
+pub fn interior_scene<B: AsRef<[u8]>>(
+    manifest: &WorldManifest<B>, content: &dyn BakeContent, interior: InteriorId,
+    settings: &CellBakeSettings,
+) -> Result<InteriorScene, BakeError>;
+pub struct InteriorBake {
+    pub interior: InteriorId,
+    pub host: CellId,
+    pub lightmaps: Vec<LightmapCook>,  // one a key; none without a lightmapped mesh
+    pub receiver_instances: Vec<u32>,
+    pub caster_instances: Vec<u32>,
+    pub channel_lights: Vec<(CellId, u32, WorldPos)>,
+}
+// InteriorBake has `steps`, `cache_hits` and `mismatches`, as CellBake has.
+impl CellBaker<'_> {
+    pub fn bake_interior<B>(&self, manifest: &WorldManifest<B>, interior: InteriorId,
+                            settings: &CellBakeSettings) -> Result<InteriorBake, BakeError>;
+    pub fn bake_interiors<B>(&self, manifest: &WorldManifest<B>, settings: &CellBakeSettings)
+        -> Result<Vec<InteriorBake>, BakeError>;  // every interior, by id
+}
+
+// euc_lighting_bake::cell_payloads
+pub struct InteriorPayload { pub interior: InteriorId, pub record: PayloadRecord, pub bytes: Vec<u8> }
+/// `baked_lighting/interior/<id>`, and `/<key>` for a key's.
+pub fn interior_baked_lighting_asset(world: AssetId, interior: InteriorId) -> AssetId;
+pub fn interior_baked_lighting_key_asset(world: AssetId, interior: InteriorId, key: usize) -> AssetId;
+/// An index without probes and a payload a key; nothing for an interior without lightmaps.
+pub fn baked_interior_payloads(world: AssetId, bake: &InteriorBake, keys: &[Vec3])
+    -> Result<Vec<InteriorPayload>, BakeError>;
+
+// euc_lighting_bake::command: LightBakeReport gains `pub interiors: Vec<InteriorBake>`.
+
+// euc_world_render
+impl WorldStatics {
+    pub fn interior_instance(&self, interior: InteriorId, index: u32) -> Option<(InstanceId, u64)>;
+}
+pub fn interior_receiver_key(interior: InteriorId, instance: u32) -> u64; // bits 63 and 62 set
+impl WorldBakedLighting {
+    pub fn interior_loaded_keys(&self, interior: InteriorId) -> Option<Vec<bool>>;
+    pub fn interior_reading_keys(&self, interior: InteriorId) -> Vec<usize>;
+    pub fn interior_atlas(&self, interior: InteriorId) -> Option<LightmapId>;
+}
+// BakedLightingCounters gains `live_interiors: u32`; `live_cells` stays cells only, and `staged`,
+// the key counts and `receivers` count both.
+```
+
+Match the signatures beside them where these differ in detail.
+
+**Steps.**
+1. `gather`: its `own_cell` becomes "nothing, a cell or an interior". Cells first, as now, plus a cell that
+   hosts an interior meeting the reach; then the interiors that meet it, by id, `static_meshes` only.
+   A `static_lighting` payload on one of them is `BakeError::BadScene`: "interior {id}: its static
+   lights belong in its host cell {host}'s `static_lighting` payload".
+2. `cell_scene`: the height range and the spacing rule of D3.
+3. `interior_scene`, `bake_interior`, `bake_interiors`. One `LightmapBaker` step a key, as `bake_cell` runs
+   it; no probes, no captures. The channel lights are the scene's first four points. Share the code with
+   `bake_cell`; do not copy it.
+4. Payloads. Share the index and key building with `baked_cell_payloads`.
+5. The command. With no `--cell` it bakes every leaf cell, then every interior; with `--cell`, the
+   interiors whose bounds overlap a listed cell's footprint on x and z. `--out` writes
+   `interior-<id>.<key>.lightmap`; `--payloads` writes `.mblc` and `.mblk` files. The report has one line
+   an interior with a lightmap, and its steps are in the totals. A world without interiors prints what
+   it prints today. `light_bake` returns `interiors` beside `cells`, only when there are any.
+6. `WorldBakedLighting`: its staged and live maps take one private key type, a cell or an interior with its
+   host, cells first so that they get the read budget first. An interior finds its key records through
+   `find_interior` and `interior_payloads`, asks for them as `PayloadRequest { cell: host, .. }`, places no
+   page, and finds its instances with `interior_instance`. Everything else is the code cells use.
+7. `BakedLightingKind`: `supports_interiors` is true, with the four interior hooks. `on_interior_loaded`
+   refuses an index with probes (D6).
+8. Docs, then the gate.
+
+**Tests.** The test room is 6 m square and 4 m high in a 16 m leaf, of six 0.25 m slabs that overlap at the
+edges, with a portal so that the manifest accepts it. At 2 m spacing the leaf's probes stand on odd
+metres, so some are in the middle of it.
+
+`euc_lighting_bake/tests/cell_bake.rs` (no device):
+- `a_cells_scene_holds_the_rooms_in_its_reach`: the room's slabs as an interior, and the same slabs as base
+  content of the host, give the cell the same set of triangles and materials, compared as sorted bits.
+  A cell beyond the margin has the same scene bytes with the interior and without.
+- `probes_in_a_sealed_room_see_no_sky`: sun and sky on, no lamp. The first SH coefficient of the probe in
+  the middle of the room is at most 0.5% of the same probe's with the slabs left out (the lighting
+  spec's "Leaking" row).
+- `a_deep_room_finds_its_lamps`: a room 20 m down has the one lamp its host lists and none of its host's
+  ground.
+- `a_basement_gets_probes`: a room from -6 m to -2 m under a cell whose content is 0 to 3 m. The grid's
+  lowest layer is at -6 m plus half its spacing, and its layers are the bounds divided by the spacing
+  as `probe_grid` rounds them. Without the room the grid is what it was.
+- `a_rooms_receivers_are_its_own`: the lightmapped slab inside is the interior's receiver and not the
+  host's; the other slabs are its casters; the host's receivers are unchanged.
+- `a_rooms_lightmap_holds_its_lamps_light`: every surface black, a 4 m lightmapped floor at 4 texels a
+  metre, and over its middle a 0.1 m disc panel at 3 m and a point lamp at 2.5 m, both listed in the host's
+  payload. The decoded texel nearest the panel's foot is its intensity / 3² within 6%: 5% is LGT-20's bound
+  on one BC6H texel, and the light varies by under 1% across the texel. There the shadow mask's lamp channel
+  is 1 and its sun channel 0. With no lights and the sun on, every decoded texel is at most 0.5% of what
+  open ground gets, worked out from the key (the sun's lux times its cosine plus pi times the sky's
+  radiance). (The ruling asked for the point lamp's candela / 3² in the texel; a texel leaves out a point
+  light's direct light, which the resolve adds through the mask, so the panel stands for it.)
+- `an_edit_in_a_room_retraces_the_room_and_its_neighbourhood`: after a crate in the room moves, every step
+  of a cell beyond the margin and of a second, distant room comes from the cache; the room's and its
+  host's do not.
+- `a_rooms_bake_is_the_same_bytes_on_any_worker_count` (1 and 4), its payloads included;
+  `a_room_without_lightmap_uvs_bakes_nothing`; `lights_on_an_interior_are_refused`, whose message names the
+  interior and the host.
+- Every existing test in the file passes unedited.
+
+`tests/light_command.rs`: a folder with one room. The second run reads every step from the cache and writes
+the same files; `--cell` bakes the room with its cell and not with another; the payload files are there;
+the tool gives the command's bytes and lists the interior.
+
+`euc_world_render/tests/baked_lighting.rs` (lavapipe), a world of its own with a room:
+- `a_rooms_atlas_comes_and_goes_with_it`: nothing of the room is placed before it is `Active`; then its atlas
+  holds exactly the keys the sun's pair names, and only those were asked for. When the room goes, its
+  atlas and its receivers go, and the host's atlas id, loaded keys and page count are what they were.
+- `a_room_that_leaves_mid_read_cancels_its_reads`: `read_cancelled` rises by the reads in flight, nothing of
+  the room is left, and coming back loads it.
+- `a_streamed_room_draws_what_a_placed_one_draws`: the same room with its atlas and receivers placed by hand
+  through `LightingHandle` gives a bit-identical HDR frame. Control: with no receivers the frame differs.
+  Give the rig the slab's real mesh and UVs, as `euc_lighting_bake/tests/runtime.rs` uploads it.
+- `an_interiors_index_with_probes_is_refused`: the interior fails and its host stays `Active`.
+- Unit: cells' and interiors' receiver keys differ in bit 62, bit 63 is set in both, and 1,000 instances of
+  two of each are all different.
+
+**Settings.** None. Rooms bake with `r.gi.bake_*` and `r.gi.lightmap_*`, and read within
+`r.gi.stream_key_reads`.
+
+**Goldens.** None added or re-blessed. If one moves, this package has a bug.
+
+**Done when.** `cargo test -p euc_lighting_bake -p euc_world_render`, the first also with
+`--features tools`; the `euc_engine_mcp` and surface contract tests; `xtask check-deps`, `check-server`,
+`check-settings`, `check-plan`; `xtask ci`. Status `review`.
+
+**Review.**
+- No cook step's version or bytes changed, and `MBLC` and `MBLK` stay version 1.
+- A world without interiors builds the scenes it built, so its bakes stay cached.
+- `gather`, the payload builder and the streamer each have one code path for cells and interiors.
+- Provisional on WPART-41 (`review`).
+
+**Built.** Reviewed by the Decision Maker (delegated), 2026-12-27: accepted, with small fixes that are in.
+`euc_lighting_bake`: `src/cell.rs` (`interior_scene`, `CellBaker::bake_interior`,
+`bake_interiors`), `src/cell_payloads.rs` (`baked_interior_payloads`), `src/command.rs`,
+`src/agent_tool.rs`. `euc_world_render`: `src/baked_lighting.rs` (one map of places, a cell or an
+interior), `src/statics.rs` (`interior_instance`). Tests as above.
+- A sealed room's probe holds at most 0.5% of the open one's, and a streamed room's HDR frame is bit for
+  bit the one with its atlas and receivers placed by hand.
+- `gather` reads a cell's lights for a room it hosts even when the cell's own content is out of reach; its
+  meshes only when they are in reach, as before.
+- Run: all tests of `euc_lighting_bake` (with `tools`) and `euc_world_render` (lavapipe), `euc_engine_mcp`'s
+  `lighting` and `contract`, `euc_verify`'s `surface_contract` and `doc_freshness`, rustdoc and clippy on
+  the changed crates, `xtask check-deps`, `check-server`, `check-settings` and `check-plan`. No golden
+  moved. `xtask ci` was not run for this WP alone.
+
+**Still open:**
+- Within one probe spacing of an outside wall, what is lit by probes (characters, meshes without lightmap
+  UVs, fog) still takes daylight from outside: LGT-67.
+- Done for worlds the two commands cook: LGT-66.
+- Moving a chair retraces the probes of every cell within the margin, and their lightmaps, not the room's
+  alone, because they share the light.
+- A room hosted above the leaf level gets probes only from leaf cells the manifest lists (LGT-22's limit).
+- A moving door's opening is baked open.
+- A leaf cell given no height range has 0 to 0 in the manifest, which cannot be told from flat ground at 0,
+  so with a room at 500 m its probes cover 0 to 504 m at the widest spacing, and past about 1,020 m the bake
+  is refused as over its budget. The world cook gives cells their range since LGT-66.
+- Real-GPU run and real content: VER-23.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals");
+[lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback").
 
 ### WPART-48 Cell deadlines that can be met
 
@@ -5311,7 +5533,7 @@ full length in release.
 | `interior_hop` | 84 | 172,032 | 0 |
 
 The generated proxies are about 2 KB each. At about 1.1 MB with a 512 px atlas, the teleport's 1,104
-would be about 1.2 GB, a fifth of the 6 GB row; WPART-45 measures it with real ones. No case has a
+would be about 1.2 GB, a fifth of the 6 GB row; WPART-45 (review) works it out from its atlases' size. No case has a
 late proxy or a missed deadline, and the longest teleport wait is still 15 ticks.
 
 Still open:

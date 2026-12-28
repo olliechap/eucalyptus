@@ -5847,7 +5847,7 @@
                 "type": "string"
               },
               "cells": {
-                "description": "Leaf cells as L/X/Y/S (level, x, y, slab); every leaf cell when left out.",
+                "description": "Leaf cells as L/X/Y/S (level, x, y, slab), each with the interiors over or under it; every leaf cell and every interior when left out.",
                 "items": {
                   "pattern": "^[0-9]+/[0-9]+/[0-9]+/[0-9]+$",
                   "type": "string"
@@ -5855,13 +5855,18 @@
                 "maxItems": 4096,
                 "type": "array"
               },
+              "list": {
+                "default": false,
+                "description": "Changes the world folder: writes each cell's and interior's streamed baked lighting payloads into it and lists them in its manifest, so the running world streams them, and removes the files of baked lighting it lists no more. With `cells`, only the baked cells' and interiors' payloads are replaced.",
+                "type": "boolean"
+              },
               "out": {
                 "description": "A folder relative to the project root to write each result to, named as eucalyptus-cook light bake --out names them.",
                 "minLength": 1,
                 "type": "string"
               },
               "payloads": {
-                "description": "A folder relative to the project root to write each cell's streamed baked lighting payloads to (the bake file's `world` names the world's asset id).",
+                "description": "A folder relative to the project root to write each cell's and interior's streamed baked lighting payloads to. No manifest lists them; not with `list`.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -5876,7 +5881,7 @@
                 ]
               },
               "world": {
-                "description": "A cooked world folder relative to the project root: manifest.mwm and each payload and cooked mesh it names, as a cook writes them.",
+                "description": "A cooked world folder relative to the project root: <world>.manifest and each payload and cooked mesh it names, as eucalyptus-cook world hlod --out writes them. With more than one world in it, the bake file's `world` picks one.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -5931,8 +5936,44 @@
                 },
                 "type": "array"
               },
+              "interiors": {
+                "items": {
+                  "properties": {
+                    "cache_hits": {
+                      "type": "integer"
+                    },
+                    "interior": {
+                      "type": "integer"
+                    },
+                    "lightmaps": {
+                      "type": "integer"
+                    },
+                    "mismatches": {
+                      "type": "integer"
+                    },
+                    "steps": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "interior",
+                    "lightmaps",
+                    "steps",
+                    "cache_hits",
+                    "mismatches"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "listed": {
+                "type": "integer"
+              },
               "quality": {
                 "type": "string"
+              },
+              "removed": {
+                "type": "integer"
               },
               "steps": {
                 "type": "integer"
@@ -5947,7 +5988,7 @@
             "type": "object"
           },
           "permission": "asset.write",
-          "summary": "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures, the same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell, what it baked and how many of its steps came from the cache. Runs to the end before it returns.",
+          "summary": "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures; then per interior a lightmap of its own a key. The same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell and per interior, what it baked and how many of its steps came from the cache; `steps` counts both, and `interiors` is left out when there are none. With `list`, also how many payloads the world's manifest now lists from this bake and how many old files were removed. Runs to the end before it returns.",
           "title": "Bake a cooked world's lighting",
           "version": 1
         },

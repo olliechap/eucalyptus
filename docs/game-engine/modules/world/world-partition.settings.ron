@@ -268,6 +268,7 @@
             restart: true,
             phase: 4,
             spec: "HLOD",
+            live: true,
         ),
         (
             key: "world.hlod_max_error",
@@ -280,6 +281,7 @@
             restart: true,
             phase: 4,
             spec: "HLOD",
+            live: true,
         ),
         (
             key: "world.hlod_min_size_ratio",
@@ -292,6 +294,7 @@
             restart: true,
             phase: 4,
             spec: "HLOD",
+            live: true,
         ),
         (
             key: "world.hlod_impostor_level",
@@ -304,19 +307,21 @@
             restart: true,
             phase: 4,
             spec: "HLOD",
+            live: true,
         ),
         (
             key: "world.hlod_atlas_px",
             name: "HLOD atlas size",
-            help: "The side, in texels, of the material atlas the cook bakes for each HLOD proxy with a mesh: its albedo, normal, occlusion-roughness-metallic and emissive textures, so a far proxy keeps its materials' colours. 0 bakes none and keeps one submesh per material. Otherwise a power of two from 64 to 4096; 512 is about 1 MB a proxy. A change needs a re-cook.",
+            help: "The side, in texels, of the material atlas the cook bakes for each HLOD proxy with a mesh: its albedo, normal, occlusion-roughness-metallic and emissive textures, so a far proxy keeps its materials' colours. 0 bakes none and keeps one submesh per material. Otherwise a power of two from 64 to 4096; 512 is about 1 MB a proxy. A crowded proxy gets thinner padding round its parts, then a larger side. A change needs a re-cook.",
             section: "HLOD and origin",
             kind: Int(min: 0, max: 4096),
-            default: 0,
+            default: 512,
             unit: "px",
             scope: Game,
             restart: true,
             phase: 5,
             spec: "HLOD",
+            live: true,
         ),
         (
             key: "world.rebase_distance_m",

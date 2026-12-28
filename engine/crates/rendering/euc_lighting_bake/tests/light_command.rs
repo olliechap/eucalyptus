@@ -1,6 +1,7 @@
 //! LGT-22: `eucalyptus-cook light bake` on a cooked world written to disk. A second run reads
 //! every step from the project's cache and writes the same files; bad input is refused.
 //! LGT-37: `--payloads` writes each cell's streamed payloads, the same bytes every run.
+//! WPART-46: a world's rooms are baked after its cells.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,11 +12,16 @@ use euc_asset_pipeline::{encode_cooked_mesh, MeshIr};
 use euc_lighting::components::{LightCommon, PointLight};
 use euc_lighting_bake::{
     generate_lightmap_uvs, LightmapMesh, StaticLight, StaticLighting, UvSettings,
-    STATIC_LIGHTING_KIND, WORLD_MANIFEST_FILE,
+    STATIC_LIGHTING_KIND,
 };
-use euc_math::{Quat, Vec3, WorldPos};
-use euc_world::{CellId, GridDesc, PayloadRecord, StaticMesh, StaticMeshes, STATIC_MESHES_KIND};
-use euc_world_cook::ManifestBuilder;
+use euc_math::{DAabb, Quat, Vec3, WorldPos};
+use euc_world::{
+    CellId, GridDesc, InteriorId, PayloadRecord, PortalId, PortalKind, PortalRecord, StaticMesh,
+    StaticMeshes, STATIC_MESHES_KIND,
+};
+use euc_world_cook::{manifest_name, InteriorDesc, ManifestBuilder};
+
+const WORLD: AssetId = AssetId(0xe0c4_1157);
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("euc-light-cmd-{name}-{}", std::process::id()));
@@ -30,6 +36,12 @@ fn cell(x: u32) -> CellId {
 
 /// Two 16 m cells, each with a ground tile, one with a lightmapped slab and a lamp.
 fn write_world(dir: &Path) {
+    write_world_with(dir, false);
+}
+
+/// [`write_world`]'s world, with interior 7 in the second cell when `room`: a lightmapped slab
+/// under a ceiling.
+fn write_world_with(dir: &Path, room: bool) {
     let grid = GridDesc::new(16.0, 2, 4, 64.0).unwrap();
     let floor = LightmapMesh::grid([4.0, 4.0], 2);
     let lit = generate_lightmap_uvs(&floor, &UvSettings::default())
@@ -114,7 +126,61 @@ fn write_world(dir: &Path) {
         let bytes = StaticMeshes { cell: c, meshes }.encode().unwrap();
         add(&mut manifest, c, STATIC_MESHES_KIND, bytes);
     }
-    std::fs::write(dir.join(WORLD_MANIFEST_FILE), manifest.finish().unwrap()).unwrap();
+    if room {
+        let id = InteriorId(7);
+        let mut low = WorldPos(cell(9).bounds(&grid).min.0).offset(Vec3::new(9.0, 0.0, 9.0));
+        // A cell's own bounds go all the way down.
+        low.0.y = 0.0;
+        let place = |mesh, offset: Vec3, scale| StaticMesh {
+            mesh,
+            material: grey,
+            position: low.offset(offset),
+            rotation: Quat::IDENTITY,
+            scale,
+            flags: 0,
+        };
+        // The ground tile is 16 m wide.
+        let ceiling = place(ground, Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.25, 1.0, 0.25));
+        let floor = place(slab, Vec3::new(0.0, 0.02, 0.0), Vec3::ONE);
+        let bytes = StaticMeshes {
+            cell: cell(9),
+            meshes: vec![ceiling, floor],
+        }
+        .encode()
+        .unwrap();
+        let asset = AssetId(0x2000);
+        manifest.add_interior(InteriorDesc {
+            id,
+            bounds: DAabb {
+                min: low,
+                max: low.offset(Vec3::new(4.0, 3.0, 4.0)),
+            },
+        });
+        manifest.add_portal(PortalRecord {
+            id: PortalId(1),
+            from: id,
+            to: None,
+            kind: PortalKind::Door,
+            flags: 0,
+            door: None,
+            centre: low.offset(Vec3::new(2.0, 1.0, 0.0)),
+            normal: [0.0, 0.0, -1.0],
+            half_extents: [0.5, 1.0],
+        });
+        manifest.add_interior_payload(
+            id,
+            PayloadRecord {
+                kind: STATIC_MESHES_KIND,
+                layer: None,
+                asset,
+                level: 0,
+                stored_bytes: bytes.len() as u32,
+                raw_bytes: bytes.len() as u32,
+            },
+        );
+        files.insert(asset, bytes);
+    }
+    std::fs::write(dir.join(manifest_name(WORLD)), manifest.finish().unwrap()).unwrap();
     for (id, bytes) in files {
         std::fs::write(dir.join(format!("{:032x}.bin", id.0)), bytes).unwrap();
     }
@@ -275,7 +341,7 @@ fn payloads_are_written_and_the_same_each_run() {
     assert_eq!(decoded.receivers.len(), 1);
     assert_eq!(decoded.casters, vec![0]);
     // A night key baked with the moon as its sun is named by the sun's direction; a sunless
-    // key needs a direction, and --payloads the world's id.
+    // key needs a direction. The bake file need not name the world.
     let sunless = two_keys.replace(
         "sun: Some((direction: (0.0, 0.8, 0.6)",
         "to_sun: None, sun: Some((direction: (0.0, 0.8, 0.6)",
@@ -289,9 +355,81 @@ fn payloads_are_written_and_the_same_each_run() {
     std::fs::write(&bake, sunless).unwrap();
     let (ok, _, err) = call("p3");
     assert!(!ok && err.contains("no sun"), "{err}");
-    std::fs::write(&bake, BAKE).unwrap();
-    let (ok, _, err) = call("p4");
-    assert!(!ok && err.contains("world"), "{err}");
+    std::fs::write(&bake, two_keys.replace("    world: \"e0c41157\",\n", "")).unwrap();
+    let (ok, text, err) = call("p4");
+    assert!(ok, "{text}{err}");
+    assert_eq!(listing(&root.join("p4")), a);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// WPART-46: a room's lightmap is baked after the cells, or with a cell it is over, and its
+/// payloads are written beside theirs.
+#[test]
+fn a_room_is_baked_with_its_cells() {
+    let root = scratch("room");
+    let (project, world) = (root.join("project"), root.join("world"));
+    std::fs::create_dir_all(project.join("content")).unwrap();
+    std::fs::create_dir_all(project.join("config")).unwrap();
+    std::fs::write(project.join("config/lighting-gi.ron"), QUICK).unwrap();
+    std::fs::create_dir_all(&world).unwrap();
+    write_world_with(&world, true);
+    let bake = root.join("bake.ron");
+    let named = BAKE.replace("    materials:", "    world: \"e0c41157\",\n    materials:");
+    std::fs::write(&bake, named).unwrap();
+    let call = |out: &str, more: &[&str]| {
+        let mut a = vec![
+            "bake".to_string(),
+            "--world".into(),
+            world.display().to_string(),
+            "--bake".into(),
+            bake.display().to_string(),
+            "--project".into(),
+            project.display().to_string(),
+            "--out".into(),
+            root.join(out).display().to_string(),
+            "--payloads".into(),
+            root.join(format!("{out}-payloads")).display().to_string(),
+        ];
+        a.extend(more.iter().map(|s| s.to_string()));
+        let (ok, text, err) = run(&a.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(ok, "{text}{err}");
+        (text, listing(&root.join(out)))
+    };
+    // Two cells' probes, the first cell's lightmap and the room's.
+    let (text, first) = call("out1", &[]);
+    assert!(
+        text.contains("interior 7: 1 lightmaps; 0 of 1 steps cached"),
+        "{text}"
+    );
+    let total = text.lines().last().unwrap();
+    assert!(
+        total.contains("2 cells, 1 interiors, 4 steps, 0 cached"),
+        "{text}"
+    );
+    assert!(first.contains_key("interior-7.0.lightmap"));
+    let payloads = listing(&root.join("out1-payloads"));
+    let id = AssetId(0xe0c41157);
+    let index = euc_lighting_bake::interior_baked_lighting_asset(id, InteriorId(7));
+    let bytes = &payloads[&format!("{:032x}.mblc", index.0)];
+    let index = euc_lighting::BakedCellLighting::decode(bytes).unwrap();
+    assert!(index.probes.is_none());
+    assert_eq!((index.receivers[0].instance, index.casters), (1, vec![0]));
+    let key = euc_lighting_bake::interior_baked_lighting_key_asset(id, InteriorId(7), 0);
+    assert!(payloads.contains_key(&format!("{:032x}.mblk", key.0)));
+
+    let (text, second) = call("out2", &[]);
+    let total = text.lines().last().unwrap();
+    assert!(total.contains("4 steps, 4 cached, 0 baked"), "{text}");
+    assert_eq!(first, second);
+    assert_eq!(payloads, listing(&root.join("out2-payloads")));
+
+    // With the cell the room is over, and not with the other.
+    let (text, with) = call("out3", &["--cell", "0/9/8/0"]);
+    assert!(text.contains("1 cells, 1 interiors, 2 steps"), "{text}");
+    assert!(with.contains_key("interior-7.0.lightmap"));
+    let (text, without) = call("out4", &["--cell", "0/8/8/0"]);
+    assert!(!text.contains("interior"), "{text}");
+    assert!(!without.contains_key("interior-7.0.lightmap"));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -313,7 +451,23 @@ fn bad_input_is_refused() {
     assert!(!ok && err.contains("bake.ron"), "{err}");
     std::fs::write(&bake, BAKE).unwrap();
     let (ok, _, err) = run(&["bake", "--world", &w, "--bake", &b, "--project", &w]);
-    assert!(!ok && err.contains(WORLD_MANIFEST_FILE), "{err}");
+    assert!(!ok && err.contains("no world manifest in"), "{err}");
+    // `--list` writes into the world, `--payloads` elsewhere.
+    let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-cook-light"))
+        .args([
+            "bake",
+            "--world",
+            &w,
+            "--bake",
+            &b,
+            "--list",
+            "--payloads",
+            &w,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(64));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("exclude each other"));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -412,6 +566,88 @@ mod light_bake_tool {
         let second = bake(&mut reg, args).unwrap();
         assert_eq!(second["cache_hits"], 2, "{second}");
         assert_eq!(listing(&by_tool.join("baked")), command);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// WPART-46: the tool bakes a cell's room, writes the command's bytes and lists it.
+    #[test]
+    fn a_room_is_listed_beside_its_cells() {
+        let root = scratch("tool-room");
+        let (by_command, by_tool) = (project(&root, "command"), project(&root, "tool"));
+        for p in [&by_command, &by_tool] {
+            write_world_with(&p.join("cooked/world"), true);
+        }
+        let out = root.join("command-out");
+        let (ok, text, err) = run(&[
+            "bake",
+            "--world",
+            &by_command.join("cooked/world").display().to_string(),
+            "--bake",
+            &by_command.join("bake.ron").display().to_string(),
+            "--project",
+            &by_command.display().to_string(),
+            "--out",
+            &out.display().to_string(),
+        ]);
+        assert!(ok, "{text}{err}");
+        let mut reg = registry(&by_tool, Grants::all());
+        let mut args = json!({ "world": "cooked/world", "bake": "bake.ron", "out": "baked" });
+        let all = bake(&mut reg, args.clone()).unwrap();
+        assert_eq!(all["interiors"][0]["interior"], 7, "{all}");
+        assert_eq!(all["interiors"][0]["lightmaps"], 1);
+        assert_eq!((&all["steps"], &all["cache_hits"]), (&json!(4), &json!(0)));
+        assert_eq!(listing(&out), listing(&by_tool.join("baked")));
+        // No room over this cell, so none is listed.
+        args["cells"] = json!(["0/8/8/0"]);
+        let one = bake(&mut reg, args).unwrap();
+        assert!(one.get("interiors").is_none(), "{one}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// LGT-66: `list` changes the world folder as `--list` does.
+    #[test]
+    fn the_tool_lists_as_the_command_does() {
+        let root = scratch("tool-list");
+        let (by_command, by_tool) = (project(&root, "command"), project(&root, "tool"));
+        for p in [&by_command, &by_tool] {
+            write_world_with(&p.join("cooked/world"), true);
+        }
+        let (ok, text, err) = run(&[
+            "bake",
+            "--world",
+            &by_command.join("cooked/world").display().to_string(),
+            "--list",
+            "--bake",
+            &by_command.join("bake.ron").display().to_string(),
+            "--project",
+            &by_command.display().to_string(),
+        ]);
+        assert!(ok, "{text}{err}");
+        // Two cells' indexes and keys, and the room's.
+        assert!(
+            text.contains(
+                "listed 6 payloads in the world's manifest, removed 0 files\nlight bake:"
+            ),
+            "{text}"
+        );
+        let mut reg = registry(&by_tool, Grants::all());
+        let mut args = json!({ "world": "cooked/world", "bake": "bake.ron", "list": true });
+        let before = listing(&by_tool.join("cooked/world"));
+        let done = bake(&mut reg, args.clone()).unwrap();
+        assert_eq!((&done["listed"], &done["removed"]), (&json!(6), &json!(0)));
+        let after = listing(&by_tool.join("cooked/world"));
+        assert_eq!(after.len(), before.len() + 6);
+        assert_eq!(after, listing(&by_command.join("cooked/world")));
+
+        args["payloads"] = json!("elsewhere");
+        let err = bake(&mut reg, args.clone()).unwrap_err().to_string();
+        assert!(err.contains("/list"), "{err}");
+        assert!(!by_tool.join("elsewhere").exists());
+        // Without `list` nothing is said of it.
+        args["list"] = json!(false);
+        let plain = bake(&mut reg, args).unwrap();
+        assert!(plain.get("listed").is_none() && plain.get("removed").is_none());
+        assert_eq!(listing(&by_tool.join("elsewhere")).len(), 6);
         let _ = std::fs::remove_dir_all(root);
     }
 

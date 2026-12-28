@@ -14,16 +14,18 @@ use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_lighting::captures::{CaptureBox, CaptureDesc};
 use euc_lighting::components::{AreaLight, AreaShape, LightCommon, PointLight};
 use euc_lighting_bake::{
-    bake_probe_volume, capture_scene, cell_bake_keys, cell_scene, generate_lightmap_uvs,
-    BakeContent, BakeError, BakeMaterial, BakeScene, BakeSun, CellBakeSettings, CellBaker,
-    LightmapMesh, LightmapSettings, ProbeBakeSettings, StaticLight, StaticLightShape,
-    StaticLighting, TimeKey, UvSettings, STATIC_LIGHTING_KIND,
+    bake_probe_volume, baked_interior_payloads, capture_scene, cell_bake_keys, cell_scene,
+    generate_lightmap_uvs, interior_scene, BakeContent, BakeError, BakeMaterial, BakeScene,
+    BakeSun, CellBakeSettings, CellBaker, InteriorBake, LightmapMesh, LightmapSettings,
+    ProbeBakeSettings, StaticLight, StaticLightShape, StaticLighting, TimeKey, UvSettings,
+    STATIC_LIGHTING_KIND,
 };
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DAabb, DVec3, Quat, Vec3, WorldPos};
 use euc_world::{
-    CellId, GridDesc, PayloadRecord, StaticMesh, StaticMeshes, WorldManifest, STATIC_MESHES_KIND,
+    CellId, GridDesc, InteriorId, PayloadRecord, PortalId, PortalKind, PortalRecord, StaticMesh,
+    StaticMeshes, WorldManifest, STATIC_MESHES_KIND,
 };
-use euc_world_cook::ManifestBuilder;
+use euc_world_cook::{InteriorDesc, ManifestBuilder};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("euc-cell-bake-{name}-{}", std::process::id()));
@@ -42,6 +44,7 @@ const FLOOR: AssetId = AssetId(0x6_0002);
 const BOX: AssetId = AssetId(0x6_0003);
 const GREY: AssetId = AssetId(0xA_0001);
 const RED: AssetId = AssetId(0xA_0002);
+const BLACK: AssetId = AssetId(0xA_0003);
 const RED_ALBEDO: [f32; 3] = [0.8, 0.1, 0.1];
 
 /// Cooked content in memory, as a cook leaves it.
@@ -68,6 +71,7 @@ impl BakeContent for Content {
         match material {
             AssetId::NONE | GREY => Ok(BakeMaterial::diffuse([0.5; 3])),
             RED => Ok(BakeMaterial::diffuse(RED_ALBEDO).solid()),
+            BLACK => Ok(BakeMaterial::diffuse([0.0; 3]).solid()),
             _ => Err("no such material".into()),
         }
     }
@@ -796,4 +800,553 @@ fn a_rebake_traces_only_the_captures_an_edit_reaches() {
     );
     assert!(moved.captures[1].key != first.captures[1].key);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The room of the interior tests (WPART-46).
+const ROOM: InteriorId = InteriorId(7);
+/// The room four cells away, in C.
+const FAR_ROOM: InteriorId = InteriorId(9);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Walls {
+    /// The room's meshes are the interior's.
+    Interior,
+    /// They are base content of the host, and there is no interior.
+    Host,
+    /// The interior has everything but its six slabs.
+    None,
+}
+
+/// Cells A, B and C with their ground, and a sealed room in A: 6 m square and 4 m high, of six
+/// 0.25 m slabs that overlap at the edges, with a lightmapped floor in it.
+#[derive(Clone, Copy)]
+struct House {
+    walls: Walls,
+    /// The height of the room's underside.
+    base: f32,
+    /// How high the cells' own content reaches.
+    content_top: f32,
+    /// A small panel 3 m above the middle of the room's lightmapped floor, shining down, and a
+    /// point lamp half a metre under it, in A's payload.
+    lamp: bool,
+    /// The lightmapped floor.
+    floor: bool,
+    /// What the room is made of.
+    material: AssetId,
+    /// A crate in the room, this far along it.
+    crate_x: Option<f32>,
+    /// The same room again in C, always with the same crate.
+    far_room: bool,
+    /// The lamp is in a payload of the interior's own.
+    lamp_on_interior: bool,
+}
+
+const HOUSE: House = House {
+    walls: Walls::Interior,
+    base: 0.0,
+    content_top: 4.0,
+    lamp: false,
+    floor: true,
+    material: RED,
+    crate_x: None,
+    far_room: false,
+    lamp_on_interior: false,
+};
+
+/// How far the lightmapped floor is above the room's underside: on its floor slab.
+const FLOOR_Y: f32 = 0.26;
+
+impl House {
+    /// The six slabs, a corner and a size each, from the room's low corner.
+    fn slabs() -> [(Vec3, Vec3); 6] {
+        let (w, h, t) = (6.0, 4.0, 0.25);
+        let v = Vec3::new;
+        [
+            (v(0.0, 0.0, 0.0), v(w, t, w)),
+            (v(0.0, h - t, 0.0), v(w, t, w)),
+            (v(0.0, 0.0, 0.0), v(t, h, w)),
+            (v(w - t, 0.0, 0.0), v(t, h, w)),
+            (v(0.0, 0.0, 0.0), v(w, h, t)),
+            (v(0.0, 0.0, w - t), v(w, h, t)),
+        ]
+    }
+
+    fn low(&self, cell: CellId) -> WorldPos {
+        at(cell, 5.0, self.base, 5.0)
+    }
+
+    /// The room's meshes in `cell`: the slabs, the crate, then the lightmapped floor.
+    fn meshes(&self, cell: CellId, crate_x: Option<f32>) -> Vec<StaticMesh> {
+        let low = self.low(cell);
+        let mut meshes = Vec::new();
+        if self.walls != Walls::None {
+            for (corner, size) in Self::slabs() {
+                meshes.push(placed(BOX, self.material, low.offset(corner), size));
+            }
+        }
+        if let Some(x) = crate_x {
+            let p = low.offset(Vec3::new(x, 0.25, 4.0));
+            meshes.push(placed(BOX, self.material, p, Vec3::new(0.5, 0.5, 0.5)));
+        }
+        if self.floor {
+            let p = low.offset(Vec3::new(1.0, FLOOR_Y, 1.0));
+            meshes.push(placed(FLOOR, self.material, p, Vec3::ONE));
+        }
+        meshes
+    }
+
+    fn build(&self) -> (WorldManifest<Vec<u8>>, Content) {
+        let (_, mut content) = World::at(6.0).build();
+        content.payloads.clear();
+        let mut manifest = ManifestBuilder::new(grid());
+        let mut next = 0x20_0000u128;
+        let mut put = |content: &mut Content, kind, bytes: Vec<u8>| {
+            next += 1;
+            let record = PayloadRecord {
+                kind,
+                layer: None,
+                asset: AssetId(next),
+                level: 0,
+                stored_bytes: bytes.len() as u32,
+                raw_bytes: bytes.len() as u32,
+            };
+            content.payloads.insert(record.asset, bytes);
+            record
+        };
+        let over_floor = |y| self.low(leaf(A)).offset(Vec3::new(3.0, FLOOR_Y + y, 3.0));
+        let lamp = StaticLight::point(
+            over_floor(2.5),
+            &LightCommon::default(),
+            &PointLight::default(),
+        );
+        let panel = AreaLight {
+            shape: AreaShape::Disc { radius: 0.1 },
+            ..AreaLight::default()
+        };
+        let panel = StaticLight::area(over_floor(3.0), down(), &LightCommon::default(), &panel);
+        let lamp = StaticLighting::new(vec![lamp, panel], Vec::new())
+            .encode()
+            .unwrap();
+        for x in [A, B, C] {
+            let cell = leaf(x);
+            let mut meshes = vec![placed(
+                GROUND,
+                GREY,
+                at(cell, 0.0, 0.0, 0.0),
+                Vec3::new(16.0, 1.0, 16.0),
+            )];
+            if x == A && self.walls == Walls::Host {
+                meshes.extend(self.meshes(cell, self.crate_x));
+            }
+            let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
+            let record = put(&mut content, STATIC_MESHES_KIND, bytes);
+            manifest.add_payload(cell, record);
+            manifest.include_height(cell, 0.0, self.content_top);
+        }
+        if self.lamp {
+            let record = put(&mut content, STATIC_LIGHTING_KIND, lamp.clone());
+            manifest.add_payload(leaf(A), record);
+        }
+        let mut rooms = Vec::new();
+        if self.walls != Walls::Host {
+            rooms.push((ROOM, A, self.crate_x));
+        }
+        if self.far_room {
+            rooms.push((FAR_ROOM, C, Some(2.0)));
+        }
+        for (id, x, crate_x) in rooms {
+            let cell = leaf(x);
+            let low = self.low(cell);
+            manifest.add_interior(InteriorDesc {
+                id,
+                bounds: DAabb {
+                    min: low,
+                    max: low.offset(Vec3::new(6.0, 4.0, 6.0)),
+                },
+            });
+            manifest.add_portal(PortalRecord {
+                id: PortalId(id.0),
+                from: id,
+                to: None,
+                kind: PortalKind::Door,
+                flags: 0,
+                door: None,
+                centre: low.offset(Vec3::new(3.0, 1.0, 0.0)),
+                normal: [0.0, 0.0, -1.0],
+                half_extents: [0.5, 1.0],
+            });
+            let meshes = self.meshes(cell, crate_x);
+            let bytes = StaticMeshes { cell, meshes }.encode().unwrap();
+            let record = put(&mut content, STATIC_MESHES_KIND, bytes);
+            manifest.add_interior_payload(id, record);
+        }
+        if self.lamp_on_interior {
+            let record = put(&mut content, STATIC_LIGHTING_KIND, lamp);
+            manifest.add_interior_payload(ROOM, record);
+        }
+        let manifest = WorldManifest::open(manifest.finish().unwrap()).unwrap();
+        assert_eq!(manifest.interiors().len(), {
+            usize::from(self.walls != Walls::Host) + usize::from(self.far_room)
+        });
+        (manifest, content)
+    }
+}
+
+/// WPART-46: a cell's scene holds the rooms in its reach as it would the same meshes as base
+/// content, and a cell out of their reach has the scene it had.
+#[test]
+fn a_cells_scene_holds_the_rooms_in_its_reach() {
+    let mut settings = quick(vec![sunny()]);
+    settings.margin_m = 6.0;
+    let scene = |walls, x| {
+        let (manifest, content) = House { walls, ..HOUSE }.build();
+        cell_scene(&manifest, &content, leaf(x), &settings).unwrap()
+    };
+    let set = |s: &BakeScene| {
+        let mut all: Vec<(Vec<u32>, Vec<u32>)> = s
+            .triangles
+            .iter()
+            .zip(&s.triangle_material)
+            .map(|(t, m)| {
+                let m = &s.materials[*m as usize];
+                let bits = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>();
+                (
+                    bits(t.as_flattened()),
+                    bits(&[m.albedo, m.emission].concat()),
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    // A hosts the room, which ends 5 m from B: within B's margin.
+    for x in [A, B] {
+        let (room, base) = (scene(Walls::Interior, x), scene(Walls::Host, x));
+        assert_eq!(room.scene.origin, base.scene.origin);
+        assert_eq!(set(&room.scene), set(&base.scene), "cell {x}");
+        assert_eq!(room.probes, base.probes);
+    }
+    let count = |walls, x| scene(walls, x).scene.triangles.len();
+    assert_eq!(count(Walls::Interior, A), count(Walls::None, A) + 6 * 12);
+    assert!(count(Walls::Interior, B) > count(Walls::None, B));
+    assert_eq!(scene(Walls::Interior, C), scene(Walls::Host, C));
+    assert_eq!(scene(Walls::Interior, C).scene.triangles.len(), 2);
+}
+
+/// WPART-46: the lighting spec's "Leaking" row, for a probe in the middle of a sealed room.
+#[test]
+fn probes_in_a_sealed_room_see_no_sky() {
+    let mut settings = quick(vec![sunny()]);
+    settings.rays_per_probe = 256;
+    let light = |walls| {
+        let (manifest, content) = House { walls, ..HOUSE }.build();
+        let built = cell_scene(&manifest, &content, leaf(A), &settings).unwrap();
+        assert_eq!(built.probes.spacing_m, 2.0);
+        let volume = bake_probe_volume(&built.scene, &built.probes).unwrap();
+        assert_eq!(volume.position(3, 0, 3), at(leaf(A), 7.0, 1.0, 7.0));
+        let [nx, ny, _] = volume.dims.map(|d| d as usize);
+        let index = 3 + nx * ny * 3;
+        assert!(volume.valid[index]);
+        volume.probes[index].coeffs[0]
+    };
+    let (sealed, open) = (light(Walls::Interior), light(Walls::None));
+    for c in 0..3 {
+        assert!(open[c] > 0.1, "{open:?}");
+        assert!(
+            sealed[c].abs() <= open[c] * 0.005,
+            "{sealed:?} against {open:?}"
+        );
+    }
+}
+
+/// WPART-46: a cell's probes cover a room under its content, from the room's underside up.
+#[test]
+fn a_basement_gets_probes() {
+    let cellar = House {
+        base: -6.0,
+        content_top: 3.0,
+        ..HOUSE
+    };
+    let grid_of = |house: House| {
+        let (manifest, content) = house.build();
+        cell_scene(&manifest, &content, leaf(A), &quick(vec![sunny()]))
+            .unwrap()
+            .probes
+    };
+    let with = grid_of(cellar);
+    // 9 m from -6 m to 3 m, and a spacing above it, at 2 m: six layers.
+    assert_eq!((with.spacing_m, with.dims), (2.0, [8, 6, 8]));
+    assert_eq!(with.origin.0.y, -5.0);
+    // Without the room, the 3 m of the cell's own content.
+    let without = grid_of(House {
+        walls: Walls::Host,
+        ..cellar
+    });
+    assert_eq!((without.spacing_m, without.dims), (2.0, [8, 3, 8]));
+    assert_eq!(without.origin.0.y, 1.0);
+}
+
+#[test]
+fn a_rooms_receivers_are_its_own() {
+    let settings = quick(vec![sunny()]);
+    let (manifest, content) = HOUSE.build();
+    let room = interior_scene(&manifest, &content, ROOM, &settings).unwrap();
+    assert_eq!((room.interior, room.host), (ROOM, leaf(A)));
+    // Six slabs, then the lightmapped floor.
+    assert_eq!(room.receiver_instances, vec![6]);
+    assert_eq!(room.receivers.instances.len(), 1);
+    assert_eq!(room.caster_instances, vec![0, 1, 2, 3, 4, 5]);
+    // The scene is round the middle of the room.
+    assert_eq!(room.scene.origin, at(leaf(A), 8.0, 2.0, 8.0));
+    // The floor is not the host's to light, and the host's own ground is its one caster.
+    let host = cell_scene(&manifest, &content, leaf(A), &settings).unwrap();
+    assert!(host.receiver_instances.is_empty());
+    assert_eq!(host.caster_instances, vec![0]);
+    assert!(interior_scene(&manifest, &content, InteriorId(8), &settings).is_err());
+}
+
+/// WPART-46: a room far under its host's content still has the lamps its host lists for it, and
+/// none of the host's meshes.
+#[test]
+fn a_deep_room_finds_its_lamps() {
+    let deep = House {
+        base: -20.0,
+        content_top: 3.0,
+        lamp: true,
+        ..HOUSE
+    };
+    let settings = quick(vec![sunny()]);
+    let scene = |house: House| {
+        let (manifest, content) = house.build();
+        interior_scene(&manifest, &content, ROOM, &settings).unwrap()
+    };
+    let lit = scene(deep);
+    assert_eq!(lit.point_sources, vec![(leaf(A), 0)]);
+    // The highest thing in the scene is the room's own roof.
+    let top = lit.scene.origin.0.y as f32 + 2.0;
+    let highest = lit.scene.triangles.iter().flatten().map(|p| p[1]);
+    let highest = highest.fold(f32::MIN, f32::max) + lit.scene.origin.0.y as f32;
+    assert!((highest - top).abs() < 1e-3, "{highest} against {top}");
+    // Beside the host's ground the same room does hold it.
+    let shallow = scene(House { base: 0.0, ..deep });
+    assert_eq!(shallow.scene.triangles.len(), lit.scene.triangles.len() + 2);
+}
+
+fn bake_room(house: House, settings: &CellBakeSettings, name: &str) -> InteriorBake {
+    let (manifest, content) = house.build();
+    let dir = scratch(name);
+    let runner = runner_at(&dir, 2, 0);
+    let baker = CellBaker {
+        runner: &runner,
+        content: &content,
+    };
+    let baked = baker.bake_interior(&manifest, ROOM, settings).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    baked
+}
+
+/// WPART-46: a room's texels hold its panel's light, and their shadow mask sees its point lamp,
+/// both from its host's payload. No daylight is in either. (A texel leaves out a point light's
+/// direct light, which the resolve adds through the mask, so a panel stands for the lamp in the
+/// irradiance.)
+#[test]
+fn a_rooms_lightmap_holds_its_lamps_light() {
+    let mut settings = quick(vec![sunny()]);
+    settings.lightmap = Some(LightmapSettings::new().with_density(4.0).with_samples(64));
+    let house = House {
+        lamp: true,
+        material: BLACK,
+        ..HOUSE
+    };
+    let texels = |bake: &InteriorBake| -> Vec<[f32; 3]> {
+        let map = &bake.lightmaps[0].lightmap;
+        let halves = map.irradiance.level_rgba16f(0).unwrap();
+        let channel = |t: &[u8], c: usize| {
+            euc_asset_format::f16_to_f32(u16::from_le_bytes([t[c * 2], t[c * 2 + 1]]))
+        };
+        halves
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|t| [0, 1, 2].map(|c| channel(t, c)))
+            .collect()
+    };
+    let lit = bake_room(house, &settings, "lamp");
+    let (manifest, content) = house.build();
+    let scene = interior_scene(&manifest, &content, ROOM, &settings).unwrap();
+    // The mesh's middle vertex is the lamp's foot.
+    let mesh = &scene.receivers.meshes[0];
+    let foot = mesh
+        .positions
+        .iter()
+        .position(|p| p[0] == 2.0 && p[2] == 2.0)
+        .unwrap();
+    let uv = mesh.uvs.as_ref().unwrap()[foot];
+    let map = &lit.lightmaps[0].lightmap;
+    let so = map.scale_offset(0);
+    let texel = |k: usize, size: u32| ((uv[k] * so[k] + so[k + 2]) * size as f32) as usize;
+    let at_foot = texel(0, map.width) + texel(1, map.height) * map.width as usize;
+    let got = texels(&lit)[at_foot];
+    // A panel this small is a point: its intensity straight down over the distance squared.
+    let mut intensity = [0.0f32; 3];
+    for (t, m) in scene
+        .scene
+        .triangles
+        .iter()
+        .zip(&scene.scene.triangle_material)
+    {
+        let [a, b, c] = t.map(|p| Vec3::new(p[0], p[1], p[2]));
+        let area = (b - a).cross(c - a).length() * 0.5;
+        for (sum, e) in intensity
+            .iter_mut()
+            .zip(scene.scene.materials[*m as usize].emission)
+        {
+            *sum += e * area;
+        }
+    }
+    for c in 0..3 {
+        let want = intensity[c] / 9.0;
+        assert!(want > 0.0);
+        assert!((got[c] - want).abs() <= want * 0.06, "{got:?}: {want}");
+    }
+    // The mask: the sun's channel, then the lamp's.
+    let mask = |bake: &InteriorBake| {
+        let shadow = &bake.lightmaps[0].lightmap.shadow;
+        shadow.level_rgba8(0).unwrap()[at_foot * 4..][..2].to_vec()
+    };
+    let seen = mask(&lit);
+    assert!(seen[0] <= 2 && seen[1] >= 253, "{seen:?}");
+    assert_eq!(lit.channel_lights.len(), 1);
+    assert_eq!(lit.channel_lights[0].0, leaf(A));
+    let lamp_at = at(leaf(A), 8.0, FLOOR_Y + 2.5, 8.0);
+    let off = lit.channel_lights[0].2.relative_to(lamp_at);
+    assert!(off.length() < 1e-4, "{off:?}");
+
+    // Without the lamp, in full sun: nothing of what open ground gets.
+    let dark = bake_room(
+        House {
+            lamp: false,
+            ..house
+        },
+        &settings,
+        "dark",
+    );
+    let key = sunny();
+    let open: [f32; 3] =
+        std::array::from_fn(|c| 10.0 * 0.8 + std::f32::consts::PI * key.sky_upper[c]);
+    assert!(mask(&dark)[0] <= 2);
+    for t in texels(&dark) {
+        assert!((0..3).all(|c| t[c] <= open[c] * 0.005), "{t:?} of {open:?}");
+    }
+}
+
+/// WPART-46: moving a crate in a room traces again the room and the cells round it, and nothing of
+/// a cell or a room out of its reach.
+#[test]
+fn an_edit_in_a_room_retraces_the_room_and_its_neighbourhood() {
+    let dir = scratch("room-edit");
+    let runner = runner_at(&dir, 2, 0);
+    let settings = quick(vec![sunny()]);
+    let bake = |x| {
+        let house = House {
+            crate_x: Some(x),
+            far_room: true,
+            ..HOUSE
+        };
+        let (manifest, content) = house.build();
+        let baker = CellBaker {
+            runner: &runner,
+            content: &content,
+        };
+        (
+            baker.bake_world(&manifest, &settings).unwrap(),
+            baker.bake_interiors(&manifest, &settings).unwrap(),
+        )
+    };
+    let (cells, rooms) = bake(1.0);
+    assert!(cells.iter().all(|c| c.cache_hits() == 0));
+    assert_eq!(
+        rooms.iter().map(|r| r.interior).collect::<Vec<_>>(),
+        [ROOM, FAR_ROOM]
+    );
+    assert!(rooms.iter().all(|r| (r.steps(), r.cache_hits()) == (1, 0)));
+    let (cells, rooms) = bake(2.0);
+    let cell = |x| cells.iter().find(|c| c.cell == leaf(x)).unwrap();
+    assert_eq!(cell(A).cache_hits(), 0);
+    assert_eq!(cell(C).cache_hits(), cell(C).steps());
+    assert_eq!(rooms[0].cache_hits(), 0);
+    assert_eq!(rooms[1].cache_hits(), rooms[1].steps());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_rooms_bake_is_the_same_bytes_on_any_worker_count() {
+    let settings = quick(vec![sunny()]);
+    let (manifest, content) = House {
+        lamp: true,
+        crate_x: Some(1.0),
+        ..HOUSE
+    }
+    .build();
+    let bake = |workers, verify_pct| {
+        let dir = scratch(&format!("room-w{workers}"));
+        let runner = runner_at(&dir, workers, verify_pct);
+        let baker = CellBaker {
+            runner: &runner,
+            content: &content,
+        };
+        let baked = baker.bake_interior(&manifest, ROOM, &settings).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(baked.mismatches(), 0);
+        let world = AssetId(0xe0c4);
+        let payloads = baked_interior_payloads(world, &baked, &[Vec3::Y]).unwrap();
+        (baked, payloads)
+    };
+    let ((one, a), (four, b)) = (bake(1, 0), bake(4, 100));
+    assert_eq!(one.lightmaps[0].bytes, four.lightmaps[0].bytes);
+    assert_eq!(four.lightmaps[0].verified, Some(true));
+    assert_eq!(a, b);
+    // An index without probes, and the one key's atlas.
+    assert_eq!(a.len(), 2);
+    assert!(a.iter().all(|p| p.interior == ROOM));
+    let index = euc_lighting::BakedCellLighting::decode(&a[0].bytes).unwrap();
+    assert!(index.probes.is_none());
+    assert_eq!(index.receivers.len(), 1);
+    assert_eq!(index.receivers[0].instance, 7);
+    assert_eq!(index.casters.len(), 7);
+    assert_eq!(index.channel_lights.len(), 1);
+    assert_eq!(index.key_assets, vec![a[1].record.asset.0]);
+}
+
+#[test]
+fn a_room_without_lightmap_uvs_bakes_nothing() {
+    let house = House {
+        floor: false,
+        ..HOUSE
+    };
+    let baked = bake_room(house, &quick(vec![sunny()]), "bare");
+    assert_eq!(baked.steps(), 0);
+    assert_eq!(baked.caster_instances.len(), 6);
+    let payloads = baked_interior_payloads(AssetId(1), &baked, &[Vec3::Y]).unwrap();
+    assert!(payloads.is_empty());
+}
+
+#[test]
+fn lights_on_an_interior_are_refused() {
+    let (manifest, content) = House {
+        lamp_on_interior: true,
+        ..HOUSE
+    }
+    .build();
+    let settings = quick(vec![sunny()]);
+    let host = format!("host cell {}", leaf(A));
+    for why in [
+        interior_scene(&manifest, &content, ROOM, &settings).unwrap_err(),
+        cell_scene(&manifest, &content, leaf(A), &settings).unwrap_err(),
+    ] {
+        let why = why.to_string();
+        assert!(why.contains("interior 7") && why.contains(&host), "{why}");
+    }
+    // A cell out of the room's reach still bakes.
+    assert!(cell_scene(&manifest, &content, leaf(C), &settings).is_ok());
 }

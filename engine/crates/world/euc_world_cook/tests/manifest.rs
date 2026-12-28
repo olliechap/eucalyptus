@@ -546,3 +546,64 @@ fn a_manifest_reads_back_into_its_builder() {
         build(GridDesc::default(), &fewer).unwrap()
     );
 }
+
+/// LGT-66: a cook takes its own payloads out of the rooms too, and leaves the rest.
+#[test]
+fn interior_payloads_of_a_kind_are_taken_out() {
+    use euc_math::{DAabb, DVec3, Vec3, WorldPos};
+    use euc_world::{InteriorId, PortalId, PortalKind};
+    use euc_world_cook::{InteriorDesc, PortalDesc};
+
+    let mut builder = ManifestBuilder::new(GridDesc::default());
+    for id in [1, 2] {
+        let low = WorldPos(DVec3::new(10.0 * f64::from(id), 0.0, 10.0));
+        builder.add_interior(InteriorDesc {
+            id: InteriorId(id),
+            bounds: DAabb {
+                min: low,
+                max: low.offset(Vec3::new(4.0, 3.0, 4.0)),
+            },
+        });
+        builder.add_portal(PortalDesc {
+            id: PortalId(id),
+            from: InteriorId(id),
+            to: None,
+            kind: PortalKind::Door,
+            flags: 0,
+            door: None,
+            centre: low.offset(Vec3::new(2.0, 1.0, 0.0)),
+            normal: [0.0, 0.0, -1.0],
+            half_extents: [0.5, 1.0],
+        });
+        let asset = u128::from(id) * 0x100;
+        builder.add_interior_payload(InteriorId(id), payload(TERRAIN, None, asset, 10));
+        builder.add_interior_dependency(InteriorId(id), AssetId(asset + 9));
+    }
+    let nav = payload(NAV, None, 0x1ff, 20);
+    builder.add_interior_payload(InteriorId(1), nav);
+    // The same kind in a cell is not an interior's.
+    let outside = payload(NAV, None, 0x2ff, 30);
+    builder.add_payload(cell(0, 512, 512), outside);
+    let before = builder.finish().unwrap();
+
+    assert_eq!(builder.take_interior_payloads(NAV), [(InteriorId(1), nav)]);
+    assert_eq!(builder.take_interior_payloads(NAV), []);
+    let bytes = builder.finish().unwrap();
+    let manifest = WorldManifest::open(&bytes[..]).unwrap();
+    for id in [1, 2] {
+        let room = manifest.find_interior(InteriorId(id)).unwrap();
+        let asset = u128::from(id) * 0x100;
+        assert_eq!(
+            manifest.interior_payloads(&room).collect::<Vec<_>>(),
+            [payload(TERRAIN, None, asset, 10)]
+        );
+        assert_eq!(
+            manifest.interior_dependencies(&room).collect::<Vec<_>>(),
+            [AssetId(asset + 9)]
+        );
+    }
+    assert_eq!(builder.take_payloads(NAV), [(cell(0, 512, 512), outside)]);
+    builder.add_payload(cell(0, 512, 512), outside);
+    builder.add_interior_payload(InteriorId(1), nav);
+    assert_eq!(builder.finish().unwrap(), before);
+}

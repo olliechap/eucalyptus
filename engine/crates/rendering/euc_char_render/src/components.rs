@@ -8,11 +8,16 @@
 //! (CHAR-18) writes the pose drawn between ticks each frame, at `model_placement_of`. Animation's
 //! `SkinningPalette` is the same pose in camera-relative world space, so it is not copied as it is.
 
+use std::sync::Arc;
+
 use euc_ecs::Component;
 use euc_math::Vec3;
 use euc_renderer::MaterialId;
 
-use crate::{BlobShadow, CharacterMeshId, CharacterTier, CrowdMeshId, SkinProfile};
+use crate::{
+    BlobShadow, CharacterMeshId, CharacterTier, ClothSheen, CrowdMeshId, PartCoverage, PartMaps,
+    SkinProfile,
+};
 
 /// Draws the entity as a skinned character at its `WorldTransform`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +147,40 @@ pub struct CrowdClipFade {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterBlobShadow(pub BlobShadow);
 
+/// One part of a character: its material, maps, coverage and sheen (CHAR-47).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PartLook {
+    /// A standard material from the GPU scene, as [`crate::Characters::set_part_materials`].
+    /// `None`, or an id the scene never gave out, is the [`SkinnedCharacter`]'s material.
+    /// Do not name a removed material: the scene gives its id to the next one added, and the part
+    /// would draw in that.
+    pub material: Option<MaterialId>,
+    /// As [`crate::Characters::set_part_maps`].
+    pub maps: PartMaps,
+    /// As [`crate::Characters::set_part_coverage`]. One that is not valid is none.
+    pub coverage: Option<PartCoverage>,
+    /// As [`crate::Characters::set_part_sheen`]. One that is not valid is none.
+    pub sheen: Option<ClothSheen>,
+}
+
+/// The looks of a character's parts, by submesh of its mesh, beside a [`SkinnedCharacter`]
+/// (CHAR-47): a red cape over a grey coat. Parts past the list draw in the character's material,
+/// and looks past the mesh's parts do nothing. Share one between characters that dress alike.
+///
+/// A character that wears a crowd look (a [`CrowdCharacter`] with a seed, on a mesh with a
+/// variant table) keeps the crowd's materials, coverage and maps, and this waits until the look
+/// goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharacterParts(pub Arc<[PartLook]>);
+
+impl CharacterParts {
+    /// The looks, in the order of the mesh's submeshes.
+    pub fn new(looks: impl Into<Arc<[PartLook]>>) -> Self {
+        Self(looks.into())
+    }
+}
+
+impl Component for CharacterParts {}
 impl Component for SkinnedCharacter {}
 impl Component for CharacterBlobShadow {}
 impl Component for CrowdCharacter {}

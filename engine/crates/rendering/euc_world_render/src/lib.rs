@@ -72,7 +72,8 @@ mod statics;
 mod streamed_captures;
 
 pub use baked_lighting::{
-    receiver_key, BakedLightingCounters, BakedLightingKind, WorldBakedLighting,
+    interior_receiver_key, receiver_key, BakedLightingCounters, BakedLightingKind,
+    WorldBakedLighting,
 };
 pub use feature::{HlodFeature, HlodFeatureCounters, HLOD_DRAW, HLOD_PASS, HLOD_SHADOWS};
 pub use proxies::{

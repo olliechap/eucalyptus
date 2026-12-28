@@ -30,7 +30,10 @@ world = [
     "dep:euc_post",
     "euc_settings/post",
     "dep:euc_vfx",
+    "dep:euc_weather",
     "dep:euc_population",
+    "dep:ron",
+    "dep:serde",
 ]
 # Telemetry upload over HTTPS through euc_tls, rustls and ring (TELE-03). Without it a client
 # uploads only over the loopback transport, or not at all, and links no TLS (KERN-19).
@@ -114,6 +117,13 @@ euc_telemetry = { workspace = true, default-features = false }
 euc_transport = { workspace = true, optional = true }
 euc_ui = { workspace = true }
 euc_vfx = { workspace = true, optional = true }
+# The wind a garment hangs in (`install_character_cloth`, CHAR-41). Environment's renderer, which
+# `world` links, already links it; this is the direct edge only.
+euc_weather = { workspace = true, optional = true }
+# Garment files (`GarmentDef`, CHAR-43). Character rendering, which `world` links, already links
+# both; these are the direct edges only.
+ron = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 thiserror = { workspace = true }
 winit = { workspace = true }
 
@@ -171,6 +181,8 @@ euc_server = { workspace = true }
 serde_json = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).
 euc_verify = { workspace = true }
+# character_cloth.rs times forty capes alone on the machine (VER-26).
+euc_verify_harness = { workspace = true }
 # page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
 euc_rhi = { workspace = true, features = ["test-support"] }
 # population_tiers.rs installs population on a grid (CHAR-29).
@@ -197,6 +209,20 @@ required-features = ["mono-font"]
 
 [[test]]
 name = "character_poses"
+required-features = ["world"]
+
+[[test]]
+name = "character_cloth"
+required-features = ["world"]
+
+# It counts allocations, so libtest does not run around it.
+[[test]]
+name = "character_cloth_alloc"
+harness = false
+required-features = ["world"]
+
+[[test]]
+name = "garment"
 required-features = ["world"]
 
 [[test]]

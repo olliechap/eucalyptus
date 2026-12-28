@@ -10,6 +10,8 @@
 //!   volume (`MPRB`) and atlas (`MLMP`). World partition does not read it with the cell: the
 //!   streamer asks for the keys the sun wants.
 //!
+//! An interior carries the same two (WPART-46): its own instances, an atlas and no probes.
+//!
 //! Both layouts are little endian, magic and version first, with one valid encoding each, and
 //! decoding refuses damaged bytes without panicking.
 
