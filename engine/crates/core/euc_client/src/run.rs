@@ -710,6 +710,8 @@ where
                 } else {
                     ControlFlow::Poll
                 });
+                // Before the frame is asked for: in Wine its message hides the input behind it.
+                euc_platform::fetch_input();
                 client.request_redraw();
             } else {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + wait));

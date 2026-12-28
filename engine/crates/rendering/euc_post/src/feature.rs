@@ -19,20 +19,21 @@ use euc_materials::{
 use euc_math::WorldPos;
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::create_pipeline;
-use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
+use euc_renderer::shaders::{FULLSCREEN_WGSL, SCENE_WGSL, USER_FLAGS_WGSL, VIEW_WGSL};
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GraphBufferDesc, GraphTexture, GraphTextureDesc,
     InsertionPoint, PassBuilder, PassContext, PassKind, PrepareContext, QualityTier, RenderError,
     RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View, ViewId,
-    ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
+    ViewKind, GBUFFER_ALBEDO, GBUFFER_DEPTH, GBUFFER_EMISSIVE, GBUFFER_IDS, GBUFFER_MOTION, OUTPUT,
+    SCENE_HDR,
 };
 use euc_rhi::{
-    AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
-    ComputePipelineDesc, Device, DeviceCaps, Format, FormatClass, GraphicsPipelineDesc, LoadOp,
-    PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages,
-    StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
-    TextureState, TextureUsage, ViewDimension,
+    AccessScope, BindGroup, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
+    ComputePassDesc, ComputePipelineDesc, Device, DeviceCaps, Format, FormatClass,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc,
+    SamplerKind, ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc,
+    TextureDimension, TextureRegion, TextureState, TextureUsage, ViewDimension,
 };
 
 use crate::access::{FLASH_MAX_RISE, FLASH_MIN_CHANGE};
@@ -44,8 +45,8 @@ use crate::fsr::FsrUpscaler;
 use crate::output::OutputMode;
 use crate::shaders::{
     BLOOM_WGSL, COMMON_WGSL, COMPACT_ROUND_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL,
-    EXPOSURE_WGSL, HDR_FINITE_WGSL, HISTOGRAM_WGSL, LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL,
-    TAA_WGSL, TONEMAP_WGSL,
+    EXPOSURE_WGSL, HDR_FINITE_WGSL, HISTOGRAM_WGSL, LENS_WGSL, LUT_BAKE_WGSL, MARKS_WGSL,
+    MOTION_BLUR_WGSL, TAA_WGSL, TONEMAP_WGSL,
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
@@ -150,6 +151,17 @@ pub const POST_LIGHT: &str = "post.light";
 /// post leaves alone has no `POST_GRADED`: the feature then adds no pass. On an HDR output the
 /// values are encoded for that display, as the output's own are.
 pub const POST_GRADED: &str = "post.graded";
+/// The game's marks beside [`POST_GRADED`], held still (POST-48). Its red, green and blue say how
+/// much of each pixel is covered by things with [`euc_renderer::FLAG_USER_0`], `FLAG_USER_1` and
+/// `FLAG_USER_2`, 0 to 1 (alpha is post's own); compare it with 0.5, or mix by it for a soft edge.
+///
+/// Temporal anti-aliasing moves the camera by part of a pixel each frame and takes that out of the
+/// picture, but not out of the ids, so an edge read from them flickers. This is resolved as the
+/// picture is. It is at the output's size, and made only while an enabled feature declares
+/// [`UseKind::Read`] on it. A view that post leaves alone, or that draws no ids, has none.
+pub const POST_MARKS: &str = "post.marks";
+/// [`POST_MARKS`]' format: the three shares, and how many frames they are the mean of.
+const MARKS_FORMAT: Format = Format::Rgba8Unorm;
 
 /// [`TAA_LOCK`]'s format: the two motion components a lock was set with (POST-22).
 const TAA_LOCK_FORMAT: Format = Format::Rg16Float;
@@ -660,6 +672,8 @@ struct Gpu {
     /// Post materials' groups 1 and 2 and a depth to read where the view has none (MAT-17),
     /// when the feature draws them.
     materials: Option<MaterialGpu>,
+    /// [`POST_MARKS`]' pipeline, once a feature has asked for it, or that it can't be made.
+    marks: Option<Result<(PipelineHandle, BindGroupLayout), ()>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1112,6 +1126,39 @@ fn compute(
     )
 }
 
+/// [`POST_MARKS`]' pipeline and its group 2.
+fn marks_pipeline(
+    ctx: &BuildContext<'_>,
+) -> Result<(PipelineHandle, BindGroupLayout), RenderError> {
+    let layout = layout(
+        ctx.device,
+        "post.marks",
+        ShaderStages::FRAGMENT,
+        &[
+            BindingType::TEXTURE_2D_UINT,
+            BindingType::DEPTH_2D,
+            UNFILTERED,
+            FILTERED,
+            LINEAR,
+        ],
+    )?;
+    let source = [
+        VIEW_WGSL,
+        SCENE_WGSL,
+        USER_FLAGS_WGSL,
+        FULLSCREEN_WGSL,
+        MARKS_WGSL,
+    ]
+    .concat();
+    let vertex = ctx.shaders.stage(&source, "vs_fullscreen");
+    let mut desc = GraphicsPipelineDesc::new("post.marks", vertex);
+    desc.fragment = Some(ctx.shaders.stage(&source, "fs_marks"));
+    desc.color_targets = vec![ColorTarget::new(MARKS_FORMAT)];
+    desc.layouts = vec![ctx.view_layout, ctx.scene.layout(), layout];
+    let pipeline = create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))?;
+    Ok((pipeline, layout))
+}
+
 /// Everything an executor needs to draw or dispatch, captured at build time.
 #[derive(Clone, Copy)]
 struct PassEnv {
@@ -1151,6 +1198,75 @@ fn draw_fullscreen(
     ctx.bind_sequential(1, "post.pass", layout, resources);
     ctx.encoder.draw(3, 1, 0, 0);
     ctx.end_render_pass();
+}
+
+/// What [`marks_pass`] draws with.
+#[derive(Clone, Copy)]
+struct MarksEnv {
+    view: PassEnv,
+    pipeline: PipelineHandle,
+    layout: BindGroupLayout,
+    scene_group: BindGroup,
+    dummy: Texture,
+}
+
+/// Makes [`POST_MARKS`] for `view`: the marks this frame's ids show, blended into last frame's while
+/// the camera is nudged each frame. A view without ids has none.
+fn marks_pass(graph: &mut RenderGraph, view: &View, env: MarksEnv, reset: bool, timer: GpuTimer) {
+    if [GBUFFER_IDS, GBUFFER_DEPTH, GBUFFER_MOTION]
+        .iter()
+        .any(|name| graph.texture(name).is_none())
+    {
+        return;
+    }
+    let [width, height] = view.output_size();
+    let desc = GraphTextureDesc::new(width, height, MARKS_FORMAT);
+    let (target, previous) = if view.jitter == [0.0; 2] {
+        (graph.create_texture(POST_MARKS, desc), None)
+    } else {
+        let history = graph.history_texture(view.id, "post.marks_history", desc);
+        graph.alias_texture(POST_MARKS, history.current);
+        (history.current, Some(history.previous))
+    };
+    graph.add_pass(
+        "post.marks",
+        InsertionPoint::Post,
+        PassKind::Raster,
+        move |pass| {
+            let inputs = [GBUFFER_IDS, GBUFFER_DEPTH, GBUFFER_MOTION].map(|name| read(pass, name));
+            let previous = previous.map(|t| pass.read_texture(t, TextureRead::Sampled));
+            pass.color_target(0, target, LoadOp::Clear([0.0; 4]), StoreOp::Store);
+            Box::new(move |ctx| {
+                let mut resources = Vec::with_capacity(5);
+                for input in inputs {
+                    let Some(r) = texture(ctx, input) else { return };
+                    resources.push(r);
+                }
+                // An empty texture is a mean of no frames.
+                let kept = previous.filter(|&t| !reset && ctx.resources.history_valid(t));
+                let none = BindingResource::Texture(env.dummy);
+                resources.push(texture(ctx, kept).unwrap_or(none));
+                resources.push(BindingResource::Sampler(env.view.sampler));
+                if ctx.view_uniforms().is_none() {
+                    return;
+                }
+                let slot = {
+                    let name = ctx.pass_name().to_string();
+                    timer.begin(ctx.encoder, &name)
+                };
+                if !ctx.begin_render_pass() {
+                    return;
+                }
+                ctx.encoder.set_pipeline(env.pipeline);
+                bind_view(ctx, &env.view);
+                ctx.encoder.set_bind_group(1, env.scene_group);
+                ctx.bind_sequential(2, "post.marks", env.layout, resources);
+                ctx.encoder.draw(3, 1, 0, 0);
+                ctx.end_render_pass();
+                timer.end(ctx.encoder, slot);
+            })
+        },
+    );
 }
 
 /// One binding of an effect pass's group 1, in order.
@@ -1415,6 +1531,7 @@ impl RenderFeature for PostFeature {
             ResourceUse::new(InsertionPoint::Post, OUTPUT, UseKind::Write),
             ResourceUse::creates(POST_LIGHT),
             ResourceUse::creates(POST_GRADED),
+            ResourceUse::creates(POST_MARKS),
         ]
     }
 
@@ -1787,6 +1904,7 @@ impl RenderFeature for PostFeature {
             bake,
             bake_layout,
             materials,
+            marks: None,
         };
         self.gpu = Some(gpu);
         self.shared.lock().timer = GpuTimer::new(device);
@@ -1931,6 +2049,14 @@ impl RenderFeature for PostFeature {
             || self.gpu.is_none()
         {
             return;
+        }
+        // Made for the first feature that asks, so other games never compile it.
+        if let Some(gpu) = &mut self.gpu
+            && gpu.marks.is_none()
+            && ctx.reads(POST_MARKS)
+        {
+            let made = marks_pipeline(ctx);
+            gpu.marks = Some(made.map_err(|e| euc_rhi::report!("post: the marks are off: {e}")));
         }
         // The view's own stack: the base, the volumes that reach its camera, its own overrides
         // and the profile's rules. Captures and probes keep the base stack.
@@ -2850,6 +2976,17 @@ impl RenderFeature for PostFeature {
 
         if let Some(light) = graph.texture(&graded_source) {
             graph.alias_texture(POST_LIGHT, light);
+        }
+
+        if let Some(Ok(marks)) = gpu.marks.filter(|_| ctx.reads(POST_MARKS)) {
+            let env = MarksEnv {
+                view: env,
+                pipeline: marks.0,
+                layout: marks.1,
+                scene_group: ctx.scene_group,
+                dummy: gpu.dummy,
+            };
+            marks_pass(graph, view, env, reset, timer.clone());
         }
 
         // Exposure, grade and tonemap into the view's output, and into a picture of its own when

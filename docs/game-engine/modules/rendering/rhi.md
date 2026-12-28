@@ -88,7 +88,7 @@
 
 **Built (a plain swapchain, RHI-49, review).** `SwapchainDesc::plain` asks for a surface format without the sRGB conversion.
 
-**Built (the graphics API asked for, RHI-50, review).** `rhi.api` and `Instance::adapters_for_surface` put one API's adapters first and keep the rest to fall back on. The newer Direct3D 12 shader compiler is used when `dxcompiler.dll` is beside the game (RHI-51).
+**Built (the graphics API asked for, RHI-50, review).** `rhi.api` and `Instance::adapters_for_surface` put one API's adapters first and keep the rest to fall back on. The newer Direct3D 12 shader compiler is used when `dxcompiler.dll` is beside the game (RHI-51). Within an API a separate card goes before built-in graphics, and `--adapter` puts a named card first (RHI-59, review).
 
 **Built (pipelines together, RHI-52, and saved while playing, RHI-53, review).** `PipelineCache::batch` compiles what a builder asks for on up to 8 threads and says how far it is. The `.mpso` file is saved about a second after new pipelines stop coming, once a frame has drawn. On Direct3D 12 it holds the list of pipelines only; the shaders are RHI-54.
 

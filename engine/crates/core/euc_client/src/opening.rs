@@ -242,7 +242,8 @@ impl Opening {
             .map_err(|e| e.to_string())?;
         let settings = &self.open.settings;
         let lookup = |k: &str| settings.value(k);
-        let ask = DeviceAsk::new(&self.open.program, &lookup, self.open.desc.backend, 1);
+        let ask = DeviceAsk::new(&self.open.program, &lookup, self.open.desc.backend, 1)
+            .on_adapter(self.open.desc.adapter.clone());
         let mut tries = std::mem::take(&mut self.tries);
         let timed = self.open.first_launch;
         Ok(Step::Device(Work::start("euc_client.gpu", move || {

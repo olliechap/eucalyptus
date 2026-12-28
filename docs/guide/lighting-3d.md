@@ -135,13 +135,21 @@ goes black. `engine/crates/rendering/euc_post/tests/graded.rs` is a whole one to
 | Everything with one material | `GpuScene::set_material_user_flags` |
 | Anything else in the GPU scene | `InstanceDesc::flags`, or `GpuScene::set_user_flags` |
 
-In the shader, read `GBUFFER_IDS` for the pixel. It is at the render size, which `r.post.scale` makes smaller than the
-picture, so scale the position by `u_view.viewport.xy` over the picture's size, as the example does. Its low 28 bits
-are 0 for nothing, or one more than the slot, and `user_flags(slot)` (in `USER_FLAGS_WGSL`, included after
-`SCENE_WGSL`) is the thing's flags and its material's together.
+In the feature, also read `euc_post::POST_MARKS`, declared like `POST_GRADED`. It has the size of the picture, and its red,
+green and blue are how much of the pixel is covered by things with `FLAG_USER_0`, `1` and `2`, from 0 to 1. Read it at
+the same place as the picture. Test it against 0.5, or mix by it for a soft edge. It holds still under temporal anti-aliasing,
+where an id read from `GBUFFER_IDS` flickers along every edge (POST-48).
 
-Terrain, ground cover and far impostors have no id. Glass and other see-through things have none either, so the pixel
-gives the flags of what is behind them.
+- Terrain, ground cover and far impostors have no marks. Glass and other see-through things have none either, so the pixel
+  gives the marks of what is behind them.
+- A marked thing thinner than about a third of a render pixel can still flicker.
+- Add the feature before play, for example in `Game::start`. The first one that asks for marks has post make a
+  pipeline, which can cost one long frame on a computer. In a browser post draws nothing until it is ready.
+- For a mark of its own per thing, read `GBUFFER_IDS`. It is at the render size, which `r.post.scale` makes smaller than
+  the picture, so scale the position by `u_view.viewport.xy` over the picture's size. Its low 28 bits are 0 for nothing, or one
+  more than the slot, and `user_flags(slot)` (in `USER_FLAGS_WGSL`, included after `SCENE_WGSL`) gives the flags.
+- Ids and depth have no steady version. Adding `u_view.jitter.xy` to the place you read them may help in part: one game saw about
+  12 times fewer dots flash, and the engine's own test scene saw no gain. Try it in your picture.
 
 ## Not built yet
 

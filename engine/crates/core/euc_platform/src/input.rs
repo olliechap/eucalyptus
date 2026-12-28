@@ -558,6 +558,12 @@ pub struct RawInput {
     window_focused: bool,
     /// Buttons the raw input thread has delivered as down, bit `button as u8`.
     raw_held: u8,
+    /// Those of `raw_held` that [`RawInput::press_held_again`] pressed: the thread may still
+    /// hand over the same press, which is then dropped.
+    raw_pressed_again: u8,
+    /// Buttons that were down as focus came back, until each is let go: the click that brings the
+    /// window forward is not the game's, however soon the game captures the mouse after it.
+    focus_clicks: u8,
     /// Keys pushed as down and not yet up, in the order they went down (UI-17).
     keys_held: Vec<KeyCode>,
     /// Mouse buttons pushed as down and not yet up, bit `button as u8` (UI-17).
@@ -693,6 +699,8 @@ impl RawInput {
             mouse_captured: false,
             window_focused: true,
             raw_held: 0,
+            raw_pressed_again: 0,
+            focus_clicks: 0,
             keys_held: Vec::with_capacity(KEYS_HELD),
             buttons_held: 0,
             touches_held: Vec::new(),
@@ -752,9 +760,44 @@ impl RawInput {
     /// Whether the cursor is captured for mouse look. The game owns the mouse while it is and
     /// the window has focus; the raw input thread counts events only then, and otherwise the
     /// window's events drive the UI.
+    ///
+    /// Letting the mouse go releases the buttons the thread left down, and capturing it again
+    /// presses those the player never let go of (PLAT-52), so a game that opens a page for a
+    /// moment goes on shooting after it. Focus coming back does not: the click that brings it
+    /// is for the window, not a shot.
     pub fn set_mouse_captured(&mut self, captured: bool) {
+        let owned = self.owns_mouse();
         self.mouse_captured = captured;
         self.update_raw_mouse();
+        if !owned && self.owns_mouse() {
+            self.press_held_again();
+        }
+    }
+
+    /// Pushes a press for each button that is down on the mouse and up in the game.
+    fn press_held_again(&mut self) {
+        // Read after the thread was made active: a button that changes from here on arrives as
+        // an event.
+        let Some(down) = self.raw_mouse.as_ref().map(RawMouseThread::buttons_down) else {
+            return;
+        };
+        self.focus_clicks &= down;
+        let t_ns = now_ns();
+        for button in MouseButton::ALL {
+            let bit = 1 << button as u8;
+            if down & !self.buttons_held & !self.focus_clicks & bit != 0 {
+                self.raw_held |= bit;
+                self.raw_pressed_again |= bit;
+                self.push(RawInputEvent {
+                    device: DeviceId::MOUSE,
+                    t_ns,
+                    kind: RawInputKind::MouseButton {
+                        button,
+                        pressed: true,
+                    },
+                });
+            }
+        }
     }
 
     /// Whether the window has focus (on from the start). The raw input thread reads devices
@@ -768,6 +811,10 @@ impl RawInput {
     /// any other, so none is released twice.
     pub fn set_window_focused(&mut self, focused: bool) {
         let lost = self.window_focused && !focused;
+        if focused && !self.window_focused {
+            let down = self.raw_mouse.as_ref().map(RawMouseThread::buttons_down);
+            self.focus_clicks = down.unwrap_or(0);
+        }
         self.window_focused = focused;
         self.update_raw_mouse();
         if lost {
@@ -834,10 +881,14 @@ impl RawInput {
     /// no press follows the release.
     fn update_raw_mouse(&mut self) {
         let owns = self.owns_mouse();
-        let Some(thread) = &self.raw_mouse else {
+        let Some(thread) = &mut self.raw_mouse else {
             return;
         };
         let was = thread.active();
+        if owns && !was {
+            // What was handed over late, after the mouse was let go, is not for now.
+            while thread.pop().is_some() {}
+        }
         if !(was && !owns) {
             thread.set_active(owns);
             return;
@@ -860,6 +911,7 @@ impl RawInput {
             }
         }
         self.raw_held = 0;
+        self.raw_pressed_again = 0;
     }
 
     fn pump_raw_mouse(&mut self) {
@@ -872,7 +924,12 @@ impl RawInput {
             }
             if let RawInputKind::MouseButton { button, pressed } = event.kind {
                 let bit = 1 << button as u8;
+                let again = self.raw_pressed_again & bit != 0;
+                self.raw_pressed_again &= !bit;
                 if pressed {
+                    if again {
+                        continue;
+                    }
                     self.raw_held |= bit;
                 } else {
                     self.raw_held &= !bit;
@@ -1106,6 +1163,7 @@ impl RawInput {
                     self.buttons_held |= bit;
                 } else {
                     self.buttons_held &= !bit;
+                    self.focus_clicks &= !bit;
                 }
             }
             _ => {}
@@ -2615,6 +2673,114 @@ pub(crate) mod tests {
         input.set_window_focused(true);
         input.set_mouse_captured(false);
         assert_eq!(input.pending(), 0);
+    }
+
+    /// PLAT-52: a button held while the game lets the mouse go and takes it back is down again,
+    /// and one let go meanwhile, or pressed in the window, is not pressed twice.
+    #[test]
+    fn capturing_the_mouse_again_presses_what_is_still_held() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::raw_mouse::tests::Script;
+        use crate::raw_mouse::{MouseBackend, RawMouseThread, RawSource};
+
+        let mut input = RawInput::headless();
+        let script = Arc::new(Mutex::new(VecDeque::new()));
+        let source = Script(script.clone());
+        let thread = RawMouseThread::spawn_with(
+            MouseBackend::Test,
+            64,
+            Box::new(move || Ok(Box::new(source) as Box<dyn RawSource>)),
+        )
+        .unwrap();
+        input.set_raw_mouse(thread);
+        input.set_mouse_captured(true);
+        let button = |button, pressed| {
+            ev(
+                DeviceId::MOUSE,
+                1,
+                RawInputKind::MouseButton { button, pressed },
+            )
+        };
+        let (left, right, middle) = (MouseButton::Left, MouseButton::Right, MouseButton::Middle);
+        let mut seen = 0;
+        // Hands the thread `events` and waits, up to a hang guard, until it has read them.
+        let mut feed = |input: &RawInput, events: &[RawInputEvent]| {
+            seen += events.len() as u64;
+            script.lock().unwrap().extend(events.iter().copied());
+            for _ in 0..2000 {
+                let thread = input.raw_mouse.as_ref().unwrap();
+                if thread.read_count() >= seen && script.lock().unwrap().is_empty() {
+                    // The count goes up just before the event is kept or dropped.
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            panic!("the raw input thread did not read the events");
+        };
+        let got = |input: &mut RawInput| {
+            input.pump();
+            let mut out = Vec::new();
+            input.drain_until(u64::MAX, &mut out);
+            out.iter()
+                .map(|e| match e.kind {
+                    RawInputKind::MouseButton { button, pressed } => (button, pressed),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        feed(&input, &[button(left, true), button(right, true)]);
+        assert_eq!(got(&mut input), [(left, true), (right, true)]);
+
+        // A page opens: both are released. Right is let go over it, Left never.
+        input.set_mouse_captured(false);
+        assert_eq!(got(&mut input), [(left, false), (right, false)]);
+        feed(&input, &[button(right, false)]);
+        // Middle goes down in the window, whose events the game sees.
+        feed(&input, &[button(middle, true)]);
+        input.inject(&[button(middle, true)]);
+        assert_eq!(got(&mut input), [(middle, true)]);
+        input.set_mouse_captured(true);
+        assert_eq!(got(&mut input), [(left, true)]);
+        feed(&input, &[button(left, false), button(left, true)]);
+        assert_eq!(got(&mut input), [(left, false), (left, true)]);
+
+        // Focus coming back presses nothing, and capturing with nothing down does not either.
+        input.set_window_focused(false);
+        assert_eq!(got(&mut input), [(left, false), (middle, false)]);
+        input.set_window_focused(true);
+        assert_eq!(got(&mut input), []);
+        feed(&input, &[button(left, false), button(middle, false)]);
+        got(&mut input);
+        input.set_mouse_captured(false);
+        input.set_mouse_captured(true);
+        assert_eq!(got(&mut input), []);
+
+        // A game that lets the mouse go without focus and takes it back at once: the click that
+        // brought the window forward is not a shot. Once let go, that button is like any other.
+        input.set_window_focused(false);
+        input.set_mouse_captured(false);
+        feed(&input, &[button(left, true)]);
+        input.set_window_focused(true);
+        input.set_mouse_captured(true);
+        assert_eq!(got(&mut input), []);
+        input.set_mouse_captured(false);
+        input.set_mouse_captured(true);
+        assert_eq!(got(&mut input), [], "still the same click");
+        feed(&input, &[button(left, false), button(left, true)]);
+        assert_eq!(got(&mut input), [(left, false), (left, true)]);
+        input.set_mouse_captured(false);
+        input.set_mouse_captured(true);
+        assert_eq!(got(&mut input), [(left, false), (left, true)]);
+        feed(&input, &[button(left, false)]);
+        got(&mut input);
+
+        // The thread hands over the very press the state already told of: once is enough.
+        input.raw_pressed_again = 1 << left as u8;
+        input.raw_held = 1 << left as u8;
+        feed(&input, &[button(left, true), button(left, false)]);
+        assert_eq!(got(&mut input), [(left, false)]);
     }
 
     #[test]

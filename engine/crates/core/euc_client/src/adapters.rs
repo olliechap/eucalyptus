@@ -4,7 +4,7 @@
 //! the pipelines are built, and the device is lost. [`Tries`] keeps what failed, so the client
 //! goes on to the next adapter, and gives up only when none is left.
 
-use euc_rhi::{AdapterInfo, BackendKind};
+use euc_rhi::{AdapterInfo, BackendKind, DeviceType};
 
 use crate::FailedAdapter;
 
@@ -30,6 +30,33 @@ impl Key {
             name: info.name.clone(),
         }
     }
+}
+
+/// Moves the adapters with `name` in theirs, in any letter case, to the front, and says whether
+/// there is one. The order is otherwise kept, so the best of them is first.
+pub(crate) fn named_first(ranked: &mut [AdapterInfo], name: &str) -> bool {
+    let name = name.to_lowercase();
+    let named = |info: &AdapterInfo| info.name.to_lowercase().contains(&name);
+    ranked.sort_by_key(|info| !named(info));
+    ranked.first().is_some_and(named)
+}
+
+/// Every adapter in `ranked` for the log, best first: its name, its API and its kind.
+pub(crate) fn adapter_list(ranked: &[AdapterInfo]) -> String {
+    if ranked.is_empty() {
+        return "none that can draw to the window".into();
+    }
+    let each = ranked.iter().map(|info| {
+        let kind = match info.device_type {
+            DeviceType::Discrete => "discrete",
+            DeviceType::Integrated => "integrated",
+            DeviceType::Virtual => "virtual",
+            DeviceType::Cpu => "software",
+            DeviceType::Other => "other",
+        };
+        format!("{} ({}, {kind})", info.name, info.backend.name())
+    });
+    each.collect::<Vec<_>>().join("; ")
 }
 
 /// The adapters that failed, each with how often and what the last failure said.
@@ -128,6 +155,30 @@ mod tests {
 
     fn shown(list: &[AdapterInfo]) -> Vec<(&str, BackendKind)> {
         list.iter().map(|i| (i.name.as_str(), i.backend)).collect()
+    }
+
+    #[test]
+    fn a_named_card_goes_first_and_the_log_lists_them_all() {
+        let Some(mut all) = adapters() else { return };
+        for (info, kind) in all.iter_mut().zip([
+            DeviceType::Discrete,
+            DeviceType::Integrated,
+            DeviceType::Cpu,
+        ]) {
+            info.device_type = kind;
+        }
+        assert_eq!(
+            adapter_list(&all),
+            "card (d3d12, discrete); card (vulkan, integrated); \
+             software (vulkan, software)"
+        );
+        assert_eq!(adapter_list(&[]), "none that can draw to the window");
+        let before = all.clone();
+        assert!(!named_first(&mut all, "GeForce"));
+        assert_eq!(all, before);
+        assert!(named_first(&mut all, "SOFT"));
+        assert_eq!(shown(&all)[0], ("software", BackendKind::Vulkan));
+        assert_eq!(all[1..], before[..2]);
     }
 
     #[test]

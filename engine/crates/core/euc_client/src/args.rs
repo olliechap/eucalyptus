@@ -8,7 +8,7 @@ use crate::audio::HearShot;
 use crate::client::{ClientDesc, FrameShot, FILM_WARM};
 
 /// What `--help` says about the flags [`ClientArgs::take`] reads.
-pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--backend auto|vulkan|dx12|metal|gl] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--shot-warm N|all] [--film DIR@FROM-TO[/EVERY]] [--hear FILE.wav@SECONDS] [--replay FILE.mrec] [--record FILE.mrec]";
+pub const CLIENT_USAGE: &str = "[--size WxH] [--silent] [--backend auto|vulkan|dx12|metal|gl] [--adapter NAME] [--shot PATH[@FRAME]]... [--shot-at FRAME] [--shot-scale S] [--shot-warm N|all] [--film DIR@FROM-TO[/EVERY]] [--hear FILE.wav@SECONDS] [--replay FILE.mrec] [--record FILE.mrec]";
 
 /// The longest `--hear`, in seconds: its samples are kept in memory until it is saved.
 pub const MAX_HEAR_S: f32 = 300.0;
@@ -22,6 +22,8 @@ const MAX_FILM: u64 = 10_000;
 /// - `--silent` plays no sound.
 /// - `--backend NAME` starts on that graphics API's adapter instead of the one `rhi.api` names,
 ///   and on the next best when it is missing or cannot start.
+/// - `--adapter NAME` starts on the graphics card with `NAME` in its name, in any letter case,
+///   where a computer has more than one. The log lists them (RHI-59).
 /// - `--shot PATH` alone asks for one settled screenshot drawn offscreen and saved to `PATH`,
 ///   after which the game quits. What the shot shows is the game's to decide;
 ///   [`crate::EmptyScene`] shows its scene.
@@ -49,6 +51,8 @@ pub struct ClientArgs {
     pub silent: bool,
     /// `--backend`: the graphics API to start on.
     pub backend: Option<BackendPreference>,
+    /// `--adapter`: the graphics card to start on, or a part of its name.
+    pub adapter: Option<String>,
     /// A lone `--shot PATH` without a frame: the game's own settled shot.
     pub shot: Option<PathBuf>,
     /// Shots the client takes at given frames, in frame order.
@@ -78,6 +82,7 @@ impl ClientArgs {
             match arg.as_str() {
                 "--silent" => out.silent = true,
                 "--backend" => out.backend = Some(parse_backend(&value("--backend")?)?),
+                "--adapter" => out.adapter = Some(parse_adapter(&value("--adapter")?)?),
                 "--shot" => shots.push(parse_shot(&value("--shot")?)?),
                 "--shot-at" => shot_at = Some(parse_frame(&value("--shot-at")?)?),
                 "--shot-scale" => out.shot_scale = Some(parse_scale(&value("--shot-scale")?)?),
@@ -147,6 +152,9 @@ impl ClientArgs {
         if self.backend.is_some() {
             desc.backend = self.backend;
         }
+        if self.adapter.is_some() {
+            desc.adapter = self.adapter.clone();
+        }
         if self.shot.is_some() || !self.shots.is_empty() || self.hear.is_some() {
             desc.offscreen = true;
             desc.display = false;
@@ -160,6 +168,13 @@ impl ClientArgs {
         }
         desc.replay = self.replay.clone();
         desc.record = self.record.clone();
+    }
+}
+
+fn parse_adapter(text: &str) -> Result<String, String> {
+    match text.trim() {
+        "" => Err("--adapter needs a graphics card's name, or a part of it".into()),
+        name => Ok(name.to_string()),
     }
 }
 
@@ -474,5 +489,20 @@ mod tests {
         assert_eq!(desc.backend, Some(BackendPreference::Dx12));
         assert!(ClientArgs::take(strings(&["--backend", "directx"])).is_err());
         assert!(ClientArgs::take(strings(&["--backend"])).is_err());
+    }
+
+    #[test]
+    fn a_graphics_card_is_named() {
+        let (args, rest) = ClientArgs::take(strings(&["--adapter", " GeForce ", "x"])).unwrap();
+        assert_eq!(rest, ["x"]);
+        let mut desc = ClientDesc::new("game", "Game");
+        args.apply(&mut desc);
+        assert_eq!(desc.adapter.as_deref(), Some("GeForce"));
+        // No flag leaves what the game set.
+        ClientArgs::default().apply(&mut desc);
+        assert_eq!(desc.adapter.as_deref(), Some("GeForce"));
+        for bad in [&["--adapter"][..], &["--adapter", " "]] {
+            assert!(ClientArgs::take(strings(bad)).is_err());
+        }
     }
 }

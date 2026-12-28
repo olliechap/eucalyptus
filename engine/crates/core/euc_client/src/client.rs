@@ -52,7 +52,7 @@ use winit::window::Window;
 use winit::window::{CursorGrabMode, Fullscreen};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::adapters::{Tries, PROVEN_FRAMES};
+use crate::adapters::{adapter_list, named_first, Tries, PROVEN_FRAMES};
 use crate::audio::{Audio, HearShot, Hearing};
 use crate::features::{check_pipeline, Features};
 use crate::input::FIXED_STEP_NS;
@@ -209,6 +209,11 @@ pub struct ClientDesc {
     /// the client goes on to the next adapter when the first is missing or cannot start
     /// (KERN-58). `None` leaves it to the setting. A page and [`Client::headless`] ignore it.
     pub backend: Option<euc_rhi::BackendPreference>,
+    /// The graphics card a window starts on (`--adapter`), by its name or a part of it, in any
+    /// letter case: `"nvidia"`. It goes before [`ClientDesc::backend`]. A name that fits no card
+    /// changes nothing, and the log says so. `None` takes the best one (RHI-59). A page and
+    /// [`Client::headless`] ignore it.
+    pub adapter: Option<String>,
     /// Records what the first seconds of an offscreen run play, as a WAV (`--hear`, KERN-57).
     /// The run steps 1/60 s a frame, as one with [`ClientDesc::shots`] does, draws only what
     /// its shots need, and ends once the sound and the shots are saved.
@@ -332,6 +337,7 @@ impl ClientDesc {
             shots: Vec::new(),
             shot_warm: None,
             backend: None,
+            adapter: None,
             hear: None,
             replay: None,
             record: None,
@@ -780,9 +786,11 @@ pub struct Client {
     device_lost: Option<DeviceLost>,
     /// Frames drawn on the device in use, for [`PROVEN_FRAMES`].
     frames_on_device: u32,
-    /// [`ClientDesc::backend`], and the adapters that failed (KERN-58).
+    /// [`ClientDesc::backend`] and [`ClientDesc::adapter`], and the adapters that failed (KERN-58).
     #[cfg(not(target_arch = "wasm32"))]
     backend: Option<euc_rhi::BackendPreference>,
+    #[cfg(not(target_arch = "wasm32"))]
+    adapter: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     tries: Tries,
     /// A page's recovery while its new device is on its way (RHI-34).
@@ -1293,6 +1301,8 @@ impl Client {
             frames_on_device: 0,
             #[cfg(not(target_arch = "wasm32"))]
             backend: desc.backend,
+            #[cfg(not(target_arch = "wasm32"))]
+            adapter: desc.adapter.clone(),
             #[cfg(not(target_arch = "wasm32"))]
             tries: Tries::default(),
             #[cfg(target_arch = "wasm32")]
@@ -3122,7 +3132,8 @@ impl Client {
         loop {
             let settings = &self.settings;
             let lookup = |k: &str| settings.value(k);
-            let ask = DeviceAsk::new(&self.program, &lookup, self.backend, 2);
+            let ask = DeviceAsk::new(&self.program, &lookup, self.backend, 2)
+                .on_adapter(self.adapter.clone());
             let (device, surface) = window_device(&window, &ask, &mut self.tries)
                 .map_err(|e| format!("GPU device lost and not recreated: {e}"))?;
             let info = device.info().clone();
@@ -3575,6 +3586,8 @@ pub(crate) struct DeviceAsk {
     program: String,
     prefer: euc_rhi::BackendPreference,
     desc: DeviceDesc,
+    /// [`ClientDesc::adapter`].
+    adapter: Option<String>,
     /// How often an adapter may fail before it is left out ([`Tries::order`]).
     most: u32,
 }
@@ -3591,7 +3604,16 @@ impl DeviceAsk {
             program: program.to_string(),
             prefer: backend.unwrap_or_else(|| RhiSettings::from_lookup(lookup).api),
             desc: device_desc(program, Some(lookup)),
+            adapter: None,
             most,
+        }
+    }
+
+    /// Asks for the card `name` names, or a part of its name ([`ClientDesc::adapter`]).
+    pub fn on_adapter(self, name: Option<String>) -> Self {
+        Self {
+            adapter: name,
+            ..self
         }
     }
 
@@ -3604,10 +3626,17 @@ impl DeviceAsk {
         tries: &mut Tries,
     ) -> Result<Device, String> {
         let (program, prefer) = (&self.program, self.prefer);
-        let ranked = instance.adapters_for_surface(surface, prefer);
+        let mut ranked = instance.adapters_for_surface(surface, prefer);
+        report!("{program}: graphics cards: {}", adapter_list(&ranked));
+        if let Some(name) = &self.adapter
+            && !named_first(&mut ranked, name)
+        {
+            report!("{program}: no graphics card here is called {name:?}");
+        }
         for info in tries.order(ranked, self.most) {
             match instance.create_device(info.id, &self.desc) {
                 Ok(device) => {
+                    report!("{program}: drawing with {}", adapter_name(&info));
                     // It decides how long a first start takes there (RHI-55).
                     if info.backend == euc_rhi::BackendKind::Dx12 {
                         report!(

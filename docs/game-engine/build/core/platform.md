@@ -2804,3 +2804,56 @@ count starts again with the game, so Steam may refuse a score posted soon after 
 **Before `done`.** PLAT-46's person check, with the SDK's current library, and 12 scores posted in a row.
 
 **Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-52 A held mouse button comes back when the mouse is captured again
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-05 | review |
+
+**Goal.** From a game's feedback list, entry 44. A game lets the mouse go to show a page. A button held through it stayed up after
+the page closed, until it was pressed again.
+
+**Built (review).** The raw mouse thread keeps which buttons are down, from its own events on Linux and from Windows itself
+(`GetAsyncKeyState`) there. When the raw input owns the mouse again, `RawInput` sends a press for each button that is still
+down. Events that waited in the thread from before are dropped, so nothing is pressed twice.
+
+A click that brings the window forward is not a shot. Buttons that are down as focus comes back are left out until each was
+let go, also when the game captures the mouse in the same moment.
+
+**Tests.** `capturing_the_mouse_again_presses_what_is_still_held`, the focus click included. By hand in Wine 9: a held button is
+let go when the mouse is, pressed again when it is captured, and let go at the end.
+
+**Limits.** On Linux only the unit test has run, not a real mouse. On Windows it has only run in Wine. Pages have a
+different path, and carried on by themselves already.
+
+**Decided (the Decision Maker, 2026-12-28, not Ollie).** `reviews/engine-feedback-12-ruling.md`.
+
+**Before `done`.** On real Windows: hold both buttons, open and close a page, and both go on; click another window and back, and the click does not shoot.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
+
+### PLAT-53 Input on time in Wine at a low frame rate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | S | PLAT-05 | review |
+
+**Goal.** From a game's feedback list, entry 45. In Wine, at 1 to 3 frames a second, mouse and keys came 10 to 20 seconds late.
+
+**Cause.** Wine only fetches new input when a program's message queue is empty or after 200 messages. A client asks for the next
+frame at once, so its queue always holds a paint message and never runs empty.
+
+**Built (review).** `fetch_input()`, called once a frame before the next one is asked for. On Windows it asks for waiting input
+without waiting (`MsgWaitForMultipleObjectsEx`, zero timeout), which makes Wine fetch it. Elsewhere it does nothing.
+
+**Measured** (Wine 9, about 3 frames a second, 10 clicks). Before: none arrived in 25 seconds. After: all ten, each
+within a frame, 10 to 278 ms.
+
+**Limits.** No automatic test: it needs Wine and a window. Proton and real Windows are untried.
+
+**Decided (the Decision Maker, 2026-12-28, not Ollie).** `reviews/engine-feedback-12-ruling.md`.
+
+**Before `done`.** One run in Proton and one on real Windows, each with keys and clicks at a low frame rate.
+
+**Spec.** [platform.md](../../modules/core/platform.md).
