@@ -675,6 +675,21 @@ pub(crate) struct ReflectReg {
     stamp: fn(&World, Entity) -> Option<u32>,
 }
 
+/// A reflected component found by name once, to read from many entities
+/// ([`World::value_reader`]). [`World::get_value`] looks through every registered type each time.
+#[derive(Clone, Copy)]
+pub struct ValueReader<'w> {
+    world: &'w World,
+    reg: &'w ReflectReg,
+}
+
+impl ValueReader<'_> {
+    /// `entity`'s component as a reflected value, or `None` when it has none or is not alive.
+    pub fn read(&self, entity: Entity) -> Option<euc_reflect::Value> {
+        (self.reg.get)(self.world, entity)
+    }
+}
+
 /// A resource registered with [`World::register_reflect_resource`].
 struct ResourceReg {
     name: &'static str,
@@ -2251,8 +2266,16 @@ impl World {
         entity: Entity,
         component: &str,
     ) -> Result<Option<euc_reflect::Value>, EcsError> {
-        let reg = self.reflected_reg(component)?;
-        Ok((reg.get)(self, entity))
+        Ok(self.value_reader(component)?.read(entity))
+    }
+
+    /// The reflected component `name` names, found once to be read from many entities. The errors
+    /// are those of [`Self::get_value`].
+    pub fn value_reader(&self, name: &str) -> Result<ValueReader<'_>, EcsError> {
+        Ok(ValueReader {
+            world: self,
+            reg: self.reflected_reg(name)?,
+        })
     }
 
     /// Sets `entity`'s `component` from a reflected value, inserting it if the entity has none.

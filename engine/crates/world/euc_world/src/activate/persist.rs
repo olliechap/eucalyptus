@@ -69,6 +69,7 @@ use crate::{CellId, WorldError, WorldPartition};
 
 mod shared;
 
+use shared::Readers;
 pub use shared::{DeltaRead, SharedDelta};
 
 /// The version of the delta's layout this build writes. Version 2 added `removed_components`
@@ -711,7 +712,7 @@ impl CellPersist {
         if !shared.enabled {
             return;
         }
-        if let Some(read) = self.tracked.read(shared, world, guid) {
+        if let Some(read) = self.tracked.read(shared, &mut Readers::new(world), guid) {
             let delta = self.delta.make_mut();
             read.apply(EntityGuid(guid), delta, &mut shared.counters);
         }

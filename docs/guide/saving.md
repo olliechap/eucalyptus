@@ -43,8 +43,8 @@ does not stop the picture. This needs a `SimJobs` with workers. In a browser, or
 file is written in the tick that takes the save.
 
 In a world that streams its cells the tick also reads everything that is loaded, so a save costs more
-the more is loaded, and not the longer the game has gone on: about 0.35 ms for 1,000 loaded things,
-with 1,000 other cells changed long ago. Without workers, a save also encodes each cell that changed
+the more is loaded, and not the longer the game has gone on: about 0.35 ms for 1,000 loaded things
+of one component each, and 0.7 ms with four, with 1,000 other cells changed long ago. Without workers, a save also encodes each cell that changed
 since the last one, so the first save after a long time without can be seen.
 
 A `CellStore` of your own keeps working. Give it a `read_cells` that only reads the world, and

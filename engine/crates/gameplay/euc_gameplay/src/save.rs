@@ -385,7 +385,8 @@ pub struct ReadCells {
     /// [`SavedCells::owned`]: needed at once, to leave these out of the pawns.
     pub owned: BTreeSet<EntityGuid>,
     /// Compares and encodes. It runs where the save is encoded, which for a save in the
-    /// background is a thread of its own, some ticks later.
+    /// background is a thread of its own, some ticks later. Keep it no longer
+    /// than the save: see [`CapturedSave`].
     pub rest: Box<dyn FnOnce() -> Result<FinishedCells, SaveError> + Send>,
 }
 
@@ -1227,6 +1228,9 @@ pub fn capture_save_with(
 
 /// A save as the tick took it ([`Saves::capture`]): what is left needs no world, so it can be
 /// finished on any thread, at any later time.
+///
+/// It can hold code of the game's [`CellStore`]. A plugin finishes or drops it before its world
+/// goes: keep it in the world or in a thread the world joins, never in a static.
 pub struct CapturedSave {
     /// Without its cells and its tombstones where `rest` gives them.
     game: SaveGame,

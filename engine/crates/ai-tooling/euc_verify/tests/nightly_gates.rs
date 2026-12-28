@@ -1,5 +1,5 @@
-//! The repository's nightly gates list the ten-minute combat bot soak (BEH-21) and the
-//! full-length streaming cases (VER-28), and a run of the soak gate records its result in the
+//! The repository's nightly gates list the ten-minute combat bot soak (BEH-21), the
+//! full-length streaming cases (VER-28) and the save bench (GAME-83), and a run of the soak gate records its result in the
 //! report.
 
 use std::fs;
@@ -14,6 +14,8 @@ const SOAK_GATE: &str = "gate.bot_soak";
 const SOAK_TEST: &str = "bot_soak_ten_minutes";
 const STREAMING_GATE: &str = "gate.streaming_full";
 const STREAMING_TEST: &str = "the_full_length_cases_meet_the_target";
+const SAVE_GATE: &str = "gate.perf_save";
+const SAVE_TEST: &str = "bench_save_snapshot";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..")
@@ -23,6 +25,7 @@ fn repo_root() -> PathBuf {
 fn the_nightly_gates_run_the_bot_soak() {
     assert_nightly_gate(
         SOAK_GATE,
+        GateKind::Soak,
         &["--release", "euc_gameplay_weapons", "arena", "--ignored"],
         "engine/crates/gameplay/euc_gameplay_weapons/tests/arena.rs",
         SOAK_TEST,
@@ -35,6 +38,7 @@ fn the_nightly_gates_run_the_bot_soak() {
 fn the_nightly_gates_run_the_full_length_streaming_cases() {
     assert_nightly_gate(
         STREAMING_GATE,
+        GateKind::Soak,
         &[
             "--release",
             "euc_verify_bots",
@@ -47,15 +51,35 @@ fn the_nightly_gates_run_the_full_length_streaming_cases() {
     );
 }
 
-/// `gate` is a Soak gate that runs at Nightly and Release and never PreMerge, its cargo
+/// GAME-83: the save bench needs a feature that `gate.perf` does not turn on, so it has a gate of
+/// its own. A Perf gate whose filter matches nothing passes, so the test it names is checked here.
+#[test]
+fn the_nightly_gates_run_the_save_bench() {
+    assert_nightly_gate(
+        SAVE_GATE,
+        GateKind::Perf,
+        &[
+            "--release",
+            "euc_gameplay",
+            "world",
+            "bench_save",
+            "--ignored",
+            "--nocapture",
+        ],
+        "engine/crates/gameplay/euc_gameplay/tests/bench_save.rs",
+        SAVE_TEST,
+    );
+}
+
+/// `gate` is a gate of `kind` that runs at Nightly and Release and never PreMerge, its cargo
 /// command has every one of `want` and `--exact` `test`, and `test` is an ignored top-level
 /// test declared once in `file`.
-fn assert_nightly_gate(gate_id: &str, want: &[&str], file: &str, test: &str) {
+fn assert_nightly_gate(gate_id: &str, kind: GateKind, want: &[&str], file: &str, test: &str) {
     let root = repo_root();
     let registry = GateRegistry::load(&root).unwrap();
     let id = GateId::new(gate_id);
     let gate = registry.get(&id).unwrap();
-    assert_eq!(gate.kind, GateKind::Soak);
+    assert_eq!(gate.kind, kind);
     assert!(gate.runs_at(Trigger::Nightly) && gate.runs_at(Trigger::Release));
     for trigger in [Trigger::SelfCheck, Trigger::PreMerge, Trigger::MergeQueue] {
         assert!(

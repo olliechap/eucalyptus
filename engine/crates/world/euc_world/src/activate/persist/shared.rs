@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
-use euc_ecs::{EntityGuid, World};
+use euc_ecs::{EntityGuid, ValueReader, World};
 use euc_reflect::{Patch, Value};
 
 use super::{
@@ -126,29 +126,65 @@ pub(super) enum EntityRead {
     },
 }
 
+/// The components of `world` that a read has asked for, each found by name once.
+pub(super) struct Readers<'w> {
+    world: &'w World,
+    /// `None` for a name the world cannot read: unknown, or ambiguous.
+    by_name: BTreeMap<String, Option<ValueReader<'w>>>,
+    /// Every reflected component that is saved, for the entities a cell did not author.
+    all: Option<Vec<(&'static str, ValueReader<'w>)>>,
+}
+
+impl<'w> Readers<'w> {
+    pub(super) fn new(world: &'w World) -> Self {
+        Self {
+            world,
+            by_name: BTreeMap::new(),
+            all: None,
+        }
+    }
+
+    fn get(&mut self, name: &str) -> Option<ValueReader<'w>> {
+        if let Some(reader) = self.by_name.get(name) {
+            return *reader;
+        }
+        let reader = self.world.value_reader(name).ok();
+        self.by_name.insert(name.to_string(), reader);
+        reader
+    }
+
+    fn all(&mut self, shared: &PersistShared) -> &[(&'static str, ValueReader<'w>)] {
+        let world = self.world;
+        self.all.get_or_insert_with(|| {
+            let names = world.reflected_names();
+            let saved = names.filter(|path| !shared.never.contains(*path));
+            saved
+                .filter_map(|path| Some((path, world.value_reader(path).ok()?)))
+                .collect()
+        })
+    }
+}
+
 impl TrackedSet {
     /// Reads `guid`'s entity as it is now. `None` when it is not followed. The only part of a
     /// capture that needs the world.
     pub(super) fn read(
         &self,
         shared: &PersistShared,
-        world: &World,
+        readers: &mut Readers<'_>,
         guid: u64,
     ) -> Option<EntityRead> {
         let tracked = self.by_guid.get(&guid)?;
         let entity = tracked.entity;
-        if !world.is_alive(entity) {
+        if !readers.world.is_alive(entity) {
             return Some(EntityRead::Dead {
                 adopted: tracked.adopted,
             });
         }
         if tracked.adopted {
             let mut values = BTreeMap::new();
-            for path in world.reflected_names() {
-                if shared.never.contains(path) {
-                    continue;
-                }
-                if let Ok(Some(value)) = world.get_value(entity, path) {
+            for (path, reader) in readers.all(shared) {
+                if let Some(value) = reader.read(entity) {
                     values.insert(path.to_string(), value);
                 }
             }
@@ -157,10 +193,9 @@ impl TrackedSet {
         let now = tracked
             .baseline
             .keys()
-            .map(|path| match world.get_value(entity, path) {
-                Ok(Some(value)) => Now::Value(value),
-                Ok(None) => Now::Gone,
-                Err(_) => Now::Unreadable,
+            .map(|path| match readers.get(path) {
+                Some(reader) => reader.read(entity).map_or(Now::Gone, Now::Value),
+                None => Now::Unreadable,
             })
             .collect();
         let mut always = Vec::new();
@@ -168,7 +203,8 @@ impl TrackedSet {
             if tracked.baseline.contains_key(path) || shared.never.contains(path) {
                 continue;
             }
-            if let Ok(Some(value)) = world.get_value(entity, path) {
+            let reader = readers.get(path);
+            if let Some(value) = reader.and_then(|reader| reader.read(entity)) {
                 always.push((path.clone(), value));
             }
         }
@@ -318,12 +354,13 @@ impl Activation {
     /// the work, is [`DeltaRead::finish`].
     pub fn read_deltas(&self, world: &World) -> DeltaRead {
         let mut live = Vec::new();
+        let mut readers = Readers::new(world);
         if self.persist.enabled {
             for (cell, state) in &self.cells {
                 let persist = &state.persist;
                 let guids = persist.tracked.by_guid.keys();
                 let entities = guids.filter_map(|guid| {
-                    let read = persist.tracked.read(&self.persist, world, *guid)?;
+                    let read = persist.tracked.read(&self.persist, &mut readers, *guid)?;
                     Some((EntityGuid(*guid), read))
                 });
                 live.push(LiveRead {

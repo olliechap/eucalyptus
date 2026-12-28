@@ -2,7 +2,7 @@
 //! a pawn with 32 stacks of items, 25 live cells of 40 entities with a changed field each, and
 //! 1,000 cells that were changed and have unloaded, with 40 changed entities each. The spec's
 //! budget is 2 ms (hard limit 4 ms); the perf gate judges the samples
-//! this records when it is run by hand (the nightly run turns no feature on). Run it optimised:
+//! this records in the nightly `gate.perf_save`. By hand, run it optimised:
 //! `cargo test --release -p euc_gameplay --features world --test bench_save -- --ignored --nocapture`.
 
 use std::collections::BTreeMap;
@@ -30,6 +30,26 @@ struct Prop {
 }
 
 impl Component for Prop {}
+
+/// Types that a game has registered, each with one field.
+macro_rules! registered {
+    ($register:ident: $($name:ident)*) => {
+        $(
+            #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+            struct $name {
+                amount: f32,
+            }
+            impl Component for $name {}
+        )*
+        fn $register(world: &mut World) {
+            $(world.register_reflect::<$name>();)*
+        }
+    };
+}
+registered!(register_others:
+    A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 A11 A12 A13 A14 A15 A16 A17
+    B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 B10 B11 B12 B13 B14 B15 B16 B17);
+registered!(register_more: Health Heat Owner);
 
 const PROPS: u32 = 40;
 /// Live cells a side.
@@ -106,9 +126,18 @@ impl Scene {
     }
 }
 
+/// What the props are made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Props {
+    /// [`Prop`] alone, the one type the world has registered: the scene of the row.
+    Plain,
+    /// Four components, the last registered of 40 types, as in a game.
+    AsInAGame,
+}
+
 /// The scene of the row: 25 live cells that changed, and `stored` that changed and are not live.
-fn scene(stored: u32) -> World {
-    let mut scene = build(stored, LIVE);
+fn scene(stored: u32, props: Props) -> World {
+    let mut scene = build(stored, LIVE, props);
     for _ in 1..400 {
         scene.update();
     }
@@ -118,7 +147,7 @@ fn scene(stored: u32) -> World {
     scene.world
 }
 
-fn build(stored: u32, columns: u32) -> Scene {
+fn build(stored: u32, columns: u32, props: Props) -> Scene {
     let path = Prop::type_info().path;
     let mut builder = ManifestBuilder::new(GridDesc::default());
     let mut io = ScriptedIo::new(3);
@@ -126,6 +155,17 @@ fn build(stored: u32, columns: u32) -> Scene {
         let mut entities = EntityPayloadBuilder::new();
         for i in 0..PROPS {
             entities.add_value(guid(c, i), path, &prop(i).to_value());
+            if props == Props::AsInAGame {
+                let amount = i as f32;
+                let guid = guid(c, i);
+                entities.add_value(
+                    guid,
+                    Health::type_info().path,
+                    &Health { amount }.to_value(),
+                );
+                entities.add_value(guid, Heat::type_info().path, &Heat { amount }.to_value());
+                entities.add_value(guid, Owner::type_info().path, &Owner { amount }.to_value());
+            }
         }
         let bytes = entities.finish().unwrap();
         let asset = AssetId((u128::from(c.to_bits()) << 1) | 1);
@@ -155,6 +195,10 @@ fn build(stored: u32, columns: u32) -> Scene {
     );
     let partition = Arc::new(Mutex::new(partition));
     let mut world = World::new(WorldDesc::default());
+    if props == Props::AsInAGame {
+        register_others(&mut world);
+        register_more(&mut world);
+    }
     world.register_reflect::<Prop>();
     let cells = PartitionCells::new(Arc::clone(&partition)).unwrap();
 
@@ -209,7 +253,7 @@ fn capture(world: &World) -> CapturedSave {
 
 #[test]
 fn the_scene_is_saved_whole() {
-    let game = capture(&scene(10)).finish().unwrap();
+    let game = capture(&scene(10, Props::Plain)).finish().unwrap();
     assert_eq!(game.cells.len() as u32, LIVE * LIVE + 10);
     let changed = game.cells.iter().map(|c| {
         let delta = euc_world::CellDelta::decode(&c.data).unwrap();
@@ -220,14 +264,14 @@ fn the_scene_is_saved_whole() {
     assert_eq!(items.slots.len(), STACKS);
 }
 
+// A bench measures wall time.
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
-// A bench measures wall time.
 #[allow(clippy::disallowed_methods)]
 fn bench_save_snapshot() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = euc_verify_harness::bench::exclusive();
-    let world = scene(1_000);
+    let world = scene(1_000, Props::Plain);
     euc_verify_harness::bench::measure("euc_gameplay::bench_save_snapshot", || capture(&world));
     // Printed for the record. The rest of a save runs off the tick.
     let median = |f: &mut dyn FnMut()| {
@@ -236,11 +280,15 @@ fn bench_save_snapshot() {
         times[7]
     };
     for stored in [0, 1_000, 10_000] {
-        let world = scene(stored);
+        let world = scene(stored, Props::Plain);
         let capture = median(&mut || drop(capture(&world)));
         println!("the capture with {stored} stored cells: {capture:?}");
     }
-    let world = scene(1_000);
+    let world = scene(0, Props::AsInAGame);
+    assert_eq!(world.reflected_names().count(), 40);
+    let took = median(&mut || drop(capture(&world)));
+    println!("the capture with 40 registered types, 4 on each prop, no stored cells: {took:?}");
+    let world = scene(1_000, Props::Plain);
     let mut game = None;
     for save in ["the first", "the second"] {
         let captured = capture(&world);
@@ -254,10 +302,10 @@ fn bench_save_snapshot() {
     let size = codec.encode(&game).unwrap().len();
     let encode = median(&mut || drop(codec.encode(&game).unwrap()));
     println!("off the tick, encoding: {encode:?}, a file of {size} bytes");
-    for saves in [false, true] {
-        let (longest, median) = drive(saves);
-        println!("at 300 km/h, saves: {saves}: the longest tick {longest:?}, a save's {median:?}");
-    }
+    let (longest, _) = drive(false);
+    println!("at 300 km/h without saves: the longest tick {longest:?}");
+    let (longest, median) = drive(true);
+    println!("at 300 km/h with saves: the longest tick {longest:?}, a save's {median:?}");
 }
 
 // A bench measures wall time.
@@ -273,7 +321,7 @@ fn time(f: &mut dyn FnMut()) -> Duration {
 /// partition's update and the save's capture, which another thread finishes.
 fn drive(saves: bool) -> (Duration, Duration) {
     const COLUMNS: u32 = 40;
-    let mut scene = build(1_000, COLUMNS);
+    let mut scene = build(1_000, COLUMNS, Props::Plain);
     for _ in 1..400 {
         scene.update();
     }

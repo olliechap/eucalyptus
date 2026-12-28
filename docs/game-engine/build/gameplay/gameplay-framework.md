@@ -3578,8 +3578,8 @@ measured the row. As specified, and:
 
 Still open:
 - `bench_save_snapshot` was over its 4 ms limit here. GAME-83 has brought it down to 0.35 ms.
-- Still open: the nightly `gate.perf` does not run `bench_save_snapshot`, because it turns no feature on. Until
-  GAME-83, run it by hand on the reference runner.
+- The nightly `gate.perf` does not run `bench_save_snapshot`, because it turns no feature on. Since GAME-83,
+  `gate.perf_save` runs it.
 - `retry_mission` calls `restore_save` with no `CellStore`, as before, so a retry in a streamed world leaves its cells
   as they are.
 
@@ -3776,14 +3776,18 @@ Slicing. Items of streamed entities (GAME-82). A mission retry that hands cells 
 | The same with no stored cells | 2.1 ms | 0.31 ms |
 | The same with 10,000 stored cells | | 0.73 ms |
 | `finish`, off the tick: the first with those 1,000 cells, and the second | | 57 ms, 4.2 ms |
-| 40 s at 300 km/h, up to 4,000 live props: the tick of a save, and the longest | | 1.4 ms, 2.3 to 2.8 ms |
+| No stored cells, 40 registered types and 4 of them on each prop | 3.64 ms before the readers | 0.68 ms |
+| 40 s at 300 km/h, up to 4,000 live props: the tick of a save, and the longest | 1.3 to 1.4 ms, 2.3 to 2.8 ms before the readers | 1.2 ms, 2.0 ms |
 
 - The files are byte for byte those of the code before: `play()` in `tests/save_cells.rs` (SHA-256
   `405b0ffeb14a90bc...`) and the bench's scene (`58a2a880e1885ae4...`), compared once by hand.
+- `gate.perf_save` ran once here: one benchmark judged, within its budget, in 39 s with a warm build.
 - 1,000 stored cells keep 7.9 MB of bytes, about 200 for each changed entity.
-- Step 7 is not needed: the case with no stored cells is under 1 ms. `euc_ecs` is not touched.
-- The longest tick of the drive is over the 2 ms of the "Save stress" row in this container. It has four times the
-  live entities of the snapshot row, and without saves the longest tick is 0.4 ms.
+- Step 7 is built, as the review asked (`reviews/game83-review.md`): `World::value_reader` finds a component by name
+  once, `get_value` is built on it, and a read of the cells finds each name once. The scene of the row could not show
+  what the lookup cost, with one registered type; one with 40 does.
+- The longest tick of the drive is at the 2 ms of the "Save stress" row in this container (2.03 ms in the last run). It has four times the
+  live entities of the snapshot row, and without saves the longest tick is 0.4 to 0.5 ms.
 - `a_tombstone_a_cell_took_is_not_global` was there already, as `a_tombstone_a_cell_holds_leaves_the_global_list`: a
   guid in a stored cell, one in a live cell, one in neither. `a_delta_that_does_not_encode_fails_its_save_only` is
   `a_cell_that_does_not_encode_fails_its_save_only`, with a store that fails; `SharedDelta`'s side of it, a failure that
@@ -3793,7 +3797,11 @@ Slicing. Items of streamed entities (GAME-82). A mission retry that hands cells 
 - Provisional on: GAME-60 (review).
 
 Still open:
-- Person check: the reference runner gives `bench_save_snapshot` and the drive ("Save stress").
+- Person check: the reference runner gives `bench_save_snapshot` and the longest tick of the drive ("Save stress",
+  2 ms). The gate's log has both. If the drive is over, the next step is a package of its own: a save reads only the
+  live components whose change stamp has moved since the last one. Not slicing (D4).
+- Person check: `cert/pc.ron` EUC-PC-06 passes by `gate.perf`, which does not run `bench_save_snapshot`; decide whether
+  `gate.perf_save` gets a row.
 
 ### GAME-61 Raw sections in saves, and a game's own schema
 
