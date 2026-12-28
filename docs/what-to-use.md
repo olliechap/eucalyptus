@@ -199,6 +199,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 |---|---|
 | The letters and pictures of the player's own pad | `euc_input::InputGlyphs`, `GlyphSet::make`, `Input::pad_make()` |
 | A player's controls in a vehicle, and swapping them on getting in and out | `euc_input::{driving_actions, ControlModes}`, then `euc_gameplay::VehicleIntent` (feature `vehicles`): [Driving](guide/driving.md) |
+| The same time of day and weather for everybody online, late joiners too | `euc_gameplay_net::NetWeatherPlugin` beside `euc_weather::WeatherPlugin` (guide: [Weather in a networked game](guide/time.md#weather-in-a-networked-game)) |
 | Photo mode: stop the game and fly a camera that stays out of walls | `TimeFlow::pause` and `euc_gameplay::{add_photo_camera, open_photo_mode, update_photo_mode}`; the camera alone is `FreeCamera` (guide: [3D camera](guide/camera-3d.md#photo-mode)) |
 | A race: a grid, a countdown that holds everybody, wrecks and false starts, back to the last gate | `euc_narrative::race::start_race` (feature `race`): [Races](guide/races.md) |
 | Watching a recorded match or race: a time line, following anyone, flying round it | `euc_gameplay_replay::ReplayViewer`: [Watching replays](guide/replays.md) |

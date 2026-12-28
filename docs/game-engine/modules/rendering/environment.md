@@ -188,7 +188,7 @@ and VFX sample, so that a boat's buoyancy and the rendered wave agree to the cen
 
 ```mermaid
 flowchart LR
-    TW[time-weather<br/>WorldClock, WeatherState,<br/>WindField, SurfaceWetness] --> ENVX[Extract: EnvironmentSnapshot]
+    TW[time-weather<br/>WorldClock, WeatherState,<br/>WindField, SurfaceWetness] --> ENVX[Extract: EnvironmentSnapshot, a copy]
     ENVX --> ATM[Atmosphere LUTs]
     ENVX --> CL[Cloud coverage + raymarch]
     ENVX --> OC[Ocean spectrum + FFT]
@@ -257,7 +257,7 @@ God rays fall out of shadowed in-scatter; no separate screen-space shafts pass.
   bands. Rendering adds detail cascades that are visual only (amplitude ≤ 0.15 m). Therefore
   `WaterQuery` height matches the rendered surface within 0.15 m by construction.
 - **Determinism**: ocean phase is a pure function of `(spectrum seed, world time)`, where world
-  time comes from the replicated `EnvironmentSnapshot`. Clients and server sample identical
+  time comes from the replicated `WorldClock` (WTHR-06). Clients and server sample identical
   heights for the same tick, so boat prediction does not mispredict on waves.
 - **Rivers**: a mesh along the spline that carries the across, the current and the depth; the shader
   evaluates the query's own parabola, so nothing is cooked. Surface height from the spline
@@ -283,7 +283,8 @@ are excluded by a top-down occlusion depth map (2k, 256 m, rendered on demand).
 
 ### Threading and frame timeline
 
-CPU: `Extract` copies `EnvironmentSnapshot` and water bodies near the camera (≤ 0.1 ms).
+CPU: `Extract` makes the `EnvironmentSnapshot`, this module's own copy of time-weather's state for a frame
+(not a type of time-weather's, and not what goes over the network), and copies water bodies near the camera (≤ 0.1 ms).
 `euc_env_water` queries run in the caller's job (vehicles or gameplay) and are lock-free reads of
 immutable per-tick tables.
 
@@ -448,14 +449,14 @@ pub enum EnvError {
 - **Wind volume**: RGBA16F 128 × 16 × 128 over 1 km around the camera (xyz velocity, gust), rebuilt each frame from `WindField::sample`.
 - **Cloud noise sets**: 128³ RGBA8 base + 32³ RGB8 detail, tileable, generated deterministically at cook time.
 - **Star catalogue**: `[{ra, dec, magnitude, bv_color}]` binary, ≈ 9k entries.
-- **Network**: none owned. The replicated `EnvironmentSnapshot` belongs to [time-weather](../world/time-weather.md); ocean seed and settings are part of world config.
+- **Network**: none owned. The replicated clock and weather (WTHR-06) belong to [time-weather](../world/time-weather.md); ocean seed and settings are part of world config.
 - **CVars** (prefix `r.env.`): `r.env.cloud_steps` (64), `r.env.cloud_res_div` (4), `r.env.fog_slices` (64), `r.env.fog_far_m` (2000), `r.env.ocean_cascades` (3), `r.env.ripples` (bool), `r.env.caustics` (bool), `r.env.light_pollution` (1.0), `r.env.water.cpu_fft_res` (64, server-relevant). The `env.` prefix belongs to time-weather.
 
 ## Integration points
 
 | Module | Environment consumes | Environment provides |
 |---|---|---|
-| [time-weather](../world/time-weather.md) | `WorldClock` (sun/moon, star rotation), `WeatherState`, `WeatherFront` (coverage maps), `WindField` (cloud motion, wave direction, wind volume), `SurfaceWetness`, `ShelterMask` (puddle capacity), `EnvironmentSnapshot` | — |
+| [time-weather](../world/time-weather.md) | `WorldClock` (sun/moon, star rotation), `WeatherState`, `WeatherFront` (coverage maps), `WindField` (cloud motion, wave direction, wind volume), `SurfaceWetness`, `ShelterMask` (puddle capacity) | — |
 | [renderer](renderer.md) | `RenderGraph`, `PassBuilder`, `RenderFeature`, `View`, `FrameContext` | `EnvironmentFeature`; `EnvironmentOutputs` |
 | [lighting-gi](lighting-gi.md) | Froxel light lists, VSM `shadow_atlas`, `RadianceCache` bindings, reflection result for water | Sky SH/cubemap and transmittance LUT for `SkyLight` and sun illuminance; `cloud_shadow` |
 | [materials-shaders](materials-shaders.md) | `MaterialDomain` (water, sky), `ShaderModule` | Shared shader functions `env_wetness()`, `env_snow()`, `env_fog_apply()`, `env_aerial_perspective()`, `env_wind()` for every surface/translucent material |
@@ -471,7 +472,7 @@ pub enum EnvError {
 **Interface requests**
 
 - To the README (§6 and §7.1): `WaterQuery` and `WaterBody` live in the server-safe sub-crate `euc_env_water` (still owned by this module), because dedicated servers must compile without `euc_renderer` (README §7.1 rule 5) yet need buoyancy. `euc_env_water` depends only on core/*, `euc_weather` and, since ENV-02, `euc_terrain` (the bed under the water and river splines; a peer edge in `layers.ron`). Vehicles should depend on `euc_env_water`, not `euc_env_render`.
-- To [time-weather](../world/time-weather.md): `EnvironmentSnapshot` must carry the world-time value used for ocean phase (`f64` seconds) and `WindField` must expose an altitude-dependent sample (`sample(pos, altitude)`) for clouds.
+- To [time-weather](../world/time-weather.md): `WorldClock` must carry the world-time value used for ocean phase (`f64` seconds) and `WindField` must expose an altitude-dependent sample (`sample(pos, altitude)`) for clouds.
 - From [terrain-foliage](../world/terrain-foliage.md) (accepted): a global wind texture bound per frame. It is `EnvironmentOutputs::wind_volume` plus the `env_wind()` shader function (What to build 16).
 - To [lighting-gi](lighting-gi.md): expose a per-cell night-light intensity scalar for sky light pollution (cheap derivative of its point clouds).
 
@@ -578,7 +579,7 @@ neural cloud upsampling, all target budgets at 200 km².
 
 ### Context to give agents
 
-- This doc's relevant "How it works" subsection, time-weather `EnvironmentSnapshot` and
+- This doc's relevant "How it works" subsection, time-weather's clock, weather, wind and wetness, and
   `WindField` APIs, lighting froxel layout, renderer pass API, papers named above.
 
 ### Invariants to put in every prompt
@@ -593,7 +594,7 @@ neural cloud upsampling, all target budgets at 200 km².
 ### Known traps for agents
 
 - Using `f32` world positions in ocean phase or river UVs (precision loss at 90 km); tests run far from origin.
-- Sampling wall-clock time for wave animation (breaks determinism); time comes only from the snapshot.
+- Sampling wall-clock time for wave animation (breaks determinism); time comes only from the `EnvironmentSnapshot`.
 - Making `WaterQuery` call into GPU readbacks (latency, server incompatibility).
 - Over-darkening fog in tunnels by ignoring the sheltered/occlusion map.
 - "Fixing" cloud temporal artefacts with more steps instead of correct reprojection (budget blow-up).

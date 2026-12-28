@@ -632,10 +632,11 @@ Roadmap: P1 — · P2 S wind field · P3 (unchanged) · P4 **v1** · P5 ↑ · P
 - Seasons and data-layer signals (WTHR-15, done): `SeasonCalendar::state_at` gives a `SeasonState` whose blend ramps over a season's last `blend_days` (default 14), a pure function of the clock; the grid's temperature lerps the seasons' offsets with no step at a season's start, and the Markov weights are unchanged. `tick_weather` writes the hour, the season id and the `env.night` flag into the world's `LayerContext` through the `LayerSignals` latch (two game minutes), and `WorldPartitionPlugin` evaluates the layers against it in the same tick; `env.night_on_hour` and `env.night_off_hour` live.
 - Wind sampling, faster and bit-identical (WTHR-13, done): `follow` caches the epoch draws and the noise shares its hash products, bit-identical; on the cloud container a following query takes about 108 ns (was 163) and a batch of 1,024 about 0.11 ms (was 0.16, hard limit 0.12), still over the 80 ns and 0.05 ms targets.
 
+**At review:** the server's weather on every client (WTHR-06): `NetWeatherPlugin` in `euc_gameplay_net` sends each region's chain, the clock, the fronts, the overrides and the ground's wetness, so a late joiner has the same sky, bit for bit, and goes on with it by itself; about 190 bytes in a quiet second; `env.snapshot_hz` live.
+
 **To do**
-- **P4 (v1):** the 1 Hz snapshot and its replication (WTHR-06).
 - **P5:** foliage and snow cover from `SeasonState`.
-- **P6:** replication, `LightningStrike`, competitive weather lock.
+- **P6:** `LightningStrike`, competitive weather lock.
 - **P7 (v3):** 10,240 regions, altitude wind for clouds, local sources.
 
 ### Rendering

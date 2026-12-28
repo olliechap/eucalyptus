@@ -32,6 +32,7 @@ euc_reflect = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 euc_vehicles = { workspace = true }
+euc_weather = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
@@ -80,6 +81,10 @@ harness = false
 
 [[test]]
 name = "vehicle_alloc"
+harness = false
+
+[[test]]
+name = "weather_alloc"
 harness = false
 
 [lints.rust]

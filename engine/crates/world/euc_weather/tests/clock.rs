@@ -443,3 +443,21 @@ fn the_clock_runs_at_the_games_time_scale_setting() {
         assert!(WeatherPlugin::from_settings(Arc::clone(&world), &values).is_err());
     }
 }
+
+/// `env.snapshot_hz` is live: a server takes its rate from the game's resolved value.
+#[test]
+fn the_snapshot_rate_is_the_games_setting() {
+    use euc_reflect::settings::SettingValue::Int;
+    use euc_weather::{snapshot_hz, DEFAULT_SNAPSHOT_HZ};
+    let defaults = resolved(&[]);
+    assert!(defaults.get("env.snapshot_hz").is_some());
+    assert_eq!(snapshot_hz(&defaults).unwrap(), DEFAULT_SNAPSHOT_HZ);
+    let four = resolved(&[("env.snapshot_hz", Int(4))]);
+    assert_eq!(snapshot_hz(&four).unwrap(), 4);
+    // A rate the catalogue lets through and the engine cannot use.
+    let widen = ("kind: Int(min: 1, max: 10)", "kind: Int(min: 0, max: 100)");
+    for bad in [0, 11] {
+        let values = resolved_with(widen, &[("env.snapshot_hz", Int(bad))]);
+        assert!(snapshot_hz(&values).is_err(), "{bad}");
+    }
+}

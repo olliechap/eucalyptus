@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use euc_ecs::{World, WorldDesc};
 use euc_kernel::{App, AppDesc, AppMode};
-use euc_math::{DVec3, WorldPos};
+use euc_math::{DVec3, Vec3, WorldPos};
 use euc_weather::{
     ClimateProfile, Curve24h, EnvError, RegionId, Season, SeasonCalendar, SeasonTable, WeatherGrid,
     WeatherGridDesc, WeatherKind, WeatherPlugin, WeatherState, WorldClock, CATCH_UP_LIMIT_S,
@@ -687,4 +687,155 @@ fn the_plugin_updates_a_grid_in_the_world() {
     direct.update(&WorldClock::new(86_400.0 * 30.0, 1.0), &calendar);
     direct.update(&clock, &calendar);
     assert_eq!(bits(grid), bits(&direct));
+}
+
+/// WTHR-06: a grid that another leads draws nothing of its own, and goes on from what it is given.
+#[test]
+fn a_led_grid_waits_for_its_leader() {
+    use euc_weather::{FrontKind, RegionChain, WeatherFront, WeatherOverride};
+    let make = || {
+        WeatherGrid::new(
+            WeatherGridDesc::centred(4, 4, 2_048, 9),
+            ClimateProfile::temperate(),
+        )
+        .unwrap()
+    };
+    let calendar = SeasonCalendar::default();
+    let mut clock = WorldClock::at(0, 120, 12.0);
+    let (mut leader, mut led) = (make(), make());
+    assert_eq!(leader.fingerprint(), led.fingerprint());
+    led.set_led(true);
+    let states = |grid: &WeatherGrid| -> Vec<WeatherKind> {
+        let ids = (0..16).map(RegionId);
+        ids.map(|id| grid.region_state(id).unwrap().kind).collect()
+    };
+    let chain = |grid: &WeatherGrid, id: u32| grid.region_chain(RegionId(id)).unwrap();
+    // The first update and a jump: clear, where the leader has weather.
+    leader.update(&clock, &calendar);
+    led.update(&clock, &calendar);
+    assert_ne!(states(&leader), states(&led));
+    assert!(states(&led).iter().all(|kind| *kind == WeatherKind::Clear));
+    clock.set_seconds(clock.seconds() + 2.0 * CATCH_UP_LIMIT_S);
+    leader.update(&clock, &calendar);
+    led.update(&clock, &calendar);
+    assert!(states(&led).iter().all(|kind| *kind == WeatherKind::Clear));
+    assert_eq!(led.now_s(), leader.now_s());
+
+    // Every region was touched by the start, once. Decisions touch none.
+    let mut touched = Vec::new();
+    leader.take_touched(&mut touched);
+    assert_eq!(touched, (0..16).map(RegionId).collect::<Vec<_>>());
+    for id in 0..16 {
+        assert!(led.set_region_chain(RegionId(id), chain(&leader, id)));
+    }
+    let taken = leader.decisions_taken();
+    clock.set_seconds(clock.seconds() + 86_400.0);
+    leader.update(&clock, &calendar);
+    led.update(&clock, &calendar);
+    assert!(leader.decisions_taken() > taken + 16);
+    leader.take_touched(&mut touched);
+    assert!(touched.is_empty(), "{touched:?}");
+    for id in 0..16 {
+        assert_eq!(chain(&led, id), chain(&leader, id));
+    }
+
+    // Under a hold the decision waits, also when the chain is given again, however often. The end
+    // of the hold frees nothing: the leader's chain does.
+    let hold = WeatherOverride::world(20, WeatherState::default()).holding();
+    let id = leader.push_override(hold);
+    led.set_overrides(&[(id, hold)]);
+    clock.set_seconds(clock.seconds() + 86_400.0);
+    for _ in 0..3 {
+        leader.update(&clock, &calendar);
+        led.update(&clock, &calendar);
+        assert!(led.set_region_chain(RegionId(3), chain(&leader, 3)));
+    }
+    // The update that finds the hold still there parks the region again.
+    led.update(&clock, &calendar);
+    let held = chain(&leader, 3);
+    led.set_overrides(&[]);
+    clock.set_seconds(clock.seconds() + 10.0);
+    led.update(&clock, &calendar);
+    assert_eq!(chain(&led, 3), held);
+    led.set_overrides(&[(id, hold)]);
+    leader.update(&clock, &calendar);
+    leader.pop_override(id);
+    led.set_overrides(&[]);
+    leader.take_touched(&mut touched);
+    assert_eq!(touched.len(), 16);
+    for id in 0..16 {
+        assert!(led.set_region_chain(RegionId(id), chain(&leader, id)));
+    }
+    leader.update(&clock, &calendar);
+    led.update(&clock, &calendar);
+    for id in 0..16 {
+        assert_eq!(chain(&led, id), chain(&leader, id));
+    }
+
+    // The end of a hold touches what it covered, also where no decision had come due, but not what
+    // another hold still covers. The end of an override that holds nothing touches nothing.
+    let near = WeatherOverride::region(20, RegionId(2), WeatherState::default());
+    let first = leader.push_override(hold);
+    let second = leader.push_override(near.holding());
+    let third = leader.push_override(near);
+    leader.pop_override(third);
+    leader.take_touched(&mut touched);
+    assert!(touched.is_empty());
+    leader.pop_override(first);
+    leader.take_touched(&mut touched);
+    assert_eq!(touched.len(), 15);
+    assert!(!touched.contains(&RegionId(2)));
+    leader.pop_override(second);
+    leader.take_touched(&mut touched);
+    assert_eq!(touched, [RegionId(2)]);
+
+    // A front whose life is over stays until the leader says so.
+    let revision = leader.authored_revision();
+    let at = WorldPos(DVec3::new(0.0, 0.0, 0.0));
+    let front = WeatherFront::new(FrontKind::Cold, at, Vec3::new(1.0, 0.0, 0.0), 3_000.0);
+    leader.spawn_front(front.with_lifetime(100.0)).unwrap();
+    let fronts: Vec<_> = leader.front_states().collect();
+    led.set_fronts(leader.now_s(), &fronts);
+    clock.set_seconds(clock.seconds() + 200.0);
+    leader.update(&clock, &calendar);
+    led.update(&clock, &calendar);
+    assert_eq!((leader.fronts().count(), led.fronts().count()), (0, 1));
+    assert_eq!(leader.authored_revision(), revision + 2);
+
+    // What cannot be a chain is refused, and nothing moves.
+    let before = chain(&led, 5);
+    let bad = [
+        RegionChain {
+            next_decision_s: f64::NAN,
+            ..before
+        },
+        RegionChain {
+            next_decision_s: -1.0,
+            ..before
+        },
+        RegionChain {
+            ramp_len_s: f32::INFINITY,
+            ..before
+        },
+        RegionChain {
+            decisions: u64::MAX,
+            ..before
+        },
+    ];
+    for chain in bad {
+        assert!(!led.set_region_chain(RegionId(5), chain));
+    }
+    assert!(!led.set_region_chain(RegionId(16), before));
+    assert_eq!(chain(&led, 5), before);
+
+    // Alone again it carries on from the weather it has.
+    led.set_led(true);
+    led.set_region(
+        RegionId(5),
+        WeatherState::of_kind(WeatherKind::Fog, 0.6, 10.0, 0.5),
+    );
+    led.set_led(false);
+    clock.set_seconds(clock.seconds() + 86_400.0);
+    led.update(&clock, &calendar);
+    assert!((0..16).all(|id| chain(&led, id).decisions > 0));
 }

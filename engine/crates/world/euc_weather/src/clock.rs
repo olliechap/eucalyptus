@@ -25,6 +25,10 @@ pub const MAX_TIME_SCALE: f64 = 1440.0;
 pub const DEFAULT_TIME_SCALE: f64 = 120.0;
 /// The setting a game's time scale comes from.
 pub const TIME_SCALE_SETTING: &str = "env.time_scale";
+/// The setting of how many times a second a server sends its clock and the next regions.
+pub const SNAPSHOT_HZ_SETTING: &str = "env.snapshot_hz";
+/// The default of `env.snapshot_hz`.
+pub const DEFAULT_SNAPSHOT_HZ: u32 = 1;
 
 /// In-game time. `game_seconds` is the only stored clock; calendar values are derived.
 ///
@@ -191,6 +195,20 @@ pub(crate) fn time_scale_setting(
                 value: value.to_json().to_string(),
             }),
         },
+    }
+}
+
+/// The game's resolved `env.snapshot_hz`, or its default: what a server gives
+/// `euc_gameplay_net`'s `NetWeatherPlugin::install`.
+pub fn snapshot_hz(values: &euc_reflect::settings::Resolved) -> Result<u32, EnvError> {
+    use euc_reflect::settings::SettingValue;
+    match values.get(SNAPSHOT_HZ_SETTING) {
+        None => Ok(DEFAULT_SNAPSHOT_HZ),
+        Some(SettingValue::Int(hz)) if (1..=10).contains(hz) => Ok(*hz as u32),
+        Some(value) => Err(EnvError::BadSetting {
+            key: SNAPSHOT_HZ_SETTING,
+            value: value.to_json().to_string(),
+        }),
     }
 }
 

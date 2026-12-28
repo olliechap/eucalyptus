@@ -139,7 +139,7 @@ pub fn fire_limits(def: &WeaponDef, tick_hz: u32) -> FireLimits {
 
 /// The server's tick rate: its physics world's, which movement steps at, else its gameplay
 /// clock's.
-fn tick_hz(world: &World) -> u32 {
+pub(crate) fn tick_hz(world: &World) -> u32 {
     if let Some(physics) = world.resource::<PhysicsWorld>() {
         return physics.desc().tick_hz.max(1);
     }

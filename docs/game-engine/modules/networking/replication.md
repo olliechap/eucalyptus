@@ -587,7 +587,7 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 - Spatial partition data structures and cell streaming: [world-partition](../world/world-partition.md); replication only queries them and hands it the shard's cells.
 - The replay viewer, spectator cameras and photo mode: [gameplay-framework](../gameplay/gameplay-framework.md). Test and repro input recordings: [input](../gameplay/input.md) `InputRecorder`.
 - Gameplay meaning of replicated data (abilities, weapons): [gameplay-framework](../gameplay/gameplay-framework.md).
-- Domain-specific net states (`VehicleNetState`, `AnimNetState`, `DestructionLog`, `EnvironmentSnapshot`): owned by their modules; replication transports them as replicated components or event streams.
+- Domain-specific net states (`VehicleNetState`, `AnimNetState`, `DestructionLog`, the weather's `NetWeatherRegions`): owned by their modules; replication transports them as replicated components or event streams.
 
 ## What to build
 
@@ -1631,7 +1631,7 @@ NetClassDesc(
 | [vehicles](../simulation/vehicles.md), [animation](../simulation/animation.md) | `VehicleNetState`, `AnimNetState` as replicated components with profiles, registered by gameplay; their hints are reflection attributes (no crate edge) | Transport of their net states |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) | `MissionJournal` and the active line id, marked `#[replicated]` (narrative depends on `euc_replication_macros`) | Journal deltas to co-op clients and late joiners |
 | [destruction](../simulation/destruction.md) | `DestructionLog` entries, registered by a gameplay adapter (no crate edge), plus `blob` catch-up on join | Per-cell reliable event streams, relevant by `CellId`, stamped with ticks |
-| [time-weather](../world/time-weather.md) | `EnvironmentSnapshot` as an always-relevant replicated resource, `LightningStrike` events | Replication of resources (singleton entities) |
+| [time-weather](../world/time-weather.md) | `NetWeatherClock`, `NetWeatherAuthored` and `NetWeatherRegions` on entities of one global class (`euc_gameplay_net`, WTHR-06); later `LightningStrike` events | Global classes |
 | [online-services](online-services.md) | Session id, the shard region config (P7) and the replay upload destination, as config defined here (no crate edge to L5) | `ReplayManifest`, per-session bandwidth stats, replicated positions for the voice SFU; `ShardMap` stays in `euc_replication_mesh` |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (L5 reads diagnostics metrics) | Per-client bandwidth, staleness, budget saturation aggregates as `Metrics` |
 | editor-shell (studio) | — | Multi-client PIE over loopback; replication inspector panel data |

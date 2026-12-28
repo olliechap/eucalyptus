@@ -43,8 +43,10 @@
   is active, by priority, then id. Several active layers combine texel by texel (WTHR-17,
   review): the highest that differs from the base wins.
 - The `SHLT` cook is terrain's (TERR-39, review).
-- **Missing:** replication (WTHR-06).
-  Settings: 15 keys, 11 live (there are no wind settings).
+- The server's weather on every client (WTHR-06, review): `NetWeatherPlugin` in `euc_gameplay_net`
+  sends the clock, the chains, the fronts, the overrides and the ground's wetness.
+- **Missing:** `LightningStrike`, presets as assets and `env.competitive_lock`.
+  Settings: 15 keys, 12 live (there are no wind settings).
 
 P4's WPs are expanded one at a time as they are built; the rest are outlines.
 
@@ -734,15 +736,223 @@ its own.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch8-ruling-a.md` A8, with ENV-12 filed; record `reviews/done-sweep/WTHR-05.md`, on `main` c50f3058 (`ci-logs/netc25-pr2/netc25-pr2-ci-893ad8d3.log`, PR #509's head 893ad8d3, engine tree 06c255b8 equal to main's, "ci ok"). Every dependency is `done`.
 
-### WTHR-06 Snapshot and replication
+### WTHR-06 The server's weather on every client
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WTHR-04, REPL-02 | todo |
+| P4 | M | WTHR-04, WTHR-07, REPL-02 | review |
 
-**Scope.** A 1 Hz snapshot encode and decode under its size cap, registered with replication.
+**Goal.** Everybody in a networked game is under the same sky: the same time, rain, fog, fronts and wet ground, for
+those who join late too.
 
-**Spec.** Task slicing step 6.
+**Read first.** `reviews/next2-ruling.md`; `euc_weather`'s `src/grid.rs`, `src/front.rs`, `src/wetness.rs` and
+`src/plugin.rs`; `euc_narrative`'s `src/net.rs`, the pattern; `euc_gameplay_net`'s `src/harness.rs`.
+
+**Change.**
+
+| File | Change |
+|---|---|
+| `euc_weather` `src/grid.rs`, `src/lib.rs` | The chain in public form, the led grid, what was touched. |
+| `euc_gameplay_net` `src/weather.rs` (new), `src/lib.rs`, `Cargo.toml` | The components, `NetWeatherPlugin`, the status. |
+| `euc_gameplay_net` `tests/weather.rs`, `tests/weather_alloc.rs` (new) | Below. |
+| Docs | Below, under Changes elsewhere. |
+
+**API.**
+
+```rust
+// euc_weather
+
+/// A region's weather without what the climate adds. Today's private `Look`.
+pub struct WeatherLook { /* the fields of `Look`, public */ }
+
+/// All that another grid needs to go on with a region as this one will.
+pub struct RegionChain {
+    pub from: WeatherLook,
+    pub to: WeatherLook,
+    pub ramp_start_s: f64,
+    pub ramp_len_s: f32,
+    pub next_decision_s: f64,
+    pub decisions: u64,
+}
+
+/// A front as another grid has to have it, at the grid's time.
+pub struct FrontState { pub id: FrontId, pub front: WeatherFront, pub entered: bool }
+
+impl WeatherGrid {
+    /// Of what two grids must share to go on alike: layout, seed, transition times, climate, calendar.
+    pub fn fingerprint(&self) -> u64;
+    pub fn region_chain(&self, id: RegionId) -> Option<RegionChain>;
+    /// Regions whose chain something other than time changed since the last call, ascending.
+    pub fn take_touched(&mut self, out: &mut Vec<RegionId>);
+    /// Changes whenever a front or an override comes or goes.
+    pub fn authored_revision(&self) -> u64;
+    pub fn front_states(&self) -> impl Iterator<Item = FrontState> + '_;
+
+    /// Another grid leads this one: it draws no first weather and drops no front by itself.
+    pub fn set_led(&mut self, led: bool);
+    /// False for an id outside the grid, or a chain with a number that is not finite.
+    pub fn set_region_chain(&mut self, id: RegionId, chain: RegionChain) -> bool;
+    /// Replaces the fronts with these as they were at `at_s`, moved on to the grid's time.
+    pub fn set_fronts(&mut self, at_s: f64, fronts: &[FrontState]);
+    pub fn set_overrides(&mut self, overrides: &[(OverrideId, WeatherOverride)]);
+}
+
+// euc_gameplay_net
+
+pub struct NetWeatherPlugin { pub side: NetSide }
+
+impl NetWeatherPlugin {
+    pub fn register_replication(builder: &mut ReplicationRegistryBuilder) -> Result<(), RegistryError>;
+    /// `snapshot_hz` is the game's `env.snapshot_hz`. The server side makes its entities here.
+    pub fn install(&self, world: &mut World, registry: &ReplicationRegistry, snapshot_hz: u32);
+}
+
+/// How a client stands to the server's weather. A resource.
+pub enum WeatherSync { Waiting, Following, ClockOnly, OtherGrid }
+```
+
+**The wire.** Numbers that a chain depends on go as their raw 64 or 32 bits, never rounded.
+
+| Component | Stream | Holds |
+|---|---|---|
+| `NetWeatherClock` | `snapshot` | `game_seconds`, `time_scale`, `paused` |
+| `NetWeatherAuthored` | `event` | The fingerprint; `at_s`; up to 32 fronts; up to 16 overrides |
+| `NetWeatherRegions` | `event` | The first region's id; up to 8 chains; a wetness for each, if the server has it |
+
+- **A look** is its kind and intensity, with one bit that says it is exactly `of_kind` of them. Otherwise every field.
+- **A chain at rest** (its ramp is over) is one look, the next decision and the count. The ramp is left out.
+- **A front** has its centre as two `f32`, speed, radius, age, lifetime, `entered` and id. Its profile goes only when it
+  is not its kind's own.
+- **An override** has its rank, region, state, `hold` and id. Over 16, the lowest ranks stay behind, warned about once.
+- **Wetness** is four bytes for the shares and a `u16` for the snow's depth.
+
+**Steps.**
+
+1. **The grid.** Make `Look` public as `WeatherLook`. Mark a region touched in `start`, `set_region` and
+   `pop_override`, and never in `decide`. Raise the revision when a front or an override comes or goes, also when
+   `move_fronts` drops one. No draw, order or number of the simulation changes.
+2. **The led grid.** `update` moves the time, takes the decisions that are due, and never calls `start`. Past
+   `CATCH_UP_LIMIT_S`, or on a jump back past the tolerance, it only moves the time. `set_region_chain` puts the
+   region in the schedule and takes it off the parked list. `set_overrides` frees no parked region: its chain comes
+   from the server.
+3. **The server's system,** after the weather's tick. It rewrites the regions that were touched, and the authored part
+   when the revision moved. By `env.snapshot_hz` it writes the clock and the next eight regions. A changed scale,
+   pause, or jump of the clock is written in the same tick. It writes nothing on other ticks.
+4. **The client's system.** The authored part and the regions are applied when their component changed, or its entity
+   is new. The clock takes scale and pause at once. A clock that is off by up to a quarter of a second of real time is
+   left alone. Up to five seconds off, it is brought in over two seconds and never runs backwards. Beyond that, and at
+   the first message, it is set.
+5. **Wetness.** Taken at a region's first message. Later only when a share is off by more than 0.1 or the snow by more
+   than 5 cm.
+6. **A world without a grid** sends the clock alone, and its client is at `ClockOnly`. One that gets its grid later
+   starts then.
+7. **A replay** needs nothing more: the player gives the same components. A seek makes the entities anew, which step 4
+   treats as a first message.
+8. The bench and the docs.
+
+**Tests** (each control must fail if the rule is taken out).
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_late_joiner_has_the_servers_weather` | Joined after 6 game days of 256 regions: every kind, count and next decision equal bit for bit then and 2 days on; looks within 1e-5 | A client that is not led has other weather |
+| `regions_go_on_alike_without_messages` | With the turn stopped, a client stays equal for 100 decisions a region | Chains sent as looks |
+| `what_is_set_by_hand_arrives` | `set_region`, a front, an override of each rank, a hold and its pop, under 5% loss | No touch at the pop |
+| `a_joiner_under_a_hold_waits_with_it` | The region's decision comes at the pop, on both | The parked region freed by the client |
+| `fronts_agree` | Centre within 0.1 m, age and end alike, for one that joined half way through its life | `entered` left out |
+| `the_clock_follows` | Scale, pause, a jump on and back; drift brought in without a step back | Set at each message |
+| `wet_ground_is_wet_for_a_joiner` | After an hour of rain, within 0.02; afterwards the classes are not started again | Nothing sent |
+| `another_grid_is_not_followed` | Another seed, climate or size: `OtherGrid`, one warning, the clock still followed | No fingerprint |
+| `a_quiet_second_is_small` | The three components' bytes for 256 regions: at most 200; with 32 fronts at most 2 KB a message | Ramps always sent |
+| `no_bytes_can_break_it` | 100,000 damaged messages: an error or a finite grid, no panic | |
+| `nothing_is_allocated_in_a_quiet_tick` | Both sides, once warm | |
+| `a_replay_has_the_weather` | Played and after a seek: equal to the server at that tick | |
+
+The WTHR tests that pin the simulation's numbers must pass unchanged.
+
+**Bench.** `bench_snapshot`, the row that is waiting: writing and encoding 64 touched regions and 8 fronts. Target
+0.05 ms, limit 0.10. Print as well the client's time to join with 256 and with 10,240 regions, without recording it.
+If the join with 10,240 takes over 5 ms, spread the first messages over ticks. Do not skip decisions.
+
+**Settings.** `env.snapshot_hz` is read now: `live: true`. **Goldens.** None changes, except replication's own if the
+tests' registry gains the components; keep them out of it.
+
+**Done when.** The tests pass, `bench_snapshot` is under its limit in release, and `cargo run -p xtask -- ci
+--affected --test-jobs 4` passes.
+
+**Review.** Look above all at step 2 and the pop of a hold; that no simulated number moved; that a tick with no news
+writes no component.
+
+**Not in it.** `LightningStrike`; `env.competitive_lock`; presets as assets; the shelter map and the clipmap, which
+each machine makes itself; wind, which follows from the clock and the grid; weather by interest:
+everyone gets all of it.
+
+**Spec.** Item 14; "Networking and determinism"; task slicing step 6.
+
+**Built (review).** As the text, with these differences:
+
+- **The components hold one state each.** Replication registers only derived codecs, so
+  `NetWeatherClock`, `NetWeatherAuthored` and `NetWeatherRegions` each have a field `state`
+  (`ClockState`, `AuthoredState`, `RegionsState`) whose codec is written by hand, as `NetJournal`'s
+  objectives are.
+- **Ground carries its time.** A late joiner gets what was written at a region's last turn, up to 32
+  seconds ago (over an hour of game time), which was up to 0.18 off after an hour of rain.
+  `RegionsState::ground_at_s` says when it was, and `SurfaceWetness::set_region_from` brings it to
+  the client's time in at most four steps. `SurfaceWetness::skip_to` moves the surface's time when
+  the clock is set, and `wetness_drivers` is the plugin's sun and wind, now public.
+- **A clock that was set rewrites everything:** the authored part and every region, in the same tick.
+  The client reads all components again when it set its own clock by more than
+  `REWIND_TOLERANCE_S`, since its grid then lets go of its chains. For less it keeps them, and the
+  ground under roofs with them, and only places the fronts again.
+- **The clock may step back when time slows.** A difference is judged in real seconds. 20 game seconds are nothing at 120 and far at 1, and to wait for them
+  would take that long.
+- **A pop touches every region that the hold covered,** not only those that waited. A client that
+  hears of the pop a moment later may have kept a decision waiting that the server took.
+- **Both event components carry the authored part's revision.** They can arrive ticks apart. When the
+  authored part changes, a client asks again the chains that are not older than it.
+- **A grid that has touched all its regions is another grid,** and everything is written. A match's new
+  grid can be made like the last one and be changed as often. A grid that was put in and has had no
+  update yet is not sent: it has no weather and no calendar.
+- **A client's grid is led from the first tick on,** so that it is clear while it waits, and it is
+  emptied when the server's grid goes away.
+- **A client takes 128 entities a tick, 1,024 regions.** A server writes a region at its turn, so on
+  a map of 10,240 a joiner has up to 43 game hours of decisions to catch up on, and 73 at the fastest
+  clock: 13 and 19 ms in one tick.
+- **A turn takes more entities on a big or fast world,** so that every region has had its turn within
+  half of `CATCH_UP_LIMIT_S`: 10,240 regions at the fastest clock take 7 a turn.
+- **`WeatherGrid::set_led(true)` empties the grid,** so that a client whose grid had started, or was put
+  in later, shows none of its own weather. `set_led(false)` lets it go on alone.
+- **`entered`** shows only when a grid goes on alone after it was led, since a led grid drops no
+  front. `the_wire_keeps_every_number` tests that it arrives.
+- `a_quiet_second_is_small` holds the mean of 64 seconds, 193 bytes. The largest of them, with four
+  ramps under way, is 222. 32 fronts are 1,066 bytes. The most that a message can be is 2.6 KB.
+- **`euc_weather::snapshot_hz`** reads `env.snapshot_hz` from the game's resolved settings, for
+  `install`. An engine crate has to read a setting that is `live`.
+
+Checked:
+
+- **Tests.** 24 in `euc_gameplay_net`'s `tests/weather.rs`, one of `per_turn` beside the code,
+  `tests/weather_alloc.rs` (nothing is allocated in a quiet tick on either side), and
+  `a_led_grid_waits_for_its_leader` in `euc_weather`'s `tests/grid.rs`. `euc_weather`'s other tests
+  pass unchanged, so no simulated number moved.
+- **Controls.** Each mistake was put in by itself, and a test failed for it. First these: chains sent
+  as looks; no touch at a hold's pop; a parked region freed by the client; `entered` left out; fronts
+  not moved on to the client's time; the clock set at each message; no wetness sent; wetness set
+  when it was close enough; ground not carried on; no fingerprint; ramps always sent; a led grid that
+  draws its own weather; one entity a turn on any world; nothing read again after a set clock; the
+  components written every tick. After the review also: a pop that touches only what waited; chains not
+  asked again after a pop; chains from before the pop asked too; a new grid of the same make not
+  noticed; any set starting everything again; the fronts not placed again after a set; a client that
+  waits under its own weather; the weather kept when the server's grid is gone; a fingerprint without the
+  calendar; a grid sent before its first update; everything taken in one tick.
+- **`bench_snapshot`** (64 touched regions and 8 fronts, written and encoded, release, in a cloud
+  container and not on reference hardware): median 0.0078 ms over 150 samples, target 0.05, limit
+  0.10. The longest tick of a joiner, from a server that has gone round once: 0.09 ms at 256 regions,
+  and at 10,240 regions 1.8 ms in each of 10 ticks, or 2.8 ms at the fastest clock.
+- **Damaged messages:** of 100,000, 73,825 were taken and 26,175 refused, without a panic.
+- **Review.** [wthr06-review.md](../../../../reviews/wthr06-review.md), Decision Maker (delegated).
+  All it asked for is in. Of its options, `the_clock_follows` over a bad link is in as a case of
+  `a_clock_that_slows_keeps_the_ground`. A look's numbers are not held to a range, and a ramp's last
+  quarter of a second may be skipped by a client that is behind.
 
 ### WTHR-07 Coarse wetness
 
@@ -830,8 +1040,7 @@ impl SurfaceWetness {
   networking section say wetness is not sent because it is a function of replicated state. It
   is a function of the weather's history, so a client that joins late, or a server restored
   from a save without it, starts dry and only converges as the ground wets and dries. The
-  coarse values are small (five numbers a region); WTHR-06 should decide whether the snapshot
-  or the join message carries them. `set_region` and serde on `SurfaceSample` are there for
+  coarse values are small (five numbers a region), and WTHR-06 sends them. `set_region` and serde on `SurfaceSample` are there for
   it. This is the one place the spec's claim does not hold as built.
 - **The model's numbers are data, not settings or constants.** `WetnessModel` is a serde and
   `Reflect` struct with temperate defaults, so a game with other ground sets its own; no key
@@ -1193,7 +1402,8 @@ other benches are.
 **Built (review).** `euc_weather/tests/bench.rs`, with `euc_verify_harness` as a
 dev-dependency: `bench_regions` and, folded in since their WPs are done, `bench_celestial`,
 `bench_fronts`, `bench_wind_one`, `bench_wind_batch` and `bench_wetness`, each under the name
-its baseline row has. `bench_snapshot` is not written: the snapshot is WTHR-06's. A plain test,
+its baseline row has. `bench_snapshot` is WTHR-06's, in
+`euc_gameplay_net`'s `tests/weather.rs`. A plain test,
 `the_bench_fixtures_do_their_work`, checks each fixture does what its bench claims to time
 (every region decides, the fronts all move, the field follows the weather and the batch
 equals one query at a time, the surface integrates). The fixture is a 16 × 16 grid of

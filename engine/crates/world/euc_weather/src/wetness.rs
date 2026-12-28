@@ -243,6 +243,9 @@ impl Resource for SurfaceWetness {}
 pub const WETNESS_STEP_MIN_S: f64 = 1.0;
 /// The longest single integration step, in game seconds: a longer stretch is split.
 pub const WETNESS_STEP_MAX_S: f64 = 300.0;
+/// The most steps [`SurfaceWetness::set_region_from`] takes for a region, so that a whole grid
+/// of them fits in a tick.
+pub const CARRY_STEPS: u32 = 4;
 /// A stretch longer than this (the clock was set, not ticked) is not integrated at all.
 pub const WETNESS_CATCH_UP_LIMIT_S: f64 = 7.0 * 86_400.0;
 
@@ -362,6 +365,47 @@ impl SurfaceWetness {
             }
         }
         self.at_s = now;
+    }
+
+    /// [`Self::set_region`] with a surface of the game time `at_s`, a while ago: it is brought to
+    /// the surface's time under the weather the region has now, in at most
+    /// [`CARRY_STEPS`] steps.
+    pub fn set_region_from(
+        &mut self,
+        id: RegionId,
+        surface: SurfaceSample,
+        at_s: f64,
+        grid: &WeatherGrid,
+        drivers: WetnessDrivers,
+    ) {
+        let elapsed = self.at_s - at_s;
+        let mut surface = surface;
+        if elapsed > WETNESS_STEP_MIN_S
+            && elapsed <= WETNESS_CATCH_UP_LIMIT_S
+            && let Some(weather) = grid.region_state(id)
+        {
+            let factor = grid.region_wind(id).map_or(1.0, |(speed, _)| speed);
+            let wind = drivers.wind_speed_m_s * factor;
+            let steps = (elapsed / WETNESS_STEP_MAX_S)
+                .ceil()
+                .clamp(1.0, f64::from(CARRY_STEPS));
+            let dt = (elapsed / steps) as f32;
+            for _ in 0..steps as u32 {
+                surface = self
+                    .model
+                    .step(surface, &weather, wind, drivers.sun_elevation_deg, dt);
+            }
+        }
+        self.set_region(id, surface);
+    }
+
+    /// Moves the surface to the grid's time without the weather between: for a clock that was
+    /// set to its server's, whose surfaces [`Self::set_region`] then takes.
+    pub fn skip_to(&mut self, grid: &WeatherGrid) {
+        self.fit(grid);
+        self.at_s = grid.now_s();
+        self.started = true;
+        self.class_at_s.fill(self.at_s);
     }
 
     /// Sizes the per-region values to `grid` (a grid of another size starts dry) and takes

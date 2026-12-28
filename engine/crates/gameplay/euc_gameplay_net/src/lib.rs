@@ -69,6 +69,9 @@
 //!   pawn gets in and out by `use` (GAME-73, [`NetSeat`]), and whoever takes the wheel is given the
 //!   vehicle; or the game gives it an `Owner` itself.
 //!
+//! - Weather (WTHR-06): [`NetWeatherPlugin`], a plugin of its own. The server sends its clock, each
+//!   region's chain, the fronts and the overrides; a client's grid goes on from them by itself.
+//!
 //! The server stays authoritative: clients only predict, and every outcome comes from the
 //! server's state.
 
@@ -107,6 +110,7 @@ mod validation;
 mod vehicle;
 mod vehicle_mirror;
 mod weapon;
+mod weather;
 
 pub use anim::{
     root_motion_of, NetAnim, NetAnimGraph, NetAnimLibrary, NetAnimMotion, NetAnimPlugin,
@@ -156,4 +160,10 @@ pub use weapon::{
     NetWeaponBinding, NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects,
     PredictedFireCancelled, PredictedShot, PredictionKey, ResimFirstShot, FIRED_HISTORY_TICKS,
     LEDGER_TICKS, MAX_PELLET, MAX_WEAPON_SLOT,
+};
+pub use weather::{
+    AuthoredState, ClockState, NetChain, NetFront, NetLook, NetOverride, NetWeatherAuthored,
+    NetWeatherClock, NetWeatherPlugin, NetWeatherRegions, NetWetness, RegionsState, WeatherSync,
+    FOLLOW_WEATHER, MAX_NET_OVERRIDES, PUBLISH_WEATHER, REGIONS_PER_ENTITY, WEATHER_CLASS,
+    WEATHER_PRIORITY,
 };

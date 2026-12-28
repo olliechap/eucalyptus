@@ -1916,6 +1916,7 @@ dependencies = [
  "euc_transport",
  "euc_vehicles",
  "euc_verify_harness",
+ "euc_weather",
  "tracing",
 ]
 
