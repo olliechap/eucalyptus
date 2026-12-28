@@ -8,8 +8,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use euc_ecs::World;
 use euc_kernel::{JobDesc, TaskPriority};
-use euc_memory::{MemTag, MemorySystem};
 use euc_math::WorldPos;
+use euc_memory::{MemTag, MemorySystem};
 use euc_physics::{PhysicsWorld, PhysicsWorldDesc, RegionGrid, SimJobs};
 use euc_terrain::{
     HeightfieldTile, StreamedGround, Terrain, TerrainColliders, TerrainTileKind, TileParts,
