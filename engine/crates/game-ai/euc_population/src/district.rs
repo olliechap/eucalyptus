@@ -22,7 +22,8 @@ pub struct DriverParams {
     pub min_gap_m: f32,
     /// IDM maximum acceleration, `0.3..=6` m/s².
     pub max_accel_m_s2: f32,
-    /// IDM comfortable deceleration, `0.5..=9` m/s².
+    /// IDM comfortable deceleration, `0.5..=9` m/s². Traffic counts it as 2 at most for a line
+    /// and 6 at most behind a car, so that a car can still stop.
     pub comfort_decel_m_s2: f32,
     /// MOBIL politeness, `0..=1`: how much a lane change weighs the followers' loss.
     pub politeness: f32,

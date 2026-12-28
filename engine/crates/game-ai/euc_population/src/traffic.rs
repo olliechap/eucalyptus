@@ -455,11 +455,13 @@ impl TrafficFlow {
         self.pieces.get(at).filter(|p| p.piece == piece)
     }
 
-    /// The hindmost car on a piece ahead of car `i`, other than itself.
-    fn last_on(&self, piece: Piece, i: usize) -> Option<&OnPiece> {
+    /// The hindmost car on a piece that begins `at` metres ahead of car `i`, other than itself,
+    /// and how far ahead its front is.
+    fn last_on(&self, piece: Piece, i: usize, at_m: f32) -> Option<(u32, f32)> {
         let at = self.pieces.partition_point(|p| p.piece < piece);
         let mut on = self.pieces[at..].iter().take_while(|p| p.piece == piece);
         on.find(|p| p.car as usize != i)
+            .map(|p| (p.car, at_m + p.front_m))
     }
 
     /// Who may enter each junction ahead, and who follows whom into a lane from beside.
@@ -559,7 +561,8 @@ impl TrafficFlow {
         });
         for pair in self.joining.windows(2) {
             let (front, behind) = (&pair[0], &pair[1]);
-            if front.lane != behind.lane {
+            // A way that comes round to a lane again has the car in the list twice.
+            if front.lane != behind.lane || front.car == behind.car {
                 continue;
             }
             let lead = &self.cars[front.car as usize];
@@ -605,53 +608,46 @@ impl TrafficFlow {
         promised_m + car.needs_m() <= room_m.map_or(start_m, |r| r.min(start_m))
     }
 
-    /// The speed car `i` ends the tick with.
+    /// The speed car `i` ends the tick with. The car in front, the line it is held at, the end
+    /// of its way and every slower piece ahead all count, and the hardest braking wins: a car in
+    /// front must not hide a line or a bend behind it.
     fn next_speed(&self, i: usize, decel: f32) -> f32 {
         let c = &self.cars[i];
         let e = &self.entries[i];
         let look = c.look_m();
         let mut most = f32::INFINITY;
         let mut a = c.free_mps2().min(e.beside_mps2);
-        let behind = |a: f32, gap: f32, lead: &OnPiece| {
-            let lead = &self.cars[lead.car as usize];
-            a.min(c.follow_mps2(gap - lead.length_m, lead.speed_mps, CAR_COMFORT_MPS2))
-        };
-        let line = |a: f32, gap: f32| a.min(c.stop_mps2(gap));
-
-        'way: {
-            if let Some(lead) = self.next_on(i) {
-                a = behind(a, lead.front_m - c.s_m, lead);
-                break 'way;
-            }
-            let mut at = c.to_piece_end_m();
-            let mut from = c.lane;
-            for (n, h) in c.ahead.iter().flatten().enumerate() {
-                if !(n == 0 && c.crossing) {
-                    if e.held.is_some_and(|(hop, _)| hop == n) {
-                        a = line(a, at);
-                        break 'way;
-                    }
-                    if at > look {
-                        break 'way;
-                    }
-                    if h.connector.length_m > 0.0 {
-                        most = most.min(slows_to(h.connector_mps, at, decel));
-                        if let Some(lead) = self.last_on(Piece::out_of(from), i) {
-                            a = behind(a, at + lead.front_m, lead);
-                            break 'way;
-                        }
-                        at += h.connector.length_m;
-                    }
+        // The first car on the way is the one to follow.
+        let mut lead = self.next_on(i).map(|p| (p.car, p.front_m - c.s_m));
+        let mut at = c.to_piece_end_m();
+        let mut from = c.lane;
+        let mut seen = true;
+        for (n, h) in c.ahead.iter().flatten().enumerate() {
+            if !(n == 0 && c.crossing) {
+                // Held here, or too far on to matter.
+                let held = e.held.is_some_and(|(hop, _)| hop == n);
+                if held || at > look {
+                    seen = held;
+                    break;
                 }
-                most = most.min(slows_to(h.lane_mps, at, decel));
-                from = h.connector.to;
-                if let Some(lead) = self.last_on(Piece::lane(from), i) {
-                    a = behind(a, at + lead.front_m, lead);
-                    break 'way;
+                if h.connector.length_m > 0.0 {
+                    most = most.min(slows_to(h.connector_mps, at, decel));
+                    lead = lead.or_else(|| self.last_on(Piece::out_of(from), i, at));
+                    at += h.connector.length_m;
                 }
-                at += h.lane_length_m;
             }
-            a = line(a, at);
+            most = most.min(slows_to(h.lane_mps, at, decel));
+            from = h.connector.to;
+            lead = lead.or_else(|| self.last_on(Piece::lane(from), i, at));
+            at += h.lane_length_m;
+        }
+        if seen {
+            a = a.min(c.stop_mps2(at));
+        }
+        if let Some((car, front_m)) = lead {
+            let lead = &self.cars[car as usize];
+            let gap = front_m - lead.length_m;
+            a = a.min(c.follow_mps2(gap, lead.speed_mps, CAR_COMFORT_MPS2));
         }
         let v = c.speed_mps;
         let least = v - MAX_DECEL_MPS2 * self.dt;

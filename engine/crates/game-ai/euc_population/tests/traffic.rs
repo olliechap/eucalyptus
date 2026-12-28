@@ -289,6 +289,73 @@ fn a_car_stops_at_red_and_goes_at_green() {
     }
 }
 
+/// A street into a junction, one out of it `out_m` long, and ten hurried drivers close behind
+/// each other: a car must see its line past the one in front.
+fn hurried_line(out_m: f32) -> (LaneGraph, TrafficFlow) {
+    let mut r = Roads::default();
+    let j = r.junction(0.0, 0.0);
+    r.street(End::Open(-800.0, 0.0), End::At(j), ONE_WAY);
+    r.street(End::At(j), End::Open(out_m, 0.0), ONE_WAY);
+    let g = r.graph();
+    let mut flow = TrafficFlow::new(HZ).unwrap();
+    for id in 0..10u64 {
+        let mut c = car(id, id, lane_at(&g, -700.0 - 8.0 * id as f32, 0.0, 1.0, 0.0));
+        c.driver.desired_speed_factor = 1.5;
+        c.driver.time_headway_s = 0.5;
+        flow.insert(&g, c).unwrap();
+    }
+    (g, flow)
+}
+
+#[test]
+fn a_line_of_cars_stops_at_red() {
+    let line = -f64::from(RADIUS_M);
+    let (mut g, mut flow) = hurried_line(600.0);
+    let slot = slot_of(&g, lane_at(&g, -20.0, 0.0, 1.0, 0.0).0);
+    let stop_m = |v: f32| f64::from(v * v / 6.0);
+    // Amber comes when the first can no longer stop.
+    loop {
+        flow.step(&g);
+        let (x, _, v) = front(&g, &flow, 0);
+        if line - x < stop_m(v) - 1.0 {
+            break;
+        }
+    }
+    let could: Vec<u64> = (0..10)
+        .filter(|id| {
+            let (x, _, v) = front(&g, &flow, *id);
+            line - x > stop_m(v) + 0.5
+        })
+        .collect();
+    assert!(could.len() >= 5, "{could:?}");
+    g.set_signal_state(slot, SignalState::Amber);
+    for tick in 0..60 * HZ {
+        if tick == 209 {
+            g.set_signal_state(slot, SignalState::Red);
+        }
+        flow.step(&g);
+        for id in &could {
+            let x = front(&g, &flow, *id).0;
+            assert!(x <= line, "car {id} runs the light at tick {tick}");
+        }
+    }
+}
+
+#[test]
+fn a_line_of_cars_stops_for_a_full_street() {
+    let line = -f64::from(RADIUS_M);
+    let (g, mut flow) = hurried_line(50.0);
+    for tick in 0..120 * HZ {
+        flow.step(&g);
+        for id in 0..10 {
+            let (x, _, v) = front(&g, &flow, id);
+            let in_it = x > line && x < -line + f64::from(CAR_M);
+            assert!(!(in_it && v < 0.1), "car {id} stands in it at tick {tick}");
+        }
+    }
+    assert!(flow.stats().held_by_room > 0);
+}
+
 /// The arms in the order they get green over `ticks`, checking that never two may go.
 fn greens(g: &mut LaneGraph, signals: &mut Traffic, ticks: u32) -> Vec<u8> {
     let slots: Vec<SignalSlotId> = g.signal_slots().collect();
@@ -770,6 +837,30 @@ fn a_slow_bend_is_slowed_for() {
     }
     let v = entry_mps(|x, _| x > 16.0);
     assert!(v > 0.95 * LIMIT_MPS, "straight on at {v} m/s");
+
+    // The same for one close behind a car that goes straight on, which must not hide the bend.
+    let g = cross(900.0).graph();
+    for way in turns {
+        let mut flow = TrafficFlow::new(HZ).unwrap();
+        let ahead = lane_at(&g, -700.0, 1.75, 1.0, 0.0);
+        let behind = lane_at(&g, -710.0, 1.75, 1.0, 0.0);
+        let straight = seed_for(&g, ahead, |x, _| x > 16.0);
+        let mut next = car(0, seed_for(&g, behind, way), behind);
+        next.driver.desired_speed_factor = 1.5;
+        next.driver.time_headway_s = 0.5;
+        next.driver.min_gap_m = 0.5;
+        flow.insert(&g, car(1, straight, ahead)).unwrap();
+        flow.insert(&g, next).unwrap();
+        let v = loop {
+            flow.step(&g);
+            let (x, _, v) = front(&g, &flow, 0);
+            if x > -f64::from(RADIUS_M) {
+                break v;
+            }
+        };
+        let most = allowed(way);
+        assert!(v <= most + 0.5, "{v} m/s into {most} behind another");
+    }
 }
 
 #[test]

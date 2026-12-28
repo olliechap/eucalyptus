@@ -237,19 +237,19 @@ impl TrafficController {
                         Some(plan) if plan.fits(&arms) => plan.clone(),
                         _ => SignalPlan::even(&arms),
                     };
-                    let phase = id.0 as usize % plan.phases.len();
-                    let mut j = Junction {
+                    // As if the phase before had just gone red: green comes in this update,
+                    // or once cars that were here before the signals have left.
+                    let count = plan.phases.len();
+                    Junction {
                         id,
-                        until: 0,
-                        stage: Stage::Green,
-                        phase,
+                        until: self.tick,
+                        stage: Stage::Clearing,
+                        phase: (id.0 as usize + count - 1) % count,
                         arm: arms[0],
                         plan,
                         changed: false,
                         arms,
-                    };
-                    j.start(phase, self.tick, self.tick_hz);
-                    j
+                    }
                 }
             };
             // A chunk that came again came with its slots `Off`.

@@ -37,7 +37,7 @@ lane graph (POP-02), and later density spawning, pedestrians and dispatch. Spec:
   but the model holds two cars apart: every acceleration comes from where all cars were when the tick
   began, and there is no clamp. If two overlap, find out why; do not push them apart. One arm of a
   junction has green at a time, and green waits for `TrafficFlow::occupies`. A car that is held must
-  be able to stop at 3 m/s², or it counts as one that cannot and runs the light. After a change to
+  be able to stop at 3 m/s², or it counts as one that cannot and runs the light; so its line counts even with a car in front. After a change to
   the model run `tests/traffic.rs`; its overlap check is its own, not the flow's.
 - Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature

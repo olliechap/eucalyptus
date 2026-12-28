@@ -410,8 +410,8 @@ UnknownLane(LaneId), NoRoom(AgentId)
 3. **A car's way.** Its lane or connector, how far its front is along it, and the connectors it has drawn ahead, eight
    at most, in a fixed array. It also keeps those behind it that its body still covers. A draw takes one of the lane's
    `successors` that lead to a car lane, evenly, from `Rng::stream(seed, StreamId(turns made))`. When the revision
-   changed, every connector ahead is looked up again by the lane it leads to. One that is gone is drawn again. A car
-   whose own lane is gone, or a lane its body covers, is taken out and listed in `lost`.
+   changed, every connector ahead is looked up again by the lane it leads to. One that is gone is drawn again,
+   and so is the way of a car that has waited 2 s for room. A car whose own lane is gone, or a lane its body covers, is taken out and listed in `lost`.
 4. **Who is where.** One sorted list of (piece of road, distance along it, id). A car is entered for every piece of
    road its body touches: on the one before, at that one's length plus what the front has gone past it. All connectors
    out of one lane count as one piece here, by distance from that lane's end, because they lie on each other where they
@@ -421,8 +421,9 @@ UnknownLane(LaneId), NoRoom(AgentId)
    room is where the last car there will have stopped at 3 m/s², less its length; it is the whole lane when it is
    empty. Cars on a connector to it take their length and `min_gap_m` first. A car that does not fit is held, unless it
    cannot stop. The first car for an empty lane always fits, or a lane shorter than a car would block for ever.
-6. **Who is in front.** The nearest of: the first car on the way ahead; where it is held; the end of the way drawn; and
-   the next car for the same lane from beside it. The last is measured by distance to the join: of two cars let into
+6. **Who is in front.** Every one of these counts, and the hardest braking wins: the first car on the way ahead; where
+   it is held; the end of the way drawn; each slower piece and bend ahead (step 7); and the next car for the same lane
+   from beside it. A car in front hides none of the others. The last is measured by distance to the join: of two cars let into
    one lane, the one further off follows the nearer one. Braking for that is no harder than `comfort_decel_m_s2` while
    the join is further off than the car needs to stop at 3 m/s².
 7. **How fast.** The Intelligent Driver Model with the car's `DriverParams`. The desired speed is the limit times
@@ -498,10 +499,14 @@ of streets that is full to the last metre nothing can move, as in life; POP-11 m
 
 **Built (review).** As specified. The rulings are `reviews/next3-ruling.md`; the review is `reviews/pop02-review.md`.
 
-Measured on the 4-core container this was built in: `bench_minimal_traffic` 0.021 ms (worst tick
-0.19 ms), `bench_signals` 0.0012 ms (worst 0.16 ms, when all 2,025 junctions change in one tick). The
-tick after a chunk came or went: 0.05 ms for the 150 cars, 2.2 ms for signals over 2,025 junctions,
+Measured on the 4-core container this was built in: `bench_minimal_traffic` 0.022 ms (worst tick
+0.14 ms), `bench_signals` 0.0016 ms (worst 0.15 ms, when all 2,025 junctions change in one tick). The
+tick after a chunk came or went: 0.05 ms for the 150 cars, 2.1 ms for signals over 2,025 junctions,
 which is in the module spec.
+
+The review found one fault, which is fixed: a car looked for its line only when no car was in front of
+it, so hurried drivers followed each other through a red light, or into a junction they could not leave,
+and saw a bend too late. Step 6 now says that all of these count.
 
 What was added to the text above, or read more closely:
 
@@ -523,13 +528,17 @@ What was added to the text above, or read more closely:
 - **A dead end can be made by the roads.** Where a street of two lanes each way only turns a corner into
   one of one lane, the road cook gives one of its lanes no way out. Cars stand there, in `at_end`, until
   POP-15 lets them change lanes. The test grid has no such corner.
+- **A new junction starts at red** and gives green in the same update if it is empty, so a chunk swapped
+  for one with other arms does not give green over cars that are in the junction.
 - `set_plan` on a junction that is loaded checks the plan against its arms at once, by the rule for one
   that loads.
 - A car's body may cover twelve pieces of road behind its front; what lies past them is forgotten.
 
 Tests beyond the table: `drivers_of_every_kind_do_not_touch` (100 cars of 3 to 15 m with drivers from
 the whole of every range, five minutes), `the_check_sees_a_touch_and_not_two_abreast`,
-`a_plan_is_kept_and_checked`, `a_lone_arm_stays_green`, and the one named above.
+`a_plan_is_kept_and_checked`, `a_lone_arm_stays_green`, `a_line_of_cars_stops_at_red`,
+`a_line_of_cars_stops_for_a_full_street`, and the one named above. The two about a line of cars, and
+`a_slow_bend_is_slowed_for` with a car in front, fail on the code before the review.
 
 Controls done by hand, each by breaking the code once: without the room rule a car stands in the
 junction (tick 3,217); without the distance to the join two cars touch where the lanes meet; with a
@@ -1526,8 +1535,10 @@ Still open:
 kind Vehicle gets a car in the flow and a vehicle on a `KinematicPath` made from its way. Its
 virtual record takes over when it leaves. It runs on the tick over the streamed graph, which the
 game hands in. To settle: which of flow and path holds the place, so they do not drift apart; the
-peer edge to `euc_vehicles`; what clients of a networked game see. Gate: 150 vehicles within the P4
-row.
+peer edge to `euc_vehicles`; what clients of a networked game see; a car's way can change while it
+waits at a line, so a path must not be fixed past that line; who takes out the cars in `at_end`, which
+hold up everyone behind them; whether a draw avoids a lane that leads nowhere when there is another
+way. Gate: 150 vehicles within the P4 row.
 
 ### POP-14 Cars near the player drive themselves
 
@@ -1548,7 +1559,8 @@ of NAV-17, which measures these cars. Until then a player drives through traffic
 
 **Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. MOBIL with
 `politeness` and `change_threshold_m_s2`, overtaking, and `LaneGraph::route`. Until then a car in a
-lane that leads nowhere at a corner stands there (POP-02).
+lane that leads nowhere at a corner stands there (POP-02). A car with a place to go needs a new route,
+not a new draw, when it has waited 2 s for room.
 
 ### POP-16 Busier junctions
 
@@ -1558,7 +1570,8 @@ lane that leads nowhere at a corner stands there (POP-02).
 
 **Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Phases of more than
 one arm, giving way, junctions without signals, `pop.signal_actuation` and its queue, offsets along
-a road, `force_phase`, and congestion per lane through `LaneGraph::set_congestion`.
+a road, starts that differ by junction (today every light of a town that loads at once changes in the
+same tick), `force_phase`, and congestion per lane through `LaneGraph::set_congestion`.
 
 ### POP-17 Parking
 

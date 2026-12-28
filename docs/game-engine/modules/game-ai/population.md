@@ -127,12 +127,12 @@ connector's bend, stops at amber and red unless it would have to brake harder th
 enters a junction only if it can leave it. Of two cars that join one lane the one further from the
 join follows the nearer. One that waits 2 s at a green light for want of room draws another way, or
 cars round a full block would wait for each other for ever. Every car moves from where all were when
-the tick began, and nothing but the model keeps them apart. Cars at a dead end or at the edge of what
+the tick began, and nothing but the model keeps them apart. A car in front hides neither a line nor a bend. Cars at a dead end or at the edge of what
 is loaded are listed (`at_end`), and so are those taken out because their street unloaded (`lost`).
 Tests: `tests/traffic.rs` (150 cars for ten minutes on 16 junctions with no two touching, which fails
 with the signals off; 100 cars of every length and kind of driver), `tests/traffic_alloc.rs`.
-Measured in a 4-core container: 0.021 ms a tick for 150 cars, 0.0012 ms for the signals of 2,025
-junctions. The tick after a chunk comes or goes costs the signals 2.2 ms at that size. Limits: with no
+Measured in a 4-core container: 0.022 ms a tick for 150 cars, 0.0016 ms for the signals of 2,025
+junctions. The tick after a chunk comes or goes costs the signals 2.1 ms at that size. Limits: with no
 controller running every slot is `Off` and cars of two arms can meet; a closed ring of streets with no
 way out that is full to the last metre stands still; a car in a lane that leads nowhere at a corner
 stands there until POP-15. Nothing here is seen in a game yet: the cars become vehicles in POP-13.
