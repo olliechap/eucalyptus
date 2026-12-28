@@ -6239,6 +6239,30 @@ The same loop was run once on the code before this package and on this: 216 hash
 **First** count what a restore spends in contact and over a corner, the copying included, and say what each part of the plan is to save. Kept patches that are smaller, by a third where no point is round, are one such part. The mass properties are only 5% in contact, so the rows
 may be out of reach. If the count shows that one is, that goes to the owner before the large change is built.
 
+**Counted** (2026-12-28, callgrind with a cache of 32 KB, a snapshot and a restore of 2,000 bodies, on the code of PHYS-67):
+
+| Share of the instructions | Apart | In contact | Over a corner |
+|---|---|---|---|
+| Millions in all | 2.2 | 3.8 | 17.3 |
+| The backend's: masses in the world, setting a pose, looking bodies up | 33% | 20% | 16% |
+| Going over the bodies to take and to put them back, without the backend's part | 41% | 23% | 5% |
+| Copying memory, nearly all of it kept contacts | 1% | 19% | 12% |
+| Kept contacts and pairs, without the copying | 20% | 32% | 14% |
+| Copies over the edges: finding, naming, settling and sorting them | none | none | 45% or so |
+
+What each part of the plan is to save. Worked out and not measured:
+
+| | Apart | In contact | Over a corner |
+|---|---|---|---|
+| No masses in the world until the next step, and no lookups in the backend's sets | 33% | 20% | 16% |
+| Bodies as plain arrays, a cache line or two for each and not a dozen: half of going over them | 20% | 11% | 2% |
+| Patches without roundness, a third smaller | none | 6% | 4% |
+| **Milliseconds now, on this machine and on the table's** | 0.19, 0.15 | 0.80, 0.6 | 2.3, 1.8 |
+| **After all three** | 0.09, 0.07 | 0.50, 0.38 | 1.8, 1.4 |
+| The row | 0.1 | 0.4 | 1.5 |
+
+So on the table's machine no row is out of reach, and the last two are met with nothing to spare.
+
 **Scope.** Was part of PHYS-67. Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step. Under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1), an eighth of what a restore costs, and what a static body costs a tick, 0.03 to 0.05 µs (PHYS-13b).
 The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). With bodies of the engine's own that order is to go by something that a restore brings back.
 
