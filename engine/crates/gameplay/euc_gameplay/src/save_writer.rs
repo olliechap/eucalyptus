@@ -43,6 +43,8 @@ impl Captured {
             storage,
         } = self;
         let result = catch_unwind(AssertUnwindSafe(|| {
+            // Both moved in, so that a panic as the last of a storage is dropped is caught too.
+            let (codec, storage) = (codec, storage);
             storage.write(&slot, &codec.encode(&game?)?)
         }))
         .unwrap_or_else(|panic| {

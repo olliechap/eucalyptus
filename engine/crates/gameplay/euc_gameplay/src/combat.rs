@@ -51,7 +51,12 @@ impl CombatPlugin {
         }
         world.add_system_with(desc(EFFECTS), effects);
         let mut abilities = crate::AbilityRunner::new();
-        world.add_system_after(EFFECTS, desc(ABILITIES), move |w: &mut World| {
+        // A `TraceTarget` task looks at the tick's physics and transforms (GAME-66).
+        let abilities_desc = SystemDesc {
+            reads: &[euc_physics::PHYSICS_ACCESS, euc_physics::TRANSFORM_ACCESS],
+            ..desc(ABILITIES)
+        };
+        world.add_system_after(EFFECTS, abilities_desc, move |w: &mut World| {
             abilities.run(w)
         });
         world.add_system_after(ABILITIES, desc(DAMAGE), apply_damage);
@@ -77,6 +82,12 @@ impl CombatPlugin {
         world.chain(
             euc_ecs::ScheduleLabel::Tick,
             &[INTERACTION, crate::CHECKPOINTS],
+        );
+        // Abilities trace from where the tick's movement left everyone, before riders are put on
+        // their seats, with or without the gameplay plugin (GAME-66).
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[ABILITIES, euc_animation::EVALUATE],
         );
     }
 }

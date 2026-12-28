@@ -41,7 +41,49 @@ Ids are `a-z 0-9 _ . : -`. Tasks run in order:
 | `WaitSignal(tag, timeout_secs)` | Waits for an `AbilitySignal` whose tag is `tag` or under it; after the timeout it moves on anyway. |
 | `ApplyEffect(effect, to: Owner \| Target, until_end)` | Applies an effect; with `until_end: true` a lasting one comes off when the ability ends. |
 | `RemoveEffect(effect)` | Removes what an earlier `ApplyEffect` of that effect applied. |
+| `TraceTarget(reach_m, radius_m, layers, required_tags, blocked_by_tags, on_miss)` | Looks along the owner's aim and makes what it meets the target: [Aim at something](#aim-at-something). |
 | `End` | Ends the ability; running out of tasks ends it too. |
+
+## Aim at something
+
+`TraceTarget` finds the target itself, so whoever activates the ability need not name one. This
+one heals the friend that the player looks at, or the player when there is none:
+
+```ron
+(
+    id: "mend",
+    cost: Some("mend_cost"),
+    tasks: [
+        TraceTarget(reach_m: 20.0, radius_m: 0.3, required_tags: ["Team.Friend"], on_miss: Owner),
+        ApplyEffect(effect: "mended", to: Target),
+    ],
+)
+```
+
+It looks from the owner's eye where its weapon would shoot: along its input's look, or at what the
+reticle covers when it has an `AimRig`. It looks when the task runs, so after a wait it uses the
+aim of that moment. A target is anything alive in the world with an `AttributeSet` or a `TagSet`, and
+a hit zone counts as its owner. The first thing met decides: a wall in front blocks, and so does a
+character that the tags refuse. Only `reach_m` is required:
+
+- `radius_m` (0 to 2) also finds a target that far beside the line, when the line finds none. Keep it
+  less than a character's own radius, or walls beside the target get in the way.
+- `layers` are the collision layers it meets, as bits. It looks through the others.
+- `required_tags` and `blocked_by_tags` say who can be a target. **A dead character is one** until
+  `blocked_by_tags` names a tag that your game gives the dead.
+- `on_miss` says what follows when it finds none:
+
+| `on_miss` | What follows |
+|---|---|
+| `End` (default) | The ability ends as `Completed`. |
+| `Keep` | The target stays what it was, and the next task runs. |
+| `Clear` | There is no target, and the next task runs. |
+| `Owner` | The owner is the target, and the next task runs. |
+
+The cost is paid when the ability starts, so a miss has cost it too. To refuse first, or to light up
+who would be hit, ask `preview_target(&world, player, mend)`. It gives what the ability's first
+trace would find now, and changes nothing. [Custom logic](#custom-logic) gets
+`AbilityTaskEvent::Traced` with the point that was met, on a miss too, which is what a blink needs.
 
 ## Load it and grant it
 
@@ -107,6 +149,6 @@ files and cross-checks them: costs and cooldowns of the right kind, tags the tab
 ## Limits and what is not built
 
 An owner holds at most 32 abilities and runs at most 8 at once; one activation applies at most 8
-lasting effects. Not built yet: predicted abilities over the network (GAME-65), a target-trace
-task (GAME-66), the `gameplay.activate_ability` session command (GAME-64), and active abilities
+lasting effects. Not built yet: predicted abilities over the network (GAME-65), traces for
+several targets, cones or areas, the `gameplay.activate_ability` session command (GAME-64), and active abilities
 in saves.

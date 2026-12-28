@@ -445,9 +445,19 @@ fn cross_check_abilities(
                         .chain(&a.blocked_by_tags)
                         .chain(&a.granted_tags_while_active)
                         .chain(&a.cancel_abilities_with_tags)
-                        .chain(a.tasks.iter().filter_map(|task| match task {
-                            crate::AbilityTask::WaitSignal { tag, .. } => Some(tag),
-                            _ => None,
+                        .chain(a.tasks.iter().flat_map(|task| {
+                            let (one, two): (&[String], &[String]) = match task {
+                                crate::AbilityTask::WaitSignal { tag, .. } => {
+                                    (std::slice::from_ref(tag), &[])
+                                }
+                                crate::AbilityTask::TraceTarget {
+                                    required_tags,
+                                    blocked_by_tags,
+                                    ..
+                                } => (required_tags, blocked_by_tags),
+                                _ => (&[], &[]),
+                            };
+                            one.iter().chain(two)
                         }))
                 }));
             for name in names {

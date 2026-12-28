@@ -1,8 +1,8 @@
 # Saving
 
 Saves are a resource, `Saves` (`euc_gameplay`), that `GameplayPlugin` runs at the end of each tick.
-What it saves is every entity marked `Persistent`: its place, movement, respawn point, inventory and
-carried items. Anything else of yours goes in as a `SaveParticipant`.
+What it saves is every entity marked `Persistent` that has a `WorldTransform`: its place, movement,
+respawn point, seat, inventory and carried items. Anything else of yours goes in as a `SaveParticipant`.
 
 ## Set it up
 
@@ -28,7 +28,7 @@ When your saved state changes shape, give the codec your own schema number and s
 |---|---|
 | Save from the pause menu | `let ticket = saves.request_save("slot1", SaveKind::Manual)`, and run a tick |
 | Load | `saves.request_load("slot1")` |
-| Whether it worked | `saves.take_outcomes()`, one for each request, by `ticket`. It works while the game is paused |
+| Whether it worked | `saves.take_outcomes()`, one for each request, by `ticket`, autosaves and checkpoint saves too: take them even if you read none. It works while the game is paused |
 | A "saving" sign | `saves.is_saving("slot1")` |
 | Save or load here and now, in a tool or a test | `Saves::save_now(&world, slot, kind)`, `Saves::load_now(&mut world, slot)` |
 | The file itself, for a slot menu or a cloud save | `saves.read_slot("slot1")` |
@@ -38,9 +38,14 @@ destroyed after the save.
 
 ## Save without a hitch
 
-The tick only copies the state. A thread of the service's own encodes and writes the file, so an
-autosave does not stop the picture while the disk is busy. This needs a `SimJobs` with workers. In a
-browser, or without workers, the file is written in the tick that takes the save.
+The tick copies the state. A thread of the service's own encodes and writes the file, so a slow disk
+does not stop the picture. This needs a `SimJobs` with workers. In a browser, or without workers, the
+file is written in the tick that takes the save.
+
+In a world that streams its cells the tick also encodes every cell the player ever changed, and that
+can be seen: about 85 ms for 1,000 cells of 40 changed things each, at every autosave and checkpoint
+(GAME-83 mends it). Until then, set `autosave_interval_secs` to 0 and `checkpoint_saves` to `false`
+there, and save where a pause does not show.
 
 - An outcome can come some ticks later, and how many depends on the disk. Show it to the player, and
   decide nothing in the simulation by it: a replay would come out differently.
@@ -60,6 +65,5 @@ A request that no tick has run yet is not saved by either: run one more tick, or
 
 ## Not built yet
 
-- In a large streamed world, a save's copy still grows with every cell the player ever changed
-  (GAME-83).
+- Saves without a hitch in a world that streams its cells (GAME-83, above).
 - No thumbnail in a save. No items of streamed entities, nor dropped ones (GAME-82).

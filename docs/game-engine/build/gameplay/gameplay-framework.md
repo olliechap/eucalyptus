@@ -3597,8 +3597,8 @@ and encodes the delta of every cell that ever changed. Keep the delta of a cell 
 shared and not copied, so that a capture takes a pointer for each and reads only the live cells; compress it off the
 tick. To settle: who encodes when a cell unloads, given that activation is sliced and has no thread; how
 `stored_deltas`, `CellDeltas` and `load_deltas` change for their callers; the removed guids a save needs from each
-delta without decoding it; where a delta that fails to encode is reported; whether live cells need to be sliced as
-well. Gates: `bench_save_snapshot` within 2 ms, 4 ms at most, in GAME-60's scene; the timing half of the Save stress
+delta without decoding it; where a delta that fails to encode is reported; how live cells get cheaper as well, or are
+sliced: without stored cells the capture took 2.1 ms in a container, over the 2 ms target. Gates: `bench_save_snapshot` within 2 ms, 4 ms at most, in GAME-60's scene; the timing half of the Save stress
 row, no hitch over 2 ms on the main thread while saving at 300 km/h; saves byte for byte as before.
 
 **Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets; world-partition persistence.
@@ -3880,7 +3880,8 @@ GAME-18 ruling, `reviews/p5/game18-ruling.md` 7).
 `AbilityActivate {ability, key}`, `AbilityConfirm` and `AbilityReject`, with `ActivationKey`
 mapped to `PredictionKey` by slot byte `224 + slot`; rollback of predicted effects by key;
 `gameplay.abilities.max_pending_predictions` made live; `AbilityActivate` decode fuzzing; the
-ability `net_policy` read; predicted item use, coordinated with GAME-62.
+ability `net_policy` read; predicted item use, coordinated with GAME-62. A predicted `TraceTarget` is
+traced on the server where the shooter saw the world, as hitscan is.
 
 **Spec.** Gameplay-framework Abilities, effects and attributes (the prediction sequence).
 
@@ -3888,13 +3889,148 @@ ability `net_policy` read; predicted item use, coordinated with GAME-62.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-18 | todo |
+| P5 | M | GAME-18, GAME-12, GAME-27 | review |
 
-**Scope.** Filed by the GAME-18 ruling (`reviews/p5/game18-ruling.md` 3). A target-trace
-ability task (a `SceneQuery` ray or sweep from the owner's eye) that sets or replaces the
-activation's target, with the reach, filter and miss behaviour as data.
+**Goal.** An ability hits what the player aims at, with no Rust in the game.
 
-**Spec.** Gameplay-framework Abilities, effects and attributes (ability tasks).
+**Read first.** `reviews/game66-ruling.md`, `reviews/p5/game18-ruling.md`, `euc_gameplay`'s `src/abilities.rs`,
+`src/aim.rs` and `ShotPasses` in `src/seat_shots.rs`, `docs/guide/abilities.md`.
+
+**Change.**
+
+| File (`euc_gameplay` unless named) | Change |
+|---|---|
+| `src/ability_trace.rs` (new) | `TraceMiss`, `TargetTrace`, `preview_target`, the resolved trace, the trace. |
+| `src/abilities.rs` | The task, its checks, `ResolvedAbility::traces`, the step in `run_tasks`, the event. |
+| `src/aim.rs` | `first_hit` and `pawn_query` become `pub(crate)`. No change in what they do. |
+| `src/combat.rs` | `gameplay.abilities` also reads `PHYSICS_ACCESS` and `TRANSFORM_ACCESS`. |
+| `src/scenario.rs` | The tag names of a `TraceTarget` are collected with the rest. |
+| `src/lib.rs` | Exports. |
+| `tests/ability_trace.rs` (new), `tests/abilities.rs`, `tests/abilities_alloc.rs` | Below. |
+| Docs | The guide, `docs/what-to-use.md`, the module spec, `progress.md`. |
+
+**API.**
+
+```rust
+pub enum AbilityTask {
+    // ...as today, and:
+    /// Looks along the owner's aim and makes what it meets the activation's target.
+    TraceTarget {
+        /// Metres from the eye. Above 0, at most [`MAX_TRACE_REACH_M`].
+        reach_m: f32,
+        /// How far beside the line a target may be, metres. 0, the default, is the line alone.
+        #[serde(default)]
+        radius_m: f32,
+        /// What the trace meets; anything else is looked through. Default: every layer.
+        #[serde(default)]
+        layers: LayerMask,
+        #[serde(default)]
+        required_tags: Vec<String>,
+        #[serde(default)]
+        blocked_by_tags: Vec<String>,
+        #[serde(default)]
+        on_miss: TraceMiss,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TraceMiss { #[default] End, Keep, Clear, Owner }
+
+/// Format limits, not settings.
+pub const MAX_TRACE_REACH_M: f32 = 1000.0;
+pub const MAX_TRACE_RADIUS_M: f32 = 2.0;
+
+/// What a trace found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetTrace {
+    /// `None` is a miss, whatever `on_miss` then does.
+    pub target: Option<Entity>,
+    /// Where the trace met something, and the surface's normal. `None` when it met nothing.
+    pub point: Option<(WorldPos, Vec3)>,
+}
+
+pub enum AbilityTaskEvent {
+    // ...as today, and:
+    Traced(TargetTrace),
+}
+
+/// What `ability`'s first `TraceTarget` would find for `owner` now. Changes nothing. `None` when
+/// the ability has no such task, or is not in the library.
+pub fn preview_target(world: &World, owner: Entity, ability: AbilityId) -> Option<TargetTrace>;
+```
+
+**Steps.**
+
+1. Add the task and its checks to `AbilityDef::validate`: `reach_m` finite, above 0 and at most 1000; `radius_m`
+   finite, 0 or more and at most 2; `layers` not empty. Each error names the ability and the task's index.
+2. Resolve the tags in `resolve`, with the same error for an unknown tag as `WaitSignal`. Keep the resolved traces in
+   `ResolvedAbility::traces`; `ResolvedTask::TraceTarget` holds an index into it and stays `Copy`.
+3. Write `trace(world: &World, owner, &ResolvedTrace) -> TargetTrace` by D2 to D5 of the ruling. Cast both ray and ball with
+   `ShotPasses::of(world, owner).sweep(..)`: a `Projectile` with `velocity: dir * reach_m`, `dt: 1.0` and the radius.
+   When neither finds a target, `point` is the ray's.
+4. In `run_tasks`: run the trace, set `inst.target` by the result or by `on_miss`, apply D9, `write_back`, then
+   `call_logic` with `Traced`. The loop then goes on.
+5. `preview_target` calls the same `trace`.
+6. The validator, the access sets, the tests, the docs.
+
+**Tests** (`tests/ability_trace.rs`, with a real `PhysicsWorld`; each control must fail if the rule is taken out).
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_trace_makes_what_is_looked_at_the_target` | The effect lands on the pawn ahead | The look turned away |
+| `a_trace_replaces_the_activation_s_target` | The traced one wins | `on_miss: Keep` with nothing ahead |
+| `a_wall_blocks_the_trace` | A miss; `point` is on the wall. The wall has an entity | Without the wall it hits |
+| `a_layer_left_out_is_looked_through` | The same wall, its layer out of `layers` | Every layer: a miss |
+| `the_reach_is_from_the_eye` | A hit just inside `reach_m` | A miss just outside |
+| `a_ball_finds_a_near_miss_and_never_spoils_a_hit` | 0.3 m beside the line; past a pillar | Radius 0 misses one |
+| `a_hit_zone_is_its_owner` | The target is the pawn, not the zone's entity | |
+| `the_owner_and_its_mount_are_passed` | From a seat, past the mount and a passenger | The mount, not sat on |
+| `a_crouched_owner_traces_from_the_lower_eye` | A low wall blocks it | Standing sees over |
+| `an_aim_rig_traces_what_the_reticle_covers` | It takes what `solve_aim` points at | Without the rig, another |
+| `the_aim_line_uses_the_layers_of_the_trace` | A near pane left out does not bend it | With the layer, a miss |
+| `the_filter_reads_tags_by_hierarchy` | Required and blocked tags, a parent tag for its child | |
+| `a_refused_pawn_blocks_the_one_behind` | D4 | Alone, the one behind is hit |
+| `each_miss_does_what_the_data_says` | All four, with the end reason and what ran after | |
+| `without_physics_or_a_look_it_misses` | No panic, `on_miss` runs | |
+| `the_logic_sees_the_new_target_and_the_point` | On a hit and on a miss | |
+| `logic_that_restarts_its_ability_on_a_miss_keeps_the_new_one` | D9. A `WaitSecs` comes before the trace | |
+| `a_trace_after_a_wait_uses_the_look_of_that_tick` | D2 | |
+| `a_preview_changes_nothing_and_agrees` | Equal to the task's result; components, attributes and events unchanged | |
+
+- `tests/abilities.rs`: `load_errors` gains each bad reach and radius, an empty mask and an unknown tag. The
+  validator test gains an ability with a trace, with and without a `tags.ron`. Seeded: 200 runs of moving pawns and
+  walls, twice each, give the same targets, points and end reasons; assert that hits and misses both came up often.
+  Restoring the components mid ability, before its trace, with nothing else moving, gives the same target again.
+- `tests/abilities_alloc.rs`: one waiting ability has already run a `TraceTarget` with `on_miss: Keep`. The count
+  stays 0. The tick of a trace itself may allocate.
+
+**Settings.** None. **Goldens.** None.
+
+**Done when.** `cargo test -p euc_gameplay` and with `--features world`; clippy with and without `world`; the wasm32
+check; `cargo run -p xtask -- check-plan`; `doc_freshness`; the merge gate of `AGENTS.md`. No existing test in
+`tests/abilities.rs` or `tests/aim.rs` changes what it expects.
+
+**Review.** Look hardest at: the ray before the ball; the entity of a hit against its owner; D9; that a world without
+physics still runs.
+
+**Not in scope.** Prediction and rewinding (GAME-65). Several targets, cones and areas. Points on the ground as
+targets, and drawing a reticle or marker. Refunds. Jumps between tasks. Soft lock or picking the nearest to the
+line. A bench.
+
+**Spec.** Gameplay-framework "Abilities, effects and attributes (GAS-class)": ability tasks.
+
+**Built (2026-12-28).** As above, with these notes.
+- Reading transforms made `gameplay.abilities` unordered against `anim.mounts`, `anim.sockets` and
+  `anim.motion_match` in a world with `CombatPlugin` and `AnimationPlugin` but no `GameplayPlugin`, which a debug
+  build refuses. `CombatPlugin` now chains `gameplay.abilities` before `anim.evaluate`. `GameplayPlugin` had that
+  order already.
+- The seeded runs and the restore are in `tests/ability_trace.rs`, which has the world with physics.
+- The restart test runs with and without a `WaitSecs` before the trace. Only without one has the new instance the
+  key of the old: that is the one that fails when the ability is ended after the logic.
+- In the seat test the passenger is met by its hit zone, since a rider's own collider leaves the scene.
+- Controls: a ball instead of the ray, the ball's point on a miss, every layer for the aim line, a zone taken as
+  itself and an end after the logic each fail their own test.
+- Provisional on: GAME-18 (review).
 
 ### GAME-67 Ground that is slippery, slow or bouncy
 

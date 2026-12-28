@@ -40,6 +40,7 @@
 #![forbid(unsafe_code)]
 
 mod abilities;
+mod ability_trace;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod aim;
@@ -102,6 +103,9 @@ pub use abilities::{
     AbilitySignal, AbilitySystem, AbilityTask, AbilityTaskEvent, AbilityWait, ActivationFailure,
     ActivationKey, ActiveAbility, AppliedEffect, EffectTarget, ABILITY_EXTENSION, MAX_ABILITIES,
     MAX_ABILITY_EFFECTS, MAX_ABILITY_TASKS, MAX_ACTIVE_ABILITIES, MAX_GRANTED_ABILITIES,
+};
+pub use ability_trace::{
+    preview_target, TargetTrace, TraceMiss, MAX_TRACE_RADIUS_M, MAX_TRACE_REACH_M,
 };
 #[cfg(feature = "tools")]
 pub use agent_surface::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
