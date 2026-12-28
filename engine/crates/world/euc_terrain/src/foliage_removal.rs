@@ -34,9 +34,10 @@ use crate::foliage::{FoliageInstance, FoliageInstances};
 use crate::TerrainError;
 
 /// Which instance of a cell's list a removal names: its type and the bits of its offset's x
-/// and z, which a re-cook keeps however it numbers the list. The type is its place in the world's
-/// [`crate::FoliageType`] table, so that table is append-only once a world has shipped: a save
-/// whose types were renumbered matches nothing, and those felled trees stand again.
+/// and z, which a re-cook keeps however it numbers the list. The type is its
+/// [`FoliageType::id`](crate::FoliageType::id), which its author wrote and which is its place in the
+/// world's table for good: were it to change, the key would match nothing and the tree would stand
+/// again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Reflect)]
 #[reflect(path = "euc_terrain::FoliageKey")]
 pub struct FoliageKey {

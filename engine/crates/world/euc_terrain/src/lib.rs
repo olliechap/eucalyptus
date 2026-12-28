@@ -61,9 +61,9 @@ pub use foliage_removal::{
     FoliageKey, FoliageRemoval, FoliageRemovals, FoliageRemoved,
 };
 pub use foliage_type::{
-    foliage_rotation, DensityCurve, FoliagePlacement, FoliageType, ScatterNoise, ScatterRule,
-    FOLIAGE_FLAG_PLACED, MAX_CURVE_POINTS, MAX_FOLIAGE_SCALE, MAX_FOLIAGE_SPACING_M,
-    MIN_FOLIAGE_SCALE, MIN_FOLIAGE_SPACING_M,
+    check_foliage_table, foliage_rotation, foliage_table, DensityCurve, FoliagePlacement,
+    FoliageType, ScatterNoise, ScatterRule, FOLIAGE_FLAG_PLACED, MAX_CURVE_POINTS,
+    MAX_FOLIAGE_SCALE, MAX_FOLIAGE_SPACING_M, MIN_FOLIAGE_SCALE, MIN_FOLIAGE_SPACING_M,
 };
 pub use format::{payload_len, TILE_MAGIC, TILE_VERSION};
 pub use ground_cover::{

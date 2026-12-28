@@ -110,14 +110,14 @@ impl ReferenceWorld {
             )));
         }
         let terrain = |e: euc_terrain::TerrainError| BakeError::Terrain(e.to_string());
-        let mut broadleaf = FoliageType::new("broadleaf", FoliageTier::Persistent, 3.0);
+        let mut broadleaf = FoliageType::new(0, "broadleaf", FoliageTier::Persistent, 3.0);
         broadleaf.scale_range = (0.8, 1.3);
-        let mut conifer = FoliageType::new("conifer", FoliageTier::Persistent, 3.0);
+        let mut conifer = FoliageType::new(1, "conifer", FoliageTier::Persistent, 3.0);
         conifer.scale_range = (0.8, 1.3);
-        let mut boulder = FoliageType::new("boulder", FoliageTier::Persistent, 2.0);
+        let mut boulder = FoliageType::new(2, "boulder", FoliageTier::Persistent, 2.0);
         boulder.scale_range = (0.5, 1.5);
         boulder.align_to_normal = 1.0;
-        let mut shrub = FoliageType::new("shrub", FoliageTier::Persistent, 4.0);
+        let mut shrub = FoliageType::new(3, "shrub", FoliageTier::Persistent, 4.0);
         shrub.scale_range = (0.7, 1.2);
         let mut rule = ScatterRule::new(3, 0.02, 0x0073_6872_7562);
         rule.layer_weights = vec![(

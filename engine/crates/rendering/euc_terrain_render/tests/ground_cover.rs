@@ -152,10 +152,10 @@ fn types() -> Vec<FoliageType> {
     vec![
         FoliageType {
             scale_range: (0.8, 1.2),
-            ..FoliageType::new("grass", FoliageTier::GroundCover, 0.25)
+            ..FoliageType::new(0, "grass", FoliageTier::GroundCover, 0.25)
         },
-        FoliageType::new("flowers", FoliageTier::GroundCover, 0.25),
-        FoliageType::new("tree", FoliageTier::Persistent, 4.0),
+        FoliageType::new(1, "flowers", FoliageTier::GroundCover, 0.25),
+        FoliageType::new(2, "tree", FoliageTier::Persistent, 4.0),
     ]
 }
 
@@ -1050,14 +1050,14 @@ fn meadow_terrain() -> Terrain {
 /// The mesh meadow's foliage table: grass, a pebble and a flower, all ground cover.
 fn meadow_types() -> Vec<FoliageType> {
     vec![
-        FoliageType::new("grass", FoliageTier::GroundCover, 0.25),
+        FoliageType::new(0, "grass", FoliageTier::GroundCover, 0.25),
         FoliageType {
             scale_range: (0.7, 1.3),
-            ..FoliageType::new("pebble", FoliageTier::GroundCover, 0.25)
+            ..FoliageType::new(1, "pebble", FoliageTier::GroundCover, 0.25)
         },
         FoliageType {
             scale_range: (0.8, 1.2),
-            ..FoliageType::new("flower", FoliageTier::GroundCover, 0.25)
+            ..FoliageType::new(2, "flower", FoliageTier::GroundCover, 0.25)
         },
     ]
 }

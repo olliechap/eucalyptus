@@ -3148,7 +3148,7 @@ marks. The expansion must first bring two things for a ruling:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TERR-10 | todo |
+| P4m | S | TERR-10 | review |
 
 **Goal.** Adding, moving or taking out a foliage type cannot bring felled trees back. A type's place in the
 table is an id its author writes, and a table whose ids and places differ is refused.
@@ -3222,6 +3222,15 @@ stop and find it.
 A felled tree that is not in the new list has nothing to remove, and a tree that was never there before stands.
 
 **Spec.** Terrain-foliage persistent foliage and removals; Human review required.
+
+**Built (2026-12-28).** As above, with these notes.
+- `TerrainError::BadFoliageTable(String)` is new, since these messages name the types.
+- A missing `id` in the terrain file is refused by the type's name, not by the line of the file.
+- The control's 10 or more pines all stand again. In the gate every felled pine still in the list is removed,
+  and nothing else.
+- The command's test writes the types in another order and rebuilds nothing: no cook key changed. No golden
+  changed.
+
 
 ### TERR-14 v3: voxel patches and micro-displacement
 

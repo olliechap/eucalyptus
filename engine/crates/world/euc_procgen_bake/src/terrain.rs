@@ -48,7 +48,8 @@ pub struct TerrainWrite<'a> {
     /// The world's source tiles and their metas as they are now, hand edits and all.
     pub sources: &'a SourceSet,
     pub meta: &'a BTreeMap<CellId, SourceMeta>,
-    /// The world's foliage types, which placements name by template.
+    /// The world's foliage types, which placements name by template: a table with every type at
+    /// the place its id says ([`euc_terrain::check_foliage_table`]).
     pub foliage_types: &'a [FoliageType],
     /// The world's splines as they are now, hand ones and the bake's own as people left them
     /// (PROC-20).
@@ -328,6 +329,7 @@ impl BakeResult {
                 spec.name, self.manifest.bake
             )));
         }
+        euc_terrain::check_foliage_table(write.foliage_types).map_err(terrain_err)?;
         let mut writer: Option<TerrainSourceWriter> = None;
         let mut lattice: Option<Lattice> = None;
         let mut foliage = Vec::new();

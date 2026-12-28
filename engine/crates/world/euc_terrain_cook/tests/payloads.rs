@@ -288,8 +288,8 @@ fn cooked_foliage_streams_in_with_its_cells() {
     let scatter = FoliageScatter::new(
         grid(),
         vec![
-            FoliageType::new("tree", FoliageTier::Persistent, 4.0),
-            FoliageType::new("bush", FoliageTier::Persistent, 1.5),
+            FoliageType::new(0, "tree", FoliageTier::Persistent, 4.0),
+            FoliageType::new(1, "bush", FoliageTier::Persistent, 1.5),
         ],
         vec![ScatterRule::new(0, 0.03, 1), ScatterRule::new(1, 0.1, 2)],
         21,

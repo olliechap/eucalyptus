@@ -116,7 +116,8 @@ const FRACTION: f64 = 1.0 / 16_777_216.0;
 
 impl FoliageScatter {
     /// A scatter of `rules` over `types` with the world's `seed`. Refuses a type or rule that
-    /// does not validate and a rule whose type is not in the table.
+    /// does not validate, a rule whose type is not in the table, and a table whose types are not at
+    /// the places their ids say ([`euc_terrain::check_foliage_table`]).
     pub fn new(
         grid: GridDesc,
         types: Vec<FoliageType>,
@@ -129,6 +130,7 @@ impl FoliageScatter {
         if types.len() > usize::from(u16::MAX) + 1 {
             return Err(bad("more than 65,536 foliage types"));
         }
+        euc_terrain::check_foliage_table(&types).map_err(TerrainCookError::Foliage)?;
         for t in &types {
             t.validate().map_err(TerrainCookError::Foliage)?;
         }
