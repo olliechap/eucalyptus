@@ -1,7 +1,7 @@
 //! What the step keeps, put into body-state snapshots and taken back out of them (PHYS-10e).
 
 use super::*;
-use crate::snapshot::kept::{Kept, KeptBody, KeptJoint, KeptPair, KeptPatch};
+use crate::snapshot::kept::{Kept, KeptBody, KeptJoint, KeptPair, KeptPatch, Rounds};
 
 /// How the bodies, colliders and joints of a world are named in a snapshot. By their own handles, unless a method says otherwise.
 pub(in crate::world) trait Names {
@@ -166,7 +166,7 @@ impl State {
         for i in pairs {
             let pair = &own.pairs[i as usize];
             // One that was never near enough is found anew all the same.
-            if pair.asked.is_none() && !pair.is_touching {
+            if !pair.is_near() {
                 continue;
             }
             let named = pair.colliders.map(|c| names.collider(collider_handle(c)));
@@ -183,23 +183,17 @@ impl State {
                 centres: pair.centres,
                 patches: pair.held.len() as u32,
             });
-            let first = out.patches.len();
             let patches = pair.patches.iter().zip(&pair.held);
-            out.patches.extend(patches.map(|(patch, held)| KeptPatch {
-                patch: *patch,
-                manifold: held.manifold,
-                of: held.of,
-            }));
-            // Where they are, for to copy them takes most of the time.
-            for KeptPatch { manifold, of, .. } in &mut out.patches[first..] {
-                manifold.bodies = [0; 2];
-                let count = manifold.count;
-                manifold.points[..count]
-                    .iter_mut()
-                    .for_each(|p| p.total = 0.0);
-                manifold.points[count..].fill(solve::Point::default());
-                of[count..].fill(0);
-            }
+            let Kept {
+                patches: to,
+                rounds,
+                ..
+            } = &mut *out;
+            to.extend(
+                patches.map(|(patch, held)| {
+                    KeptPatch::new(patch, &held.manifold, held.of, &mut *rounds)
+                }),
+            );
         }
         joints.sort_unstable();
         joints.dedup();
@@ -224,6 +218,7 @@ impl State {
         restored: impl Iterator<Item = BodyHandle>,
         kept: &Kept,
         pairs: impl Iterator<Item = (&'a KeptPair, &'a [KeptPatch])>,
+        rounds: &[Rounds],
     ) {
         let Some(mut own) = self.own.take() else {
             return;
@@ -282,7 +277,7 @@ impl State {
             own.tie(h).hold = Hold::default();
         }
         // Woken as the step wakes what lay on something that was taken away, its time to sleep begun anew.
-        let left = own.put_pairs(pairs, by, &self.colliders);
+        let left = own.put_pairs(pairs, rounds, by, &self.colliders);
         for body in &left {
             if let Some(rb) = self.bodies.get_mut(*body) {
                 rb.wake_up(true);
@@ -322,15 +317,36 @@ impl State {
         let Some(rb) = self.bodies.get(body) else {
             return;
         };
-        let known = own.known.get_mut(index(body));
-        let known = known.filter(|k| k.generation == body.into_raw_parts().1);
-        if let Some(known) = known {
-            known.pose = *rb.position();
-            known.is_displaced = true;
-            if is_changed {
-                known.colliders = usize::MAX;
-            }
+        let known = own.known.get(index(body));
+        let is_new = known.is_none_or(|k| k.generation != body.into_raw_parts().1);
+        let known = own.known_of(body);
+        known.pose = *rb.position();
+        known.is_displaced = true;
+        if is_changed {
+            known.colliders = usize::MAX;
+        } else if is_new {
+            known.colliders = rb.colliders().len();
+            known.is_remade = true;
         }
+    }
+
+    /// Notes that a restore brought a body back from another region: its colliders are new here, which is no change to one that was
+    /// left alone.
+    pub(in crate::world) fn settle_moved(&mut self, body: BodyHandle) {
+        let raw = raw_body(body);
+        let known = self.own.as_mut().map(|own| own.known_of(raw));
+        if let Some((known, rb)) = known.zip(self.bodies.get(raw)) {
+            known.is_remade = known.colliders == rb.colliders().len();
+        }
+    }
+
+    /// Whether nothing was done to a static body since the last step.
+    pub(in crate::world) fn is_undisturbed(&self, body: Body) -> bool {
+        let known = self.own.as_ref().and_then(|own| own.known.get(index(body)));
+        let known = known.filter(|k| k.generation == body.into_raw_parts().1);
+        known
+            .zip(self.bodies.get(body))
+            .is_some_and(|(k, rb)| k.is_undisturbed(rb))
     }
 }
 
@@ -369,16 +385,19 @@ impl Own {
     }
 
     /// Where those with `c` are: as the first in `pairs`, and as the second in `turned`.
-    fn places_of(&self, c: Collider) -> [std::ops::Range<usize>; 2] {
-        let first = self.pairs.partition_point(|p| key(p.colliders[0]) < key(c));
+    pub(super) fn places_of(&self, c: Collider) -> [std::ops::Range<usize>; 2] {
+        let Some(order) = self.order(c) else {
+            return [0..0, 0..0];
+        };
+        let first = self.pairs.partition_point(|p| p.order()[0] < order);
         let as_first = self.pairs[first..]
             .iter()
             .take_while(|p| p.colliders[0] == c)
             .count();
-        let second = self.turned.partition_point(|(b, _)| key(*b) < key(c));
+        let second = self.turned.partition_point(|(b, _)| *b < order);
         let as_second = self.turned[second..]
             .iter()
-            .take_while(|(b, _)| *b == c)
+            .take_while(|(b, _)| *b == order)
             .count();
         [first..first + as_first, second..second + as_second]
     }
@@ -396,6 +415,7 @@ impl Own {
     fn put_pairs<'a>(
         &mut self,
         pairs: impl Iterator<Item = (&'a KeptPair, &'a [KeptPatch])>,
+        rounds: &[Rounds],
         by: f32,
         colliders: &rp::ColliderSet,
     ) -> Vec<Body> {
@@ -404,15 +424,13 @@ impl Own {
         // They come in the order that they are in here, but where handles have changed.
         let mut next = 0;
         for (k, patches) in pairs {
-            let [a, b] = k.colliders.map(raw_collider);
-            let is_turned = key(b) < key(a);
-            let pair = if is_turned { [b, a] } else { [a, b] };
-            let is_next = self.pairs[..known]
-                .get(next)
-                .is_some_and(|p| p.colliders == pair);
+            let pair = k.colliders.map(raw_collider);
+            let is_it = |p: &Pair| p.colliders == pair || p.colliders == [pair[1], pair[0]];
+            let is_next = self.pairs[..known].get(next).is_some_and(is_it);
             let old = is_next.then_some(next).or_else(|| {
+                let [a, b] = [self.order(pair[0])?, self.order(pair[1])?];
                 self.pairs[..known]
-                    .binary_search_by_key(&pair.map(key), |p| p.colliders.map(key))
+                    .binary_search_by_key(&[a.min(b), a.max(b)], Pair::order)
                     .ok()
             });
             next = old.map_or(next, |at| at + 1);
@@ -427,6 +445,7 @@ impl Own {
                     };
                     new.is_guest = true;
                     self.has_guests = true;
+                    self.note_ranks(&new);
                     self.pairs.push(new);
                     self.pairs.len() - 1
                 }
@@ -442,11 +461,11 @@ impl Own {
             to.centres = k.centres;
             to.patches.extend(patches.iter().map(|p| p.patch));
             to.held.extend(patches.iter().map(|p| Held {
-                manifold: p.manifold,
+                manifold: p.manifold(rounds),
                 of: p.of,
                 judged: None,
             }));
-            if is_turned {
+            if to.colliders != pair {
                 to.turn_round();
             }
             if by != 1.0 {
@@ -454,7 +473,7 @@ impl Own {
             }
         }
         if self.pairs.len() > known {
-            self.pairs.sort_by_key(|p| p.colliders.map(key));
+            self.pairs.sort_by_key(Pair::order);
             self.pairs.dedup_by_key(|p| p.colliders);
             self.turn();
         }

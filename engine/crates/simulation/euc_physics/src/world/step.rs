@@ -71,6 +71,20 @@ fn key(c: Collider) -> (u32, u32) {
     c.into_raw_parts()
 }
 
+/// What colliders and their pairs are in order by: the rank, which is the same in every region, and then the region's
+/// handle, for those that have none.
+type Order = (u64, (u32, u32));
+
+/// The colliders with their orders, the first of the two before the second.
+fn in_order(a: (Collider, u64), b: (Collider, u64)) -> [(Collider, u64); 2] {
+    let of = |(c, rank): (Collider, u64)| (rank, key(c));
+    if of(a) < of(b) {
+        [a, b]
+    } else {
+        [b, a]
+    }
+}
+
 fn index(b: Body) -> usize {
     b.into_raw_parts().0 as usize
 }
@@ -82,10 +96,12 @@ fn place(joint: rp::ImpulseJointHandle) -> usize {
 /// What the step keeps from tick to tick. A full snapshot has it.
 #[derive(Clone, Default)]
 pub(super) struct Own {
-    /// By their colliders' handles, those of the lower index first.
+    /// By their colliders' [`Order`]s, the first of each pair the lower.
     pairs: Vec<Pair>,
     /// The same pairs by their second collider, with their places in `pairs`.
-    turned: Vec<(Collider, u32)>,
+    turned: Vec<(Order, u32)>,
+    /// The generation and the rank of each collider that a pair was made of, by index.
+    ranks: Vec<(u32, u64)>,
     /// The places in `pairs` of those that a step must look at: all but those of two static bodies that nothing was done to, as the
     /// pieces of a frozen heap are.
     mobile: Vec<u32>,
@@ -122,6 +138,8 @@ struct Known {
     is_moved: bool,
     /// A restore put it where `pose` is, and its colliders have yet to follow.
     is_displaced: bool,
+    /// A restore made it anew in this region, as it was in the snapshot: that it is new here is no change.
+    is_remade: bool,
     /// Something happened that wakes it while a step held it.
     is_roused: bool,
 }
@@ -145,12 +163,15 @@ struct Tie {
     /// All that it pushed and turned the second body in this tick, 0 while its bodies sleep.
     total: [Vec3; 2],
     is_here: bool,
+    /// Its place among others, 0 where it has no handle but its region's.
+    rank: u64,
 }
 
 /// Two colliders near each other.
 #[derive(Clone)]
 struct Pair {
     colliders: [Collider; 2],
+    ranks: [u64; 2],
     bodies: [Body; 2],
     /// Put here by a restore, and not found by the tree yet.
     is_guest: bool,
@@ -221,6 +242,8 @@ struct Slot {
     has: [bool; 3],
     /// Its place in its share.
     place: u32,
+    /// Its place among the bodies of its island ([`body_rank`]).
+    rank: u64,
 }
 
 /// Working memory for the step.
@@ -253,7 +276,7 @@ pub(super) struct Stepper {
 /// Memory of the pairs that came and went.
 #[derive(Default)]
 struct Spare {
-    lost: Vec<[(u32, u32); 2]>,
+    lost: Vec<[Order; 2]>,
     /// The lists of pairs that are gone, for those that come.
     lists: Vec<(Vec<Patch>, Vec<Held>)>,
     come: Vec<Pair>,
@@ -381,6 +404,7 @@ impl Own {
             is_settled: false,
             is_moved: false,
             is_displaced: false,
+            is_remade: false,
             is_roused: false,
         };
         if self.known.len() <= i as usize {
@@ -441,24 +465,39 @@ impl Own {
     }
 
     fn at(&self, a: Collider, b: Collider) -> Option<&Pair> {
-        let (a, b) = if key(a) < key(b) { (a, b) } else { (b, a) };
-        let of = |p: &Pair| p.colliders.map(key);
-        let i = self.pairs.binary_search_by_key(&[key(a), key(b)], of);
+        let [a, b] = [self.order(a)?, self.order(b)?];
+        let i = self
+            .pairs
+            .binary_search_by_key(&[a.min(b), a.max(b)], Pair::order);
         i.ok().map(|i| &self.pairs[i])
     }
 
-    /// The pairs with `c`, by the other collider's handle within each of its two sides.
+    /// The pairs with `c`, by the other collider's order within each of its two sides.
     fn of(&self, c: Collider) -> impl Iterator<Item = &Pair> + '_ {
-        let first = self.pairs.partition_point(|p| key(p.colliders[0]) < key(c));
-        let as_first = self.pairs[first..]
-            .iter()
-            .take_while(move |p| p.colliders[0] == c);
-        let first = self.turned.partition_point(|(b, _)| key(*b) < key(c));
-        let as_second = self.turned[first..]
-            .iter()
-            .take_while(move |(b, _)| *b == c)
-            .map(|(_, i)| &self.pairs[*i as usize]);
-        as_first.chain(as_second)
+        let [first, second] = self.places_of(c);
+        let as_second = self.turned[second].iter();
+        let as_second = as_second.map(|(_, i)| &self.pairs[*i as usize]);
+        self.pairs[first].iter().chain(as_second)
+    }
+
+    /// The order of a collider that a pair was made of.
+    fn order(&self, c: Collider) -> Option<Order> {
+        let (i, generation) = key(c);
+        let known = self.ranks.get(i as usize);
+        let known = known.filter(|(g, _)| *g == generation);
+        known.map(|(_, rank)| (*rank, (i, generation)))
+    }
+
+    /// Notes the ranks of a new pair's colliders.
+    fn note_ranks(&mut self, pair: &Pair) {
+        for (c, rank) in pair.colliders.iter().zip(pair.ranks) {
+            let (i, generation) = key(*c);
+            let i = i as usize;
+            if self.ranks.len() <= i {
+                self.ranks.resize(i + 1, (u32::MAX, 0));
+            }
+            self.ranks[i] = (generation, rank);
+        }
     }
 
     /// Drops the pairs the tree took back, whose touch has ended if they had one, and puts in the new ones.
@@ -469,24 +508,19 @@ impl Own {
         events: &mut Vec<rp::CollisionEvent>,
         spare: &mut Spare,
     ) {
-        let pair_of = |p: &rp::ColliderPair| {
-            let (a, b) = (p.collider1, p.collider2);
-            if key(a) < key(b) {
-                [a, b]
-            } else {
-                [b, a]
-            }
-        };
         let Spare { lost, lists, come } = spare;
         lost.clear();
         lost.extend(found.iter().filter_map(|e| match e {
-            rp::BroadPhasePairEvent::DeletePair(p) => Some(pair_of(p).map(key)),
+            rp::BroadPhasePairEvent::DeletePair(p) => {
+                let [a, b] = [self.order(p.collider1)?, self.order(p.collider2)?];
+                Some([a.min(b), a.max(b)])
+            }
             rp::BroadPhasePairEvent::AddPair(_) => None,
         }));
         lost.sort_unstable();
         if !lost.is_empty() {
             self.pairs.retain_mut(|p| {
-                let is_lost = lost.binary_search(&p.colliders.map(key)).is_ok();
+                let is_lost = lost.binary_search(&p.order()).is_ok();
                 if is_lost && p.is_touching {
                     events.push(p.event(false, rp::CollisionEventFlags::empty()));
                 }
@@ -500,32 +534,34 @@ impl Own {
             let rp::BroadPhasePairEvent::AddPair(p) = event else {
                 continue;
             };
-            let pair = pair_of(p);
+            let Some(mut new) = Pair::new([p.collider1, p.collider2], colliders) else {
+                continue;
+            };
             // One that is here already is one that a restore put there.
-            let of = |p: &Pair| p.colliders.map(key);
-            if let Ok(at) = self.pairs.binary_search_by_key(&pair.map(key), of) {
+            let there = self.pairs.binary_search_by_key(&new.order(), Pair::order);
+            if let Ok(at) = there {
                 self.pairs[at].is_guest = false;
                 continue;
             }
-            come.extend(Pair::new(pair, colliders).map(|mut p| {
-                if !p.is_sensor {
-                    (p.patches, p.held) = lists.pop().unwrap_or_default();
-                    p.patches.clear();
-                    p.held.clear();
-                }
-                p
-            }));
+            self.note_ranks(&new);
+            if !new.is_sensor {
+                (new.patches, new.held) = lists.pop().unwrap_or_default();
+                new.patches.clear();
+                new.held.clear();
+            }
+            come.push(new);
         }
-        come.sort_unstable_by_key(|p| p.colliders.map(key));
+        come.sort_unstable_by_key(Pair::order);
         come.dedup_by_key(|p| p.colliders);
         // From the back, so that only what comes after the first of them is moved.
         let mut old = self.pairs.len();
-        let blanks = come.iter().map(|p| Pair::blank(p.colliders, p.bodies));
+        let blanks = come.iter();
+        let blanks = blanks.map(|p| Pair::blank(p.colliders, p.ranks, p.bodies));
         self.pairs.extend(blanks);
         let mut to = self.pairs.len();
         while let Some(last) = come.last_mut() {
             to -= 1;
-            if old > 0 && self.pairs[old - 1].colliders.map(key) > last.colliders.map(key) {
+            if old > 0 && self.pairs[old - 1].order() > last.order() {
                 old -= 1;
                 self.pairs.swap(old, to);
             } else {
@@ -563,8 +599,8 @@ impl Own {
         self.turned.clear();
         let pairs = self.pairs.iter().enumerate();
         self.turned
-            .extend(pairs.map(|(i, p)| (p.colliders[1], i as u32)));
-        self.turned.sort_unstable_by_key(|(c, i)| (key(*c), *i));
+            .extend(pairs.map(|(i, p)| (p.order()[1], i as u32)));
+        self.turned.sort_unstable();
     }
 }
 
@@ -604,6 +640,16 @@ impl State {
             };
             f(other, pair.has_any_active_contact());
         }
+    }
+
+    /// Calls `f` with what `c` may touch: what the last step looked for contacts with. What else the tree has near it goes by where
+    /// the bodies were before too, so a world that has gone back may have others.
+    pub(super) fn each_near(&self, c: Collider, mut f: impl FnMut(Collider)) {
+        let Some(own) = &self.own else {
+            return self.each_contact_pair(c, |other, _| f(other));
+        };
+        let near = own.of(c).filter(|p| !p.is_sensor && p.is_near());
+        near.for_each(|p| f(p.colliders[usize::from(p.colliders[0] == c)]));
     }
 
     /// Whether two colliders touch, or one is a sensor that the other is in.
@@ -1030,6 +1076,19 @@ impl Hooks<'_> {
         let moved = [0, 1].map(|i| centres[i] - pair.centres[i]);
         pair.centres = centres;
         pair.carry(by.last, asked.is_some(), moved);
+        // The tree keeps a pair for a while after its two have parted, and a world that has gone back does not have it then.
+        let is_close = |h: &Held| {
+            let points = &h.manifold.points[..h.manifold.count];
+            points.iter().any(|p| p.gap <= self.prediction)
+        };
+        if pair.ranks != [0; 2] && !pair.held.iter().any(is_close) {
+            let [a, b] = [c1, c2].map(|c| c.compute_broad_phase_aabb(&st.params, &st.bodies));
+            if !a.intersects(&b) {
+                pair.asked = None;
+                pair.patches.clear();
+                pair.held.clear();
+            }
+        }
     }
 
     /// Whether the bodies' motion reaches a contact found ahead of them (PHYS-57).
@@ -1084,23 +1143,35 @@ impl Held {
 }
 
 impl Pair {
-    /// One that the tree has just found.
-    fn new(pair: [Collider; 2], colliders: &rp::ColliderSet) -> Option<Pair> {
-        let [a, b] = pair.map(|c| colliders.get(c));
-        let (a, b) = (a?, b?);
+    /// One that the tree has just found, of two colliders in either order.
+    fn new([a, b]: [Collider; 2], colliders: &rp::ColliderSet) -> Option<Pair> {
+        let rank = |c: Collider| Some((c, rank_of(colliders.get(c)?)));
+        let [(first, rank), (second, other)] = in_order(rank(a)?, rank(b)?);
+        let (a, b) = (colliders.get(first)?, colliders.get(second)?);
         Some(Pair {
             is_sensor: a.is_sensor() || b.is_sensor(),
             rolls: match (rolling_of(a), rolling_of(b)) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             },
-            ..Pair::blank(pair, [a.parent()?, b.parent()?])
+            ..Pair::blank([first, second], [rank, other], [a.parent()?, b.parent()?])
         })
     }
 
-    fn blank(colliders: [Collider; 2], bodies: [Body; 2]) -> Pair {
+    /// Whether the last step looked for its contacts, so that a snapshot has it.
+    fn is_near(&self) -> bool {
+        self.is_touching || self.asked.is_some()
+    }
+
+    fn order(&self) -> [Order; 2] {
+        let [a, b] = self.colliders;
+        [(self.ranks[0], key(a)), (self.ranks[1], key(b))]
+    }
+
+    fn blank(colliders: [Collider; 2], ranks: [u64; 2], bodies: [Body; 2]) -> Pair {
         Pair {
             colliders,
+            ranks,
             bodies,
             is_guest: false,
             is_sensor: false,
@@ -1430,7 +1501,8 @@ fn note_changes(
             known.speed = speed(rb);
             is_any_new = true;
         }
-        let is_changed = known.colliders != rb.colliders().len() || known.pose != *rb.position();
+        let is_recounted = known.colliders != rb.colliders().len() && !known.is_remade;
+        let is_changed = is_recounted || known.pose != *rb.position();
         if is_changed || known.is_displaced {
             moved.push(h);
         }
@@ -1480,6 +1552,7 @@ fn note_changes(
         }
         known.is_moved = true;
         known.is_displaced = false;
+        known.is_remade = false;
         place_colliders(rb, &mut st.colliders);
     }
     s.moved = moved;
@@ -1533,6 +1606,7 @@ fn note_joints(st: &State, own: &mut Own, s: &mut Stepper) {
             };
         }
         tie.is_here = true;
+        tie.rank = joint.data.user_data as u64;
         for (this, other) in [(0, 1), (1, 0)] {
             let of = index(bodies[other]);
             let is_asleep = is_asleep(&s.slots[of], &own.known[of]);
@@ -1810,10 +1884,12 @@ fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
         if own.known[i].is_settled && is_stirring {
             rb.wake_up(true);
         }
+        s.slots[i].rank = body_rank(rb);
         s.bodies.push((root, h));
     }
+    let slots = &s.slots;
     s.bodies
-        .sort_unstable_by_key(|(root, h)| (*root, index(*h)));
+        .sort_unstable_by_key(|(root, h)| (*root, slots[index(*h)].rank, index(*h)));
     s.solved.clear();
     for i in &own.mobile {
         let p = &own.pairs[*i as usize];
@@ -1843,7 +1919,8 @@ fn find_islands(st: &mut State, own: &Own, s: &mut Stepper) {
             s.joined.push((root, i as u32));
         }
     }
-    s.joined.sort_unstable();
+    s.joined
+        .sort_unstable_by_key(|(root, i)| (*root, own.joints[*i as usize].rank, *i));
 }
 
 /// Shares the islands out. Small ones go together, for the solver takes contacts four at a time and finds more that have

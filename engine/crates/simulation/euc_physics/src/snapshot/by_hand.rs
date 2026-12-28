@@ -79,7 +79,7 @@ fn bodies(is_regioned: bool) -> Vec<u8> {
 fn memory(is_regioned: bool) -> Vec<u8> {
     let mut b = Bytes::default();
     b.f32(&[0.0025]); // the substep
-    b.u32(&[1, 1, 1, 1]); // bodies, pairs, patches, joints
+    b.u32(&[1, 1, 2, 1]); // bodies, pairs, patches, joints
                           // The body.
     b.u64(&[FIRST]);
     b.u8(&[0b010]); // changed, settled, roused
@@ -97,8 +97,19 @@ fn memory(is_regioned: bool) -> Vec<u8> {
     b.f32(&[0.5, 1.5, 2.5]); // where the second was from the first
     b.f32(&[0.0, 0.0, 1.0, 0.0, 0.02]); // how it was turned, and how far ahead was looked
     b.f32(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]); // both centres
-    b.u32(&[1]); // its patches
-                 // The patch, as it was found.
+    b.u32(&[2]); // its patches
+    for is_round in [true, false] {
+        patch(&mut b, is_round);
+    }
+    // The joint.
+    b.u64(&[JOINT]);
+    b.u8(&[1]);
+    (1..=24u8).for_each(|x| b.f32(&[f32::from(x) * 0.5])); // locks, stops, motors, drag, brake
+    b.0
+}
+
+fn patch(b: &mut Bytes, is_round: bool) {
+    // As it was found.
     b.f32(&[0.0, 1.0, 0.0]);
     b.u8(&[2]);
     for x in [0.25, 0.75] {
@@ -112,13 +123,11 @@ fn memory(is_regioned: bool) -> Vec<u8> {
     b.u8(&[1]);
     b.u8(&[1]); // which of the points
     b.f32(&[0.75, -0.005, 0.5, -0.01, 3.5]); // its place, gap and impulse
-    b.f32(&[0.5, 0.0, 0.0, 0.0]); // a ball's radius, no axis
-    b.f32(&[0.3, 1.0, 0.0, 0.0]); // a cylinder's
-                                  // The joint.
-    b.u64(&[JOINT]);
-    b.u8(&[1]);
-    (1..=24u8).for_each(|x| b.f32(&[f32::from(x) * 0.5])); // locks, stops, motors, drag, brake
-    b.0
+    b.u8(&[u8::from(is_round)]);
+    if is_round {
+        b.f32(&[0.5, 0.0, 0.0, 0.0]); // a ball's radius, no axis
+        b.f32(&[0.3, 1.0, 0.0, 0.0]); // a cylinder's
+    }
 }
 
 fn whole(number: u16, length: usize, is_regioned: bool) -> Vec<u8> {
@@ -181,6 +190,12 @@ fn states(is_regioned: bool) -> BodyStates {
         ],
         ..Point::default()
     };
+    let mut rounds = Vec::new();
+    let patch = Patch::new(Vec3::Y, &[point(0.25), point(0.75)]);
+    let mut kept = |m: &Manifold| KeptPatch::new(&patch, m, [1, 0, 0, 0], &mut rounds);
+    let round = kept(&manifold);
+    manifold.points[0].round = Default::default();
+    let patches = vec![round, kept(&manifold)];
     let held = |from: u8| std::array::from_fn(|i| f32::from(from + i as u8) * 0.5);
     BodyStates {
         bodies: vec![
@@ -241,13 +256,10 @@ fn states(is_regioned: bool) -> BodyStates {
                     0.02,
                 )),
                 centres: [v(1.0, 2.0, 3.0), v(4.0, 5.0, 6.0)],
-                patches: 1,
+                patches: 2,
             }],
-            patches: vec![KeptPatch {
-                patch: Patch::new(Vec3::Y, &[point(0.25), point(0.75)]),
-                manifold,
-                of: [1, 0, 0, 0],
-            }],
+            patches,
+            rounds,
             joints: vec![KeptJoint {
                 joint,
                 hold: Some(Held {
@@ -265,9 +277,9 @@ fn states(is_regioned: bool) -> BodyStates {
 /// If this fails, what the step keeps is laid out otherwise: raise [`kept::NUMBER`] and write the new layout here.
 #[test]
 fn version_3_is_unchanged() {
-    assert_eq!(kept::NUMBER, 2);
+    assert_eq!(kept::NUMBER, 3);
     for is_regioned in [false, true] {
-        let bytes = whole(2, memory(is_regioned).len(), is_regioned);
+        let bytes = whole(3, memory(is_regioned).len(), is_regioned);
         let states = states(is_regioned);
         let mut written = vec![0xaa];
         write_into(0xfeed, 42, &states, &mut written);
@@ -287,15 +299,15 @@ fn version_3_is_unchanged() {
 fn another_memory_of_the_step_is_refused() {
     let length = memory(true).len();
     let read = |bytes: &[u8]| read_into(bytes, &mut BodyStates::default()).map(|h| h.tick);
-    for number in [0, 1, 3, u16::MAX] {
+    for number in [0, 1, 2, 4, u16::MAX] {
         let refused = read(&whole(number, length, true));
         assert!(matches!(refused, Err(PhysicsError::SnapshotMismatch)));
     }
     for wrong in [0, length - 1, length + 1, u32::MAX as usize] {
-        let refused = read(&whole(2, wrong, true));
+        let refused = read(&whole(3, wrong, true));
         assert!(matches!(refused, Err(PhysicsError::SnapshotCorrupt(_))));
     }
-    let mut longer = whole(2, length + 1, true);
+    let mut longer = whole(3, length + 1, true);
     longer.push(0);
     let refused = read(&longer);
     assert!(matches!(refused, Err(PhysicsError::SnapshotCorrupt(_))));

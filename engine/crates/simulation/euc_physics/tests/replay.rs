@@ -155,8 +155,8 @@ fn apart(a: &[Vec<BodyState>], b: &[Vec<BodyState>], grid: Option<RegionGrid>) -
 }
 
 /// Takes snapshots as the heap falls, settles and sleeps, and goes back to each from other states of the world. Gives how far
-/// it was out at the worst from the tick `counted` on, when it went back at once, and when it did after a second more.
-fn goes_back(grid: Option<(f64, Vec3)>, counted: u32) -> [f32; 2] {
+/// it was out at the worst when it went back at once, and when it did after a second more.
+fn goes_back(grid: Option<(f64, Vec3)>) -> [f32; 2] {
     let jobs = JobSystem::new(0);
     let mut heap = Heap::new(grid);
     let grid = grid.map(|(size, off)| RegionGrid::new(WorldPos::ORIGIN.offset(off), size).unwrap());
@@ -196,7 +196,7 @@ fn goes_back(grid: Option<(f64, Vec3)>, counted: u32) -> [f32; 2] {
             let out = apart(&first, &again, grid);
             println!("{out} m from tick {from}, {after} later");
             let worst = &mut worst[usize::from(after > 0)];
-            if from >= counted && first != again {
+            if first != again {
                 *worst = worst.max(out.max(1e-9));
             }
         }
@@ -208,39 +208,42 @@ fn goes_back(grid: Option<(f64, Vec3)>, counted: u32) -> [f32; 2] {
 
 #[test]
 fn a_heap_goes_back_bit_for_bit() {
-    assert_eq!(goes_back(None, 0), [0.0; 2]);
+    assert_eq!(goes_back(None), [0.0; 2]);
 }
 
-/// The heap lies in one region of the grid, near two edges. Within a second a body rolls over an edge, and what crosses one has a
-/// new handle in the backend, so that a contact may be worked out the other way round.
+/// The heap lies in one region of the grid, near two edges, and bodies roll over them.
 #[test]
 fn a_heap_in_a_region_goes_back_bit_for_bit() {
-    let [soon, late] = goes_back(Some((8.0, Vec3::new(3.0, 0.0, 3.0))), 0);
-    assert_eq!(soon, 0.0);
-    assert!(late < 1e-4, "{late} m");
+    assert_eq!(goes_back(Some((8.0, Vec3::new(3.0, 0.0, 3.0)))), [0.0; 2]);
 }
 
-/// The heap lies on the corner of four regions, and its bodies go from one to another as they meet. Until it has settled,
-/// the order that a body's first contacts are solved in, which goes by the backend's handles, sets where the body goes: up to 65 mm
-/// away in 12 ticks. So the count begins when it has: of 150 such heaps, 24 are over 0.1 mm away from tick 100 on and 5 from tick 300 on.
+/// The heap lies on the corner of four regions, and its bodies go from one to another as they meet. A body gets new handles in the
+/// backend each time, and other copies are near it than were, and none of it may show.
 #[test]
-fn a_heap_on_a_corner_goes_back_closely() {
-    for (counted, most) in [(100, 0.1), (300, 1e-4)] {
-        let [soon, late] = goes_back(Some((8.0, Vec3::ZERO)), counted);
-        assert!(
-            soon.max(late) < most,
-            "from tick {counted}: {soon} and {late} m"
-        );
+fn a_heap_on_a_corner_goes_back_bit_for_bit() {
+    let corners = [
+        [0.0, 0.0],
+        [0.8, -0.1],
+        [-0.32, 0.4],
+        [-0.55, 0.75],
+        [1.9, 0.6],
+    ];
+    for [x, z] in corners {
+        let out = goes_back(Some((8.0, Vec3::new(x, 0.0, z))));
+        assert_eq!(out, [0.0; 2], "the corner at {x}, {z}");
     }
 }
 
 /// A body that is gone, and a joint, are left out, and the rest go back with what they still touch. The
 /// lift is told to go on from where it was later, so what it did before going back must not show.
-/// On regions about one try in 50 differs by less than 0.0001 mm, by a body near an edge (PHYS-82), and these three do not.
 #[test]
 fn what_is_gone_is_left_out() {
     let jobs = JobSystem::new(0);
-    let grids = [None, Some((8.0, Vec3::new(3.0, 0.0, 3.0)))];
+    let grids = [
+        None,
+        Some((8.0, Vec3::new(3.0, 0.0, 3.0))),
+        Some((8.0, Vec3::ZERO)),
+    ];
     for (grid, tick) in grids.iter().flat_map(|g| [60, 68, 78].map(|t| (*g, t))) {
         let mut heap = Heap::new(grid);
         heap.run(&jobs, tick);

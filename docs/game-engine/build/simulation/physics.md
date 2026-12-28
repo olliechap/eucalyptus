@@ -6267,13 +6267,34 @@ One that is still missed after the new count goes to the owner as a question of 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-67 | todo |
+| P5 | M | PHYS-67 | review |
 
 **Scope.** The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). That order is to go by the engine's handles, which stay when a body changes its region.
 Kept patches are a third smaller where no point is round. Both change what the step keeps in `MPSN` version 3, so they land together and its number rises once.
 
 **Tests.** The 150 heaps over a corner go back bit for bit, from before they have settled too, and so do the tries of `what_is_gone_is_left_out`; if some do not, the cause is named and it goes back to the Decision Maker.
 No bit changes without a grid, and each golden that changes on one is listed. A patch with a round point goes back bit for bit, bytes with the old number are refused, and hostile ones never panic. `bench_city_step` and `bench_heap_step` are at most 2% slower, and no restore is slower.
+
+**Built.** With regions, a body, collider or joint has a rank: the engine's handle, which it keeps from region to region, in the backend's user data (`rank_bits` in `src/world.rs`). Pairs, which of two comes first, the bodies and joints of an island and the ground beside a contact are in order of their ranks. Without regions there is none, and the order is what it was.
+That alone left most heaps apart. These were the causes, each found by comparing the first bits that differed, and all are gone:
+1. *The order of pairs and bodies*, as the scope says.
+2. *The order of joints*, which went by region's handles too.
+3. *Groups at an edge* were gathered through all pairs that the tree had found, which a restore does not bring back. Now through those that touch, or whose contacts the last step looked for: a snapshot has those.
+4. *Pairs that the tree still had*, though their boxes no longer met, were looked at in the world that went on and not in the restored one. With regions such a pair is dropped. Without them the same is there, unmeasured and as it was, for no bit was to change.
+5. *A joint to the world* had its anchor turned from region to region, and was rounded each time. The place itself is kept now.
+6. *What a restore makes anew*, a body brought back from another region or a static's copy in a region made again, counted as changed, and woke what lay on it. Now it counts only if it was changed.
+
+A round contact's radii and axes are kept beside the patches and only where there are any. What the step keeps has the number 3; 2 is refused with `SnapshotMismatch`.
+
+**Measured.** 0 of 150 heaps over a corner go back otherwise, where all did, and 0 of 210 with the corner 1 and 3 m aside; 0 of 180 tries of `what_is_gone_is_left_out` there. No golden file changed, with regions or without. Instructions of `bench_city_step`'s world 0.3% more and of `bench_heap_step`'s 0.7%.
+Restores on a quiet machine, the middle of twelve runs by turns, before and now: in contact 0.743 and 0.726 ms, over the corner 2.34 and 2.29, 64 of them 0.043 and 0.043. Bodies apart take the same instructions as before.
+
+**Found on the way.** A piece broken out of a wall kept the wall's rank under its own, so that the order was a scrambled one, and towers of four pieces rocked for up to 1.75 s longer in 25 of 400 worlds (`pieces_that_land_on_each_other_sleep`). With the rank put right it is 0 of 400 with the edge where the test has it, 2 of 400 (up to 0.75 s) with a corner there, and the test is as it was.
+`a_wall_in_the_middle_of_a_region_breaks_as_without_a_grid` holds the two worlds bit for bit equal, and fails with the fault put back.
+
+**Not here.** A collider whose shape or material was changed for another, with as many colliders as before, just before a restore brings its sleeping body back over an edge, does not wake what lies on it.
+
+**Tests.** `tests/replay.rs`: `a_heap_on_a_corner_goes_back_bit_for_bit` (in place of `.._goes_back_closely`) with the corner in five places, `a_heap_in_a_region_goes_back_bit_for_bit` both ways, and `what_is_gone_is_left_out` over the corner too. `src/snapshot/by_hand.rs`: a patch with a round point and one without, and other numbers refused.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles -p euc_netcode`, in release and debug; `cargo run -p xtask -- ci --affected`.
 

@@ -369,7 +369,8 @@ impl Sweeper<'_> {
             let near = tree.intersect_aabb_conservative(boxes[0].merged(&boxes[1]));
             by.near.extend(near.map(|(other, _)| other));
             // The tree gives them in an order of its own.
-            by.near.sort_unstable_by_key(|c| key(*c));
+            let rank = |c: Collider| st.colliders.get(c).map(rank_of);
+            by.near.sort_unstable_by_key(|c| (rank(*c), key(*c)));
             for i in 0..by.near.len() {
                 let other = by.near[i];
                 let Some((is_sensor, pose)) = self.meets(body, *own, other, all) else {

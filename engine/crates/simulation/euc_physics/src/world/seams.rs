@@ -360,7 +360,6 @@ pub(super) struct TakenJoint {
     /// What the in-house step keeps of it.
     hold: crate::solve::Held,
     meta: JointMeta,
-    origin: WorldPos,
 }
 
 /// One region's side of a transfer.
@@ -374,23 +373,23 @@ impl PhysicsWorld {
             data: j.data,
             impulses: j.impulses,
             meta,
-            origin: self.desc.origin,
         })
     }
 
-    /// `a` and `b` are the backend's handles: of a body here, or of a static's copy.
+    /// `a` and `b` are the backend's handles: of a body here, or of a static's copy. `anchor` is where one without a second body
+    /// is held, or it would come to rest elsewhere for each region that it has been in.
     fn put_joint(
         &mut self,
         mut j: TakenJoint,
         a: BodyHandle,
         b: Option<BodyHandle>,
+        anchor: WorldPos,
     ) -> Result<JointHandle, PhysicsError> {
         let b = match b {
             Some(b) => b,
             None => {
                 // The world frame is measured from the region's origin.
-                let t = &mut j.data.local_frame2.translation;
-                *t = rebase(j.origin, self.desc.origin, *t);
+                j.data.local_frame2.translation = v3(anchor.relative_to(self.desc.origin));
                 self.world_anchor()?
             }
         };
@@ -462,6 +461,33 @@ impl PhysicsWorld {
             rested,
             jump,
         })
+    }
+
+    /// Notes the engine's handle of a body made here, by which the step puts bodies in order.
+    pub(super) fn rank_body(&mut self, inner: BodyHandle, engine: BodyHandle) {
+        if let Some(rb) = self.state.bodies.get_mut(raw_body(inner)) {
+            rb.user_data = ranked(rb.user_data, BODY_RANK, engine.index(), engine.generation());
+        }
+    }
+
+    /// The same for a collider.
+    pub(super) fn rank_collider(&mut self, inner: ColliderHandle, engine: ColliderHandle) {
+        if let Some(c) = self.state.colliders.get_mut(raw_collider(inner)) {
+            c.user_data = ranked(
+                c.user_data,
+                COLLIDER_RANK,
+                engine.index(),
+                engine.generation(),
+            );
+        }
+    }
+
+    /// And for a joint.
+    pub(super) fn rank_joint(&mut self, inner: JointHandle, engine: JointHandle) {
+        let joint = self.state.impulse_joints.get_mut(raw_joint(inner), false);
+        if let Some(joint) = joint {
+            joint.data.user_data = rank_bits(engine.index(), engine.generation());
+        }
     }
 
     /// Puts a taken body in, its pose re-based from `from`. Gives its new handle and each
@@ -702,6 +728,7 @@ impl Grid {
             let Some(region) = self.joint_region(j.a, j.b) else {
                 continue;
             };
+            let anchor = j.anchor;
             let a = self.inner_for_joint(j.a, region);
             let b = j.b.map(|b| self.inner_for_joint(b, region));
             let (Some(a), None | Some(Some(_))) = (a, b) else {
@@ -710,7 +737,7 @@ impl Grid {
             };
             let inner = self
                 .region_mut(region)
-                .put_joint(taken, a, b.flatten())
+                .put_joint(taken, a, b.flatten(), anchor)
                 .expect("a region has room for its anchor");
             self.maps.joints.set_place((i, gn), region, inner);
         }
@@ -1081,7 +1108,7 @@ impl Grid {
     }
 
     /// Calls `f` for every moving body of `route`'s region that `route`'s body is jointed to,
-    /// and with `contacts` every dynamic one it shares a contact pair with, if it is dynamic.
+    /// and with `contacts` every dynamic one it was near, if it is dynamic.
     fn neighbours(
         &self,
         route: BodyRoute,
@@ -1124,7 +1151,7 @@ impl Grid {
             let Some(c) = st.colliders.get(*own) else {
                 continue;
             };
-            st.each_contact_pair(*own, |other, _| {
+            st.each_near(*own, |other| {
                 let Some(o) = st.colliders.get(other) else {
                     return;
                 };

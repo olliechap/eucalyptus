@@ -930,6 +930,33 @@ fn rolling_of(collider: &rp::Collider) -> Option<f32> {
     (bits >> 64 & 1 == 1).then(|| f32::from_bits((bits >> 32) as u32))
 }
 
+/// Where a collider's rank is in its user data, above what [`rolling_bits`] put there, and where a body's is, above its
+/// entity.
+const COLLIDER_RANK: u32 = 65;
+const BODY_RANK: u32 = 64;
+
+/// A thing's place among others, by the engine's handle, which it keeps from region to region: 63 bits, and none is 0.
+/// Two that differ only in the top of their generations have the same.
+fn rank_bits(index: u32, generation: u32) -> u128 {
+    1 << 62 | u128::from(index) << 30 | u128::from(generation & (u32::MAX >> 2))
+}
+
+/// User data with this rank at `from`, in place of one that it may have: a piece broken out of a wall keeps its data and
+/// gets another handle.
+fn ranked(data: u128, from: u32, index: u32, generation: u32) -> u128 {
+    data & ((1 << from) - 1) | rank_bits(index, generation) << from
+}
+
+/// A collider's rank, 0 for one that has no handle but its region's.
+pub(crate) fn rank_of(collider: &rp::Collider) -> u64 {
+    (collider.user_data >> COLLIDER_RANK) as u64
+}
+
+/// The same for a body.
+fn body_rank(body: &rp::RigidBody) -> u64 {
+    (body.user_data >> BODY_RANK) as u64
+}
+
 /// Layer filtering through the collision matrix. The layer lives in the collider's user data.
 struct Hooks<'a> {
     matrix: &'a CollisionMatrix,
@@ -2686,7 +2713,8 @@ impl PhysicsWorld {
             meta.entity = Some(to);
         }
         if let Some(rb) = st.bodies.get_mut(raw_body(body)) {
-            rb.user_data = u128::from(to.to_bits());
+            let rank = rb.user_data >> BODY_RANK << BODY_RANK;
+            rb.user_data = rank | u128::from(to.to_bits());
         }
         if st.entity_bodies.get(&from.to_bits()) == Some(&body) {
             st.entity_bodies.remove(&from.to_bits());
@@ -3902,7 +3930,7 @@ impl PhysicsWorld {
         }
         if let Some(kept) = &states.kept {
             let moving = states.bodies.iter().filter(|s| s.kind != BodyKind::Static);
-            st.restore_kept(moving.map(|s| s.handle), kept, kept.pairs());
+            st.restore_kept(moving.map(|s| s.handle), kept, kept.pairs(), &kept.rounds);
         }
         for (_, body) in states
             .hung

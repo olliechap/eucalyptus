@@ -9,11 +9,14 @@
 //! | Header | the substep in seconds, and the counts of bodies, pairs, patches and joints |
 //! | A body | its handle, flags, velocity and turning as the last step left them, and the last push on it, squared |
 //! | A pair | its region, its colliders, flags, the pose it was found at and how far ahead, both centres, its patches' count |
-//! | A patch | its normal and points as they were found, then as they were solved |
+//! | A patch | its normal and points as they were found, then as they were solved, and whether what is round about them follows |
+//! | What is round about its points | both radii and axes of each that was solved |
 //! | A joint | its handle, whether the step has seen it, and what each of its ways held |
 //!
 //! A collider goes by its handle. One that has none in a world with regions, a part of a static batch, goes by the
 //! backend's handle in its region.
+
+use std::num::NonZeroU32;
 
 use euc_math::{Quat, Vec3};
 
@@ -24,10 +27,10 @@ use crate::solve::{Held as Hold, Manifold, Point, Round};
 use crate::types::{BodyHandle, ColliderHandle, JointHandle, PhysicsError};
 
 /// Which layout of this section it is. Whatever changes a field, or what one means, raises it.
-pub(super) const NUMBER: u16 = 2;
+pub(super) const NUMBER: u16 = 3;
 
 /// The least that a body, a pair, a patch and a joint take.
-const LEAST: [usize; 4] = [61, 53, 50, 105];
+const LEAST: [usize; 4] = [61, 53, 51, 105];
 
 /// What is kept of the bodies of a snapshot. In an order that the state alone decides.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +41,8 @@ pub(crate) struct Kept {
     pub pairs: Vec<KeptPair>,
     /// Those of all pairs, one pair after another.
     pub patches: Vec<KeptPatch>,
+    /// What is round about the points of those patches that have such, by [`KeptPatch::rounds`].
+    pub rounds: Vec<Rounds>,
     pub joints: Vec<KeptJoint>,
 }
 
@@ -67,12 +72,110 @@ pub(crate) struct KeptPair {
     pub patches: u32,
 }
 
+/// What is round about each body at each point of a patch.
+pub(crate) type Rounds = [[Round; 2]; 4];
+
+/// A patch and its manifold, without what the next step makes anew. Most have nothing round about them, and that is kept apart,
+/// for a third of the memory that is copied would be nothing else.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct KeptPatch {
     pub patch: Patch,
-    pub manifold: Manifold,
+    normal: Vec3,
+    friction: f32,
+    restitution: f32,
+    twist: f32,
+    drag: Vec3,
+    points: [KeptPoint; 4],
+    count: u8,
     /// Which of the patch's points each of the manifold's is.
     pub of: [u8; 4],
+    /// Where in [`Kept::rounds`] what is round about its points is.
+    rounds: Option<NonZeroU32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct KeptPoint {
+    place: Vec3,
+    gap: f32,
+    impulse: f32,
+}
+
+impl KeptPatch {
+    /// Of a patch and what the step made of it, with what is round about its points put in `rounds`.
+    #[inline]
+    pub fn new(
+        patch: &Patch,
+        manifold: &Manifold,
+        of: [u8; 4],
+        rounds: &mut Vec<Rounds>,
+    ) -> KeptPatch {
+        let count = manifold.count;
+        let mut kept = KeptPatch {
+            patch: *patch,
+            normal: manifold.normal,
+            friction: manifold.friction,
+            restitution: manifold.restitution,
+            twist: manifold.twist,
+            drag: manifold.drag,
+            points: Default::default(),
+            count: count as u8,
+            of: [0; 4],
+            rounds: None,
+        };
+        let mut has_round = false;
+        for (i, p) in manifold.points[..count].iter().enumerate() {
+            kept.points[i] = KeptPoint {
+                place: p.place,
+                gap: p.gap,
+                impulse: p.impulse,
+            };
+            kept.of[i] = of[i];
+            has_round |= p.round != <[Round; 2]>::default();
+        }
+        if has_round {
+            let mut round = Rounds::default();
+            let points = &manifold.points[..count];
+            round
+                .iter_mut()
+                .zip(points)
+                .for_each(|(to, p)| *to = p.round);
+            rounds.push(round);
+            kept.rounds = NonZeroU32::new(rounds.len() as u32);
+        }
+        kept
+    }
+
+    /// What the step made of it, with what is round about its points out of `rounds`.
+    #[inline]
+    pub fn manifold(&self, rounds: &[Rounds]) -> Manifold {
+        let mut manifold = Manifold {
+            normal: self.normal,
+            count: usize::from(self.count),
+            friction: self.friction,
+            restitution: self.restitution,
+            twist: self.twist,
+            drag: self.drag,
+            ..Manifold::default()
+        };
+        let points = &self.points[..manifold.count];
+        for (to, p) in manifold.points.iter_mut().zip(points) {
+            to.place = p.place;
+            to.gap = p.gap;
+            to.impulse = p.impulse;
+        }
+        if let Some(round) = self.round(rounds) {
+            let points = &mut manifold.points[..manifold.count];
+            points
+                .iter_mut()
+                .zip(round)
+                .for_each(|(to, round)| to.round = *round);
+        }
+        manifold
+    }
+
+    fn round<'a>(&self, rounds: &'a [Rounds]) -> Option<&'a Rounds> {
+        rounds.get(self.rounds?.get() as usize - 1)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +191,7 @@ impl Kept {
         self.bodies.clear();
         self.pairs.clear();
         self.patches.clear();
+        self.rounds.clear();
         self.joints.clear();
     }
 
@@ -169,19 +273,21 @@ pub(super) fn write(kept: &Kept, out: &mut Vec<u8>) {
             at.point.feature.iter().for_each(|f| w.u32(f.code()));
             at.parts.iter().for_each(|p| w.u32(*p));
         }
-        let m = &p.manifold;
-        w.vec3(m.normal);
-        w.all(&[m.friction, m.restitution, m.twist]);
-        w.vec3(m.drag);
-        w.0.push(m.count as u8);
-        for (at, of) in m.points[..m.count].iter().zip(p.of) {
+        w.vec3(p.normal);
+        w.all(&[p.friction, p.restitution, p.twist]);
+        w.vec3(p.drag);
+        w.0.push(p.count);
+        let points = &p.points[..usize::from(p.count)];
+        for (at, of) in points.iter().zip(p.of) {
             w.0.push(of);
             w.vec3(at.place);
             w.all(&[at.gap, at.impulse]);
-            for round in &at.round {
-                w.all(&[round.radius]);
-                w.vec3(round.axis);
-            }
+        }
+        let rounds = p.round(&kept.rounds);
+        w.flags(&[rounds.is_some()]);
+        for round in rounds.iter().flat_map(|r| &r[..points.len()]).flatten() {
+            w.all(&[round.radius]);
+            w.vec3(round.axis);
         }
     }
     for j in &kept.joints {
@@ -280,7 +386,8 @@ pub(super) fn read(r: &mut Reader, out: &mut Kept) -> Result<(), PhysicsError> {
         return Err(corrupt("the pairs' patches are not as many as there are"));
     }
     for _ in 0..counts[2] {
-        out.patches.push(read_patch(r)?);
+        let patch = read_patch(r, &mut out.rounds)?;
+        out.patches.push(patch);
     }
     for _ in 0..counts[3] {
         let joint = JointHandle::from_bits(r.u64()?);
@@ -300,7 +407,7 @@ pub(super) fn read(r: &mut Reader, out: &mut Kept) -> Result<(), PhysicsError> {
     Ok(())
 }
 
-fn read_patch(r: &mut Reader) -> Result<KeptPatch, PhysicsError> {
+fn read_patch(r: &mut Reader, rounds: &mut Vec<Rounds>) -> Result<KeptPatch, PhysicsError> {
     let normal = r.vec3("a patch's normal")?;
     let found = count(r, 4)?;
     let mut points = [PatchPoint::default(); 4];
@@ -334,15 +441,17 @@ fn read_patch(r: &mut Reader) -> Result<KeptPatch, PhysicsError> {
             place: r.vec3("a contact")?,
             gap: r.f32("a contact's gap")?,
             impulse: r.f32("an impulse")?,
-            round: [read_round(r)?, read_round(r)?],
             ..Point::default()
         };
     }
-    Ok(KeptPatch {
-        patch: Patch::new(normal, &points[..found]),
-        manifold,
-        of,
-    })
+    let [is_round] = flags(r)?;
+    if is_round {
+        for at in &mut manifold.points[..manifold.count] {
+            at.round = [read_round(r)?, read_round(r)?];
+        }
+    }
+    let patch = Patch::new(normal, &points[..found]);
+    Ok(KeptPatch::new(&patch, &manifold, of, rounds))
 }
 
 fn read_round(r: &mut Reader) -> Result<Round, PhysicsError> {

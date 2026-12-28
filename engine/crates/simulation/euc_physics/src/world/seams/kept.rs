@@ -3,7 +3,7 @@
 use super::super::grid::GridMaps;
 use super::super::step::kept::{looks_through, Names};
 use super::*;
-use crate::snapshot::kept::{Kept, KeptBody, KeptJoint, KeptPair, KeptPatch};
+use crate::snapshot::kept::{Kept, KeptBody, KeptJoint, KeptPair, KeptPatch, Rounds};
 
 /// The engine's names for what is in a region.
 struct InRegion<'a> {
@@ -92,6 +92,8 @@ pub(in crate::world) struct Part<'a> {
     pub kept: Kept,
     /// Those of each pair, where they are in the whole.
     patches: Vec<&'a [KeptPatch]>,
+    /// The whole's.
+    pub rounds: &'a [Rounds],
 }
 
 impl Part<'_> {
@@ -152,7 +154,7 @@ impl Grid {
             here.sort_unstable();
             if let Some(w) = self.regions.get_mut(&id) {
                 w.state
-                    .restore_kept(here.into_iter(), &kept.kept, kept.pairs());
+                    .restore_kept(here.into_iter(), &kept.kept, kept.pairs(), kept.rounds);
             }
         }
     }
@@ -234,7 +236,11 @@ impl Grid {
             });
             to.patches.push(patches);
         }
-        for Part { kept: k, .. } in out.values_mut() {
+        for Part {
+            kept: k, rounds, ..
+        } in out.values_mut()
+        {
+            *rounds = &kept.rounds;
             k.substep = kept.substep;
             k.bodies.sort_by_key(|b| b.body);
         }
@@ -359,6 +365,27 @@ impl Grid {
             }
         }
         self.settle_touching(restored, &routes, kept);
+    }
+
+    /// Has what lies still on a static body's copy in one of `regions`, all made anew by a restore, lie on: the copy was there when
+    /// the snapshot was taken.
+    pub(in crate::world) fn settle_statics(&mut self, regions: &BTreeSet<RegionId>) {
+        for id in regions {
+            let ghosts = self.regions.get(id).map(|w| &w.state.seam.ghosts);
+            let ghosts = ghosts.into_iter().flatten();
+            let copies = ghosts.filter(|(_, g)| g.of == BodyKind::Static);
+            let undisturbed = copies.filter(|(body, _)| {
+                let route = route_of(&self.maps, **body).ok();
+                let home = route.and_then(|r| Some((&self.regions.get(&r.region)?.state, r.inner)));
+                home.is_some_and(|(state, inner)| state.is_undisturbed(raw_body(inner)))
+            });
+            let undisturbed: Vec<rp::RigidBodyHandle> = undisturbed.map(|(_, g)| g.raw).collect();
+            if let Some(w) = self.regions.get_mut(id) {
+                for raw in undisturbed {
+                    w.state.settle_copy(raw, false);
+                }
+            }
+        }
     }
 
     /// What touches in `kept` takes the place of what the world has told of `restored` since.
