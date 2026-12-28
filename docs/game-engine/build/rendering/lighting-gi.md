@@ -6145,7 +6145,8 @@ impl CellBake { pub fn steps(&self) -> usize; pub fn cache_hits(&self) -> usize;
 6. Settings: the new keys below, read from `config/lighting-gi.ron` as LGT-30's are; the
    lightmap density and size keys are read too.
 7. `eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--cell L/X/Y/S]...
-   [--out DIR]`: the world directory holds `manifest.mwm` and every payload and cooked mesh as
+   [--out DIR]`: the world directory holds `manifest.mwm` (`<world>.manifest` since LGT-66)
+   and every payload and cooked mesh as
    `<asset id, 32 hex>.<anything>`; the bake file (RON) lists the time keys and the materials'
    bake values by asset id. It bakes through the project's cache (`Cooker::step_runner`),
    prints a line per cell with how many of its steps came from the cache, and with `--out`
@@ -6211,7 +6212,8 @@ games:
   the front, and the front is unchanged within the noise).
 - **Materials come through `BakeContent::material`**, which a cook answers from its cooked
   materials; the command takes them from the bake file. No edge to `euc_materials`.
-- **The cook command reads a world directory** (`manifest.mwm` and files named by asset id):
+- **The cook command reads a world directory** (`manifest.mwm`, `<world>.manifest` since LGT-66, and files
+  named by asset id):
   the form `eucalyptus-cook world hlod --out` writes, and what a packaged world unpacks to.
 
 Still open:
@@ -8237,11 +8239,256 @@ pass, which took the compiler half a minute, takes one second.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | LGT-22, WPART-28 | todo |
+| P5 | M | LGT-22, LGT-37, WPART-28, WPART-46, TERR-43 | review |
 
-**Scope.** Filed by `reviews/terr43-ruling.md`. `eucalyptus-cook light bake --world DIR` opens
-`manifest.mwm`, but `eucalyptus-cook world hlod --out DIR` writes `<world>.manifest`
-(`euc_world_cook::manifest_name`), so one's output is not the other's input. One name for both, and a
-test that bakes a folder the world command wrote.
+**Goal.** A project lights a world with two commands. `eucalyptus-cook world hlod --out DIR` writes a folder
+that `eucalyptus-cook light bake --world DIR --list` bakes as it is, rooms included. The bake lists what it
+made in the world's manifest, and the running world streams it. Ruling: `reviews/p5/lgt66-ruling.md`.
 
-**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md).
+**Read first.** The ruling. `reviews/terr43-ruling.md` and `reviews/p5/wpart46-ruling.md`. In this spec:
+LGT-22, LGT-27, LGT-35 and LGT-37. `euc_world_cook/src/{world_command,manifest}.rs`;
+`euc_terrain_cook/src/terrain_command.rs` (`cook_terrain_shelter`, the pattern for listing);
+`euc_lighting_bake/src/{command,cell,cell_payloads,agent_tool}.rs`; `euc_asset_db::write_atomic`; the tests
+`euc_lighting_bake/tests/light_command.rs`, `euc_world_cook/tests/world_command.rs` and
+`euc_world_render/tests/baked_lighting.rs`.
+
+**Change.**
+- `euc_world_cook`: `src/world_command.rs`, `src/manifest.rs`, the binary's usage text, tests.
+- `euc_lighting_bake`: `src/command.rs`, `src/agent_tool.rs`, `src/lib.rs`, the binary, tests; `Cargo.toml`
+  moves `euc_world_cook` from the dev-dependencies to the dependencies.
+- `engine/layers.ron`: `("euc_lighting_bake", "euc_world_cook")`, with a comment that names this package.
+- `euc_lighting/src/agent_surface.rs`: `light_bake`'s schema and description. Then
+  `euc_engine_mcp_client/catalogue.json` (exported again) and `verify/surface_contract.ron` (blessed again).
+- `euc_world_render/tests/baked_lighting.rs`: the world cooked by the two commands.
+- Docs: see Spec.
+
+**API.**
+
+```rust
+// euc_world_cook::manifest
+impl ManifestBuilder {
+    /// Takes every interior's payloads of `kind` out. The interiors stay.
+    pub fn take_interior_payloads(&mut self, kind: u64) -> Vec<(InteriorId, PayloadRecord)>;
+}
+
+// euc_world_cook::world_command: WorldHlodReport gains
+//   /// The baked lighting payloads the manifest that was there listed and the new one does not.
+//   pub lighting_dropped: usize,
+
+// euc_lighting_bake::command (WORLD_MANIFEST_FILE is removed)
+/// Where a bake's streamed payloads go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BakePayloads<'a> {
+    /// Nowhere.
+    #[default]
+    None,
+    /// To this folder, listed in no manifest (`--payloads`).
+    Folder(&'a Path),
+    /// To the world's own folder, listed in its manifest (`--list`).
+    World,
+}
+/// What `--list` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListedPayloads {
+    /// Baked lighting payloads written and listed by this run.
+    pub listed: usize,
+    /// Files of payloads that are listed no more, removed.
+    pub removed: usize,
+}
+// cook_light_bake and cook_light_bake_at take `payloads: BakePayloads<'_>` for `Option<&Path>`.
+// LightBakeReport gains `pub listed: Option<ListedPayloads>`.
+```
+
+Command: `eucalyptus-cook light bake --world DIR --bake FILE [--project DIR] [--content DIR]
+[--cell L/X/Y/S]... [--out DIR] [--payloads DIR | --list]`. `--list` takes no value; the binary's argument loop
+reads a value for every flag today. `--list` with `--payloads` is a usage error, exit 64.
+
+**Steps.**
+
+1. **Heights** (`cook_world_hlod`). For each object outside, take the box of its cooked mesh's positions,
+   decoded once a mesh. Place its eight corners with `ObjectFile::place` and call `include_height` for the
+   object's cell with the least and greatest y. Data layers' objects count. For each interior, call it for
+   `grid.assign(bounds).cell` with the bounds' y range. Round the least value down and the greatest up when
+   the `f32` is not already on that side (`next_down`, `next_up`). An object in an interior gives nothing.
+   The proxies' own heights stay as they are. `ManifestBuilder::finish` does not change.
+2. **The folder.** With `--out`, write each cooked mesh of the `meshes` map as `<asset, 32 hex>.mesh`: every
+   mesh an exterior, layer or interior object uses, once. Write every file of the folder with
+   `write_atomic`, and the manifest after all the others, the proxies' included. Remove nothing.
+3. **What the new manifest drops.** From the old manifest, count the payloads of the kinds `baked_lighting`,
+   `baked_lighting_key`, `reflection_captures` and `reflection_capture`, in cells and in interiors. When there
+   are any, the report adds the line "the new manifest leaves out N baked lighting payloads: run
+   `eucalyptus-cook light bake --list` again", after the shelter line. An old manifest that does not
+   open counts as none, as for shelter. Add `ManifestBuilder::take_interior_payloads`.
+4. **Finding the world** (`light bake`). With the bake file's `world`, open `manifest_name(world)` in the
+   folder. Without it, take the one file named `<32 hex digits>.manifest`; its name gives the world's id.
+   - None: "no world manifest in DIR: `eucalyptus-cook world hlod --out` writes `<world>.manifest`". When
+     `manifest.mwm` is there, add "`manifest.mwm` is no longer read: rename it `<world id>.manifest`".
+   - Two or more: name them in order and say that the bake file's `world` picks one.
+   - `world` names one that is not there: name it, and the manifests that are.
+
+   The scan of files by id skips `*.manifest` and leftovers of `write_atomic`: a last extension that is `tmp`
+   and 32 hex digits. "Asset has two files" stays for everything else.
+5. **Checking the folder**, before anything is baked. Every `static_meshes` and `static_lighting` payload of
+   base content that the manifest lists, in cells and interiors, must have a file of its `stored_bytes`. The
+   error names the cell or interior and the file, and ends "run `eucalyptus-cook world hlod --out` with this
+   folder again". `DirContent`'s "no file for asset" ends the same way, for a mesh that is not there.
+6. **Listing** (`--list`), after every bake has worked.
+   1. Make all payloads with `baked_cell_payloads` and `baked_interior_payloads`.
+   2. Read the manifest file again. If its bytes are not those the bake read, stop and write nothing:
+      "the world was cooked again while this bake ran: run it again".
+   3. `ManifestBuilder::from_manifest`; take the four kinds out of cells and interiors. Add back the records
+      of the cells and interiors this run did not bake, then add the new records. `finish`.
+   4. Write each payload's file into the world folder with `write_atomic`, under the names `--payloads` uses,
+      then the manifest the same way.
+   5. For each record taken out whose asset the new manifest does not list, remove its file. One that is
+      already gone is fine and is not counted.
+
+   One function gives a lighting kind's extension, for `--payloads`, `--list` and the removal.
+   `LightBakeReport::lines` adds "listed N payloads in the world's manifest, removed M files" before the
+   totals, so the totals stay last. A bake that fails leaves the folder as it was.
+7. **The tool.** `light_bake` takes `list` (boolean, default false). With `payloads` too it is refused at
+   `/list`. With `list` the output has `listed` and `removed`, both optional in its schema. The texts say
+   `<world>.manifest`: the `world` argument, the not-found hint and the binary's usage. Say in the `list` text
+   that it changes the world folder.
+8. **Texts.** The usage of both binaries, and the `light bake` line in `eucalyptus-cook`'s, give the order:
+   `world hlod`, `terrain shelter`, `light bake --list`. `command.rs`'s and `lib.rs`'s docs follow.
+
+**Tests.** Bakes use few rays, as `light_command.rs`'s `QUICK` does. The hand-written worlds there are now
+written as `manifest_name(AssetId(0xe0c41157))`.
+
+`euc_world_cook/tests/world_command.rs`, on `box.obj` (1 m tall) and `tall.obj` (3 m tall), both 2 m wide:
+- `cells_get_the_height_of_what_they_hold`. One cell holds a box scaled by 2 at y 2 and, in the night layer, a
+  tall box at y -1: exactly -1 to 4. A cell with one tall box turned a quarter about X at y 10: 9 to 11 within
+  1e-4. A level 1 cell's range holds the object that is in it. A box at y 0.1 has a range that, read as `f64`,
+  holds 0.1 and 1.1.
+- `a_cell_with_only_a_room_gets_the_rooms_height`: a room from -4 to -1 in a cell with nothing else gives
+  exactly -4 to -1; a second room there from 5 to 8 makes it -4 to 8.
+- `the_cooked_meshes_are_written_beside_the_manifest`: one `.mesh` for each mesh that `static_meshes`
+  payloads name, cells', layers' and rooms', with the project cook's bytes. Two objects of one mesh give one
+  file. Every payload the manifest lists has its file.
+- `a_world_without_rooms_keeps_its_manifest`: the manifest it builds by hand gets the three objects' heights.
+- The second run of an unchanged world still gives the same files and a report of one line.
+
+`euc_world_cook/tests/manifest.rs`: `interior_payloads_of_a_kind_are_taken_out`: that kind only, by interior;
+the interior, its other payloads and its dependencies stay; adding them back gives the same bytes.
+
+`euc_lighting_bake/tests/world_folder.rs`, new, on folders written by `cook_world_hlod`, with 16 m leaf cells
+and a room that holds a mesh with a second UV set (a `.gltf` with its buffer as a data URI):
+- `a_cooked_folder_is_baked_and_listed`: the folder bakes with no file added by hand. The manifest lists each
+  leaf cell's index and keys and the room's, with the ids `baked_lighting_asset` and its siblings give, and
+  each file has its listed length. Every other payload, dependency, height and room is as it was. A second run
+  has every step cached, removes nothing and leaves every file the same.
+- `a_tall_cell_has_probes_to_its_top`: a cell whose content is 0 to 3 m has 3 layers at 2 m. A room alone in
+  its cell at 500 to 503 m has 3 layers and its lowest probes at 501 m. Control: the same manifest with the
+  range 0 to 0, as before this package, gives the first cell 1 layer.
+- `one_cell_replaces_only_its_own`: after a full bake, `--cell` with another sky changes that cell's payloads
+  and those of the rooms over it. All other records and files are the same bytes.
+- `payloads_that_are_no_more_lose_their_files`: bake with two keys, then with one. The second keys' files are
+  gone, `removed` is their number, and a file nobody listed stays.
+- `the_world_cook_says_what_it_drops`: `world hlod` after a bake reports `lighting_dropped` equal to the
+  number listed, counted by `euc_lighting`'s kind names, and the line that names the command. Baking again
+  gives the folder of before, every step cached.
+- `masks_and_baked_lighting_keep_each_other`: a `shelter` payload, added to a cell with objects by
+  `from_manifest`, `take_payloads` and `add_payload` as the shelter command adds it, before the bake and after
+  it. Both orders give the same manifest, with both kinds in it.
+- `a_folder_that_does_not_fit_is_refused`, each by its message and with the folder unchanged: no manifest;
+  `manifest.mwm` alone; two worlds without `world` (and with it, the right one is baked); `world` naming one
+  that is not there; a `static_meshes` file cut short; a mesh removed. A leftover
+  `<id>.mesh.tmp<32 hex>` does not stop the bake.
+- `a_world_cooked_again_meanwhile_is_not_overwritten`: a unit test in `command.rs` of the function that lists,
+  given other manifest bytes than the file's: the error, and nothing written.
+
+`euc_lighting_bake/tests/light_command.rs`: `payloads_are_written_and_the_same_each_run` writes payloads
+without `world` too, the same bytes. `bad_input_is_refused`: `--list` with `--payloads` is exit 64, and the
+missing manifest's message. With `tools`: `the_tool_lists_as_the_command_does`: the same folder, byte for
+byte, from the tool and the command; `list` with `payloads` is refused at `/list`.
+
+`euc_world_render/tests/baked_lighting.rs`: `a_world_cooked_by_the_commands_streams_its_baked_lighting`. The
+world of `world_with_room`, without its lamp, as a world file and its content: `cook_world_hlod`, then
+`cook_light_bake` with `--list`, then the folder's files by id into `Rig`. It asserts what
+`a_rooms_atlas_comes_and_goes_with_it` asserts, through one shared function, and that each active cell's page
+is its bake's volume, bit for bit. `Assets` takes the slab's id from the cooked world. Without a device it
+still cooks, bakes, opens the manifest and decodes every index and key, then returns.
+
+**Settings.** None.
+
+**Goldens.** None moves. The manifests of worlds cooked again change: cells have heights.
+
+**Done when.** The tests above pass. So do all tests of `euc_world_cook`, `euc_terrain_cook`,
+`euc_lighting_bake` (with `tools`), `euc_world_render` and `euc_engine_mcp_client`, `euc_engine_mcp`'s `lighting`
+and `contract`, and `euc_verify`'s `surface_contract` and `doc_freshness`; `xtask check-deps`,
+`check-server`, `check-settings` and `check-plan`; and the merge check. `grep -rn "manifest\.mwm"` finds it
+only in the refusal, its test and records of the past.
+
+**Review.** No payload format, manifest format, step version or shader changed. The manifest is the last file
+each command writes. The bake removes only files of its own four kinds. No path or world id comes from the
+wall clock or a default hasher. Nothing a game links gains `euc_lighting_bake`.
+
+**Not in scope.** Lamps and captures in the world file. Lightmap UVs made by a cook command. Bake values
+read from cooked materials. A room's own probes (LGT-67). Baking data layers. Terrain in the bake.
+Removing the world cook's own old files.
+
+**Built.** As planned. `add_heights` in `euc_world_cook/src/world_command.rs` gives the ranges; every file
+of the folder goes out with `write_atomic`, the manifest last. In `euc_lighting_bake/src/command.rs`:
+`find_world`, `files_by_id`, `check_folder` and `MadePayloads::list`; `PAYLOAD_KINDS` holds the four kinds and
+their extensions for `--payloads`, `--list` and the removal.
+- `--payloads` writes its files with `write_atomic` too, since both ways share one function.
+- `rooms_leave_the_hlod_as_it_is` counted every `.mesh` file as a proxy's; it now counts the listed ones.
+- The slab source the tests cook is in `euc_lighting_bake/tests/common/slab.rs`; `euc_world_render`'s streaming
+  test includes the same file.
+- In the streaming test the six cells and the room give 7 indexes and 21 keys; each active cell's page is its
+  bake's volume bit for bit, and the room's atlas comes and goes as it does for the world cooked in memory.
+- No setting, format, step version, shader or golden changed.
+
+**Still open:**
+- The bake file still names materials by hex asset id, and a material it does not list is refused. A world
+  whose objects name materials needs those ids: LGT-68.
+- A world made by commands has no static lamps, and only meshes with a second UV set in their source get
+  lightmaps: LGT-68.
+- Files of the world cook that a new cook no longer writes stay in the folder. They are not listed and do no
+  harm; an empty folder and a new cook clear them.
+- A leaf cell the manifest does not list gets no probes, also when a larger object of a higher cell stands in
+  it (LGT-22's limit). A leaf that only a shelter mask lists keeps the range 0 to 0, whatever the terrain's
+  height.
+- A cook, or a `light bake --list`, that stops between its first payload and its manifest leaves new files
+  under an old manifest. A `static_meshes` or `static_lighting` length that differs is refused; one that is
+  the same is not noticed. Running the same command again repairs it.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Agent surface,
+Implementation status); [world-partition.md](../../modules/world/world-partition.md) (Implementation status).
+
+### LGT-67 A room's own probes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-46, LGT-37 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/wpart46-ruling.md`; expand before starting. A probe read blends the
+probes round a point with no test for the wall between them, so in a room, near an outside wall,
+characters, props and fog take daylight. An interior bakes a probe volume over its bounds, in the
+`baked_lighting` index and keys it already streams, and it takes a page of the probe buffer. The page
+table's entry has three unused words: they name the rooms over that leaf cell, and `page_at`,
+`fwd_page_at` and the CPU twin give a room's page to a point inside its box, the smallest room first.
+Room pages do not blend with their neighbours. To settle when expanding: how light steps at an open
+door, the most rooms a read may test, and the finest spacing in a room. Gate: in a sealed room at noon,
+a probe-lit surface anywhere in it is at most 0.5% of the exterior's luminance ("Leaking"), under the
+baked method. Every pipeline that includes these functions is compiled again; no layout changes.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Testing: Leaking).
+
+### LGT-68 A world file's lamps, lightmap UVs and materials reach the bake
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | LGT-66, LGT-30 | todo |
+
+**Scope.** Outline, filed by `reviews/p5/lgt66-ruling.md`; expand before starting. After LGT-66 a world cooked
+and baked by commands has sun, sky and bounced light, and three things still need code or work by hand.
+Static lamps and reflection captures have no place in the world file, so no `static_lighting` payload is
+written. No cook command makes lightmap UVs, so only a mesh with a second UV set in its source gets a
+lightmap. The bake file lists each material's colour by hex asset id, though the cook has the
+material. To settle when expanding: who writes `static_lighting` (`euc_world_cook` must not depend on
+lighting); whether the lightmap mesh takes the place of the drawn mesh in `static_meshes`; and how a textured
+material becomes one colour.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback").

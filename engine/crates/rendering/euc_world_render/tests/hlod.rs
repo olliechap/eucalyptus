@@ -268,8 +268,16 @@ fn unusable_atlases(atlas: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         mips: albedo.mips[1..].to_vec(),
         ..albedo.clone()
     };
-    let no_mips = CookedTexture {
-        mips: albedo.mips[..1].to_vec(),
+    // As far as its side goes, and one more.
+    let mut mips = albedo.mips.clone();
+    let last = albedo.width.trailing_zeros() as usize + 1;
+    while mips.len() <= last {
+        let level = mips.len() as u32;
+        let blocks = (albedo.width >> level).max(1).div_ceil(4);
+        mips.push(vec![0; (blocks * blocks * 16) as usize]);
+    }
+    let deep = CookedTexture {
+        mips,
         ..albedo.clone()
     };
     vec![
@@ -290,7 +298,7 @@ fn unusable_atlases(atlas: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             }
             .encode(),
         ),
-        ("a texture with one level", with(&no_mips)),
+        ("a texture with a level more than its side has", with(&deep)),
     ]
 }
 
@@ -461,6 +469,22 @@ fn a_proxy_is_lit_like_the_meshes_it_stands_for() {
 #[test]
 fn an_atlas_proxy_is_lit_like_the_meshes_it_stands_for() {
     let city = city_with(2, false, ATLAS_PX, &city_materials());
+    let Some((iou, mean)) = against_its_meshes(&city) else {
+        return;
+    };
+    assert!(iou >= 0.9995, "IoU {iou}");
+    assert!(mean <= 2.0, "mean difference {mean}");
+}
+
+/// WPART-45: and with the thinnest padding, and so one level, which 192 charts get at 64 texels a
+/// side.
+#[test]
+fn a_crowded_atlas_proxy_is_lit_like_the_meshes_it_stands_for() {
+    let city = crowded_city(&city_materials());
+    let proxy = city.build.proxies.iter().find(|p| p.cell.level() == 1);
+    let proxy = proxy.unwrap();
+    assert_eq!(proxy.desc.atlas_px, CROWDED_ATLAS_PX);
+    assert_eq!(proxy.stats.atlas_padding, 1, "{:?}", proxy.stats);
     let Some((iou, mean)) = against_its_meshes(&city) else {
         return;
     };

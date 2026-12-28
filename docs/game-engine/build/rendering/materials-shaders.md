@@ -959,8 +959,10 @@ Still open:
 |---|---|---|---|
 | P5 | L | MAT-09, REND-15 | todo |
 
-**Scope.** Layered BSDF flattened to at most four slabs; registering shading models (skin, eyes, hair,
-cloth) with a G-buffer id.
+**Scope.** Layered BSDF flattened to at most four slabs, and the shading models that need the extended
+data. Skin and eyes are built (CHAR-02, CHAR-03), leaves are model 4 (MAT-25), and **cloth is CHAR-44's**,
+model 5. Hair is CHAR-10's. The slab's `sheen` is the layered BSDF's own lobe and stays here; when it is
+built, it should use CHAR-44's lobe and its bound, so one fabric looks the same in both.
 
 Registration and the thin encoding came with CHAR-02 (`ShadingModelRegistry`, the model word in
 `gbuffer.emissive` alpha). MAT-11 keeps the layered BSDF and the extended data, and depends on

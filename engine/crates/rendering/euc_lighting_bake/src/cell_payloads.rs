@@ -1,5 +1,5 @@
-//! A cell bake's results as cell payloads (LGT-37): what a world cook lists in its manifest
-//! beside the cell's other payloads, so the run time streams baked lighting with the cell.
+//! A cell bake's results as cell payloads (LGT-37): what `light bake --list` lists in
+//! the world's manifest beside the cell's other payloads, so the run time streams baked lighting with the cell.
 //!
 //! Per baked cell, one `baked_lighting` index ([`BakedCellLighting`]) and one
 //! `baked_lighting_key` payload a time key ([`BakedKeyLighting`]), with asset ids derived from
@@ -7,6 +7,9 @@
 //! function of the bake's results (which the derived-data cache keys and the double-cook
 //! checks), so they are the same on every machine and worker count; no cook step is added, and
 //! no step's version or bytes change.
+//!
+//! An interior with a baked atlas gets the same two kinds (WPART-46), its index without probes:
+//! `baked_lighting/interior/<id>` and `baked_lighting/interior/<id>/<key>`.
 //!
 //! A cell with baked captures also gets a `reflection_captures` index ([`StreamedCaptures`]) and
 //! its captures' `reflection_capture` parts (LGT-27, [`capture_payloads`]):
@@ -22,11 +25,12 @@ use euc_lighting::streamed_captures::{
     split_capture, StreamedCapture, StreamedCaptures, REFLECTION_CAPTURES_NAME,
     REFLECTION_CAPTURE_NAME,
 };
-use euc_math::Vec3;
-use euc_world::{payload_kind_hash, CellId, PayloadRecord};
+use euc_math::{Vec3, WorldPos};
+use euc_world::{payload_kind_hash, CellId, InteriorId, PayloadRecord};
 
-use crate::cell::CellBake;
-use crate::BakeError;
+use crate::cell::{CellBake, InteriorBake};
+use crate::lightmap::LightmapCook;
+use crate::{BakeError, ProbeBakeCook};
 
 /// One payload of a cell, its manifest record and its bytes.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +38,29 @@ pub struct CellPayload {
     pub cell: CellId,
     pub record: PayloadRecord,
     pub bytes: Vec<u8>,
+}
+
+/// One payload of an interior, its manifest record and its bytes (WPART-46).
+#[derive(Clone, Debug, PartialEq)]
+pub struct InteriorPayload {
+    pub interior: InteriorId,
+    pub record: PayloadRecord,
+    pub bytes: Vec<u8>,
+}
+
+/// The asset of an interior's baked lighting index: a sub-asset of `world`.
+pub fn interior_baked_lighting_asset(world: AssetId, interior: InteriorId) -> AssetId {
+    AssetId::derive(world, &format!("baked_lighting/interior/{}", interior.0))
+}
+
+/// The asset of one time key's baked lighting of an interior.
+pub fn interior_baked_lighting_key_asset(
+    world: AssetId,
+    interior: InteriorId,
+    key: usize,
+) -> AssetId {
+    let path = format!("baked_lighting/interior/{}/{key}", interior.0);
+    AssetId::derive(world, &path)
 }
 
 /// The asset of a cell's baked lighting index: a sub-asset of `world`.
@@ -59,17 +86,21 @@ pub fn capture_part_asset(world: AssetId, cell: CellId, index: u32, key: Option<
     }
 }
 
+fn record(kind: &str, asset: AssetId, bytes: &[u8]) -> PayloadRecord {
+    PayloadRecord {
+        kind: payload_kind_hash(kind),
+        layer: None,
+        asset,
+        level: 0,
+        stored_bytes: bytes.len() as u32,
+        raw_bytes: bytes.len() as u32,
+    }
+}
+
 fn payload(cell: CellId, kind: &str, asset: AssetId, bytes: Vec<u8>) -> CellPayload {
     CellPayload {
         cell,
-        record: PayloadRecord {
-            kind: payload_kind_hash(kind),
-            layer: None,
-            asset,
-            level: 0,
-            stored_bytes: bytes.len() as u32,
-            raw_bytes: bytes.len() as u32,
-        },
+        record: record(kind, asset, &bytes),
         bytes,
     }
 }
@@ -168,79 +199,149 @@ pub fn baked_cell_payloads(
     if !bake.lightmaps.is_empty() && bake.lightmaps.len() != keys.len() {
         return Err(bad("a lightmap a key or none".into()));
     }
-    let probes = bake.probes.first().map(|p| BakedProbeGrid::of(&p.volume));
-    let lightmap = bake
-        .lightmaps
-        .first()
-        .map(|l| BakedAtlasLayout::of(&l.lightmap));
-    let points = probes
-        .map(|p| p.shadow_points)
+    let baked = Baked {
+        probes: &bake.probes,
+        lightmaps: &bake.lightmaps,
+        receiver_instances: &bake.receiver_instances,
+        caster_instances: &bake.caster_instances,
+        channel_lights: &bake.channel_lights,
+    };
+    let assets = (0..keys.len())
+        .map(|k| baked_lighting_key_asset(world, cell, k))
+        .collect();
+    let asset = baked_lighting_asset(world, cell);
+    let mut out: Vec<CellPayload> = baked
+        .payloads(asset, assets, keys)
+        .map_err(bad)?
         .into_iter()
-        .chain(lightmap.as_ref().map(|l| l.shadow_points))
-        .max()
-        .unwrap_or(0) as usize;
-    let index = BakedCellLighting {
-        keys: keys.iter().map(|k| k.normalize_or_zero()).collect(),
-        key_assets: (0..keys.len())
-            .map(|k| baked_lighting_key_asset(world, cell, k).0)
-            .collect(),
-        probes,
-        receivers: if lightmap.is_some() {
-            bake.receiver_instances
-                .iter()
-                .enumerate()
+        .map(|(record, bytes)| CellPayload {
+            cell,
+            record,
+            bytes,
+        })
+        .collect();
+    out.extend(capture_payloads(world, bake)?);
+    Ok(out)
+}
+
+/// The payloads of one interior's bake (WPART-46): an index without probes, then a key payload a
+/// time key; nothing for an interior without lightmaps. `keys` as [`baked_cell_payloads`] takes
+/// them.
+pub fn baked_interior_payloads(
+    world: AssetId,
+    bake: &InteriorBake,
+    keys: &[Vec3],
+) -> Result<Vec<InteriorPayload>, BakeError> {
+    let interior = bake.interior;
+    let bad = |why: String| BakeError::BadSettings(format!("interior {}: {why}", interior.0));
+    if bake.lightmaps.is_empty() {
+        return Ok(Vec::new());
+    }
+    if keys.len() != bake.lightmaps.len() {
+        return Err(bad(format!(
+            "{} key directions for {} baked keys",
+            keys.len(),
+            bake.lightmaps.len()
+        )));
+    }
+    let baked = Baked {
+        probes: &[],
+        lightmaps: &bake.lightmaps,
+        receiver_instances: &bake.receiver_instances,
+        caster_instances: &bake.caster_instances,
+        channel_lights: &bake.channel_lights,
+    };
+    let assets = (0..keys.len())
+        .map(|k| interior_baked_lighting_key_asset(world, interior, k))
+        .collect();
+    let asset = interior_baked_lighting_asset(world, interior);
+    let payloads = baked.payloads(asset, assets, keys).map_err(bad)?;
+    Ok(payloads
+        .into_iter()
+        .map(|(record, bytes)| InteriorPayload {
+            interior,
+            record,
+            bytes,
+        })
+        .collect())
+}
+
+/// What a cell's or an interior's `baked_lighting` payloads are made of.
+struct Baked<'a> {
+    /// A volume a key, or none.
+    probes: &'a [ProbeBakeCook],
+    /// An atlas a key, or none.
+    lightmaps: &'a [LightmapCook],
+    receiver_instances: &'a [u32],
+    caster_instances: &'a [u32],
+    channel_lights: &'a [(CellId, u32, WorldPos)],
+}
+
+impl Baked<'_> {
+    /// The index, as `asset`, then each key's payload, as `key_assets`.
+    fn payloads(
+        &self,
+        asset: AssetId,
+        key_assets: Vec<AssetId>,
+        keys: &[Vec3],
+    ) -> Result<Vec<(PayloadRecord, Vec<u8>)>, String> {
+        let probes = self.probes.first().map(|p| BakedProbeGrid::of(&p.volume));
+        let lightmap = self
+            .lightmaps
+            .first()
+            .map(|l| BakedAtlasLayout::of(&l.lightmap));
+        let points = probes
+            .map(|p| p.shadow_points)
+            .into_iter()
+            .chain(lightmap.as_ref().map(|l| l.shadow_points))
+            .max()
+            .unwrap_or(0) as usize;
+        let (mut receivers, mut casters) = (Vec::new(), Vec::new());
+        if lightmap.is_some() {
+            let rects = self.receiver_instances.iter().enumerate();
+            receivers = rects
                 .map(|(rect, instance)| BakedReceiver {
                     instance: *instance,
                     rect: rect as u32,
                 })
-                .collect()
-        } else {
-            Vec::new()
-        },
-        casters: if lightmap.is_some() {
-            bake.caster_instances.clone()
-        } else {
-            Vec::new()
-        },
-        lightmap,
-        channel_lights: bake
-            .channel_lights
-            .iter()
-            .take(points)
-            .map(|(c, index, position)| BakedChannelLight {
-                cell: c.to_bits(),
-                index: *index,
-                position: *position,
-            })
-            .collect(),
-    };
-    index
-        .check()
-        .map_err(|e| bad(format!("the baked lighting index: {e}")))?;
-    let mut out = vec![payload(
-        cell,
-        BAKED_LIGHTING_NAME,
-        baked_lighting_asset(world, cell),
-        index.encode(),
-    )];
-    for k in 0..keys.len() {
-        let key = BakedKeyLighting {
-            key: k as u8,
-            probes: Some(bake.probes[k].volume.clone()),
-            lightmap: bake.lightmaps.get(k).map(|l| l.lightmap.clone()),
+                .collect();
+            casters = self.caster_instances.to_vec();
+        }
+        let index = BakedCellLighting {
+            keys: keys.iter().map(|k| k.normalize_or_zero()).collect(),
+            key_assets: key_assets.iter().map(|a| a.0).collect(),
+            probes,
+            receivers,
+            casters,
+            lightmap,
+            channel_lights: self
+                .channel_lights
+                .iter()
+                .take(points)
+                .map(|(c, index, position)| BakedChannelLight {
+                    cell: c.to_bits(),
+                    index: *index,
+                    position: *position,
+                })
+                .collect(),
         };
         index
-            .check_key(&key)
-            .map_err(|e| bad(format!("key {k}: {e}")))?;
-        out.push(payload(
-            cell,
-            BAKED_LIGHTING_KEY_NAME,
-            baked_lighting_key_asset(world, cell, k),
-            key.encode(),
-        ));
+            .check()
+            .map_err(|e| format!("the baked lighting index: {e}"))?;
+        let bytes = index.encode();
+        let mut out = vec![(record(BAKED_LIGHTING_NAME, asset, &bytes), bytes)];
+        for (k, asset) in key_assets.into_iter().enumerate() {
+            let key = BakedKeyLighting {
+                key: k as u8,
+                probes: self.probes.get(k).map(|p| p.volume.clone()),
+                lightmap: self.lightmaps.get(k).map(|l| l.lightmap.clone()),
+            };
+            index.check_key(&key).map_err(|e| format!("key {k}: {e}"))?;
+            let bytes = key.encode();
+            out.push((record(BAKED_LIGHTING_KEY_NAME, asset, &bytes), bytes));
+        }
+        Ok(out)
     }
-    out.extend(capture_payloads(world, bake)?);
-    Ok(out)
 }
 
 /// The key directions of a bake's time keys: each key's sun, or `to_sun[k]` where given (a

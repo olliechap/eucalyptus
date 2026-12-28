@@ -682,3 +682,156 @@ fn an_atlas_at_512_is_about_a_megabyte() {
     let more = glowing.atlas.len() - plain.atlas.len();
     assert!(more <= 360_000, "{more}");
 }
+
+// ----- crowded atlases (WPART-45) -----
+
+/// The colours of [`crowd`]'s boxes, as 8-bit sRGB.
+const CROWD_SRGB: [[u8; 3]; 4] = [[200, 60, 50], [60, 170, 80], [70, 90, 200], [220, 200, 90]];
+
+/// The proxy of a level 1 cell with `n` x `n` boxes of five sizes and four colours, its atlas
+/// asked for at 256 texels a side: six charts a box.
+fn crowd(n: u32) -> HlodProxy {
+    let grid = small_grid();
+    let lib = meshes();
+    let paints: BTreeMap<AssetId, HlodMaterialBytes> = CROWD_SRGB
+        .iter()
+        .enumerate()
+        .map(|(i, srgb)| {
+            let paint = constant_material(*srgb, 0.0, 0.9, [0.0; 3]);
+            (AssetId(920 + i as u128), paint)
+        })
+        .collect();
+    let spacing = 256.0 / f64::from(n);
+    let sources: Vec<HlodSource> = (0..n * n)
+        .map(|i| {
+            let paint = AssetId(920 + u128::from(crowd_colour(n, i)));
+            let position = at(
+                (f64::from(i % n) + 0.5) * spacing,
+                8.0,
+                (f64::from(i / n) + 0.5) * spacing,
+            );
+            // The largest is near three times the smallest, whose charts are then well under a
+            // texel where the largest's are one.
+            let size = 1.1 + 0.5 * (i % 5) as f32;
+            HlodSource {
+                materials: vec![paint],
+                material_hashes: vec![paints[&paint].content_hash()],
+                ..scaled(
+                    source(&grid, &lib, u64::from(i) + 1, BOX, position),
+                    [size; 3],
+                )
+            }
+        })
+        .collect();
+    let built = build_hlod(&grid, WORLD, &sources, &lib, &paints, &atlas(256)).unwrap();
+    let cell = CellId::from_world(at(8.0, 0.0, 8.0), 1, &grid);
+    built.proxy(cell).unwrap().clone()
+}
+
+/// The colour of box `i` of `n` x `n`: no neighbour along a row or a column has the same.
+fn crowd_colour(n: u32, i: u32) -> u32 {
+    (i % n + 2 * (i / n)) % 4
+}
+
+/// The `n` of each crowd, and the side, padding and levels its atlas takes: six charts a box, of
+/// 1 + twice the padding texels a side at the least.
+const CROWDS: [(u32, u16, u32, usize); 4] = [
+    (11, 256, 4, 3),
+    (12, 256, 2, 2),
+    (22, 256, 1, 1),
+    (36, 512, 2, 2),
+];
+
+/// The proxy of each of [`CROWDS`], built once for the tests that read them.
+fn crowds() -> &'static [HlodProxy; 4] {
+    static CROWD: std::sync::OnceLock<[HlodProxy; 4]> = std::sync::OnceLock::new();
+    CROWD.get_or_init(|| CROWDS.map(|(n, ..)| crowd(n)))
+}
+
+#[test]
+fn crowded_charts_take_thinner_padding_then_a_larger_side() {
+    for ((n, px, padding, levels), proxy) in CROWDS.into_iter().zip(crowds()) {
+        assert_eq!(proxy.stats.charts, 6 * n * n);
+        let atlas = parsed(proxy);
+        assert_eq!(
+            (proxy.desc.atlas_px, atlas.px, proxy.stats.atlas_padding),
+            (px, px, padding),
+            "{n} x {n}"
+        );
+        for texture in [atlas.albedo, atlas.normal, atlas.orm] {
+            let texture = euc_asset_pipeline::CookedTexture::decode(texture).unwrap();
+            assert_eq!(texture.mips.len(), levels, "{n} x {n}");
+        }
+    }
+}
+
+/// However small a chart is, what is drawn there is its own colour and normal.
+#[test]
+fn every_chart_is_baked() {
+    let grid = small_grid();
+    for ((n, px, ..), proxy) in CROWDS.into_iter().zip(crowds()) {
+        let mesh = proxy_mesh(proxy);
+        let (_, albedo) = top_level(parsed(proxy).albedo);
+        let (_, normals) = top_level(parsed(proxy).normal);
+        let origin = origin_of(&grid, proxy.cell);
+        let spacing = 256.0 / f64::from(n);
+        // As the renderer filters it: between the four texels round a place.
+        let side = i64::from(px);
+        let read = |rgba: &[u8], uv: [f32; 2]| -> [f32; 3] {
+            let at = uv.map(|c| c * f32::from(px) - 0.5);
+            let (x, y) = (at[0].floor(), at[1].floor());
+            let (fx, fy) = (at[0] - x, at[1] - y);
+            let mut out = [0.0; 3];
+            for (dx, dy, w) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ] {
+                let (x, y) = (x as i64 + dx, y as i64 + dy);
+                let i = (y.clamp(0, side - 1) * side + x.clamp(0, side - 1)) as usize * 4;
+                for k in 0..3 {
+                    out[k] += w * f32::from(rgba[i + k]);
+                }
+            }
+            out
+        };
+        let (mut area_sum, mut off, mut error, mut angle) = (0.0f64, 0.0, 0.0, 0.0);
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let p = tri.map(|i| mesh.positions[i as usize]);
+            let uv = tri.map(|i| mesh.uv0[i as usize]);
+            let middle = |k: usize| f64::from((p[0][k] + p[1][k] + p[2][k]) / 3.0) + origin[k];
+            let uv = [0, 1].map(|k| (uv[0][k] + uv[1][k] + uv[2][k]) / 3.0);
+            let (i, j) = ((middle(0) / spacing) as u32, (middle(2) / spacing) as u32);
+            let want = CROWD_SRGB[crowd_colour(n, j * n + i) as usize];
+            let (e1, e2) = (
+                [0, 1, 2].map(|k| p[1][k] - p[0][k]),
+                [0, 1, 2].map(|k| p[2][k] - p[0][k]),
+            );
+            let cross = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let len = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let area = f64::from(len(cross)) / 2.0;
+            let got = read(&albedo, uv);
+            let differs = (0..3).map(|k| f64::from((got[k] - f32::from(want[k])).abs()));
+            let differs = differs.sum::<f64>() / 3.0;
+            let normal = read(&normals, uv).map(|c| c / 255.0 * 2.0 - 1.0);
+            let cos = (0..3).map(|k| normal[k] * cross[k]).sum::<f32>() / len(normal) / len(cross);
+            area_sum += area;
+            error += area * differs;
+            off += if differs > 20.0 { area } else { 0.0 };
+            angle += area * f64::from(cos.clamp(-1.0, 1.0).acos().to_degrees());
+        }
+        let (error, off, angle) = (error / area_sum, off / area_sum, angle / area_sum);
+        println!("{n} x {n}: colour {error:.2} of 255, {off:.4} of it far off, normal {angle:.2}");
+        assert!(error <= 2.0, "{n} x {n}: colour off by {error} of 255");
+        assert!(
+            off <= 0.01,
+            "{n} x {n}: {off} of the area is another colour"
+        );
+        assert!(angle <= 2.0, "{n} x {n}: normals off by {angle} degrees");
+    }
+}

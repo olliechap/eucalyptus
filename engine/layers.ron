@@ -371,6 +371,10 @@
         // A cell bake reads a cooked world's manifest, grid and static meshes (lighting spec,
         // "Baked fallback" and Integration points; LGT-22). euc_world never depends on it.
         ("euc_lighting_bake", "euc_world"),
+        // `eucalyptus-cook light bake --list` reads the folder the world cook writes and lists its
+        // payloads in that folder's manifest (LGT-66, reviews/p5/lgt66-ruling.md). Tool side only;
+        // euc_world_cook never depends on lighting.
+        ("euc_lighting_bake", "euc_world_cook"),
         // The bake builds chunks with euc_voxel's mesher and writes the baked format euc_voxel
         // reads (voxel spec, Crate(s); VOX-06). euc_voxel never depends on its bake.
         ("euc_voxel_bake", "euc_voxel"),

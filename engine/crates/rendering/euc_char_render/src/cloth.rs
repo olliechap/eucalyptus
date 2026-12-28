@@ -16,7 +16,13 @@
 //!   [`CharacterLod::Near`], from the mesh the garment was made from, their normals and tangents
 //!   are rebuilt ([`ClothPart::rebuild`]) and they go into geometry's skinned vertex buffer in
 //!   place of the skinned ones (`Skinning::set_deformed`), so every view and shadow map draws
-//!   them. Any other frame skins the garment like the rest of the mesh.
+//!   them. Any other frame skins the garment like the rest of the mesh, and over the last stretch
+//!   of the near LOD it eases from one to the other ([`crate::CharacterLodChain::cloth_share`],
+//!   CHAR-48).
+//! - **On a lighter mesh** ([`crate::CharacterLods`]) that the part was given
+//!   ([`Characters::cloth_part_with_lods`], CHAR-42), each vertex of that mesh's garment follows the
+//!   nearest point of the full one's triangles, bound once in the bind pose. There is one simulation,
+//!   the full mesh's.
 //!
 //! A crowd member ([`CrowdFrame`]) has no garment. An entity demoted to one loses the garment it
 //! was drawn with, and one promoted again is drawn with its [`CharacterCloth`] from that frame, with
@@ -34,7 +40,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use euc_ecs::{Component, Entity, QueryState, Without, World};
-use euc_geometry::{SkinnedVertex, Skinning};
+use euc_geometry::{skin_vertex_rows, SkinnedVertex, Skinning, SkinningMethod};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
     ClothAttachment, ClothCollider, ClothDesc, ClothMesh, ClothSim, PhysicsError, TickAlpha,
@@ -71,14 +77,12 @@ fn unit(v: Vec3) -> Option<Vec3> {
     (len > 0.0 && len.is_finite()).then(|| v / len + Vec3::ZERO)
 }
 
-/// The submesh of a character's mesh that is a garment, with what its cloth and its normals are
-/// made from ([`Characters::cloth_part`]). It may be several separate pieces.
+/// A garment's submesh in one mesh: what its normals and tangents are rebuilt from.
 #[derive(Debug)]
-pub struct ClothPart {
+struct Surface {
     mesh: CharacterMeshId,
     /// Its first vertex in the mesh. Every index below counts from it.
     first: u32,
-    bind: Vec<Vec3>,
     triangles: Vec<[u32; 3]>,
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
@@ -93,7 +97,49 @@ pub struct ClothPart {
     tangents: bool,
 }
 
-impl ClothPart {
+/// Where a vertex of a lighter mesh's garment is on the full one.
+#[derive(Clone, Copy, Debug)]
+struct Follow {
+    corners: [u32; 3],
+    weights: [f32; 3],
+    /// What is left over, along the triangle's [`axes`].
+    off: Vec3,
+}
+
+/// The garment in a lighter mesh, which follows the simulated one.
+#[derive(Debug)]
+struct LodSurface {
+    surface: Surface,
+    follow: Vec<Follow>,
+}
+
+/// The garment's submesh in a lighter mesh of the same character
+/// ([`Characters::cloth_part_with_lods`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ClothLodMesh<'a> {
+    pub mesh: CharacterMeshId,
+    /// What [`Characters::add_mesh`] made the mesh from.
+    pub data: &'a MeshData,
+    pub part: u32,
+}
+
+/// How far a lighter mesh's garment may lie from the full one, as a share of the radius of a
+/// sphere round the full one at rest.
+const MAX_FOLLOW: f32 = 0.1;
+
+/// The submesh of a character's mesh that is a garment, with what its cloth and its normals are
+/// made from ([`Characters::cloth_part`]). It may be several separate pieces.
+#[derive(Debug)]
+pub struct ClothPart {
+    surface: Surface,
+    bind: Vec<Vec3>,
+    /// The garment in the character's lighter meshes.
+    lods: Vec<LodSurface>,
+    /// The farthest a vertex of a lighter mesh lies from the full garment's triangles.
+    reach: f32,
+}
+
+impl Surface {
     fn new(
         mesh: CharacterMeshId,
         data: &MeshData,
@@ -168,7 +214,6 @@ impl ClothPart {
         Ok(Self {
             mesh,
             first,
-            bind: authored.iter().map(|v| v3(v.position)).collect(),
             triangles: indices
                 .as_chunks::<3>()
                 .0
@@ -184,28 +229,54 @@ impl ClothPart {
         })
     }
 
-    /// The garment's vertices in the character's mesh.
-    pub fn vertices(&self) -> Range<u32> {
-        self.first..self.first + self.bind.len() as u32
+    fn vertices(&self) -> Range<u32> {
+        self.first..self.first + self.authored.len() as u32
     }
 
-    /// The bind positions of [`Self::vertices`].
-    pub fn positions(&self) -> &[Vec3] {
-        &self.bind
+    /// Position, normal and tangent of vertex `i` where `rows` skins it, by the pass's rules.
+    fn skin(&self, i: usize, rows: &[[f32; 12]], method: SkinningMethod) -> [Vec3; 3] {
+        let (joints, weights) = (self.joints[i], self.weights[i]);
+        skin_vertex_rows(&self.authored[i], joints, weights, rows, method)
     }
 
-    /// Writes `out`: the garment at `positions`, with normals and tangents from its triangles.
-    ///
-    /// Its old positions become `previous` unless `still`, when `previous` is the new position.
-    /// A normal is the area-weighted sum over the triangles at the vertex's place whose authored
-    /// normals point its way, so the sides of a texture seam get the same bits. Its old normal
-    /// stays where the triangles give none. A tangent follows the texture's U over the vertex's
-    /// own triangles, square to the normal, with the authored sign; a mesh without tangents keeps
-    /// what `out` has. Allocates nothing.
-    ///
-    /// Does nothing unless both lists have one entry for each of [`Self::vertices`].
-    pub fn rebuild(&self, positions: &[Vec3], still: bool, out: &mut [SkinnedVertex]) {
-        if positions.len() != self.bind.len() || out.len() != self.bind.len() {
+    /// Takes `out`, rebuilt from the simulation, toward where `rows` skins it: `share` of it stays
+    /// the simulation's. No rows are the bind pose. Allocates nothing.
+    fn ease(
+        &self,
+        rows: &[[f32; 12]],
+        method: SkinningMethod,
+        share: f32,
+        still: bool,
+        out: &mut [SkinnedVertex],
+    ) {
+        for (i, v) in out.iter_mut().enumerate() {
+            let [x, y, z, sign] = v.tangent;
+            let to = if rows.is_empty() {
+                let at = &self.authored[i];
+                let [x, y, z, _] = at.tangent;
+                [v3(at.position), v3(at.normal), Vec3::new(x, y, z)]
+            } else {
+                self.skin(i, rows, method)
+            };
+            let mix = |from: Vec3, to: Vec3| to.lerp(from, share);
+            v.position = a3(mix(v3(v.position), to[0]));
+            if still {
+                v.previous = v.position;
+            }
+            if let Some(n) = unit(mix(v3(v.normal), to[1])) {
+                v.normal = a3(n);
+            }
+            if self.tangents
+                && let Some(t) = unit(mix(Vec3::new(x, y, z), to[2]))
+            {
+                v.tangent = [t.x, t.y, t.z, sign];
+            }
+        }
+    }
+
+    /// [`ClothPart::rebuild`].
+    fn rebuild(&self, positions: &[Vec3], still: bool, out: &mut [SkinnedVertex]) {
+        if positions.len() != self.authored.len() || out.len() != self.authored.len() {
             return;
         }
         let corners = |t: &[u32; 3]| t.map(|i| positions[i as usize]);
@@ -266,24 +337,260 @@ impl ClothPart {
             v.position = a3(*p);
         }
     }
+}
 
-    /// Where `rows` skins vertex `i`, linearly, by the skinning pass's rules.
-    fn skin(&self, i: usize, rows: &[[f32; 12]]) -> Vec3 {
-        let (p, w) = (self.bind[i], self.weights[i]);
-        let sum = w[0] + w[1] + w[2] + w[3];
-        if sum <= 1e-6 {
-            return p;
+impl ClothPart {
+    fn new(surface: Surface) -> Self {
+        Self {
+            bind: surface.authored.iter().map(|v| v3(v.position)).collect(),
+            surface,
+            lods: Vec::new(),
+            reach: 0.0,
         }
-        let mut out = Vec3::ZERO;
-        for (joint, w) in self.joints[i].iter().zip(w) {
-            let Some(r) = rows.get(*joint as usize).filter(|_| w != 0.0) else {
-                continue;
-            };
-            let row = |k: usize| r[k] * p.x + r[k + 1] * p.y + r[k + 2] * p.z + r[k + 3];
-            out += Vec3::new(row(0), row(4), row(8)) * (w / sum);
-        }
-        out
     }
+
+    /// Draws the garment from `surface` too, a lighter mesh's: each place of it is bound to the
+    /// nearest point of this garment's triangles at rest that face its way, the first of those as
+    /// near. All count where none faces it.
+    fn follow(&mut self, surface: Surface) -> Result<(), CharacterError> {
+        let mesh = surface.mesh.0;
+        let most = MAX_FOLLOW * sphere(&self.bind).map_or(0.0, |(_, radius)| radius);
+        let triangles = Triangles::new(&self.surface.triangles, &self.bind);
+        // The normals at each place, by its first vertex: those of its groups.
+        let mut normals: BTreeMap<u32, Vec<Vec3>> = BTreeMap::new();
+        for (i, v) in surface.authored.iter().enumerate() {
+            if surface.group[i] == i as u32 {
+                let place = normals.entry(surface.weld[i]).or_default();
+                place.push(v3(v.normal));
+            }
+        }
+        let mut follow: Vec<Follow> = Vec::with_capacity(surface.authored.len());
+        for (i, v) in surface.authored.iter().enumerate() {
+            let place = surface.weld[i];
+            if place != i as u32 {
+                follow.push(follow[place as usize]);
+                continue;
+            }
+            let p = v3(v.position);
+            let faces = |normal: Vec3| normals[&place].iter().any(|n| n.dot(normal) > 0.0);
+            let found = triangles.nearest(p, faces);
+            let Some((squared, found)) = found.or_else(|| triangles.nearest(p, |_| true)) else {
+                return invalid(format!(
+                    "every triangle of character mesh {}'s garment is flat: mesh {mesh} has \
+                     nothing to follow",
+                    self.surface.mesh.0
+                ));
+            };
+            let left = squared.sqrt();
+            if left.is_nan() || left > most {
+                return invalid(format!(
+                    "vertex {} of the lighter character mesh {mesh} is {left} m from the full \
+                     garment; the most is {most}",
+                    surface.first + i as u32
+                ));
+            }
+            self.reach = self.reach.max(left);
+            follow.push(found);
+        }
+        self.lods.push(LodSurface { surface, follow });
+        Ok(())
+    }
+
+    /// Whether the garment is drawn from the simulation on `mesh`: the one it was made from, or a
+    /// lighter one it was given ([`Characters::cloth_part_with_lods`]).
+    pub fn draws(&self, mesh: CharacterMeshId) -> bool {
+        self.on(mesh).is_some()
+    }
+
+    /// The garment's surface on `mesh`, with what it follows on a lighter one.
+    fn on(&self, mesh: CharacterMeshId) -> Option<(&Surface, Option<&[Follow]>)> {
+        if mesh == self.surface.mesh {
+            return Some((&self.surface, None));
+        }
+        let lod = self.lods.iter().find(|l| l.surface.mesh == mesh)?;
+        Some((&lod.surface, Some(&lod.follow)))
+    }
+
+    /// Vertices of its largest surface, and of its largest lighter one.
+    fn room(&self) -> (usize, usize) {
+        let lighter = self.lods.iter().map(|l| l.follow.len()).max().unwrap_or(0);
+        (lighter.max(self.bind.len()), lighter)
+    }
+
+    /// The garment's vertices in the character's mesh.
+    pub fn vertices(&self) -> Range<u32> {
+        self.surface.vertices()
+    }
+
+    /// The bind positions of [`Self::vertices`].
+    pub fn positions(&self) -> &[Vec3] {
+        &self.bind
+    }
+
+    /// Writes `out`: the garment at `positions`, with normals and tangents from its triangles.
+    ///
+    /// Its old positions become `previous` unless `still`, when `previous` is the new position.
+    /// A normal is the area-weighted sum over the triangles at the vertex's place whose authored
+    /// normals point its way, so the sides of a texture seam get the same bits. Its old normal
+    /// stays where the triangles give none. A tangent follows the texture's U over the vertex's
+    /// own triangles, square to the normal, with the authored sign; a mesh without tangents keeps
+    /// what `out` has. Allocates nothing.
+    ///
+    /// Does nothing unless both lists have one entry for each of [`Self::vertices`].
+    pub fn rebuild(&self, positions: &[Vec3], still: bool, out: &mut [SkinnedVertex]) {
+        self.surface.rebuild(positions, still, out);
+    }
+}
+
+/// The place of `weights` between three corners. A weight of 1 gives the corner's own bits.
+fn blend3([a, b, c]: [Vec3; 3], weights: [f32; 3]) -> Vec3 {
+    match weights {
+        [1.0, _, _] => a,
+        [_, 1.0, _] => b,
+        [_, _, 1.0] => c,
+        [x, y, z] => a * x + b * y + c * z,
+    }
+}
+
+/// A triangle's first edge, its normal and their cross, at unit length; `None` when it is flat.
+fn axes([a, b, c]: [Vec3; 3]) -> Option<[Vec3; 3]> {
+    let along = unit(b - a)?;
+    let normal = unit(along.cross(c - a))?;
+    Some([along, normal, along.cross(normal)])
+}
+
+/// The weights of the point of a triangle nearest `p` (Ericson, Real-Time Collision Detection,
+/// 5.1.5). Exactly a corner's where a corner is nearest.
+fn nearest(p: Vec3, [a, b, c]: [Vec3; 3]) -> [f32; 3] {
+    let (ab, ac) = (b - a, c - a);
+    let (d1, d2) = (ab.dot(p - a), ac.dot(p - a));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let (d3, d4) = (ab.dot(p - b), ac.dot(p - b));
+    if d3 >= 0.0 && d4 <= d3 {
+        return [0.0, 1.0, 0.0];
+    }
+    let (d5, d6) = (ab.dot(p - c), ac.dot(p - c));
+    if d6 >= 0.0 && d5 <= d6 {
+        return [0.0, 0.0, 1.0];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let t = d1 / (d1 - d3);
+        return [1.0 - t, t, 0.0];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let t = d2 / (d2 - d6);
+        return [1.0 - t, 0.0, t];
+    }
+    let va = d3 * d6 - d5 * d4;
+    let (e, f) = (d4 - d3, d5 - d6);
+    if va <= 0.0 && e >= 0.0 && f >= 0.0 {
+        let t = e / (e + f);
+        return [0.0, 1.0 - t, t];
+    }
+    let sum = va + vb + vc;
+    let (v, w) = (vb / sum, vc / sum);
+    [1.0 - v - w, v, w]
+}
+
+/// The triangles of a garment at rest that are not flat, in order along one axis, so a search
+/// for the nearest leaves out most of them. One triangle as long as the garment, or authored normals
+/// that face against the winding, make it visit most of them.
+struct Triangles {
+    /// Of [`a3`]: the garment's longest.
+    axis: usize,
+    /// Each with where it starts along the axis, in that order.
+    list: Vec<(f32, Triangle)>,
+    /// The longest along the axis.
+    widest: f32,
+}
+
+struct Triangle {
+    index: u32,
+    corners: [u32; 3],
+    at: [Vec3; 3],
+    axes: [Vec3; 3],
+}
+
+impl Triangles {
+    fn new(triangles: &[[u32; 3]], bind: &[Vec3]) -> Self {
+        let span = |axis: usize| {
+            let along = bind.iter().map(|p| a3(*p)[axis]);
+            let (lo, hi) = along.fold((f32::MAX, f32::MIN), |(l, h), x| (l.min(x), h.max(x)));
+            hi - lo
+        };
+        let axis = (1..3).fold(0, |a, b| if span(b) > span(a) { b } else { a });
+        let mut widest = 0.0f32;
+        let mut list = Vec::new();
+        for (index, t) in (0..).zip(triangles) {
+            let at = t.map(|i| bind[i as usize]);
+            let Some(axes) = axes(at) else { continue };
+            let [a, b, c] = at.map(|p| a3(p)[axis]);
+            let start = a.min(b).min(c);
+            widest = widest.max(a.max(b).max(c) - start);
+            let triangle = Triangle {
+                index,
+                corners: *t,
+                at,
+                axes,
+            };
+            list.push((start, triangle));
+        }
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self { axis, list, widest }
+    }
+
+    /// The nearest point to `p` on the triangles whose normal `counts`, with its squared distance.
+    /// The first triangle of those as near.
+    fn nearest(&self, p: Vec3, counts: impl Fn(Vec3) -> bool) -> Option<(f32, Follow)> {
+        let x = a3(p)[self.axis];
+        let split = self.list.partition_point(|(start, _)| *start <= x);
+        let mut best: Option<((f32, u32), Follow)> = None;
+        let mut visit = |t: &Triangle, beyond: f32| {
+            if best.is_some_and(|((least, _), _)| beyond > 0.0 && beyond * beyond > least) {
+                return false;
+            }
+            if counts(t.axes[1]) {
+                let weights = nearest(p, t.at);
+                let left = p - blend3(t.at, weights);
+                let rank = (left.dot(left), t.index);
+                if best.is_none_or(|(least, _)| rank < least) {
+                    let [x, y, z] = t.axes;
+                    let follow = Follow {
+                        corners: t.corners,
+                        weights,
+                        off: Vec3::new(left.dot(x), left.dot(y), left.dot(z)),
+                    };
+                    best = Some((rank, follow));
+                }
+            }
+            true
+        };
+        // Down from `p`, then up, each until the rest are farther along the axis alone.
+        let (below, above) = self.list.split_at(split);
+        let _ = below
+            .iter()
+            .rev()
+            .all(|(start, t)| visit(t, x - start - self.widest));
+        let _ = above.iter().all(|(start, t)| visit(t, start - x));
+        best.map(|((squared, _), follow)| (squared, follow))
+    }
+}
+
+/// Replaces `out` with where `follow` puts a lighter mesh's garment on the simulated `positions`.
+fn place(follow: &[Follow], positions: &[Vec3], out: &mut Vec<Vec3>) {
+    out.clear();
+    out.extend(follow.iter().map(|f| {
+        let corners = f.corners.map(|i| positions[i as usize]);
+        let on = blend3(corners, f.weights);
+        match axes(corners) {
+            Some([x, y, z]) if f.off != Vec3::ZERO => on + x * f.off.x + y * f.off.y + z * f.off.z,
+            _ => on,
+        }
+    }));
 }
 
 /// Where a character is at a tick, as it is drawn there.
@@ -299,17 +606,16 @@ pub struct ClothPose<'a> {
 }
 
 /// What a [`CharacterCloth`] is made from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CharacterClothDesc {
     /// The joint that carries the garment: the cloth starts at rest under it.
     pub anchor: u16,
     /// Vertices of the character's mesh, inside the part, that stay where the skeleton puts them.
     /// Vertices at one place move as one: they follow the first of them named here.
     ///
-    /// They are skinned linearly, whatever the character's skinning method is. On a character
-    /// skinned with dual quaternions ([`Characters::set_mesh_skinning`], or the live setting
-    /// `geo.skinning_method`) a pin weighted to several joints leaves the body where those joints
-    /// turn apart, by up to 88 mm measured at 90 degrees. A pin on one rigid joint stays on it.
+    /// They are skinned as [`CharacterCloth::set_skinning`] says, which should be the character's
+    /// own method: with another one a pin weighted to several joints leaves the body where those
+    /// joints turn apart, by up to 88 mm measured at 90 degrees.
     pub pinned: Vec<u32>,
     /// How the cloth behaves. Its mesh, position, rotation and attachments are filled in.
     pub cloth: ClothDesc,
@@ -401,6 +707,8 @@ fn rigid(x: Vec3, y: Vec3) -> Option<Quat> {
 pub struct CharacterCloth {
     part: Arc<ClothPart>,
     anchor: u16,
+    /// How the pins are skinned.
+    skinning: SkinningMethod,
     sim: ClothSim,
     /// The part's vertex each of the simulation's attachments holds.
     pins: Vec<u32>,
@@ -437,14 +745,15 @@ impl CharacterCloth {
             }
             // One attachment a place: the simulation moves its vertices as one.
             let i = v - range.start;
-            let place = |i: u32| part.weld[i as usize];
+            let place = |i: u32| part.surface.weld[i as usize];
             if !pins.iter().any(|p| place(*p) == place(i)) {
                 pins.push(i);
             }
         }
         let held = (0..part.bind.len() as u32)
             .filter_map(|i| {
-                let same = |p: &u32| part.weld[*p as usize] == part.weld[i as usize];
+                let same =
+                    |p: &u32| part.surface.weld[*p as usize] == part.surface.weld[i as usize];
                 pins.iter().position(same).map(|k| (i, k as u32))
             })
             .collect();
@@ -452,7 +761,7 @@ impl CharacterCloth {
         let cloth = ClothDesc {
             mesh: ClothMesh {
                 positions: part.bind.iter().map(|p| *p * size).collect(),
-                triangles: part.triangles.clone(),
+                triangles: part.surface.triangles.clone(),
             },
             position: frame.position,
             rotation: frame.rotation,
@@ -460,7 +769,12 @@ impl CharacterCloth {
                 .iter()
                 .map(|&i| ClothAttachment {
                     vertex: i,
-                    target: Some(frame.local(part.skin(i as usize, pose.rows))),
+                    target: Some(
+                        frame.local(
+                            part.surface
+                                .skin(i as usize, pose.rows, SkinningMethod::Linear)[0],
+                        ),
+                    ),
                 })
                 .collect(),
             ..desc.cloth.clone()
@@ -468,6 +782,7 @@ impl CharacterCloth {
         let mut out = Self {
             sim: ClothSim::new(&cloth).map_err(refused)?,
             anchor: desc.anchor,
+            skinning: SkinningMethod::Linear,
             skinned: vec![Vec3::ZERO; pins.len()],
             pins,
             held,
@@ -480,9 +795,21 @@ impl CharacterCloth {
         Ok(out)
     }
 
+    /// The garment at the last tick, in the character's model space: one position for each of its
+    /// part's [`ClothPart::vertices`].
+    pub fn positions(&self) -> &[Vec3] {
+        &self.ticks[1]
+    }
+
     /// The part it is the cloth of.
     pub fn part(&self) -> &Arc<ClothPart> {
         &self.part
+    }
+
+    /// How the pins are skinned from the next tick on: the character's own method, which
+    /// [`ClothUse::skinning`] tells. Linear until set.
+    pub fn set_skinning(&mut self, method: SkinningMethod) {
+        self.skinning = method;
     }
 
     /// Steps the cloth by `dt` seconds to `pose`: once a tick, after the rigid step, with the
@@ -563,7 +890,8 @@ impl CharacterCloth {
     fn aim(&mut self, pose: &ClothPose<'_>) -> Result<Frame, CharacterError> {
         let frame = Frame::new(pose, self.anchor)?;
         for (at, &i) in self.skinned.iter_mut().zip(&self.pins) {
-            *at = self.part.skin(i as usize, pose.rows);
+            let surface = &self.part.surface;
+            [*at, _, _] = surface.skin(i as usize, pose.rows, self.skinning);
         }
         for (k, at) in self.skinned.iter().enumerate() {
             self.sim
@@ -604,12 +932,27 @@ impl CharacterCloth {
 /// Garments of the characters some view saw in the last prepared frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClothStats {
-    /// Drawn where the simulation put them.
+    /// Drawn where the simulation put them, or on the way from there to the skinned mesh.
     pub drawn: u32,
-    /// Skinned with the rest of the character: it was too far for cloth or drawn from another
-    /// mesh than the garment's, a position was not finite, or another feature had prepared the
+    /// Of those, the ones on the way: near the end of the near LOD
+    /// ([`crate::CharacterLodChain::cloth_share`]).
+    pub eased: u32,
+    /// Skinned with the rest of the character: it was too far for cloth or drawn from a mesh the
+    /// garment is not on ([`ClothPart::draws`]), a position was not finite, or another feature had prepared the
     /// shared skinning pass first ([`Characters::with_skinning`]).
     pub skinned: u32,
+}
+
+/// How the last prepared frame used the garment of an entity's character
+/// ([`Characters::cloth_uses`]).
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClothUse {
+    pub entity: Entity,
+    /// A view or shadow map saw the character, at a LOD and from a mesh that draw its garment.
+    pub shown: bool,
+    /// How the character is skinned, for [`CharacterCloth::set_skinning`].
+    pub skinning: SkinningMethod,
 }
 
 /// A character's garment as it is drawn.
@@ -619,20 +962,78 @@ struct Garment {
     /// Where the next frame draws it, in model space.
     positions: Vec<Vec3>,
     finite: bool,
-    /// What the last frame that drew it wrote.
+    /// What the last frame that drew it wrote, on `mesh`.
     vertices: Vec<SkinnedVertex>,
+    mesh: CharacterMeshId,
+    /// Where a lighter mesh's vertices are this frame.
+    placed: Vec<Vec3>,
     /// Drawn from the simulation in the last prepared frame.
     drawn: bool,
     /// The next frame shows no motion of the cloth's own.
     still: bool,
-    /// Set by a component and not by the handle.
-    ecs: bool,
+    /// The entity whose component set it; `None` when the handle did.
+    entity: Option<Entity>,
+    /// [`ClothUse::shown`] in the last prepared frame.
+    shown: bool,
+}
+
+impl Garment {
+    fn new(part: &Arc<ClothPart>, entity: Option<Entity>) -> Self {
+        let (vertices, placed) = part.room();
+        let mut out = Self {
+            part: Arc::clone(part),
+            positions: Vec::with_capacity(part.bind.len()),
+            finite: false,
+            vertices: Vec::with_capacity(vertices),
+            mesh: part.surface.mesh,
+            placed: Vec::with_capacity(placed),
+            drawn: false,
+            still: false,
+            entity,
+            shown: false,
+        };
+        out.vertices.extend_from_slice(&part.surface.authored);
+        out
+    }
+
+    /// Fills `vertices` as the garment is on `mesh`, and gives its first vertex there; `None` when
+    /// it is not on it. With `ease`, a share below 1, the character's palette and its method, the
+    /// garment is that much the simulation's and the rest the skinned mesh's. Allocates nothing,
+    /// whichever mesh the last frame drew.
+    fn shape(
+        &mut self,
+        mesh: CharacterMeshId,
+        still: bool,
+        ease: Option<(f32, &[[f32; 12]], SkinningMethod)>,
+    ) -> Option<u32> {
+        let (surface, follow) = self.part.on(mesh)?;
+        // Another mesh's vertices are no motion of the cloth's own.
+        let changed = self.mesh != mesh;
+        if changed {
+            self.mesh = mesh;
+            self.vertices.clear();
+            self.vertices.extend_from_slice(&surface.authored);
+        }
+        let positions = match follow {
+            Some(follow) => {
+                place(follow, &self.positions, &mut self.placed);
+                &self.placed
+            }
+            None => &self.positions,
+        };
+        let still = still || changed;
+        surface.rebuild(positions, still, &mut self.vertices);
+        if let Some((share, rows, method)) = ease {
+            surface.ease(rows, method, share, still, &mut self.vertices);
+        }
+        Some(surface.first)
+    }
 }
 
 /// An entity's garment as extract copied it.
 #[derive(Debug)]
 struct Extracted {
-    entity: u64,
+    entity: Entity,
     part: Arc<ClothPart>,
     /// Its positions in [`Extract::positions`].
     positions: Range<usize>,
@@ -650,6 +1051,8 @@ pub(super) struct ClothStore {
     garments: BTreeMap<u32, Garment>,
     extract: Extract,
     stats: ClothStats,
+    /// The palette of the garment being eased.
+    rows: Vec<[f32; 12]>,
 }
 
 impl ClothStore {
@@ -660,26 +1063,19 @@ impl ClothStore {
         skinning: &Skinning,
         (id, instance): (u32, InstanceId),
         part: &Arc<ClothPart>,
-        ecs: bool,
+        entity: Option<Entity>,
         fill: impl FnOnce(&mut Vec<Vec3>),
     ) {
-        let new = || Garment {
-            part: Arc::clone(part),
-            positions: Vec::with_capacity(part.bind.len()),
-            finite: false,
-            vertices: part.authored.clone(),
-            drawn: false,
-            still: false,
-            ecs,
-        };
+        let new = || Garment::new(part, entity);
         let garment = self.garments.entry(id).or_insert_with(new);
         if !Arc::ptr_eq(&garment.part, part) {
             *garment = new();
         }
-        garment.ecs = ecs;
+        garment.entity = entity;
         garment.positions.clear();
         fill(&mut garment.positions);
-        let sphere = sphere(&garment.positions);
+        // A lighter mesh's vertex is inside the simulated triangles but for what is left over.
+        let sphere = sphere(&garment.positions).map(|(centre, r)| (centre, r + part.reach));
         garment.finite = sphere.is_some();
         skinning.set_extra_bounds(instance, sphere);
     }
@@ -731,12 +1127,12 @@ pub(super) fn extract(state: &mut State, world: &World) {
         let start = out.positions.len();
         cloth.blend(alpha, &mut out.positions);
         out.garments.push(Extracted {
-            entity: entity.to_bits(),
+            entity,
             part: Arc::clone(&cloth.part),
             positions: start..out.positions.len(),
         });
     }
-    out.garments.sort_unstable_by_key(|g| g.entity);
+    out.garments.sort_unstable_by_key(|g| g.entity.to_bits());
 }
 
 /// Gives the characters of entities the garments of the last extract, and takes them from those
@@ -751,16 +1147,16 @@ pub(super) fn sync_ecs(state: &mut State, ecs: &BTreeMap<u64, EcsCharacter>) {
         let (cloth, to) = (&mut state.cloth, (id, instance));
         match extracted
             .garments
-            .binary_search_by_key(entity, |g| g.entity)
+            .binary_search_by_key(entity, |g| g.entity.to_bits())
         {
             Ok(at) => {
                 let g = &extracted.garments[at];
                 let positions = &extracted.positions[g.positions.clone()];
-                cloth.set(&state.skinning, to, &g.part, true, |out| {
+                cloth.set(&state.skinning, to, &g.part, Some(g.entity), |out| {
                     out.extend_from_slice(positions);
                 });
             }
-            Err(_) if cloth.garments.get(&id).is_some_and(|g| g.ecs) => {
+            Err(_) if cloth.garments.get(&id).is_some_and(|g| g.entity.is_some()) => {
                 cloth.remove(&state.skinning, to);
             }
             Err(_) => {}
@@ -777,27 +1173,39 @@ pub(super) fn draw(state: &mut State, frame: u64) {
     let (characters, skinning) = (&state.characters, &state.skinning);
     let late = skinning.prepared(frame);
     let ClothStore {
-        garments, stats, ..
+        garments,
+        stats,
+        rows,
+        ..
     } = &mut state.cloth;
     *stats = ClothStats::default();
     garments.retain(|id, _| characters.contains_key(id));
     for (id, garment) in garments {
         let was_drawn = std::mem::take(&mut garment.drawn);
+        garment.shown = false;
         let Some(c) = characters.get(id).filter(|c| c.seen) else {
             continue;
         };
         let still = std::mem::take(&mut garment.still) || !was_drawn;
-        let near = matches!(c.lod, CharacterLod::Hero | CharacterLod::Near);
-        if !late && near && garment.finite && c.drawn == Some(garment.part.mesh.0 as usize) {
-            garment
-                .part
-                .rebuild(&garment.positions, still, &mut garment.vertices);
+        let near = matches!(c.lod, CharacterLod::Hero | CharacterLod::Near) && c.cloth_share > 0.0;
+        let drawn = c.drawn.map(|mesh| CharacterMeshId(mesh as u32));
+        let on = drawn.filter(|m| near && garment.part.draws(*m));
+        garment.shown = on.is_some();
+        let ready = on.filter(|_| !late && garment.finite);
+        let eased = c.cloth_share < 1.0;
+        let ease = (eased && ready.is_some()).then(|| {
+            skinning.palette_rows(c.instance, rows);
+            let method = skinning.instance_method(c.instance).unwrap_or_default();
+            (c.cloth_share, rows.as_slice(), method)
+        });
+        if let Some(first) = ready.and_then(|mesh| garment.shape(mesh, still, ease)) {
             garment.drawn = skinning
-                .set_deformed(c.instance, garment.part.first, &garment.vertices)
+                .set_deformed(c.instance, first, &garment.vertices)
                 .is_ok();
         }
         if garment.drawn {
             stats.drawn += 1;
+            stats.eased += u32::from(eased);
         } else {
             stats.skinned += 1;
         }
@@ -817,6 +1225,38 @@ impl Characters {
         data: &MeshData,
         part: u32,
     ) -> Result<Arc<ClothPart>, CharacterError> {
+        self.cloth_part_with_lods(mesh, data, part, &[])
+    }
+
+    /// [`Self::cloth_part`], drawn from the simulation on these lighter meshes of the character too
+    /// ([`Self::set_mesh_lods`]). Each vertex of a lighter mesh's garment follows the nearest point of
+    /// the full garment at rest, on the side it faces.
+    ///
+    /// Refuses what [`Self::cloth_part`] refuses of each mesh, one mesh twice, and a vertex farther
+    /// from the full garment than a tenth of the radius of a sphere round it, which it names.
+    pub fn cloth_part_with_lods(
+        &self,
+        mesh: CharacterMeshId,
+        data: &MeshData,
+        part: u32,
+        lods: &[ClothLodMesh<'_>],
+    ) -> Result<Arc<ClothPart>, CharacterError> {
+        let mut out = ClothPart::new(self.cloth_surface(mesh, data, part)?);
+        for lod in lods {
+            if out.draws(lod.mesh) {
+                return invalid(format!("character mesh {} is given twice", lod.mesh.0));
+            }
+            out.follow(self.cloth_surface(lod.mesh, lod.data, lod.part)?)?;
+        }
+        Ok(Arc::new(out))
+    }
+
+    fn cloth_surface(
+        &self,
+        mesh: CharacterMeshId,
+        data: &MeshData,
+        part: u32,
+    ) -> Result<Surface, CharacterError> {
         let source = self.lock().mesh_at(mesh)?.source;
         data.validate()?;
         if !data.is_skinned()
@@ -832,7 +1272,7 @@ impl Characters {
                 parts: parts.len(),
             });
         };
-        ClothPart::new(mesh, data, part, range).map(Arc::new)
+        Surface::new(mesh, data, part, range)
     }
 
     /// Draws a character's garment where `cloth` is, `alpha` of the way between its two ticks,
@@ -841,8 +1281,8 @@ impl Characters {
     /// the last tick. A character has one garment.
     ///
     /// The garment is skinned with the character instead in a frame that draws the character
-    /// beyond the near LOD or from another mesh than the garment's, when a position is not
-    /// finite, or when another feature prepared a shared skinning pass first
+    /// beyond the near LOD or from a mesh the garment is not on ([`ClothPart::draws`]), when a
+    /// position is not finite, or when another feature prepared a shared skinning pass first
     /// ([`Self::with_skinning`]); [`Self::cloth_stats`] counts those.
     pub fn set_cloth(
         &self,
@@ -861,7 +1301,7 @@ impl Characters {
             Some((cloth, alpha)) => {
                 state
                     .cloth
-                    .set(&state.skinning, to, &cloth.part, false, |out| {
+                    .set(&state.skinning, to, &cloth.part, None, |out| {
                         cloth.blend(alpha, out);
                     });
             }
@@ -873,5 +1313,273 @@ impl Characters {
     /// How the last prepared frame drew the garments of the characters it saw.
     pub fn cloth_stats(&self) -> ClothStats {
         self.lock().cloth.stats
+    }
+
+    /// Replaces `out` with one entry for each entity that wore a [`CharacterCloth`] in the last
+    /// prepared frame, sorted by entity. A garment without an entry has not been drawn yet. What
+    /// steps garments reads it to leave out those nobody sees.
+    pub fn cloth_uses(&self, out: &mut Vec<ClothUse>) {
+        out.clear();
+        let guard = self.lock();
+        let state = &*guard;
+        out.extend(state.cloth.garments.iter().filter_map(|(id, g)| {
+            let method = |c: &super::CharacterEntry| state.skinning.instance_method(c.instance);
+            let skinning = state.characters.get(id).and_then(method);
+            g.entity.map(|entity| ClothUse {
+                entity,
+                shown: g.shown,
+                skinning: skinning.unwrap_or_default(),
+            })
+        }));
+        drop(guard);
+        out.sort_unstable_by_key(|u| u.entity.to_bits());
+    }
+}
+
+/// How a lighter mesh's garment is bound and placed (CHAR-42), on shapes no simulation makes.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sheet of `columns` × `rows` over 0.5 m by 1 m, facing +z, at `z`, moved by `shift` in its
+    /// plane. Turned over it faces -z.
+    fn sheet((columns, rows): (u32, u32), shift: [f32; 2], z: f32, over: bool) -> MeshData {
+        let cloth = ClothMesh::sheet(0.5, 1.0, columns, rows);
+        let place = |p: &Vec3| [p.x + shift[0], p.y + shift[1], z];
+        let mut indices: Vec<u32> = cloth.triangles.iter().flatten().copied().collect();
+        if over {
+            indices
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .for_each(|t| t.swap(1, 2));
+        }
+        let n = cloth.positions.len();
+        MeshData {
+            positions: cloth.positions.iter().map(place).collect(),
+            normals: vec![[0.0, 0.0, if over { -1.0 } else { 1.0 }]; n],
+            joints: vec![[0; 4]; n],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; n],
+            indices,
+            ..MeshData::default()
+        }
+    }
+
+    /// `b` after `a`, in one submesh.
+    fn both(mut a: MeshData, b: MeshData) -> MeshData {
+        let base = a.positions.len() as u32;
+        a.positions.extend(b.positions);
+        a.normals.extend(b.normals);
+        a.joints.extend(b.joints);
+        a.weights.extend(b.weights);
+        a.indices.extend(b.indices.iter().map(|i| i + base));
+        a
+    }
+
+    fn surface(mesh: u32, data: &MeshData) -> Surface {
+        let all = 0..data.indices.len() as u32;
+        Surface::new(CharacterMeshId(mesh), data, 0, all).unwrap()
+    }
+
+    /// `full` with `lod` bound to it.
+    fn bound(full: &MeshData, lod: &MeshData) -> ClothPart {
+        let mut part = ClothPart::new(surface(0, full));
+        part.follow(surface(1, lod)).unwrap();
+        part
+    }
+
+    fn placed(part: &ClothPart, positions: &[Vec3]) -> Vec<Vec3> {
+        let mut out = Vec::new();
+        place(&part.lods[0].follow, positions, &mut out);
+        out
+    }
+
+    #[test]
+    fn an_authored_lod_follows_the_surface() {
+        const RADIUS: f32 = 0.5;
+        const OFF: f32 = 0.005;
+        let full = sheet((17, 33), [0.0; 2], 0.0, false);
+        // No vertex of it is one of the full mesh's, and none is past its edge.
+        let mut lod = sheet((6, 12), [0.0; 2], OFF, false);
+        for p in &mut lod.positions {
+            (p[0], p[1]) = (p[0] * 0.93, p[1] * 0.93 - 0.01);
+        }
+        let part = bound(&full, &lod);
+        assert!((part.reach - OFF).abs() < 1e-6, "{}", part.reach);
+        let bent = |p: &Vec3, radius: f32| {
+            let (s, c) = (p.x / RADIUS).sin_cos();
+            Vec3::new(s * radius, p.y, c * radius)
+        };
+        let positions: Vec<Vec3> = part.bind.iter().map(|p| bent(p, RADIUS)).collect();
+        let edge = (0.5f32 / 16.0).hypot(1.0 / 32.0);
+        let most = edge * edge / (8.0 * RADIUS) + 1e-4;
+        for (at, p) in placed(&part, &positions).iter().zip(&lod.positions) {
+            let out = at.x.hypot(at.z) - (RADIUS + OFF);
+            assert!(
+                out.abs() <= most,
+                "{out} m from the cylinder; the most is {most}"
+            );
+            let far = (*at - bent(&v3(*p), RADIUS + OFF)).length();
+            assert!(far < edge, "{far} m from its own place");
+        }
+        // The control: without what is left over it is on the cloth, 5 mm in.
+        let mut flat = part.lods[0].follow.clone();
+        flat.iter_mut().for_each(|f| f.off = Vec3::ZERO);
+        let mut on = Vec::new();
+        place(&flat, &positions, &mut on);
+        assert!(on.iter().all(|p| p.x.hypot(p.z) < RADIUS + 1e-6));
+    }
+
+    #[test]
+    fn a_rigid_move_moves_a_lod_rigidly() {
+        let full = sheet((9, 17), [0.0; 2], 0.0, false);
+        // Past the full sheet's edge on two sides, so what is left over is in every direction.
+        let lod = sheet((5, 7), [0.02, 0.03], 0.01, false);
+        let part = bound(&full, &lod);
+        for (axis, angle) in [
+            (Vec3::UP, 1.1),
+            (Vec3::new(0.6, 0.0, 0.8), 2.7),
+            (Vec3::new(0.0, 0.6, -0.8), -3.0),
+        ] {
+            let turn = Quat::from_axis_angle(axis, angle);
+            let moved = |p: Vec3| turn.rotate(p) + Vec3::new(0.7, 1.4, -0.3);
+            let positions: Vec<Vec3> = part.bind.iter().map(|p| moved(*p)).collect();
+            for (at, p) in placed(&part, &positions).iter().zip(&lod.positions) {
+                let off = (*at - moved(v3(*p))).length();
+                assert!(off < 1e-5, "{off} m");
+            }
+        }
+    }
+
+    /// A seam's vertices are at one place with normals a little apart: one binding, one bit
+    /// pattern, wherever the cloth goes. So are a hem's, whose two normals face away.
+    #[test]
+    fn a_lod_seam_stays_closed() {
+        let full = both(
+            sheet((9, 17), [0.0; 2], 0.0, false),
+            sheet((9, 17), [0.0; 2], 0.0, true),
+        );
+        let mut lod = both(
+            sheet((4, 6), [0.0; 2], 0.004, false),
+            sheet((4, 6), [0.0; 2], 0.004, true),
+        );
+        let n = lod.positions.len() / 2;
+        for i in 0..n {
+            lod.normals[i] = [0.1 * (i % 3) as f32, 0.0, 1.0];
+        }
+        let part = bound(&full, &lod);
+        let wavy = |p: &Vec3| *p + Vec3::new(0.0, 0.0, 0.1 * (p.y * 9.0 + p.x * 5.0).sin());
+        let positions: Vec<Vec3> = part.bind.iter().map(wavy).collect();
+        let at = placed(&part, &positions);
+        for i in 0..n {
+            let bits = |p: Vec3| a3(p).map(f32::to_bits);
+            assert_eq!(bits(at[i]), bits(at[i + n]), "vertex {i}");
+        }
+    }
+
+    #[test]
+    fn a_lining_stays_inside() {
+        // The cloth and its lining 2 mm apart; the lighter mesh's lining is nearer the outside.
+        let full = both(
+            sheet((9, 17), [0.0; 2], 0.001, false),
+            sheet((9, 17), [0.0; 2], -0.001, true),
+        );
+        let lod = both(
+            sheet((4, 6), [0.0; 2], 0.001, false),
+            sheet((4, 6), [0.0; 2], 0.0004, true),
+        );
+        let part = bound(&full, &lod);
+        let outside = (part.bind.len() / 2) as u32;
+        let all = Triangles::new(&part.surface.triangles, &part.bind);
+        for (i, f) in part.lods[0].follow.iter().enumerate() {
+            let lining = i >= lod.positions.len() / 2;
+            assert_eq!(f.corners[0] >= outside, lining, "vertex {i}");
+            // The control: by distance alone every one is on the outside.
+            let (_, near) = all.nearest(v3(lod.positions[i]), |_| true).unwrap();
+            assert!(near.corners[0] < outside, "vertex {i}");
+        }
+        // Where nothing faces a place, all of it counts.
+        let part = bound(
+            &sheet((9, 17), [0.0; 2], 0.0, false),
+            &sheet((4, 6), [0.0; 2], 0.0, true),
+        );
+        assert!(part.reach < 1e-6, "{}", part.reach);
+    }
+
+    /// The search that leaves triangles out finds what a search through all of them finds.
+    #[test]
+    fn the_search_misses_nothing() {
+        let full = sheet((9, 17), [0.0; 2], 0.0, false);
+        let mut part = ClothPart::new(surface(0, &full));
+        for p in &mut part.bind {
+            p.z = 0.08 * (p.y * 11.0).sin() * (p.x * 9.0).cos();
+        }
+        let sorted = Triangles::new(&part.surface.triangles, &part.bind);
+        for k in 0..500 {
+            let (a, b, c) = ((k % 7) as f32, (k % 11) as f32, (k % 13) as f32);
+            let p = Vec3::new(a * 0.09 - 0.27, 0.1 - b * 0.12, c * 0.03 - 0.18);
+            let mut best = (f32::INFINITY, [0; 3]);
+            for t in &part.surface.triangles {
+                let at = t.map(|i| part.bind[i as usize]);
+                let left = p - blend3(at, nearest(p, at));
+                if left.dot(left) < best.0 {
+                    best = (left.dot(left), *t);
+                }
+            }
+            let (squared, found) = sorted.nearest(p, |_| true).unwrap();
+            assert_eq!((squared, found.corners), best, "{p:?}");
+        }
+    }
+
+    /// Frames that change mesh reuse the room a garment starts with, a lighter mesh with more
+    /// vertices than the full one included.
+    #[test]
+    fn changing_mesh_makes_no_room() {
+        let full = sheet((9, 17), [0.0; 2], 0.0, false);
+        let mut part = ClothPart::new(surface(0, &full));
+        let lods = [(5, 9), (12, 20)].map(|grid| sheet(grid, [0.0; 2], 0.0, false));
+        for (mesh, lod) in (1..).zip(&lods) {
+            part.follow(surface(mesh, lod)).unwrap();
+        }
+        let mut garment = Garment::new(&Arc::new(part), None);
+        garment
+            .positions
+            .extend_from_slice(&garment.part.bind.clone());
+        let room = |g: &Garment| {
+            let at = (g.vertices.as_ptr(), g.placed.as_ptr());
+            (at, g.vertices.capacity(), g.placed.capacity())
+        };
+        let start = room(&garment);
+        let rows = [[1.0, 0.0, 0.0, 0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]];
+        for (k, mesh) in [0, 1, 2, 0, 2, 1, 1, 0].into_iter().enumerate() {
+            let rows = rows.as_slice();
+            let ease = (k % 3 != 0).then_some((0.5, rows, SkinningMethod::DualQuat));
+            assert_eq!(garment.shape(CharacterMeshId(mesh), false, ease), Some(0));
+            let vertices = [&full, &lods[0], &lods[1]][mesh as usize].positions.len();
+            assert_eq!(garment.vertices.len(), vertices);
+            assert_eq!(room(&garment), start, "mesh {mesh}");
+        }
+        assert_eq!(garment.shape(CharacterMeshId(3), false, None), None);
+    }
+
+    /// What binding a lighter mesh costs once at load, printed.
+    #[test]
+    #[ignore = "a benchmark"]
+    fn measure_binding() {
+        let _alone = euc_verify_harness::bench::exclusive();
+        for (name, full, lod) in [
+            ("600 to 1,102 triangles", (20, 30), (20, 30)),
+            ("16,384 to 32,258 triangles", (128, 128), (128, 128)),
+        ] {
+            let full = sheet(full, [0.0; 2], 0.0, false);
+            let lod = sheet(lod, [0.003, 0.002], 0.005, false);
+            let start = std::time::Instant::now();
+            let part = bound(&full, &lod);
+            let took = start.elapsed();
+            println!(
+                "bind {name}: {took:?}, {} vertices",
+                part.lods[0].follow.len()
+            );
+        }
     }
 }

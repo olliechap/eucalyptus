@@ -424,6 +424,21 @@ impl ManifestBuilder {
         taken
     }
 
+    /// Takes every interior's payloads of `kind` out. The interiors stay.
+    pub fn take_interior_payloads(&mut self, kind: u64) -> Vec<(InteriorId, PayloadRecord)> {
+        let mut taken = Vec::new();
+        for (id, entry) in &mut self.interiors {
+            entry.payloads.retain(|payload| {
+                let stays = payload.kind != kind;
+                if !stays {
+                    taken.push((*id, *payload));
+                }
+                stays
+            });
+        }
+        taken
+    }
+
     /// Declares a data layer. Adding the same layer again with the same values is fine.
     pub fn add_layer(&mut self, layer: ManifestLayer) -> &mut Self {
         self.layers.push(layer);

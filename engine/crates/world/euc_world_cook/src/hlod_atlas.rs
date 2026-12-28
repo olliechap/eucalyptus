@@ -13,11 +13,15 @@
 //! the child's own atlas, so a parent never reads a child's materials. Normals come from the
 //! source's vertex normals (or the child's normal atlas), never from a normal map. The texels
 //! round each chart are dilated for the padding and the rest take the atlas's mean, so
-//! filtering and mips never pull in black.
+//! filtering and mips never pull in black. A triangle too small to hold a texel's centre bakes
+//! the texel its own centre is in.
 //!
-//! The textures are cooked like lightmaps' (`cook_texture`, block compression, full mips, the
-//! default BC7 quality): albedo and emissive BC7 sRGB, normal and orm BC7 linear. Every step is
-//! a pure function of the inputs (adds, multiplies, divides, square roots, the sRGB tables and
+//! A proxy with more charts than fit at [`HLOD_ATLAS_PADDING_PX`] gets thinner padding, 2 then 1
+//! texels, and past that a square of twice the side, up to [`HLOD_ATLAS_PX_MAX`] (WPART-45).
+//!
+//! The textures are cooked like lightmaps' (`cook_texture`, block compression, the default BC7
+//! quality), with the levels the padding keeps apart (1 + log2 of it): albedo and
+//! emissive BC7 sRGB, normal and orm BC7 linear. Every step is a pure function of the inputs (adds, multiplies, divides, square roots, the sRGB tables and
 //! sorted containers), single-threaded per proxy, so the bytes do not depend on worker count.
 
 use std::collections::BTreeMap;
@@ -28,13 +32,16 @@ use euc_asset_pipeline::{
     cook_texture, decode_material, optimize_mesh, Compression, CookedTexture, MaterialIr, MeshIr,
     Pixels, TextureIr, TextureUsage,
 };
-use euc_geometry_build::charts::{layout_charts, ChartSettings};
+use euc_geometry_build::charts::{layout_charts, ChartError, ChartLayout, ChartSettings};
 use euc_geometry_build::impostor::BakeTexture;
 use euc_geometry_build::sample::{srgb_encode, srgb_table, unorm8, Texture};
 use euc_world::{CellId, HlodAtlas};
 
-/// Texels kept clear round every chart of an atlas, at the atlas's full side.
+/// Texels kept clear round every chart of an atlas, at the atlas's full side, unless its charts
+/// only fit with fewer ([`crate::HlodProxyStats::atlas_padding`]).
 pub const HLOD_ATLAS_PADDING_PX: u32 = 4;
+/// The largest side an atlas grows to when its charts do not fit the one asked for.
+pub const HLOD_ATLAS_PX_MAX: u16 = 4096;
 
 /// The density the charts are laid out for: high enough that every atlas uses its full side.
 const ATLAS_TEXELS_PER_M: f32 = 1024.0;
@@ -146,12 +153,13 @@ enum Sampler {
         material: Box<MaterialIr>,
         textures: [Option<usize>; 4],
     },
-    /// A child proxy's atlas: albedo, normal, orm and emissive textures, and the emission the
-    /// emissive texture's 1.0 stands for.
+    /// A child proxy's atlas: albedo, normal, orm and emissive textures, the emission the
+    /// emissive texture's 1.0 stands for, and how many levels keep its charts apart.
     Atlas {
         textures: [usize; 3],
         emissive: Option<usize>,
         emissive_scale: f32,
+        levels: usize,
     },
 }
 
@@ -166,16 +174,45 @@ pub(crate) struct BakeSet {
     decoded: BTreeMap<AssetId, usize>,
 }
 
-/// A cooked texture's top level as 8-bit texels.
-fn decode_texture(bytes: &[u8]) -> Result<BakeTexture, String> {
+/// A cooked texture's top level as 8-bit texels, and how many levels it was cooked with.
+fn decode_texture(bytes: &[u8]) -> Result<(BakeTexture, usize), String> {
     let cooked = CookedTexture::decode(bytes).map_err(|e| e.to_string())?;
     let rgba = cooked.level_rgba8(0).map_err(|e| e.to_string())?;
-    Ok(BakeTexture {
+    let texture = BakeTexture {
         width: cooked.width,
         height: cooked.height,
         rgba,
         srgb: cooked.format.is_srgb(),
-    })
+    };
+    Ok((texture, cooked.mips.len()))
+}
+
+/// Lays the charts of `mesh` out in the first square they fit: of `px` texels a side with 4, 2
+/// and then 1 texels of padding, then of twice the side the same way. Gives the side and padding
+/// it took with the layout.
+fn layout(mesh: &MeshIr, px: u16) -> Result<(ChartLayout, u16, u32), String> {
+    let mut side = px;
+    loop {
+        for padding in [HLOD_ATLAS_PADDING_PX, 2, 1] {
+            let settings = ChartSettings {
+                texels_per_m: ATLAS_TEXELS_PER_M,
+                padding,
+                max_resolution: u32::from(side),
+            };
+            match layout_charts(&mesh.positions, &mesh.indices, &settings) {
+                Ok(layout) => return Ok((layout, side, padding)),
+                Err(ChartError::DoNotFit(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if side >= HLOD_ATLAS_PX_MAX {
+            return Err(format!(
+                "its charts do not fit an atlas of {side} texels a side with 1 texel of padding; \
+                 lower world.hlod_max_triangles"
+            ));
+        }
+        side *= 2;
+    }
 }
 
 impl BakeSet {
@@ -206,7 +243,7 @@ impl BakeSet {
             *slot = Some(match self.decoded.get(id) {
                 Some(index) => *index,
                 None => {
-                    let decoded =
+                    let (decoded, _) =
                         decode_texture(texture).map_err(|e| format!("texture {id}: {e}"))?;
                     self.textures.push(decoded);
                     self.decoded.insert(*id, self.textures.len() - 1);
@@ -228,8 +265,10 @@ impl BakeSet {
         emissive_scale: f32,
     ) -> Result<u32, String> {
         let atlas = HlodAtlas::parse(bytes).map_err(|e| e.to_string())?;
+        let mut levels = usize::MAX;
         let mut push = |bytes: &[u8]| -> Result<usize, String> {
-            let texture = decode_texture(bytes)?;
+            let (texture, cooked) = decode_texture(bytes)?;
+            levels = levels.min(cooked);
             if texture.width != u32::from(atlas.px) || texture.height != u32::from(atlas.px) {
                 return Err("a texture is not the atlas's side".into());
             }
@@ -242,6 +281,7 @@ impl BakeSet {
             textures,
             emissive,
             emissive_scale,
+            levels,
         });
         Ok(self.samplers.len() as u32 - 1)
     }
@@ -412,6 +452,9 @@ pub(crate) struct BakedAtlas {
     pub(crate) mesh: MeshIr,
     /// The atlas container (`MHAT`).
     pub(crate) bytes: Vec<u8>,
+    /// Its side and the texels kept clear round each chart.
+    pub(crate) px: u16,
+    pub(crate) padding: u32,
     pub(crate) emissive_scale: f32,
     pub(crate) charts: u32,
     pub(crate) texels_baked: u32,
@@ -420,24 +463,16 @@ pub(crate) struct BakedAtlas {
 
 impl BakeSet {
     /// Bakes the atlas of `simplified` (one submesh, positions and normals) at `px` texels a
-    /// side from this set. `error_m` is how far the simplifier may have moved the surface.
+    /// side, or more when its charts do not fit, from this set. `error_m` is how far the
+    /// simplifier may have moved the surface.
     pub(crate) fn bake(
         &self,
         simplified: &MeshIr,
         px: u16,
         error_m: f32,
     ) -> Result<BakedAtlas, String> {
+        let (layout, px, padding) = layout(simplified, px)?;
         let side = usize::from(px);
-        let layout = layout_charts(
-            &simplified.positions,
-            &simplified.indices,
-            &ChartSettings {
-                texels_per_m: ATLAS_TEXELS_PER_M,
-                padding: HLOD_ATLAS_PADDING_PX,
-                max_resolution: u32::from(px),
-            },
-        )
-        .map_err(|e| e.to_string())?;
         let positions: Vec<V3> = layout
             .remap
             .iter()
@@ -526,6 +561,21 @@ impl BakeSet {
         let mut claimed = vec![false; side * side];
         let mut filled = vec![false; side * side];
         let (mut texels_baked, mut texels_unmatched) = (0u32, 0u32);
+        // What the point of proxy triangle `t` at barycentric `w` is baked to.
+        let bake_at = |t: usize, w: V3| -> Option<Texel> {
+            let tri = layout.indices.as_chunks::<3>().0[t];
+            let p = tri.map(|i| positions[i as usize]);
+            let n = tri.map(|i| normals[i as usize]);
+            let normal = unit(mix(w, n[0], n[1], n[2]))
+                .or_else(|| unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))))
+                .unwrap_or([0.0, 1.0, 0.0]);
+            let reach = reach_of(texel_m[t]);
+            let (s, bary) = self.find(&grid, mix(w, p[0], p[1], p[2]), normal, reach)?;
+            let area = &areas[s as usize];
+            Some(self.shade(s, bary, area, texel_m[t], &textures, &table))
+        };
+        // Triangles that claim no texel by its centre, each with the texel its own centre is in.
+        let mut small: Vec<(usize, usize)> = Vec::new();
         for (t, tri) in layout.indices.as_chunks::<3>().0.iter().enumerate() {
             let uv = tri.map(|i| {
                 let uv = layout.uvs[i as usize];
@@ -536,9 +586,6 @@ impl BakeSet {
             if area2.abs() < 1e-12 || texel_m[t] <= 0.0 {
                 continue;
             }
-            let p = tri.map(|i| positions[i as usize]);
-            let n = tri.map(|i| normals[i as usize]);
-            let face = unit(cross(sub(p[1], p[0]), sub(p[2], p[0]))).unwrap_or([0.0, 1.0, 0.0]);
             let lo = [
                 uv[0][0].min(uv[1][0]).min(uv[2][0]),
                 uv[0][1].min(uv[1][1]).min(uv[2][1]),
@@ -548,13 +595,10 @@ impl BakeSet {
                 uv[0][1].max(uv[1][1]).max(uv[2][1]),
             ];
             let clamp = |v: f32| (v.floor().max(0.0) as usize).min(side - 1);
-            let reach = reach_of(texel_m[t]);
+            let mut held = false;
             for y in clamp(lo[1])..=clamp(hi[1]) {
                 for x in clamp(lo[0])..=clamp(hi[0]) {
                     let at = y * side + x;
-                    if claimed[at] {
-                        continue;
-                    }
                     let c = [x as f32 + 0.5, y as f32 + 0.5];
                     let edge = |a: V2, b: V2| {
                         (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
@@ -565,26 +609,39 @@ impl BakeSet {
                     if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
                         continue;
                     }
+                    if claimed[at] {
+                        continue;
+                    }
                     claimed[at] = true;
-                    let w = [w0, w1, w2];
-                    let point = mix(w, p[0], p[1], p[2]);
-                    let normal = unit(mix(w, n[0], n[1], n[2])).unwrap_or(face);
-                    match self.find(&grid, point, normal, reach) {
-                        Some((s, bary)) => {
-                            image[at] = self.shade(
-                                s,
-                                bary,
-                                &areas[s as usize],
-                                texel_m[t],
-                                &textures,
-                                &table,
-                            );
+                    held = true;
+                    match bake_at(t, [w0, w1, w2]) {
+                        Some(texel) => {
+                            image[at] = texel;
                             filled[at] = true;
                             texels_baked += 1;
                         }
                         None => texels_unmatched += 1,
                     }
                 }
+            }
+            if !held {
+                let centre = |k: usize| clamp((uv[0][k] + uv[1][k] + uv[2][k]) / 3.0);
+                small.push((t, centre(1) * side + centre(0)));
+            }
+        }
+        // Those last, so none takes a texel another triangle holds (WPART-45).
+        for (t, at) in small {
+            if claimed[at] {
+                continue;
+            }
+            claimed[at] = true;
+            match bake_at(t, [1.0 / 3.0; 3]) {
+                Some(texel) => {
+                    image[at] = texel;
+                    filled[at] = true;
+                    texels_baked += 1;
+                }
+                None => texels_unmatched += 1,
             }
         }
 
@@ -621,7 +678,7 @@ impl BakeSet {
 
         // Dilate for the padding: each pass gives an empty texel the mean of its filled
         // neighbours from the pass before.
-        for _ in 0..HLOD_ATLAS_PADDING_PX {
+        for _ in 0..padding {
             let mut grown: Vec<(usize, Texel)> = Vec::new();
             for y in 0..side {
                 for x in 0..side {
@@ -680,7 +737,8 @@ impl BakeSet {
             }
         }
 
-        // Encode and cook.
+        // Encode and cook, with the levels the padding keeps charts apart in.
+        let levels = 1 + padding.ilog2() as usize;
         let emissive_scale = image.iter().flat_map(|t| t.emissive).fold(0.0f32, |m, v| {
             if v.is_finite() {
                 m.max(v)
@@ -711,7 +769,10 @@ impl BakeSet {
                 srgb: usage == TextureUsage::Color,
             };
             cook_texture(&texture, usage, Compression::Block, true)
-                .map(|cooked| cooked.encode())
+                .map(|mut cooked| {
+                    cooked.mips.truncate(levels);
+                    cooked.encode()
+                })
                 .map_err(|e| e.to_string())
         };
         let albedo = cook("hlod atlas albedo", albedo, TextureUsage::Color)?;
@@ -753,6 +814,8 @@ impl BakeSet {
         Ok(BakedAtlas {
             mesh,
             bytes,
+            px,
+            padding,
             emissive_scale,
             charts: layout.charts,
             texels_baked,
@@ -805,10 +868,15 @@ impl BakeSet {
         let tri = &self.tris[s as usize];
         let uv = mix(w, tri.uv[0], tri.uv[1], tri.uv[2]);
         let samples = f64::from(world_area) / f64::from((texel_m * texel_m).max(1e-12));
+        // A child's atlas has only the levels that keep its charts apart: no coarser one.
+        let levels = match &self.samplers[tri.sampler as usize] {
+            Sampler::Material { .. } => usize::MAX,
+            Sampler::Atlas { levels, .. } => *levels,
+        };
         let sample = |index: usize| -> [f32; 4] {
             let texture = &textures[index];
             let level = texture.level_for(f64::from(uv_area), samples);
-            texture.sample(level, uv, table)
+            texture.sample(level.min(levels.saturating_sub(1)), uv, table)
         };
         let face = unit(cross(sub(tri.p[1], tri.p[0]), sub(tri.p[2], tri.p[0])))
             .unwrap_or([0.0, 1.0, 0.0]);
@@ -837,6 +905,7 @@ impl BakeSet {
                 textures: [albedo, normal, orm],
                 emissive,
                 emissive_scale,
+                levels: _,
             } => {
                 let a = sample(*albedo);
                 let n = sample(*normal);
@@ -851,5 +920,75 @@ impl BakeSet {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child atlas of 64 texels a side, its left half red and its right half blue, whose
+    /// textures keep `levels` levels.
+    fn two_colour_atlas(levels: usize) -> Vec<u8> {
+        let texture = |usage: TextureUsage| {
+            let rgba = (0..64 * 64)
+                .flat_map(|i| match i % 64 {
+                    0..32 => [255, 0, 0, 255],
+                    _ => [0, 0, 255, 255],
+                })
+                .collect();
+            let texture = TextureIr {
+                name: "halves".into(),
+                width: 64,
+                height: 64,
+                pixels: Pixels::Rgba8(rgba),
+                srgb: usage == TextureUsage::Color,
+            };
+            let mut cooked = cook_texture(&texture, usage, Compression::Block, true).unwrap();
+            cooked.mips.truncate(levels);
+            cooked.encode()
+        };
+        let (colour, linear) = (texture(TextureUsage::Color), texture(TextureUsage::Linear));
+        HlodAtlas {
+            px: 64,
+            albedo: &colour,
+            normal: &linear,
+            orm: &linear,
+            emissive: None,
+        }
+        .encode()
+    }
+
+    /// WPART-45: past the levels a child was cooked with its charts mix, so its parent reads
+    /// none of them however large its own texels are.
+    #[test]
+    fn a_parent_samples_no_level_its_child_does_not_have() {
+        let red = |levels: usize| {
+            let mut set = BakeSet::default();
+            let sampler = set.atlas_sampler(&two_colour_atlas(levels), 0.0).unwrap();
+            // A triangle 100 m wide over the whole atlas, read in the middle of its red half.
+            set.tris.push(BakeTri {
+                p: [[0.0, 0.0, 0.0], [0.0, 0.0, 100.0], [100.0, 0.0, 0.0]],
+                n: [[0.0, 1.0, 0.0]; 3],
+                uv: [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]],
+                sampler,
+            });
+            let table = srgb_table();
+            let textures: Vec<Texture<'_>> = set
+                .textures
+                .iter()
+                .map(|t| Texture::new(t, &table))
+                .collect();
+            let w = [0.5, 0.25, 0.25];
+            let texel = set.shade(0, w, &(5000.0, 0.5), 100.0, &textures, &table);
+            texel.albedo
+        };
+        for levels in 1..=3 {
+            let [r, _, b] = red(levels);
+            assert!(r > 0.95 && b < 0.05, "{levels} levels: {r} red, {b} blue");
+        }
+        // With every level it reads the last, which is both halves.
+        let [r, _, b] = red(7);
+        assert!((0.4..0.6).contains(&r) && (0.4..0.6).contains(&b));
     }
 }

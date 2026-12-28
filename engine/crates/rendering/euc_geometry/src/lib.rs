@@ -48,9 +48,9 @@ pub use meshlet::{
 };
 pub use skinning::{
     morph_point, posed_sphere, skin_normal, skin_normal_dq, skin_point, skin_point_dq,
-    skin_tangent, skin_tangent_dq, world_sphere, MorphTarget, MorphTargets, SkinSource,
-    SkinWeights, SkinnedVertex, Skinning, SkinningFeature, SkinningMethod, SkinningStats,
-    MAX_MORPH_TARGETS, SKINNED, SKINNED_STRIDE, SKIN_PASS,
+    skin_tangent, skin_tangent_dq, skin_vertex_rows, world_sphere, MorphTarget, MorphTargets,
+    SkinSource, SkinWeights, SkinnedVertex, Skinning, SkinningFeature, SkinningMethod,
+    SkinningStats, MAX_MORPH_TARGETS, SKINNED, SKINNED_STRIDE, SKIN_PASS,
 };
 pub use timing::PassTimings;
 pub use visbuffer::{

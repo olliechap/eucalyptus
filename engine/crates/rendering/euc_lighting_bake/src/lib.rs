@@ -28,7 +28,8 @@
 //! Bakes from cooked content (LGT-22): [`cell_scene`] builds a leaf cell's scene from a cooked
 //! world (its `static_meshes` and `static_lighting` payloads, cooked meshes and materials) and
 //! [`CellBaker`] bakes its probe volumes, lightmaps and captures through the steps above
-//! (`cell.rs`); `eucalyptus-cook light bake` runs it on a world on disk.
+//! (`cell.rs`); `eucalyptus-cook light bake` runs it on a folder `eucalyptus-cook world
+//! hlod` wrote, and with `--list` lists what it made in the world's manifest (LGT-66).
 //!
 //! `euc_lighting::bake_probes`, which renders cube maps through the live renderer, stays in
 //! `euc_lighting` as the in-editor preview bake: it shades with everything the renderer has
@@ -73,16 +74,18 @@ pub use cards::{
     MAX_COVERAGE_SAMPLES, SURFACE_CARD_STEP, SURFACE_CARD_STEP_VERSION,
 };
 pub use cell::{
-    capture_scene, cell_scene, keys as cell_bake_keys, BakeContent, CellBake, CellBakeSettings,
-    CellBaker, CellScene, TimeKey, MAX_TIME_KEYS,
+    capture_scene, cell_scene, interior_scene, keys as cell_bake_keys, BakeContent, CellBake,
+    CellBakeSettings, CellBaker, CellScene, InteriorBake, InteriorScene, TimeKey, MAX_TIME_KEYS,
 };
 pub use cell_payloads::{
-    baked_cell_payloads, baked_lighting_asset, baked_lighting_key_asset, capture_part_asset,
-    capture_payloads, key_directions, reflection_captures_asset, CellPayload,
+    baked_cell_payloads, baked_interior_payloads, baked_lighting_asset, baked_lighting_key_asset,
+    capture_part_asset, capture_payloads, interior_baked_lighting_asset,
+    interior_baked_lighting_key_asset, key_directions, reflection_captures_asset, CellPayload,
+    InteriorPayload,
 };
 pub use command::{
-    cook_light_bake, cook_light_bake_at, parse_cell, BakeQuality, LightBakeReport,
-    WORLD_MANIFEST_FILE,
+    cook_light_bake, cook_light_bake_at, parse_cell, BakePayloads, BakeQuality, LightBakeReport,
+    ListedPayloads,
 };
 pub use lighting_payload::{
     StaticLight, StaticLightShape, StaticLighting, MAX_STATIC_LIGHTS, STATIC_LIGHTING_KIND,

@@ -345,14 +345,7 @@ fn with_surfaces_at(
         std::sync::Arc::new(procgen_nodes()),
     ))?;
     // The shading models the client registers (`euc_client`), so graphs naming them compile.
-    registry.register(
-        MaterialSurface::new(root).with_shading_models(
-            [euc_materials::ShadingModelId(
-                euc_char_render::SKIN_MODEL_ID,
-            )]
-            .into(),
-        ),
-    )?;
+    registry.register(MaterialSurface::new(root).with_shading_models(client_shading_models()))?;
     registry.register(GameplaySurface::new(root))?;
     // The challenge tools too (NARR-18): a project with no `.mchal` files sees them check none.
     registry.register(NarrativeSurface::new(root).with_challenge_tools())?;
@@ -378,6 +371,17 @@ fn with_surfaces_at(
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;
     Ok(registry)
+}
+
+/// Every shading model the client registers besides the standard one: the characters' and
+/// `euc_materials`' leaves.
+fn client_shading_models() -> std::collections::BTreeSet<euc_materials::ShadingModelId> {
+    euc_char_render::shading_models()
+        .iter()
+        .map(|model| model.id)
+        .chain([euc_materials::LEAF_MODEL_ID])
+        .map(euc_materials::ShadingModelId)
+        .collect()
 }
 
 /// Every node type a procgen tool may run: the built-in and the offline nodes (PROC-12).
@@ -453,6 +457,14 @@ mod tests {
             let count = names.iter().filter(|n| profile.includes(n)).count();
             assert!(count >= 5, "{} holds {count} tools", profile.id);
         }
+    }
+
+    /// CHAR-44: the material tools compile a graph that names any model a game's client has: skin,
+    /// eye, teeth, leaf and cloth.
+    #[test]
+    fn the_material_tools_know_the_client_s_shading_models() {
+        let ids: Vec<u8> = client_shading_models().iter().map(|id| id.0).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
     }
 
     #[test]

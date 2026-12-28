@@ -42,7 +42,9 @@ pub const HLOD_STEP_NAME: &str = "euc.world.hlod_proxy";
 /// The proxy step's version. Bump it on any change to a proxy's bytes for the same inputs.
 ///
 /// 3: MHLD v3 descriptors, baked material atlases in the packed proxy (WPART-16).
-pub const HLOD_STEP_VERSION: u32 = 3;
+/// 4: atlases with thinner padding or a larger side when crowded, fewer levels, and small
+/// triangles baked (WPART-45).
+pub const HLOD_STEP_VERSION: u32 = 4;
 
 /// Cooks a world's HLOD proxies through the derived-data cache.
 #[derive(Clone, Copy)]
@@ -461,9 +463,9 @@ impl CookStep for ProxyStep<'_> {
 
 // --- The packed proxy: what the cache holds for one cell ---
 
-const PACK_HEADER: usize = 44;
+const PACK_HEADER: usize = 48;
 
-/// A proxy as one run of bytes: its nine counters, its descriptor's and its atlas's lengths, its
+/// A proxy as one run of bytes: its ten counters, its descriptor's and its atlas's lengths, its
 /// descriptor, its atlas and its mesh. A cell with no proxy packs to nothing.
 fn pack(proxy: Option<&HlodProxy>) -> Vec<u8> {
     let Some(proxy) = proxy else {
@@ -483,6 +485,7 @@ fn pack(proxy: Option<&HlodProxy>) -> Vec<u8> {
         stats.charts,
         stats.texels_baked,
         stats.texels_unmatched,
+        stats.atlas_padding,
         proxy.desc_bytes.len() as u32,
         proxy.atlas.len() as u32,
     ] {
@@ -499,12 +502,12 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
         return Ok(None);
     }
     let mut cursor = Cursor { bytes, at: 0 };
-    let mut counters = [0u32; 11];
+    let mut counters = [0u32; 12];
     for counter in &mut counters {
         *counter = cursor.u32()?;
     }
-    let desc_bytes = cursor.take(counters[9] as usize)?.to_vec();
-    let atlas = cursor.take(counters[10] as usize)?.to_vec();
+    let desc_bytes = cursor.take(counters[10] as usize)?.to_vec();
+    let atlas = cursor.take(counters[11] as usize)?.to_vec();
     let mesh = bytes[cursor.at..].to_vec();
     let desc = HlodDesc::decode(&desc_bytes).map_err(|e| e.to_string())?;
     let (mesh_id, desc_id) = hlod_asset_ids(world, cell);
@@ -541,6 +544,7 @@ fn unpack(world: AssetId, cell: CellId, bytes: &[u8]) -> Result<Option<HlodProxy
             charts: counters[6],
             texels_baked: counters[7],
             texels_unmatched: counters[8],
+            atlas_padding: counters[9],
         },
     }))
 }
@@ -779,6 +783,7 @@ mod tests {
                 charts: 0,
                 texels_baked: 0,
                 texels_unmatched: 0,
+                atlas_padding: 0,
             },
         }
     }
@@ -797,6 +802,7 @@ mod tests {
         proxy.desc.materials.clear();
         proxy.desc.atlas = crate::hlod_atlas_id(WORLD, cell());
         proxy.desc.atlas_px = 64;
+        proxy.stats.atlas_padding = 2;
         proxy.desc_bytes = proxy.desc.encode().unwrap();
         proxy.atlas = b"MHAT stand-in".to_vec();
         proxy.stats.charts = 9;
@@ -844,7 +850,7 @@ mod tests {
         // A descriptor length past the end, and the largest one.
         for len in [good.len() as u32, u32::MAX] {
             let mut bytes = good.clone();
-            bytes[36..40].copy_from_slice(&len.to_le_bytes());
+            bytes[40..44].copy_from_slice(&len.to_le_bytes());
             assert!(unpack(WORLD, cell(), &bytes).is_err(), "{len}");
         }
         // Another cell's proxy, or another world's, under this cell.
