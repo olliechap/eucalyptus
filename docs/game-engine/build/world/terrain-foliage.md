@@ -3144,23 +3144,84 @@ marks. The expansion must first bring two things for a ruling:
 
 **Spec.** Evolution path v2; Terrain virtual texture (persistent marks).
 
-### TERR-42 A stable foliage type key in saves
+### TERR-42 Foliage types keep their number
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4m | S | TERR-10 | todo |
 
-**Goal.** Filed by `reviews/done-sweep/sweep11-ruling.md` (TERR-10). A save names a felled tree by
-its type's index in the world's `FoliageType` table, so a release that inserts, removes or reorders
-a type brings back every felled tree of the types it renumbers. Until this is built the table of a
-shipped world is append-only, by rule only.
+**Goal.** Adding, moving or taking out a foliage type cannot bring felled trees back. A type's place in the
+table is an id its author writes, and a table whose ids and places differ is refused.
 
-**Scope.** Either key removals by a stable type id, or have the cook refuse a type table that
-renumbers a shipped one. Do it before a game ships saves; afterwards it is a save migration. The
-key is a save-format choice (module spec, Human review required).
+**Read first.** `reviews/saves-batch-ruling.md` D8 and its findings; `euc_terrain/src/foliage_type.rs`,
+`foliage_removal.rs` (the module docs); `ground_cover.rs` (`GroundCoverRules::new`);
+`euc_terrain_cook/src/foliage.rs` (`FoliageScatter::new`, `offer`), `terrain_command.rs` (`TypeFile`),
+`cache.rs` (`encode_rules`); `euc_procgen_bake/src/terrain.rs` (`foliage_types`).
 
-**Done when.** A test re-cooks a world with a type inserted before a felled tree's type, and the
-tree is still felled or the cook is refused.
+**Change.** The files above and `euc_terrain_cook/src/edit.rs` where it takes a table; every
+`FoliageType::new` call (mechanical); `euc_terrain_cook/tests/foliage_removal.rs`, `tests/command.rs`;
+`docs/guide/big-maps.md`; the terrain spec's Implementation status; `progress.md`.
+
+**API.**
+
+```rust
+pub struct FoliageType {
+    /// The type's number for the life of the world: its place in the table, which instances, edits
+    /// and saves name it by. Never give a used number to another type.
+    pub id: u16,
+    // the rest as now
+}
+impl FoliageType {
+    pub fn new(id: u16, name: &str, tier: FoliageTier, min_spacing_m: f32) -> FoliageType;
+}
+
+/// Sorts types written in any order into a table. Refuses two types with one id, and a gap.
+pub fn foliage_table(types: Vec<FoliageType>) -> Result<Vec<FoliageType>, TerrainError>;
+/// Whether every type is at the place its id says.
+pub fn check_foliage_table(types: &[FoliageType]) -> Result<(), TerrainError>;
+```
+
+**Steps.**
+1. Add `id` and the two functions. The gap's message says what to do: "a type taken out of the world keeps its
+   entry, with no rule and no placement".
+2. `FoliageScatter::new`, `GroundCoverRules::new` and the procgen bake call `check_foliage_table`. They never
+   sort: a caller whose rules name places must see the error.
+3. In the terrain file each type's `id` is required, with no default. A default of "its place" would let an
+   inserted type renumber the rest, which is the fault. The command builds its table with `foliage_table`, so
+   the file's order does not matter; rules and canopies go on naming types by name.
+4. Leave `encode_rules`, `MTFL`, `.mted`, `FoliageKey`, `FoliageRemoved` and the hashes alone. In a table that
+   passed the check, the id is the place, so no cook key or cooked byte changes.
+5. Replace the "append-only" notes in `foliage_type.rs`, `foliage_removal.rs` and `big-maps.md` with the rule:
+   give a new type the next number, in any order; keep the entry of a type taken out; never use a number again.
+   The guide says plainly that the engine cannot see a number given to another type.
+
+**Tests.**
+- `a_type_added_before_a_felled_trees_type_leaves_it_felled` (`foliage_removal.rs`, over cooked ground and
+  `cook_cell`, not a list by hand): cook types oak (0) and pine (1), fell every pine in a cell, and save its
+  delta. Cook again from a table written as birch (2), oak (0), pine (1), birch having a rule of its own. Load
+  the delta. At least 10 felled pines are in the new list, every one of them is removed, and no other instance
+  is. **Control:** the same with the ids given by the written order (birch 0, oak 1, pine 2) and the rules to
+  match: no felled pine stays felled. This shows that the test sees the fault.
+- `a_table_out_of_place_is_refused` by the scatter, the ground-cover rules and the procgen bake.
+- `foliage_table_sorts_and_refuses_repeats_and_gaps`, an empty table and 65,536 types included.
+- `command.rs`: types written in another order give the same mask bytes; a missing `id`, a repeated one and a
+  gap are errors that name the type.
+
+**Goldens.** None changes. If a cooked golden or a cache key changes, an id was given wrongly in the change:
+stop and find it.
+
+**Done when.** The tests pass in `euc_terrain`, `euc_terrain_cook`, `euc_terrain_render` and
+`euc_procgen_bake`; `cargo run -p xtask -- ci --affected --test-jobs 4` passes; the docs are updated.
+
+**Review.** Code review. Save key: met by `reviews/saves-batch-ruling.md`. The key itself does not change.
+
+**Not in scope.** A record of shipped tables that would catch a reused number. Types by name in the
+`terrain_*` agent tools, which go on taking the number.
+
+**Still open.** Another type near a tree can crowd it out or make room for it when the world is cooked again.
+A felled tree that is not in the new list has nothing to remove, and a tree that was never there before stands.
+
+**Spec.** Terrain-foliage persistent foliage and removals; Human review required.
 
 ### TERR-14 v3: voxel patches and micro-displacement
 

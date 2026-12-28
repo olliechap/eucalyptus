@@ -1239,6 +1239,21 @@ aimed at (measured: all); a rider's recorded zone within 2 cm of the seat on the
 
 **Code review.** `reviews/game81-review.md`.
 
+### GAME-82 Items of streamed entities, and dropped items, in saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-63, GAME-45 | todo |
+
+**Scope.** Outline, filed by `reviews/saves-batch-ruling.md`; expand before starting. An entity that a
+streamed cell owns loses its `Inventory` when the cell unloads: the component is not reflected, so the
+cell's delta leaves it out. A chest a player filled comes back as authored. An item dropped by
+`InventoryOp::Drop` is not `Persistent`, so a load loses it. To settle when expanding: a reflected form by
+string id that a cell's delta can hold, though `ItemId` needs the catalog to be named; which cell takes a
+dropped item; and when dropped items are cleared away.
+
+**Spec.** Gameplay-framework Save/load in a streamed world.
+
 ### GAME-74 Race starts
 
 | Milestone | Size | Depends on | Status |
@@ -3422,7 +3437,7 @@ nothing. A cancelled move, a fade-in and a move past its midpoint all return fal
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-16 | todo |
+| P5 | M | GAME-16, GAME-61 | todo |
 
 **Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). A save takes its snapshot
 in one sync point of at most 2 ms and encodes, compresses (GAME-16's 64 KiB chunks, one per job)
@@ -3430,20 +3445,129 @@ and writes on kernel jobs; deltas of cells not loaded since the last save stay c
 memory. Gate: `bench_save_snapshot` (2 ms target, 4 ms hard limit) and the timing half of the
 spec's Save stress row (no main-thread hitch over 2 ms while saving during heavy streaming).
 
+Fixed by `reviews/saves-batch-ruling.md`: capture stays on the tick at the end of
+`gameplay.saves`, and encoding, compressing and writing go to jobs. Saves to one slot finish in the
+order asked; a load of a slot, and a mission retry, wait for that slot's save (GAME-49 keeps
+passing). `save_now` stays synchronous. With no workers, as in a browser, a save runs inline. An
+outcome's tick may vary, so nothing in the simulation may read it.
+
 **Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets.
 
-### GAME-61 Reflect-binary save payload
+### GAME-61 Raw sections in saves, and a game's own schema
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-16 | todo |
+| P5 | M | GAME-16 | review |
 
-**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). The `.msav` payload as the
-spec's Data formats line describes it: zstd-compressed sections (global as reflect binary,
-subsystem blobs, cell deltas) in place of one JSON payload, with a migration and a corpus file.
-A schema change: person check (Human review required, save format and migration changes).
+**Goal.** A save stores its subsystem blobs and cell deltas as bytes, not as JSON number lists, and a game's
+save migrations have a number the engine never uses. Every older file still loads.
+
+**Read first.** `reviews/saves-batch-ruling.md` D1 to D4 and D9; `reviews/p5/game16-ruling.md`; module spec
+Data formats (`.msav`), "Save/load in a streamed world"; `save.rs` (`SaveCodec`, `Migration`,
+`engine_migrations`); `tests/save_format.rs`; `tests/fuzz.rs`; `tests/framework.rs`
+(`older_schemas_are_migrated`).
+
+**Change.** `euc_gameplay/src/save.rs`; `tests/save_format.rs`, `tests/save_corpus/`, `tests/fuzz.rs`,
+`tests/framework.rs`; the module spec's `.msav` line, Implementation status and "Still to do"; `progress.md`.
+
+**Format 3.** The 18-byte header and the closing blake3 are as now. All numbers are little-endian.
+
+```text
+stored  = game_schema u32 | decoded length u64 | frame lengths u32 each | zstd frames of 64 KiB chunks
+payload = head length u64 | head (JSON) | each subsystem's bytes, in order | each cell's bytes, in order
+head    = { header, global, subsystems: [{ key, version, bytes }], cells: [{ cell, bytes }] }
+```
+
+**API.**
+
+```rust
+pub const SAVE_FORMAT: u16 = 3;
+
+impl SaveCodec {
+    /// The engine's schema and steps, with game schema 0.
+    pub fn new(schema: u32, migrations: Vec<Migration>) -> Self;             // as now
+    /// The game's own schema and steps, which run after the engine's.
+    pub fn with_game(self, schema: u32, migrations: Vec<Migration>) -> Self;
+    pub fn game_schema(&self) -> u32;
+    /// Takes a whole save as JSON, `data` as number lists, and writes it in the current format.
+    pub fn encode_payload(&self, schema: u32, payload: &[u8]) -> Result<Vec<u8>, SaveError>; // as now
+}
+
+pub enum SaveError {
+    // added
+    NewerGameSchema { found: u32, supported: u32 },
+    MissingGameMigration(u32),
+    GameMigration { from: u32, message: String },
+}
+```
+
+`SaveGame`, `SubsystemBlob`, `CellDelta` and `Migration` do not change. The head's types are private.
+
+**Steps.**
+1. Give the format-2 frame reader the bytes after `game_schema`, so formats 2 and 3 share it. Order of checks:
+   magic, format, lengths, hash, engine schema, game schema, then decompress.
+2. Encode: build the head from borrowed data, then append each section's bytes. `MAX_SAVE_PAYLOAD` is checked
+   on the whole payload before compressing.
+3. Decode: check the head's length, then that 8, the head and the stated section lengths add up to exactly the
+   payload, with checked adds. Anything else is `Corrupt`. Allocate nothing from a stated length before this.
+4. Bring every format to D3's view. For format 3 replace each `bytes` with `section`. For formats 1 and 2 take
+   each `data` list out into a section first; one that is not a list of whole numbers from 0 to 255 is
+   `Corrupt`.
+5. Run the engine's steps, then the game's. Then put the sections back: a `section` that is out of range, or
+   used twice, is `Corrupt`. A section no entry names is left out.
+6. Keep the check that what was read can be written back, on the head only.
+7. `encode_payload` uses step 4's code for `data` lists. A payload with no such lists is written as it is, so
+   tests can still make a well-framed file with a bad payload.
+8. Replace `required()` with a list, `CORPUS: [(schema, format)]`: (1, 1), (2, 1), (3, 1), (4, 1), (4, 2),
+   (4, 3). The guard asserts that the last pair is `(SAVE_SCHEMA, SAVE_FORMAT)`. Bless (4, 3). Do not write
+   any older file again.
+9. Docs: `engine_migrations`, `SaveCodec` and `Migration` say that a game uses `with_game`, that its steps see
+   the engine's current shape, and that they never see section bytes.
+
+**Tests.**
+- `format_3_stores_sections_as_raw_bytes`: for blobs of 0, 1,000, 40,000 and 100,000 bytes and two cells, the
+  decoded length is exactly 8 + head + the sections' lengths, the sections' bytes are found at their places,
+  the file reads back equal, and encoding twice gives the same bytes.
+- `the_section_view_is_the_same_from_every_format`: one step that records what it sees is run on the same
+  save in formats 1, 2 (the corpus file) and 3. The three views are equal and hold no `data`.
+- `a_migration_may_drop_or_reorder_sections`: the right bytes stay with the right keys. A step that repeats an
+  index, or names one past the end, is `Corrupt`.
+- `a_games_schema_is_its_own`: a game at 1 writes a file; a codec with the engine's schema raised by one and
+  the game's at 2 runs the engine's step and then the game's, once each, in that order. Control, the
+  way it is done today: a file written with `new(SAVE_SCHEMA + 1, ..)` and read with that number raised by one
+  and both steps listed never runs the engine's step.
+- `a_newer_game_schema_is_refused` before anything is decompressed, and a missing game step is named.
+- `a_damaged_head_is_refused`: a head length past the payload, section lengths one too many and one too few,
+  and lengths that overflow a `u64` when added.
+- The existing damaged-table, hash-first, newer-format and `format_1_still_loads` tests, at format 3. Every
+  corpus file loads to its unchanged `.expected.json`.
+- Fuzz: `gameplay_save` seeds gain a format-2 file (from the corpus) and keep one format-3 file of several
+  frames. Format 3 holds the payload and the sections copied from it, so `per_byte` becomes 12,288 (twice
+  about 5,100, rounded up); the comment gives that sum. If a run goes past it, find
+  the allocation before raising the bound.
+
+**Goldens.** One new corpus file with its expected JSON. No existing one changes.
+
+**Done when.** The tests pass in `euc_gameplay` with and without `world` and in `euc_narrative`; a fuzz run of
+the `gameplay_save` target is clean; `cargo run -p xtask -- ci --affected --test-jobs 4` passes; the spec and
+`progress.md` are updated.
+
+**Review.** Code review. Save format: met by `reviews/saves-batch-ruling.md`.
+
+**Not in scope.** Reflect binary (D2). A thumbnail. Reading only the header for a save menu. Jobs (GAME-60).
+`write_atomic` in platform.
 
 **Spec.** Gameplay-framework Data formats and schemas (`.msav`).
+
+**Built (2026-12-28).** As above, with these notes.
+- `fuzz.rs` keeps `per_byte` at 8,192. The bound is on the largest single allocation, not on their sum, and a
+  section copied out of the payload is no larger than the payload. 6.3 million inputs in 90 s ran clean (seed 20815).
+- `encode_payload` writes a payload that is not a JSON object as the head, as it is. A `data` that is not a list of
+  bytes is `Corrupt` there too.
+- The check that a load can be written back covers the header and the global part. The rest is strings, whole
+  numbers and bytes.
+- Provisional on: GAME-16 (review).
+
 
 ### GAME-62 Networked inventory
 
@@ -3463,12 +3587,113 @@ of a dedicated server (invariant 2), the anti-dupe path, fuzzing of `InventoryTx
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-17, GAME-16 | todo |
+| P5 | M | GAME-16, GAME-17, GAME-61 | todo |
 
-**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 2). A pawn's `Inventory`
-and `Carried` in saves, by string item id and slot index, never `ItemId`; the next `SAVE_SCHEMA`
-with `skip_serializing_if` so older shapes load, an identity migration and a corpus file
-(GAME-16's guard). Coordinate the schema number with GAME-60 and GAME-61.
+**Goal.** A pawn's `Inventory` and `Carried` come back from a save, slot for slot. After a patch that changes
+items or bags, what no longer fits is kept and reported, never lost.
+
+**Read first.** `reviews/saves-batch-ruling.md` D5 to D7 and D9; `reviews/p5/game17-ruling.md` 2;
+`inventory.rs` (`Inventory`, `accepts`, `add`, `ItemCatalog`); `interaction.rs` (`Carried`); `save.rs`
+(`PawnSave`, `capture_save_with`, `restore_save_with`, `Restored`); `tests/save_roundtrip.rs`.
+
+**Change.** `euc_gameplay/src/save.rs`, `src/inventory.rs`, `src/lib.rs` (exports);
+`tests/save_items.rs` (new), `tests/save_roundtrip.rs`, `tests/save_format.rs`, `tests/save_corpus/`;
+`docs/guide/items.md`; the module spec's Implementation status and "Still to do"; `progress.md`.
+
+**API.**
+
+```rust
+pub const SAVE_SCHEMA: u32 = 5;
+/// Schema 4 to 5: the payload is unchanged; a pawn may now hold items.
+pub const MIGRATE_ADD_ITEMS: Migration;
+
+pub struct PawnSave {
+    // added, each `serde(default, skip_serializing_if = "Option::is_none")`
+    pub items: Option<ItemsSave>,
+    /// `Carried::items`. Its limits are the game's and are not saved.
+    pub carried: Option<BTreeMap<String, u32>>,
+}
+
+pub struct ItemsSave {
+    /// `InventoryLayout::name` when it was saved.
+    pub layout: String,
+    /// Filled slots only, ascending.
+    pub slots: Vec<SlotSave>,
+    /// Items an earlier load could not place. Left out when empty.
+    pub unplaced: Vec<ItemCount>,
+}
+pub struct SlotSave { pub slot: u16, pub item: String, pub count: u32 }
+pub struct ItemCount { pub item: String, pub count: u32 }
+
+/// What a load could not put in an entity's `Inventory`. It goes into the next save.
+pub enum SavedItems {
+    /// The entity had no `Inventory`, or the world no `ItemCatalog`.
+    Waiting(ItemsSave),
+    /// The rest was placed.
+    Left(Vec<ItemCount>),
+}
+impl Component for SavedItems {}
+
+/// Tries again: call it after giving a spawned entity its `Inventory`, or once there is room.
+/// Returns how many items are still not placed.
+pub fn place_saved_items(world: &mut World, entity: Entity) -> Result<u64, InventoryError>;
+
+pub struct Restored { /* added */ pub items_left: usize }       // entities with a `SavedItems` after the load
+```
+
+**Steps.**
+1. Capture. With an `Inventory`: its filled slots by the catalog's string ids, and `Left`'s items as
+   `unplaced`. With none and a `Waiting`: that record, unchanged. With neither: `None`. A filled slot whose
+   item the catalog cannot name, or no catalog, fails the save with `SaveError::Items(String)`: a save that
+   quietly leaves items out is worse than one that reports.
+2. Restore. An entity whose save has `items: None` keeps its inventory and any `SavedItems`, as an older save
+   must; `carried: None` keeps `Carried`. Otherwise the live `SavedItems` is removed first.
+3. With a live `Inventory` and a catalog, start from an empty one over the **live** layout, so a starting kit
+   does not add to the saved items:
+   - first pass, by slot: an item goes in its saved slot when the slot exists, is empty and accepts it, up to
+     `max_stack` and the weight limit;
+   - second pass: what is left, then `unplaced`, goes through `add`, in order;
+   - the remainder is `Left`. An id the catalog does not know goes there at once.
+4. With no `Inventory` or no catalog the whole record is `Waiting`. `place_saved_items` runs step 3 for a
+   `Waiting`; for a `Left` it only adds to the live inventory. It removes the component when nothing is left.
+5. `Carried`: the counts replace the live ones and the live limits stay. A count over its limit is kept. An
+   entity without one gets a `Carried` with no limits.
+6. A load sends no `ItemEquipped`: the docs say that a game sets its equipment effects from the slots after a
+   load. One warning per load gives the number of entities and the first few item ids not placed.
+7. `CORPUS` gains (5, 3), blessed by this build: slots, `unplaced` and `carried` all filled.
+8. `items.md`: a short "Saving items" part (what is saved, `place_saved_items`, showing `SavedItems` to the
+   player, renaming an item with a `with_game` step), and inventories leave its "Not built yet".
+
+**Tests** (`tests/save_items.rs` unless said).
+- `an_inventory_comes_back_slot_for_slot`: gaps, part stacks and an equipment slot, into a live entity that
+  has a starting kit. The inventories are equal and there is no `SavedItems`.
+- `items_are_saved_by_name`: a catalog with an item added that sorts first, so every `ItemId` moves. The same
+  items come back. Control: assert that the `ItemId`s did move.
+- `nothing_is_lost_when_the_game_changed`: 500 seeded cases of a changed catalog (items gone, smaller
+  `max_stack`, heavier, other `equip`) and layout (fewer slots, other kinds, other limit). For every id the
+  inventory plus `SavedItems` equals what was saved; every slot kind, stack limit and weight limit holds; and
+  over the cases each cause leaves something at least once. Saving and loading again under the first catalog
+  and layout, with nothing done between, gives the same total for every id.
+- `a_spawned_entity_keeps_its_items_waiting`: a load into an empty world, saved again: the same `items`. Then
+  an `Inventory` and `place_saved_items`: all placed, component gone.
+- `placing_the_rest_adds_and_does_not_replace`: a `Left` with items picked up since.
+- `an_empty_saved_bag_empties_the_live_one`, and `an_older_save_leaves_the_live_bag_alone` (schema 4 file).
+- `carried_comes_back_and_keeps_live_limits`, with a count over its limit.
+- `a_bag_the_catalog_cannot_name_fails_the_save`.
+- Damaged records do not panic and make no items: a slot listed twice, a count of 0, counts that add past
+  `u32::MAX`, a slot past the layout.
+- `save_roundtrip.rs`: random inventories and `Carried` join the worlds. The fuzz seeds gain a pawn with items.
+
+**Goldens.** One new corpus file with its expected JSON. No existing one changes: the new fields are left out
+when empty.
+
+**Done when.** The tests pass with and without `world`; `cargo run -p xtask -- ci --affected --test-jobs 4`
+passes; the guide, spec and `progress.md` are updated.
+
+**Review.** Code review. Save format: met by `reviews/saves-batch-ruling.md`.
+
+**Not in scope.** Inventories of entities a streamed cell owns, and dropped pickups (GAME-82). Networked
+inventories (GAME-62). Attributes, effects and active abilities in saves.
 
 **Spec.** Gameplay-framework Save/load in a streamed world.
 

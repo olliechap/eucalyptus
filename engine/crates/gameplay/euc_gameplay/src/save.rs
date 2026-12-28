@@ -8,19 +8,33 @@
 //! | 2 | container format, [`SAVE_FORMAT`] |
 //! | 4 | payload schema version, [`SAVE_SCHEMA`] when written |
 //! | 8 | stored length: the bytes from here to the hash |
+//! | 4 | the game's own schema version, [`SaveCodec::game_schema`] when written |
 //! | 8 | decoded length of the payload, at most [`MAX_SAVE_PAYLOAD`] |
 //! | 4 × n | stored length of each of the n frames |
 //! | … | n zstd frames: the payload cut into [`SAVE_CHUNK`]-byte chunks, each compressed alone |
 //! | 32 | blake3 hash of every byte before it |
 //!
-//! The payload is the [`SaveGame`] as JSON. Format 2 (GAME-16) compresses it, through
-//! `euc_compress`, in independent 64 KiB chunks, since `euc_compress` refuses a frame whose
-//! window is over 128 KiB; every chunk but the last decodes to exactly 64 KiB. The hash is
-//! checked before anything is decompressed. Format 1 files, whose stored bytes are the JSON
-//! itself, still load; nothing writes them. Files from a newer format or schema are refused.
-//! Older schemas are brought forward by the codec's [`Migration`]s, one version at a time,
-//! before the payload is parsed. The spec's reflect-binary payload, compressed per section, is
-//! its own work.
+//! The payload (format 3, GAME-61) is a head and then raw bytes:
+//!
+//! | Bytes | Field |
+//! | --- | --- |
+//! | 8 | length of the head |
+//! | … | the head, as JSON: `{ header, global, subsystems: [{ key, version, bytes }], cells: [{ cell, bytes }] }` |
+//! | … | each subsystem's bytes, in the head's order; `bytes` is its length |
+//! | … | each cell's bytes, in the head's order |
+//!
+//! The payload is compressed through `euc_compress` in independent 64 KiB chunks, since
+//! `euc_compress` refuses a frame whose window is over 128 KiB; every chunk but the last decodes
+//! to exactly 64 KiB. The hash is checked before anything is decompressed.
+//!
+//! Older files still load, and nothing writes them: format 2 (GAME-16) has no game schema and its
+//! payload is the whole [`SaveGame`] as JSON, with the bytes as number lists; format 1 is that
+//! JSON uncompressed. Files from a newer format or schema are refused.
+//!
+//! Older schemas are brought forward by the codec's [`Migration`]s, one version at a time, before
+//! the payload is parsed: the engine's steps to [`SAVE_SCHEMA`], then the game's own to its
+//! [`SaveCodec::game_schema`]. Pawns and the header change through these. A subsystem's bytes and a
+//! cell's have versions of their own, which their owners read.
 //!
 //! A saved entity's identity is its [`EntityGuid`] (GAME-31): a [`Persistent`] entity is saved
 //! under its guid and a load finds it with [`World::guid_entity`]. Persistent entities spawned in
@@ -55,9 +69,10 @@ use crate::{CharacterMovement, RespawnPoint};
 pub const SAVE_MAGIC: [u8; 4] = *b"MSAV";
 /// Container format this build writes; it reads every format up to it. Format 1 stored the
 /// JSON payload as it is; format 2 (GAME-16) stores it as zstd frames over [`SAVE_CHUNK`]-byte
-/// chunks.
-pub const SAVE_FORMAT: u16 = 2;
-/// The payload bytes each format-2 frame holds; the last frame holds the rest.
+/// chunks; format 3 (GAME-61) keeps the frames, stores subsystem and cell bytes raw after a JSON
+/// head, and adds the game's schema.
+pub const SAVE_FORMAT: u16 = 3;
+/// The payload bytes each frame holds; the last frame holds the rest.
 pub const SAVE_CHUNK: usize = 64 * 1024;
 /// The largest decoded payload a save may state: a larger claim is refused as corrupt before
 /// anything is allocated.
@@ -93,6 +108,12 @@ pub enum SaveError {
     MissingMigration(u32),
     #[error("migration from schema {from} failed: {message}")]
     Migration { from: u32, message: String },
+    #[error("the game's save schema {found} is newer than {supported}")]
+    NewerGameSchema { found: u32, supported: u32 },
+    #[error("no migration from the game's save schema {0}")]
+    MissingGameMigration(u32),
+    #[error("migration from the game's schema {from} failed: {message}")]
+    GameMigration { from: u32, message: String },
     #[error("save slot name {0:?} is not allowed")]
     InvalidSlot(String),
     #[error("no save in slot {0:?}")]
@@ -294,8 +315,8 @@ fn migrate_cell_tombstones(value: &mut serde_json::Value) -> Result<(), String> 
         .ok_or_else(|| "damaged: the save has no global tombstones list".into())
 }
 
-/// The engine's save migrations, oldest first. A game that builds its own [`SaveCodec`] passes
-/// these ahead of its own.
+/// The engine's save migrations, oldest first; [`SaveCodec::default`] has them. A game's own steps
+/// do not go on this list: they have a schema number of their own, [`SaveCodec::with_game`].
 pub fn engine_migrations() -> Vec<Migration> {
     vec![
         MIGRATE_SAVE_IDS_TO_GUIDS,
@@ -370,48 +391,302 @@ pub trait SaveParticipant: Send + Sync + 'static {
 }
 
 /// Rewrites a payload of schema `from` into schema `from + 1`.
+///
+/// Whatever format the file has, `apply` gets the same JSON: `{ header, global, subsystems, cells }`,
+/// each subsystem as `{ key, version, section }` and each cell as `{ cell, section }`. A `section`
+/// stands for the entry's bytes, which a migration never sees: they have versions of their own. A
+/// migration may drop or reorder entries, and each keeps its bytes as long as its `section` goes
+/// with it.
 #[derive(Clone, Copy, Debug)]
 pub struct Migration {
     pub from: u32,
     pub apply: fn(&mut serde_json::Value) -> Result<(), String>,
 }
 
+/// A subsystem's entry in a format-3 head.
+#[derive(Serialize)]
+struct HeadBlob<'a> {
+    key: &'a str,
+    version: u32,
+    bytes: u64,
+}
+
+/// A cell's entry in a format-3 head.
+#[derive(Serialize)]
+struct HeadCell {
+    cell: u64,
+    bytes: u64,
+}
+
+/// The JSON in front of a format-3 payload's sections.
+#[derive(Serialize)]
+struct Head<'a> {
+    header: &'a SaveHeader,
+    global: &'a GlobalSave,
+    subsystems: Vec<HeadBlob<'a>>,
+    cells: Vec<HeadCell>,
+}
+
+/// A save as its migrations leave it: `section` is an index into the file's sections.
+#[derive(Deserialize)]
+struct SaveView {
+    header: SaveHeader,
+    global: GlobalSave,
+    subsystems: Vec<BlobView>,
+    cells: Vec<CellView>,
+}
+
+#[derive(Deserialize)]
+struct BlobView {
+    key: String,
+    version: u32,
+    section: usize,
+}
+
+#[derive(Deserialize)]
+struct CellView {
+    cell: u64,
+    section: usize,
+}
+
+fn corrupt(message: impl std::fmt::Display) -> SaveError {
+    SaveError::Corrupt(message.to_string())
+}
+
+/// The entries that name a section, in the order the sections are stored: `subsystems`, then
+/// `cells`. A list that is missing or is no list is left for the parse to refuse.
+fn section_entries(value: &mut serde_json::Value) -> impl Iterator<Item = &mut serde_json::Value> {
+    let (mut subsystems, mut cells) = (None, None);
+    if let Some(fields) = value.as_object_mut() {
+        for (name, field) in fields {
+            match name.as_str() {
+                "subsystems" => subsystems = field.as_array_mut(),
+                "cells" => cells = field.as_array_mut(),
+                _ => {}
+            }
+        }
+    }
+    subsystems
+        .into_iter()
+        .flatten()
+        .chain(cells.into_iter().flatten())
+}
+
+/// Takes the number list `data` out of each entry and returns the lists as bytes, in order.
+/// `replace` gives the field that stands in for each, from its index and length.
+fn take_data_lists(
+    value: &mut serde_json::Value,
+    replace: impl Fn(usize, usize) -> (&'static str, u64),
+) -> Result<Vec<Vec<u8>>, SaveError> {
+    let mut sections = Vec::new();
+    for (i, entry) in section_entries(value).enumerate() {
+        let bad = || corrupt(format!("the data of entry {i} is not a list of bytes"));
+        let fields = entry.as_object_mut().ok_or_else(bad)?;
+        let data = fields.remove("data");
+        let bytes = data
+            .as_ref()
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(bad)?
+            .iter()
+            .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect::<Option<Vec<u8>>>()
+            .ok_or_else(bad)?;
+        let (name, number) = replace(i, bytes.len());
+        fields.insert(name.into(), number.into());
+        sections.push(bytes);
+    }
+    Ok(sections)
+}
+
+/// Splits a format-3 payload into the view migrations get and its sections, which must fill the
+/// payload exactly.
+fn split_payload(payload: &[u8]) -> Result<(serde_json::Value, Vec<&[u8]>), SaveError> {
+    let (len, rest) = payload
+        .split_first_chunk::<8>()
+        .ok_or_else(|| corrupt("no head length"))?;
+    let len = u64::from_le_bytes(*len);
+    if len > rest.len() as u64 {
+        return Err(corrupt(format!(
+            "the head states {len} bytes, the payload has {}",
+            rest.len()
+        )));
+    }
+    let (head, mut rest) = rest.split_at(len as usize);
+    let mut value: serde_json::Value = serde_json::from_slice(head).map_err(corrupt)?;
+    let mut lengths = Vec::new();
+    let mut total = 0u64;
+    for (i, entry) in section_entries(&mut value).enumerate() {
+        let bad = || corrupt(format!("entry {i} states no length"));
+        let fields = entry.as_object_mut().ok_or_else(bad)?;
+        let bytes = fields
+            .remove("bytes")
+            .and_then(|b| b.as_u64())
+            .ok_or_else(bad)?;
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| corrupt("the section lengths overflow"))?;
+        fields.insert("section".into(), i.into());
+        lengths.push(bytes);
+    }
+    if total != rest.len() as u64 {
+        return Err(corrupt(format!(
+            "the sections state {total} bytes, the payload has {}",
+            rest.len()
+        )));
+    }
+    let mut sections = Vec::with_capacity(lengths.len());
+    for len in lengths {
+        // Within `rest`: the lengths add up to it.
+        let (section, after) = rest.split_at(len as usize);
+        sections.push(section);
+        rest = after;
+    }
+    Ok((value, sections))
+}
+
+/// Runs the step from each schema in `from..to`. `missing` and `failed` name the error.
+fn migrate(
+    value: &mut serde_json::Value,
+    schemas: std::ops::Range<u32>,
+    migrations: &[Migration],
+    missing: fn(u32) -> SaveError,
+    failed: fn(u32, String) -> SaveError,
+) -> Result<(), SaveError> {
+    for from in schemas {
+        let migration = migrations
+            .iter()
+            .find(|m| m.from == from)
+            .ok_or_else(|| missing(from))?;
+        (migration.apply)(value).map_err(|message| failed(from, message))?;
+    }
+    Ok(())
+}
+
 /// Encodes and decodes `.msav` bytes.
+///
+/// The engine and the game each have a schema number and migrations of their own. A game whose
+/// saved state changes shape calls [`SaveCodec::with_game`] with its number and steps, and leaves
+/// the engine's alone:
+///
+/// ```
+/// use euc_gameplay::{Migration, SaveCodec};
+///
+/// /// The game's schema 0 to 1: the build string got a prefix.
+/// const PREFIX: Migration = Migration {
+///     from: 0,
+///     apply: |save| {
+///         let version = save.pointer_mut("/header/game_version").ok_or("no version")?;
+///         *version = format!("v{}", version.as_str().ok_or("not text")?).into();
+///         Ok(())
+///     },
+/// };
+/// let codec = SaveCodec::default().with_game(1, vec![PREFIX]);
+/// assert_eq!(codec.game_schema(), 1);
+/// ```
 #[derive(Clone, Debug)]
 pub struct SaveCodec {
     schema: u32,
     migrations: Vec<Migration>,
+    game_schema: u32,
+    game_migrations: Vec<Migration>,
 }
 
 impl Default for SaveCodec {
-    /// [`SAVE_SCHEMA`] with [`engine_migrations`].
+    /// [`SAVE_SCHEMA`] with [`engine_migrations`], and game schema 0.
     fn default() -> Self {
         Self::new(SAVE_SCHEMA, engine_migrations())
     }
 }
 
 impl SaveCodec {
+    /// The engine's schema and steps, with game schema 0. A game starts from
+    /// [`SaveCodec::default`] instead.
     pub fn new(schema: u32, migrations: Vec<Migration>) -> Self {
-        Self { schema, migrations }
+        Self {
+            schema,
+            migrations,
+            game_schema: 0,
+            game_migrations: Vec::new(),
+        }
+    }
+
+    /// The game's own schema and steps. They run after the engine's, so they see the engine's
+    /// current shape whatever build wrote the file. A file from before the game had a schema is
+    /// at 0.
+    pub fn with_game(mut self, schema: u32, migrations: Vec<Migration>) -> Self {
+        self.game_schema = schema;
+        self.game_migrations = migrations;
+        self
     }
 
     pub fn schema(&self) -> u32 {
         self.schema
     }
 
-    pub fn encode(&self, game: &SaveGame) -> Result<Vec<u8>, SaveError> {
-        let payload = serde_json::to_vec(game).map_err(|e| SaveError::Corrupt(e.to_string()))?;
-        self.encode_payload(self.schema, &payload)
+    pub fn game_schema(&self) -> u32 {
+        self.game_schema
     }
 
-    /// Frames a raw JSON payload under `schema` in the current format. Used for files from
-    /// older builds in tests and tools.
+    pub fn encode(&self, game: &SaveGame) -> Result<Vec<u8>, SaveError> {
+        let head = Head {
+            header: &game.header,
+            global: &game.global,
+            subsystems: game
+                .subsystems
+                .iter()
+                .map(|b| HeadBlob {
+                    key: &b.key,
+                    version: b.version,
+                    bytes: b.data.len() as u64,
+                })
+                .collect(),
+            cells: game
+                .cells
+                .iter()
+                .map(|c| HeadCell {
+                    cell: c.cell,
+                    bytes: c.data.len() as u64,
+                })
+                .collect(),
+        };
+        let head = serde_json::to_vec(&head).map_err(corrupt)?;
+        let sections: Vec<&[u8]> = game
+            .subsystems
+            .iter()
+            .map(|b| &b.data[..])
+            .chain(game.cells.iter().map(|c| &c.data[..]))
+            .collect();
+        self.frame(self.schema, &head, &sections)
+    }
+
+    /// Writes a whole save as JSON, with each `data` as a list of numbers, under `schema` in the
+    /// current format. Used for files from older builds in tests and tools. A payload that is not
+    /// a JSON object is written as the head, as it is.
     pub fn encode_payload(&self, schema: u32, payload: &[u8]) -> Result<Vec<u8>, SaveError> {
-        if payload.len() as u64 > MAX_SAVE_PAYLOAD {
-            return Err(SaveError::Corrupt(format!(
-                "payload of {} bytes is over the {MAX_SAVE_PAYLOAD}-byte limit",
-                payload.len()
+        match serde_json::from_slice::<serde_json::Value>(payload) {
+            Ok(mut value) if value.is_object() => {
+                let sections = take_data_lists(&mut value, |_, len| ("bytes", len as u64))?;
+                let sections: Vec<&[u8]> = sections.iter().map(|s| &s[..]).collect();
+                let head = serde_json::to_vec(&value).map_err(corrupt)?;
+                self.frame(schema, &head, &sections)
+            }
+            _ => self.frame(schema, payload, &[]),
+        }
+    }
+
+    /// A whole file in the current format.
+    fn frame(&self, schema: u32, head: &[u8], sections: &[&[u8]]) -> Result<Vec<u8>, SaveError> {
+        let len = 8 + head.len() + sections.iter().map(|s| s.len()).sum::<usize>();
+        if len as u64 > MAX_SAVE_PAYLOAD {
+            return Err(corrupt(format!(
+                "payload of {len} bytes is over the {MAX_SAVE_PAYLOAD}-byte limit"
             )));
+        }
+        let mut payload = Vec::with_capacity(len);
+        payload.extend_from_slice(&(head.len() as u64).to_le_bytes());
+        payload.extend_from_slice(head);
+        for section in sections {
+            payload.extend_from_slice(section);
         }
         let chunks = payload.len().div_ceil(SAVE_CHUNK);
         let mut frames = Vec::with_capacity(payload.len() / 4 + 64);
@@ -419,15 +694,16 @@ impl SaveCodec {
         for chunk in payload.chunks(SAVE_CHUNK) {
             let start = frames.len();
             euc_compress::compress_zstd(chunk, SAVE_ZSTD_LEVEL, None, &mut frames)
-                .map_err(|e| SaveError::Corrupt(format!("compressing the payload: {e}")))?;
+                .map_err(|e| corrupt(format!("compressing the payload: {e}")))?;
             lengths.push((frames.len() - start) as u32);
         }
-        let stored = 8 + 4 * chunks + frames.len();
+        let stored = 4 + 8 + 4 * chunks + frames.len();
         let mut out = Vec::with_capacity(HEADER_LEN + stored + HASH_LEN);
         out.extend_from_slice(&SAVE_MAGIC);
         out.extend_from_slice(&SAVE_FORMAT.to_le_bytes());
         out.extend_from_slice(&schema.to_le_bytes());
         out.extend_from_slice(&(stored as u64).to_le_bytes());
+        out.extend_from_slice(&self.game_schema.to_le_bytes());
         out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         for len in lengths {
             out.extend_from_slice(&len.to_le_bytes());
@@ -438,11 +714,11 @@ impl SaveCodec {
         Ok(out)
     }
 
-    /// The JSON payload of a format-2 file's stored bytes (after the hash was checked).
+    /// The payload in the frames of a format 2 or 3 file: `stored` starts at the decoded length.
+    /// Called after the hash was checked.
     fn decompress_payload(stored: &[u8]) -> Result<Vec<u8>, SaveError> {
-        let corrupt = |m: String| SaveError::Corrupt(m);
         if stored.len() < 8 {
-            return Err(corrupt("no decoded length".into()));
+            return Err(corrupt("no decoded length"));
         }
         let mut word = [0u8; 8];
         word.copy_from_slice(&stored[..8]);
@@ -550,33 +826,102 @@ impl SaveCodec {
             });
         }
         let stored = &bytes[HEADER_LEN..end];
-        let decompressed;
-        let payload = if format == 1 {
-            stored
+        let (game_schema, stored) = if format < 3 {
+            (0, stored)
         } else {
-            decompressed = Self::decompress_payload(stored)?;
-            &decompressed[..]
+            let (word, rest) = stored
+                .split_first_chunk::<4>()
+                .ok_or_else(|| corrupt("no game schema"))?;
+            (u32::from_le_bytes(*word), rest)
         };
-        let mut value: serde_json::Value =
-            serde_json::from_slice(payload).map_err(|e| SaveError::Corrupt(e.to_string()))?;
-        for from in schema..self.schema {
-            let migration = self
-                .migrations
-                .iter()
-                .find(|m| m.from == from)
-                .ok_or(SaveError::MissingMigration(from))?;
-            (migration.apply)(&mut value)
-                .map_err(|message| SaveError::Migration { from, message })?;
+        if game_schema > self.game_schema {
+            return Err(SaveError::NewerGameSchema {
+                found: game_schema,
+                supported: self.game_schema,
+            });
         }
-        let game: SaveGame =
-            serde_json::from_value(value).map_err(|e| SaveError::Corrupt(e.to_string()))?;
+        let game = match format {
+            1 => self.read_json(schema, stored),
+            2 => self.read_json(schema, &Self::decompress_payload(stored)?),
+            _ => {
+                let payload = Self::decompress_payload(stored)?;
+                let (value, sections) = split_payload(&payload)?;
+                self.read_view(schema, game_schema, value, sections, <[u8]>::to_vec)
+            }
+        }?;
         // A number past `f32::MAX` reads into an `f32` field as infinity, which JSON writes as
         // `null`: the game would load and then write a save that never loads again. Refuse what
         // does not write back (VER-07; seed 20786, case 130047 of `gameplay_save`).
-        let written = serde_json::to_value(&game).map_err(|e| SaveError::Corrupt(e.to_string()))?;
-        serde_json::from_value::<SaveGame>(written)
-            .map_err(|e| SaveError::Corrupt(format!("a value this save cannot write back: {e}")))?;
+        let written = serde_json::to_value((&game.header, &game.global)).map_err(corrupt)?;
+        serde_json::from_value::<(SaveHeader, GlobalSave)>(written)
+            .map_err(|e| corrupt(format!("a value this save cannot write back: {e}")))?;
         Ok(game)
+    }
+
+    /// Reads a payload of format 1 or 2: the whole save as JSON, from before games had a schema.
+    fn read_json(&self, schema: u32, payload: &[u8]) -> Result<SaveGame, SaveError> {
+        let mut value = serde_json::from_slice(payload).map_err(corrupt)?;
+        let sections = take_data_lists(&mut value, |i, _| ("section", i as u64))?;
+        self.read_view(schema, 0, value, sections, |bytes| bytes)
+    }
+
+    /// Migrates the view of a file and puts each entry's bytes back.
+    fn read_view<S>(
+        &self,
+        schema: u32,
+        game_schema: u32,
+        mut value: serde_json::Value,
+        sections: Vec<S>,
+        bytes: fn(S) -> Vec<u8>,
+    ) -> Result<SaveGame, SaveError> {
+        migrate(
+            &mut value,
+            schema..self.schema,
+            &self.migrations,
+            SaveError::MissingMigration,
+            |from, message| SaveError::Migration { from, message },
+        )?;
+        migrate(
+            &mut value,
+            game_schema..self.game_schema,
+            &self.game_migrations,
+            SaveError::MissingGameMigration,
+            |from, message| SaveError::GameMigration { from, message },
+        )?;
+        let view: SaveView = serde_json::from_value(value).map_err(corrupt)?;
+        let mut sections: Vec<Option<S>> = sections.into_iter().map(Some).collect();
+        let mut take = |i: usize| {
+            sections
+                .get_mut(i)
+                .and_then(Option::take)
+                .map(bytes)
+                .ok_or_else(|| corrupt(format!("section {i} is used twice or does not exist")))
+        };
+        Ok(SaveGame {
+            header: view.header,
+            global: view.global,
+            subsystems: view
+                .subsystems
+                .into_iter()
+                .map(|b| {
+                    Ok(SubsystemBlob {
+                        key: b.key,
+                        version: b.version,
+                        data: take(b.section)?,
+                    })
+                })
+                .collect::<Result<_, SaveError>>()?,
+            cells: view
+                .cells
+                .into_iter()
+                .map(|c| {
+                    Ok(CellDelta {
+                        cell: c.cell,
+                        data: take(c.section)?,
+                    })
+                })
+                .collect::<Result<_, SaveError>>()?,
+        })
     }
 }
 

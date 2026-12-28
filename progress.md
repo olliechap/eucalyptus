@@ -1315,10 +1315,11 @@ Roadmap: P1 S score, save · P2 **v1** climb and jump · P3 ↑ weapons, predict
 - Mount and dismount: `Mountable` seats, exits and montages; `start_mount` and `request_dismount` as warped moves, the rider's capsule out of the scene while it rides, its input driving the mount (`gameplay.riders`), thrown off a despawned or dead mount, the seat in saves (`PawnSave::riding`; ANIM-25, done).
 - every sight blocker goes through `spawn_sight_blocker`, which refuses smoke past 64 live, logged and counted; sight and drawing count the same 64 (VFX-25, done).
 - A streamed world's cell deltas in save files: a `CellStore` on `Saves`, `save_world::PartitionCells` over world partition behind the `world` feature; cell content's tombstones and pawns saved in its cell; schema 4 (GAME-45, done).
+- Save format 3: subsystem and cell bytes stored raw after a JSON head, and a schema number of the game's own (GAME-61, review).
 
 **To do**
 - **P1:** a score and a saved result for a P1 game (game content; waits on the game).
-- **P2–P4 (v1):** the `.msav` section format (zstd and reflect binary) with `write_atomic` (saves are JSON today); riding a moving wall or ladder while climbing it; the session-world `gameplay.*` commands (spawn, possess, traces, saves).
+- **P2–P4 (v1):** `write_atomic` in platform for saves, and a thumbnail in them; riding a moving wall or ladder while climbing it; the session-world `gameplay.*` commands (spawn, possess, traces, saves).
 - **P3:** weapons and the hit pipeline, damage, effects and abilities, attribute replication, prediction and reconciliation, teams and spectating.
 - **P4:** vehicle seats and enter and exit, race rules, replay viewer, photo mode; loading a save into a running streamed world.
 - **P5 (v2):** inventory, interaction, wanted heat, world-state saves, spawn system; prone, swim, dive, parachute, freefall, ragdoll and custom modes.
