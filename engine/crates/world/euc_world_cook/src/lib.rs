@@ -45,10 +45,11 @@ pub use colliders::{
 pub use entities::{EntityPayloadBuilder, EntityPayloadError};
 pub use hlod::{
     build_hlod, hlod_asset_ids, HlodBuild, HlodError, HlodMeshes, HlodProxy, HlodProxyStats,
-    HlodSettings, HlodSource,
+    HlodSettings, HlodSource, HLOD_ATLAS_PX_DEFAULT,
 };
 pub use hlod_atlas::{
     hlod_atlas_id, HlodMaterialBytes, HlodMaterials, NoHlodMaterials, HLOD_ATLAS_PADDING_PX,
+    HLOD_ATLAS_PX_MAX,
 };
 pub use hlod_cache::{
     rebuild_reasons, HlodCook, HlodCookRecord, HlodCooker, HlodRebuild, HlodStepRecord,

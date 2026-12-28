@@ -20,8 +20,10 @@
 //!   only the sheet's front (the height field's top; a mesh triangle's wound normal) is an exit.
 //!   The segment has crossed the sheet when it pierces one of its triangles (a height field:
 //!   or lies under one); then every triangle with part of the segment behind it, within its
-//!   own outline, is crossed. The push is the crossed front normal that clears every crossed triangle by the
-//!   least travel, so it never points down through the sheet.
+//!   own outline, is crossed. The push is the front normal of one that is pierced (or lain under) that clears
+//!   the crossed triangles by the least travel. One that is only behind the segment, not pierced, and faces
+//!   away from the push is passed over: the underside of a closed mesh, for a foot in its top (PHYS-80). Where
+//!   pierced ones face apart and no front clears them all, the nearest front is taken.
 //!
 //! `None` when a part is not covered (a ball, cylinder or other curved part in a compound,
 //! a half-space) or any value is not finite: the caller keeps the previous result.
@@ -477,46 +479,40 @@ fn solid_push(
     best
 }
 
-/// The union push out of the crossed sheets: the crossed front normal that clears every crossed
-/// triangle with the least travel. `crossed` is each crossed sheet's index in `sheets` and
-/// depth.
+/// The union push out of the crossed sheets: the front normal of one that is pierced (or, for a height field, that the
+/// segment is under) that clears every crossed triangle with the least travel. What the segment is behind and has not gone
+/// through is passed over where it faces away from the push: the underside of a closed mesh, for a segment in its top
+/// (PHYS-80). `crossed` is each crossed sheet's index in `sheets`, its depth and whether it is pierced.
 fn sheet_push(sheets: &[Sheet], crossed: &[(usize, f64, bool)]) -> Option<(D3, f64, u32)> {
-    let mut choice: Option<(D3, f64, u32)> = None;
-    for &(axis, _, _) in crossed {
-        let axis = &sheets[axis];
-        let n = axis.n;
-        let mut need = 0.0f64;
-        let mut deepest = axis.index;
-        let mut ok = true;
-        for &(s, depth, _) in crossed {
-            let s = &sheets[s];
-            let along = dot(s.n, n);
-            if along <= 1e-6 {
-                ok = false;
-                break;
-            }
-            let t = depth / along;
-            if t > need {
-                (need, deepest) = (t, s.index);
-            }
-        }
-        if ok && choice.is_none_or(|(_, b, _)| need < b) {
-            choice = Some((n, need, deepest));
-        }
-    }
-    // No single front normal clears them all (two crossed sheets facing apart): the deepest
-    // crossing's own front, which is still out of the sheet.
-    choice.or_else(|| {
-        crossed
-            .iter()
-            .fold(None::<(D3, f64, u32)>, |b, &(s, depth, _)| {
-                if b.is_none_or(|(_, t, _)| depth > t) {
-                    Some((sheets[s].n, depth, sheets[s].index))
-                } else {
-                    b
+    let is_out = |&&(s, _, is_pierced): &&(usize, f64, bool)| is_pierced || sheets[s].under_counts;
+    let least = |clears_all: bool| {
+        let mut choice: Option<(D3, f64, u32)> = None;
+        for &(axis, _, _) in crossed.iter().filter(is_out) {
+            let axis = &sheets[axis];
+            let n = axis.n;
+            let mut need = 0.0f64;
+            let mut deepest = axis.index;
+            let mut ok = true;
+            for c @ &(s, depth, _) in crossed {
+                let s = &sheets[s];
+                let along = dot(s.n, n);
+                if along <= 1e-6 {
+                    ok &= !(clears_all && is_out(&c));
+                    continue;
                 }
-            })
-    })
+                let t = depth / along;
+                if t > need {
+                    (need, deepest) = (t, s.index);
+                }
+            }
+            if ok && choice.is_none_or(|(_, b, _)| need < b) {
+                choice = Some((n, need, deepest));
+            }
+        }
+        choice
+    };
+    // Two that are pierced and face apart, as the sides of a thin closed mesh do: out by the nearer of them.
+    least(true).or_else(|| least(false))
 }
 
 /// PHYS-31's contact of the capsule at `at` with `shape2` at `pose2`, for a core within

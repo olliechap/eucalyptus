@@ -111,6 +111,14 @@ struct Live {
     compact: u32,
 }
 
+impl Live {
+    /// The instance of mesh `index`, once spawned, and the set's generation.
+    fn instance(&self, index: u32) -> Option<(InstanceId, u64)> {
+        let id = self.by_index.get(index as usize).copied().flatten()?;
+        Some((id, self.generation))
+    }
+}
+
 /// The staged and the live sets of one kind of key: cells' and layers', or interiors'.
 #[derive(Debug)]
 struct Sets<K> {
@@ -362,12 +370,13 @@ impl WorldStatics {
         index: u32,
     ) -> Option<(InstanceId, u64)> {
         let state = self.lock();
-        let live = state.cells.live.get(&(cell, layer))?;
-        live.by_index
-            .get(index as usize)
-            .copied()
-            .flatten()
-            .map(|id| (id, live.generation))
+        state.cells.live.get(&(cell, layer))?.instance(index)
+    }
+
+    /// [`Self::instance`] of an interior's payload (WPART-46).
+    pub fn interior_instance(&self, interior: InteriorId, index: u32) -> Option<(InstanceId, u64)> {
+        let state = self.lock();
+        state.interiors.live.get(&interior)?.instance(index)
     }
 
     pub fn counters(&self) -> StaticCounters {

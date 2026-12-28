@@ -729,7 +729,7 @@ fn a_rewound_view_sees_the_wall_that_stood() {
 }
 
 /// A wall over the edge, broken into 16 bodies that fly both ways across it.
-fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem) -> Vec<BodyParts> {
+fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem, faster: f32) -> Vec<BodyParts> {
     floor(w);
     let cell = batch(
         w,
@@ -749,7 +749,7 @@ fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem) -> Vec<BodyParts> {
             let (col, row) = ((i % 4) as f64, (i / 4) as f64);
             let out = if i % 2 == 0 { 4.0 } else { -4.0 };
             let desc = BodyDesc {
-                linear_velocity: Vec3::new(out, 2.0, (i % 3) as f32),
+                linear_velocity: Vec3::new(out + faster, 2.0, (i % 3) as f32),
                 ..BodyDesc::dynamic(at(col - 1.5, 0.25 + 0.5 * row, 0.0))
             };
             (&p[..], desc)
@@ -762,7 +762,7 @@ fn blow_up(w: &mut PhysicsWorld, jobs: &JobSystem) -> Vec<BodyParts> {
 fn pieces_fly_over_a_region_edge() {
     let jobs = JobSystem::new(0);
     let [mut one, mut two] = worlds();
-    let (a, b) = (blow_up(&mut one, &jobs), blow_up(&mut two, &jobs));
+    let (a, b) = (blow_up(&mut one, &jobs, 0.0), blow_up(&mut two, &jobs, 0.0));
     // They start on both sides, each in the region that holds it.
     let regions: BTreeSet<RegionId> = b.iter().filter_map(|p| two.body_region(p.body)).collect();
     assert_eq!(regions.len(), 2);
@@ -779,14 +779,10 @@ fn pieces_fly_over_a_region_edge() {
         gaps.fold(0.0, f64::max)
     };
     assert!(near(&one, &two) < 1e-3);
-    // Bricks that land four high, as in 74 of 200 such worlds on the in-house step, sway for up to 9 s before they sleep.
-    let (ticks, top) = if PhysicsWorldDesc::default().in_house_step {
-        (600, 1.8)
-    } else {
-        (300, 1.3)
-    };
-    run(&mut one, &jobs, ticks);
-    run(&mut two, &jobs, ticks);
+    // The in-house step leaves stacks of four standing, in half of such worlds. The backend's falls over.
+    let top = if one.desc().in_house_step { 1.8 } else { 1.3 };
+    run(&mut one, &jobs, 300);
+    run(&mut two, &jobs, 300);
     for (w, pieces) in [(&one, &a), (&two, &b)] {
         for p in pieces {
             let y = w.body_pose(p.body).unwrap().0 .0.y;
@@ -797,6 +793,25 @@ fn pieces_fly_over_a_region_edge() {
         assert_eq!(seen(w), loose(w));
     }
     assert!(two.stats().transfers > 0);
+}
+
+/// Whatever they are thrown with, the pieces nearly always sleep within 5 s, stacks of four too: in all but 2 of 400 other worlds, and those
+/// in 5.5. Without a brake on what rocks one world in four has some that sway for up to 9 s (PHYS-78).
+#[test]
+fn pieces_that_land_on_each_other_sleep() {
+    let jobs = JobSystem::new(0);
+    for i in 0..if cfg!(debug_assertions) { 2 } else { 50 } {
+        for mut w in worlds() {
+            if !w.desc().in_house_step {
+                return;
+            }
+            let pieces = blow_up(&mut w, &jobs, 0.02 * i as f32);
+            run(&mut w, &jobs, 300);
+            for p in &pieces {
+                assert_eq!(w.is_sleeping(p.body), Some(true), "{i}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1565,5 +1580,156 @@ fn contact_events_follow_the_chunks() {
         assert_eq!(frozen + touching(&mut w, 60), 0);
         w.remove_children(&chunks[1..]).unwrap();
         assert_eq!(touching(&mut w, 10), -1);
+    }
+}
+
+/// The step passes over what lies between frozen bodies (PHYS-13b), and every bit and event is as if it looked at all of it, whatever is
+/// frozen, let go, struck, given another collider or taken away.
+#[cfg(feature = "test-faults")]
+#[test]
+fn what_lies_frozen_is_passed_over_without_a_trace() {
+    let jobs = JobSystem::new(0);
+    let play = |w: &mut PhysicsWorld, seed: u64| -> Vec<(u64, String)> {
+        let mut rng = Rng::stream(seed, StreamId(13));
+        let mut any = |n: usize| ((rng.f32() * n as f32) as usize).min(n - 1);
+        floor(w);
+        let mut all: Vec<BodyHandle> = Vec::new();
+        for i in 0..90 {
+            let [x, y, z] = [i % 6, i / 36, i / 6 % 6].map(|n| n as f64);
+            let desc = BodyDesc {
+                entity: Entity::from_bits(1 << 32 | (i as u64 + 1)),
+                ..BodyDesc::dynamic(at(x * 0.55 - 1.5, 0.3 + y * 0.6, z * 0.55 - 1.5))
+            };
+            let b = w.create_body(&desc).unwrap();
+            w.attach_collider(b, &ColliderDesc::new(block(0.25, 0.25, 0.25)))
+                .unwrap();
+            all.push(b);
+        }
+        let mut turns = Vec::new();
+        for tick in 0..240 {
+            if tick % 6 == 5 {
+                let one = any(all.len());
+                match any(5) {
+                    0 => drop(w.freeze_to_count(&all, any(all.len())).unwrap()),
+                    1 => drop(w.unfreeze_bodies(&all[one..], any(20)).unwrap()),
+                    2 => w.destroy_body(all.swap_remove(one)).unwrap(),
+                    3 => {
+                        let top = ColliderDesc {
+                            local: moved(0.0, 0.3, 0.0),
+                            ..ColliderDesc::new(block(0.1, 0.1, 0.1))
+                        };
+                        w.attach_collider(all[one], &top).unwrap();
+                    }
+                    _ if !w.is_frozen(all[one]) => {
+                        w.set_velocity(all[one], Vec3::new(4.0, 3.0, 1.0), Vec3::ZERO)
+                            .unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            w.step(&jobs, DT);
+            turns.push((w.state_hash(), format!("{:?}", w.events())));
+        }
+        turns
+    };
+    let mut told = 0;
+    for seed in 0..12 {
+        for (mut now, mut whole) in worlds().into_iter().zip(worlds()) {
+            let now = play(&mut now, seed);
+            let was = faults::set_all_pairs(true);
+            let whole = play(&mut whole, seed);
+            faults::set_all_pairs(was);
+            let first = now.iter().zip(&whole).position(|(a, b)| a != b);
+            assert_eq!(first, None, "seed {seed}");
+            told += now.iter().filter(|(_, events)| events.len() > 2).count();
+        }
+    }
+    assert!(told > 100, "{told}");
+}
+
+/// A joined train 200 m long goes over sills that hang up to 50 m from the middle of the static bodies they are on, turned any way, most of
+/// them another region's. It looks only at those by the squares it comes to (PHYS-13b), and rides as if it looked at all.
+#[cfg(feature = "test-faults")]
+#[test]
+fn a_long_group_finds_statics_that_reach_its_new_ground() {
+    let jobs = JobSystem::new(0);
+    let play = |seed: u64| -> Vec<(u64, String)> {
+        let mut rng = Rng::stream(seed, StreamId(14));
+        let mut w = PhysicsWorld::new(PhysicsWorldDesc {
+            deterministic: true,
+            regions: Some(RegionGrid::new(WorldPos::ORIGIN, 256.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        let on = |x: f64, y: f64, z: f64| WorldPos(DVec3::new(x, y, z));
+        let ground = w
+            .create_body(&BodyDesc::fixed(on(200.0, -0.5, 32.0)))
+            .unwrap();
+        w.attach_collider(ground, &ColliderDesc::new(block(500.0, 0.5, 8.0)))
+            .unwrap();
+        for i in 0..150 {
+            let turn = Quat::from_axis_angle(Vec3::Y, std::f32::consts::TAU * rng.f32());
+            let to = turn.rotate(Vec3::X);
+            let arm = 10.0 + 40.0 * rng.f32();
+            // The sill lies on the way, wherever its body does.
+            let (x, z) = (-60.0 + 4.0 * f64::from(i), 32.0);
+            let body = BodyDesc {
+                rotation: turn,
+                ..BodyDesc::fixed(on(
+                    x - f64::from(arm * to.x),
+                    0.0,
+                    z - f64::from(arm * to.z),
+                ))
+            };
+            let b = w.create_body(&body).unwrap();
+            let sill = ColliderDesc {
+                local: moved(arm, 0.0, 0.0),
+                ..ColliderDesc::new(block(0.4, 0.05 + 0.1 * rng.f32(), 0.4))
+            };
+            w.attach_collider(b, &sill).unwrap();
+        }
+        let cars: Vec<BodyHandle> = (0..40)
+            .map(|i| {
+                let car = BodyDesc {
+                    entity: Entity::from_bits(1 << 32 | (i + 1)),
+                    ..BodyDesc::dynamic(on(-280.0 + 5.0 * i as f64, 0.5, 32.0))
+                };
+                let car = w.create_body(&car).unwrap();
+                w.attach_collider(car, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+                    .unwrap();
+                car
+            })
+            .collect();
+        for two in cars.windows(2) {
+            w.create_joint(&JointDesc {
+                frame_a: moved(2.5, 0.0, 0.0),
+                frame_b: moved(-2.5, 0.0, 0.0),
+                ..JointDesc::new(two[0], Some(two[1]), JointKind::Spherical)
+            })
+            .unwrap();
+        }
+        let mut squares = BTreeSet::new();
+        let turns = (0..500)
+            .map(|_| {
+                for car in &cars {
+                    let down = w.body_velocity(*car).unwrap().0.y;
+                    w.set_velocity(*car, Vec3::new(40.0, down, 0.0), Vec3::ZERO)
+                        .unwrap();
+                }
+                w.step(&jobs, DT);
+                squares.insert(w.stats().far_squares);
+                (w.state_hash(), format!("{:?}", w.events()))
+            })
+            .collect();
+        assert!(squares.len() > 1, "it never came to new ground");
+        turns
+    };
+    for seed in 0..4 {
+        let now = play(seed);
+        let was = faults::set_all_pairs(true);
+        let whole = play(seed);
+        faults::set_all_pairs(was);
+        let first = now.iter().zip(&whole).position(|(a, b)| a != b);
+        assert_eq!(first, None, "seed {seed}");
     }
 }

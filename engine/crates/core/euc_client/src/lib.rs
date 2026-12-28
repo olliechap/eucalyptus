@@ -69,6 +69,8 @@ mod adapters;
 mod args;
 mod audio;
 #[cfg(feature = "world")]
+mod character_cloth;
+#[cfg(feature = "world")]
 mod character_poses;
 mod client;
 mod content;
@@ -76,6 +78,8 @@ mod content;
 mod crowd_frames;
 mod features;
 mod frame_check;
+#[cfg(feature = "world")]
+mod garment;
 mod input;
 mod loading;
 #[cfg(feature = "online")]
@@ -121,6 +125,11 @@ mod web;
 pub use args::{parse_size, ClientArgs, CLIENT_USAGE, MAX_HEAR_S};
 pub use audio::{bank_media, Audio, HearShot};
 #[cfg(feature = "world")]
+pub use character_cloth::{
+    install_character_cloth, wear_garment, CharacterClothStats, ClothBody, ClothCapsule,
+    ClothQualityFeed, CHARACTER_CLOTH,
+};
+#[cfg(feature = "world")]
 pub use character_poses::{
     install_character_poses, write_character_poses, CharacterPoseScratch, CHARACTER_POSES,
 };
@@ -143,6 +152,11 @@ pub use euc_platform::page::MouseLook;
 #[cfg(feature = "world")]
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
 pub use features::{Features, FEATURES_2D, NO_WORLD};
+#[cfg(feature = "world")]
+pub use garment::{
+    Garment, GarmentCapsule, GarmentCloth, GarmentDef, GarmentError, GarmentLod, GarmentPins,
+    PaintChannel, GARMENT_VERSION,
+};
 pub use input::{Input, InputDesc, PLAYER};
 pub use loading::{LoadProgress, LoadStage, LoadingHook, MakeStep};
 #[cfg(feature = "online")]

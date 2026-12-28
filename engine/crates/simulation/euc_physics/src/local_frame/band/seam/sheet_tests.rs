@@ -26,7 +26,7 @@ struct Yard {
     floors: Vec<([f32; 4], [f32; 3], bool)>,
     /// Sheets at this x with their front to +x, over this z and y extent.
     walls: Vec<(f32, [f32; 4])>,
-    /// Closed meshes that are boxes with their fronts out: middle and half size.
+    /// Boxes with their fronts out, closed, all in one mesh: middle and half size.
     slabs: Vec<(Vec3, Vec3)>,
 }
 
@@ -91,16 +91,21 @@ impl Yard {
                 add(Vec3::ZERO, shape);
             }
         }
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         for (m, h) in &self.slabs {
             let side = |i: u32, h: f32| if i == 0 { -h } else { h };
             let corner =
                 |i: u32| *m + Vec3::new(side(i & 1, h.x), side(i & 2, h.y), side(i & 4, h.z));
             #[rustfmt::skip]
-            let indices = vec![
+            let sides = [
                 [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
                 [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5],
             ];
-            let vertices = (0..8).map(corner).collect();
+            let first = vertices.len() as u32;
+            indices.extend(sides.map(|t: [u32; 3]| t.map(|i| first + i)));
+            vertices.extend((0..8).map(corner));
+        }
+        if !indices.is_empty() {
             add(Vec3::ZERO, ShapeRef::TriMesh { vertices, indices });
         }
         for (x, [z0, z1, y0, y1]) in &self.walls {
@@ -343,6 +348,89 @@ fn a_closed_mesh_floor_leads_through_no_wall() {
             let foot = v(x, foot.y.min(-1e-4), z);
             let end = Yard::leaves(&by_level, place, foot, 8);
             assert!(end.y > 0.3, "{thick} {deep}: {foot:?} to {end:?}");
+        }
+    }
+}
+
+/// PHYS-80: the core in the top of a slab goes through its underside too if that is thinner than the core is deep, and is
+/// behind it if not. Neither is a reason to go down.
+#[test]
+fn a_thin_closed_mesh_is_left_by_its_top() {
+    let mut dice = Dice(0x5eed_0f80_1234_5678);
+    let v = Vec3::new;
+    for round in 0..20 {
+        let place = dice.place(round);
+        let (thick, wide) = (dice.between(0.08, 0.4), dice.between(0.05, 0.2));
+        let slab = |at: f32, x: f32| Yard {
+            slabs: vec![(v(at, -thick / 2.0, 0.0), v(x, thick / 2.0, 4.0))],
+            ..Yard::default()
+        };
+        let mut on = slab(0.0, 4.0);
+        on.boxes = vec![(v(wide, 1.5, 0.0), v(wide, 1.5, 4.0))];
+        let mut beside = slab(-2.0, 2.0);
+        beside.boxes = vec![(v(wide, 0.5, 0.0), v(wide, 2.5, 4.0))];
+        for (name, yard) in [
+            ("alone", slab(0.0, 4.0)),
+            ("wall on", on),
+            ("beside", beside),
+        ] {
+            let world = yard.build(place);
+            for _ in 0..25 {
+                let (x, z) = (dice.between(-0.4, wide), dice.between(-1.0, 1.0));
+                let foot = v(x, -dice.between(1e-4, 0.17), z);
+                let end = Yard::leaves(&world, place, foot, 8);
+                let deep = yard.depth(end);
+                assert!(
+                    end.y > 0.0 && deep < 0.01,
+                    "{name} {thick}: {foot:?} to {end:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A head in the underside of a ceiling goes back down, and a foot in the floor of a room stays in the room.
+#[test]
+fn a_closed_mesh_room_keeps_who_is_in_it() {
+    let mut dice = Dice(0x0c10_5ed0_4004_0001);
+    let v = Vec3::new;
+    let tall = 2.0 * SHAPE.half_height;
+    for round in 0..20 {
+        let place = dice.place(round);
+        let t = dice.between(0.03, 0.2);
+        let ceiling = Yard {
+            slabs: vec![(v(0.0, t, 0.0), v(4.0, t, 4.0))],
+            ..Yard::default()
+        };
+        let world = ceiling.build(place);
+        for _ in 0..25 {
+            let (x, z) = (dice.between(-1.0, 1.0), dice.between(-1.0, 1.0));
+            let foot = v(x, dice.between(0.01, 0.5) - tall, z);
+            let end = Yard::leaves(&world, place, foot, 8);
+            assert!(end.y < -tall, "{t}: {foot:?} to {end:?}");
+        }
+        // Three metres wide and high, from the floor's top at 0.
+        let (w, o) = (1.5, 1.5 + 2.0 * t);
+        let room = Yard {
+            slabs: vec![
+                (v(0.0, -t, 0.0), v(o, t, o)),
+                (v(0.0, 3.0 + t, 0.0), v(o, t, o)),
+                (v(-w - t, 1.5, 0.0), v(t, 1.5, o)),
+                (v(w + t, 1.5, 0.0), v(t, 1.5, o)),
+                (v(0.0, 1.5, -w - t), v(w, 1.5, t)),
+                (v(0.0, 1.5, w + t), v(w, 1.5, t)),
+            ],
+            ..Yard::default()
+        };
+        let world = room.build(place);
+        for i in 0..25 {
+            let by_wall = w - dice.between(0.0, 0.3);
+            let x = if i % 2 == 0 { by_wall } else { -by_wall };
+            let z = [by_wall, dice.between(-1.0, 1.0)][i % 5 % 2];
+            let foot = v(x, -dice.between(1e-4, 0.17), z);
+            let end = Yard::leaves(&world, place, foot, 8);
+            let is_in = end.x.abs() < w && end.z.abs() < w && (0.0..0.6).contains(&end.y);
+            assert!(is_in, "{t}: {foot:?} to {end:?}");
         }
     }
 }

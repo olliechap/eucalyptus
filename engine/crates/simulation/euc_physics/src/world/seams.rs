@@ -197,6 +197,9 @@ fn flat(p: WorldPos) -> [f64; 2] {
 
 const FAR_CELL_M: f64 = 64.0;
 
+/// What a body's bounds may be wider by than its farthest point, for rounding.
+const WIDER_M: f64 = 0.01;
+
 /// The farthest on x and z that a group too large for the margin may reach from its region's
 /// origin. The rest of [`WorldPos::MAX_LOCAL_RANGE`] is for its height.
 const FAR_LIMIT_M: f64 = 3_500.0;
@@ -214,7 +217,11 @@ impl Far {
 
     /// Whether these bounds touch any of it.
     pub(super) fn touches(&self, min: WorldPos, max: WorldPos) -> bool {
-        let [x, z] = Self::cells(flat(min), flat(max));
+        self.meets(flat(min), flat(max))
+    }
+
+    fn meets(&self, min: [f64; 2], max: [f64; 2]) -> bool {
+        let [x, z] = Self::cells(min, max);
         self.0
             .keys()
             .any(|(cx, cz)| x.contains(cx) && z.contains(cz))
@@ -1302,7 +1309,8 @@ impl Grid {
     /// what is static there up to date where that changed. A square stays for `keep` ticks after
     /// the last body has left it, so a restore finds the copies its contacts were with.
     fn sync_far(&mut self, s: &SeamScratch, tick: u64, keep: u64) {
-        let mut changed: BTreeSet<RegionId> = BTreeSet::new();
+        // The squares that came or went, by region.
+        let mut changed: BTreeMap<RegionId, Far> = BTreeMap::new();
         for n in s.near.iter().filter(|n| n.kind == BodyKind::Dynamic) {
             let Some(region) = self.body_region(n.body) else {
                 continue;
@@ -1315,33 +1323,49 @@ impl Grid {
             let far = self.seams.far.entry(region).or_default();
             for cell in squares {
                 if far.0.insert(cell, tick).is_none() {
-                    changed.insert(region);
+                    changed.entry(region).or_default().0.insert(cell, tick);
                 }
             }
         }
         self.seams.far.retain(|region, far| {
-            let before = far.0.len();
-            far.0.retain(|_, last| last.saturating_add(keep) >= tick);
-            if far.0.len() != before {
-                changed.insert(*region);
-            }
+            far.0.retain(|cell, last| {
+                let stays = last.saturating_add(keep) >= tick;
+                if !stays {
+                    changed.entry(*region).or_default().0.insert(*cell, tick);
+                }
+                stays
+            });
             !far.0.is_empty()
         });
-        for region in changed {
-            self.sync_far_statics(region);
+        for (region, squares) in changed {
+            self.sync_far_statics(region, &squares);
         }
     }
 
-    /// Copies into `region` what is static under its far bodies, and drops what no longer is.
-    fn sync_far_statics(&mut self, region: RegionId) {
+    /// Copies into `region` what is static under its far bodies, and drops what no longer is: of what may touch the `squares` that
+    /// came or went, for nothing else changed.
+    fn sync_far_statics(&mut self, region: RegionId, squares: &Far) {
         let Some(world) = self.regions.get(&region) else {
             return;
         };
         let ghosts = &world.state.seam.ghosts;
         let mut stale: Vec<BodyHandle> = Vec::new();
         for (id, w) in self.regions.iter().filter(|(id, _)| **id != region) {
+            let from = w.desc.origin.0;
             let of = &w.state.body_meta;
-            for (inner, _) in of.iter().filter(|(_, m)| m.kind == BodyKind::Static) {
+            for (inner, meta) in of.iter().filter(|(_, m)| m.kind == BodyKind::Static) {
+                // By the farthest that it reaches: to work out its bounds takes many times as long.
+                let Some(rb) = w.state.bodies.get(raw_body(*inner)) else {
+                    continue;
+                };
+                let (t, r) = (rb.translation(), f64::from(meta.radius) + WIDER_M);
+                let at = [from.x + f64::from(t.x), from.z + f64::from(t.z)];
+                let is_aside = !squares.meets(at.map(|v| v - r), at.map(|v| v + r));
+                #[cfg(feature = "test-faults")]
+                let is_aside = is_aside && !crate::faults::all_pairs();
+                if is_aside {
+                    continue;
+                }
                 let Some(body) = self.maps.handles.body(*id, *inner) else {
                     continue;
                 };

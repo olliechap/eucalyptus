@@ -99,6 +99,7 @@ thread_local! {
     static EXACT_FIELD_RAYS_OFF: Cell<bool> = Cell::new(before("phys58"));
     static SEAMS_KEPT: Cell<bool> = Cell::new(before("phys09d"));
     static UNREACHED_KEPT: Cell<bool> = Cell::new(before("phys57"));
+    static ALL_PAIRS: Cell<bool> = const { Cell::new(false) };
     static JOINT_BRAKE_OFF: Cell<bool> = Cell::new(before("jointbrake"));
     static STOP_FRICTION_OFF: Cell<bool> = Cell::new(before("stopfriction"));
     static HULLSHIFT_OFF: Cell<bool> =
@@ -126,6 +127,16 @@ pub fn set_capsule_pair_off(off: bool) -> bool {
 
 pub(crate) fn capsule_pair_off() -> bool {
     CAPSULE_PAIR_OFF.with(Cell::get)
+}
+
+/// Has the in-house step look at every pair and every static body in each tick on this thread (`true`), and a long group at every loose
+/// static when it comes to new ground, as before PHYS-13b, or turns that back off. Nothing but the time that it takes may differ.
+pub fn set_all_pairs(on: bool) -> bool {
+    ALL_PAIRS.with(|c| c.replace(on))
+}
+
+pub(crate) fn all_pairs() -> bool {
+    ALL_PAIRS.with(Cell::get)
 }
 
 /// Restores the behaviour before PHYS-21 on this thread (`true`), or turns it back off: a

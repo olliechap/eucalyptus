@@ -120,6 +120,18 @@
             spec: "Data formats and schemas",
         ),
         (
+            key: "physics.rolling_resistance",
+            name: "Rolling resistance",
+            help: "How much balls, cylinders and capsules are held back as they roll, as a share of their weight. At 0 a ball rolls for ever, and one in a hollow keeps what it touches awake. A physics material that has its own goes before it. A client and its server must have the same. The rapier backend ignores it.",
+            section: "Solver",
+            kind: Float(min: 0, max: 0.1),
+            default: 0.01,
+            scope: Game,
+            phase: 5,
+            live: true,
+            spec: "Data formats and schemas",
+        ),
+        (
             key: "physics.ccd_swept_speed_mps",
             name: "Swept CCD speed",
             help: "Vehicles faster than this use swept collision so they cannot pass through thin geometry. Other bodies rely on speculative contacts.",

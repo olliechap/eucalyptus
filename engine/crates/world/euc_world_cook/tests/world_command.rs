@@ -14,7 +14,20 @@ impl Project {
         std::fs::create_dir_all(dir.join("content/props")).unwrap();
         std::fs::write(dir.join("content/props/box.obj"), box_obj(1.0)).unwrap();
         std::fs::write(dir.join("content/props/tall.obj"), box_obj(3.0)).unwrap();
-        Self(dir)
+        let project = Self(dir);
+        // Small atlases: these tests look at no picture, and a side of 512 takes seconds each.
+        project.settings(Some(64));
+        project
+    }
+
+    /// Saves the project's `world.hlod_atlas_px`, or no settings at all.
+    fn settings(&self, atlas_px: Option<u16>) {
+        let path = self.0.join("config/world-partition.ron");
+        let _ = std::fs::remove_file(&path);
+        if let Some(px) = atlas_px {
+            std::fs::create_dir_all(self.0.join("config")).unwrap();
+            std::fs::write(path, format!("{{ \"world.hlod_atlas_px\": {px} }}\n")).unwrap();
+        }
     }
 
     fn path(&self) -> &Path {
@@ -373,7 +386,7 @@ fn world_hlod_writes_atlases_from_the_cooks_materials() {
         atlases += 1;
     }
     assert!(atlases >= 2, "{atlases}");
-    // Atlases off, the default: no atlas is written.
+    // Atlases off, as `HlodSettings::default()` has them: no atlas is written.
     let _ = std::fs::remove_dir_all(&out);
     cook_world_hlod(
         project.path(),
@@ -386,6 +399,110 @@ fn world_hlod_writes_atlases_from_the_cooks_materials() {
     assert!(!outputs(&project)
         .keys()
         .any(|name| name.ends_with(".hlod_atlas")));
+}
+
+/// WPART-45: the command reads the project's `world.hlod_*` settings, and bakes atlases unless
+/// they say not to.
+#[test]
+fn the_command_bakes_atlases_at_the_projects_setting() {
+    use euc_world::HlodDesc;
+
+    let project = Project::new("setting");
+    // One box under one proxy.
+    let world = "(world: \"e0c41157\", grid: (levels: 2, size_log2: 1), objects: [(guid: 1, \
+                 cell: (0, 1, 1, 0), mesh: \"props/box.obj\", position: (40.0, 0.0, 40.0))])";
+    let side = |project: &Project| -> Vec<u16> {
+        let _ = std::fs::remove_dir_all(project.path().join("out"));
+        hlod(project, world);
+        let mut sides: Vec<u16> = outputs(project)
+            .iter()
+            .filter(|(name, _)| name.ends_with(".hlod_desc"))
+            .map(|(_, bytes)| HlodDesc::decode(bytes).unwrap())
+            .filter(|desc| desc.triangle_count > 0)
+            .map(|desc| desc.atlas_px)
+            .collect();
+        sides.dedup();
+        sides
+    };
+    // No settings file: the default.
+    project.settings(None);
+    assert_eq!(side(&project), [512]);
+    for px in [64, 0] {
+        project.settings(Some(px));
+        assert_eq!(side(&project), [px]);
+    }
+    // Nine boxes are 54 charts, and 64 texels hold 49 with 4 texels round each: the report says
+    // so, also when every proxy comes from the cache.
+    project.settings(Some(64));
+    let boxes: Vec<String> = (0..9)
+        .map(|i| {
+            let (x, z) = (20.0 + 20.0 * f64::from(i % 3), 20.0 + 20.0 * f64::from(i / 3));
+            format!(
+                "(guid: {}, cell: (0, 1, 1, 0), mesh: \"props/box.obj\", position: ({x:?}, 0.0, {z:?}))",
+                i + 1
+            )
+        })
+        .collect();
+    let crowd = format!(
+        "(world: \"e0c41157\", grid: (levels: 2, size_log2: 1), objects: [{}])",
+        boxes.join(", ")
+    );
+    for _ in 0..2 {
+        let lines = hlod(&project, &crowd);
+        let crowded = "crowded atlases: 1 with thinner padding, 0 with a larger side";
+        assert!(lines.iter().any(|l| l.starts_with(crowded)), "{lines:?}");
+    }
+    project.settings(Some(300));
+    let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-cook-world"))
+        .args(["hlod", "--project"])
+        .arg(project.path())
+        .arg("--world")
+        .arg(project.path().join("world.hlod.ron"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("a power of two from 64 to 4096"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn the_cook_defaults_are_the_settings_files() {
+    use euc_reflect::settings::{ModuleSettings, SettingValue, Values};
+    use euc_world_cook::HlodSettings;
+
+    let file =
+        include_str!("../../../../../docs/game-engine/modules/world/world-partition.settings.ron");
+    let module = ModuleSettings::from_ron(file).unwrap();
+    let mut declared = Values::new();
+    for key in [
+        "world.hlod_max_triangles",
+        "world.hlod_max_error",
+        "world.hlod_min_size_ratio",
+        "world.hlod_impostor_level",
+        "world.hlod_atlas_px",
+    ] {
+        let setting = module.settings.iter().find(|s| s.key == key).unwrap();
+        assert!(setting.live, "{key}");
+        declared.set(key, setting.default.clone());
+    }
+    let unset = HlodSettings::from_values(&Values::new());
+    assert_eq!(HlodSettings::from_values(&declared), unset);
+    // The library's own default is the same with no atlas.
+    let none = HlodSettings {
+        atlas_px: 0,
+        ..unset
+    };
+    assert_eq!(HlodSettings::default(), none);
+    // A value outside its range is one that is not set.
+    let mut wrong = Values::new();
+    wrong.set("world.hlod_max_triangles", SettingValue::Int(3));
+    wrong.set("world.hlod_max_error", SettingValue::Float(f64::NAN));
+    wrong.set("world.hlod_impostor_level", SettingValue::Int(300));
+    wrong.set("world.hlod_atlas_px", SettingValue::Int(-1));
+    assert_eq!(HlodSettings::from_values(&wrong), unset);
 }
 
 // ----- interiors and portals (WPART-41) -----
@@ -667,6 +784,11 @@ fn a_world_without_rooms_keeps_its_manifest() {
     build_static_meshes(&grid, world, &statics)
         .unwrap()
         .add_to_manifest(&mut builder);
+    // The boxes' heights: 1 m and 3 m from the ground (LGT-66).
+    let at = |x| CellId::new(0, x, 512, 0).unwrap();
+    builder.include_height(at(512), 0.0, 1.0);
+    builder.include_height(at(513), 0.0, 3.0);
+    builder.include_height(at(512), 0.0, 3.0);
     assert_eq!(*manifest_of(&files), builder.finish().unwrap());
 }
 
@@ -694,6 +816,12 @@ fn rooms_leave_the_hlod_as_it_is() {
         let proxies: Vec<(String, Vec<u8>)> = files
             .into_iter()
             .filter(|(name, _)| name.ends_with(".mesh") || name.ends_with(".hlod_desc"))
+            // The other `.mesh` files are the objects' own.
+            .filter(|(name, _)| {
+                listed
+                    .iter()
+                    .any(|(_, p)| name.starts_with(&format!("{:032x}.", p.asset.0)))
+            })
             .collect();
         assert!(!proxies.is_empty() && listed.len() == proxies.len());
         (report, listed, proxies, record)
@@ -894,4 +1022,141 @@ fn the_world_command_writes_static_collider_payloads() {
     .unwrap();
     let err = cook(&project, &world).unwrap_err();
     assert!(err.contains("physics regions of 300 m"), "{err}");
+}
+
+/// LGT-66: a cell's height range covers the placed boxes of its own objects outside, layers'
+/// included, rounded outward.
+#[test]
+fn cells_get_the_height_of_what_they_hold() {
+    use euc_world::{CellId, WorldManifest};
+
+    let project = Project::new("heights");
+    let objects = [
+        "(guid: 1, cell: (0, 512, 512, 0), mesh: \"props/box.obj\", position: (40.0, 2.0, 40.0), \
+         scale: (2.0, 2.0, 2.0))",
+        "(guid: 2, cell: (0, 512, 512, 0), mesh: \"props/tall.obj\", layer: Some(3), \
+         position: (70.0, -1.0, 20.0))",
+        // A quarter turn about X: 3 m tall becomes 3 m long, and 2 m deep becomes 2 m tall.
+        "(guid: 3, cell: (0, 513, 512, 0), mesh: \"props/tall.obj\", position: (170.0, 10.0, 40.0), \
+         rotation: (0.70710677, 0.0, 0.0, 0.70710677))",
+        "(guid: 4, cell: (1, 257, 256, 0), mesh: \"props/box.obj\", position: (384.0, 30.0, 128.0))",
+        "(guid: 5, cell: (0, 512, 513, 0), mesh: \"props/box.obj\", position: (40.0, 0.1, 170.0))",
+    ];
+    let (_, files) = cook(&project, &rooms_file(&[], &[], &objects)).unwrap();
+    let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+    let range = |level, x, y| {
+        let cell = manifest.find(CellId::new(level, x, y, 0).unwrap()).unwrap();
+        (cell.min_y, cell.max_y)
+    };
+    assert_eq!(range(0, 512, 512), (-1.0, 4.0));
+    let (low, high) = range(0, 513, 512);
+    assert!(
+        (low - 9.0).abs() < 1e-4 && (high - 11.0).abs() < 1e-4,
+        "{low} {high}"
+    );
+    let (low, high) = range(1, 257, 256);
+    assert!(low <= 30.0 && high >= 31.0, "{low} {high}");
+    // Neither 0.1 nor 1.1 is an `f32`.
+    let (low, high) = range(0, 512, 513);
+    let (low, high) = (f64::from(low), f64::from(high));
+    assert!(low <= 0.1 && low > 0.0999, "{low}");
+    assert!((1.1..1.1001).contains(&high), "{high}");
+}
+
+/// LGT-66: a room gives its height to its host, which nothing else has to be in.
+#[test]
+fn a_cell_with_only_a_room_gets_the_rooms_height() {
+    use euc_world::{CellId, WorldManifest};
+
+    let project = Project::new("room-heights");
+    let range = |interiors: &[&str], portals: &[&str]| {
+        let world = rooms_file(interiors, portals, &[EXTERIOR[1]]);
+        let (_, files) = cook(&project, &world).unwrap();
+        let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+        let host = manifest.find(CellId::new(0, 512, 512, 0).unwrap()).unwrap();
+        (host.min_y, host.max_y)
+    };
+    let low = "(id: 1, bounds: ((10.0, -4.0, 10.0), (18.0, -1.0, 16.0)))";
+    let high = "(id: 2, bounds: ((30.0, 5.0, 10.0), (38.0, 8.0, 16.0)))";
+    let door = |id: u32, x: f64, y: f64| {
+        format!(
+            "(id: {id}, from: {id}, kind: Opening, centre: ({x:?}, {y:?}, 10.0), \
+             normal: (0.0, 0.0, -1.0), half_extents: (0.5, 1.0))"
+        )
+    };
+    let (one, two) = (door(1, 14.0, -2.5), door(2, 34.0, 6.5));
+    assert_eq!(range(&[low], &[&one]), (-4.0, -1.0));
+    assert_eq!(range(&[low, high], &[&one, &two]), (-4.0, 8.0));
+}
+
+/// LGT-66: the folder has every file `light bake` reads: each mesh a `static_meshes` payload
+/// names, once, as the project's cook made it.
+#[test]
+fn the_cooked_meshes_are_written_beside_the_manifest() {
+    use euc_asset_db::{types, AssetDb, DbSettings};
+    use euc_asset_pipeline::{CookMode, CookTarget, Cooker};
+    use euc_world::{StaticMeshes, WorldManifest};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let project = Project::new("meshes");
+    // Two objects of one mesh, one in a layer, and a mesh only a room has.
+    std::fs::write(
+        project.path().join("content/props/inside.obj"),
+        box_obj(0.5),
+    )
+    .unwrap();
+    let inside = "(guid: 20, interior: Some(1), mesh: \"props/inside.obj\", \
+                  position: (12.0, 0.0, 12.0))";
+    let objects = [&EXTERIOR[..], &[inside]].concat();
+    let (_, files) = cook(&project, &rooms_file(&INTERIORS, &PORTALS, &objects)).unwrap();
+    let used: BTreeSet<_> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".static_meshes"))
+        .flat_map(|(_, bytes)| StaticMeshes::decode(bytes).unwrap().meshes)
+        .map(|mesh| mesh.mesh)
+        .collect();
+    assert_eq!(used.len(), 3);
+    let content = project.path().join("content");
+    let mut db = AssetDb::open(&content, DbSettings::load(project.path()).unwrap()).unwrap();
+    let cooked = Cooker::new(project.path(), &content)
+        .unwrap()
+        .cook(&mut db, &CookTarget::editor(), CookMode::Development, None)
+        .unwrap();
+    let made: BTreeMap<_, _> = cooked
+        .sources
+        .iter()
+        .flat_map(|source| &source.artifacts)
+        .filter(|artifact| artifact.type_id == types::MESH)
+        .map(|artifact| (artifact.id, &artifact.bytes))
+        .collect();
+    for id in &used {
+        assert_eq!(&files[&format!("{:032x}.mesh", id.0)], made[id]);
+    }
+    // Nothing the manifest lists is missing, and no file is left half written.
+    let manifest = WorldManifest::open(manifest_of(&files).clone()).unwrap();
+    let mut listed: Vec<_> = manifest
+        .cells()
+        .flat_map(|cell| manifest.payloads(&cell).collect::<Vec<_>>())
+        .collect();
+    listed.extend(
+        manifest
+            .interiors()
+            .flat_map(|room| manifest.interior_payloads(&room).collect::<Vec<_>>()),
+    );
+    for payload in &listed {
+        let prefix = format!("{:032x}.", payload.asset.0);
+        let (_, bytes) = files
+            .iter()
+            .find(|(name, _)| name.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("no file for {prefix}"));
+        assert_eq!(payload.stored_bytes as usize, bytes.len());
+    }
+    assert!(!files.keys().any(|name| name.contains(".tmp")));
+    // The proxies' meshes are payloads: the other `.mesh` files are the objects'.
+    let payloads: BTreeSet<_> = listed.iter().map(|payload| payload.asset.0).collect();
+    let others = files.keys().filter(|name| {
+        name.strip_suffix(".mesh")
+            .is_some_and(|id| !payloads.contains(&u128::from_str_radix(id, 16).unwrap()))
+    });
+    assert_eq!(others.count(), used.len());
 }

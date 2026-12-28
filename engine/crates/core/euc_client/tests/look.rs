@@ -6,9 +6,15 @@
 
 use euc_client::{Camera, Client, ClientDesc};
 use euc_lighting::LightDesc;
-use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
+use euc_materials::{
+    Material, MaterialDomain, MaterialGraph, MaterialInstance, NodeOp, PbrAlphaMode,
+    PbrMaterialData, ShadingModelId, TextureOptions,
+};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
-use euc_renderer::{GeometryId, InstanceDesc, MaterialId, MeshData};
+use euc_renderer::{
+    decode_model_word, GeometryId, InstanceDesc, MaterialId, MeshData, GBUFFER_EMISSIVE,
+    GBUFFER_NORMAL,
+};
 
 static DUMPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -636,4 +642,53 @@ fn baked_vertex_occlusion_darkens_contact_edges_and_colours_tint() {
         baked_top[0] > baked_top[1] * 1.2 && plain_top[0] < plain_top[1] * 1.1,
         "plain {plain_top:?} baked {baked_top:?}"
     );
+}
+
+/// A material graph that names the cloth model (CHAR-44) draws as cloth in a game's client: its
+/// metallic output is the sheen's amount, and the parameter is 0.
+#[test]
+fn a_material_graph_draws_as_cloth() {
+    let mut client = client();
+    let world = client.features.world().unwrap().clone();
+    world
+        .lighting
+        .request_capture(&[GBUFFER_NORMAL, GBUFFER_EMISSIVE]);
+    let mut graph = MaterialGraph::new(MaterialDomain::Surface);
+    graph.shading_model = ShadingModelId(euc_char_render::CLOTH_MODEL_ID);
+    let amount = graph.add(NodeOp::Constant { value: vec![0.6] });
+    graph.connect_output(amount, "out", "metallic");
+    let felt = {
+        let mut runtime = world.materials.lock().unwrap();
+        runtime.add_material(Material::new("felt", graph)).unwrap();
+        runtime
+            .add_instance(
+                client.renderer.scene_mut(),
+                MaterialInstance::new("felt.grey", "felt"),
+            )
+            .unwrap()
+    };
+    let cube = geometry(&mut client, &MeshData::cube(0.5));
+    spawn(
+        &mut client,
+        cube,
+        felt,
+        Vec3::ZERO,
+        Vec3::new(1.0, 1.0, 1.0),
+    );
+    let camera = Camera::looking_at(WorldPos(DVec3::new(0.3, 0.4, 2.0)), WorldPos::ORIGIN, 1.0);
+    settle(&mut client, &camera, 2);
+    let device = client.renderer.device();
+    let centre = (H / 2 * W + W / 2) as usize;
+    let read = |name: &str| {
+        let image = world
+            .lighting
+            .read_capture(device, euc_client::OFFSCREEN_VIEW, name);
+        image.expect(name).to_f32().unwrap()[centre]
+    };
+    assert_eq!(
+        decode_model_word(read(GBUFFER_EMISSIVE)[3]),
+        (euc_char_render::CLOTH_MODEL_ID, 0)
+    );
+    let slot = read(GBUFFER_NORMAL)[3];
+    assert!((slot - 0.6).abs() < 1e-3, "slot {slot}");
 }

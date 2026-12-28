@@ -14,7 +14,8 @@
 //! 2. `char.gbuffer` (raster, every main, capture and editor view, at
 //!    [`InsertionPoint::VisibilityBuffer`]): draws the deformed vertices into the G-buffer the
 //!    deferred feature cleared, with the renderer's `fs_gbuffer`, so the instance's material,
-//!    motion vectors and debug ids work as for any other mesh. A character with a skin
+//!    motion vectors and debug ids work as for any other mesh. A part whose material is two-sided
+//!    is drawn by `char.gbuffer.two_sided`, the same without culling. A character with a skin
 //!    profile ([`Characters::set_skin`]) also writes the skin model's word (id
 //!    [`crate::SKIN_MODEL_ID`], its family) and its mesh's per-vertex curvature into the
 //!    metallic slot ([`crate::skin`]); the feature puts the skin table in the graph as
@@ -80,8 +81,8 @@ use crate::casters::{
     self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
 };
 use crate::components::{
-    CharacterBlobShadow, CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter,
-    CrowdClipFade, CrowdFrame, SkinnedCharacter,
+    CharacterBlobShadow, CharacterMorphWeights, CharacterParts, CharacterPose, CharacterSkin,
+    CrowdCharacter, CrowdClipFade, CrowdFrame, SkinnedCharacter,
 };
 use crate::crowd::{
     crowd_curvature_layout, crowd_cut_wgsl, crowd_skin_model_cut_wgsl, crowd_skin_model_wgsl,
@@ -94,6 +95,7 @@ use crate::lut::{valid_path, LutJobs, DEFAULT_SLOT};
 use crate::normal_map::{CharacterNormalMap, NORMAL_MAP_WGSL};
 use crate::part_maps::{group3_entries, part_map_layout_entries, part_maps_wgsl, PartMaps};
 use crate::parts::{part_domain, PartCoverage, PartDomain, COVERAGE_WGSL, TRANSLUCENT_PART_WGSL};
+use crate::sheen::{ClothSheen, CLOTH_MODEL_ID};
 use crate::skin::{
     skin_param, vertex_curvature, SKIN_CURVATURE_MAX_INV_M, SKIN_LUT, SKIN_LUT_FAMILIES,
     SKIN_LUT_SIZE, SKIN_MODEL_ID,
@@ -127,7 +129,8 @@ const PROFILE_DEBUG_BIT: u32 = 1 << 16;
 /// own draws; its fade as `f32` bits; its model word (0 for the standard model) with
 /// [`PROFILE_DEBUG_BIT`]; the offset from its vertex index to its mesh's curvature in
 /// `char_curvature`, as `i32` bits (skin); an eye's two words
-/// ([`EyeProfile::draw_words`]), 0 otherwise; and its normal map's two words
+/// ([`EyeProfile::draw_words`]), or a fabric's sheen amount as `f32` bits in the first
+/// ([`crate::sheen`]), 0 otherwise; and its normal map's two words
 /// ([`CharacterNormalMap::draw_words`]), 0 without one; and an alpha-cut part's cutoff as `f32`
 /// bits ([`crate::parts`]), 0 for every other draw.
 const DRAW_WGSL: &str = r#"
@@ -264,6 +267,9 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
         let eye = eye_surface(in.uv, n, eye_v(in.world), dp1, dp2, duv1, duv2, out.albedo.rgb, in.eye.x, in.eye.y);
         out.albedo = vec4<f32>(eye.albedo, out.albedo.a);
         out.normal_material.w = eye.mask;
+    } else if (id == {CLOTH_MODEL_ID}u) {
+        // After the part maps, so a metal map cannot reach a fabric.
+        out.normal_material.w = bitcast<f32>(in.eye.x);
     }
     // r.char.debug_view profile: the family decoded from the word written above.
     if ((in.word & PROFILE_DEBUG_BIT) != 0u) {
@@ -288,6 +294,7 @@ fn draw_wgsl() -> String {
         .replace("{DRAW_WORDS}", &DRAW_WORDS.to_string())
         .replace("{SKIN_MODEL_ID}", &SKIN_MODEL_ID.to_string())
         .replace("{EYE_MODEL_ID}", &EYE_MODEL_ID.to_string())
+        .replace("{CLOTH_MODEL_ID}", &CLOTH_MODEL_ID.to_string())
         .replace("{EYE_IOR}", &format!("{:?}", crate::eye::CORNEA_IOR))
         .replace(
             "{EYE_DEPTH_MAX_M}",
@@ -450,6 +457,8 @@ struct CharacterEntry {
     blob: Option<BlobShadow>,
     /// What the last frame picked at [`Self::lod`]; `None` before its first.
     last_lod: Option<CharacterLod>,
+    /// How much of its garment is the simulation's this frame ([`CharacterLodChain::cloth_share`]).
+    cloth_share: f32,
     /// Index of the mesh it is drawn from; `None` until a frame that sees it picks a LOD, when
     /// its mesh has more than one to pick from.
     drawn: Option<usize>,
@@ -495,6 +504,8 @@ struct State {
     coverage: BTreeMap<(u32, u32), PartCoverage>,
     /// Each part's colour, metal-rough and emissive maps ([`Characters::set_part_maps`]).
     part_maps: BTreeMap<(u32, u32), PartMaps>,
+    /// Each part's fabric ([`Characters::set_part_sheen`]); no entry has an amount of 0.
+    sheen: BTreeMap<(u32, u32), ClothSheen>,
     /// Morph weights as set, one a target of the character's own mesh, by character.
     morph_weights: BTreeMap<u32, Vec<f32>>,
     /// Simulated garments (CHAR-11).
@@ -929,6 +940,7 @@ impl Characters {
                 normal_map: None,
                 blob: None,
                 last_lod: None,
+                cloth_share: 1.0,
                 drawn,
             },
         );
@@ -1087,6 +1099,41 @@ impl Characters {
     /// Part `part`'s maps, from [`Self::set_part_maps`].
     pub fn part_maps(&self, id: CharacterId, part: u32) -> Option<PartMaps> {
         self.lock().part_maps.get(&(id.0, part)).copied()
+    }
+
+    /// Gives part `part` (0 is the character's own) a fabric's sheen: it draws as cloth
+    /// ([`crate::sheen`], CHAR-44), which is never metal. `None`, or an amount of 0, goes back to
+    /// the standard model. A part 0 with a skin, eye or teeth profile keeps that, and a
+    /// translucent part has no sheen. Refuses an unknown character, a part past its mesh's
+    /// parts, and a sheen that is not valid ([`ClothSheen::is_valid`]).
+    pub fn set_part_sheen(
+        &self,
+        id: CharacterId,
+        part: u32,
+        sheen: Option<ClothSheen>,
+    ) -> Result<(), CharacterError> {
+        if sheen.is_some_and(|s| !s.is_valid()) {
+            return Err(CharacterError::InvalidSheen);
+        }
+        let mut state = self.lock();
+        let entry = state
+            .characters
+            .get(&id.0)
+            .ok_or(CharacterError::UnknownCharacter(id))?;
+        let count = state.meshes[entry.mesh.0 as usize].parts.len();
+        if part as usize >= count {
+            return Err(CharacterError::UnknownPart { part, parts: count });
+        }
+        match sheen.filter(|s| s.amount > 0.0) {
+            Some(s) => state.sheen.insert((id.0, part), s),
+            None => state.sheen.remove(&(id.0, part)),
+        };
+        Ok(())
+    }
+
+    /// Part `part`'s sheen, from [`Self::set_part_sheen`].
+    pub fn part_sheen(&self, id: CharacterId, part: u32) -> Option<ClothSheen> {
+        self.lock().sheen.get(&(id.0, part)).copied()
     }
 
     /// Part `part`'s coverage, from [`Self::set_part_coverage`].
@@ -1526,7 +1573,7 @@ impl Characters {
 /// when it casts shadows), leaves the unseen out of the skinning pass, and picks the seen ones'
 /// LODs from the main view (else the first view that is not a shadow view). With no views, every
 /// character is seen. Returns how many were unseen.
-/// Drops every part coverage of character `id`.
+/// Drops the coverage, maps and sheen of every part of character `id`.
 fn drop_coverage(state: &mut State, id: u32) {
     let keys: Vec<(u32, u32)> = state
         .coverage
@@ -1544,6 +1591,7 @@ fn drop_coverage(state: &mut State, id: u32) {
     for key in keys {
         state.part_maps.remove(&key);
     }
+    state.sheen.retain(|&(character, _), _| character != id);
 }
 
 /// Marks which characters some view sees and picks every character's LOD. `maps` are lighting's
@@ -1587,6 +1635,7 @@ fn classify(
             }
             _ => 0.0,
         };
+        entry.cloth_share = state.chain.cloth_share(entry.tier, distance);
         if entry.seen {
             seen.push((entry.tier, distance, entry.last_lod));
         } else {
@@ -1661,7 +1710,8 @@ struct Draw {
     domain: PartDomain,
     /// Its coverage texture, when it has one.
     coverage: Option<Texture>,
-    /// A translucent part with a two-sided material: back faces, then front faces.
+    /// Its material is two-sided: the G-buffer draws both faces at once (CHAR-51), the
+    /// translucency queue the back faces and then the front ones. Shadows always draw both.
     two_sided: bool,
     /// The scene instance whose material it draws with: the queue's tie-break.
     instance: InstanceId,
@@ -1684,7 +1734,8 @@ impl Draw {
 }
 
 struct Gpu {
-    gbuffer: PipelineHandle,
+    /// One-sided parts, then two-sided ones (CHAR-51).
+    gbuffer: [PipelineHandle; 2],
     depth: PipelineHandle,
     /// Alpha-cut parts' shadow depth (CHAR-20).
     depth_cut: PipelineHandle,
@@ -1904,6 +1955,8 @@ struct ExtractedCharacter {
     blob: Option<BlobShadow>,
     /// Its `CrowdCharacter`'s mesh, whose blob it takes without a `CharacterBlobShadow`.
     crowd_mesh: Option<CrowdMeshId>,
+    /// Its `CharacterParts` (CHAR-47).
+    parts: Option<CharacterParts>,
 }
 
 /// One ECS crowd body as extract copied it.
@@ -1945,6 +1998,8 @@ struct EcsCharacter {
     look: Option<CrowdLook>,
     /// The crowd mesh whose part coverage it took with that look (CHAR-35).
     coverage: Option<CrowdMeshId>,
+    /// The part looks last applied; `None` while it wears a crowd look (CHAR-47).
+    parts: Option<CharacterParts>,
 }
 
 impl CharacterFeature {
@@ -2365,6 +2420,15 @@ impl CharacterFeature {
                     let look = x
                         .appearance
                         .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+                    // A crowd look wins over the entity's own part looks (CHAR-47), which go
+                    // before it comes and come after it goes.
+                    let parts = x.parts.as_ref().filter(|_| look.is_none());
+                    if parts.is_none()
+                        && let Some(old) = entry.parts.take()
+                    {
+                        dress(&characters, scene, id, Some(&old), None, c.material);
+                    }
+                    let redress = look != entry.look || was.material != c.material;
                     if look != entry.look {
                         apply_character_look(scene, instance, look, c.material);
                         let parts = x
@@ -2376,7 +2440,16 @@ impl CharacterFeature {
                         entry.coverage = to;
                         entry.look = look;
                     } else if was.material != c.material && look.is_none() {
-                        let _ = scene.set_material(instance, c.material);
+                        // And the parts a look that has gone left behind.
+                        let own = vec![c.material; 1 + characters.part_instances(id).len()];
+                        let _ = characters.set_part_materials(scene, id, &own);
+                    }
+                    if let Some(new) = parts {
+                        if redress || !same_parts(entry.parts.as_ref(), new) {
+                            let old = entry.parts.as_ref();
+                            dress(&characters, scene, id, old, Some(new), c.material);
+                        }
+                        entry.parts = Some(new.clone());
                     }
                     if entry.last.rows != x.rows {
                         let _ = match &x.rows {
@@ -2461,6 +2534,10 @@ impl CharacterFeature {
                 coverage = x.appearance.map(|(mesh, _)| mesh);
                 apply_character_coverage(&characters, &self.crowds, id, None, coverage);
             }
+            let parts = x.parts.clone().filter(|_| look.is_none());
+            if let Some(new) = &parts {
+                dress(&characters, scene, id, None, Some(new), c.material);
+            }
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
@@ -2468,6 +2545,7 @@ impl CharacterFeature {
                     last: x.clone(),
                     look,
                     coverage,
+                    parts,
                 },
             );
         }
@@ -2586,6 +2664,45 @@ fn apply_character_coverage(
             // The mesh's part maps too (CHAR-40), so promotion keeps the person's colours.
             let _ = characters.set_part_maps(id, k, crowds.part_maps(to, k));
         }
+    }
+}
+
+/// Whether an entity's part looks are the ones its character has: by pointer, then by value.
+fn same_parts(old: Option<&CharacterParts>, new: &CharacterParts) -> bool {
+    old.is_some_and(|old| Arc::ptr_eq(&old.0, &new.0) || old == new)
+}
+
+/// Puts a character's parts in the looks `new`, over the looks `old` it has (CHAR-47). A part
+/// `new` does not list goes back to `material` and to what it was without a look. What cannot be
+/// applied is left out: a material the scene does not have, a coverage or a sheen that is not
+/// valid, and a look past the mesh's parts.
+fn dress(
+    characters: &Characters,
+    scene: &mut GpuScene,
+    id: CharacterId,
+    old: Option<&CharacterParts>,
+    new: Option<&CharacterParts>,
+    material: MaterialId,
+) {
+    let looks = new.map_or(&[][..], |p| &p.0);
+    let count = characters.part_count(id);
+    let materials: Vec<MaterialId> = (0..count)
+        .map(|k| {
+            let own = looks.get(k).and_then(|l| l.material);
+            own.filter(|m| scene.material(*m).is_some())
+                .unwrap_or(material)
+        })
+        .collect();
+    let _ = characters.set_part_materials(scene, id, &materials);
+    let touched = looks.len().max(old.map_or(0, |p| p.0.len())).min(count);
+    for k in 0..touched {
+        let look = looks.get(k).copied().unwrap_or_default();
+        let part = k as u32;
+        let _ = characters.set_part_maps(id, part, Some(look.maps));
+        let coverage = look.coverage.filter(PartCoverage::is_valid);
+        let _ = characters.set_part_coverage(id, part, coverage);
+        let sheen = look.sheen.filter(ClothSheen::is_valid);
+        let _ = characters.set_part_sheen(id, part, sheen);
     }
 }
 
@@ -2871,8 +2988,7 @@ impl CharacterFeature {
         if draws.is_empty() {
             return;
         }
-        let pipeline = if shadow { gpu.depth } else { gpu.gbuffer };
-        let depth_cut = gpu.depth_cut;
+        let (gbuffer, depth, depth_cut) = (gpu.gbuffer, gpu.depth, gpu.depth_cut);
         let timed = !shadow && self.timed_frame != Some(ctx.frame);
         if timed {
             self.timed_frame = Some(ctx.frame);
@@ -2924,10 +3040,12 @@ impl CharacterFeature {
                 for (k, draw) in &draws {
                     // In a shadow view an alpha-cut part needs the cut's fragments; every other
                     // draw keeps the depth-only pipeline.
-                    let wanted = if shadow && draw.domain == PartDomain::AlphaCut {
+                    let wanted = if !shadow {
+                        gbuffer[usize::from(draw.two_sided)]
+                    } else if draw.domain == PartDomain::AlphaCut {
                         depth_cut
                     } else {
-                        pipeline
+                        depth
                     };
                     if current != Some(wanted) {
                         ctx.encoder.set_pipeline(wanted);
@@ -3423,7 +3541,8 @@ impl RenderFeature for CharacterFeature {
             part_maps_wgsl(),
             draw_wgsl()
         );
-        let make = |label: &str, fragment: bool| {
+        // Into the G-buffer with the culling given, or depth only.
+        let make = |label: &str, gbuffer: Option<CullMode>| {
             let mut desc =
                 GraphicsPipelineDesc::new(label, ctx.shaders.stage(&draw_source, "vs_deformed"));
             desc.vertex_buffers = vec![deformed_layout()];
@@ -3446,7 +3565,7 @@ impl RenderFeature for CharacterFeature {
                     cull: CullMode::None,
                     ..RasterState::default()
                 };
-            } else if fragment {
+            } else if let Some(cull) = gbuffer {
                 desc.layouts.push(normal_layout);
                 desc.fragment = Some(ctx.shaders.stage(&draw_source, "fs_character"));
                 desc.color_targets = vec![
@@ -3457,7 +3576,7 @@ impl RenderFeature for CharacterFeature {
                     ColorTarget::new(Format::R32Uint),
                 ];
                 desc.raster = RasterState {
-                    cull: CullMode::Back,
+                    cull,
                     ..RasterState::default()
                 };
             } else {
@@ -3468,12 +3587,15 @@ impl RenderFeature for CharacterFeature {
             }
             create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
-        let gbuffer = make("char.gbuffer", true)?;
-        let depth = make("char.depth", false)?;
-        let depth_cut = make("char.depth_cut", false)?;
+        let gbuffer = [
+            make("char.gbuffer", Some(CullMode::Back))?,
+            make("char.gbuffer.two_sided", Some(CullMode::None))?,
+        ];
+        let depth = make("char.depth", None)?;
+        let depth_cut = make("char.depth_cut", None)?;
         // The same two into lighting's own shadow maps (CHAR-21).
-        let map_depth = make("char.map_depth", false)?;
-        let map_depth_cut = make("char.map_depth_cut", false)?;
+        let map_depth = make("char.map_depth", None)?;
+        let map_depth_cut = make("char.map_depth_cut", None)?;
         // Translucent parts (CHAR-20): the translucency pass's contract, as the renderer's own
         // translucent pipelines take it: one premultiplied `Rgba16Float` target, depth tested
         // without writes, group 2 the translucent layout.
@@ -3832,6 +3954,7 @@ impl RenderFeature for CharacterFeature {
                         appearance: crowd.and_then(|c| Some((c.mesh, c.seed?))),
                         blob: world.get::<CharacterBlobShadow>(entity).map(|b| b.0),
                         crowd_mesh: crowd.map(|c| c.mesh),
+                        parts: world.get::<CharacterParts>(entity).cloned(),
                     }
                 },
             )
@@ -4020,6 +4143,15 @@ impl RenderFeature for CharacterFeature {
                     .get(&(*id, k as u32))
                     .copied()
                     .unwrap_or_default();
+                // A fabric, where no profile has the part's model already (CHAR-44).
+                let sheen = state.sheen.get(&(*id, k as u32)).copied();
+                let (word, eye) = match sheen {
+                    Some(sheen) if word & 15 == 0 && domain != PartDomain::Translucent => (
+                        word | model_word(CLOTH_MODEL_ID, sheen.param()),
+                        [sheen.amount.to_bits(), 0],
+                    ),
+                    _ => (word, eye),
+                };
                 let cutoff = match (domain, coverage) {
                     (PartDomain::AlphaCut, Some(c)) => c.cutoff,
                     _ => 0.0,

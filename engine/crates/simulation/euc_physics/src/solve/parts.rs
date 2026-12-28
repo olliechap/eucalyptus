@@ -14,7 +14,7 @@
 use euc_kernel::JobSystem;
 use euc_math::Vec3;
 
-use super::blocks::Blocks;
+use super::blocks::{Blocks, Brake};
 use super::contact::Manifold;
 use super::motion::{Body, Motion, Speed};
 use super::spin::Spins;
@@ -92,6 +92,7 @@ struct Way<'a> {
     h: f32,
     rate: f32,
     soft: Soft,
+    brake: Brake,
 }
 
 impl Part {
@@ -129,8 +130,8 @@ impl Part {
                 for ((body, motion), speed) in bodies.zip(&mut self.speeds) {
                     motion.push(speed, body, settings.gravity, h);
                 }
-                within.blocks.warm_start(&mut self.speeds);
-                ground.blocks.warm_start(&mut self.speeds);
+                (within.blocks).warm_start(&mut self.speeds, &self.motions, &way.brake);
+                (ground.blocks).warm_start(&mut self.speeds, &self.motions, &way.brake);
             }
             Stage::PushOut => {
                 self.brought.clone_from(&self.speeds);
@@ -343,6 +344,7 @@ impl Parts {
             h,
             rate: 1.0 / h,
             soft: Soft::new(settings.stiffness, settings.damping, settings.sag, h),
+            brake: Brake::new(settings),
         };
         let parts = &mut self.parts[..count];
         let across = &mut self.across;
@@ -363,7 +365,11 @@ impl Parts {
         (across.set.blocks).begin(&across.set.manifolds, &across.bodies, &across.motions);
         for _ in 0..settings.substeps.max(1) {
             all(parts, Stage::Start);
-            across.pass(parts, |blocks, speeds| blocks.warm_start(speeds));
+            let motions = std::mem::take(&mut across.motions);
+            across.pass(parts, |blocks, speeds| {
+                blocks.warm_start(speeds, &motions, &way.brake);
+            });
+            across.motions = motions;
             all(parts, Stage::PushOut);
             across.pass(parts, |blocks, speeds| {
                 blocks.push_out(speeds, way.soft, settings.push_speed, way.rate);

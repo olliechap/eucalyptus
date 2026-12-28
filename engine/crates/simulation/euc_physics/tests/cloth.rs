@@ -678,6 +678,10 @@ fn quality_scales_the_authored_substeps() {
     assert_eq!(ClothQuality::Ultra.substeps(255), MAX_CLOTH_SUBSTEPS);
     let none = euc_reflect::CVarRegistry::new();
     assert_eq!(ClothQuality::from_cvars(&none), ClothQuality::High);
+    let odd = SettingValue::Text("epic".into());
+    for value in [None, Some(&odd), Some(&SettingValue::Bool(true))] {
+        assert_eq!(ClothQuality::from_value(value), ClothQuality::High);
+    }
 
     // Fewer substeps are other arithmetic, and hang much the same.
     let settle = |quality| {

@@ -39,6 +39,18 @@ rolls no faster than 1,000 times its radius a second: 20 m/s for one of 2 cm, 5 
 and brakes down to that. Bullets are not bodies: use projectiles, which
 have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none either.
 
+## Things that roll and rock
+
+On `engine` a ball, cylinder or capsule rolls to a stop by itself. `physics.rolling_resistance` says how soon: at its default, 0.01, a ball loses 0.07 m/s
+in a second, and with the default `angular_damping` one at 5 m/s goes about 110 m. It is for the whole world. For grass, steel or a pool table give the
+ground's or the ball's `PhysicsMaterial` a `rolling_resistance` of its own, as `Some(0.05)`: of the two that touch, the greater holds. One that says nothing
+has no say, so a steel ball at 0.001 rolls on such ground as on steel: if your balls have a value, give soft ground one too. A mesh has one value, that of its `material`,
+whatever its `triangle_materials` are. At 0, for the world or a material, a ball in a hollow rolls to and fro for ever, and what it touches never sleeps. A client and its
+server must have the same value. A ball at rest stays on a slope of up to half a degree, and asleep on somewhat steeper ones; one that rolls already goes on.
+
+A tall stack that was pushed and did not fall rocks for a while, nearly always for less than 5 s. What ends that also makes things a little harder to
+knock over: tall ones take up to about 13% more speed, and small ones, as a domino of 5 cm, about a quarter more steady push.
+
 ## Things that swing
 
 What hangs on a joint swings on for minutes and then comes to rest by itself. For a door or lamp that should stop sooner,
@@ -46,6 +58,14 @@ raise its `angular_damping`.
 
 A push that you give every tick to something on joints, as wheels, wind or a thruster do, works evenly through the tick once
 it has gone on for about a second. One that comes suddenly, or changes from tick to tick, acts at once.
+
+## Limits of a hinge or a slider
+
+A joint's limits are measured from `frame_a` to `frame_b`. Turn the frames so that they lie alike in the pose you want to call 0:
+for two links that meet at an angle, turn `frame_a` by that angle. A hinge's or slider's `axis` turns with them.
+
+Joints in a ring must be able to be inside their limits all at once. If they can't, they pull against each other for ever, and a ring that
+spins freely may gain up to ten times its energy in a few seconds.
 
 ## Lifts, crushers and closing doors
 
@@ -57,8 +77,6 @@ through itself. Stop the lift when it is blocked, or take the crate away.
 - On `engine`, a table on jointed legs may tremble by millimetres for ever with over ten times its own weight on it, and so
   may a loaded arm or table that touches or hangs on something joined in a ring. Build such a thing as one body. On
   `rapier` loaded tables, and arms that lie on their joint limits, mostly never rest.
-- On `engine`, a ring of hinges with limits that spins freely may gain speed by itself, up to ten times its energy in a
-  few seconds. Use ball joints with limits instead. Only an `angular_damping` of 2 or more holds nearly all of them.
 - On `engine`, a deck of planks pulled quite straight between two banks may tremble by one to three centimetres under a
   heavy stiff box. Give it a centimetre of slack in 12 m. A car on it lies still either way. On `rapier` the same deck
   sinks by a metre.
