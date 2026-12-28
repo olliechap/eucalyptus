@@ -4,6 +4,9 @@
 //! `euc_gameplay_net` puts its own systems around them, whichever of these a world has. The crate
 //! that adds a system re-exports its name; a system whose name is here needs an order against every
 //! other one that writes what it does.
+//!
+//! A name goes here only when two crates that do not depend on each other have to be ordered. The
+//! module holds names and nothing else.
 
 /// `euc_gameplay_weapons`: the tick's shots, after the vehicles' damage and before
 /// `gameplay.effects`.

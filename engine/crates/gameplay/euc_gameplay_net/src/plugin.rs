@@ -370,6 +370,10 @@ impl GameplayNetPlugin {
                 crate::sight::FOLLOW_SIGHT_BLOCKERS,
                 crate::BOT_FRAMES,
                 order::RACE_HOLD_VEHICLES,
+                // Vehicles that no network has: `NetVehiclePlugin` may not be there.
+                euc_vehicles::LOD,
+                euc_vehicles::CHASSIS,
+                euc_vehicles::FOLLOW,
                 euc_netcode::SERVER_BEFORE,
                 POSE_COLLIDERS,
             ],
@@ -381,6 +385,8 @@ impl GameplayNetPlugin {
             euc_ecs::ScheduleLabel::Tick,
             &[
                 SYNC_OUT,
+                euc_vehicles::TELEMETRY,
+                euc_vehicles::DAMAGE,
                 crate::interest::PUBLISH_INTEREST,
                 euc_gameplay_weapons::WEAPONS,
                 euc_gameplay::EFFECTS,

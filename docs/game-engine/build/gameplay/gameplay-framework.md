@@ -1567,20 +1567,35 @@ were:
 - `VehiclesPlugin` with `WeaponsPlugin` and no network, race or not: `gameplay.weapons` had no order against
   `vehicles.telemetry` and `vehicles.damage`.
 - A race with `WeaponsPlugin`: `race.follow` and `gameplay.weapon_loudness`.
+- `VehiclesPlugin` with `GameplayNetPlugin` and no `NetVehiclePlugin`, race or not: `publish_rigs` and
+  `publish_interest` on a server, `follow_pawns` on a client, and the vehicles' systems.
 - A race with `GameplayNetPlugin`, on either side: `race.hold_vehicles` and what hands over or follows pawns and
   vehicles before the step; on a server also `race.before_respawn` and `race.follow` against the records around the
   respawns.
 
 **Change.** `euc_gameplay::order` holds the names of the systems that weapons and races add; those crates re-export
-them. `GameplayPlugin`'s own chain has them in the one order of the tick, and `euc_gameplay_net`'s two chains have
-them among its systems. `race.before_respawn` goes before a server's `record_before_respawn`, so that nothing but the
-respawns stands between its two records; `race.follow`, which moves nobody, goes after them and before the noises.
+them. `GameplayPlugin`'s own chain has them in the one order of the tick, and `euc_gameplay_net`'s chains have them,
+and the vehicles', among its systems. `race.before_respawn` goes before a server's `record_before_respawn`, so that
+nothing but the respawns stands between its two records; `race.follow`, which moves nobody, goes after them and before
+the noises.
 
-**Tests.** `euc_gameplay_net/tests/race_order.rs`: seven sets of plugins (weapons, a recorder, a server, a client),
-each without races, with them installed first, and last. Each builds and runs its schedule, and the order is as above.
+**Tests.** `euc_gameplay_net/tests/race_order.rs`. Eleven sets of plugins (weapons, a recorder, a server and a client
+with and without `NetVehiclePlugin`), each without races, with them installed first, and last: each builds and runs
+its schedule, has every system it should, and in the order above. A server's world holds a race of a car that is not
+networked: grid, countdown, "go" and a reset.
 
-**Not in it.** Races of networked racers. `start_race` refuses them (`RaceError::Networked`), as GAME-74 decided; a
-race over the network is P6's. A networked world can hold a race of vehicles and pawns that are not networked.
+**Built.** As above. What it can change in a game that ran before:
+
+- One that got round the refusal with a chain of its own the other way, such as weapons before `vehicles.telemetry`,
+  now has a cycle and panics, naming both. The cure is to take its chain out.
+- A world on the parallel executor was never refused, so its order may change: weapons now always see the vehicles'
+  damage of the same tick.
+
+**Not in it.** Races of networked racers, which GAME-74 leaves to P6. `start_race` refuses pawns that somebody owns
+and networked vehicles (`RaceError::Networked`). It lets in a networked pawn without an owner, such as a bot on foot;
+that race works on the server, but nothing tells clients to cut when the grid or a reset places the pawn.
+
+**Review.** `reviews/game84-review.md`.
 
 ### GAME-76 Blind feel tests: motorbike and mount
 

@@ -2,6 +2,7 @@
 //! Deterministic world refuses a schedule with an ambiguity or an order cycle, so each world is
 //! checked in every schedule, with its plugins in either install order where the order is free.
 //! Netcode's server systems and bot seats are in the scene tests' worlds, which run Deterministic.
+//! Worlds with vehicles, weapons and races are in `race_order.rs` (GAME-84).
 
 use euc_animation::AnimationPlugin;
 use euc_ecs::{World, SCHEDULES};
