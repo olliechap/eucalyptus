@@ -1538,8 +1538,8 @@ Watching while the same world plays on.
 - A pawn whose vehicle is despawned during the tick, before `SESSION_RECORD`, is on foot at its seat's place in that
   tick, with a cut. A server waits a tick there. One despawned later in the tick is a known limit: when that tick is a
   keyframe's (one in 600), the file has the pawn on foot where it got in.
-- The system is ordered after `race.follow`, by name, and before `anim.evaluate`: a race writes places after the
-  respawns, and mounts and sockets write them after that.
+- The system is ordered after `race.follow`, by name, and before `anim.evaluate`: a race declares that it writes
+  places after the respawns, and mounts and sockets write them after that.
 - The vehicles' agreement hash is looked up without taking its resource out of the world, on servers too: that
   allocated for each vehicle in each tick.
 - `bench_session_record`, release, in a cloud container and not on the reference machine: 0.145 ms a tick (median of
@@ -1551,17 +1551,23 @@ Watching while the same world plays on.
 
 **Rulings.** `reviews/next2-ruling.md`; code review `reviews/game79-review.md`, with the budget row and its baseline entry.
 
-### GAME-84 A race in a networked world
+### GAME-84 Races beside weapons, and in a networked world
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P6 | S | GAME-73, GAME-74 | todo |
 
-**Scope.** Found reviewing GAME-79 (`reviews/game79-review.md`, 1), by reading the code. `race.follow` writes places after
-the respawns, and a server's `RESPAWN_MIRRORS`, `RECORD_MOTION` and `SYNC_RIDES_LATE` have no order against it, nor has
-`RECORD_BEFORE_RESPAWN` against `race.before_respawn`. A Deterministic world with `add_race_systems` and
-`GameplayNetPlugin`'s server side is then refused at its first tick. Order them, and test a race on a networked server:
-the grid, a reset, and what the clients see of both.
+**Scope.** Found reviewing GAME-79 (`reviews/game79-review.md`), by reading the code and not yet by a test.
+`race.follow` declares that it writes physics, places and gameplay between the respawns and `gameplay.loudness`. Two
+kinds of Deterministic world with `add_race_systems` are then refused at their first tick:
+
+- One with `WeaponsPlugin`, network or not: `gameplay.weapon_loudness` writes gameplay there too, with no order
+  between them. `SessionRecordPlugin` happens to order the two; that is not the fix.
+- One with `GameplayNetPlugin`'s server side: `RESPAWN_MIRRORS`, `RECORD_MOTION` and `SYNC_RIDES_LATE` have no order
+  against `race.follow`, nor has `RECORD_BEFORE_RESPAWN` against `race.before_respawn`.
+
+Order them. Test that both worlds build their schedule, whichever plugin comes first, and test a race on a networked
+server: the grid, a reset, and what the clients see of both.
 
 ### GAME-76 Blind feel tests: motorbike and mount
 

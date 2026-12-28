@@ -34,7 +34,7 @@
         "euc_online_svc": "the online services, which load no game plugin",
         "euc_verify_bots": "playtest and soak bots, run as their own processes by the gate",
     },
-    pending_max: 199,
+    pending_max: 200,
     rows: [
 
         (file: "crates/ai-tooling/euc_agent_surface/src/audit.rs", item: "AuditLog.clock", class: "host-only", reason: "engine-mcp's own audit log, set up by engine-mcp"),
@@ -653,6 +653,7 @@
         (file: "crates/networking/euc_replication/src/plugin.rs", item: "ReplayPlayer::add_keyframe_sink", class: "pinned", reason: "a CodePin beside each keyframe hook, kept in keyframe_pins (SCRIPT-31)"),
         (file: "crates/networking/euc_replication/src/priority.rs", item: "fn scan_held", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_replication/src/priority.rs", item: "fn select", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/networking/euc_replication/src/recorder.rs", item: "ReplicationRecorder::start", class: "pending: SCRIPT-32b", reason: "a replay output, handed to the replication server that keeps it"),
         (file: "crates/networking/euc_replication/src/registry.rs", item: "Pending.bind", class: "pending: SCRIPT-32b", reason: "the replication registry, shared by a server and its clients, keeps type-erased functions"),
         (file: "crates/networking/euc_replication/src/registry.rs", item: "RegisteredComponent.apply", class: "pending: SCRIPT-32b", reason: "the replication registry, shared by a server and its clients, keeps type-erased functions"),
         (file: "crates/networking/euc_replication/src/registry.rs", item: "RegisteredComponent.decode_insert", class: "pending: SCRIPT-32b", reason: "the replication registry, shared by a server and its clients, keeps type-erased functions"),

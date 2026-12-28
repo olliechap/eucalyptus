@@ -33,8 +33,9 @@ use crate::{
 /// pawns and vehicles.
 pub const SESSION_RECORD: &str = "gameplay_net.session_record";
 
-/// `euc_narrative`'s system that puts racers back on what they race on. This crate does not depend
-/// on that one; `every_kind_of_world_builds_its_schedule` fails when the name changes.
+/// `euc_narrative`'s system that follows the racers and puts out who breaks a rule. It declares that
+/// it writes places, so it needs an order against [`SESSION_RECORD`]. This crate does not depend on
+/// that one; `every_kind_of_world_builds_its_schedule` fails when the name changes.
 const RACE_FOLLOW: &str = "race.follow";
 
 /// How far from the origin a pawn on foot is recorded where it is.

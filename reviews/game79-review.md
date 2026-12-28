@@ -150,3 +150,77 @@ Changes 1 to 6; the mutations again for `record_seat` and the names; then `xtask
 `check-feature-tests`, `budgets-sync --check` and `cargo run -p xtask -- ci --affected --test-jobs 4`. Status stays
 `review`. It cannot be `done` before GAME-75 and GAME-77 are. I want to see 1, 2, 3 and 4 again; 5 and 6 need no second
 look if the tests are there.
+
+# Second look (2026-12-28)
+
+Read: `git diff d259dbbf aa87d7e1`. Nothing was built or run.
+
+**Ruling: changes 1 to 4 are right, and 5 and 6 too. It can go in once the code-pin row is added with its cap raised,
+two small texts are corrected, and the three crates' tests and the pre-merge check pass. No third look is needed.**
+
+## The four
+
+1. **The schedule.** Right. The test covers a race and a world without gameplay, installed either way round, and the
+   replay test runs a real race with a reset.
+2. **The control.** Right. Hulls, seats, camera and the root-motion pawn are each named, and the first three are held
+   to `false` in the bare and the recorded world at every tick.
+3. **What is compared.** Right. You were right to leave `reflected_names`, which I named wrongly: `snapshot_ron` has the
+   components that gameplay registers. The order is compared, and there are gaps among the recorded.
+4. **The names.** Right; below.
+
+## `assign_ahead`
+
+I looked for a way in which the gather sees something other than it would have, and found none.
+
+| Case | What happens |
+|---|---|
+| A real server | `ahead` is always empty, so `begin_assign` clears as before and `end_assign` takes nothing out |
+| Named ahead, in a later file | In `new`, so every component is encoded and not only what changed. This is why the list has to be passed on |
+| Gone since the last file | Retired between two sends, and `send` then clears `retired_now`. Nothing is lost: a new file holds no entity yet, and there are no clients |
+| Named, then despawned in the tick | The removal record, or the first gather's full scan, retires it. The recorder skips it, as the table does not have it |
+| Its index | Not free until the gather, so no name is given twice in a tick |
+| Refused, no index or an unknown class | Parked and tried again by the gather, which drops doubles |
+| The file is finished before the tick is recorded | The list waits for the next send, which takes out what has gone |
+
+**Keep the `retain`.** Without it `history.spawn` makes an entry for an entity that the table no longer has, and it
+stays until its index is used again. No file shows that, so no test of a file can fail.
+
+Optional: `debug_assert!(self.clients.is_empty())` in `assign_ahead`, since its doc rests on it; and a unit test beside
+the server's others that `history.born` is `None` after such a despawn.
+
+## The row in `engine/ci/code-pins/allow.ron`
+
+**Approved as `pending: SCRIPT-32b`, and it needs a second edit that the proposal leaves out.** The file has 199 pending
+rows and `pending_max: 199`, so the row alone fails the check with another message.
+
+- The class is honest. The recorder lives in `RecorderPlugin`, outside the world, and nothing pins the output. It is not
+  `call-only`, since the server inside it keeps the output, and `Recorder.pending` and `start_replay` are pending for
+  the same reason. SCRIPT-32b settles the three together.
+- Add it after `priority.rs`'s `fn select` and before the `registry.rs` rows, on one line:
+
+```ron
+(file: "crates/networking/euc_replication/src/recorder.rs", item: "ReplicationRecorder::start", class: "pending: SCRIPT-32b", reason: "a replay output, handed to the replication server that keeps it"),
+```
+
+- `pending_max: 199` becomes `pending_max: 200`. That number only.
+- Nothing else in the file changes. The pull request lists it as a protected edit, beside the baseline entry. If the
+  check then names another item, stop and ask.
+
+## To correct
+
+- **The comment on `RACE_FOLLOW` in `session_record.rs` is wrong.** `race.follow` puts nobody back; `reset_racer` does,
+  when the game calls it. The system writes each `Racer`'s place and puts racers out by the rules, and it declares that
+  it writes places. Say that. The Built line, "a race writes places after the respawns", has the same slip.
+- **GAME-84 is wider than filed.** `gameplay.weapon_loudness` and `race.follow` both write `GAMEPLAY_ACCESS` between the
+  respawns and `gameplay.loudness`, with no order between them. So a race in a world with `WeaponsPlugin` is refused
+  with no network and no recorder either. Add it to the scope, with a test. The recorder's chain happens to order the
+  two; do not count on that as the fix.
+
+## The bench
+
+**Still accepted, one run over included.** Three runs at 0.145 and one at 0.156 say that the cost is about the target,
+on a machine that is not the reference one. The target is a note and the limit is what fails, 2.6 times away at the
+worst run. The worst tick, 0.39 ms, is not judged. Leave the row at 0.15 and 0.4. Built says this as it is. The baseline
+entry is right.
+
+Copy this section to `reviews/game79-review.md` with the change. Status stays `review`.
