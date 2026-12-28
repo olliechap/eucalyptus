@@ -26,12 +26,27 @@ fn add(w: &mut PhysicsWorld, body: &BodyDesc, shape: ShapeRef) -> BodyHandle {
     b
 }
 
+/// Four materials whose friction differs by a hair: each patch over a border has a mean to work out, and the boxes lie as before.
+fn alike() -> MaterialTable {
+    let mut table = MaterialTable::new();
+    for i in 1..4_u8 {
+        let made = PhysicsMaterial {
+            name: format!("m{i}"),
+            dynamic_friction: 0.5 + 0.001 * f32::from(i),
+            ..PhysicsMaterial::default()
+        };
+        table.add(made).unwrap();
+    }
+    table
+}
+
 /// A world with a floor on both sides of the edge, its top at 0.
 fn world(grid: bool) -> PhysicsWorld {
     let mut w = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
         origin: at(0.0, 0.0, 0.0),
         regions: grid.then(|| RegionGrid::new(WorldPos::ORIGIN, 2048.0).unwrap()),
+        materials: alike(),
         ..PhysicsWorldDesc::default()
     })
     .unwrap();
@@ -46,6 +61,36 @@ fn awake(p: WorldPos) -> BodyDesc {
     BodyDesc {
         can_sleep: false,
         ..BodyDesc::dynamic(p)
+    }
+}
+
+/// The field's boxes on a height field with cells of 2 m, whose cells have materials that take turns, or one.
+fn ground(w: &mut PhysicsWorld, by_cell: bool) {
+    let field = euc_physics_format::HeightField {
+        rows: 251,
+        cols: 251,
+        scale: [500.0, 1.0, 500.0],
+        height_min: 0.0,
+        height_step: 0.1,
+        heights: vec![0; 251 * 251],
+        holes: None,
+        materials: by_cell.then(|| (0..250 * 250).map(|i| (i % 250 + i / 250) % 4).collect()),
+    };
+    let batch = HeightFieldBatch {
+        field,
+        origin: at(-200.0, 1.0, 0.0),
+        layer: CollisionLayer::default(),
+        material: PhysicsMaterialId(0),
+        user_tag: 0,
+    };
+    let regions = w.desc().regions;
+    let batch =
+        PreparedStaticBatch::prepare_height_field(batch, regions.as_ref(), at(0.0, 0.0, 0.0));
+    w.insert_static_batch(&batch.unwrap()).unwrap();
+    for i in 0..4_000 {
+        let (col, row) = (f64::from(i % 60), f64::from(i / 60));
+        let p = at(-14.0 - 6.0 * col, 1.4, -200.0 + 6.0 * row);
+        add(w, &awake(p), ShapeRef::cuboid(Vec3::new(0.4, 0.4, 0.4)));
     }
 }
 
@@ -145,6 +190,21 @@ fn compare<S>(
 fn bench_seam_field_4k() {
     let _alone = exclusive();
     compare("field_4k", 30, field, |_, _| {});
+}
+
+/// PHYS-83: the field on terrain of one material, and with materials that change from cell to cell.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_seam_terrain() {
+    let _alone = exclusive();
+    compare("terrain", 30, |w| ground(w, false), |_, _| {});
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_seam_covered() {
+    let _alone = exclusive();
+    compare("covered", 30, |w| ground(w, true), |_, _| {});
 }
 
 /// The same field, 1,000 of whose neighbours are joined, while 64 balls fly over the edge and

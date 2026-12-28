@@ -646,7 +646,8 @@ pub struct ColliderDesc {
     /// A material per triangle of a [`ShapeRef::TriMesh`], in index order, so one level mesh
     /// can be concrete, metal and glass. Ray, sweep and triangle queries report the triangle's
     /// material. `None` (the default) uses `material` for the whole collider at no extra cost.
-    /// Contacts still use `material` for friction, restitution and rolling resistance.
+    /// So do contacts: friction, restitution and rolling resistance are those of the triangles touched, by how hard each is pushed, and
+    /// an impact names the material that was pushed most.
     pub triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 

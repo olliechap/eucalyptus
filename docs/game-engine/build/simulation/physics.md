@@ -6993,11 +6993,19 @@ The last moves the query tree in its parts, as PHYS-51 recorded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-02, TERR-03 | todo |
+| P4 | M | PHYS-02, TERR-03 | review |
 
-**Scope.** Filed by `reviews/terr03-ruling.md`. Friction and restitution of a contact with a mesh or a height field come from the triangle it touches, and contact events name that material. Today they are the collider's one material's. Settle first what it costs a step, and that a surface without materials costs nothing more.
+**Scope.** Filed by `reviews/terr03-ruling.md`. Friction and restitution of a contact with a mesh or a height field come from the triangle it touches, and `CollisionEvent::Impact` names that material. Before this they were the collider's one material's. Settle first what it costs a step, and that a surface without materials costs nothing more.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Built.** `src/world/cover.rs` and `Covered` in `src/world/step.rs`; how it works and its limits are in the module's spec. `reviews/phys83-ruling.md` has the ruling, the gates and what they measured. A dynamic body takes no mesh or height field, so no moving body has materials by part. `tests/grip.rs` lays the same ground with a material for each part and all of one, as a mesh, a height field and parts of a static batch, with and without a region's edge through it:
+
+- a box slides, a ball bounces and a ball rolls on each cell as on ground of that material alone, to the bit;
+- a box over a border stops between where either side would stop it, and one that lands on an edge bounces by what is under that edge;
+- an impact names the material that took most of it, whichever side came first;
+- a slide over a border goes on the same from a restore at any tick, and so does a ball that was asleep;
+- a body put back by its state alone, after it lay on another part, has the material of where it is again, also where it is a sleeper that is struck in the very next tick.
 
 ### PHYS-85 Prepare a height field without its file form
 

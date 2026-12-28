@@ -68,7 +68,12 @@ pub(super) struct Sym(pub [Vec3; 3]);
 impl Sym {
     /// `diagonal` in the frame `rotation`, seen from outside, with only the axes of `free`.
     fn new(rotation: Quat, diagonal: Vec3, free: Vec3) -> Sym {
-        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| turned(rotation, a));
+        // Not with `map`, which is not always built into the caller: this is worked out for every body.
+        let axes = [
+            turned(rotation, Vec3::X),
+            turned(rotation, Vec3::Y),
+            turned(rotation, Vec3::Z),
+        ];
         let column = |part: fn(Vec3) -> f32| {
             let c = axes[0] * (diagonal.x * part(axes[0]))
                 + axes[1] * (diagonal.y * part(axes[1]))

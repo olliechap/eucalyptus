@@ -277,7 +277,7 @@ impl State {
             own.tie(h).hold = Hold::default();
         }
         // Woken as the step wakes what lay on something that was taken away, its time to sleep begun anew.
-        let left = own.put_pairs(pairs, rounds, by, &self.colliders);
+        let left = own.put_pairs(pairs, rounds, by, &self.colliders, &self.covers);
         for body in &left {
             if let Some(rb) = self.bodies.get_mut(*body) {
                 rb.wake_up(true);
@@ -418,6 +418,7 @@ impl Own {
         rounds: &[Rounds],
         by: f32,
         colliders: &rp::ColliderSet,
+        covers: &Covers,
     ) -> Vec<Body> {
         let mut left = Vec::new();
         let known = self.pairs.len();
@@ -437,7 +438,7 @@ impl Own {
             let at = match old {
                 Some(at) => at,
                 None => {
-                    let Some(mut new) = Pair::new(pair, colliders) else {
+                    let Some(mut new) = Pair::new(pair, colliders, covers) else {
                         if k.is_touching && k.is_solid {
                             left.extend(pair.iter().filter_map(|c| colliders.get(*c)?.parent()));
                         }
@@ -491,6 +492,9 @@ impl Pair {
         self.centres = [Vec3::ZERO; 2];
         self.patches.clear();
         self.held.clear();
+        if let Some(covered) = &mut self.covered {
+            covered.grips.clear();
+        }
     }
 
     /// Has what it keeps of the first and the second change places, for colliders whose handles have since.

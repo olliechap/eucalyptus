@@ -635,11 +635,13 @@ impl PhysicsWorld {
         let body = body_handle(raw);
         let mut made = Vec::with_capacity(taken.colliders.len());
         for c in taken.colliders {
-            let h = collider_handle(st.colliders.insert_with_parent(
-                c.collider,
-                raw,
-                &mut st.bodies,
-            ));
+            let of = c.meta.triangle_materials.as_ref();
+            let cover = Cover::new(c.collider.shared_shape(), of, c.meta.material);
+            let h = st
+                .colliders
+                .insert_with_parent(c.collider, raw, &mut st.bodies);
+            st.covers.put(h, cover, &st.colliders);
+            let h = collider_handle(h);
             made.push((c.inner, h));
             if let Some(kind) = c.hit {
                 st.hit_index.insert(h, (body, kind));
@@ -702,8 +704,9 @@ impl PhysicsWorld {
         let st = &mut self.state;
         let raw = st.bodies.insert(copy.rb);
         let mut colliders = Vec::with_capacity(copy.colliders.len());
-        for (c, engine) in copy.colliders {
+        for (c, cover, engine) in copy.colliders {
             let h = st.colliders.insert_with_parent(c, raw, &mut st.bodies);
+            st.covers.put(h, cover, &st.colliders);
             st.seam.ghost_colliders.insert(collider_handle(h), engine);
             colliders.push((h, engine));
         }
@@ -756,7 +759,7 @@ struct GhostCopy {
     rb: rp::RigidBody,
     from: RegionId,
     source: Vec<rp::ColliderHandle>,
-    colliders: Vec<(rp::Collider, ColliderHandle)>,
+    colliders: Vec<(rp::Collider, Option<Arc<Cover>>, ColliderHandle)>,
     of: BodyKind,
 }
 
@@ -793,7 +796,8 @@ impl Grid {
                 BodyKind::Kinematic => c.user_data |= GHOST | SOLID,
                 BodyKind::Dynamic => c.user_data |= GHOST,
             }
-            colliders.push((c, engine));
+            let cover = w.state.covers.get(*raw, &c).cloned();
+            colliders.push((c, cover, engine));
         }
         Some(GhostCopy {
             rb,
@@ -2317,6 +2321,7 @@ impl Grid {
                 // The lower handle first, as in a world without regions, whatever order this
                 // region's own handles are in.
                 let normal = if a < b { m3(f.normal) } else { -m3(f.normal) };
+                let is_turned = a > b;
                 let (a, b) = pair_of(a, b);
                 let pair = (a, b);
                 let known = self.seams.impacts.binary_search(&pair).is_ok();
@@ -2338,14 +2343,18 @@ impl Grid {
                 let (Some(e1), Some(e2)) = (sa.entity, sb.entity) else {
                     continue;
                 };
+                let mut materials = f.materials;
+                if is_turned {
+                    materials.reverse();
+                }
                 out.push(CollisionEvent::Impact {
                     a: e1,
                     b: e2,
                     point: self.grid.origin(id).offset(m3(f.point)),
                     normal,
                     impulse: f.impulse,
-                    material_a: sa.material,
-                    material_b: sb.material,
+                    material_a: materials[0].unwrap_or(sa.material),
+                    material_b: materials[1].unwrap_or(sb.material),
                 });
             }
             // The buffers go back for the next step.
