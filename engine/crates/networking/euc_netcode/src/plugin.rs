@@ -518,7 +518,7 @@ impl NetcodeClientPlugin {
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
             check_physics(&world, hz, Some(StepMode::External))?;
-            AgreedSettings::add_to(&mut world, physics_settings);
+            AgreedSettings::add_first_to(&mut world, physics_settings);
             // Only a client's world lets a predicted copy's body go to the server's entity.
             if let Some(physics) = world.resource_mut::<PhysicsWorld>() {
                 physics.set_allow_rebind(true);
@@ -1266,7 +1266,7 @@ impl NetcodeServerPlugin {
         let input = {
             let mut world = host.world().lock().map_err(|_| poisoned_error("world"))?;
             check_physics(&world, hz, Some(StepMode::Full))?;
-            AgreedSettings::add_to(&mut world, physics_settings);
+            AgreedSettings::add_first_to(&mut world, physics_settings);
             let endpoint = host
                 .endpoint()
                 .lock()

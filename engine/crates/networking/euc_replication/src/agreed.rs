@@ -33,46 +33,73 @@ pub struct SettingMismatch {
 pub type AgreedSource = fn(&World, &mut Vec<AgreedSetting>);
 
 /// A resource: where the settings come from that this end's `Hello` tells and that the other's is held against. They are read
-/// when a `Hello` goes out or comes in. Netcode adds what decides a physics tick; a game may add its own. A setting that only one end tells of is not compared.
-#[derive(Clone, Debug, Default)]
+/// when a `Hello` goes out or comes in. Netcode adds what decides a physics tick; a game may add its own. A setting that only one
+/// end tells of is not compared.
+///
+/// Every peer reads them as they are, so nothing secret belongs here. A client can tell what is not so: this is against
+/// mistakes and not against cheats.
+#[derive(Debug, Default)]
 pub struct AgreedSettings {
+    /// The first count for most: where two tell of one name, and where there are more settings than fit.
     sources: Vec<AgreedSource>,
 }
 
 impl euc_ecs::Resource for AgreedSettings {}
 
 impl AgreedSettings {
-    /// Adds `source` to the world's, once.
+    /// Adds a game's `source` to the world's, once.
     pub fn add_to(world: &mut World, source: AgreedSource) {
-        if world.resource::<Self>().is_none() {
-            world.insert_resource(Self::default());
-        }
-        if let Some(own) = world.resource_mut::<Self>()
-            && !own.sources.iter().any(|s| std::ptr::fn_addr_eq(*s, source))
-        {
-            own.sources.push(source);
+        if let Some(sources) = Self::without(world, source) {
+            sources.push(source);
         }
     }
 
-    /// The settings of `world` in order of their names, the first of each name. What does not fit in a `Hello` is left out with a warning.
+    /// Adds `source` before all that are there: for the engine's own settings, which a game's must not crowd out.
+    pub fn add_first_to(world: &mut World, source: AgreedSource) {
+        if let Some(sources) = Self::without(world, source) {
+            sources.insert(0, source);
+        }
+    }
+
+    /// The world's sources, unless `source` is one of them.
+    fn without(world: &mut World, source: AgreedSource) -> Option<&mut Vec<AgreedSource>> {
+        if world.resource::<Self>().is_none() {
+            world.insert_resource(Self::default());
+        }
+        let sources = &mut world.resource_mut::<Self>()?.sources;
+        let is_there = sources.iter().any(|s| std::ptr::fn_addr_eq(*s, source));
+        (!is_there).then_some(sources)
+    }
+
+    /// The settings of `world` in order of their names, the first of each name. What does not fit in a `Hello` is left out with
+    /// a warning.
     pub(crate) fn of(world: &World) -> Vec<AgreedSetting> {
-        let mut all = Vec::new();
+        let mut told = Vec::new();
         for source in world.resource::<Self>().iter().flat_map(|s| &s.sources) {
-            source(world, &mut all);
+            source(world, &mut told);
         }
-        all.retain(|s| {
-            let fits = is_text(s.name.as_bytes()) && is_text(s.value.as_bytes());
-            if !fits {
-                tracing::warn!(name = s.name, "a setting that does not fit in a `Hello`");
+        let mut all: Vec<AgreedSetting> = Vec::new();
+        for setting in told {
+            if !is_text(setting.name.as_bytes()) || !is_text(setting.value.as_bytes()) {
+                tracing::warn!(
+                    name = setting.name,
+                    "a setting that does not fit in a `Hello`"
+                );
+                continue;
             }
-            fits
-        });
-        all.sort_by(|a, b| a.name.cmp(&b.name));
-        all.dedup_by(|b, a| a.name == b.name);
-        if all.len() > MAX_AGREED_SETTINGS {
-            tracing::warn!(count = all.len(), "more settings than fit in a `Hello`");
-            all.truncate(MAX_AGREED_SETTINGS);
+            if all.iter().any(|s| s.name == setting.name) {
+                continue;
+            }
+            if all.len() == MAX_AGREED_SETTINGS {
+                tracing::warn!(
+                    name = setting.name,
+                    "left out: more settings than fit in a `Hello`"
+                );
+                continue;
+            }
+            all.push(setting);
         }
+        all.sort_by(|a, b| a.name.cmp(&b.name));
         all
     }
 }
@@ -209,6 +236,25 @@ mod tests {
         let all = AgreedSettings::of(&world);
         assert_eq!(all.len(), MAX_AGREED_SETTINGS);
         assert_eq!(all[1], setting("b", "1"));
+    }
+
+    #[test]
+    fn a_game_does_not_crowd_the_engines_settings_out() {
+        fn game(_: &World, out: &mut Vec<AgreedSetting>) {
+            out.extend((0..MAX_AGREED_SETTINGS).map(|i| setting(&format!("a{i:02}"), "1")));
+            out.push(setting("physics.backend", "mine"));
+        }
+        fn engine(_: &World, out: &mut Vec<AgreedSetting>) {
+            out.push(setting("physics.backend", "engine"));
+        }
+        let mut world = World::new(WorldDesc::default());
+        AgreedSettings::add_to(&mut world, game);
+        AgreedSettings::add_first_to(&mut world, engine);
+        AgreedSettings::add_first_to(&mut world, engine);
+        let all = AgreedSettings::of(&world);
+        assert_eq!(all.len(), MAX_AGREED_SETTINGS);
+        assert_eq!(all.last(), Some(&setting("physics.backend", "engine")));
+        assert!(check(&all, &[setting("physics.backend", "rapier")]).is_err());
     }
 
     #[test]

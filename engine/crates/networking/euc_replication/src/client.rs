@@ -1326,6 +1326,9 @@ impl ReplicationClient {
 
     /// The setting for which the last server's `Hello` was refused, with both values: for a message to the player, or to take the
     /// server's and connect again. `None` until a server is refused for one, and from the next connection on.
+    ///
+    /// The server refuses the client too and disconnects. Where packets are lost, that may come before its `Hello` does, and then
+    /// this is `None`: a game needs a message of its own for a connection that ends so.
     pub fn setting_mismatch(&self) -> Option<&SettingMismatch> {
         self.mismatch.as_ref()
     }

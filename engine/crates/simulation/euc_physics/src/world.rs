@@ -166,38 +166,33 @@ impl PhysicsWorldDesc {
     /// What decides a tick, by the names of the settings and as text: a client that predicts must have the same as its server
     /// (NETC-59). What a world is made of (materials, layers, regions) is its game's to keep the same.
     pub fn deciding(&self) -> Vec<(&'static str, String)> {
+        // Minus nothing is nothing.
+        let text = |v: f32| format!("{:?}", v + 0.0);
+        let is_in_house = self.steps_in_house();
         let g = self.gravity;
-        let mut all = vec![
+        vec![
             (
                 "physics.backend",
-                if self.steps_in_house() {
-                    "engine"
-                } else {
-                    "rapier"
-                }
-                .to_owned(),
+                if is_in_house { "engine" } else { "rapier" }.to_owned(),
             ),
             (
                 "physics.ccd_swept_speed_mps",
-                format!("{:?}", self.ccd_swept_speed_mps),
+                text(self.ccd_swept_speed_mps),
             ),
-            ("physics.gravity", format!("{:?} {:?} {:?}", g.x, g.y, g.z)),
-            (
-                "physics.rolling_resistance",
-                format!("{:?}", self.rolling_resistance),
-            ),
+            ("physics.gravity", [g.x, g.y, g.z].map(text).join(" ")),
             (
                 "physics.sleep_linear_threshold",
-                format!("{:?}", self.sleep_linear_threshold),
+                text(self.sleep_linear_threshold),
             ),
-            ("physics.sleep_time_s", format!("{:?}", self.sleep_time_s)),
+            ("physics.sleep_time_s", text(self.sleep_time_s)),
             ("physics.tick_hz", self.tick_hz.to_string()),
-        ];
-        if !self.steps_in_house() {
-            // The engine's step has a number of its own.
-            all.push(("physics.substeps", self.substeps.to_string()));
-        }
-        all
+            // The engine's step has a number of substeps of its own, and the backend's brakes nothing that rolls.
+            if is_in_house {
+                ("physics.rolling_resistance", text(self.rolling_resistance))
+            } else {
+                ("physics.substeps", self.substeps.to_string())
+            },
+        ]
     }
 
     /// The defaults with every live physics setting applied.
@@ -4072,6 +4067,28 @@ impl PhysicsWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is compared between a client and its server (NETC-59): no zero's sign, and nothing that the step does not use.
+    #[test]
+    fn what_decides_a_tick_is_told_once_and_without_a_zeros_sign() {
+        let of = |gravity, in_house_step| {
+            PhysicsWorldDesc {
+                gravity,
+                in_house_step,
+                ..PhysicsWorldDesc::default()
+            }
+            .deciding()
+        };
+        let down = Vec3::new(0.0, -9.81, 0.0);
+        assert_eq!(of(Vec3::Y * -9.81, true), of(down, true));
+        assert_eq!(of(-(Vec3::Y * 9.81), true), of(down, true));
+        for in_house in [true, false] {
+            let all = of(down, in_house);
+            let has = |name| all.iter().any(|(n, _)| *n == name);
+            assert_eq!(has("physics.rolling_resistance"), in_house);
+            assert_eq!(has("physics.substeps"), !in_house);
+        }
+    }
 
     /// A body-state snapshot taken into the same `PhysicsSnapshot` again keeps its buffers.
     #[test]

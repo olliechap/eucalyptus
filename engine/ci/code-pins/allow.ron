@@ -639,6 +639,7 @@
         (file: "crates/networking/euc_online/src/social.rs", item: "InviteView::with_name", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_online/src/social.rs", item: "PartyView::with_names", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_replication/src/agreed.rs", item: "AgreedSettings.sources", class: "world-owned", reason: "a resource; read through the world and never copied out of it (NETC-59)"),
+        (file: "crates/networking/euc_replication/src/agreed.rs", item: "AgreedSettings::add_first_to", class: "world-owned", reason: "puts the function in the world's own AgreedSettings (NETC-59)"),
         (file: "crates/networking/euc_replication/src/agreed.rs", item: "AgreedSettings::add_to", class: "world-owned", reason: "puts the function in the world's own AgreedSettings (NETC-59)"),
         (file: "crates/networking/euc_replication/src/client.rs", item: "ReplicationClient.keyframe_sinks", class: "pinned", reason: "a CodePin beside each keyframe hook, kept in keyframe_pins (SCRIPT-31)"),
         (file: "crates/networking/euc_replication/src/client.rs", item: "ReplicationClient::add_keyframe_sink", class: "pinned", reason: "a CodePin beside each keyframe hook, kept in keyframe_pins (SCRIPT-31)"),
