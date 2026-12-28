@@ -6710,3 +6710,25 @@ The last moves the query tree in its parts, as PHYS-51 recorded.
 **Tests.** `tests/batch_forms.rs`: `an_insert_makes_no_contact_form`, without a grid, on the corner of four regions and destructible, with a control; `the_first_part_out_makes_one_form`, of what is left of the piece; `forms_from_prepare_change_no_contact`, equal state hashes at each of 240 steps with and without; `a_shape_the_kernel_refuses_is_refused_by_the_insert`, the same error as before and the world left as it was; and `shapes_of_batches_that_left_are_forgotten`, 1,000 batches in and out, with a control. `hash_words_is_the_hash_of_the_bytes` in `src/detect/tests.rs`. No physics golden or determinism hash moved.
 
 **Done when.** `cargo test -p euc_physics -p euc_world_physics`; `bench_cell_insert` in release; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+### PHYS-83 Contacts read the triangle's material
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-02, TERR-03 | todo |
+
+**Scope.** Filed by `reviews/terr03-ruling.md`. Friction and restitution of a contact with a mesh or a height field come from the triangle it touches, and contact events name that material. Today they are the collider's one material's. Settle first what it costs a step, and that a surface without materials costs nothing more.
+
+**Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+### PHYS-85 Prepare a height field without its file form
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PHYS-84, TERR-03 | todo |
+
+**Scope.** Filed by `reviews/terr03-addendum-ruling.md`. `PreparedStaticBatch` gets a constructor for one height field given as checked data. It makes no `.mphys` or `MPSB` bytes, and its handles come from one hash of the field's canonical values, its place, layer, material and tag. The same hash can name the contact form, so the heights are hashed once. `euc_terrain` uses it. A batch read from bytes keeps its handles. Settle first that no part of the engine needs the two paths' handles to be equal.
+
+**Tests.** The same surface, materials, holes and contacts as the batch from bytes, the same refusals, and equal handles on 1 and 4 threads.
+
+**Done when.** `bench_tile_activation` has a median under 0.3 ms in release. If it does not, bring the breakdown: a person then decides about the row. Report the hero tile's time as well. `cargo run -p xtask -- ci --affected --test-jobs 4`.

@@ -20,12 +20,14 @@
 //! views of the resident tiles and foliage as numbers ([`Terrain::debug_grid`]) and lines
 //! ([`draw_tiles`]) (TERR-12); foliage removal as a deterministic event ([`FoliageRemoved`],
 //! keyed by [`FoliageKey`]) kept through world partition's cell deltas ([`remove_foliage`])
-//! (TERR-10). The plain-data types the rest of the module is written
-//! against are here too: [`TerrainLayerId`], [`FoliageInstanceId`], [`FoliageTier`],
-//! [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and [`TerrainError`].
-//! Colliders and layers as assets are later work packages, and the type that needs
-//! them (`TerrainPlugin`) arrives with them; editing is `euc_terrain_cook`'s
-//! `TerrainDocument` (TERR-12). Drawing is `euc_terrain_render`'s.
+//! (TERR-10); and with the `physics` feature, the ground's colliders
+//! (`register_payload_kinds_with_colliders`): each leaf tile is a height field in the
+//! session's `PhysicsWorld` while its cell is active (TERR-03). The plain-data types the rest of
+//! the module is written against are here too: [`TerrainLayerId`], [`FoliageInstanceId`],
+//! [`FoliageTier`], [`CollisionClass`], [`ShadowMode`], [`SplineKind`], [`SplinePoint`] and
+//! [`TerrainError`]. Layers as assets are a later work package, and the type that needs them
+//! (`TerrainPlugin`) arrives with them; editing is `euc_terrain_cook`'s `TerrainDocument`
+//! (TERR-12). Drawing is `euc_terrain_render`'s.
 //!
 //! Axes follow the world partition: world Y is up, a tile's `x` runs along world X and its `z`
 //! along world Z. Sample `(i, j)` of a tile is `i` steps along X and `j` along Z from the
@@ -37,6 +39,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "physics")]
+mod collider;
 mod debug;
 mod foliage;
 mod foliage_removal;
@@ -51,6 +55,8 @@ mod terrain;
 mod tile;
 mod types;
 
+#[cfg(feature = "physics")]
+pub use collider::{StreamedGround, TerrainColliders};
 pub use debug::{draw_tiles, DebugGrid, TerrainDataView, MAX_DEBUG_GRID_POINTS};
 pub use foliage::{
     encode_scale, FoliageCellData, FoliageInstance, FoliageInstances, FOLIAGE_MAGIC,
@@ -74,6 +80,8 @@ pub use ground_cover::{
 };
 pub use layer::{TerrainLayer, MAX_WORLD_LAYERS};
 pub use nav::{NavQuad, TerrainNavArea, TerrainNavConfig, TerrainNavGrid};
+#[cfg(feature = "physics")]
+pub use payload::register_payload_kinds_with_colliders;
 pub use payload::{
     register_payload_kinds, FoliageKind, TerrainMemory, TerrainTileKind, FOLIAGE_KIND,
     TERRAIN_HLOD_KIND, TERRAIN_KIND,

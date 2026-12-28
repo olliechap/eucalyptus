@@ -125,6 +125,9 @@ pub enum TerrainError {
     /// A world's table of foliage types whose ids are not their places in it (TERR-42).
     #[error("bad foliage type table: {0}")]
     BadFoliageTable(String),
+    /// A layer's surface type is no physics material's (TERR-03).
+    #[error("terrain layer {layer:?} has surface {surface}, and no physics material has it")]
+    NoSurfaceMaterial { layer: String, surface: u16 },
     /// Bytes that are not a cooked tile payload this build reads.
     #[error("terrain payload does not decode: {0}")]
     PayloadDecode(&'static str),

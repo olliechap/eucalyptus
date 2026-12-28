@@ -2106,12 +2106,13 @@ impl PhysicsWorld {
                 _ => d.shapes().add(&shape)?,
             }
         }
-        // A cooked trimesh brings its own triangle materials when the collider gives none.
+        // A cooked trimesh brings its own triangle materials when the collider gives none, and a
+        // cooked height field its cells'.
         let triangle_materials = desc
             .triangle_materials
             .clone()
             .or_else(|| match &desc.shape {
-                ShapeRef::Cooked(cooked) => cooked.triangle_materials().cloned(),
+                ShapeRef::Cooked(cooked) => cooked.entry_materials().cloned(),
                 _ => None,
             });
         finite_vec("local.translation", desc.local.translation)?;

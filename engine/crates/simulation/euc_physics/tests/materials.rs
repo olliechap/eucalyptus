@@ -243,3 +243,195 @@ fn ecs_colliders_take_triangle_materials() {
     let plain = serde_json::to_string(&Collider::new(ShapeRef::sphere(1.0))).unwrap();
     assert!(!plain.contains("triangle_materials"));
 }
+
+const ROWS: u32 = 5;
+const COLS: u32 = 8;
+/// The cell cut out of [`field`]: early, so that most triangles come after it.
+const HOLE: (u32, u32) = (1, 2);
+
+/// A field of 5 by 8 samples, 1 m apart, about the origin, with bumps up to 0.4 m, one hole and
+/// a different material in every cell: cell `(row, col)` has id `1 + row * 7 + col`.
+fn field(cell_materials: bool) -> Vec<u8> {
+    let cells = (ROWS - 1) * (COLS - 1);
+    let heights = (0..ROWS * COLS).map(|i| ((i * 37) % 5) as u16);
+    let field = euc_physics_format::HeightField {
+        rows: ROWS,
+        cols: COLS,
+        scale: [(COLS - 1) as f32, 1.0, (ROWS - 1) as f32],
+        height_min: 0.0,
+        height_step: 0.1,
+        heights: heights.collect(),
+        holes: Some(vec![1 << (HOLE.0 * (COLS - 1) + HOLE.1)]),
+        materials: cell_materials.then(|| (1..=cells as u16).collect()),
+    };
+    euc_physics_format::encode(
+        &euc_physics_format::CookedShape::HeightField(field),
+        [0; 16],
+    )
+    .unwrap()
+}
+
+fn cell_material(row: u32, col: u32) -> PhysicsMaterialId {
+    PhysicsMaterialId((1 + row * (COLS - 1) + col) as u16)
+}
+
+/// Every cell, and its middle.
+fn field_cells() -> impl Iterator<Item = ((u32, u32), [f64; 2])> {
+    (0..ROWS - 1).flat_map(|row| {
+        (0..COLS - 1).map(move |col| ((row, col), [f64::from(col) - 3.0, f64::from(row) - 1.5]))
+    })
+}
+
+/// A world with the field at the origin, as a collider or as a part of a static batch.
+fn field_world(cell_materials: bool, batch: bool) -> PhysicsWorld {
+    let mut desc = PhysicsWorldDesc::default();
+    for id in 1..=(ROWS - 1) * (COLS - 1) {
+        desc.materials
+            .add(material(&format!("m{id}"), id as u16))
+            .unwrap();
+    }
+    let mut world = PhysicsWorld::new(desc).unwrap();
+    let shape = field(cell_materials);
+    if batch {
+        let data = euc_physics_format::StaticBatchData {
+            origin: [0.0; 3],
+            shapes: vec![shape],
+            parts: vec![euc_physics_format::StaticBatchPart {
+                shape: euc_physics_format::PartShape::Cooked(0),
+                translation: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                layer: 0,
+                material: 0,
+                user_tag: 0,
+            }],
+        };
+        let batch = PreparedStaticBatch::prepare(&data, None).unwrap();
+        world.insert_static_batch(&batch).unwrap();
+    } else {
+        let body = world
+            .create_body(&BodyDesc::fixed(wp(0.0, 0.0, 0.0)))
+            .unwrap();
+        let shape = ShapeRef::Cooked(CookedShapeRef::decode(&shape).unwrap());
+        world
+            .attach_collider(body, &ColliderDesc::new(shape))
+            .unwrap();
+    }
+    world
+}
+
+#[test]
+fn a_height_fields_hits_report_the_cells_material() {
+    let f = QueryFilter::default();
+    let fall = Vec3::new(0.0, -1.0, 0.0);
+    for batch in [false, true] {
+        let world = field_world(true, batch);
+        let q = world.query();
+        let sweep = |shape: &ShapeRef, x: f64, z: f64, way: Vec3| {
+            q.sweep(shape, wp(x, 3.0, z), Quat::IDENTITY, way, 10.0, &f)
+        };
+        for ((row, col), [x, z]) in field_cells() {
+            // One point in each of the cell's triangles.
+            for off in [-0.25, 0.25] {
+                let ray = q.raycast(&down(x + off, z + off), &f);
+                let ball = sweep(&ShapeRef::sphere(0.02), x + off, z + off, fall);
+                let at = format!("batch {batch}, cell {row} {col}, {off}");
+                if (row, col) == HOLE {
+                    assert!(ray.is_none() && ball.is_none(), "{at}");
+                } else {
+                    assert_eq!(ray.unwrap().material, cell_material(row, col), "{at}");
+                    assert_eq!(ball.unwrap().material, cell_material(row, col), "{at}");
+                }
+            }
+        }
+        // From below too: the back faces.
+        let up = Ray::new(wp(2.0, -5.0, 0.5), Vec3::new(0.0, 1.0, 0.0), 10.0);
+        assert_eq!(q.raycast(&up, &f).unwrap().material, cell_material(2, 5));
+        // A capsule, thin enough to land in the cell it falls on.
+        for (row, col) in [(0, 0), (0, 6), (3, 0), (3, 6), (2, 4)] {
+            let (x, z) = (f64::from(col) - 3.0, f64::from(row) - 1.5);
+            let hit = sweep(&ShapeRef::capsule(0.5, 0.02), x + 0.25, z + 0.25, fall).unwrap();
+            assert_eq!(
+                hit.material,
+                cell_material(row, col),
+                "batch {batch}, {row} {col}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_character_stands_on_the_cells_material() {
+    let world = field_world(true, true);
+    let (shape, settings) = (
+        CharacterShape {
+            radius: 0.1,
+            ..CharacterShape::default()
+        },
+        MoveSettings::default(),
+    );
+    for ((row, col), [x, z]) in field_cells().filter(|(cell, _)| *cell != HOLE) {
+        let ray = down(x, z + 0.2);
+        let floor = world.query().raycast(&ray, &QueryFilter::default());
+        let at = wp(x, floor.unwrap().position.0.y + 0.1, z + 0.2);
+        let fall = Vec3::new(0.0, -0.2, 0.0);
+        let r = move_and_slide(
+            &world.query(),
+            &shape,
+            at,
+            fall,
+            &settings,
+            &QueryFilter::default(),
+        );
+        let ground = r
+            .grounded
+            .unwrap_or_else(|| panic!("in the air at {row} {col}"));
+        assert_eq!(ground.material, cell_material(row, col), "{row} {col}");
+    }
+}
+
+#[test]
+fn triangle_queries_carry_each_cells_material() {
+    for batch in [false, true] {
+        let world = field_world(true, batch);
+        let mut tris = Vec::new();
+        world.query().triangles(
+            wp(-20.0, -10.0, -20.0),
+            wp(20.0, 10.0, 20.0),
+            wp(0.0, 0.0, 0.0),
+            &QueryFilter::default(),
+            &mut tris,
+        );
+        assert_eq!(tris.len(), 2 * 27);
+        for t in &tris {
+            let middle = (t.corners[0] + t.corners[1] + t.corners[2]) / 3.0;
+            let (row, col) = ((middle.z + 2.0) as u32, (middle.x + 3.5) as u32);
+            assert_ne!((row, col), HOLE);
+            assert_eq!(t.material, cell_material(row, col), "{row} {col}");
+        }
+    }
+}
+
+#[test]
+fn a_height_field_without_cell_materials_keeps_one() {
+    for batch in [false, true] {
+        let world = field_world(false, batch);
+        for ((row, col), [x, z]) in field_cells().filter(|(cell, _)| *cell != HOLE) {
+            let hit = world
+                .query()
+                .raycast(&down(x, z + 0.1), &QueryFilter::default());
+            assert_eq!(
+                hit.unwrap().material,
+                PhysicsMaterialId::DEFAULT,
+                "{row} {col}"
+            );
+        }
+    }
+    // A mesh's materials are its own; a field gives none by triangle, and takes none.
+    let shape = CookedShapeRef::decode(&field(true)).unwrap();
+    assert!(shape.triangle_materials().is_none());
+    let desc = ColliderDesc {
+        triangle_materials: Some(Arc::from([PhysicsMaterialId::DEFAULT; 28].as_slice())),
+        ..ColliderDesc::new(ShapeRef::Cooked(shape))
+    };
+    assert!(desc.validate_triangle_materials().is_err());
+}

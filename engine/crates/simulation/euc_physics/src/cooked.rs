@@ -9,7 +9,9 @@ use std::hash::{Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use euc_physics_format::{self as format, ConvexHull, CookedShape, DecodeLimits, ShapeKind};
+use euc_physics_format::{
+    self as format, ConvexHull, CookedShape, DecodeLimits, HeightField, ShapeKind,
+};
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::shape::{HeightFieldCellStatus, SharedShape};
 use rapier3d::parry::utils::Array2;
@@ -22,8 +24,9 @@ struct Inner {
     hash: [u8; 32],
     bytes: Box<[u8]>,
     shape: CookedShape,
-    /// The cooked triangle materials of a trimesh, ready to hand to a collider.
-    triangle_materials: Option<Arc<[PhysicsMaterialId]>>,
+    /// The cooked materials, ready to hand to a query entry: a trimesh's by triangle, a height
+    /// field's by cell in the backend's order ([`cell_materials`]).
+    materials: Option<Arc<[PhysicsMaterialId]>>,
 }
 
 /// A decoded `.mphys` shape. Equality and hashing go by the content hash of its bytes; serde
@@ -49,18 +52,19 @@ impl CookedShapeRef {
             }
             CookedShape::TriMesh(_) | CookedShape::HeightField(_) => {}
         }
-        let triangle_materials = match &shape {
+        let materials = match &shape {
             CookedShape::TriMesh(mesh) => mesh
                 .materials
                 .as_ref()
                 .map(|m| m.iter().map(|id| PhysicsMaterialId(*id)).collect()),
+            CookedShape::HeightField(field) => cell_materials(field),
             _ => None,
         };
         Ok(CookedShapeRef(Arc::new(Inner {
             hash: *blake3::hash(bytes).as_bytes(),
             bytes: bytes.into(),
             shape,
-            triangle_materials,
+            materials,
         })))
     }
 
@@ -83,7 +87,16 @@ impl CookedShapeRef {
 
     /// The cooked material of each triangle of a trimesh, in triangle order.
     pub fn triangle_materials(&self) -> Option<&Arc<[PhysicsMaterialId]>> {
-        self.0.triangle_materials.as_ref()
+        match &self.0.shape {
+            CookedShape::TriMesh(_) => self.0.materials.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// What a query entry of this shape reads its hits' materials from: a trimesh's by
+    /// triangle, a height field's by cell (`QueryEntry::material_of`).
+    pub(crate) fn entry_materials(&self) -> Option<&Arc<[PhysicsMaterialId]>> {
+        self.0.materials.as_ref()
     }
 
     /// The hulls of `shape`, the backend's shape made from this one, each with its stored triangles.
@@ -243,6 +256,19 @@ fn check_hull(hull: &ConvexHull) -> Result<(), PhysicsError> {
     Ok(())
 }
 
+/// A height field's materials by cell, in the order the backend numbers its triangles: cell
+/// `(row, col)` is at `col * (rows - 1) + row`. The format's are row by row.
+fn cell_materials(field: &HeightField) -> Option<Arc<[PhysicsMaterialId]>> {
+    let materials = field.materials.as_ref()?;
+    let (rows, cols) = (field.rows as usize - 1, field.cols as usize - 1);
+    Some(
+        (0..cols)
+            .flat_map(|col| (0..rows).map(move |row| row * cols + col))
+            .map(|cell| PhysicsMaterialId(materials[cell]))
+            .collect(),
+    )
+}
+
 fn hull_shape(hull: &ConvexHull) -> Option<SharedShape> {
     let points = hull
         .vertices
@@ -390,7 +416,7 @@ mod tests {
         // PHYS-29's D19(c) and Amendment 3: parry's contact with a half-space second takes the
         // pose the wrong way round, and a lone triangle is not rebased; neither is reachable.
         // Every cooked kind is built here and its backend shape, and every part of it, checked.
-        use euc_physics_format::{encode, ConvexHull, HeightField, TriMesh};
+        use euc_physics_format::{encode, TriMesh};
         use rapier3d::parry::shape::TypedShape as T;
         let cube = |o: f32| ConvexHull {
             vertices: vec![

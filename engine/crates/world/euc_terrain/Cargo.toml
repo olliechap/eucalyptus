@@ -10,6 +10,12 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The ground's colliders (TERR-03): a leaf tile is a height field in the `PhysicsWorld` while its
+# cell is active. A game or a server that stands on terrain turns it on; the cooks, the renderer
+# and the bakes read tiles without physics.
+physics = ["dep:euc_kernel", "dep:euc_physics", "dep:euc_physics_format", "dep:tracing"]
+
 [dependencies]
 euc_math = { workspace = true }
 # `DebugDraw` for the debug views' lines (TERR-12).
@@ -21,8 +27,14 @@ euc_memory = { workspace = true }
 euc_reflect = { workspace = true }
 euc_world = { workspace = true }
 thiserror = { workspace = true }
+euc_kernel = { workspace = true, optional = true }
+euc_physics = { workspace = true, optional = true }
+euc_physics_format = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The collider tests and the activation bench stand on the ground.
+euc_terrain = { path = ".", features = ["physics"] }
 euc_verify_harness = { workspace = true }
 
 [lints.rust]

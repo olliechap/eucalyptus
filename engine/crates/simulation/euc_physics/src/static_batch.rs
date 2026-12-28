@@ -241,7 +241,7 @@ impl PreparedStaticBatch {
                     } else {
                         Backend::Child(shape.clone())
                     };
-                    (shape.clone(), backend, c.triangle_materials().cloned())
+                    (shape.clone(), backend, c.entry_materials().cloned())
                 }
                 prim => {
                     let s =

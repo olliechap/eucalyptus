@@ -9,8 +9,8 @@ pub const MAX_WORLD_LAYERS: usize = 16;
 /// world's layers by their weight maps.
 ///
 /// The surface is a colour and a roughness for now; the material asset with its textures
-/// comes with the terrain material domain, and the physics material (friction and
-/// restitution around `surface`) with the collider export.
+/// comes with the terrain material domain. The physics material is found by `surface`
+/// (`TerrainColliders::from_layers`, feature `physics`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct TerrainLayer {
     pub id: TerrainLayerId,
