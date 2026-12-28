@@ -1551,23 +1551,36 @@ Watching while the same world plays on.
 
 **Rulings.** `reviews/next2-ruling.md`; code review `reviews/game79-review.md`, with the budget row and its baseline entry.
 
-### GAME-84 Races beside weapons, and in a networked world
+### GAME-84 Races, weapons and vehicles in one world
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | S | GAME-73, GAME-74 | todo |
+| P5 | S | GAME-73, GAME-74 | review |
 
-**Scope.** Found reviewing GAME-79 (`reviews/game79-review.md`), by reading the code and not yet by a test.
-`race.follow` declares that it writes physics, places and gameplay between the respawns and `gameplay.loudness`. Two
-kinds of Deterministic world with `add_race_systems` are then refused at their first tick:
+**Goal.** A world with vehicles, weapons and races, networked or not, builds its schedule, whichever plugin comes
+first.
 
-- One with `WeaponsPlugin`, network or not: `gameplay.weapon_loudness` writes gameplay there too, with no order
-  between them. `SessionRecordPlugin` happens to order the two; that is not the fix.
-- One with `GameplayNetPlugin`'s server side: `RESPAWN_MIRRORS`, `RECORD_MOTION` and `SYNC_RIDES_LATE` have no order
-  against `race.follow`, nor has `RECORD_BEFORE_RESPAWN` against `race.before_respawn`.
+**Found** reviewing GAME-79 (`reviews/game79-review.md`), then shown by a test. A Deterministic world, which is the
+default, refuses two systems that write the same with no order between them, and panics at its first tick. Refused
+were:
 
-Order them. Test that both worlds build their schedule, whichever plugin comes first, and test a race on a networked
-server: the grid, a reset, and what the clients see of both.
+- `VehiclesPlugin` with `WeaponsPlugin` and no network, race or not: `gameplay.weapons` had no order against
+  `vehicles.telemetry` and `vehicles.damage`.
+- A race with `WeaponsPlugin`: `race.follow` and `gameplay.weapon_loudness`.
+- A race with `GameplayNetPlugin`, on either side: `race.hold_vehicles` and what hands over or follows pawns and
+  vehicles before the step; on a server also `race.before_respawn` and `race.follow` against the records around the
+  respawns.
+
+**Change.** `euc_gameplay::order` holds the names of the systems that weapons and races add; those crates re-export
+them. `GameplayPlugin`'s own chain has them in the one order of the tick, and `euc_gameplay_net`'s two chains have
+them among its systems. `race.before_respawn` goes before a server's `record_before_respawn`, so that nothing but the
+respawns stands between its two records; `race.follow`, which moves nobody, goes after them and before the noises.
+
+**Tests.** `euc_gameplay_net/tests/race_order.rs`: seven sets of plugins (weapons, a recorder, a server, a client),
+each without races, with them installed first, and last. Each builds and runs its schedule, and the order is as above.
+
+**Not in it.** Races of networked racers. `start_race` refuses them (`RaceError::Networked`), as GAME-74 decided; a
+race over the network is P6's. A networked world can hold a race of vehicles and pawns that are not networked.
 
 ### GAME-76 Blind feel tests: motorbike and mount
 

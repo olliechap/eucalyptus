@@ -33,11 +33,6 @@ use crate::{
 /// pawns and vehicles.
 pub const SESSION_RECORD: &str = "gameplay_net.session_record";
 
-/// `euc_narrative`'s system that follows the racers and puts out who breaks a rule. It declares that
-/// it writes places, so it needs an order against [`SESSION_RECORD`]. This crate does not depend on
-/// that one; `every_kind_of_world_builds_its_schedule` fails when the name changes.
-const RACE_FOLLOW: &str = "race.follow";
-
 /// How far from the origin a pawn on foot is recorded where it is.
 const PAWN_REACH_M: f64 = 1024.0;
 /// What moved further in a tick than this and twice what its speed takes it was put there.
@@ -117,7 +112,7 @@ impl SessionRecordPlugin {
                 euc_gameplay::INTERACTION,
                 euc_gameplay::CHECKPOINTS,
                 euc_gameplay::RESPAWN,
-                RACE_FOLLOW,
+                euc_gameplay::order::RACE_FOLLOW,
                 SESSION_RECORD,
                 euc_gameplay_weapons::WEAPON_LOUDNESS,
                 euc_gameplay::LOUDNESS,

@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use euc_ecs::{Entity, SystemDesc, With, World};
+use euc_gameplay::order;
 use euc_gameplay::{
     intent_from_frame, pawn_capsule, step_movement, AimRig, AimStance, CharacterMovement,
     ExternalStep, IntentBindings, MoveEnvironment, MoveIntent, MovementParams, MovementPush,
@@ -368,6 +369,7 @@ impl GameplayNetPlugin {
                 FOLLOW_PAWNS,
                 crate::sight::FOLLOW_SIGHT_BLOCKERS,
                 crate::BOT_FRAMES,
+                order::RACE_HOLD_VEHICLES,
                 euc_netcode::SERVER_BEFORE,
                 POSE_COLLIDERS,
             ],
@@ -385,10 +387,12 @@ impl GameplayNetPlugin {
                 euc_gameplay::DAMAGE,
                 euc_gameplay::INTERACTION,
                 euc_gameplay::CHECKPOINTS,
+                order::RACE_BEFORE_RESPAWN,
                 crate::record::RECORD_BEFORE_RESPAWN,
                 euc_gameplay::RESPAWN,
                 crate::record::RESPAWN_MIRRORS,
                 crate::record::RECORD_MOTION,
+                order::RACE_FOLLOW,
                 euc_gameplay_weapons::WEAPON_LOUDNESS,
                 euc_gameplay::LOUDNESS,
             ],

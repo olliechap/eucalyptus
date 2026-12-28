@@ -296,6 +296,7 @@ impl NetVehiclePlugin {
                 HAND_OVER_VEHICLES,
                 FOLLOW_VEHICLES,
                 ride::FOLLOW_RIDES,
+                euc_gameplay::order::RACE_HOLD_VEHICLES,
                 LOD,
                 CHASSIS,
                 FOLLOW,
@@ -324,6 +325,7 @@ impl NetVehiclePlugin {
                 crate::RESPAWN_MIRRORS,
                 ride::SYNC_RIDES_LATE,
                 crate::RECORD_MOTION,
+                euc_gameplay::order::RACE_FOLLOW,
                 euc_gameplay::LOUDNESS,
             ],
         );

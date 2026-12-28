@@ -39,14 +39,8 @@ use crate::challenge::{
 use crate::quest::QuestKey;
 use crate::NarrativeError;
 
-/// Keeps pawns still until "go". After `gameplay.controllers`, before `gameplay.riders`.
-pub const RACE_HOLD: &str = "race.hold";
-/// Keeps vehicles still until "go". After the vehicles' seats and before their own systems.
-pub const RACE_HOLD_VEHICLES: &str = "race.hold_vehicles";
-/// Follows the racers: after this tick's movement and respawns, before `narrative.challenge`.
-pub const RACE_FOLLOW: &str = "race.follow";
-/// Notes where everybody is before `gameplay.respawn` moves them.
-const BEFORE_RESPAWN: &str = "race.before_respawn";
+use euc_gameplay::order::RACE_BEFORE_RESPAWN;
+pub use euc_gameplay::order::{RACE_FOLLOW, RACE_HOLD, RACE_HOLD_VEHICLES};
 
 /// Out: too far from the grid before "go", in a race with a [`RaceStart::Free`].
 pub const FALSE_START: QuestKey = QuestKey::from_name("race.false_start");
@@ -350,7 +344,12 @@ pub fn add_race_systems(world: &mut World) {
         hold_vehicles,
     );
     world.add_to_set(ScheduleLabel::Tick, RACE_HOLD_VEHICLES, VehicleSet::PREPARE);
-    world.add_system_between(CHECKPOINTS, RESPAWN, desc(BEFORE_RESPAWN), before_respawn);
+    world.add_system_between(
+        CHECKPOINTS,
+        RESPAWN,
+        desc(RACE_BEFORE_RESPAWN),
+        before_respawn,
+    );
     world.add_system_between(RESPAWN, CHALLENGE_SYSTEM, desc(RACE_FOLLOW), follow);
     world.chain(
         ScheduleLabel::Tick,
@@ -372,7 +371,7 @@ pub fn add_race_systems(world: &mut World) {
             euc_vehicles::TELEMETRY,
             euc_vehicles::DAMAGE,
             CHECKPOINTS,
-            BEFORE_RESPAWN,
+            RACE_BEFORE_RESPAWN,
             RESPAWN,
             RACE_FOLLOW,
             CHALLENGE_SYSTEM,
