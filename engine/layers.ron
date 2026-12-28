@@ -541,6 +541,10 @@
         // signal slots (population spec, Depends on and Integration points; navigation spec,
         // Used by, Integration points and NAV-D7; POP-03). Navigation never depends on population.
         ("euc_population", "euc_nav"),
+        // Traffic's cars are vehicles: population puts a Kinematic vehicle and its KinematicPath on a
+        // traffic member (population spec, Depends on; vehicles spec, Used by and VEH-D7; POP-13).
+        // Vehicles never depend on population.
+        ("euc_population", "euc_vehicles"),
         // Weapons are the gameplay module's sub-crate on its pawns, input and damage (gameplay
         // framework spec, crate list; GAME-07).
         ("euc_gameplay_weapons", "euc_gameplay"),

@@ -171,6 +171,8 @@ euc_gameplay_net = { workspace = true, features = ["tools"] }
 euc_gameplay = { workspace = true }
 euc_nav = { workspace = true }
 euc_nav_build = { workspace = true, features = ["physics"] }
+# examples/traffic.rs puts vehicles on streets (POP-13).
+euc_vehicles = { workspace = true }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
@@ -191,6 +193,12 @@ euc_world = { workspace = true }
 # The 3D guide's game (docs/guide/start-3d.md), with its own tests.
 [[example]]
 name = "third_person"
+required-features = ["world"]
+test = true
+
+# The traffic guide's town (docs/guide/traffic.md), with its own test.
+[[example]]
+name = "traffic"
 required-features = ["world"]
 test = true
 

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,7 +20,7 @@ partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload ki
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
 dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a
 headless session, density per tile and heatmaps. Cars that follow the lanes and stop at
-signals are POP-02 (review), a model with no entities; POP-13 makes them vehicles. The other
+signals are POP-02 (review), a model with no entities; POP-13 (review) makes them vehicles. The other
 WPs are outlines. Settings: 18 keys, 9 live.
 
 ## Work packages
@@ -1425,7 +1425,8 @@ Person checks made (delegated): the `.mdist` v1 (`MDST`) and `.mpopcap` v1 (`MPC
 and fill deficits with new agents at spawn points (lane slots for vehicles, sidewalk nodes for
 pedestrians once POP-06 has them) out of view and past `pop.min_spawn_dist_m` (ahead of fast
 sources by their look-ahead), and retire surpluses out of view; `pop.density_scale` and the
-`pop.density_error` metric. Gate: density error within the P5 row on a scripted drive.
+`pop.density_error` metric. A traffic member comes alive only on a lane with room; count a `put_off`
+(`PopulationStats`) as a street that is full (POP-13). Gate: density error within the P5 row on a scripted drive.
 
 **Spec.** What to build items 4 and 5; "Density and spawning".
 
@@ -1529,16 +1530,213 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-02, POP-04, VEH-09 | todo |
+| P4 | M | POP-02, POP-04, VEH-09 | review |
 
-**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. A live member of
-kind Vehicle gets a car in the flow and a vehicle on a `KinematicPath` made from its way. Its
-virtual record takes over when it leaves. It runs on the tick over the streamed graph, which the
-game hands in. To settle: which of flow and path holds the place, so they do not drift apart; the
-peer edge to `euc_vehicles`; what clients of a networked game see; a car's way can change while it
-waits at a line, so a path must not be fixed past that line; who takes out the cars in `at_end`, which
-hold up everyone behind them; whether a draw avoids a lane that leads nowhere when there is another
-way. Gate: 150 vehicles within the P4 row.
+**Goal.** A game hands population its lanes and a table of car models. Members of those kinds then drive the streets as
+real vehicles: they come alive out of view, keep their distance, stop at signals, and go back to their records when they
+leave. Vehicle and flow never drift apart, and 150 cars fit the P4 row.
+
+**Read first.** `reviews/pop13-ruling.md`. In `euc_population`: `src/plugin.rs`, `src/tiers.rs`, `src/traffic.rs`,
+`src/member.rs`. In `euc_vehicles`: `src/path.rs`, `src/follow.rs`, `src/spawn.rs`. `make_networked_vehicle` in
+`euc_gameplay_net/src/vehicle.rs`. `euc_client/examples/third_person.rs`, for the shape of an example.
+
+**Change.**
+
+| File | Change |
+|---|---|
+| `engine/layers.ron` (protected) | One edge, as in the ruling. |
+| `euc_vehicles` `src/spawn.rs`, `src/lib.rs` | `make_vehicle`: a vehicle on an entity that is there. |
+| `euc_nav` `src/lane.rs` | `nearest_lane` passes over lanes that are too far off to win. Same answers. |
+| `euc_population` `src/traffic.rs` | `Car::moved_m`; the road under a car; a draw avoids lanes that lead nowhere. |
+| `euc_population` `src/traffic_vehicles.rs` (new) | `TrafficModel`, `TrafficVehicles`: places, paths, who leaves. |
+| `euc_population` `src/plugin.rs` | `population_tick_on_lanes`; both calls share one body; `PopulationStats::put_off`. |
+| `euc_population` `src/tiers.rs`, `src/store.rs` | The planner's two new inputs; `put_off`. Crate-private. |
+| `euc_population` `src/lib.rs`, `Cargo.toml`, `AGENT.md` | Exports; `euc_vehicles`; `euc_physics` for tests only. |
+| `euc_population` `tests/traffic_vehicles.rs` (new), `tests/traffic.rs`, `tests/bench.rs` | Below. |
+| `euc_vehicles` `tests/lod.rs`, `euc_nav_build` `tests/lanes.rs` | A test each. |
+| `euc_gameplay_net` `tests/vehicle_world.rs` | A car on a path, seen by a client. |
+| `euc_client` `examples/traffic.rs` (new), `Cargo.toml` | A small town a person can look at. |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write`. |
+
+**API.**
+
+```rust
+// euc_vehicles
+/// Makes a live entity a vehicle, as `spawn_vehicle` makes a new one. Replaces its place and velocity.
+/// Refuses what `spawn_vehicle` refuses, and an entity that is not alive; then nothing has changed.
+pub fn make_vehicle(world: &mut World, entity: Entity, spawn: &VehicleSpawn) -> Result<(), VehicleError>;
+
+// euc_population
+/// What a traffic member drives, and how.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrafficModel {
+    /// In `VehicleModels`. Its length is twice `chassis.half_extents_m[2]`, 1 to 25 m.
+    pub vehicle: AssetId,
+    pub driver: DriverParams,
+}
+
+/// The signals, the cars and the vehicles they are. A resource.
+#[derive(Clone, Debug)]
+pub struct TrafficVehicles { /* traffic: Traffic, models: BTreeMap<..>, runs: BTreeMap<AgentId, Run> */ }
+
+impl TrafficVehicles {
+    /// `tick_hz` is the world's tick, the same as physics'. Members of kind Vehicle whose archetype is in
+    /// `models` are traffic. Refuses a driver out of range.
+    pub fn new(tick_hz: u32, models: BTreeMap<ArchetypeId, TrafficModel>) -> Result<Self, PopulationError>;
+    pub fn flow(&self) -> &TrafficFlow;
+    pub fn signals(&self) -> &TrafficController;
+    pub fn signals_mut(&mut self) -> &mut TrafficController;
+}
+
+/// `population_tick`, with routes on `lanes` and, if the world has `TrafficVehicles`, the traffic on them.
+/// Call it once a tick, before the world's schedule or before `VehicleSet::PREPARE` in it.
+pub fn population_tick_on_lanes(world: &mut World, tick: u64, lanes: &mut LaneGraph, jobs: Option<&JobSystem>);
+
+pub struct PopulationStats {
+    /* as before */
+    /// Traffic members that found no lane, no room or no hidden place, and stay virtual for now.
+    pub put_off: u32,
+}
+```
+
+**Steps.**
+
+1. **`make_vehicle`.** `spawn_vehicle` checks, spawns and builds; this one checks, asks whether the entity is alive, and
+   builds. Share the code.
+2. **`nearest_lane`.** Keep each lane's middle and reach (the furthest point from the middle), worked out where the
+   chunk is inserted. Pass a lane over when the distance to its middle, less its reach, is more than the best so far
+   plus 1 cm. The first of two equal lanes still wins.
+3. **The draw.** Of more than one way, leave out those whose lane has no car lane after it, unless that leaves none.
+   Then draw as now.
+4. **The flow's side.** Keep in each `Car` how far it moved in the last step. Add a crate-private function that writes
+   a car's road into a buffer the caller owns, rear first: the pieces it covers, the piece its front is on, and what
+   comes next. That is the first connector ahead and its lane, or only the lane if the front is on the connector.
+   With it go how many points lie before the front's piece, how many in it, the piece's length, `s_m` and the key
+   `(turns, crossing, the next lane)`. Take a lane's points from `points()`. Sample a connector with `connector_at`,
+   1 m apart at most, both ends in. A continuation has no points of its own.
+5. **The order of a tick** in `population_tick_on_lanes`:
+   1. Cars whose entity the game took (D10) leave the flow. Remove the `KinematicPath` if there still is one.
+   2. `Traffic::step(lanes)`.
+   3. Each car: write its path and its `MemberPose` (step 6).
+   4. The tick as it is now: virtual step (with `LaneRouter::new(lanes)`), live members, plan, changes.
+6. **A car's path.** If the key has changed, make a new `KinematicPath`. Leave out a point closer than 5 cm along the
+   ground to the one before. Build it in three parts and read `left_m()` after each: that gives where the front's piece
+   begins on the path and how long it is there. The axle's place is `begins + s_m / piece_length * length_there -
+   overhang`, not below 0; the overhang is `half_extents_m[2] + axles[0].position[2]` (the front is -Z), not below 0. A
+   new path starts at that place less what the car moved this tick. In every case `speed_mps = (place -
+   travelled_m()) / dt`, not below 0. Write `MemberPose` from `TrafficFlow::pose`. If a path is refused, treat the
+   car as lost.
+7. **Who comes.** The planner gets a test for "is traffic". At most 4 of a tick's promotions are traffic's, nearest
+   first, and those that must wait take no other member's place in `spawns_per_tick`. For each one:
+   - find the nearest car lane; refuse one more than 12 m off, shorter than the car plus 1.5 m, or with no way on;
+   - hold the front to between the car's length plus 0.5 m and the lane's end less 1 m;
+   - ask the planner's own questions of the new place, front and rear: no source sees it, and it is `min_spawn_m` off;
+   - try at the driver's speed for the lane, held to 0.95 of what stops by its end at 3 m/s²; if there is no room,
+     try once more at 0;
+   - if all fails, `put_off`: the record stays virtual and its last tier change counts as now, so it waits the dwell.
+
+   An unknown vehicle model is refused in the same way, with one warning for each model. A record with `PARKED` is
+   never given a car (POP-17).
+   When the flow has taken the car, promote. The command inserts the member, its pose, the vehicle (Kinematic, no
+   `VehicleLod`) and its path, then calls `spawned`.
+8. **Who goes.** The planner gets a sorted list of cars that are to leave: those in `at_end`, and those lost, until they
+   are gone. One that no source sees and that is `min_spawn_m` off is demoted whatever its distance and dwell, within
+   `despawns_per_tick`. A lost car that is seen stands: its path keeps speed 0. Every demoted car leaves the flow in
+   the same tick.
+9. **`population_tick` with traffic in the world** has no lanes: set every path's speed to 0 and bring no traffic
+   member alive. The next tick with lanes goes on from there.
+10. **The bench**, then the spec's row, then `budgets-sync --write`.
+11. **The example.** The grid of `tests/support/roads.rs` (by `#[path]`), 3 junctions a side and 100 m a block, with 60
+    cars of three models from `euc_vehicles::examples`. Draw each car as a box with a smaller box for its cabin towards
+    the front, a flat road, and a post at each line in its signal's colour. Keys 1 and 2 choose a camera above the town
+    or one at a street corner. For the first 2 s the source has no view, so that the town fills; after that it has the
+    camera's cone. `--film` and `--shot` work as in `third_person`;
+    with `EUC_TRAFFIC_CAMERA=street` they start at the corner. The engine ships no art: boxes only.
+
+**Tests.** In `euc_population/tests/traffic_vehicles.rs` unless said, in a world with physics, `VehiclesPlugin` and the
+Deterministic executor, ticked in full.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_car_is_where_the_flow_says` | 40 cars, 5 minutes: on a straight, the car's nose is within 5 cm of the flow's front. No worse in the last minute than in the first. | *By hand*: set the path's speed to the car's own `speed_mps`, and it grows. |
+| `a_new_path_moves_nothing` | At each tick where a path is made again, the car moves as far as in the ticks beside it, within 1 cm, and turns no more than 1 degree beyond its rate. | *By hand*: start the new path at its first point. |
+| `another_way_is_taken` | A car held for room at a line draws again, and goes down the lane the flow says. | *By hand*: leave the next lane out of the key. |
+| `vehicles_do_not_touch` | 100 cars on the grid, 5 minutes: the boxes of no two vehicles overlap, from `WorldTransform`. | The check finds two boxes put on each other. |
+| `cars_come_and_go_out_of_view` | A source with a view drives down a long road for 5 minutes. No car appears or goes in view or within `min_spawn_m`. Id and seed are the record's, and some car comes alive twice. | *By hand*: leave out the second question about the moved place. |
+| `the_end_of_the_road` | A car at a dead end stands while it is seen, and is a record soon after it is not. It is not put back on that lane. | *By hand*: allow lanes with no way on. |
+| `a_street_unloads` | The cars on a chunk that goes leave in the same way. The others drive on. | The lost list is not empty. |
+| `the_game_takes_a_car` | Made Full, despawned, or its path removed: the car leaves the flow, its path is gone, and the car behind moves up. | A car that nobody took stays. |
+| `other_vehicles_are_as_before` | A Vehicle member whose archetype is not in the table gets no car. With no table, on an empty lane graph, the new call gives the same store hash and entities as `population_tick`. | One whose archetype is in the table gets one. |
+| `no_road_no_car` | Members 20 m from any lane stay virtual, are tried once each dwell, and pedestrians still come at the full rate beside 500 of them. | *By hand*: let them count in `spawns_per_tick`. |
+| `without_lanes_cars_stand` | `population_tick` for a second stops the cars; then they go on with no jump. | Speeds are above 0 before. |
+| `nothing_is_added_to_the_schedule` | The world's system names are the same before and after traffic is installed and has run. | |
+| `the_same_seed_the_same_town` | Two runs, 0 and 3 workers: the same flow hash, store hash and transforms, bit for bit. | Another seed differs. |
+| `a_draw_avoids_a_lane_that_leads_nowhere` (`tests/traffic.rs`) | Of 200 seeds at such a corner none takes it; where it is the only way, all do. | *By hand*: the old draw. |
+| `make_vehicle_is_spawn_vehicle` (`euc_vehicles`) | Same components as `spawn_vehicle` gives, at each fidelity. A dead entity and an unknown model are refused, and change nothing. | |
+| `nearest_lane_is_the_nearest` (`euc_nav_build`) | 2,000 places over the grid, with and without a heading: the same lane and offset as a search of all lanes with `project`. | *By hand*: halve the reach. |
+| `a_car_on_a_path_is_seen` (`euc_gameplay_net`) | A Kinematic vehicle on a `KinematicPath`, made networked: a client sees it move, within 0.5 m of where the server had it at the tick shown. It never predicts it. | A server that stops it. |
+
+The POP-02 tests must pass as they are, except where a number was measured with the old draw. Say which.
+
+**Bench.** `bench_traffic_vehicles` in `tests/bench.rs`, in ms a tick. The grid of 16 junctions; 150 live cars of three
+models; `VehiclesPlugin` and physics in the world; 40 registered component types, 4 of them put on each car by the
+hook. Fill it, run a minute, then time 1,000 calls of `population_tick_on_lanes` a sample. Tick the world after each
+call, untimed. Print the worst tick, and the mean of `vehicles.follow` beside it. The fixture's plain test checks that
+150 cars are live and moving. Target 1 ms, hard limit 1.5 ms. I expect well under 0.3 ms; if it is over 0.5 ms, find
+out why before review.
+
+**Settings.** None. The 12 m, the 4 a tick and the margins are constants beside the code. `pop.min_spawn_dist_m.vehicle`
+stays not live (POP-11).
+
+**Goldens.** None.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target; a person can run
+the example; the affected pre-merge check, `check-server`, `check-code-pins` and `check-feature-tests` pass.
+
+**Review.** The Decision Maker, with the film below. Person check:
+`cargo run --release -p euc_client --example traffic`, or without a window `-- --film <dir>@600-1020/60`, which
+writes eight pictures a second apart; once more with `EUC_TRAFFIC_CAMERA=street`. Look for: cars in their lane and on
+the right side, gaps between them, queues at red, none inside another, none sliding sideways or jumping at a junction.
+Put both sets of pictures in the pull request.
+
+**Not in it.** Cars with bodies, and cars that see the player, people or anything but cars (POP-14). Lane changes and
+driving to a place (POP-15). Busier junctions (POP-16). Parked cars (POP-17). Making members to fill the streets
+(POP-11): the game puts the records in the store. Drivers by district. Service units (POP-07). Saves (POP-08).
+A `pop_*` tool for traffic.
+
+**Limits to write down.**
+
+- Cars have no body: a player walks and drives through them, and shots pass through on the server. This ends with
+  POP-14.
+- Online it shows more: a client gives every networked vehicle a body, and the server gives these none. A player who
+  walks into a car is stopped by their own client and then put right by the server. Until POP-14, keep online players
+  off streets with traffic.
+- A live car wanders; it does not drive to its record's destination. Back as a record, it goes there from where it is.
+- A member whose trip goes straight across country gets a car only near a road. Give it routes on the lanes.
+- A car the game took is still a member: the game keeps `MemberPose` current, or population takes the car away.
+- The tick after lanes load or go costs the signals more (2.1 ms at 2,025 junctions, POP-02).
+
+**Spec.** Population: "Traffic", "Data flow per tick", Performance budgets. Vehicles: "Fidelity LOD", VEH-D7.
+
+**Built, and what differs from the text above.** The crate edge and the baseline entry are the Decision Maker's
+approvals (`reviews/pop13-ruling.md`).
+
+- `population_tick_on_lanes` tries at most 16 traffic members a tick (`TRIES_PER_TICK`) for its 4 places. A try looks at
+  every lane and car, and 500 members with no road would all try in one tick. A car that comes takes the place of the
+  farthest other member only if none is to spare and it is nearer.
+- `DriverParams` is `Copy` now, because `TrafficModel` is. `euc_population` links `tracing`, for the one warning.
+- The path's three parts are measured as they are gathered, not by `left_m()` after each `extend`; the sums are the same.
+- `a_new_path_moves_nothing` also asks that a new path goes at the car's own speed. Started at its first point, a path
+  puts the vehicle in the right place all the same, at thousands of metres a second, so the places alone show nothing.
+- `another_way_is_taken`: with the next lane left out of the key no vehicle goes wrong, for the path is made again when
+  the front passes the line. The control fails because no path changes while its car stands.
+- The example's source has no view for 5 s, not 2: a record that finds no room waits 2 s and tries again.
+- The old draw was behind one number in the POP-02 tests: in `a_full_street_does_not_block_the_one_that_crosses_it` the
+  street south was 300 m, which goes on past a cell edge, so no car would have drawn the short street east. It is 150 m.
+
+Measured on the 4-core container this was built in: `bench_traffic_vehicles` 0.077 ms a tick (worst 0.14 to 0.61), with `vehicles.follow` at 0.045 ms beside it. In the tests a
+nose is less than 0.1 mm from the flow's front on a straight, 100 vehicles drive five minutes with no two boxes
+overlapping, in bends too, and a networked car is drawn at most 0.066 m from where the server had it.
 
 ### POP-14 Cars near the player drive themselves
 
@@ -1549,7 +1747,8 @@ way. Gate: 150 vehicles within the P4 row.
 **Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Reduced and Full
 cars steer through behaviour's driver task, and the flow sees them, the player's car and people on
 the road as cars in front. To settle: who holds a car's place while it has a body, and the milestone
-of NAV-17, which measures these cars. Until then a player drives through traffic.
+of NAV-17, which measures these cars. A server gives these cars no body, and its clients do; make the
+two agree. A car that a player gets out of. Until then a player drives through traffic.
 
 ### POP-15 Lane changes
 
@@ -1558,8 +1757,9 @@ of NAV-17, which measures these cars. Until then a player drives through traffic
 | P4 | M | POP-13 | todo |
 
 **Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. MOBIL with
-`politeness` and `change_threshold_m_s2`, overtaking, and `LaneGraph::route`. Until then a car in a
-lane that leads nowhere at a corner stands there (POP-02). A car with a place to go needs a new route,
+`politeness` and `change_threshold_m_s2`, overtaking, and `LaneGraph::route`. A draw now
+avoids a lane that leads nowhere if there is another way (POP-13); what is left is a lane with no
+other, and a car in one stands at its end until nobody sees it. A car with a place to go needs a new route,
 not a new draw, when it has waited 2 s for room.
 
 ### POP-16 Busier junctions

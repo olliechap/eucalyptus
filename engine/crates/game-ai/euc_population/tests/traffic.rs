@@ -543,7 +543,8 @@ fn a_full_street_does_not_block_the_one_that_crosses_it() {
     r.street(End::Open(-300.0, 0.0), End::At(j), ONE_WAY);
     r.street(End::At(j), End::Open(60.0, 0.0), ONE_WAY);
     r.street(End::Open(0.0, -300.0), End::At(j), ONE_WAY);
-    r.street(End::At(j), End::Open(0.0, 300.0), ONE_WAY);
+    // No longer than one lane, so that neither way out goes on: a draw would avoid the other.
+    r.street(End::At(j), End::Open(0.0, 150.0), ONE_WAY);
     let mut g = r.graph();
     let (east, south) = (|x: f64, _: f64| x > 16.0, |_: f64, z: f64| z > 16.0);
     let mut traffic = Traffic::new(HZ).unwrap();
@@ -1044,4 +1045,32 @@ fn insert_refuses_what_cannot_be() {
         .insert(&g, car(1, 0, (bus, 20.0)));
     assert_eq!(e, Err(PopulationError::UnknownLane(bus)));
     assert!(TrafficFlow::new(0).is_err() && Traffic::new(1_001).is_err());
+}
+
+#[test]
+fn a_draw_avoids_a_lane_that_leads_nowhere() {
+    // East is a lane with no end but its own, south goes on over a cell edge.
+    let roads = |south: bool| {
+        let mut r = Roads::default();
+        let j = r.junction(0.0, 0.0);
+        r.street(End::Open(-100.0, 0.0), End::At(j), ONE_WAY);
+        r.street(End::At(j), End::Open(100.0, 0.0), ONE_WAY);
+        if south {
+            r.street(End::At(j), End::Open(0.0, 300.0), ONE_WAY);
+        }
+        r.graph()
+    };
+    for (g, east) in [(roads(true), false), (roads(false), true)] {
+        let at = lane_at(&g, -30.0, 0.0, 1.0, 0.0);
+        for seed in 0..200 {
+            let mut flow = TrafficFlow::new(HZ).unwrap();
+            flow.insert(&g, car(0, seed, at)).unwrap();
+            for _ in 0..12 * HZ {
+                flow.step(&g);
+            }
+            let (x, z, _) = front(&g, &flow, 0);
+            let took = if east { (x, z) } else { (z, x) };
+            assert!(took.0 > 14.0 && took.1.abs() < 1.0, "seed {seed}: {x} {z}");
+        }
+    }
 }

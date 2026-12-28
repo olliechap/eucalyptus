@@ -11,7 +11,7 @@ pub const DISTRICT_TABLE_VERSION: u16 = 1;
 
 /// A district's driving culture: Intelligent Driver Model and MOBIL parameters, read by
 /// traffic (POP-02). The defaults are the published models' textbook values for city traffic.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct DriverParams {
     /// Desired speed as a share of the lane's limit, `0.5..=1.5`.

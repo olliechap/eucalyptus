@@ -5,7 +5,7 @@
 use euc_math::{det, Vec3, WorldPos};
 use euc_world::CellId;
 
-use crate::{AgentId, PopTier, PopulationError, VirtualAgentStore};
+use crate::{AgentId, PopTier, PopulationError, TrafficVehicles, VirtualAgentStore};
 
 /// The spec's margin around a camera's field of view: spawns stay out of the view expanded by
 /// 10° (Density and spawning).
@@ -238,6 +238,8 @@ pub struct TierPlanner {
     plan: TierPlan,
     cells: Vec<CellId>,
     candidates: Vec<AgentId>,
+    /// Traffic that would come alive, nearest first.
+    traffic: Vec<TierChange>,
 }
 
 impl TierPlanner {
@@ -254,6 +256,24 @@ impl TierPlanner {
         store: &VirtualAgentStore,
         live: &[LiveView],
     ) -> &TierPlan {
+        self.plan_with_traffic(tick, sources, rules, store, live, None)
+            .0
+    }
+
+    /// [`Self::plan`] with traffic: its cars that are leaving go back as soon as no source sees
+    /// them and they are `min_spawn_m` off. The virtual agents that are traffic are
+    /// not in the plan's promotions; they come beside it, nearest first and with no cap.
+    pub(crate) fn plan_with_traffic(
+        &mut self,
+        tick: u64,
+        sources: &[TierSource],
+        rules: &TierRules,
+        store: &VirtualAgentStore,
+        live: &[LiveView],
+        traffic: Option<&TrafficVehicles>,
+    ) -> (&TierPlan, &[TierChange]) {
+        self.traffic.clear();
+        let leaving = traffic.map_or(Vec::new(), TrafficVehicles::leaving);
         let plan = &mut self.plan;
         plan.promote.clear();
         plan.retier.clear();
@@ -270,11 +290,16 @@ impl TierPlanner {
             if visible {
                 plan.seen.push(l.id);
             }
-            let to = tier_for(distance, l.tier, visible, rules);
+            let leaves = leaving.binary_search(&l.id).is_ok() && unseen(sources, rules, l.pos);
+            let to = if leaves {
+                PopTier::Virtual
+            } else {
+                tier_for(distance, l.tier, visible, rules)
+            };
             if visible && tier_for(distance, l.tier, false, rules) == PopTier::Virtual {
                 plan.held_in_view += 1;
             }
-            if to == l.tier || !dwelled(l.since_tick) {
+            if to == l.tier || !(leaves || dwelled(l.since_tick)) {
                 continue;
             }
             let change = TierChange {
@@ -355,13 +380,17 @@ impl TierPlanner {
             let distance = nearest(sources, pos);
             let to = tier_for(distance, PopTier::Virtual, false, rules);
             if to == PopTier::Virtual
-                || distance < rules.min_spawn_m
-                || sources.iter().any(|s| s.sees(pos))
+                || !unseen(sources, rules, pos)
                 || !store.tier_since(id).is_none_or(dwelled)
             {
                 continue;
             }
-            plan.promote.push(TierChange {
+            let list = if traffic.is_some_and(|t| t.drives(&agent)) {
+                &mut self.traffic
+            } else {
+                &mut plan.promote
+            };
+            list.push(TierChange {
                 id,
                 from: PopTier::Virtual,
                 to,
@@ -370,15 +399,21 @@ impl TierPlanner {
                 visible: false,
             });
         }
-        plan.promote
-            .sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m).then(a.id.cmp(&b.id)));
+        for list in [&mut plan.promote, &mut self.traffic] {
+            list.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m).then(a.id.cmp(&b.id)));
+        }
         let cap = rules.spawns_per_tick as usize;
         if plan.promote.len() > cap {
             plan.deferred += (plan.promote.len() - cap) as u32;
             plan.promote.truncate(cap);
         }
-        &self.plan
+        (&self.plan, &self.traffic)
     }
+}
+
+/// Whether an agent may appear or go at `pos`: no source sees it, and it is `min_spawn_m` off.
+pub(crate) fn unseen(sources: &[TierSource], rules: &TierRules, pos: WorldPos) -> bool {
+    nearest(sources, pos) >= rules.min_spawn_m && !sources.iter().any(|s| s.sees(pos))
 }
 
 /// Ground distance to the nearest source with a finite position; infinite with none.

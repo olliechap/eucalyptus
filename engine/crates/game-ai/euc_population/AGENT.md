@@ -3,14 +3,14 @@
 Population for the living city: profiles, districts and the density field (POP-01), streamed
 district and capacity payloads (POP-10), the virtual agent store and its coarse simulation
 (POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), cars and signals on the
-lane graph (POP-02), and later density spawning, pedestrians and dispatch. Spec:
+lane graph (POP-02), those cars as vehicles (POP-13), and later density spawning, pedestrians and dispatch. Spec:
 `docs/game-engine/modules/game-ai/population.md`. Build spec:
 `docs/game-engine/build/game-ai/population.md`.
 
 - L3, shared, ships: a dedicated server links it (`xtask check-server`). It depends on
   `euc_world` (leaf cells, the grid) and `euc_weather` (`WorldClock`, `WeatherKind`, `Curve24h`)
-  and `euc_nav` (the lane graph virtual agents route on) through peer edges in
-  `engine/layers.ron`, and never on rendering, audio or navigation's bake. It does not
+  and `euc_nav` (the lane graph virtual agents route on) and `euc_vehicles` (traffic's cars) through
+  peer edges in `engine/layers.ron`, and never on rendering, audio or navigation's bake. It does not
   pathfind: routes come from navigation through a `CoarseRouter`.
 - Fidelity tiers, distances from the nearest streaming source (P7 counts, pedestrians / vehicles):
 
@@ -39,6 +39,10 @@ lane graph (POP-02), and later density spawning, pedestrians and dispatch. Spec:
   junction has green at a time, and green waits for `TrafficFlow::occupies`. A car that is held must
   be able to stop at 3 m/s², or it counts as one that cannot and runs the light; so its line counts even with a car in front. After a change to
   the model run `tests/traffic.rs`; its overlap check is its own, not the flow's.
+- `src/traffic_vehicles.rs` makes the cars vehicles. The flow holds the place, the `KinematicPath` only
+  draws it: each tick's speed is the way left to the flow's place, so a path is never patched to put a
+  vehicle right. Nobody comes or goes in view (`tiers::unseen`), at the place on the lane too. If two
+  vehicles touch in a bend, report where; do not widen the gaps. Tests: `tests/traffic_vehicles.rs`.
 - Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

@@ -29,8 +29,12 @@ euc_world = { workspace = true }
 euc_weather = { workspace = true }
 # Coarse routes for virtual agents on the lane graph (POP-03), signals and traffic (POP-02).
 euc_nav = { workspace = true }
+# Traffic's cars are Kinematic vehicles on paths (POP-13).
+euc_vehicles = { workspace = true }
+euc_asset_db = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
@@ -39,10 +43,11 @@ serde_json = { workspace = true }
 # The allocation counts in tests/density_alloc.rs, virtual_alloc.rs and traffic_alloc.rs.
 euc_memory = { workspace = true }
 # tests/streaming.rs streams cooked cells through world partition's fake IO (POP-10).
-euc_asset_db = { workspace = true }
 euc_world_cook = { workspace = true }
 # The lane router's test (POP-03) and the traffic tests (POP-02) cook roads. The crate itself never bakes.
 euc_nav_build = { workspace = true, default-features = false }
+# The world the vehicles of tests/traffic_vehicles.rs and tests/bench.rs drive in (POP-13).
+euc_physics = { workspace = true }
 # The fuzz targets (VER-07) and the benches (POP-02).
 euc_verify_harness = { workspace = true }
 

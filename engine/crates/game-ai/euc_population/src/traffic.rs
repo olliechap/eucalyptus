@@ -41,7 +41,9 @@ const MIN_SPEED_MPS: f32 = 0.5;
 const PATIENCE_S: f32 = 2.0;
 /// How far a car looks, in the distances its driver wants to a standing car.
 const LOOK: f32 = 4.0;
-const CAR_LENGTH_M: std::ops::RangeInclusive<f32> = 1.0..=25.0;
+/// How far apart the points of a connector's curve are in a [`Road`].
+const CURVE_STEP_M: f32 = 1.0;
+pub(crate) const CAR_LENGTH_M: std::ops::RangeInclusive<f32> = 1.0..=25.0;
 
 pub(crate) fn check_tick_hz(tick_hz: u32) -> Result<(), PopulationError> {
     if (1..=1_000).contains(&tick_hz) {
@@ -146,6 +148,8 @@ struct Car {
     crossing: bool,
     /// How far along its piece the front is.
     s_m: f32,
+    /// How far the front went in the last step.
+    moved_m: f32,
     /// Connectors passed, which is also the stream of the next draw.
     turns: u64,
     /// How long it has stood waiting for room since it last moved.
@@ -181,6 +185,26 @@ struct Joining {
     id: AgentId,
     car: u32,
     hop: u32,
+}
+
+/// What a car's [`Road`] is made of. It changes when the front passes onto another piece, and
+/// when the car draws another way.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RoadKey {
+    turns: u64,
+    crossing: bool,
+    next: Option<LaneId>,
+}
+
+/// The road under a car and just ahead of it, rear first.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Road {
+    pub points: Vec<WorldPos>,
+    /// The first point of the piece the front is on, and the first after that piece.
+    pub front: usize,
+    pub next: usize,
+    /// The length of that piece as the flow counts it.
+    pub piece_m: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -286,6 +310,8 @@ impl TrafficFlow {
             lane_mps: 0.0,
             crossing: false,
             s_m: car.s_m,
+            // As if it had driven here.
+            moved_m: car.speed_mps * self.dt,
             turns: 0,
             waited_s: 0.0,
             given_up: 0,
@@ -335,6 +361,23 @@ impl TrafficFlow {
             forward,
             speed_mps: car.speed_mps,
         })
+    }
+
+    /// Writes the road under a car and just ahead of it. False if there is no such car.
+    pub(crate) fn road(&self, lanes: &LaneGraph, id: AgentId, out: &mut Road) -> bool {
+        let Ok(at) = self.cars.binary_search_by_key(&id, |c| c.id) else {
+            return false;
+        };
+        self.cars[at].road(lanes, out);
+        true
+    }
+
+    /// The key of a car's road, how far along its piece the front is and how far it went in the
+    /// last step.
+    pub(crate) fn place(&self, id: AgentId) -> Option<(RoadKey, f32, f32)> {
+        let at = self.cars.binary_search_by_key(&id, |c| c.id).ok()?;
+        let c = &self.cars[at];
+        Some((c.road_key(), c.s_m, c.moved_m))
     }
 
     /// The cars, ascending.
@@ -692,6 +735,56 @@ impl TrafficFlow {
 }
 
 impl Car {
+    fn road_key(&self) -> RoadKey {
+        RoadKey {
+            turns: self.turns,
+            crossing: self.crossing,
+            next: self.ahead[0].map(|h| h.connector.to),
+        }
+    }
+
+    /// The road from the rear to the lane after the next connector.
+    fn road(&self, lanes: &LaneGraph, out: &mut Road) {
+        out.points.clear();
+        let lane = |id: LaneId, out: &mut Road| {
+            if let Some(l) = lanes.lane(id) {
+                out.points.extend(l.points());
+            }
+        };
+        let connector = |c: &LaneConnector, out: &mut Road| {
+            let steps = (c.length_m / CURVE_STEP_M).ceil() as u32;
+            for k in 0..=steps {
+                let at = c.length_m * k as f32 / steps.max(1) as f32;
+                let place = lanes.connector_at(c, at);
+                out.points.extend(place.map(|(pos, _)| pos));
+            }
+        };
+        for b in self.covers.iter().rev().flatten() {
+            match b.connector {
+                None => lane(b.lane, out),
+                Some((to, _)) => {
+                    let mut ways = lanes.successors(b.lane).iter();
+                    if let Some(c) = ways.find(|c| c.to == to) {
+                        connector(c, out);
+                    }
+                }
+            }
+        }
+        out.front = out.points.len();
+        match &self.ahead[0] {
+            Some(hop) if self.crossing => connector(&hop.connector, out),
+            _ => lane(self.lane, out),
+        }
+        out.next = out.points.len();
+        if let Some(hop) = &self.ahead[0] {
+            if !self.crossing {
+                connector(&hop.connector, out);
+            }
+            lane(hop.connector.to, out);
+        }
+        out.piece_m = self.piece_length_m();
+    }
+
     /// The piece the front is on.
     fn piece(&self) -> Piece {
         if self.crossing {
@@ -839,7 +932,7 @@ impl Car {
     }
 
     fn wants_on(&self, limit_mps: f32) -> f32 {
-        limit_mps.max(MIN_SPEED_MPS) * self.driver.desired_speed_factor
+        wanted_mps(&self.driver, limit_mps)
     }
 
     fn hop(&self, lanes: &LaneGraph, from: LaneId, connector: LaneConnector) -> Option<Hop> {
@@ -880,7 +973,11 @@ impl Car {
                 let to = lanes.lane(c.to);
                 to.is_some_and(|l| l.kind() == LaneKind::Car)
             };
-            let ways = lanes.successors(from).iter().filter(for_cars);
+            // A lane that leads nowhere is taken only where every way does.
+            let goes_on = |c: &&LaneConnector| lanes.successors(c.to).iter().any(|c| for_cars(&c));
+            let open = lanes.successors(from).iter().filter(for_cars);
+            let any_goes_on = open.clone().any(|c| goes_on(&c));
+            let ways = open.filter(|c| !any_goes_on || goes_on(c));
             let count = ways.clone().count() as u32;
             let pick = if count > 1 {
                 let turn = self.turns + n as u64;
@@ -907,10 +1004,12 @@ impl Car {
     /// Moves the front on, over the ends of lanes and connectors, and draws what that uses up.
     fn advance(&mut self, moved_m: f32, lanes: &LaneGraph) {
         self.s_m += moved_m;
+        self.moved_m = moved_m;
         while self.s_m > self.piece_length_m() {
             let length_m = self.piece_length_m();
             let Some(hop) = self.ahead[0] else {
                 // The end of the road.
+                self.moved_m = (moved_m - (self.s_m - length_m)).max(0.0);
                 self.s_m = length_m;
                 self.speed_mps = 0.0;
                 break;
@@ -957,6 +1056,16 @@ impl Car {
 /// The road a car needs to stop at 3 m/s².
 fn stopping_m(speed_mps: f32) -> f32 {
     speed_mps * speed_mps / (2.0 * STOP_DECEL_MPS2)
+}
+
+/// The speed from which [`stopping_m`] is `left_m`.
+pub(crate) fn stopping_speed(left_m: f32) -> f32 {
+    (2.0 * STOP_DECEL_MPS2 * left_m.max(0.0)).sqrt()
+}
+
+/// How fast a driver goes on a lane with this limit.
+pub(crate) fn wanted_mps(driver: &DriverParams, limit_mps: f32) -> f32 {
+    limit_mps.max(MIN_SPEED_MPS) * driver.desired_speed_factor
 }
 
 /// The most a car may do `at_m` before a piece it takes at `mps`, braking `decel`.

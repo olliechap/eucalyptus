@@ -24,6 +24,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Drive a car, a truck or a motorbike: controls, getting in and out, a brake that backs, engine and tyre sounds | [Driving](driving.md) |
+| Fill the streets with cars that keep their distance and stop at signals | [Traffic](traffic.md) |
 | Run a race with cars, bikes, riders or runners: a grid, a countdown, rules, back to the last gate, ghosts | [Races](races.md) |
 | Watch a recorded match or race: go to any moment, follow anyone, fly round it | [Watching replays](replays.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |

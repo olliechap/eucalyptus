@@ -1151,3 +1151,58 @@ fn a_connector_is_read_along_its_curve() {
     g.remove_chunk(CELL_B);
     assert!(g.connector_at(&kept, 0.0).is_none());
 }
+
+#[test]
+fn nearest_lane_is_the_nearest() {
+    let g = graph();
+    let mut rng = euc_math::Rng::stream(5, euc_math::StreamId(1));
+    let mut found = 0;
+    for i in 0..2_000 {
+        let (x, z) = (rng.f64() * 340.0 - 40.0, rng.f64() * 220.0 - 40.0);
+        let pos = WorldPos(DVec3::new(x, rng.f64() * 6.0 - 3.0, z));
+        let kinds = if i % 3 == 0 {
+            LaneKindMask::ALL
+        } else {
+            LaneKindMask::of(LaneKind::Car)
+        };
+        let asked = g.nearest_lane(pos, Vec3::ZERO, kinds);
+        // Every lane, by its own projection; the first of equals wins.
+        let mut best: Option<(LaneId, f32, f32)> = None;
+        for (id, lane) in g.lanes().filter(|(_, l)| kinds.contains(l.kind())) {
+            let (offset, off) = lane.project(pos);
+            if best.is_none_or(|b| off < b.2) {
+                best = Some((id, offset, off));
+            }
+        }
+        assert_eq!(asked, best.map(|(id, offset, _)| (id, offset)), "{pos:?}");
+
+        // With a heading: the nearest place of the parts that go that way.
+        let turn = rng.f32() * std::f32::consts::TAU;
+        let heading = Vec3::new(turn.sin(), 0.0, turn.cos());
+        let asked = g.nearest_lane(pos, heading, kinds);
+        let mut best: Option<(LaneId, f32)> = None;
+        for (id, lane) in g.lanes().filter(|(_, l)| kinds.contains(l.kind())) {
+            let points: Vec<WorldPos> = lane.points().collect();
+            for w in points.windows(2) {
+                let along = w[1].relative_to(w[0]);
+                if along.dot(heading) < 0.0 {
+                    continue;
+                }
+                let to = pos.relative_to(w[0]);
+                let t = (to.dot(along) / along.dot(along)).clamp(0.0, 1.0);
+                let off = (to - along * t).length();
+                if best.is_none_or(|b| off < b.1 - 1.0e-4) {
+                    best = Some((id, off));
+                }
+            }
+        }
+        let (Some((id, offset)), Some((_, off))) = (asked, best) else {
+            assert_eq!(asked.is_some(), best.is_some());
+            continue;
+        };
+        let place = g.lane(id).unwrap().point_at(offset);
+        assert!((place.distance(pos) - f64::from(off)).abs() < 1.0e-3);
+        found += 1;
+    }
+    assert!(found > 1_900, "{found}");
+}

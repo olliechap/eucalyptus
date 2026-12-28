@@ -6,13 +6,17 @@ use std::sync::{Arc, Mutex};
 use euc_ecs::{CommandBuffer, Entity, Resource, World};
 use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
 use euc_math::{Rng, WorldPos};
+use euc_nav::LaneGraph;
 use euc_reflect::settings::Resolved;
+use euc_vehicles::make_vehicle;
 use euc_world::GridDesc;
 
+use crate::traffic_vehicles::{NewCar, COMES_PER_TICK, TRIES_PER_TICK};
 use crate::{
-    CoarseRouter, Errand, LiveMembers, LiveView, MemberHooks, MemberPose, NoRouter,
-    PopulationError, PopulationMember, TierPlanner, TierRules, TierSource, VirtualAgent,
-    VirtualAgentStore, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
+    CoarseRouter, Errand, LaneRouter, LiveMembers, LiveView, MemberHooks, MemberPose, NoRouter,
+    PopulationError, PopulationMember, TierChange, TierPlanner, TierRules, TierSource,
+    TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualFlags, VirtualPlanner, VirtualSim,
+    VirtualSimConfig, VirtualStats,
 };
 
 /// The plugin's name in the app.
@@ -145,6 +149,8 @@ pub struct PopulationStats {
     pub deferred: u32,
     /// Live members whose entity was gone (removed, or virtual again if notable).
     pub lost: u32,
+    /// Traffic members that found no lane, no room or no hidden place, and stay virtual for now.
+    pub put_off: u32,
 }
 
 impl Resource for PopulationStats {}
@@ -185,11 +191,67 @@ impl VirtualPlanner for DynPlanner<'_> {
 /// positions, routes from `router`), then live members are read, the tier plan is made, and
 /// promotions, tier changes and demotions are applied through one command buffer. Does nothing
 /// until [`install_population`] has run.
+///
+/// Without lanes there is no traffic: where the world has [`TrafficVehicles`], its cars stand
+/// and none comes. Use [`population_tick_on_lanes`] there.
 pub fn population_tick(
     world: &mut World,
     tick: u64,
     router: &mut impl CoarseRouter,
     jobs: Option<&JobSystem>,
+) {
+    let mut traffic = world.remove_resource::<TrafficVehicles>();
+    if let Some(traffic) = &mut traffic {
+        with_live(world, |world, live| traffic.stand(world, live));
+    }
+    tick_with(world, tick, router, jobs, traffic.as_mut(), None);
+    if let Some(traffic) = traffic {
+        world.insert_resource(traffic);
+    }
+}
+
+/// [`population_tick`], with routes on `lanes` and, if the world has [`TrafficVehicles`], the
+/// traffic on them. Call it once a tick, before the world's schedule or before
+/// [`euc_vehicles::VehicleSet::PREPARE`] in it.
+pub fn population_tick_on_lanes(
+    world: &mut World,
+    tick: u64,
+    lanes: &mut LaneGraph,
+    jobs: Option<&JobSystem>,
+) {
+    let mut traffic = world.remove_resource::<TrafficVehicles>();
+    if let Some(traffic) = &mut traffic {
+        with_live(world, |world, live| traffic.step(world, live, lanes));
+    }
+    let lanes = &*lanes;
+    let mut router = LaneRouter::new(lanes);
+    tick_with(
+        world,
+        tick,
+        &mut router,
+        jobs,
+        traffic.as_mut(),
+        Some(lanes),
+    );
+    if let Some(traffic) = traffic {
+        world.insert_resource(traffic);
+    }
+}
+
+fn with_live(world: &mut World, go: impl FnOnce(&mut World, &LiveMembers)) {
+    if let Some(live) = world.remove_resource::<LiveMembers>() {
+        go(world, &live);
+        world.insert_resource(live);
+    }
+}
+
+fn tick_with(
+    world: &mut World,
+    tick: u64,
+    router: &mut impl CoarseRouter,
+    jobs: Option<&JobSystem>,
+    mut traffic: Option<&mut TrafficVehicles>,
+    lanes: Option<&LaneGraph>,
 ) {
     let Some(mut store) = world.remove_resource::<VirtualAgentStore>() else {
         return;
@@ -255,9 +317,11 @@ pub fn population_tick(
         }
     }
 
-    let plan = tiers
-        .planner
-        .plan(tick, &sources, &tiers.rules, &store, &views);
+    let rules = tiers.rules;
+    let (plan, drivers) =
+        tiers
+            .planner
+            .plan_with_traffic(tick, &sources, &rules, &store, &views, traffic.as_deref());
     stats.held_in_view = plan.held_in_view;
     stats.deferred = plan.deferred;
     let mut commands = CommandBuffer::new();
@@ -295,6 +359,9 @@ pub fn population_tick(
             .map(|m| m.activity)
             .unwrap_or(crate::ActivityRef::NONE);
         store.demote(change.id, change.pos, activity, tick);
+        if let Some(traffic) = &mut traffic {
+            traffic.forget(change.id);
+        }
         let hooks = Arc::clone(&driver.hooks);
         commands.push(move |w: &mut World| {
             if let Some(member) = w.get::<PopulationMember>(entity).copied() {
@@ -304,7 +371,46 @@ pub fn population_tick(
         });
         stats.demoted += 1;
     }
-    for change in &plan.promote {
+    // Traffic first, for a car that finds no place leaves its turn to others. One that comes
+    // takes the turn of the farthest of them, if there is none to spare and it is nearer.
+    let mut comes: Vec<(TierChange, Option<NewCar>)> = Vec::new();
+    let mut others = plan.promote.as_slice();
+    if let (Some(traffic), Some(lanes)) = (&mut traffic, lanes) {
+        let mut tries = 0;
+        for change in drivers {
+            let spare = others.len() + comes.len() < rules.spawns_per_tick as usize;
+            let nearer = |other: &TierChange| change.distance_m < other.distance_m;
+            if comes.len() == COMES_PER_TICK as usize
+                || tries == TRIES_PER_TICK
+                || !(spare || others.last().is_some_and(nearer))
+            {
+                stats.deferred += 1;
+                continue;
+            }
+            let Some(agent) = store.get(change.id) else {
+                continue;
+            };
+            if agent.flags.contains(VirtualFlags::PARKED) {
+                continue;
+            }
+            tries += 1;
+            match traffic.come(world, lanes, &sources, &rules, &agent, change.pos) {
+                None => {
+                    store.put_off(change.id, tick);
+                    stats.put_off += 1;
+                }
+                car => {
+                    if !spare {
+                        others = &others[..others.len() - 1];
+                        stats.deferred += 1;
+                    }
+                    comes.push((*change, car));
+                }
+            }
+        }
+    }
+    comes.extend(others.iter().map(|change| (*change, None)));
+    for (change, car) in comes {
         let Some(agent) = store.promote(change.id, change.to, tick) else {
             continue;
         };
@@ -318,12 +424,18 @@ pub fn population_tick(
             activity: agent.activity,
             last_seen_tick: 0,
         };
-        let pos = agent.pos;
+        let pos = car.as_ref().map_or(agent.pos, |car| car.pos);
         let hooks = Arc::clone(&driver.hooks);
         commands.push(move |w: &mut World| {
             let entity: Entity = w.spawn();
             let _ = w.insert(entity, member);
             let _ = w.insert(entity, MemberPose { pos });
+            if let Some(car) = car {
+                if let Err(why) = make_vehicle(w, entity, &car.spawn) {
+                    tracing::warn!("traffic: {:?} has no vehicle: {why}", member.id);
+                }
+                let _ = w.insert(entity, car.path);
+            }
             hooks.spawned(w, entity, &member, pos);
             if let Some(live) = w.resource_mut::<LiveMembers>() {
                 live.insert(member.id, entity);

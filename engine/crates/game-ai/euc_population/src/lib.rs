@@ -26,6 +26,10 @@
 //! POP-05 is the `pop_*` agent surface ([`PopSurface`], feature `tools`): a generated city in
 //! a headless session, density per spawn tile and as heatmaps, the store and its tiers.
 //!
+//! POP-02 is [`Traffic`]: signals and cars on navigation's lanes, a model with no entities. POP-13
+//! makes the cars vehicles: with [`TrafficVehicles`] in the world, [`population_tick_on_lanes`]
+//! brings members of the game's table alive on the streets and moves their vehicles.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
@@ -48,6 +52,7 @@ mod signals;
 mod store;
 mod tiers;
 mod traffic;
+mod traffic_vehicles;
 mod virtual_sim;
 
 pub use agent::{
@@ -75,8 +80,9 @@ pub use payload::{
     DISTRICT_CELL_MAGIC, DISTRICT_CELL_VERSION,
 };
 pub use plugin::{
-    install_population, population_tick, PopulationConfig, PopulationDriver, PopulationPlugin,
-    PopulationSources, PopulationStats, PopulationTiers, POPULATION_PLUGIN, POPULATION_TICK_ORDER,
+    install_population, population_tick, population_tick_on_lanes, PopulationConfig,
+    PopulationDriver, PopulationPlugin, PopulationSources, PopulationStats, PopulationTiers,
+    POPULATION_PLUGIN, POPULATION_TICK_ORDER,
 };
 pub use profile::{
     DensityCurve, PopulationProfile, WeatherModifier, WeightedArchetype, MAX_CURVE_SCALE,
@@ -90,6 +96,7 @@ pub use tiers::{
     ViewCone, VIEW_MARGIN_RAD,
 };
 pub use traffic::{Traffic, TrafficCar, TrafficFlow, TrafficPose, TrafficStats};
+pub use traffic_vehicles::{TrafficModel, TrafficVehicles};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
     MAX_CHANGES_PER_STEP, MAX_DWELL_S,

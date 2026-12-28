@@ -1,4 +1,4 @@
-//! The traffic benches the perf gate reads (POP-02), against
+//! The traffic benches the perf gate reads (POP-02, POP-13), against
 //! `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
@@ -10,12 +10,22 @@
 
 #[path = "support/roads.rs"]
 mod roads;
+#[path = "support/town.rs"]
+mod town;
 
 use std::time::Instant;
 
+use euc_ecs::{Component, Entity, World};
+use euc_math::WorldPos;
 use euc_nav::{LaneGraph, SignalState};
-use euc_population::{AgentId, DriverParams, Traffic, TrafficCar, TrafficFlow};
+use euc_population::{
+    population_tick_on_lanes, AgentId, DriverParams, MemberHooks, PopulationMember, Traffic,
+    TrafficCar, TrafficFlow,
+};
+use euc_reflect::Reflect;
+use euc_vehicles::KinematicPath;
 use euc_verify_harness::bench;
+use town::Town;
 
 const HZ: u32 = 60;
 /// Ticks timed together: a tick when nothing changes would be all a single one measured.
@@ -57,6 +67,65 @@ fn signals(side: usize) -> (LaneGraph, Traffic) {
     (g, traffic)
 }
 
+/// Types that a game has registered, each with one field.
+macro_rules! registered {
+    ($($name:ident)*) => {
+        $(
+            #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+            struct $name {
+                amount: f32,
+            }
+            impl Component for $name {}
+        )*
+        fn register_others(world: &mut World) {
+            $(world.register_reflect::<$name>();)*
+        }
+    };
+}
+registered!(
+    A0 A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 A11 A12 A13 A14 A15 A16 A17 A18 A19
+    B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 B10 B11 B12 B13 B14 B15 B16 B17 B18 B19);
+
+/// Puts four of them on each car.
+struct Paint;
+
+impl MemberHooks for Paint {
+    fn spawned(&self, world: &mut World, entity: Entity, _: &PopulationMember, _: WorldPos) {
+        world.insert(entity, A0 { amount: 1.0 }).unwrap();
+        world.insert(entity, A9 { amount: 2.0 }).unwrap();
+        world.insert(entity, B9 { amount: 3.0 }).unwrap();
+        world.insert(entity, B19 { amount: 4.0 }).unwrap();
+    }
+}
+
+/// [`town`]'s streets with 150 cars that are vehicles of three models.
+fn town_of_vehicles() -> Town {
+    let mut town = Town::new(roads::grid(4, 100.0).graph(), town::anywhere(), Paint);
+    register_others(&mut town.world);
+    town.fill(150, 16.0, 1);
+    town.sources(town::everywhere(150.0, 150.0));
+    // A record beside a busy line waits for its gap, so this is a minute or a little more.
+    while town.tick < u64::from(60 * HZ) || town.live().len() < 150 {
+        assert!(
+            town.tick < u64::from(600 * HZ),
+            "{} cars",
+            town.live().len()
+        );
+        town.tick();
+    }
+    town
+}
+
+/// Cars that are alive, and those of them whose vehicle moves.
+fn moving(town: &Town) -> (usize, usize) {
+    let live = town.live();
+    let goes = |l: &&(AgentId, Entity)| {
+        let path = town.world.get::<KinematicPath>(l.1);
+        path.is_some_and(|p| p.speed_mps > 0.1)
+    };
+    (live.len(), live.iter().filter(goes).count())
+}
+
 fn greens(g: &LaneGraph) -> Vec<bool> {
     g.signal_slots()
         .map(|s| g.signal_state(s) == SignalState::Green)
@@ -80,6 +149,47 @@ fn the_fixtures_do_their_work() {
     let now = greens(&g);
     assert_eq!(now.iter().filter(|on| **on).count(), 16);
     assert_ne!(start, now, "every junction has gone on to its next arm");
+}
+
+#[test]
+fn the_vehicles_of_the_bench_drive() {
+    let town = town_of_vehicles();
+    let (live, moving) = moving(&town);
+    assert_eq!(live, 150);
+    assert!(moving > 40, "{moving}");
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_traffic_vehicles() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut town = town_of_vehicles();
+    let follow = |town: &Town| {
+        let took = town.world.system_timings();
+        took.iter().find(|t| t.0 == "vehicles.follow").unwrap().1
+    };
+    let (mut worst, mut ticks, before) = (0.0f64, 0u32, follow(&town));
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                town.tick += 1;
+                let start = Instant::now();
+                population_tick_on_lanes(&mut town.world, town.tick, &mut town.lanes, None);
+                let ms = start.elapsed().as_secs_f64() * 1_000.0;
+                worst = worst.max(ms);
+                spent += ms;
+                town.world.run_schedule();
+                ticks += 1;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    assert_eq!(moving(&town).0, 150);
+    bench::record("euc_population::bench_traffic_vehicles", "ms", &samples);
+    let follow = (follow(&town) - before) as f64 / f64::from(ticks) * 1.0e-6;
+    println!("worst tick {worst:.4} ms; beside it vehicles.follow takes {follow:.4} ms");
 }
 
 #[test]

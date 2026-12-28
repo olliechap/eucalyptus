@@ -134,10 +134,28 @@ with the signals off; 100 cars of every length and kind of driver), `tests/traff
 Measured in a 4-core container: 0.022 ms a tick for 150 cars, 0.0016 ms for the signals of 2,025
 junctions. The tick after a chunk comes or goes costs the signals 2.1 ms at that size. Limits: with no
 controller running every slot is `Off` and cars of two arms can meet; a closed ring of streets with no
-way out that is full to the last metre stands still; a car in a lane that leads nowhere at a corner
-stands there until POP-15. Nothing here is seen in a game yet: the cars become vehicles in POP-13.
+way out that is full to the last metre stands still.
 
-**Still to do.** Traffic as vehicles (POP-13), cars with bodies near the player (POP-14), lane
+**Built, in review (traffic is vehicles, POP-13).** With `TrafficVehicles` in the world, a table from
+archetype to `TrafficModel` (a vehicle and a driver), `population_tick_on_lanes` brings those members alive
+as cars on the lane graph: at most 4 a tick, on a lane within 12 m that goes on, out of view and with
+room; one that finds none stays a record for the 2 s dwell (`PopulationStats::put_off`). The flow holds
+each car's place. Its vehicle is Kinematic at every distance, and its `KinematicPath` gets the speed that
+puts the front axle where the flow has it at the end of the tick, so the two cannot drift apart; the path
+is made again when the car's front passes onto another piece of road. A turn is drawn among the lanes that go on,
+if there are any. Cars at the end of the road, and those whose street unloaded, go back to their records
+once no source sees them. A car that the game takes (gone, given a body, or its path removed) leaves the
+flow. It adds no system to the world. Tests: `tests/traffic_vehicles.rs`; `euc_client`'s `traffic`
+example shows a town. Measured in a 4-core container: 0.078 ms a tick for 150 cars, with
+`vehicles.follow` beside it. Limits:
+- Cars have no body: a player walks and drives through them, and shots pass through on the server
+  (POP-14). Online, clients do give them bodies, so keep online players off streets with traffic until then.
+- A live car wanders; it does not drive to its record's destination, but goes there as a record again.
+- A member whose trip goes straight across country gets a car only near a road.
+- A car the game took is still a member: the game keeps its `MemberPose` current.
+- A car with no other way than a lane that leads nowhere stands at its end while it is seen (POP-15).
+
+**Still to do.** Cars with bodies near the player (POP-14), lane
 changes (POP-15), giving way, busier junctions and congestion (POP-16), parking (POP-17), density
 spawning (POP-11), pedestrians, dispatch, schedules and overrides (P5).
 Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
@@ -277,6 +295,10 @@ Schedule placement (`PopulationSet`), all in the fixed `Tick` schedule:
 | `Virtual` | 1 Hz near, 0.1 Hz far, sliced across ticks | Advance virtual agents |
 | `Wildlife` | 4 Hz | Habitat spawning, herd/flock updates beyond Active tier |
 
+Traffic runs inside `population_tick_on_lanes`, before the world's schedule: cars the game took leave,
+signals and cars step, each vehicle's path and `MemberPose` are written, then tiers as for everybody.
+`vehicles.follow` moves the vehicles later in the same tick (POP-13).
+
 ### Density and spawning
 
 - The **density field** is evaluated on a 32 m spawn-tile grid within 400 m of each streaming
@@ -318,8 +340,9 @@ Schedule placement (`PopulationSet`), all in the fixed `Tick` schedule:
   navigation's `LaneGraph` signal slots each tick.
 - **Driver model** (Active and Reduced vehicles are driven by behaviour's driver task, which turns
   navigation's `lane_follow_target` into a `Drive` request that gameplay converts into
-  `VehicleInput`; Minimal-tier vehicles follow a `KinematicPath` that population builds from the
-  `LaneGraph`, VEH-D7; population never writes `VehicleInput`):
+  `VehicleInput`; until POP-14 there are none, and every traffic car, whatever its tier, follows a
+  `KinematicPath` that population builds from the `LaneGraph`, VEH-D7; population never writes
+  `VehicleInput`):
   - Longitudinal: **Intelligent Driver Model** (Treiber, Hennecke, Helbing 2000) with per-district
     parameters (desired speed factor, time headway 1.0–1.8 s, max accel, comfortable decel).
   - Lane change: **MOBIL** (Kesting, Treiber, Helbing 2007) with politeness factor per driver archetype.
@@ -521,6 +544,19 @@ impl TrafficFlow {
 /// Resource: both, in the order they must run.
 pub struct Traffic { pub signals: TrafficController, pub flow: TrafficFlow }
 
+/// What a traffic member drives, and how (POP-13).
+pub struct TrafficModel { pub vehicle: AssetId, pub driver: DriverParams }
+/// Resource: the signals, the cars and the vehicles they are.
+pub struct TrafficVehicles { /* traffic, the table, a run for each live car */ }
+impl TrafficVehicles {
+    pub fn new(tick_hz: u32, models: BTreeMap<ArchetypeId, TrafficModel>) -> Result<Self, PopulationError>;
+    pub fn flow(&self) -> &TrafficFlow;
+    pub fn signals(&self) -> &TrafficController;
+    pub fn signals_mut(&mut self) -> &mut TrafficController;
+}
+/// `population_tick` with routes and traffic on `lanes`.
+pub fn population_tick_on_lanes(world: &mut World, tick: u64, lanes: &mut LaneGraph, jobs: Option<&JobSystem>);
+
 // ---------- Incidents and response ----------
 #[derive(Clone, Debug, Reflect)]
 pub struct Incident {
@@ -613,7 +649,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `spawn_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
@@ -666,7 +702,7 @@ Target is P5 (v2) unless the row says otherwise.
 | Police first unit arrival vs ETA floor | ≥ floor, ≤ floor + 20 s | same | — | Dispatcher drill test |
 | Population memory (excl. entity components) | ≤ 48 MB | ≤ 96 MB | 128 MB | `MemTag::Population` |
 | Server: persistent online shard virtual agents | — | 500k at ≤ 1.0 ms/tick (60 Hz) | 1.5 ms | Server soak |
-| P4 (v1) traffic: 150 active vehicles | ≤ 1 ms traffic simulation | — | 1.5 ms | P4 soak |
+| P4 (v1) traffic: 150 vehicles on the lanes: signals, cars, paths and tiers (`euc_vehicles` has its own row) | ≤ 1 ms | — | 1.5 ms | `bench_traffic_vehicles` |
 | Allocations on per-tick paths | 0 | 0 | 0 | allocation-counting harness |
 
 ## Open-source starting points

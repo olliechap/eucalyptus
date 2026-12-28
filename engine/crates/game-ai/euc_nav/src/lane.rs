@@ -23,6 +23,8 @@ pub const MAX_LOADED_LANES: usize = 1 << SLOT_BITS;
 const GENERATION_MASK: u16 = 0x0fff;
 /// Lane ends this close along their road (in centimetres) are the same place.
 const JOIN_TOLERANCE_CM: i64 = 5;
+/// What [`LaneGraph::nearest_lane`] allows for rounding when it passes over a lane.
+const PASS_OVER_M: f32 = 0.01;
 /// The slowest speed routing divides by, so lanes with no limit (sidewalks) still cost time.
 const MIN_ROUTE_SPEED_MPS: f32 = 0.5;
 
@@ -325,6 +327,9 @@ pub struct Lane {
     dist: Vec<f32>,
     left: Option<LaneId>,
     right: Option<LaneId>,
+    /// The middle of the box round the points, and the furthest a point is from it.
+    middle: Vec3,
+    reach_m: f32,
 }
 
 impl Lane {
@@ -622,6 +627,18 @@ impl LaneGraph {
                 d += (w[1] - w[0]).length();
                 dist.push(d);
             }
+            let box_corner = |of: fn(f32, f32) -> f32| {
+                let points = lane.points.iter();
+                points.fold(lane.points[0], |a, p| {
+                    Vec3::new(of(a.x, p.x), of(a.y, p.y), of(a.z, p.z))
+                })
+            };
+            let middle = (box_corner(f32::min) + box_corner(f32::max)) * 0.5;
+            let reach_m = lane
+                .points
+                .iter()
+                .map(|p| (*p - middle).length())
+                .fold(0.0, f32::max);
             self.entries.insert((lane.key, s_cm(lane.s_entry_m)), slot);
             self.exits.insert((lane.key, s_cm(lane.s_exit_m)), slot);
             self.slots[slot as usize].lane = Some(Lane {
@@ -637,6 +654,8 @@ impl LaneGraph {
                 dist,
                 left: None,
                 right: None,
+                middle,
+                reach_m,
             });
         }
         for (lane, slot) in chunk.lanes.iter().zip(&slots) {
@@ -839,6 +858,11 @@ impl LaneGraph {
                 continue;
             }
             let p = pos.relative_to(lane.origin);
+            // No part of it is nearer than its middle less its reach.
+            let least = (p - lane.middle).length() - lane.reach_m;
+            if best.is_some_and(|b| least > b.2 + PASS_OVER_M) {
+                continue;
+            }
             for (i, w) in lane.points.windows(2).enumerate() {
                 let dir = w[1] - w[0];
                 if h != Vec3::ZERO && Vec3::new(dir.x, 0.0, dir.z).dot(h) < 0.0 {

@@ -1607,6 +1607,7 @@ dependencies = [
  "euc_telemetry",
  "euc_transport",
  "euc_ui",
+ "euc_vehicles",
  "euc_verify",
  "euc_verify_harness",
  "euc_vfx",
@@ -2484,7 +2485,9 @@ dependencies = [
  "euc_memory",
  "euc_nav",
  "euc_nav_build",
+ "euc_physics",
  "euc_reflect",
+ "euc_vehicles",
  "euc_verify_harness",
  "euc_weather",
  "euc_world",
@@ -2492,6 +2495,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

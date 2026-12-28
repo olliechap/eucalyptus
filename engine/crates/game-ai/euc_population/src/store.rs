@@ -254,6 +254,13 @@ impl VirtualAgentStore {
         Some(self.agent_at(slot))
     }
 
+    /// Counts a virtual agent's tier as changed at `tick`: it stays as it is for the dwell.
+    pub(crate) fn put_off(&mut self, id: AgentId, tick: u64) {
+        if let Some(slot) = self.slot_of(id) {
+            self.tier_tick[slot as usize] = Some(tick);
+        }
+    }
+
     /// Brings a live agent back to the virtual tier at `tick`, where its entity left it: its
     /// position and activity are written back. A dwell keeps its end; a trip under way goes
     /// on from `pos` to the same destination by the same arrival tick (at least one tick on),
