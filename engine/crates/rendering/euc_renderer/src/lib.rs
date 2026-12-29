@@ -113,9 +113,9 @@ pub use preview::{
     Sprite, SpriteBatch, MESH_CLEAR,
 };
 pub use rain_occlusion::{
-    rain_covered, rain_layout_entries, RainMap, RainReads, RAIN_COVER_GAP_M, RAIN_MAP_M,
-    RAIN_MAP_OPEN, RAIN_MAP_SIDE, RAIN_MAP_TEXEL_M, RAIN_OCCLUSION, RAIN_OCCLUSION_WGSL,
-    RAIN_PARAMS,
+    rain_covered, rain_layout_entries, rain_surface, RainMap, RainReads, RAIN_COVER_GAP_M,
+    RAIN_MAP_M, RAIN_MAP_OPEN, RAIN_MAP_SIDE, RAIN_MAP_TEXEL_M, RAIN_NOWHERE, RAIN_OCCLUSION,
+    RAIN_OCCLUSION_WGSL, RAIN_PARAMS,
 };
 pub use render_world::RenderWorld;
 pub use renderer::{CounterRow, FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};

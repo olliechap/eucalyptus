@@ -31,6 +31,8 @@ pub const EXAMPLE_RAIN_EFFECT: &str = include_str!("../assets/weather_rain.mvfx"
 pub const EXAMPLE_SNOW_EFFECT: &str = include_str!("../assets/weather_snow.mvfx");
 /// A neutral example of blown dust (`weather.dust.example`): faint puffs in a 32 m box.
 pub const EXAMPLE_DUST_EFFECT: &str = include_str!("../assets/weather_dust.mvfx");
+/// A neutral example of the splashes rain makes (`weather.splash.example`), over 24 m.
+pub const EXAMPLE_SPLASH_EFFECT: &str = include_str!("../assets/weather_splash.mvfx");
 
 /// The rain rate a rain effect runs at as authored, in millimetres an hour: a downpour.
 pub const RAIN_FULL_MM_PER_H: f32 = 50.0;
@@ -154,16 +156,25 @@ pub enum WeatherLayer {
     Rain,
     Snow,
     Dust,
+    /// Where rain meets a surface (VFX-23): as much as the rain. Shows only where the
+    /// environment draws its rain occlusion map.
+    Splash,
 }
 
 impl WeatherLayer {
-    pub const ALL: [WeatherLayer; 3] = [WeatherLayer::Rain, WeatherLayer::Snow, WeatherLayer::Dust];
+    pub const ALL: [WeatherLayer; 4] = [
+        WeatherLayer::Rain,
+        WeatherLayer::Snow,
+        WeatherLayer::Dust,
+        WeatherLayer::Splash,
+    ];
 
     fn index(self) -> usize {
         match self {
             WeatherLayer::Rain => 0,
             WeatherLayer::Snow => 1,
             WeatherLayer::Dust => 2,
+            WeatherLayer::Splash => 3,
         }
     }
 }
@@ -185,7 +196,9 @@ fn unit(v: f32) -> f32 {
 /// carries none.
 pub fn weather_intensity(layer: WeatherLayer, drive: &WeatherDrive) -> f32 {
     match layer {
-        WeatherLayer::Rain => unit(drive.rain_mm_per_h / RAIN_FULL_MM_PER_H).sqrt(),
+        WeatherLayer::Rain | WeatherLayer::Splash => {
+            unit(drive.rain_mm_per_h / RAIN_FULL_MM_PER_H).sqrt()
+        }
         WeatherLayer::Snow => unit(drive.snow_mm_per_h / SNOW_FULL_MM_PER_H).sqrt(),
         WeatherLayer::Dust => {
             unit(drive.dust) * unit(clean_wind(drive.wind_m_s).length() / DUST_FULL_WIND_M_S)
@@ -199,6 +212,7 @@ pub struct WeatherEffects {
     pub rain: Option<VfxSystemId>,
     pub snow: Option<VfxSystemId>,
     pub dust: Option<VfxSystemId>,
+    pub splash: Option<VfxSystemId>,
 }
 
 impl WeatherEffects {
@@ -207,10 +221,11 @@ impl WeatherEffects {
             WeatherLayer::Rain => self.rain,
             WeatherLayer::Snow => self.snow,
             WeatherLayer::Dust => self.dust,
+            WeatherLayer::Splash => self.splash,
         }
     }
 
-    /// Loads the three example effects into `vfx`.
+    /// Loads the four example effects into `vfx`.
     pub fn examples(vfx: &Vfx) -> Result<Self, VfxError> {
         let load = |text: &str| -> Result<VfxSystemId, VfxError> {
             let graph = euc_vfx_graph::load_mvfx(text, &euc_vfx_graph::ModuleRegistry::builtin())
@@ -221,6 +236,7 @@ impl WeatherEffects {
             rain: Some(load(EXAMPLE_RAIN_EFFECT)?),
             snow: Some(load(EXAMPLE_SNOW_EFFECT)?),
             dust: Some(load(EXAMPLE_DUST_EFFECT)?),
+            splash: Some(load(EXAMPLE_SPLASH_EFFECT)?),
         })
     }
 }
@@ -232,8 +248,8 @@ impl WeatherEffects {
 pub struct WeatherVfx {
     effects: WeatherEffects,
     seed: VfxSeed,
-    running: [Option<VfxInstanceId>; 3],
-    intensity: [f32; 3],
+    running: [Option<VfxInstanceId>; 4],
+    intensity: [f32; 4],
     /// Counts starts, so a layer that stops and starts again gets a new seed.
     starts: u64,
 }
@@ -243,8 +259,8 @@ impl WeatherVfx {
         Self {
             effects,
             seed,
-            running: [None; 3],
-            intensity: [0.0; 3],
+            running: [None; 4],
+            intensity: [0.0; 4],
             starts: 0,
         }
     }
@@ -269,7 +285,7 @@ impl WeatherVfx {
     ) -> Result<(), VfxError> {
         let mut wind = vfx.wind();
         wind.velocity_m_s = drive.wind_m_s;
-        vfx.set_wind(wind);
+        vfx.set_wind(wind)?;
         vfx.with_world(|world| self.update_world(world, camera, drive))
     }
 
@@ -334,7 +350,7 @@ impl WeatherVfx {
                 world.stop(id, StopMode::StopSpawning);
             }
         }
-        self.intensity = [0.0; 3];
+        self.intensity = [0.0; 4];
     }
 }
 
@@ -494,6 +510,7 @@ mod tests {
             rain: Some(load(EXAMPLE_RAIN_EFFECT)),
             snow: Some(load(EXAMPLE_SNOW_EFFECT)),
             dust: Some(load(EXAMPLE_DUST_EFFECT)),
+            splash: Some(load(EXAMPLE_SPLASH_EFFECT)),
         };
         (world, effects)
     }
@@ -524,16 +541,18 @@ mod tests {
             .all(|l| weather.instance(*l).is_none()));
         assert_eq!(spawned(&mut world, 60), 0);
 
-        // A downpour: the rain effect alone, at its authored 4 000 a second.
+        // A downpour: the rain and as many splashes, each at its authored 4 000 a second.
         let downpour = WeatherDrive {
             rain_mm_per_h: 50.0,
             ..WeatherDrive::default()
         };
         weather.update_world(&mut world, camera, &downpour).unwrap();
         let rain = weather.instance(WeatherLayer::Rain).expect("rain");
+        let splash = weather.instance(WeatherLayer::Splash).expect("splashes");
         assert!(weather.instance(WeatherLayer::Snow).is_none());
         assert_eq!(world.spawn_scale(rain), Some(1.0));
-        assert_eq!(spawned(&mut world, 60), 4_000);
+        assert_eq!(world.spawn_scale(splash), Some(1.0));
+        assert_eq!(spawned(&mut world, 60), 2 * 4_000);
 
         // Steady rain at 8 mm/h is two fifths of that, from the same effect.
         let steady = WeatherDrive {
@@ -543,7 +562,8 @@ mod tests {
         let moved = WorldPos(DVec3::new(400.0, 2.0, -5.0));
         weather.update_world(&mut world, moved, &steady).unwrap();
         assert_eq!(weather.instance(WeatherLayer::Rain), Some(rain));
-        assert_eq!(spawned(&mut world, 60), 1_600);
+        assert_eq!(world.spawn_scale(splash), Some(0.4));
+        assert_eq!(spawned(&mut world, 60), 2 * 1_600);
         assert_eq!(weather.intensity(WeatherLayer::Rain), 0.4);
 
         // Snow in a wind with dust about: three layers.

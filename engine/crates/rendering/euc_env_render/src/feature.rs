@@ -56,7 +56,7 @@ use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, ForwardFog, GraphTextureDesc, InsertionPoint, MediaGrid,
     PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead,
     TextureWrite, UseKind, View, ViewId, ViewKind, FORWARD_FOG, FORWARD_FOG_VOLUME, GBUFFER_DEPTH,
-    MEDIA_FROXEL_BYTES, MEDIA_GRID, MEDIA_TARGET, SCENE_HDR,
+    MEDIA_FROXEL_BYTES, MEDIA_GRID, MEDIA_TARGET, RAIN_OCCLUSION, SCENE_HDR,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
@@ -3619,6 +3619,7 @@ impl RenderFeature for EnvironmentFeature {
             SCENE_HDR,
             UseKind::Modify,
         )];
+        uses.push(ResourceUse::creates(RAIN_OCCLUSION));
         uses.extend(Wetness::uses());
         uses.extend(Water::uses());
         uses

@@ -647,7 +647,7 @@ here, for a person to confirm:
 - The sprite stage's shared prelude changed with the block, so a game reruns its PSO cook once.
 
 Still open:
-- Weather falls under roofs: no occlusion map (ENV-34). No splashes. No gust read. VFX-23 owns them.
+- Weather under roofs, splashes and the gust: VFX-23, in review.
 - Carried to VER-20 (delegated review, Decision Maker, 2026-11-21): VFX-12: time the rain example (8,192 particles) and the weather step on the reference GPU against vfx's budget rows.
 - Carried to VER-23 (delegated review, Decision Maker, 2026-11-21): VFX-12: run cargo test -p euc_vfx on real GPU hardware and look at the three example effects in a game, in wind and while moving fast.
 - Person check (delegated, Decision Maker, 2026-11-21): confirm the intensity curves and that the weather data arrives through the Vfx handle until the environment publishes WetnessParams: met; the curves are documented, clamped constants (weather.rs:36 to :42, intensity_follows_the_rates_and_the_wind at ci L10211) a game can bypass with set_spawn_scale, and the handle keeps euc_vfx free of euc_weather and euc_env_render (layer check L13513). The hand-off to WetnessParams is recorded in ENV-09. reviews/done-sweep/batch14-ruling-c.md C3.
@@ -1478,7 +1478,7 @@ opacity is unchanged against the twin; a dropped view frees its buffer.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | VFX-12, ENV-34 | todo |
+| P5 | M | VFX-12, ENV-34 | review |
 
 **Goal.** Filed by the VFX-12 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C3), for the module's What to build item 13
 ("environment occlusion depth map … splash spawns on surfaces"), which no WP held. Rain and snow
@@ -1491,6 +1491,31 @@ surface the rain meets; a gust in the volume changes the particles' velocity; a 
 wind texture is refused.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (item 13).
+
+**Built (review).**
+- **`RainCover`** (Update). A particle whose texel of the rain occlusion map has a surface more than 0.1 m over it dies at
+  the end of the step, and none starts there. The step reads ENV-34's `rain.occlusion` through the renderer's `RainReads`,
+  so `euc_vfx` still has no edge to the environment; with no map nothing is covered. The example rain and snow have it.
+- **`RainSurface { reach_m }`** (Init). A splash takes the height of the surface rain meets at its x and z, and does not
+  start where that is further than `reach_m` from the effect's origin. Splashes are drawn over the same ground as the drops
+  and at the same rate; no drop hands one on, so nothing is read back or passed between emitters.
+  `EXAMPLE_SPLASH_EFFECT` and `WeatherLayer::Splash` run it with the rain.
+- **`Wind { gust }`**. The volume's velocity already holds the gust, so the module's default of 0 leaves it as it was; above
+  0 the wind is multiplied by `1 + gust × g`, `g` the volume's fourth channel.
+- **`Vfx::set_wind`** returns a `Result`: a volume that is not a sampled 3D `Rgba32Float` texture is `BadWindVolume` and the
+  wind stays. A volume destroyed later is read as none.
+- A particle that may not start is marked, not drawn or counted, and gives its slot back at the next step. The parameter
+  block is still 304 bytes; the step binds a texture and a uniform more, and no storage buffer.
+
+**Tests.** `euc_vfx` `tests/weather_cover.rs`, on both kernels, 5 km out, with the map's publisher added after VFX:
+`no_particle_lives_under_cover`, `splashes_start_on_the_surface_the_rain_meets`, `a_gust_in_the_volume_changes_the_velocity`,
+`a_wind_volume_that_cannot_be_read_is_refused`. `euc_env_render` `tests/rain_map.rs`:
+`rain_and_its_splashes_follow_the_drawn_map` (the example effects under the map the environment draws). `euc_vfx_graph`:
+`rain_modules_lower_both_ways`.
+
+**Limits.** Cover is straight up: a drop blown in under an awning dies at its edge. Water and anything else that casts no
+shadow takes no splash. Splashes, like the example rain, are unlit, so both are dark against a sky of thousands of nits
+until a game gives them a lit material (VFX-27).
 
 ### VFX-24 Impact table size limits and zero scales
 

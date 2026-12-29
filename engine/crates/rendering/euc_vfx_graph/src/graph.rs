@@ -367,11 +367,20 @@ fn node_of(m: &EmitterModule) -> Node {
                 ("kill", ParamValue::Bool(*kill)),
             ],
         ),
-        EmitterModule::Wind { response_per_s } => node(
-            name,
-            Stage::Update,
-            vec![("response_per_s", Float(*response_per_s))],
-        ),
+        EmitterModule::Wind {
+            response_per_s,
+            gust,
+        } => {
+            let mut inputs = vec![("response_per_s", Float(*response_per_s))];
+            if *gust != 0.0 {
+                inputs.push(("gust", Float(*gust)));
+            }
+            node(name, Stage::Update, inputs)
+        }
+        EmitterModule::RainCover => node(name, Stage::Update, vec![]),
+        EmitterModule::RainSurface { reach_m } => {
+            node(name, Stage::Init, vec![("reach_m", Float(*reach_m))])
+        }
         EmitterModule::WrapVolume { half_extents_m } => node(
             name,
             Stage::Update,
@@ -843,6 +852,11 @@ fn module_of(emitter: &str, r: &Resolved<'_>) -> MvfxResult<EmitterModule> {
         },
         "Wind" => EmitterModule::Wind {
             response_per_s: f("response_per_s"),
+            gust: f("gust"),
+        },
+        "RainCover" => EmitterModule::RainCover,
+        "RainSurface" => EmitterModule::RainSurface {
+            reach_m: f("reach_m"),
         },
         "WrapVolume" => EmitterModule::WrapVolume {
             half_extents_m: r.vec3("half_extents_m"),

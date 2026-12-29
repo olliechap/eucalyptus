@@ -28,12 +28,16 @@ pub const RAIN_MAP_M: f32 = 256.0;
 pub const RAIN_MAP_TEXEL_M: f32 = RAIN_MAP_M / RAIN_MAP_SIDE as f32;
 /// The height of a texel nothing stands on.
 pub const RAIN_MAP_OPEN: f32 = -1.0e9;
+/// `rain_surface` answers less than this where rain meets nothing.
+pub const RAIN_NOWHERE: f32 = -1.0e8;
 /// How far over a point a surface must be to cover it, in metres: a surface does not cover
 /// itself.
 pub const RAIN_COVER_GAP_M: f32 = 0.1;
 
 /// `rain_covered(p)`: the share of the rain at `p` (in metres from the GPU scene's origin, as
 /// `u_view.camera_pos` is) that something over it keeps off, 0 to 1, and 0 past the map's edge.
+/// `rain_surface(xz)`: the height in metres from the scene's origin of the surface rain meets in
+/// the texel that holds `xz`; below [`RAIN_NOWHERE`] where there is none, or past the edge.
 /// The includer binds `rain_map_tex` and `rain_params` ([`rain_layout_entries`]).
 pub const RAIN_OCCLUSION_WGSL: &str = r#"
 struct RainParams {
@@ -62,6 +66,15 @@ fn rain_covered(p: vec3<f32>) -> f32 {
     let c = rain_over(at + vec2<i32>(0, 1), y);
     let d = rain_over(at + vec2<i32>(1, 1), y);
     return (a * (1.0 - f.x) + b * f.x) * (1.0 - f.y) + (c * (1.0 - f.x) + d * f.x) * f.y;
+}
+
+fn rain_surface(xz: vec2<f32>) -> f32 {
+    let at = floor((xz - rain_params.map.xy) / rain_params.map.w);
+    let side = f32(textureDimensions(rain_map_tex).x);
+    if (!(all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(side)))) {
+        return -1.0e9;
+    }
+    return textureLoad(rain_map_tex, vec2<i32>(at), 0).x - rain_params.map.z;
 }
 "#;
 
@@ -134,6 +147,18 @@ pub fn rain_covered(map: &RainMap, heights: &[f32], origin: WorldPos, p: Vec3) -
     let near = over(i, j) * (1.0 - fx) + over(i + 1, j) * fx;
     let far = over(i, j + 1) * (1.0 - fx) + over(i + 1, j + 1) * fx;
     near * (1.0 - fz) + far * fz
+}
+
+/// The WGSL `rain_surface` on the CPU, as [`rain_covered`] is.
+pub fn rain_surface(map: &RainMap, heights: &[f32], origin: WorldPos, x: f32, z: f32) -> f32 {
+    let side = RAIN_MAP_SIDE as usize;
+    let [corner_x, corner_z, base] = map.place(origin);
+    let at = [x - corner_x, z - corner_z].map(|v| (v / RAIN_MAP_TEXEL_M).floor());
+    if heights.len() < side * side || !at.iter().all(|v| (0.0..side as f32).contains(v)) {
+        return RAIN_MAP_OPEN;
+    }
+    let [i, j] = at.map(|v| v as usize);
+    heights[j * side + i] - base
 }
 
 /// The bindings [`RAIN_OCCLUSION_WGSL`] reads: `first` the map, `first + 1` its parameters.
@@ -210,6 +235,11 @@ mod tests {
         assert_eq!(covered(2.0, 0.0, 0.0), 0.5, "half way across the edge");
         assert_eq!(covered(500.0, 0.0, 0.0), 0.0, "past the map");
         assert_eq!(covered(f32::NAN, 0.0, 0.0), 0.0);
+
+        let surface = |x: f32, z: f32| rain_surface(&map, &heights, origin, x, z);
+        assert_eq!(surface(1.99, -1.99), 4.0);
+        assert!(surface(2.01, 0.0) < RAIN_NOWHERE);
+        assert!(surface(500.0, 0.0) < RAIN_NOWHERE && surface(f32::NAN, 0.0) < RAIN_NOWHERE);
     }
 
     #[test]

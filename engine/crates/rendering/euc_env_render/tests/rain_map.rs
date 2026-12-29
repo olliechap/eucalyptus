@@ -10,20 +10,22 @@ use common::*;
 
 use euc_ecs::{World, WorldDesc};
 use euc_env_render::{follow_wetness, EnvironmentFeature, RAIN_MAP_PASS, RAIN_MAP_VIEW};
+use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
 use euc_math::{Quat, Vec3};
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
-    rain_covered, rain_layout_entries, BuildContext, FrameReport, GraphTextureDesc, InsertionPoint,
-    MaterialParams, PassKind, PrepareContext, RainMap, RainReads, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
-    RAIN_MAP_SIDE, RAIN_OCCLUSION, RAIN_OCCLUSION_WGSL,
+    rain_covered, rain_layout_entries, BuildContext, FrameInput, FrameReport, GraphTextureDesc,
+    InsertionPoint, MaterialParams, PassKind, PrepareContext, RainMap, RainReads, RenderError,
+    RenderFeature, RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind,
+    GBUFFER_DEPTH, RAIN_MAP_SIDE, RAIN_OCCLUSION, RAIN_OCCLUSION_WGSL,
 };
 use euc_rhi::{
-    BindGroupLayout, BindGroupLayoutDesc, BindingResource, ColorTarget, Format,
+    BindGroupLayout, BindGroupLayoutDesc, BindingResource, ColorTarget, Device, Format,
     GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp, Texture,
     TextureDesc, TextureRegion, TextureUsage,
 };
+use euc_vfx::{VfxFeature, VfxSeed, WeatherDrive, WeatherEffects, WeatherLayer, WeatherVfx};
 use euc_weather::{
     ClimateProfile, SeasonCalendar, ShelterMap, ShelterMask, SurfaceSample, SurfaceWetness,
     WeatherGrid, WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers,
@@ -381,6 +383,99 @@ fn what_is_covered_is_what_a_ray_up_meets() {
         println!("{asked} points, {covered} of them covered; {near} too near an edge to ask");
         assert!(asked > 55_000 && covered > 2_000);
     }
+}
+
+#[test]
+fn rain_and_its_splashes_follow_the_drawn_map() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let runtime = MaterialRuntime::new(&device, MaterialSettings::default())
+        .expect("materials")
+        .shared();
+    let feature = VfxFeature::new(runtime.clone());
+    let vfx = feature.vfx();
+    // Before the environment: the step must read the map all the same.
+    let before: Vec<Box<dyn RenderFeature>> =
+        vec![Box::new(MaterialFeature::new(runtime)), Box::new(feature)];
+    let mut rig = Rig::around(&device, before, Vec::new());
+    let blocks = blocks();
+    for b in &blocks {
+        let centre = at(0.0, 0.0, 0.0).offset(b.centre);
+        rig.add_turned_box(centre, b.size, b.rotation, Default::default());
+    }
+    let mut world = world(SurfaceSample::default());
+    falls(&mut world, 50.0);
+    let effects = WeatherEffects::examples(&vfx).expect("examples");
+    let mut weather = WeatherVfx::new(effects, VfxSeed(3));
+    // Under the canopy, beside the house and the bridge.
+    let eye = at(1.0, 2.0, -9.0);
+    let view = camera(eye, at(-4.0, 2.0, 0.0));
+    let drive = WeatherDrive {
+        rain_mm_per_h: 50.0,
+        ..WeatherDrive::default()
+    };
+    let top = |x: f32, z: f32| {
+        let tops = blocks.iter().filter_map(|b| b.top(x, z));
+        tops.fold(f32::MIN, f32::max)
+    };
+    // Whether every place a texel's width about `(x, z)` has the same top, within 0.1 m.
+    let level = |x: f32, z: f32| {
+        let r = [-0.125, 0.0, 0.125];
+        let here = top(x, z);
+        r.iter()
+            .all(|dx| r.iter().all(|dz| (top(x + dx, z + dz) - here).abs() < 0.1))
+    };
+    for step in 1..=150u32 {
+        weather.update(&vfx, eye, &drive).expect("update");
+        rig.r.extract(&world);
+        let input = FrameInput {
+            views: std::slice::from_ref(&view),
+            time: step as f32 / 60.0,
+        };
+        rig.r.render(&input).expect("frame");
+    }
+    rig.no_errors();
+    let origin = rig.r.scene().origin();
+    let of = |layer| {
+        let id = weather.instance(layer).expect("running");
+        let particles = vfx.read_particles(&device, id).expect("particles");
+        let places = particles.into_iter().map(|p| {
+            let at = origin.offset(p.position).relative_to(at(0.0, 0.0, 0.0));
+            (at, p.age)
+        });
+        places.collect::<Vec<_>>()
+    };
+    let rain = of(WeatherLayer::Rain);
+    let (mut asked, mut indoors) = (0, 0);
+    for (p, _) in &rain {
+        if level(p.x, p.z) {
+            asked += 1;
+            // Steep faces stand a little low in the map, so half a metre of them is let off.
+            indoors += u32::from(top(p.x, p.z) > p.y + 0.5);
+        }
+    }
+    println!("{asked} of {} drops asked", rain.len());
+    assert!(
+        asked > 1_000 && indoors == 0,
+        "{indoors} of {asked} indoors"
+    );
+    let splashes = of(WeatherLayer::Splash);
+    let (mut asked, mut raised) = (0, 0);
+    for (p, _) in splashes
+        .iter()
+        .filter(|(p, age)| *age == 0.0 && level(p.x, p.z))
+    {
+        asked += 1;
+        let up = p.y - 0.05 - top(p.x, p.z);
+        assert!(up.abs() < 0.2, "a splash {up} m off its surface at {p:?}");
+        raised += u32::from(p.y > 1.0);
+    }
+    println!(
+        "{asked} new splashes of {}, {raised} on roofs",
+        splashes.len()
+    );
+    assert!(asked > 30 && raised > 5 && raised < asked);
 }
 
 #[test]
