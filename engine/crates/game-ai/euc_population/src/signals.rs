@@ -381,7 +381,14 @@ impl TrafficController {
                 a.lane = Some(a.lane.map_or(this, |first| first.min(this)));
             }
         }
-        let mut old = std::mem::take(&mut self.junctions).into_iter().peekable();
+        // Never more than one for each change of junction among the slots.
+        let count = approaches
+            .chunk_by(|a, b| a.0.junction == b.0.junction)
+            .count();
+        let made = Vec::with_capacity(count);
+        let mut old = std::mem::replace(&mut self.junctions, made)
+            .into_iter()
+            .peekable();
         let mut slots = approaches.into_iter().peekable();
         let mut first: Vec<Option<LaneId>> = Vec::new();
         while let Some((slot, _)) = slots.peek() {

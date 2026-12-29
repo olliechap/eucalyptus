@@ -2902,6 +2902,11 @@ through; in brackets the longest stand of any seed, in the cross on the quiet ar
 - A phase that comes early by the clock, after loading or after a forced one, is longer by that much.
 - `wave_offset_s` gives 0 where there is no speed, and 3,600 at most.
 
+`bench_signals`, 2,025 junctions, release, the 4-core container: a tick takes 0.0020 ms, before and after. The tick after
+a chunk came was 9 % longer at first, since a junction's record had grown; its list now gets its room at once. Medians of
+14 runs in turn: 3.00 ms, and 3.13 for the commit before; single runs of both spread from 2.7 to 4.2, so on this machine
+the limit of 3 ms is met by neither every time.
+
 ### POP-20 Congestion
 
 | Milestone | Size | Depends on | Status |
