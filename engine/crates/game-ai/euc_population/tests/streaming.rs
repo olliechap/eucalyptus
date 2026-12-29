@@ -245,6 +245,7 @@ fn tables() -> PopulationTables {
         ],
         pedestrians: DensityCurve::flat(10.0),
         vehicles: DensityCurve::flat(vehicles),
+        parked: DensityCurve::flat(0.0),
         weather: Vec::new(),
         weekday: [1.0; 7],
     };

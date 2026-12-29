@@ -16,9 +16,9 @@ use crate::traffic_density::MADE_TRIES_PER_TICK;
 use crate::traffic_vehicles::{NewCar, Onlookers, COMES_PER_TICK, TRIES_PER_TICK};
 use crate::{
     CoarseRouter, Errand, LaneRouter, LiveMembers, LiveView, MemberHooks, MemberPose, NoRouter,
-    PopTier, PopulationError, PopulationMember, TierChange, TierPlanner, TierRules, TierSource,
-    TrafficDensity, TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualFlags, VirtualPlanner,
-    VirtualSim, VirtualSimConfig, VirtualStats,
+    ParkedCars, PopTier, PopulationError, PopulationMember, TierChange, TierPlanner, TierRules,
+    TierSource, TrafficDensity, TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualFlags,
+    VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
 };
 
 /// The plugin's name in the app.
@@ -225,7 +225,7 @@ impl VirtualPlanner for DynPlanner<'_> {
 /// until [`install_population`] has run.
 ///
 /// Without lanes there is no traffic: where the world has [`TrafficVehicles`], its cars stand
-/// and none comes. Use [`population_tick_on_lanes`] there.
+/// and none comes. [`ParkedCars`] stay as they are. Use [`population_tick_on_lanes`] there.
 pub fn population_tick(
     world: &mut World,
     tick: u64,
@@ -240,10 +240,12 @@ pub fn population_tick(
     if let Some(traffic) = traffic {
         world.insert_resource(traffic);
     }
+    step_parked(world, None);
 }
 
 /// [`population_tick`], with routes on `lanes` and, if the world has [`TrafficVehicles`], the
-/// traffic on them, made to the density of the districts if it has [`TrafficDensity`] too. Call it
+/// traffic on them, made to the density of the districts if it has [`TrafficDensity`] too, and the
+/// [`ParkedCars`] beside them. Call it
 /// once a tick, before the world's schedule or before [`euc_vehicles::VehicleSet::PREPARE`] in it.
 pub fn population_tick_on_lanes(
     world: &mut World,
@@ -267,6 +269,23 @@ pub fn population_tick_on_lanes(
     );
     if let Some(traffic) = traffic {
         world.insert_resource(traffic);
+    }
+    step_parked(world, Some(lanes));
+}
+
+/// The parked cars, after everything else and on the world itself. Without lanes those that are
+/// there stay, but one that was taken is let go of.
+fn step_parked(world: &mut World, lanes: Option<&LaneGraph>) {
+    let Some(driver) = world.resource::<PopulationDriver>() else {
+        return;
+    };
+    let hooks = Arc::clone(&driver.hooks);
+    let Some(mut parked) = world.resource_mut::<ParkedCars>().map(std::mem::take) else {
+        return;
+    };
+    parked.step(world, lanes, &*hooks);
+    if let Some(slot) = world.resource_mut::<ParkedCars>() {
+        *slot = parked;
     }
 }
 

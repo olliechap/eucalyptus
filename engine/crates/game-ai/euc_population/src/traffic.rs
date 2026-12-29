@@ -14,6 +14,15 @@
 //! Until the first one's rear is past the place their ways share, the other never drives faster
 //! than it can stop from before that place, whatever the first one does. So a car only ever
 //! waits for cars that crossed their lines before it.
+//!
+//! A car that changes lanes (POP-15) is on both of them for everybody, from the first tick to
+//! the last: the lane it goes to is its own, and it keeps the piece beside each piece it covers.
+//! So the rules of a single lane keep it apart from the others, and only its first tick needs a
+//! rule of its own ([`TrafficFlow::may_begin`]).
+//!
+//! Whatever else is in the streets is a box that moves ([`RoadUser`], POP-27). Each car looks along
+//! its own way for one, and keeps its distance as from a car. One that would have to stop inside a
+//! junction for it waits at the line, and claims nothing.
 
 use euc_ecs::Resource;
 use euc_math::{mix64, Rng, StreamId, Vec3, WorldPos};
@@ -25,8 +34,13 @@ use euc_nav::{
 use crate::junctions::{
     has_waited_enough, near_m, takes_s, Curve, Place, Shared, SLACK_M, SPARE_S,
 };
+use crate::lane_change::{
+    across, beside, change_m, changes_m, ends_after_m, gain, needs, next_piece, Side, ASKS_AFTER_S,
+    GIVEN_UP_S, LETS_IN_MPS2, LOOKS_HZ, NEEDED_MPS2, PAST, PAUSE_S, PAYS_MPS2, SPARE_M,
+};
+use crate::road_users::{strip_half_m, Crowd, InWay, InWays};
 use crate::signals::TrafficController;
-use crate::{AgentId, DriverParams, PopulationError};
+use crate::{AgentId, DriverParams, PopulationError, RoadUser};
 
 /// Connectors a car draws ahead. What lies past them counts as a standing car.
 const WAY: usize = 8;
@@ -57,9 +71,12 @@ const PATIENCE_S: f32 = 2.0;
 const NONE: u32 = u32::MAX;
 /// How far a car looks, in the distances its driver wants to a standing car.
 const LOOK: f32 = 4.0;
+/// The same for a road user, which is looked for on the ground.
+const LOOKS_FOR_USERS: f32 = 2.0;
 /// How far apart the points of a connector's curve are in a [`Road`].
 const CURVE_STEP_M: f32 = 1.0;
 pub(crate) const CAR_LENGTH_M: std::ops::RangeInclusive<f32> = 1.0..=25.0;
+pub(crate) const CAR_WIDTH_M: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
 pub(crate) fn check_tick_hz(tick_hz: u32) -> Result<(), PopulationError> {
     if (1..=1_000).contains(&tick_hz) {
@@ -83,6 +100,8 @@ pub struct TrafficCar {
     pub speed_mps: f32,
     /// 1 to 25 m.
     pub length_m: f32,
+    /// 0.5 to 3 m.
+    pub width_m: f32,
     pub driver: DriverParams,
 }
 
@@ -109,6 +128,12 @@ pub struct TrafficStats {
     pub held_by_way: u32,
     /// Cars whose front stands inside a junction.
     pub standing_inside: u32,
+    /// Cars on their way from one lane to the one beside it.
+    pub changing: u32,
+    /// Cars that stand in a lane that leads nowhere until they can leave it.
+    pub waiting_to_change: u32,
+    /// Cars that stand because a road user is in their way.
+    pub blocked: u32,
 }
 
 /// A piece of road cars are ordered on: a lane, or every connector out of one, which lie on
@@ -152,6 +177,82 @@ impl Hop {
     }
 }
 
+/// The lane beside a piece, while the body is on both.
+#[derive(Clone, Copy, Debug)]
+struct Beside {
+    lane: LaneId,
+    length_m: f32,
+}
+
+impl Beside {
+    fn of(lanes: &LaneGraph, lane: LaneId) -> Option<Self> {
+        let length_m = lanes.lane(lane)?.length_m();
+        Some(Self { lane, length_m })
+    }
+
+    /// The same lane in the next cell, if it is beside `lane` there.
+    fn next(&self, lanes: &LaneGraph, lane: LaneId) -> Option<Self> {
+        let next = next_piece(lanes, self.lane)?;
+        let sides = [Side::Left, Side::Right];
+        let is_beside = sides.iter().any(|s| beside(lanes, lane, *s) == Some(next));
+        Self::of(lanes, next).filter(|_| is_beside)
+    }
+
+    /// The place beside `s_m` on a piece of `piece_m`: the same share of the length, for lanes
+    /// in a bend are not equally long.
+    fn at_m(&self, s_m: f32, piece_m: f32) -> f32 {
+        if s_m <= piece_m {
+            s_m * self.length_m / piece_m
+        } else {
+            self.length_m + s_m - piece_m
+        }
+    }
+}
+
+/// How far a change of lanes is. The front is over at `length_m`, the back a car's length later.
+#[derive(Clone, Copy, Debug)]
+struct Change {
+    done_m: f32,
+    length_m: f32,
+}
+
+/// Where a car would be on the lane beside its own, and how long its change would be.
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    side: Side,
+    lane: LaneId,
+    s_m: f32,
+    change_m: f32,
+}
+
+/// A car that waits at the end of its lane to be let into the one beside it.
+#[derive(Clone, Copy, Debug)]
+struct Asker {
+    /// Where its back would be.
+    piece: Piece,
+    back_m: f32,
+    id: AgentId,
+    car: u32,
+}
+
+/// The car another one stays behind to let it in, and the road to its back.
+#[derive(Clone, Copy, Debug)]
+struct LetsIn {
+    id: AgentId,
+    car: u32,
+    gap_m: f32,
+}
+
+/// A car in a lane that leads nowhere.
+#[derive(Clone, Copy, Debug)]
+struct Needy {
+    /// The last piece of its lane, and the road to its end.
+    last: LaneId,
+    end_m: f32,
+    id: AgentId,
+    car: u32,
+}
+
 /// A piece behind the car's front that its body still covers.
 #[derive(Clone, Copy, Debug)]
 struct Covered {
@@ -163,6 +264,7 @@ struct Covered {
     connector: Option<(LaneId, JunctionId)>,
     /// For a connector: the tick in which the front crossed its line.
     crossed: u64,
+    beside: Option<Beside>,
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +272,7 @@ struct Car {
     id: AgentId,
     seed: u64,
     length_m: f32,
+    width_m: f32,
     driver: DriverParams,
     speed_mps: f32,
     /// The lane the front is on, or the lane its connector leaves.
@@ -202,6 +305,27 @@ struct Car {
     dead_end: bool,
     /// Nearest the front first, then `None`.
     covers: [Option<Covered>; BODY],
+    /// While the car changes lanes, and beside the lane the front is on.
+    change: Option<Change>,
+    beside: Option<Beside>,
+    /// Changes begun, and the tick in which the last one ended.
+    changes: u32,
+    changed: u64,
+    /// The way out of a lane that leads nowhere.
+    need: Option<(Side, u8)>,
+    /// How long it has stood without a break in a lane it needs to leave.
+    stood_s: f32,
+    /// It asks to be let in, and how long in all it could have gone and did not. Only a change
+    /// sets that back: one that asks again later in the same lane has less left.
+    asks: bool,
+    open_s: f32,
+    lets_in: Option<LetsIn>,
+    /// It will not leave the lane that leads nowhere any more, but drive to its end.
+    stays: bool,
+    /// The road to where it stops while a change still fits; infinite for a car that needs none.
+    stop_short_m: f32,
+    /// How long it has stood because a road user is in its way.
+    blocked_s: f32,
 }
 
 /// Where the front of a car is on a piece its body touches; past the piece's length where the
@@ -227,6 +351,8 @@ struct Joining {
     id: AgentId,
     car: u32,
     hop: u32,
+    /// For a car that changes lanes: the lane at whose end the line its old lane leads to is.
+    also: Option<LaneId>,
     signal: SignalSlotId,
     state: SignalState,
     /// It is on the connector, or can no longer stop before it.
@@ -312,13 +438,14 @@ struct Line {
     held: bool,
 }
 
-/// What a car's [`Road`] is made of. It changes when the front passes onto another piece, and
-/// when the car draws another way.
+/// What a car's [`Road`] is made of. It changes when the front passes onto another piece, when
+/// the car draws another way and when it begins to change lanes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct RoadKey {
     turns: u64,
     crossing: bool,
     next: Option<LaneId>,
+    changes: u32,
 }
 
 /// The road under a car and just ahead of it, rear first.
@@ -330,6 +457,11 @@ pub(crate) struct Road {
     pub next: usize,
     /// The length of that piece as the flow counts it.
     pub piece_m: f32,
+    /// Where a change of lanes begins and ends on it: the point, and the place as the flow
+    /// counts it.
+    pub change: Option<[(usize, f32); 2]>,
+    /// Scratch: the places on a piece that get a point.
+    places: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -340,6 +472,8 @@ enum Hold {
     Behind,
     /// Another car's way crosses its own.
     Way,
+    /// A road user is in the way, and the car would stand inside the junction.
+    Blocked,
 }
 
 /// What a car's place in the junctions ahead comes to.
@@ -358,6 +492,8 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct TrafficFlow {
     dt: f32,
+    /// Ticks from one look for another lane to the next.
+    look_every: u64,
     tick: u64,
     seen: u64,
     cars: Vec<Car>,
@@ -366,8 +502,15 @@ pub struct TrafficFlow {
     /// The junctions a car is in, ascending.
     occupied: Vec<JunctionId>,
     stats: TrafficStats,
+    /// What is in the streets beside the cars.
+    crowd: Crowd,
     // Scratch the step reuses.
+    /// Those near one car.
+    near: Crowd,
+    /// By car: who is in its way.
+    in_way: Vec<Option<InWays>>,
     pieces: Vec<OnPiece>,
+    longest_m: f32,
     joining: Vec<Joining>,
     entries: Vec<Entry>,
     /// Road promised at the start of each lane, by the lane's slot.
@@ -384,6 +527,9 @@ pub struct TrafficFlow {
     lines: Vec<Line>,
     /// By car: its place at the junction before.
     later: Vec<Option<Place>>,
+    needy: Vec<Needy>,
+    /// By their pieces and backs.
+    askers: Vec<Asker>,
 }
 
 impl TrafficFlow {
@@ -392,6 +538,7 @@ impl TrafficFlow {
         check_tick_hz(tick_hz)?;
         Ok(Self {
             dt: 1.0 / tick_hz as f32,
+            look_every: u64::from((tick_hz / LOOKS_HZ).max(1)),
             tick: 0,
             seen: 0,
             cars: Vec::new(),
@@ -399,7 +546,11 @@ impl TrafficFlow {
             at_end: Vec::new(),
             occupied: Vec::new(),
             stats: TrafficStats::default(),
+            crowd: Crowd::default(),
+            near: Crowd::default(),
+            in_way: Vec::new(),
             pieces: Vec::new(),
+            longest_m: 0.0,
             joining: Vec::new(),
             entries: Vec::new(),
             promised: Vec::new(),
@@ -410,13 +561,15 @@ impl TrafficFlow {
             curve_at: Vec::new(),
             lines: Vec::new(),
             later: Vec::new(),
+            needy: Vec::new(),
+            askers: Vec::new(),
         })
     }
 
     /// Puts a car on a lane. Refused when the lane is not a loaded car lane, when the whole car
     /// is not on it, when a number is out of range or the car could not stop by the lane's end,
     /// and when there is no room: the car ahead must be `min_gap_m` off, and neither the new
-    /// car nor one behind it may have to brake harder than 3 m/s².
+    /// car nor one behind it may have to brake harder than 3 m/s². Road users count as cars do.
     pub fn insert(&mut self, lanes: &LaneGraph, car: TrafficCar) -> Result<(), PopulationError> {
         let at = match self.cars.binary_search_by_key(&car.id, |c| c.id) {
             Ok(_) => return Err(PopulationError::DuplicateAgent(car.id)),
@@ -434,6 +587,9 @@ impl TrafficFlow {
         }
         if !CAR_LENGTH_M.contains(&car.length_m) {
             return bad(format!("length_m {} is not 1 to 25 m", car.length_m));
+        }
+        if !CAR_WIDTH_M.contains(&car.width_m) {
+            return bad(format!("width_m {} is not 0.5 to 3 m", car.width_m));
         }
         if !(car.length_m..=lane.length_m()).contains(&car.s_m) {
             return bad(format!(
@@ -454,6 +610,7 @@ impl TrafficFlow {
             id: car.id,
             seed: car.seed,
             length_m: car.length_m,
+            width_m: car.width_m,
             driver: car.driver,
             speed_mps: car.speed_mps,
             lane: car.lane,
@@ -473,15 +630,29 @@ impl TrafficFlow {
             ahead: [None; WAY],
             dead_end: false,
             covers: [None; BODY],
+            change: None,
+            beside: None,
+            changes: 0,
+            changed: 0,
+            need: None,
+            stood_s: 0.0,
+            asks: false,
+            open_s: 0.0,
+            lets_in: None,
+            stays: false,
+            stop_short_m: f32::INFINITY,
+            blocked_s: 0.0,
         };
         new.link(lanes);
         let clear = |behind: &Car, front: &Car| {
-            behind.gap_to(front).is_none_or(|gap| {
-                gap >= behind.driver.min_gap_m
-                    && stopping_m(behind.speed_mps) <= gap + stopping_m(front.speed_mps)
-            })
+            let gap = behind.gap_to(lanes, front);
+            gap.is_none_or(|gap| behind.clear(gap, front.speed_mps))
         };
-        if !self.cars.iter().all(|c| clear(c, &new) && clear(&new, c)) {
+        let is_free = || {
+            let ahead = Self::users_on_own(lanes, &self.crowd, &new, new.looks_for_users_m());
+            ahead.is_none_or(|users| new.clears(users)) && self.nobody_comes_behind(lanes, &new)
+        };
+        if !self.cars.iter().all(|c| clear(c, &new) && clear(&new, c)) || !is_free() {
             return Err(PopulationError::NoRoom(car.id));
         }
         self.cars.insert(at, new);
@@ -506,10 +677,7 @@ impl TrafficFlow {
         let car = &self.cars[at];
         let (pos, forward) = match &car.ahead[0] {
             Some(hop) if car.crossing => lanes.connector_at(&hop.connector, car.s_m)?,
-            _ => {
-                let lane = lanes.lane(car.lane)?;
-                (lane.point_at(car.s_m), lane.direction_at(car.s_m))
-            }
+            _ => car.on_lane(lanes)?,
         };
         Some(TrafficPose {
             pos,
@@ -551,6 +719,19 @@ impl TrafficFlow {
         &self.at_end
     }
 
+    /// What is in the streets beside the cars, from now until the next call. Leaves out what is not
+    /// a number.
+    pub fn set_road_users(&mut self, users: &[RoadUser]) {
+        self.crowd.set(users);
+    }
+
+    /// The cars that stand because a road user is in their way, and for how many seconds: for a
+    /// horn. Not those that would wait at a light anyway. Ascending.
+    pub fn blocked(&self) -> impl Iterator<Item = (AgentId, f32)> + '_ {
+        let blocked = self.cars.iter().filter(|c| c.blocked_s > 0.0);
+        blocked.map(|c| (c.id, c.blocked_s))
+    }
+
     /// Cars taken out in the last step because the lane under them went.
     pub fn lost(&self) -> &[AgentId] {
         &self.lost
@@ -577,6 +758,20 @@ impl TrafficFlow {
             for hop in c.ahead.iter().flatten() {
                 add(u64::from(hop.connector.to.to_bits()));
             }
+            let two = |a: f32, b: f32| u64::from(a.to_bits()) << 32 | u64::from(b.to_bits());
+            if let Some(change) = c.change {
+                add(two(change.done_m, change.length_m));
+                let behind = c.covers.iter().flatten().map(|b| b.beside);
+                for b in std::iter::once(c.beside).chain(behind) {
+                    add(b.map_or(0, |b| u64::from(b.lane.to_bits()) + 1));
+                }
+            }
+            add(c.changed << 32 ^ u64::from(c.changes) << 1 ^ u64::from(c.asks));
+            add(two(c.stood_s, c.open_s));
+            add(c.lets_in.map_or(0, |other| other.id.0.wrapping_add(1)));
+            if c.blocked_s > 0.0 {
+                add(u64::from(c.blocked_s.to_bits()));
+            }
         }
         h
     }
@@ -601,11 +796,17 @@ impl TrafficFlow {
             });
         }
         self.note_pieces();
+        self.note_needs();
+        if self.change_lanes(lanes) {
+            self.note_pieces();
+        }
+        self.let_in(lanes);
+        self.note_users(lanes);
         self.decide_entries(lanes);
         let decel = lanes.settings().stop_decel_mps2;
         self.speeds.clear();
         for i in 0..self.cars.len() {
-            let v = self.next_speed(i, decel);
+            let v = self.next_speed(lanes, i, decel);
             self.speeds.push(v);
         }
         // Before the cars move: a car that passes a cell edge counts its hops anew.
@@ -618,7 +819,26 @@ impl TrafficFlow {
             car.speed_mps = *v;
             car.advance(moved, self.tick, lanes);
         }
-        for (car, e) in self.cars.iter_mut().zip(&self.entries) {
+        for ((car, e), user) in self.cars.iter_mut().zip(&self.entries).zip(&self.in_way) {
+            // Whoever waits at a red light too is nobody to sound a horn at.
+            let is_blocked = user.is_some_and(|users| {
+                car.speed_mps < STANDING_MPS
+                    && users.nearest.gap_m <= car.driver.min_gap_m + CREEP_M
+                    && !car.waits_for_green(lanes)
+            });
+            car.blocked_s = if is_blocked {
+                car.blocked_s + self.dt
+            } else {
+                0.0
+            };
+            // Another way does not help one that has somebody before its line.
+            let is_shut = match e.held {
+                Some((0, Hold::Room)) => true,
+                Some((0, Hold::Blocked)) => {
+                    user.is_some_and(|users| users.first_to_stop.gap_m > car.to_piece_end_m())
+                }
+                _ => false,
+            };
             let stands_for_way = matches!(e.held, Some((hop, Hold::Way))
                 if car.speed_mps < STANDING_MPS
                     && !car.ahead[..hop].iter().flatten().any(Hop::is_junction));
@@ -629,11 +849,17 @@ impl TrafficFlow {
             }
             if car.speed_mps >= STANDING_MPS {
                 car.waited_s = 0.0;
-            } else if e.held == Some((0, Hold::Room)) {
+            } else if is_shut {
                 car.waited_s += self.dt;
                 if car.waited_s >= PATIENCE_S {
                     car.draw_again(lanes);
                 }
+            }
+            if car.need.is_some() && car.speed_mps < STANDING_MPS {
+                car.stood_s += self.dt;
+            } else {
+                car.stood_s = 0.0;
+                car.asks = false;
             }
         }
         self.note_occupied();
@@ -643,10 +869,12 @@ impl TrafficFlow {
     /// Who is where: every car on every piece its body touches.
     fn note_pieces(&mut self) {
         self.pieces.clear();
+        self.longest_m = 0.0;
         for (i, c) in self.cars.iter().enumerate() {
+            self.longest_m = self.longest_m.max(c.length_m);
             let (id, car) = (c.id, i as u32);
             self.pieces
-                .extend(c.touches().map(|(piece, front_m)| OnPiece {
+                .extend(c.touches().map(|(piece, front_m, _)| OnPiece {
                     piece,
                     front_m,
                     id,
@@ -661,6 +889,23 @@ impl TrafficFlow {
         });
     }
 
+    /// The one with the nearest back of those on `piece` from place `at` of the list on, other than
+    /// car `i`. It need not be the one with the nearest front: a long car that goes round another
+    /// has its front past that one and its back still behind it.
+    fn nearest_back(&self, at: usize, piece: Piece, i: Option<usize>) -> Option<&OnPiece> {
+        let mut nearest: Option<(f32, &OnPiece)> = None;
+        for p in self.pieces[at..].iter().take_while(|p| p.piece == piece) {
+            if nearest.is_some_and(|(back_m, _)| p.front_m - self.longest_m >= back_m) {
+                break;
+            }
+            let back_m = p.front_m - self.cars[p.car as usize].length_m;
+            if i != Some(p.car as usize) && nearest.is_none_or(|(least_m, _)| back_m < least_m) {
+                nearest = Some((back_m, p));
+            }
+        }
+        nearest.map(|(_, p)| p)
+    }
+
     /// The car just ahead of car `i` on the piece its front is on.
     fn next_on(&self, i: usize) -> Option<&OnPiece> {
         let c = &self.cars[i];
@@ -669,16 +914,587 @@ impl TrafficFlow {
             let place = p.piece.cmp(&piece).then(p.front_m.total_cmp(&c.s_m));
             place.then(p.id.cmp(&c.id)).is_le()
         });
-        self.pieces.get(at).filter(|p| p.piece == piece)
+        self.nearest_back(at, piece, Some(i))
     }
 
     /// The hindmost car on a piece that begins `at` metres ahead of car `i`, other than itself,
     /// and how far ahead its front is.
     fn last_on(&self, piece: Piece, i: usize, at_m: f32) -> Option<(u32, f32)> {
         let at = self.pieces.partition_point(|p| p.piece < piece);
-        let mut on = self.pieces[at..].iter().take_while(|p| p.piece == piece);
-        on.find(|p| p.car as usize != i)
+        self.nearest_back(at, piece, Some(i))
             .map(|p| (p.car, at_m + p.front_m))
+    }
+
+    /// The car on a street with the nearest back of those whose front is past `s_m` on `lane`,
+    /// other than car `i`, and the road from there to its back. Nothing begins further away than
+    /// `most_m`.
+    fn ahead_on(
+        &self,
+        lanes: &LaneGraph,
+        i: usize,
+        lane: LaneId,
+        s_m: f32,
+        most_m: f32,
+    ) -> Option<(&Car, f32)> {
+        let id = self.cars[i].id;
+        let (mut lane, mut from_m) = (lane, -s_m);
+        let mut at = self.pieces.partition_point(|p| {
+            let place = p.piece.cmp(&Piece::lane(lane));
+            place
+                .then(p.front_m.total_cmp(&s_m))
+                .then(p.id.cmp(&id))
+                .is_le()
+        });
+        for _ in 0..WAY {
+            let piece = Piece::lane(lane);
+            if let Some(p) = self.nearest_back(at, piece, Some(i)) {
+                let car = &self.cars[p.car as usize];
+                return Some((car, from_m + p.front_m - car.length_m));
+            }
+            from_m += lanes.lane(lane)?.length_m();
+            if from_m > most_m {
+                return None;
+            }
+            lane = next_piece(lanes, lane)?;
+            at = self.pieces.partition_point(|p| p.piece < Piece::lane(lane));
+        }
+        None
+    }
+
+    /// The car and the road users ahead on a street, as [`Self::ahead_on`] looks.
+    fn lead_on(
+        &self,
+        lanes: &LaneGraph,
+        i: usize,
+        lane: LaneId,
+        s_m: f32,
+        most_m: f32,
+    ) -> Option<InWays> {
+        let car = self.ahead_on(lanes, i, lane, s_m, most_m);
+        let car = car.map(|(lead, gap_m)| {
+            InWays::one(InWay {
+                gap_m,
+                mps: lead.speed_mps,
+            })
+        });
+        InWays::join(
+            car,
+            self.user_on_street(lanes, &self.cars[i], lane, s_m, most_m),
+        )
+    }
+
+    /// The road users on a car's way along a street from `s_m` on `lane` on.
+    fn user_on_street(
+        &self,
+        lanes: &LaneGraph,
+        c: &Car,
+        lane: LaneId,
+        s_m: f32,
+        most_m: f32,
+    ) -> Option<InWays> {
+        if self.crowd.is_empty() {
+            return None;
+        }
+        let half_m = strip_half_m(c.width_m);
+        if !self.crowd.is_near(lanes.lane(lane)?.point_at(s_m), most_m) {
+            return None;
+        }
+        let (mut id, mut s_m, mut at_m) = (Some(lane), s_m, 0.0);
+        let mut found: Option<InWays> = None;
+        for _ in 0..WAY {
+            let Some(lane) = id.and_then(|id| lanes.lane(id)) else {
+                break;
+            };
+            let on = self.crowd.on_lane(lane, s_m, half_m, most_m - at_m);
+            found = InWays::join(found, on.map(|on| on.after(at_m)));
+            at_m += lane.length_m() - s_m;
+            if at_m > most_m || found.is_some_and(|f| f.end_by(at_m)) {
+                break;
+            }
+            s_m = 0.0;
+            id = id.and_then(|id| next_piece(lanes, id));
+        }
+        found
+    }
+
+    /// The road users on the way a car has drawn.
+    fn users_on_own(lanes: &LaneGraph, crowd: &Crowd, c: &Car, most_m: f32) -> Option<InWays> {
+        if crowd.is_empty() {
+            return None;
+        }
+        let half_m = strip_half_m(c.width_m);
+        let mut found = lanes
+            .lane(c.lane)
+            .filter(|_| !c.crossing)
+            .and_then(|lane| crowd.on_lane(lane, c.s_m, half_m, most_m));
+        let mut at_m = if c.crossing { 0.0 } else { c.to_piece_end_m() };
+        for (n, h) in c.ahead.iter().flatten().enumerate() {
+            if at_m > most_m || found.is_some_and(|f| f.end_by(at_m)) {
+                break;
+            }
+            let s_m = if n == 0 && c.crossing { c.s_m } else { 0.0 };
+            if h.connector.length_m > 0.0 {
+                let on = crowd.on_connector(lanes, &h.connector, s_m, half_m);
+                found = InWays::join(found, on.map(|on| on.after(at_m)));
+                at_m += h.connector.length_m - s_m;
+            }
+            let Some(lane) = lanes.lane(h.connector.to) else {
+                break;
+            };
+            let on = crowd.on_lane(lane, 0.0, half_m, most_m - at_m);
+            found = InWays::join(found, on.map(|on| on.after(at_m)));
+            at_m += h.lane_length_m;
+        }
+        found
+    }
+
+    /// Those on the lane a car is leaving, while it still follows others there.
+    fn users_on_old(&self, lanes: &LaneGraph, c: &Car) -> Option<InWays> {
+        let b = c.old_lane()?;
+        self.user_on_street(lanes, c, b.lane, c.beside_m(&b), c.looks_for_users_m())
+    }
+
+    /// Whether every road user behind a car, and on its lane, can stay there. One beside it can not.
+    fn nobody_comes_behind(&self, lanes: &LaneGraph, c: &Car) -> bool {
+        if self.crowd.is_empty() {
+            return true;
+        }
+        let Some(lane) = lanes.lane(c.lane) else {
+            return true;
+        };
+        let (front, forward) = (lane.point_at(c.s_m), lane.direction_at(c.s_m));
+        let half_m = strip_half_m(c.width_m);
+        let mut behind = self.crowd.behind(front, forward, c.length_m, half_m);
+        behind.all(|user| {
+            user.gap_m >= c.driver.min_gap_m
+                && stopping_m(user.mps) <= user.gap_m + stopping_m(c.speed_mps)
+        })
+    }
+
+    /// Who is in the way of each car.
+    fn note_users(&mut self, lanes: &LaneGraph) {
+        self.in_way.clear();
+        if self.crowd.is_empty() {
+            self.in_way.resize(self.cars.len(), None);
+            return;
+        }
+        let mut in_way = std::mem::take(&mut self.in_way);
+        let mut near = std::mem::take(&mut self.near);
+        in_way.extend(self.cars.iter().map(|c| {
+            let most_m = c.looks_for_users_m();
+            self.crowd.gather(c.front(lanes)?, most_m, &mut near);
+            let own = Self::users_on_own(lanes, &near, c, most_m);
+            InWays::join(own, self.users_on_old(lanes, c))
+        }));
+        (self.in_way, self.near) = (in_way, near);
+    }
+
+    /// The car whose front is the first behind `s_m` on this piece of lane, other than car `i`,
+    /// and the road from its front.
+    fn behind_on(&self, i: usize, lane: LaneId, s_m: f32) -> Option<(&Car, f32)> {
+        let (id, piece) = (self.cars[i].id, Piece::lane(lane));
+        let at = self.pieces.partition_point(|p| {
+            let place = p.piece.cmp(&piece).then(p.front_m.total_cmp(&s_m));
+            place.then(p.id.cmp(&id)).is_lt()
+        });
+        let mut on = self.pieces[..at].iter().rev();
+        let p = on.find(|p| p.car as usize != i)?;
+        (p.piece == piece).then(|| (&self.cars[p.car as usize], s_m - p.front_m))
+    }
+
+    /// Where the cars in lanes that lead nowhere stop, and which of them will not get out any
+    /// more. Those count as the end of the lane for the ones behind them, which would wait there
+    /// for good.
+    fn note_needs(&mut self) {
+        self.needy.clear();
+        self.needy.reserve(self.cars.len());
+        for (i, c) in self.cars.iter_mut().enumerate() {
+            c.stays = false;
+            c.stop_short_m = f32::INFINITY;
+            if c.need.is_some() && !c.crossing {
+                let ahead = c.ahead.iter().flatten();
+                self.needy.push(Needy {
+                    last: ahead.clone().last().map_or(c.lane, |h| h.connector.to),
+                    end_m: c.to_piece_end_m() + ahead.map(|h| h.lane_length_m).sum::<f32>(),
+                    id: c.id,
+                    car: i as u32,
+                });
+            }
+        }
+        self.needy.sort_unstable_by(|a, b| {
+            let ends = a.last.cmp(&b.last).then(a.end_m.total_cmp(&b.end_m));
+            ends.then(a.id.cmp(&b.id))
+        });
+        // The road at the end of this lane that others keep.
+        let (mut last, mut kept_m) = (None, 0.0);
+        for n in &self.needy {
+            if last != Some(n.last) {
+                (last, kept_m) = (Some(n.last), 0.0);
+            }
+            let c = &mut self.cars[n.car as usize];
+            let count = c.need.map_or(1, |(_, count)| count);
+            let left_m = n.end_m - kept_m - changes_m(count, c.length_m);
+            c.stays = c.open_s >= GIVEN_UP_S || left_m < stopping_m(c.speed_mps);
+            if c.stays {
+                kept_m += c.keeps_m();
+            } else {
+                // One on its way over must get to where its next change begins, or a driver who keeps
+                // little distance would stand between the lanes for good.
+                let spare_m = if c.change.is_some() { 0.0 } else { SPARE_M };
+                c.stop_short_m = left_m - spare_m;
+            }
+        }
+    }
+
+    /// Lets the cars that look in this tick begin to change lanes, first those that need to. The
+    /// next one finds the one before it on both lanes. True if anyone began.
+    fn change_lanes(&mut self, lanes: &LaneGraph) -> bool {
+        let mut began = false;
+        for needed in [true, false] {
+            for i in 0..self.cars.len() {
+                let c = &self.cars[i];
+                let looks = self
+                    .tick
+                    .wrapping_add(c.id.0)
+                    .is_multiple_of(self.look_every);
+                if !looks || c.need.is_some() != needed || c.crossing || c.change.is_some() {
+                    continue;
+                }
+                let new = if needed {
+                    self.needed_change(lanes, i)
+                } else {
+                    self.paying_change(lanes, i)
+                };
+                if let Some(new) = new {
+                    self.cars[i] = new;
+                    began = true;
+                }
+            }
+        }
+        began
+    }
+
+    /// The car as it is when it begins to leave a lane that leads nowhere, if it may. If it may
+    /// not and has stood long enough, it asks.
+    fn needed_change(&mut self, lanes: &LaneGraph, i: usize) -> Option<Car> {
+        let c = &self.cars[i];
+        let (side, count) = c.need?;
+        let to = if c.stays {
+            None
+        } else {
+            c.move_to(lanes, side)
+        };
+        let to = to.filter(|to| {
+            self.has_way_out(lanes, i, to) && self.leaves_the_next(lanes, i, to, count - 1)
+        });
+        let Some(to) = to else {
+            self.cars[i].asks = false;
+            return None;
+        };
+        let new = c.begun(lanes, &to, self.tick)?;
+        if self.gap_beside(lanes, i, &to, NEEDED_MPS2)
+            && self.may_begin(lanes, i, &new, NEEDED_MPS2)
+        {
+            return Some(new);
+        }
+        // Whoever lets it in stands where those in the junction behind were promised room.
+        if !c.asks && c.stood_s >= ASKS_AFTER_S {
+            self.cars[i].asks = self.leaves_promised_room(lanes, i, &new);
+        }
+        None
+    }
+
+    /// Whether a car that needs `more` changes after this one can stop where the next one begins
+    /// once this one is over. One that is too fast slows down for its place first, and then the
+    /// change is shorter.
+    fn leaves_the_next(&self, lanes: &LaneGraph, i: usize, to: &Move, more: u8) -> bool {
+        let Some(end_m) = ends_after_m(lanes, to.lane).filter(|_| more > 0) else {
+            return true;
+        };
+        let c = &self.cars[i];
+        let last = last_piece(lanes, to.lane);
+        let stays = |n: &&Needy| Some(n.last) == last && self.cars[n.car as usize].stays;
+        let kept = self.needy.iter().filter(stays);
+        let kept_m = kept.map(|n| self.cars[n.car as usize].keeps_m());
+        let next_m = changes_m(more, c.length_m) + kept_m.sum::<f32>();
+        to.s_m + to.change_m + c.keeps_m() + next_m <= end_m
+    }
+
+    /// The car as it is when it begins to change into a lane that is quicker, if it may.
+    fn paying_change(&self, lanes: &LaneGraph, i: usize) -> Option<Car> {
+        let c = &self.cars[i];
+        let since = self.tick.saturating_sub(c.changed) as f32 * self.dt;
+        if c.changes > 0 && since < PAUSE_S {
+            return None;
+        }
+        let mut best: Option<(f32, Move)> = None;
+        for side in [Side::Left, Side::Right] {
+            let Some(to) = c.move_to(lanes, side) else {
+                continue;
+            };
+            // Where every lane ends, none is worse than another.
+            if needs(lanes, to.lane).is_some() {
+                continue;
+            }
+            let Some(gain) = self.gain(lanes, i, &to) else {
+                continue;
+            };
+            if gain > c.driver.change_threshold_m_s2 && best.is_none_or(|(most, _)| gain > most) {
+                best = Some((gain, to));
+            }
+        }
+        let (_, to) = best?;
+        let new = c.begun(lanes, &to, self.tick)?;
+        self.may_begin(lanes, i, &new, PAYS_MPS2).then_some(new)
+    }
+
+    /// Whether a car can swing out behind the one ahead on its own lane.
+    fn has_way_out(&self, lanes: &LaneGraph, i: usize, to: &Move) -> bool {
+        let c = &self.cars[i];
+        let needs_m = c.way_out_m(to.change_m);
+        self.lead_on(lanes, i, c.lane, c.s_m, needs_m)
+            .is_none_or(|leads| leads.first_to_stop.stops_m() >= needs_m)
+    }
+
+    /// Whether the nearest cars on the lane it goes to leave a gap for a car.
+    fn gap_beside(&self, lanes: &LaneGraph, i: usize, to: &Move, brakes_mps2: f32) -> bool {
+        let c = &self.cars[i];
+        let ahead = self.lead_on(lanes, i, to.lane, to.s_m, c.look_m());
+        ahead.is_none_or(|leads| c.clears(leads))
+            && self
+                .behind_on(i, to.lane, to.s_m)
+                .is_none_or(|(b, front_m)| {
+                    let gap = front_m - c.length_m;
+                    b.clear(gap, c.speed_mps)
+                        && b.follow_mps2(gap, c.speed_mps, CAR_COMFORT_MPS2) >= -brakes_mps2
+                })
+    }
+
+    /// What a change would bring (MOBIL), from the list of the tick's beginning. None where the
+    /// cars near it do not leave the room.
+    fn gain(&self, lanes: &LaneGraph, i: usize, to: &Move) -> Option<f32> {
+        let c = &self.cars[i];
+        let look = c.look_m().max(c.way_out_m(to.change_m));
+        let old = self.lead_on(lanes, i, c.lane, c.s_m, look);
+        let new = self.lead_on(lanes, i, to.lane, to.s_m, look);
+        let limit_mps = lanes.lane(to.lane)?.speed_limit_mps();
+        let follows = |c: &Car, mps: f32, leads: Option<InWays>| {
+            let free = c.free_at(mps);
+            leads.map_or(free, |leads| {
+                free.min(c.follow_all_mps2(leads) - c.free_mps2() + free)
+            })
+        };
+        let own = [
+            follows(c, c.lane_mps, old),
+            follows(c, c.wants_on(limit_mps), new),
+        ];
+        // No driver gives more than this for the others' sake.
+        if own[1] <= own[0] && c.driver.politeness == 0.0 {
+            return None;
+        }
+        let ends_m = to.change_m + c.driver.min_gap_m;
+        let has_room = |leads: Option<InWays>, needs_m: f32| {
+            leads.is_none_or(|leads| leads.first_to_stop.stops_m() >= needs_m)
+        };
+        if !has_room(old, c.way_out_m(to.change_m))
+            || !has_room(new, ends_m)
+            || !self.gap_beside(lanes, i, to, PAYS_MPS2)
+        {
+            return None;
+        }
+        // The one behind goes from this car to the one ahead of it, or the other way round.
+        let behind = |b: Option<(&Car, f32)>, lead: Option<InWays>| {
+            b.map_or([0.0; 2], |(b, front_m)| {
+                let this = InWays::one(InWay {
+                    gap_m: front_m - c.length_m,
+                    mps: c.speed_mps,
+                });
+                let me = follows(b, b.wants_mps(), Some(this));
+                let on = follows(b, b.wants_mps(), lead.map(|lead| lead.after(front_m)));
+                [on, me]
+            })
+        };
+        let gives_way = behind(self.behind_on(i, to.lane, to.s_m), new);
+        let [without, with] = behind(self.behind_on(i, c.lane, c.s_m), old);
+        Some(gain(own, [gives_way, [with, without]], c.driver.politeness))
+    }
+
+    /// Whether car `i` may begin to change lanes and become `new`, asking every car where it is
+    /// now: those that began in this tick are on both their lanes already. From here on the rules
+    /// of a single lane keep the cars apart.
+    fn may_begin(&self, lanes: &LaneGraph, i: usize, new: &Car, brakes_mps2: f32) -> bool {
+        let Some(change) = new.change else {
+            return false;
+        };
+        let pays = brakes_mps2 < NEEDED_MPS2;
+        let others = self.cars.iter().enumerate().filter(|(k, _)| *k != i);
+        // One that pays must be over even if the one ahead stops now.
+        let follows = |gap: f32, mps: f32| {
+            let ends_m = change.length_m + new.driver.min_gap_m;
+            new.clear(gap, mps) && (!pays || gap + stopping_m(mps) >= ends_m)
+        };
+        let swings_out =
+            |gap: f32, mps: f32| gap + stopping_m(mps) >= new.way_out_m(change.length_m);
+        let clear = others.map(|(_, c)| c).all(|c| {
+            let ahead = |gap: f32| follows(gap, c.speed_mps);
+            let swings = |gap: f32| swings_out(gap, c.speed_mps);
+            let behind = |gap: f32| {
+                let brakes = c.follow_mps2(gap, new.speed_mps, CAR_COMFORT_MPS2);
+                c.clear(gap, new.speed_mps) && brakes >= -brakes_mps2
+            };
+            new.gap_on_own(c, true).is_none_or(ahead)
+                && new.gap_on_old(lanes, c, true).is_none_or(swings)
+                && c.gap_on_own(new, false).is_none_or(behind)
+                && c.gap_on_old(lanes, new, false).is_none_or(behind)
+        });
+        let (own, old) = (
+            Self::users_on_own(lanes, &self.crowd, new, new.looks_for_users_m()),
+            self.users_on_old(lanes, new),
+        );
+        clear
+            && own.is_none_or(|users| users.both().iter().all(|u| follows(u.gap_m, u.mps)))
+            && old.is_none_or(|users| {
+                let last = users.first_to_stop;
+                swings_out(last.gap_m, last.mps)
+            })
+            && self.nobody_comes_behind(lanes, new)
+            && self.leaves_promised_room(lanes, i, new)
+    }
+
+    /// Whether everybody behind `new` on its lane still has the road it needs. Cars were let
+    /// into the junction there because the lane had room for them; one that takes it would leave
+    /// them standing inside.
+    fn leaves_promised_room(&self, lanes: &LaneGraph, i: usize, new: &Car) -> bool {
+        let (mut needs_m, mut room_m) = (0.0, f32::INFINITY);
+        for (k, c) in self.cars.iter().enumerate() {
+            if k == i {
+                continue;
+            }
+            let old = || c.gap_on_old(lanes, new, false);
+            let Some(gap) = c.gap_on_own(new, false).or_else(old) else {
+                continue;
+            };
+            let Some(from_street_m) = c.street_m(gap) else {
+                continue;
+            };
+            needs_m += c.needs_m();
+            if let Some(m) = from_street_m {
+                room_m = room_m.min(gap + m);
+            }
+        }
+        needs_m <= room_m + stopping_m(new.speed_mps)
+    }
+
+    /// Who stays behind a car that waits to be let in. Those beside it drive on.
+    fn let_in(&mut self, lanes: &LaneGraph) {
+        self.askers.clear();
+        self.askers.reserve(self.cars.len());
+        for (i, c) in self.cars.iter().enumerate() {
+            let side = c.need.filter(|_| c.asks && !c.stays);
+            if let Some((side, _)) = side
+                && let Some((lane, back_m)) = c.back_beside(lanes, side)
+            {
+                self.askers.push(Asker {
+                    piece: Piece::lane(lane),
+                    back_m,
+                    id: c.id,
+                    car: i as u32,
+                });
+            }
+        }
+        self.askers.sort_unstable_by(|a, b| {
+            let place = a.piece.cmp(&b.piece).then(a.back_m.total_cmp(&b.back_m));
+            place.then(a.id.cmp(&b.id))
+        });
+        for i in 0..self.cars.len() {
+            self.cars[i].lets_in = if self.askers.is_empty() {
+                None
+            } else {
+                self.asked(lanes, i)
+            };
+        }
+        // One that could go and does not is waited for only so long.
+        for k in 0..self.askers.len() {
+            let a = self.askers[k];
+            let i = a.car as usize;
+            let is_let_in = |c: &Car| c.lets_in.is_some_and(|other| other.id == a.id);
+            let c = &self.cars[i];
+            let Some(to) = c.need.and_then(|(side, _)| c.move_to(lanes, side)) else {
+                continue;
+            };
+            let look = c.look_m();
+            let ahead = self.lead_on(lanes, i, to.lane, to.s_m, look);
+            let beside = self.behind_on(i, to.lane, to.s_m);
+            // Nor for a road user beside it, or it would be given up for whoever waits there.
+            let is_free = || {
+                self.crowd.is_empty()
+                    || c.begun(lanes, &to, self.tick)
+                        .is_none_or(|new| self.nobody_comes_behind(lanes, &new))
+            };
+            if ahead.is_none_or(|leads| c.clears(leads))
+                && beside.is_none_or(|(_, front_m)| front_m >= c.length_m)
+                && is_free()
+                && self.cars.iter().any(is_let_in)
+            {
+                self.cars[i].open_s += self.dt;
+            }
+        }
+    }
+
+    /// The car that asks car `i` to let it in, if it does: the first one ahead on its lane before
+    /// the next line, with nobody between them, that it can stay behind.
+    fn asked(&self, lanes: &LaneGraph, i: usize) -> Option<LetsIn> {
+        let c = &self.cars[i];
+        if c.change.is_some() || c.asks {
+            return None;
+        }
+        let (mut lane, mut s_m, mut at_m) = match &c.ahead[0] {
+            Some(hop) if c.crossing => (hop.connector.to, 0.0, c.to_piece_end_m()),
+            _ => (c.lane, c.s_m, 0.0),
+        };
+        for _ in 0..WAY {
+            let piece = Piece::lane(lane);
+            let after = |p: Piece, m: f32| p.cmp(&piece).then(m.total_cmp(&s_m));
+            let at = self
+                .askers
+                .partition_point(|a| after(a.piece, a.back_m).is_lt());
+            let asker = self.askers.get(at).filter(|a| a.piece == piece);
+            let from = self
+                .pieces
+                .partition_point(|p| after(p.piece, p.front_m).then(p.id.cmp(&c.id)).is_le());
+            let mut on = self.pieces[from..].iter().take_while(|p| p.piece == piece);
+            // The next front will do: whom it lets in it still follows by the nearest back.
+            let lead = on.find(|p| p.car as usize != i);
+            if let Some(a) = asker
+                && lead.is_none_or(|p| p.front_m > a.back_m)
+            {
+                // It stands with a little to spare: the gap would never open for one that creeps
+                // up to its last standing distance.
+                let gap_m = at_m + a.back_m - s_m - CREEP_M;
+                let lets = c.lets_in.is_some_and(|other| other.id == a.id);
+                let (brakes_mps2, spare_m) = if lets {
+                    (NEEDED_MPS2, CREEP_M)
+                } else {
+                    (LETS_IN_MPS2, 0.0)
+                };
+                let left_m = gap_m - c.driver.min_gap_m + spare_m;
+                let stops = c.speed_mps * c.speed_mps <= 2.0 * brakes_mps2 * left_m;
+                // Standing there it must be out of the junction behind.
+                let is_out = left_m >= c.to_be_out_m();
+                return (stops && is_out).then_some(LetsIn {
+                    id: a.id,
+                    car: a.car,
+                    gap_m,
+                });
+            }
+            if lead.is_some() {
+                return None;
+            }
+            at_m += lanes.lane(lane)?.length_m() - s_m;
+            s_m = 0.0;
+            lane = next_piece(lanes, lane)?;
+        }
+        None
     }
 
     /// Who may enter each junction ahead, and who follows whom into a lane from beside.
@@ -709,16 +1525,26 @@ impl TrafficFlow {
             if j.is_in || self.entries[i].held.is_some() {
                 continue;
             }
+            let c = &self.cars[i];
             let line = &mut self.lines[j.from.slot() as usize];
             let first = !std::mem::replace(&mut line.began, true);
-            let behind = line.held;
-            let c = &self.cars[i];
+            let behind = line.held || c.lets_in.is_some();
+            // A car that changes lanes counts at the line of its old one too. One behind it there
+            // would claim its way through the junction and then stand behind it.
+            if let Some(also) = j.also {
+                self.lines[also.slot() as usize].began = true;
+            }
             let lit = matches!(j.state, SignalState::Amber | SignalState::Red);
             // The first at the line, if it has given way through the green, still goes at amber.
             let late = first && c.gave_way_s > 0.0 && j.state == SignalState::Amber;
             let promised_m = self.promised[j.lane.slot() as usize];
+            let needs_m = c.needs_m();
+            let stops_inside =
+                |users: InWays| users.first_to_stop.stops_m() < j.to_join_m + needs_m;
             let hold = if lit && !late {
                 Some(Hold::Signal)
+            } else if self.in_way[i].is_some_and(stops_inside) {
+                Some(Hold::Blocked)
             } else if !self.fits(lanes, c, j.lane, promised_m) {
                 Some(Hold::Room)
             } else if behind {
@@ -732,11 +1558,12 @@ impl TrafficFlow {
             let Some(hop) = c.ahead[j.hop as usize] else {
                 continue;
             };
-            let needs_m = c.needs_m();
             let mut comes_s = None;
             if let Some(hold) = hold {
                 self.entries[i].held = Some((j.hop as usize, hold));
-                self.lines[j.from.slot() as usize].held = true;
+                for line in [Some(j.from), j.also].into_iter().flatten() {
+                    self.lines[line.slot() as usize].held = true;
+                }
                 // One that has waited long enough keeps its way free of cars that could still
                 // stop, or a line without a gap would shut it out for ever.
                 if hold != Hold::Way || !has_waited_enough(c.gave_way_s) {
@@ -757,7 +1584,9 @@ impl TrafficFlow {
         }
         for j in &joining {
             self.promised[j.lane.slot() as usize] = 0.0;
-            self.lines[j.from.slot() as usize] = Line::default();
+            for line in [Some(j.from), j.also].into_iter().flatten() {
+                self.lines[line.slot() as usize] = Line::default();
+            }
         }
         self.joining = joining;
 
@@ -831,6 +1660,8 @@ impl TrafficFlow {
             let look = c.look_m().max(near);
             let mut to_line_m = c.to_piece_end_m();
             let mut from = c.lane;
+            // Until the front is over the first line.
+            let mut also = c.beside.and_then(|b| last_piece(lanes, b.lane));
             for (hop, h) in c.ahead.iter().flatten().enumerate() {
                 let crossing = hop == 0 && c.crossing;
                 let to_join_m = if crossing {
@@ -839,7 +1670,9 @@ impl TrafficFlow {
                     to_line_m + h.connector.length_m
                 };
                 if let Some(signal) = h.signal() {
-                    if !crossing && to_line_m > look {
+                    // One between two lanes is there for the ones behind it on the old lane, who may
+                    // look further than it does.
+                    if !crossing && to_line_m > look && also.is_none() {
                         break;
                     }
                     let state = lanes.signal_state(signal);
@@ -853,6 +1686,7 @@ impl TrafficFlow {
                         id: c.id,
                         car: i as u32,
                         hop: hop as u32,
+                        also: also.take(),
                         signal,
                         state,
                         is_in: crossing || (to_line_m < stopping && c.held_at != Some(from)),
@@ -924,6 +1758,10 @@ impl TrafficFlow {
             }
             *mine = Some(j.place);
             line.place = Some(j.place);
+            if let Some(also) = j.also {
+                let line = &mut self.lines[also.slot() as usize];
+                line.place = Some(line.place.map_or(j.place, |p| p.later(j.place)));
+            }
         }
         self.joining.sort_unstable_by(|a, b| {
             a.place
@@ -1112,18 +1950,32 @@ impl TrafficFlow {
     }
 
     /// Whether the car would be out of the junction behind it once it stood in `lane`, of
-    /// which `promised_m` goes to cars that are nearer. The road runs on through continuations.
+    /// which `promised_m` goes to cars that are nearer. The road runs on through continuations, up
+    /// to a car that waits to be let in or a road user, and in a lane that leads nowhere up to
+    /// where a car can still leave it.
     fn fits(&self, lanes: &LaneGraph, car: &Car, lane: LaneId, promised_m: f32) -> bool {
         let (mut id, mut start_m) = (lane, 0.0);
         let mut room_m = None;
         for _ in 0..WAY {
             let Some(l) = lanes.lane(id) else { break };
             let piece = Piece::lane(id);
+            let at = self.askers.partition_point(|a| a.piece < piece);
+            if let Some(a) = self.askers.get(at).filter(|a| a.piece == piece) {
+                room_m = Some(start_m + a.back_m);
+            }
             let at = self.pieces.partition_point(|p| p.piece < piece);
-            if let Some(last) = self.pieces.get(at).filter(|p| p.piece == piece) {
+            if let Some(last) = self.nearest_back(at, piece, None) {
                 let c = &self.cars[last.car as usize];
                 let rear_m = start_m + last.front_m - c.length_m + stopping_m(c.speed_mps);
-                room_m = Some(rear_m);
+                room_m = Some(room_m.map_or(rear_m, |m: f32| m.min(rear_m)));
+            }
+            if !self.crowd.is_empty() {
+                let (half_m, most_m) = (strip_half_m(car.width_m), promised_m + car.needs_m());
+                let on = self.crowd.on_lane(l, 0.0, half_m, most_m - start_m);
+                if let Some(users) = on {
+                    let rear_m = start_m + users.first_to_stop.stops_m();
+                    room_m = Some(room_m.map_or(rear_m, |m: f32| m.min(rear_m)));
+                }
             }
             start_m += l.length_m();
             let on = lanes
@@ -1139,13 +1991,19 @@ impl TrafficFlow {
         if room_m.is_none() && promised_m == 0.0 {
             return true;
         }
-        promised_m + car.needs_m() <= room_m.map_or(start_m, |r| r.min(start_m))
+        let mut most_m = room_m.map_or(start_m, |r| r.min(start_m));
+        if let Some(end_m) = ends_after_m(lanes, lane)
+            && let Some((_, count)) = needs(lanes, lane)
+        {
+            most_m = most_m.min(end_m - changes_m(count, car.length_m) - SPARE_M);
+        }
+        promised_m + car.needs_m() <= most_m
     }
 
     /// The speed car `i` ends the tick with. The car in front, the line it is held at, the end
     /// of its way and every slower piece ahead all count, and the hardest braking wins: a car in
     /// front must not hide a line or a bend behind it.
-    fn next_speed(&self, i: usize, decel: f32) -> f32 {
+    fn next_speed(&self, lanes: &LaneGraph, i: usize, decel: f32) -> f32 {
         let c = &self.cars[i];
         let e = &self.entries[i];
         let look = c.look_m();
@@ -1183,6 +2041,23 @@ impl TrafficFlow {
             let gap = front_m - lead.length_m;
             a = a.min(c.follow_mps2(gap, lead.speed_mps, CAR_COMFORT_MPS2));
         }
+        // Until it is past the one ahead on its old lane, a car that changes follows that too.
+        if let Some(b) = c.old_lane()
+            && let Some((lead, gap)) = self.ahead_on(lanes, i, b.lane, c.beside_m(&b), look)
+        {
+            a = a.min(c.follow_mps2(gap, lead.speed_mps, CAR_COMFORT_MPS2));
+        }
+        if let Some(users) = self.in_way[i] {
+            a = a.min(c.follow_all_mps2(users));
+        }
+        if c.stop_short_m < look {
+            a = a.min(c.stop_mps2(c.stop_short_m));
+        }
+        if let Some(other) = c.lets_in {
+            let mps = self.cars[other.car as usize].speed_mps;
+            let model = c.follow_mps2(other.gap_m, mps, CAR_COMFORT_MPS2);
+            a = a.min(model.max(-NEEDED_MPS2));
+        }
         let v = c.speed_mps;
         let least = v - MAX_DECEL_MPS2 * self.dt;
         (v + a * self.dt).min(most).max(least).max(0.0)
@@ -1210,6 +2085,7 @@ impl TrafficFlow {
         };
         let standing = |c: &&Car| c.speed_mps < STANDING_MPS;
         let inside = |c: &&Car| c.crossing && c.ahead[0].is_some_and(|h| h.is_junction());
+        let waits = |c: &&Car| c.need.is_some() && c.change.is_none() && !c.stays;
         self.stats = TrafficStats {
             cars: self.cars.len() as u32,
             standing: self.cars.iter().filter(standing).count() as u32,
@@ -1217,6 +2093,9 @@ impl TrafficFlow {
             held_by_room: held(Hold::Room),
             held_by_way: held(Hold::Way),
             standing_inside: self.cars.iter().filter(standing).filter(inside).count() as u32,
+            changing: self.cars.iter().filter(|c| c.change.is_some()).count() as u32,
+            waiting_to_change: self.cars.iter().filter(standing).filter(waits).count() as u32,
+            blocked: self.blocked().count() as u32,
         };
         self.at_end.clear();
         for c in self.cars.iter().filter(standing) {
@@ -1234,12 +2113,14 @@ impl Car {
             turns: self.turns,
             crossing: self.crossing,
             next: self.ahead[0].map(|h| h.connector.to),
+            changes: self.changes,
         }
     }
 
     /// The road from the rear to the lane after the next connector.
     fn road(&self, lanes: &LaneGraph, out: &mut Road) {
         out.points.clear();
+        out.change = None;
         let lane = |id: LaneId, out: &mut Road| {
             if let Some(l) = lanes.lane(id) {
                 out.points.extend(l.points());
@@ -1253,9 +2134,24 @@ impl Car {
                 out.points.extend(place.map(|(pos, _)| pos));
             }
         };
+        // How far each piece begins behind the front, the last one first.
+        let mut begins_m = self.s_m
+            + self
+                .covers
+                .iter()
+                .flatten()
+                .map(|b| b.length_m)
+                .sum::<f32>();
         for b in self.covers.iter().rev().flatten() {
+            let from_m = begins_m;
+            begins_m -= b.length_m;
             match b.connector {
-                None => lane(b.lane, out),
+                None => match b.beside {
+                    Some(old) => {
+                        self.change_road(lanes, b.lane, b.length_m, &old, -from_m, out);
+                    }
+                    None => lane(b.lane, out),
+                },
                 Some((to, _)) => {
                     let mut ways = lanes.successors(b.lane).iter();
                     if let Some(c) = ways.find(|c| c.to == to) {
@@ -1267,16 +2163,101 @@ impl Car {
         out.front = out.points.len();
         match &self.ahead[0] {
             Some(hop) if self.crossing => connector(&hop.connector, out),
-            _ => lane(self.lane, out),
+            _ => match &self.beside {
+                Some(old) => {
+                    out.change =
+                        self.change_road(lanes, self.lane, self.lane_length_m, old, -self.s_m, out);
+                }
+                None => lane(self.lane, out),
+            },
         }
         out.next = out.points.len();
         if let Some(hop) = &self.ahead[0] {
             if !self.crossing {
                 connector(&hop.connector, out);
             }
-            lane(hop.connector.to, out);
+            let to = hop.connector.to;
+            // A change goes on over a cell edge.
+            let old = self.beside.filter(|_| !self.crossing && !hop.is_junction());
+            match old.and_then(|old| old.next(lanes, to)) {
+                Some(old) => {
+                    let from_m = self.to_piece_end_m();
+                    self.change_road(lanes, to, hop.lane_length_m, &old, from_m, out);
+                }
+                None => lane(to, out),
+            }
         }
         out.piece_m = self.piece_length_m();
+    }
+
+    /// Writes the road over a piece of `lane` that begins `from_m` ahead of the front and has the
+    /// old lane beside it: along the old lane up to the change, then over, then along the new one.
+    /// Gives where the change begins and ends on it.
+    fn change_road(
+        &self,
+        lanes: &LaneGraph,
+        lane: LaneId,
+        length_m: f32,
+        old: &Beside,
+        from_m: f32,
+        out: &mut Road,
+    ) -> Option<[(usize, f32); 2]> {
+        let (change, new, was) = (self.change?, lanes.lane(lane)?, lanes.lane(old.lane)?);
+        let on = |at_m: f32| at_m.clamp(0.0, length_m);
+        let begins_m = on(-change.done_m - from_m);
+        let ends_m = on(change.length_m - change.done_m - from_m);
+        let share = length_m / old.length_m;
+        let mut places = std::mem::take(&mut out.places);
+        places.clear();
+        places.extend([0.0, begins_m, ends_m, length_m]);
+        let mut corners = |lane: &euc_nav::Lane, share: f32, from_m: f32, to_m: f32| {
+            let (mut at_m, mut last) = (0.0, None::<WorldPos>);
+            for point in lane.points() {
+                at_m += last.map_or(0.0, |last| point.relative_to(last).length()) * share;
+                last = Some(point);
+                if at_m > from_m && at_m < to_m {
+                    places.push(at_m);
+                }
+            }
+        };
+        corners(was, share, 0.0, begins_m);
+        corners(new, 1.0, ends_m, length_m);
+        let steps = ((ends_m - begins_m) / CURVE_STEP_M).ceil() as u32;
+        places.extend((1..steps).map(|k| begins_m + (ends_m - begins_m) * k as f32 / steps as f32));
+        places.sort_unstable_by(f32::total_cmp);
+        places.dedup();
+        let mut marks = [(out.points.len(), begins_m), (out.points.len(), ends_m)];
+        for s_m in &places {
+            for (point, at_m) in &mut marks {
+                if s_m == at_m {
+                    *point = out.points.len();
+                }
+            }
+            let p = (change.done_m + from_m + s_m) / change.length_m;
+            let (over, _) = across(p);
+            let (to, from) = (new.point_at(*s_m), was.point_at(*s_m / share));
+            out.points
+                .push(to.offset(from.relative_to(to) * (1.0 - over)));
+        }
+        out.places = places;
+        Some(marks)
+    }
+
+    /// Where the front is on its lane, or on its way to it from the one beside, and the way it
+    /// goes there.
+    fn on_lane(&self, lanes: &LaneGraph) -> Option<(WorldPos, Vec3)> {
+        let lane = lanes.lane(self.lane)?;
+        let (pos, forward) = (lane.point_at(self.s_m), lane.direction_at(self.s_m));
+        let (Some(change), Some(b)) = (self.change, self.beside) else {
+            return Some((pos, forward));
+        };
+        let (old, at_m) = (lanes.lane(b.lane)?, self.beside_m(&b));
+        let (over, slope) = across(change.done_m / change.length_m);
+        let from = old.point_at(at_m).relative_to(pos);
+        let along = old.direction_at(at_m) * (b.length_m / self.lane_length_m);
+        let turned = forward * over + along * (1.0 - over) - from * (slope / change.length_m);
+        let forward = turned.normalize_or_zero();
+        Some((pos.offset(from * (1.0 - over)), forward))
     }
 
     /// The car on a connector whose line its front crossed at `tick`, and is `front_m` past.
@@ -1318,19 +2299,187 @@ impl Car {
         (self.piece_length_m() - self.s_m).max(0.0)
     }
 
-    /// Every piece the body touches and how far along it the front is, or has gone past.
-    fn touches(&self) -> impl Iterator<Item = (Piece, f32)> + '_ {
+    /// Every piece the body touches, how far along it the front is, or has gone past, and
+    /// whether it is one of the car's own lane. A car that changes is on the old lane too.
+    fn touches(&self) -> impl Iterator<Item = (Piece, f32, bool)> + '_ {
+        let both = |piece, front_m, length_m, beside: Option<Beside>| {
+            let old = beside.map(|b| (Piece::lane(b.lane), b.at_m(front_m, length_m), false));
+            std::iter::once((piece, front_m, true)).chain(old)
+        };
         let mut past = self.s_m;
-        let behind = self.covers.iter().flatten().map(move |b| {
+        let behind = self.covers.iter().flatten().flat_map(move |b| {
             past += b.length_m;
-            (b.piece, past)
+            both(b.piece, past, b.length_m, b.beside)
         });
-        std::iter::once((self.piece(), self.s_m)).chain(behind)
+        both(self.piece(), self.s_m, self.lane_length_m, self.beside).chain(behind)
+    }
+
+    /// Where the front is beside its own place.
+    fn beside_m(&self, b: &Beside) -> f32 {
+        b.at_m(self.s_m, self.lane_length_m)
+    }
+
+    /// The lane a car that changes still has to follow others on.
+    fn old_lane(&self) -> Option<Beside> {
+        let change = self.change?;
+        let follows = change.done_m < PAST * change.length_m;
+        self.beside.filter(|_| follows)
+    }
+
+    /// Whether the car may be behind all of these.
+    fn clears(&self, ahead: InWays) -> bool {
+        let mut all = ahead.both().into_iter();
+        all.all(|one| self.clear(one.gap_m, one.mps))
+    }
+
+    /// Whether the car may be `gap` behind one that goes `front_mps`: it keeps its distance, and
+    /// can stop behind it without braking hard.
+    fn clear(&self, gap: f32, front_mps: f32) -> bool {
+        gap >= self.driver.min_gap_m && stopping_m(self.speed_mps) <= gap + stopping_m(front_mps)
+    }
+
+    /// The road to one ahead that a change of `change_m` needs, so that the car is past it and
+    /// does not creep up to it half way over.
+    fn way_out_m(&self, change_m: f32) -> f32 {
+        PAST * change_m + self.driver.min_gap_m + CREEP_M
+    }
+
+    /// The road until the back is out of the junction the car is in, 0 if it is in none.
+    fn to_be_out_m(&self) -> f32 {
+        if self.crossing {
+            return self.to_piece_end_m() + self.length_m;
+        }
+        let mut on_street_m = self.s_m;
+        for b in self.covers.iter().flatten() {
+            if b.connector.is_some() {
+                return self.length_m - on_street_m;
+            }
+            on_street_m += b.length_m;
+        }
+        0.0
+    }
+
+    /// For a car with one `gap` ahead: `None` if a line is between them, which it can still stop
+    /// at. Else, for a car that is in the junction behind that street, or can not stop before it,
+    /// how far its front is past the street's beginning.
+    fn street_m(&self, gap: f32) -> Option<Option<f32>> {
+        let mut at_m = self.to_piece_end_m();
+        let mut begins_m = None;
+        if self.crossing {
+            begins_m = Some(-at_m);
+        } else if self.to_be_out_m() > 0.0 {
+            begins_m = Some(self.length_m - self.to_be_out_m());
+        }
+        for (hop, h) in self.ahead.iter().flatten().enumerate() {
+            if at_m > gap {
+                break;
+            }
+            if h.is_junction() && !(hop == 0 && self.crossing) {
+                let is_in =
+                    at_m < stopping_m(self.speed_mps) && self.held_at != self.leaves_at(hop);
+                if !is_in {
+                    return None;
+                }
+                begins_m = Some(-(at_m + h.connector.length_m));
+            }
+            at_m += h.lane_length_m;
+            if !(hop == 0 && self.crossing) {
+                at_m += h.connector.length_m;
+            }
+        }
+        Some(begins_m)
+    }
+
+    /// Where the back would be on the lane beside the car's own.
+    fn back_beside(&self, lanes: &LaneGraph, side: Side) -> Option<(LaneId, f32)> {
+        let (mut lane, mut piece_m) = (self.lane, self.lane_length_m);
+        let mut back_m = self.s_m - self.length_m;
+        for b in self.covers.iter().flatten() {
+            if back_m >= 0.0 {
+                break;
+            }
+            (lane, piece_m) = (b.lane, b.length_m);
+            back_m += b.length_m;
+        }
+        let b = Beside::of(lanes, beside(lanes, lane, side)?)?;
+        Some((b.lane, b.at_m(back_m.max(0.0), piece_m)))
+    }
+
+    /// Where the car would be on the lane beside its own, if the road allows it to change: no part
+    /// of it is in a junction, both lanes stay beside each other until it is over, and the line
+    /// ahead is far enough that it need not be let through yet.
+    fn move_to(&self, lanes: &LaneGraph, side: Side) -> Option<Move> {
+        let lane = beside(lanes, self.lane, side)?;
+        for b in self.covers.iter().flatten() {
+            if b.connector.is_some() {
+                return None;
+            }
+            beside(lanes, b.lane, side)?;
+        }
+        let length_m = lanes.lane(lane)?.length_m();
+        let s_m = self.s_m * length_m / self.lane_length_m;
+        let change_m = change_m(self.length_m, self.speed_mps);
+        let line_m = change_m.max(1.5 * stopping_m(self.speed_mps) + 1.0);
+        let (mut old, mut new, mut ahead_m) = (self.lane, lane, length_m - s_m);
+        while ahead_m < line_m {
+            let next = next_piece(lanes, new)?;
+            if ahead_m < change_m {
+                old = next_piece(lanes, old)?;
+                if beside(lanes, old, side) != Some(next) {
+                    return None;
+                }
+            }
+            new = next;
+            ahead_m += lanes.lane(new)?.length_m();
+        }
+        Some(Move {
+            side,
+            lane,
+            s_m,
+            change_m,
+        })
+    }
+
+    /// The car in the first tick of a change. The new lane is its lane, and it draws its way ahead
+    /// from there.
+    fn begun(&self, lanes: &LaneGraph, to: &Move, tick: u64) -> Option<Self> {
+        let mut new = self.clone();
+        for b in new.covers.iter_mut().flatten() {
+            let lane = beside(lanes, b.lane, to.side)?;
+            b.beside = Beside::of(lanes, b.lane);
+            (b.lane, b.piece) = (lane, Piece::lane(lane));
+            b.length_m = lanes.lane(lane)?.length_m();
+        }
+        let lane = lanes.lane(to.lane)?;
+        new.beside = Beside::of(lanes, self.lane);
+        new.lane = to.lane;
+        new.lane_length_m = lane.length_m();
+        new.lane_mps = self.wants_on(lane.speed_limit_mps());
+        new.s_m = to.s_m;
+        new.change = Some(Change {
+            done_m: 0.0,
+            length_m: to.change_m,
+        });
+        new.changes += 1;
+        new.changed = tick;
+        (new.waited_s, new.gave_way_s, new.held_at) = (0.0, 0.0, None);
+        (new.stood_s, new.open_s, new.asks, new.lets_in) = (0.0, 0.0, false, None);
+        (new.stays, new.stop_short_m) = (false, f32::INFINITY);
+        new.need = needs(lanes, new.lane);
+        new.ahead.fill(None);
+        new.dead_end = false;
+        new.draw(lanes);
+        Some(new)
+    }
+
+    /// The road that is not there for others where the car stands.
+    fn keeps_m(&self) -> f32 {
+        self.length_m + self.driver.min_gap_m
     }
 
     /// The road the car takes up standing in a street, with what it keeps in front and behind.
     fn needs_m(&self) -> f32 {
-        self.length_m + self.driver.min_gap_m + CREEP_M
+        self.keeps_m() + CREEP_M
     }
 
     fn wants_mps(&self) -> f32 {
@@ -1353,9 +2502,43 @@ impl Car {
         LOOK * self.wants_m(0.0, LINE_COMFORT_MPS2)
     }
 
+    /// How far ahead a road user counts: also through every junction whose line is near, or one that
+    /// stands at a line would drive in to somebody it does not see from there.
+    fn looks_for_users_m(&self) -> f32 {
+        let near_m = LOOKS_FOR_USERS * self.wants_m(0.0, LINE_COMFORT_MPS2);
+        let mut look_m = near_m;
+        let mut at_m = self.to_piece_end_m();
+        for (n, h) in self.ahead.iter().flatten().enumerate() {
+            if at_m > near_m {
+                break;
+            }
+            let is_on = n == 0 && self.crossing;
+            if h.connector.length_m > 0.0 && !is_on {
+                at_m += h.connector.length_m;
+                look_m = look_m.max(at_m + self.needs_m());
+            }
+            at_m += h.lane_length_m;
+        }
+        look_m
+    }
+
+    /// Where the front is.
+    fn front(&self, lanes: &LaneGraph) -> Option<WorldPos> {
+        match &self.ahead[0] {
+            Some(hop) if self.crossing => lanes.connector_at(&hop.connector, self.s_m),
+            _ => self.on_lane(lanes),
+        }
+        .map(|(pos, _)| pos)
+    }
+
     /// The model's acceleration on an empty road.
     fn free_mps2(&self) -> f32 {
-        let x = self.speed_mps / self.wants_mps();
+        self.free_at(self.wants_mps())
+    }
+
+    /// The same for a car that wants to go `mps`.
+    fn free_at(&self, mps: f32) -> f32 {
+        let x = self.speed_mps / mps;
         let x2 = x * x;
         self.driver.max_accel_m_s2 * (1.0 - x2 * x2)
     }
@@ -1364,6 +2547,22 @@ impl Car {
     fn follow_mps2(&self, gap: f32, lead_mps: f32, most_comfort: f32) -> f32 {
         let x = self.wants_m(lead_mps, most_comfort) / gap.max(0.01);
         self.free_mps2() - self.driver.max_accel_m_s2 * x * x
+    }
+
+    /// The same behind all of these.
+    fn follow_all_mps2(&self, ahead: InWays) -> f32 {
+        let [a, b] = ahead
+            .both()
+            .map(|one| self.follow_mps2(one.gap_m, one.mps, CAR_COMFORT_MPS2));
+        a.min(b)
+    }
+
+    /// Whether the light at the next line on the car's way says stop.
+    fn waits_for_green(&self, lanes: &LaneGraph) -> bool {
+        let next = self.ahead.iter().flatten().skip(usize::from(self.crossing));
+        let signal = next.filter_map(Hop::signal).next();
+        let state = signal.map(|signal| lanes.signal_state(signal));
+        matches!(state, Some(SignalState::Amber | SignalState::Red))
     }
 
     /// The acceleration of a car that stops for a line. Where the model would brake too late
@@ -1379,33 +2578,65 @@ impl Car {
     }
 
     /// The road between this car's front and the back of `other`, along this car's way. None
-    /// if `other` is not on it.
-    fn gap_to(&self, other: &Car) -> Option<f32> {
-        let on = |piece: Piece, past_m: f32| {
-            let ahead = other
-                .touches()
-                .find(|(p, front)| *p == piece && *front >= past_m);
-            ahead.map(|(_, front)| front - other.length_m)
-        };
-        if let Some(rear) = on(self.piece(), self.s_m) {
+    /// if `other` is not on it. A car that changes lanes has two ways, and the nearer counts.
+    fn gap_to(&self, lanes: &LaneGraph, other: &Car) -> Option<f32> {
+        let (own, old) = (
+            self.gap_on_own(other, true),
+            self.gap_on_old(lanes, other, true),
+        );
+        match (own, old) {
+            (Some(own), Some(old)) => Some(own.min(old)),
+            (own, old) => own.or(old),
+        }
+    }
+
+    /// [`Self::gap_to`] along the car's own lane and the way drawn from it. `both`: `other` counts
+    /// where it is on its old lane too.
+    fn gap_on_own(&self, other: &Car, both: bool) -> Option<f32> {
+        if let Some(rear) = other.rear_on(self.piece(), self.s_m, both) {
             return Some(rear - self.s_m);
         }
         let mut at = self.to_piece_end_m();
         let mut from = self.lane;
         for (n, h) in self.ahead.iter().flatten().enumerate() {
             if !(n == 0 && self.crossing) {
-                if let Some(rear) = on(Piece::out_of(from), 0.0) {
+                if let Some(rear) = other.rear_on(Piece::out_of(from), 0.0, both) {
                     return Some(at + rear);
                 }
                 at += h.connector.length_m;
             }
             from = h.connector.to;
-            if let Some(rear) = on(Piece::lane(from), 0.0) {
+            if let Some(rear) = other.rear_on(Piece::lane(from), 0.0, both) {
                 return Some(at + rear);
             }
             at += h.lane_length_m;
         }
         None
+    }
+
+    /// [`Self::gap_to`] along the lane the car is leaving, to its end.
+    fn gap_on_old(&self, lanes: &LaneGraph, other: &Car, both: bool) -> Option<f32> {
+        let b = self.old_lane()?;
+        let s_m = self.beside_m(&b);
+        if let Some(rear) = other.rear_on(Piece::lane(b.lane), s_m, both) {
+            return Some(rear - s_m);
+        }
+        let (mut lane, mut at) = (b.lane, b.length_m - s_m);
+        for _ in 0..WAY {
+            lane = next_piece(lanes, lane)?;
+            if let Some(rear) = other.rear_on(Piece::lane(lane), 0.0, both) {
+                return Some(at + rear);
+            }
+            at += lanes.lane(lane)?.length_m();
+        }
+        None
+    }
+
+    /// Where the back is on a piece the body touches, if the front is at `past_m` or further.
+    fn rear_on(&self, piece: Piece, past_m: f32, both: bool) -> Option<f32> {
+        let mut on = self.touches();
+        let on = on.find(|(p, front, own)| *p == piece && *front >= past_m && (both || *own));
+        on.map(|(_, front, _)| front - self.length_m)
     }
 
     /// Whether the graph still has every piece of road under the car.
@@ -1429,6 +2660,7 @@ impl Car {
             self.lane_length_m = l.length_m();
             self.lane_mps = self.wants_on(l.speed_limit_mps());
         }
+        self.need = needs(lanes, self.lane);
         let mut from = self.lane;
         for n in 0..WAY {
             let Some(hop) = self.ahead[n] else { break };
@@ -1543,11 +2775,14 @@ impl Car {
                     lane: self.lane,
                     connector,
                     crossed: self.crossed,
+                    beside: self.beside,
                 });
             }
             if self.crossing || hop.connector.length_m <= 0.0 {
                 self.crossing = false;
                 self.lane = hop.connector.to;
+                self.beside = self.beside.and_then(|b| b.next(lanes, self.lane));
+                self.need = needs(lanes, self.lane);
                 self.lane_length_m = hop.lane_length_m;
                 self.lane_mps = hop.lane_mps;
                 self.ahead[0] = None;
@@ -1556,6 +2791,7 @@ impl Car {
                 self.draw(lanes);
             } else {
                 self.crossing = true;
+                self.beside = None;
                 self.crossed = tick;
                 self.gave_way_s = 0.0;
             }
@@ -1567,11 +2803,54 @@ impl Car {
             }
             past += b.map_or(0.0, |b| b.length_m);
         }
+        if let Some(change) = &mut self.change {
+            change.done_m += self.moved_m;
+            // Its back is over too.
+            if change.done_m >= change.length_m + self.length_m {
+                self.change = None;
+                self.changed = tick;
+                self.beside = None;
+                for b in self.covers.iter_mut().flatten() {
+                    b.beside = None;
+                }
+            }
+        }
     }
 }
 
+/// The last piece of a street's lane, where its line is.
+fn last_piece(lanes: &LaneGraph, lane: LaneId) -> Option<LaneId> {
+    let mut id = lane;
+    for _ in 0..WAY {
+        match next_piece(lanes, id) {
+            Some(next) => id = next,
+            None => return Some(id),
+        }
+    }
+    None
+}
+
+/// The lane beside one that leads nowhere, on the side of the way out, for a car that is too near
+/// the end to change into it by itself.
+pub(crate) fn way_out(lanes: &LaneGraph, lane: LaneId, s_m: f32, length_m: f32) -> Option<LaneId> {
+    let (side, _) = needs(lanes, lane)?;
+    beside(lanes, lane, side)
+        .filter(|_| to_change_m(lanes, lane, s_m.max(length_m), length_m) < 0.0)
+}
+
+/// The road from `s_m` on a lane to the last place where a car can still change out of it, less
+/// than 0 past that place, and infinite where it need not.
+pub(crate) fn to_change_m(lanes: &LaneGraph, lane: LaneId, s_m: f32, length_m: f32) -> f32 {
+    let Some(end_m) = ends_after_m(lanes, lane) else {
+        return f32::INFINITY;
+    };
+    needs(lanes, lane).map_or(f32::INFINITY, |(_, count)| {
+        end_m - s_m - changes_m(count, length_m) - SPARE_M
+    })
+}
+
 /// The road a car needs to stop at 3 m/s².
-fn stopping_m(speed_mps: f32) -> f32 {
+pub(crate) fn stopping_m(speed_mps: f32) -> f32 {
     speed_mps * speed_mps / (2.0 * STOP_DECEL_MPS2)
 }
 
@@ -1616,13 +2895,16 @@ impl Traffic {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/roads.rs"]
-mod roads;
+#[path = "../tests/support/watch.rs"]
+mod watch;
 
 #[cfg(test)]
 mod tests {
-    use super::roads::{cross, lane_at, End, Roads, ONE_WAY, TWO_ONE_WAY};
+    use std::collections::BTreeMap;
+
+    use super::watch::Watch;
     use super::*;
+    use crate::roads::{cross, lane_at, End, Roads, ONE_WAY, THREE_ONE_WAY, TWO_ONE_WAY};
 
     #[test]
     fn a_held_car_keeps_its_line_over_a_cell_edge() {
@@ -1647,6 +2929,7 @@ mod tests {
             s_m,
             speed_mps: 12.0,
             length_m: 4.5,
+            width_m: 1.8,
             driver: DriverParams::default(),
         };
         flow.insert(&g, car).unwrap();
@@ -1672,6 +2955,7 @@ mod tests {
             s_m,
             speed_mps: 0.0,
             length_m: 4.5,
+            width_m: 1.8,
             driver: DriverParams::default(),
         };
         let goes_there = |seed: &u64| {
@@ -1779,5 +3063,515 @@ mod tests {
         }
         assert!(both_in > 60, "{both_in}");
         assert!(flow.cars.iter().all(|c| c.turns > 0 && !c.crossing));
+    }
+
+    fn plain(id: u64, (lane, s_m): (LaneId, f32), speed_mps: f32) -> TrafficCar {
+        TrafficCar {
+            id: AgentId(id),
+            seed: id,
+            lane,
+            s_m,
+            speed_mps,
+            length_m: 4.5,
+            width_m: 1.8,
+            driver: DriverParams::default(),
+        }
+    }
+
+    /// Makes a car brake `mps2` until it stands, whatever is ahead of it.
+    fn brake(c: &mut Car, mps2: f32) {
+        // Where the model's pull towards the wanted speed is just that.
+        let over = (1.0 + mps2 / c.driver.max_accel_m_s2).sqrt().sqrt();
+        c.lane_mps = (c.speed_mps / over).max(1.0e-3);
+    }
+
+    /// Begins a change of car 0 to the left as the rules allow it, or says no.
+    fn begin(flow: &mut TrafficFlow, g: &LaneGraph) -> bool {
+        flow.note_pieces();
+        let c = &flow.cars[0];
+        let to = c.move_to(g, Side::Left).unwrap();
+        let new = c.begun(g, &to, 1).unwrap();
+        let may = flow.may_begin(g, 0, &new, NEEDED_MPS2);
+        if may {
+            flow.cars[0] = new;
+        }
+        may
+    }
+
+    #[test]
+    fn the_one_ahead_may_stop() {
+        let mut r = Roads::default();
+        r.street(End::Open(0.0, 0.0), End::Open(700.0, 0.0), TWO_ONE_WAY);
+        let g = r.graph();
+        // At 3 m/s² the rule for the first tick is enough on the old lane. A driver may brake harder
+        // than that, and then only following the one ahead there helps.
+        for (what, z, mps2) in [("new", -1.75, 3.0), ("old", 1.75, 3.0), ("old", 1.75, 5.0)] {
+            for tenth in 0..10 {
+                let at = |x: f32, z: f32| lane_at(&g, x, z, 1.0, 0.0);
+                // The nearest place ahead of it that lets it begin.
+                let mut flow = (0..160)
+                    .find_map(|k| {
+                        let mut flow = TrafficFlow::new(60).unwrap();
+                        flow.insert(&g, plain(0, at(30.0, 1.75), 11.0)).unwrap();
+                        let lead = plain(1, at(37.0 + 0.25 * k as f32, z), 11.0);
+                        flow.insert(&g, lead).ok()?;
+                        begin(&mut flow, &g).then_some(flow)
+                    })
+                    .unwrap();
+                // Nobody goes back for a gain.
+                flow.cars
+                    .iter_mut()
+                    .for_each(|c| c.driver.change_threshold_m_s2 = 100.0);
+                let mut watch = Watch::default();
+                let mut least_m = f32::INFINITY;
+                let (mut brakes, mut stood) = (false, 0);
+                let limit = flow.cars[1].lane_mps;
+                for tick in 0..60 * 60 {
+                    let change = flow.cars[0].change;
+                    let done = change.map_or(1.0, |c| c.done_m / c.length_m);
+                    brakes |= done >= tenth as f32 / 10.0;
+                    if brakes && stood < 600 {
+                        brake(&mut flow.cars[1], mps2);
+                        stood += u32::from(flow.cars[1].speed_mps < STANDING_MPS);
+                    } else {
+                        flow.cars[1].lane_mps = limit;
+                    }
+                    flow.step(&g);
+                    watch.see(&g, &flow);
+                    let touch = watch.touching(&flow);
+                    assert_eq!(
+                        touch, None,
+                        "{what} {mps2}, from {tenth} tenths, tick {tick}"
+                    );
+                    if let Some(gap) = flow.cars[0].gap_to(&g, &flow.cars[1]) {
+                        least_m = least_m.min(gap);
+                    }
+                    if stood >= 600 && flow.cars[0].change.is_none() {
+                        break;
+                    }
+                }
+                assert!(
+                    stood >= 600 && flow.cars[0].change.is_none(),
+                    "{what} {tenth}"
+                );
+                assert!(least_m > 0.5, "{what} {tenth}: {least_m} m");
+            }
+        }
+    }
+
+    #[test]
+    fn promised_room_stays() {
+        // Two long lorries are in the junction on their way to the right lane, which has room for
+        // the two and no more. One on the left lane would have more road ahead on the right one.
+        let mut r = Roads::default();
+        let j = r.junction_of(0.0, 0.0, 30.0);
+        r.street(End::Open(-150.0, 0.0), End::At(j), TWO_ONE_WAY);
+        r.street(End::At(j), End::Open(150.0, 0.0), TWO_ONE_WAY);
+        let g = r.graph();
+        let run = |lorries: bool| {
+            let mut flow = TrafficFlow::new(60).unwrap();
+            let out = |id, s_m: f32, z| plain(id, lane_at(&g, 30.0 + s_m, z, 1.0, 0.0), 0.0);
+            flow.insert(&g, out(0, 64.5, 1.75)).unwrap();
+            flow.insert(&g, out(1, 48.0, -1.75)).unwrap();
+            let mut waits = out(15, 24.5, -1.75);
+            (waits.driver.politeness, waits.driver.change_threshold_m_s2) = (0.0, 0.0);
+            flow.insert(&g, waits).unwrap();
+            if lorries {
+                for (id, in_m) in [(20, 28.0), (21, 1.0)] {
+                    let line = lane_at(&g, -31.0, 1.75, 1.0, 0.0);
+                    let mut c = plain(id, (line.0, line.1), 0.0);
+                    c.length_m = 25.0;
+                    flow.insert(&g, c).unwrap();
+                    let c = flow.cars.last_mut().unwrap();
+                    c.advance(c.to_piece_end_m() + in_m, 1, &g);
+                    c.speed_mps = 3.0;
+                }
+            }
+            let mut inside = 0;
+            for _ in 0..40 * 60 {
+                for k in [0, 1] {
+                    flow.cars[k].lane_mps = 1.0e-3;
+                }
+                flow.step(&g);
+                inside = inside.max(flow.stats().standing_inside);
+            }
+            (flow.cars[2].changes, inside)
+        };
+        assert_eq!(run(true), (0, 0));
+        assert_eq!(run(false), (1, 0), "the lorries are what it waits for");
+    }
+
+    /// Two lanes east over a junction, and a street from the north that crosses them.
+    fn two_lanes_crossed() -> LaneGraph {
+        let mut r = Roads::default();
+        let j = r.junction(0.0, 0.0);
+        r.street(End::Open(-150.0, 0.0), End::At(j), TWO_ONE_WAY);
+        r.street(End::At(j), End::Open(150.0, 0.0), TWO_ONE_WAY);
+        r.street(End::Open(0.0, -150.0), End::At(j), ONE_WAY);
+        r.street(End::At(j), End::Open(0.0, 150.0), ONE_WAY);
+        r.graph()
+    }
+
+    #[test]
+    fn a_car_between_two_lanes_holds_both() {
+        let g = two_lanes_crossed();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let west = |x: f32, z: f32| lane_at(&g, x, z, 1.0, 0.0);
+        let north = lane_at(&g, 0.0, -30.0, 0.0, 1.0);
+        flow.insert(&g, bound(&g, 0, west(-32.0, 1.75), Vec3::X))
+            .unwrap();
+        assert!(begin(&mut flow, &g));
+        // It stands half over before its line, for there is no room behind the junction.
+        let c = &mut flow.cars[0];
+        c.advance(16.0, 1, &g);
+        c.change.as_mut().unwrap().done_m = 8.0;
+        assert!(c.to_piece_end_m() < 2.5 && !c.crossing);
+        for (id, x) in [(5, 19.0), (6, 26.0)] {
+            flow.insert(&g, plain(id, west(x, -1.75), 0.0)).unwrap();
+        }
+        let next = bound(&g, 1, west(-24.0, 1.75), Vec3::X);
+        flow.insert(&g, next).unwrap();
+        flow.insert(&g, bound(&g, 2, north, Vec3::Z)).unwrap();
+        for tick in 0..20 * 60 {
+            for c in flow.cars.iter_mut().filter(|c| c.id.0 >= 5) {
+                c.lane_mps = 1.0e-3;
+            }
+            flow.step(&g);
+            assert!(flow.cars[0].change.is_some());
+            assert!(flow.entries[1].held.is_some(), "not held at tick {tick}");
+        }
+        assert!(flow.cars[2].turns > 0, "the one that crosses waits");
+        assert_eq!(flow.stats().held_by_way, 0);
+    }
+
+    #[test]
+    fn a_changer_far_from_its_line_holds_it() {
+        let g = two_lanes_crossed();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let west = |x: f32, z: f32| lane_at(&g, x, z, 1.0, 0.0);
+        // It stands between two lanes 22 m from the line, behind a row that has no room to go to.
+        flow.insert(&g, bound(&g, 0, west(-44.0, 1.75), Vec3::X))
+            .unwrap();
+        assert!(begin(&mut flow, &g));
+        let c = &mut flow.cars[0];
+        c.advance(8.0, 1, &g);
+        c.change.as_mut().unwrap().done_m = 8.0;
+        assert!((20.0..25.0).contains(&c.to_piece_end_m()));
+        for (id, x) in [(5, 19.0), (6, 26.0)] {
+            flow.insert(&g, plain(id, west(x, -1.75), 0.0)).unwrap();
+        }
+        for (id, x) in [(7, -15.0), (8, -22.0), (9, -29.0)] {
+            flow.insert(&g, bound(&g, id, west(x, -1.75), Vec3::X))
+                .unwrap();
+        }
+        let mut next = bound(&g, 1, west(-44.0, 1.75), Vec3::X);
+        next.driver.max_accel_m_s2 = 6.0;
+        flow.insert(&g, next).unwrap();
+        let north = lane_at(&g, 0.0, -30.0, 0.0, 1.0);
+        flow.insert(&g, bound(&g, 2, north, Vec3::Z)).unwrap();
+        let at = |flow: &TrafficFlow, id: u64| flow.cars.iter().position(|c| c.id.0 == id);
+        for tick in 0..20 * 60 {
+            for c in flow.cars.iter_mut().filter(|c| c.id.0 >= 5) {
+                c.lane_mps = 1.0e-3;
+            }
+            flow.step(&g);
+            let next = at(&flow, 1).unwrap();
+            assert!(flow.cars[0].change.is_some());
+            assert!(
+                flow.entries[next].held.is_some(),
+                "it claims its way at tick {tick}"
+            );
+        }
+        let crosses = at(&flow, 2).unwrap();
+        assert!(flow.cars[crosses].turns > 0, "the one that crosses waits");
+    }
+
+    #[test]
+    fn a_long_one_that_goes_round_is_seen_behind_the_one_it_passes() {
+        let mut r = Roads::default();
+        r.street(End::Open(0.0, 0.0), End::Open(400.0, 0.0), TWO_ONE_WAY);
+        let g = r.graph();
+        let on = |x: f32, z: f32| lane_at(&g, x, z, 1.0, 0.0);
+        for stops in [false, true] {
+            for (length_m, min_gap_m) in [(4.5, 2.0), (12.0, 2.0), (4.5, 0.5), (12.0, 0.5)] {
+                let what = format!("{length_m} m, {min_gap_m} m, stops: {stops}");
+                let mut flow = TrafficFlow::new(60).unwrap();
+                let mut watch = Watch {
+                    wider_m: 0.7,
+                    ..Watch::default()
+                };
+                // One stands, one of 25 m goes round it from standing, one waits behind that.
+                flow.insert(&g, plain(0, on(150.0, 1.75), 0.0)).unwrap();
+                let mut long = plain(1, on(103.0, 1.75), 0.0);
+                (long.length_m, long.driver.politeness) = (25.0, 0.0);
+                long.driver.change_threshold_m_s2 = 0.0;
+                flow.insert(&g, long).unwrap();
+                let mut next = plain(2, on(75.0, 1.75), 0.0);
+                (next.length_m, next.driver.min_gap_m) = (length_m, min_gap_m);
+                next.driver.change_threshold_m_s2 = 2.0;
+                flow.insert(&g, next).unwrap();
+                watch.lengths = [(1, 25.0), (2, f64::from(length_m))]
+                    .map(|(id, m)| (AgentId(id), m))
+                    .into();
+                let x = |flow: &TrafficFlow, id| flow.pose(&g, AgentId(id)).unwrap().pos.0.x;
+                let mut stands = 0;
+                let mut before_m = 0.0;
+                for tick in 0..90 * 60 {
+                    for id in [0, 3] {
+                        // As if it had just changed lanes, so that it does not go too.
+                        let now = flow.tick;
+                        if let Some(c) = flow.cars.iter_mut().find(|c| c.id.0 == id) {
+                            (c.lane_mps, c.changes, c.changed) = (1.0e-3, 1, now);
+                        }
+                    }
+                    // Its front comes to stand just past the front of the one it goes round.
+                    let there = flow.cars.iter().position(|c| c.id.0 == 3);
+                    if stops && there.is_none() && stands == 0 && flow.cars[1].change.is_some() {
+                        flow.insert(&g, plain(3, on(158.0, -1.75), 0.0)).unwrap();
+                    }
+                    if there.is_some() {
+                        stands += u32::from(flow.cars[1].speed_mps < STANDING_MPS);
+                        if stands == 20 * 60 {
+                            assert!(x(&flow, 1) > 150.0, "{what}");
+                            before_m = x(&flow, 2);
+                            flow.remove(AgentId(3));
+                        }
+                    }
+                    flow.step(&g);
+                    watch.see(&g, &flow);
+                    let touch = watch.touching(&flow);
+                    assert_eq!(touch, None, "{what}, tick {tick}");
+                    if x(&flow, 1) > 350.0 {
+                        break;
+                    }
+                }
+                assert!(x(&flow, 1) > 350.0, "{what}");
+                assert_eq!(stops, stands >= 20 * 60, "{what}");
+                // It goes on, up to the one that stands.
+                let m = x(&flow, 2);
+                assert!(m > before_m + 1.0 && m > 135.0, "{what}: {before_m} to {m}");
+            }
+        }
+    }
+
+    /// Three lanes to a junction, of which only the left one goes on.
+    fn two_lanes_end() -> LaneGraph {
+        let mut r = Roads::default();
+        let j = r.junction(0.0, 0.0);
+        r.street(End::Open(-350.0, 0.0), End::At(j), THREE_ONE_WAY);
+        r.street(End::At(j), End::Open(0.0, -200.0), ONE_WAY);
+        r.graph()
+    }
+
+    #[test]
+    fn one_that_comes_late_and_fast_makes_both_changes() {
+        let g = two_lanes_end();
+        let mut ran = 0;
+        for left_m in 40..70u8 {
+            for speed_mps in 0..14u8 {
+                for min_gap_m in [0.5, 2.0] {
+                    let mut flow = TrafficFlow::new(60).unwrap();
+                    let at = lane_at(&g, -14.0 - f32::from(left_m), 3.5, 1.0, 0.0);
+                    // With this id it looks in its first tick.
+                    let mut c = plain(14, at, f32::from(speed_mps));
+                    c.driver.min_gap_m = min_gap_m;
+                    flow.insert(&g, c).unwrap();
+                    flow.step(&g);
+                    if flow.cars[0].stays {
+                        // It came too late.
+                        continue;
+                    }
+                    let mut ticks = 0;
+                    while flow.cars[0].turns == 0 {
+                        flow.step(&g);
+                        ticks += 1;
+                        let c = &flow.cars[0];
+                        let is_lost = c.stays || ticks > 60 * 60;
+                        assert!(
+                            !is_lost,
+                            "{left_m} m left at {speed_mps} m/s, {min_gap_m} m: {:?}",
+                            c.change
+                        );
+                    }
+                    ran += 1;
+                }
+            }
+        }
+        assert!(ran > 400, "{ran}");
+    }
+
+    #[test]
+    fn a_street_that_loses_two_lanes_lets_all_through() {
+        let g = two_lanes_end();
+        let mut cases = Vec::new();
+        for length_m in [4.5, 12.0] {
+            for min_gap_m in [0.5, 2.0] {
+                cases.extend([3u16, 30].map(|cars| (length_m, min_gap_m, cars)));
+            }
+        }
+        for (length_m, min_gap_m, cars) in cases {
+            let what = format!("{cars} cars of {length_m} m, {min_gap_m} m");
+            let mut flow = TrafficFlow::new(60).unwrap();
+            let mut watch = Watch::default();
+            let every_m = if cars > 3 { length_m + 5.0 } else { 40.0 };
+            let mut x = -85.0;
+            for k in 0..u64::from(cars) {
+                let z = (k % 3) as f32 * 3.5 - 3.5;
+                let mut c = plain(k, lane_at(&g, x, z, 1.0, 0.0), 0.0);
+                if c.s_m < length_m {
+                    // It would lie over the edge of a cell.
+                    x -= every_m;
+                    c = plain(k, lane_at(&g, x, z, 1.0, 0.0), 0.0);
+                }
+                (c.length_m, c.driver.min_gap_m) = (length_m, min_gap_m);
+                watch.lengths.insert(c.id, f64::from(length_m));
+                flow.insert(&g, c).unwrap();
+                if k % 3 == 2 {
+                    x -= every_m;
+                }
+            }
+            let needy = flow.cars.iter().filter_map(|c| c.need);
+            assert_eq!(needy.filter(|n| n.1 == 2).count(), usize::from(cars / 3));
+            let mut stuck = BTreeMap::new();
+            let (mut longest, mut ticks) = (0, 0);
+            while !flow.cars.is_empty() {
+                ticks += 1;
+                assert!(ticks < 15 * 60 * 60, "{what}: {} left", flow.cars.len());
+                flow.step(&g);
+                watch.see(&g, &flow);
+                assert_eq!(watch.touching(&flow), None, "{what}, tick {ticks}");
+                assert_eq!(flow.at_end(), [], "{what}, tick {ticks}");
+                assert!(flow.cars.iter().all(|c| !c.stays), "{what}, tick {ticks}");
+                for (i, c) in flow.cars.iter().enumerate() {
+                    let ahead = flow.ahead_on(&g, i, c.lane, c.s_m, 30.0);
+                    let old = c.beside.and_then(|b| {
+                        let s_m = c.beside_m(&b);
+                        flow.ahead_on(&g, i, b.lane, s_m, 30.0)
+                    });
+                    let stands = c.change.is_some() && c.speed_mps < STANDING_MPS;
+                    let ticks = stuck.entry(c.id).or_insert(0);
+                    let is_stuck = stands && ahead.is_none() && old.is_none();
+                    *ticks = if is_stuck { *ticks + 1 } else { 0 };
+                    longest = longest.max(*ticks);
+                }
+                // They are gone before the end of the street, which would hold them up.
+                let gone = flow.cars.iter().filter(|c| c.turns > 0 && !c.crossing);
+                for id in gone.map(|c| c.id).collect::<Vec<_>>() {
+                    let pos = flow.pose(&g, id).unwrap().pos;
+                    if pos.0.z < -100.0 {
+                        flow.remove(id);
+                        watch.trails.remove(&id);
+                    }
+                }
+            }
+            let stood_s = watch.longest_stand / 60;
+            println!("{what}: all through in {} s, longest stand {stood_s} s, alone between two lanes {longest} ticks", ticks / 60);
+            assert!(longest < 60 * 60, "{what}: {longest} ticks");
+        }
+    }
+
+    #[test]
+    fn nobody_is_asked_for_ever() {
+        // From a junction to one with a way out from the left lane only, 40 m further.
+        let mut r = Roads::default();
+        let (j, k) = (r.junction(0.0, 0.0), r.junction(68.0, 0.0));
+        r.street(End::Open(-150.0, 0.0), End::At(j), TWO_ONE_WAY);
+        r.street(End::At(j), End::At(k), TWO_ONE_WAY);
+        r.street(End::At(k), End::Open(68.0, -150.0), ONE_WAY);
+        let g = r.graph();
+        let run = |stuck: bool| {
+            let mut flow = TrafficFlow::new(60).unwrap();
+            let on = |s_m: f32, z| lane_at(&g, 14.0 + s_m, z, 1.0, 0.0);
+            flow.insert(&g, plain(0, on(21.0, 1.75), 0.0)).unwrap();
+            flow.insert(&g, plain(1, on(11.0, -1.75), 0.0)).unwrap();
+            assert!(flow.cars[0].need.is_some());
+            flow.cars[0].asks = true;
+            flow.cars[0].stood_s = 5.0;
+            if stuck {
+                // It takes the road that the one that asks would leave too little of.
+                let line = lane_at(&g, -15.0, -1.75, 1.0, 0.0);
+                let mut c = plain(2, line, 0.0);
+                c.length_m = 25.0;
+                flow.insert(&g, c).unwrap();
+                let c = &mut flow.cars[2];
+                c.advance(c.to_piece_end_m() + 5.0, 1, &g);
+            }
+            let mut lets_s = 0.0;
+            for _ in 0..30 * 60 {
+                if stuck {
+                    flow.cars[2].ahead[0].as_mut().unwrap().connector_mps = 1.0e-3;
+                }
+                flow.step(&g);
+                lets_s += f32::from(u8::from(flow.cars[1].lets_in.is_some())) / 60.0;
+            }
+            (lets_s, flow.cars[0].changes, flow.cars[1].turns)
+        };
+        let (lets_s, changes, turns) = run(true);
+        assert!((9.9..10.2).contains(&lets_s), "{lets_s} s");
+        assert_eq!(changes, 0);
+        assert!(turns > 0, "it drives on");
+        let (lets_s, changes, _) = run(false);
+        assert!(lets_s < 5.0 && changes == 1, "{lets_s} s, {changes}");
+    }
+
+    #[test]
+    fn one_that_lets_another_in_keeps_to_it() {
+        // Two lanes, of which only the left one goes on.
+        let mut r = Roads::default();
+        let (j, k) = (r.junction(0.0, 0.0), r.junction(68.0, 0.0));
+        r.street(End::Open(-150.0, 0.0), End::At(j), TWO_ONE_WAY);
+        r.street(End::At(j), End::At(k), TWO_ONE_WAY);
+        r.street(End::At(k), End::Open(68.0, -150.0), ONE_WAY);
+        let g = r.graph();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let on = |s_m: f32, z| lane_at(&g, 14.0 + s_m, z, 1.0, 0.0);
+        flow.insert(&g, plain(0, on(21.0, 1.75), 0.0)).unwrap();
+        flow.cars[0].asks = true;
+        flow.cars[0].stood_s = 5.0;
+        // One stands beside it and shuts the gap ahead for 20 s, another comes from behind.
+        flow.insert(&g, plain(1, on(25.0, -1.75), 0.0)).unwrap();
+        flow.insert(&g, plain(2, lane_at(&g, -30.0, -1.75, 1.0, 0.0), 8.0))
+            .unwrap();
+        let mut lets = 0;
+        for tick in 0..40 * 60 {
+            if tick < 20 * 60 {
+                flow.cars[1].lane_mps = 1.0e-3;
+            } else {
+                flow.cars[1].lane_mps = 13.9;
+            }
+            flow.step(&g);
+            if flow.cars[0].changes > 0 {
+                break;
+            }
+            let is_let_in = flow.cars[2].lets_in.is_some();
+            assert!(is_let_in || lets == 0, "it drives on at tick {tick}");
+            lets += u32::from(is_let_in);
+        }
+        assert!(lets > 12 * 60, "{lets} ticks");
+        assert_eq!(flow.cars[0].changes, 1);
+    }
+
+    #[test]
+    fn one_that_asks_ends_the_room() {
+        let g = two_lanes_crossed();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        let west = |x: f32| lane_at(&g, x, -1.75, 1.0, 0.0);
+        flow.insert(&g, bound(&g, 0, west(-20.0), Vec3::X)).unwrap();
+        flow.insert(&g, plain(1, lane_at(&g, 35.0, 1.75, 1.0, 0.0), 0.0))
+            .unwrap();
+        flow.note_pieces();
+        flow.cars[1].need = Some((Side::Left, 1));
+        // Its back is 16.5 m along the street, where a car needs 7.5 m.
+        let lane = west(35.0).0;
+        for (asks, promised_m, fits) in [(true, 8.9, true), (true, 9.1, false), (false, 9.1, true)]
+        {
+            flow.cars[1].asks = asks;
+            flow.let_in(&g);
+            assert_eq!(
+                flow.fits(&g, &flow.cars[0], lane, promised_m),
+                fits,
+                "{promised_m}"
+            );
+        }
     }
 }

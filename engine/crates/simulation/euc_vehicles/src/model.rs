@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use euc_asset_db::AssetId;
 use euc_ecs::Resource;
-use euc_math::Vec3;
+use euc_math::{det, Vec3};
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::assists::Turning;
@@ -182,6 +182,17 @@ impl VehicleModel {
 
     pub(crate) fn driveline(&self) -> &Driveline {
         &self.driveline
+    }
+
+    /// How far its origin is above level ground when it stands on its springs.
+    pub fn rest_height_m(&self) -> f32 {
+        self.stance.ride().height_m
+    }
+
+    /// How far its nose is up when it stands on its springs on level ground, in radians: its load
+    /// is not in the middle of its axles.
+    pub fn rest_pitch_rad(&self) -> f32 {
+        -det::atan2(self.stance.ride().rear, 1.0)
     }
 
     /// Where the front and the rear axle are along the chassis, and how it stands on its springs on

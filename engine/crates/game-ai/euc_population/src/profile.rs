@@ -71,11 +71,20 @@ pub struct PopulationProfile {
     pub pedestrians: DensityCurve,
     /// Vehicles per km of lane.
     pub vehicles: DensityCurve,
+    /// The share of a street's parking spots that are taken, by the hour: `base` 0 to 1. The
+    /// weekday and the weather do not change it.
+    #[serde(default = "none_parked")]
+    pub parked: DensityCurve,
     /// Multipliers by weather kind; a kind not listed scales by 1.
     pub weather: Vec<WeatherModifier>,
     /// Multipliers by weekday, `0..=6`, each `0..=`[`MAX_CURVE_SCALE`]. Day 0 of the world clock
     /// is weekday 0; a game names the days.
     pub weekday: [f32; 7],
+}
+
+/// Nobody parks where a profile does not say.
+fn none_parked() -> DensityCurve {
+    DensityCurve::flat(0.0)
 }
 
 impl Default for PopulationProfile {
@@ -87,6 +96,7 @@ impl Default for PopulationProfile {
             archetypes: Vec::new(),
             pedestrians: DensityCurve::flat(0.0),
             vehicles: DensityCurve::flat(0.0),
+            parked: none_parked(),
             weather: Vec::new(),
             weekday: [1.0; 7],
         }
@@ -137,34 +147,37 @@ impl PopulationProfile {
                 ));
             }
         }
-        for (kind, curve, role) in [
+        for (what, curve, most, role) in [
             (
-                DensityKind::Pedestrians,
+                "Pedestrians",
                 &self.pedestrians,
+                MAX_BASE_DENSITY,
                 ArchetypeRole::Pedestrian,
             ),
             (
-                DensityKind::Vehicles,
+                "Vehicles",
                 &self.vehicles,
+                MAX_BASE_DENSITY,
                 ArchetypeRole::Vehicle,
             ),
+            ("Parked", &self.parked, 1.0, ArchetypeRole::Vehicle),
         ] {
-            if !curve.base.is_finite() || !(0.0..=MAX_BASE_DENSITY).contains(&curve.base) {
+            if !curve.base.is_finite() || !(0.0..=most).contains(&curve.base) {
                 return invalid(format!(
-                    "profile {name:?}: {kind:?} base {} is outside 0 to {MAX_BASE_DENSITY}",
+                    "profile {name:?}: {what} base {} is outside 0 to {most}",
                     curve.base
                 ));
             }
             if let Some(hour) = curve.hourly.samples.iter().position(|s| !in_scale(*s)) {
                 return invalid(format!(
-                    "profile {name:?}: {kind:?} hourly multiplier at hour {hour} is {} (0 to {MAX_CURVE_SCALE})",
+                    "profile {name:?}: {what} hourly multiplier at hour {hour} is {} (0 to {MAX_CURVE_SCALE})",
                     curve.hourly.samples[hour]
                 ));
             }
             let can_be_dense = curve.base > 0.0 && curve.hourly.samples.iter().any(|s| *s > 0.0);
             if can_be_dense && self.role_weight(role) <= 0.0 {
                 return invalid(format!(
-                    "profile {name:?}: {kind:?} density is not zero but no {role:?} archetype has weight"
+                    "profile {name:?}: {what} density is not zero but no {role:?} archetype has weight"
                 ));
             }
         }
@@ -301,6 +314,7 @@ pub(crate) mod tests {
                 hourly: Curve24h { samples: hourly },
             },
             vehicles: DensityCurve::flat(30.0),
+            parked: DensityCurve::flat(0.4),
             weather: vec![
                 WeatherModifier {
                     kind: WeatherKind::Rain,
@@ -337,9 +351,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn nobody_parks_where_a_profile_does_not_say() {
+        let new = downtown().to_ron().unwrap();
+        // A file from before the field: without it and its curve.
+        let from = new.find("parked").unwrap();
+        let to = from + new[from..].find("weather").unwrap();
+        let old = PopulationProfile::from_ron(&(new[..from].to_string() + &new[to..])).unwrap();
+        assert_eq!(old.parked, DensityCurve::flat(0.0));
+        let again = PopulationProfile {
+            parked: downtown().parked,
+            ..old
+        };
+        assert_eq!(again, downtown());
+    }
+
+    #[test]
     fn validate_refuses_profiles_out_of_range() {
         type Breaker = fn(&mut PopulationProfile);
-        let cases: [(&str, Breaker); 13] = [
+        let cases: [(&str, Breaker); 16] = [
             ("version 0", |p| p.version = 0),
             ("future version", |p| {
                 p.version = POPULATION_PROFILE_VERSION + 1
@@ -352,11 +381,20 @@ pub(crate) mod tests {
             }),
             ("negative base", |p| p.pedestrians.base = -0.5),
             ("huge base", |p| p.vehicles.base = 1.0e6),
+            ("more parked than spots", |p| p.parked.base = 1.1),
+            ("parked hourly NaN", |p| {
+                p.parked.hourly.samples[2] = f32::NAN
+            }),
             ("hourly above 4", |p| p.pedestrians.hourly.samples[5] = 4.5),
             ("weather NaN", |p| p.weather[0].scale = f32::NAN),
             ("weather twice", |p| p.weather[1].kind = WeatherKind::Rain),
             ("weekday negative", |p| p.weekday[6] = -1.0),
             ("vehicles dense but no vehicle", |p| {
+                p.parked.base = 0.0;
+                p.archetypes.retain(|e| e.role != ArchetypeRole::Vehicle)
+            }),
+            ("cars parked but no vehicle", |p| {
+                p.vehicles.base = 0.0;
                 p.archetypes.retain(|e| e.role != ArchetypeRole::Vehicle)
             }),
         ];
@@ -371,6 +409,7 @@ pub(crate) mod tests {
         // A role with no density needs no archetypes.
         let mut quiet = downtown();
         quiet.vehicles.base = 0.0;
+        quiet.parked.base = 0.0;
         quiet
             .archetypes
             .retain(|e| e.role != ArchetypeRole::Vehicle);
