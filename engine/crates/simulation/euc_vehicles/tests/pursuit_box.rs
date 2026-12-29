@@ -4,8 +4,11 @@
 mod chase;
 mod support;
 
+use std::collections::BTreeMap;
+
 use chase::*;
 use euc_math::Vec3;
+use euc_physics::{CollisionEvent, PhysicsWorld};
 use euc_vehicles::{
     box_slots, capabilities, examples, pursue, AssistMask, Body, BoxSlot, Chaser, DamageEffects,
     Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, TyreModelKind,
@@ -741,10 +744,44 @@ fn shares_out_the_places() {
     box_slots(&quarry, &[], &mut []);
 }
 
+/// How often it goes how in 160 runs of one kind of vehicle.
+struct Round {
+    bad: usize,
+    strays: usize,
+    rams: usize,
+    pushed: usize,
+    turned: usize,
+    away: usize,
+    late: usize,
+}
+
 /// The quarry turns round in a way that four hold it on, and they are given it in the other order.
 #[test]
 fn come_round_with_the_quarry() {
-    let car = examples::car().unwrap();
+    let found = come_round(&examples::car().unwrap());
+    // As for `STOPS`. reviews/veh32-ruling.md, reviews/veh34-ruling.md
+    assert!(found.bad <= 11 && found.strays <= 3 && found.rams <= 6 && found.pushed <= 40);
+    assert!(found.turned >= 67 && found.away <= 26 && found.late <= 3);
+}
+
+/// The limits are what one run in a few hundred of a chase as good as today's misses by chance.
+/// reviews/veh35-ruling.md
+#[test]
+fn suvs_come_round_with_the_quarry() {
+    let found = come_round(&examples::suv().unwrap());
+    assert!(found.bad <= 10 && found.strays <= 3 && found.rams <= 5 && found.pushed <= 43);
+    assert!(found.turned >= 75 && found.away <= 50 && found.late <= 8);
+}
+
+/// A motorbike that was pushed over the edge comes round from there: it cannot back.
+#[test]
+fn motorbikes_come_round_with_the_quarry() {
+    let found = come_round(&examples::motorbike().unwrap());
+    assert!(found.bad <= 19 && found.strays <= 8 && found.rams <= 8 && found.pushed <= 44);
+    assert!(found.turned >= 28 && found.away <= 66 && found.late <= 11);
+}
+
+fn come_round(car: &VehicleDesc) -> Round {
     let mut cases = Vec::new();
     for half in [5.0f32, 7.0] {
         for speed in [8.0f32, 12.0] {
@@ -761,10 +798,10 @@ fn come_round_with_the_quarry() {
         let (half, speed, turns_s, side) = cases[k as usize];
         // Further back than the quarry gets on its way home.
         let track = Track::from_behind(400.0, &[(900.0, 0.0)]);
-        let mut chase = Chase::new((&car, speed), (&car, speed), 15.0, BRUSH, 1e6);
+        let mut chase = Chase::new((car, speed), (car, speed), 15.0, BRUSH, 1e6);
         chase.widens();
         let mut cars = vec![0];
-        cars.extend([22.0, 29.0, 36.0].map(|z| chase.joins(&car, 0.0, z, speed)));
+        cars.extend([22.0, 29.0, 36.0].map(|z| chase.joins(car, 0.0, z, speed)));
         let way = track.way(half);
         let mut back = way.clone();
         back.reverse();
@@ -777,6 +814,10 @@ fn come_round_with_the_quarry() {
         // How far off the way one gets, and how much of it by itself: not as another pushes it.
         let (mut off, mut own) = (0.0f32, 0.0f32);
         let (mut pushed, mut free_s) = ([0.0f32; 4], [1.0f32; 4]);
+        // Which bodies touch, by what physics says: a leaning motorbike does 0.3 m from `apart`'s box.
+        // One that drives off as it leans on another counts as pushed: the limits on those that are
+        // pushed off and that go badly are there for it.
+        let mut contacts = BTreeMap::new();
         // Which of them were round, and when the last was.
         let (mut round, mut round_s) = ([false; 4], None);
         for tick in 0..1800 {
@@ -833,14 +874,27 @@ fn come_round_with_the_quarry() {
             };
             *chase.world.get_mut(chase.cars[1].0).unwrap() = input;
             chase.world.run_schedule();
+            let physics = chase.world.resource::<PhysicsWorld>().unwrap();
+            for event in physics.events() {
+                let (a, b, by) = match event {
+                    CollisionEvent::ContactBegin { a, b } => (a, b, 1),
+                    CollisionEvent::ContactEnd { a, b } => (a, b, -1),
+                    _ => continue,
+                };
+                for pair in [(a, b), (b, a)] {
+                    *contacts
+                        .entry((pair.0.to_bits(), pair.1.to_bits()))
+                        .or_insert(0) += by;
+                }
+            }
             let at: Vec<_> = cars.iter().map(|car| chase.body(*car)).collect();
             for k in 0..4 {
                 round[k] |= at[k].motion.rotation.rotate(-Vec3::Z).z > 0.95;
                 let beyond = track.off(&at[k]) - half;
-                let others = (0..4).filter(|other| *other != k).map(|other| at[other]);
-                let touched = others
-                    .chain([chase.body(1)])
-                    .any(|other| apart(&at[k], &other) <= TOUCHES_M);
+                let touched = (0..chase.cars.len()).any(|other| {
+                    let pair = [cars[k], other].map(|car| chase.cars[car].0.to_bits());
+                    contacts.get(&(pair[0], pair[1])).is_some_and(|n| *n > 0)
+                });
                 free_s[k] = if touched { 0.0 } else { free_s[k] + DT };
                 if free_s[k] < 1.0 {
                     pushed[k] = pushed[k].max(beyond);
@@ -896,7 +950,13 @@ fn come_round_with_the_quarry() {
          round",
         cases.len()
     );
-    // As for `STOPS`. reviews/veh32-ruling.md, reviews/veh34-ruling.md
-    assert!(bad <= 11 && strays <= 3 && rams <= 6 && pushed <= 40);
-    assert!(turned >= 67 && away <= 26 && late <= 3);
+    Round {
+        bad,
+        strays,
+        rams,
+        pushed,
+        turned,
+        away,
+        late,
+    }
 }

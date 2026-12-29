@@ -2146,7 +2146,7 @@ In debug the tests of `pursuit_box` took about 80 CPU minutes a physics step; si
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VEH-34 | todo |
+| P5 | S | VEH-34 | review |
 
 **Goal.** What VEH-34 found and did not cause. Filed by `reviews/veh34-ruling.md`. It blocks nothing.
 
@@ -2157,6 +2157,26 @@ In debug the tests of `pursuit_box` took about 80 CPU minutes a physics step; si
 - On an 8 m way a car brushes a wreck that stands askew beside it in 3 of 15 places.
 
 **Tests.** `pursuit_turns` and `come_round_with_the_quarry` on both physics steps, with the vehicles above. No count of VEH-34 gets worse by more than two standard errors.
+
+**Built.**
+
+*Motorbikes side by side.* Neither could back, and both began to turn at the same moment, nose to nose. The rule that one lets the other go first looked 2 m beyond their lengths, too little for two circles, and whoever waited fell behind as it braked and so no longer waited. One that cannot back now looks 2.5 radii of its turn for another that moves, and goes on waiting for it. On 1,600 pairs that no tuning used (ten speeds from 0.6 to 12.3 m/s, 1.1 to 3.2 m aside, both steps) 27 never both come round, for 124 before. In return a pair needs about 2.4 s longer on average, for one of them waits (measured before the rule was limited to those that move).
+
+At first the rule held for what stands too, and left 2 of 1,600 on another set (5 now, 164 before). But a motorbike then drove far past two parked cars and touched one on its way back: `stops_before_what_is_ahead_as_it_drives_on` found it. What is left are pairs where one of the two stands as the other decides.
+
+*Off the way by themselves.* They were not: the quarry shoved them off as it turned, while they braked and steered back as hard as they could. The test took bodies for apart from 0.03 m on, by their boxes. An SUV that is pushed is 0.04 m off by those and a leaning motorbike 0.26 m. It now asks the physics what touches, and 0 of 160 SUVs and 0 of 160 motorbikes leave by themselves, with the code before this package too. At five other speeds 14 of 800 motorbikes do on the engine's step and 6 on Rapier's (17 and 6 before). In the four of them that were looked at it had been shoved over the edge and came round from there, fell, or was told to turn about once more.
+
+*A wreck askew beside it.* Within 0.05 m of it nothing kept a turning car from going on. It now has margins of 0.25, 0.1 and 0.04 m. Of 340 places on ways of 8 and 10 m, 1 brushes it as it turns, for 11 before (1 for 14 on Rapier's step). Ten nudge it at 0.54 m/s at most once they have come round, as they drive up to it: that is how any chaser stops behind what stands, and it stays. On the 8 m way 69 of 170 never come round there, for 65 before.
+
+What cars and SUVs did under VEH-34 is no worse, old code against new on three other speeds, both steps, 960 runs each: not all round 6 of 107 for 5 of 111 (cars) and 17 of 213 for 12 of 215 (SUVs); goes badly 21 for 26 and 26 for 31. Two of them side by side, 680 pairs a kind and step: all come round, before and now.
+
+`suvs_come_round_with_the_quarry` and `motorbikes_come_round_with_the_quarry` are new, and the test of the wreck has 110 places for 30. `PursuitState` has one more private field, so one saved before this does not load.
+
+*Known limit.* On an 8 m way beside a wreck about four in ten never come round, before and now. There may be no room.
+
+The limits, the blocks at speeds that nothing had used, of which none broke one, and the time of a call: `reviews/veh35-ruling.md`.
+
+**Change.** `src/pursuit.rs`, `src/pursuit/turns.rs`, `tests/pursuit_box.rs`, `tests/pursuit_turns.rs`.
 
 **Spec.** Evolution path v1 (P5).
 
