@@ -1,5 +1,6 @@
 //! Putting vehicles somewhere: a starting grid, or back on the track (GAME-74).
 
+use euc_asset_db::AssetId;
 use euc_ecs::{Entity, World};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_physics::{
@@ -10,8 +11,9 @@ use euc_physics::{
 use crate::lod::{stand, Look};
 use crate::repair::{settled_by, Standing, LIFT_M, LOOK_UP_M, ROUNDS};
 use crate::{
-    DamageEffects, DamagePhase, ExternalVehicle, KinematicPath, Vehicle, VehicleDamage,
-    VehicleError, VehicleModel, VehicleModels,
+    spawn_vehicle, AssistMask, DamageEffects, DamagePhase, ExternalVehicle, Fidelity,
+    KinematicPath, Vehicle, VehicleDamage, VehicleError, VehicleInput, VehicleModel, VehicleModels,
+    VehicleSpawn, Wheels,
 };
 
 /// How far above and below the place that is asked for its ground, or its water, may be.
@@ -79,6 +81,70 @@ pub fn place_vehicles(
         }
     }
     Ok(())
+}
+
+/// A new vehicle that stands on its springs on the ground at `at`, or floats there, or none:
+/// refuses what [`spawn_vehicle`] and [`place_vehicle`] refuse, and then nothing is left behind.
+/// `at` and `yaw` are as in [`VehiclePlace`], and something less than 0.5 m high counts as ground.
+/// Call it where [`place_vehicle`] may be called.
+///
+/// Its [`VehicleInput`] holds it there: the handbrake is on, or full brakes where it has wheels and
+/// no handbrake, and a two-wheeler has every assist, for `balance` is its stand. Whoever takes the
+/// vehicle writes the whole input.
+pub fn spawn_standing_vehicle(
+    world: &mut World,
+    model: AssetId,
+    at: WorldPos,
+    yaw: f32,
+    fidelity: Fidelity,
+) -> Result<Entity, VehicleError> {
+    let spawn = VehicleSpawn {
+        fidelity,
+        ..VehicleSpawn::at(model, at)
+    };
+    let vehicle = spawn_vehicle(world, &spawn)?;
+    let place = VehiclePlace { vehicle, at, yaw };
+    let (standing, damage) = match standing_at(world, &place, &[vehicle]) {
+        Ok(found) => found,
+        Err(why) => {
+            let _ = world.despawn(vehicle);
+            return Err(why);
+        }
+    };
+    let desc = standing.stand.model.desc();
+    let handbrake = desc.axles.iter().any(|axle| axle.handbrake);
+    let holds = VehicleInput {
+        handbrake,
+        // With a hull it would run the propeller astern.
+        brake: if handbrake || desc.wheel_count() == 0 || desc.hull.is_some() {
+            0.0
+        } else {
+            1.0
+        },
+        assists_override: desc.class.is_two_wheeler().then_some(AssistMask::ALL),
+        ..VehicleInput::default()
+    };
+    // Its wheels stand from the first tick: they do not fall onto their springs.
+    let _ = world.insert(vehicle, Wheels::default());
+    standing.place(world, vehicle, &damage);
+    let _ = world.insert(vehicle, holds);
+    let _ = sync_in_entity(world, vehicle);
+    Ok(vehicle)
+}
+
+/// Where a vehicle's chassis is and how it is turned, for crates that do not know physics. None
+/// for what is not a vehicle.
+pub fn vehicle_pose(world: &World, vehicle: Entity) -> Option<(WorldPos, Quat)> {
+    world.get::<Vehicle>(vehicle)?;
+    let at = world.get::<WorldTransform>(vehicle)?;
+    Some((at.position, at.rotation))
+}
+
+/// How fast a vehicle's chassis moves. None for what is not a vehicle.
+pub fn vehicle_velocity(world: &World, vehicle: Entity) -> Option<Vec3> {
+    world.get::<Vehicle>(vehicle)?;
+    let velocity = world.get::<Velocity>(vehicle);
+    Some(velocity.map_or(Vec3::ZERO, |v| v.linear))
 }
 
 /// Whether [`place_vehicles`] takes `vehicle` at all, wherever it is to go.

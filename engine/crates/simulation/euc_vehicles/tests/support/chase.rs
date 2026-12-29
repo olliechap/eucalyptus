@@ -397,15 +397,20 @@ pub fn lying(chase: &Chase) -> bool {
 }
 
 /// The middle of a way, a point for each metre: where, and its heading to the right of -Z.
-pub struct Track(pub Vec<([f32; 2], f32)>);
+pub struct Track(pub Vec<([f32; 2], f32)>, f32);
 
 impl Track {
     /// From 100 m behind the origin and straight to it, then stretches of so long by so much of a turn
     /// to the right for each metre.
     pub fn new(stretches: &[(f32, f32)]) -> Self {
-        let (mut at, mut heading) = ([0.0f32, 100.0f32], 0.0f32);
+        Self::from_behind(100.0, stretches)
+    }
+
+    /// The same from further behind the origin, in whole metres.
+    pub fn from_behind(behind: f32, stretches: &[(f32, f32)]) -> Self {
+        let (mut at, mut heading) = ([0.0f32, behind], 0.0f32);
         let mut points = vec![(at, heading)];
-        for (long, turns) in [(100.0, 0.0)].iter().chain(stretches) {
+        for (long, turns) in [(behind, 0.0)].iter().chain(stretches) {
             for _ in 0..*long as usize {
                 let half = heading + 0.5 * turns;
                 at = [at[0] + half.sin(), at[1] - half.cos()];
@@ -413,12 +418,12 @@ impl Track {
                 points.push((at, heading));
             }
         }
-        Self(points)
+        Self(points, behind)
     }
 
     /// Something that goes along it at `speed`, so far from the origin, `right` of its middle.
     pub fn body(&self, along: f32, right: f32, speed: f32, half_extents_m: [f32; 3]) -> Body {
-        let on = (along + 100.0).clamp(0.0, self.0.len() as f32 - 1.001);
+        let on = (along + self.1).clamp(0.0, self.0.len() as f32 - 1.001);
         let k = on as usize;
         let ((a, from), (b, to)) = (self.0[k], self.0[k + 1]);
         let part = on - k as f32;

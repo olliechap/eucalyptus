@@ -19,7 +19,7 @@ use euc_population::{
     VirtualAgentStore,
 };
 use euc_vehicles::{Fidelity, KinematicPath, Vehicle, VehicleLod};
-use roads::{chunk_at, cross, grid, lane_at, End, Roads, ONE_WAY, TWO_WAY};
+use roads::*;
 use town::*;
 
 const MINUTE: u64 = 60 * HZ as u64;
@@ -81,8 +81,55 @@ fn a_car_is_where_the_flow_says() {
 }
 
 #[test]
+fn a_change_is_driven_where_the_flow_says() {
+    // Two lanes one way, over a cell edge at 160 m, with one of them out to the left at the end:
+    // a truck and an SUV stop in the other lane and leave it from there. The nose lies straight
+    // ahead of the front axle, which is what the path leads, so it is a little beside the curve.
+    let mut roads = Roads::default();
+    let j = roads.junction(236.0, 0.0);
+    roads.street(End::Open(100.0, 0.0), End::At(j), TWO_ONE_WAY);
+    roads.street(End::At(j), End::Open(236.0, -300.0), ONE_WAY);
+    let mut town = Town::new(roads.graph(), anywhere(), NoHooks);
+    for (id, archetype, x) in [(0, 3, 150.0), (1, 2, 125.0)] {
+        town.add(record(id, archetype, at(x, 1.75), 1));
+    }
+    town.sources(everywhere(200.0, 0.0));
+    let mut worst = [(0.0f64, 0.0f64); 2];
+    let mut over = [0; 2];
+    for _ in 0..90 * HZ {
+        town.tick();
+        for (id, entity) in town.live() {
+            let pose = town.flow().pose(&town.lanes, id).unwrap();
+            let (x, z) = (pose.pos.0.x, pose.pos.0.z);
+            if x < 221.0 {
+                let k = id.0 as usize;
+                let nose = town.slab(entity).nose();
+                let ahead = (f64::from(pose.forward.x), f64::from(pose.forward.z));
+                let off = (nose.0 - x, nose.1 - z);
+                worst[k].0 = worst[k].0.max((off.0 * ahead.0 + off.1 * ahead.1).abs());
+                worst[k].1 = worst[k].1.max((off.0 * ahead.1 - off.1 * ahead.0).abs());
+                over[k] += u32::from(z.abs() < 1.7);
+            }
+        }
+    }
+    println!(
+        "noses from fronts, along and across: {worst:.3?} m, ticks between the lanes {over:?}"
+    );
+    assert!(over.iter().all(|ticks| *ticks > 60), "{over:?}");
+    assert!(
+        worst.iter().all(|off| off.0 < 0.1 && off.1 < 0.15),
+        "{worst:?}"
+    );
+}
+
+#[test]
 fn a_new_path_moves_nothing() {
-    let mut town = Town::new(grid(3, 100.0).graph(), anywhere(), NoHooks);
+    new_paths(grid(3, 100.0));
+    new_paths(wide_grid(3, 100.0));
+}
+
+fn new_paths(roads: Roads) {
+    let mut town = Town::new(roads.graph(), anywhere(), NoHooks);
     town.fill(40, 20.0, 4);
     town.sources(everywhere(100.0, 100.0));
     for _ in 0..HZ {
@@ -192,13 +239,18 @@ fn touches(town: &Town) -> Option<(f64, AgentId, AgentId)> {
 fn vehicles_do_not_touch() {
     std::thread::scope(|scope| {
         for lights in [true, false] {
-            scope.spawn(move || no_two_touch(lights));
+            scope.spawn(move || no_two_touch(grid(4, 100.0), lights));
+            scope.spawn(move || {
+                let changes = no_two_touch(wide_grid(4, 100.0), lights);
+                assert!(changes >= 25, "{changes} changes");
+            });
         }
     });
 }
 
-fn no_two_touch(lights: bool) {
-    let mut town = Town::new(grid(4, 100.0).graph(), anywhere(), NoHooks);
+/// Gives how often a change of lanes began.
+fn no_two_touch(roads: Roads, lights: bool) -> u32 {
+    let mut town = Town::new(roads.graph(), anywhere(), NoHooks);
     if !lights {
         let junctions: Vec<_> = town.lanes.junctions().map(|(id, _, _)| id).collect();
         let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
@@ -212,8 +264,12 @@ fn no_two_touch(lights: bool) {
     town.fill(100, 18.0, 6);
     town.sources(everywhere(150.0, 150.0));
     let mut found: BTreeMap<(AgentId, AgentId), (f64, u64, Slab, Slab)> = BTreeMap::new();
+    let (mut changes, mut changing) = (0, 0);
     for tick in 0..5 * MINUTE {
         town.tick();
+        let now = town.flow().stats().changing;
+        changes += now.saturating_sub(changing);
+        changing = now;
         if tick % 5 != 0 {
             continue;
         }
@@ -236,6 +292,8 @@ fn no_two_touch(lights: bool) {
     let place = *town.world.get::<WorldTransform>(live[0].1).unwrap();
     town.world.insert(live[1].1, place).unwrap();
     assert!(touches(&town).is_some());
+    println!("lights {lights}: {changes} changes");
+    changes
 }
 
 /// What a camera sees; the planner's own cone is wider.
@@ -489,6 +547,7 @@ fn the_game_takes_a_car() {
         let mut r = Roads::default();
         r.street(End::Open(0.0, 0.0), End::Open(300.0, 0.0), ONE_WAY);
         let mut town = Town::new(r.graph(), anywhere(), NoHooks);
+        ground(&mut town.world, 1_000.0);
         town.add(record(0, 1, at(100.0, 0.0), 1));
         town.add(record(1, 1, at(80.0, 0.0), 1));
         let seen = TierSource {
@@ -534,7 +593,12 @@ fn the_game_takes_a_car() {
         let left: Vec<AgentId> = town.flow().ids().collect();
         assert_eq!(left, [AgentId(1)], "{takes:?}");
         assert!(town.world.get::<KinematicPath>(first).is_none());
-        assert!(moved > 4.0, "{takes:?}: {moved}");
+        // It drives on when the first is gone, and not into it while it stands there.
+        if takes == Takes::Its {
+            assert!(moved > 4.0, "{moved}");
+        } else {
+            assert!(moved.abs() < 0.5, "{takes:?}: {moved}");
+        }
         assert_eq!(town.entity(0).is_some(), takes != Takes::Its);
     }
 }

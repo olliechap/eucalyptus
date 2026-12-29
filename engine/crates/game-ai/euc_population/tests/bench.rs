@@ -1,4 +1,4 @@
-//! The traffic benches the perf gate reads (POP-02, POP-13), against
+//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-27), against
 //! `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
@@ -16,11 +16,12 @@ mod town;
 use std::time::Instant;
 
 use euc_ecs::{Component, Entity, World};
-use euc_math::{Vec3, WorldPos};
+use euc_math::{DVec3, Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalState};
 use euc_population::{
-    population_tick_on_lanes, AgentId, DriverParams, MemberHooks, PopulationMember, TierRules,
-    TierSource, Traffic, TrafficCar, TrafficFlow, ViewCone,
+    population_tick_on_lanes, AgentId, DensityCurve, DriverParams, MemberHooks, NoHooks,
+    ParkedCars, ParkedStats, PopulationMember, PopulationProfile, RoadUser, TierRules, TierSource,
+    Traffic, TrafficCar, TrafficFlow, TrafficVehicles, ViewCone,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::KinematicPath;
@@ -33,7 +34,11 @@ const TICKS: u32 = 1_000;
 
 /// 150 cars on the grid of 16 junctions, a minute in.
 fn town() -> (LaneGraph, Traffic) {
-    let mut g = roads::grid(4, 100.0).graph();
+    town_on(roads::grid(4, 100.0))
+}
+
+fn town_on(roads: roads::Roads) -> (LaneGraph, Traffic) {
+    let mut g = roads.graph();
     let mut traffic = Traffic::new(HZ).unwrap();
     let mut id = 0;
     for step in 0..12 {
@@ -46,6 +51,7 @@ fn town() -> (LaneGraph, Traffic) {
                 s_m,
                 speed_mps: 0.0,
                 length_m: 4.5,
+                width_m: 1.8,
                 driver: DriverParams::default(),
             };
             if id < 150 && s_m < l.length_m() && traffic.flow.insert(&g, car).is_ok() {
@@ -272,6 +278,26 @@ fn bench_minimal_traffic() {
     again.step(&g);
     let after = start.elapsed().as_secs_f64() * 1_000.0;
     println!("worst tick {worst:.4} ms, the tick after a chunk went {after:.4} ms");
+
+    // Where lanes end at every side of the town. Not a budget.
+    let (mut g, mut traffic) = town_on(roads::wide_grid(4, 100.0));
+    let (mut spent, mut worst, mut changes, mut changing) = (0.0, 0.0f64, 0, 0);
+    const MINUTES: u32 = 10;
+    for _ in 0..MINUTES * 60 * HZ {
+        traffic.signals.update(&mut g, &traffic.flow);
+        let start = Instant::now();
+        traffic.flow.step(&g);
+        let ms = start.elapsed().as_secs_f64() * 1_000.0;
+        (spent, worst) = (spent + ms, worst.max(ms));
+        let now = traffic.flow.stats().changing;
+        changes += now.saturating_sub(changing);
+        changing = now;
+    }
+    let tick = spent / f64::from(MINUTES * 60 * HZ);
+    println!(
+        "where lanes end: {tick:.4} ms a tick, worst {worst:.4} ms, {} changes a minute",
+        changes / MINUTES
+    );
 }
 
 #[test]
@@ -305,6 +331,306 @@ fn bench_traffic_density() {
         .collect();
     bench::record("euc_population::bench_traffic_density", "ms", &samples);
     println!("worst tick {worst:.4} ms, {} cars made", drive.made);
+}
+
+/// A drive at 14 m/s, there and back, through a town with cars parked in every street, beside the
+/// same drive without them.
+struct ParkedDrive {
+    with: Town,
+    without: Town,
+    ticks: u32,
+}
+
+impl ParkedDrive {
+    fn new(share: f32) -> Self {
+        let town = |parks: bool| {
+            let lanes = roads::parked_grid(21, 13, 100.0).graph();
+            let mut town = Town::new(lanes, TierRules::default(), NoHooks);
+            town::ground(&mut town.world, 2_500.0);
+            let parked = PopulationProfile {
+                parked: DensityCurve::flat(share),
+                ..town::profile("town", 0.0, town::MIX)
+            };
+            town.dense(parked, Vec::new(), 1);
+            if parks {
+                let models = town::models().into_iter();
+                let vehicles = models.map(|(a, m)| (a, m.vehicle)).collect();
+                town.world.insert_resource(ParkedCars::new(5, vehicles));
+            }
+            town.sources(town::everywhere(500.0, 601.75));
+            for _ in 0..10 * HZ {
+                town.tick();
+            }
+            town
+        };
+        Self {
+            with: town(true),
+            without: town(false),
+            ticks: 0,
+        }
+    }
+
+    fn stats(&self) -> ParkedStats {
+        self.with.world.resource::<ParkedCars>().unwrap().stats()
+    }
+
+    /// What the parked cars add to population's tick and to the world's own, in ms.
+    fn tick(&mut self) -> (f64, f64) {
+        let along = 14.0 * self.ticks as f32 / HZ as f32;
+        self.ticks += 1;
+        let (off, way) = match along % 2_000.0 {
+            x if x < 1_000.0 => (x, Vec3::X),
+            x => (2_000.0 - x, -Vec3::X),
+        };
+        let rules = TierRules::default();
+        let source = TierSource {
+            pos: town::at(500.0 + f64::from(off), 601.75),
+            view: Some(ViewCone::from_fov(
+                way,
+                1.4,
+                rules.distances.minimal_m * 0.875,
+            )),
+            velocity_mps: way * 14.0,
+        };
+        let mut spent = [(0.0, 0.0); 2];
+        for (town, spent) in [&mut self.with, &mut self.without]
+            .into_iter()
+            .zip(&mut spent)
+        {
+            town.sources(vec![source]);
+            let start = Instant::now();
+            town.populate();
+            spent.0 = start.elapsed().as_secs_f64() * 1_000.0;
+            let start = Instant::now();
+            town.world.run_schedule();
+            spent.1 = start.elapsed().as_secs_f64() * 1_000.0;
+        }
+        (spent[0].0 - spent[1].0, spent[0].1 - spent[1].1)
+    }
+}
+
+#[test]
+fn the_drive_of_the_bench_passes_parked_cars() {
+    // As many spots as the budget speaks of.
+    let mut full = ParkedDrive::new(1.0);
+    for _ in 0..5 * HZ {
+        full.tick();
+    }
+    let full = full.stats();
+    assert!(full.shown >= 2_000, "{full:?}");
+    let mut drive = ParkedDrive::new(0.5);
+    for _ in 0..10 * HZ {
+        drive.tick();
+    }
+    let stats = drive.stats();
+    assert!(stats.shown >= 500 && stats.bodies >= 20, "{stats:?}");
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_parked_cars() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut drive = ParkedDrive::new(0.5);
+    let (mut worst, mut world_ms, mut ticks) = (0.0f64, 0.0, 0u32);
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let (ms, of_world) = drive.tick();
+                worst = worst.max(ms);
+                spent += ms;
+                world_ms += of_world;
+                ticks += 1;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_parked_cars", "ms", &samples);
+    println!("worst tick {worst:.4} ms, {:?}", drive.stats());
+    println!(
+        "the bodies add {:.4} ms to the world's own tick",
+        world_ms / f64::from(ticks)
+    );
+
+    // The slowest of the ticks after the cell the player is in comes again.
+    let here = roads::chunk_at(600.0, 600.0);
+    let chunks = roads::parked_grid(21, 13, 100.0).chunks();
+    let chunk = chunks.into_iter().find(|c| c.key == here).unwrap();
+    let mut after = [0.0f64; 2];
+    for (slowest, change) in after.iter_mut().zip([None, Some(chunk)]) {
+        for town in [&mut drive.with, &mut drive.without] {
+            match change.clone() {
+                None => assert!(town.lanes.remove_chunk(here)),
+                Some(chunk) => town.lanes.insert_chunk(chunk).unwrap(),
+            }
+        }
+        for _ in 0..HZ {
+            *slowest = slowest.max(drive.tick().0);
+        }
+    }
+    println!(
+        "after a chunk went {:.4} ms, after it came {:.4} ms",
+        after[0], after[1]
+    );
+}
+
+/// The town of [`town`] with 64 road users: 8 that drive in the lanes, 16 that cross and 40 on the
+/// pavement. Beside it the same town without them.
+struct Crowded {
+    lanes: LaneGraph,
+    with: Traffic,
+    without: TrafficFlow,
+    /// The way that those who drive go.
+    drivers: TrafficFlow,
+    users: Vec<RoadUser>,
+    ticks: u32,
+}
+
+impl Crowded {
+    fn new() -> Self {
+        let (lanes, with) = town();
+        let mut drivers = TrafficFlow::new(HZ).unwrap();
+        let long = lanes.lanes().filter(|(_, l)| l.length_m() > 30.0);
+        for (id, (lane, _)) in long.step_by(5).take(8).enumerate() {
+            let car = TrafficCar {
+                id: AgentId(id as u64),
+                seed: id as u64,
+                lane,
+                s_m: 20.0,
+                speed_mps: 0.0,
+                length_m: 4.5,
+                width_m: 1.8,
+                driver: DriverParams::default(),
+            };
+            drivers.insert(&lanes, car).unwrap();
+        }
+        let without = with.flow.clone();
+        Self {
+            lanes,
+            with,
+            without,
+            drivers,
+            users: Vec::new(),
+            ticks: 0,
+        }
+    }
+
+    fn move_users(&mut self) {
+        self.ticks += 1;
+        self.drivers.step(&self.lanes);
+        self.users.clear();
+        for id in self.drivers.ids() {
+            let pose = self.drivers.pose(&self.lanes, id).unwrap();
+            self.users.push(RoadUser {
+                pos: pose.pos.offset(pose.forward * -2.25),
+                ahead: pose.forward * 2.25,
+                aside: pose.forward.cross(Vec3::Y) * 0.9,
+                velocity_mps: pose.forward * pose.speed_mps,
+            });
+        }
+        // To and fro between -1 and 1 at 1.4 m/s over `m`, and which way.
+        let sways = |i: u32, m: f32| {
+            let gone = (self.ticks + 211 * i) as f32 * 1.4 / HZ as f32 / m % 4.0;
+            if gone < 2.0 {
+                (gone - 1.0, 1.0)
+            } else {
+                (3.0 - gone, -1.0)
+            }
+        };
+        for i in 0..56 {
+            let crosses = i < 16;
+            let (at, way) = sways(i, if crosses { 9.0 } else { 25.0 });
+            let street = 100.0 * (i / 2 % 4) as f32;
+            let middle = 50.0 + 100.0 * (i / 8 % 3) as f32;
+            let (along, across) = if crosses {
+                (middle + 3.0 * (i % 5) as f32, 9.0 * at)
+            } else {
+                (middle + 25.0 * at, 9.0)
+            };
+            let on_x = i % 2 == 0;
+            let (x, z) = if on_x {
+                (along, street + across)
+            } else {
+                (street + across, along)
+            };
+            let goes = if on_x == crosses { Vec3::Z } else { Vec3::X };
+            let pos = WorldPos(DVec3::new(f64::from(x), 0.0, f64::from(z)));
+            self.users.push(RoadUser::person(pos, goes * (1.4 * way)));
+        }
+    }
+
+    /// A tick, and by how many ms the road users made it longer.
+    fn tick(&mut self) -> f64 {
+        self.move_users();
+        self.with.signals.update(&mut self.lanes, &self.with.flow);
+        let start = Instant::now();
+        self.with.flow.set_road_users(&self.users);
+        self.with.flow.step(&self.lanes);
+        let with = start.elapsed();
+        let start = Instant::now();
+        self.without.step(&self.lanes);
+        (with.as_secs_f64() - start.elapsed().as_secs_f64()) * 1_000.0
+    }
+}
+
+#[test]
+fn the_road_users_of_the_bench_are_seen() {
+    let mut town = Crowded::new();
+    let mut blocked = 0;
+    for _ in 0..60 * HZ {
+        town.tick();
+        blocked += town.with.flow.stats().blocked;
+    }
+    assert_eq!(town.users.len(), 64);
+    assert!(blocked > 0, "nobody stopped for them");
+    assert!(town.with.flow.stats().standing < 140);
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_road_users() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut town = Crowded::new();
+    let mut worst = 0.0f64;
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            // The two towns go apart; each sample begins with them alike.
+            town.without = town.with.flow.clone();
+            town.without.set_road_users(&[]);
+            for _ in 0..10 {
+                town.tick();
+            }
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let ms = town.tick();
+                worst = worst.max(ms);
+                spent += ms;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_road_users", "ms", &samples);
+    println!("worst tick {worst:.4} ms, {:?}", town.with.flow.stats());
+
+    // What finding them costs among 50 parked cars: the traffic's whole tick, with no car of its
+    // own.
+    let mut town = ParkedDrive::new(0.5).with;
+    let stats = town.world.resource::<ParkedCars>().unwrap().stats();
+    let mut populate = |without: bool| {
+        if without {
+            town.world.remove_resource::<TrafficVehicles>().unwrap();
+        }
+        let start = Instant::now();
+        for _ in 0..TICKS {
+            town.populate();
+        }
+        start.elapsed().as_secs_f64() * 1_000.0 / f64::from(TICKS)
+    };
+    let (with, without) = (populate(false), populate(true));
+    let finds = with - without;
+    println!("among {} parked cars: {finds:.5} ms", stats.bodies);
 }
 
 #[test]

@@ -42,6 +42,9 @@ pub struct FoliageType {
     pub min_spacing_m: f32,
     /// Not drawn from this distance on; 0 is no limit (TERR-18 draws).
     pub cull_distance_m: f32,
+    /// What the author wants of the type. The game gives a `Solid` one its shape
+    /// (`FoliageColliders`, with the `physics` feature), and `FoliageColliders::check` holds the
+    /// two against each other. `Soft` has no effect yet.
     pub collision: CollisionClass,
     pub shadows: ShadowMode,
 }

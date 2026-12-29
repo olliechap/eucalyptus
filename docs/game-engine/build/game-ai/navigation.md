@@ -345,7 +345,8 @@ person to confirm:
   time at the speed limits; `cost_s` is the search's cost with every term.
 
 Still open:
-- Not built: parking spots, cross-cell lane changes, a spatial index for `nearest_lane` (it scans
+- Parking spots are worked out from `Parking` lanes by population (POP-17); the graph carries no list of them.
+- Not built: cross-cell lane changes, a spatial index for `nearest_lane` (it scans
   every loaded lane; fine for spawning, not for per-tick use), `nav.lane_route`, the lane debug
   draw, the `LaneGraphProcessor` cook step, routing without allocation (`route` allocates its
   search arrays per call), and the "lane graph quality" rules in `nav.validate`.

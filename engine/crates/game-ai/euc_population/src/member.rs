@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use euc_ecs::{Component, Entity, Resource, World};
 use euc_math::WorldPos;
 
-use crate::{ActivityRef, AgentId, AgentKind, ArchetypeId, PopTier};
+use crate::{ActivityRef, AgentId, AgentKind, ArchetypeId, ParkedCar, PopTier};
 
 /// On every spawned population entity. Its `id` and `appearance_seed` stay the agent's for
 /// life, across every tier (POP-D1); character rendering reads the tier and the seed. Not
@@ -57,6 +57,17 @@ pub trait MemberHooks: Send + Sync {
     /// Before the member's entity is despawned on demotion.
     fn despawning(&self, world: &mut World, entity: Entity, member: &PopulationMember) {
         let _ = (world, entity, member);
+    }
+
+    /// A parked car has its entity, at rest: paint it, make it networked, make it one to get into.
+    /// Leave its fidelity until somebody gets in: with another it counts as taken at once.
+    fn parked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {
+        let _ = (world, entity, car);
+    }
+
+    /// Before population despawns a parked car's entity.
+    fn unparked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {
+        let _ = (world, entity, car);
     }
 }
 

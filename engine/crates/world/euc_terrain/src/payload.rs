@@ -28,7 +28,7 @@ use euc_world::{
     WorldError, WorldMemory,
 };
 
-use crate::foliage::{FoliageCellData, FoliageInstance, FoliageInstances};
+use crate::foliage::{list_heap_bytes, FoliageCellData, FoliageInstance, FoliageInstances};
 use crate::foliage_removal::{apply_foliage_removals, register_foliage_removals};
 use crate::{HeightfieldTile, Terrain};
 
@@ -372,14 +372,57 @@ impl CellPayloadKind for TerrainTileKind {
 /// removals applied (TERR-10). Servers load it: trees and rocks collide.
 #[derive(Debug, Default)]
 pub struct FoliageKind {
-    staged: BTreeMap<CellId, StagedSlice<FoliageInstance>>,
+    /// Lists that are loaded and not yet active, each with the data layer it is from.
+    staged: BTreeMap<CellId, (Option<DataLayerId>, StagedSlice<FoliageInstance>)>,
     /// The heap bytes of each cell's list, staged or resident (TERR-33).
     charges: HeapCharges,
+    /// The colliders of the types that are solid, when there are any (TERR-44).
+    #[cfg(feature = "physics")]
+    trees: Option<crate::foliage_collider::Trees>,
 }
 
 impl FoliageKind {
     pub fn new() -> FoliageKind {
         FoliageKind::default()
+    }
+
+    /// Trees and rocks also bring their colliders: while a cell is active, each of its instances
+    /// whose type has a shape in `colliders` is in the world's `PhysicsWorld`. A cell with such an
+    /// instance then fails in a world that has no `PhysicsWorld`. `grid` is the world's.
+    ///
+    /// [`register_payload_kinds_with_colliders`] does this for a game that registers all three
+    /// kinds. A background job of the world's `SimJobs` makes the colliders, as it does the
+    /// ground's ([`TerrainTileKind::with_colliders`]).
+    #[cfg(feature = "physics")]
+    #[must_use]
+    pub fn with_colliders(
+        mut self,
+        grid: GridDesc,
+        colliders: crate::FoliageColliders,
+    ) -> FoliageKind {
+        self.trees = crate::foliage_collider::Trees::new(grid, colliders);
+        self
+    }
+
+    /// Whether the list staged for `cell` is `layer`'s.
+    fn is_staged_by(&self, cell: CellId, layer: Option<DataLayerId>) -> bool {
+        (self.staged.get(&cell)).is_some_and(|(of, _)| *of == layer)
+    }
+
+    /// Drops the list staged for `cell`, and its batch. A list that stays resident is charged
+    /// again.
+    fn unstage(&mut self, cell: CellId, world: &World) {
+        if self.staged.remove(&cell).is_none() {
+            return;
+        }
+        #[cfg(feature = "physics")]
+        if let Some(trees) = &mut self.trees {
+            trees.unstage(cell, world);
+        }
+        let resident = world.resource::<FoliageInstances>();
+        let bytes = resident.map_or(0, |instances| instances.heap_bytes(cell));
+        // As for a tile: one refused leaves the staged list's charge until the cell goes.
+        let _ = self.charges.set(cell, FOLIAGE_KIND, bytes);
     }
 
     /// Instance lists decoded and waiting for their cells to activate.
@@ -410,7 +453,7 @@ impl CellPayloadKind for FoliageKind {
     fn on_loaded_staged(
         &mut self,
         cell: CellId,
-        _layer: Option<DataLayerId>,
+        layer: Option<DataLayerId>,
         bytes: &[u8],
         staging: &CellStaging<'_>,
         world: &mut World,
@@ -429,18 +472,37 @@ impl CellPayloadKind for FoliageKind {
         // TERR-29: the list goes into the cell's arena; `FoliageInstances` reads it there.
         let instances = staging.stage(data.instances)?;
         // TERR-33: a list left on the heap is charged until the kind lets it go.
-        let heap = if instances.in_arena() {
-            0
-        } else {
-            std::mem::size_of_val::<[FoliageInstance]>(&instances) as u64
-        };
+        let heap = list_heap_bytes(&instances);
         self.charges.set(cell, FOLIAGE_KIND, heap)?;
-        self.staged.insert(cell, instances);
+        // A cell with the payload in more than one data layer keeps the last one loaded.
+        self.staged.insert(cell, (layer, instances));
+        // TERR-44: last, so that nothing after it fails and leaves colliders without their trees.
+        #[cfg(feature = "physics")]
+        if let (Some(trees), Some((_, list))) = (&mut self.trees, self.staged.get(&cell))
+            && let Err(reason) = trees.stage(cell, list, world)
+        {
+            self.unstage(cell, world);
+            return Err(decode_error(cell, FOLIAGE_KIND, reason));
+        }
         Ok(())
     }
 
+    #[cfg(feature = "physics")]
+    fn staged_ready(
+        &mut self,
+        cell: CellId,
+        layer: Option<DataLayerId>,
+        _world: &mut World,
+    ) -> Result<bool, WorldError> {
+        // A data layer waits for its own list alone: another's may have been loaded over it.
+        if layer.is_some() && !self.is_staged_by(cell, layer) {
+            return Ok(true);
+        }
+        Ok((self.trees.as_mut()).is_none_or(|trees| trees.is_ready(cell)))
+    }
+
     fn on_activate(&mut self, cell: CellId, world: &mut World) {
-        let Some(staged) = self.staged.remove(&cell) else {
+        let Some((_, staged)) = self.staged.remove(&cell) else {
             return;
         };
         if world.resource::<FoliageInstances>().is_none() {
@@ -449,19 +511,43 @@ impl CellPayloadKind for FoliageKind {
         if let Some(instances) = world.resource_mut::<FoliageInstances>() {
             instances.insert_staged(cell, staged);
         }
+        // The whole list's colliders, then what was removed taken out of them: a removed tree is
+        // in neither at the end of this call, and the handles are the same on every peer.
+        #[cfg(feature = "physics")]
+        if let Some(trees) = &mut self.trees {
+            trees.activate(cell, world);
+        }
         // The cell's delta spawned its removals entity before this, if it has one.
         apply_foliage_removals(world, cell);
     }
 
     fn on_deactivate(&mut self, cell: CellId, world: &mut World) {
+        #[cfg(feature = "physics")]
+        if self.trees.is_some() {
+            crate::foliage_collider::deactivate(cell, world);
+        }
         if let Some(instances) = world.resource_mut::<FoliageInstances>() {
             instances.remove(cell);
         }
         self.charges.release(cell);
     }
 
-    fn on_unloaded(&mut self, cell: CellId, _world: &mut World) {
-        self.staged.remove(&cell);
+    fn on_layer_activate(&mut self, cell: CellId, layer: DataLayerId, world: &mut World) {
+        // Not a list that another layer has loaded over this one's: it may not be ready.
+        if self.is_staged_by(cell, Some(layer)) {
+            self.on_activate(cell, world);
+        }
+    }
+
+    fn on_layer_unloaded(&mut self, cell: CellId, layer: DataLayerId, world: &mut World) {
+        // One given up before it went live. A list that did is the cell's until the cell goes.
+        if self.is_staged_by(cell, Some(layer)) {
+            self.unstage(cell, world);
+        }
+    }
+
+    fn on_unloaded(&mut self, cell: CellId, world: &mut World) {
+        self.unstage(cell, world);
         self.charges.release(cell);
     }
 }
@@ -479,7 +565,8 @@ pub fn register_payload_kinds(
 
 /// [`register_payload_kinds`], with the ground in physics: while a cell is active, its leaf tile
 /// is a height field in the world's `PhysicsWorld`, which must be there before a cell loads. Its
-/// region grid, if it has one, is made of whole leaf cells.
+/// region grid, if it has one, is made of whole leaf cells. Trees and rocks are in it too where
+/// `colliders` has shapes for them ([`crate::TerrainColliders::with_foliage`]).
 ///
 /// ```
 /// use euc_ecs::{World, WorldDesc};
@@ -519,10 +606,14 @@ pub fn register_payload_kinds(
 pub fn register_payload_kinds_with_colliders(
     activation: &mut Activation,
     grid: GridDesc,
-    colliders: crate::TerrainColliders,
+    mut colliders: crate::TerrainColliders,
 ) -> Result<(), WorldError> {
+    let mut foliage = FoliageKind::new();
+    if let Some(trees) = colliders.take_foliage() {
+        foliage = foliage.with_colliders(grid, trees);
+    }
     let tiles = TerrainTileKind::tiles(grid).with_colliders(colliders);
     activation.register_payload_kind(Box::new(tiles))?;
     activation.register_payload_kind(Box::new(TerrainTileKind::far_tiles(grid)))?;
-    activation.register_payload_kind(Box::new(FoliageKind::new()))
+    activation.register_payload_kind(Box::new(foliage))
 }
