@@ -51,6 +51,10 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   record it makes is in the store only while its car is alive (`VirtualAgent::is_passing`); records without
   `VirtualFlags::MADE` are the game's and never touched. The count alone does not show an empty road: after a change
   run `the_density_holds_on_a_drive` and read the share ahead. Tests: `tests/traffic_density.rs`.
+- `src/parked_cars.rs` parks cars, and `src/parking.rs` says where the spots are and what stands in one. What stands in
+  a spot depends on the seed, the spot and the hour only, never on what is loaded or who looks: keep the order of the
+  draws. The list and the vehicle must be in one place to 5 cm and 1 degree, or a car jumps when its body comes. Whatever
+  goes from the list goes unseen, front and rear. Tests: `tests/parked_cars.rs`, `tests/parked_alloc.rs`.
 - Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

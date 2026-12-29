@@ -30,6 +30,9 @@
 //! makes the cars vehicles: with [`TrafficVehicles`] in the world, [`population_tick_on_lanes`]
 //! brings members of the game's table alive on the streets and moves their vehicles.
 //!
+//! POP-17 is [`ParkedCars`]: cars that stand in the parking lanes, a list a game draws, those near a
+//! source as vehicles.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
@@ -46,6 +49,8 @@ mod lane_change;
 mod lane_router;
 mod map;
 mod member;
+mod parked_cars;
+mod parking;
 mod payload;
 mod plugin;
 mod profile;
@@ -82,6 +87,8 @@ pub use kinds::{CapacityCellKind, DistrictCellKind, CAPACITY_KIND, DISTRICT_KIND
 pub use lane_router::{LaneRouter, LANE_ROUTE_SPACING_M};
 pub use map::{DistrictMap, DistrictPolygon, DistrictRaster, PolygonId, DISTRICT_RASTER_SIDE};
 pub use member::{LiveMembers, MemberHooks, MemberPose, NoHooks, PopulationMember};
+pub use parked_cars::{ParkedCar, ParkedCars, ParkedStats, ShownCar};
+pub use parking::SpotKey;
 pub use payload::{
     CapacityCellData, DistrictCellData, CAPACITY_CELL_MAGIC, CAPACITY_CELL_VERSION,
     DISTRICT_CELL_MAGIC, DISTRICT_CELL_VERSION,

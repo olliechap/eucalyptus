@@ -233,8 +233,26 @@ none, at 0.050 ms a tick in a 4-core container.
 - Two cars from both sides into a full middle lane are not fair: one side can wait for minutes.
 - A body of 25 m has no room to spare beside another one in lanes of 3 m.
 
-**Still to do.** Cars with bodies near the player (POP-14), cars that drive to a place (POP-23), parking (POP-17), spawns hidden by
-buildings (POP-18), longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have
+**Built, in review (parked cars, POP-17).** With `ParkedCars` in the world, cars stand in the lanes of kind `Parking`, as
+many as the profile's `parked` says at the hour. What stands in a spot follows from the seed and the spot, so it is the
+same when the player comes back. Within `pop.tier_distances_m.minimal` they are a list that a game draws; within 80 m, at
+most 64 of them are vehicles that sleep. One that is moved or damaged is the game's, and its spot is empty for 20
+minutes. Tests: `tests/parked_cars.rs`. The list and the vehicle are 7 mm apart at most, none came or went in view on
+three drives, and none touched 150 cars in ten minutes. 0.033 ms a tick with 9,122 spots in a 4-core container. Limits:
+- Traffic does not see a parked car that was moved into the road, and drives through it (POP-14).
+- Past 80 m a parked car is a picture: a shot or a thrown thing passes through it.
+- Online, a client sees only those that have an entity, and sees them come at 80 m. Until POP-26 give an online game no
+  `ParkedCars`.
+- The same car stands in a spot every day. After it was taken and 20 minutes have passed, it is there again.
+- Each side of a street loses up to one spot at each cell edge.
+- A car's list place comes from the road's line. Where the ground lies more than 5 cm off that, it steps by as much when
+  it gets its body.
+- A view that reaches past 7/8 of `minimal_m` leaves the street ahead empty, as with traffic.
+- Nothing longer than 5.2 m parks.
+- Something under 0.5 m high counts as ground: a parked car may be set on top of a very low vehicle left in its spot.
+
+**Still to do.** Cars with bodies near the player (POP-14), cars that drive to a place (POP-23), cars that park and leave (POP-25),
+parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have
 lights (POP-21), pedestrians, dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the
 `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
 
@@ -297,7 +315,7 @@ tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3
 9. **Schedules and activities**: activity templates (commute, work, shop, eat, party, sleep), location tags on buildings/POIs, opening hours, per-archetype daily schedule generator seeded per agent.
 10. **`TrafficController`**: signal plans per junction (fixed-time with phases, actuated by queue presence, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
 11. **Traffic rules and driver model**: intelligent driver model (IDM) for car-following speed, MOBIL for lane changes, gap acceptance at junctions, yielding to emergency vehicles, reaction to player driving (horn, swerve, road rage via behaviour). Minimal-tier traffic follows a `KinematicPath` built here; Active and Reduced vehicles are driven by behaviour's driver task.
-12. **Parking and vehicle lifecycle**: parked-car placement per street (density by district), owners linked to virtual agents, cars entering/leaving parking.
+12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that park and leave, and owners linked to virtual agents (POP-25).
 13. **Incident and `ResponseDispatcher`**: incidents (crime, fire, crash, medical) created by gameplay's `ReportIncident`, behaviour's `CallPolice` events, or ambient generation; dispatcher selects units from virtual/active pools by ETA, spawns them out of view, routes them, assigns brain goals.
 14. **Wanted-system hooks**: `set_wanted`, called by gameplay's wanted-heat rules with a level and last-seen position; population converts the level to a response (units, roadblocks, helicopters) using data tables, and reports line-of-sight loss back to gameplay, whose rules decay heat.
 15. **Wildlife ecology**: species habitats (biome tags from terrain), herd/flock simulation (boids at low LOD), predator-prey events, time-of-day activity, spawn budgets separate from humans.
@@ -703,11 +721,11 @@ pub enum PopulationError {
 ## Data formats and schemas
 
 - **Population profile asset** (RON): archetype weights, 24-hour density curves (24 control points),
-  weather and weekday modifiers. Validated: weights sum > 0, curves within [0, 4] × base.
+  weather and weekday modifiers, and the share of parking spots that are taken, by the hour. Validated: weights sum > 0, curves within [0, 4] × base.
 - **District map** (`.mdist`, per cell): 8 × 8 raster of `DistrictId` (16 m) plus polygon overrides;
   painted in world-editor (studio), cooked by a population `Processor`.
 - **Spawn capacity data** (`.mpopcap`, per cell): per 32 m spawn tile, sidewalk area, lane length by
-  type, spawn point list (sidewalk nodes, lane slots, entrances, parking slots), PVS-lite visibility
+  type, spawn point list (sidewalk nodes, lane slots, entrances), PVS-lite visibility
   bits. Cooked from navigation artifacts and building data.
 - **Habitat map** (`.mhab`, per cell): species habitat weights cooked from terrain biome tags.
 - **Schedule templates** (RON): activity sequences per archetype with time windows and place tags;
@@ -737,7 +755,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
@@ -782,6 +800,7 @@ Target is P5 (v2) unless the row says otherwise.
 | Population CPU, active agents (worker time across 14 workers; critical-path share in README §2.3) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `euc.population.*` spans excluding `Virtual` |
 | Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `euc.population.virtual` span |
 | Minimal-tier vehicles: car following and movement, 150 vehicles (lane changes with POP-15) | ≤ 0.15 ms | ≤ 0.3 ms (350 vehicles) | 0.3 ms | `bench_minimal_traffic` |
+| Parked cars: the list and the bodies, 2,000 spots within 400 m | ≤ 0.1 ms | — | 0.2 ms | `bench_parked_cars` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
 | Spawns per tick (client) | ≤ 40 | ≤ 40 | 60 | cvar + metric |
@@ -916,4 +935,5 @@ Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads ne
 | POP-D5 | Non-notable agents regenerate from seeds | Saves stay ≤ 3 MB at P7 | Persist every virtual agent |
 | POP-D6 | Spawns out of view only | The drive soak requires zero pop-in | Spawn at the density target even on camera |
 | POP-D7 | Server density is per player cluster, not per client | Online cities must not spawn a private crowd for each player | Cosmetic client-side crowds in the persistent mode |
+| POP-D8 | A far parked car is a list entry, a near one a vehicle, and both follow from the seed | Hundreds stand in view; only those in reach need a body; nothing to save | An entity each; a cap that leaves streets bare; records |
 

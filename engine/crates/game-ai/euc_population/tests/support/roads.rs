@@ -30,6 +30,9 @@ pub const FOUR_LANES: &[(f32, LaneTravel)] = &[
     (1.75, LaneTravel::Forward),
     (5.25, LaneTravel::Forward),
 ];
+/// The width of a parking lane beside a street.
+pub const PARKING_M: f32 = 2.3;
+
 /// One lane, one way.
 pub const ONE_WAY: &[(f32, LaneTravel)] = &[(0.0, LaneTravel::Forward)];
 /// Two lanes, one way.
@@ -62,7 +65,13 @@ pub struct Roads {
     cells: BTreeMap<u64, LaneCellInput>,
     junctions: Vec<Junction>,
     streets: u32,
+    /// Each new street gets a parking lane on both sides, edge to edge with its outer lanes.
+    pub parking: bool,
 }
+
+/// A lane of a street: how far right of its middle, which way, for what and how wide.
+#[derive(Clone, Copy)]
+pub struct Line(pub f32, pub LaneTravel, pub LaneKind, pub f32);
 
 fn cell_of(x: f32, z: f32) -> (i32, i32) {
     ((x / CELL_M).floor() as i32, (z / CELL_M).floor() as i32)
@@ -112,6 +121,23 @@ impl Roads {
 
     /// A street with its own limit.
     pub fn street_of(&mut self, from: End, to: End, lanes: &[(f32, LaneTravel)], limit_mps: f32) {
+        let car = |(offset, travel): &(f32, LaneTravel)| Line(*offset, *travel, LaneKind::Car, 3.5);
+        let mut lines: Vec<Line> = lanes.iter().map(car).collect();
+        if self.parking {
+            for side in [1.0, -1.0] {
+                let outer = lanes
+                    .iter()
+                    .max_by(|a, b| (a.0 * side).total_cmp(&(b.0 * side)));
+                let (offset, travel) = outer.unwrap();
+                let offset = offset + side * (3.5 + PARKING_M) / 2.0;
+                lines.push(Line(offset, *travel, LaneKind::Parking, PARKING_M));
+            }
+        }
+        self.lines(from, to, &lines, limit_mps);
+    }
+
+    /// A street with any lanes.
+    pub fn lines(&mut self, from: End, to: End, lanes: &[Line], limit_mps: f32) {
         let road = self.streets;
         self.streets += 1;
         let place = |e: End| match e {
@@ -149,7 +175,8 @@ impl Roads {
             let (s0, s1) = (w[0], w[1]);
             let mid = at((s0 + s1) * 0.5);
             let o = origin(mid.0, mid.1);
-            let runs = lanes.iter().enumerate().map(|(index, (offset, travel))| {
+            let runs = lanes.iter().enumerate().map(|(index, lane)| {
+                let Line(offset, travel, kind, width_m) = lane;
                 let steps = ((s1 - s0) / 8.0).ceil().max(1.0) as u32;
                 let points = (0..=steps)
                     .map(|k| {
@@ -164,9 +191,9 @@ impl Roads {
                 LaneRunInput {
                     road,
                     lane: index as u8,
-                    kind: LaneKind::Car,
+                    kind: *kind,
                     travel: *travel,
-                    width_m: 3.5,
+                    width_m: *width_m,
                     speed_limit_mps: limit_mps,
                     s_start_m: s0,
                     s_end_m: s1,
@@ -245,7 +272,20 @@ pub fn grid(side: usize, block: f32) -> Roads {
 
 /// As [`grid`], `along` junctions along x by `side` along z.
 pub fn long_grid(along: usize, side: usize, block: f32) -> Roads {
-    grid_of(along, side, block, |j| {
+    grid_on(Roads::default(), along, side, block)
+}
+
+/// As [`long_grid`], with cars parked along every street.
+pub fn parked_grid(along: usize, side: usize, block: f32) -> Roads {
+    let roads = Roads {
+        parking: true,
+        ..Roads::default()
+    };
+    grid_on(roads, along, side, block)
+}
+
+fn grid_on(roads: Roads, along: usize, side: usize, block: f32) -> Roads {
+    grid_of(roads, along, side, block, |j| {
         let lanes = if j % 2 == 1 && j + 1 < side {
             FOUR_LANES
         } else {
@@ -258,7 +298,8 @@ pub fn long_grid(along: usize, side: usize, block: f32) -> Roads {
 /// As [`grid`], with two lanes each way in every street along x and one in those along z: at the
 /// corners a lane leads nowhere, and at the sides two lanes turn into one.
 pub fn wide_grid(side: usize, block: f32) -> Roads {
-    grid_of(side, side, block, |_| (FOUR_LANES, TWO_WAY))
+    let roads = Roads::default();
+    grid_of(roads, side, side, block, |_| (FOUR_LANES, TWO_WAY))
 }
 
 /// Lanes of a street: how far right of its middle, and which way.
@@ -266,12 +307,12 @@ pub type Lanes = &'static [(f32, LaneTravel)];
 
 /// `lanes` gives the lanes along x and along z from the junctions of a row.
 fn grid_of(
+    mut r: Roads,
     along: usize,
     side: usize,
     block: f32,
     lanes: impl Fn(usize) -> (Lanes, Lanes),
 ) -> Roads {
-    let mut r = Roads::default();
     for j in 0..side {
         for i in 0..along {
             r.junction(i as f32 * block, j as f32 * block);

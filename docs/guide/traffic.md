@@ -142,6 +142,39 @@ rarely changes lanes, 1 and 2.
 - `traffic.flow().stats().changing` counts the cars between two lanes, `waiting_to_change` those that stand until they
   are let out of a lane that ends.
 
+## Parked cars
+
+Give a street lanes of kind `Parking` (`LaneKind::Parking`), 2.3 m wide or more, beside the outer car lane and clear of
+it. Then say how many of the 6 m spots are taken, and what parks there:
+
+```rust
+centre.parked = DensityCurve::flat(0.6); // the share of the spots, 0 to 1; by the hour as `vehicles`
+let parks = BTreeMap::from([(TAXI, SALOON), (DELIVERY, VAN)]);
+world.insert_resource(ParkedCars::new(world_seed, parks));
+```
+
+Nothing else is needed: `population_tick_on_lanes` does the rest, with traffic or without.
+
+- **Draw the far ones.** Within 80 m they are vehicles with an entity. The others, out to `pop.tier_distances_m.minimal`,
+  are only in `ParkedCars::shown()`: draw each whose `entity` is `None` at its `pos` and `rotation`. `revision()` goes up
+  when the list changes.
+- **Paint both by `appearance_seed`**, or a car changes colour as the player walks up to it. `MemberHooks::parked` and
+  `unparked` run when one gets its entity and before it loses it. Leave the fidelity alone there, or the car counts as
+  taken at once.
+- **Let the player take one.** Set its fidelity to `Full` and write the whole `VehicleInput`: it stands with the
+  handbrake on, and a motorbike with its assists on. It is off the list at once, and its spot stays empty for 20 minutes.
+  Population removes it once it is left far off and unseen; remove its `ParkedCar` to keep it for good.
+- **What fits.** Up to 5.2 m long and 0.2 m narrower than the lane. With no model that fits, the spot is empty. Nothing
+  parks within 5 m of a junction.
+- **The road's line is the ground.** The far cars stand on the lane, so keep it within 5 cm of the ground, or a car steps
+  up or down when it gets its body.
+- **After a teleport** spots in view stay empty until nobody looks. Give the first tick there a source without a view, and
+  do not run a tick without sources: that clears the street.
+- A spot with somebody else's vehicle in it stays empty, also one the player parked there.
+- `ParkedCars` belongs to one world and one lane graph.
+- The same car stands in a spot every day. `ParkedCars::stats()` counts spots, cars, bodies and those that found no
+  ground.
+
 ## Online
 
 Only the server runs traffic. Call `make_networked_vehicle` in `spawned`; clients see the cars like any vehicle somebody else
@@ -154,8 +187,10 @@ come and go in plain sight from `min_spawn_m`, 25 m.
   bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
   streets with traffic for now (POP-14).
 - They see neither the player nor people on the road (POP-14).
-  There are no parked cars (POP-17), greens do not grow with the line of cars, and there is no `force_phase` for a
-  mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
+  Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
+  Traffic drives through a parked car that was pushed into the road (POP-14). Greens do not grow with the line of cars,
+  and there is no `force_phase` for a mission (POP-19). In a street of one lane a car that waits to turn holds up the
+  ones behind it.
 - A car on the street wanders. It does not drive to where its record was going (POP-23).
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
   counts those that found none; they try again after 2 s.

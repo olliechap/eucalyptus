@@ -115,6 +115,7 @@ fn profiles() -> Vec<Vec<u8>> {
         pedestrians: DensityCurve::flat(20.0),
         vehicles: DensityCurve::flat(30.0),
         weekday: [1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 0.5],
+        parked: DensityCurve::flat(0.5),
         ..PopulationProfile::default()
     };
     let quiet = PopulationProfile {

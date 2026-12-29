@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review); parked cars (POP-17, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -20,7 +20,7 @@ agents come alive near a source out of view and go back when it leaves, with a 2
 (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a headless session, density per tile
 and heatmaps. Cars that follow the lanes and stop at signals are POP-02 (review), a model with no entities; POP-13
 (review) makes them vehicles, and POP-16 and POP-22 (review) let them give way to each other at junctions. POP-15 (review) lets them
-change lanes. The other WPs are outlines. Settings: 18 keys, 11 live.
+change lanes. Parked cars in the parking lanes are POP-17 (review). The other WPs are outlines. Settings: 18 keys, 11 live.
 
 ## Work packages
 
@@ -2385,7 +2385,7 @@ vehicles (POP-14 and dispatch). Lights for people on foot (with POP-06).
 
 **Limits to write down.**
 - A car claims its whole way through until its rear is out, so one that turns waits a little longer than a driver would.
-- Claims know the traffic's own cars only. A car the game took, a parked one and the player are not seen (POP-14).
+- Claims know the traffic's own cars only. A car the game took, a parked one that was moved and the player are not seen (POP-14).
 - With no lights a car does not slow down to look. It brakes only for a car that is there.
 - Equal roads have no right-before-left.
 - A long lorry that turns the near way takes turns with oncoming traffic.
@@ -2447,15 +2447,267 @@ Measured on the 4-core container this was built in:
 
 At most 7 of 400 junctions change in one tick. Of the controls by hand, all fail but the one named above.
 
-### POP-17 Parking
+### POP-17 Parked cars
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-13, POP-11 | todo |
+| P4 | M | POP-13, POP-11 | review |
 
-**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Parked cars by
-district, their owners, and cars that park and leave. Parked cars are not in POP-11's count; a car that parks leaves
-the flow.
+**Goal.** Streets with parking lanes have cars standing in them, as many as the district wants at the hour. They are
+the same cars when the player comes back. Near the player they are real vehicles: they stop a person and a shot, and a
+game can let the player drive one off. None stands in the way of traffic, and none appears or goes in view.
+
+**Read first.** `reviews/pop17-ruling.md`, `reviews/pop17-settle-ruling.md`. In `euc_population`: `src/plugin.rs`, `src/tiers.rs` (`unseen`),
+`src/traffic_density.rs` (`count`, `find_slots`), `src/profile.rs`. In `euc_vehicles`: `src/place.rs`, `src/spawn.rs`,
+`src/rest.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/place.rs`, `src/model.rs`, `src/lib.rs` | `spawn_standing_vehicle`, `vehicle_pose`, `VehicleModel::rest_height_m`, `VehicleModel::rest_pitch_rad` |
+| `euc_population` `src/parking.rs` (new, private) | Spots of a lane; what stands in one. Pure functions with unit tests |
+| `euc_population` `src/parked_cars.rs` (new) | `ParkedCars`, `ParkedCar`: the list, the entities, what went |
+| `euc_population` `src/profile.rs` | `parked` |
+| `euc_population` `src/member.rs` | Two hooks |
+| `euc_population` `src/plugin.rs`, `src/lib.rs`, `AGENT.md` | The step; exports |
+| `euc_population` `tests/parked_cars.rs` (new), `tests/parked_alloc.rs` (new), `tests/bench.rs`, `tests/support/roads.rs` | Below |
+| `euc_vehicles` `tests/place.rs` | One test |
+| `euc_client` `examples/traffic.rs` | Parking lanes in the town, and cars in them |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+| `docs/guide/traffic.md`, the module spec, root `progress.md` | See "Changes elsewhere" |
+
+**API.**
+
+```rust
+// euc_vehicles
+/// A new vehicle that stands on its springs on the ground at `at`, or none: refuses what `spawn_vehicle` and
+/// `place_vehicle` refuse, and then nothing is left behind. Call it where `place_vehicle` may be called.
+pub fn spawn_standing_vehicle(
+    world: &mut World, model: AssetId, at: WorldPos, yaw: f32, fidelity: Fidelity,
+) -> Result<Entity, VehicleError>;
+/// Where a vehicle's chassis is and how it is turned. For crates that do not know physics.
+pub fn vehicle_pose(world: &World, vehicle: Entity) -> Option<(WorldPos, Quat)>;
+impl VehicleModel {
+    /// How far its origin is above level ground when it stands.
+    pub fn rest_height_m(&self) -> f32;
+    /// How far its nose is up when it stands on level ground.
+    pub fn rest_pitch_rad(&self) -> f32;
+}
+
+// euc_population
+/// A place to park: a lane of kind `Parking`, and which 6 m of its road.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpotKey { pub lane: LaneKey, pub index: u32 }
+
+/// On the entity of a parked car. While it is there, population may take the car away unseen.
+/// Remove it to keep the car.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParkedCar { pub spot: SpotKey, pub archetype: ArchetypeId, pub appearance_seed: u64 }
+
+/// One parked car, near or far. A game draws those with no entity itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownCar {
+    pub car: ParkedCar,
+    pub vehicle: AssetId,
+    /// Of the chassis' origin, as a vehicle's `WorldTransform`.
+    pub pos: WorldPos,
+    pub rotation: Quat,
+    pub entity: Option<Entity>,
+}
+
+/// The parked cars round the sources, on the ticks of `population_tick_on_lanes`. A resource. Needs
+/// `PopulationTables` and `DistrictMap`; does nothing without them. Traffic is not needed.
+#[derive(Clone, Debug)]
+pub struct ParkedCars {
+    /// The most entities, round all sources together. 64.
+    pub max_bodies: u32,
+    /* private */
+}
+
+impl ParkedCars {
+    /// Which vehicle each archetype is. The same seed parks the same cars.
+    pub fn new(world_seed: u64, models: BTreeMap<ArchetypeId, AssetId>) -> Self;
+    /// Ascending by spot.
+    pub fn shown(&self) -> &[ShownCar];
+    /// Goes up when `shown` changes.
+    pub fn revision(&self) -> u64;
+    pub fn stats(&self) -> ParkedStats;
+}
+
+/// `without_ground`: cars near enough for a body whose place refused one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParkedStats { pub spots: u32, pub shown: u32, pub bodies: u32, pub without_ground: u32, pub gone: u32 }
+
+pub struct PopulationProfile {
+    /* as before, and */
+    /// The share of a street's parking spots that are taken, `base` 0 to 1, by the hour.
+    #[serde(default = "none_parked")]
+    pub parked: DensityCurve,
+}
+
+pub trait MemberHooks {
+    /* as before, and, each doing nothing by default */
+    /// A parked car has its entity, at rest: paint it, make it networked, make it one to get into.
+    fn parked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {}
+    /// Before population despawns it.
+    fn unparked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {}
+}
+```
+
+**Steps.**
+
+1. **`euc_vehicles`.** `spawn_standing_vehicle` spawns, finds the standing place with `place.rs`'s own code, writes it,
+   and gives the entity its `Wheels` as they stand. `Standing::place` only overwrites `Wheels` that are there, and a new
+   entity has none yet. On a refusal it despawns. `rest_height_m` is the stance's height.
+2. **The spots of a lane** (`parking.rs`). `SPOT_M` 6. Spot `k` is the road from `6k` to `6k + 6` metres, for both ways
+   of travel. Map it onto the lane by the share of its road distance, as the lane is longer or shorter in a bend.
+   Leave out a spot
+   - that is not wholly in this lane (at the edge of a cell one spot is lost);
+   - within 5 m of an end of the lane where no parking lane goes on, either end. Where the next cell is not
+     loaded, the spot waits: it is made when the lane goes on. It is not taken back when that cell goes;
+   - whose real length is under 5.4 m, or where the lane's line leaves the straight between the spot's ends by more
+     than 0.2 m;
+   - whose strip comes nearer than 0.1 m to the strip of a car, bus, bike, tram or rail lane of *any* road. The strip
+     is the lane's line and half its width. For the spot take half the widest car that fits (step 3).
+
+   A lane written as `Both` is two lanes in one place. Use only the one with `reverse: false`.
+3. **What stands in a spot.** Seed: `mix64` over the world's seed, a constant of its own and the key (road, lane, way,
+   index), then an `Rng` stream for the draws, always in this order: taken, model, place, appearance.
+   - *Taken* if the draw is below `parked.at(hour) * district.density_scale * density_scale`, held to 0 to 1. The
+     district is the one at the spot's middle.
+   - *Model*: by the weights of the profile's `Vehicle` archetypes, of those only that have a model in the table that is
+     loaded, up to 0.8 m shorter than the spot and 0.2 m narrower than the lane. None: the spot is empty. One warning
+     for each archetype whose model is not loaded.
+   - *Place*: up to 0.25 m along and as far across as the lane leaves free, less 0.05 m, so a row does not look ruled.
+     Always 0.3 m or more from the spot's ends. It faces the way of the lane, and pitches with it.
+4. **When lanes come and go.** Look when `LaneGraph::revision` changes. Make the spots of at most 2 lanes a tick, those
+   nearest a source first. A lane that goes takes its spots with it, but a car on the list stays until it may go unseen.
+5. **The list.** Each lane has its turn twice a second. For each of its spots:
+   - *Comes*: it is taken, not gone (step 7), within `minimal_m` of where a source is or will be
+     (`TierSource::places`), and `unseen` at its front and its rear.
+   - *Goes*: it is further than `minimal_m * (1 + band)` from all of those, or no longer taken, or its lane went; and
+     `unseen` at both ends. One with an entity gives that up first, and only if it is still ours (step 7).
+
+   Two cars of two lanes that would overlap cannot both come: the first by key stays.
+6. **The entities.** Every tick, before the list, look at each entity (step 7). Then at most 2 come a tick, nearest
+   first: a car on the list within 80 m of where a source is or will be, seen or not. If there are `max_bodies`, it
+   takes the place of the furthest that is 16 m further off and still ours. An entity further than 96 m from all of
+   them is despawned if it is still ours, seen or not. A car whose place is refused stays on the list without an entity
+   and is asked again after 2 s.
+7. **Still ours**: alive, has its `ParkedCar`, `Reduced`, whole (`VehicleDamage::is_whole`), and within 0.25 m and 3
+   degrees of where it was set down. If not, it is off the list at once and its spot is *gone* for 20 minutes. If it is
+   alive and has its `ParkedCar`, keep it apart and despawn it when it is `unseen` at both ends and
+   `minimal_m * (1 + band)` from every source. At most 256 are gone at a time; the one gone longest comes back first.
+8. **The tick.** After everything else in `population_tick_on_lanes`, on the world itself, between ticks as
+   `place_vehicle` asks. `population_tick` has no lanes: the list stands still, and step 7 goes on.
+9. **The hour** is `DensityInputs::of_world`'s, as for traffic.
+10. **The example.** `roads.rs` gets a way to add parking lanes to a street (2.3 m wide, beside its outer lanes) that
+    changes nothing of the streets there are. The town of the example gets them on every street, at 0.6. Draw a car of
+    the list as a box in its appearance's colour, and one with an entity from the entity. Nothing else tells them apart.
+    Key 3 walks a camera down a street at 1.5 m/s.
+
+**Tests.** In `tests/parked_cars.rs`, in a world with physics, `VehiclesPlugin` and flat ground, ticked in full, unless
+said.
+
+| Test | Shows | Control |
+|---|---|---|
+| `nothing_parks_without_a_parking_lane` | The grid of the traffic tests, share 1, five minutes: no car. | The same grid with parking lanes has cars. |
+| `as_many_as_the_district_wants` | Shares 0, 0.3, 0.6 and 1 on a town of 400 spots or more: within 5 points. Two districts, each its own. | *By hand*: leave the district's scale out. |
+| `no_car_touches_traffic` | 150 cars with lorries and changes of lane, share 1, ten minutes: no traffic vehicle's box touches a parked one's, at their real sizes, nor do two parked ones. | *By hand*: no 5 m at the ends. Say if it holds without them, and keep them all the same. |
+| `a_spot_in_a_driving_lane_is_left_out` | A parking lane drawn 0.5 m into a car lane, one that crosses another road, and one over a bike lane: no spot there, the rest are. | *By hand*: only lanes of the same road. |
+| `the_same_cars_come_back` | Go 1,500 m away and return: the same spots, models, seeds and places, bit for bit. | Another world seed differs. |
+| `the_cells_come_in_any_order` | Chunks loaded forwards, backwards and one a second: the same list in the end. | *By hand*: count spots from the lane's own start. |
+| `nobody_sees_one_come_or_go` | Walk, drive at 14 and 33 m/s and turn round, with a view of 7/8 of `minimal_m`, while the hour goes from full to empty: no entry comes or goes in view or within `min_spawn_m`. | *By hand*: leave out the rear. |
+| `the_street_ahead_is_full` | On that drive, of the spots that should be taken within 300 m ahead 95 % are on the list. | Without the source's velocity at 33 m/s. If that holds too, use a shorter `minimal_m`. |
+| `a_near_one_is_where_the_far_one_was` | When an entity comes or goes, its pose and the list's differ by at most 5 cm and 1 degree, on level ground and on a slope of 5 %. | *By hand*: leave `rest_height_m` out. |
+| `they_stand_and_sleep` | 40 of them for a minute: each is within 12 mm of where it was set down until it sleeps and within 0.1 mm of that from then on, and all sleep within 3 s. | One that is pushed wakes. |
+| `a_person_and_a_shot_stop_at_one` | A sweep of a capsule and a ray meet the chassis within 80 m. | At 100 m they meet nothing. |
+| `one_that_is_driven_off` | Give one throttle, or push it 0.3 m, or damage it: off the list that tick, the entity lives, its spot is empty for 20 minutes and until unseen, then full again. | One that nobody touched stays. |
+| `one_that_is_left` | A moved car 500 m off and unseen goes. One without its `ParkedCar` stays for good. | At 400 m it stays. |
+| `no_more_bodies_than_allowed` | `max_bodies` 10 in a full street: the ten nearest within 16 m, never 11, and no swapping back and forth at one place. | *By hand*: no 16 m. |
+| `no_ground_no_body` | Without ground under a street, cars are on the list only. When it comes, they get bodies within 3 s. | `without_ground` is above 0 before. |
+| `it_adds_nothing_by_default` | An old profile file reads as before and parks nobody. The traffic tests' flow and store hashes with `ParkedCars` at share 0 are those without it. | |
+| `the_same_seed_the_same_street` | Two runs, 0 and 3 workers: the same list, entities and transforms, bit for bit. | |
+| `a_new_vehicle_stands_at_once` (`euc_vehicles`) | In the 3 s after `spawn_standing_vehicle` it moves at most 12 mm on level ground and 40 mm on 10 degrees (the truck and the bicycle 70 mm), and turns at most 2 degrees (those two 3). Before the first tick the loads of the wheels add up to its weight within 10 %. A motorbike stands with the balance assist off by default, and a boat stays on still water. A refusal leaves no entity. | *By hand*: without the wheels. |
+| `tests/parked_alloc.rs` | A tick in which nothing comes, goes or loads allocates nothing. | |
+
+**Bench.** `bench_parked_cars` in `tests/bench.rs`, in ms a tick: `population_tick_on_lanes` with `ParkedCars`, less
+the same without, both in one process. A town with 2,000 spots or more within 400 m, share 0.5, on a drive at 14 m/s,
+no traffic. Print the worst tick and the numbers of `ParkedStats`. Its plain test checks that 500 are shown and 20 have
+bodies. **Target 0.1 ms, limit 0.2 ms, worst tick 1 ms.** Print beside it what the sleeping bodies add to the world's
+own tick; the vehicles' and physics' rows hold that.
+
+**Settings.** None. The distances are constants beside the code. `pop.density_scale` scales this too.
+
+**Goldens, code pins.** None.
+
+**Done when.** The tests pass and every control fails as told; the bench is under its target; `bench_traffic_vehicles`
+and `bench_traffic_density` are as before within 5 %; a person can walk the street in the example; the affected
+pre-merge check, `check-server`, `check-code-pins` and `check-feature-tests` pass.
+
+**Review.** The Decision Maker, with pictures: from above, from the corner, and eight a second apart from the walk
+(key 3), chosen so that several cars change from the list to an entity. Look for: cars in line at the kerb and facing
+their way, none on a corner or in a lane, and none that jumps, changes or flickers on the walk. Person check:
+`cargo run --release -p euc_client --example traffic`, then 3.
+
+**Not in it.** Cars that park and leave, and owners (POP-25). Parked cars for online players (POP-26). Parking lanes in
+generated cities (PROC-32). Saves, and a car the player parked (POP-08). Angled parking. Alarms, locks and who may
+take a car: the game's.
+
+**Limits to write down.**
+
+- Traffic does not see a parked car that was moved into the road, and drives through it (POP-14).
+- Past 80 m a parked car is a picture: a shot or a thrown thing passes through it.
+- Online, a client sees only those that have an entity, and sees them come at 80 m. Until POP-26 give an online game no
+  `ParkedCars`.
+- The same car stands in a spot every day. After it was taken and 20 minutes have passed, it is there again.
+- Each side of a street loses up to one spot at each cell edge.
+- A car's list place comes from the road's line. Where the ground lies more than 5 cm off that, it steps by as much when
+  it gets its body.
+- A view that reaches past 7/8 of `minimal_m` leaves the street ahead empty, as with traffic.
+- Nothing longer than 5.2 m parks.
+- Something under 0.5 m high counts as ground, so a parked car may be set on top of a very low vehicle that was left in
+  its spot.
+
+**Spec.** Population: What to build 12, "Density and spawning", Integration points, Performance budgets.
+
+**Built.** As written, on parked vehicles that sleep (VEH-18, done; not in the row above, as its phase is later), with the
+limits of `reviews/pop17-settle-ruling.md` for how still a new vehicle stands, and:
+- `VehicleModel::rest_pitch_rad` as well: a car whose weight is not over its middle stands with its nose up, the SUV by
+  about 1 degree, and without that the list and the entity differed by 1.05 degrees.
+- A new standing vehicle has its handbrake on, or its brakes where no axle has one. A two-wheeler has every assist on, as
+  its stand. A hull gets no brake, for that would drive it astern. Whoever takes the vehicle writes the whole
+  `VehicleInput`.
+- For its first 3 s a car is still ours within 10 degrees of where it was set down. Then its place is taken once more, and
+  the 3 degrees hold from there: on 15 degrees a car that only settles turns by more than 3.
+- A spot does not fill while any vehicle reaches into it that is neither traffic nor a car of the list, by their boxes.
+  Such a car on the list goes, unseen. Looked at twice a second.
+- A car that was nudged takes its new place to the list when it gives its body up, if it is more than 5 cm or 1 degree off.
+- At `max_bodies` the furthest gives way only once the new one stands.
+- Of two parking lanes in one place, the first by key has the place, decided when the spots are made.
+- The spots of a lane are made again when a new lane comes in its way, or when the lane goes on in a new cell. They are
+  not when a lane that was in the way goes, so at the edge of what is loaded a spot or two can differ.
+
+| Measured | |
+|---|---|
+| Near and far, how far apart | 4.8 mm and 0.06 degrees on level ground, 6.6 mm and 0.16 on 5 % |
+| Standing | 9.1 mm at most until asleep, then 0; asleep after 129 ticks at most (52 cars) |
+| Ten minutes beside 150 cars with changes of lane | 720 parked, no touch |
+| Two drives and a walk while the hour goes from full to empty | 1,505 came and 2,646 went, none in view |
+| The street 300 m ahead at 33 m/s | 100 % of what should be there; 56 % without the velocity, at a `minimal_m` of 100 |
+| Shares 0, 0.3, 0.6 and 1 of 432 spots | 0, 128, 263 and 432 |
+| `bench_parked_cars` | 0.032 to 0.033 ms with 9,122 spots, 1,110 cars and 50 bodies; worst tick 0.24 to 0.33 ms, and 1.57 ms seen once and not again; after a chunk went 0.45 to 0.48, came 0.38 to 0.39. The bodies add 0.17 ms to the world's own tick |
+
+By hand each control fails, but one: with no 5 m kept clear at the ends of a lane, `no_car_touches_traffic` still holds.
+The 5 m stay, as ruled. Counting spots from the lane's own start fails in `as_many_as_the_district_wants`, not in
+`the_cells_come_in_any_order`; that one fails when the spots are not made again.
+
+After the review (`reviews/pop17-review.md`) four tests were added: `they_stay_on_a_steep_street`,
+`a_spot_somebody_parks_in_stays_empty`, `one_that_is_nudged_does_not_jump` and `a_refused_one_takes_no_body_away`. Each
+failed before its fix.
+`tests/parked_alloc.rs` compares with a town whose `ParkedCars` has no models, not with one without the resource: what it
+costs to put a resource back into the world depends on which others are there.
 
 ### POP-18 Spawns hidden by buildings
 
@@ -2702,7 +2954,7 @@ was going, and a game can send one somewhere. To settle:
 - *Who plans.* `LaneGraph::route` allocates four lists the size of the graph at each call. Measure it at 2,000
   junctions. A job, a few a tick, or a planner that keeps its lists. It counts 20 m for a change, traffic more.
 - *A new route*, not a new draw, for a car that has waited 2 s for room, and when a street on the way goes.
-- *The end*: reached, out of what is loaded, or no way there. Then it wanders, or parks (POP-17).
+- *The end*: reached, out of what is loaded, or no way there. Then it wanders, or parks (POP-25).
 
 ### POP-24 What making cars costs
 
@@ -2713,6 +2965,31 @@ was going, and a game can send one somewhere. To settle:
 **Scope.** Outline, filed by `reviews/pop15-review.md`; expand before starting. `bench_traffic_density` went from 0.200
 to 0.211 to 0.219 ms with lane changes, where the same cars add 0.004 ms in `bench_minimal_traffic`. Find out where the
 rest goes, and take it out if it is cheap. The target is 0.5 ms, so nothing waits for this.
+
+### POP-25 Cars that park and leave
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POP-17, POP-23 | todo |
+
+**Scope.** Outline, filed by `reviews/pop17-ruling.md`; expand before starting. A car of the flow parks and leaves the
+flow; a parked one starts and joins it. To settle:
+- *The path*: forward into two free spots, or backwards into one. POP-15's curve serves the first; the flow has no
+  reverse. What those behind do while it stands across the lane.
+- *The spot* it picks, and holds from then on. A gap a car can join from the kerb: POP-15's checks, from standing.
+- *What it becomes*: a member that parks is a `PARKED` record in that spot, and D3's drawn car gives way to it.
+- *Owners*: a record with a home has its car near it. Nobody walks to it before POP-06.
+
+### POP-26 Parked cars online
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | POP-17 | todo |
+
+**Scope.** Outline, filed by `reviews/pop17-ruling.md`; expand before starting. The server has the bodies near each
+player. A client works out the list itself, from the seed, its lanes, the profiles and the hour, and draws it. To
+settle: how a client learns which spots are gone, and that a vehicle it gets is the one on its list (a mirror of the
+`SpotKey`, on gameplay's side: population has no edge to replication); what two that differ do.
 
 ## Module rules for implementers
 

@@ -1,4 +1,4 @@
-//! The traffic benches the perf gate reads (POP-02, POP-13), against
+//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17), against
 //! `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
@@ -19,8 +19,9 @@ use euc_ecs::{Component, Entity, World};
 use euc_math::{Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalState};
 use euc_population::{
-    population_tick_on_lanes, AgentId, DriverParams, MemberHooks, PopulationMember, TierRules,
-    TierSource, Traffic, TrafficCar, TrafficFlow, ViewCone,
+    population_tick_on_lanes, AgentId, DensityCurve, DriverParams, MemberHooks, NoHooks,
+    ParkedCars, ParkedStats, PopulationMember, PopulationProfile, TierRules, TierSource, Traffic,
+    TrafficCar, TrafficFlow, ViewCone,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::KinematicPath;
@@ -329,6 +330,148 @@ fn bench_traffic_density() {
         .collect();
     bench::record("euc_population::bench_traffic_density", "ms", &samples);
     println!("worst tick {worst:.4} ms, {} cars made", drive.made);
+}
+
+/// A drive at 14 m/s, there and back, through a town with cars parked in every street, beside the
+/// same drive without them.
+struct ParkedDrive {
+    with: Town,
+    without: Town,
+    ticks: u32,
+}
+
+impl ParkedDrive {
+    fn new(share: f32) -> Self {
+        let town = |parks: bool| {
+            let lanes = roads::parked_grid(21, 13, 100.0).graph();
+            let mut town = Town::new(lanes, TierRules::default(), NoHooks);
+            town::ground(&mut town.world, 2_500.0);
+            let parked = PopulationProfile {
+                parked: DensityCurve::flat(share),
+                ..town::profile("town", 0.0, town::MIX)
+            };
+            town.dense(parked, Vec::new(), 1);
+            if parks {
+                let models = town::models().into_iter();
+                let vehicles = models.map(|(a, m)| (a, m.vehicle)).collect();
+                town.world.insert_resource(ParkedCars::new(5, vehicles));
+            }
+            town.sources(town::everywhere(500.0, 601.75));
+            for _ in 0..10 * HZ {
+                town.tick();
+            }
+            town
+        };
+        Self {
+            with: town(true),
+            without: town(false),
+            ticks: 0,
+        }
+    }
+
+    fn stats(&self) -> ParkedStats {
+        self.with.world.resource::<ParkedCars>().unwrap().stats()
+    }
+
+    /// What the parked cars add to population's tick and to the world's own, in ms.
+    fn tick(&mut self) -> (f64, f64) {
+        let along = 14.0 * self.ticks as f32 / HZ as f32;
+        self.ticks += 1;
+        let (off, way) = match along % 2_000.0 {
+            x if x < 1_000.0 => (x, Vec3::X),
+            x => (2_000.0 - x, -Vec3::X),
+        };
+        let rules = TierRules::default();
+        let source = TierSource {
+            pos: town::at(500.0 + f64::from(off), 601.75),
+            view: Some(ViewCone::from_fov(
+                way,
+                1.4,
+                rules.distances.minimal_m * 0.875,
+            )),
+            velocity_mps: way * 14.0,
+        };
+        let mut spent = [(0.0, 0.0); 2];
+        for (town, spent) in [&mut self.with, &mut self.without]
+            .into_iter()
+            .zip(&mut spent)
+        {
+            town.sources(vec![source]);
+            let start = Instant::now();
+            town.populate();
+            spent.0 = start.elapsed().as_secs_f64() * 1_000.0;
+            let start = Instant::now();
+            town.world.run_schedule();
+            spent.1 = start.elapsed().as_secs_f64() * 1_000.0;
+        }
+        (spent[0].0 - spent[1].0, spent[0].1 - spent[1].1)
+    }
+}
+
+#[test]
+fn the_drive_of_the_bench_passes_parked_cars() {
+    // As many spots as the budget speaks of.
+    let mut full = ParkedDrive::new(1.0);
+    for _ in 0..5 * HZ {
+        full.tick();
+    }
+    let full = full.stats();
+    assert!(full.shown >= 2_000, "{full:?}");
+    let mut drive = ParkedDrive::new(0.5);
+    for _ in 0..10 * HZ {
+        drive.tick();
+    }
+    let stats = drive.stats();
+    assert!(stats.shown >= 500 && stats.bodies >= 20, "{stats:?}");
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_parked_cars() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut drive = ParkedDrive::new(0.5);
+    let (mut worst, mut world_ms, mut ticks) = (0.0f64, 0.0, 0u32);
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let (ms, of_world) = drive.tick();
+                worst = worst.max(ms);
+                spent += ms;
+                world_ms += of_world;
+                ticks += 1;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_parked_cars", "ms", &samples);
+    println!("worst tick {worst:.4} ms, {:?}", drive.stats());
+    println!(
+        "the bodies add {:.4} ms to the world's own tick",
+        world_ms / f64::from(ticks)
+    );
+
+    // The slowest of the ticks after the cell the player is in comes again.
+    let here = roads::chunk_at(600.0, 600.0);
+    let chunks = roads::parked_grid(21, 13, 100.0).chunks();
+    let chunk = chunks.into_iter().find(|c| c.key == here).unwrap();
+    let mut after = [0.0f64; 2];
+    for (slowest, change) in after.iter_mut().zip([None, Some(chunk)]) {
+        for town in [&mut drive.with, &mut drive.without] {
+            match change.clone() {
+                None => assert!(town.lanes.remove_chunk(here)),
+                Some(chunk) => town.lanes.insert_chunk(chunk).unwrap(),
+            }
+        }
+        for _ in 0..HZ {
+            *slowest = slowest.max(drive.tick().0);
+        }
+    }
+    println!(
+        "after a chunk went {:.4} ms, after it came {:.4} ms",
+        after[0], after[1]
+    );
 }
 
 #[test]

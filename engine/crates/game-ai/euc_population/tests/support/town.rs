@@ -9,7 +9,7 @@ use euc_ecs::{Entity, ExecutorMode, World, WorldDesc};
 use euc_kernel::JobSystem;
 use euc_math::{DVec3, Rng, Vec3, WorldPos};
 use euc_nav::{LaneGraph, LaneKind};
-use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, SimJobs, WorldTransform};
+use euc_physics::{Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef, SimJobs, WorldTransform};
 use euc_population::{
     install_population, population_tick_on_lanes, ActivityRef, AgentId, AgentKind, ArchetypeId,
     ArchetypeRole, CapacityMap, DensityCurve, DistrictId, DistrictMap, DistrictPolygon,
@@ -87,6 +87,17 @@ pub fn models() -> BTreeMap<ArchetypeId, TrafficModel> {
             (ArchetypeId(archetype), TrafficModel { vehicle, driver })
         })
         .into()
+}
+
+/// Flat ground whose top is at height 0, `reach_m` to each side of the origin.
+pub fn ground(world: &mut World, reach_m: f32) -> Entity {
+    let entity = world.spawn();
+    let place = WorldTransform::at(WorldPos(DVec3::new(0.0, -1.0, 0.0)));
+    world.insert(entity, place).unwrap();
+    let half = Vec3::new(reach_m, 1.0, reach_m);
+    let collider = Collider::new(ShapeRef::cuboid(half));
+    world.insert(entity, collider).unwrap();
+    entity
 }
 
 pub struct Town {
