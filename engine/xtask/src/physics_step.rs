@@ -90,6 +90,28 @@ mod tests {
             .collect()
     }
 
+    /// What debug builds optimise keeps its debug assertions and overflow checks (BUILD-52): the workspace manifest sets
+    /// the level of single crates and nothing else.
+    #[test]
+    fn what_debug_builds_optimise_keeps_its_checks() {
+        let manifest = include_str!("../../Cargo.toml");
+        let manifest: toml_edit::DocumentMut = manifest.parse().unwrap();
+        let profiles = manifest["profile"].as_table_like().unwrap();
+        let names: Vec<_> = profiles.iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["dev"]);
+        let dev = profiles.get("dev").unwrap().as_table_like().unwrap();
+        let keys: Vec<_> = dev.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["package"]);
+        let crates = dev.get("package").unwrap().as_table_like().unwrap();
+        for (name, set) in crates.iter() {
+            let keys: Vec<_> = set.as_table_like().unwrap().iter().collect();
+            assert!(
+                name != "*" && keys.len() == 1 && keys[0].0 == "opt-level",
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn a_change_runs_what_it_reaches() {
         let suites = "backend: test-jobs 3 -p euc_physics -p euc_vehicles";

@@ -2551,6 +2551,77 @@ be used for merges and the daily run, on its conditions.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
 
+### BUILD-52 Physics tests that run faster in debug
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | BUILD-51 | review |
+
+**Goal.** The pursuit tests take about 80 CPU minutes a physics step in debug and about 90 s in
+release. Bring the debug time down without fewer runs. Filed by `reviews/veh34-ruling.md`.
+
+**Scope.** Optimise `euc_physics`, `euc_vehicles` and what they spend their time in (`euc_math`,
+Rapier) in the profile the tests use, at level 1 or 2. Debug assertions and overflow checks stay on,
+and a test shows that they do. Measure the build time from clean and after a change to
+`euc_physics`, and the merge check, before and after. If the merge check does not get faster as a
+whole, bring it back.
+
+**Tests.** Every golden and the determinism double run are unchanged.
+
+**Built (review).** `[profile.dev.package]` in `engine/Cargo.toml` compiles `euc_physics`,
+`euc_vehicles`, `rapier3d` and `parry3d` at level 2 in every debug build. The test programs
+themselves and all other crates stay at level 0. CPU time on a cloud container of 4 cores,
+2026-12-29, without incremental builds, one pursuit test (`keeps_alongside_without_a_touch`):
+
+| Optimised | The test | Built again after a change to `euc_physics`, with one test program |
+|---|---|---|
+| nothing, as before | 35.5 s | 24 s |
+| physics and vehicles at 1 | 8.2 s | not measured |
+| the same, and `euc_math`, Rapier, parry and their maths crates at 2 | 6.1 s | 118 s |
+| physics and vehicles at 2 | 3.8 s | 158 s |
+| **the four crates at 2** | 2.8 s | about 160 s |
+| the same, and `euc_math` | 2.7 s | 164 s |
+| those, and Rapier's maths crates (nalgebra, simba, glam, wide) | 2.7 s | 160 s |
+| those, and `euc_ecs`, `euc_world`, `euc_kernel` | 1.5 s | not measured |
+
+The last row is left out: nearly every crate is built on those three, so each change to one would
+cost everybody. `euc_math` is left out because it gains almost nothing, reaches nearly every crate,
+and one of its tests compares the sign of a NaN with an old formula's, which differs as soon as the
+crate is optimised, in release builds too. A machine under other load gave these; CPU time is less
+touched by it than the clock.
+
+- The 182 runs of the test programs of `euc_physics` and `euc_vehicles`, both steps, take 52 CPU
+  minutes together, 13 minutes of clock with 4 at once. Before, `pursuit_box` alone took about 80 CPU
+  minutes a step; now it takes about 6.
+- From clean the four crates cost about 4 CPU minutes for the first build. The merge check builds
+  `euc_physics` with four sets of features, so it costs it some 10 to 20 CPU minutes and saves
+  hours. The merge check that this goes in with measures it as a whole; if that is not shorter, it
+  does not go in (`reviews/build52-ruling.md`).
+- Debug assertions and overflow checks stay on: `a_debug_build_keeps_its_checks` in both crates
+  overflows a number, and `what_debug_builds_optimise_keeps_its_checks` in `xtask` refuses any key
+  but `opt-level` there, and `"*"`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
+
+### BUILD-53 Physics tests unoptimised, at night
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | BUILD-52 | todo |
+
+**Goal.** Since BUILD-52 no check runs the physics crates as a game's debug build does, at level 0.
+Filed by `reviews/build52-ruling.md`.
+
+**Scope.** A step in `engine/ci/nightly.ron` runs the tests of `euc_physics` and
+`euc_vehicles` with the four crates of BUILD-52 at level 0, on the in-house step. Its limit is one
+and a half times the measured time. If it takes over 2 hours, `pursuit_box` and `pursuit_limits` are
+left out by name. The nightly pipeline runs only when somebody starts it, so say here when it last
+did.
+
+**Tests.** The step fails if one of the four crates is optimised after all.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
+
 ## Module rules for implementers
 
 1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.

@@ -294,6 +294,8 @@ fn from_euler_is_the_det_formula_bit_for_bit() {
     }
 }
 
+// The angles include NaN, and this compares the signs of the NaNs that come out, which Rust does not
+// promise: it passes in debug builds and fails in optimised ones. No finite number differs (BUILD-52).
 #[test]
 fn from_euler_keeps_the_old_script_bits_outside_strict_mode() {
     with_strict(false, || {
