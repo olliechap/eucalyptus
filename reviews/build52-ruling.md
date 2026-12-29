@@ -16,4 +16,11 @@ The change that was ruled on had `euc_math` in it too. One of its tests then fai
 
 ## Measured
 
-The whole check has yet to run. Before it, with 4 programs at once: the Rapier step 73 minutes; the part with physics and vehicles 110, with rendering tests in it.
+The merge check at 0aaf8d02d, 2026-12-29, from an empty debug folder, 4 programs at once and nothing beside them:
+
+| Part | Before | With BUILD-52 |
+|---|---|---|
+| Physics and vehicles (19 crates) | 68 minutes, about 3 of them builds from a warm folder | 18 min 18 s, 6 min 16 s of them builds |
+| Rapier step (91 programs) | 73 minutes | 22 min 6 s, 4 min 39 s of them builds |
+
+The 110 minutes above had rendering tests in them; 68 is the figure to compare with.
