@@ -4731,23 +4731,28 @@ Step 1, in nodes for each plan:
 No car plans in the town of CITYHASH. So 2,000 it is, with twice the room, and TOURHASH, TRIPHASH and CITYHASH stay.
 
 `bench_trips` prints what a place costs that no way leads to in `grid(45)`, the best of five for each tick: 32 ticks of
-searching in all, 0.49 ms in the median and 0.51 at worst. All in one tick it was 5.37. `bench_trips` itself is a
-difference of two towns, 0.0116 ms against 0.0098 in one run each, which is about its spread.
+searching within the minute that is measured, 0.49 ms in the median and 0.51 at worst. All in one tick it was 5.37.
+`bench_trips` itself, eight runs in turn: 0.0113 ms in the median (0.0099 to 0.0122), 0.0110 before (0.0097 to 0.0126).
 
-The longest wait for a plan of the 100 cars on usual trips is 27.2 s, that of the 20 sent to the street apart 98 s. Both
-are the same with the whole search in one tick: they come from cars that stand too near their line to plan.
+The longest wait for a plan of the 100 cars on usual trips is 27.2 s, and the same with the whole search
+in one tick: it comes from cars that stand too near their line to plan. The 20 sent to the street apart never get a plan
+all the way, and drive about for 98 s at the longest until they give up.
 
 *Differs*:
 
 - The search is dropped as soon as it is for nothing (another trip, another street, no plan wanted any more), not only at
   its end, so the next car waits less.
+- A car whose search is dropped goes behind the others that wait (the review's S1). Else one long search that begins again
+  with each chunk would keep the whole town from planning. Test: `a_dropped_search_goes_behind_the_others`.
 - `a_place_that_no_way_leads_to` and `a_long_way_round_is_found` are unit tests in `src/traffic.rs`, with a flow and no
   vehicles: they look at the search. "The same twice" is in `others_plan_meanwhile`: ten minutes with the cars put in
   forwards and backwards, by the hash of each tick.
 - In `tests/traffic_alloc.rs` a plan that is found still allocates its list of streets, as before.
 - By hand each of these makes a test fail: the plan is taken whatever the car did, or without `may_draw_anew`; given up
   after the first tick's nodes; a new trip or a car taken out does not stop the search; a chunk that goes counts as one
-  in vain.
+  in vain; a dropped search keeps its place; the hash leaves the search out.
+
+Review: `reviews/pop33-review.md`, approved.
 
 ## Module rules for implementers
 

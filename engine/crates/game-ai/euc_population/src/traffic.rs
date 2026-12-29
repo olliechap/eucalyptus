@@ -1175,6 +1175,11 @@ impl TrafficFlow {
         let found = at_once.or_else(|| self.ways.go_on(lanes, c.trip.as_ref()));
         // By now its line may be too near for another way.
         let Some(found) = found.filter(|_| c.may_draw_anew()) else {
+            if self.ways.car().is_none()
+                && let Some(trip) = &mut c.trip
+            {
+                trip.asks_again(self.tick);
+            }
             return;
         };
         if let Some(end) = c.trip.as_mut().and_then(|trip| trip.take(found)) {
@@ -4525,6 +4530,62 @@ mod tests {
         assert!(searches >= 6 && longest > 1);
         // It drove on all the while, but for the junctions.
         assert!(moved_m > 3.0 * ticks as f32 / 60.0, "{moved_m} m");
+    }
+
+    /// A search that begins again and again because chunks come and go keeps nobody else waiting.
+    #[test]
+    fn a_dropped_search_goes_behind_the_others() {
+        let mut r = grid(20, 100.0);
+        r.street(
+            End::Open(600.0, -200.0),
+            End::Open(1_200.0, -200.0),
+            TWO_WAY,
+        );
+        let mut chunks = r.chunks();
+        let far = crate::roads::chunk_at(1_800.0, 1_800.0);
+        let mut g = crate::roads::graph_of(chunks.clone());
+        chunks.retain(|chunk| chunk.key == far);
+        let mut flow = TrafficFlow::new(60).unwrap();
+        // The long search takes more ticks than a chunk stays.
+        flow.ways.nodes = 500;
+        for (id, x, place) in [(0, 930.0, to(950.0, -205.0)), (1, 730.0, to(750.0, 206.0))] {
+            let from = lane_at(&g, x, 1.75, 1.0, 0.0);
+            flow.insert(&g, plain(id, from, 0.0)).unwrap();
+            flow.set_trip(&g, AgentId(id), place);
+            flow.step(&g);
+        }
+        let mut ticks = 0;
+        let has_plan = |flow: &TrafficFlow| {
+            let trip = flow.trip(AgentId(1)).unwrap();
+            trip.junctions_left.is_some()
+        };
+        while !has_plan(&flow) {
+            if ticks % 5 == 0 && !g.remove_chunk(far) {
+                g.insert_chunk(chunks[0].clone()).unwrap();
+            }
+            flow.step(&g);
+            ticks += 1;
+            assert!(ticks < 30);
+        }
+        println!("the other one plans after {ticks} ticks");
+    }
+
+    #[test]
+    fn the_hash_has_the_search() {
+        let g = grid(6, 200.0).graph();
+        let mut flow = TrafficFlow::new(60).unwrap();
+        flow.ways.nodes = 0;
+        let from = lane_at(&g, 30.0, 1.75, 1.0, 0.0);
+        flow.insert(&g, plain(0, from, 0.0)).unwrap();
+        flow.set_trip(&g, AgentId(0), to(650.0, 806.0));
+        for _ in 0..3 {
+            flow.step(&g);
+        }
+        let mut stopped = flow.clone();
+        assert_eq!(flow.state_hash(), stopped.state_hash());
+        assert!(stopped.ways.car().is_some());
+        stopped.ways.stop();
+        assert_ne!(flow.state_hash(), stopped.state_hash());
     }
 
     #[test]

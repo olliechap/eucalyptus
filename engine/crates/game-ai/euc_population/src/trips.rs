@@ -622,6 +622,13 @@ impl Trip {
         (self.in_vain >= IN_VAIN).then_some(TripEnd::GaveUp)
     }
 
+    /// The search for its way was dropped. If it still wants a plan it waits behind the others: where
+    /// chunks come and go all the time, one long search that begins again and again would keep them
+    /// from ever having one.
+    pub(crate) fn asks_again(&mut self, tick: u64) {
+        self.asked = self.asked.map(|_| tick);
+    }
+
     /// The car goes on by `moved_m`. True once, when it is there.
     pub(crate) fn moves(&mut self, moved_m: f32, is_standing: bool, dt: f32) -> bool {
         if self.is_there {
