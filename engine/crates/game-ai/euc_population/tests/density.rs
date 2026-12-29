@@ -42,6 +42,7 @@ fn profile(name: &str, ped: f32, veh: f32) -> PopulationProfile {
             hourly: Curve24h { samples: hourly },
         },
         vehicles: DensityCurve::flat(veh),
+        parked: DensityCurve::flat(0.0),
         weather: vec![WeatherModifier {
             kind: WeatherKind::Storm,
             scale: 0.25,

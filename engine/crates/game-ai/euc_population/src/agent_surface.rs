@@ -315,6 +315,7 @@ fn test_profiles() -> Vec<PopulationProfile> {
                 base: cars,
                 hourly: Curve24h { samples: hourly },
             },
+            parked: DensityCurve::flat(0.0),
             weather: vec![
                 WeatherModifier {
                     kind: WeatherKind::Rain,

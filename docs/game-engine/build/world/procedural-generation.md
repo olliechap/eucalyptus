@@ -3271,6 +3271,16 @@ source, and road centrelines from the same source as a `SplineSet` (module spec 
 8 and 9), feeding `city.layout@1` and `city.streets@1` in place of the `districts` parameter. Ruling:
 `reviews/p5/proc13-ruling.md` item 9.
 
+### PROC-32 Parking lanes in generated streets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PROC-20 | todo |
+
+**Scope.** Outline, filed by `reviews/pop17-ruling.md`; expand before starting. `RoadStyle` gets `parking_width_m`, 0 by
+default and left out of the file when 0, so no bake changes. `road_of` puts a `Parking` lane between the outer lane and
+the sidewalk on each side. To settle: the road's width and its lots must leave the room.
+
 ## Module rules for implementers
 
 1. Same graph, seed and inputs give the same bytes on every machine.

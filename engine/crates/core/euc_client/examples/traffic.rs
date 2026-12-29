@@ -1,15 +1,21 @@
 //! A small town whose streets are full of cars: population's traffic on a grid of nine
 //! junctions, drawn as boxes, because the engine ships no art. The middle junction has no
 //! lights: cars give way there.
+//! Cars are parked along every street; those near the camera are vehicles that stand and sleep.
+//! Somebody walks across a street and back, and the cars stop for them. A car that is not
+//! population's stands in another street, and the traffic goes round it.
 //! `docs/guide/traffic.md` says how a game does the same.
 //!
 //! ```text
 //! cargo run --release -p euc_client --example traffic
 //! cargo run --release -p euc_client --example traffic -- --film pictures@600-1020/60
 //! EUC_TRAFFIC_CAMERA=street cargo run --release -p euc_client --example traffic
+//! EUC_TRAFFIC_CAMERA=walk cargo run --release -p euc_client --example traffic
+//! EUC_TRAFFIC_CAMERA=crossing cargo run --release -p euc_client --example traffic
 //! ```
 //!
-//! 1 looks from above the town, 2 from a street corner, and Esc quits.
+//! 1 looks from above the town, 2 from a street corner, 3 walks down a street and back, 4 looks at
+//! the one who crosses, and Esc quits.
 //!
 //! [`Town`] is the simulation: an ECS world with physics, vehicles and population, stepped at a
 //! fixed rate with no window or GPU. [`TrafficGame`] steps it and draws it.
@@ -31,19 +37,23 @@ use euc_materials::PbrMaterialData;
 use euc_math::{DVec3, Quat, Rng, Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalSlotId, SignalState};
 use euc_physics::{
-    drawn_transform, publish_tick_alpha, PhysicsPlugin, PhysicsWorldDesc, SimJobs, TickRecorder,
+    drawn_transform, publish_tick_alpha, Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef,
+    SimJobs, TickRecorder, WorldTransform,
 };
 use euc_platform::KeyCode;
 use euc_population::{
     install_population, population_tick_on_lanes, AgentId, ArchetypeId, ArchetypeRole, CapacityMap,
     DensityCurve, DistrictId, DistrictMap, DistrictRules, DriverParams, Errand, LiveMembers,
-    NoHooks, PopulationConfig, PopulationDriver, PopulationProfile, PopulationSources,
-    PopulationTables, PopulationTiers, SignalPlan, TierRules, TierSource, TileCapacity,
-    TrafficDensity, TrafficModel, TrafficVehicles, ViewCone, VirtualAgent, VirtualPlanner,
-    WeightedArchetype,
+    NoHooks, ParkedCars, PopulationConfig, PopulationDriver, PopulationProfile, PopulationSources,
+    PopulationTables, PopulationTiers, RoadUser, RoadUsers, ShownCar, SignalPlan, SpotKey,
+    TierRules, TierSource, TileCapacity, TrafficDensity, TrafficModel, TrafficPose,
+    TrafficVehicles, ViewCone, VirtualAgent, VirtualPlanner, WeightedArchetype,
 };
 use euc_renderer::{GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData};
-use euc_vehicles::{examples, Vehicle, VehicleModel, VehicleModels, VehiclesPlugin};
+use euc_vehicles::{
+    examples, spawn_standing_vehicle, Fidelity, Vehicle, VehicleModel, VehicleModels,
+    VehiclesPlugin,
+};
 use euc_world::GridDesc;
 
 /// Simulation ticks a second.
@@ -57,9 +67,26 @@ const MIDDLE: usize = SIDE * SIDE / 2;
 const CARS: u32 = 60;
 /// How long the source has no view, so that the town fills.
 const FILLS_TICKS: u64 = 5 * TICK_HZ as u64;
-/// Half a lane's width more than the outermost lanes' middles, on the widest street.
-const HALF_ROAD_M: f32 = 7.5;
+/// The share of the parking spots that are taken.
+const PARKED: f32 = 0.6;
+/// From the middle of the widest street over its parking lane, and half a metre more.
+const HALF_ROAD_M: f32 = 9.8;
+/// The walk down a street: how fast, and from where to where along x.
+const WALK_MPS: f32 = 1.5;
+const WALK_M: (f32, f32) = (20.0, 180.0);
+/// The pavement it goes along, outside the parked cars.
+const WALK_Z_M: f32 = BLOCK_M + 11.0;
 const FOV_Y: f32 = 0.9;
+/// Who crosses a street, in front of the line where its cars stand: the middle of it where they do,
+/// how fast, how long they wait at each side, and how far off a car that drives must be when they
+/// go.
+const CROSSES: (f32, f32) = (BLOCK_M, BLOCK_M + 12.0);
+const CROSS_MPS: f32 = 1.4;
+const CROSS_HALF_M: f32 = 6.8;
+const CROSS_WAITS_S: f32 = 4.0;
+const CROSS_CLEAR_M: f32 = 22.0;
+/// Where the car stands that is not population's: in the outer of two lanes.
+const STANDS: (f32, f32) = (1.55 * BLOCK_M, BLOCK_M + 5.25);
 
 fn at(x: f32, y: f32, z: f32) -> WorldPos {
     WorldPos(DVec3::new(f64::from(x), f64::from(y), f64::from(z)))
@@ -70,6 +97,10 @@ fn at(x: f32, y: f32, z: f32) -> WorldPos {
 enum View {
     Above,
     Street,
+    /// For so many seconds.
+    Walk(f32),
+    /// At the one who crosses.
+    Crossing,
 }
 
 impl View {
@@ -78,6 +109,39 @@ impl View {
             View::Above => (at(100.0, 135.0, 235.0), at(100.0, 0.0, 105.0)),
             // On the pavement of the middle junction, over a person's head.
             View::Street => (at(83.0, 3.2, 119.0), at(108.0, 0.4, 84.0)),
+            // From the corner, along the street that they cross.
+            View::Crossing => (at(112.0, 3.6, 102.0), at(99.0, 0.6, 118.0)),
+            View::Walk(seconds) => {
+                let (x, way) = Self::walked(seconds);
+                let z = WALK_Z_M;
+                (at(x, 1.7, z), at(x + 20.0 * way, 0.9, z - 9.0))
+            }
+        }
+    }
+
+    /// How far along the walk is, and which way it goes.
+    fn walked(seconds: f32) -> (f32, f32) {
+        let long = WALK_M.1 - WALK_M.0;
+        let gone = (seconds * WALK_MPS) % (2.0 * long);
+        if gone < long {
+            (WALK_M.0 + gone, 1.0)
+        } else {
+            (WALK_M.1 + long - gone, -1.0)
+        }
+    }
+
+    fn velocity_mps(self) -> Vec3 {
+        match self {
+            View::Walk(seconds) => Vec3::X * (WALK_MPS * Self::walked(seconds).1),
+            _ => Vec3::ZERO,
+        }
+    }
+
+    /// The same view a tick later.
+    fn next(self) -> Self {
+        match self {
+            View::Walk(seconds) => View::Walk(seconds + 1.0 / TICK_HZ as f32),
+            other => other,
         }
     }
 
@@ -90,7 +154,7 @@ impl View {
         TierSource {
             pos: eye,
             view: sees.then(|| ViewCone::from_fov(target.relative_to(eye), across, range_m)),
-            velocity_mps: Vec3::ZERO,
+            velocity_mps: self.velocity_mps(),
         }
     }
 }
@@ -108,11 +172,60 @@ impl VirtualPlanner for Stay {
     }
 }
 
+/// Somebody on foot, who is no part of population: it knows of them through [`RoadUsers`].
+struct Walker {
+    /// From the middle of the street, along x.
+    x_m: f32,
+    way: f32,
+    waits_s: f32,
+}
+
+impl Walker {
+    fn pos(&self) -> WorldPos {
+        at(CROSSES.0 + self.x_m, 0.0, CROSSES.1)
+    }
+
+    /// A tick: over the street, and back after a while. They step out when no car that comes is
+    /// near.
+    fn walk(&mut self, cars: &[TrafficPose]) -> RoadUser {
+        let dt = 1.0 / TICK_HZ as f32;
+        let mut mps = 0.0;
+        self.waits_s = (self.waits_s - dt).max(0.0);
+        let comes = |car: &TrafficPose| {
+            let to = self.pos().relative_to(car.pos);
+            let beside = to.dot(car.forward.cross(Vec3::Y)).abs();
+            car.speed_mps > 1.0
+                && beside < 9.0
+                && (-6.0..CROSS_CLEAR_M).contains(&to.dot(car.forward))
+        };
+        // One that has its nose over their way goes first.
+        let is_over = |car: &TrafficPose| {
+            let to = car.pos.relative_to(self.pos());
+            (0.0..4.0).contains(&(to.x * self.way)) && (-0.6..9.0).contains(&to.dot(car.forward))
+        };
+        let is_on = self.x_m.abs() < CROSS_HALF_M;
+        let goes = is_on || (self.waits_s <= 0.0 && !cars.iter().any(comes));
+        if goes && !cars.iter().any(is_over) {
+            mps = CROSS_MPS * self.way;
+            self.x_m += mps * dt;
+        }
+        if self.x_m * self.way >= CROSS_HALF_M {
+            self.x_m = CROSS_HALF_M * self.way;
+            self.way = -self.way;
+            self.waits_s = CROSS_WAITS_S;
+        }
+        RoadUser::person(self.pos(), Vec3::X * mps)
+    }
+}
+
 /// The simulation: the world, its streets, and the tick.
 struct Town {
     world: World,
     lanes: LaneGraph,
     ticks: u64,
+    walker: Walker,
+    /// The car that is not population's.
+    stands: Entity,
     /// Each tick's places before it ran, which the drawing blends from.
     places: TickRecorder,
 }
@@ -163,13 +276,34 @@ impl Town {
             table.insert(ArchetypeId(k.into()), TrafficModel { vehicle, driver });
         }
 
+        // Flat ground, for the parked cars to stand on.
+        let ground = world.spawn();
+        let half = Vec3::new(500.0, 1.0, 500.0);
+        let collider = Collider::new(ShapeRef::cuboid(half));
+        let middle = WorldTransform::at(at(0.0, -1.0, 0.0));
+        world.insert(ground, middle).map_err(|e| e.to_string())?;
+        world.insert(ground, collider).map_err(|e| e.to_string())?;
+
+        // Physics has the ground after its first tick.
+        world.run_schedule();
+        let stands = spawn_standing_vehicle(
+            &mut world,
+            AssetId(2),
+            at(STANDS.0, 0.0, STANDS.1),
+            -std::f32::consts::FRAC_PI_2,
+            Fidelity::Reduced,
+        )
+        .map_err(|e| e.to_string())?;
+
         let config = PopulationConfig::default();
         let driver = PopulationDriver::new(Stay, NoHooks);
         install_population(&mut world, GridDesc::default(), config, driver)
             .map_err(|e| e.to_string())?;
-        let mut traffic = TrafficVehicles::new(TICK_HZ, table).map_err(|e| e.to_string())?;
+        let mut traffic =
+            TrafficVehicles::new(TICK_HZ, table.clone()).map_err(|e| e.to_string())?;
 
-        // How dense traffic is: one district everywhere, 30 cars a km all day, and who drives.
+        // How dense traffic is: one district everywhere, 30 cars a km and 0.6 of the parking
+        // spots taken all day, and who drives.
         // A game whose streets stream gets the map and the capacity from its cells.
         let drivers = [(1, 2.0), (2, 2.0), (3, 1.0)].map(|(archetype, weight)| WeightedArchetype {
             archetype: ArchetypeId(archetype),
@@ -180,13 +314,14 @@ impl Town {
             name: "town".into(),
             archetypes: drivers.into(),
             vehicles: DensityCurve::flat(30.0),
+            parked: DensityCurve::flat(PARKED),
             ..PopulationProfile::default()
         };
         let town = DistrictId(1);
         let rules = DistrictRules::new(town, "Town", "town");
         let tables =
             PopulationTables::new(vec![profile], vec![rules]).map_err(|e| e.to_string())?;
-        let lanes = roads::grid(SIDE, BLOCK_M).graph();
+        let lanes = roads::parked_grid(SIDE, SIDE, BLOCK_M).graph();
         traffic
             .signals_mut()
             .set_plan(roads::junction(MIDDLE), SignalPlan::none())
@@ -201,10 +336,19 @@ impl Town {
         let mut density = TrafficDensity::new(7);
         density.max_cars = CARS;
         world.insert_resource(density);
+        // Who parks: the same models.
+        let parks = table.iter().map(|(archetype, m)| (*archetype, m.vehicle));
+        world.insert_resource(ParkedCars::new(7, parks.collect()));
         Ok(Self {
             world,
             lanes,
             ticks: 0,
+            walker: Walker {
+                x_m: CROSS_HALF_M,
+                way: -1.0,
+                waits_s: CROSS_WAITS_S,
+            },
+            stands,
             places: TickRecorder::new(),
         })
     }
@@ -218,8 +362,46 @@ impl Town {
         let rules = &tiers.expect("population is installed").rules;
         let source = view.source(self.ticks > FILLS_TICKS, rules);
         self.world.insert_resource(PopulationSources(vec![source]));
+        // Everybody on foot. The car that stands is a vehicle, which population sees by itself.
+        let flow = self.world.resource::<TrafficVehicles>().map(|t| t.flow());
+        let cars: Vec<TrafficPose> = flow.map_or(Vec::new(), |flow| {
+            let poses = flow.ids().filter_map(|id| flow.pose(&self.lanes, id));
+            poses.collect()
+        });
+        let walker = self.walker.walk(&cars);
+        self.world.insert_resource(RoadUsers(vec![walker]));
         population_tick_on_lanes(&mut self.world, self.ticks, &mut self.lanes, None);
         self.world.run_schedule();
+    }
+
+    /// The parked cars: what paints each, where it is drawn and the half extents of its boxes. One
+    /// that is a vehicle is drawn where that is.
+    fn parked(&self) -> Vec<(SpotKey, u64, WorldPos, Quat, [f32; 3])> {
+        let (Some(parked), Some(models)) = (
+            self.world.resource::<ParkedCars>(),
+            self.world.resource::<VehicleModels>(),
+        ) else {
+            return Vec::new();
+        };
+        let drawn = |shown: &ShownCar| {
+            let vehicle = shown.entity.and_then(|e| drawn_transform(&self.world, e));
+            let (pos, turned) = vehicle.map_or((shown.pos, shown.rotation), |place| {
+                (place.position, place.rotation)
+            });
+            let size = models.get(shown.vehicle)?.desc().chassis.half_extents_m;
+            let car = shown.car;
+            Some((car.spot, car.appearance_seed, pos, turned, size))
+        };
+        parked.shown().iter().filter_map(drawn).collect()
+    }
+
+    /// The car that stands, where it is drawn, and the half extents of its box.
+    fn standing(&self) -> Option<(WorldPos, Quat, [f32; 3])> {
+        let place = drawn_transform(&self.world, self.stands)?;
+        let model = self.world.get::<Vehicle>(self.stands)?.model;
+        let models = self.world.resource::<VehicleModels>()?;
+        let size = models.get(model)?.desc().chassis.half_extents_m;
+        Some((place.position, place.rotation, size))
     }
 
     /// The cars, with the half extents of their boxes.
@@ -242,9 +424,18 @@ impl Town {
 /// A car's body, its cabin, its two rear lights, and its wheels: a box for each axle.
 type CarBoxes = [InstanceId; 6];
 
+/// Whose boxes they are.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Drawn {
+    Drives(AgentId),
+    Parked(SpotKey),
+    Stands,
+}
+
 struct Paints {
     bodies: [MaterialId; 6],
     glass: MaterialId,
+    skin: MaterialId,
     tail: MaterialId,
     red: MaterialId,
     amber: MaterialId,
@@ -257,8 +448,10 @@ struct TrafficGame {
     view: View,
     cube: GeometryId,
     paints: Paints,
-    cars: BTreeMap<AgentId, CarBoxes>,
+    cars: BTreeMap<Drawn, CarBoxes>,
     lights: Vec<(SignalSlotId, InstanceId)>,
+    /// Legs, coat and head of the one who crosses.
+    walker: [InstanceId; 3],
 }
 
 impl TrafficGame {
@@ -266,10 +459,23 @@ impl TrafficGame {
         let town = Town::new(SimJobs(client.jobs().clone()))?;
         let view = match std::env::var("EUC_TRAFFIC_CAMERA").as_deref() {
             Ok("street") => View::Street,
+            Ok("walk") => View::Walk(0.0),
+            Ok("crossing") => View::Crossing,
             _ => View::Above,
         };
         let (cube, paints) = paint(client)?;
         let lights = add_signals(client, &town.lanes, cube, &paints)?;
+        let mut part = |material| {
+            let mut desc = InstanceDesc::new(cube, town.walker.pos());
+            desc.material = material;
+            let scene = client.renderer.scene_mut();
+            scene.spawn(desc).map_err(|e| e.to_string())
+        };
+        let walker = [
+            part(paints.glass)?,
+            part(paints.bodies[4])?,
+            part(paints.skin)?,
+        ];
         Ok(Self {
             town,
             clock: TickClock::new(TICK_HZ).map_err(|e| e.to_string())?,
@@ -278,30 +484,47 @@ impl TrafficGame {
             paints,
             cars: BTreeMap::new(),
             lights,
+            walker,
         })
     }
 
     /// Puts the boxes where the cars are drawn, `self.clock.alpha()` of the way to the next tick.
     fn place(&mut self, client: &mut Client, ticks: u32) -> Result<(), String> {
         publish_tick_alpha(&mut self.town.world, self.clock.alpha(), ticks, ticks);
+        let driven = self
+            .town
+            .cars()
+            .into_iter()
+            .filter_map(|(id, entity, half)| {
+                let place = drawn_transform(&self.town.world, entity)?;
+                Some((
+                    Drawn::Drives(id),
+                    id.0,
+                    place.position,
+                    place.rotation,
+                    half,
+                ))
+            });
+        let parked = self.town.parked().into_iter();
+        let parked = parked
+            .map(|(spot, seed, pos, turned, half)| (Drawn::Parked(spot), seed, pos, turned, half));
+        let stands = self.town.standing().into_iter();
+        let stands = stands.map(|(pos, turned, half)| (Drawn::Stands, 2, pos, turned, half));
+        let cars: Vec<_> = driven.chain(parked).chain(stands).collect();
         let scene = client.renderer.scene_mut();
-        let cars = self.town.cars();
-        let here: BTreeSet<AgentId> = cars.iter().map(|c| c.0).collect();
-        self.cars.retain(|id, boxes| {
-            let stays = here.contains(id);
+        let here: BTreeSet<Drawn> = cars.iter().map(|c| c.0).collect();
+        self.cars.retain(|car, boxes| {
+            let stays = here.contains(car);
             if !stays {
                 boxes.iter().for_each(|b| scene.despawn(*b));
             }
             stays
         });
-        for (id, entity, [width, height, length]) in cars {
-            let Some(place) = drawn_transform(&self.town.world, entity) else {
-                continue;
-            };
+        for (car, seed, pos, turned, [width, height, length]) in cars {
             // Its boxes: middles and half sizes. The front is -Z.
             let (low, light) = (0.55 * height, Vec3::new(0.18 * width, 0.08, 0.03));
             // The town is flat, at height 0.
-            let under = (place.position.0.y as f32 - height).max(0.04);
+            let under = (pos.0.y as f32 - height).max(0.04);
             let wheels = Vec3::new(0.94 * width, under, 0.34);
             let boxes = [
                 (
@@ -317,13 +540,13 @@ impl TrafficGame {
                 (Vec3::new(0.0, -height - 0.02, -0.62 * length), wheels),
                 (Vec3::new(0.0, -height - 0.02, 0.62 * length), wheels),
             ];
-            let ids = match self.cars.get(&id) {
+            let ids = match self.cars.get(&car) {
                 Some(ids) => *ids,
                 None => {
                     let paints = &self.paints;
-                    let color = paints.bodies[id.0 as usize % paints.bodies.len()];
+                    let color = paints.bodies[(seed % paints.bodies.len() as u64) as usize];
                     let mut spawn = |material| {
-                        let mut desc = InstanceDesc::new(self.cube, place.position);
+                        let mut desc = InstanceDesc::new(self.cube, pos);
                         desc.material = material;
                         scene.spawn(desc).map_err(|e| e.to_string())
                     };
@@ -335,16 +558,26 @@ impl TrafficGame {
                         spawn(paints.glass)?,
                         spawn(paints.glass)?,
                     ];
-                    self.cars.insert(id, ids);
+                    self.cars.insert(car, ids);
                     ids
                 }
             };
             for (part, (middle, half)) in ids.into_iter().zip(boxes) {
-                let position = place.position.offset(place.rotation.rotate(middle));
+                let position = pos.offset(turned.rotate(middle));
                 scene
-                    .set_transform(part, position, place.rotation, half * 2.0)
+                    .set_transform(part, position, turned, half * 2.0)
                     .map_err(|e| e.to_string())?;
             }
+        }
+        let feet = self.town.walker.pos();
+        for (part, (up, size)) in self.walker.into_iter().zip([
+            (0.43, Vec3::new(0.24, 0.86, 0.32)),
+            (1.15, Vec3::new(0.30, 0.62, 0.48)),
+            (1.62, Vec3::new(0.22, 0.26, 0.20)),
+        ]) {
+            scene
+                .set_transform(part, feet.offset(Vec3::Y * up), Quat::IDENTITY, size)
+                .map_err(|e| e.to_string())?;
         }
         for (slot, light) in &self.lights {
             let color = match self.town.lanes.signal_state(*slot) {
@@ -362,15 +595,19 @@ impl TrafficGame {
 
 const ABOVE: InputAction = InputAction::button("town.above").local();
 const STREET: InputAction = InputAction::button("town.street").local();
+const WALK: InputAction = InputAction::button("town.walk").local();
+const CROSSING: InputAction = InputAction::button("town.crossing").local();
 const QUIT: InputAction = InputAction::button("town.quit").local();
 
 fn input() -> InputDesc {
     let bind = |action: InputAction, key| Binding::new(action.id, Control::Key(key), Trigger::Down);
     InputDesc {
-        actions: vec![ABOVE, STREET, QUIT],
+        actions: vec![ABOVE, STREET, WALK, CROSSING, QUIT],
         contexts: vec![InputContext::new("town", 10)
             .bind(bind(ABOVE, KeyCode::Digit1))
             .bind(bind(STREET, KeyCode::Digit2))
+            .bind(bind(WALK, KeyCode::Digit3))
+            .bind(bind(CROSSING, KeyCode::Digit4))
             .bind(bind(QUIT, KeyCode::Escape))],
     }
 }
@@ -383,7 +620,12 @@ impl Game for TrafficGame {
         if pressed(QUIT) {
             return Ok(false);
         }
-        for (action, view) in [(ABOVE, View::Above), (STREET, View::Street)] {
+        for (action, view) in [
+            (ABOVE, View::Above),
+            (STREET, View::Street),
+            (WALK, View::Walk(0.0)),
+            (CROSSING, View::Crossing),
+        ] {
             if pressed(action) {
                 self.view = view;
             }
@@ -392,6 +634,7 @@ impl Game for TrafficGame {
         let ticks = client.play_ticks(due);
         for _ in 0..ticks {
             self.town.tick(self.view);
+            self.view = self.view.next();
         }
         self.place(client, ticks)?;
         let (eye, target) = self.view.eye_and_target();
@@ -440,6 +683,7 @@ fn paint(client: &mut Client) -> Result<(GeometryId, Paints), String> {
             material("teal", [0.03, 0.30, 0.28], 0.0)?,
         ],
         glass: material("glass", [0.02, 0.03, 0.04], 0.0)?,
+        skin: material("skin", [0.45, 0.28, 0.20], 0.0)?,
         tail: material("tail", [0.60, 0.01, 0.01], 0.5)?,
         red: material("red", [1.0, 0.02, 0.01], 4.0)?,
         amber: material("amber", [1.0, 0.45, 0.02], 4.0)?,
@@ -556,23 +800,47 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_population::TrafficFlow;
+
+    impl Town {
+        /// Whether no car's front is in the walker or the car that stands.
+        fn is_clear(&self, flow: &TrafficFlow) -> bool {
+            let (stands, _, half) = self.standing().unwrap();
+            let mut fronts = flow.ids().filter_map(|id| flow.pose(&self.lanes, id));
+            fronts.all(|p| {
+                let to = |other: WorldPos| p.pos.relative_to(other);
+                let off = to(stands);
+                to(self.walker.pos()).length() > 0.3
+                    && (off.x.abs() > half[2] || off.z.abs() > half[0] + 0.2)
+            })
+        }
+    }
 
     #[test]
     fn the_town_fills_and_drives() {
-        for view in [View::Above, View::Street] {
+        for view in [View::Above, View::Street, View::Walk(0.0), View::Crossing] {
             let mut town = Town::new(SimJobs::new(0)).unwrap();
             for _ in 0..FILLS_TICKS {
                 town.tick(view);
             }
             let cars = town.cars().len();
             assert!(cars * 10 >= CARS as usize * 8, "{cars}");
-            for _ in 0..20 * TICK_HZ {
+            let mut crossed = 0;
+            for _ in 0..60 * TICK_HZ {
+                let way = town.walker.way;
                 town.tick(view);
+                crossed += u32::from(town.walker.way != way);
+                let traffic = town.world.resource::<TrafficVehicles>().unwrap();
+                assert!(town.is_clear(traffic.flow()), "a car is in the way");
             }
+            assert!(crossed >= 2, "{crossed}");
             let traffic = town.world.resource::<TrafficVehicles>().unwrap();
             let stats = traffic.flow().stats();
             assert_eq!(stats.cars as usize, town.cars().len());
             assert!(stats.cars - stats.standing > 10, "{stats:?}");
+            let parked = town.world.resource::<ParkedCars>().unwrap().stats();
+            assert!(parked.shown > 80 && parked.bodies > 5, "{parked:?}");
+            assert_eq!(town.parked().len(), parked.shown as usize);
         }
     }
 }

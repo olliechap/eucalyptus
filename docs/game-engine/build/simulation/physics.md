@@ -7035,3 +7035,17 @@ In release on a 4-core container:
 | Hero tile, all on the spot | 9.7 ms | 3.1 ms |
 
 **Tests.** `tests/height_field_batch.rs`: `a_field_given_as_values_is_the_ground_of_its_bytes`, 2,000 rays and 30 bodies over 180 steps, equal bit for bit, without a grid, off the origin and on the corner of four regions, with holes and eight materials; `a_bad_field_is_refused_as_its_bytes_are`, 16 cases with the same words; `handles_come_from_the_content_and_nothing_else`, on 1 and 4 threads, with 12 changes that each give another; and `a_field_makes_its_contact_form_once_and_off_the_tick`.
+
+### PHYS-86 Parts that are gone before a batch goes in
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-56, TERR-44 | todo |
+
+**Scope.** Outline, filed by `reviews/terr44-review.md`; expand before starting. A cell of 1,500 trees and rocks with 99
+of them felled takes 1.51 ms of the tick to go live, for a row of 1.0: the batch goes in whole, and every piece is built
+again without what is gone. Let a prepared batch be told on the job which parts are gone, with the handles of the whole
+batch, so that the insert puts the right pieces in. To settle: how a payload kind learns of a cell's recorded removals
+while it stages, since they are in the cell's delta until its entities spawn. Second, preparing and `destructible` for
+the same cell take 4.0 ms on a worker: see what of it is done twice. Not before a game has such a cell, or the reference
+machine is over a row.

@@ -169,6 +169,7 @@ Start from [Start a 3D game](guide/start-3d.md) and its example,
 | Feet on slopes, heads that turn, things held in a hand | `FootIk`, `LookAt`, `SocketFollower` |
 | The sun and lamps | `client.features.world()?.lighting.set_light` with a `LightDesc`, in lux and lumens (guide: [3D lighting](guide/lighting-3d.md)) |
 | Sky, fog, clouds, exposure, bloom, grading | `WorldFeatures::environment` and `post` |
+| Solid ground, trees and rocks in a streamed world, and an axe for them | `euc_terrain`'s feature `physics`: `TerrainColliders`, `FoliageColliders`, `StreamedFoliage` and `remove_foliage` (guide: [Streamed 3D ground](guide/ground-3d.md)) |
 | Paths round a 3D level | `euc_nav_build::bake_level` from a `PhysicsSource`, then `NavMesh::find_path` and `PathCorridor` (guide: [3D navigation](guide/navigation-3d.md)) |
 | Many agents that keep out of each other's way | `euc_nav::Crowd` with `PathRequests`; the game steers each pawn by its agent |
 | Moving things that block paths | `euc_nav_build::TileCache` obstacles |

@@ -20,6 +20,7 @@ loads and does nothing, so start from the example. The other 3D pages go further
 | Load a character model, animate it, change how it moves | [3D characters](characters-3d.md) |
 | Light the scene, set the sky, fog and exposure | [3D lighting](lighting-3d.md) |
 | Path an enemy, a crowd, or round things that move | [3D navigation](navigation-3d.md) |
+| Stand on the ground of a large streamed world, with solid trees and rocks | [Streamed 3D ground](ground-3d.md) |
 
 ## Which crates
 

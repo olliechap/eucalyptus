@@ -12,12 +12,16 @@ use euc_vehicles::{
     Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleModel, VehicleModels, VehicleSpawn,
 };
 
+use crate::lane_change::needs;
+use crate::road_users::{RoadUser, RoadUsers, Vehicles};
 use crate::tiers::unseen;
-use crate::traffic::{check_tick_hz, stopping_speed, wanted_mps, Road, RoadKey};
+use crate::traffic::{
+    check_tick_hz, stopping_speed, to_change_m, wanted_mps, way_out, Road, RoadKey, CAR_WIDTH_M,
+};
 use crate::{
-    AgentId, AgentKind, ArchetypeId, DriverParams, LiveMembers, MemberPose, PopulationError,
-    PopulationMember, TierRules, TierSource, Traffic, TrafficCar, TrafficController, TrafficFlow,
-    VirtualAgent, VirtualFlags,
+    AgentId, AgentKind, ArchetypeId, DriverParams, LiveMembers, MemberPose, ParkedCars,
+    PopulationError, PopulationMember, TierRules, TierSource, Traffic, TrafficCar,
+    TrafficController, TrafficFlow, VirtualAgent, VirtualFlags,
 };
 
 /// Traffic members that come alive in one tick at most, and those that try to. A try looks at
@@ -31,7 +35,8 @@ const SHORT_PIECES: usize = 3;
 /// The least a new car leaves of its lane behind it and in front of it.
 const BEHIND_M: f32 = 0.5;
 const AHEAD_M: f32 = 1.0;
-/// The share of the speed that would just stop by the lane's end at which a car comes in.
+/// The share of the speed that would just stop by the lane's end, or where it has to change out
+/// of the lane, at which a car comes in.
 const STOPS_WELL: f32 = 0.95;
 /// Points of a path this close along the ground are one.
 const LEAST_STEP_M: f32 = 0.05;
@@ -48,10 +53,10 @@ pub struct TrafficModel {
 #[derive(Clone, Copy, Debug)]
 struct Run {
     key: RoadKey,
-    /// Where the piece its front is on begins on its path, and how long it is there for each
-    /// metre the flow counts.
-    begins_m: f32,
-    stretch: f32,
+    /// Places on the piece its front is on, as the flow counts them and on its path: where the
+    /// piece begins, where a change of lanes begins and ends, and where the piece ends. Between
+    /// two of them the path is evenly longer or shorter.
+    places: [(f32, f32); 4],
     /// From its nose back to its front axle.
     overhang_m: f32,
     length_m: f32,
@@ -66,7 +71,11 @@ struct Run {
 impl Run {
     /// How far along its path the front axle is when the front is `s_m` along its piece.
     fn axle_m(&self, s_m: f32) -> f32 {
-        (self.begins_m + s_m * self.stretch - self.overhang_m).max(0.0)
+        let mut parts = self.places.windows(2);
+        let part = parts.find(|part| s_m <= part[1].0 && part[0].0 < part[1].0);
+        let [from, to] = part.map_or([self.places[0], self.places[3]], |part| [part[0], part[1]]);
+        let stretch = (to.1 - from.1) / (to.0 - from.0).max(LEAST_STEP_M);
+        (from.1 + (s_m - from.0) * stretch - self.overhang_m).max(0.0)
     }
 }
 
@@ -113,6 +122,10 @@ pub struct TrafficVehicles {
     // Scratch.
     road: Road,
     gone: Vec<AgentId>,
+    vehicles: Vehicles,
+    /// The entities of the cars.
+    own: Vec<u64>,
+    users: Vec<RoadUser>,
 }
 
 impl Resource for TrafficVehicles {}
@@ -143,6 +156,9 @@ impl TrafficVehicles {
             warned: BTreeSet::new(),
             road: Road::default(),
             gone: Vec::new(),
+            vehicles: Vehicles::default(),
+            own: Vec::new(),
+            users: Vec::new(),
         })
     }
 
@@ -166,6 +182,8 @@ impl TrafficVehicles {
     /// A tick of the signals and the cars, and what it makes of the vehicles' paths.
     pub(crate) fn step(&mut self, world: &mut World, live: &LiveMembers, lanes: &mut LaneGraph) {
         self.let_go(world, live);
+        self.find_road_users(world);
+        self.traffic.flow.set_road_users(&self.users);
         self.traffic.step(lanes);
         let Self {
             traffic,
@@ -193,6 +211,34 @@ impl TrafficVehicles {
         }
     }
 
+    /// Every vehicle that is neither one of these nor a parked car in its spot, and whom the game
+    /// names.
+    fn find_road_users(&mut self, world: &mut World) {
+        let vehicles = self.vehicles.of(world);
+        self.users.clear();
+        let world = &*world;
+        if let Some(models) = world.resource::<VehicleModels>() {
+            let parked = world.resource::<ParkedCars>();
+            let parked = parked.filter(|parked| parked.has_bodies());
+            // Mostly there are no others, and to see that takes no look at each.
+            let is_all = parked.is_none() && vehicles.iter(world).count() == self.own.len();
+            if !is_all {
+                self.own.sort_unstable();
+            }
+            for (entity, vehicle) in vehicles.iter(world).take_while(|_| !is_all) {
+                if self.own.binary_search(&entity.to_bits()).is_err()
+                    && !parked.is_some_and(|parked| parked.has(entity))
+                {
+                    let found = RoadUser::vehicle(world, models, entity, vehicle);
+                    self.users.extend(found);
+                }
+            }
+        }
+        if let Some(named) = world.resource::<RoadUsers>() {
+            self.users.extend_from_slice(&named.0);
+        }
+    }
+
     /// Every car stands: there are no lanes this tick.
     pub(crate) fn stand(&mut self, world: &mut World, live: &LiveMembers) {
         self.let_go(world, live);
@@ -206,6 +252,7 @@ impl TrafficVehicles {
     /// Lets go of the cars whose entity is gone or is the game's now.
     fn let_go(&mut self, world: &mut World, live: &LiveMembers) {
         self.gone.clear();
+        self.own.clear();
         for id in self.runs.keys() {
             let entity = live.entity(*id);
             let ours = entity.is_some_and(|e| {
@@ -214,7 +261,9 @@ impl TrafficVehicles {
                     && world.get::<KinematicPath>(e).is_some()
                     && vehicle.is_some_and(|v| v.fidelity == Fidelity::Kinematic)
             });
-            if !ours {
+            if ours {
+                self.own.extend(entity.map(Entity::to_bits));
+            } else {
                 self.gone.push(*id);
                 if let Some(entity) = entity {
                     // Or it would drive off by itself when the game is done with it.
@@ -296,6 +345,12 @@ impl TrafficVehicles {
                 0.0,
             );
         }
+        // In a lane that leads nowhere, too near its end to change any more, it would stand for
+        // good: it comes on the lane that goes on beside it.
+        while let Some(to) = way_out(lanes, id, offset_m, room_m) {
+            offset_m *= lanes.lane(to)?.length_m() / lanes.lane(id)?.length_m();
+            id = to;
+        }
         let driver = NewDriver {
             id: agent.id,
             seed: agent.seed,
@@ -305,7 +360,8 @@ impl TrafficVehicles {
     }
 
     /// Puts a car on a lane with its front about `offset_m` along. None if the lane is too short
-    /// or leads nowhere, if there is no room, or if either end of the car would be seen to come.
+    /// or leads nowhere, or leaves no road to change out of it any more, if there is no room, or
+    /// if either end of the car would be seen to come.
     pub(crate) fn come_on(
         &mut self,
         world: &World,
@@ -317,12 +373,12 @@ impl TrafficVehicles {
     ) -> Option<NewCar> {
         let model = *self.models.get(&agent.archetype)?;
         let desc = self.desc(world, model.vehicle)?;
-        let [_, half_height, half_length] = desc.chassis.half_extents_m;
+        let [half_width, half_height, half_length] = desc.chassis.half_extents_m;
         let length_m = 2.0 * half_length;
 
         let lane = lanes.lane(id)?;
         let last_m = lane.length_m() - AHEAD_M;
-        if last_m < length_m + BEHIND_M || !goes_on(lanes, id) {
+        if last_m < length_m + BEHIND_M {
             return None;
         }
         let s_m = offset_m.max(length_m + BEHIND_M).min(last_m);
@@ -331,7 +387,15 @@ impl TrafficVehicles {
         if ![front, rear].iter().all(|at| onlookers.unseen(*at)) {
             return None;
         }
-        let stops_mps = STOPS_WELL * stopping_speed(lane.length_m() - s_m);
+        // Most places are seen, so where the lane leads comes last.
+        if !goes_on(lanes, id) {
+            return None;
+        }
+        let stops_m = to_change_m(lanes, id, s_m, length_m).min(lane.length_m() - s_m);
+        if stops_m < 0.0 {
+            return None;
+        }
+        let stops_mps = STOPS_WELL * stopping_speed(stops_m);
         let wants_mps = wanted_mps(&model.driver, lane.speed_limit_mps());
         let mut car = TrafficCar {
             id: agent.id,
@@ -340,6 +404,7 @@ impl TrafficVehicles {
             s_m,
             speed_mps: wants_mps.min(stops_mps),
             length_m,
+            width_m: (2.0 * half_width).clamp(*CAR_WIDTH_M.start(), *CAR_WIDTH_M.end()),
             driver: model.driver,
         };
         let flow = &mut self.traffic.flow;
@@ -351,8 +416,7 @@ impl TrafficVehicles {
         let axle_m = desc.axles.first().map_or(-half_length, |a| a.position[2]);
         let mut run = Run {
             key: RoadKey::default(),
-            begins_m: 0.0,
-            stretch: 1.0,
+            places: [(0.0, 0.0); 4],
             overhang_m: (half_length + axle_m).max(0.0),
             length_m,
             rear,
@@ -406,9 +470,9 @@ impl TrafficVehicles {
     }
 }
 
-/// Whether a car can drive on from the end of a lane.
+/// Whether a car can drive on from a lane: from its end, or by the lane beside it.
 pub(crate) fn goes_on(lanes: &LaneGraph, id: LaneId) -> bool {
-    lanes.successors(id).iter().any(|c| is_car(lanes, c.to))
+    lanes.successors(id).iter().any(|c| is_car(lanes, c.to)) || needs(lanes, id).is_some()
 }
 
 fn is_car(lanes: &LaneGraph, id: LaneId) -> bool {
@@ -496,6 +560,9 @@ fn path_of(
     // Where the pieces meet two points are one, or nearly.
     let (front, next) = (road.front, road.next);
     let (mut length, mut begins, mut ends) = (0.0f32, 0.0, 0.0);
+    let mut change = road
+        .change
+        .map(|marks| marks.map(|(point, s_m)| (point, s_m, 0.0)));
     let (mut kept, mut last) = (0, None::<WorldPos>);
     for i in 0..road.points.len() {
         if i == front {
@@ -505,6 +572,11 @@ fn path_of(
             ends = length;
         }
         let point = road.points[i];
+        for mark in change.iter_mut().flatten().filter(|mark| mark.0 == i) {
+            // The piece's first point is where the one before it ends.
+            let step_m = last.map_or(0.0, |last| point.relative_to(last).length());
+            mark.2 = length + if i == front { 0.0 } else { step_m };
+        }
         if let Some(last) = last {
             let step = point.relative_to(last);
             if (step.x * step.x + step.z * step.z).sqrt() < LEAST_STEP_M {
@@ -520,8 +592,11 @@ fn path_of(
         ends = length;
     }
     run.key = key;
-    run.begins_m = begins;
-    run.stretch = (ends - begins) / road.piece_m.max(LEAST_STEP_M);
+    let (from, to) = ((0.0, begins), (road.piece_m, ends));
+    run.places = match change {
+        Some([a, b]) => [from, (a.1, a.2), (b.1, b.2), to],
+        None => [from, from, from, to],
+    };
     let axle_m = run.axle_m(s_m);
     let path = KinematicPath::new(&road.points[..kept], 0.0).ok()?;
     let mut path = path.starting_at(axle_m - moved_m);

@@ -99,9 +99,9 @@ same colour.
 
 ## Take a car
 
-Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next tick; the
-cars behind move up. A car you keep is still a member of the population: keep its `MemberPose` where it is, or
-population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
+Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next
+tick; the cars behind stop for it, and move up once it is gone. A car you keep is still a member of the population: keep
+its `MemberPose` where it is, or population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
 notable.
 
 ## Signals
@@ -130,6 +130,73 @@ signals.set_plan(side_street, SignalPlan::none())?; // no lights
 - `traffic.flow().stats().held_by_way` counts the cars that give way now, and `standing_inside` those that stand in a
   junction.
 
+## Lanes
+
+Where a street has two lanes or more one way, cars change lanes by themselves: out of a lane that ends, and round a
+slower car or one that waits to turn. `DriverParams::politeness` (0 to 1) is how much a driver minds holding up the
+others, and `change_threshold_m_s2` how much quicker the other lane must be: 0.3 and 0.1 by default. For a town that
+rarely changes lanes, 1 and 2.
+
+- **Leave 30 m** where a lane ends or only one of two goes on. Cars stop before the end and are let in one by one.
+- Lanes are equal. Nobody keeps to one side, and nobody overtakes against the traffic.
+- `traffic.flow().stats().changing` counts the cars between two lanes, `waiting_to_change` those that stand until they
+  are let out of a lane that ends.
+
+## The player and other people in the street
+
+Cars stop for whatever is in their way, follow what drives slowly, and go round what stands where there is a lane
+beside. They find vehicles by themselves: the player's, one you took, a parked one that was pushed. Tell them about
+everybody on foot, each tick before `population_tick_on_lanes`:
+
+```rust
+let on_foot = people.iter().map(|p| RoadUser::person(p.feet, p.velocity_mps));
+world.insert_resource(RoadUsers(on_foot.collect()));
+```
+
+- **Leave out who sits in a car of the traffic**, a taxi for instance. That car would stop for the person inside it and
+  never drive.
+- **The velocity matters.** Cars see one who crosses a second before they are in the way. Without it they brake late.
+- **Something else**, such as a barrier or a cow, is a `RoadUser` with its own `ahead` and `aside`: from its middle to its
+  front and to its side.
+- **A horn.** `traffic.flow().blocked()` gives each car that stands because of somebody, and for how many seconds.
+  A car that waits at a red light behind the player is not among them.
+- **Clear the street.** In a street of one lane cars wait for ever behind what stands in it.
+- They brake at 8 m/s² at most, so one who jumps out in front of a car is still reached. What that does to them is the
+  game's.
+
+## Parked cars
+
+Give a street lanes of kind `Parking` (`LaneKind::Parking`), 2.3 m wide or more, beside the outer car lane and clear of
+it. Then say how many of the 6 m spots are taken, and what parks there:
+
+```rust
+centre.parked = DensityCurve::flat(0.6); // the share of the spots, 0 to 1; by the hour as `vehicles`
+let parks = BTreeMap::from([(TAXI, SALOON), (DELIVERY, VAN)]);
+world.insert_resource(ParkedCars::new(world_seed, parks));
+```
+
+Nothing else is needed: `population_tick_on_lanes` does the rest, with traffic or without.
+
+- **Draw the far ones.** Within 80 m they are vehicles with an entity. The others, out to `pop.tier_distances_m.minimal`,
+  are only in `ParkedCars::shown()`: draw each whose `entity` is `None` at its `pos` and `rotation`. `revision()` goes up
+  when the list changes.
+- **Paint both by `appearance_seed`**, or a car changes colour as the player walks up to it. `MemberHooks::parked` and
+  `unparked` run when one gets its entity and before it loses it. Leave the fidelity alone there, or the car counts as
+  taken at once.
+- **Let the player take one.** Set its fidelity to `Full` and write the whole `VehicleInput`: it stands with the
+  handbrake on, and a motorbike with its assists on. It is off the list at once, and its spot stays empty for 20 minutes.
+  Population removes it once it is left far off and unseen; remove its `ParkedCar` to keep it for good.
+- **What fits.** Up to 5.2 m long and 0.2 m narrower than the lane. With no model that fits, the spot is empty. Nothing
+  parks within 5 m of a junction.
+- **The road's line is the ground.** The far cars stand on the lane, so keep it within 5 cm of the ground, or a car steps
+  up or down when it gets its body.
+- **After a teleport** spots in view stay empty until nobody looks. Give the first tick there a source without a view, and
+  do not run a tick without sources: that clears the street.
+- A spot with somebody else's vehicle in it stays empty, also one the player parked there.
+- `ParkedCars` belongs to one world and one lane graph.
+- The same car stands in a spot every day. `ParkedCars::stats()` counts spots, cars, bodies and those that found no
+  ground.
+
 ## Online
 
 Only the server runs traffic. Call `make_networked_vehicle` in `spawned`; clients see the cars like any vehicle somebody else
@@ -140,11 +207,13 @@ come and go in plain sight from `min_spawn_m`, 25 m.
 
 - **Cars have no body.** Players walk and drive through them and shots pass through. Online it is worse: a client gives them
   bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
-  streets with traffic for now (POP-14).
-- They see neither the player nor people on the road (POP-14), do not change lanes or overtake (POP-15).
-  There are no parked cars (POP-17), greens do not grow with the line of cars, and there is no `force_phase` for a
-  mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
-- A car on the street wanders. It does not drive to where its record was going.
+  streets with traffic for now (POP-28).
+- Cars do not swerve, or drive on by themselves after a crash (POP-14).
+- Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
+  Greens do not grow with the line of cars,
+  and there is no `force_phase` for a mission (POP-19). In a street of one lane a car that waits to turn holds up the
+  ones behind it.
+- A car on the street wanders. It does not drive to where its record was going (POP-23).
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
   counts those that found none; they try again after 2 s.
 - Traffic and its records are not saved. After a load into a new world, put your own records in the store again; the

@@ -16,6 +16,32 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_population::bench_road_users",
+      "metric": "Cars that see 64 road users, 150 vehicles",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0001,
+      "hard_limit": 0.0002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_population::bench_parked_cars",
+      "metric": "Parked cars: the list and the bodies, 2,000 spots within 400 m",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0001,
+      "hard_limit": 0.0002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_population::bench_signals",
       "metric": "Signal controller update, 2k junctions in range",
       "unit": "s",
