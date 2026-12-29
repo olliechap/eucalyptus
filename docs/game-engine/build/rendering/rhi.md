@@ -955,7 +955,8 @@ Still open:
   `device_coherent_types_are_never_chosen`).
 - Fixed after that read, each with a test that fails without the fix: a list naming a buffer or
   texture destroyed since it was recorded is refused at submit (`InvalidHandle`, nothing
-  submitted), and a list keeps the memory of what it names until it is dropped (H1); a heap, and
+  submitted), and a list keeps the memory of what it names until it is dropped (H1; since RHI-12b only
+  a placed resource is refused); a heap, and
   anything a pending upload still writes, is freed only after the submit that carries the upload
   (H2); placing in a heap and destroying it exclude each other (M1); an allocation larger than its
   heap or past `maxMemoryAllocationCount` is refused before the driver sees it (M2); multisampled
@@ -1600,7 +1601,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | RHI-12a | todo |
+| P4 | L | RHI-12a | review |
 
 **Goal.** The conformance suite's raster tests draw the same pixels on the Vulkan backend as on
 `wgpu`.
@@ -1632,6 +1633,45 @@ depth sampling tests to Vulkan; recording a steady frame allocates nothing (RHI-
 clean; `cargo run -p xtask -- ci`.
 
 **Review.** `euc_rhi*` is protected (architect): every `unsafe` block and its `SAFETY` comment.
+
+**Built (review).** `euc_rhi_vulkan` gains `src/raster.rs` (what `wgpu` checks of a render pipeline,
+and the pipeline itself), `render_pass.rs` (passes and draws) and `labels.rs` (names and markers through
+`VK_EXT_debug_utils`, on objects, command buffers, passes and the caller's own markers); `pass.rs`
+holds what both kinds of pass share, and `barriers.rs` tracks vertex, index, indirect and attachment
+use. `Device::headless` joins the device's calls. On lavapipe with layer 1.3.275 and its
+synchronisation checks on, clean: the Vulkan CTS target runs 398 tests (300 before), `tests/sprites`,
+`euc_rhi`'s own sprite and enlarging source over this device, 8, `tests/draws.rs` 8,
+`tests/compute.rs` 21, `tests/vulkan.rs` 21 and the unit tests 109; `euc_rhi`'s CTS runs what it did.
+`tests/record_alloc.rs` holds a steady frame, from the encoder to the finished list, to 0 allocations:
+64 dispatches, barriers, markers and two passes of 256 draws of every kind.
+- **S9**: a draw or dispatch that reads a depth texture through a linear sampler is reported and left
+  out where the adapter does not filter the format.
+- **S10**: a group bound for one pass only is not looked up any more, and a kept one is found by hash.
+  Binding 16,000 of them in one list took 612 ms with the old search and 63 ms now, 4,000 took 52 and
+  16 (unoptimised build, lavapipe).
+Choices:
+- **A pass is recorded when it ends.** Its commands wait as plain data, since dynamic rendering takes
+  no barrier inside it and only the end knows every resource the pass uses. One barrier then goes in
+  front of the pass, so the caller needs none between two passes that draw into one target.
+- **A pass is one usage scope**, as on `wgpu`: nothing in it may be written and used in another way, by
+  buffer and by mip and layer. `wgpu` refuses the whole pass; here the draw that clashes is reported and
+  left out.
+- **What does not fit is refused before the driver sees it**: a pipeline for other attachments, vertices,
+  indices and instances past the buffers bound, arguments past their buffer, scissors outside the target.
+  What the arguments of an indirect draw ask for is not checked; robust buffer access holds their
+  vertices to the buffers.
+- **`DontCare` clears to zero**, as `wgpu` does, so both backends draw one picture.
+- **A read-only depth target, and a stencil nobody asked for, are stored with `NONE`**, which is no write.
+- **A list runs with what was destroyed since it was recorded**, as on `wgpu`, and the resource then
+  waits for that submit. RHI-10b refused such a list (its H1), but `SpriteRenderer::record` destroys its
+  atlas and vertices before the frame is submitted, as does anything built like it. A placed resource
+  is still refused: its memory may be another's by then.
+Still open:
+- Pass timestamps, breadcrumbs and loss reports, and the CTS tests that need them (its new area
+  `timestamps`), are RHI-12c's.
+- An indirect draw whose arguments go over the adapter's limits is the caller's error, as a dispatch's
+  is. For RHI-12g.
+- Carried to VER-23: the same tests on a discrete GPU.
 
 ### RHI-12c Vulkan timestamps, breadcrumbs and loss reports
 

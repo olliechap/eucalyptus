@@ -872,3 +872,107 @@ fn filtered_depth(compiled: &Compiled, groups: &Groups) -> Option<String> {
         })
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use euc_rhi::{
+        BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType, ColorAttachment,
+        ColorTarget, Format, GraphicsPipelineDesc, InstanceDesc, PipelineDesc, QueueKind,
+        RenderPassDesc, SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages, TextureDesc,
+        TextureUsage,
+    };
+
+    use super::*;
+
+    const SHADER: &str = "\
+@group(0) @binding(0) var image: texture_depth_2d;
+@group(0) @binding(1) var how: sampler;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.5, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(textureSampleLevel(image, how, vec2<f32>(0.5), 0));
+}
+";
+
+    /// S9: on an adapter that does not filter a depth format, a linear sampler may not read it, and
+    /// a nearest one may (VUID-vkCmdDraw-magFilter-04553).
+    #[test]
+    fn a_depth_format_is_filtered_only_where_the_adapter_can() {
+        for filters in [true, false] {
+            let instance = crate::Instance::new(&InstanceDesc {
+                api_validation: true,
+                ..InstanceDesc::default()
+            })
+            .unwrap();
+            let Some(device) = instance.create_edited(|adapter| {
+                if !filters {
+                    adapter.supported = adapter.supported.without_depth_filtering();
+                }
+            }) else {
+                return;
+            };
+            let make = |format, usage| {
+                device
+                    .create_texture(&TextureDesc::d2("s9", 4, 4, format, usage))
+                    .unwrap()
+            };
+            let sampled = TextureUsage::SAMPLED | TextureUsage::DEPTH_STENCIL;
+            let depth = make(Format::Depth32Float, sampled);
+            let color = make(Format::Rgba8Unorm, TextureUsage::COLOR_TARGET);
+            let types = [
+                BindingType::DEPTH_2D,
+                BindingType::Sampler(SamplerKind::Filtering),
+            ];
+            let entry = |(i, ty): (usize, &BindingType)| {
+                BindGroupLayoutEntry::new(i as u32, ShaderStages::FRAGMENT, *ty)
+            };
+            let entries = types.iter().enumerate().map(entry).collect();
+            let layout = device
+                .create_bind_group_layout(&BindGroupLayoutDesc::new("s9", entries))
+                .unwrap();
+            let library = ShaderLibrary::new();
+            let mut desc = GraphicsPipelineDesc::new("s9", library.stage(SHADER, "vs"));
+            desc.fragment = Some(library.stage(SHADER, "fs"));
+            desc.color_targets = vec![ColorTarget::new(Format::Rgba8Unorm)];
+            desc.layouts = vec![layout];
+            let cache = device.pipeline_cache();
+            let pipeline = cache.get_or_create_blocking(&PipelineDesc::Graphics(desc), &library);
+            assert_eq!(cache.error(pipeline), None);
+            for linear in [true, false] {
+                let sampler = if linear {
+                    SamplerDesc::linear("s9")
+                } else {
+                    SamplerDesc::nearest("s9")
+                };
+                let sampler = device.create_sampler(&sampler).unwrap();
+                let mut encoder = device.encoder(QueueKind::Graphics);
+                encoder.begin_render_pass(&RenderPassDesc {
+                    label: "s9".into(),
+                    color: vec![ColorAttachment::clear(color, [0.0; 4])],
+                    ..RenderPassDesc::default()
+                });
+                encoder.set_pipeline(pipeline);
+                let of = vec![
+                    BindingResource::Texture(depth),
+                    BindingResource::Sampler(sampler),
+                ];
+                encoder.bind_transient(0, &BindGroupDesc::sequential("s9", layout, of));
+                encoder.draw(3, 1, 0, 0);
+                encoder.end_render_pass();
+                let list = encoder.finish();
+                let runs = filters || !linear;
+                assert_eq!(list.stats().draws, u32::from(runs));
+                let queue = device.queue(QueueKind::Graphics);
+                queue.submit(vec![list], &[], &[]).unwrap();
+                let errors = device.take_validation_errors();
+                if runs {
+                    assert!(errors.is_empty(), "{errors:?}");
+                } else {
+                    assert_eq!(errors.len(), 1, "{errors:?}");
+                    assert!(errors[0].message.contains("does not filter"), "{errors:?}");
+                }
+            }
+        }
+    }
+}
