@@ -1,11 +1,11 @@
-//! How much time cars lose on each lane (POP-20), so that routes lead round full streets: about a
-//! minute's mean of how many cars are on a lane and how fast they go, and the seconds that makes.
+//! How much time cars lose on each lane (POP-20), so that routes lead round full streets: a mean
+//! over about 20 s of how many cars are on a lane and how fast they go, and the seconds that makes.
 
 use euc_nav::{LaneGraph, LaneId};
 
 /// How far a mean goes to what is seen now, once a second, and the cars under which a lane counts
 /// as empty.
-const SMOOTH: f32 = 1.0 / 60.0;
+const SMOOTH: f32 = 1.0 / 20.0;
 const EMPTY: f32 = 0.01;
 /// The part of a car that always seems to drive there freely: it makes an empty lane free, and one
 /// car that stops for a moment no jam.
@@ -259,7 +259,7 @@ mod tests {
         // One at nine tenths of the limit, and one that stops for 5 s.
         assert!(after(free, 1_200, 1.0, 0.9 * LIMIT_MPS).lost_s(100.0) < 1.0);
         let stops = after(free, 5, 1.0, 0.0).lost_s(100.0);
-        assert!((1.0..3.0).contains(&stops), "{stops}");
+        assert!((6.0..7.0).contains(&stops), "{stops}");
         // The jam goes.
         let gone = after(four, 360, 0.0, 0.0);
         assert!(gone.lost_s(100.0) < 1.0, "{}", gone.lost_s(100.0));

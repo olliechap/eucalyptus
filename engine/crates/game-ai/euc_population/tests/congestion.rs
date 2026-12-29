@@ -195,8 +195,8 @@ fn they_keep_out_of_a_blocked_street() {
         assert!(new > 20, "{new}");
     });
     let [off, on] = there.into_inner().unwrap();
-    // 880 and 1,102 when it was measured, less a third of the gain.
-    assert!(on >= off + 148, "{on} against {off}");
+    // 880 and 1,107 when it was measured, less a third of the gain.
+    assert!(on >= off + 151, "{on} against {off}");
 }
 
 /// A game closes a street: no plan leads through it any more, but to a place in it.
@@ -344,10 +344,10 @@ fn two_ways() -> Roads {
 #[test]
 fn it_does_not_swing() {
     const CARS: u64 = 60;
-    let run = |on: bool| {
+    let run = |on: bool, seed: u64| {
         let (mut town, told) = town_of(two_ways(), (150.0, 0.0));
         lights_off(&mut town);
-        put(&mut town, CARS, 12.0, 7);
+        put(&mut town, CARS, 12.0, seed);
         measure(&mut town, on);
         // To and fro between the far sides of the two loops, on this side of the street and that.
         let to = |id: u64, right: bool| {
@@ -383,15 +383,21 @@ fn it_does_not_swing() {
             .iter()
             .map(|[a, b]| *a.max(b) as f32 / (a + b).max(1) as f32)
             .collect();
-        println!("on {on}: {trips} trips, {ways:?}, {shares:.2?}");
+        println!("on {on}, seed {seed}: {trips} trips, {ways:?}, {shares:.2?}");
         shares
     };
-    side_by_side(&[true, false], |on| {
-        let shares = run(on);
-        if on {
-            assert!(shares[2..].iter().all(|share| *share <= 0.7), "{shares:?}");
-        }
-    });
+    // Off as well, to compare by eye.
+    side_by_side(
+        &[(true, 7), (true, 8), (true, 9), (false, 7)],
+        |(on, seed)| {
+            let shares = run(on, seed);
+            // After the first ten minutes.
+            assert!(
+                !on || shares[2..].iter().all(|share| *share <= 0.65),
+                "{seed}: {shares:?}"
+            );
+        },
+    );
 }
 
 /// As `a_full_town_of_trips_keeps_moving` in `trips.rs`, with its limits.

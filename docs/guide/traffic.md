@@ -169,8 +169,8 @@ traffic.measure_congestion(true);
 traffic.set_delay(bridge_lane, 600.0);
 ```
 
-- It measures how many cars are on each lane and how fast they go, over about a minute, and a trip takes the way that is
-  quickest with that. In a test town of 150 cars that all go somewhere they drove 19 % faster. In a town where few cars
+- It measures how many cars are on each lane and how fast they go, over about 20 s, and a trip takes the way that is
+  quickest with that. In a test town of 150 cars that all go somewhere they drove 18 % faster. In a town where few cars
   have trips it changes little.
 - `set_delay` takes seconds that a lane costs beside what is measured, 0 to 600; 0 opens it. Set it for each lane, both
   ways, and again when its cell has been unloaded and is back.

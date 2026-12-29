@@ -400,15 +400,15 @@ that wish to go and may not take 0.02 ms a tick, in a 4-core container. Limits:
 
 **Built, in review (congestion, POP-20).** With `TrafficVehicles::measure_congestion` on, cars on trips keep out of full,
 blocked and closed streets. Off, as it is at first, every town runs as before, to the bit. Each lane has its turn once a
-second: the cars on it and their speeds go into two means over about a minute, and the seconds that a lane costs more
+second: the cars on it and their speeds go into two means over about 20 s, and the seconds that a lane costs more
 than when it is free, 120 at most, are its `LaneGraph::congestion`, which routes already read. A game adds up to 600 s of
-its own with `set_delay`, for a street that is closed. 150 cars in 16 junctions that all drive somewhere go 19 % faster
-with it and 22 % more trips arrive (12 % and 11 % with lights); with one street blocked 27 % more arrive. They drive as
+its own with `set_delay`, for a street that is closed. 150 cars in 16 junctions that all drive somewhere go 18 % faster
+with it and 20 % more trips arrive (12 % and 10 % with lights); with one street blocked 28 % more arrive. They drive as
 fast as a town that wanders. A tick of 150 cars takes no longer with it. Tests: `tests/congestion.rs`. Limits:
 - Only cars that plan read it. A plan holds for up to 800 m, so a car that has one drives into a jam that came after. A
   car without a plan, as after a turn that it missed, goes where it likes, also into a closed street.
 - Cars that wander do not read it.
-- It knows what was, not what will be: it looks back about a minute.
+- It knows what was, not what will be: it looks back about 20 s.
 - Virtual cars are not counted, as they have no lane. Their routes read it.
 - A red light counts as time that is lost, as it is.
 - A game's delay goes with the cell and has to be set again when it comes back.
@@ -624,8 +624,9 @@ physics makes the blow of a crash.
 - **The kerb**: a car that stops takes three free spots in a row beside its lane. Pulling in and out is a change of
   lanes to and from the parking lane, begun only if it is over whatever the others do (POP-25).
 - **Congestion**: per lane, a mean of the cars on it and their speeds, which gives navigation a route cost (POP-20).
-  Virtual cars are not in it, as they have no lane, and the density field does not read it: it fills a street to its
-  profile, and a jam that made it add fewer cars would empty the streets round it.
+  Virtual cars are not in it, as they have no lane, and the density field does not read it: a
+  district has a number of cars to reach, so one that is not made in the jam is made round the corner, where it joins
+  the queue. A jam keeps new cars out by itself, as each needs a gap.
 - **Player interaction**: crashes create incidents; aggressive player driving triggers behaviour
   reactions (honk, swerve, road rage). Crash and horn sounds reach brains as audio's
   `GameplayLoudness` (from gameplay); near misses are `Stimulus` events from the population adapter.

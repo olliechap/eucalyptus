@@ -2854,31 +2854,34 @@ as told; the hashes with it off are those from before; the benches are as said; 
 
 **If the measurement fails**, the outline stays closed with the figures under it, set to `review`, and says "not built".
 
-**Built, and what differs.** The figures of step 1, from a rough build on NAV-28; the finished one gives nearly the same.
-Means of seeds 7, 8 and 9, 20 minutes each. The share is of the speed of the same town when it wanders.
+**Built, and what differs.** The figures of step 1, those over 60 s from a rough build on NAV-28 and those over 20 s from
+the finished one. Seeds 7, 8 and 9, 20 minutes each: means of the shares, sums of the rest. The share is of the speed of
+the same town when it wanders.
 
-| Town | Without | With it | Roads up to a fifth dearer by the car |
-|---|---|---|---|
-| 150 cars, no lights: share | 0.825 | **0.981** | 0.843 |
-| there | 4,294 | 5,239 | 4,506 |
-| 150 cars, lights: share | 0.901 | **1.009** | 0.909 |
-| there | 2,803 | 3,124 | 2,868 |
-| 100 cars, a street blocked: there | 2,646 | **3,360** | 2,697 |
-| given up | 104 | 106 | 114 |
-| plans | 5,403 | 5,171 | 5,426 |
+| Town | Without | Over 60 s | Over 20 s, as built | Roads up to a fifth dearer by the car |
+|---|---|---|---|---|
+| 150 cars, no lights: share | 0.825 | 0.981 | **0.975** | 0.843 |
+| there | 4,294 | 5,239 | 5,143 | 4,506 |
+| 150 cars, lights: share | 0.901 | 1.009 | **1.009** | 0.909 |
+| there | 2,803 | 3,124 | 3,071 | 2,868 |
+| 100 cars, a street blocked: there | 2,646 | 3,360 | **3,400** | 2,697 |
+| given up | 104 | 106 | 114 | 114 |
 
+- **It looks back 20 s, not 60** (`reviews/pop20-review.md`, R1). In `it_does_not_swing` the largest share of 5 minutes
+  that took one way was 0.68, 0.63 and 0.63 by seed over 60 s, 0.69, 0.65 and 0.68 over 30 s, and 0.59, 0.62 and 0.62
+  over 20 s; 0.58 without it. The limit is 0.65 for each of the three seeds.
 - The blocked street of the measurement and of `they_keep_out_of_a_blocked_street` is (100, 200) to (200, 200), which has
   one lane each way. Ten cars that stood in it from the start fill it, so none comes in with or without: the trips that
-  arrive are what differs. In the test 1,088 against 880.
-- `a_closed_street`: 33 came to a place in it, none by a plan through it, and 35 without a plan: cars that had just been
+  arrive are what differs. In the test 1,107 against 880.
+- `a_closed_street`: 32 came to a place in it, none by a plan through it, and 24 without a plan: cars that had just been
   sent on, or had missed a turn. Without a delay 124 planned through it.
-- `it_does_not_swing`: at most 68 % of 5 minutes took one way, 58 % without it. Over 2 s in place of 60: 55 %, and 1,623
-  trips in the hour in place of 1,526 (1,177 without it). Kept at 60, as ruled.
 - `a_cell_goes_and_comes` is a test of its own, and so is `a_delay_is_kept_in_bounds`.
 - Room for every lane that the graph has slots for is taken once, 16 bytes each, or a warm tick could allocate.
 - `Traffic::step` measures, as it has the lanes to write to. A flow that a game steps by itself measures nothing.
-- 250 cars, 20 minutes, in both towns with lights and without: longest stand 27 to 40 s.
-- The bench: a tick of 150 cars 0.067 ms with it against 0.070 without, as they queue less.
+- 250 cars, 20 minutes, in both towns with lights and without: longest stand 33 to 94 s.
+- The benches, on this commit against POP-31, each the middle of three medians: `bench_trips` 0.0098 ms against 0.0107,
+  `bench_traffic_vehicles` 0.117 against 0.116, `bench_minimal_traffic` 0.052 against 0.051. On, a tick of 150 cars takes
+  0.067 ms against 0.070, as they queue less.
 
 ### POP-21 Which junctions have lights
 
