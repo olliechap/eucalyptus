@@ -4122,6 +4122,8 @@ no mirrors on grass, no white shoulders. A game that says nothing gets better pi
 - A pixel whose surface refuses what lies there is discarded, so it keeps its bits. A model that stays dry is discarded before
   anything else is read.
 - `mat_terrain_gbuffer` is unchanged: `euc_terrain_render` gathers the refused shares beside the blend and writes the word after it.
+- **Cooked pipelines.** The standard foliage module changed, so its pipelines are cooked again: its model word says that no puddle lies
+  on it. The other eleven standard modules hash as before.
 - `FLAG_MOVES` shows in `GpuScene::flags`, so three assertions of a crowd member's exact flags in `euc_char_render`'s `crowds.rs` and
   `ecs.rs` name it too.
 

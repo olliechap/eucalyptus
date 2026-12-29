@@ -3878,6 +3878,8 @@ mod tests {
     /// material header's `mat_keeps_normal`; surface ones (opaque, masked, translucent) write its model
     /// word in the emissive target's alpha and can keep a back face's normal; the UI one clips
     /// to rounded corners. A diff of the twelve modules before and after shows nothing else.
+    /// ENV-35 changed foliage alone, on purpose: its model word says that no puddle lies on it. It
+    /// was 5713767471136691348.
     const STANDARD_HASHES_BEFORE_VT: [&str; 12] = [
         "standard.opaque Raster ContentHash(4851558184392409367)",
         "standard.opaque Resolve ContentHash(10851228329411148978)",
@@ -3889,7 +3891,7 @@ mod tests {
         "standard.post Raster ContentHash(3858334359480215664)",
         "standard.ui Raster ContentHash(7153226559036862813)",
         "standard.volume Raster ContentHash(16077330712902400683)",
-        "standard.foliage Raster ContentHash(5713767471136691348)",
+        "standard.foliage Raster ContentHash(11443625382182211740)",
         "standard.terrain Raster ContentHash(5396310197115702833)",
     ];
 

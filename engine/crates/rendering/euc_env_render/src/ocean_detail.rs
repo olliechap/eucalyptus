@@ -16,7 +16,7 @@ use euc_math::{Rng, StreamId};
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::RenderError;
 use euc_rhi::{
-    AddressMode, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    AddressMode, BindGroup, BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
     ComputePipelineDesc, Device, Format, PipelineDesc, PipelineHandle, RhiError, SampleKind,
     Sampler, SamplerDesc, ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc,
@@ -454,7 +454,10 @@ pub(crate) struct DetailDraw {
 
 /// The layers on the GPU: made the first time a sea has any.
 pub(crate) struct Detail {
-    layouts: [BindGroupLayout; 3],
+    /// What the rows and the columns bind.
+    steps: [BindGroup; 2],
+    /// What each mip after the first binds.
+    halves: Vec<BindGroup>,
     rows: PipelineHandle,
     columns: PipelineHandle,
     mip: PipelineHandle,
@@ -517,24 +520,41 @@ impl Detail {
         );
         desc.array_layers = LAYERS.len() as u16;
         let waves = device.create_texture(&desc)?;
+        let frame = device.create_buffer(&BufferDesc::new(
+            OCEAN_DETAIL_PASS,
+            16,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))?;
+        let work = device.create_buffer(&BufferDesc::new(
+            "env.ocean_detail_work",
+            (LAYERS.len() * ROWS * RES * 16) as u64,
+            BufferUsage::STORAGE,
+        ))?;
+        let texture = device.create_texture(&layers_desc(RES as u32, MIPS as u16))?;
+        let group = |layout, bound| {
+            let desc = BindGroupDesc::sequential(OCEAN_DETAIL_PASS, layout, bound);
+            device.create_bind_group(&desc)
+        };
+        let of_mip = |mip| BindingResource::TextureMip { texture, mip };
+        let shared = vec![
+            BindingResource::buffer(frame),
+            BindingResource::Texture(waves),
+            BindingResource::buffer(work),
+        ];
+        let mut columns = shared.clone();
+        columns.push(of_mip(0));
+        let halve = |mip| group(layouts[2], vec![of_mip(mip - 1), of_mip(mip)]);
         let none = Spectrum::new(None);
         Ok(Self {
+            steps: [group(layouts[0], shared)?, group(layouts[1], columns)?],
+            halves: (1..MIPS as u32).map(halve).collect::<Result<_, _>>()?,
             rows: pipeline(&transform, "rows", layouts[0])?,
             columns: pipeline(&format!("{transform}{COLUMNS_WGSL}"), "columns", layouts[1])?,
             mip: pipeline(MIP_WGSL, "halve", layouts[2])?,
-            layouts,
-            frame: device.create_buffer(&BufferDesc::new(
-                "env.ocean_detail",
-                16,
-                BufferUsage::UNIFORM | BufferUsage::COPY_DST,
-            ))?,
-            work: device.create_buffer(&BufferDesc::new(
-                "env.ocean_detail_work",
-                (LAYERS.len() * ROWS * RES * 16) as u64,
-                BufferUsage::STORAGE,
-            ))?,
+            frame,
+            work,
             waves,
-            texture: device.create_texture(&layers_desc(RES as u32, MIPS as u16))?,
+            texture,
             clock: wave_clock().collect(),
             seas: [None; 2],
             spectra: [none.clone(), none],
@@ -623,37 +643,17 @@ impl Detail {
         .flat_map(|v| v.to_le_bytes())
         .collect();
         device.write_buffer(self.frame, 0, &bytes)?;
-        let shared = [
-            BindingResource::buffer(self.frame),
-            BindingResource::Texture(self.waves),
-            BindingResource::buffer(self.work),
-        ];
-        let mut columns = shared.to_vec();
-        columns.push(BindingResource::TextureMip {
-            texture: self.texture,
-            mip: 0,
-        });
-        let steps = [
-            (self.rows, self.layouts[0], shared.to_vec(), ROWS as u32),
-            (self.columns, self.layouts[1], columns, RES as u32),
-        ];
         device.submit_with(OCEAN_DETAIL_PASS, |encoder| {
             encoder.begin_compute_pass(&ComputePassDesc::new(OCEAN_DETAIL_PASS));
-            for (pipeline, layout, bound, groups) in steps {
+            let steps = [(self.rows, ROWS), (self.columns, RES)];
+            for ((pipeline, groups), group) in steps.into_iter().zip(self.steps) {
                 encoder.set_pipeline(pipeline);
-                let group = BindGroupDesc::sequential(OCEAN_DETAIL_PASS, layout, bound);
-                encoder.bind_transient(0, &group);
-                encoder.dispatch(groups, LAYERS.len() as u32, 1);
+                encoder.set_bind_group(0, group);
+                encoder.dispatch(groups as u32, LAYERS.len() as u32, 1);
             }
             encoder.set_pipeline(self.mip);
-            for mip in 1..MIPS as u32 {
-                let bound = [mip - 1, mip].map(|mip| BindingResource::TextureMip {
-                    texture: self.texture,
-                    mip,
-                });
-                let group =
-                    BindGroupDesc::sequential(OCEAN_DETAIL_PASS, self.layouts[2], bound.to_vec());
-                encoder.bind_transient(0, &group);
+            for (mip, group) in (1..).zip(&self.halves) {
+                encoder.set_bind_group(0, *group);
                 let groups = (RES as u32 >> mip).div_ceil(8);
                 encoder.dispatch(groups, groups, LAYERS.len() as u32);
             }
@@ -686,6 +686,9 @@ impl Detail {
 
     /// Handles are not freed on drop.
     pub fn destroy(self, device: &Device) {
+        for group in self.steps.into_iter().chain(self.halves) {
+            device.destroy_bind_group(group);
+        }
         device.destroy_buffer(self.frame);
         device.destroy_buffer(self.work);
         device.destroy_texture(self.waves);
@@ -834,10 +837,11 @@ fn out(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index)
             BindingResource::buffer(out),
         ];
         let group = BindGroupDesc::sequential("test.out", layout, bound);
+        let group = device.create_bind_group(&group).unwrap();
         device.submit_with("test.out", |encoder| {
             encoder.begin_compute_pass(&ComputePassDesc::new("test.out"));
             encoder.set_pipeline(pipeline);
-            encoder.bind_transient(0, &group);
+            encoder.set_bind_group(0, group);
             encoder.dispatch(RES as u32, LAYERS.len() as u32, 1);
             encoder.end_compute_pass();
         });

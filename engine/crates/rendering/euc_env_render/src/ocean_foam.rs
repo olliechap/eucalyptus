@@ -15,10 +15,10 @@
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::RenderError;
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
-    Format, PipelineDesc, PipelineHandle, RhiError, Sampler, SamplerKind, ShaderLibrary,
-    ShaderStages, Texture, TextureDesc, TextureUsage,
+    BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
+    ComputePipelineDesc, Device, Format, PipelineDesc, PipelineHandle, RhiError, Sampler,
+    SamplerKind, ShaderLibrary, ShaderStages, Texture, TextureDesc, TextureUsage,
 };
 
 use crate::ocean_detail::DetailDraw;
@@ -211,6 +211,8 @@ fn first_cell(anchor: [f64; 2]) -> Cell {
 pub(crate) struct FoamView {
     maps: [Texture; 2],
     uniform: Buffer,
+    /// The layers' texture, and what writes each map from the other.
+    groups: Option<(Texture, [BindGroup; 2])>,
     /// Which of the two holds the foam, its first cell, its time and [`DetailDraw::change`].
     held: Option<(usize, Cell, f64, u64)>,
 }
@@ -311,23 +313,49 @@ impl Foam {
             .flat_map(|v| v.to_bits().to_le_bytes())
             .collect();
         device.write_buffer(view.uniform, 0, &bytes)?;
-        let bound = vec![
-            BindingResource::buffer(view.uniform),
-            BindingResource::Texture(layers),
-            BindingResource::Sampler(self.sampler),
-            BindingResource::Texture(view.maps[held]),
-            BindingResource::Texture(view.maps[to]),
-        ];
-        let group = BindGroupDesc::sequential(OCEAN_FOAM_PASS, self.layout, bound);
+        let group = self.groups(device, view, layers)?[to];
         device.submit_with(OCEAN_FOAM_PASS, |encoder| {
             encoder.begin_compute_pass(&ComputePassDesc::new(OCEAN_FOAM_PASS));
             encoder.set_pipeline(self.pipeline);
-            encoder.bind_transient(0, &group);
+            encoder.set_bind_group(0, group);
             encoder.dispatch(MAP_RES / 8, MAP_RES / 8, 1);
             encoder.end_compute_pass();
         });
         view.held = Some((to, cell, time_s, detail.change));
         Ok(at)
+    }
+
+    /// The groups that write each of `view`'s maps from the other: kept until the layers are in
+    /// another texture.
+    fn groups(
+        &self,
+        device: &Device,
+        view: &mut FoamView,
+        layers: Texture,
+    ) -> Result<[BindGroup; 2], RhiError> {
+        if let Some((of, groups)) = view.groups
+            && of == layers
+        {
+            return Ok(groups);
+        }
+        let group = |to: usize| {
+            let bound = vec![
+                BindingResource::buffer(view.uniform),
+                BindingResource::Texture(layers),
+                BindingResource::Sampler(self.sampler),
+                BindingResource::Texture(view.maps[1 - to]),
+                BindingResource::Texture(view.maps[to]),
+            ];
+            let desc = BindGroupDesc::sequential(OCEAN_FOAM_PASS, self.layout, bound);
+            device.create_bind_group(&desc)
+        };
+        let groups = [group(0)?, group(1)?];
+        if let Some((_, old)) = view.groups.replace((layers, groups)) {
+            for group in old {
+                device.destroy_bind_group(group);
+            }
+        }
+        Ok(groups)
     }
 }
 
@@ -349,6 +377,7 @@ impl FoamView {
                 11 * 16,
                 BufferUsage::UNIFORM | BufferUsage::COPY_DST,
             ))?,
+            groups: None,
             held: None,
         })
     }
@@ -360,6 +389,9 @@ impl FoamView {
 
     /// Handles are not freed on drop.
     pub fn destroy(self, device: &Device) {
+        for group in self.groups.into_iter().flat_map(|(_, groups)| groups) {
+            device.destroy_bind_group(group);
+        }
         for map in self.maps {
             device.destroy_texture(map);
         }
