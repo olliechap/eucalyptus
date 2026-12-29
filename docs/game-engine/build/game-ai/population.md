@@ -3688,7 +3688,7 @@ impl TrafficVehicles {
 | `a_body_goes_with_its_path` | Straight, round a bend of 8 m and up a slope at 14 m/s: after each tick the body is where the vehicle is, within 1 mm. The vehicle is where one without a body is, within 1 mm. `Velocity` is the same within 0.01 m/s. | *By hand*: a dynamic body in `Change::Body`. |
 | `it_comes_and_goes` | Given and taken 20 times on the way: one body or none, never two, no `Wheels`, and the material and layer that a game set on the collider are still there. | |
 | `not_into_somebody` | Refused with a person's capsule or a crate inside, granted once they are out, and granted on a kerb and on a ramp. | *By hand*: count static hits too, and the kerb refuses. |
-| `a_crate_in_the_road` | A crate of 20 kg and 0.5 m before a car at 14 m/s: it is thrown ahead, always finite, never faster than 28 m/s. A lorry over a crate of 0.7 m, and one of 0.8 m: the same. A player's car between a lorry at 3 m/s and a wall: finite, never faster than 10 m/s. The path's vehicle is, bit for bit, where it is without them. | |
+| `a_crate_in_the_road` | A crate of 20 kg and 0.5 m before a car at 14 m/s: it is thrown ahead, always finite, never faster than 28 m/s. On the backend's step only a crate that is awake is thrown (PHYS-87). A lorry over a crate of 0.7 m, and one of 0.8 m: the same. A player's car between a lorry at 3 m/s and a wall: finite, never faster than 10 m/s. The path's vehicle is, bit for bit, where it is without them. | |
 | `it_can_become_a_real_one` | Made `Reduced`, path removed, at 14 m/s: the next tick it has a dynamic body at 14 m/s within 0.2 and its place within 5 cm. | |
 | `drawn_as_before` | With a `TickRecorder` and three frames a tick at 14 m/s: from frame to frame the drawn car goes 7.8 cm, within 1 cm, while the body comes and goes. | *By hand*: leave out step 3. It must stand still for a tick. |
 | **`euc_population` `tests/traffic_bodies.rs`** | | |
@@ -3755,7 +3755,8 @@ car, never in it; no car out of its lane.
   (90, 90) and (210, 210): one in the middle has only about 20 cars with a body.
 - **The network tests have 50 ms each way**, 100 there and back. With 100 each way, and players drawn 80 ms late as in
   those tests, every claim is refused as too old, with traffic or without.
-- A crate of 0.5 m is thrown ahead by a car, and one of 0.8 m by a lorry. Smaller ones lie untouched under the box.
+- A crate of 0.5 m is thrown ahead by a car, and one of 0.8 m by a lorry. On the backend's step only a crate that is
+  awake is thrown (PHYS-87). Smaller ones lie untouched under the box.
 - The example's street is key 5, with cars orange that have a body: six crates, and somebody who walks to and fro without
   looking and is not in `RoadUsers`. Pictures were looked at in the review and are not in the repository.
 
