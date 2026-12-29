@@ -13,14 +13,15 @@ use euc_vehicles::{
 };
 
 use crate::lane_change::needs;
+use crate::road_users::{RoadUser, RoadUsers, Vehicles};
 use crate::tiers::unseen;
 use crate::traffic::{
-    check_tick_hz, stopping_speed, to_change_m, wanted_mps, way_out, Road, RoadKey,
+    check_tick_hz, stopping_speed, to_change_m, wanted_mps, way_out, Road, RoadKey, CAR_WIDTH_M,
 };
 use crate::{
-    AgentId, AgentKind, ArchetypeId, DriverParams, LiveMembers, MemberPose, PopulationError,
-    PopulationMember, TierRules, TierSource, Traffic, TrafficCar, TrafficController, TrafficFlow,
-    VirtualAgent, VirtualFlags,
+    AgentId, AgentKind, ArchetypeId, DriverParams, LiveMembers, MemberPose, ParkedCars,
+    PopulationError, PopulationMember, TierRules, TierSource, Traffic, TrafficCar,
+    TrafficController, TrafficFlow, VirtualAgent, VirtualFlags,
 };
 
 /// Traffic members that come alive in one tick at most, and those that try to. A try looks at
@@ -121,6 +122,10 @@ pub struct TrafficVehicles {
     // Scratch.
     road: Road,
     gone: Vec<AgentId>,
+    vehicles: Vehicles,
+    /// The entities of the cars.
+    own: Vec<u64>,
+    users: Vec<RoadUser>,
 }
 
 impl Resource for TrafficVehicles {}
@@ -151,6 +156,9 @@ impl TrafficVehicles {
             warned: BTreeSet::new(),
             road: Road::default(),
             gone: Vec::new(),
+            vehicles: Vehicles::default(),
+            own: Vec::new(),
+            users: Vec::new(),
         })
     }
 
@@ -174,6 +182,8 @@ impl TrafficVehicles {
     /// A tick of the signals and the cars, and what it makes of the vehicles' paths.
     pub(crate) fn step(&mut self, world: &mut World, live: &LiveMembers, lanes: &mut LaneGraph) {
         self.let_go(world, live);
+        self.find_road_users(world);
+        self.traffic.flow.set_road_users(&self.users);
         self.traffic.step(lanes);
         let Self {
             traffic,
@@ -201,6 +211,34 @@ impl TrafficVehicles {
         }
     }
 
+    /// Every vehicle that is neither one of these nor a parked car in its spot, and whom the game
+    /// names.
+    fn find_road_users(&mut self, world: &mut World) {
+        let vehicles = self.vehicles.of(world);
+        self.users.clear();
+        let world = &*world;
+        if let Some(models) = world.resource::<VehicleModels>() {
+            let parked = world.resource::<ParkedCars>();
+            let parked = parked.filter(|parked| parked.has_bodies());
+            // Mostly there are no others, and to see that takes no look at each.
+            let is_all = parked.is_none() && vehicles.iter(world).count() == self.own.len();
+            if !is_all {
+                self.own.sort_unstable();
+            }
+            for (entity, vehicle) in vehicles.iter(world).take_while(|_| !is_all) {
+                if self.own.binary_search(&entity.to_bits()).is_err()
+                    && !parked.is_some_and(|parked| parked.has(entity))
+                {
+                    let found = RoadUser::vehicle(world, models, entity, vehicle);
+                    self.users.extend(found);
+                }
+            }
+        }
+        if let Some(named) = world.resource::<RoadUsers>() {
+            self.users.extend_from_slice(&named.0);
+        }
+    }
+
     /// Every car stands: there are no lanes this tick.
     pub(crate) fn stand(&mut self, world: &mut World, live: &LiveMembers) {
         self.let_go(world, live);
@@ -214,6 +252,7 @@ impl TrafficVehicles {
     /// Lets go of the cars whose entity is gone or is the game's now.
     fn let_go(&mut self, world: &mut World, live: &LiveMembers) {
         self.gone.clear();
+        self.own.clear();
         for id in self.runs.keys() {
             let entity = live.entity(*id);
             let ours = entity.is_some_and(|e| {
@@ -222,7 +261,9 @@ impl TrafficVehicles {
                     && world.get::<KinematicPath>(e).is_some()
                     && vehicle.is_some_and(|v| v.fidelity == Fidelity::Kinematic)
             });
-            if !ours {
+            if ours {
+                self.own.extend(entity.map(Entity::to_bits));
+            } else {
                 self.gone.push(*id);
                 if let Some(entity) = entity {
                     // Or it would drive off by itself when the game is done with it.
@@ -332,7 +373,7 @@ impl TrafficVehicles {
     ) -> Option<NewCar> {
         let model = *self.models.get(&agent.archetype)?;
         let desc = self.desc(world, model.vehicle)?;
-        let [_, half_height, half_length] = desc.chassis.half_extents_m;
+        let [half_width, half_height, half_length] = desc.chassis.half_extents_m;
         let length_m = 2.0 * half_length;
 
         let lane = lanes.lane(id)?;
@@ -363,6 +404,7 @@ impl TrafficVehicles {
             s_m,
             speed_mps: wants_mps.min(stops_mps),
             length_m,
+            width_m: (2.0 * half_width).clamp(*CAR_WIDTH_M.start(), *CAR_WIDTH_M.end()),
             driver: model.driver,
         };
         let flow = &mut self.traffic.flow;

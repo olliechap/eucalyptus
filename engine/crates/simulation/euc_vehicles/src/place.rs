@@ -140,6 +140,13 @@ pub fn vehicle_pose(world: &World, vehicle: Entity) -> Option<(WorldPos, Quat)> 
     Some((at.position, at.rotation))
 }
 
+/// How fast a vehicle's chassis moves. None for what is not a vehicle.
+pub fn vehicle_velocity(world: &World, vehicle: Entity) -> Option<Vec3> {
+    world.get::<Vehicle>(vehicle)?;
+    let velocity = world.get::<Velocity>(vehicle);
+    Some(velocity.map_or(Vec3::ZERO, |v| v.linear))
+}
+
 /// Whether [`place_vehicles`] takes `vehicle` at all, wherever it is to go.
 pub fn may_place_vehicle(world: &World, vehicle: Entity) -> Result<(), VehicleError> {
     let model = world

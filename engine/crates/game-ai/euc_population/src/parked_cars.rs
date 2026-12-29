@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use euc_asset_db::AssetId;
-use euc_ecs::{Component, Entity, QueryState, Resource, Without, World};
+use euc_ecs::{Component, Entity, Resource, Without, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_nav::{Lane, LaneGraph, LaneId, LaneKey, LaneKind};
 use euc_vehicles::{
@@ -17,6 +17,7 @@ use euc_vehicles::{
 use crate::parking::{
     draw, fits, place_in, spots_of, whole_spots, widest_half_m, Spot, SpotKey, Strip, SPOT_M,
 };
+use crate::road_users::{RoadUser, Vehicles};
 use crate::tiers::unseen;
 use crate::{
     ArchetypeId, ArchetypeRole, DensityInputs, DistrictMap, MemberHooks, PopulationProfile,
@@ -46,8 +47,6 @@ const SETTLES_S: u64 = 3;
 /// goes from an entity to the list again.
 const LIST_OFF_M: f32 = 0.05;
 const LIST_OFF_DEG: f32 = 1.0;
-/// A vehicle this much higher or lower than a spot is on another road.
-const SAME_ROAD_M: f32 = 3.0;
 /// How long the spot of a car that went stays empty, in s, and how many are remembered.
 const GONE_S: u64 = 20 * 60;
 const MOST_GONE: usize = 256;
@@ -133,79 +132,27 @@ struct Body {
     settles: Option<u64>,
 }
 
-type VehicleQuery = QueryState<(Entity, &'static Vehicle), Without<KinematicPath>>;
-
 /// The vehicles that are neither traffic nor parked cars of the list: a spot that one reaches into
 /// is not free.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct Others {
-    query: Option<VehicleQuery>,
-    found: Vec<Footprint>,
-}
-
-impl Clone for Others {
-    fn clone(&self) -> Self {
-        Self {
-            query: None,
-            found: self.found.clone(),
-        }
-    }
-}
-
-impl std::fmt::Debug for Others {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Others").field(&self.found).finish()
-    }
-}
-
-/// The box of a vehicle.
-#[derive(Clone, Copy, Debug)]
-struct Footprint {
-    pos: WorldPos,
-    /// From its middle to its nose, and to its side.
-    ahead: Vec3,
-    aside: Vec3,
-}
-
-impl Footprint {
-    fn reaches_into(&self, spot: &Spot, lane_width_m: f32) -> bool {
-        let off = self.pos.relative_to(spot.middle);
-        let right = spot.forward.cross(Vec3::Y).normalize_or_zero();
-        let within = |way: Vec3, half_m: f32| {
-            let reach_m = self.ahead.dot(way).abs() + self.aside.dot(way).abs();
-            off.dot(way).abs() < half_m + reach_m
-        };
-        off.y.abs() < SAME_ROAD_M
-            && within(spot.forward, spot.length_m / 2.0)
-            && within(right, lane_width_m / 2.0)
-    }
+    vehicles: Vehicles<Without<KinematicPath>>,
+    found: Vec<RoadUser>,
 }
 
 impl Others {
     fn look(&mut self, world: &mut World, bodies: &[Body]) {
-        let query = self
-            .query
-            .get_or_insert_with(|| world.query_filtered::<_, Without<KinematicPath>>());
+        let vehicles = self.vehicles.of(world);
         self.found.clear();
         let world = &*world;
         let Some(models) = world.resource::<VehicleModels>() else {
             return;
         };
-        for (entity, vehicle) in query.iter(world) {
-            if bodies.iter().any(|b| b.entity == entity) {
-                continue;
+        for (entity, vehicle) in vehicles.iter(world) {
+            if !bodies.iter().any(|b| b.entity == entity) {
+                let found = RoadUser::vehicle(world, models, entity, vehicle);
+                self.found.extend(found);
             }
-            let Some(((pos, rotation), model)) =
-                vehicle_pose(world, entity).zip(models.get(vehicle.model))
-            else {
-                continue;
-            };
-            let [half_width, _, half_length] = model.desc().chassis.half_extents_m;
-            self.found.push(Footprint {
-                pos,
-                ahead: rotation.rotate(-Vec3::Z) * half_length,
-                aside: rotation.rotate(Vec3::X) * half_width,
-            });
         }
     }
 
@@ -625,6 +572,15 @@ impl ParkedCars {
         }
         self.sources = around;
         self.places = places;
+    }
+
+    pub(crate) fn has_bodies(&self) -> bool {
+        !self.bodies.is_empty()
+    }
+
+    /// Whether this is the vehicle of a car on the list.
+    pub(crate) fn has(&self, entity: Entity) -> bool {
+        self.bodies.iter().any(|body| body.entity == entity)
     }
 
     fn find(&self, spot: SpotKey) -> Result<usize, usize> {

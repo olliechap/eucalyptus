@@ -27,6 +27,7 @@ fn car(id: u64, seed: u64, (lane, s_m): (LaneId, f32)) -> TrafficCar {
         s_m,
         speed_mps: 0.0,
         length_m: CAR_M,
+        width_m: 1.8,
         driver: DriverParams::default(),
     }
 }

@@ -115,7 +115,7 @@ pub use net::VehicleNetState;
 pub use path::KinematicPath;
 pub use place::{
     may_place_vehicle, place_vehicle, place_vehicles, spawn_standing_vehicle, vehicle_pose,
-    VehiclePlace,
+    vehicle_velocity, VehiclePlace,
 };
 pub use planner::{predict_path, predict_vehicle};
 pub use plugin::{

@@ -547,6 +547,7 @@ fn the_game_takes_a_car() {
         let mut r = Roads::default();
         r.street(End::Open(0.0, 0.0), End::Open(300.0, 0.0), ONE_WAY);
         let mut town = Town::new(r.graph(), anywhere(), NoHooks);
+        ground(&mut town.world, 1_000.0);
         town.add(record(0, 1, at(100.0, 0.0), 1));
         town.add(record(1, 1, at(80.0, 0.0), 1));
         let seen = TierSource {
@@ -592,7 +593,12 @@ fn the_game_takes_a_car() {
         let left: Vec<AgentId> = town.flow().ids().collect();
         assert_eq!(left, [AgentId(1)], "{takes:?}");
         assert!(town.world.get::<KinematicPath>(first).is_none());
-        assert!(moved > 4.0, "{takes:?}: {moved}");
+        // It drives on when the first is gone, and not into it while it stands there.
+        if takes == Takes::Its {
+            assert!(moved > 4.0, "{moved}");
+        } else {
+            assert!(moved.abs() < 0.5, "{takes:?}: {moved}");
+        }
         assert_eq!(town.entity(0).is_some(), takes != Takes::Its);
     }
 }

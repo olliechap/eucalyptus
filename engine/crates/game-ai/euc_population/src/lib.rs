@@ -33,6 +33,9 @@
 //! POP-17 is [`ParkedCars`]: cars that stand in the parking lanes, a list a game draws, those near a
 //! source as vehicles.
 //!
+//! POP-27 lets the traffic see what is in the road: vehicles that are not traffic by itself, and
+//! [`RoadUsers`] that the game names.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
@@ -54,6 +57,7 @@ mod parking;
 mod payload;
 mod plugin;
 mod profile;
+mod road_users;
 #[cfg(test)]
 #[path = "../tests/support/roads.rs"]
 mod roads;
@@ -102,6 +106,7 @@ pub use profile::{
     DensityCurve, PopulationProfile, WeatherModifier, WeightedArchetype, MAX_CURVE_SCALE,
     POPULATION_PROFILE_VERSION,
 };
+pub use road_users::{RoadUser, RoadUsers};
 pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
 pub use signals::{ArmSet, SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;

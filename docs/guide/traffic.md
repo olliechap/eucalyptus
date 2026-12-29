@@ -99,9 +99,9 @@ same colour.
 
 ## Take a car
 
-Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next tick; the
-cars behind move up. A car you keep is still a member of the population: keep its `MemberPose` where it is, or
-population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
+Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next
+tick; the cars behind stop for it, and move up once it is gone. A car you keep is still a member of the population: keep
+its `MemberPose` where it is, or population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
 notable.
 
 ## Signals
@@ -141,6 +141,28 @@ rarely changes lanes, 1 and 2.
 - Lanes are equal. Nobody keeps to one side, and nobody overtakes against the traffic.
 - `traffic.flow().stats().changing` counts the cars between two lanes, `waiting_to_change` those that stand until they
   are let out of a lane that ends.
+
+## The player and other people in the street
+
+Cars stop for whatever is in their way, follow what drives slowly, and go round what stands where there is a lane
+beside. They find vehicles by themselves: the player's, one you took, a parked one that was pushed. Tell them about
+everybody on foot, each tick before `population_tick_on_lanes`:
+
+```rust
+let on_foot = people.iter().map(|p| RoadUser::person(p.feet, p.velocity_mps));
+world.insert_resource(RoadUsers(on_foot.collect()));
+```
+
+- **Leave out who sits in a car of the traffic**, a taxi for instance. That car would stop for the person inside it and
+  never drive.
+- **The velocity matters.** Cars see one who crosses a second before they are in the way. Without it they brake late.
+- **Something else**, such as a barrier or a cow, is a `RoadUser` with its own `ahead` and `aside`: from its middle to its
+  front and to its side.
+- **A horn.** `traffic.flow().blocked()` gives each car that stands because of somebody, and for how many seconds.
+  A car that waits at a red light behind the player is not among them.
+- **Clear the street.** In a street of one lane cars wait for ever behind what stands in it.
+- They brake at 8 m/s² at most, so one who jumps out in front of a car is still reached. What that does to them is the
+  game's.
 
 ## Parked cars
 
@@ -185,10 +207,10 @@ come and go in plain sight from `min_spawn_m`, 25 m.
 
 - **Cars have no body.** Players walk and drive through them and shots pass through. Online it is worse: a client gives them
   bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
-  streets with traffic for now (POP-14).
-- They see neither the player nor people on the road (POP-14).
-  Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
-  Traffic drives through a parked car that was pushed into the road (POP-14). Greens do not grow with the line of cars,
+  streets with traffic for now (POP-28).
+- Cars do not swerve, or drive on by themselves after a crash (POP-14).
+- Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
+  Greens do not grow with the line of cars,
   and there is no `force_phase` for a mission (POP-19). In a street of one lane a car that waits to turn holds up the
   ones behind it.
 - A car on the street wanders. It does not drive to where its record was going (POP-23).

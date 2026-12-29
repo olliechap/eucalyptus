@@ -146,7 +146,7 @@ flow. It adds no system to the world. Tests: `tests/traffic_vehicles.rs`; `euc_c
 example shows a town. Measured in a 4-core container: 0.078 ms a tick for 150 cars, with
 `vehicles.follow` beside it. Limits:
 - Cars have no body: a player walks and drives through them, and shots pass through on the server
-  (POP-14). Online, clients do give them bodies, so keep online players off streets with traffic until then.
+  (POP-28). Online, clients do give them bodies, so keep online players off streets with traffic until then.
 - A live car wanders; it does not drive to its record's destination, but goes there as a record again.
 - A member whose trip goes straight across country gets a car only near a road.
 - A car the game took is still a member: the game keeps its `MemberPose` current.
@@ -191,7 +191,8 @@ green for ever; 250 cars for twenty minutes. Two arms at once let through twice 
 4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
 or goes costs the signals up to 3.0 ms at that size. Limits:
 - In a street of one lane a car that waits to turn across holds up the ones behind it (POP-19).
-- Claims know the traffic's own cars only, not the player, a parked car or one the game took (POP-14).
+- Claims know the traffic's own cars only. The player, a pushed parked car or one the game took holds none; cars stop for
+  them (POP-27).
 - With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
 - A long lorry that turns the near way takes turns with oncoming traffic.
 - Where a street loads or goes with a car at its line, the car may get another way and claims that.
@@ -239,7 +240,6 @@ same when the player comes back. Within `pop.tier_distances_m.minimal` they are 
 most 64 of them are vehicles that sleep. One that is moved or damaged is the game's, and its spot is empty for 20
 minutes. Tests: `tests/parked_cars.rs`. The list and the vehicle are 7 mm apart at most, none came or went in view on
 three drives, and none touched 150 cars in ten minutes. 0.033 ms a tick with 9,122 spots in a 4-core container. Limits:
-- Traffic does not see a parked car that was moved into the road, and drives through it (POP-14).
 - Past 80 m a parked car is a picture: a shot or a thrown thing passes through it.
 - Online, a client sees only those that have an entity, and sees them come at 80 m. Until POP-26 give an online game no
   `ParkedCars`.
@@ -251,10 +251,27 @@ three drives, and none touched 150 cars in ten minutes. 0.033 ms a tick with 9,1
 - Nothing longer than 5.2 m parks.
 - Something under 0.5 m high counts as ground: a parked car may be set on top of a very low vehicle left in its spot.
 
-**Still to do.** Cars with bodies near the player (POP-14), cars that drive to a place (POP-23), cars that park and leave (POP-25),
-parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have
-lights (POP-21), pedestrians, dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the
-`PopulationPlugin` and `SpawnBudget` come with the packages that use them.
+**Built, in review (traffic sees what is in the road, POP-27).** Cars stop for the player, people, any vehicle that is not
+traffic, a car the game took and a parked one that was pushed into the road. They follow a slow one, go round one that
+stands where there is a lane beside, take another street where one is blocked, and wait at the line rather than stop
+inside a junction. Vehicles are found by themselves; the game writes everybody on foot to `RoadUsers`. Tests:
+`tests/road_users.rs`: ten minutes with a player who wanders and 30 people who cross, and nobody hit whom a car could have
+stopped for. 0.09 ms a tick for 150 cars and 64 road users in a 4-core container; a town without them runs as before. Limits:
+- Cars have no body until POP-28. They stop for the player, but one who walks or drives into them passes through.
+- They give way to nobody who is not in their way yet: at a junction a player is not a car with a claim. They see one who
+  crosses a second before.
+- A street of one lane stays shut behind something that stands in it. Nobody turns round or drives over the kerb.
+- A car that has closed up to 15 m cannot go round any more (POP-15), so the first ones behind the player wait.
+- Behind a car that changes lanes, a road user in a bend is looked for along a straight line.
+- A car looks along the way of its front. The back of a long lorry cuts the corner of a bend, and can pass over somebody
+  who stands at the inside of it.
+- Somebody who jumps out nearer than the car can stop at 8 m/s² is hit.
+- A long vehicle across the road counts as a little longer than it is, up to half its width.
+
+**Still to do.** Cars with bodies near the player (POP-28), cars that steer by themselves (POP-14), cars that drive to a
+place (POP-23), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
+longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians,
+dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
 
 ## Purpose and scope
 
@@ -445,6 +462,8 @@ signals and cars step, each vehicle's path and `MemberPose` are written, then ti
     Symmetric: no lane is kept to. A change is a length of road, and the car is on both lanes until it is done.
   - Junctions: gap acceptance with a critical gap of the time the car needs to be out (4–7 s for a car),
     reservation of its way through (claims) to keep cars apart, yield to emergency vehicles within 60 m (pull to lane edge).
+- **Road users**: whatever is not a car of the flow is a road user: a box that moves, which each car looks for along its
+  own way (POP-27).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
   aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
   on jammed streets).
@@ -755,7 +774,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
@@ -800,6 +819,7 @@ Target is P5 (v2) unless the row says otherwise.
 | Population CPU, active agents (worker time across 14 workers; critical-path share in README §2.3) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `euc.population.*` spans excluding `Virtual` |
 | Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `euc.population.virtual` span |
 | Minimal-tier vehicles: car following and movement, 150 vehicles (lane changes with POP-15) | ≤ 0.15 ms | ≤ 0.3 ms (350 vehicles) | 0.3 ms | `bench_minimal_traffic` |
+| Cars that see 64 road users, 150 vehicles | ≤ 0.1 ms | — | 0.2 ms | `bench_road_users` |
 | Parked cars: the list and the bodies, 2,000 spots within 400 m | ≤ 0.1 ms | — | 0.2 ms | `bench_parked_cars` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
@@ -936,4 +956,5 @@ Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads ne
 | POP-D6 | Spawns out of view only | The drive soak requires zero pop-in | Spawn at the density target even on camera |
 | POP-D7 | Server density is per player cluster, not per client | Online cities must not spawn a private crowd for each player | Cosmetic client-side crowds in the persistent mode |
 | POP-D8 | A far parked car is a list entry, a near one a vehicle, and both follow from the seed | Hundreds stand in view; only those in reach need a body; nothing to save | An entity each; a cap that leaves streets bare; records |
+| POP-D9 | The flow sees road users as boxes, by itself | It holds each car's place and speed already; what crosses has no lane | Wait for behaviour's driver task; project everything onto lanes |
 

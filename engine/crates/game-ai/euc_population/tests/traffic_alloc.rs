@@ -1,14 +1,15 @@
 //! A warm traffic tick allocates nothing (POP-02, POP-16): signals and cars, with lights
-//! and without, cars that change lanes too, once the step's scratch
+//! and without, cars that change lanes too, and 64 road users (POP-27), once the step's scratch
 //! has grown to the cars. Its own test binary without libtest's harness, so nothing else
 //! allocates while the counting allocator counts.
 
 #[path = "support/roads.rs"]
 mod roads;
 
+use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_nav::LaneId;
-use euc_population::{AgentId, DriverParams, SignalPlan, Traffic, TrafficCar};
+use euc_population::{AgentId, DriverParams, RoadUser, SignalPlan, Traffic, TrafficCar};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -41,6 +42,7 @@ fn warm_ticks(lights: bool, roads: roads::Roads) {
         s_m,
         speed_mps: 0.0,
         length_m: 4.5,
+        width_m: 1.8,
         driver: DriverParams::default(),
     };
     for (id, lane) in (0..).zip(&lanes) {
@@ -60,6 +62,39 @@ fn warm_ticks(lights: bool, roads: roads::Roads) {
     assert_ne!(traffic.flow.state_hash(), turned, "nothing moved");
     assert_eq!(allocations, 0, "3,600 warm ticks allocated");
     assert!(changing > 0, "nobody changed lanes");
+
+    // People who cross, 64 of them, in the streets along x and along z.
+    let mut people = [RoadUser::person(WorldPos::default(), Vec3::ZERO); 64];
+    let mut walk = |traffic: &mut Traffic, tick: u32| {
+        for (i, person) in people.iter_mut().enumerate() {
+            let across = f64::from((tick + 97 * i as u32) % 1_800) / 100.0 - 9.0;
+            let along = 30.0 + 100.0 * (i % 3) as f64 + 5.0 * (i % 8) as f64;
+            let street = 100.0 * (i / 2 % 4) as f64;
+            let (x, z) = if i % 2 == 0 {
+                (along, street + across)
+            } else {
+                (street + across, along)
+            };
+            let way = if i % 2 == 0 { Vec3::Z } else { Vec3::X };
+            *person = RoadUser::person(WorldPos(DVec3::new(x, 0.0, z)), way * 0.6);
+        }
+        traffic.flow.set_road_users(&people);
+    };
+    for tick in 0..3_600 {
+        walk(&mut traffic, tick);
+        traffic.step(&mut g);
+    }
+    let before = GLOBAL.report();
+    let mut blocked = 0;
+    for tick in 0..3_600 {
+        walk(&mut traffic, tick);
+        traffic.step(&mut g);
+        blocked += traffic.flow.stats().blocked;
+    }
+    let allocations = GLOBAL.report().allocations - before.allocations;
+    assert_eq!(allocations, 0, "3,600 warm ticks with road users allocated");
+    assert!(blocked > 0, "nobody stopped for them");
+    traffic.flow.set_road_users(&[]);
 
     // The count sees a car more than there was room for.
     let mut allocations = 0;
