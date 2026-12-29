@@ -16,17 +16,22 @@
 //!   collapses back-facing triangles, so the convex solid draws each pixel once without a
 //!   depth buffer of its own; particles still sort back to front.
 //!
+//! Each stage's pixel part (VFX-28) hands a LitPerPixel material the `_lit` entry's normal and a
+//! tangent along its `u`, and the material lights each pixel.
+//!
 //! [`renderer_stage`] gives each renderer's stage and [`VERTICES`] its vertices per particle.
 //! [`twin`] is the CPU copy the goldens compare against.
 
 use euc_materials::{
     Material, MaterialDomain, MaterialGraph, NodeId, NodeOp, ParticleBlend, ParticleLighting,
-    ParticleOptions, ParticleVertexStage, ParticleVolumeEntries,
+    ParticleOptions, ParticlePixelStage, ParticleVertexStage, ParticleVolumeEntries,
 };
 use euc_rhi::PrimitiveTopology;
 use euc_vfx_graph::{MeshShape, SpriteBlend, VfxRenderer};
 
-use crate::sprite::{default_sprite_instance_name, sprite_stage, stage_layout, STAGE_PRELUDE_WGSL};
+use crate::sprite::{
+    default_sprite_instance_name, sprite_stage, stage_layout, QUAD_TANGENT_WGSL, STAGE_PRELUDE_WGSL,
+};
 
 pub const RIBBON_STAGE: &str = "vfx_ribbon";
 pub const BEAM_STAGE: &str = "vfx_beam";
@@ -286,6 +291,117 @@ fn vs_vfx_mesh_volume_isotropic(@builtin(vertex_index) v: u32) -> ParticleVaryin
 }
 "#;
 
+/// What the pixel parts below share, after [`QUAD_TANGENT_WGSL`].
+pub const VERTEX_PIXEL_WGSL: &str = r#"
+// A live vertex as its lit entry has it before the light, with its tangent.
+fn vfx_pixel_vertex(vertex: ParticleVarying, tangent: vec4<f32>) -> ParticlePixelVarying {
+    var out: ParticlePixelVarying;
+    out.clip = vertex.clip;
+    out.uv = vertex.uv;
+    out.color = vertex.color;
+    out.world = vertex.world;
+    out.lighting = vertex.lighting;
+    out.misc = vertex.misc;
+    out.normal = normalize(vertex.normal);
+    out.uv1 = vertex.uv1;
+    out.frame_size = vertex.frame_size;
+    out.tangent = tangent;
+    return out;
+}
+
+// The tangent of a strip that runs along `along` at a point `to_cam` from the camera: `along`
+// square to the eye, or against it where `u` runs back.
+fn vfx_strip_tangent(to_cam: vec3<f32>, along: vec3<f32>, back: bool) -> vec4<f32> {
+    var side = cross(along, to_cam);
+    if (dot(side, side) < 1e-12) { side = vfx_camera_right(); }
+    side = normalize(side);
+    let du = cross(to_cam, side);
+    return vfx_quad_tangent(to_cam, select(du, -du, back), -side);
+}
+"#;
+
+/// The ribbon stage's own pixel part (VFX-28).
+pub const RIBBON_PIXEL_WGSL: &str = r#"
+@vertex
+fn vs_vfx_ribbon_pixel(@builtin(vertex_index) v: u32) -> ParticlePixelVarying {
+    let k = vfx_ribbon_vertex(v);
+    if (!k.live) {
+        var none: ParticlePixelVarying;
+        none.clip = k.out.clip;
+        return none;
+    }
+    let s = v / 6u;
+    let at = s + select(0u, 1u, vfx_quad[v % 6u].x > 0.0);
+    let p = vfx_point(vfx_entries[at].y);
+    var prev = p;
+    var next = p;
+    let before = vfx_ribbon_at(i32(at) - 1, s);
+    if (before != VFX_NONE) { prev = vfx_point(before); }
+    let after = vfx_ribbon_at(i32(at) + 1, s);
+    if (after != VFX_NONE) { next = vfx_point(after); }
+    // `u` is a point's age, which runs either way along the ribbon.
+    let to_cam = u_view.camera_pos.xyz - p.at;
+    let tangent = vfx_strip_tangent(to_cam, next.at - prev.at, next.t < prev.t);
+    return vfx_pixel_vertex(k.out, tangent);
+}
+"#;
+
+/// The beam stage's own pixel part (VFX-28).
+pub const BEAM_PIXEL_WGSL: &str = r#"
+@vertex
+fn vs_vfx_beam_pixel(@builtin(vertex_index) v: u32) -> ParticlePixelVarying {
+    let k = vfx_beam_vertex(v);
+    if (!k.live) {
+        var none: ParticlePixelVarying;
+        none.clip = k.out.clip;
+        return none;
+    }
+    let p = vfx_point(vfx_entries[v / 6u].y);
+    let speed = length(p.vel);
+    var along = vfx_camera_up();
+    if (speed > 1e-6) { along = p.vel / speed; }
+    let to_cam = u_view.camera_pos.xyz - p.at;
+    return vfx_pixel_vertex(k.out, vfx_strip_tangent(to_cam, along, false));
+}
+"#;
+
+/// The mesh stage's own pixel part (VFX-28).
+pub const MESH_PIXEL_WGSL: &str = r#"
+// The tangent of a triangle whose face's normal is `n`, from its corners and their uvs.
+fn vfx_triangle_tangent(n: vec3<f32>, p: array<vec3<f32>, 3>, uv: array<vec2<f32>, 3>) -> vec4<f32> {
+    let e1 = p[1] - p[0];
+    let e2 = p[2] - p[0];
+    let d1 = uv[1] - uv[0];
+    let d2 = uv[2] - uv[0];
+    let turn = select(-1.0, 1.0, d1.x * d2.y - d2.x * d1.y >= 0.0);
+    let du = (e1 * d2.y - e2 * d1.y) * turn;
+    let dv = (e2 * d1.x - e1 * d2.x) * turn;
+    return vfx_quad_tangent(n, du, dv);
+}
+
+@vertex
+fn vs_vfx_mesh_pixel(@builtin(vertex_index) v: u32) -> ParticlePixelVarying {
+    let k = vfx_mesh_vertex(v);
+    if (!k.live) {
+        var none: ParticlePixelVarying;
+        none.clip = k.out.clip;
+        return none;
+    }
+    let i = v % VFX_MESH_VERTICES;
+    let p = vfx_point(vfx_entries[v / VFX_MESH_VERTICES].y);
+    let shape = vfx_params[p.index].renderer;
+    let f = vfx_mesh_frame(p, shape.w);
+    let first = min(u32(shape.z + 0.5), 1u) * VFX_MESH_VERTICES + i - i % 3u;
+    var corners: array<vec3<f32>, 3>;
+    var uvs: array<vec2<f32>, 3>;
+    for (var c = 0u; c < 3u; c = c + 1u) {
+        corners[c] = vfx_mesh_world(p, f, shape.y, vfx_mesh_pos[first + c]);
+        uvs[c] = vfx_mesh_uv[first + c];
+    }
+    return vfx_pixel_vertex(k.out, vfx_triangle_tangent(k.out.normal, corners, uvs));
+}
+"#;
+
 /// One vertex of a mesh shape, in the shape's frame: x and y across, z along the velocity,
 /// a unit across; `normal` is its face's, outward. A zero normal is padding.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -415,7 +531,7 @@ pub fn mesh_tables_wgsl() -> String {
     )
 }
 
-fn stage(name: &str, body: &str, entry: &str) -> ParticleVertexStage {
+fn stage(name: &str, body: &str, pixel: &str, entry: &str) -> ParticleVertexStage {
     ParticleVertexStage {
         name: name.into(),
         wgsl: format!("{STAGE_PRELUDE_WGSL}{body}"),
@@ -425,7 +541,10 @@ fn stage(name: &str, body: &str, entry: &str) -> ParticleVertexStage {
             irradiance: format!("{entry}_volume"),
             isotropic: format!("{entry}_volume_isotropic"),
         }),
-        pixel: None,
+        pixel: Some(ParticlePixelStage {
+            wgsl: format!("{QUAD_TANGENT_WGSL}{VERTEX_PIXEL_WGSL}{pixel}"),
+            entry: format!("{entry}_pixel"),
+        }),
         layout: stage_layout(),
         topology: PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),
@@ -433,23 +552,31 @@ fn stage(name: &str, body: &str, entry: &str) -> ParticleVertexStage {
 }
 
 /// The ribbon stage: `vs_vfx_ribbon`, lit `vs_vfx_ribbon_lit`, and `vs_vfx_ribbon_volume` and
-/// `vs_vfx_ribbon_volume_isotropic` (VFX-27), six vertices per segment.
+/// `vs_vfx_ribbon_volume_isotropic` (VFX-27), and the pixel part's `vs_vfx_ribbon_pixel`
+/// (VFX-28), six vertices per segment.
 pub fn ribbon_stage() -> ParticleVertexStage {
-    stage(RIBBON_STAGE, RIBBON_STAGE_WGSL, "vs_vfx_ribbon")
+    stage(
+        RIBBON_STAGE,
+        RIBBON_STAGE_WGSL,
+        RIBBON_PIXEL_WGSL,
+        "vs_vfx_ribbon",
+    )
 }
 
 /// The beam stage: `vs_vfx_beam`, lit `vs_vfx_beam_lit`, and `vs_vfx_beam_volume` and
-/// `vs_vfx_beam_volume_isotropic` (VFX-27), six vertices per particle.
+/// `vs_vfx_beam_volume_isotropic` (VFX-27), and the pixel part's `vs_vfx_beam_pixel` (VFX-28),
+/// six vertices per particle.
 pub fn beam_stage() -> ParticleVertexStage {
-    stage(BEAM_STAGE, BEAM_STAGE_WGSL, "vs_vfx_beam")
+    stage(BEAM_STAGE, BEAM_STAGE_WGSL, BEAM_PIXEL_WGSL, "vs_vfx_beam")
 }
 
 /// The mesh stage: `vs_vfx_mesh`, lit `vs_vfx_mesh_lit`, and `vs_vfx_mesh_volume` and
-/// `vs_vfx_mesh_volume_isotropic` (VFX-27), [`MESH_VERTICES`] per particle.
+/// `vs_vfx_mesh_volume_isotropic` (VFX-27), and the pixel part's `vs_vfx_mesh_pixel` (VFX-28), [`MESH_VERTICES`] per particle.
 pub fn mesh_stage() -> ParticleVertexStage {
     stage(
         MESH_STAGE,
         &format!("{}{MESH_STAGE_WGSL}", mesh_tables_wgsl()),
+        MESH_PIXEL_WGSL,
         "vs_vfx_mesh",
     )
 }
@@ -593,7 +720,7 @@ pub mod twin {
     use euc_math::Vec3;
     use euc_vfx_graph::MeshShape;
 
-    use crate::sprite::twin::SpriteCamera;
+    use crate::sprite::twin::{quad_tangent, SpriteCamera};
 
     use super::mesh_vertices;
 
@@ -643,6 +770,43 @@ pub mod twin {
             edge(s + 1, 1.0),
             edge(s, 1.0),
         ]
+    }
+
+    /// `vfx_strip_tangent` (VFX-28): [`quad_tangent`] at `at` of a strip that runs along `along`,
+    /// against it where `back` says that `u` does.
+    pub fn strip_tangent(cam: &SpriteCamera, at: Vec3, along: Vec3, back: bool) -> (Vec3, f32) {
+        let side = side(cam, along, at);
+        let to_cam = cam.position - at;
+        let du = to_cam.cross(side) * if back { -1.0 } else { 1.0 };
+        quad_tangent(to_cam, du, side * -1.0)
+    }
+
+    /// A beam's tangent (VFX-28), the same at its four corners.
+    pub fn beam_tangent(cam: &SpriteCamera, at: Vec3, velocity: Vec3) -> (Vec3, f32) {
+        let moving = velocity.length() > 1e-6;
+        strip_tangent(cam, at, if moving { velocity } else { cam.up }, false)
+    }
+
+    /// The tangent at point `k` of a ribbon (VFX-28); `points` oldest first with their
+    /// normalised ages.
+    pub fn ribbon_tangent(cam: &SpriteCamera, points: &[(Vec3, f32)], k: usize) -> (Vec3, f32) {
+        let prev = points[k.saturating_sub(1)];
+        let next = points[(k + 1).min(points.len() - 1)];
+        strip_tangent(cam, points[k].0, next.0 - prev.0, next.1 < prev.1)
+    }
+
+    /// `vfx_triangle_tangent` (VFX-28): the tangent of a triangle whose face's normal is `n`.
+    pub fn triangle_tangent(n: Vec3, p: [Vec3; 3], uv: [[f32; 2]; 3]) -> (Vec3, f32) {
+        let [e1, e2] = [p[1] - p[0], p[2] - p[0]];
+        let [d1, d2] = [1, 2].map(|k| [uv[k][0] - uv[0][0], uv[k][1] - uv[0][1]]);
+        let turn = if d1[0] * d2[1] - d2[0] * d1[1] >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let du = (e1 * d2[1] - e2 * d1[1]) * turn;
+        let dv = (e2 * d1[0] - e1 * d2[0]) * turn;
+        quad_tangent(n, du, dv)
     }
 
     /// One drawn mesh triangle: its corners and its face's world normal.
@@ -750,6 +914,51 @@ mod tests {
                 1.5 * 3f32.sqrt() * 0.25
             };
             assert!((volume - want).abs() < 1e-5, "{shape:?} {volume}");
+        }
+    }
+
+    /// Every triangle's uvs span an area, and its tangent runs where `u` grows and its bitangent
+    /// where `v` shrinks (`mat_perturb_normal`'s convention), stretched or not.
+    #[test]
+    fn every_mesh_triangle_has_a_tangent() {
+        for shape in [MeshShape::Box, MeshShape::Prism] {
+            let mut signs = [0, 0];
+            for (i, tri) in mesh_vertices(shape).chunks(3).enumerate() {
+                if tri[0].normal == [0.0; 3] {
+                    continue;
+                }
+                for stretch in [1.0, 2.5] {
+                    let p = [0, 1, 2].map(|k| {
+                        let [x, y, z] = tri[k].pos;
+                        euc_math::Vec3::new(x, y, z * stretch)
+                    });
+                    let uv = [0, 1, 2].map(|k| tri[k].uv);
+                    let [d1, d2] = [1, 2].map(|k| [uv[k][0] - uv[0][0], uv[k][1] - uv[0][1]]);
+                    let area = d1[0] * d2[1] - d2[0] * d1[1];
+                    assert!(area.abs() > 1e-3, "{shape:?} {i}: {area}");
+                    let [x, y, z] = tri[0].normal;
+                    let n = euc_math::Vec3::new(x, y, z);
+                    let (t, sign) = twin::triangle_tangent(n, p, uv);
+                    assert!((t.length() - 1.0).abs() < 1e-5 && t.dot(n).abs() < 1e-5);
+                    // How far `u` and `v` grow a metre along `d`, a direction in the face.
+                    let [e1, e2] = [p[1] - p[0], p[2] - p[0]];
+                    let whole = e1.cross(e2).dot(n);
+                    let grows = |d: euc_math::Vec3| {
+                        let a = d.cross(e2).dot(n) / whole;
+                        let b = e1.cross(d).dot(n) / whole;
+                        [0, 1].map(|c| a * d1[c] + b * d2[c])
+                    };
+                    let along = grows(t);
+                    let across = grows(n.cross(t) * sign);
+                    assert!(
+                        along[0] > 0.1 && along[1].abs() < 1e-5,
+                        "{shape:?} {i}: {along:?}"
+                    );
+                    assert!(across[1] < -0.1, "{shape:?} {i}: {across:?}");
+                    signs[usize::from(sign > 0.0)] += 1;
+                }
+            }
+            println!("{shape:?}: {signs:?} triangles by handedness");
         }
     }
 
