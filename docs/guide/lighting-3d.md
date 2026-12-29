@@ -101,8 +101,10 @@ answer.
 
 - Let an interior's `bounds` reach to the outer face of its walls and no farther. What is in the bounds is lit by
   the room, so a bit of street in them gets the room's light.
-- Make a flat of several rooms one interior. Light then passes between its rooms through their doors, and also a
-  little through the walls between them.
+- Make a flat of several rooms one interior: light steps at each door between two interiors. In one, light passes between
+  the rooms through their doors, and also a little through the walls between them.
+- Over one leaf cell of the world only 16 active rooms have their own light, the smallest first. The others take the
+  outdoor probes' light; `rooms_left_out` of `world.lighting.probe_page_stats()` counts them.
 - A door is baked open unless it is a static mesh of the world.
 - At an open door the light changes in one line across the doorway, where the bounds end.
 - Baked by an older engine, a room takes the light of the outdoor probes round it, and daylight shows along its

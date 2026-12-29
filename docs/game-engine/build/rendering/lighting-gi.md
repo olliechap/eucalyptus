@@ -8628,6 +8628,14 @@ Each change by hand of the table fails its test.
 - An interior with no mesh at all has probes too, so it has payloads now.
 - `light_bake`'s answer has `probe_volumes` for an interior.
 - A sprite is lit as a surface that faces the viewer, so near a wall it may read the room it faces into.
+- The forward shaders' text changed, so the translucent and particle materials have new module hashes (four pins in
+  `euc_materials/src/compile.rs`) and a game cooks those pipelines again. No picture golden moved.
+- No test holds the shaders to Windows' own compiler: LGT-65 checked them in Wine by hand, and that was not done
+  again here. The new functions write no part of a vector by its index in a loop, which is what it refused.
+
+**Reviewed** by the Decision Maker (delegated), 2026-12-29: approved, `reviews/lgt67-review.md`. Its four changes are
+in: the reader now does another read before each one, which fails without the normal or the point in what the shaders
+remember; a room is placed again elsewhere without going first; the world partition spec and the guide.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", Implementation status);
 [world-partition.md](../../modules/world/world-partition.md) ("Interiors and portals", Implementation status).
@@ -8729,6 +8737,19 @@ passes.
 
 **Review.** The Decision Maker, with both lines before and after, the bench, and three pictures: the door from outside
 and from inside, and a character-high post standing in the doorway.
+
+### LGT-70 Bright lines on shaded ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | LGT-67 | todo |
+
+**Scope.** Outline, filed by `reviews/lgt67-review.md`; expand before starting. In the baked method, on flat ground
+that is partly in a building's shade, thin lines run right across the picture along rows of pixels, as bright as full
+sun. They are in the pictures with the room's probes and without, so they are older than LGT-67. A row of a flat floor
+has one view depth, so look first at what is chosen by depth (a cascade's border, a step of the depth reads). To see
+them: `EUC_ROOM_SHOTS=<dir> cargo test -p euc_world_render --test baked_lighting open_door -- --ignored`, the picture
+`shady-door-outside-cells.png`.
 
 ### LGT-68 A world file's lamps, lightmap UVs and materials reach the bake
 

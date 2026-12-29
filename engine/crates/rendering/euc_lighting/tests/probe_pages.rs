@@ -48,7 +48,17 @@ const READER_WGSL: &str = r#"
 @compute @workgroup_size(1)
 fn read_pages(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = samples[gid.x * 2u].xyz;
-    fwd_probe_normal = samples[gid.x * 2u + 1u].xyz;
+    let n = samples[gid.x * 2u + 1u].xyz;
+    // The shaders remember the page of the last read: one with another normal, or of another point,
+    // comes before each and must not answer for it.
+    if (gid.x % 2u == 0u) {
+        fwd_probe_normal = -n;
+        results[gid.x * 10u] = fwd_probe_sh(p)[0];
+        fwd_probe_normal = n;
+    } else {
+        fwd_probe_normal = n;
+        results[gid.x * 10u] = fwd_probe_sh(p + vec3<f32>(0.0, 50.0, 0.0))[0];
+    }
     let sh = fwd_probe_sh(p);
     for (var k = 0u; k < 9u; k = k + 1u) {
         results[gid.x * 10u + k] = sh[k];
@@ -538,6 +548,8 @@ fn room_samples(rooms: &[Corners]) -> Vec<(Vec3, Vec3)> {
                     let mut n = [0.0; 3];
                     for side in [0.0, 1.0, -1.0] {
                         n[a] = side;
+                        // Twice: the reader does something else before every other one.
+                        out.push((point(p), point(n)));
                         out.push((point(p), point(n)));
                     }
                 }
@@ -702,6 +714,19 @@ fn rooms_come_go_and_blend() {
     rig.lighting.remove_probe_room(most as u64);
     let results = rig.render(1);
     check_at(&samples, &results, &without_last, "placed again");
+
+    // Placed again elsewhere with another volume, without going first.
+    let moved: Corners = ([1.5, 0.0, 12.5], [6.0, 3.5, 15.0]);
+    let other = room_volume(moved.0, moved.1, 40.0);
+    rig.lighting.set_probe_room(3, room_desc(moved, 1)).unwrap();
+    rig.lighting
+        .set_probe_room_key(3, 0, Some(other.clone()))
+        .unwrap();
+    let results = rig.render(1);
+    let mut rooms: Vec<PagedRoom> = (0..most).map(|i| paged_room(all[i], &volumes[i])).collect();
+    rooms[3] = paged_room(moved, &other);
+    let want = PagedProbes::build_with_rooms(&leaf_cells(&leaves), &rooms, true).unwrap();
+    check_at(&samples, &results, &want, "room 3 elsewhere");
 
     // Two keys of a room, the sun halfway between them.
     for i in 1..most {
