@@ -1751,7 +1751,7 @@ impl Still {
                 high: mesh.shape.high,
                 origin: mesh.shape.origin,
                 points: mesh.points,
-                river: false,
+                river_rise_m: None,
                 indices: mesh.indices,
                 count: mesh.shape.indices.len() as u32,
             })
@@ -2050,6 +2050,7 @@ impl Water {
             };
             let [_, highest_m] = extent(sea);
             Sea {
+                priority: sea.priority,
                 level_m: sea.now.sea_level_m,
                 highest_m,
                 look,

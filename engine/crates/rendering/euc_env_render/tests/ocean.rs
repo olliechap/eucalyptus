@@ -707,6 +707,8 @@ fn the_picture_says_what_the_query_says() {
         [-7.0, 8.0],
     ];
     let pool = WaterBody::pool(outline, -4.0, 3.0);
+    // Fallen by a third of its depth: the sea is up to where the water stands.
+    let fallen = river([-30.0, -2.0, -22.0], [-2.0, -4.1, -10.0]);
     let trench = river([22.0, -3.0, 16.0], [2.0, -4.1, -6.0]);
     let mut under = WaterBody::lake(square(-15.0, 14.0, 4.0), -3.0, 2.0);
     under.priority = -1;
@@ -714,8 +716,10 @@ fn the_picture_says_what_the_query_says() {
         (BASIN, pool),
         (WaterBodyId(3), trench),
         (WaterBodyId(4), under),
+        (WaterBodyId(5), fallen),
     ];
-    let world = sea_and(wind_sea(0.0, 5.0), &bodies);
+    let mut world = sea_and(wind_sea(0.0, 5.0), &bodies);
+    world.set_rise(WaterBodyId(5), -0.7, 0, 0).unwrap();
     rig.env.draw_water(&world, TICK, 0.0);
     for view in [
         down_from(0.0, 40.0, 0.0),

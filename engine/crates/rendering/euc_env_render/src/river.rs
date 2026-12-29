@@ -776,9 +776,8 @@ impl Meetings {
     }
 
     /// Where river `r` of `about` falls into the lake, pool or river under its end: of those there,
-    /// the one a query would name. Where there is none it is the sea,
-    /// if that is lower. `None` where it runs in level. `about` is what
-    /// was settled.
+    /// the one a query would name, which may be the sea. `None` where it runs in level. `about` is
+    /// what was settled.
     pub fn fall(&self, r: usize, about: &About<'_, '_>) -> Option<Foot> {
         let river = &about.rivers[r];
         let end_m = river.shape.end_m(river.rise_m);
@@ -799,9 +798,19 @@ impl Meetings {
                 .then(a.1.total_cmp(&b.1))
                 .then(a.2.cmp(&b.2))
         });
-        let (height_m, into) = match (under, &about.sea) {
+        let sea = about.sea.as_ref().map(|sea| (sea.priority, sea.level_m));
+        let (height_m, into) = match (under, sea) {
+            // The sea has flooded what is there.
+            (Some((priority, height_m, _)), Some((its, level_m)))
+                if its
+                    .cmp(&priority)
+                    .then(level_m.total_cmp(&height_m))
+                    .is_gt() =>
+            {
+                (level_m, None)
+            }
             (Some((_, height_m, into)), _) => (height_m, Some(into)),
-            (None, Some(sea)) => (sea.level_m, None),
+            (None, Some((_, level_m))) => (level_m, None),
             (None, None) => return None,
         };
         let drop_m = end_m - height_m;
@@ -849,6 +858,7 @@ enum Into {
 /// The sea a river may run into.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sea {
+    pub priority: i16,
     pub level_m: f64,
     /// Where its highest crest may reach.
     pub highest_m: f64,
@@ -1472,8 +1482,10 @@ mod tests {
         let low = foot(2.0, -1).unwrap();
         assert_eq!((low.into, low.radius_m), (Some(WaterBodyId(2)), 12.0));
 
+        let sunken = [0, 1].map(|priority| [(WaterBodyId(2), priority, -4.0)]);
         // The sea, where nothing else is under the end.
         let sea = Sea {
+            priority: 0,
             level_m: -2.0,
             highest_m: -1.0,
             look: WaterLook::river(),
@@ -1499,6 +1511,21 @@ mod tests {
         meetings.settle(&about, &mut Overlaps::new());
         let foot = meetings.fall(0, &about).unwrap();
         assert_eq!((foot.into, foot.radius_m, foot.strength), (None, 5.0, 1.0));
+
+        // A lake under the sea: of the sea's priority it is flooded, and above it a basin.
+        for (stood, into) in sunken.iter().zip([None, Some(WaterBodyId(2))]) {
+            let flooded = About {
+                lakes: Lakes {
+                    stood,
+                    levels: &[-4.0],
+                    ..about.lakes
+                },
+                ..about
+            };
+            let mut meetings = Meetings::default();
+            meetings.settle(&flooded, &mut Overlaps::new());
+            assert_eq!(meetings.fall(0, &flooded).unwrap().into, into);
+        }
     }
 
     /// What the first of `rivers` runs into, with `lakes` that are as high as they are told to be.
@@ -1722,6 +1749,7 @@ mod tests {
             shape: &shape,
         };
         let sea = Sea {
+            priority: 0,
             level_m: 0.0,
             highest_m: 0.04,
             look: WaterLook::lake(),
@@ -1736,6 +1764,7 @@ mod tests {
         // Waves of half a metre reach 60 m up it. Past the 10 m under the sea's level, two widths
         // of them count.
         let rough = Sea {
+            priority: 0,
             highest_m: 0.5,
             ..sea
         };

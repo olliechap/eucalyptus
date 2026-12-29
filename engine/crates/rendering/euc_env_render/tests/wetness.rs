@@ -48,8 +48,8 @@ use euc_verify::image::{flip, Image, DEFAULT_PPD};
 use euc_vfx::VfxFeature;
 use euc_weather::{
     ClimateProfile, RegionId, ShelterMap, ShelterMask, SurfaceSample, SurfaceWetness, WeatherGrid,
-    WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers, WorldClock,
-    CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
+    WeatherGridDesc, WeatherOverride, WeatherState, WetnessClipmap, WetnessDrivers, WetnessModel,
+    WorldClock, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
 };
 use euc_world::{CellId, GridDesc};
 
@@ -257,6 +257,8 @@ struct Rig {
     runtime: SharedRuntime,
     capture: Capture,
     cube: GeometryId,
+    /// The frames' time.
+    seconds: f32,
 }
 
 /// The features a rig adds beside the environment, lighting and materials.
@@ -323,6 +325,7 @@ impl Rig {
             runtime,
             capture,
             cube,
+            seconds: 0.0,
         })
     }
 
@@ -378,7 +381,10 @@ impl Rig {
 
     fn frame(&mut self, views: &[View]) -> FrameReport {
         self.r
-            .render(&FrameInput { views, time: 0.0 })
+            .render(&FrameInput {
+                views,
+                time: self.seconds,
+            })
             .expect("frame")
             .clone()
     }
@@ -491,8 +497,16 @@ fn soaked(wetness: f32, puddle: f32, snow_m: f32) -> SurfaceSample {
 
 /// A world with the weather grid of `desc` and each region's surface from `ground`.
 fn world_of(desc: WeatherGridDesc, ground: impl Fn(u32) -> SurfaceSample) -> World {
+    modelled(SurfaceWetness::default(), desc, ground)
+}
+
+/// The same, wetted by a model of the test's own.
+fn modelled(
+    mut wetness: SurfaceWetness,
+    desc: WeatherGridDesc,
+    ground: impl Fn(u32) -> SurfaceSample,
+) -> World {
     let grid = WeatherGrid::new(desc, ClimateProfile::temperate()).unwrap();
-    let mut wetness = SurfaceWetness::default();
     // The first update takes the grid's layout; nothing has fallen yet.
     wetness.update(&grid, WetnessDrivers::default());
     for id in 0..grid.region_count() {
@@ -512,8 +526,8 @@ fn even_world(ground: SurfaceSample, eye: WorldPos) -> World {
     world
 }
 
-/// `mm` an hour falling everywhere at `celsius` from now on, at `seconds` on the world's clock.
-fn falls(world: &mut World, mm: f32, celsius: f32, seconds: f64) {
+/// `mm` an hour falling everywhere at `celsius` from now on.
+fn falls(world: &mut World, mm: f32, celsius: f32) {
     let state = WeatherState {
         temperature_c: celsius,
         precip_mm_per_h: mm,
@@ -522,7 +536,6 @@ fn falls(world: &mut World, mm: f32, celsius: f32, seconds: f64) {
     let grid = world.resource_mut::<WeatherGrid>().expect("grid");
     // The last of a rank wins.
     grid.push_override(WeatherOverride::world(1, state));
-    world.insert_resource(WorldClock::new(seconds, 60.0));
 }
 
 /// What the weather tick does to the clipmap: exposed texels, then `rows` rows.
@@ -1175,9 +1188,10 @@ fn no_rain_no_rings() {
         camera(at(0.0, 1.0, 0.2), at(0.0, 1.0, -0.5)),
         camera(at(2.0, 1.0, 2.2), at(2.0, 1.0, 1.5)),
     ];
-    let mut shoot = |view: &View, mm: f32, celsius: f32, seconds: f64| {
+    let mut shoot = |view: &View, mm: f32, celsius: f32, seconds: f32| {
         let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
-        falls(&mut world, mm, celsius, seconds);
+        falls(&mut world, mm, celsius);
+        rig.seconds = seconds;
         rig.r.extract(&world);
         let frame = rig.settle(view);
         rig.no_errors();
@@ -1203,6 +1217,80 @@ fn no_rain_no_rings() {
     assert_eq!(raining[2], (0, 0), "what moves carries no runs");
 }
 
+/// The clipmap's bytes are shares of the model's cap: the same metres of snow look the same under
+/// any cap.
+#[test]
+fn snow_is_as_deep_as_its_metres() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams::default());
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    let slope = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.35);
+    let cube = rig.cube;
+    let mut desc = InstanceDesc::new(cube, at(0.0, 0.0, 0.0));
+    (desc.rotation, desc.scale) = (slope, Vec3::new(3.0, 1.0, 3.0));
+    desc.material = grey;
+    rig.r.scene_mut().spawn(desc).expect("instance");
+    let view = camera(at(0.0, 5.0, 4.0), at(0.0, 0.0, 0.0));
+    let mut shoot = |snow_m: f32, snow_cap_m: f32| {
+        let model = WetnessModel {
+            snow_cap_m,
+            ..WetnessModel::default()
+        };
+        let desc = WeatherGridDesc::default();
+        let mut world = modelled(SurfaceWetness::new(model), desc, |_| {
+            soaked(1.0, 0.0, snow_m)
+        });
+        follow_wetness(&mut world, view.position);
+        refresh(&mut world, 768);
+        rig.r.extract(&world);
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        frame
+    };
+    // A whole byte under either cap.
+    let snow_m = 15.0 / 255.0;
+    let [metre, quarter, deeper] =
+        [(snow_m, 1.0), (snow_m, 0.25), (4.0 * snow_m, 1.0)].map(|(m, cap)| shoot(m, cap));
+    let unlike = |a: &Frame, b: &Frame| (0..a.depth.len()).filter(|i| !a.same(b, *i)).count();
+    assert_eq!(unlike(&metre, &quarter), 0);
+    let differs = unlike(&metre, &deeper);
+    assert!(differs * 10 > metre.depth.len(), "{differs} pixels");
+}
+
+/// Drops fall in the frame's time, whatever the world's clock does, and the pattern comes round.
+#[test]
+fn rain_falls_at_any_time_scale() {
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let grey = rig.plain(MaterialParams::default());
+    rig.add_floor(0.0, 0.0, 20.0, grey);
+    let view = close_above(0.0, 1.0, 0.0);
+    let mut shoot = |clock: Option<(f64, f64)>, seconds: f32| {
+        let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
+        falls(&mut world, 50.0, 12.0);
+        if let Some((game_s, scale)) = clock {
+            world.insert_resource(WorldClock::new(game_s, scale));
+        }
+        rig.r.extract(&world);
+        rig.seconds = seconds;
+        let frame = rig.settle(&view);
+        rig.no_errors();
+        frame
+    };
+    let unlike = |a: &Frame, b: &Frame| (0..a.depth.len()).filter(|i| !a.same(b, *i)).count();
+    let first = shoot(None, 10.0);
+    for clock in [(0.0, 0.0), (500.3, 1.0), (86_000.0, 120.0)] {
+        assert_eq!(unlike(&first, &shoot(Some(clock), 10.0)), 0, "{clock:?}");
+    }
+    let moved = unlike(&first, &shoot(Some((500.3, 0.0)), 10.4));
+    assert!(moved * 10 > first.depth.len(), "{moved} pixels moved");
+    // 168 s on, by the frame's own `f32`.
+    assert_eq!(unlike(&first, &shoot(None, 178.0)), 0);
+}
+
 #[test]
 fn under_a_roof_nothing_rings() {
     let Some(mut rig) = Rig::new() else {
@@ -1213,9 +1301,10 @@ fn under_a_roof_nothing_rings() {
     // A roof 3 m up over the west half, with puddles left under it.
     rig.add_box(at(-4.0, 3.1, 0.0), Vec3::new(8.0, 0.2, 8.0), grey);
     let view = close_above(0.0, 2.5, 0.0);
-    let mut shoot = |mm: f32, seconds: f64| {
+    let mut shoot = |mm: f32, seconds: f32| {
         let mut world = even_world(soaked(1.0, 1.0, 0.0), view.position);
-        falls(&mut world, mm, 12.0, seconds);
+        falls(&mut world, mm, 12.0);
+        rig.seconds = seconds;
         rig.r.extract(&world);
         let frame = rig.settle(&view);
         rig.no_errors();
@@ -2323,9 +2412,10 @@ fn city_rain_falling_golden() {
     street.view = View::perspective(ViewId(0), at(-4.3, 1.5, -0.6), 0.9, size[0], size[1])
         .looking_at(at(-5.0, 0.45, -3.2));
     let mut world = street.world(soaked(1.0, 1.0, 0.0));
-    falls(&mut world, 0.0, 12.0, 100.0);
+    falls(&mut world, 0.0, 12.0);
+    street.rig.seconds = 100.0;
     let still = street.shoot(Some(&world));
-    falls(&mut world, 20.0, 12.0, 100.0);
+    falls(&mut world, 20.0, 12.0);
     let rain = street.shoot(Some(&world));
     let (mut puddle, mut wall) = ([0; 2], [0; 2]);
     for i in 0..still.depth.len() {

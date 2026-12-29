@@ -291,7 +291,7 @@ surface. An orthographic view shows lakes and rivers but no sea.
   default is clear sea water; raise the absorption and the scattering for a murky one.
 - **Small waves and foam.** A sea raised by a wind (`OceanWaves::Spectrum`) also gets waves too small for a
   boat to feel, down to 8 cm, and foam where they break: hardly any in 5 m/s of wind, about a hundredth of
-  the sea in 10, a tenth in 20. They are only drawn, so no query knows of them and nothing has to be sent.
+  the sea in 10, about a sixth of it near you in 20. They are only drawn, so no query knows of them and nothing has to be sent.
   `r.env.ocean_cascades` (0 to 3, by preset) sets how many layers of them a player's machine draws. A sea made
   from your own list of waves has neither.
 - **The bed.** Put ground under the shallows. Where nothing is behind the water it is bottomless.

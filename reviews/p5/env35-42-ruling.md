@@ -423,3 +423,36 @@ where that is open; the air over open ground stays as full as with no map".
 
 **What guards it.** `no_particle_lives_under_cover` guards the first half only: it passed its count of drops beside the roof (190, over 150) before the re-entry was built. The second half is guarded by `a_new_map_is_read_in_the_frame_that_draws_it` in
 `euc_env_render` (4,300 to 4,700 drops). That is enough; name that test under VFX-23 too, so nobody drops it as ENV-34's alone. VFX-23 stays at `review`.
+
+## Addendum, 2026-12-29: pictures for ENV-32, ENV-40, ENV-41 and ENV-47, and ENV-32's foam share
+
+Decision Maker (delegated by the project owner). The old and new pictures were compared enlarged and by pixel values, and the shader text was read. Nothing was built or run by the Decision Maker.
+
+| Item | Verdict |
+|---|---|
+| 1. `ocean_noon.png`, `ocean_sunset.png`, `ocean_shore.png` | Approved |
+| 2. `river_rapids.png` | Approved |
+| 3. ENV-41's sheet picture | Approved |
+| 4. `city_rain_falling.png` | Approved as a golden. The look of a ring close up is still owed. |
+| 5. Foam scaled to the observed white share | Confirmed, with two corrections to the text |
+| 6. The sea's foam in a gale | Not approved as a look. Filed as ENV-49; it does not block the merge. |
+
+SHA-256 of the approved files begins: noon `824f3dba`, sunset `7010d315`, shore `e9ab6a76`, rapids `c704c292`, rain `f2184b5c`. Other bytes are a new check. Every bound stays at FLIP 0.01.
+
+1. **The three sea goldens.** Noon has a broad, broken path of glitter to the horizon in place of one hard white blob, right for 6 m/s of wind and a sun 40 degrees up. At sunset the sun's path reaches the viewer, broken by dark wave faces, and the water beside it is darker toward the horizon. At the shore the far water is a deeper blue and the sand, shallows and rocks have not moved. No tiling, seam or grid.
+2. **`river_rapids.png`.** Broken at its edges, with holes, lit and not glowing, no ring at the disc's edge. The lip hides the fall itself, so the golden guards the rapids and the pool's foam; `the_foot_of_a_fall_is_white` guards the foot. The toothed edge under the left rock is the limit already accepted for lakes (ENV-38).
+3. **ENV-41's picture.** Each rock has white at its shoulder and the river away from them is calm. A few single white pixels and the blue foam in a rock's shadow are accepted.
+4. **`city_rain_falling.png`.** Rings differ in size and strength, lie flat and show no grid; the runs are upright and faint. Every ring is only darker than the puddle, probably because a pixel covers 8 mm or more and the slope is flattened as ruled. *Condition:* before ENV-47's look is called checked, one enlarged picture for the sheet (no golden) of a puddle at 20 mm/h with pixels of 4 mm or less along the view and a sky or lamp that is not even. Rings must show light and dark sides. If they still only darken, that is a fault to mend first.
+5. **The foam's share.** The bare thresholds of item 7 were this ruling's mistake: they assumed the fold of the whole sea, but the layers hold only its finest waves. Scaling the fold for each wind and keeping the ramp from 0.6 to 0.2 is the right repair. Say that 20 m/s gives 16% near the eye with drying foam, and that drying foam ends at about 80 to 100 m.
+6. **A gale.** Up close the foam reads as ice floes: solid patches many metres across, almost one even white inside, some an even grey. ENV-49 mends it. Until then no storm at sea is signed off for its look.
+
+*Carried to VER-23, in motion on a real GPU:* glitter and the dark wave faces, for flicker; foam drying and the edge of its map; the rapids; a boat drifting past rocks; rings and runs under temporal antialiasing, and whether the runs can be seen at a normal distance. *To VER-20:* the timings each package names. All stay at `review`.
+
+## Second addendum, 2026-12-29: ENV-47's close-up, and where ENV-32's layers end
+
+Decision Maker (delegated by the project owner). Judged from the close-up picture, pixel by pixel, and from the code. Nothing was built or run by the Decision Maker.
+
+1. **ENV-47, the close-up of the rings: condition met.** The rings have light and dark sides: 869 pixels more than 3 of 255 lighter than still water, 759 more than 3 darker. A ring across the reflection of a kerb bends it as water does. The few pixels that sparkle on small, young rings fit a glint of the faint sun and are not a fault; VER-23 looks at them in motion under a stronger sun, and if they flash there a package is opened. `city_rain_falling.png` stays approved as `f2184b5c`; if it has to be blessed again, it comes back.
+2. **ENV-32, where the drawn layers end: confirmed.** With ENV-33's grid on they end at the shorter of 4 grid cells and the shortest wave left in the queried sum. This replaces "4 texels of ENV-33's grid when it is on" in item 7. The wavelengths between the two are carried by the sum's own waves, each of which has the energy of its whole slice of the spectrum, so nothing is missing. With a grid of 64 the two ends meet at about 11 m/s of wind (worked out, not run).
+
+*Carried to VER-23:* a sea at 5 m/s with the grid on beside one with it off, to see whether the few separate waves in that band look regular.

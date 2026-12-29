@@ -203,8 +203,9 @@ impl OceanSettings {
         else {
             return None;
         };
-        let raised =
-            *count > 0 && f64::from(wind.speed_mps) >= LEAST_WIND_MPS && *amplitude_scale > 0.0;
+        // A grid's waves are there whatever the sum holds.
+        let any = *count > 0 || self.cascade.is_some();
+        let raised = any && f64::from(wind.speed_mps) >= LEAST_WIND_MPS && *amplitude_scale > 0.0;
         let direction = wind.direction.try_normalize().filter(|_| raised)?;
         Some(WindSea {
             spectrum: *spectrum,

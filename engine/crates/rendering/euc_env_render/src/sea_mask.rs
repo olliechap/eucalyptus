@@ -40,20 +40,41 @@ const MASK_WGSL: &str = r#"
 struct MaskFrame {
     // Clip units a metre.
     scale: vec4<f32>,
-    // Each basin's origin from the mask's corner.
+    // Each basin's origin from the mask's corner, and how far it has risen.
     origins: array<vec4<f32>, 64>,
 };
 @group(0) @binding(0) var<uniform> frame: MaskFrame;
 
-@vertex
-fn vs_mask(@location(0) x: f32, @location(1) z: f32, @builtin(instance_index) basin: u32) -> @builtin(position) vec4<f32> {
-    let at = (frame.origins[basin].xy + vec2<f32>(x, z)) * frame.scale.x;
+struct MaskVertex {
+    @builtin(position) clip: vec4<f32>,
+    // How far across a river, from bank to bank -1 to 1; the depth on its centre line; its rise.
+    @location(0) wet: vec3<f32>,
+};
+
+fn mask_vertex(x: f32, z: f32, basin: u32, across: f32, depth: f32) -> MaskVertex {
+    let origin = frame.origins[basin];
+    let at = (origin.xy + vec2<f32>(x, z)) * frame.scale.x;
     // The mask's first row is its corner's.
-    return vec4<f32>(at.x - 1.0, 1.0 - at.y, 0.5, 1.0);
+    return MaskVertex(vec4<f32>(at.x - 1.0, 1.0 - at.y, 0.5, 1.0), vec3<f32>(across, depth, origin.z));
+}
+
+@vertex
+fn vs_mask(@location(0) x: f32, @location(1) z: f32, @builtin(instance_index) basin: u32) -> MaskVertex {
+    return mask_vertex(x, z, basin, 0.0, 1.0);
+}
+
+@vertex
+fn vs_mask_river(@location(0) x: f32, @location(1) z: f32, @location(2) across: f32, @location(3) depth: f32, @builtin(instance_index) basin: u32) -> MaskVertex {
+    return mask_vertex(x, z, basin, across, depth);
 }
 
 @fragment
-fn fs_mask() -> @location(0) vec4<f32> {
+fn fs_mask(in: MaskVertex) -> @location(0) vec4<f32> {
+    // A fallen river has left its banks to the sea, as a query says and `fs_river` draws.
+    let rise = in.wet.z;
+    if (rise < 0.0 && in.wet.y * (1.0 - in.wet.x * in.wet.x) + rise <= 0.0) {
+        discard;
+    }
     return vec4<f32>(1.0);
 }
 "#;
@@ -79,8 +100,8 @@ pub(crate) struct Basin {
     pub high: [f64; 2],
     pub origin: [f64; 2],
     pub points: Buffer,
-    /// A river's points hold more than a lake's.
-    pub river: bool,
+    /// How far a river has risen; `None` for a lake or pool, whose points hold less.
+    pub river_rise_m: Option<f64>,
     pub indices: Buffer,
     pub count: u32,
 }
@@ -152,26 +173,29 @@ impl SeaMask {
         let layout = ctx
             .device
             .create_bind_group_layout(&BindGroupLayoutDesc::new(SEA_MASK_PASS, vec![entry]))?;
-        // The stride of the points, and where z is in one: x is first.
-        let pipeline = |stride: u64, z: u64| {
+        // Where in a point the stage's numbers are, and how many of them a point has.
+        let pipeline = |entry: &str, floats: usize, at: &[usize]| {
             let mut desc =
-                GraphicsPipelineDesc::new(SEA_MASK_PASS, ctx.shaders.stage(MASK_WGSL, "vs_mask"));
+                GraphicsPipelineDesc::new(SEA_MASK_PASS, ctx.shaders.stage(MASK_WGSL, entry));
             desc.fragment = Some(ctx.shaders.stage(MASK_WGSL, "fs_mask"));
-            let attribute = |location, offset| VertexAttribute {
-                location,
-                offset: offset as _,
+            let attribute = |(location, float): (usize, &usize)| VertexAttribute {
+                location: location as _,
+                offset: (4 * float) as _,
                 format: VertexFormat::Float32,
             };
             desc.vertex_buffers = vec![VertexBufferLayout {
-                stride: stride as _,
+                stride: (4 * floats) as _,
                 step: VertexStepMode::Vertex,
-                attributes: vec![attribute(0, 0u64), attribute(1, z)],
+                attributes: at.iter().enumerate().map(attribute).collect(),
             }];
             desc.color_targets = vec![ColorTarget::new(Format::R8Unorm)];
             desc.layouts = vec![layout];
             create_pipeline(ctx.device, ctx.shaders, PipelineDesc::Graphics(desc))
         };
-        let pipelines = [pipeline(8, 4)?, pipeline(4 * VERTEX_FLOATS as u64, 8)?];
+        let pipelines = [
+            pipeline("vs_mask", 2, &[0, 1])?,
+            pipeline("vs_mask_river", VERTEX_FLOATS, &[0, 2, 3, 8])?,
+        ];
         self.shared = Some((layout, pipelines));
         Ok(())
     }
@@ -201,7 +225,7 @@ impl SeaMask {
         let mut lanes = vec![[scale as f32, 0.0, 0.0, 0.0]];
         lanes.extend(near.iter().map(|b| {
             let [x, z] = from(b.origin, lie.corner);
-            [x, z, 0.0, 0.0]
+            [x, z, b.river_rise_m.unwrap_or(0.0) as f32, 0.0]
         }));
         lanes.resize(1 + MAX_BODIES, [0.0; 4]);
         let bytes: Vec<u8> = (lanes.iter().flatten())
@@ -233,7 +257,7 @@ impl SeaMask {
                     }
                     for (i, basin) in near.iter().enumerate() {
                         ctx.encoder
-                            .set_pipeline(pipelines[usize::from(basin.river)]);
+                            .set_pipeline(pipelines[usize::from(basin.river_rise_m.is_some())]);
                         ctx.bind_sequential(
                             0,
                             SEA_MASK_PASS,

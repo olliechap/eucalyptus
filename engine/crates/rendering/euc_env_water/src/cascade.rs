@@ -346,7 +346,8 @@ impl Cascade {
 #[inline(always)]
 fn below(v: f64) -> i64 {
     let whole = v as i64;
-    whole - i64::from(whole as f64 > v)
+    // `as` stops at the least `i64`, which has none below it.
+    whole.wrapping_sub(i64::from(whole as f64 > v))
 }
 
 fn turned(data: &[f64], n: usize) -> Vec<f64> {

@@ -3993,13 +3993,16 @@ three goldens, each a Person check. Timing: VER-20.
 **Built (review).** Whole: it was not split, so no new id.
 - `ocean_detail.rs`: three layers of 256 by 256 from the wind the queried waves were drawn from (`OceanWaveState::wind_sea`, new; a game's own list of waves has none and gets no detail). Each wave's turns are a whole number in 1,024 s, so phases are exact in 32-bit arithmetic however long a world has run. `env.ocean_detail` runs once a frame whatever the views: a dispatch of rows and one of columns, each a radix-4 transform of 4 steps in workgroup memory in place of the ruling's eight passes over a storage buffer (one storage buffer, half of it unused rows left out), then 7 mips. It does not run while the time stands still.
 - What a pixel cannot show of the slope goes to its roughness from a table by mip that the spectrum gives. The sampler takes 8 samples along a stretched pixel. Where a sea turns into another, amplitudes are mixed wave by wave.
-- `ocean_foam.rs`: foam where the layers fold, white by the Jacobian from 0.6 to 0.2 as ruled. **The folds are scaled first.** Measured, the layers alone whiten 0.0015%, 0.016% and 0.06% of a sea in 5, 10 and 20 m/s of wind; ships see 0.09%, 1% and 10% (Monahan and O'Muircheartaigh 1980). So the gain is set, a sea at a time, for that share, up to 25%. What of the folds is finer than a texel or pixel adds its expected share, so a far sea is as white as a near one. A map of 512 squared, 0.4 m a texel, about each view's eye keeps the foam while it dries (4 s); past it foam is only where the folds are now.
+- `ocean_foam.rs`: foam where the layers fold, white by the Jacobian from 0.6 to 0.2 as ruled. **The folds are scaled first.** Measured, the layers alone whiten 0.0015%, 0.016% and 0.06% of a sea in 5, 10 and 20 m/s of wind; ships see 0.09%, 1% and 10% (Monahan and O'Muircheartaigh 1980). So the gain is set, a sea at a time, for that share, up to 25%. What of the folds is finer than a texel or pixel adds its expected share, so the fresh folds of a far sea are as white as a near one's. A map of 512 squared, 0.4 m a texel, about each view's eye keeps the foam while it dries (4 s); past it, fading out from about 80 to 100 m off, foam is only where the folds are now. The scaling is a departure the Decision Maker confirmed (addendum of 2026-12-29).
 - Rivers that fall into the sea whiten it as they do a lake.
 - An eye over the sea never sees the water's underside at a crest's edge, which was a dark pixel here and there.
 - `r.env.ocean_cascades` takes 0 too, which draws ENV-33's and ENV-07's sea; the `ocean_cascades` debug view shows each layer's slope in a colour.
 
-**Tests as built.** `no_wave_is_drawn_twice`; `the_transform_is_the_sum_of_its_waves` (against a direct sum in `f64`, relative rms at most 9.1e-7 for height, 2.9e-7 for the rest; energy within 1.1e-6; the mips against the table); `white_is_the_mean_of_the_ramp`, `a_stronger_wind_is_whiter` (0.084%, 1.0% and 16% in 5, 10 and 20 m/s, the last with foam that is still drying; the same within 10% with ENV-33's grid), `foam_stays_and_dries`; drawn, `the_finest_waves_are_drawn_only` (0.042 m rms, 0.103 m at most; no query changes a bit; 0 layers draws the bits of a sea without any), `a_gale_whitens_the_sea_and_its_layers_can_be_seen` and `the_sea_is_white_under_a_fall_too`. ENV-07's and ENV-33's tests of the drawn height that bound it to millimetres, and the one 90 km out, draw no layers, as ruled.
-**Goldens.** `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`, re-blessed.
+**Tests as built.** `no_wave_is_drawn_twice`; `the_transform_is_the_sum_of_its_waves` (against a direct sum in `f64`, relative rms at most 9.1e-7 for height, 2.9e-7 for the rest; energy within 1.1e-6; the mips against the table); `white_is_the_mean_of_the_ramp`, `a_stronger_wind_is_whiter` (0.084%, 1.0% and 16% in 5, 10 and 20 m/s, the last with foam that is still drying; with ENV-33's grid the same in 5 and 10 m/s and 15% in 20), `foam_stays_and_dries`; drawn, `the_finest_waves_are_drawn_only` (0.042 m rms, 0.103 m at most; no query changes a bit; 0 layers draws the bits of a sea without any), `a_gale_whitens_the_sea_and_its_layers_can_be_seen` and `the_sea_is_white_under_a_fall_too`. ENV-07's and ENV-33's tests of the drawn height that bound it to millimetres, and the one 90 km out, draw no layers, as ruled.
+- With ENV-33's grid the layers end at the shorter of the grid's 4 cells and the shortest wave the sum keeps: under 12 m/s the sum has waves shorter than the grid holds, and a first build drew those twice. What lies between the two ends is no gap: the sum's own waves carry its energy (second addendum).
+
+**Goldens.** `ocean_noon.png`, `ocean_sunset.png` and `ocean_shore.png`, re-blessed and approved by the Decision Maker (2026-12-29).
+**Still open.** Foam in a gale reads as ice floes near the eye: ENV-49. No storm at sea is signed off for its look until then.
 **Person checks.** The look in motion goes to VER-23, the timings to VER-20.
 
 ### ENV-33 The wind sea's CPU cascade
@@ -4124,7 +4127,7 @@ no mirrors on grass, no white shoulders. A game that says nothing gets better pi
 
 **Tests as built.** `euc_renderer`: `material_weather_packs`, `the_wgsl_matches_the_twin` (now with every source of `takes`),
 `a_refused_share_comes_back_within_half_a_seventh`, `a_surface_keeps_what_it_refuses`. `euc_env_render` `tests/wetness.rs`: those named above,
-`a_default_world_keeps_env34s_bits` as `what_a_default_material_takes_is_all_of_it`. The virtual path is
+`a_default_world_keeps_env34s_bits` as `what_a_default_material_takes_is_all_of_it`, on a plain and a graph material (terrain and the other kinds are held by `every_kind_of_surface_gets_wet`). The virtual path is
 `composed_pages_hold_what_the_layers_refuse` in `euc_terrain_render`'s `tests/vt.rs`; the material's way to the scene
 `a_materials_weather_reaches_the_scene_and_an_instance_overrides_it` in `euc_materials`.
 
@@ -4586,7 +4589,7 @@ Still open:
 - As the Change says. Both uniforms open with the same head (`view_head`): the falls' table, the anchor on the foam's pattern and its clock. The rivers' uniform is 60,960 bytes.
 - The pattern is three octaves of world noise that repeat each 64 m, spread so that the share it covers is the share asked for (within 0.06), and that share itself where a pixel is over 40 cm.
 - About a fall on still water, which has no current to carry it, the pattern runs out from the foot at 0.6 m/s in two copies put back in turn. On a river it goes with the river's own.
-- A fall is white by the `foam` of the water it lands in, so a pool shows none unless its look says so. It lands in the body a query would name there.
+- A fall is white by the `foam` of the water it lands in, so a pool shows none unless its look says so. It lands in the body a query would name there, which is the sea where it has flooded a lake.
 - Depth counts how far the river has risen or fallen, scaled across as the current is, so no bank turns white.
 - Foam is not drawn from under water, and fades with the water's last 2 cm at a shore.
 
@@ -4650,6 +4653,7 @@ about the eye (at worst 0.5 m a texel); the sea's fragment is discarded where th
 **Built (review).** `euc_env_render`'s `sea_mask.rs`, as ruled. `OceanSurface::priority` carries the sea's priority to the renderer.
 - The basins are drawn from the meshes the water already has, the 64 nearest within 255 m of the eye, into texels of a power of two of a metre that lie
   on the world's grid, so the edge does not creep. A 16 m pool has texels of 3 cm; the worst is 0.5 m. A body stood on its side of the view still counts: its place in the mask costs nothing.
+- A fallen river's dry banks are left to the sea, as the query and the river's own drawing have them.
 - The crest it is measured against is the highest the sea can draw, ENV-32's finest waves among it.
 - The sea has a second pipeline that reads the mask, made the first time there is a basin; without one it runs today's text.
 - A mouth is the renderer's `Mouth` into the sea, so a river that ends below the sea's level is not a basin wherever it starts. One that runs into a sunken
@@ -4848,11 +4852,12 @@ a branch that is ENV-35's code.
 - The clipmap's snow is a share of the cap. `WetView.open_sky.w` holds `snow_cap_m`, and the pass turns the share into metres before any shared function sees it.
 - Snow's cover is `s(0.04 n, 0.04 n + 0.01, metres)`, `n` the puddles' noise. Leaves of `ModelWeather::snow` take the patches too, and keep their normals.
 - Past the rain map's edge, or with no map, the clipmap's shelter alone says where the rain arrives.
+- The clock is the frame's time (`u_view.params.z`), wrapped in the shader, not the world's: at the default time scale of 120 the drops of the first build fell 120 times too fast.
 - Runs are left off what is skinned (`FLAG_MOVES`), over which a pattern fixed to the world would slide.
 
 **Tests as built.** `euc_renderer`: `the_wgsl_matches_the_twin` (rings and runs too, 10,000 points; worst 2.1e-7), `more_rain_more_rings`, `a_ring_stays_in_its_cell`,
 `rings_keep_their_energy_and_come_round_again` (also at 2 cm), `runs_go_down_the_walls`, `no_rain_is_the_identity`, `deep_snow_lies_smooth`, `snow_lies_on_what_faces_up` (no point
-darker as snow deepens). `tests/wetness.rs`: `no_rain_no_rings`, `under_a_roof_nothing_rings`, `city_rain_falling_golden`. `city_rain.png` and `city_snow.png` kept their bytes. The new
+darker as snow deepens). `tests/wetness.rs`: `no_rain_no_rings`, `rain_falls_at_any_time_scale`, `under_a_roof_nothing_rings`, `snow_is_as_deep_as_its_metres`, `city_rain_falling_golden`. `city_rain.png` and `city_snow.png` kept their bytes. A close-up of the rings passed the Decision Maker's look. The new
 golden is 512 by 320 and taken from the pavement: from the others' camera a ring is less than a pixel.
 
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 2.
@@ -4866,4 +4871,13 @@ golden is 512 by 320 and taken from the pavement: from the others' camera a ring
 
 **Scope.** `env_rain_rings` added to the ripples of still water and rivers where not `rain_covered`; the sea only within 30 m of the eye. Drawn only: `WaterQuery` keeps its bits. Rate 0 keeps the drawn bits. Expand it
 from ENV-47's text once that has passed VER-23's look; it needs no new decision.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+
+### ENV-49 Sea foam with holes and strands
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ENV-32 | todo |
+
+**Scope.** Filed by the Decision Maker when the pictures of ENV-32 were judged (reviews/p5/env35-42-ruling.md, addendum of 2026-12-29). In strong wind the sea's foam reads as ice floes near the eye: solid patches metres across, even inside, with hard edges, because `water_foam` gives full cover where the fold is fully white. Foam on the sea keeps holes and strands inside a patch at any strength, thins into lace as it dries instead of turning an even grey, and tends to lie in streaks along the wind. The white share stays within the bounds of `a_stronger_wind_is_whiter`. A golden it moves goes back for a ruling. The foam of rivers and falls (ENV-40) keeps its bits.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water".

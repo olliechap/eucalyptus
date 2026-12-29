@@ -1734,7 +1734,7 @@ fn no_rock_ends_at_a_line() {
     let mut plain = WaterWorld::new(HZ).unwrap();
     plain.insert(id, world.body(id).unwrap().clone()).unwrap();
     let mut rng = Rng::stream(44, StreamId::from_name("env41.bends"));
-    let mut inside = 0;
+    let (mut inside, mut behind) = (0, 0);
     for _ in 0..200 {
         let rock = RiverRock {
             x: 30.0 * rng.f64() - 2.0,
@@ -1756,7 +1756,28 @@ fn no_rock_ends_at_a_line() {
                 assert_ne!(with.flow_mps, none.flow_mps, "{rock:?} at {p:?}");
             }
         }
+        // And down its slack, which is longer.
+        let river = world.river_surfaces(0, 0.0).next().unwrap();
+        let [tx, tz] = river.rocks[0].downstream;
+        for _ in 0..50 {
+            let a = f64::from(rock.radius_m);
+            let along = a * (3.8 + 1.8 * rng.f64());
+            let across = a * (1.6 * rng.f64() - 0.8);
+            let p = at(
+                rock.x + tx * along + tz * across,
+                0.0,
+                rock.z + tz * along - tx * across,
+            );
+            let (Some(with), Some(none)) = (world.sample(p, 0), plain.sample(p, 0)) else {
+                continue;
+            };
+            if pace(none.flow_mps) > 0.05 {
+                behind += 1;
+                assert_ne!(with.flow_mps, none.flow_mps, "behind {rock:?} at {p:?}");
+            }
+        }
     }
+    assert!(behind > 1_000, "{behind}");
     assert!(inside > 2_000, "{inside}");
 }
 

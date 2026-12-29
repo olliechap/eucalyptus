@@ -24,7 +24,8 @@ pub const ROCK_SLACK: f64 = 6.0;
 
 /// Radii to where the current starts to be let go of.
 const HELD: f64 = 2.0;
-/// Share of the current the slack takes where it is stillest.
+/// Most of the current the slack would take right at the rock. It grows over the first radius
+/// while it wears off with the way behind, so it takes 0.42 at most.
 const SLACK_SHARE: f64 = 0.6;
 /// Added round a section when asking which rocks reach it, far over any rounding.
 const REACH_PAD_M: f64 = 0.01;

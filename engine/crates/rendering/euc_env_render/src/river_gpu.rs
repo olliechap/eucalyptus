@@ -458,14 +458,14 @@ impl Rivers {
                     && !runs_out
                     && mesh.shape.stands_m(drawn.rise_m - drawn.drop_m)[0] < highest_m
             })
-            .map(|(_, mesh)| {
+            .map(|(drawn, mesh)| {
                 let plan = &mesh.shape.plan;
                 Basin {
                     low: plan.low,
                     high: plan.high,
                     origin: plan.origin,
                     points: mesh.points,
-                    river: true,
+                    river_rise_m: Some(drawn.rise_m),
                     indices: mesh.indices,
                     count: plan.indices.len() as u32,
                 }
@@ -782,6 +782,7 @@ mod tests {
             .collect();
         let pond = Shape::new(&[[110.0, -9.0], [130.0, -9.0], [130.0, 9.0], [110.0, 9.0]]).unwrap();
         let sea = Sea {
+            priority: 0,
             level_m: 0.0,
             highest_m: 0.2,
             look: WaterLook::pool(),

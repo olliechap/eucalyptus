@@ -23,8 +23,8 @@
 //! keeps dry. The puddle byte is left alone.
 //!
 //! While rain falls at the eye (ENV-47) the same pass rings the puddles and runs water down the
-//! walls, where the rain reaches. Its clock is the world's, wrapped here from `f64`; with no rain
-//! the shader takes none of it.
+//! walls, where the rain reaches. Its clock is the frame's time, so drops fall as fast at any time
+//! scale of the world and while its clock stands; with no rain the shader takes none of it.
 //!
 //! The clipmap's snow is a share of the model's `snow_cap_m`. The pass turns it into metres, once,
 //! so the shared functions know how deep it is.
@@ -54,8 +54,7 @@ use euc_rhi::{
     TextureRegion, TextureUsage, ViewDimension,
 };
 use euc_weather::{
-    SurfaceWetness, WetnessClipmap, WetnessModel, WorldClock, CLIPMAP_LEVELS, CLIPMAP_SIDE,
-    CLIPMAP_TEXEL_M,
+    SurfaceWetness, WetnessClipmap, WetnessModel, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M,
 };
 
 use crate::wetness::{clipmap_centre, open_sky, ClipCopy, WetnessParams};
@@ -84,7 +83,7 @@ struct WetView {
     eye: vec4<f32>,
     // Open ground at the eye, past the last level; the metres of snow a full byte stands for.
     open_sky: vec4<f32>,
-    // Rain at the eye in mm/h, seconds on its clock.
+    // Rain at the eye in mm/h.
     rain: vec4<f32>,
     // A level: the anchor's texel from the level's least one (xy) and in the torus (zw).
     place: array<vec4<i32>, 3>,
@@ -194,7 +193,8 @@ fn wet_rain(pos: vec4<f32>, depth: f32, up: vec3<f32>, open: f32) -> EnvRain {
     let ray = normalize(p - wet_world(pos.xy, min(depth * 2.0, 1.0) + 1e-6));
     let wide = length(wet_world(pos.xy + vec2<f32>(1.0, 0.0), depth) - p);
     let footprint = wide / max(abs(dot(ray, up)), 0.02);
-    return EnvRain(wet.rain.x, open, wet.rain.y, wet.eye.w + p.y - u_view.camera_pos.y, footprint);
+    let seconds = u_view.params.z - RAIN_CYCLE_S * floor(u_view.params.z / RAIN_CYCLE_S);
+    return EnvRain(wet.rain.x, open, seconds, wet.eye.w + p.y - u_view.camera_pos.y, footprint);
 }
 
 struct SurfaceOut {
@@ -364,7 +364,8 @@ impl Pipelines {
             let source = format!(
                 "{VIEW_WGSL}{SCENE_WGSL}{FULLSCREEN_WGSL}{GBUFFER_MODEL_WGSL}{model_weather}\
                  {SURFACE_WEATHER_WGSL}{WET_VIEW_WGSL}\
-                 const INSTANCE_MOVES: u32 = {FLAG_MOVES}u;\n{SURFACE_WGSL}{open}"
+                 const INSTANCE_MOVES: u32 = {FLAG_MOVES}u;\n\
+                 const RAIN_CYCLE_S: f32 = {RAIN_CYCLE_S:?};\n{SURFACE_WGSL}{open}"
             );
             pipeline(
                 GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_fullscreen")),
@@ -425,9 +426,8 @@ pub(crate) struct Wetness {
     views: HashMap<ViewId, Buffer>,
     /// This frame's threshold, and whether anything draws.
     threshold: f32,
-    /// Rain at the eye in mm/h, seconds on its clock wrapped at [`RAIN_CYCLE_S`], and the
-    /// metres of snow a full byte stands for.
-    rain: [f32; 2],
+    /// Rain at the eye in mm/h, and the metres of snow a full byte stands for.
+    rain_mmph: f32,
     snow_cap_m: f32,
     drawing: bool,
 }
@@ -457,13 +457,7 @@ impl Wetness {
                 [0; 3],
             ),
         };
-        let seconds = world
-            .resource::<WorldClock>()
-            .map_or(0.0, WorldClock::seconds);
-        self.rain = [
-            params.rain_rate_mmph,
-            seconds.rem_euclid(RAIN_CYCLE_S) as f32,
-        ];
+        self.rain_mmph = params.rain_rate_mmph;
         self.snow_cap_m = world
             .resource::<SurfaceWetness>()
             .map_or_else(WetnessModel::default, |w| *w.model())
@@ -572,7 +566,7 @@ impl Wetness {
             copy,
             view.position,
             self.threshold,
-            self.rain,
+            self.rain_mmph,
             self.snow_cap_m,
         );
         let debug_bytes = debug.then(|| bytes.clone());
@@ -718,8 +712,9 @@ impl Wetness {
                             view_layout,
                             [BindingResource::buffer(view)],
                         );
+                        ctx.encoder.set_bind_group(1, scene_group);
                         ctx.bind_sequential(
-                            1,
+                            2,
                             "env.wetness_debug",
                             layout,
                             [
@@ -775,7 +770,7 @@ fn view_bytes(
     copy: &ClipCopy,
     eye: WorldPos,
     threshold: f32,
-    rain: [f32; 2],
+    rain_mmph: f32,
     snow_cap_m: f32,
 ) -> Vec<u8> {
     // `as` saturates far outside any world, and is 0 for a position that is not finite.
@@ -792,7 +787,7 @@ fn view_bytes(
     ]);
     words.extend(copy.open_sky.map(|b| (f32::from(b) / 255.0).to_bits()));
     words.push(snow_cap_m.to_bits());
-    words.extend([rain[0].to_bits(), rain[1].to_bits(), 0, 0]);
+    words.extend([rain_mmph.to_bits(), 0, 0, 0]);
     let side = i64::from(CLIPMAP_SIDE);
     for (level, texel_m) in copy.levels.iter().zip(CLIPMAP_TEXEL_M) {
         let at = anchor.map(|a| a / texel_m as i64);

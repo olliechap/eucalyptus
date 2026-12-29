@@ -88,12 +88,12 @@ impl DetailSea {
     /// `None` for a sea no wind raises.
     pub fn of(state: &OceanWaveState) -> Option<Self> {
         let wind_sea = state.wind_sea?;
-        let end_m = match &state.cascade {
-            Some(grid) => 4.0 * euc_env_water::CASCADE_TILE_M / f64::from(grid.res),
-            None => (state.waves.iter())
-                .map(|w| f64::from(w.wavelength_m))
-                .fold(f64::INFINITY, f64::min),
-        };
+        // Waves shorter than the grid holds stay in the sum, so either may have the shortest.
+        let grid = (state.cascade.as_ref())
+            .map(|grid| 4.0 * euc_env_water::CASCADE_TILE_M / f64::from(grid.res));
+        let end_m = (state.waves.iter())
+            .map(|w| f64::from(w.wavelength_m))
+            .fold(grid.unwrap_or(f64::INFINITY), f64::min);
         Some(Self { wind_sea, end_m })
     }
 
@@ -740,10 +740,10 @@ mod tests {
         world
     }
 
-    fn spectrum(speed_mps: f32, res: Option<u32>) -> (DetailSea, Spectrum) {
+    fn spectrum(speed_mps: f32, res: Option<u32>) -> (OceanSurface, Spectrum) {
         let surface = world(sea(speed_mps, 5, res)).ocean_surface(0, 0.0).unwrap();
         let sea = DetailSea::of(&surface.now).unwrap();
-        (sea, Spectrum::new(Some(&sea)))
+        (surface, Spectrum::new(Some(&sea)))
     }
 
     /// The waves of a layer: their counts and amplitudes.
@@ -759,7 +759,11 @@ mod tests {
     fn no_wave_is_drawn_twice() {
         for speed in [1.0, 5.0, 10.0, 20.0, 30.0] {
             for res in [None, Some(64), Some(256)] {
-                let (sea, spectrum) = spectrum(speed, res);
+                let (surface, spectrum) = spectrum(speed, res);
+                let queried = surface.now.waves.iter().map(|w| f64::from(w.wavelength_m));
+                // The grid's shortest is 4 of its cells.
+                let grid = res.map_or(f64::INFINITY, |res| 1_000.0 / f64::from(res));
+                let shortest_m = queried.fold(grid, f64::min);
                 let mut variance = 0.0;
                 for (n, layer) in LAYERS.iter().enumerate() {
                     let mut lengths = [f64::INFINITY, 0.0f64];
@@ -771,7 +775,7 @@ mod tests {
                     }
                     println!("{speed} m/s {res:?} layer {n}: {lengths:?} m");
                     assert!(lengths[0] >= layer.shortest_m);
-                    assert!(lengths[1] < layer.longest_m.min(sea.end_m));
+                    assert!(lengths[1] < layer.longest_m.min(shortest_m));
                     assert_eq!(spectrum.any[n], lengths[1] > 0.0);
                 }
                 let rms = variance.sqrt() * f64::from(spectrum.height_scale);
