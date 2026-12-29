@@ -21,10 +21,12 @@ use crate::tiers::unseen;
 use crate::traffic::{
     check_tick_hz, stopping_speed, to_change_m, wanted_mps, way_out, Road, RoadKey, CAR_WIDTH_M,
 };
+use crate::trips::Order;
 use crate::{
-    AgentId, AgentKind, ArchetypeId, DriverParams, LiveMembers, MemberPose, ParkedCars,
+    AgentId, AgentKind, ArchetypeId, CarTrip, DriverParams, LiveMembers, MemberPose, ParkedCars,
     PopulationError, PopulationMember, PopulationSources, PopulationTiers, TierRules, TierSource,
-    Traffic, TrafficCar, TrafficController, TrafficFlow, VirtualAgent, VirtualFlags,
+    Traffic, TrafficCar, TrafficController, TrafficFlow, VirtualAgent, VirtualAgentStore,
+    VirtualFlags, VirtualMotion,
 };
 
 /// Traffic members that come alive in one tick at most, and those that try to. A try looks at
@@ -101,6 +103,8 @@ struct Run {
     lost: bool,
     /// There are too many: it drives on, and goes when it can go unseen.
     leaves: bool,
+    /// The errand of its record that it was told of, by its number.
+    errand: u32,
 }
 
 impl Run {
@@ -175,6 +179,8 @@ pub struct TrafficVehicles {
     wrecks: BTreeMap<AgentId, Wreck>,
     /// Those of this tick, of whom the game is not told yet.
     crashed: Vec<AgentId>,
+    /// How often members had been sent somewhere when the records were last looked at.
+    sent: u64,
     /// Where the sources are and soon will be.
     places: Vec<WorldPos>,
 }
@@ -217,6 +223,7 @@ impl TrafficVehicles {
             struck: Vec::new(),
             wrecks: BTreeMap::new(),
             crashed: Vec::new(),
+            sent: 0,
             places: Vec::new(),
         })
     }
@@ -249,6 +256,7 @@ impl TrafficVehicles {
         self.find_road_users(world);
         self.find_crashes(world, live);
         self.keep_wrecks(world, live);
+        self.read_errands(world);
         self.traffic.flow.set_road_users(&self.users);
         self.traffic.step(lanes);
         let Self {
@@ -280,6 +288,30 @@ impl TrafficVehicles {
             self.bodies_go(world, live);
             self.bodies_come(world, live);
         }
+    }
+
+    /// Sends the cars whose records were sent somewhere since the last look.
+    fn read_errands(&mut self, world: &World) {
+        let Some(store) = world.resource::<VirtualAgentStore>() else {
+            return;
+        };
+        if self.sent == store.sent() {
+            return;
+        }
+        self.sent = store.sent();
+        let tick_hz = self.tick_hz();
+        for (id, run) in &mut self.runs {
+            if let Some(agent) = store.get(*id).filter(|agent| agent.cursor != run.errand) {
+                run.errand = agent.cursor;
+                run.leaves = false;
+                self.traffic.flow.set_trip(*id, order_of(&agent, tick_hz));
+            }
+        }
+    }
+
+    /// Where a car is driving to, if it is on a trip.
+    pub fn trip(&self, id: AgentId) -> Option<CarTrip> {
+        self.traffic.flow.trip(id)
     }
 
     /// Takes the bodies of the cars that are far from every source, and of the furthest where
@@ -593,11 +625,17 @@ impl TrafficVehicles {
         }
         let desc = self.desc(world, self.models.get(&agent.archetype)?.vehicle)?;
         let room_m = 2.0 * desc.chassis.half_extents_m[2] + BEHIND_M + AHEAD_M;
-        let (mut id, mut offset_m) =
-            lanes.nearest_lane(pos, Vec3::ZERO, LaneKindMask::of(LaneKind::Car))?;
-        if lanes.lane(id)?.point_at(offset_m).distance(pos) > LANE_WITHIN_M {
-            return None;
-        }
+        let order = order_of(agent, self.tick_hz());
+        let nearest = |heading: Vec3| {
+            let at = lanes.nearest_lane(pos, heading, LaneKindMask::of(LaneKind::Car));
+            at.filter(|(id, offset_m)| {
+                let lane = lanes.lane(*id);
+                lane.is_some_and(|l| l.point_at(*offset_m).distance(pos) <= LANE_WITHIN_M)
+            })
+        };
+        // On the side of the street that goes the way of its trip, if there is one.
+        let onward = order.and_then(|order| nearest(order.to.relative_to(pos)));
+        let (mut id, mut offset_m) = onward.or_else(|| nearest(Vec3::ZERO))?;
         // A street is cut where the cells meet, and a piece can be too short for a car: then it
         // comes on the next one, or its record would wait there for good.
         for _ in 0..SHORT_PIECES {
@@ -624,7 +662,12 @@ impl TrafficVehicles {
             seed: agent.seed,
             archetype: agent.archetype,
         };
-        self.come_on(world, lanes, onlookers, driver, id, offset_m)
+        let new = self.come_on(world, lanes, onlookers, driver, id, offset_m)?;
+        if let Some(run) = self.runs.get_mut(&agent.id) {
+            run.errand = agent.cursor;
+        }
+        self.traffic.flow.set_trip(agent.id, order);
+        Some(new)
     }
 
     /// Puts a car on a lane with its front about `offset_m` along. None if the lane is too short
@@ -694,6 +737,7 @@ impl TrafficVehicles {
             asks_from: 0,
             lost: false,
             leaves: false,
+            errand: 0,
         };
         let Some(path) = path_of(
             &mut run,
@@ -740,6 +784,21 @@ impl TrafficVehicles {
         }
         found
     }
+}
+
+/// Where a record's trip leads, if it is on one.
+fn order_of(agent: &VirtualAgent, tick_hz: f32) -> Option<Order> {
+    let VirtualMotion::Travel {
+        to, dwell_ticks, ..
+    } = agent.motion
+    else {
+        return None;
+    };
+    let stops = agent.flags.contains(VirtualFlags::STOPS);
+    Some(Order {
+        to,
+        stands_s: stops.then_some(dwell_ticks as f32 / tick_hz),
+    })
 }
 
 /// Whether a car can drive on from a lane: from its end, or by the lane beside it.

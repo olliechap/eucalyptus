@@ -66,6 +66,27 @@ pub struct VirtualSimConfig {
     pub detour_factor: f32,
 }
 
+impl VirtualSimConfig {
+    /// How long a direct trip takes: the straight distance stretched by the detour factor, at the
+    /// kind's speed.
+    pub(crate) fn direct_ticks(&self, kind: AgentKind, from: WorldPos, to: WorldPos) -> u64 {
+        let speed = match kind {
+            AgentKind::Vehicle | AgentKind::ServiceUnit => self.drive_speed_mps,
+            AgentKind::Pedestrian | AgentKind::Wildlife => self.walk_speed_mps,
+        };
+        let seconds = from.distance(to) * f64::from(self.detour_factor) / f64::from(speed);
+        self.ticks(seconds).max(1)
+    }
+
+    pub(crate) fn dwell_ticks(&self, seconds: f32) -> u64 {
+        self.ticks(dwell_s(seconds))
+    }
+
+    fn ticks(&self, seconds: f64) -> u64 {
+        (seconds * f64::from(self.tick_hz)).ceil().max(0.0) as u64
+    }
+}
+
 impl Default for VirtualSimConfig {
     fn default() -> Self {
         Self {
@@ -220,6 +241,11 @@ impl VirtualSim {
         (self.near_period, self.far_period)
     }
 
+    /// The last tick it stepped, 0 before the first.
+    pub(crate) fn tick(&self) -> u64 {
+        self.last_tick.unwrap_or(0)
+    }
+
     /// What the last step did.
     pub fn stats(&self) -> VirtualStats {
         self.stats
@@ -315,6 +341,10 @@ impl VirtualSim {
                 }
                 self.stats.direct += o.direct;
                 store.apply(o.slot, o.pos, o.activity, o.cursor, o.motion);
+                if o.errands > 0 {
+                    // That was for the trip it was sent on.
+                    store.set_stops(o.slot, false);
+                }
                 store.set_band(o.slot, o.band);
             }
             let period = if o.live || o.band == VirtualBand::Far {
@@ -429,7 +459,7 @@ impl<P: VirtualPlanner> StepCtx<'_, P> {
                     o.cursor = o.cursor.wrapping_add(1);
                     o.errands += 1;
                     o.activity = errand.activity;
-                    let dwell_ticks = self.ticks(dwell_s(errand.dwell_s));
+                    let dwell_ticks = self.config.dwell_ticks(errand.dwell_s);
                     let to = errand.destination;
                     if !finite(to) {
                         o.motion = VirtualMotion::Dwell {
@@ -438,7 +468,7 @@ impl<P: VirtualPlanner> StepCtx<'_, P> {
                         started = false;
                         continue;
                     }
-                    let travel = self.ticks(self.direct_s(agent.kind, o.pos, to)).max(1);
+                    let travel = self.config.direct_ticks(agent.kind, o.pos, to);
                     o.motion = VirtualMotion::Travel {
                         from: o.pos,
                         to,
@@ -487,20 +517,6 @@ impl<P: VirtualPlanner> StepCtx<'_, P> {
         } else {
             VirtualBand::Far
         }
-    }
-
-    /// Seconds a direct trip takes: the straight distance stretched by the detour factor, at
-    /// the kind's speed.
-    fn direct_s(&self, kind: AgentKind, from: WorldPos, to: WorldPos) -> f64 {
-        let speed = match kind {
-            AgentKind::Vehicle | AgentKind::ServiceUnit => self.config.drive_speed_mps,
-            AgentKind::Pedestrian | AgentKind::Wildlife => self.config.walk_speed_mps,
-        };
-        from.distance(to) * f64::from(self.config.detour_factor) / f64::from(speed)
-    }
-
-    fn ticks(&self, seconds: f64) -> u64 {
-        (seconds * f64::from(self.config.tick_hz)).ceil().max(0.0) as u64
     }
 }
 

@@ -30,9 +30,9 @@ use crate::{
     DensitySource, DistrictId, DistrictMap, DistrictRaster, DistrictRules, DistrictTable, Errand,
     LiveMembers, MemberPose, NoHooks, NoRouter, PopTier, PopulationConfig, PopulationDriver,
     PopulationProfile, PopulationSources, PopulationStats, PopulationTables, PopulationTiers,
-    SpawnTile, TierSource, TileCapacity, ViewCone, VirtualAgent, VirtualAgentStore, VirtualFlags,
-    VirtualMotion, VirtualPlanner, VirtualSim, WeatherModifier, WeightedArchetype,
-    POPULATION_PROFILE_VERSION,
+    SpawnTile, TierSource, TileCapacity, TrafficVehicles, ViewCone, VirtualAgent,
+    VirtualAgentStore, VirtualFlags, VirtualMotion, VirtualPlanner, VirtualSim, WeatherModifier,
+    WeightedArchetype, POPULATION_PROFILE_VERSION,
 };
 
 /// The invariants of this namespace (module spec, Invariants).
@@ -991,6 +991,17 @@ fn agent(world: &World, id: &str, args: Args<'_>, tick: u64) -> Result<Value, To
         .or_else(|| store.position_at(agent_id, at))
         .unwrap_or(agent.pos);
     let f = agent.flags;
+    let trip = world
+        .resource::<TrafficVehicles>()
+        .and_then(|traffic| traffic.trip(agent_id))
+        .map(|trip| {
+            json!({
+                "to": pos_json(trip.to),
+                "stops": f.contains(VirtualFlags::STOPS),
+                "junctions_left": trip.junctions_left,
+                "stands": trip.stands,
+            })
+        });
     let district = world
         .resource::<DistrictMap>()
         .map(|m| m.district_at(pos).0);
@@ -1013,6 +1024,7 @@ fn agent(world: &World, id: &str, args: Args<'_>, tick: u64) -> Result<Value, To
         "activity": (agent.activity != ActivityRef::NONE).then_some(agent.activity.0),
         "errands": agent.cursor,
         "motion": motion_json(&agent.motion),
+        "trip": trip,
         "band": store.band(agent_id).map(|b| format!("{b:?}")),
         "entity": entity.map(|e| e.to_bits()),
         "district": district,
@@ -1390,7 +1402,7 @@ impl AgentSurface for PopSurface {
             ToolDesc::new(
                 "pop_agent",
                 "Read one agent",
-                "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district. With at_tick it gives where the record puts it at that tick.",
+                "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district; and for a car of the traffic that is driving somewhere its trip: the place, whether it stops there, the junctions left on the way planned so far (null while it waits for a plan) and whether it stands there. With at_tick it gives where the record puts it at that tick.",
                 Permission::WorldRead,
             )
             .example("Agent 1", json!({ "session": "s1", "id": 1 }))

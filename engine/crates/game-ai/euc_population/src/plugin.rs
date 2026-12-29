@@ -15,10 +15,11 @@ use crate::tiers::nearest;
 use crate::traffic_density::MADE_TRIES_PER_TICK;
 use crate::traffic_vehicles::{NewCar, Onlookers, COMES_PER_TICK, TRIES_PER_TICK};
 use crate::{
-    CoarseRouter, Errand, LaneRouter, LiveMembers, LiveView, MemberHooks, MemberPose, NoRouter,
-    ParkedCars, PopTier, PopulationError, PopulationMember, TierChange, TierPlanner, TierRules,
-    TierSource, TrafficDensity, TrafficVehicles, VirtualAgent, VirtualAgentStore, VirtualFlags,
-    VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
+    AgentId, CoarseRouter, Errand, LaneRouter, LiveMembers, LiveView, MemberHooks, MemberPose,
+    NoRouter, ParkedCars, PopTier, PopulationError, PopulationMember, TierChange, TierPlanner,
+    TierRules, TierSource, TrafficDensity, TrafficVehicles, TripEnd, VirtualAgent,
+    VirtualAgentStore, VirtualFlags, VirtualMotion, VirtualPlanner, VirtualSim, VirtualSimConfig,
+    VirtualStats,
 };
 
 /// The plugin's name in the app.
@@ -257,8 +258,10 @@ pub fn population_tick_on_lanes(
     if let Some(traffic) = &mut traffic {
         with_live(world, |world, live| {
             traffic.step(world, live, lanes);
-            tell_of_crashes(world, live, traffic);
         });
+        // With the live members in the world, for a hook that sends one on.
+        tell_of_crashes(world, traffic);
+        tell_of_trips(world, traffic, tick);
     }
     let lanes = &*lanes;
     let mut router = LaneRouter::new(lanes);
@@ -276,7 +279,11 @@ pub fn population_tick_on_lanes(
     step_parked(world, Some(lanes));
 }
 
-fn tell_of_crashes(world: &mut World, live: &LiveMembers, traffic: &mut TrafficVehicles) {
+fn live_entity(world: &World, id: AgentId) -> Option<Entity> {
+    world.resource::<LiveMembers>()?.entity(id)
+}
+
+fn tell_of_crashes(world: &mut World, traffic: &mut TrafficVehicles) {
     let crashed = traffic.take_crashed();
     if crashed.is_empty() {
         return;
@@ -286,12 +293,84 @@ fn tell_of_crashes(world: &mut World, live: &LiveMembers, traffic: &mut TrafficV
     };
     let hooks = Arc::clone(&driver.hooks);
     for id in crashed {
-        if let Some(entity) = live.entity(id)
+        if let Some(entity) = live_entity(world, id)
             && let Some(member) = world.get::<PopulationMember>(entity).copied()
         {
             hooks.crashed(world, entity, &member);
         }
     }
+}
+
+fn tell_of_trips(world: &mut World, traffic: &TrafficVehicles, tick: u64) {
+    let ended = traffic.flow().ended();
+    if ended.is_empty() {
+        return;
+    }
+    let Some(driver) = world.resource::<PopulationDriver>() else {
+        return;
+    };
+    let hooks = Arc::clone(&driver.hooks);
+    for (id, end) in ended {
+        let Some(entity) = live_entity(world, *id) else {
+            continue;
+        };
+        if let (TripEnd::There, Some(at)) = (end, world.get::<MemberPose>(entity).copied())
+            && let Some(store) = world.resource_mut::<VirtualAgentStore>()
+        {
+            store.arrive(*id, at.pos, tick);
+        }
+        if let Some(member) = world.get::<PopulationMember>(entity).copied() {
+            hooks.arrived(world, entity, &member, *end);
+        }
+    }
+}
+
+/// Sends a member somewhere: its record goes on `errand`, whatever it was doing. If it has a car in
+/// the traffic, that drives there. With `stops` it stands in its lane there for `errand.dwell_s`,
+/// 60 s at most, before it drives on; without, it only passes. [`MemberHooks::arrived`] tells when
+/// a car is there.
+///
+/// Refuses a member without a record, and a place or a time that is not a number.
+pub fn send_member(
+    world: &mut World,
+    id: AgentId,
+    errand: Errand,
+    stops: bool,
+) -> Result<(), PopulationError> {
+    let to = errand.destination;
+    if ![to.0.x, to.0.y, to.0.z].iter().all(|v| v.is_finite()) || !errand.dwell_s.is_finite() {
+        return Err(PopulationError::Invalid(format!(
+            "{id:?} cannot be sent to {to:?} for {} s",
+            errand.dwell_s
+        )));
+    }
+    let (config, tick) = world
+        .resource::<VirtualSim>()
+        .map(|sim| (*sim.config(), sim.tick()))
+        .unwrap_or_default();
+    let entity = live_entity(world, id);
+    let pose = entity.and_then(|entity| world.get::<MemberPose>(entity).copied());
+    let store = world.resource_mut::<VirtualAgentStore>();
+    let store = store.ok_or(PopulationError::UnknownAgent(id))?;
+    let agent = store.get(id).ok_or(PopulationError::UnknownAgent(id))?;
+    let from = match pose {
+        Some(pose) => pose.pos,
+        None => store.position_at(id, tick).unwrap_or(agent.pos),
+    };
+    let motion = VirtualMotion::Travel {
+        from,
+        to,
+        depart_tick: tick,
+        arrive_tick: tick + config.direct_ticks(agent.kind, from, to),
+        dwell_ticks: config.dwell_ticks(errand.dwell_s),
+        route: None,
+    };
+    store.send(id, from, errand.activity, motion, stops);
+    // Its record takes what the entity does when it goes back.
+    if let Some(member) = entity.and_then(|e| world.get_mut::<PopulationMember>(e)) {
+        member.activity = errand.activity;
+    }
+    Ok(())
 }
 
 /// The parked cars, after everything else and on the world itself. Without lanes those that are

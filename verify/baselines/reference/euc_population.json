@@ -55,6 +55,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_population::bench_trips",
+      "metric": "Trips: what 150 cars on trips take more than wandering ones, 2,025 junctions",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.00015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_population::bench_crash_watch",
       "metric": "Watching 64 bodies for a crash",
       "unit": "s",

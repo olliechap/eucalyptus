@@ -1,4 +1,5 @@
-//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-27, POP-28, POP-29),
+//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-23, POP-27 to
+//! POP-29),
 //! against `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
@@ -16,13 +17,14 @@ mod town;
 use std::time::Instant;
 
 use euc_ecs::{Component, Entity, World};
-use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalState};
 use euc_physics::{Velocity, WorldTransform};
 use euc_population::{
-    population_tick_on_lanes, AgentId, DensityCurve, DriverParams, MemberHooks, NoHooks,
-    ParkedCars, ParkedStats, PopulationMember, PopulationProfile, RoadUser, TierRules, TierSource,
-    Traffic, TrafficCar, TrafficFlow, TrafficVehicles, ViewCone,
+    population_tick_on_lanes, send_member, ActivityRef, AgentId, DensityCurve, DriverParams,
+    Errand, MemberHooks, NoHooks, ParkedCars, ParkedStats, PopulationMember, PopulationProfile,
+    RoadUser, TierRules, TierSource, Traffic, TrafficCar, TrafficFlow, TrafficVehicles, TripEnd,
+    ViewCone, VirtualAgentStore,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::{has_path_body, spawn_vehicle, Fidelity, KinematicPath, Vehicle, VehicleSpawn};
@@ -508,6 +510,171 @@ fn bench_crash_watch() {
         "{:.1} bodies and 16 who pass, worst tick {worst:.4} ms more; one with a crash {:.4} ms",
         f64::from(having) / f64::from(ticks),
         passing.crash()
+    );
+}
+
+/// Sends each car on as soon as it is there.
+struct Tour;
+
+impl Tour {
+    /// A place beside a street of the big town, 1 to 2 km from another.
+    fn next(from: WorldPos, seed: u64, count: u32) -> Errand {
+        let mut rng = Rng::stream(seed, StreamId(u64::from(count)));
+        loop {
+            let mut street = || f64::from(rng.range_u32(0..44)) * 100.0;
+            let to = town::at(street() + 50.0, street() + 6.0);
+            if (1_000.0..2_000.0).contains(&to.distance(from)) {
+                return Errand {
+                    activity: ActivityRef(2),
+                    destination: to,
+                    dwell_s: 0.0,
+                };
+            }
+        }
+    }
+}
+
+impl MemberHooks for Tour {
+    fn arrived(&self, world: &mut World, _: Entity, member: &PopulationMember, _: TripEnd) {
+        let store = world.resource::<VirtualAgentStore>().unwrap();
+        let agent = store.get(member.id).unwrap();
+        let errand = Self::next(agent.pos, agent.seed, agent.cursor);
+        send_member(world, member.id, errand, false).unwrap();
+    }
+}
+
+/// 150 cars in the middle of 2,025 junctions twice: on trips, and wandering.
+struct Tours {
+    towns: [Town; 2],
+    /// What each car had left of its way, and since which tick it has none.
+    left: Vec<(Option<u32>, u64)>,
+    plans: u32,
+    waited: u64,
+}
+
+impl Tours {
+    fn new() -> Self {
+        let mut towns = [true, false].map(|trips| {
+            // However far they go, they stay alive.
+            let mut rules = town::anywhere();
+            rules.distances.minimal_m = 5_000.0;
+            let mut town = Town::new(roads::grid(45, 100.0).graph(), rules, Tour);
+            for id in 0..150 {
+                let row = (id / 15) as f64;
+                let place = town::at(1_550.0 + 100.0 * (id % 15) as f64, 1_801.75 + 100.0 * row);
+                town.add(town::record(id, 1 + id as u32 % 3, place, id));
+            }
+            town.sources(town::everywhere(2_200.0, 2_200.0));
+            set_most(&mut town, 0);
+            while town.live().len() < 150 {
+                assert!(town.tick < u64::from(60 * HZ));
+                town.tick();
+            }
+            for (id, entity) in town.live() {
+                let (x, z) = town.slab(entity).middle;
+                let errand = Tour::next(town::at(x, z), id.0, 0);
+                if trips {
+                    send_member(&mut town.world, id, errand, false).unwrap();
+                }
+            }
+            town
+        });
+        for town in &mut towns {
+            for _ in 0..60 * HZ {
+                town.tick();
+            }
+        }
+        let tick = towns[0].tick;
+        Self {
+            towns,
+            left: vec![(None, tick); 150],
+            plans: 0,
+            waited: 0,
+        }
+    }
+
+    /// A whole tick, what population's part of it took in both in ms, and how many planned.
+    fn tick(&mut self) -> ([f64; 2], u32) {
+        let took = self.towns.each_mut().map(|town| {
+            let start = Instant::now();
+            town.populate();
+            let ms = start.elapsed().as_secs_f64() * 1_000.0;
+            town.world.run_schedule();
+            ms
+        });
+        let traffic = self.towns[0].world.resource::<TrafficVehicles>().unwrap();
+        let (tick, mut plans) = (self.towns[0].tick, 0);
+        for (id, (was, since)) in self.left.iter_mut().enumerate() {
+            let trip = traffic.trip(AgentId(id as u64));
+            let now = trip.and_then(|trip| trip.junctions_left);
+            plans += u32::from(now > *was);
+            if now.is_some() {
+                *since = tick;
+            }
+            self.waited = self.waited.max(tick - *since);
+            *was = now;
+        }
+        self.plans += plans;
+        (took, plans)
+    }
+}
+
+#[test]
+fn the_trips_of_the_bench_go_on() {
+    let mut tours = Tours::new();
+    for _ in 0..30 * HZ {
+        tours.tick();
+    }
+    let [with, without] = tours.towns.each_ref().map(|town| {
+        let stats = town.flow().stats();
+        (stats.cars, stats.trips)
+    });
+    assert!(with.0 >= 148 && with.1 >= 145, "{with:?}");
+    assert!(without.0 >= 148 && without.1 == 0, "{without:?}");
+    assert!(tours.plans > 100, "{}", tours.plans);
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_trips() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut tours = Tours::new();
+    tours.tick();
+    (tours.plans, tours.waited) = (0, 0);
+    let (mut ticks, mut worst) = (0u32, [0.0f64; 2]);
+    // What a tick in which one planned took more than the same tick of those that wander.
+    let (mut planned, mut others) = (Vec::new(), Vec::new());
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let (took, plans) = tours.tick();
+                worst = [worst[0].max(took[0]), worst[1].max(took[1])];
+                let more = took[0] - took[1];
+                spent += more;
+                ticks += 1;
+                if plans > 0 {
+                    planned.push(more);
+                } else {
+                    others.push(more);
+                }
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_trips", "ms", &samples);
+    planned.sort_unstable_by(f64::total_cmp);
+    others.sort_unstable_by(f64::total_cmp);
+    let usual = others[others.len() / 2];
+    println!(
+        "{:.1} plans a second: median {:.4} ms, worst {:.4}; longest without a plan {:.2} s; worst tick {:.4} ms against {:.4}; other ticks {usual:.4} ms more",
+        f64::from(tours.plans) / f64::from(ticks) * f64::from(HZ),
+        planned[planned.len() / 2] - usual,
+        planned[planned.len() - 1] - usual,
+        tours.waited as f64 / f64::from(HZ),
+        worst[0],
+        worst[1],
     );
 }
 

@@ -65,6 +65,10 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
 - `src/road_users.rs` is what the cars see that is not theirs: boxes that move, found along each car's own way. A road
   user never moves a car: it is only a gap and a speed for the rules that are there. A car at a line must see through
   the junction, or it stops inside. The flow's own cars never see each other this way. Tests: `tests/road_users.rs`.
+- `src/trips.rs` is where a car drives to. The trip lives in the record (`send_member` writes it); the flow has a list of
+  streets, never lane ids. A turn is a wish: nothing may make a car wait, stop or ask because of its route, or two
+  cars side by side lock the street. Only the place it stops at is a stop, and it is held at the line meanwhile. A town
+  without trips must keep its hashes. Tests: `tests/trips.rs`; its full towns are the ones that find locks.
 - Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

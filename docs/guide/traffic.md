@@ -106,6 +106,49 @@ notable.
 
 To take a wreck, remove its `PopulationMember`: see "Crashes".
 
+## Send a car somewhere
+
+A car whose record is on a trip drives there, and `send_member` sends any member of the population, car or record. The
+cars that `TrafficDensity` made wander until you send them. A taxi:
+
+```rust
+// The player calls: a car near them comes and waits 20 s in the street beside them.
+let to = Errand { destination: player_pos, activity: FETCHES, dwell_s: 20.0 };
+send_member(&mut world, taxi, to, true)?;
+
+impl MemberHooks for Streets {
+    fn arrived(&self, world: &mut World, car: Entity, member: &PopulationMember, end: TripEnd) {
+        // `There`: it stands beside them. `GaveUp`: it found no way; send another.
+        // Once they are in, send it on from here or later: it drives off at once.
+    }
+}
+```
+
+- **With `stops` true** it stands in its lane for `dwell_s`, 60 s at most, and then drives on and wanders. To keep it
+  longer, take it ("Take a car"): one that must leave a lane that ends may stand half way behind a car at its stop, and
+  holds up both lanes as long as that stands. With `false` it only passes, and `arrived` runs as it does.
+- **It stops in the lane**, not at the kerb. Those behind it go round where there is a second lane, and wait where there
+  is none. It comes to the side of the street that is nearest to the place.
+  Called as it drives by, it stops as soon as it can, 20 m further on at 58 km/h.
+- **Near a junction it is too late to turn or stop.** A car takes a new order only while its line is 12 m and its own length
+  off, or more at speed. One that is nearer drives on and comes round, so do not ask for a stop just before a junction if
+  you mean to send it on from there.
+- **Choose a place within 50 m of a lane**, or it is never reached. One in a part of the map that is not loaded is driven
+  towards in a straight line, 800 m at a time; across a river that may be the wrong bank.
+- **It may take a while.** A car changes lanes for a turn only where there is a gap; if there is none it drives round. In
+  full streets it may give up near its place: 12 % did in our fullest test town. The hook says so; send it again if it
+  matters.
+- **Everybody takes the shortest way**, whatever the lights and the traffic, so the middle of a town fills when all cars
+  have somewhere to go (POP-20).
+- **A made car's record goes when its car does.** Call `VirtualAgentStore::mark_notable` for one you need again.
+- `arrived` runs only for a member with a car: one that arrives as a record does not stop in the street.
+  `TrafficVehicles` is not in the world while it runs. At other times `TrafficVehicles::trip` says where a car is going,
+  how many junctions are left, and whether it stands there; so does the `pop_agent` tool.
+- **Not a hundred at once.** One plan takes 0.7 ms in a town of 2,025 loaded junctions, 1.1 at worst. At most 20 are made
+  a second, so 100 cars sent at once have set off after 5 s.
+
+Key 7 in the example calls a taxi, and sends it to the other end of the town.
+
 ## Signals
 
 They run by themselves: two arms that face each other have green together, every other arm by itself, 12 s each. Read them
@@ -253,7 +296,6 @@ agree on who touches one and who hits one.
   Greens do not grow with the line of cars,
   and there is no `force_phase` for a mission (POP-19). In a street of one lane a car that waits to turn holds up the
   ones behind it.
-- A car on the street wanders. It does not drive to where its record was going (POP-23).
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
   counts those that found none; they try again after 2 s.
 - Traffic and its records are not saved. After a load into a new world, put your own records in the store again; the

@@ -69,6 +69,7 @@ mod tiers;
 mod traffic;
 mod traffic_density;
 mod traffic_vehicles;
+mod trips;
 mod virtual_sim;
 
 pub use agent::{
@@ -99,7 +100,7 @@ pub use payload::{
     DISTRICT_CELL_MAGIC, DISTRICT_CELL_VERSION,
 };
 pub use plugin::{
-    install_population, population_tick, population_tick_on_lanes, PopulationConfig,
+    install_population, population_tick, population_tick_on_lanes, send_member, PopulationConfig,
     PopulationDriver, PopulationPlugin, PopulationSources, PopulationStats, PopulationTiers,
     POPULATION_PLUGIN, POPULATION_TICK_ORDER,
 };
@@ -118,6 +119,7 @@ pub use tiers::{
 pub use traffic::{Traffic, TrafficCar, TrafficFlow, TrafficPose, TrafficStats};
 pub use traffic_density::{TrafficDensity, TrafficDensityStats, POPULATION_METRICS};
 pub use traffic_vehicles::{TrafficModel, TrafficVehicles};
+pub use trips::{CarTrip, TripEnd};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
     MAX_CHANGES_PER_STEP, MAX_DWELL_S,
@@ -153,6 +155,9 @@ pub enum PopulationError {
     /// Two virtual agents, or two cars, with one id.
     #[error("agent {0:?} is already there")]
     DuplicateAgent(AgentId),
+    /// A member without a record.
+    #[error("there is no agent {0:?}")]
+    UnknownAgent(AgentId),
     /// A car put on a lane that is not loaded, or that is not a car lane.
     #[error("{0:?} is not a loaded car lane")]
     UnknownLane(LaneId),

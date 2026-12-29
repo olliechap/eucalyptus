@@ -145,7 +145,6 @@ once no source sees them. A car that the game takes (gone, given a body, or its 
 flow. It adds no system to the world. Tests: `tests/traffic_vehicles.rs`; `euc_client`'s `traffic`
 example shows a town. Measured in a 4-core container: 0.078 ms a tick for 150 cars, with
 `vehicles.follow` beside it. Limits:
-- A live car wanders; it does not drive to its record's destination, but goes there as a record again.
 - A member whose trip goes straight across country gets a car only near a road.
 - A car the game took is still a member: the game keeps its `MemberPose` current.
 
@@ -307,8 +306,37 @@ each other; online, `euc_gameplay_net`'s `vehicle_world.rs`. Watching 64 bodies 
 - Nothing caps the wrecks. New cars come for those that crashed, so a player who stays in one square and goes on ramming
   fills it.
 
-**Still to do.** Cars that steer by themselves (POP-14), cars that drive to a
-place (POP-23), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
+**Built, in review (cars that drive to a place, POP-23).** A live car whose record is on a trip drives there, and a
+game sends any member somewhere with `send_member`, to drive past or to stop there for up to 60 s.
+`MemberHooks::arrived` tells when it is there, or gave up. The trip lives in the record, so it goes on when the car
+comes or goes. A car keeps its way as a list of streets, planned with `LaneGraph::route` one car at a time and 800 m
+ahead at most. It gets over for a turn where there is a gap and never waits for one: it drives round instead, so no
+street can lock because of a route. Towns without trips run as before, bit for bit. Tests: `tests/trips.rs`: in a town of 150
+cars all but 3 of 2,345 trips ended at their place, with 1.7 to 2.5 % of the turns missed. 150 cars on trips take 0.019 ms a
+tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
+- A car does not ask to be let over for a turn. In dense traffic it misses one now and then and drives round.
+- In full streets a car may give up near its place: 12 % did in the fullest test town. The hook says so; send it again if
+  it matters.
+- Cars on trips take the shortest way and do not avoid lights or full streets, so the middle of a town fills (POP-20).
+- It stops in the lane it is in, not at the kerb, and those behind it wait or go round (POP-25). It stands for 60 s at
+  the most. A car that has closed up to it cannot go round any more. One that is called at speed stops as soon as it can,
+  20 m further on at 58 km/h.
+- A car takes a new order only while its line is far enough off: from a stand 12 m and its own length, more at speed. One
+  that is nearer drives on and comes round, also to a place where it stands.
+- A car that arrives as a record does not stop in the street. It dwells as a record, and drives on if it comes alive then.
+- A car that must leave a lane that ends may stand for good, half way over, behind a road user who stands in the lane that
+  goes on, on a trip or not (POP-14).
+- A place further than 50 m from every lane is never reached. One that is not loaded is driven towards by the straight
+  line, 800 m at a time: at a river that can be the wrong bank, and then the car gives up. It arrives on the side of the
+  street that is nearest to the place.
+- A car made by `TrafficDensity` wanders unless a game sends it, and its record goes when its car does.
+- After a live car has arrived, its record's next errand begins only when the car is a record again. A trip that goes on
+  as a record keeps its time of arrival, so a car that was late is there at once.
+- In a town of 2,025 loaded junctions one plan takes 0.7 ms, 1.1 at worst, in one tick; at most one is made every third
+  tick (NAV-27). A car waits at most 3 ticks from when it may plan. One that stands near its line may not, and was 23 s
+  without a plan at worst.
+
+**Still to do.** Cars that steer by themselves (POP-14), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
 longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians,
 dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
 
@@ -509,6 +537,7 @@ physics makes the blow of a crash.
   (POP-28).
 - **Crashes**: a vehicle with a dynamic body that reaches such a car by the end of the next tick, and would change its
   speed by 1 m/s, takes it out of the flow. From then on it is a road user (POP-29).
+- **Trips**: a car whose record travels drives there by a list of streets; one that misses a turn plans again (POP-23).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
   aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
   on jammed streets).
@@ -867,6 +896,7 @@ Target is P5 (v2) unless the row says otherwise.
 | Cars that see 64 road users, 150 vehicles | ≤ 0.1 ms | — | 0.2 ms | `bench_road_users` |
 | Parked cars: the list and the bodies, 2,000 spots within 400 m | ≤ 0.1 ms | — | 0.2 ms | `bench_parked_cars` |
 | Bodies of traffic near two sources, about 30 of 150 cars: population and the world's tick | ≤ 0.06 ms | — | 0.12 ms | `bench_traffic_bodies` |
+| Trips: what 150 cars on trips take more than wandering ones, 2,025 junctions | ≤ 0.05 ms | — | 0.15 ms | `bench_trips` |
 | Watching 64 bodies for a crash | ≤ 0.015 ms | — | 0.03 ms | `bench_crash_watch` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
@@ -1005,4 +1035,5 @@ Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads ne
 | POP-D8 | A far parked car is a list entry, a near one a vehicle, and both follow from the seed | Hundreds stand in view; only those in reach need a body; nothing to save | An entity each; a cap that leaves streets bare; records |
 | POP-D9 | The flow sees road users as boxes, by itself | It holds each car's place and speed already; what crosses has no lane | Wait for behaviour's driver task; project everything onto lanes |
 | POP-D10 | Near traffic cars are kinematic bodies on their paths | The flow stays the only one that says where a car is; people, shots and cars meet it | Simulated cars with a driver each; ghosts |
+| POP-D11 | A car's route is a list of streets, and a turn is never waited for | Ids of lanes do not last, and no street can lock for a route | Lanes kept by id; cars that stop until they are let over |
 

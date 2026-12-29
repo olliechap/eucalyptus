@@ -424,7 +424,8 @@ impl TrafficDensity {
         let districts = &self.districts;
         let in_area = |c: &Counted| (c.district, c.area);
         let cars = &mut self.cars;
-        cars.retain(|c| too_many(&districts[c.district as usize]));
+        // One that is on its way somewhere stays until it is there.
+        cars.retain(|c| too_many(&districts[c.district as usize]) && traffic.trip(c.id).is_none());
         cars.sort_unstable_by(|a, b| {
             in_area(a)
                 .cmp(&in_area(b))

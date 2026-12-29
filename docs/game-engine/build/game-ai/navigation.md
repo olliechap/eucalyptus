@@ -1605,6 +1605,27 @@ Still open:
   tall towers hovers for some seconds at the default budget before the last has its first way.
 - `bench_flight` has no baseline row and no samples from the reference runner.
 
+### NAV-27 Lane routes and nearest lanes in a large town
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-06 | todo |
+
+**Scope.** Outline, filed by `reviews/pop23-ruling.md` and `reviews/pop23-bench-ruling.md`; expand before starting. In
+a town of 2,025 junctions and 14,784 lanes, measured in POP-23's bench: `nearest_lane` looks at every lane, 0.26 ms,
+0.35 at worst; `route` allocates and clears four lists of the graph's size, 0.35 ms for up to 800 m, 0.81 at worst. A
+car's plan makes one call of each, a virtual trip two and one, and up to four trips are routed in a tick.
+
+- *Nearest lane.* Pass over whole chunks by their bounds, as single lanes are passed over now. The same answer as
+  today for every place, also for ties and with a heading.
+- *Routes.* A planner that the caller keeps, its lists stamped by search. Nothing allocated once warm, and the same
+  routes as `LaneGraph::route`, step for step, also after chunks came and went.
+- *Users.* Trips in `euc_population`'s traffic, and `LaneRouter`.
+
+To settle: whether a search can stop after so many steps and go on in the next tick; what `routes_per_tick` should be
+once the cost is known. First measure the virtual simulation's tick with four routes in it, of 800 m and of 2 km, in
+the same town: that is the figure to better. A bench for each of the two calls, with targets.
+
 ## Module rules for implementers
 
 1. Bakes and queries are deterministic; no iteration over hash order.

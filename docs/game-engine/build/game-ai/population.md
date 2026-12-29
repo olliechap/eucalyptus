@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review), solid near the player (POP-28, review) and out of the traffic after a crash (POP-29, review); parked cars (POP-17, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review), solid near the player (POP-28, review), out of the traffic after a crash (POP-29, review) and driving to a place (POP-23, review); parked cars (POP-17, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1998,7 +1998,9 @@ overlapping, in bends too, and a networked car is drawn at most 0.066 m from whe
 **Scope.** Outline, filed by `reviews/next3-ruling.md`, cut by `reviews/next5-ruling.md`; expand before starting. What is
 left: cars that leave their line, to swerve, to drive on after a crash, to chase. Reduced and Full cars steer through
 behaviour's driver task; split that out of BEH-12 first. To settle: who holds a car's place while it steers, and the
-milestone of NAV-17, which measures these cars. A car that a player gets out of.
+milestone of NAV-17, which measures these cars. A car that a player gets out of. A car goes round what stands in its
+way: today one that must leave a lane that ends stands for good behind a road user who stands in the lane that goes on,
+half way over or closed up to them (found by hand in POP-23, 96 of 120 starts with nobody else about).
 
 ### POP-15 Lane changes
 
@@ -2748,6 +2750,10 @@ rate), so no tick writes them all. The value is seconds of delay: the lane's len
 cars, less its length at the limit; it is smoothed over 30 s and falls to 0 on an empty lane.
 `TrafficFlow::congestion(lane)` gives 0 free to 1 jammed for the density field, which makes fewer new cars there. A
 game that writes its own value for a closed street needs a way to say so. Virtual members count once they have a lane.
+What there is to win, from POP-23 (150 cars on 16 junctions, 20 min): a town of trips drives at 0.88 of the speed of one
+that wanders with lights and at 0.81 without. The shortest ways fill the middle: 137 to 155 samples of a car in each
+street there against 98 to 129 when they wander, and 19 to 24 in the corner streets against 32 to 39. Without lights the
+ratio falls with the number of cars: 0.95 with 20, 0.89 with 60.
 
 ### POP-21 Which junctions have lights
 
@@ -2940,18 +2946,286 @@ times over from one state never have the same slow tick, and the slowest at its 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-15 | todo |
+| P4 | M | POP-15 | review |
 
-**Scope.** Outline, filed by `reviews/pop15-ruling.md`; expand before starting. A live car drives to where its record
-was going, and a game can send one somewhere. To settle:
-- *Two cars side by side that each need the other's lane.* POP-15 cannot have this; here it locks a street. Settle it
-  first. One of them must take what its lane offers and get a new route.
-- *What a car keeps*: for each junction ahead, the lanes that lead the right way, not one lane. The draw then picks
-  among them, and POP-15's `needs` gives the side.
-- *Who plans.* `LaneGraph::route` allocates four lists the size of the graph at each call. Measure it at 2,000
-  junctions. A job, a few a tick, or a planner that keeps its lists. It counts 20 m for a change, traffic more.
-- *A new route*, not a new draw, for a car that has waited 2 s for room, and when a street on the way goes.
-- *The end*: reached, out of what is loaded, or no way there. Then it wanders, or parks (POP-25).
+**Goal.** A live car whose record is on a trip drives there. A game sends a car somewhere with one call, hears when it
+is there, and can have it stop there. No street locks for it, and a town without trips runs as before, to the bit.
+
+**Read first.** `reviews/pop23-ruling.md`, `reviews/pop23-speed-ruling.md`, `reviews/pop23-bench-ruling.md`,
+`reviews/pop23-review.md`. In `euc_population`: in `src/traffic.rs` `Car::draw`, `draw_again`, `link`,
+`begun`, `move_to`, `change_lanes`, `decide_entries` and `next_speed`; `src/lane_change.rs`; `src/traffic_vehicles.rs`
+(`step`, `come`); `src/store.rs` (`promote`, `demote`, `apply`); `src/plugin.rs` (`tell_of_crashes`). In `euc_nav`:
+`LaneGraph::route`, `LaneRouteStep`, `LaneKey`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/trips.rs` (new, private) | A route as streets, which lanes lead to a turn, when a plan counts, the plan itself. Unit tests |
+| `src/traffic.rs` | A car's trip: the draw, the change for a turn, the stop, the hash, two counts |
+| `src/traffic_vehicles.rs` | Who has a trip, who plans in this tick, who is there |
+| `src/store.rs`, `src/agent.rs`, `src/virtual_sim.rs` | `STOPS`, sending, arriving |
+| `src/plugin.rs`, `src/member.rs`, `src/lib.rs` | `send_member`, the hook `arrived`, `PopulationError::UnknownAgent(AgentId)` |
+| `src/traffic_density.rs` | A made car on a trip is not chosen to leave |
+| `src/agent_surface.rs` | `pop_agent` shows the trip |
+| Tests: `tests/trips.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs`, `tests/agent_surface.rs` | Below |
+| `euc_client` `examples/traffic.rs` | Key 7 |
+| `docs/guide/traffic.md`, both specs, `AGENT.md`, `progress.md` | Below |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+**API.**
+
+```rust
+/// Sends a member somewhere: its record goes on `errand`, whatever it was doing. If it has a car in the traffic, that
+/// drives there. With `stops` it stands in its lane there for `errand.dwell_s`, 60 s at most, before it drives on;
+/// without, it only passes. Refuses a member without a record (`UnknownAgent`), and a place or a time that is not a
+/// number (`Invalid`).
+pub fn send_member(world: &mut World, id: AgentId, errand: Errand, stops: bool) -> Result<(), PopulationError>;
+
+impl VirtualFlags {
+    /// Its car stands in the street where this trip ends.
+    pub const STOPS: u8 = 1 << 5;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TripEnd {
+    /// It is there. One that stops has come to a stand.
+    There,
+    /// It found no way, and wanders. Its record goes on with the trip once the car is gone.
+    GaveUp,
+}
+
+pub trait MemberHooks {
+    /// A car of the traffic came to the end of its trip. Send it on from here with [`send_member`], or take it. Not
+    /// called for a member that has no car.
+    fn arrived(&self, world: &mut World, entity: Entity, member: &PopulationMember, end: TripEnd) { /* nothing */ }
+}
+
+impl TrafficVehicles {
+    /// Where a car is driving to, if it is on a trip.
+    pub fn trip(&self, id: AgentId) -> Option<CarTrip>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarTrip {
+    pub to: WorldPos,
+    /// Junctions left on the road planned so far; none while it waits for a plan.
+    pub junctions_left: Option<u32>,
+    /// It stands there.
+    pub stands: bool,
+}
+
+pub struct TrafficStats {
+    /* as before, and */
+    /// Cars on a trip.
+    pub trips: u32,
+    /// Cars that left their planned road in this step.
+    pub missed: u32,
+}
+```
+
+Inside the crate:
+
+```rust
+/// The street a car leaves a junction by. The same in every cell and after a reload.
+struct Exit { junction: JunctionId, road: u32, reverse: bool }
+
+/// In `Car`, boxed or shared so that `Car` does not grow by the list, and none for a car that wanders.
+struct Trip {
+    to: WorldPos,
+    stops: bool,
+    /// The way planned so far, and how many of its exits are behind the car.
+    exits: Arc<[Exit]>,
+    passed: u16,
+    /// The street it ends in, and whether the goal itself is in it.
+    last: (u32, bool),
+    is_last: bool,
+    /// The car left the planned way, or gave a turn up: it draws at random until it has a new plan.
+    off: bool,
+}
+
+/// How a lane lies to a turn at the end of its street.
+enum Leads { Here, Over(Side, u8), Nowhere, NotYet }
+```
+
+**Steps.**
+
+1. **The record.** `send_member` sets `Travel` from where the member is, timed as a direct trip by the simulation's
+   own speeds, with the errand's activity and dwell. It adds one to the cursor, and sets or clears `STOPS`. The store
+   counts what was sent, so that traffic looks at its cars' records only when the count has changed. A new errand from
+   the planner clears `STOPS`. Arriving alive turns the record into a `Dwell` that begins now.
+2. **Exits from a route.** `route` with car lanes only, from the car's lane and place. Each step reached through a
+   junction gives an `Exit` of that junction and of the lane's key. The goal is the nearest car lane to the place, if
+   it is within 50 m. (Where its chunk is not loaded there is none yet, and the next plan asks again.) If not, or if
+   the place is more than 800 m off, it plans to the lane nearest to the point 800 m towards it, and that is not the
+   last part.
+3. **The draw.** `draw` counts the junctions among the hops that are drawn and so knows which exit comes next. At a
+   line it takes only connectors to that exit: first those to a lane that goes on, then those with the fewest changes
+   to the exit after it; among equals it draws as now. If there are none, or the car is off its way, it draws as now.
+   `Leads` is worked out on the street's last piece, over the cell edges, and is `NotYet` more than 300 m before the
+   line or where the end is not loaded.
+4. **Getting over.** In `change_lanes`, a car that looks in this tick and is not `Here` goes in the first round, with
+   those that need a change. It uses `move_to`, `has_way_out`, `gap_beside` and `may_begin` with 3 m/s², and begins
+   only if all the changes it needs still fit before the line. It never sets `need`, `asks` or `stop_short_m`. A dead
+   lane comes first: `need` is as before. `paying_change` leaves out a lane that lies further from the turn than its
+   own.
+5. **Off the way, and planning.** Entering a street through a junction either matches the next exit, or sets `off` and
+   counts as missed. Waiting 2 s for room, or behind somebody in the street behind the line, sets `off` too, in place
+   of drawing the same turn again; so does a street from which no lane leads to the exit any more. A car wants a plan
+   when it has a trip and is off its way in a new street, when two exits or fewer are left and the plan is not the
+   last part, or when it has none yet. At most every third tick at 60 Hz (20 a second at any rate) one car plans: the
+   one that has waited longest, then by id, of those whose front is on a lane with the line further off than `move_to`
+   asks. The way is put on in that tick: the hops go, and it draws. A car plans once a street at the most. What counts
+   towards giving up is in D6 of the ruling. `route` finds no way to a place a little behind the car on its own piece
+   of lane, for it enters no piece twice: such a car drives on and plans in the next street.
+6. **The end.** When all exits of the last part are passed and the car is in the goal's street: it is there once its
+   front is level with the place, in whatever lane. With `STOPS` it brakes for that point like for a line, at least a
+   car's length and a metre into the street, or as soon as it can if that is too near. Within 60 m of it there is no
+   change of lanes. `decide_entries` holds it like a car that lets another in. It is there when it has stood for 1 s
+   within 15 m of the point, for another may stand on it. It stands for the dwell, 60 s at most, and wanders on. A new
+   errand ends the wait at once.
+7. **Telling.** As with crashes: `step` lists who ended, and the plugin calls `arrived` before the members are
+   planned. A car that crashes, is taken or goes back to a record ends its trip in the flow without a call.
+8. **Coming alive.** `come` looks for a lane that goes the trip's way first, then for any, as now.
+9. **Hash.** A car with a trip adds the place, the exits, `passed`, `off`, the plans counted and the time it stood.
+   One without adds nothing.
+
+**Tests.** In `tests/trips.rs` unless said. `Watch` of `tests/traffic.rs` checks for touches in all of them.
+
+| Test | Shows | Control |
+|---|---|---|
+| `src/trips.rs`: `which_lanes_lead_there` | Two and three lanes, over a cell edge, with a turn from one side only: `Here`, `Over` with side and count, `Nowhere`, `NotYet` at 310 m and not at 290 | |
+| `src/trips.rs`: `a_route_is_its_streets` | Exits of a route through five junctions and four cells; the same after every chunk was taken out and put back | |
+| `a_car_drives_to_a_place` | One car on a grid of 6 by 6, 100 trips of 300 to 700 m: all end `There`, level with the place within 1 m, over the junctions of `route`. And one whose place is 20 m behind it in a street of one lane: it comes round the block | *By hand*: ignore the route in `draw`. Fewer than one in five arrive in the same time (estimate) |
+| `it_gets_over_in_time` | Two lanes each way, a turn that only one lane has, a car in the other, 120 m before the line, empty street: it turns off there, 50 of 50 | *By hand*: leave out step 4. None does |
+| `it_enters_in_the_lane_it_needs` | Two turns 80 m apart, the second from one lane only: the car comes into the street in that lane, 50 of 50 | *By hand*: drop the choice by the next exit. Some do not |
+| `two_that_need_each_others_lane` | Side by side at a red light with cars before and behind both, each in the other's lane. At green neither holds up its lane for longer than the same two without trips, plus 0.5 s. Both end `There` within 5 min. Neither gets over and both go round: it shows that nobody is held up, not that anybody gets over | *By hand*: a car whose turn needs a change stops where the change would have to begin. The cars behind both stand for good |
+| `a_town_of_trips_gets_there` | `grid` with 150 cars, with lights and without, 20 min, a new trip as each ends: at least 95 % of the trips that ended are `There`; at least 85 % of the wandering town's mean speed with lights, 75 % without | *By hand*: three seeds without step 4's rules. The mean ratio without lights is 0.840 against 0.824, so the rules are not what costs the speed; 6.3 to 7.6 % of the turns are missed against 1.2 to 2.1 %. Taken before the rules for a blocked lane; the town itself was run again after them |
+| `a_full_town_of_trips_keeps_moving` | The 250 cars and seeds of `a_full_town_keeps_moving` (`grid`) and of `a_full_town_where_lanes_end_keeps_moving` (`wide_grid`), 20 min: no touch, those tests' own limits for the longest stand (360 s with lights, at most one run of 240 s or more; under 240 s without), and at least 80 % `There` | |
+| `a_lane_that_is_blocked` | Two lanes, somebody stands in the lane that the turn needs, or in the car's own: it does not stand half way into the other one, and goes on | *By hand*: leave out either rule for a blocked lane. It stands for good |
+| `one_called_at_speed_is_there` | Sent at 16 m/s to a place 2 m ahead, or 4 m behind: `There` once, 18 and 24 m past it, and it drives on | *By hand*: there only within 15 m to either side. It stands for good |
+| `sent_again_a_little_behind_it_stays` | One that stands is sent to 2 m behind it, beside the other lane: it stays, and `arrived` runs again | *By hand*: always ask for a route. It drives round the block |
+| `a_place_in_a_queue` | Second in a queue that has no room in the next street, its place 3 m ahead: `There` as it passes | *By hand*: give the way up there too. Nobody is told |
+| `what_the_hook_sends_is_in_the_record` | Sent on from `arrived`, after `There` and after `GaveUp`: the trip begins at the car, and its record keeps the new activity | *By hand*: call the hook without `LiveMembers` in the world. The old activity comes back |
+| `src/traffic.rs`: `a_long_one_stops_behind_a_junction` | 18 m long, its place 1 m into a street: it stands with its rear out of the junction, and is there | *By hand*: as for one called at speed |
+| `src/traffic.rs`: `a_stop_in_a_lane_that_ends` | 160 places in a lane that ends: it stands in one lane, never half way, and then leaves the lane | *By hand*: begin a needed change at the stop, or stop before a change is over. It stands across both |
+| `src/traffic.rs`: `stops_where_lanes_end_let_all_through` | Nine cars, each with a stop, where two of three lanes end, 60 seeds: no touch, all through in 2 min | |
+| `a_stop_behind_somebody` | The place is behind somebody who stands there: the car goes round and arrives | *By hand*: as above, the rule for its own lane |
+| `a_blocked_street_is_driven_round` | Somebody stands in the only lane of a street on the way: the cars take another one and arrive | |
+| `no_way_there` | The place is in a street that no lane leads into: `GaveUp`, once, within six streets, and the car goes on moving. The record still has its trip | |
+| `it_stops_and_waits` | `stops`, 10 s: it stands within 2 m of the place for 10 s, within a tick, then drives on. Sent on after 3 s, it goes at once. A second one to the same place ends `There` behind it. An hour's dwell: 60 s | |
+| `the_junction_is_free_meanwhile` | It stops 6 m before a line without lights: 20 cars that cross there lose no more than 0.5 s on the mean | *By hand*: leave out the hold. They wait |
+| `those_behind_it` | One lane: all behind it drive on afterwards. Two lanes: at least half go round it | |
+| `the_record_of_a_trip` | A record under way comes alive, drives, goes back half way and keeps its trip. One that arrived alive dwells for what its errand said. One sent while it was a record comes alive, drives there and stops | |
+| `who_is_told` | `arrived` once for each trip, with the entity alive; sending the next errand from the hook works; not called after a crash, a taken car or a demotion | |
+| `a_made_car_is_sent` | It is not taken away for being too many while it drives, and may go once it is there | |
+| `the_same_with_workers` | 10 min, 150 cars with trips, 0 and 3 workers, and cars put in in another order: the same hash on every tick | |
+| `a_street_ahead_goes_and_comes` | A chunk on the planned way goes while the car is two streets before it and comes back: it arrives, and it needs no plan because of that. A chunk whose way out is gone for good: a new plan, and it arrives. A place that is not loaded: the car drives to the edge, and on when it loads | |
+| `tests/traffic_alloc.rs` | 150 cars with trips: a tick in which nobody plans allocates nothing | |
+
+Every test that is there passes unchanged. Print the hash of `ten_minutes_without_a_touch`'s towns before and after,
+by hand: they are the same.
+
+**Bench.** `bench_trips` in `tests/bench.rs`: `bench_traffic_vehicles`' 150 cars, in the middle of a town of 45 by 45
+junctions, twice: in one all are on trips of 1 to 2 km and get a new one at the end, in the other they wander. Record
+by how much population's tick is longer. Target 0.05 ms, limit 0.15 ms (estimate: 0.02 to 0.05). Print plans a second,
+the median and worst plan, the longest wait for one, and the worst tick. If a plan takes more than 1 ms or a car waits
+more than 5 s for one, tell me and do not widen anything. `bench_minimal_traffic`, `bench_traffic_vehicles` and
+`bench_road_users` stay within 5 % of the same machine's numbers from before.
+
+**Settings.** None. **Goldens.** None.
+
+**The rest.**
+- *`pop_agent`* gets `trip`: `to`, `stops`, `junctions_left`, `stands`; null without one. No new tool.
+- *Guide*, a section "Send a car somewhere" after "Take a car": a taxi in ten lines (pick a car near, `send_member`,
+  the hook, send it on), what `stops` does, and the limits a game meets. "What is not built yet" loses its line on
+  cars that only wander.
+- *Example*, key 7: somebody stands at the edge of a street; the nearest car that is not a lorry is sent there,
+  painted yellow, and stops. After 6 s it is sent to the far corner of the town. The camera stands across the street
+  from them. Its own test: the car stops within 3 m of them within 3 min, and then ends its second trip `There`.
+
+**Limits to write down.**
+
+- A car does not ask to be let over for a turn. In dense traffic it misses one now and then and drives round.
+- It stops in the lane it is in, not at the kerb, and those behind it wait or go round (POP-25).
+- It stands for 60 s at the most. To keep it longer, take it: one that must leave a lane that ends may stand half way
+  behind it for as long as it stands.
+- A car made by `TrafficDensity` has no trip unless a game sends it, and its record goes when its car does. Mark it
+  notable to keep it.
+- A place further than 50 m from every lane is never reached. One that is not loaded is driven towards by the straight
+  line, 800 m at a time: at a river that can be the wrong bank, and then the car gives up.
+- It arrives on the side of the street that is nearest to the place.
+- Lights and full streets do not count in the plan before POP-20.
+- After a live car has arrived, its record's next errand begins only when the car is a record again.
+- A trip that goes on as a record keeps its time of arrival. A car that was late is there at once.
+- In full streets a car may give up near its place: 12 % did in the fullest test town (250 cars on 16 junctions, no
+  lights, lanes that end). The hook says so; send it again if it matters.
+- Cars on trips take the shortest way and do not avoid full streets, so the middle of a town fills (POP-20).
+- In a town of 2,025 loaded junctions one plan takes 0.7 ms, 1.1 at worst, in one tick; at most one is made every third
+  tick (NAV-27).
+- A car that has closed up to somebody who stands in its lane cannot go round any more, as before (POP-15, POP-27).
+- A car takes a new order only while its line is far enough off: from a stand 12 m and its own length, more at speed. One
+  that is nearer drives on and comes round, also to a place where it stands.
+- One that is called at speed stops as soon as it can, 20 m further on at 58 km/h, and is there.
+- A car that arrives as a record does not stop in the street. It dwells as a record, and drives on if it comes alive
+  then.
+- A car that must leave a lane that ends may stand for good behind a road user who stands in the lane that goes on,
+  half way over or behind them. As before (POP-27); it goes round nobody there until POP-14.
+
+**Not in it.** The kerb and parking (POP-25). Asking for room before a turn. Buses, and streets for some vehicles
+only. Following or fleeing somebody (POP-14). A road shown on the player's map: a game has `LaneGraph::route`.
+Pedestrians.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target and the others
+hold; the usual gate passes with `check-server`, `check-code-pins`, `check-feature-tests` and `check-plan`.
+
+**Review.** The Decision Maker, with two rows of eight pictures of key 7: half a second apart up to the stop, and a
+second apart from where it drives off. Look for: the car stops level with the person, in its lane, not in the
+junction; the one behind it stands with a gap or goes round; it drives off into the street that its way needs.
+
+**Built, and what differs from the text above.** The rulings are `reviews/pop23-ruling.md` (the text),
+`reviews/pop23-speed-ruling.md` (the limits for the speed) and `reviews/pop23-bench-ruling.md` (what a plan costs).
+One protected entry, `bench_trips`. No change in `euc_nav`, no crate edge, code-pin row, golden, setting or crate.
+The towns without trips have the same hashes as before, tick for tick.
+
+- **A lane in which somebody stands** (not in the text). The example's taxi stood for good half way into the outer lane
+  behind a car at a stop: the change for its turn had begun and could not end. Now a car makes no change for a turn into
+  a lane that is blocked before the line, by a road user or by a car at its trip's end, and begins one only if it can be
+  over even if the one ahead there stops for good. Where its own lane is blocked, neither the turn nor the last 60 m
+  before the place keep it there.
+- The streaming test is in `tests/trips.rs`, beside the others of trips. There are 22 tests there, 2 min with
+  `--release`, two unit tests in `src/trips.rs` and three in `src/traffic.rs`.
+- **From the review** (`reviews/pop23-review.md`), each shown first by a test that failed: a car that stands past its place
+  is there however far; hooks run with `LiveMembers` in the world, `crashed` too; a queue in the street of the place does
+  not give the way up; a car stops only once a change of lanes is over, and begins none that its lane needs while it
+  stands there or is within 15 m of it.
+- **A place beside the car needs no route.** `route` wants 20 m for a change of lanes and finds no way backwards, so a
+  car sent to a place 3 m ahead in the next lane drove round the block. Now a place up to 20 m ahead in the car's own
+  street, or for one that stops up to 15 m behind, is planned without it.
+- *By hand*, each of these fails the test that is there for it: no route in `draw`, no step 4, no choice by the next exit,
+  no hold at the line, neither of the rules for a blocked lane.
+
+| Trips, 20 min | There | Gave up | Turns missed | Longest stand |
+|---|---|---|---|---|
+| 150 cars, lights | 913 | 0 | 122 of 4,794 | 87 s |
+| 150 cars, no lights | 1,429 | 3 | 139 of 8,120 | 25 s |
+| 250 cars, lights, three seeds | 811, 845, 745 | 2, 6, 7 | 153 to 229 of about 5,250 | 92 s |
+| 250 cars, no lights | 1,228 | 60 | 294 of 9,988 | 25 s |
+| 250 cars, lights, lanes that end | 820 | 23 | 596 of 6,346 | 33 s |
+| 250 cars, no lights, lanes that end | 1,028 | 145 | 1,043 of 11,110 | 28 s |
+
+With 150 cars the mean speed is 2.52 m/s with lights (wandering 2.86) and 4.28 without (5.27). Of 100 trips by one car
+the longest took 175 s, and each ended at most 0.23 m past its place. A car that stops 6 m before a line makes those who
+cross there 0.03 s slower on the mean (6.41 s against 6.38). Behind one that stands, 6 of 7 went round where there are two
+lanes.
+
+| Bench, 4-core container | Now | Before |
+|---|---|---|
+| `bench_trips` (what trips add) | 0.017 to 0.022 ms; worst tick 1.35 to 1.59 against 0.54 to 3.7 | new |
+| one plan, 2,025 junctions | median 0.65 to 0.76 ms, worst 1.05 to 1.20; 0.8 a second; at most 3 ticks from when a car may plan, 23 s without a plan for one near its line | new |
+| `bench_traffic_vehicles` | 0.116 to 0.119 ms | 0.114 to 0.117 ms |
+| `bench_road_users` | 0.089 to 0.093 ms | 0.090 to 0.094 ms |
+| `bench_minimal_traffic` | 0.053 ms | 0.051 ms |
 
 ### POP-24 What making cars costs
 
@@ -2976,6 +3250,7 @@ flow; a parked one starts and joins it. To settle:
 - *The spot* it picks, and holds from then on. A gap a car can join from the kerb: POP-15's checks, from standing.
 - *What it becomes*: a member that parks is a `PARKED` record in that spot, and D3's drawn car gives way to it.
 - *Owners*: a record with a home has its car near it. Nobody walks to it before POP-06.
+- *What POP-23 leaves*: a car that stops at its goal stands in its lane; here it goes to the kerb.
 
 ### POP-26 Parked cars online
 

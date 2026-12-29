@@ -7,6 +7,8 @@
 //! Cars near the camera have a body: in one street they push loose crates about, and somebody who
 //! walks to and fro without looking, whom the traffic is not told of. In another, a car is driven
 //! into the back of a queue: those it strikes are thrown, and the others stay behind them.
+//! Somebody at the edge of a street calls a taxi: a car of the traffic drives to them, stops, and is
+//! sent on.
 //! `docs/guide/traffic.md` says how a game does the same.
 //!
 //! ```text
@@ -17,12 +19,13 @@
 //! EUC_TRAFFIC_CAMERA=crossing cargo run --release -p euc_client --example traffic
 //! EUC_TRAFFIC_CAMERA=bodies cargo run --release -p euc_client --example traffic
 //! EUC_TRAFFIC_CAMERA=crash cargo run --release -p euc_client --example traffic
+//! EUC_TRAFFIC_CAMERA=taxi cargo run --release -p euc_client --example traffic
 //! ```
 //!
 //! 1 looks from above the town, 2 from a street corner, 3 walks down a street and back, 4 looks at
 //! the one who crosses, 5 at the crates and the one who does not look, with every car orange that
 //! has a body, 6 at a queue behind somebody who stands in the road, and a car that comes too fast (6
-//! again sends another), and Esc quits.
+//! again sends another), 7 at somebody who calls a taxi (7 again calls another), and Esc quits.
 //!
 //! [`Town`] is the simulation: an ECS world with physics, vehicles and population, stepped at a
 //! fixed rate with no window or GPU. [`TrafficGame`] steps it and draws it.
@@ -33,6 +36,7 @@ mod roads;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
 
 use euc_asset_db::AssetId;
 use euc_client::{Camera, Client, ClientArgs, ClientDesc, Game, InputDesc, CLIENT_USAGE, PLAYER};
@@ -50,12 +54,13 @@ use euc_physics::{
 };
 use euc_platform::KeyCode;
 use euc_population::{
-    install_population, population_tick_on_lanes, AgentId, ArchetypeId, ArchetypeRole, CapacityMap,
-    DensityCurve, DistrictId, DistrictMap, DistrictRules, DriverParams, Errand, LiveMembers,
-    NoHooks, ParkedCars, PopulationConfig, PopulationDriver, PopulationProfile, PopulationSources,
-    PopulationTables, PopulationTiers, RoadUser, RoadUsers, ShownCar, SignalPlan, SpotKey,
-    TierRules, TierSource, TileCapacity, TrafficDensity, TrafficModel, TrafficPose,
-    TrafficVehicles, ViewCone, VirtualAgent, VirtualPlanner, WeightedArchetype,
+    install_population, population_tick_on_lanes, send_member, ActivityRef, AgentId, ArchetypeId,
+    ArchetypeRole, CapacityMap, DensityCurve, DistrictId, DistrictMap, DistrictRules, DriverParams,
+    Errand, LiveMembers, MemberHooks, ParkedCars, PopulationConfig, PopulationDriver,
+    PopulationMember, PopulationProfile, PopulationSources, PopulationTables, PopulationTiers,
+    RoadUser, RoadUsers, ShownCar, SignalPlan, SpotKey, TierRules, TierSource, TileCapacity,
+    TrafficDensity, TrafficModel, TrafficPose, TrafficVehicles, TripEnd, ViewCone, VirtualAgent,
+    VirtualPlanner, WeightedArchetype,
 };
 use euc_renderer::{GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData};
 use euc_vehicles::{
@@ -115,6 +120,13 @@ const QUEUE: (f32, f32) = (172.0, 2.0 * BLOCK_M + 1.75);
 const QUEUE_CARS: usize = 3;
 const RUN_UP_M: f32 = 14.0;
 const CRASH_MPS: f32 = 14.0;
+/// Who calls a taxi: where they stand, at the edge of a street, how long it waits there, and where it
+/// takes them.
+const CALLS: (f32, f32) = (56.0, 6.6);
+const TAXI_WAITS_S: f32 = 6.0;
+const TAXI_GOES: (f32, f32) = (2.0 * BLOCK_M + 6.0, 1.5 * BLOCK_M);
+/// The archetype that is no taxi.
+const LORRY: ArchetypeId = ArchetypeId(3);
 /// How high the hatchback's middle is over the road.
 const HATCHBACK_UP_M: f32 = 0.82;
 
@@ -135,6 +147,8 @@ enum View {
     Bodies,
     /// At the queue that somebody drives into.
     Crash,
+    /// At the one who calls a taxi.
+    Taxi,
 }
 
 impl View {
@@ -147,6 +161,8 @@ impl View {
             View::Crossing => (at(112.0, 3.6, 102.0), at(99.0, 0.6, 118.0)),
             View::Bodies => (at(40.0, 5.5, 115.0), at(58.0, 0.2, 99.0)),
             View::Crash => (at(143.0, 8.5, 221.0), at(147.0, 0.2, 202.0)),
+            // From across the street.
+            View::Taxi => (at(66.0, 4.6, -13.0), at(56.0, 0.3, 3.5)),
             View::Walk(seconds) => {
                 let (x, way) = Self::walked(seconds);
                 let z = WALK_Z_M;
@@ -309,6 +325,38 @@ impl Crasher {
     }
 }
 
+/// The car that was called.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Taxi {
+    /// On its way to who called it.
+    Comes(AgentId),
+    /// It stands there, for so long still.
+    Waits(AgentId, f32),
+    /// On its way with them.
+    Goes(AgentId),
+    There(AgentId),
+}
+
+impl Taxi {
+    fn id(self) -> AgentId {
+        match self {
+            Taxi::Comes(id) | Taxi::Waits(id, _) | Taxi::Goes(id) | Taxi::There(id) => id,
+        }
+    }
+}
+
+/// Whose trips ended, as population tells it.
+#[derive(Clone, Default)]
+struct Arrivals(Arc<Mutex<Vec<(AgentId, TripEnd)>>>);
+
+impl MemberHooks for Arrivals {
+    fn arrived(&self, _: &mut World, _: Entity, member: &PopulationMember, end: TripEnd) {
+        if let Ok(mut arrivals) = self.0.lock() {
+            arrivals.push((member.id, end));
+        }
+    }
+}
+
 /// The simulation: the world, its streets, and the tick.
 struct Town {
     world: World,
@@ -320,6 +368,8 @@ struct Town {
     /// The car that is not population's.
     stands: Entity,
     crasher: Option<Crasher>,
+    taxi: Option<Taxi>,
+    arrivals: Arrivals,
     /// Each tick's places before it ran, which the drawing blends from.
     places: TickRecorder,
 }
@@ -405,8 +455,9 @@ impl Town {
             crates.push(crate_);
         }
 
+        let arrivals = Arrivals::default();
         let config = PopulationConfig::default();
-        let driver = PopulationDriver::new(Stay, NoHooks);
+        let driver = PopulationDriver::new(Stay, arrivals.clone());
         install_population(&mut world, GridDesc::default(), config, driver)
             .map_err(|e| e.to_string())?;
         let mut traffic =
@@ -465,6 +516,8 @@ impl Town {
             crates,
             stands,
             crasher: None,
+            taxi: None,
+            arrivals,
             places: TickRecorder::new(),
         };
         town.set_out_crates()?;
@@ -505,10 +558,79 @@ impl Town {
             users.push(RoadUser::person(at(QUEUE.0, 0.0, QUEUE.1), Vec3::ZERO));
             self.crash()?;
         }
+        if view == View::Taxi {
+            self.call_taxi();
+        }
         self.world.insert_resource(RoadUsers(users));
         population_tick_on_lanes(&mut self.world, self.ticks, &mut self.lanes, None);
         self.world.run_schedule();
         self.dreamer.walk(&self.world);
+        self.drive_taxi()
+    }
+
+    /// Sends the nearest car that is no lorry to who stands at the edge of the street, unless one
+    /// is called already.
+    fn call_taxi(&mut self) {
+        if self.taxi.is_some() || self.ticks < FILLS_TICKS {
+            return;
+        }
+        let there = at(CALLS.0, 0.0, CALLS.1);
+        let cars = self.cars().into_iter().filter_map(|(id, car, _)| {
+            let member = self.world.get::<PopulationMember>(car)?;
+            let place = self.world.get::<WorldTransform>(car)?;
+            let traffic = self.world.resource::<TrafficVehicles>()?;
+            let drives = traffic.flow().pose(&self.lanes, id).is_some();
+            (drives && member.archetype != LORRY).then(|| (place.position.distance(there), id))
+        });
+        let nearest = cars.min_by(|a, b| a.0.total_cmp(&b.0));
+        // It would wait there for a minute: it is sent on before.
+        let is_sent = |id: &AgentId| {
+            let errand = Errand {
+                activity: ActivityRef::NONE,
+                destination: there,
+                dwell_s: 60.0,
+            };
+            send_member(&mut self.world, *id, errand, true).is_ok()
+        };
+        let id = nearest.map(|(_, id)| id).filter(is_sent);
+        self.taxi = id.map(Taxi::Comes);
+    }
+
+    /// What the taxi does next. Another one is called if it gave up or is gone.
+    fn drive_taxi(&mut self) -> Result<(), String> {
+        let ended = self
+            .arrivals
+            .0
+            .lock()
+            .map(|mut told| std::mem::take(&mut *told));
+        let ended = ended.map_err(|e| e.to_string())?;
+        let Some(taxi) = self.taxi else {
+            return Ok(());
+        };
+        let id = taxi.id();
+        let end = ended.iter().find(|end| end.0 == id).map(|end| end.1);
+        let live = self.world.resource::<LiveMembers>();
+        let is_gone = live.is_none_or(|live| live.entity(id).is_none());
+        self.taxi = match (taxi, end) {
+            (Taxi::There(_), _) => Some(taxi),
+            (_, Some(TripEnd::GaveUp)) => None,
+            _ if is_gone => None,
+            (Taxi::Comes(_), Some(TripEnd::There)) => Some(Taxi::Waits(id, TAXI_WAITS_S)),
+            (Taxi::Goes(_), Some(TripEnd::There)) => Some(Taxi::There(id)),
+            (Taxi::Waits(_, left_s), _) if left_s > 0.0 => {
+                Some(Taxi::Waits(id, left_s - 1.0 / TICK_HZ as f32))
+            }
+            (Taxi::Waits(..), _) => {
+                let errand = Errand {
+                    activity: ActivityRef::NONE,
+                    destination: at(TAXI_GOES.0, 0.0, TAXI_GOES.1),
+                    dwell_s: 0.0,
+                };
+                send_member(&mut self.world, id, errand, false).map_err(|e| e.to_string())?;
+                Some(Taxi::Goes(id))
+            }
+            _ => Some(taxi),
+        };
         Ok(())
     }
 
@@ -631,6 +753,7 @@ struct Paints {
     skin: MaterialId,
     /// The one driven into the queue, and a car that has a body, in the view that shows those.
     solid: MaterialId,
+    taxi: MaterialId,
     wood: MaterialId,
     tail: MaterialId,
     red: MaterialId,
@@ -646,8 +769,9 @@ struct TrafficGame {
     paints: Paints,
     cars: BTreeMap<Drawn, CarBoxes>,
     lights: Vec<(SignalSlotId, InstanceId)>,
-    /// Legs, coat and head of the one who crosses, and of the one who does not look.
-    walkers: [[InstanceId; 3]; 2],
+    /// Legs, coat and head of the one who crosses, of the one who does not look, and of the one who
+    /// calls a taxi.
+    walkers: [[InstanceId; 3]; 3],
     crates: Vec<InstanceId>,
 }
 
@@ -660,6 +784,7 @@ impl TrafficGame {
             Ok("crossing") => View::Crossing,
             Ok("bodies") => View::Bodies,
             Ok("crash") => View::Crash,
+            Ok("taxi") => View::Taxi,
             _ => View::Above,
         };
         let (cube, paints) = paint(client)?;
@@ -677,7 +802,7 @@ impl TrafficGame {
                 part(paints.skin)?,
             ])
         };
-        let walkers = [walker(4)?, walker(5)?];
+        let walkers = [walker(4)?, walker(5)?, walker(2)?];
         let crates = town.crates.iter().map(|_| part(paints.wood));
         let crates = crates.collect::<Result<_, _>>()?;
         Ok(Self {
@@ -789,7 +914,10 @@ impl TrafficGame {
                     ids
                 }
             };
-            let color = if solid.contains(&car) || car == Drawn::Crasher {
+            let taxi = self.town.taxi.map(|taxi| Drawn::Drives(taxi.id()));
+            let color = if taxi == Some(car) {
+                self.paints.taxi
+            } else if solid.contains(&car) || car == Drawn::Crasher {
                 self.paints.solid
             } else {
                 paint
@@ -810,7 +938,12 @@ impl TrafficGame {
                 .set_transform(*crate_, place.position, place.rotation, Vec3::ONE * CRATE_M)
                 .map_err(|e| e.to_string())?;
         }
-        let feet = [self.town.walker.pos(), self.town.dreamer.feet];
+        // Who called the taxi is in it while it goes.
+        let calls = match self.town.taxi {
+            Some(Taxi::Goes(_) | Taxi::There(_)) => at(CALLS.0, -5.0, CALLS.1),
+            _ => at(CALLS.0, 0.0, CALLS.1),
+        };
+        let feet = [self.town.walker.pos(), self.town.dreamer.feet, calls];
         for (walker, feet) in self.walkers.into_iter().zip(feet) {
             for (part, (up, size)) in walker.into_iter().zip([
                 (0.43, Vec3::new(0.24, 0.86, 0.32)),
@@ -842,12 +975,13 @@ const WALK: InputAction = InputAction::button("town.walk").local();
 const CROSSING: InputAction = InputAction::button("town.crossing").local();
 const BODIES: InputAction = InputAction::button("town.bodies").local();
 const CRASH: InputAction = InputAction::button("town.crash").local();
+const TAXI: InputAction = InputAction::button("town.taxi").local();
 const QUIT: InputAction = InputAction::button("town.quit").local();
 
 fn input() -> InputDesc {
     let bind = |action: InputAction, key| Binding::new(action.id, Control::Key(key), Trigger::Down);
     InputDesc {
-        actions: vec![ABOVE, STREET, WALK, CROSSING, BODIES, CRASH, QUIT],
+        actions: vec![ABOVE, STREET, WALK, CROSSING, BODIES, CRASH, TAXI, QUIT],
         contexts: vec![InputContext::new("town", 10)
             .bind(bind(ABOVE, KeyCode::Digit1))
             .bind(bind(STREET, KeyCode::Digit2))
@@ -855,6 +989,7 @@ fn input() -> InputDesc {
             .bind(bind(CROSSING, KeyCode::Digit4))
             .bind(bind(BODIES, KeyCode::Digit5))
             .bind(bind(CRASH, KeyCode::Digit6))
+            .bind(bind(TAXI, KeyCode::Digit7))
             .bind(bind(QUIT, KeyCode::Escape))],
     }
 }
@@ -874,6 +1009,7 @@ impl Game for TrafficGame {
             (CROSSING, View::Crossing),
             (BODIES, View::Bodies),
             (CRASH, View::Crash),
+            (TAXI, View::Taxi),
         ] {
             if pressed(action) {
                 self.view = view;
@@ -882,6 +1018,9 @@ impl Game for TrafficGame {
                 }
                 if view == View::Crash {
                     self.town.crash_again()?;
+                }
+                if view == View::Taxi {
+                    self.town.taxi = None;
                 }
             }
         }
@@ -938,6 +1077,7 @@ fn paint(client: &mut Client) -> Result<(GeometryId, Paints), String> {
             material("teal", [0.03, 0.30, 0.28], 0.0)?,
         ],
         solid: material("solid", [0.95, 0.22, 0.02], 0.3)?,
+        taxi: material("taxi", [1.0, 0.62, 0.0], 0.15)?,
         wood: material("wood", [0.42, 0.26, 0.12], 0.0)?,
         glass: material("glass", [0.02, 0.03, 0.04], 0.0)?,
         skin: material("skin", [0.45, 0.28, 0.20], 0.0)?,
@@ -1137,6 +1277,41 @@ mod tests {
         }
     }
 
+    /// The taxi stops beside who called it, waits, and brings them to the far corner.
+    #[test]
+    fn a_taxi_is_called() {
+        let mut town = Town::new(SimJobs::new(0)).unwrap();
+        let mut stands = None;
+        let mut was = None;
+        let mut called = 0;
+        while !matches!(town.taxi, Some(Taxi::There(_))) {
+            town.tick(View::Taxi).unwrap();
+            if called == 0 && town.taxi.is_some() {
+                called = town.ticks;
+            }
+            if let Some(Taxi::Waits(id, _)) = town.taxi {
+                let traffic = town.world.resource::<TrafficVehicles>().unwrap();
+                let front = traffic.flow().pose(&town.lanes, id).unwrap();
+                let off = front.pos.relative_to(at(CALLS.0, 0.0, CALLS.1));
+                assert!(off.x.abs() < 3.0 && off.z.abs() < 6.0, "{off:?}");
+                assert!(front.speed_mps < 0.1);
+                stands = stands.or(Some(town.ticks));
+            }
+            if town.taxi.map(Taxi::id) != was {
+                was = town.taxi.map(Taxi::id);
+                println!("{:?} in tick {}", town.taxi, town.ticks);
+            }
+            let first = stands.unwrap_or(town.ticks) - called;
+            assert!(first < 180 * u64::from(TICK_HZ), "it does not come");
+            assert!(town.ticks < 400 * u64::from(TICK_HZ), "it does not go");
+        }
+        println!(
+            "it stands in tick {stands:?} and is there in {}",
+            town.ticks
+        );
+        assert!(stands.is_some());
+    }
+
     #[test]
     fn the_town_fills_and_drives() {
         for view in [
@@ -1145,6 +1320,7 @@ mod tests {
             View::Walk(0.0),
             View::Crossing,
             View::Bodies,
+            View::Taxi,
         ] {
             let mut town = Town::new(SimJobs::new(0)).unwrap();
             for _ in 0..FILLS_TICKS {
