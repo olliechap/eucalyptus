@@ -3243,7 +3243,7 @@ rest goes, and take it out if it is cheap. The target is 0.5 ms, so nothing wait
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | POP-17, POP-23 | todo |
+| P5 | M | POP-17, POP-23 | review |
 
 **Goal.** A car that a game sends somewhere to stop pulls in to the kerb there if there is room, stands as long as it
 was told to while the traffic drives by, and pulls out again when there is a gap. No street locks for it. A town
@@ -3399,7 +3399,8 @@ itself.
 **Scope.** Outline, filed by `reviews/pop17-ruling.md`; expand before starting. The server has the bodies near each
 player. A client works out the list itself, from the seed, its lanes, the profiles and the hour, and draws it. To
 settle: how a client learns which spots are gone, and that a vehicle it gets is the one on its list (a mirror of the
-`SpotKey`, on gameplay's side: population has no edge to replication); what two that differ do.
+`SpotKey`, on gameplay's side: population has no edge to replication); what two that differ do; that a client's
+own list draws no car where one of the traffic stands at the kerb (POP-25).
 
 ### POP-27 Traffic sees what is in the road
 
@@ -4102,7 +4103,15 @@ traffic; one of the traffic parks and joins the list. To settle:
   what is saved.
 - *Records*: a member that parks for good is `PARKED` in that spot, and the drawn car gives way to it. One that dwells
   comes alive at the kerb and not in the lane.
-- *Which can leave*: only one with a free spot ahead of it. Whether to wait for reverse.
+- *Which can leave*: one with the road ahead of it that the way out sweeps (`kerb::sweeps_m`), by the list's own cars,
+  which the flow does not see. One free spot is not enough: that leaves 7.0 m at least where a car of 4.5 m needs 7.1,
+  and 6.6 m where one of 5.2 m needs 7.5 (`reviews/pop25-review.md`). Its way out is drawn from a car that stands
+  straight and up to 0.2 m beside the middle, not from a way in.
+- *Where one can park for good*: it needs no third spot now, so two in a row; it leaves when the road ahead is free.
+  Whether two are enough, or whether reverse comes first: count free pairs in the example's town before choosing.
+- *The share holds*: more can leave than come, so a test shows that the profile's share holds over an hour.
+- *Who holds the spot*: the flow until the list has it, in the same tick. One that parks leaves the count of its
+  district; one at the kerb is still in it.
 - *Owners*: a record with a home has its car near it. Nobody walks to it before POP-06.
 
 ## Module rules for implementers

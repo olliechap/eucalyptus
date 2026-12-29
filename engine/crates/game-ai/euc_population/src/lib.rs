@@ -48,6 +48,7 @@ mod density;
 mod district;
 mod ids;
 mod junctions;
+mod kerb;
 mod kinds;
 mod lane_change;
 mod lane_router;

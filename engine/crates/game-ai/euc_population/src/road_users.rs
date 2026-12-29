@@ -215,6 +215,17 @@ impl InWays {
         Some(a)
     }
 
+    /// Those of them that are no further off than this.
+    pub(crate) fn within(self, most_m: f32) -> Option<Self> {
+        if self.nearest.gap_m > most_m {
+            None
+        } else if self.first_to_stop.gap_m > most_m {
+            Some(Self::one(self.nearest))
+        } else {
+            Some(self)
+        }
+    }
+
     /// The same with `m` of road before them.
     pub(crate) fn after(self, m: f32) -> Self {
         let after = |one: InWay| InWay {

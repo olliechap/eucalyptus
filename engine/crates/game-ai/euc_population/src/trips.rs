@@ -31,7 +31,7 @@ const IN_VAIN: u8 = 6;
 const LOOK_PIECES: usize = 8;
 /// Another part is planned while this many junctions of the last one are left.
 const LEFT_TO_PLAN: usize = 2;
-/// The longest a car stands in the street where its trip ends.
+/// The longest a car stands in its lane where its trip ends.
 pub(crate) const STANDS_S: f32 = 60.0;
 /// It is there once it has stood this long, this near before the place: another may stand on it.
 const STOOD_S: f32 = 1.0;
@@ -59,6 +59,8 @@ pub struct CarTrip {
     pub junctions_left: Option<u32>,
     /// It stands there.
     pub stands: bool,
+    /// It has a place at the kerb: it pulls in, stands there or waits to pull out.
+    pub at_kerb: bool,
 }
 
 /// The street a car leaves a junction by.
@@ -267,7 +269,7 @@ fn plan_beside(
 /// A car's trip. A clone shares the way.
 #[derive(Clone, Debug)]
 pub(crate) struct Trip {
-    to: WorldPos,
+    pub(crate) to: WorldPos,
     /// How long it stands there; none for one that only passes.
     stands_s: Option<f32>,
     plan: Plan,
@@ -288,6 +290,8 @@ pub(crate) struct Trip {
     goal_m: Option<f32>,
     stood_s: f32,
     is_there: bool,
+    /// It stands at the kerb, in nobody's way.
+    at_kerb: bool,
 }
 
 /// What a car on a trip is told to do.
@@ -301,7 +305,7 @@ impl Trip {
     pub(crate) fn new(order: Order) -> Self {
         Self {
             to: order.to,
-            stands_s: order.stands_s.map(|s| s.clamp(0.0, STANDS_S)),
+            stands_s: order.stands_s.map(|s| s.max(0.0)),
             plan: Plan {
                 exits: Arc::default(),
                 at: order.to,
@@ -318,14 +322,16 @@ impl Trip {
             goal_m: None,
             stood_s: 0.0,
             is_there: false,
+            at_kerb: false,
         }
     }
 
-    pub(crate) fn shown(&self) -> CarTrip {
+    pub(crate) fn shown(&self, at_kerb: bool) -> CarTrip {
         CarTrip {
             to: self.to,
             junctions_left: (!self.off).then(|| (self.plan.exits.len() - self.passed) as u32),
             stands: self.is_there,
+            at_kerb,
         }
     }
 
@@ -516,12 +522,47 @@ impl Trip {
         self.is_there
     }
 
+    /// [`Self::moves`] for a car whose place is at the kerb: it is there once it stands in it.
+    pub(crate) fn stands_at_kerb(&mut self, is_standing: bool, dt: f32) -> bool {
+        self.at_kerb = true;
+        if self.is_there {
+            self.stood_s += dt;
+            return false;
+        }
+        self.stood_s = if is_standing { self.stood_s + dt } else { 0.0 };
+        self.is_there = self.stands_s.is_none() || self.stood_s >= STOOD_S;
+        self.is_there
+    }
+
+    /// It is on its way to the kerb, and nowhere yet.
+    pub(crate) fn is_coming_to_kerb(&mut self) {
+        self.stood_s = 0.0;
+    }
+
+    /// The beginning of a tick in which its car is in a parking lane: it plans nothing there.
+    pub(crate) fn rests(&mut self) {
+        self.missed = false;
+        self.asked = None;
+        self.goal_m = None;
+    }
+
+    /// The road to where it is to stop, for one that still drives there and is in that street.
+    pub(crate) fn drives_to_stop_m(&self) -> Option<f32> {
+        self.stands_s?;
+        self.goal_m.filter(|_| !self.is_there)
+    }
+
     /// Whether nothing is left of it: it only passed the place, or it has stood there long enough.
     pub(crate) fn is_over(&self) -> bool {
         self.is_there
-            && self
-                .stands_s
-                .is_none_or(|stands_s| self.stood_s >= stands_s)
+            && self.stands_s.is_none_or(|stands_s| {
+                let most_s = if self.at_kerb {
+                    f32::INFINITY
+                } else {
+                    STANDS_S
+                };
+                self.stood_s >= stands_s.min(most_s)
+            })
     }
 
     /// What it is, for a hash.

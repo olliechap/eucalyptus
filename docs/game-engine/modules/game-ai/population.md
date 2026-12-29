@@ -318,9 +318,9 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
 - In full streets a car may give up near its place: 12 % did in the fullest test town. The hook says so; send it again if
   it matters.
 - Cars on trips take the shortest way and do not avoid lights or full streets, so the middle of a town fills (POP-20).
-- It stops in the lane it is in, not at the kerb, and those behind it wait or go round (POP-25). It stands for 60 s at
-  the most. A car that has closed up to it cannot go round any more. One that is called at speed stops as soon as it can,
-  20 m further on at 58 km/h.
+- Where there is no place at the kerb (POP-25) it stops in the lane it is in, and those behind it wait or go round.
+  There it stands for 60 s at the most. A car that has closed up to it cannot go round any more. One that is called at
+  speed stops as soon as it can, 20 m further on at 58 km/h.
 - A car takes a new order only while its line is far enough off: from a stand 12 m and its own length, more at speed. One
   that is nearer drives on and comes round, also to a place where it stands.
 - A car that arrives as a record does not stop in the street. It dwells as a record, and drives on if it comes alive then.
@@ -341,9 +341,41 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
   is made every third tick. A car waits at most 3 ticks from when it may plan. One that stands near its line may not,
   and was 23 s without a plan at worst.
 
-**Still to do.** Cars that steer by themselves (POP-14), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
-longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians,
-dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
+**Built, in review (cars that stop at the kerb, POP-25).** A car that is sent somewhere to stop pulls in to the kerb
+within 30 m of the place, stands there as long as it was told to while the traffic drives by, and pulls out again when
+there is a gap. A place is three free spots in a row: it swings in over the first, stands in the second and swings out
+over the third, each over 9 m of road at 3 m/s and in about 5 s. It begins only if it would be over even if everybody
+ahead stopped at once, and nobody else begins anything that would take that road, so no street locks for it. The flow
+holds the spots, and the list of parked cars asks it. Towns without parking lanes, and trips that only pass, run as
+before, bit for bit. Tests: `tests/kerb.rs`: 150 and 250 cars that drive from one stop to the next for 20 minutes, 12
+towns, no touch and no lock; `one_that_begins_gets_over`: 2,000 random cases with emergency stops, 17,900 ways in and
+out, each over within 8 s. That one, not the towns, shows that nobody may take the road of a car on its way over. Of
+200 stops 184 found a place at the kerb where no spot was taken, 113 at a share of 0.2, 93 at 0.4 and 32 at 0.6. 22
+cars at the kerb among 150 take 0.002 ms a tick more, in a 4-core container. Limits:
+- It only drives forwards, so it needs three free spots in a row. In a full street it stops in its lane.
+- It stands up to 30 m from where it was sent, in a one-way street on either side of it, whichever is nearer.
+  `MemberPose` says where.
+- One that waits for a gap in dense traffic may stand for long: 42 s behind a car every 3.7 s. Nobody lets it out.
+- One that comes in holds up those behind it for some 5 s, and up to 8 s more where a queue stands.
+- Somebody who stands in front of it half way over holds up the lane until they go, or until nobody looks after 20 s.
+- Within about 15 m of a junction, and at the edge of a cell, there are no places.
+- In a street of two lanes each way it gets over to the outer lane where there is a gap. One that is not there in time
+  stops in its lane.
+- It is a car of the traffic all the time: it counts among them, needs its record, and goes when it is far off. A record
+  that dwells comes alive in the lane, driving, as before (POP-31).
+- Lorries and buses stop in their lane. A car longer than 4.5 m keeps all three spots while it stands.
+- Without `ParkedCars` there is no kerb, and that is not for online games yet (POP-26): there a car stops in its lane.
+- A vehicle that somebody leaves within about 7 m before it keeps it at the kerb until that is gone.
+- At the kerb `dwell_s` has no upper limit. One that stands for long still counts as a car of its district, so many of
+  them empty the streets.
+- While cells load, a car on its way may lose its place and take another, or stop in its lane.
+- One on its way gives its place up for somebody who stands in its lane before it, and goes round them or stops there.
+
+**Still to do.** Cars that steer by themselves (POP-14), parked cars that drive off and traffic that parks for good
+(POP-31), parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and
+`force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians, dispatch, schedules and
+overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that
+use them.
 
 ## Purpose and scope
 
@@ -404,7 +436,7 @@ tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3
 9. **Schedules and activities**: activity templates (commute, work, shop, eat, party, sleep), location tags on buildings/POIs, opening hours, per-archetype daily schedule generator seeded per agent.
 10. **`TrafficController`**: signal plans per junction (fixed-time with phases, actuated by queue presence, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
 11. **Traffic rules and driver model**: intelligent driver model (IDM) for car-following speed, MOBIL for lane changes, gap acceptance at junctions, yielding to emergency vehicles, reaction to player driving (horn, swerve, road rage via behaviour). Minimal-tier traffic follows a `KinematicPath` built here; Active and Reduced vehicles are driven by behaviour's driver task.
-12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that park and leave, and owners linked to virtual agents (POP-25).
+12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that stop at the kerb (POP-25); parked cars that drive off, and owners linked to virtual agents (POP-31).
 13. **Incident and `ResponseDispatcher`**: incidents (crime, fire, crash, medical) created by gameplay's `ReportIncident`, behaviour's `CallPolice` events, or ambient generation; dispatcher selects units from virtual/active pools by ETA, spawns them out of view, routes them, assigns brain goals.
 14. **Wanted-system hooks**: `set_wanted`, called by gameplay's wanted-heat rules with a level and last-seen position; population converts the level to a response (units, roadblocks, helicopters) using data tables, and reports line-of-sight loss back to gameplay, whose rules decay heat.
 15. **Wildlife ecology**: species habitats (biome tags from terrain), herd/flock simulation (boids at low LOD), predator-prey events, time-of-day activity, spawn budgets separate from humans.
@@ -548,6 +580,8 @@ physics makes the blow of a crash.
 - **Crashes**: a vehicle with a dynamic body that reaches such a car by the end of the next tick, and would change its
   speed by 1 m/s, takes it out of the flow. From then on it is a road user (POP-29).
 - **Trips**: a car whose record travels drives there by a list of streets; one that misses a turn plans again (POP-23).
+- **The kerb**: a car that stops takes three free spots in a row beside its lane. Pulling in and out is a change of
+  lanes to and from the parking lane, begun only if it is over whatever the others do (POP-25).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
   aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
   on jammed streets).

@@ -1001,6 +1001,7 @@ fn agent(world: &World, id: &str, args: Args<'_>, tick: u64) -> Result<Value, To
                 "stops": f.contains(VirtualFlags::STOPS),
                 "junctions_left": trip.junctions_left,
                 "stands": trip.stands,
+                "at_kerb": trip.at_kerb,
             })
         });
     let district = world
@@ -1403,7 +1404,7 @@ impl AgentSurface for PopSurface {
             ToolDesc::new(
                 "pop_agent",
                 "Read one agent",
-                "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district; and for a car of the traffic that is driving somewhere its trip: the place, whether it stops there, the junctions left on the way planned so far (null while it waits for a plan) and whether it stands there. With at_tick it gives where the record puts it at that tick.",
+                "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district; and for a car of the traffic that is driving somewhere its trip: the place, whether it stops there, the junctions left on the way planned so far (null while it waits for a plan), whether it stands there, and whether it has a place at the kerb (at_kerb: it pulls in, stands there or waits to pull out). With at_tick it gives where the record puts it at that tick.",
                 Permission::WorldRead,
             )
             .example("Agent 1", json!({ "session": "s1", "id": 1 }))

@@ -677,6 +677,75 @@ fn bench_trips() {
         worst[0],
         worst[1],
     );
+    print_kerbs();
+}
+
+/// What cars at the kerb cost (POP-25): 150 cars in a town with parking lanes, with some that
+/// drive from one stop to the next and without. Not a budget.
+fn print_kerbs() {
+    const STOPPING: u64 = 70;
+    let mut towns = [(); 2].map(|()| {
+        let lanes = roads::parked_grid(12, 12, 100.0).graph();
+        let mut town = Town::new(lanes, town::anywhere(), NoHooks);
+        town.dense(town::profile("empty", 0.0, town::MIX), Vec::new(), 1);
+        let vehicles = town::models().into_iter().map(|(a, m)| (a, m.vehicle));
+        let parked = ParkedCars::new(5, vehicles.collect());
+        town.world.insert_resource(parked);
+        town.fill(150, 40.0, 1);
+        let near = [150.0, 550.0, 950.0];
+        let near = near.iter().flat_map(|x| near.map(|z| (*x, z)));
+        let all = near.flat_map(|(x, z)| town::everywhere(x, z));
+        town.sources(all.collect());
+        town
+    });
+    let mut rng = Rng::stream(1, StreamId(2));
+    let (mut spent, mut worst, mut stood, mut ticks) = ([0.0f64; 2], [0.0f64; 2], 0, 0);
+    for tick in 0..150 * HZ {
+        if tick % 10 == 0 {
+            let town = &mut towns[0];
+            let traffic = town.world.resource::<TrafficVehicles>().unwrap();
+            let is_free = |id: &AgentId| traffic.trip(*id).is_none();
+            let idle: Vec<AgentId> = (0..STOPPING).map(AgentId).filter(is_free).collect();
+            for id in idle {
+                let Some(entity) = town.entity(id.0) else {
+                    continue;
+                };
+                // Up to 100 m each way, beside a street.
+                let (x, z) = town.slab(entity).middle;
+                let to = (x + 200.0 * f64::from(rng.f32()) - 100.0).clamp(0.0, 1_100.0);
+                let errand = Errand {
+                    activity: ActivityRef(2),
+                    destination: town::at(to, (z / 100.0).round() * 100.0 + 6.0),
+                    dwell_s: 30.0,
+                };
+                send_member(&mut town.world, id, errand, true).unwrap();
+            }
+        }
+        for (i, town) in towns.iter_mut().enumerate() {
+            let start = Instant::now();
+            town.populate();
+            let ms = start.elapsed().as_secs_f64() * 1_000.0;
+            town.world.run_schedule();
+            if tick >= 60 * HZ {
+                spent[i] += ms;
+                worst[i] = worst[i].max(ms);
+            }
+        }
+        if tick >= 60 * HZ {
+            let stats = towns[0].flow().stats();
+            stood += stats.at_kerb + stats.pulling;
+            ticks += 1;
+        }
+    }
+    println!(
+        "{} cars, {:.1} at the kerb: {:.4} ms a tick against {:.4}, worst {:.4} against {:.4}",
+        towns[0].flow().stats().cars,
+        f64::from(stood) / f64::from(ticks),
+        spent[0] / f64::from(ticks),
+        spent[1] / f64::from(ticks),
+        worst[0],
+        worst[1],
+    );
 }
 
 #[test]

@@ -256,9 +256,10 @@ impl TrafficVehicles {
         self.find_road_users(world);
         self.find_crashes(world, live);
         self.keep_wrecks(world, live);
-        self.read_errands(world);
+        self.read_errands(world, lanes);
         self.traffic.flow.set_road_users(&self.users);
         self.traffic.step(lanes);
+        self.find_kerbs(world, lanes);
         let Self {
             traffic,
             runs,
@@ -277,7 +278,7 @@ impl TrafficVehicles {
             if run.lost {
                 stand(world, entity);
             }
-            if (run.lost || run.leaves || traffic.flow.at_end().binary_search(id).is_ok())
+            if (run.lost || run.leaves || is_done(&traffic.flow, *id))
                 && let Some(path) = world.get::<KinematicPath>(entity)
             {
                 run.rear = back_along(path, run.length_m - run.overhang_m).unwrap_or(run.rear);
@@ -290,8 +291,23 @@ impl TrafficVehicles {
         }
     }
 
+    /// One car a tick that is to stop near looks for a place at the kerb.
+    fn find_kerbs(&mut self, world: &World, lanes: &LaneGraph) {
+        let flow = &mut self.traffic.flow;
+        let Some(parked) = world.resource::<ParkedCars>() else {
+            flow.set_kerbs(&[]);
+            return;
+        };
+        flow.set_kerbs(parked.kerbs());
+        if let Some((id, looks)) = flow.looks_for_kerb(lanes)
+            && let Some(place) = parked.place_at_kerb(lanes, &looks, &self.users, flow)
+        {
+            flow.comes_to(id, place);
+        }
+    }
+
     /// Sends the cars whose records were sent somewhere since the last look.
-    fn read_errands(&mut self, world: &World) {
+    fn read_errands(&mut self, world: &World, lanes: &LaneGraph) {
         let Some(store) = world.resource::<VirtualAgentStore>() else {
             return;
         };
@@ -304,7 +320,9 @@ impl TrafficVehicles {
             if let Some(agent) = store.get(*id).filter(|agent| agent.cursor != run.errand) {
                 run.errand = agent.cursor;
                 run.leaves = false;
-                self.traffic.flow.set_trip(*id, order_of(&agent, tick_hz));
+                self.traffic
+                    .flow
+                    .set_trip(lanes, *id, order_of(&agent, tick_hz));
             }
         }
     }
@@ -578,11 +596,11 @@ impl TrafficVehicles {
 
     /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
     /// where its tail is: those at the end of the road, those whose road went, those that are too
-    /// many, and those that crashed a while ago or fell.
+    /// many, those shut in half way to or from the kerb, and those that crashed a while ago or fell.
     pub(crate) fn leaving(&self) -> Vec<(AgentId, WorldPos)> {
-        let at_end = self.traffic.flow.at_end();
         let leaves = |(id, run): (&AgentId, &Run)| {
-            (run.lost || run.leaves || at_end.binary_search(id).is_ok()).then_some((*id, run.rear))
+            let goes = run.lost || run.leaves || is_done(&self.traffic.flow, *id);
+            goes.then_some((*id, run.rear))
         };
         let mut leaving: Vec<_> = self.runs.iter().filter_map(leaves).collect();
         let is_old =
@@ -666,7 +684,7 @@ impl TrafficVehicles {
         if let Some(run) = self.runs.get_mut(&agent.id) {
             run.errand = agent.cursor;
         }
-        self.traffic.flow.set_trip(agent.id, order);
+        self.traffic.flow.set_trip(lanes, agent.id, order);
         Some(new)
     }
 
@@ -799,6 +817,12 @@ fn order_of(agent: &VirtualAgent, tick_hz: f32) -> Option<Order> {
         to,
         stands_s: stops.then_some(dwell_ticks as f32 / tick_hz),
     })
+}
+
+/// Whether a car stands at the end of the road, or somebody has long kept it from getting over to
+/// the kerb or from it.
+fn is_done(flow: &TrafficFlow, id: AgentId) -> bool {
+    flow.at_end().binary_search(&id).is_ok() || flow.shut_in().binary_search(&id).is_ok()
 }
 
 /// Whether a car can drive on from a lane: from its end, or by the lane beside it.

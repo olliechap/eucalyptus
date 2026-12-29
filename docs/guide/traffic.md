@@ -124,12 +124,21 @@ impl MemberHooks for Streets {
 }
 ```
 
-- **With `stops` true** it stands in its lane for `dwell_s`, 60 s at most, and then drives on and wanders. To keep it
-  longer, take it ("Take a car"): one that must leave a lane that ends may stand half way behind a car at its stop, and
-  holds up both lanes as long as that stands. With `false` it only passes, and `arrived` runs as it does.
-- **It stops in the lane**, not at the kerb. Those behind it go round where there is a second lane, and wait where there
-  is none. It comes to the side of the street that is nearest to the place.
-  Called as it drives by, it stops as soon as it can, 20 m further on at 58 km/h.
+- **With `stops` true** it pulls in to the kerb, stands there for the whole `dwell_s`, and then pulls out when there is
+  a gap, drives on and wanders. With `false` it only passes, and `arrived` runs as it does.
+- **The kerb needs room**: a parking lane beside the street ("Parked cars"), and in it three free spots in a row within
+  30 m of the place. So keep `parked` low where taxis stop: at 0.2 of the spots taken a bit more than half of the stops
+  found a place, at 0.6 one in six. `ParkedCars` with at least one model must be in the world, though no spot need be
+  taken. Online there is no kerb yet, as `ParkedCars` is not for online games (POP-26). Within 15 m of a junction there
+  are no places, and lorries and buses are too long.
+- **Else it stops in its lane**, for `dwell_s` but 60 s at most. Those behind it go round where there is a second lane,
+  and wait where there is none. To keep it longer, take it ("Take a car"): one that must leave a lane that ends may
+  stand half way behind a car at its stop, and holds up both lanes as long as that stands. Called as it drives by, it
+  stops as soon as it can, 20 m further on at 58 km/h.
+- **Which of the two** `CarTrip::at_kerb` says, from when it has its place until it pulls out: a game's indicators and
+  doors can go by it. Where it stands is in its `MemberPose`, up to 30 m from the place. It comes to the side of the
+  street that is nearest to the place.
+- **In dense traffic it waits for its gap** at the kerb; nobody lets it out. With a car every 3.7 s it took 42 s.
 - **Near a junction it is too late to turn or stop.** A car takes a new order only while its line is 12 m and its own length
   off, or more at speed. One that is nearer drives on and comes round, so do not ask for a stop just before a junction if
   you mean to send it on from there.
@@ -147,7 +156,7 @@ impl MemberHooks for Streets {
 - **Not a hundred at once.** One plan takes 0.2 ms in a town of 2,025 loaded junctions, 0.5 at worst. At most 20 are made
   a second, so 100 cars sent at once have set off after 5 s.
 
-Key 7 in the example calls a taxi, and sends it to the other end of the town.
+Key 7 in the example calls a taxi, which pulls in to the kerb, and sends it to the other end of the town.
 
 ## Signals
 
@@ -292,10 +301,9 @@ agree on who touches one and who hits one.
 ## What is not built yet
 
 - Cars do not swerve, or drive on by themselves after a crash (POP-14).
-- Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
-  Greens do not grow with the line of cars,
-  and there is no `force_phase` for a mission (POP-19). In a street of one lane a car that waits to turn holds up the
-  ones behind it.
+- Parked cars do not drive off, and traffic does not park for good (POP-31). Parked cars are not for online games yet:
+  leave `ParkedCars` out (POP-26). Greens do not grow with the line of cars, and there is no `force_phase` for a
+  mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
   counts those that found none; they try again after 2 s.
 - Traffic and its records are not saved. After a load into a new world, put your own records in the store again; the

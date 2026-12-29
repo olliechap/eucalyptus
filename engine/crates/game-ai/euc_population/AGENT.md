@@ -70,6 +70,11 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   streets, never lane ids. A turn is a wish: nothing may make a car wait, stop or ask because of its route, or two
   cars side by side lock the street. Only the place it stops at is a stop, and it is held at the line meanwhile. A town
   without trips must keep its hashes. Tests: `tests/trips.rs`; its full towns are the ones that find locks.
+- `src/kerb.rs` is where a car that stops pulls in: a place is three free spots in a row, as a car only drives forwards.
+  It begins to pull in or out only if it would be over even if everybody ahead stopped at once, and nobody else begins
+  anything that takes that road (`keeps_its_way_m`, `goes_round`). Whatever new way there is for a car to come nearer
+  ahead of another must ask the same. The flow holds the spots; the list of parked cars asks it (`TrafficFlow::holds`).
+  Tests: `tests/kerb.rs`, and `one_that_begins_gets_over` in `src/traffic.rs`, which finds what the towns do not.
 - Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

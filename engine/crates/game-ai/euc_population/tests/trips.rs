@@ -1,6 +1,8 @@
 //! Cars that drive to a place (POP-23): over the junctions of their route, in the lane each turn
 //! needs, with a stop at the end if they are told to, and without ever holding up a street.
 
+#[path = "support/errands.rs"]
+mod errands;
 #[path = "support/roads.rs"]
 mod roads;
 #[path = "support/town.rs"]
@@ -11,13 +13,14 @@ mod watch;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use errands::*;
 use euc_ecs::{Entity, World};
 use euc_math::{Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{LaneChunk, SignalState};
 use euc_population::{
-    send_member, ActivityRef, AgentId, ArmSet, CarTrip, Errand, MemberHooks, MemberPose,
-    PopulationMember, PopulationTiers, RoadUser, RoadUsers, SignalPhase, SignalPlan, TierRules,
-    TrafficFlow, TrafficVehicles, TripEnd, VirtualAgentStore, VirtualMotion, MADE_IDS,
+    send_member, ActivityRef, AgentId, ArmSet, Errand, MemberHooks, MemberPose, PopulationMember,
+    PopulationTiers, RoadUser, RoadUsers, SignalPhase, SignalPlan, TierRules, TrafficFlow,
+    TrafficVehicles, TripEnd, VirtualAgentStore, VirtualMotion, MADE_IDS,
 };
 use euc_vehicles::{damage_vehicle, examples, DamageComponentId, Fidelity, Vehicle};
 use roads::*;
@@ -27,91 +30,14 @@ use watch::*;
 const SECOND: u64 = HZ as u64;
 const MINUTE: u64 = 60 * SECOND;
 
-/// Whose trip ended, and how.
-#[derive(Clone, Default)]
-struct Told(Arc<Mutex<Vec<(u64, TripEnd)>>>);
-
-impl MemberHooks for Told {
-    fn arrived(&self, world: &mut World, entity: Entity, member: &PopulationMember, end: TripEnd) {
-        assert!(world.get::<PopulationMember>(entity).is_some());
-        self.0.lock().unwrap().push((member.id.0, end));
-    }
-}
-
-impl Told {
-    fn take(&self) -> Vec<(u64, TripEnd)> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-    }
-}
-
-fn errand(to: WorldPos, dwell_s: f32) -> Errand {
-    Errand {
-        activity: ActivityRef(2),
-        destination: to,
-        dwell_s,
-    }
-}
-
-/// A town of these streets in which cars come alive anywhere, near the middle.
-fn town_of(roads: Roads, middle: (f64, f64)) -> (Town, Told) {
-    let told = Told::default();
-    let mut town = Town::new(roads.graph(), anywhere(), told.clone());
-    town.sources(everywhere(middle.0, middle.1));
-    (town, told)
-}
-
-fn lights_off(town: &mut Town) {
-    let junctions: Vec<_> = town.lanes.junctions().map(|(id, _, _)| id).collect();
-    let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
-    for id in junctions {
-        traffic
-            .signals_mut()
-            .set_plan(id, SignalPlan::none())
-            .unwrap();
-    }
-}
-
-fn front(town: &Town, id: u64) -> ((f64, f64), (f64, f64)) {
-    let pose = town.flow().pose(&town.lanes, AgentId(id)).unwrap();
-    let ahead = (f64::from(pose.forward.x), f64::from(pose.forward.z));
-    ((pose.pos.0.x, pose.pos.0.z), ahead)
-}
-
 /// How far the front is past the place, along its way.
 fn past_m(town: &Town, id: u64, to: WorldPos) -> f64 {
     let (at, ahead) = front(town, id);
     (at.0 - to.0.x) * ahead.0 + (at.1 - to.0.z) * ahead.1
 }
 
-fn trip(town: &Town, id: u64) -> Option<CarTrip> {
-    let traffic = town.world.resource::<TrafficVehicles>().unwrap();
-    traffic.trip(AgentId(id))
-}
-
-fn stands(town: &Town, id: u64) -> bool {
-    trip(town, id).is_some_and(|t| t.stands)
-}
-
 fn send(town: &mut Town, id: u64, to: WorldPos) {
     send_member(&mut town.world, AgentId(id), errand(to, 0.0), false).unwrap();
-}
-
-fn stop_at(town: &mut Town, id: u64, to: WorldPos, dwell_s: f32) {
-    send_member(&mut town.world, AgentId(id), errand(to, dwell_s), true).unwrap();
-}
-
-/// Runs each case on a thread of its own.
-fn side_by_side<T: Copy + Sync>(cases: &[T], run: impl Fn(T) + Sync) {
-    std::thread::scope(|scope| {
-        for case in cases {
-            let run = &run;
-            scope.spawn(move || run(*case));
-        }
-    });
-}
-
-fn between(rng: &mut Rng, least: f64, most: f64) -> f64 {
-    least + (most - least) * f64::from(rng.f32())
 }
 
 /// A place beside a street of a grid of `side` by `side` junctions 100 m apart.

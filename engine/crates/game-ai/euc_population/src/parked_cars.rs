@@ -14,14 +14,18 @@ use euc_vehicles::{
     VehicleError, VehicleModel, VehicleModels,
 };
 
+use crate::kerb::{Looks, Place};
+use crate::lane_change::next_piece;
 use crate::parking::{
     draw, fits, place_in, spots_of, whole_spots, widest_half_m, Spot, SpotKey, Strip, SPOT_M,
 };
 use crate::road_users::{RoadUser, Vehicles};
 use crate::tiers::unseen;
+use crate::traffic::to_change_m;
 use crate::{
     ArchetypeId, ArchetypeRole, DensityInputs, DistrictMap, MemberHooks, PopulationProfile,
-    PopulationSources, PopulationTables, PopulationTiers, TierRules, TierSource, VirtualSim,
+    PopulationSources, PopulationTables, PopulationTiers, TierRules, TierSource, TrafficFlow,
+    TrafficVehicles, VirtualSim,
 };
 
 /// Lanes whose spots are worked out in one tick at most.
@@ -47,6 +51,10 @@ const SETTLES_S: u64 = 3;
 /// goes from an entity to the list again.
 const LIST_OFF_M: f32 = 0.05;
 const LIST_OFF_DEG: f32 = 1.0;
+/// A car lane is beside a parking lane if both begin and end within this, and if their edges are
+/// this near.
+const SAME_END_M: f32 = 0.1;
+const EDGE_TO_EDGE_M: f32 = 0.3;
 /// How long the spot of a car that went stays empty, in s, and how many are remembered.
 const GONE_S: u64 = 20 * 60;
 const MOST_GONE: usize = 256;
@@ -109,6 +117,8 @@ pub struct ParkedCars {
     /// Those that are not parked cars any more, to be cleared away.
     left: Vec<Entity>,
     others: Others,
+    /// What [`TrafficFlow::left_kerb`] was when they were last looked at.
+    left_kerb: u64,
     streets: Streets,
     /// Archetypes a warning was given for.
     warned: BTreeSet<ArchetypeId>,
@@ -173,6 +183,8 @@ struct Streets {
     /// By key, then by the first spot.
     parking: Vec<ParkingLane>,
     due: usize,
+    /// The car lanes beside a parking lane, ascending.
+    kerbs: Vec<LaneId>,
     // Scratch.
     new: Vec<Known>,
     strips: Vec<Strip>,
@@ -198,6 +210,8 @@ struct ParkingLane {
     bounds: Bounds,
     /// Whether a parking lane goes on at its entry and at its exit, or did.
     goes_on: [bool; 2],
+    /// The car lane beside it, that goes the same way.
+    car_lane: Option<LaneId>,
     /// Its spots are to be worked out.
     due: bool,
     spots: Vec<Spot>,
@@ -308,6 +322,7 @@ impl Streets {
                 width_m: lane.width_m(),
                 bounds: new.bounds,
                 goes_on: [false; 2],
+                car_lane: None,
                 due: true,
                 spots: Vec::new(),
             });
@@ -329,6 +344,7 @@ impl Streets {
         self.parking
             .sort_unstable_by_key(|p| (p.key, p.whole, p.id));
         self.due = self.parking.iter().filter(|p| p.due).count();
+        self.note_kerbs();
     }
 
     /// Works out the spots of the lanes that wait for it, those nearest a source first.
@@ -343,12 +359,22 @@ impl Streets {
             self.due -= 1;
             self.parking[next].due = false;
             self.make_one(lanes, next);
+            self.note_kerbs();
         }
+    }
+
+    fn note_kerbs(&mut self) {
+        self.kerbs.clear();
+        self.kerbs
+            .extend(self.parking.iter().filter_map(|p| p.car_lane));
+        self.kerbs.sort_unstable();
+        self.kerbs.dedup();
     }
 
     fn make_one(&mut self, lanes: &LaneGraph, index: usize) {
         let own = &mut self.parking[index];
         own.spots.clear();
+        own.car_lane = None;
         let Some(lane) = lanes.lane(own.id) else {
             return;
         };
@@ -386,6 +412,16 @@ impl Streets {
             }
         }
         spots_of(lane, own.goes_on, &self.strips, &mut own.spots);
+        let cars = self.known.iter().flatten().filter(|other| {
+            other.kind == LaneKind::Car
+                && (other.key.road, other.key.reverse) == (own.key.road, own.key.reverse)
+        });
+        let mut beside = cars.filter(|other| {
+            lanes
+                .lane(other.id)
+                .is_some_and(|other| is_beside(lane, other))
+        });
+        own.car_lane = beside.next().map(|other| other.id);
     }
 
     /// The spot with this key, and the width of its lane.
@@ -403,6 +439,18 @@ impl Streets {
                 Some((&p.spots[at], p.width_m))
             })
     }
+}
+
+/// Whether a car lane lies along the whole of a parking lane, edge to edge.
+fn is_beside(parking: &Lane, cars: &Lane) -> bool {
+    let is_same = |a: f32, b: f32| (a - b).abs() <= SAME_END_M;
+    let edges_m = (parking.width_m() + cars.width_m()) / 2.0;
+    is_same(parking.s_entry_m(), cars.s_entry_m())
+        && is_same(parking.s_exit_m(), cars.s_exit_m())
+        && [0.0, 0.5, 1.0].iter().all(|share| {
+            let at = parking.point_at(share * parking.length_m());
+            (cars.project(at).1 - edges_m).abs() <= EDGE_TO_EDGE_M
+        })
 }
 
 fn nearest_m(places: &[WorldPos], distance: impl Fn(WorldPos) -> f64) -> f64 {
@@ -509,6 +557,79 @@ impl ParkedCars {
         }
     }
 
+    /// The car lanes that have a parking lane beside them, ascending.
+    pub(crate) fn kerbs(&self) -> &[LaneId] {
+        &self.streets.kerbs
+    }
+
+    /// The nearest free place at the kerb for a car of the traffic.
+    pub(crate) fn place_at_kerb(
+        &self,
+        lanes: &LaneGraph,
+        looks: &Looks,
+        users: &[RoadUser],
+        flow: &TrafficFlow,
+    ) -> Option<Place> {
+        let mut best: Option<(f64, Place)> = None;
+        let (mut id, mut begins_m) = (looks.lane, -looks.s_m);
+        while begins_m <= looks.most_m() {
+            let car_lane = lanes.lane(id)?;
+            for own in self.streets.parking.iter() {
+                if own.car_lane != Some(id) {
+                    continue;
+                }
+                let Some(lane) = lanes.lane(own.id) else {
+                    continue;
+                };
+                let goes_up = lane.s_exit_m() > lane.s_entry_m();
+                for three in own.spots.windows(3) {
+                    if three[2].index != three[0].index + 2 {
+                        continue;
+                    }
+                    let spots = if goes_up {
+                        [&three[0], &three[1], &three[2]]
+                    } else {
+                        [&three[2], &three[1], &three[0]]
+                    };
+                    let place = Place::in_spots(
+                        (own.id, lane),
+                        (id, car_lane),
+                        spots,
+                        looks.size_m,
+                        looks.out_m,
+                    );
+                    let Some(place) = place else { continue };
+                    if !looks.may_take(&place, begins_m) {
+                        continue;
+                    }
+                    // Of two on both sides of a street the one on the side it was sent to.
+                    let off_m = ground_m(&[looks.to], lane.point_at(place.stands_m));
+                    let is_free = |spot: &&Spot| {
+                        let key = SpotKey {
+                            lane: own.key,
+                            index: spot.index,
+                        };
+                        self.find(key).is_err()
+                            && !flow.holds(key)
+                            && !users.iter().any(|u| u.reaches_into(spot, own.width_m))
+                    };
+                    if best.is_none_or(|(least_m, _)| off_m < least_m)
+                        && to_change_m(lanes, id, place.out_m, looks.size_m[0]) >= 0.0
+                        && spots.iter().all(is_free)
+                    {
+                        best = Some((off_m, place));
+                    }
+                }
+            }
+            begins_m += car_lane.length_m();
+            match next_piece(lanes, id) {
+                Some(next) => id = next,
+                None => break,
+            }
+        }
+        best.map(|(_, place)| place)
+    }
+
     /// One tick. Without lanes the list stands still.
     pub(crate) fn step(
         &mut self,
@@ -561,6 +682,11 @@ impl ParkedCars {
         self.let_go(world, hz);
         if turn == 0 {
             self.clear_away(world, round, hooks);
+        }
+        let traffic = world.resource::<TrafficVehicles>();
+        let left_kerb = traffic.map_or(0, |traffic| traffic.flow().left_kerb());
+        if turn == 0 || self.left_kerb != left_kerb {
+            self.left_kerb = left_kerb;
             self.others.look(world, &self.bodies);
         }
         if let Some(lanes) = lanes {
@@ -815,6 +941,9 @@ impl ParkedCars {
         };
         let mut comes = std::mem::take(&mut self.comes);
         let reach_m = round.rules.distances.minimal_m;
+        let flow = world
+            .resource::<TrafficVehicles>()
+            .map(TrafficVehicles::flow);
         for lane in self.streets.parking.iter().skip(turn).step_by(turns) {
             if nearest_m(round.places, |at| lane.bounds.distance_m(at)) > reach_m {
                 continue;
@@ -854,6 +983,7 @@ impl ParkedCars {
                 let rotation = level * nose_up(model.rest_pitch_rad());
                 if !round.unseen(ends(pos, rotation, Some(model)))
                     || self.others.are_in(spot, lane.width_m)
+                    || flow.is_some_and(|flow| flow.holds(key))
                 {
                     continue;
                 }
