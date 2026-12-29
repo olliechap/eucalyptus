@@ -90,7 +90,7 @@ pub use district::{
 };
 pub use ids::{AgentKind, ArchetypeId, ArchetypeRole, DensityKind, DistrictId};
 pub use kinds::{CapacityCellKind, DistrictCellKind, CAPACITY_KIND, DISTRICT_KIND};
-pub use lane_router::{LaneRouter, LANE_ROUTE_SPACING_M};
+pub use lane_router::{LaneRouter, LaneRoutes, LANE_ROUTE_SPACING_M};
 pub use map::{DistrictMap, DistrictPolygon, DistrictRaster, PolygonId, DISTRICT_RASTER_SIDE};
 pub use member::{LiveMembers, MemberHooks, MemberPose, NoHooks, PopulationMember};
 pub use parked_cars::{ParkedCar, ParkedCars, ParkedStats, ShownCar};
@@ -109,7 +109,7 @@ pub use profile::{
     POPULATION_PROFILE_VERSION,
 };
 pub use road_users::{RoadUser, RoadUsers};
-pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
+pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache, RoutePart};
 pub use signals::{ArmSet, SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;
 pub use tiers::{
@@ -122,7 +122,7 @@ pub use traffic_vehicles::{TrafficModel, TrafficVehicles};
 pub use trips::{CarTrip, TripEnd};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
-    MAX_CHANGES_PER_STEP, MAX_DWELL_S,
+    MAX_CHANGES_PER_STEP, MAX_DWELL_S, MAX_WAITING,
 };
 
 use euc_nav::LaneId;

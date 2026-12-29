@@ -11,7 +11,8 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   `euc_world` (leaf cells, the grid) and `euc_weather` (`WorldClock`, `WeatherKind`, `Curve24h`)
   and `euc_nav` (the lane graph virtual agents route on) and `euc_vehicles` (traffic's cars) through
   peer edges in `engine/layers.ron`, and never on rendering, audio or navigation's bake. It does not
-  pathfind: routes come from navigation through a `CoarseRouter`.
+  pathfind: routes come from navigation through a `CoarseRouter`,
+  long ones in parts, at most `route_nodes_per_tick` nodes in a step (POP-30).
 - Fidelity tiers, distances from the nearest streaming source (P7 counts, pedestrians / vehicles):
 
   | Tier | Distance | Representation | P7 counts |

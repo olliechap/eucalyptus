@@ -4,14 +4,16 @@
 //! ended. Each agent sits on its own slot of a timing wheel, so the work spreads evenly over
 //! the ticks, and the result depends only on the records, the ticks and the sources.
 
+use std::collections::VecDeque;
+
 use euc_ecs::Resource;
 use euc_kernel::JobSystem;
 use euc_math::{mix64, Rng, StreamId, WorldPos};
 
 use crate::route::RouteKey;
 use crate::{
-    ActivityRef, AgentKind, CoarseRouter, PopTier, PopulationError, SpawnTile, VirtualAgent,
-    VirtualAgentStore, VirtualMotion,
+    ActivityRef, AgentKind, CoarseRouter, PopTier, PopulationError, RouteId, RoutePart, SpawnTile,
+    VirtualAgent, VirtualAgentStore, VirtualMotion,
 };
 
 /// Most dwell or trip ends one step works through for an agent that fell behind (a far agent
@@ -20,6 +22,9 @@ pub const MAX_CHANGES_PER_STEP: u32 = 8;
 
 /// Longest dwell an errand may ask for: a week. Longer or non-finite dwells are clamped.
 pub const MAX_DWELL_S: f32 = 7.0 * 24.0 * 3600.0;
+
+/// Most trips that wait for a route at once; one that finds no room stays direct.
+pub const MAX_WAITING: usize = 32;
 
 /// Agents a parallel job steps.
 const CHUNK: usize = 64;
@@ -58,6 +63,10 @@ pub struct VirtualSimConfig {
     pub near_radius_m: f64,
     /// Most routes built in one step; trips past it go direct.
     pub routes_per_tick: u32,
+    /// Most nodes of the router's graph searched in one step, at least 1. A route that needs more
+    /// goes on in the next one, and its trip goes direct until it is there. Counts for a router
+    /// that searches in parts, as [`crate::LaneRouter::kept`] does.
+    pub route_nodes_per_tick: u32,
     /// Direct trips: a pedestrian's (and an animal's) speed.
     pub walk_speed_mps: f32,
     /// Direct trips: a vehicle's mean speed through a city, stops included.
@@ -95,6 +104,7 @@ impl Default for VirtualSimConfig {
             far_hz: 0.1,
             near_radius_m: 1500.0,
             routes_per_tick: 4,
+            route_nodes_per_tick: 600,
             walk_speed_mps: 1.4,
             drive_speed_mps: 10.0,
             detour_factor: 1.3,
@@ -116,6 +126,9 @@ impl VirtualSimConfig {
         }
         if self.far_hz > self.near_hz {
             return bad("far_hz must not exceed near_hz");
+        }
+        if self.route_nodes_per_tick == 0 {
+            return bad("route_nodes_per_tick must be at least 1");
         }
         if !self.near_radius_m.is_finite() || self.near_radius_m < 0.0 {
             return bad("near_radius_m must be finite and not negative");
@@ -153,12 +166,39 @@ pub struct VirtualStats {
     pub errands: u32,
     /// Trips that ended.
     pub arrivals: u32,
-    /// Trips given a route (cached or built).
+    /// Trips given a route (cached or built), those that waited for it included.
     pub routed: u32,
     /// Routes built.
     pub routes_built: u32,
     /// Trips started without a route.
     pub direct: u32,
+    /// Trips that wait for a route, after the step.
+    pub waiting: u32,
+}
+
+/// A trip that waits for its route, and goes direct until then.
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    slot: u32,
+    generation: u32,
+    cursor: u32,
+    motion: VirtualMotion,
+}
+
+impl Waiting {
+    /// Whether it is still the trip that asked, under way.
+    fn is_same(&self, tick: u64, store: &VirtualAgentStore) -> bool {
+        if !store.is_current(self.slot, self.generation) {
+            return false;
+        }
+        let now = store.agent_at(self.slot);
+        let under_way =
+            matches!(self.motion, VirtualMotion::Travel { arrive_tick, .. } if tick < arrive_tick);
+        under_way
+            && now.tier == PopTier::Virtual
+            && now.cursor == self.cursor
+            && now.motion == self.motion
+    }
 }
 
 /// One agent's next state, worked out in the parallel pass.
@@ -210,7 +250,15 @@ pub struct VirtualSim {
     added: Vec<(u32, u32)>,
     due: Vec<(u32, u32)>,
     outcomes: Vec<Outcome>,
+    /// The first one's route is searched for.
+    waiting: VecDeque<Waiting>,
     stats: VirtualStats,
+}
+
+/// What is left in a step for routes.
+struct RouteBudget {
+    routes: u32,
+    nodes: u32,
 }
 
 impl Resource for VirtualSim {}
@@ -228,6 +276,7 @@ impl VirtualSim {
             added: Vec::new(),
             due: Vec::new(),
             outcomes: Vec::new(),
+            waiting: VecDeque::with_capacity(MAX_WAITING),
             stats: VirtualStats::default(),
         })
     }
@@ -266,7 +315,10 @@ impl VirtualSim {
         router: &mut impl CoarseRouter,
         jobs: Option<&JobSystem>,
     ) {
-        self.stats = VirtualStats::default();
+        self.stats = VirtualStats {
+            waiting: self.waiting.len() as u32,
+            ..VirtualStats::default()
+        };
         let len = self.wheel.len() as u64;
 
         // New agents, spread over the first near period by id.
@@ -288,6 +340,12 @@ impl VirtualSim {
             None => tick,
         };
         self.last_tick = Some(tick);
+
+        let mut left = RouteBudget {
+            routes: self.config.routes_per_tick,
+            nodes: self.config.route_nodes_per_tick,
+        };
+        self.serve_waiting(tick, store, router, &mut left.nodes);
 
         self.due.clear();
         for t in first..=tick {
@@ -324,7 +382,6 @@ impl VirtualSim {
         }
 
         // Serial, in id order: routes, writes and the next due tick.
-        let mut routes_left = self.config.routes_per_tick;
         for i in 0..self.outcomes.len() {
             let mut o = self.outcomes[i];
             if o.live {
@@ -336,7 +393,7 @@ impl VirtualSim {
                 }
                 self.stats.errands += o.errands;
                 self.stats.arrivals += o.arrivals;
-                if o.wants_route && self.route_trip(tick, &mut o, store, router, &mut routes_left) {
+                if o.wants_route && self.route_trip(tick, &mut o, store, router, &mut left) {
                     o.direct -= 1;
                 }
                 self.stats.direct += o.direct;
@@ -355,62 +412,139 @@ impl VirtualSim {
             let due = tick + period;
             self.wheel[(due % len) as usize].push((o.slot, o.generation));
         }
+        self.stats.waiting = self.waiting.len() as u32;
+    }
+
+    /// Searches on for those that wait, in their order, until the nodes are used up.
+    fn serve_waiting(
+        &mut self,
+        tick: u64,
+        store: &mut VirtualAgentStore,
+        router: &mut impl CoarseRouter,
+        nodes: &mut u32,
+    ) {
+        while *nodes > 0
+            && let Some(first) = self.waiting.front().copied()
+        {
+            if first.is_same(tick, store) {
+                match self.find_route(first.slot, first.motion, store, router, nodes) {
+                    Ok(route) => {
+                        let agent = store.agent_at(first.slot);
+                        let (pos, motion) = self.on_route(tick, first.motion, route, store);
+                        store.apply(first.slot, pos, agent.activity, agent.cursor, motion);
+                    }
+                    Err(RoutePart::GoesOn) => return,
+                    Err(_) => {}
+                }
+            }
+            self.waiting.pop_front();
+        }
     }
 
     /// Gives a trip started this step a route, from the cache or built within the budget, and
-    /// times the trip by it. False if it stays direct.
+    /// times the trip by it. False if it stays direct, for good or until its route is found.
     fn route_trip(
         &mut self,
         tick: u64,
         o: &mut Outcome,
         store: &mut VirtualAgentStore,
         router: &mut impl CoarseRouter,
-        routes_left: &mut u32,
+        left: &mut RouteBudget,
     ) -> bool {
-        let VirtualMotion::Travel {
-            from,
-            to,
-            depart_tick,
-            dwell_ticks,
-            ..
-        } = o.motion
-        else {
-            return false;
-        };
-        let kind = store.agent_at(o.slot).kind;
-        let grid = *store.grid();
-        let key = RouteKey {
-            kind,
-            from: SpawnTile::from_world(from, &grid),
-            to: SpawnTile::from_world(to, &grid),
-        };
-        let cache = store.routes_mut();
-        let route = match cache.find(&key) {
-            Some(route) => route,
-            None if *routes_left > 0 => {
-                *routes_left -= 1;
-                let Some(route) = cache.build(key, from, to, router) else {
-                    return false;
-                };
-                self.stats.routes_built += 1;
-                route
+        let cached = route_key(o.slot, o.motion, store).and_then(|key| store.routes().find(&key));
+        let found = match cached {
+            Some(route) => Ok(route),
+            None if left.routes == 0 => return false,
+            None => {
+                left.routes -= 1;
+                if self.waiting.is_empty() && left.nodes > 0 {
+                    self.find_route(o.slot, o.motion, store, router, &mut left.nodes)
+                } else {
+                    Err(RoutePart::GoesOn)
+                }
             }
-            None => return false,
         };
-        let duration = f64::from(cache.duration_s(route));
-        let ticks = (duration * f64::from(self.config.tick_hz)).ceil().max(1.0) as u64;
-        o.motion = VirtualMotion::Travel {
-            from,
-            to,
-            depart_tick,
-            arrive_tick: depart_tick + ticks,
-            dwell_ticks,
-            route: Some(route),
-        };
-        o.pos = store.motion_position(o.pos, o.motion, tick);
-        self.stats.routed += 1;
-        true
+        match found {
+            Ok(route) => {
+                (o.pos, o.motion) = self.on_route(tick, o.motion, route, store);
+                true
+            }
+            Err(part) => {
+                if part == RoutePart::GoesOn && self.waiting.len() < MAX_WAITING {
+                    self.waiting.push_back(Waiting {
+                        slot: o.slot,
+                        generation: o.generation,
+                        cursor: o.cursor,
+                        motion: o.motion,
+                    });
+                }
+                false
+            }
+        }
     }
+
+    /// A trip's route, from the cache or built, or why there is none.
+    fn find_route(
+        &mut self,
+        slot: u32,
+        motion: VirtualMotion,
+        store: &mut VirtualAgentStore,
+        router: &mut impl CoarseRouter,
+        nodes: &mut u32,
+    ) -> Result<RouteId, RoutePart> {
+        let VirtualMotion::Travel { from, to, .. } = motion else {
+            return Err(RoutePart::NoWay);
+        };
+        let key = route_key(slot, motion, store).ok_or(RoutePart::NoWay)?;
+        let cache = store.routes_mut();
+        if let Some(route) = cache.find(&key) {
+            return Ok(route);
+        }
+        let route = cache.build_part(key, from, to, nodes, router)?;
+        self.stats.routes_built += 1;
+        Ok(route)
+    }
+
+    /// Where a trip is, and its record, as if it had had the route from its beginning.
+    fn on_route(
+        &mut self,
+        tick: u64,
+        motion: VirtualMotion,
+        route: RouteId,
+        store: &VirtualAgentStore,
+    ) -> (WorldPos, VirtualMotion) {
+        let mut motion = motion;
+        let mut pos = WorldPos::ORIGIN;
+        if let VirtualMotion::Travel {
+            from,
+            depart_tick,
+            arrive_tick,
+            route: on,
+            ..
+        } = &mut motion
+        {
+            let duration = f64::from(store.routes().duration_s(route));
+            let ticks = (duration * f64::from(self.config.tick_hz)).ceil().max(1.0) as u64;
+            *arrive_tick = *depart_tick + ticks;
+            *on = Some(route);
+            pos = *from;
+        }
+        self.stats.routed += 1;
+        (store.motion_position(pos, motion, tick), motion)
+    }
+}
+
+/// The key of a trip's route in the cache.
+fn route_key(slot: u32, motion: VirtualMotion, store: &VirtualAgentStore) -> Option<RouteKey> {
+    let VirtualMotion::Travel { from, to, .. } = motion else {
+        return None;
+    };
+    let grid = store.grid();
+    Some(RouteKey {
+        kind: store.agent_at(slot).kind,
+        from: SpawnTile::from_world(from, grid),
+        to: SpawnTile::from_world(to, grid),
+    })
 }
 
 struct StepCtx<'a, P> {
@@ -541,7 +675,132 @@ fn periods(config: &VirtualSimConfig) -> (u64, u64) {
 
 #[cfg(test)]
 mod tests {
+    use euc_math::DVec3;
+
     use super::*;
+    use crate::{AgentId, ArchetypeId, CoarsePoint};
+
+    fn at(x: f64) -> WorldPos {
+        WorldPos(DVec3::new(x, 0.0, 0.0))
+    }
+
+    /// A router that needs so many ticks for a route.
+    struct Slow(u32);
+
+    impl CoarseRouter for Slow {
+        fn route(
+            &mut self,
+            _: AgentKind,
+            from: WorldPos,
+            to: WorldPos,
+            out: &mut Vec<CoarsePoint>,
+        ) -> bool {
+            out.clear();
+            out.extend([(from, 0.0), (to, 500.0)].map(|(pos, t_s)| CoarsePoint { pos, t_s }));
+            true
+        }
+
+        fn route_part(
+            &mut self,
+            kind: AgentKind,
+            from: WorldPos,
+            to: WorldPos,
+            nodes: &mut u32,
+            out: &mut Vec<CoarsePoint>,
+        ) -> RoutePart {
+            *nodes = 0;
+            if self.0 > 0 {
+                self.0 -= 1;
+                return RoutePart::GoesOn;
+            }
+            self.route(kind, from, to, out);
+            RoutePart::There
+        }
+    }
+
+    struct To(f64);
+
+    impl VirtualPlanner for To {
+        fn next_errand(&self, _: &VirtualAgent, _: &mut Rng) -> Errand {
+            Errand {
+                activity: ActivityRef(1),
+                destination: at(self.0),
+                dwell_s: 1.0e5,
+            }
+        }
+    }
+
+    /// One trip to `to_m` whose route is there after 60 ticks; `change` comes after 30. Whether it
+    /// got its route.
+    fn waits(to_m: f64, mut change: impl FnMut(&mut VirtualAgentStore, u64)) -> bool {
+        let mut store = VirtualAgentStore::new(Default::default());
+        let car = |id, pos| {
+            let kind = AgentKind::Vehicle;
+            VirtualAgent::new(AgentId(id), kind, ArchetypeId(1), 1, pos, ActivityRef(0), 0)
+        };
+        store.insert(car(1, at(0.0))).unwrap();
+        let mut sim = VirtualSim::new(VirtualSimConfig::default()).unwrap();
+        let mut router = Slow(60);
+        let mut routed = 0;
+        let mut asked = None;
+        for tick in 0..300 {
+            sim.step(tick, &[at(0.0)], &mut store, &To(to_m), &mut router, None);
+            routed += sim.stats().routed;
+            if sim.stats().waiting == 1 {
+                asked = asked.or(Some(tick));
+            }
+            if asked.is_some_and(|asked| tick == asked + 30) {
+                change(&mut store, tick);
+            }
+        }
+        assert!(asked.is_some() && sim.stats().waiting == 0);
+        assert_eq!(store.routes().is_empty(), routed == 0);
+        let of = store.ids().next().and_then(|id| store.get(id)).unwrap();
+        let on = matches!(of.motion, VirtualMotion::Travel { route: Some(_), .. });
+        assert_eq!(on, routed == 1);
+        on
+    }
+
+    #[test]
+    fn a_trip_that_changed_gets_no_route() {
+        let id = AgentId(1);
+        let live = PopTier::Active;
+        assert!(waits(2_000.0, |_, _| {}));
+        // It is sent somewhere else.
+        assert!(!waits(2_000.0, |store, tick| {
+            let motion = VirtualMotion::Travel {
+                from: at(0.0),
+                to: at(900.0),
+                depart_tick: tick,
+                arrive_tick: tick + 9_000,
+                dwell_ticks: 60,
+                route: None,
+            };
+            assert!(store.send(id, at(0.0), ActivityRef(2), motion, false));
+        }));
+        // It comes alive, for good or for a moment.
+        assert!(!waits(2_000.0, |store, tick| {
+            assert!(store.promote(id, live, tick).is_some());
+        }));
+        assert!(!waits(2_000.0, |store, tick| {
+            let agent = store.promote(id, live, tick).unwrap();
+            assert!(store.demote(id, agent.pos, agent.activity, tick));
+        }));
+        // It goes, and another has its slot.
+        assert!(!waits(2_000.0, |store, tick| {
+            let agent = store.remove(id).unwrap();
+            let other = VirtualAgent {
+                id: AgentId(2),
+                motion: VirtualMotion::Dwell {
+                    until_tick: tick + 100_000,
+                },
+                ..agent
+            };
+            store.insert(other).unwrap();
+        }));
+        // It arrives: 8 m take 63 ticks.
+        assert!(!waits(8.0, |_, _| {}));
+    }
 
     #[test]
     fn config_refuses_bad_rates() {
@@ -550,6 +809,10 @@ mod tests {
         let cases = [
             VirtualSimConfig { tick_hz: 0, ..ok },
             VirtualSimConfig { near_hz: 0.0, ..ok },
+            VirtualSimConfig {
+                route_nodes_per_tick: 0,
+                ..ok
+            },
             VirtualSimConfig {
                 near_hz: f32::NAN,
                 ..ok

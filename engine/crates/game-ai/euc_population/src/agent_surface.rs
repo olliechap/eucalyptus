@@ -723,6 +723,7 @@ fn stats(world: &World, id: &str, tick: u64) -> Result<Value, ToolError> {
                 "routed": v.routed,
                 "routes_built": v.routes_built,
                 "direct": v.direct,
+                "waiting": v.waiting,
             },
         },
         "rules": rules_json(world),

@@ -1,5 +1,5 @@
 //! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-23, POP-27 to
-//! POP-29),
+//! POP-30),
 //! against `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
@@ -21,10 +21,11 @@ use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalState};
 use euc_physics::{Velocity, WorldTransform};
 use euc_population::{
-    population_tick_on_lanes, send_member, ActivityRef, AgentId, DensityCurve, DriverParams,
-    Errand, MemberHooks, NoHooks, ParkedCars, ParkedStats, PopulationMember, PopulationProfile,
-    RoadUser, TierRules, TierSource, Traffic, TrafficCar, TrafficFlow, TrafficVehicles, TripEnd,
-    ViewCone, VirtualAgentStore,
+    population_tick_on_lanes, send_member, ActivityRef, AgentId, AgentKind, ArchetypeId,
+    DensityCurve, DriverParams, Errand, LaneRouter, LaneRoutes, MemberHooks, NoHooks, ParkedCars,
+    ParkedStats, PopulationMember, PopulationProfile, RoadUser, TierRules, TierSource, Traffic,
+    TrafficCar, TrafficFlow, TrafficVehicles, TripEnd, ViewCone, VirtualAgent, VirtualAgentStore,
+    VirtualPlanner, VirtualSim, VirtualSimConfig,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::{has_path_body, spawn_vehicle, Fidelity, KinematicPath, Vehicle, VehicleSpawn};
@@ -1094,4 +1095,119 @@ fn bench_signals() {
     fresh.signals.update(&mut g, &none);
     let after = start.elapsed().as_secs_f64() * 1_000.0;
     println!("worst tick {worst:.4} ms, the tick after a chunk came {after:.4} ms");
+}
+
+/// 5,000 cars near one source in the middle of a town of 2,025 junctions, whose stays end together:
+/// all set out within a second, each to a place so far away.
+struct SetOut<'a> {
+    lanes: &'a LaneGraph,
+    m: f64,
+}
+
+/// What a crowd took.
+#[derive(Default)]
+struct Took {
+    /// The ticks in which some wait for a route.
+    ms: Vec<f64>,
+    routed: u32,
+    /// From when all set out to the last route that came, in ticks.
+    longest: u64,
+}
+
+impl VirtualPlanner for SetOut<'_> {
+    fn next_errand(&self, agent: &VirtualAgent, rng: &mut Rng) -> Errand {
+        let (sin, cos) = (rng.f64() * std::f64::consts::TAU).sin_cos();
+        let DVec3 { x, z, .. } = agent.pos.0;
+        let to = DVec3::new(x + cos * self.m, 0.0, z + sin * self.m);
+        Errand {
+            activity: ActivityRef(1),
+            destination: WorldPos(to),
+            dwell_s: 1.0e5,
+        }
+    }
+}
+
+impl SetOut<'_> {
+    fn run(&self, routes: &mut LaneRoutes) -> Took {
+        let mut store = VirtualAgentStore::new(Default::default());
+        for id in 0..5_000u64 {
+            let at = |k: u64| 1_200.0 + 28.0 * k as f64;
+            let pos = WorldPos(DVec3::new(at(id % 71), 0.0, at(id / 71)));
+            let kind = AgentKind::Vehicle;
+            let car = VirtualAgent::new(
+                AgentId(id),
+                kind,
+                ArchetypeId(1),
+                id,
+                pos,
+                ActivityRef(1),
+                60,
+            );
+            store.insert(car).unwrap();
+        }
+        let mut sim = VirtualSim::new(VirtualSimConfig::default()).unwrap();
+        let source = [WorldPos(DVec3::new(2_200.0, 0.0, 2_200.0))];
+        let mut took = Took::default();
+        let mut tick = 0;
+        while tick < 130 || sim.stats().waiting > 0 {
+            let begun = Instant::now();
+            let mut router = LaneRouter::kept(self.lanes, routes);
+            sim.step(tick, &source, &mut store, self, &mut router, None);
+            let ms = begun.elapsed().as_secs_f64() * 1_000.0;
+            let stats = sim.stats();
+            took.routed += stats.routed;
+            if stats.waiting > 0 {
+                took.ms.push(ms);
+            }
+            if stats.routed > 0 {
+                took.longest = tick - 60;
+            }
+            tick += 1;
+        }
+        took
+    }
+}
+
+#[test]
+fn a_crowd_sets_out() {
+    let lanes = roads::grid(45, 100.0).graph();
+    let crowd = SetOut {
+        lanes: &lanes,
+        m: 2_000.0,
+    };
+    let took = crowd.run(&mut LaneRoutes::default());
+    assert!(took.ms.len() > 60 && took.routed > 20, "{}", took.routed);
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_virtual_routes() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let lanes = roads::grid(45, 100.0).graph();
+    let mut routes = LaneRoutes::default();
+    for m in [800.0, 2_000.0] {
+        let crowd = SetOut { lanes: &lanes, m };
+        let mut all = Vec::new();
+        let mut last = Took::default();
+        let samples: Vec<f64> = (0..bench::sample_count())
+            .map(|_| {
+                last = crowd.run(&mut routes);
+                all.extend_from_slice(&last.ms);
+                last.ms.iter().sum::<f64>() / last.ms.len() as f64
+            })
+            .collect();
+        if m == 2_000.0 {
+            bench::record("euc_population::bench_virtual_routes", "ms", &samples);
+        }
+        all.sort_unstable_by(f64::total_cmp);
+        println!(
+            "{m} m: median {:.4} ms, p95 {:.4}, worst {:.4}; {} of 5,000 got a route, the last after {} ticks",
+            all[all.len() / 2],
+            all[all.len() * 95 / 100],
+            all[all.len() - 1],
+            last.routed,
+            last.longest,
+        );
+    }
 }

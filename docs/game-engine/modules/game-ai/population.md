@@ -332,11 +332,14 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
 - A car made by `TrafficDensity` wanders unless a game sends it, and its record goes when its car does.
 - After a live car has arrived, its record's next errand begins only when the car is a record again. A trip that goes on
   as a record keeps its time of arrival, so a car that was late is there at once.
-- In a large town, trips that set out together break the virtual simulation's limit: with four of 2 km in a tick it
-  takes 3.4 ms, 4.6 at worst, in a town of 2,025 loaded junctions, and 0.7 with four of 800 m (POP-30).
-- In that town one plan of a car on a trip takes 0.2 ms, 0.5 at worst, in one tick; at most one is made every third
-  tick. A car waits at most 3 ticks from when it may plan. One that stands near its line may not, and was 23 s
-  without a plan at worst.
+- A virtual trip that waits for its route (POP-30) is where a direct trip would be, and jumps to its route when that is
+  there, by some 25 m for each second it waited. Only records do so.
+- 32 trips wait at most, and 600 nodes a tick are about 13 trips of 2 km a second in a grid. When a crowd sets out at
+  once in a large town most of it goes direct: of 5,000 with trips of 2 km 43 got a route. A chunk that comes or goes
+  ends the search under way, and that trip stays direct.
+- In a town of 2,025 loaded junctions one plan of a car on a trip takes 0.2 ms, 0.5 at worst, in one tick; at most one
+  is made every third tick. A car waits at most 3 ticks from when it may plan. One that stands near its line may not,
+  and was 23 s without a plan at worst.
 
 **Still to do.** Cars that steer by themselves (POP-14), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
 longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians,
@@ -510,6 +513,11 @@ physics makes the blow of a crash.
   modelled ETA elapses.
 - **Routes** for virtual agents use navigation's lane/sidewalk graph routing with cached results
   per (origin district, destination district) to avoid per-agent searches.
+- **Long routes take several ticks** (POP-30, review). A step searches at most `route_nodes_per_tick` nodes (600). A trip
+  whose route needs more goes direct, waits in a queue of 32, and is put on its route once that is found, as if it had
+  had it from the beginning. `LaneRouter::kept` searches in parts, with the `LaneRoutes` that
+  `population_tick_on_lanes` keeps in the world; `LaneRouter::new` and a game's own `CoarseRouter::route` give whole
+  routes, as before.
 - **Consistency rule**: whatever the player could have observed stays true. A car the player
   parked stays parked; a witness that fled keeps fleeing toward its destination in virtual form.
   Notable agents are never discarded, only virtualised.
@@ -898,6 +906,7 @@ Target is P5 (v2) unless the row says otherwise.
 | Cars that see 64 road users, 150 vehicles | ≤ 0.1 ms | — | 0.2 ms | `bench_road_users` |
 | Parked cars: the list and the bodies, 2,000 spots within 400 m | ≤ 0.1 ms | — | 0.2 ms | `bench_parked_cars` |
 | Bodies of traffic near two sources, about 30 of 150 cars: population and the world's tick | ≤ 0.06 ms | — | 0.12 ms | `bench_traffic_bodies` |
+| Virtual simulation while a crowd sets out, 5,000 vehicles, trips of 2 km, 2,025 junctions | ≤ 0.5 ms | — | 0.8 ms | `bench_virtual_routes` |
 | Trips: what 150 cars on trips take more than wandering ones, 2,025 junctions | ≤ 0.05 ms | — | 0.15 ms | `bench_trips` |
 | Watching 64 bodies for a crash | ≤ 0.015 ms | — | 0.03 ms | `bench_crash_watch` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |

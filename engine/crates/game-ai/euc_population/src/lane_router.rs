@@ -2,10 +2,11 @@
 //! lanes and virtual pedestrians walk its sidewalks, wherever the lanes are loaded. Navigation
 //! does the search (invariant 6); this only picks the lanes at each end and thins the path.
 
+use euc_ecs::Resource;
 use euc_math::{Vec3, WorldPos};
-use euc_nav::{LaneCost, LaneGraph, LaneKind, LaneKindMask};
+use euc_nav::{LaneCost, LaneGraph, LaneKind, LaneKindMask, LanePlanner, LaneRoute};
 
-use crate::{AgentKind, CoarsePoint, CoarseRouter};
+use crate::{AgentKind, CoarsePoint, CoarseRouter, RoutePart};
 
 /// Route points closer than this along the path are dropped (the ends are kept): virtual
 /// agents need the shape of the trip, not the lane's curve samples.
@@ -14,14 +15,28 @@ pub const LANE_ROUTE_SPACING_M: f64 = 20.0;
 /// Slowest speed a route is timed at, so a lane with no limit does not stall a trip.
 const MIN_SPEED_MPS: f32 = 0.5;
 
+/// What a [`LaneRouter`] keeps from tick to tick: a planner, and the trip it searches for. A
+/// resource: [`crate::population_tick_on_lanes`] keeps it in the world.
+#[derive(Clone, Debug, Default)]
+pub struct LaneRoutes {
+    planner: LanePlanner,
+    /// The trip of the search under way.
+    trip: Option<Trip>,
+}
+
+impl Resource for LaneRoutes {}
+
+type Trip = (AgentKind, WorldPos, WorldPos);
+
 /// A [`CoarseRouter`] over a [`LaneGraph`]. Vehicles and service units take `vehicle`'s lanes,
 /// pedestrians `pedestrian`'s; wildlife has no lanes and goes direct.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct LaneRouter<'a> {
     graph: &'a LaneGraph,
     vehicle: LaneCost,
     pedestrian: LaneCost,
     walk_speed_mps: f32,
+    kept: Option<&'a mut LaneRoutes>,
 }
 
 impl<'a> LaneRouter<'a> {
@@ -38,6 +53,16 @@ impl<'a> LaneRouter<'a> {
         Self::with_costs(graph, vehicle, pedestrian)
     }
 
+    /// As [`Self::new`], and long routes are searched in parts, tick after tick. Give it the same
+    /// graph each time. [`CoarseRouter::route`] drops the search under way: a game that calls it
+    /// in every tick keeps those that wait from ever getting a route, so give it another router.
+    pub fn kept(graph: &'a LaneGraph, routes: &'a mut LaneRoutes) -> Self {
+        Self {
+            kept: Some(routes),
+            ..Self::new(graph)
+        }
+    }
+
     /// With the caller's costs for each kind.
     pub fn with_costs(graph: &'a LaneGraph, vehicle: LaneCost, pedestrian: LaneCost) -> Self {
         Self {
@@ -45,6 +70,7 @@ impl<'a> LaneRouter<'a> {
             vehicle,
             pedestrian,
             walk_speed_mps: 1.4,
+            kept: None,
         }
     }
 
@@ -57,35 +83,46 @@ impl<'a> LaneRouter<'a> {
         }
         self
     }
-}
 
-impl CoarseRouter for LaneRouter<'_> {
-    fn route(
-        &mut self,
-        kind: AgentKind,
-        from: WorldPos,
-        to: WorldPos,
-        out: &mut Vec<CoarsePoint>,
-    ) -> bool {
-        out.clear();
-        let (cost, cap) = match kind {
-            AgentKind::Vehicle | AgentKind::ServiceUnit => (&self.vehicle, f32::INFINITY),
-            AgentKind::Pedestrian => (&self.pedestrian, self.walk_speed_mps),
-            AgentKind::Wildlife => return false,
-        };
-        let Some(start) = self.graph.nearest_lane(from, Vec3::ZERO, cost.kinds) else {
-            return false;
-        };
-        let Some(goal) = self.graph.nearest_lane(to, Vec3::ZERO, cost.kinds) else {
-            return false;
-        };
-        let Ok(route) = self.graph.route(start, goal, cost) else {
-            return false;
-        };
-        let points = &route.points;
-        if points.len() < 2 {
-            return false;
+    /// The lanes and speeds of a kind. None if it has no lanes.
+    fn lanes_of(&self, kind: AgentKind) -> Option<(LaneCost, f32)> {
+        match kind {
+            AgentKind::Vehicle | AgentKind::ServiceUnit => Some((self.vehicle, f32::INFINITY)),
+            AgentKind::Pedestrian => Some((self.pedestrian, self.walk_speed_mps)),
+            AgentKind::Wildlife => None,
         }
+    }
+
+    /// Searches at most `nodes` nodes. None while the search is not done.
+    fn search(&mut self, trip: Trip, nodes: &mut u32) -> Option<Option<LaneRoute>> {
+        let (graph, (kind, from, to)) = (self.graph, trip);
+        let Some((cost, _)) = self.lanes_of(kind) else {
+            return Some(None);
+        };
+        let mut once = LaneRoutes::default();
+        let LaneRoutes { planner, trip: on } = self.kept.as_deref_mut().unwrap_or(&mut once);
+        if *on != Some(trip) {
+            *on = None;
+            let near = |pos| graph.nearest_lane(pos, Vec3::ZERO, cost.kinds);
+            let Some(ends) = near(from).zip(near(to)) else {
+                return Some(None);
+            };
+            if planner.begin(graph, ends.0, ends.1, &cost).is_err() {
+                return Some(None);
+            }
+            *on = Some(trip);
+        }
+        let done = planner.go_on(graph, nodes)?;
+        *on = None;
+        Some(done.ok())
+    }
+
+    /// The points of a route worth keeping, with their times.
+    fn thin(&self, kind: AgentKind, route: &LaneRoute, out: &mut Vec<CoarsePoint>) -> bool {
+        let points = &route.points;
+        let Some((_, cap)) = self.lanes_of(kind).filter(|_| points.len() >= 2) else {
+            return false;
+        };
         let mut t = 0.0f64;
         let mut kept_along = f64::NEG_INFINITY;
         for (i, p) in points.iter().enumerate() {
@@ -105,6 +142,39 @@ impl CoarseRouter for LaneRouter<'_> {
             }
         }
         out.len() >= 2
+    }
+}
+
+impl CoarseRouter for LaneRouter<'_> {
+    fn route(
+        &mut self,
+        kind: AgentKind,
+        from: WorldPos,
+        to: WorldPos,
+        out: &mut Vec<CoarsePoint>,
+    ) -> bool {
+        out.clear();
+        let found = self.search((kind, from, to), &mut { u32::MAX });
+        found.is_some_and(|route| route.is_some_and(|route| self.thin(kind, &route, out)))
+    }
+
+    /// Only a router made with [`LaneRouter::kept`] stops half way.
+    fn route_part(
+        &mut self,
+        kind: AgentKind,
+        from: WorldPos,
+        to: WorldPos,
+        nodes: &mut u32,
+        out: &mut Vec<CoarsePoint>,
+    ) -> RoutePart {
+        out.clear();
+        let whole = &mut { u32::MAX };
+        let nodes = if self.kept.is_some() { nodes } else { whole };
+        match self.search((kind, from, to), nodes) {
+            None => RoutePart::GoesOn,
+            Some(Some(route)) if self.thin(kind, &route, out) => RoutePart::There,
+            Some(_) => RoutePart::NoWay,
+        }
     }
 }
 

@@ -15,9 +15,9 @@ use crate::tiers::nearest;
 use crate::traffic_density::MADE_TRIES_PER_TICK;
 use crate::traffic_vehicles::{NewCar, Onlookers, COMES_PER_TICK, TRIES_PER_TICK};
 use crate::{
-    AgentId, CoarseRouter, Errand, LaneRouter, LiveMembers, LiveView, MemberHooks, MemberPose,
-    NoRouter, ParkedCars, PopTier, PopulationError, PopulationMember, TierChange, TierPlanner,
-    TierRules, TierSource, TrafficDensity, TrafficVehicles, TripEnd, VirtualAgent,
+    AgentId, CoarseRouter, Errand, LaneRouter, LaneRoutes, LiveMembers, LiveView, MemberHooks,
+    MemberPose, NoRouter, ParkedCars, PopTier, PopulationError, PopulationMember, TierChange,
+    TierPlanner, TierRules, TierSource, TrafficDensity, TrafficVehicles, TripEnd, VirtualAgent,
     VirtualAgentStore, VirtualFlags, VirtualMotion, VirtualPlanner, VirtualSim, VirtualSimConfig,
     VirtualStats,
 };
@@ -264,7 +264,8 @@ pub fn population_tick_on_lanes(
         tell_of_trips(world, traffic, tick);
     }
     let lanes = &*lanes;
-    let mut router = LaneRouter::new(lanes);
+    let mut routes = world.remove_resource::<LaneRoutes>().unwrap_or_default();
+    let mut router = LaneRouter::kept(lanes, &mut routes);
     tick_with(
         world,
         tick,
@@ -273,6 +274,7 @@ pub fn population_tick_on_lanes(
         traffic.as_mut(),
         Some(lanes),
     );
+    world.insert_resource(routes);
     if let Some(traffic) = traffic {
         world.insert_resource(traffic);
     }
