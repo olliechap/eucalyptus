@@ -487,8 +487,8 @@ impl FlowField {
     }
 
     /// Settles the cheapest way out not settled yet and offers it to the ways into its polygon.
-    /// Returns its polygon and cost.
-    fn settle_next(&mut self, mesh: &NavMesh) -> Option<(PolyRef, f32)> {
+    /// Returns its polygon and cost, and whether it is the polygon's first.
+    fn settle_next(&mut self, mesh: &NavMesh) -> Option<(PolyRef, f32, bool)> {
         let (poly, way) = loop {
             let Some(open) = self.open.pop() else {
                 self.complete = true;
@@ -501,11 +501,10 @@ impl FlowField {
             }
         };
         self.settled += 1;
-        if let Some(at) = self.slot_of(poly) {
-            self.polys[at].covered = true;
-        }
+        let first = (self.slot_of(poly))
+            .is_some_and(|at| !std::mem::replace(&mut self.polys[at].covered, true));
         self.relax_into(mesh, poly, Some(way.to), way.out, way.cost);
-        Some((poly, way.cost))
+        Some((poly, way.cost, first))
     }
 
     /// The cost past which no other way out of `poly` can beat the first one settled, wherever
@@ -552,13 +551,11 @@ impl FlowField {
         let mut left = polys.iter().filter(|p| !self.covers(**p)).count();
         let mut ran = 0;
         while ran < max_nodes && (left > 0 || self.owes()) {
-            // The next to settle covers its polygon if nothing has yet.
-            let new = self.open.peek().is_some_and(|o| !self.covers(o.poly));
-            let Some((poly, cost)) = self.settle_next(mesh) else {
+            let Some((poly, cost, first)) = self.settle_next(mesh) else {
                 break;
             };
             ran += 1;
-            if new && polys.binary_search(&poly).is_ok() {
+            if first && polys.binary_search(&poly).is_ok() {
                 left -= 1;
                 self.settle_to = self.settle_to.max(self.known_at(mesh, poly, cost));
             }

@@ -392,11 +392,35 @@ fn a_goal_off_the_mesh_is_waited_for_where_it_left() {
     assert_eq!(horde.crowd.flow_stats().followers, 40);
     assert_eq!(sent(&mut horde.crowd), 0, "nobody arrived or gave up");
     assert!(horde.mean_distance(ground) < 6.0);
+
+    // Without avoidance all of them stand on the spot, and arrive as soon as it is the goal again.
+    // With it, who gets within the radius in a press of 40 is luck.
+    let params = CrowdAgentParams {
+        lod: CrowdLod::None,
+        ..CrowdAgentParams::default()
+    };
+    let mut crowd = Crowd::new(CrowdConfig::default());
+    let ids = horde.ids.iter().map(|id| {
+        let at = horde.crowd.agent(*id).unwrap().position();
+        crowd.add_agent(&mesh, at, params).unwrap()
+    });
+    horde.ids = ids.collect();
+    horde.crowd = crowd;
+    horde.chase(ground);
+    for _ in 0..5 {
+        horde.step(&mesh, None);
+    }
+    horde.crowd.drain_events();
+    horde.chase(jump);
+    for _ in 0..1500 {
+        horde.step(&mesh, None);
+    }
+    assert_eq!(sent(&mut horde.crowd), 0, "nobody arrived or gave up");
     horde.chase(ground);
     for _ in 0..60 {
         horde.step(&mesh, None);
     }
-    assert!(sent(&mut horde.crowd) > 0);
+    assert!(sent(&mut horde.crowd) > 30);
 }
 
 #[test]

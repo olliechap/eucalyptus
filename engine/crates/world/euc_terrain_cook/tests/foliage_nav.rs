@@ -380,6 +380,7 @@ fn measure_trees_in_the_navmesh() {
             })
             .collect();
         let (mut steps, mut covered, mut arrived, mut inside) = (Vec::new(), None, None, 0);
+        let (mut looked, mut overlapped, mut deepest) = (0u32, 0u32, 0.0f64);
         for tick in 1..=12_000u32 {
             let from = Instant::now();
             requests.update(&mesh, &PathBudget::default());
@@ -387,6 +388,19 @@ fn measure_trees_in_the_navmesh() {
             steps.push(ms(from));
             if covered.is_none() && crowd.flow_stats().followers == ids.len() {
                 covered = Some(tick);
+            }
+            // How far any two are in each other.
+            let at: Vec<WorldPos> = (ids.iter())
+                .map(|id| crowd.agent(*id).unwrap().position())
+                .collect();
+            for (n, a) in at.iter().enumerate() {
+                let others = at.iter().enumerate().filter(|(m, _)| *m != n);
+                let most = others
+                    .map(|(_, b)| 2.0 * f64::from(profile.radius_m) - a.distance(*b))
+                    .fold(0.0, f64::max);
+                deepest = deepest.max(most);
+                overlapped += u32::from(most > 0.1 * f64::from(profile.radius_m));
+                looked += 1;
             }
             // Who is there makes room, so that this measures the way and not the place.
             ids.retain(|id| {
@@ -415,6 +429,10 @@ fn measure_trees_in_the_navmesh() {
                 ids.len()
             );
         }
+        println!(
+            "overlap by over 5 % of the radii: {:.2} % of agents and ticks, {deepest:.2} m at most",
+            100.0 * f64::from(overlapped) / f64::from(looked)
+        );
         let worst = steps.iter().copied().fold(0.0, f64::max);
         println!(
             "crowd: a step {:.3} ms, worst {worst:.3}; all on the field after {covered:?} ticks, 95 % there after {arrived:?}; {inside} times inside",

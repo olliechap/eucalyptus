@@ -66,6 +66,9 @@ agent, and `Crowd::teleport` the agent back when the two drift more than about a
 was pushed or got stuck). `set_target` with a new point plans a new path, so move the target only when the
 goal has gone half a metre or so.
 
+A crowd goes through any gap that the bake lets one agent through, one at a time where it is narrow. Nobody queues or
+gives way, so wider doors are quicker: 200 agents need 100 s for one of 1.6 m, 40 s for 3 m and 23 s for 6 m.
+
 ## Give an enemy a mind
 
 The example's enemy always knows where the player is. For one that has to see or hear them, use

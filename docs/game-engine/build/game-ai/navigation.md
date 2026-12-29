@@ -1858,7 +1858,7 @@ and the budget for one tick.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | NAV-24 | todo |
+| P5 | M | NAV-24 | review |
 
 **Goal.** An agent of a `Crowd` walks through every gap that a path leads through, near its full speed. Walls beside
 the way do not hold it. A wall ahead still brakes it.
@@ -1944,6 +1944,53 @@ this text.
 
 **If it grows past an M.** Step 5 with its test goes to a package of its own if its cause is in the baked mesh or in
 `repair`. Then stop and tell me, since the old test must not be red on a branch that merges.
+
+**Built, and what differs.** `wall_line` in `crowd.rs` is the line of one wall, with steps 2 to 4 as written.
+
+- **A wall seen end on gives no line.** It is added to the text: the next piece of a wall that an agent walks along has
+  both ends in one line of sight and no breadth to walk into. Without this rule step 3 braked everybody at each seam,
+  and the thicker wood took 8,359 ticks in place of 3,430.
+- **The corner that comes back had two causes, both in `path.rs`.** An agent passed the corner at a tile's edge 1.4 mm
+  on the wrong side, into a polygon that its way touches only later. The corridor put the way back to its old polygon in
+  front, and led round the corner again for 12 ticks. `PathCorridor::cut_across` now leaves that detour out where the
+  polygon borders a later one of the way. And an agent exactly on a tile's edge got a wrong next corner for one tick;
+  the funnel now leaves out portals that the agent stands on.
+- **`a_post_beside_the_way_does_not_brake` in place of `a_post_is_passed`.** An agent with a `Direct` target squarely
+  behind a post stands before it, before and after: neither end is better than standing until it has begun to go round.
+  A post beside the way no longer holds anybody.
+- **Found on the way.** `FlowField::reach` counted a polygon twice when a tile had been swapped under a search that went
+  on: a panic in a debug build, a spent budget in a release one. `settle_next` now says itself whether a polygon is new.
+- **The old test.** In a press of 40 round a goal, one arrives within 60 and 600 ticks in 10 and 18 of 20 starts before,
+  15 and 20 after. By the ruling's count the second half has agents with `CrowdLod::None` now, and over 30 arrive.
+- **The controls** have all failed by hand: the old line, no slack, step 3 left out, the corridor's cut and the funnel's
+  mend each left out. `off_a_wall_again` holds with the end lines turned round, since nobody who walks away asks for an
+  end; it fails with the wall's own line turned round.
+
+`measure_trees_in_the_navmesh`, before and after. The step is the median of one with 200 agents.
+
+| Cell | 95 % there, ticks | Agents and ticks that overlap | Deepest | A step, ms |
+|---|---|---|---|---|
+| Empty | 2,169, 2,169 | 0, 0 | 0, 0 | 0.40, 0.43 |
+| Forest | 2,868, 2,586 | 0.00 %, 0.01 % | 0.15 m, 0.15 m | 0.39, 0.40 |
+| Thick | 4,000, 2,590 | 0.01 %, 0.22 % | 0.08 m, 0.35 m | 0.43, 0.47 |
+| Thicker | never, 3,430 | 0.00 %, 0.50 % | 0.28 m, 0.30 m | 0.50, 0.60 |
+| Thick, full size | never, 3,125 | 0.01 %, 0.49 % | 0.13 m, 0.22 m | 0.44, 0.52 |
+
+Nobody was inside a tree. **The limit on overlaps is missed** in the forest and the thick cell. It comes from how
+many people press through, not from the walls: in the thick cell 78 % of them are half a metre or more from any
+wall, where a column that arrives at 3 m/s runs into one that has stopped. Each lasts 7 ticks (median, 25 at most). Doors show the same with
+200 agents:
+
+| Door, m wide | 95 % through, ticks | Overlap | Deepest |
+|---|---|---|---|
+| 1.6 | never, 6,017 | 0.015 %, 0.098 % | 0.13 m, 0.23 m |
+| 2 | never, 3,937 | 0.005 %, 0.175 % | 0.09 m, 0.22 m |
+| 3 | 4,078, 2,309 | 0.162 %, 0.257 % | 0.16 m, 0.17 m |
+| 4 | 2,164, 1,783 | 0.038 %, 0.151 % | 0.11 m, 0.17 m |
+| 6 | 1,477, 1,384 | 0.000 %, 0.027 % | 0.03 m, 0.10 m |
+
+`bench_crowd_1000`, medians of 11 in turn, before and after: 1.46 and 1.43 ms with 3 workers, 2.67 and 2.73 ms on one
+thread, 3.59 and 3.56 ms with paths of their own.
 
 ### NAV-31 What a rebuilt tile costs
 
