@@ -456,3 +456,12 @@ Decision Maker (delegated by the project owner). Judged from the close-up pictur
 2. **ENV-32, where the drawn layers end: confirmed.** With ENV-33's grid on they end at the shorter of 4 grid cells and the shortest wave left in the queried sum. This replaces "4 texels of ENV-33's grid when it is on" in item 7. The wavelengths between the two are carried by the sum's own waves, each of which has the energy of its whole slice of the spectrum, so nothing is missing. With a grid of 64 the two ends meet at about 11 m/s of wind (worked out, not run).
 
 *Carried to VER-23:* a sea at 5 m/s with the grid on beside one with it off, to see whether the few separate waves in that band look regular.
+
+## Third addendum, 2026-12-29: protected files, and foliage's module hash
+
+Decision Maker (delegated by the project owner). By reading only; nothing was built or run by the Decision Maker.
+
+1. **`engine/ci/code-pins/allow.ron`: approved.** Two new `call-only` rows, `Rivers::feet` and `fn view_head`. Each uses its closure during the call and returns plain values. `pending_max` stays 200.
+2. **`STANDARD_HASHES_BEFORE_VT`: re-recording foliage's hash is right.** The only shader text that differs is the parameter in foliage's model word, 0 to 64 (`PARAM_NO_PUDDLES`), as ENV-35's text foresaw. A game's own foliage materials on the standard model are cooked again too. If any other hash moves it comes back. The hash moved in ENV-35's commit and was recorded six commits later, so the test fails on the commits between.
+3. **How `engine/ci/web-storage-targets.ron` is updated.** Two listed tests were renamed (`skin_and_sky_are_left_alone`, `other_renderers_draw_it_per_vertex`), for which the tool asks for `web-storage --full --update`. That run was ruled for, and tried: it was stopped by the session's 2-hour limit after 2,129 of 3,390 tests, none failed. The approved fallback was then used once: only the two dead entries and their comments were taken out by hand, and `web-storage --update` wrote the rest.
+4. **Still owed.** `web-storage --full` must pass before any package of this ruling is marked `done`, on a machine that can run it to its end. If it changes the file, the diff comes back for a ruling. It does not hold up the merge.
