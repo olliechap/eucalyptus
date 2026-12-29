@@ -260,7 +260,8 @@ pub struct AreaVolume {
     pub area: AreaId,
 }
 
-/// A temporary blocker carved into tiles by the [`TileCache`], in level-local metres.
+/// What stands on the ground and is not ground, carved out of the tiles in level-local metres: by a
+/// bake ([`NavInput::obstacles`]), and while the game runs by the [`TileCache`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Obstacle {
     /// Standing on `center` (its base), `height` tall.
@@ -273,6 +274,88 @@ pub enum Obstacle {
         min: Vec3,
         max: Vec3,
     },
+    /// A box turned about up. `center` is the middle of its base. Its own x axis points along
+    /// `(cos yaw, 0, -sin yaw)`, so a yaw of 0 is along the axes.
+    Turned {
+        center: Vec3,
+        half_x: f32,
+        half_z: f32,
+        yaw_rad: f32,
+        height: f32,
+    },
+}
+
+impl Obstacle {
+    /// Why nothing can be carved with it, if nothing can.
+    fn problem(&self) -> Option<&'static str> {
+        let finite = |v: &Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        let size = |v: f32| v.is_finite() && v >= 0.0;
+        let good = match self {
+            Obstacle::Cylinder {
+                center,
+                radius,
+                height,
+            } => finite(center) && size(*radius) && size(*height),
+            Obstacle::Box { min, max } => {
+                let across = *max - *min;
+                finite(min) && finite(max) && size(across.x) && size(across.y) && size(across.z)
+            }
+            Obstacle::Turned {
+                center,
+                half_x,
+                half_z,
+                yaw_rad,
+                height,
+            } => {
+                finite(center)
+                    && size(*half_x)
+                    && size(*half_z)
+                    && yaw_rad.is_finite()
+                    && size(*height)
+            }
+        };
+        (!good).then_some("every number is finite, and no size is below 0")
+    }
+
+    /// Its base and its top.
+    fn upright(&self) -> (f32, f32) {
+        match *self {
+            Obstacle::Cylinder { center, height, .. } | Obstacle::Turned { center, height, .. } => {
+                (center.y, center.y + height)
+            }
+            Obstacle::Box { min, max } => (min.y, max.y),
+        }
+    }
+
+    /// Its extent on x and z.
+    fn extent(&self) -> ((f32, f32), (f32, f32)) {
+        let around = |c: Vec3, x: f32, z: f32| ((c.x - x, c.z - z), (c.x + x, c.z + z));
+        match *self {
+            Obstacle::Cylinder { center, radius, .. } => around(center, radius, radius),
+            Obstacle::Box { min, max } => ((min.x, min.z), (max.x, max.z)),
+            Obstacle::Turned {
+                center,
+                half_x,
+                half_z,
+                yaw_rad,
+                ..
+            } => {
+                let (s, c) = (euc_math::det::sin(yaw_rad), euc_math::det::cos(yaw_rad));
+                let (s, c) = (s.abs(), c.abs());
+                around(center, half_x * c + half_z * s, half_x * s + half_z * c)
+            }
+        }
+    }
+}
+
+/// Refuses obstacles that cannot be, by their place in the input.
+pub(crate) fn check_obstacles(obstacles: &[Obstacle]) -> Result<(), NavError> {
+    for (i, o) in obstacles.iter().enumerate() {
+        if let Some(why) = o.problem() {
+            return Err(NavError::BadGeometry(format!("obstacle {i}: {why}")));
+        }
+    }
+    Ok(())
 }
 
 /// Everything a level bakes from.
@@ -284,6 +367,10 @@ pub struct NavInput {
     pub links: Vec<NavLink>,
     /// Ladders, which the bake turns into ladder links between the floors they join.
     pub ladders: Vec<NavLadder>,
+    /// What stands on the ground and is not ground: trees, rocks, posts. The bake cuts them out,
+    /// grown by the agent's radius, and no automatic link crosses them. Unlike triangles, one
+    /// that falls gives its ground back ([`TileCache::baked_obstacle`]).
+    pub obstacles: Vec<Obstacle>,
 }
 
 /// A ladder's bounds in level-local metres: thin along the axis it is climbed from, its foot at
@@ -483,11 +570,27 @@ pub(crate) fn voxelise(
     let mut grid = raster::compact(&columns, spec, s.climb, s.height);
     raster::erode(&mut grid, s.radius);
     raster::mark_volumes(&mut grid, volumes);
-    let interior_alive = grid
-        .cells
-        .iter()
-        .any(|c| c.area != raster::NULL_AREA && spec.interior(c.x, c.z));
-    interior_alive.then_some(grid)
+    grid.any_interior().then_some(grid)
+}
+
+/// Cuts `obstacles` out of a voxelised tile; `None` when nothing in it is walkable any more. With
+/// `auto`, no automatic link crosses them.
+pub(crate) fn cut_out(
+    mut grid: raster::Compact,
+    obstacles: &[Obstacle],
+    profile: &AgentProfile,
+    auto: bool,
+) -> Option<raster::Compact> {
+    if obstacles.is_empty() {
+        return Some(grid);
+    }
+    for o in obstacles {
+        raster::carve(&mut grid, o, profile.radius_m, profile.height_m);
+        if auto {
+            raster::wall_off(&mut grid, o);
+        }
+    }
+    grid.any_interior().then_some(grid)
 }
 
 /// The tile's key and origin.
@@ -627,14 +730,7 @@ pub(crate) fn build_tile(
         parts.detail_verts.extend(d.verts);
         parts.detail_tris.extend(d.tris);
     }
-    let tile_min = origin;
-    let size = config.tile_size_m;
-    for l in authored {
-        let p = l.start.relative_to(tile_min);
-        if p.x >= 0.0 && p.x < size && p.z >= 0.0 && p.z < size {
-            parts.links.push(l.clone());
-        }
-    }
+    parts.links.extend(authored_in(authored, origin, config));
     let mut found = Vec::new();
     if auto {
         found = links::find(grid, &parts, &config.auto_links, profile);
@@ -645,6 +741,20 @@ pub(crate) fn build_tile(
     stats.verts = parts.verts.len();
     stats.detail_tris = parts.detail_tris.len();
     Ok((NavTile::from_parts(parts)?, found, stats))
+}
+
+/// The authored links that start in the tile at `origin`.
+pub(crate) fn authored_in(
+    authored: &[NavLink],
+    origin: WorldPos,
+    config: &NavBuildConfig,
+) -> Vec<NavLink> {
+    let size = config.tile_size_m;
+    let starts_here = |l: &&NavLink| {
+        let p = l.start.relative_to(origin);
+        p.x >= 0.0 && p.x < size && p.z >= 0.0 && p.z < size
+    };
+    authored.iter().filter(starts_here).cloned().collect()
 }
 
 /// Tile coordinates `(x0, z0, x1, z1)` covering the input's geometry.
@@ -669,11 +779,14 @@ pub fn bake_tile(
     profile.validate()?;
     config.validate()?;
     let prep = prepare(&input.geometry)?;
-    let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config) else {
+    check_obstacles(&input.obstacles)?;
+    let auto = config.auto_links.any();
+    let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config)
+        .and_then(|grid| cut_out(grid, &input.obstacles, profile, auto))
+    else {
         return Ok(None);
     };
     let (key, tile_origin) = tile_place(origin, tx, tz, profile, config);
-    let auto = config.auto_links.any();
     let authored = ladders::authored_links(input, origin, profile);
     let (tile, _, _) = build_tile(
         &grid,
@@ -698,6 +811,7 @@ pub fn bake_level(
     profile.validate()?;
     config.validate()?;
     let prep = prepare(&input.geometry)?;
+    check_obstacles(&input.obstacles)?;
     let (x0, z0, x1, z1) = prep.tile_range(config.tile_size_m);
     let auto = config.auto_links.any();
     let authored = ladders::authored_links(input, origin, profile);
@@ -705,7 +819,9 @@ pub fn bake_level(
     let mut stats = BakeStats::default();
     for tz in z0..=z1 {
         for tx in x0..=x1 {
-            let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config) else {
+            let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config)
+                .and_then(|grid| cut_out(grid, &input.obstacles, profile, auto))
+            else {
                 continue;
             };
             let (key, tile_origin) = tile_place(origin, tx, tz, profile, config);
@@ -758,11 +874,14 @@ pub fn bake_block(
         return Ok(out);
     }
     let prep = prepare(&input.geometry)?;
+    check_obstacles(&input.obstacles)?;
     let auto = config.auto_links.any();
     let authored = ladders::authored_links(input, origin, profile);
     for tz in 0..tiles.1 as i32 {
         for tx in 0..tiles.0 as i32 {
-            let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config) else {
+            let Some(grid) = voxelise(&prep, &input.volumes, tx, tz, profile, config)
+                .and_then(|grid| cut_out(grid, &input.obstacles, profile, auto))
+            else {
                 continue;
             };
             let (local, tile_origin) = tile_place(origin, tx, tz, profile, config);

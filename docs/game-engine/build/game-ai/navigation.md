@@ -644,7 +644,7 @@ allocate. Gate: P5 city soak. Flow fields and the crowd on jobs moved to NAV-24.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | NAV-05, DEST-08 | todo |
+| P5 | M | NAV-05, DEST-08, NAV-29 | todo |
 
 **Scope.** Rebuild tiles from destruction's `GeometryChanged`. Gate: the destruction integration test.
 
@@ -1840,6 +1840,19 @@ without trips are those from before; the benches are as said; the usual gate pas
 Measured in the town of 14,784 lanes, one core of the build container: 30 m behind the start 0.019 ms, worst 0.05 (6.1
 ms before, to find none); to a place that no way leads to 6.3 ms, worst 7.6. That one is in POP-33. `bench_lane_route` is
 as before.
+
+### NAV-29 Streamed tiles rebuilt while the game runs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-07, TERR-45 | todo |
+
+**Scope.** Outline, filed by `reviews/terr45-ruling.md`; expand before starting. A streamed cell's nav tiles are as
+they were cooked, so where a tree fell or a rock broke the hole stays. Bake the tiles around a change again on a job,
+from what stands now, and swap them into `StreamedNavMesh`. NAV-10 then only has to say what destruction changed. To
+settle: whether a tile comes from a cooked grid (`.mnavc`) or from terrain, colliders and `FoliageInstances::live`
+again; how a cell that comes back, or a save, gets its changes in; what a data layer's swap does to a rebuilt tile;
+and the budget for one tick.
 
 ## Module rules for implementers
 

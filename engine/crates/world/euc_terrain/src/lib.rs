@@ -46,6 +46,8 @@ mod debug;
 mod foliage;
 #[cfg(feature = "physics")]
 mod foliage_collider;
+#[cfg(feature = "physics")]
+mod foliage_nav;
 mod foliage_removal;
 mod foliage_type;
 mod format;
@@ -72,6 +74,8 @@ pub use foliage::{
 };
 #[cfg(feature = "physics")]
 pub use foliage_collider::{FoliageColliders, FoliageShape, StreamedFoliage};
+#[cfg(feature = "physics")]
+pub use foliage_nav::{FoliageFootprint, FoliageNavAgent, FootprintOutline};
 pub use foliage_removal::{
     apply_foliage_removals, foliage_removals_guid, register_foliage_removals, remove_foliage,
     FoliageKey, FoliageRemoval, FoliageRemovals, FoliageRemoved,
