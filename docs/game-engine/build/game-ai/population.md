@@ -3057,7 +3057,9 @@ terrain. The road cook says for each junction: lights, main road, or equal; and 
 version of `.mlane` with its golden, so it needs its own ruling. Population takes its default plan from it. Also:
 right before left on equal roads with the side the traffic keeps to, stop signs, and slowing down where a driver
 cannot see. And a green that nobody uses ends early, once the lights know of the player and people at a line
-(`reviews/pop19-ruling.md`, D8).
+(`reviews/pop19-ruling.md`, D8);
+and then look at 24 s as the default green (`reviews/pop19-review.md`). Both actuation settings wait for that too: use
+them or take them out.
 
 ### POP-22 Claims that end where the ways part
 
@@ -3525,9 +3527,40 @@ lanes.
 |---|---|---|---|
 | P4 | S | POP-15 | todo |
 
-**Scope.** Outline, filed by `reviews/pop15-review.md`; expand before starting. `bench_traffic_density` went from 0.200
-to 0.211 to 0.219 ms with lane changes, where the same cars add 0.004 ms in `bench_minimal_traffic`. Find out where the
-rest goes, and take it out if it is cheap. The target is 0.5 ms, so nothing waits for this.
+**Goal.** Know where the tick of `bench_traffic_density` goes, and take out what is cheap to take out. **It begins
+with a measurement and may end there.** The target of 0.5 ms is kept today, so nothing waits for it.
+
+**Read first.** `reviews/pop33-24-ruling.md`, `reviews/pop15-review.md`. `Drive` and `bench_traffic_density` in
+`tests/bench.rs`, `src/traffic_density.rs`, `population_tick_on_lanes`, the making and taking out of members in
+`src/plugin.rs` and `src/traffic_vehicles.rs`.
+
+**Steps.**
+
+1. **Measure**, on a quiet machine, on a branch that is thrown away. Timers round the parts of a tick of `Drive`: the
+   flow and the signals; counting and targets; looking for places; making a car (its record, its entity, its hooks)
+   and taking one out; the paths of the cars; the rest. For each: the mean of a tick, the mean of a tick in which a
+   car is made or goes, and the worst tick. For the worst, run the same ticks five times from one cloned state and
+   take each tick's best, or the machine is what is measured. Write the table under "Built, and what differs".
+2. **Stop here if** the whole is at most 0.25 ms in the mean, no tick is over 1 ms by its best of five, and no part
+   but the flow takes over 0.05 ms in the mean. The package is then its table, and goes to `review` as "measured,
+   nothing changed".
+3. **Otherwise** take the largest part that is over its line, and only that one. No hash may move: no fewer cars made,
+   none later, no other order. If it cannot be had without that, or takes more than about 200 lines, stop and send the
+   table with what you would do.
+
+**Tests.** None new if nothing is changed. If something is: a test that the drive makes the same cars in the same ticks
+as before, by CITYHASH and by the hash of `Drive` over 60 s, printed on the commit before; `density_alloc.rs` as it is.
+
+**Bench.** `bench_traffic_density`, before and after. Entry, target and limit stay.
+
+**Settings, goldens, API, docs.** None, but for the build spec's table and `progress.md`.
+
+**Not in it.** Fewer looks for places a second, making cars in parts, other caps: all of these change towns.
+
+**Done when.** The table is in the build spec, and either step 2 holds or the one part is cheaper with every hash as
+before.
+
+**Review.** The Decision Maker, with the table. No pictures.
 
 ### POP-25 Cars that stop at the kerb
 
@@ -4607,12 +4640,77 @@ and is on the list of parked cars. To settle:
 |---|---|---|---|
 | P4 | S | NAV-28 | todo |
 
-**Scope.** Outline, filed by `reviews/pop20-nav28-ruling.md`; expand before starting. A car plans in one go. To find that
-no way leads to a place, the search looks at every lane that can be reached: 6.3 ms, 7.6 at worst, among 14,784 lanes.
-`LanePlanner::begin` and `go_on` do it in parts, as virtual trips do (POP-30). To settle: how many nodes a tick; what the
-car does until its plan is there, as it drives on and may pass the last place where the plan holds; whether to give up
-after so many nodes; how often a car asks for a place that no way leads to (a limit on the nodes may be enough); and
-that towns whose plans are short keep their hashes.
+**Goal.** No car's plan takes more than about 0.6 ms of a tick, also to a place that no way leads to. Today that is
+6.3 ms, six times for each such trip. Towns whose plans are short run as before, to the bit.
+
+**Read first.** `reviews/pop33-24-ruling.md`. `src/trips.rs` (`plan`, `plan_beside`, `Trip::plan`, `note`, `IN_VAIN`),
+`src/traffic.rs` (`plan_ways`, `set_trip`, `may_draw_anew`, `state_hash`), `src/lane_router.rs` (the same for virtual
+trips), `LanePlanner::begin` and `go_on` in `euc_nav`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/trips.rs` | `plan` in two: what is searched for, and what is made of the route |
+| `src/traffic.rs` | The search under way; `plan_ways` begins it and goes on with it; the hash |
+| `tests/trips.rs`, `tests/traffic_alloc.rs`, `tests/bench.rs` | Below |
+| Module spec, `docs/guide/traffic.md`, `progress.md` | Below |
+
+**API.** None. `TrafficStats` stays.
+
+**Steps.**
+
+1. **Count first.** For each plan, the nodes it takes: in the towns of TRIPHASH and CITYHASH, in `bench_trips`, and
+   for 300 random places 800 m off in `grid(45)`. Print median and most. If the most is over 2,000, take the next full
+   thousand above it, up to 4,000. If that is not enough, send the figures before going on.
+2. **A search under way.** The flow keeps, beside its planner: the car's id, the place it goes to, the number of the
+   street it was in, where on the lane it began, the end of this part of the way and whether it is the last. One at
+   most.
+3. **Beginning.** As now: one tick in three, the car that has waited longest. `plan_beside` and what fails at once stay
+   in that tick. Then the search gets the tick's nodes; if it is done, everything is as today.
+4. **Going on.** In each tick after that, at the same place in the step, with the same number of nodes. Nobody else
+   begins. `asked` of the car stays until its plan is taken, so it keeps its place in the order.
+5. **The end.** The car is looked up by its id. It gets the plan, or the one in vain, if it has the same place to go
+   to, is in the same street and in no junction, is not at the kerb, and `may_draw_anew`. Otherwise the search is
+   dropped and nothing is counted. How near it came (`nearest_m`) is reckoned from where the search began.
+6. **Dropped at once** when the car gets another trip or is taken out, and when `go_on` says `LanesChanged`.
+7. **The hash** gets the search while there is one: the id, the street, where it began, and in which tick.
+
+**Tests.** `tests/trips.rs`, unless said.
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `a_place_that_no_way_leads_to` | `grid(20)` and a street apart from it, one car sent there: the search runs over more ticks than one, the trip ends as given up after six plans, and the car drives on all the while | |
+| `a_long_way_round_is_found` | A place 300 m off across a gap, and the only way there several kilometres long: found, and it arrives. With 50 nodes a tick, by a constant for tests, too | Give up after the first tick's nodes |
+| `parts_do_not_change_the_way` (unit test) | 100 random trips in `grid(12)`, a car that stands: the plan with 20 nodes a tick is the one in one go | |
+| `a_plan_for_a_street_that_is_behind` (unit test) | The car passes its line while the search runs: dropped, nothing counted, and it plans in the next street. The same with a new trip, with the car taken out, and with a chunk that goes | Take the plan whatever the car did |
+| `others_plan_meanwhile` | 100 cars on trips and 20 more sent to the street apart: everybody gets a plan in the end. Print the longest wait for one; at most 60 s | |
+| The same twice, with one such search under way | Cars put in forwards and backwards: the same hash in each tick | |
+| `tests/traffic_alloc.rs` | A tick in which a search only goes on allocates nothing once warm | |
+
+TOURHASH, TRIPHASH and CITYHASH stay. If one moves, a usual plan took more than a tick: see step 1.
+
+**Bench.** No entry. `bench_trips` within 5 %. Printed beside it: in `grid(45)`, one car sent to a street that no way
+leads to, the worst tick against the one before this change, with the median of the ticks of the search; at most 1 ms,
+0.6 is what I expect.
+
+**Settings, goldens, file formats, crate edges.** None.
+
+**The rest.** *Guide*: the limit about places that cannot be reached, if there is one, gets "takes up to a few seconds
+until `GaveUp`, and costs no hitch". *Module spec*: a line in "Built" under POP-23 and the limit below.
+*`navigation.md`* line on 6.3 ms: "in parts since POP-33".
+
+**Limits to write down.** While one car searches far, the others wait for theirs, about 0.2 s among 15,000 lanes; many
+that are sent where no way leads hold up the rest by six times that each. Congestion counts as it is when the search
+comes to a lane.
+
+**Not in it.** Remembering places that cannot be reached. Two searches at once. Virtual trips (they have it since
+POP-30). A budget shared by both: together they are at most 2,600 nodes, about 0.8 ms.
+
+**Done when.** The tests pass and the changes by hand fail as told; the three hashes are those from before; the bench
+is as said; the usual gate passes.
+
+**Review.** The Decision Maker, with the counts of step 1, the bench and the longest wait. No pictures.
 
 ## Module rules for implementers
 

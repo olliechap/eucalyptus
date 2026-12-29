@@ -280,7 +280,8 @@ impl TrafficController {
 
     /// Gives a phase of a loaded junction green for 1 to 600 s, for a mission or a siren: once
     /// the one that is on has ended through amber and the junction is empty, or from now if it is
-    /// this one. Then the plan goes on with the phase after it. A second call takes the place of
+    /// this one. Then the plan goes on with the phase after it or, if it has an offset, with the one
+    /// that is due by the clock, which may be the same again. A second call takes the place of
     /// the first. Forgotten with a new plan, and when the junction unloads. In a plan of one
     /// phase, which is always green, it does nothing.
     pub fn force_phase(

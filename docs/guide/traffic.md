@@ -192,18 +192,21 @@ let phase = |arms: &[u8], green_s| SignalPhase {
 };
 let phases = vec![phase(&[0, 2], 20.0), phase(&[1], 8.0), phase(&[3], 8.0)];
 let signals = traffic.signals_mut();
-signals.set_plan(junction, SignalPlan { phases, offset_s: None })?; // each arm in exactly one phase
+signals.set_plan(junction, SignalPlan { phases, ..SignalPlan::none() })?; // each arm in exactly one phase
 signals.set_plan(side_street, SignalPlan::none())?; // no lights
 ```
 
-- **A busy junction wants a longer green.** Each change costs about 5 s in which nobody goes. In a full test town greens
-  of 24 s let 14 % more cars through than the 12 s that a junction has by itself, but whoever has red waits longer.
+- **A busy junction wants a longer green.** In each change nobody goes for some seconds. In a full test town
+  greens of 24 s let 14 % more cars through than the 12 s that a junction has by itself, but a player at a red light
+  waits up to 12 s longer, often with nobody coming. For all of them: go through `lanes.junctions()` once their cells
+  are there, clone `signals().plan(id)`, set `green_s` of its phases and give it to `set_plan`, which keeps it while the
+  junction is unloaded.
 - **Green after green along a road**: give its junctions plans with the same phases, the road's arms in the first, and
   `offset_s: Some(wave_offset_s(along_m, speed_mps))`, with how far each is from the first and the speed the cars go,
   a little under the limit. It works in one direction, and not when the road is full.
 - **For a mission** `signals.force_phase(junction, phase, 20.0)?` gives one phase of the plan green for 1 to 600 s, as soon
   as the others have had amber and red and the junction is empty of traffic. The player's car may still be in it. Then
-  the plan goes on. Ask again when the junction has been unloaded.
+  the plan goes on with the phase after it or, in a plan with an offset, with the one that is due by the clock. Ask again when the junction has been unloaded.
 - **A light says who may go; the cars keep apart by themselves.** One that turns across oncoming traffic waits for a gap. You
   may give green to arms that cross.
 - **Without lights** the car from the road with the higher speed limit goes first, then the one that goes straight on, then
