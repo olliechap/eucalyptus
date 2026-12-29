@@ -14,13 +14,14 @@ use common::*;
 use euc_ecs::{Component, Entity, With, Without, World};
 use euc_gameplay::{eye_of, look_angles_to, HitZoneCollider, Mountable, TagRegistry};
 use euc_gameplay_net::hitreg::{arm_server, arsenal, late_drawing, verdicts, HEAD_Y};
-use euc_gameplay_net::{make_networked_weapon, NetPawn, NetVehicle};
+use euc_gameplay_net::{make_networked_vehicle, make_networked_weapon, NetPawn, NetVehicle};
 use euc_gameplay_weapons::{ActiveWeapon, ShotImpact, Weapon, WeaponDef, WeaponLibrary};
 use euc_kernel::TickTime;
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{HitResolved, HitVerdict, NetcodeConfig, Predicted};
 use euc_physics::{drawn_transform, Collider, PhysicsWorld};
 use euc_replication::{NetId, Owner, ReplicationRegistry};
+use euc_vehicles::{give_path_body, spawn_vehicle, Fidelity, KinematicPath, VehicleSpawn};
 use rides::*;
 
 /// Player 0 stands beside the way with a rifle; player 1 gets in at the wheel and drives past.
@@ -353,4 +354,76 @@ fn a_rider_is_recorded_on_the_seat_of_the_same_tick() {
     println!("{worst} m at most, {seen} times, {} m/s", ride.speed());
     assert!(seen > 600 && ride.speed() > 15.0, "{seen}");
     assert!(worst < 0.02, "{worst}");
+}
+
+/// Twelve cars of the traffic (POP-28), 8 m from one to the next, at 14 m/s between player 0 and
+/// player 1, who is aimed at all the time. They come by while player 0 fires.
+fn traffic_between(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity], solid: bool) {
+    stage(world);
+    arm_server(world, reg, pawns);
+    let points = [at(28.0, 0.0, 200.0), at(28.0, 0.0, -400.0)];
+    for i in 0..12 {
+        let spawn = VehicleSpawn {
+            fidelity: Fidelity::Kinematic,
+            ..VehicleSpawn::at(CAR, points[0])
+        };
+        let car = spawn_vehicle(world, &spawn).unwrap();
+        let path = KinematicPath::new(&points, 14.0).unwrap();
+        let path = path.starting_at(135.0 - 8.0 * i as f32);
+        world.insert(car, path).unwrap();
+        make_networked_vehicle(world, car, reg.class("vehicle").unwrap()).unwrap();
+        if solid {
+            give_path_body(world, car).unwrap();
+        }
+    }
+}
+
+fn shoots_through_traffic(latency_ms: f32, solid: bool) {
+    let setup = Setup {
+        server: if solid {
+            |world, reg, pawns| traffic_between(world, reg, pawns, true)
+        } else {
+            |world, reg, pawns| traffic_between(world, reg, pawns, false)
+        },
+        place: Some(parked),
+        script_for: Some(|i, t| if i == 0 { script(0, t) } else { &[] }),
+        ..passing_setup(at_the_feet)
+    };
+    let mut ride = Ride::new(2, clean(latency_ms), setup);
+    let resolved = fired(&mut ride);
+    let behind = ride.pawn(1);
+    let behind = ride.server(|w| w.get::<NetId>(behind).unwrap().0);
+    let (mut agreed, mut cars, mut others) = (0, 0, 0);
+    for shot in &resolved {
+        let HitVerdict::Confirmed { target, .. } = shot.verdict else {
+            println!("  {:?} for {:?}", shot.verdict, shot.claim);
+            continue;
+        };
+        agreed += usize::from(shot.claim.target == Some(target));
+        if target == behind {
+            others += 1;
+        } else {
+            cars += 1;
+        }
+    }
+    let all = resolved.len();
+    println!(
+        "{latency_ms} ms, bodies {solid}: {agreed} of {all} agreed, {cars} at cars, {others} behind"
+    );
+    assert!(all >= 20, "{all}");
+    if solid {
+        assert!(agreed * 20 >= all * 19 && cars >= 5);
+    } else {
+        assert_eq!(cars, 0);
+        assert!(agreed * 20 < all * 19);
+    }
+}
+
+#[test]
+fn a_shot_stops_at_a_car_of_the_traffic() {
+    // Each way: there and back it is 100 ms.
+    for latency_ms in [0.0, 50.0] {
+        shoots_through_traffic(latency_ms, true);
+        shoots_through_traffic(latency_ms, false);
+    }
 }

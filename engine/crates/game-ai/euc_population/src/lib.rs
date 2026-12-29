@@ -30,6 +30,12 @@
 //! makes the cars vehicles: with [`TrafficVehicles`] in the world, [`population_tick_on_lanes`]
 //! brings members of the game's table alive on the streets and moves their vehicles.
 //!
+//! POP-17 is [`ParkedCars`]: cars that stand in the parking lanes, a list a game draws, those near a
+//! source as vehicles.
+//!
+//! POP-27 lets the traffic see what is in the road: vehicles that are not traffic by itself, and
+//! [`RoadUsers`] that the game names.
+//!
 //! Everything here is deterministic from its inputs: ordered containers only, no wall clock,
 //! no randomness. A warm [`DensityField::update`] does not allocate (module invariant 4).
 
@@ -37,17 +43,25 @@ mod agent;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod capacity;
+mod crashes;
 mod density;
 mod district;
 mod ids;
 mod junctions;
 mod kinds;
+mod lane_change;
 mod lane_router;
 mod map;
 mod member;
+mod parked_cars;
+mod parking;
 mod payload;
 mod plugin;
 mod profile;
+mod road_users;
+#[cfg(test)]
+#[path = "../tests/support/roads.rs"]
+mod roads;
 mod route;
 mod signals;
 mod store;
@@ -55,6 +69,7 @@ mod tiers;
 mod traffic;
 mod traffic_density;
 mod traffic_vehicles;
+mod trips;
 mod virtual_sim;
 
 pub use agent::{
@@ -75,15 +90,17 @@ pub use district::{
 };
 pub use ids::{AgentKind, ArchetypeId, ArchetypeRole, DensityKind, DistrictId};
 pub use kinds::{CapacityCellKind, DistrictCellKind, CAPACITY_KIND, DISTRICT_KIND};
-pub use lane_router::{LaneRouter, LANE_ROUTE_SPACING_M};
+pub use lane_router::{LaneRouter, LaneRoutes, LANE_ROUTE_SPACING_M};
 pub use map::{DistrictMap, DistrictPolygon, DistrictRaster, PolygonId, DISTRICT_RASTER_SIDE};
 pub use member::{LiveMembers, MemberHooks, MemberPose, NoHooks, PopulationMember};
+pub use parked_cars::{ParkedCar, ParkedCars, ParkedStats, ShownCar};
+pub use parking::SpotKey;
 pub use payload::{
     CapacityCellData, DistrictCellData, CAPACITY_CELL_MAGIC, CAPACITY_CELL_VERSION,
     DISTRICT_CELL_MAGIC, DISTRICT_CELL_VERSION,
 };
 pub use plugin::{
-    install_population, population_tick, population_tick_on_lanes, PopulationConfig,
+    install_population, population_tick, population_tick_on_lanes, send_member, PopulationConfig,
     PopulationDriver, PopulationPlugin, PopulationSources, PopulationStats, PopulationTiers,
     POPULATION_PLUGIN, POPULATION_TICK_ORDER,
 };
@@ -91,7 +108,8 @@ pub use profile::{
     DensityCurve, PopulationProfile, WeatherModifier, WeightedArchetype, MAX_CURVE_SCALE,
     POPULATION_PROFILE_VERSION,
 };
-pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache};
+pub use road_users::{RoadUser, RoadUsers};
+pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache, RoutePart};
 pub use signals::{ArmSet, SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;
 pub use tiers::{
@@ -101,9 +119,10 @@ pub use tiers::{
 pub use traffic::{Traffic, TrafficCar, TrafficFlow, TrafficPose, TrafficStats};
 pub use traffic_density::{TrafficDensity, TrafficDensityStats, POPULATION_METRICS};
 pub use traffic_vehicles::{TrafficModel, TrafficVehicles};
+pub use trips::{CarTrip, TripEnd};
 pub use virtual_sim::{
     Errand, VirtualBand, VirtualPlanner, VirtualSim, VirtualSimConfig, VirtualStats,
-    MAX_CHANGES_PER_STEP, MAX_DWELL_S,
+    MAX_CHANGES_PER_STEP, MAX_DWELL_S, MAX_WAITING,
 };
 
 use euc_nav::LaneId;
@@ -136,6 +155,9 @@ pub enum PopulationError {
     /// Two virtual agents, or two cars, with one id.
     #[error("agent {0:?} is already there")]
     DuplicateAgent(AgentId),
+    /// A member without a record.
+    #[error("there is no agent {0:?}")]
+    UnknownAgent(AgentId),
     /// A car put on a lane that is not loaded, or that is not a car lane.
     #[error("{0:?} is not a loaded car lane")]
     UnknownLane(LaneId),

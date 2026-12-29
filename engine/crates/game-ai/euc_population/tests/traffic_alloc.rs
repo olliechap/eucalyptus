@@ -1,25 +1,140 @@
 //! A warm traffic tick allocates nothing (POP-02, POP-16): signals and cars, with lights
-//! and without, once the step's scratch
-//! has grown to the cars. Its own test binary without libtest's harness, so nothing else
-//! allocates while the counting allocator counts.
+//! and without, cars that change lanes too, and 64 road users (POP-27), once the step's scratch
+//! has grown to the cars; nor do the bodies of the cars near a source (POP-28), in a tick in which
+//! none comes or goes, with vehicles beside them that might strike one (POP-29); nor do cars on
+//! trips, in a tick in which none plans (POP-23). Its own test
+//! binary without libtest's harness, so nothing else allocates while the counting allocator counts.
 
 #[path = "support/roads.rs"]
 mod roads;
+#[path = "support/town.rs"]
+mod town;
 
+use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_nav::LaneId;
-use euc_population::{AgentId, DriverParams, SignalPlan, Traffic, TrafficCar};
+use euc_population::{
+    send_member, ActivityRef, AgentId, DriverParams, Errand, NoHooks, RoadUser, SignalPlan,
+    Traffic, TrafficCar, TrafficVehicles,
+};
+use euc_vehicles::{has_path_body, spawn_standing_vehicle, Fidelity};
+use town::{anywhere, everywhere, ground, Town, HATCHBACK};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
 fn main() {
-    warm_ticks(true);
-    warm_ticks(false);
+    for lights in [true, false] {
+        warm_ticks(lights, roads::grid(4, 100.0));
+        warm_ticks(lights, roads::wide_grid(4, 100.0));
+    }
+    bodies();
+    trips();
 }
 
-fn warm_ticks(lights: bool) {
-    let mut g = roads::grid(4, 100.0).graph();
+/// Cars that are on trips: in one tick of three one may plan, and the others allocate nothing.
+fn trips() {
+    let mut town = Town::new(roads::grid(4, 100.0).graph(), anywhere(), NoHooks);
+    town.fill(150, 16.0, 1);
+    town.sources(everywhere(150.0, 150.0));
+    for _ in 0..10 * town::HZ {
+        town.populate();
+    }
+    // To the far side of the town, so that they are under way for long.
+    let mut rng = Rng::stream(1, StreamId(1));
+    for (id, entity) in town.live() {
+        let (x, z) = town.slab(entity).middle;
+        let across = |m: f64| if m < 150.0 { 300.0 } else { 0.0 };
+        let along = 20.0 + 60.0 * f64::from(rng.f32());
+        let errand = Errand {
+            activity: ActivityRef(2),
+            destination: town::at(across(x), (across(z) - along).abs()),
+            dwell_s: 0.0,
+        };
+        send_member(&mut town.world, id, errand, false).unwrap();
+    }
+    town.populate();
+    let mut traffic = Traffic::new(town::HZ).unwrap();
+    traffic.flow = town.flow().clone();
+    traffic.step(&mut town.lanes);
+    let sent = traffic.flow.stats().trips;
+    assert!(sent > 100, "{sent}");
+    for _ in 0..3_600 {
+        traffic.step(&mut town.lanes);
+    }
+    // Which of three ticks in a row it is that plans is seen from what they allocate.
+    let mut spent = [[0u64; 600]; 3];
+    for i in 0..1_800 {
+        let before = GLOBAL.report().allocations;
+        traffic.step(&mut town.lanes);
+        spent[i % 3][i / 3] = GLOBAL.report().allocations - before;
+    }
+    let left = traffic.flow.stats().trips;
+    let mut planned = spent.map(|of| of.iter().filter(|n| **n > 0).count());
+    println!("traffic_alloc: ok, {left} still on trips, {planned:?} ticks with a plan");
+    planned.sort_unstable();
+    assert!(left > 50 && planned[..2] == [0, 0] && planned[2] > 5);
+}
+
+/// The same streets with bodies and without: a tick in which no body comes or goes allocates as
+/// much in both.
+fn bodies() {
+    let mut towns = [64, 0].map(|most| {
+        let mut town = Town::new(roads::grid(4, 100.0).graph(), anywhere(), NoHooks);
+        ground(&mut town.world, 1_000.0);
+        town.fill(150, 16.0, 1);
+        let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
+        traffic.max_bodies = most;
+        let near = [(70.0, 70.0), (230.0, 230.0), (70.0, 230.0), (230.0, 70.0)];
+        let near = near.iter().flat_map(|at| everywhere(at.0, at.1));
+        town.sources(near.collect());
+        town.tick();
+        // Eight real ones at the kerbs, that everybody passes.
+        for i in 0..8 {
+            let (x, z) = (
+                40.0 + 60.0 * f64::from(i % 4),
+                5.0 + 100.0 * f64::from(i / 4),
+            );
+            let (full, turned) = (Fidelity::Full, std::f32::consts::FRAC_PI_2);
+            let place = town::at(x, z);
+            spawn_standing_vehicle(&mut town.world, HATCHBACK, place, turned, full).unwrap();
+        }
+        for _ in 0..60 * town::HZ {
+            town.tick();
+        }
+        town
+    });
+    let having = |town: &Town| -> Vec<AgentId> {
+        let live = town.live().into_iter();
+        let live = live.filter(|l| has_path_body(&town.world, l.1));
+        live.map(|l| l.0).collect()
+    };
+    let (mut still, mut came, mut most) = (0, 0, 0);
+    for _ in 0..1_200 {
+        let before = having(&towns[0]);
+        let spent = towns.each_mut().map(|town| {
+            let before = GLOBAL.report().allocations;
+            town.populate();
+            let spent = GLOBAL.report().allocations - before;
+            town.world.run_schedule();
+            spent
+        });
+        most = most.max(before.len());
+        if having(&towns[0]) == before {
+            assert_eq!(spent[0], spent[1], "a warm tick with bodies allocated");
+            still += 1;
+        } else {
+            came += u32::from(spent[0] > spent[1]);
+        }
+    }
+    println!("traffic_alloc: ok, {still} ticks with up to {most} bodies, 0 allocations");
+    assert!(still > 400 && most == 64);
+    // The count sees a body that comes.
+    assert!(came > 0);
+}
+
+fn warm_ticks(lights: bool, roads: roads::Roads) {
+    let mut g = roads.graph();
     let mut traffic = Traffic::new(60).unwrap();
     if !lights {
         for (junction, _, _) in g.junctions() {
@@ -39,6 +154,7 @@ fn warm_ticks(lights: bool) {
         s_m,
         speed_mps: 0.0,
         length_m: 4.5,
+        width_m: 1.8,
         driver: DriverParams::default(),
     };
     for (id, lane) in (0..).zip(&lanes) {
@@ -49,12 +165,48 @@ fn warm_ticks(lights: bool) {
     }
     let turned = traffic.flow.state_hash();
     let before = GLOBAL.report();
+    let mut changing = 0;
     for _ in 0..3_600 {
         traffic.step(&mut g);
+        changing += traffic.flow.stats().changing;
     }
     let allocations = GLOBAL.report().allocations - before.allocations;
     assert_ne!(traffic.flow.state_hash(), turned, "nothing moved");
     assert_eq!(allocations, 0, "3,600 warm ticks allocated");
+    assert!(changing > 0, "nobody changed lanes");
+
+    // People who cross, 64 of them, in the streets along x and along z.
+    let mut people = [RoadUser::person(WorldPos::default(), Vec3::ZERO); 64];
+    let mut walk = |traffic: &mut Traffic, tick: u32| {
+        for (i, person) in people.iter_mut().enumerate() {
+            let across = f64::from((tick + 97 * i as u32) % 1_800) / 100.0 - 9.0;
+            let along = 30.0 + 100.0 * (i % 3) as f64 + 5.0 * (i % 8) as f64;
+            let street = 100.0 * (i / 2 % 4) as f64;
+            let (x, z) = if i % 2 == 0 {
+                (along, street + across)
+            } else {
+                (street + across, along)
+            };
+            let way = if i % 2 == 0 { Vec3::Z } else { Vec3::X };
+            *person = RoadUser::person(WorldPos(DVec3::new(x, 0.0, z)), way * 0.6);
+        }
+        traffic.flow.set_road_users(&people);
+    };
+    for tick in 0..3_600 {
+        walk(&mut traffic, tick);
+        traffic.step(&mut g);
+    }
+    let before = GLOBAL.report();
+    let mut blocked = 0;
+    for tick in 0..3_600 {
+        walk(&mut traffic, tick);
+        traffic.step(&mut g);
+        blocked += traffic.flow.stats().blocked;
+    }
+    let allocations = GLOBAL.report().allocations - before.allocations;
+    assert_eq!(allocations, 0, "3,600 warm ticks with road users allocated");
+    assert!(blocked > 0, "nobody stopped for them");
+    traffic.flow.set_road_users(&[]);
 
     // The count sees a car more than there was room for.
     let mut allocations = 0;

@@ -4,8 +4,11 @@
 mod chase;
 mod support;
 
+use std::collections::BTreeMap;
+
 use chase::*;
 use euc_math::Vec3;
+use euc_physics::{CollisionEvent, PhysicsWorld};
 use euc_vehicles::{
     box_slots, capabilities, examples, pursue, AssistMask, Body, BoxSlot, Chaser, DamageEffects,
     Neighbour, Pursuit, PursuitGoal, PursuitState, PursuitTuning, Quarry, TyreModelKind,
@@ -161,6 +164,35 @@ fn stops(
     (f32::INFINITY, touches.came)
 }
 
+/// How many runs of [`stops`] each quarry gets. The limits on them are in `reviews/veh33-ruling.md`: they find a chase that got worse and
+/// are not what is asked of it, which the build spec has, with what is missed of it.
+const STOPS: u64 = 60;
+
+/// What came of the runs of one quarry.
+struct Stopped {
+    done: usize,
+    /// Runs in which a push came at more than a chaser may ask, and a bit.
+    hard: usize,
+    fastest: f32,
+    /// The most of a push that was the chaser's own part.
+    own: f32,
+}
+
+impl Stopped {
+    fn of(run: impl Fn(u64) -> (f32, Vec<(f32, f32)>) + Sync) -> Stopped {
+        let found = seeds(STOPS, run);
+        let ram = PursuitTuning::default().most_ram_mps + 1.0;
+        let came = || found.iter().flat_map(|(_, came)| came);
+        let is_hard = |came: &[(f32, f32)]| came.iter().any(|(by, _)| *by > ram);
+        Stopped {
+            done: found.iter().filter(|(took, _)| *took < 20.0).count(),
+            hard: found.iter().filter(|(_, came)| is_hard(came)).count(),
+            fastest: most(came().map(|(by, _)| *by)),
+            own: most(came().map(|(_, own)| *own)),
+        }
+    }
+}
+
 #[test]
 fn spins_a_car_that_steers_at_random() {
     let car = examples::car().unwrap();
@@ -171,63 +203,57 @@ fn spins_a_car_that_steers_at_random() {
     };
     // With the hands of the others, at 25 m/s and without assists the quarry spins by itself: reported.
     let none = Some(AssistMask::default());
-    for (what, speed, assists, to, least) in [
-        ("assists on", 15.0, None, 0.3, 14),
-        ("esc and countersteer off", 15.0, Some(off), 0.3, 17),
-        ("assists off, calm hands", 25.0, none, 0.08, 16),
-        ("assists off", 25.0, none, 0.3, 0),
-        ("assists on", 25.0, None, 0.3, 0),
+    // Without the two that keep it straight it does so once in some 900 times too.
+    let mut wrong = Vec::new();
+    for (what, speed, assists, to, least, most_alone) in [
+        ("assists on", 15.0, None, 0.3, 51, 0),
+        ("esc and countersteer off", 15.0, Some(off), 0.3, 50, 1),
+        ("assists off, calm hands", 25.0, none, 0.08, 55, 0),
+        ("assists off", 25.0, none, 0.3, 0, STOPS as usize),
+        ("assists on", 25.0, None, 0.3, 0, STOPS as usize),
     ] {
-        let run = |alone| {
-            let found = seeds(20, |seed| {
-                stops(Some(seed), &car, speed, assists, alone, BRUSH, to)
-            });
-            let done = found.iter().filter(|(took, _)| *took < 20.0).count();
-            (
-                done,
-                most(
-                    found
-                        .into_iter()
-                        .flat_map(|(_, came)| came)
-                        .map(|(by, _)| by),
-                ),
-            )
-        };
-        let ((done, fastest), (itself, _)) = (run(false), run(true));
-        println!("{speed} m/s, {what}: {done} of 20, alone {itself}, came at {fastest:.1} m/s");
-        assert!(done >= least && (least == 0 || itself == 0));
-        if speed < 20.0 {
-            let ram = PursuitTuning::default().most_ram_mps;
-            assert!(fastest > 1.0 && fastest <= ram + 1.0);
+        let run =
+            |alone| Stopped::of(|seed| stops(Some(seed), &car, speed, assists, alone, BRUSH, to));
+        let (chased, alone) = (run(false), run(true).done);
+        let Stopped {
+            done,
+            hard,
+            fastest,
+            own,
+        } = chased;
+        println!(
+            "{speed} m/s, {what}: {done} of {STOPS}, alone {alone}, came at {fastest:.1} m/s, own part \
+             {own:.1}, too hard in {hard}"
+        );
+        let touches = speed > 20.0 || fastest > 1.0 && fastest < 9.0 && hard <= 3;
+        if done < least || alone > most_alone || !touches {
+            wrong.push((what, speed));
         }
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
-/// One that holds straight, and others that push: reported.
+/// One that holds straight, reported, and others that push.
 #[test]
 fn spins_a_car_with_others() {
-    for (name, desc, tyres) in [
-        ("car", examples::car(), BRUSH),
-        ("suv", examples::suv(), BRUSH),
-        ("sports car", examples::sports_car(), BRUSH),
-        ("truck", examples::truck(), BRUSH),
-        ("other tyres", examples::car(), MAGIC),
+    for (name, desc, tyres, least) in [
+        ("car", examples::car(), BRUSH, 50),
+        ("suv", examples::suv(), BRUSH, 50),
+        ("sports car", examples::sports_car(), BRUSH, 50),
+        ("truck", examples::truck(), BRUSH, 23),
+        ("other tyres", examples::car(), MAGIC, 50),
     ] {
         let desc = desc.unwrap();
         let (straight, _) = stops(None, &desc, 15.0, None, false, tyres, 0.3);
-        let found = seeds(20, |seed| {
-            stops(Some(seed), &desc, 15.0, None, false, tyres, 0.3)
-        });
-        let done = found.iter().filter(|(took, _)| *took < 20.0).count();
-        let came = || found.iter().flat_map(|(_, came)| came);
-        let fastest = most(came().map(|(by, _)| *by));
-        let own = most(came().map(|(_, own)| *own));
+        let Stopped {
+            done, fastest, own, ..
+        } = Stopped::of(|seed| stops(Some(seed), &desc, 15.0, None, false, tyres, 0.3));
         println!(
-            "{name}: straight on {straight:.1} s, {done} of 20, came at {fastest:.1} m/s, own part \
+            "{name}: straight on {straight:.1} s, {done} of {STOPS}, came at {fastest:.1} m/s, own part \
              {own:.1}"
         );
         // Faster ones are the quarry's doing.
-        assert!(done > 0 && own <= PursuitTuning::default().most_ram_mps + 1.0);
+        assert!(done >= least && own <= PursuitTuning::default().most_ram_mps + 1.0);
     }
 }
 
@@ -478,10 +504,10 @@ fn holds_a_car_that_steers_at_random() {
     assert!(beside.own_part() <= most_own);
     assert!(beside.over(5.0) == 0 && beside.mates_over(5.0) == 0);
 
-    // Two in three are held, on either physics step, and about one push in a hundred is a hard one.
-    // These limits find a chase that got worse; they are not the bounds, which the build spec has
-    // (VEH-32). Shares, not the fastest: that grows with the number of runs.
-    // reviews/phys72-pursuit-limits-ruling.md
+    // More than four in five are held, on either physics step, and one run in a hundred has a hard
+    // push. These limits find a chase that got worse; they are not the bounds, which the build spec
+    // has (VEH-29). Shares, not the fastest: that grows with the number of runs.
+    // reviews/veh32-ruling.md
     let behind = Held::new(&boxes((&car, &hatchback), &BEHIND, 35.0), 30.0, 100);
     behind.says("from behind");
     let (pushes, mates) = (behind.touches.len(), behind.mates.len());
@@ -493,12 +519,9 @@ fn holds_a_car_that_steers_at_random() {
         "{fast} pushes at 9 m/s or over, own part over {most_own} in {own}, {mates_fast} mates at 9 \
          or over"
     );
-    assert!(behind.done >= 54);
-    assert!(behind.over(5.0) * 6 <= pushes);
-    assert!(fast * 100 <= 3 * pushes);
-    assert!(own * 100 <= 3 * pushes);
-    assert!(behind.mates_over(5.0) * 6 <= mates);
-    assert!(mates_fast * 50 <= mates);
+    assert!(behind.done >= 73);
+    assert!(behind.over(5.0) * 12 <= pushes && behind.mates_over(5.0) * 10 <= mates);
+    assert!(fast <= 3 && own <= 3 && mates_fast <= 3);
 }
 
 /// An equal car, and three cars: reported.
@@ -611,9 +634,10 @@ fn stays_on_its_way_in_bends() {
     println!(
         "box: {left} of 162 leave their way, {far_off} by over 1 m, at most {far:.2} m, {held} held"
     );
-    // One in sixteen leaves its way and four in five hold, on either physics step. The bounds are in
-    // the build spec (VEH-32); these limits find a chase that got worse.
-    assert!(left <= 20 && far_off <= 5 && held >= 114);
+    // Three in a hundred leave their way at most and four in five hold, on either physics step. The
+    // bounds are in the build spec (VEH-29); these limits find a chase that got worse.
+    // reviews/veh32-ruling.md
+    assert!(left <= 12 && far_off <= 3 && held >= 118);
 }
 
 /// A two-wheeler keeps alongside and never touches. Nor does a car that is told not to.
@@ -720,25 +744,64 @@ fn shares_out_the_places() {
     box_slots(&quarry, &[], &mut []);
 }
 
+/// How often it goes how in 160 runs of one kind of vehicle.
+struct Round {
+    bad: usize,
+    strays: usize,
+    rams: usize,
+    pushed: usize,
+    turned: usize,
+    away: usize,
+    late: usize,
+}
+
 /// The quarry turns round in a way that four hold it on, and they are given it in the other order.
 #[test]
 fn come_round_with_the_quarry() {
-    let car = examples::car().unwrap();
+    let found = come_round(&examples::car().unwrap());
+    // As for `STOPS`. reviews/veh32-ruling.md, reviews/veh34-ruling.md
+    assert!(found.bad <= 11 && found.strays <= 3 && found.rams <= 6 && found.pushed <= 40);
+    assert!(found.turned >= 67 && found.away <= 26 && found.late <= 3);
+}
+
+/// The limits are what one run in a few hundred of a chase as good as today's misses by chance.
+/// reviews/veh35-ruling.md
+#[test]
+fn suvs_come_round_with_the_quarry() {
+    let found = come_round(&examples::suv().unwrap());
+    assert!(found.bad <= 10 && found.strays <= 3 && found.rams <= 5 && found.pushed <= 43);
+    assert!(found.turned >= 75 && found.away <= 50 && found.late <= 8);
+}
+
+/// A motorbike that was pushed over the edge comes round from there: it cannot back.
+#[test]
+fn motorbikes_come_round_with_the_quarry() {
+    let found = come_round(&examples::motorbike().unwrap());
+    assert!(found.bad <= 19 && found.strays <= 8 && found.rams <= 8 && found.pushed <= 44);
+    assert!(found.turned >= 28 && found.away <= 66 && found.late <= 11);
+}
+
+fn come_round(car: &VehicleDesc) -> Round {
     let mut cases = Vec::new();
     for half in [5.0f32, 7.0] {
         for speed in [8.0f32, 12.0] {
             for turns_s in [2.0f32, 6.0] {
-                cases.extend([-1.0f32, 1.0].map(|side| (half, speed, turns_s, side)));
+                // What happens hangs on when it turns.
+                for later in 0..10 {
+                    let turns_s = turns_s + 0.25 * later as f32;
+                    cases.extend([-1.0f32, 1.0].map(|side| (half, speed, turns_s, side)));
+                }
             }
         }
     }
     let found = seeds(cases.len() as u64, |k| {
         let (half, speed, turns_s, side) = cases[k as usize];
-        let track = Track::new(&[(900.0, 0.0)]);
-        let mut chase = Chase::new((&car, speed), (&car, speed), 15.0, BRUSH, 1e6);
+        // Further back than the quarry gets on its way home.
+        let track = Track::from_behind(400.0, &[(900.0, 0.0)]);
+        let mut chase = Chase::new((car, speed), (car, speed), 15.0, BRUSH, 1e6);
         chase.widens();
         let mut cars = vec![0];
-        cars.extend([22.0, 29.0, 36.0].map(|z| chase.joins(&car, 0.0, z, speed)));
+        cars.extend([22.0, 29.0, 36.0].map(|z| chase.joins(car, 0.0, z, speed)));
         let way = track.way(half);
         let mut back = way.clone();
         back.reverse();
@@ -751,6 +814,10 @@ fn come_round_with_the_quarry() {
         // How far off the way one gets, and how much of it by itself: not as another pushes it.
         let (mut off, mut own) = (0.0f32, 0.0f32);
         let (mut pushed, mut free_s) = ([0.0f32; 4], [1.0f32; 4]);
+        // Which bodies touch, by what physics says: a leaning motorbike does 0.3 m from `apart`'s box.
+        // One that drives off as it leans on another counts as pushed: the limits on those that are
+        // pushed off and that go badly are there for it.
+        let mut contacts = BTreeMap::new();
         // Which of them were round, and when the last was.
         let (mut round, mut round_s) = ([false; 4], None);
         for tick in 0..1800 {
@@ -807,14 +874,27 @@ fn come_round_with_the_quarry() {
             };
             *chase.world.get_mut(chase.cars[1].0).unwrap() = input;
             chase.world.run_schedule();
+            let physics = chase.world.resource::<PhysicsWorld>().unwrap();
+            for event in physics.events() {
+                let (a, b, by) = match event {
+                    CollisionEvent::ContactBegin { a, b } => (a, b, 1),
+                    CollisionEvent::ContactEnd { a, b } => (a, b, -1),
+                    _ => continue,
+                };
+                for pair in [(a, b), (b, a)] {
+                    *contacts
+                        .entry((pair.0.to_bits(), pair.1.to_bits()))
+                        .or_insert(0) += by;
+                }
+            }
             let at: Vec<_> = cars.iter().map(|car| chase.body(*car)).collect();
             for k in 0..4 {
                 round[k] |= at[k].motion.rotation.rotate(-Vec3::Z).z > 0.95;
                 let beyond = track.off(&at[k]) - half;
-                let others = (0..4).filter(|other| *other != k).map(|other| at[other]);
-                let touched = others
-                    .chain([chase.body(1)])
-                    .any(|other| apart(&at[k], &other) <= TOUCHES_M);
+                let touched = (0..chase.cars.len()).any(|other| {
+                    let pair = [cars[k], other].map(|car| chase.cars[car].0.to_bits());
+                    contacts.get(&(pair[0], pair[1])).is_some_and(|n| *n > 0)
+                });
                 free_s[k] = if touched { 0.0 } else { free_s[k] + DT };
                 if free_s[k] < 1.0 {
                     pushed[k] = pushed[k].max(beyond);
@@ -838,25 +918,45 @@ fn come_round_with_the_quarry() {
             near,
             quarry.motion.linear.length(),
             round_s,
+            turned,
         )
     });
-    let (mut bad, mut pushed, mut away, mut there) = (0, 0, 0, 0);
-    for ((half, speed, turns_s, side), ((off, own), mates, near, goes, round)) in
+    let (mut bad, mut strays, mut rams, mut pushed) = (0, 0, 0, 0);
+    let (mut away, mut late, mut turned) = (0, 0, 0);
+    for ((half, speed, turns_s, side), ((off, own), mates, near, goes, round, turns)) in
         cases.iter().zip(&found)
     {
-        println!(
-            "way {half} at {speed}, turns {side} after {turns_s} s: {off:.2} m past the edge, \
-             {own:.2} by itself, \
-             mates {mates:.1} m/s, ends {near:.1} m from one that goes {goes:.1}, all round after {round:.1?}"
-        );
+        if *off > 1.0 || *mates > 5.0 {
+            println!(
+                "way {half} at {speed}, turns {side} after {turns_s} s: {off:.2} m past the edge, \
+                 {own:.2} by itself, mates {mates:.1} m/s, ends {near:.1} m from one that goes \
+                 {goes:.1}, all round after {round:.1?}"
+            );
+        }
         bad += usize::from(*own > 1.0 || *mates > 9.0 || *off > 6.5);
+        strays += usize::from(*own > 1.0);
+        rams += usize::from(*mates > 9.0);
         pushed += usize::from(*off > 1.0);
+        turned += usize::from(*turns);
         // It got away from them, and they went after it.
         if *goes > 3.0 {
             away += 1;
-            there += usize::from(round.is_some());
+            late += usize::from(round.is_none());
         }
     }
-    println!("{pushed} pushed off, {there} of {away} are all round");
-    assert!(bad == 0 && pushed <= 2 && away >= 9 && there + 1 >= away);
+    println!(
+        "of {}: {bad} go badly, {strays} leave the way by themselves, {rams} meet at over 9 m/s, \
+         {pushed} are pushed off, it turns round in {turned} and gets away in {away}, and in {late} of those not all are \
+         round",
+        cases.len()
+    );
+    Round {
+        bad,
+        strays,
+        rams,
+        pushed,
+        turned,
+        away,
+        late,
+    }
 }

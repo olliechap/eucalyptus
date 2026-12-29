@@ -99,9 +99,9 @@ pub enum PursuitGoal {
     /// Never give two the same place: those that hold a quarry do not keep clear of each other. Nor
     /// do they always miss each other on the way there: from behind, some touch at over 5 m/s.
     ///
-    /// From behind, chasers that are no faster than the quarry, or only three of them, seldom hold it:
-    /// one that goes straight on they do not catch. Send four, faster ones, or have them begin beside
-    /// it. Four faster ones from behind hold about two in three.
+    /// From behind, chasers that are no faster than the quarry hold about every second one: one that
+    /// goes straight on they do not catch. Send four, faster ones, or have them begin beside it. Four
+    /// faster ones from behind hold more than four in five, three of them three in four.
     ///
     /// With [`PursuitTuning::most_ram_mps`] 0 a chaser goes where it would, for this and to stop it,
     /// but keeps clear of the quarry.
@@ -139,6 +139,9 @@ impl From<Body> for Neighbour {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WayPoint {
     pub at: WorldPos,
+    /// How far the way goes to each side. A chaser that turns round, and that another beside it shuts
+    /// in, may put a corner over the edge by about half a metre and at times by more: where a wall or a
+    /// drop is there, give a narrower way.
     pub half_width_m: f32,
 }
 
@@ -242,9 +245,15 @@ pub struct Pursuit<'a> {
     /// holds the quarry's side as it turns off the way is pushed off with it.
     ///
     /// Of several that are to turn beside each other the one that is further on goes first. Before it
-    /// begins, a chaser waits up to about 2.5 s for anything near it and further on that does not point
-    /// along the way: a wreck, oncoming traffic and the quarry too. One that already turns does not
-    /// wait, and of two that are exactly level both go.
+    /// begins, a chaser drives on from anything near it and further on that does not point along the
+    /// way, at up to 3 m/s, and turns when it is 2 m clear of it, or after 5 s: from a wreck, oncoming
+    /// traffic and the quarry too. It stops before what is ahead of it as it does. Where too little of the
+    /// way is left it waits instead, up to about 2.5 s. One that already turns does neither, and of two
+    /// that are exactly level both turn. One that is shut in beside another goes over the edge a little
+    /// ([`WayPoint::half_width_m`]).
+    ///
+    /// A two-wheeler looks further for others that move, for its whole circle has to be clear of theirs,
+    /// and one that has begun to wait for such a one goes on with it as it falls behind.
     ///
     /// One that comes the other way where there is no room for two it stands for: whether they touch
     /// is then up to the other.
@@ -254,7 +263,8 @@ pub struct Pursuit<'a> {
     /// grows with the points and with the neighbours: 400 of the one or 20 of the other double it.
     pub corridor: &'a [WayPoint],
     /// What else to keep clear of: other chasers, traffic, wrecks. Not the quarry.
-    /// The driver minds the 12 that he meets soonest; hand him those near him.
+    /// The driver minds the 12 that he meets soonest; hand him those near him. Turning round he minds the
+    /// first 12 in the list that are near enough, and a two-wheeler counts ones further off as near.
     pub neighbours: &'a [Neighbour],
     pub tuning: &'a PursuitTuning,
 }
@@ -275,6 +285,10 @@ pub struct PursuitState {
     turns: i8,
     turns_back: bool,
     turns_not: bool,
+    /// It was shut in at it, and goes over the edge a little.
+    turns_wide: bool,
+    /// One that cannot back lets another turn first.
+    waits: bool,
     /// How far round it got so, and how long it has got no further.
     turned: f32,
     turned_s: f32,
@@ -289,6 +303,7 @@ impl Component for PursuitState {}
 impl PursuitState {
     fn does_not_turn(&mut self) {
         (self.turns, self.turns_back, self.turns_not) = (0, false, false);
+        (self.turns_wide, self.waits) = (false, false);
         (self.turned, self.turned_s) = (0.0, 0.0);
     }
 
@@ -1303,7 +1318,13 @@ pub fn pursue(pursuit: &Pursuit<'_>, state: &mut PursuitState, dt: f32) -> Vehic
     } else if straight_to {
         Some(seen.at)
     } else {
-        line.point(&driver, &here, wish.right)
+        let bends = match goal {
+            PursuitGoal::Box(slot) if boxes && !on_way && far.is_none() => {
+                close_in::bends(&driver, seen, quarry.yaws, slot, touches)
+            }
+            _ => 0.0,
+        };
+        line.point(&driver, &here, wish.right + bends)
     };
     let aim = Aim {
         point: point.unwrap_or(Vec2::ZERO),

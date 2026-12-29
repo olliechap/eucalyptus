@@ -3,8 +3,8 @@
 use euc_math::Vec2;
 
 use super::{
-    flat, gets_ahead, is_finite, right_of, unit, Body, BoxSlot, Driver, Line, Place, PursuitGoal,
-    PursuitState, Seen, Touch, Wish, PASSES_WIDE,
+    flat, gets_ahead, is_finite, right_of, unit, within, Body, BoxSlot, Driver, Line, Place,
+    PursuitGoal, PursuitState, Seen, Touch, Wish, PASSES_WIDE,
 };
 
 /// Within this of where it touches the quarry a chaser is in its place, in metres.
@@ -17,6 +17,14 @@ const FAR_M: f32 = 9.0;
 const LEADS_S: f32 = 0.9;
 /// So near to its tail and its nose it brakes, in metres.
 const LEANS_M: f32 = 0.3;
+/// One that is to be in front of the quarry is beside it, not before it, this far from the middle of its
+/// line and so much short of its place, in metres: there it would be wedged between the quarry and a mate.
+const MISSES_M: f32 = 1.25;
+const SHORT_M: f32 = 0.5;
+/// The sharpest bend of the quarry's that it steers with, one over its radius in metres.
+const BENDS: f32 = 0.1;
+/// The bend of one slower than this is not told from its turn on the spot.
+const SLOW_MPS: f32 = 3.0;
 /// How much of the ramming speed it comes in with from the side.
 const COMES_WITH: f32 = 0.8;
 /// A new share-out has to save so much of the way in all.
@@ -259,7 +267,8 @@ pub(super) fn closes_in(
     }
     let (to_along, to_right) = place(slot, own);
     let off = Vec2::new(ahead - to_along, right - to_right).length();
-    let closed = off < NEAR_M;
+    let beside = slot == BoxSlot::Ahead && right.abs() > MISSES_M && ahead < to_along - SHORT_M;
+    let closed = off < NEAR_M && !beside;
     if closed {
         let wish = match slot {
             // It brakes in front of it, gently until they touch.
@@ -306,6 +315,29 @@ pub(super) fn closes_in(
         ),
     };
     Some((wish, Touch::Not))
+}
+
+/// How far aside the quarry's bend takes it, to the right of the straight line that the places round it
+/// go by, by the time that a chaser is where it looks. One in front of it goes round with it, and so
+/// does one that comes up beside it, until it leans on it: then it presses straight.
+pub(super) fn bends(
+    driver: &Driver<'_>,
+    quarry: &Seen,
+    yaws: f32,
+    slot: BoxSlot,
+    touches: bool,
+) -> f32 {
+    let with = match slot {
+        BoxSlot::Ahead => true,
+        BoxSlot::Left | BoxSlot::Right => !touches,
+        BoxSlot::Behind => false,
+    };
+    if !with {
+        return 0.0;
+    }
+    let looks = driver.looks_m();
+    let turns = within(yaws / quarry.goes.length().max(SLOW_MPS), -BENDS, BENDS);
+    0.5 * turns * looks * looks
 }
 
 /// The steepest that it goes aside at for one goal or the other.

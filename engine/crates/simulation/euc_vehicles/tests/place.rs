@@ -7,9 +7,10 @@ use euc_physics::{
     Collider, PhysicsPlugin, PhysicsWorldDesc, RigidBody, ShapeRef, Velocity, WorldTransform,
 };
 use euc_vehicles::{
-    damage_vehicle, examples, place_vehicle, place_vehicles, spawn_vehicle, Fidelity,
-    KinematicPath, Vehicle, VehicleDamage, VehicleDesc, VehicleError, VehicleInput, VehicleModel,
-    VehicleModels, VehiclePlace, VehicleSpawn, VehicleWater, VehiclesPlugin, Wheels,
+    damage_vehicle, examples, place_vehicle, place_vehicles, spawn_standing_vehicle, spawn_vehicle,
+    vehicle_pose, Fidelity, KinematicPath, Vehicle, VehicleDamage, VehicleDesc, VehicleError,
+    VehicleInput, VehicleModel, VehicleModels, VehiclePlace, VehicleSettings, VehicleSpawn,
+    VehicleWater, VehiclesPlugin, Wheels,
 };
 
 struct Yard {
@@ -310,5 +311,126 @@ fn a_boat_is_put_on_the_water() {
             let moved = yard.at(boat).position.relative_to(put).length();
             assert!(moved < 0.05, "{moved} m, from {off} m off");
         }
+    }
+}
+
+/// A yard with one model, after its first tick: before that no query sees the ground.
+fn yard_with(tilt: Quat, id: AssetId, desc: &VehicleDesc) -> Yard {
+    let mut yard = Yard::new(tilt);
+    let models = yard.world.resource_mut::<VehicleModels>().unwrap();
+    models.insert(id, VehicleModel::new(desc.clone()).unwrap());
+    yard.steps(1);
+    yard
+}
+
+#[test]
+fn a_new_vehicle_stands_at_once() {
+    let id = AssetId(77);
+    let mut wrong = Vec::new();
+    for slope in [0.0, 10.0f32.to_radians()] {
+        let tilt = Quat::from_axis_angle(Vec3::X, slope);
+        let asked = WorldPos::ORIGIN.offset(tilt.rotate(Vec3::new(8.0, 0.0, -20.0)));
+        for (name, desc) in land() {
+            // Its springs carry it a little higher than they were worked out to, and on a slope
+            // its tyres bend and it leans.
+            let (most_m, most_deg) = match (slope == 0.0, name) {
+                (true, "truck") => (0.012, 3.0),
+                (true, _) => (0.012, 2.0),
+                (_, "truck" | "bicycle") => (0.07, 3.0),
+                _ => (0.04, 2.0),
+            };
+            let (mut worst_m, mut worst_deg) = (0.0f32, 0.0f32);
+            for fidelity in [Fidelity::Full, Fidelity::Reduced] {
+                for yaw in [0.0, 0.8, 1.57, 3.0] {
+                    let mut yard = yard_with(tilt, id, &desc);
+                    let new = spawn_standing_vehicle(&mut yard.world, id, asked, yaw, fidelity);
+                    let new = new.unwrap();
+                    let (put, turned) = vehicle_pose(&yard.world, new).unwrap();
+                    if slope == 0.0 {
+                        let models = yard.world.resource::<VehicleModels>().unwrap();
+                        let model = models.get(id).unwrap();
+                        let high = model.rest_height_m();
+                        let nose = turned.rotate(-Vec3::Z).y.asin() - model.rest_pitch_rad();
+                        assert!(nose.abs() < 1e-3, "{name}: {nose} rad from its rest pitch");
+                        let off = (put.relative_to(asked).y - high).abs();
+                        assert!(off < 1e-3, "{name}: {off} m from its rest height");
+                        // Its wheels carry it from the first tick.
+                        let wheels = yard.world.get::<Wheels>(new);
+                        let load_n: f32 = wheels
+                            .map_or(0.0, |w| w.states().iter().map(|wheel| wheel.load_n).sum());
+                        let carried = load_n / (desc.chassis.mass_kg * 9.81);
+                        assert!(
+                            (carried - 1.0).abs() < 0.1,
+                            "{name}: {carried} of its weight"
+                        );
+                    }
+                    for _ in 0..180 {
+                        yard.steps(1);
+                        let (is, now) = vehicle_pose(&yard.world, new).unwrap();
+                        worst_m = worst_m.max(is.relative_to(put).length());
+                        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                            let cos = now.rotate(axis).dot(turned.rotate(axis));
+                            worst_deg = worst_deg.max(cos.min(1.0).acos().to_degrees());
+                        }
+                    }
+                }
+            }
+            let says = format!(
+                "{name} at {:.0} degrees: {:.1} mm, {worst_deg:.2} degrees",
+                slope.to_degrees(),
+                worst_m * 1e3
+            );
+            if worst_m > most_m || worst_deg > most_deg {
+                wrong.push(says);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // None where there is no ground or no room, nor of a model that is not there, and nothing is
+    // left behind. The second of two in one tick sees the first.
+    let mut yard = yard_with(Quat::IDENTITY, id, &examples::hatchback().unwrap());
+    let empty = yard.world.entities().count();
+    let mut new = |id, z| {
+        let at = at(0.0, 0.0, z);
+        spawn_standing_vehicle(&mut yard.world, id, at, 0.0, Fidelity::Reduced)
+    };
+    assert!(new(id, 300.0).is_err(), "there is no ground");
+    assert!(new(AssetId(78), 0.0).is_err());
+    assert!(new(id, f64::NAN).is_err());
+    assert!(new(id, 0.0).is_ok());
+    assert!(new(id, 0.0).is_err());
+    assert!(new(id, 3.0).is_err());
+    assert!(new(id, 6.0).is_ok());
+    assert_eq!(yard.world.entities().count(), empty + 2);
+}
+
+#[test]
+fn a_new_motorbike_is_on_its_stand_and_a_new_boat_stays() {
+    let id = AssetId(77);
+    // Across a slope, or it would stand upright by itself for a while.
+    let tilt = Quat::from_axis_angle(Vec3::Z, 0.05);
+    let mut yard = yard_with(tilt, id, &examples::motorbike().unwrap());
+    let settings = yard.world.resource_mut::<VehicleSettings>().unwrap();
+    settings.assists.balance = false;
+    let there = at(0.0, 0.0, 0.0);
+    let bike = spawn_standing_vehicle(&mut yard.world, id, there, 0.0, Fidelity::Reduced).unwrap();
+    yard.steps(180);
+    let (_, turned) = vehicle_pose(&yard.world, bike).unwrap();
+    let up = turned.rotate(Vec3::Y).y;
+    assert!(up > 0.99, "it leans: {up}");
+
+    for desc in [examples::boat(), examples::speedboat(), examples::jet_ski()] {
+        let mut yard = yard_with(Quat::IDENTITY, id, &desc.unwrap());
+        let water = yard.world.resource_mut::<VehicleWater>().unwrap();
+        water.sea_level_m = Some(10.0);
+        yard.steps(1);
+        let there = at(20.0, 10.0, 0.0);
+        let boat = spawn_standing_vehicle(&mut yard.world, id, there, 1.0, Fidelity::Full);
+        let boat = boat.unwrap();
+        let put = yard.at(boat).position;
+        yard.steps(600);
+        let moved = yard.at(boat).position.relative_to(put).length();
+        assert!(moved < 0.1, "{moved} m");
     }
 }

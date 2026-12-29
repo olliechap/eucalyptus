@@ -4,23 +4,25 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review), solid near the player (POP-28, review), out of the traffic after a crash (POP-29, review) and driving to a place (POP-23, review); long routes of virtual trips in parts (POP-30, review); parked cars (POP-17, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
 ## Where the code stands
 
-`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the district map over
-world partition's leaf cells, spawn-tile capacity and the density field. Cooked district and capacity payloads stream
-with world partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the `DistrictMap`
-and `CapacityMap`. The virtual store and its coarse simulation are POP-03 (review): records for every member without
-an entity, stepped at 1 Hz near a source and 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual
+`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the district map over world
+partition's leaf cells, spawn-tile capacity and the density field. Cooked district and capacity payloads stream with
+world partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the `DistrictMap` and
+`CapacityMap`. The virtual store and its coarse simulation are POP-03 (review): records for every member without an
+entity, stepped at 1 Hz near a source and 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual
 agents come alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s dwell, through
 `PopulationPlugin`. Cars made to meet the density field are POP-11 (review). View cones and `pop_spawn` are on `det`
-(POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a headless session, density per tile
-and heatmaps. Cars that follow the lanes and stop at signals are POP-02 (review), a model with no entities; POP-13
-(review) makes them vehicles, and POP-16 and POP-22 (review) let them give way to each other at junctions. The other
-WPs are outlines. Settings: 18 keys, 11 live.
+(POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a headless session, density per tile and
+heatmaps. Cars that follow the lanes and stop at signals are POP-02 (review), a model with no entities; POP-13 (review)
+makes them vehicles, and POP-16 and POP-22 (review) let them give way to each other at junctions. POP-15 (review) lets
+them change lanes. Parked cars in the parking lanes are POP-17 (review). POP-27 (review) lets traffic see whatever else
+is in the road, and POP-28 (review) gives the cars near a source a body. The other WPs are outlines. Settings: 18 keys,
+11 live.
 
 ## Work packages
 
@@ -486,8 +488,8 @@ with `lane_block.txt` unchanged; both benches are inside their hard limits; `xta
 **Review.** That `ten_minutes_without_a_touch` fails with the signals off. That nothing keeps cars apart but the model.
 That a held car stays held. That no `HashMap`, closure or trait object is kept.
 
-**Not in it.** Entities, the plugin, `KinematicPath` and the streamed graph (POP-13). Cars with bodies, and cars that
-see the player (POP-14). Lane changes, and routes to a place (POP-15). Two arms at once and giving way without signals
+**Not in it.** Entities, the plugin, `KinematicPath` and the streamed graph (POP-13). Cars with bodies (POP-28), and cars that
+see the player (POP-27). Lane changes (POP-15), and routes to a place (POP-23). Two arms at once and giving way without signals
 (POP-16), longer greens, green waves and `force_phase` (POP-19), congestion (POP-20). Parking (POP-17). Making cars to meet the density
 field (POP-11). Buses, bikes and trams. Slowing for a bend inside a lane: only connectors carry a radius.
 
@@ -1942,18 +1944,14 @@ writes eight pictures a second apart; once more with `EUC_TRAFFIC_CAMERA=street`
 the right side, gaps between them, queues at red, none inside another, none sliding sideways or jumping at a junction.
 Put both sets of pictures in the pull request.
 
-**Not in it.** Cars with bodies, and cars that see the player, people or anything but cars (POP-14). Lane changes and
-driving to a place (POP-15). Busier junctions (POP-16). Parked cars (POP-17). Making members to fill the streets
+**Not in it.** Cars with bodies (POP-28), and cars that see the player, people or anything but cars (POP-27). Lane changes
+(POP-15) and driving to a place (POP-23). Busier junctions (POP-16). Parked cars (POP-17). Making members to fill the streets
 (POP-11): the game puts the records in the store. Drivers by district. Service units (POP-07). Saves (POP-08).
 A `pop_*` tool for traffic.
 
 **Limits to write down.**
 
-- Cars have no body: a player walks and drives through them, and shots pass through on the server. This ends with
-  POP-14.
-- Online it shows more: a client gives every networked vehicle a body, and the server gives these none. A player who
-  walks into a car is stopped by their own client and then put right by the server. Until POP-14, keep online players
-  off streets with traffic.
+- Cars further than 80 m from every source have no body on the server, and nearer ones have one since POP-28.
 - A live car wanders; it does not drive to its record's destination. Back as a record, it goes there from where it is.
 - A member whose trip goes straight across country gets a car only near a road. Give it routes on the lanes.
 - A car the game took is still a member: the game keeps `MemberPose` current, or population takes the car away.
@@ -1995,25 +1993,251 @@ overlapping, in bends too, and a networked car is drawn at most 0.066 m from whe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | POP-13, BEH-12 | todo |
+| P5 | M | POP-29, BEH-12 | todo |
 
-**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Reduced and Full
-cars steer through behaviour's driver task, and the flow sees them, the player's car and people on
-the road as cars in front. To settle: who holds a car's place while it has a body, and the milestone
-of NAV-17, which measures these cars. A server gives these cars no body, and its clients do; make the
-two agree. A car that a player gets out of. Until then a player drives through traffic.
+**Scope.** Outline, filed by `reviews/next3-ruling.md`, cut by `reviews/next5-ruling.md`; expand before starting. What is
+left: cars that leave their line, to swerve, to drive on after a crash, to chase. Reduced and Full cars steer through
+behaviour's driver task; split that out of BEH-12 first. To settle: who holds a car's place while it steers, and the
+milestone of NAV-17, which measures these cars. A car that a player gets out of. A car goes round what stands in its
+way: today one that must leave a lane that ends stands for good behind a road user who stands in the lane that goes on,
+half way over or closed up to them (found by hand in POP-23, 96 of 120 starts with nobody else about).
 
 ### POP-15 Lane changes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-13 | todo |
+| P4 | M | POP-22 | review |
 
-**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. MOBIL with
-`politeness` and `change_threshold_m_s2`, overtaking, and `LaneGraph::route`. A draw now
-avoids a lane that leads nowhere if there is another way (POP-13); what is left is a lane with no
-other, and a car in one stands at its end until nobody sees it. A car with a place to go needs a new route,
-not a new draw, when it has waited 2 s for room.
+**Goal.** A car whose lane leads nowhere gets into one that goes on, and cars that let it in. A car behind a slow one,
+or behind one that waits to turn, goes round it where there is a second lane. No two cars touch, and no street locks.
+
+**Read first.** `reviews/pop15-ruling.md`. In `euc_population`: all of `src/traffic.rs`, `src/traffic_vehicles.rs`
+(`drive`, `path_of`), `tests/traffic.rs` (`Watch`), `tests/support/roads.rs`. In `euc_nav`: `Lane::left`, `successors`.
+In `euc_nav_build`: `link_neighbours`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/lane_change.rs` (new, private) | How long a change is, its curve, MOBIL's sum, which lane is needed. Pure functions with unit tests |
+| `src/traffic.rs` | The state of a change, the pieces beside, when one begins, following on both lanes, asking and letting in, both lines, the hash, two counts |
+| `src/traffic_vehicles.rs` | The path through a change, and the stretch in three parts |
+| `tests/traffic.rs`, `tests/traffic_vehicles.rs`, `tests/traffic_alloc.rs`, `tests/bench.rs` | Below |
+| `tests/support/roads.rs` | Three lanes one way; a grid with its own lanes along x and along z; two lanes in a bend, by hand |
+| `docs/guide/traffic.md`, the module spec, root `progress.md` | See "Changes elsewhere" |
+
+**API.** Two counts, nothing else public:
+
+```rust
+pub struct TrafficStats {
+    /* as before, and */
+    /// Cars on their way from one lane to the one beside it.
+    pub changing: u32,
+    /// Cars that stand in a lane that leads nowhere until they can leave it.
+    pub waiting_to_change: u32,
+}
+```
+
+`DriverParams::politeness` and `change_threshold_m_s2` do what their comments say. Inside the crate:
+
+```rust
+/// The least length of a change is this and the body; it takes this long at speed.
+const LEAST_M: f32 = 12.0;
+const TAKES_S: f32 = 3.5;
+/// So much of it is done before the car is past the back of one ahead on its old lane.
+const PAST: f32 = 0.9;
+
+pub(crate) fn change_m(length_m: f32, speed_mps: f32) -> f32;
+/// The part of the way across at `p`, 0 to 1, and how fast it grows there.
+pub(crate) fn across(p: f32) -> (f32, f32);
+
+pub(crate) enum Side { Left, Right }
+/// The side to go to and how many lanes, for a car in a lane that leads nowhere.
+pub(crate) fn needs(lanes: &LaneGraph, lane: LaneId) -> Option<(Side, u8)>;
+
+/// In `Car` and in `Covered`: the lane beside the piece, while the body is on both.
+struct Beside { lane: LaneId, length_m: f32 }
+struct Change { done_m: f32, length_m: f32 }
+
+pub(crate) struct RoadKey { /* as before, and */ changes: u32 }
+```
+
+**Steps.**
+
+1. *Pure parts* with their unit tests. `needs` follows `Continue` for up to `WAY` pieces; a lane that has not ended by
+   then leads on. Only car lanes count. Keep the answer in the car: worked out when its lane changes, when it draws, and
+   when the graph does.
+2. *On both lanes.* `touches` gives the pieces beside too, with the front as far along as on its own piece, by the share
+   of the length. So `note_pieces`, `last_on`, `fits` and `insert` see it at once. `gap_to` looks along both lanes when
+   *this* car is the one that changes, and gives the smaller gap.
+3. *Begin.* `change_lanes`, in `step` after `note_pieces` and before `decide_entries`; if anyone began, `note_pieces`
+   again. The cars that look are those with `(tick + id) % max(1, hz / 4) == 0`. First with the list alone: the line,
+   the pieces ahead and behind, the ones ahead on both lanes, the one behind on the same piece, MOBIL. Only a car that
+   passes all of that asks every car, with the live state and not the list: D1's second row and the promised room.
+4. *What begins.* Lane, `s_m` and covers become the new lane's, with the old ones beside. The way ahead is drawn anew.
+   `gave_way_s`, `waited_s` and `held_at` are as for a new car. `turns` stays, `changes` goes up.
+5. *Go on.* `advance` adds to `done_m`. Over a `Continue`, the piece beside goes on by its own, if it is still a
+   neighbour. Into a connector, the front has none and the covers keep theirs. At `length_m` and the car's own, all are
+   dropped.
+6. *Follow.* `next_speed` takes the nearest car ahead on the old lane too, while less than `PAST` is done, over a cell
+   edge if need be. It needs the graph for that.
+7. *Both lines.* In `order_joining` and `decide_entries`, a car that changes sets the place, `began` and `held` of the
+   line its old lane leads to as well.
+8. *MOBIL*, for cars that need nothing. Accelerations are the least of the free road and following, on the lane's own
+   limit; the line and the signal are the same for both lanes and stay out. The follower's part counts the car behind on
+   the same piece only. The better of the two sides; if equal, left.
+9. *Needed.* The stop before the end, `fits` up to there, "came too late" and "given up", the ask, letting in, 10 s of
+   an open gap. The ones that ask are a small sorted list like `pieces`; `next_speed` looks at it on its way ahead, and
+   only when it is not empty. A car that let one in in the last tick is held as `Behind` at its first line.
+10. *`come_on`* puts no car where it needs a change that no longer fits. `insert` allows it.
+11. *Pose, road and path* (D2, D4). In the change a point every metre on both lanes' lines, mixed by `across`. The
+    pieces behind the front take part too.
+12. *Hash and counts*, docs, pictures.
+
+Only `sqrt`. No closure kept in a field. If a check is asked of all cars more than once a tick on average, find out why.
+
+**Tests.** In `tests/traffic.rs` unless said. *By hand*: make the change, see it fail, put it back, and say so in the
+PR. Do not loosen a touch test; if one fails, tell me which rule was short and by how much.
+
+| Test | Shows | Control |
+|---|---|---|
+| Unit tests in `lane_change.rs` | The length for 4.5, 12 and 25 m at 0, 8 and 33 m/s. `across` is 0, 1/2, 1 with no slope at the ends. `needs`: none on a live lane, over two cell edges, two lanes over, none when all lanes end, not across a bus lane | Each names a case with the opposite answer |
+| `nobody_stays_in_a_lane_that_ends` | Two lanes one way, one lane out to the left, 20 cars in each lane, lights and none. All 40 are through, nobody touches | *By hand*: `needs` gives none. 20 stand at the end |
+| `a_full_street_lets_them_in` | The same street, fed so that both lanes stay full for 10 min. After the second car from the dead lane, never more than four from the other in a row; one in five of all that pass is from the dead lane; no car stands for 60 s (`reviews/pop15-full-street-ruling.md`). Print them | *By hand*: nobody lets one in. Each run fails at least one |
+| `one_that_lets_another_in_keeps_to_it` (unit, `traffic.rs`) | The gap ahead is shut for 20 s. The one behind lets the asker in on every tick until the change begins | *By hand*: it stands no further back than `min_gap_m`. It drives on |
+| `a_slow_car_is_overtaken` | A fast car 60 m behind one at half the limit, 600 m of two lanes: it is ahead at the end and never below 0.8 of its speed | The same with one lane: it stays behind |
+| `a_car_that_waits_to_turn_is_passed` | Two lanes each way, oncoming traffic that never ends, one car waits to turn across. A car that comes from 80 m behind goes straight on and is through first | One lane each way: it waits |
+| `two_go_for_one_gap` | Three lanes, a slow car ahead in both outer ones, two cars side by side that look in the same tick. The one with the lower id goes, the other finds it there. No touch | The same cars put in the other order: the same hash. Ids swapped: the other goes |
+| `the_one_ahead_may_stop` | In a change, the one ahead on the new lane, then on the old one, brakes at 3 m/s² to a stand, begun at ten places of the change. No touch; when it drives on, the change ends | *By hand*: follow the new lane only. The old one's back is hit |
+| `the_one_behind_is_not_cut_up` | A change that pays, with the next one behind at 13.9 m/s: in 200 gaps from 5 to 80 m, that one never brakes harder than 2.2 m/s² for it, and for the largest the change happens | *By hand*: leave out the last check. It brakes harder |
+| `a_change_keeps_its_line` | Over a cell edge and in the bend: from tick to tick the pose moves no further than the speed says and 2 cm, turns no more than 3 degrees, and ends on the new lane | *By hand*: `s_m` is not turned into the new lane's. It jumps in the bend |
+| `promised_room_stays` | Cars in the junction on their way to a lane with room for just them, and one beside that would gain by it. It waits, and nobody stands inside | *By hand*: no such check. `standing_inside` is over 0 |
+| `a_car_between_two_lanes_holds_both` (unit, `traffic.rs`) | A car stands in a change, held at its line, with one behind it on the old lane. That one is held and claims nothing; one from another arm that crosses its way goes | *By hand*: one line only. The other arm waits |
+| `one_that_comes_too_late` | A car is put 10 m before the end of the dead lane. It stands at the end and is in `at_end`; two behind it still get out | *By hand*: it does not count as the end. The two stand for good |
+| `nobody_is_asked_for_ever` (unit, `traffic.rs`) | A car asks with the gap open and is kept from going. After 10 s the other drives on | The one that may go does, before that |
+| `a_street_goes_in_a_change` | The next cell unloads and comes back. The car stands, nobody touches, and it ends the change | A car on the piece that went is in `lost`, as now |
+| `ten_minutes_without_a_touch`, `a_full_town_keeps_moving`, `drivers_of_every_kind_do_not_touch` | As now with their numbers, and once more on a grid with two lanes each way along x and one along z, whose corners have dead lanes. Drivers of every kind have every politeness and threshold too. Each run prints and asserts how many changes it made | *By hand*: a car that changes is on its new lane only. The new runs must fail |
+| `vehicles_do_not_touch`, `a_car_is_where_the_flow_says` (`traffic_vehicles.rs`) | Real boxes with lorries on the new grid, lights and none. In a change from standing, the nose is within 0.1 m of the flow's front | *By hand*: one stretch for the whole piece. Over 0.1 m |
+| `a_new_path_moves_nothing` (`traffic_vehicles.rs`) | As now, where a change begins and at a cell edge in the middle of one | As now |
+| `the_same_seed_gives_the_same_traffic`, `traffic_alloc.rs` | As now, on the new grid too | As now |
+
+**Bench.** No new row, no baseline changed. Nothing else running.
+
+| Bench | Now | Look into it over | Hard limit |
+|---|---|---|---|
+| `bench_minimal_traffic` | 0.040 ms | 0.06 ms | 0.3 ms (target 0.15) |
+| `bench_traffic_density` | 0.177 ms | 0.21 ms | 1 ms (target 0.5) |
+| `bench_traffic_vehicles` | 0.093 ms | 0.12 ms | 1.5 ms (target 1) |
+| `bench_signals` | 0.002 ms | no change expected | 0.1 ms (target 0.05) |
+
+The bench's town has two lanes each way in one row of streets only. So also print, without a limit, a tick of the same
+150 cars on the new grid, the changes a minute, and how often all cars were asked. Over 0.09 ms there, find out why
+before review.
+
+**Settings.** None. The 12 m, 3.5 s, 0.9, 6 s, 10 s and the quarter of a second are constants with a comment each.
+`nav.lane_change_length_m` stays what `route` plans with; this does not read it.
+
+**Goldens.** None.
+
+**Done when.** The tests pass and each control by hand fails as told; the benches are under their targets; the guide and
+the spec say what is built.
+
+**Review.** The Decision Maker, with:
+- junctions passed, least by a car and longest stand of the towns of 150 and 250 cars, before and after, and on the new
+  grid;
+- both numbers of `a_full_street_lets_them_in`, changes needed and changes that paid, how many cars were given up (0
+  expected in the towns);
+- the longest time a car stood between two lanes;
+- the benches, and what each control gave;
+- pictures from above, not in the repository: a change at speed in six steps; a queue in a dead lane beside a full one;
+  a car going round one that waits to turn.
+
+**Not in it.** Cars with a place to go, and the lane for a turn that comes later (POP-23). Overtaking against the
+traffic. Keeping to one side. Lanes that join on a slip road, beyond "the lane ends". Bus lanes. Indicators. The player
+and parked cars (POP-27, POP-17). A driver who swerves for an emergency vehicle.
+
+**Limits to write down.**
+- A car that has closed up to one that waits cannot go round it: it needs 15 m and more. It changes on the way there or
+  waits.
+- In a queue, a car may stand across two lanes until the queue moves.
+- A dead lane too short to turn out of still ends in a stand, as before. Do not build one under 30 m.
+- A lane that ends is known only within eight pieces of road.
+- A car that lets one in slows the lane it is on.
+- Two cars from both sides into a full middle lane are not fair: one side can wait for minutes.
+- A body of 25 m has no room to spare beside another one in lanes of 3 m.
+
+**Spec.** "Traffic": driver model; what to build item 11.
+
+**Built, and what differs from the text above.** No protected file, crate edge, code-pin row, setting or crate. The
+rulings are `reviews/pop15-ruling.md` and `reviews/pop15-full-street-ruling.md`.
+
+- **Past the one ahead** is 0.9 of the change, `min_gap_m` and 1 m. The model only nears its standing distance, so
+  without the metre a car stands across two lanes just short of being past.
+- **While a car asks, the room of the lane beside it ends at its back**, and an ask begins only when the cars on their
+  way there still have the room they were promised (`one_that_asks_ends_the_room`).
+- **One that lets another in stands 1 m further back** than its own distance. Without it, it dropped the asker by a
+  rounding error and drove on: a car in a dead lane then stood for 298 s in a town,
+  now 101 s at most in 72 runs of 30 minutes. `one_that_lets_another_in_keeps_to_it`.
+- **A car changes for a quicker lane unless that one needs leaving and its own does not.** On a street whose lanes all
+  end, as at the edge of what is loaded, none is worse than another.
+- **Two changes one after the other need a car's length between them**, for the body to be straight again.
+- The 10 s of an open gap count only while somebody lets the car in and nobody is beside it.
+- **A member that comes alive near the end of a dead lane comes on the lane beside it**, and one on such a lane comes
+  no faster than lets it stop before the place where it must change.
+- **The limit of `a_full_street_lets_them_in` was changed.** It was one from the dead lane for every three that pass.
+  With green for ever 39 of 159 came, one too few. The street settles at exactly one for every three, so the first and
+  last cars alone decided it. Counted over the whole run the limit is now looser, one in five; the other two are new or
+  stricter. Before it settles five pass in a row: four before the asker had stood for 2 s or too near to stop, the
+  fifth with one of those between them until it was 0.7 m too near.
+- **A car that needs two changes** slows for the second one during the first, and begins the first only if it can stop
+  where the second one begins (review, M1). Without that it came out of the first too fast, was given up and stood at the
+  end for good. `a_street_that_loses_two_lanes_lets_all_through`, `one_that_comes_late_and_fast_makes_both_changes`.
+- **The car ahead is the one with the nearest back, not the nearest front** (review, M2). A long one that goes round a
+  standing one has its front past it and its back still behind; the next one drove into its side.
+  `a_long_one_that_goes_round_is_seen_behind_the_one_it_passes`, with bodies 2.5 m wide.
+- **A car between two lanes holds its old line however far off it is** (review, S1).
+  `a_changer_far_from_its_line_holds_it`.
+- `the_one_ahead_may_stop` also brakes at 5 m/s² on the old lane: at 3 m/s² the rule for the first tick is enough.
+- The nose of a car in a change is within 0.1 m of the flow's front along the road and 0.15 m across it: the flow's
+  point is on the line, the nose ahead of the front axle.
+- The full town with lights runs with seeds 7, 8 and 9. Seed 7 has a stand of 257 s in a street of one lane. It ends,
+  no changer took room from it, and 40 other seeds have 51 to 165 s with changes and 48 to 165 s without.
+
+| Junctions passed (least by a car; longest stand) | Before | Now | On the new grid |
+|---|---|---|---|
+| 150 cars, 10 min, default lights | 2,141 (8; 51 s) | 2,212 (9; 33 s) | 2,248 (7; 60 s) |
+| 150 cars, no lights | 3,712 (16; 26 s) | 3,738 (16; 25 s) | 3,453 (15; 62 s) |
+| 150 cars, every arm green | | 3,875 (19; 28 s) | 3,344 (11; 142 s) |
+| 250 cars, 20 min, default lights, seed 7 | 4,273 (11; 97 s) | 4,329 (6; 257 s) | 4,525 (6; 97 s) |
+| the same, seeds 8 and 9 | | 4,514 (10; 90 s), 4,404 (11; 56 s) | |
+| 250 cars, no lights | 7,969 (21; 35 s) | 8,152 (24; 30 s) | 6,936 (13; 90 s) |
+
+On the new grid 24 seeds each of 150 cars, and of 250 with lights and with none: nobody was given up and nobody stood
+at the end of a lane; the longest stand was 176 s, in a lane that ends 101 s, and between two lanes 82 s, in a queue. A full street beside a lane
+that ends: 39 of 159 with green for ever, longest stand 8 s; 14 of 56 with green for 12 s in 40, 32 s. Of 400 cars at
+most 7 change in one tick. All cars are asked in 0.4 % of ticks for 150 cars, 2.3 % on the new grid and 3.6 % there
+with no lights.
+
+*By hand* each of these fails as it should: no lane needs leaving; nobody lets one in (1 of 56 comes, a stand of 567 s);
+following on the new lane only (at 5 m/s²); no last check behind (3.5 m/s² where 2.2 is the most); `s_m` not turned (a
+jump of 0.28 m in the bend); no promised room; one line only; one that came too late is no end; nobody given up (30 s);
+a car on its new lane only (cars touch); one stretch for the path (0.18 m); no room kept for one that asks; no metre for
+the one that lets in; either half of the rule for two changes left out; the nearest front in place of the nearest back.
+
+*One more limit*: at the edge of what is loaded every lane ends, so no car there needs to leave one. When the next cell
+comes, a car in the last metres of a lane that does end is past its place. It stands until nobody sees it.
+
+| Bench, 4-core container, one after the other on one day | Now | Before |
+|---|---|---|
+| `bench_minimal_traffic` | 0.049 to 0.050 ms, worst tick 0.17 to 0.19 | 0.046 to 0.047 ms |
+| the same cars on the new grid | 0.051 to 0.052 ms, worst tick 0.21 to 0.24; 33 changes a minute | |
+| `bench_signals` | 0.0024 ms | the same |
+| `bench_traffic_density` | 0.211 to 0.219 ms, worst tick 1.1 to 1.4 | 0.199 to 0.200 ms |
+| `bench_traffic_vehicles` | 0.106 to 0.107 ms, worst tick 0.27 to 0.40 | 0.103 to 0.104 ms |
+
+`bench_traffic_density` is over the 0.21 ms at which to look into it: the machine was about 13 % slower than when 0.177
+was measured, and the change adds 6 to 10 %. Asking where a lane leads after the cheaper checks took 0.01 ms off; the
+rest is not explained (POP-24). One tick of 2.9 ms before the fixes did not come again in three runs.
 
 ### POP-16 Busier junctions
 
@@ -2156,11 +2380,11 @@ is; the junction without lights with cars from two streets. Keep them out of the
 
 **Not in it.** Greens that grow with the line, green waves, `force_phase` (POP-19). Congestion (POP-20). Which junction
 has lights, right-before-left, stop signs (POP-21). Lane changes (POP-15). The player, people on the road and emergency
-vehicles (POP-14 and dispatch). Lights for people on foot (with POP-06).
+vehicles (POP-27 and dispatch). Lights for people on foot (with POP-06).
 
 **Limits to write down.**
 - A car claims its whole way through until its rear is out, so one that turns waits a little longer than a driver would.
-- Claims know the traffic's own cars only. A car the game took, a parked one and the player are not seen (POP-14).
+- Claims know the traffic's own cars only. A car the game took, a parked one that was moved and the player hold none; cars stop for them (POP-27).
 - With no lights a car does not slow down to look. It brakes only for a car that is there.
 - Equal roads have no right-before-left.
 - A long lorry that turns the near way takes turns with oncoming traffic.
@@ -2222,15 +2446,267 @@ Measured on the 4-core container this was built in:
 
 At most 7 of 400 junctions change in one tick. Of the controls by hand, all fail but the one named above.
 
-### POP-17 Parking
+### POP-17 Parked cars
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-13, POP-11 | todo |
+| P4 | M | POP-13, POP-11 | review |
 
-**Scope.** Outline, filed by `reviews/next3-ruling.md`; expand before starting. Parked cars by
-district, their owners, and cars that park and leave. Parked cars are not in POP-11's count; a car that parks leaves
-the flow.
+**Goal.** Streets with parking lanes have cars standing in them, as many as the district wants at the hour. They are
+the same cars when the player comes back. Near the player they are real vehicles: they stop a person and a shot, and a
+game can let the player drive one off. None stands in the way of traffic, and none appears or goes in view.
+
+**Read first.** `reviews/pop17-ruling.md`, `reviews/pop17-settle-ruling.md`. In `euc_population`: `src/plugin.rs`, `src/tiers.rs` (`unseen`),
+`src/traffic_density.rs` (`count`, `find_slots`), `src/profile.rs`. In `euc_vehicles`: `src/place.rs`, `src/spawn.rs`,
+`src/rest.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/place.rs`, `src/model.rs`, `src/lib.rs` | `spawn_standing_vehicle`, `vehicle_pose`, `VehicleModel::rest_height_m`, `VehicleModel::rest_pitch_rad` |
+| `euc_population` `src/parking.rs` (new, private) | Spots of a lane; what stands in one. Pure functions with unit tests |
+| `euc_population` `src/parked_cars.rs` (new) | `ParkedCars`, `ParkedCar`: the list, the entities, what went |
+| `euc_population` `src/profile.rs` | `parked` |
+| `euc_population` `src/member.rs` | Two hooks |
+| `euc_population` `src/plugin.rs`, `src/lib.rs`, `AGENT.md` | The step; exports |
+| `euc_population` `tests/parked_cars.rs` (new), `tests/parked_alloc.rs` (new), `tests/bench.rs`, `tests/support/roads.rs` | Below |
+| `euc_vehicles` `tests/place.rs` | One test |
+| `euc_client` `examples/traffic.rs` | Parking lanes in the town, and cars in them |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+| `docs/guide/traffic.md`, the module spec, root `progress.md` | See "Changes elsewhere" |
+
+**API.**
+
+```rust
+// euc_vehicles
+/// A new vehicle that stands on its springs on the ground at `at`, or none: refuses what `spawn_vehicle` and
+/// `place_vehicle` refuse, and then nothing is left behind. Call it where `place_vehicle` may be called.
+pub fn spawn_standing_vehicle(
+    world: &mut World, model: AssetId, at: WorldPos, yaw: f32, fidelity: Fidelity,
+) -> Result<Entity, VehicleError>;
+/// Where a vehicle's chassis is and how it is turned. For crates that do not know physics.
+pub fn vehicle_pose(world: &World, vehicle: Entity) -> Option<(WorldPos, Quat)>;
+impl VehicleModel {
+    /// How far its origin is above level ground when it stands.
+    pub fn rest_height_m(&self) -> f32;
+    /// How far its nose is up when it stands on level ground.
+    pub fn rest_pitch_rad(&self) -> f32;
+}
+
+// euc_population
+/// A place to park: a lane of kind `Parking`, and which 6 m of its road.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SpotKey { pub lane: LaneKey, pub index: u32 }
+
+/// On the entity of a parked car. While it is there, population may take the car away unseen.
+/// Remove it to keep the car.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParkedCar { pub spot: SpotKey, pub archetype: ArchetypeId, pub appearance_seed: u64 }
+
+/// One parked car, near or far. A game draws those with no entity itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownCar {
+    pub car: ParkedCar,
+    pub vehicle: AssetId,
+    /// Of the chassis' origin, as a vehicle's `WorldTransform`.
+    pub pos: WorldPos,
+    pub rotation: Quat,
+    pub entity: Option<Entity>,
+}
+
+/// The parked cars round the sources, on the ticks of `population_tick_on_lanes`. A resource. Needs
+/// `PopulationTables` and `DistrictMap`; does nothing without them. Traffic is not needed.
+#[derive(Clone, Debug)]
+pub struct ParkedCars {
+    /// The most entities, round all sources together. 64.
+    pub max_bodies: u32,
+    /* private */
+}
+
+impl ParkedCars {
+    /// Which vehicle each archetype is. The same seed parks the same cars.
+    pub fn new(world_seed: u64, models: BTreeMap<ArchetypeId, AssetId>) -> Self;
+    /// Ascending by spot.
+    pub fn shown(&self) -> &[ShownCar];
+    /// Goes up when `shown` changes.
+    pub fn revision(&self) -> u64;
+    pub fn stats(&self) -> ParkedStats;
+}
+
+/// `without_ground`: cars near enough for a body whose place refused one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ParkedStats { pub spots: u32, pub shown: u32, pub bodies: u32, pub without_ground: u32, pub gone: u32 }
+
+pub struct PopulationProfile {
+    /* as before, and */
+    /// The share of a street's parking spots that are taken, `base` 0 to 1, by the hour.
+    #[serde(default = "none_parked")]
+    pub parked: DensityCurve,
+}
+
+pub trait MemberHooks {
+    /* as before, and, each doing nothing by default */
+    /// A parked car has its entity, at rest: paint it, make it networked, make it one to get into.
+    fn parked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {}
+    /// Before population despawns it.
+    fn unparked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {}
+}
+```
+
+**Steps.**
+
+1. **`euc_vehicles`.** `spawn_standing_vehicle` spawns, finds the standing place with `place.rs`'s own code, writes it,
+   and gives the entity its `Wheels` as they stand. `Standing::place` only overwrites `Wheels` that are there, and a new
+   entity has none yet. On a refusal it despawns. `rest_height_m` is the stance's height.
+2. **The spots of a lane** (`parking.rs`). `SPOT_M` 6. Spot `k` is the road from `6k` to `6k + 6` metres, for both ways
+   of travel. Map it onto the lane by the share of its road distance, as the lane is longer or shorter in a bend.
+   Leave out a spot
+   - that is not wholly in this lane (at the edge of a cell one spot is lost);
+   - within 5 m of an end of the lane where no parking lane goes on, either end. Where the next cell is not
+     loaded, the spot waits: it is made when the lane goes on. It is not taken back when that cell goes;
+   - whose real length is under 5.4 m, or where the lane's line leaves the straight between the spot's ends by more
+     than 0.2 m;
+   - whose strip comes nearer than 0.1 m to the strip of a car, bus, bike, tram or rail lane of *any* road. The strip
+     is the lane's line and half its width. For the spot take half the widest car that fits (step 3).
+
+   A lane written as `Both` is two lanes in one place. Use only the one with `reverse: false`.
+3. **What stands in a spot.** Seed: `mix64` over the world's seed, a constant of its own and the key (road, lane, way,
+   index), then an `Rng` stream for the draws, always in this order: taken, model, place, appearance.
+   - *Taken* if the draw is below `parked.at(hour) * district.density_scale * density_scale`, held to 0 to 1. The
+     district is the one at the spot's middle.
+   - *Model*: by the weights of the profile's `Vehicle` archetypes, of those only that have a model in the table that is
+     loaded, up to 0.8 m shorter than the spot and 0.2 m narrower than the lane. None: the spot is empty. One warning
+     for each archetype whose model is not loaded.
+   - *Place*: up to 0.25 m along and as far across as the lane leaves free, less 0.05 m, so a row does not look ruled.
+     Always 0.3 m or more from the spot's ends. It faces the way of the lane, and pitches with it.
+4. **When lanes come and go.** Look when `LaneGraph::revision` changes. Make the spots of at most 2 lanes a tick, those
+   nearest a source first. A lane that goes takes its spots with it, but a car on the list stays until it may go unseen.
+5. **The list.** Each lane has its turn twice a second. For each of its spots:
+   - *Comes*: it is taken, not gone (step 7), within `minimal_m` of where a source is or will be
+     (`TierSource::places`), and `unseen` at its front and its rear.
+   - *Goes*: it is further than `minimal_m * (1 + band)` from all of those, or no longer taken, or its lane went; and
+     `unseen` at both ends. One with an entity gives that up first, and only if it is still ours (step 7).
+
+   Two cars of two lanes that would overlap cannot both come: the first by key stays.
+6. **The entities.** Every tick, before the list, look at each entity (step 7). Then at most 2 come a tick, nearest
+   first: a car on the list within 80 m of where a source is or will be, seen or not. If there are `max_bodies`, it
+   takes the place of the furthest that is 16 m further off and still ours. An entity further than 96 m from all of
+   them is despawned if it is still ours, seen or not. A car whose place is refused stays on the list without an entity
+   and is asked again after 2 s.
+7. **Still ours**: alive, has its `ParkedCar`, `Reduced`, whole (`VehicleDamage::is_whole`), and within 0.25 m and 3
+   degrees of where it was set down. If not, it is off the list at once and its spot is *gone* for 20 minutes. If it is
+   alive and has its `ParkedCar`, keep it apart and despawn it when it is `unseen` at both ends and
+   `minimal_m * (1 + band)` from every source. At most 256 are gone at a time; the one gone longest comes back first.
+8. **The tick.** After everything else in `population_tick_on_lanes`, on the world itself, between ticks as
+   `place_vehicle` asks. `population_tick` has no lanes: the list stands still, and step 7 goes on.
+9. **The hour** is `DensityInputs::of_world`'s, as for traffic.
+10. **The example.** `roads.rs` gets a way to add parking lanes to a street (2.3 m wide, beside its outer lanes) that
+    changes nothing of the streets there are. The town of the example gets them on every street, at 0.6. Draw a car of
+    the list as a box in its appearance's colour, and one with an entity from the entity. Nothing else tells them apart.
+    Key 3 walks a camera down a street at 1.5 m/s.
+
+**Tests.** In `tests/parked_cars.rs`, in a world with physics, `VehiclesPlugin` and flat ground, ticked in full, unless
+said.
+
+| Test | Shows | Control |
+|---|---|---|
+| `nothing_parks_without_a_parking_lane` | The grid of the traffic tests, share 1, five minutes: no car. | The same grid with parking lanes has cars. |
+| `as_many_as_the_district_wants` | Shares 0, 0.3, 0.6 and 1 on a town of 400 spots or more: within 5 points. Two districts, each its own. | *By hand*: leave the district's scale out. |
+| `no_car_touches_traffic` | 150 cars with lorries and changes of lane, share 1, ten minutes: no traffic vehicle's box touches a parked one's, at their real sizes, nor do two parked ones. | *By hand*: no 5 m at the ends. Say if it holds without them, and keep them all the same. |
+| `a_spot_in_a_driving_lane_is_left_out` | A parking lane drawn 0.5 m into a car lane, one that crosses another road, and one over a bike lane: no spot there, the rest are. | *By hand*: only lanes of the same road. |
+| `the_same_cars_come_back` | Go 1,500 m away and return: the same spots, models, seeds and places, bit for bit. | Another world seed differs. |
+| `the_cells_come_in_any_order` | Chunks loaded forwards, backwards and one a second: the same list in the end. | *By hand*: count spots from the lane's own start. |
+| `nobody_sees_one_come_or_go` | Walk, drive at 14 and 33 m/s and turn round, with a view of 7/8 of `minimal_m`, while the hour goes from full to empty: no entry comes or goes in view or within `min_spawn_m`. | *By hand*: leave out the rear. |
+| `the_street_ahead_is_full` | On that drive, of the spots that should be taken within 300 m ahead 95 % are on the list. | Without the source's velocity at 33 m/s. If that holds too, use a shorter `minimal_m`. |
+| `a_near_one_is_where_the_far_one_was` | When an entity comes or goes, its pose and the list's differ by at most 5 cm and 1 degree, on level ground and on a slope of 5 %. | *By hand*: leave `rest_height_m` out. |
+| `they_stand_and_sleep` | 40 of them for a minute: each is within 12 mm of where it was set down until it sleeps and within 0.1 mm of that from then on, and all sleep within 3 s. | One that is pushed wakes. |
+| `a_person_and_a_shot_stop_at_one` | A sweep of a capsule and a ray meet the chassis within 80 m. | At 100 m they meet nothing. |
+| `one_that_is_driven_off` | Give one throttle, or push it 0.3 m, or damage it: off the list that tick, the entity lives, its spot is empty for 20 minutes and until unseen, then full again. | One that nobody touched stays. |
+| `one_that_is_left` | A moved car 500 m off and unseen goes. One without its `ParkedCar` stays for good. | At 400 m it stays. |
+| `no_more_bodies_than_allowed` | `max_bodies` 10 in a full street: the ten nearest within 16 m, never 11, and no swapping back and forth at one place. | *By hand*: no 16 m. |
+| `no_ground_no_body` | Without ground under a street, cars are on the list only. When it comes, they get bodies within 3 s. | `without_ground` is above 0 before. |
+| `it_adds_nothing_by_default` | An old profile file reads as before and parks nobody. The traffic tests' flow and store hashes with `ParkedCars` at share 0 are those without it. | |
+| `the_same_seed_the_same_street` | Two runs, 0 and 3 workers: the same list, entities and transforms, bit for bit. | |
+| `a_new_vehicle_stands_at_once` (`euc_vehicles`) | In the 3 s after `spawn_standing_vehicle` it moves at most 12 mm on level ground and 40 mm on 10 degrees (the truck and the bicycle 70 mm), and turns at most 2 degrees (those two 3). Before the first tick the loads of the wheels add up to its weight within 10 %. A motorbike stands with the balance assist off by default, and a boat stays on still water. A refusal leaves no entity. | *By hand*: without the wheels. |
+| `tests/parked_alloc.rs` | A tick in which nothing comes, goes or loads allocates nothing. | |
+
+**Bench.** `bench_parked_cars` in `tests/bench.rs`, in ms a tick: `population_tick_on_lanes` with `ParkedCars`, less
+the same without, both in one process. A town with 2,000 spots or more within 400 m, share 0.5, on a drive at 14 m/s,
+no traffic. Print the worst tick and the numbers of `ParkedStats`. Its plain test checks that 500 are shown and 20 have
+bodies. **Target 0.1 ms, limit 0.2 ms, worst tick 1 ms.** Print beside it what the sleeping bodies add to the world's
+own tick; the vehicles' and physics' rows hold that.
+
+**Settings.** None. The distances are constants beside the code. `pop.density_scale` scales this too.
+
+**Goldens, code pins.** None.
+
+**Done when.** The tests pass and every control fails as told; the bench is under its target; `bench_traffic_vehicles`
+and `bench_traffic_density` are as before within 5 %; a person can walk the street in the example; the affected
+pre-merge check, `check-server`, `check-code-pins` and `check-feature-tests` pass.
+
+**Review.** The Decision Maker, with pictures: from above, from the corner, and eight a second apart from the walk
+(key 3), chosen so that several cars change from the list to an entity. Look for: cars in line at the kerb and facing
+their way, none on a corner or in a lane, and none that jumps, changes or flickers on the walk. Person check:
+`cargo run --release -p euc_client --example traffic`, then 3.
+
+**Not in it.** Cars that park and leave, and owners (POP-25). Parked cars for online players (POP-26). Parking lanes in
+generated cities (PROC-32). Saves, and a car the player parked (POP-08). Angled parking. Alarms, locks and who may
+take a car: the game's.
+
+**Limits to write down.**
+
+- Traffic does not see a parked car that was moved into the road, and drives through it (until POP-27).
+- Past 80 m a parked car is a picture: a shot or a thrown thing passes through it.
+- Online, a client sees only those that have an entity, and sees them come at 80 m. Until POP-26 give an online game no
+  `ParkedCars`.
+- The same car stands in a spot every day. After it was taken and 20 minutes have passed, it is there again.
+- Each side of a street loses up to one spot at each cell edge.
+- A car's list place comes from the road's line. Where the ground lies more than 5 cm off that, it steps by as much when
+  it gets its body.
+- A view that reaches past 7/8 of `minimal_m` leaves the street ahead empty, as with traffic.
+- Nothing longer than 5.2 m parks.
+- Something under 0.5 m high counts as ground, so a parked car may be set on top of a very low vehicle that was left in
+  its spot.
+
+**Spec.** Population: What to build 12, "Density and spawning", Integration points, Performance budgets.
+
+**Built.** As written, on parked vehicles that sleep (VEH-18, done; not in the row above, as its phase is later), with the
+limits of `reviews/pop17-settle-ruling.md` for how still a new vehicle stands, and:
+- `VehicleModel::rest_pitch_rad` as well: a car whose weight is not over its middle stands with its nose up, the SUV by
+  about 1 degree, and without that the list and the entity differed by 1.05 degrees.
+- A new standing vehicle has its handbrake on, or its brakes where no axle has one. A two-wheeler has every assist on, as
+  its stand. A hull gets no brake, for that would drive it astern. Whoever takes the vehicle writes the whole
+  `VehicleInput`.
+- For its first 3 s a car is still ours within 10 degrees of where it was set down. Then its place is taken once more, and
+  the 3 degrees hold from there: on 15 degrees a car that only settles turns by more than 3.
+- A spot does not fill while any vehicle reaches into it that is neither traffic nor a car of the list, by their boxes.
+  Such a car on the list goes, unseen. Looked at twice a second.
+- A car that was nudged takes its new place to the list when it gives its body up, if it is more than 5 cm or 1 degree off.
+- At `max_bodies` the furthest gives way only once the new one stands.
+- Of two parking lanes in one place, the first by key has the place, decided when the spots are made.
+- The spots of a lane are made again when a new lane comes in its way, or when the lane goes on in a new cell. They are
+  not when a lane that was in the way goes, so at the edge of what is loaded a spot or two can differ.
+
+| Measured | |
+|---|---|
+| Near and far, how far apart | 4.8 mm and 0.06 degrees on level ground, 6.6 mm and 0.16 on 5 % |
+| Standing | 9.1 mm at most until asleep, then 0; asleep after 129 ticks at most (52 cars) |
+| Ten minutes beside 150 cars with changes of lane | 720 parked, no touch |
+| Two drives and a walk while the hour goes from full to empty | 1,505 came and 2,646 went, none in view |
+| The street 300 m ahead at 33 m/s | 100 % of what should be there; 56 % without the velocity, at a `minimal_m` of 100 |
+| Shares 0, 0.3, 0.6 and 1 of 432 spots | 0, 128, 263 and 432 |
+| `bench_parked_cars` | 0.032 to 0.033 ms with 9,122 spots, 1,110 cars and 50 bodies; worst tick 0.24 to 0.33 ms, and 1.57 ms seen once and not again; after a chunk went 0.45 to 0.48, came 0.38 to 0.39. The bodies add 0.17 ms to the world's own tick |
+
+By hand each control fails, but one: with no 5 m kept clear at the ends of a lane, `no_car_touches_traffic` still holds.
+The 5 m stay, as ruled. Counting spots from the lane's own start fails in `as_many_as_the_district_wants`, not in
+`the_cells_come_in_any_order`; that one fails when the spots are not made again.
+
+After the review (`reviews/pop17-review.md`) four tests were added: `they_stay_on_a_steep_street`,
+`a_spot_somebody_parks_in_stays_empty`, `one_that_is_nudged_does_not_jump` and `a_refused_one_takes_no_body_away`. Each
+failed before its fix.
+`tests/parked_alloc.rs` compares with a town whose `ParkedCars` has no models, not with one without the resource: what it
+costs to put a resource back into the world depends on which others are there.
 
 ### POP-18 Spawns hidden by buildings
 
@@ -2274,6 +2750,12 @@ rate), so no tick writes them all. The value is seconds of delay: the lane's len
 cars, less its length at the limit; it is smoothed over 30 s and falls to 0 on an empty lane.
 `TrafficFlow::congestion(lane)` gives 0 free to 1 jammed for the density field, which makes fewer new cars there. A
 game that writes its own value for a closed street needs a way to say so. Virtual members count once they have a lane.
+What there is to win, from POP-23 (150 cars on 16 junctions, 20 min): a town of trips drives at 0.88 of the speed of one
+that wanders with lights and at 0.81 without. The shortest ways fill the middle: 137 to 155 samples of a car in each
+street there against 98 to 129 when they wander, and 19 to 24 in the corner streets against 32 to 39. Without lights the
+ratio falls with the number of cars: 0.95 with 20, 0.89 with 60.
+A search in parts (NAV-27) reads congestion while it runs. Write it at a fixed rate, not in each tick, or say that this
+does not matter.
 
 ### POP-21 Which junctions have lights
 
@@ -2402,7 +2884,7 @@ and the spec say what is built.
 - the same film as for POP-16: the middle junction over the whole time, and one light with a turner.
 
 **Not in it.** Green before the junction is empty. Creeping over the line to wait for a gap. Cars the game took,
-parked cars and the player (POP-14). Two lanes that let a turner be passed (POP-15).
+parked cars and the player (POP-27). Two lanes that let a turner be passed (POP-15).
 
 **Limits to write down.**
 - A car may stop inside a junction, before the place it shares, when the one that crossed before it slows down.
@@ -2461,6 +2943,1168 @@ times over from one state never have the same slow tick, and the slowest at its 
 | `bench_signals` | 0.002 ms, worst tick 0.017 to 0.019; after a chunk came 2.2 to 2.3 ms | the same |
 | `bench_traffic_density` | 0.180 to 0.183 ms, worst tick 0.74, once 1.57 | 0.170 to 0.178 ms |
 | `bench_traffic_vehicles` | 0.091 to 0.095 ms, worst tick 0.25 to 0.38 | 0.077 to 0.082 ms |
+
+### POP-23 Cars that drive to a place
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-15 | review |
+
+**Goal.** A live car whose record is on a trip drives there. A game sends a car somewhere with one call, hears when it
+is there, and can have it stop there. No street locks for it, and a town without trips runs as before, to the bit.
+
+**Read first.** `reviews/pop23-ruling.md`, `reviews/pop23-speed-ruling.md`, `reviews/pop23-bench-ruling.md`,
+`reviews/pop23-review.md`. In `euc_population`: in `src/traffic.rs` `Car::draw`, `draw_again`, `link`,
+`begun`, `move_to`, `change_lanes`, `decide_entries` and `next_speed`; `src/lane_change.rs`; `src/traffic_vehicles.rs`
+(`step`, `come`); `src/store.rs` (`promote`, `demote`, `apply`); `src/plugin.rs` (`tell_of_crashes`). In `euc_nav`:
+`LaneGraph::route`, `LaneRouteStep`, `LaneKey`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/trips.rs` (new, private) | A route as streets, which lanes lead to a turn, when a plan counts, the plan itself. Unit tests |
+| `src/traffic.rs` | A car's trip: the draw, the change for a turn, the stop, the hash, two counts |
+| `src/traffic_vehicles.rs` | Who has a trip, who plans in this tick, who is there |
+| `src/store.rs`, `src/agent.rs`, `src/virtual_sim.rs` | `STOPS`, sending, arriving |
+| `src/plugin.rs`, `src/member.rs`, `src/lib.rs` | `send_member`, the hook `arrived`, `PopulationError::UnknownAgent(AgentId)` |
+| `src/traffic_density.rs` | A made car on a trip is not chosen to leave |
+| `src/agent_surface.rs` | `pop_agent` shows the trip |
+| Tests: `tests/trips.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs`, `tests/agent_surface.rs` | Below |
+| `euc_client` `examples/traffic.rs` | Key 7 |
+| `docs/guide/traffic.md`, both specs, `AGENT.md`, `progress.md` | Below |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+**API.**
+
+```rust
+/// Sends a member somewhere: its record goes on `errand`, whatever it was doing. If it has a car in the traffic, that
+/// drives there. With `stops` it stands in its lane there for `errand.dwell_s`, 60 s at most, before it drives on;
+/// without, it only passes. Refuses a member without a record (`UnknownAgent`), and a place or a time that is not a
+/// number (`Invalid`).
+pub fn send_member(world: &mut World, id: AgentId, errand: Errand, stops: bool) -> Result<(), PopulationError>;
+
+impl VirtualFlags {
+    /// Its car stands in the street where this trip ends.
+    pub const STOPS: u8 = 1 << 5;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TripEnd {
+    /// It is there. One that stops has come to a stand.
+    There,
+    /// It found no way, and wanders. Its record goes on with the trip once the car is gone.
+    GaveUp,
+}
+
+pub trait MemberHooks {
+    /// A car of the traffic came to the end of its trip. Send it on from here with [`send_member`], or take it. Not
+    /// called for a member that has no car.
+    fn arrived(&self, world: &mut World, entity: Entity, member: &PopulationMember, end: TripEnd) { /* nothing */ }
+}
+
+impl TrafficVehicles {
+    /// Where a car is driving to, if it is on a trip.
+    pub fn trip(&self, id: AgentId) -> Option<CarTrip>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarTrip {
+    pub to: WorldPos,
+    /// Junctions left on the road planned so far; none while it waits for a plan.
+    pub junctions_left: Option<u32>,
+    /// It stands there.
+    pub stands: bool,
+}
+
+pub struct TrafficStats {
+    /* as before, and */
+    /// Cars on a trip.
+    pub trips: u32,
+    /// Cars that left their planned road in this step.
+    pub missed: u32,
+}
+```
+
+Inside the crate:
+
+```rust
+/// The street a car leaves a junction by. The same in every cell and after a reload.
+struct Exit { junction: JunctionId, road: u32, reverse: bool }
+
+/// In `Car`, boxed or shared so that `Car` does not grow by the list, and none for a car that wanders.
+struct Trip {
+    to: WorldPos,
+    stops: bool,
+    /// The way planned so far, and how many of its exits are behind the car.
+    exits: Arc<[Exit]>,
+    passed: u16,
+    /// The street it ends in, and whether the goal itself is in it.
+    last: (u32, bool),
+    is_last: bool,
+    /// The car left the planned way, or gave a turn up: it draws at random until it has a new plan.
+    off: bool,
+}
+
+/// How a lane lies to a turn at the end of its street.
+enum Leads { Here, Over(Side, u8), Nowhere, NotYet }
+```
+
+**Steps.**
+
+1. **The record.** `send_member` sets `Travel` from where the member is, timed as a direct trip by the simulation's
+   own speeds, with the errand's activity and dwell. It adds one to the cursor, and sets or clears `STOPS`. The store
+   counts what was sent, so that traffic looks at its cars' records only when the count has changed. A new errand from
+   the planner clears `STOPS`. Arriving alive turns the record into a `Dwell` that begins now.
+2. **Exits from a route.** `route` with car lanes only, from the car's lane and place. Each step reached through a
+   junction gives an `Exit` of that junction and of the lane's key. The goal is the nearest car lane to the place, if
+   it is within 50 m. (Where its chunk is not loaded there is none yet, and the next plan asks again.) If not, or if
+   the place is more than 800 m off, it plans to the lane nearest to the point 800 m towards it, and that is not the
+   last part.
+3. **The draw.** `draw` counts the junctions among the hops that are drawn and so knows which exit comes next. At a
+   line it takes only connectors to that exit: first those to a lane that goes on, then those with the fewest changes
+   to the exit after it; among equals it draws as now. If there are none, or the car is off its way, it draws as now.
+   `Leads` is worked out on the street's last piece, over the cell edges, and is `NotYet` more than 300 m before the
+   line or where the end is not loaded.
+4. **Getting over.** In `change_lanes`, a car that looks in this tick and is not `Here` goes in the first round, with
+   those that need a change. It uses `move_to`, `has_way_out`, `gap_beside` and `may_begin` with 3 m/s², and begins
+   only if all the changes it needs still fit before the line. It never sets `need`, `asks` or `stop_short_m`. A dead
+   lane comes first: `need` is as before. `paying_change` leaves out a lane that lies further from the turn than its
+   own.
+5. **Off the way, and planning.** Entering a street through a junction either matches the next exit, or sets `off` and
+   counts as missed. Waiting 2 s for room, or behind somebody in the street behind the line, sets `off` too, in place
+   of drawing the same turn again; so does a street from which no lane leads to the exit any more. A car wants a plan
+   when it has a trip and is off its way in a new street, when two exits or fewer are left and the plan is not the
+   last part, or when it has none yet. At most every third tick at 60 Hz (20 a second at any rate) one car plans: the
+   one that has waited longest, then by id, of those whose front is on a lane with the line further off than `move_to`
+   asks. The way is put on in that tick: the hops go, and it draws. A car plans once a street at the most. What counts
+   towards giving up is in D6 of the ruling. `route` finds no way to a place a little behind the car on its own piece
+   of lane, for it enters no piece twice: such a car drives on and plans in the next street.
+6. **The end.** When all exits of the last part are passed and the car is in the goal's street: it is there once its
+   front is level with the place, in whatever lane. With `STOPS` it brakes for that point like for a line, at least a
+   car's length and a metre into the street, or as soon as it can if that is too near. Within 60 m of it there is no
+   change of lanes. `decide_entries` holds it like a car that lets another in. It is there when it has stood for 1 s
+   within 15 m of the point, for another may stand on it. It stands for the dwell, 60 s at most, and wanders on. A new
+   errand ends the wait at once.
+7. **Telling.** As with crashes: `step` lists who ended, and the plugin calls `arrived` before the members are
+   planned. A car that crashes, is taken or goes back to a record ends its trip in the flow without a call.
+8. **Coming alive.** `come` looks for a lane that goes the trip's way first, then for any, as now.
+9. **Hash.** A car with a trip adds the place, the exits, `passed`, `off`, the plans counted and the time it stood.
+   One without adds nothing.
+
+**Tests.** In `tests/trips.rs` unless said. `Watch` of `tests/traffic.rs` checks for touches in all of them.
+
+| Test | Shows | Control |
+|---|---|---|
+| `src/trips.rs`: `which_lanes_lead_there` | Two and three lanes, over a cell edge, with a turn from one side only: `Here`, `Over` with side and count, `Nowhere`, `NotYet` at 310 m and not at 290 | |
+| `src/trips.rs`: `a_route_is_its_streets` | Exits of a route through five junctions and four cells; the same after every chunk was taken out and put back | |
+| `a_car_drives_to_a_place` | One car on a grid of 6 by 6, 100 trips of 300 to 700 m: all end `There`, level with the place within 1 m, over the junctions of `route`. And one whose place is 20 m behind it in a street of one lane: it comes round the block | *By hand*: ignore the route in `draw`. Fewer than one in five arrive in the same time (estimate) |
+| `it_gets_over_in_time` | Two lanes each way, a turn that only one lane has, a car in the other, 120 m before the line, empty street: it turns off there, 50 of 50 | *By hand*: leave out step 4. None does |
+| `it_enters_in_the_lane_it_needs` | Two turns 80 m apart, the second from one lane only: the car comes into the street in that lane, 50 of 50 | *By hand*: drop the choice by the next exit. Some do not |
+| `two_that_need_each_others_lane` | Side by side at a red light with cars before and behind both, each in the other's lane. At green neither holds up its lane for longer than the same two without trips, plus 0.5 s. Both end `There` within 5 min. Neither gets over and both go round: it shows that nobody is held up, not that anybody gets over | *By hand*: a car whose turn needs a change stops where the change would have to begin. The cars behind both stand for good |
+| `a_town_of_trips_gets_there` | `grid` with 150 cars, with lights and without, 20 min, a new trip as each ends: at least 95 % of the trips that ended are `There`; at least 85 % of the wandering town's mean speed with lights, 75 % without | *By hand*: three seeds without step 4's rules. The mean ratio without lights is 0.840 against 0.824, so the rules are not what costs the speed; 6.3 to 7.6 % of the turns are missed against 1.2 to 2.1 %. Taken before the rules for a blocked lane; the town itself was run again after them |
+| `a_full_town_of_trips_keeps_moving` | The 250 cars and seeds of `a_full_town_keeps_moving` (`grid`) and of `a_full_town_where_lanes_end_keeps_moving` (`wide_grid`), 20 min: no touch, those tests' own limits for the longest stand (360 s with lights, at most one run of 240 s or more; under 240 s without), and at least 80 % `There` | |
+| `a_lane_that_is_blocked` | Two lanes, somebody stands in the lane that the turn needs, or in the car's own: it does not stand half way into the other one, and goes on | *By hand*: leave out either rule for a blocked lane. It stands for good |
+| `one_called_at_speed_is_there` | Sent at 16 m/s to a place 2 m ahead, or 4 m behind: `There` once, 18 and 24 m past it, and it drives on | *By hand*: there only within 15 m to either side. It stands for good |
+| `sent_again_a_little_behind_it_stays` | One that stands is sent to 2 m behind it, beside the other lane: it stays, and `arrived` runs again | *By hand*: always ask for a route. It drives round the block |
+| `a_place_in_a_queue` | Second in a queue that has no room in the next street, its place 3 m ahead: `There` as it passes | *By hand*: give the way up there too. Nobody is told |
+| `what_the_hook_sends_is_in_the_record` | Sent on from `arrived`, after `There` and after `GaveUp`: the trip begins at the car, and its record keeps the new activity | *By hand*: call the hook without `LiveMembers` in the world. The old activity comes back |
+| `src/traffic.rs`: `a_long_one_stops_behind_a_junction` | 18 m long, its place 1 m into a street: it stands with its rear out of the junction, and is there | *By hand*: as for one called at speed |
+| `src/traffic.rs`: `a_stop_in_a_lane_that_ends` | 160 places in a lane that ends: it stands in one lane, never half way, and then leaves the lane | *By hand*: begin a needed change at the stop, or stop before a change is over. It stands across both |
+| `src/traffic.rs`: `stops_where_lanes_end_let_all_through` | Nine cars, each with a stop, where two of three lanes end, 60 seeds: no touch, all through in 2 min | |
+| `a_stop_behind_somebody` | The place is behind somebody who stands there: the car goes round and arrives | *By hand*: as above, the rule for its own lane |
+| `a_blocked_street_is_driven_round` | Somebody stands in the only lane of a street on the way: the cars take another one and arrive | |
+| `no_way_there` | The place is in a street that no lane leads into: `GaveUp`, once, within six streets, and the car goes on moving. The record still has its trip | |
+| `it_stops_and_waits` | `stops`, 10 s: it stands within 2 m of the place for 10 s, within a tick, then drives on. Sent on after 3 s, it goes at once. A second one to the same place ends `There` behind it. An hour's dwell: 60 s | |
+| `the_junction_is_free_meanwhile` | It stops 6 m before a line without lights: 20 cars that cross there lose no more than 0.5 s on the mean | *By hand*: leave out the hold. They wait |
+| `those_behind_it` | One lane: all behind it drive on afterwards. Two lanes: at least half go round it | |
+| `the_record_of_a_trip` | A record under way comes alive, drives, goes back half way and keeps its trip. One that arrived alive dwells for what its errand said. One sent while it was a record comes alive, drives there and stops | |
+| `who_is_told` | `arrived` once for each trip, with the entity alive; sending the next errand from the hook works; not called after a crash, a taken car or a demotion | |
+| `a_made_car_is_sent` | It is not taken away for being too many while it drives, and may go once it is there | |
+| `the_same_with_workers` | 10 min, 150 cars with trips, 0 and 3 workers, and cars put in in another order: the same hash on every tick | |
+| `a_street_ahead_goes_and_comes` | A chunk on the planned way goes while the car is two streets before it and comes back: it arrives, and it needs no plan because of that. A chunk whose way out is gone for good: a new plan, and it arrives. A place that is not loaded: the car drives to the edge, and on when it loads | |
+| `tests/traffic_alloc.rs` | 150 cars with trips: a tick in which nobody plans allocates nothing | |
+
+Every test that is there passes unchanged. Print the hash of `ten_minutes_without_a_touch`'s towns before and after,
+by hand: they are the same.
+
+**Bench.** `bench_trips` in `tests/bench.rs`: `bench_traffic_vehicles`' 150 cars, in the middle of a town of 45 by 45
+junctions, twice: in one all are on trips of 1 to 2 km and get a new one at the end, in the other they wander. Record
+by how much population's tick is longer. Target 0.05 ms, limit 0.15 ms (estimate: 0.02 to 0.05). Print plans a second,
+the median and worst plan, the longest wait for one, and the worst tick. If a plan takes more than 1 ms or a car waits
+more than 5 s for one, tell me and do not widen anything. `bench_minimal_traffic`, `bench_traffic_vehicles` and
+`bench_road_users` stay within 5 % of the same machine's numbers from before.
+
+**Settings.** None. **Goldens.** None.
+
+**The rest.**
+- *`pop_agent`* gets `trip`: `to`, `stops`, `junctions_left`, `stands`; null without one. No new tool.
+- *Guide*, a section "Send a car somewhere" after "Take a car": a taxi in ten lines (pick a car near, `send_member`,
+  the hook, send it on), what `stops` does, and the limits a game meets. "What is not built yet" loses its line on
+  cars that only wander.
+- *Example*, key 7: somebody stands at the edge of a street; the nearest car that is not a lorry is sent there,
+  painted yellow, and stops. After 6 s it is sent to the far corner of the town. The camera stands across the street
+  from them. Its own test: the car stops within 3 m of them within 3 min, and then ends its second trip `There`.
+
+**Limits to write down.**
+
+- A car does not ask to be let over for a turn. In dense traffic it misses one now and then and drives round.
+- It stops in the lane it is in, not at the kerb, and those behind it wait or go round (POP-25).
+- It stands for 60 s at the most. To keep it longer, take it: one that must leave a lane that ends may stand half way
+  behind it for as long as it stands.
+- A car made by `TrafficDensity` has no trip unless a game sends it, and its record goes when its car does. Mark it
+  notable to keep it.
+- A place further than 50 m from every lane is never reached. One that is not loaded is driven towards by the straight
+  line, 800 m at a time: at a river that can be the wrong bank, and then the car gives up.
+- It arrives on the side of the street that is nearest to the place.
+- Lights and full streets do not count in the plan before POP-20.
+- After a live car has arrived, its record's next errand begins only when the car is a record again.
+- A trip that goes on as a record keeps its time of arrival. A car that was late is there at once.
+- In full streets a car may give up near its place: 12 % did in the fullest test town (250 cars on 16 junctions, no
+  lights, lanes that end). The hook says so; send it again if it matters.
+- Cars on trips take the shortest way and do not avoid full streets, so the middle of a town fills (POP-20).
+- In a town of 2,025 loaded junctions one plan takes 0.2 ms, 0.5 at worst, in one tick (0.7 and 1.1 before NAV-27); at
+  most one is made every third tick.
+- A car that has closed up to somebody who stands in its lane cannot go round any more, as before (POP-15, POP-27).
+- A car takes a new order only while its line is far enough off: from a stand 12 m and its own length, more at speed. One
+  that is nearer drives on and comes round, also to a place where it stands.
+- One that is called at speed stops as soon as it can, 20 m further on at 58 km/h, and is there.
+- A car that arrives as a record does not stop in the street. It dwells as a record, and drives on if it comes alive
+  then.
+- A car that must leave a lane that ends may stand for good behind a road user who stands in the lane that goes on,
+  half way over or behind them. As before (POP-27); it goes round nobody there until POP-14.
+
+**Not in it.** The kerb and parking (POP-25). Asking for room before a turn. Buses, and streets for some vehicles
+only. Following or fleeing somebody (POP-14). A road shown on the player's map: a game has `LaneGraph::route`.
+Pedestrians.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target and the others
+hold; the usual gate passes with `check-server`, `check-code-pins`, `check-feature-tests` and `check-plan`.
+
+**Review.** The Decision Maker, with two rows of eight pictures of key 7: half a second apart up to the stop, and a
+second apart from where it drives off. Look for: the car stops level with the person, in its lane, not in the
+junction; the one behind it stands with a gap or goes round; it drives off into the street that its way needs.
+
+**Built, and what differs from the text above.** The rulings are `reviews/pop23-ruling.md` (the text),
+`reviews/pop23-speed-ruling.md` (the limits for the speed) and `reviews/pop23-bench-ruling.md` (what a plan costs).
+One protected entry, `bench_trips`. No change in `euc_nav`, no crate edge, code-pin row, golden, setting or crate.
+The towns without trips have the same hashes as before, tick for tick.
+
+- **A lane in which somebody stands** (not in the text). The example's taxi stood for good half way into the outer lane
+  behind a car at a stop: the change for its turn had begun and could not end. Now a car makes no change for a turn into
+  a lane that is blocked before the line, by a road user or by a car at its trip's end, and begins one only if it can be
+  over even if the one ahead there stops for good. Where its own lane is blocked, neither the turn nor the last 60 m
+  before the place keep it there.
+- The streaming test is in `tests/trips.rs`, beside the others of trips. There are 22 tests there, 2 min with
+  `--release`, two unit tests in `src/trips.rs` and three in `src/traffic.rs`.
+- **From the review** (`reviews/pop23-review.md`), each shown first by a test that failed: a car that stands past its place
+  is there however far; hooks run with `LiveMembers` in the world, `crashed` too; a queue in the street of the place does
+  not give the way up; a car stops only once a change of lanes is over, and begins none that its lane needs while it
+  stands there or is within 15 m of it.
+- **A place beside the car needs no route.** `route` wants 20 m for a change of lanes and finds no way backwards, so a
+  car sent to a place 3 m ahead in the next lane drove round the block. Now a place up to 20 m ahead in the car's own
+  street, or for one that stops up to 15 m behind, is planned without it.
+- *By hand*, each of these fails the test that is there for it: no route in `draw`, no step 4, no choice by the next exit,
+  no hold at the line, neither of the rules for a blocked lane.
+
+| Trips, 20 min | There | Gave up | Turns missed | Longest stand |
+|---|---|---|---|---|
+| 150 cars, lights | 913 | 0 | 122 of 4,794 | 87 s |
+| 150 cars, no lights | 1,429 | 3 | 139 of 8,120 | 25 s |
+| 250 cars, lights, three seeds | 811, 845, 745 | 2, 6, 7 | 153 to 229 of about 5,250 | 92 s |
+| 250 cars, no lights | 1,228 | 60 | 294 of 9,988 | 25 s |
+| 250 cars, lights, lanes that end | 820 | 23 | 596 of 6,346 | 33 s |
+| 250 cars, no lights, lanes that end | 1,028 | 145 | 1,043 of 11,110 | 28 s |
+
+With 150 cars the mean speed is 2.52 m/s with lights (wandering 2.86) and 4.28 without (5.27). Of 100 trips by one car
+the longest took 175 s, and each ended at most 0.23 m past its place. A car that stops 6 m before a line makes those who
+cross there 0.03 s slower on the mean (6.41 s against 6.38). Behind one that stands, 6 of 7 went round where there are two
+lanes.
+
+| Bench, 4-core container | Now | Before |
+|---|---|---|
+| `bench_trips` (what trips add) | 0.017 to 0.022 ms; worst tick 1.35 to 1.59 against 0.54 to 3.7 | new |
+| one plan, 2,025 junctions | median 0.65 to 0.76 ms, worst 1.05 to 1.20; 0.8 a second; at most 3 ticks from when a car may plan, 23 s without a plan for one near its line | new |
+| `bench_traffic_vehicles` | 0.116 to 0.119 ms | 0.114 to 0.117 ms |
+| `bench_road_users` | 0.089 to 0.093 ms | 0.090 to 0.094 ms |
+| `bench_minimal_traffic` | 0.053 ms | 0.051 ms |
+
+### POP-24 What making cars costs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POP-15 | todo |
+
+**Scope.** Outline, filed by `reviews/pop15-review.md`; expand before starting. `bench_traffic_density` went from 0.200
+to 0.211 to 0.219 ms with lane changes, where the same cars add 0.004 ms in `bench_minimal_traffic`. Find out where the
+rest goes, and take it out if it is cheap. The target is 0.5 ms, so nothing waits for this.
+
+### POP-25 Cars that stop at the kerb
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POP-17, POP-23 | todo |
+
+**Goal.** A car that a game sends somewhere to stop pulls in to the kerb there if there is room, stands as long as it
+was told to while the traffic drives by, and pulls out again when there is a gap. No street locks for it. A town
+without parking lanes runs as before, to the bit.
+
+**Read first.** `reviews/pop25-ruling.md`, `reviews/pop23-review.md`. In `euc_population`: `src/traffic.rs` (`Change`,
+`begun`, `may_begin`, `next_speed`, `Car::road`, `Car::advance`), `src/trips.rs`, `src/parked_cars.rs` (`Streets`,
+`some_come`), `src/parking.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/kerb.rs` (new, private) | A place at the kerb and its measures; when a car may begin; the states of a car there. Pure functions with unit tests |
+| `src/parked_cars.rs` | The car lane beside a parking lane; which places are free; held spots stay empty |
+| `src/traffic.rs` | A car that pulls in, stands and pulls out; rule 2 of D3 in `may_begin`; the hash |
+| `src/trips.rs` | Where a stop is; its time at the kerb; `CarTrip::at_kerb` |
+| `src/traffic_vehicles.rs` | Asks for places, one a tick; a car that is shut in half way `leaves` |
+| `src/agent_surface.rs`, `src/lib.rs`, `AGENT.md` | `at_kerb` in `pop_agent`, the two counts in the stats |
+| `tests/kerb.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs` | Below |
+| `euc_client` `examples/traffic.rs` | The taxi of key 7 pulls in |
+| Module spec, `docs/guide/traffic.md`, `progress.md` | Below |
+
+**API.**
+
+```rust
+pub struct CarTrip {
+    /* as before, and */
+    /// It has a place at the kerb: it pulls in, stands there or waits to pull out.
+    pub at_kerb: bool,
+}
+
+pub struct TrafficStats {
+    /* as before, and */
+    /// Cars that stand at the kerb.
+    pub at_kerb: u32,
+    /// Cars on their way to the kerb or from it.
+    pub pulling: u32,
+}
+```
+
+`send_member` keeps its form. Its comment gets: with `stops` it pulls in to the kerb within 30 m of the place if there
+are three free spots in a row and it fits; there it stands for the whole `dwell_s`. Else it stands in its lane for 60
+s at most. This needs `ParkedCars` with at least one model in the world, though no spot need be taken.
+
+**Steps.**
+
+1. **The car lane beside a parking lane.** When `Streets` makes the spots of a lane it also notes the car lane beside
+   it: the same road and way, on a piece over the same road, edge to edge within 0.3 m. None if a bike or bus lane
+   lies between, or if the pieces differ in where they begin or end by more than 0.1 m.
+2. **A place** (`kerb.rs`). For spots `k-1`, `k` and `k+1`, all three on the list of good spots: where the front
+   stands (7.3 m before the end of `k+1`), and where on the car lane the front begins to swing in (the curve and 0.6
+   of the car's length before that). Leave it out if the way in begins less than the car's length and 1 m into the
+   street, or if the way out, the curve and the car's length, ends less than 1 m before the lane's end.
+3. **Looking for one.** After the flow's step, at most one car a tick, the one that has waited longest: on a trip that
+   stops, in the street of its place, on the lane beside a parking lane, without a place, and still far enough from
+   where it would begin to brake to 3 m/s at 2 m/s². It is asked again after 0.5 s. Take the free place nearest to
+   where it was sent, within 30 m. Free: no car of the list, nobody else's vehicle (`Others`), no road user, and held
+   by no other car.
+4. **Coming in.** It drives as to a stop in its lane, to where it begins, at 3 m/s there. It begins in the first tick
+   in which it is within 1 m of that and D3 allows. Then it is a `Change` of 9 m to the parking lane that ends where
+   the place says, at 3 m/s at most. It claims no way through the junction ahead.
+5. **Standing.** When its front is within 0.3 m of its place and it stands, it is on the parking lane only: no
+   `change`, no `beside`. It counts as there after 1 s, as in its lane. No rule for lanes that end, for a gain or for
+   a turn applies to it, and `at_end` never names it.
+6. **Going out.** Once its time is up, or it was sent on. It looks as often as cars look for another lane. The ones
+   behind on the car lane must be able to stay behind braking 2 m/s² at most, those in the junction keep the room they
+   were promised (`leaves_promised_room`), and D3 holds. Then it is a `Change` of 9 m to the car lane, from its speed
+   0. It is planned for from its lane there, by the rules of `may_draw_anew`.
+7. **Rule 2 of D3** in `may_begin`, for every car that begins anything, and in `insert`, for one that comes alive: if
+   it would be ahead of a car on its way in or out, on the car lane, there must stay as much road as that one needs to
+   be over, and its distance.
+8. **Shut in.** A car half way over that has stood for a road user for 20 s goes when it is unseen, as one too many
+   does.
+9. **Held spots.** `some_come` passes over spots that a car of the flow holds. It asks the flow; nothing is written
+   down twice.
+10. **The outer lane** (D6), from 300 m before the place, with the checks of a change for a turn.
+11. **When lanes come and go.** A car whose parking lane goes loses its road like any other. One that has not begun
+    gives its place up when the revision changes, and looks again.
+
+**Tests.** In `tests/kerb.rs`, on `parked_grid`, unless said. `Watch` checks that no two touch, at real sizes, with
+the parked cars of the list among them.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_taxi_pulls_in_and_out` | One car, share 0, dwell 90 s: it stands within 30 m of the place, wholly in the parking lane, within 2 degrees of it, for 90 s to the tick. Another one drives by at the speed it has without it. `arrived` once. Sent on after 10 s it leaves then | |
+| `the_way_in_and_out_is_free` | Cars of 4.5 m and 5.2 m in every place of a street, share 1 but for the three spots: the nearest any corner comes to a parked car, in and out. At least 0.1 m. Print it | *By hand*: a curve of 12 m. It touches going out |
+| `one_that_begins_gets_over` | 2,000 random cases in and as many out, on one and two lanes: from when it begins until its back is over, the car ahead brakes at 8 m/s² at a random time and stands for good, others change lanes, pull out and come alive near it. Each time it is over within 10 s | *By hand*: rule 1 without the ones ahead; and rule 2 left out. Each leaves one half way |
+| `nobody_waits_for_one_at_the_kerb` | A dense street, a car at the kerb whose time is up: those that pass drive as fast as without it. It gets out in the end; print how long it took | |
+| `a_queue_beside_the_place` | A red light, the queue reaches past the place: it waits straight in its lane for 8 s in all, then gives the place up. At green all drive on | *By hand*: no limit of 8 s. It waits as long as the queue stands |
+| `a_town_of_stops_never_locks` | 150 and 250 cars on `parked_grid(4, 4, 100.0)`, share 0.3, each sent on to a new stop of 5 to 40 s as it arrives, 20 min, with and without lights, 3 seeds: no touch, no stand in a car lane longer than `a_full_town_of_trips_keeps_moving` allows, nobody half way over for more than 15 s. Print stops at the kerb and in the lane | *By hand*: rule 2 left out. Say if it holds without it |
+| `somebody_steps_in_between` | A person half way before one that pulls in, and before one that pulls out, for 15 s: it stands, nobody is touched, and it goes on. For good: it goes 20 s later once unseen, and its record is there | |
+| `the_player_parks_in_front` | A vehicle put into the third spot while it stands: it stays, the traffic drives by. Taken away: it pulls out | |
+| `the_list_and_the_traffic` | Hour from empty to full while cars stand at the kerb: no car of the list comes to a held spot, all come once it is free and unseen. The car crashes, is taken, goes back to a record: its spots fill again | *By hand*: do not ask the flow. Two in one place |
+| `no_room_no_kerb` | Share 1; a lorry; a bike lane between; a place 10 m before the line; an edge of a cell: it stops in its lane, 60 s at most, as in POP-23 | |
+| `at_the_kerb` | 200 stops each at shares 0, 0.2, 0.4 and 0.6: print how many got a place. At 0 at least 90 % of those whose place is not near a junction | |
+| `towns_without_a_kerb_are_as_before` | The hashes of `the_same_with_workers` in `tests/trips.rs` and of the bench's town with trips, before and after, tick for tick (by hand). And `parked_grid` with trips that only pass | |
+| `the_same_with_workers_at_the_kerb` | Two runs, 0 and 3 workers: the same flow, store and list | |
+| `tests/traffic_alloc.rs` | A tick in which cars pull in, stand and pull out allocates no more than one in which they change lanes | |
+
+Every test that is there passes unchanged.
+
+**Bench.** No new entry. Print beside `bench_trips` the same 150 cars in a town with parking lanes where 20 stand at
+the kerb at any time: what a tick takes more, and the worst tick. If it is more than 0.03 ms, send me the figures.
+`bench_traffic_vehicles`, `bench_minimal_traffic`, `bench_trips` and `bench_parked_cars` within 5 %, measured in turns
+with the old build. If one is over that by less than 0.002 ms, say so and go on.
+
+**Settings.** None. The measures are constants beside the code. **Goldens, code pins, file formats.** None.
+
+**The rest.**
+
+- *Module spec, population*: "Cars that stop at the kerb" after POP-23's text, the limits below, and in POP-23's
+  limits "It stops in the lane it is in" gets "where there is no place at the kerb".
+- *Guide*, "Send a car somewhere": it pulls in within 30 m if three spots in a row are free, so keep `parked` low
+  where taxis stop. Without `ParkedCars` it stops in its lane. In "What is not built yet": parked cars do not drive
+  off (POP-31).
+- *Example*: key 7's taxi pulls in, waits, and pulls out.
+- *POP-26's outline* gets under "To settle": a client's own list must not draw a car where one of the traffic stands
+  at the kerb.
+
+**Limits to write down.**
+
+- It only drives forwards, so it needs three free spots in a row. In a full street it stops in its lane.
+- It stands up to 30 m from where it was sent. `MemberPose` says where.
+- One that waits for a gap in dense traffic may stand for long. Nobody lets it out.
+- One that comes in holds up those behind it for some 5 s, and up to 8 s more where a queue stands.
+- Somebody who stands in front of it half way over holds up the lane until they go, or until nobody looks after 20 s.
+- Within about 15 m of a junction, and at the edge of a cell, there are no places.
+- It is a car of the traffic all the time: it counts among them, needs its record, and goes when it is far off. A
+  record that dwells comes alive in the lane, driving, as before (POP-31).
+- Lorries and buses stop in their lane.
+
+**Not in it.** What POP-31 has. Reverse. Bus stops. Doors, and who gets in or out: the game's. Indicators: a game
+reads `CarTrip::at_kerb`.
+
+**Done when.** The tests pass and every control by hand fails as told; the hashes without a kerb are those from
+before; the benches are as said; key 7 shows it; the usual gate passes.
+
+**Review.** The Decision Maker, with the printed figures and pictures: eight from above and eight from the pavement,
+one a second, of the taxi coming in and of it going out, with parked cars before and behind it and one car driving by.
+Look for a car that slides sideways, steps, or cuts a corner of a parked one. Person check: `cargo run --release -p
+euc_client --example traffic`, then 7.
+
+**If it grows past an M**, stop after step 9 with the tests that belong to it, and tell me. Step 10 can follow by
+itself.
+
+### POP-26 Parked cars online
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | POP-17 | todo |
+
+**Scope.** Outline, filed by `reviews/pop17-ruling.md`; expand before starting. The server has the bodies near each
+player. A client works out the list itself, from the seed, its lanes, the profiles and the hour, and draws it. To
+settle: how a client learns which spots are gone, and that a vehicle it gets is the one on its list (a mirror of the
+`SpotKey`, on gameplay's side: population has no edge to replication); what two that differ do.
+
+### POP-27 Traffic sees what is in the road
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-15, POP-17 | review |
+
+**Goal.** A traffic car stops for whatever is in its way: the player on foot or in a car, a person who crosses, a car
+the game took, a parked car that was pushed into the road. It follows a player who drives slowly, goes round one who
+stands where there is a lane beside, takes another street where one is blocked, and drives on when the way is free.
+
+**Read first.** `reviews/next5-ruling.md`. In `euc_population`: `src/traffic.rs` (`step`, `decide_entries`, `fits`,
+`gain`, `gap_beside`, `may_begin`, `next_speed`, `insert`), `src/traffic_vehicles.rs` (`step`, `come_on`),
+`src/parked_cars.rs` (`Others`), `src/lane_change.rs`. In `euc_vehicles`: `src/place.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/place.rs`, `src/lib.rs` | `vehicle_velocity`, beside `vehicle_pose` |
+| `euc_population` `src/road_users.rs` (new) | `RoadUser`, `RoadUsers`; the box in the way of a piece of road; finding the vehicles |
+| `euc_population` `src/parked_cars.rs` | `Others` uses the box from there; says which bodies it has. Same answers |
+| `euc_population` `src/traffic.rs` | What each car has in its way, and the six places that use it (steps 4 to 8) |
+| `euc_population` `src/traffic_vehicles.rs` | Hands the road users to the flow each tick; the width of a new car |
+| `euc_population` `src/lib.rs`, `AGENT.md` | Exports; one paragraph |
+| `euc_population` `tests/road_users.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs` | Below |
+| other tests that build a `TrafficCar` | `width_m: 1.8` |
+| `euc_client` `examples/traffic.rs` | Key 4: a person walks across a street and back; a car stands in another |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+**API.**
+
+```rust
+// euc_vehicles
+/// How fast a vehicle's chassis moves. None for what is not a vehicle.
+pub fn vehicle_velocity(world: &World, vehicle: Entity) -> Option<Vec3>;
+
+// euc_population
+/// Something in the streets that traffic must not drive into: a box on the ground that moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadUser {
+    /// Its middle, or its feet.
+    pub pos: WorldPos,
+    /// From its middle to its front, and to its side.
+    pub ahead: Vec3,
+    pub aside: Vec3,
+    pub velocity_mps: Vec3,
+}
+
+impl RoadUser {
+    /// Somebody on foot: 0.6 m wide and deep.
+    pub fn person(pos: WorldPos, velocity_mps: Vec3) -> Self;
+}
+
+/// Those that are no vehicles: people, animals, a barrier. The game writes them before each tick; vehicles are found
+/// without it. A resource, and the world need not have it.
+#[derive(Clone, Debug, Default)]
+pub struct RoadUsers(pub Vec<RoadUser>);
+
+pub struct TrafficCar { /* as before */ pub width_m: f32 /* 0.5 to 3 m */ }
+
+impl TrafficFlow {
+    /// What is in the streets beside the cars, from now until the next call. Leaves out what is not a number.
+    pub fn set_road_users(&mut self, users: &[RoadUser]);
+    /// The cars that stand because a road user is in their way, and for how many seconds: for a horn. Ascending.
+    pub fn blocked(&self) -> impl Iterator<Item = (AgentId, f32)> + '_;
+}
+
+pub struct TrafficStats { /* as before */ pub blocked: u32 }
+```
+
+**Steps.**
+
+1. **The box.** Move `Footprint` to `src/road_users.rs`, and let `Others` use it. `SAME_ROAD_M` (3 m) goes with it.
+2. **In the way of a piece of road.** For a straight piece from `a` to `b` with direction `d` along the ground, and a
+   strip of half width `w`:
+   - along and across are the box's middle from `a`, in the frame of `d`; its half sizes there are the sums of
+     `|ahead · d| + |aside · d|`, and the same across, as `reaches_into` has them;
+   - it is not in the way if it is 3 m or more above or below the road there;
+   - stretch it across by the part of its velocity across `d` times 1 s, on the side it moves to;
+   - it is in the way if the stretched box reaches into the strip, its far end is past `a` and its near end before `b`.
+     The gap is its near end, not below 0. Its speed is `velocity · d`, not below 0.
+
+   `w` is half the car's width and 0.3 m. Use `det` or plain arithmetic only. Unit tests here.
+3. **In the way of a car.** Keep the users sorted by `x`. For each car, take those within its look of its front by
+   plain distance, found by `x` first; with none there is nothing more to do. The look is twice `wants_m` to a
+   standing car. Then walk the way from the front: the lane from `s_m` on, each connector ahead (points 2 m apart at
+   most) and its lane, until the look is used up or a straight piece has a user in the way: the nearest on that piece
+   is the one. For a car that changes lanes also walk its old lane, while `old_lane()` says that it still follows
+   there. Keep the nearest as `{ gap_m, mps }`, once a tick, after `let_in` and before `decide_entries`.
+
+   Write the walk along a lane as one function of a lane, a place on it, a half width and a length: steps 5, 6 and 7
+   use it too.
+4. **Following.** In `next_speed`: `a` is also at most `follow_mps2(gap_m, mps, CAR_COMFORT_MPS2)`. Nothing else there
+   changes. A car never brakes harder than its 8 m/s², so somebody who jumps out is still hit.
+5. **At a line.** In `decide_entries`, a car that is not in and has a user in its way with `gap_m + stopping_m(mps) <
+   to_join_m + needs_m` is held there: `Hold::Blocked`, asked right after the signal. It makes no claim, and those
+   behind it at the line are held as for any hold. If the user is past the line, 2 s of standing draw another way, as
+   for `Hold::Room`; if it is before the line, do not draw again. In `fits`, the room also ends at a user on the lane
+   or the pieces it runs on into: its near end and `stopping_m` of its speed.
+6. **Changing lanes.** `ahead_on` is used for gap and speed only: let its callers take the nearer of the car and the
+   user there, so that `gain`, `gap_beside` and `has_way_out` weigh both. `may_begin` also asks for the new lane:
+   - ahead: as for a car ahead;
+   - beside and behind: take the lane's direction where the car would be and look straight back, 60 m from its back. The
+     nearest user with its front behind the car's front must leave `min_gap_m` and must not need more road to stop than
+     the gap and the car's own `stopping_m`. One that reaches beside the car refuses the change.
+7. **Coming.** `insert` refuses a place with `NoRoom` by the same two questions. `come_on` gives the width from
+   `half_extents_m[0]`.
+8. **Standing.** A car slower than 0.1 m/s with a user no further than `min_gap_m + CREEP_M` counts its seconds;
+   another one is set to 0. `blocked()` and `TrafficStats::blocked` read that. Add the seconds to `state_hash` only
+   where they are above 0, so that a town without road users keeps its hash.
+9. **Finding them.** In `TrafficVehicles::step`, after `let_go` and before the flow's step: every `Vehicle` with a pose
+   and a model, but not one whose entity is a live car of `runs`, nor a body `ParkedCars` has. Then those of
+   `RoadUsers`. Reuse the buffer and the query.
+10. **The bench**, the spec's row, `budgets-sync --write`, the example, the guide.
+
+**Tests.** In `tests/road_users.rs` unless said. "Touch" is the overlap of the boxes, from the vehicles' transforms.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_car_stops_for_a_person` | At 8, 14 and 25 m/s, a person stands in the lane 120 m on: the car stands 1 to 4 m before them, and never brakes harder than 4 m/s². They leave, and it drives on. | Without `RoadUsers` it drives over them. |
+| `somebody_who_crosses` | One walks across at 1.4 m/s, 3 s before the car would be there: no touch, and the car goes on once they are off its strip. One who walks along the kerb 1 m outside the strip slows nobody. | *By hand*: stretch by 0 s, and the car begins to brake later. Print both ticks. |
+| `it_follows_a_slow_player` | A `Vehicle` driven at 5 m/s ahead: the car follows at the model's distance for a minute, no touch. | |
+| `one_close_behind_does_not_stop_it` | A vehicle 3 m behind a car at 14 m/s, and one that comes the other way through a bend: the car's speed is the same, bit for bit, as without. | *By hand*: stretch along the way too. |
+| `a_player_across_the_road` | A vehicle stands across two lanes: cars both ways stop, no touch, `blocked` counts those in front only, and the seconds grow. | |
+| `round_one_that_stands` | Two lanes one way, a vehicle stands in one: of 20 cars that come, 15 at least pass in five minutes, no touch. | One lane: none passes. |
+| `no_change_into_a_player` | A player's car beside, just behind, and coming up fast on the other lane: no change begins that makes it brake harder than 3 m/s². | *By hand*: leave out the question behind. |
+| `a_blocked_street_leaves_the_crossing_free` | A vehicle stands 3 m behind a junction in one street: nobody stands inside, the other streets pass as many cars as without within 20 %, and those bound there draw another way. | *By hand*: leave out step 5. |
+| `one_in_the_middle_of_a_junction` | A vehicle stands in it for two minutes with 40 cars about, then goes: no touch, and a minute later every car has moved. With lights, without, and with every arm green. | |
+| `a_pushed_parked_car` | One of `ParkedCars` pushed 2 m into the lane: cars stop. The ones still in their spots slow nobody: speeds are the same, bit for bit, as with an empty kerb. | |
+| `a_car_the_game_took` | Taken in a street and left standing: those behind stop. Despawned: they go on. | |
+| `nobody_comes_into_one` | Vehicles and people on hidden places of the lanes, `TrafficDensity` fills the town: no new car touches one, or makes a moving one brake harder than 3 m/s². | *By hand*: leave out step 7. |
+| `over_and_under` | One on a bridge 5 m above the lane, and one with a place that is not a number, change nothing. | |
+| `ten_minutes_with_a_wanderer` | 150 cars on 16 junctions; a player's car goes round at 10 m/s and stops now and then, 30 people cross at any place and wait at the kerb if a car is nearer than its road to stop and 5 m. No car drives into one that it could have stopped for at 6 m/s². No car stands more than three minutes with nobody in its way and no light against it. | The same without step 4 touches. |
+| `the_same_town_without_them` | With no road users, `state_hash` after ten minutes is what it was before this package (write the number from `trees` into the test's comment, not into a golden). Two runs with them, at 0 and 3 workers, are the same. | |
+| `tests/traffic_alloc.rs` | A warm tick with 64 road users allocates nothing. | |
+
+In `ten_minutes_with_a_wanderer` the test itself says who could have stopped: at the tick a user came into a car's
+strip, `v² / 12 + 0.5 m` was less than the gap. Count the others and print them.
+
+**Bench.** `bench_road_users` in `tests/bench.rs`: the town of `bench_minimal_traffic` with 150 cars, and 64 road users
+in its streets: 8 that drive in the lanes, 16 that cross, 40 on the pavement. Time `set_road_users` and the flow's step
+together, less the step of a clone without them. Target 0.1 ms, limit 0.2 ms (estimate: 0.03 to 0.08). Print the
+worst tick, and beside it what finding the vehicles costs with 50 parked bodies. `bench_minimal_traffic` and
+`bench_traffic_vehicles` must stay within 5 % of the same machine's numbers from before.
+
+**Settings.** None. The second, the 0.3 m and the 60 m are constants beside the code. **Goldens.** None.
+
+**Limits to write down.**
+
+- They give way to nobody who is not in their way yet: at a junction a player is not a car with a claim. They see one
+  who crosses a second before.
+- A street of one lane stays shut behind something that stands in it. Nobody turns round or drives over the kerb.
+- A car that has closed up to 15 m cannot go round any more (POP-15), so the first ones behind the player wait.
+- Behind a car that changes lanes, a road user in a bend is looked for along a straight line.
+- Somebody who jumps out nearer than the car can stop at 8 m/s² is hit.
+- A long vehicle across the road counts as a little longer than it is, up to half its width.
+
+**Not in it.** Bodies (POP-28). Swerving, fleeing, anger, a horn's sound: the game has `blocked()`. Giving way to the
+player at junctions, and zebra crossings (with POP-06 and POP-21). Emergency vehicles (POP-07). Live pedestrians of
+population as road users: POP-06 adds them. Online: the server sees its players' vehicles by itself, and the game writes
+its pawns; nothing else changes there.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target; the other two are
+within 5 %; the usual gate passes with `check-server`, `check-code-pins`, `check-feature-tests` and `check-plan`.
+
+**Review.** The Decision Maker, with eight pictures a second apart of key 4's view, from a street corner. Look for: a
+car that stands before the person with a gap, the next one behind it, and both gone on afterwards.
+
+**Built.** As written, with these differences:
+
+- **The look reaches through every junction whose line is near.** Twice `wants_m` is about 4 m for a car that stands, so
+  one at a line saw nobody in the junction, drove in at green and stood there. Now the look goes at least to the lane
+  after each junction whose line lies within twice `wants_m`, and as far beyond as the car needs to be out.
+- **Everybody behind counts, not the nearest.** Behind somebody who stands, one may still come up fast.
+- **Two ahead are kept, not one**: the nearest, and the one that leaves the least road to stop in. One that drives ahead
+  must not hide one that stands further on, nor one on a changing car's old lane one on its new lane. The search ends
+  where nobody further on can count (review, M2).
+- **A car that waits to be let in outlasts a player beside it.** The ten seconds after which it is given up run only while
+  no road user keeps it from beginning (review, M1).
+- **`blocked()` leaves out who would wait at a red or amber light anyway**, so a game sounds no horn at a player there
+  (review, S1).
+- With nobody else among the world's vehicles the search ends at their count. Each car first gathers those near it, and a
+  connector that is straight is one piece.
+- `a_car_stops_for_a_person` has its person 180 m on at 25 m/s: at 120 m the driver model itself brakes at 5.1 m/s², as it
+  would for a car that stands there (at 150 m 3.2, at 180 m 2.2).
+- The control "leave out step 5" must leave out both halves of it: `Hold::Blocked` alone or the room in `fits` alone
+  keeps the crossing free in `a_blocked_street_leaves_the_crossing_free`. No test holds the room in `fits` alone. `one_in_the_middle_of_a_junction` fails without
+  `Hold::Blocked`.
+- `the_game_takes_a_car` (POP-13) now asks that the car behind one the game took stays behind it.
+
+| Measured | |
+|---|---|
+| Stands before a person | 2.0 m, braking at 1.3 (8 m/s), 1.7 (14 m/s) and 2.2 m/s² (25 m/s, 180 m) |
+| Somebody who crosses is seen | 1.4 m from the strip, a second before they are in it |
+| Behind a player at 5 m/s | 6.95 m, where the model wants 7.03 |
+| One stands in a street of two lanes | 18 of 20 cars go round it in five minutes |
+| A blocked street | 1,574 cars through the other streets in ten minutes, 1,610 without; none into it; nobody inside the crossing |
+| One in the middle of a junction, 2 minutes | nobody stands inside; 22 (lights) and 30 (none, all green) of 40 cars went past it |
+| Cars that came where 60 road users are | 14,400, none in one, none makes one behind it brake harder than 3 m/s² |
+| Ten minutes with a wanderer | 388 crossings, nobody hit; the longest stand is 58 s. In a town with two lanes each way: 248, nobody, 125 s. Without step 4: 64 hit that need not have been |
+| `state_hash` without road users | as before the package |
+| `bench_road_users` | 0.093 ms; worst tick 0.31 to 0.64. Finding them among 35 parked cars: 0.013 to 0.017 ms |
+| The other two benches | By the clock `bench_minimal_traffic` is the same, and `bench_traffic_vehicles` takes 0.115 to 0.117 ms instead of 0.110, accepted once by the Decision Maker; the next package compares with 0.117. Each takes 1.8 % more instructions (callgrind, the whole bench program against the one before the package) |
+
+### POP-28 Cars near the player are solid
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-27 | review |
+
+**Goal.** Nobody walks, drives or shoots through a traffic car near a player, on the server as on the clients. The
+traffic itself runs as before, to the bit, and nothing is seen to change when a body comes or goes.
+
+**Read first.** `reviews/next6-ruling.md`. In `euc_vehicles`: `src/plugin.rs` (`ChassisSystem`), `src/follow.rs`
+(`FollowSystem::step`), `src/lod.rs` (`stand`), `src/external.rs`. In `euc_population`: `src/traffic_vehicles.rs`
+(`step`, `let_go`), `src/parked_cars.rs` (`bodies_come`, `Round`). In `euc_physics`: the head of `src/tick_interp.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/path_body.rs` (new), `src/lib.rs` | The mark and three functions |
+| `euc_vehicles` `src/plugin.rs` | Registers the mark; `ChassisSystem` gives such a vehicle its followed body |
+| `euc_vehicles` `src/follow.rs` | Tracks a vehicle for drawing when it is first put on its path (D4) |
+| `euc_population` `src/traffic_vehicles.rs` | Who has a body: step 4 |
+| `euc_population` `src/parked_cars.rs` | `BODY_M`, `BODY_GOES_M`, `NEARER_M`, `ground_m` become `pub(crate)`, for one set of numbers |
+| `euc_population` `src/plugin.rs`, `AGENT.md` | Hands the sources over; one paragraph |
+| Tests: `euc_vehicles` `tests/path_body.rs` (new); `euc_population` `tests/traffic_bodies.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs`; `euc_gameplay_net` `tests/vehicle_world.rs`, `tests/vehicle_shots.rs` | Below |
+| `euc_client` `examples/traffic.rs` | Key 5: a street corner with loose crates and a person who does not look; a car with a body has another tint |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+`euc_gameplay_net` changes in its tests only. As I read them its sources need nothing; if you find that they do, stop
+and tell me.
+
+**API.**
+
+```rust
+// euc_vehicles
+/// Gives a Kinematic vehicle a chassis body that goes where its path takes it, from this tick on. What is dynamic is
+/// pushed by it, and it is pushed by nothing. Call it before [`VehicleSet::PREPARE`]. Refuses one that is not
+/// Kinematic, that a network moves, or whose model is not loaded, and a place where something that moves stands.
+/// Nothing happens to one that has it already.
+pub fn give_path_body(world: &mut World, vehicle: Entity) -> Result<(), VehicleError>;
+/// Takes it away again.
+pub fn take_path_body(world: &mut World, vehicle: Entity);
+pub fn has_path_body(world: &World, vehicle: Entity) -> bool;
+
+// euc_population
+impl TrafficVehicles {
+    /// The most cars with a body, round all sources together: 64 unless you say otherwise. 0 for none.
+    pub max_bodies: u32;   // a public field
+    /// How many have one now.
+    pub fn bodies(&self) -> u32;
+}
+```
+
+**Steps.**
+
+1. **The mark.** `PathBody`, a private component without fields, registered with `register_reflected` like the others,
+   so that a saved or copied world keeps it. `give_path_body` asks for room as `stand` does, with the kept or the
+   model's collider at the vehicle's `WorldTransform`, and drops the hits whose body is `BodyKind::Static`, sensors,
+   and its own. Its refusal is `VehicleError::CannotPlace` with a reason.
+2. **The chassis system.** Read the mark in the same query. A Kinematic vehicle with it and with a loaded model gets
+   `followed_body()`, its collider and no `Wheels`; without it, `NoBody` as now. "Followed" is now asked in two
+   places, for `new_rigid` and again in `Change::Body`: make it one function of both, or the second gives the wrong
+   body. Such a body must not be in `started`. On a vehicle of another fidelity the mark says nothing.
+3. **Drawing.** Where `FollowSystem::step` inserts `Follow`, after it wrote the new `WorldTransform`: if the world has
+   a `TickAlpha`, `PreviousTransform::track`. Not before that write, or the first frame is drawn from where the car
+   was spawned. A server has no `TickAlpha` and does nothing.
+4. **Who has one.** `let_go` takes the mark off whatever it lets go of. At the end of `TrafficVehicles::step`, from
+   the places of the sources as `ParkedCars` takes them, and each car's `MemberPose`, with the buffers reused:
+   - one further than 96 m loses its body;
+   - of those within 80 m without one, the two nearest ask for it. At the cap, the furthest gives way to one that is
+     16 m nearer, and only once the new one was not refused;
+   - one that is refused waits half a second, kept in its `Run`, so that it does not stand in the way of others;
+   - without sources nobody comes. Without lanes the bodies stay as they are, and the cars stand.
+5. **The bench**, the spec's row, `budgets-sync --write`, the example, the guide.
+
+**Tests.** "Overlap" is how far a capsule or a box reaches into the car's box, from the transforms after the tick.
+
+| Test | Shows | Control |
+|---|---|---|
+| **`euc_vehicles` `tests/path_body.rs`** | | |
+| `a_body_goes_with_its_path` | Straight, round a bend of 8 m and up a slope at 14 m/s: after each tick the body is where the vehicle is, within 1 mm. The vehicle is where one without a body is, within 1 mm. `Velocity` is the same within 0.01 m/s. | *By hand*: a dynamic body in `Change::Body`. |
+| `it_comes_and_goes` | Given and taken 20 times on the way: one body or none, never two, no `Wheels`, and the material and layer that a game set on the collider are still there. | |
+| `not_into_somebody` | Refused with a person's capsule or a crate inside, granted once they are out, and granted on a kerb and on a ramp. | *By hand*: count static hits too, and the kerb refuses. |
+| `a_crate_in_the_road` | A crate of 20 kg and 0.5 m before a car at 14 m/s: it is thrown ahead, always finite, never faster than 28 m/s. On the backend's step only a crate that is awake is thrown (PHYS-87). A lorry over a crate of 0.7 m, and one of 0.8 m: the same. A player's car between a lorry at 3 m/s and a wall: finite, never faster than 10 m/s. The path's vehicle is, bit for bit, where it is without them. | |
+| `it_can_become_a_real_one` | Made `Reduced`, path removed, at 14 m/s: the next tick it has a dynamic body at 14 m/s within 0.2 and its place within 5 cm. | |
+| `drawn_as_before` | With a `TickRecorder` and three frames a tick at 14 m/s: from frame to frame the drawn car goes 7.8 cm, within 1 cm, while the body comes and goes. | *By hand*: leave out step 3. It must stand still for a tick. |
+| **`euc_population` `tests/traffic_bodies.rs`** | | |
+| `the_flow_does_not_notice` | 150 cars, ten minutes, one source that drives about, `max_bodies` 64 and 0: `state_hash` the same on every tick, every vehicle within 1 mm. The same at 0 and 3 workers, to the bit. | |
+| `those_near_have_one` | On every tick: nobody beyond 96 m has one, nobody within 80 m has gone without for more than 2 s, not more than `max_bodies`. With `max_bodies` 8, once the source has stood for 10 s they are the nearest eight, up to 16 m. | |
+| `a_person_is_pushed_not_passed` | Somebody who stands in the lane and is not in `RoadUsers`, at 8 and 14 m/s: after their own move they never overlap by more than 2 cm and go ahead at the car's speed. Print the same at 20 and 25 m/s. | `max_bodies` 0: the car goes through them. |
+| `beside_a_wall` | A wall 0.4 m from the car's side, somebody of 0.7 m between, cars at 14 m/s: never behind the wall, never pushed into it by more than 2 cm at the end of a tick, and once the cars are gone they walk 1 m away. | |
+| `on_the_roof` | Put on the roof of a car that stands at a light: they stand there; it drives off, they come down behind it, and the next car stops for them (they are in `RoadUsers`). | |
+| `the_parked_cars_stay_parked` | Cars and lorries, parked cars on both sides, ten minutes: `ParkedStats::gone` is 0. | |
+| `the_game_takes_one_with_a_body` | By each of the three ways in the guide: no mark, no kinematic body, one dynamic body or none, and the car behind stops. | |
+| `tests/traffic_alloc.rs` | A warm tick in which nobody comes or goes allocates nothing. | |
+| **`euc_gameplay_net`** | | |
+| `vehicle_world.rs`: `a_driver_stops_at_a_car_of_the_traffic` | At 50 ms, a player drives at 5 m/s against a networked car that stands on its path with a body, and holds the throttle for 3 s: both sides have it stopped, no overlap over 5 cm, not more than 3 corrections over 5 cm after the first half second. | The same without the body: corrections go on for as long as they push. Print both counts. |
+| `vehicle_shots.rs`: `a_shot_stops_at_a_car_of_the_traffic` | A networked car on its path passes at 14 m/s before a target: the server and the shooter agree that the car was hit, at 0 and 100 ms. | Without the body the server hits the target. |
+
+If the harness has pawns on foot beside vehicles (`common/rides.rs`), do the first of the two with somebody who walks
+as well.
+
+**Bench.** `bench_traffic_bodies` in `tests/bench.rs`: the town of `bench_traffic_vehicles` twice, side by side, with
+`max_bodies` 64 and with 0, the source where about 32 cars have a body. Time population's tick and the world's schedule
+together, and record the difference. Target 0.06 ms, limit 0.12 ms (`reviews/pop28-bench-ruling.md`). Print the number
+of bodies, the cost of one, and the worst tick. `bench_traffic_vehicles` stays within 5 % of **0.117 ms**, not of 0.110,
+and `bench_parked_cars` and `bench_road_users` within 5 % of the same machine's numbers from before.
+`bench_car_kinematic` stays under its target.
+
+**Settings.** None. **Goldens.** None.
+
+**Limits to write down.**
+
+- A car on its path cannot be pushed, and pushes as hard as it takes. Until POP-29 a player's car stops dead at it,
+  and is thrown by one that drives into it.
+- Nobody is hurt by it. `CharacterMovement::pushed_by_mover` says that something moved into a pawn; which car, and how
+  fast, the game asks.
+- At 20 m/s somebody in the way is pushed; at 25 m/s the car goes through them. It concerns only those whom the game does
+  not name in `RoadUsers`, or who come too late for the car to brake.
+- Somebody between two cars that both have a body can be pressed some centimetres into one: 6 cm in the example.
+- Somebody on the roof is not carried, nor is a car on a lorry's bed.
+- Beyond 80 m cars have no body on the server. A shot from further off passes through there, though the shooter's own
+  client shows a hit.
+- Somebody who is no source, more than 80 m from everybody who is, passes through as before.
+- A car whose place is taken when its body should come stays a ghost until the place is free.
+
+**Not in it.** Crashes, wrecks and damaged cars (POP-29). Swerving, driving on after a crash, chasing (POP-14). Damage
+to people: the game's. A body on parked cars further off. Being carried on a roof.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target and the others
+hold; the usual gate passes with `check-server`, `check-code-pins`, `check-feature-tests` and `check-plan`.
+
+**Review.** The Decision Maker, with eight pictures half a second apart of key 5's view. Look for: tinted cars near
+the camera and plain ones far off; crates before a bumper and none inside a car; the person ahead of or beside the
+car, never in it; no car out of its lane.
+
+**Built, and what differs.**
+
+- **A followed body has the vehicle's centre of mass.** Without it the `Velocity` that physics writes back was up to
+  0.53 m/s off the path's in a bend, for the velocity is the one of another point. It is the same body that a network
+  client gives to somebody else's vehicle, so that one changed too, and rightly: the server sends the velocity of the
+  centre of mass (Decision Maker).
+- **The sources are read from the world**, as `ParkedCars` does it, so `src/plugin.rs` did not change.
+- **Which cars are near is looked at every second tick.** At every fourth a town full of cars gives its first bodies too
+  slowly, and one within 80 m went over 2 s without.
+- **`bench_traffic_vehicles` runs with `max_bodies` 0**, so that it goes on measuring what it did, and
+  `bench_traffic_bodies` has tighter limits than planned (`reviews/pop28-bench-ruling.md`). It has two sources, at
+  (90, 90) and (210, 210): one in the middle has only about 20 cars with a body.
+- **The network tests have 50 ms each way**, 100 there and back. With 100 each way, and players drawn 80 ms late as in
+  those tests, every claim is refused as too old, with traffic or without.
+- A crate of 0.5 m is thrown ahead by a car, and one of 0.8 m by a lorry. On the backend's step only a crate that is
+  awake is thrown (PHYS-87). Smaller ones lie untouched under the box.
+- The example's street is key 5, with cars orange that have a body: six crates, and somebody who walks to and fro without
+  looking and is not in `RoadUsers`. Pictures were looked at in the review and are not in the repository.
+
+| Measured | |
+|---|---|
+| Velocity of the body against the path's | 0.0003 m/s apart at most |
+| A crate of 20 kg struck at 14 m/s, 0.5 m by a car, 0.8 m by a lorry | 14.1 and 14.2 m/s at most |
+| A player's car between a lorry at 3 m/s and a wall | 5.1 m/s at most |
+| 150 cars, ten minutes, a source that drives about | up to 45 bodies; `state_hash` the same on every tick as with none, and at 0 and 3 workers |
+| Somebody who stands in the lane, 8, 14 and 20 m/s | overlap 0, goes ahead at the car's speed. At 25 m/s the car goes through them |
+| Beside a wall 0.4 m from the car | never into the wall, and they walk away |
+| On the roof of a car that waits | come down behind it; the next car stops 2.3 m off |
+| Parked cars and lorries beside the traffic, ten minutes | none pushed; 64 parked and 27 driving bodies at once |
+| Online, a car at 5.6 m/s against one that stands | 1 mm deep, no correction over 5 cm after half a second; without the body 36 |
+| Online, on foot | not into it, no correction; without the body 17 |
+| Online, 24 shots through a line of cars, 0 and 50 ms each way | all agreed, 12 and 15 at cars; without bodies 12 and 9 agreed, none at a car |
+| `bench_traffic_bodies` | 0.035 ms for 29 bodies, 0.0012 ms each |
+| `bench_traffic_vehicles` | 0.114 to 0.116 ms, before 0.114 to 0.118. With 64 bodies allowed 0.122 to 0.129, for 0.75 % more instructions; that the rest is the memory cache, for physics runs between two ticks of population, is inferred and not measured |
+| `bench_parked_cars`, `bench_road_users` | as before |
+
+Each control by hand fails as told: a dynamic body in `Change::Body` breaks four tests, counting static things as in the
+way breaks `not_into_somebody`, and leaving out the tracking breaks `drawn_as_before`.
+
+### POP-29 A crash takes a car out of the traffic
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-28 | review |
+
+**Goal.** A player who drives into a traffic car meets a car, not a wall: both are thrown as their weights say, the
+struck one brakes and stands, the traffic treats it as something in the road, and it is gone when the player comes
+back.
+
+**Read first.** `reviews/next6-ruling.md`, D5 and D6, and POP-28 as it was built. In `euc_vehicles`: `src/lod.rs`
+(`promote`, `stand`), `src/external.rs` (`rolling_wheels`), `DamageEffects::is_crippled`. In `euc_population`:
+`src/road_users.rs`, `src/tiers.rs` (`plan_with_traffic`: `leaving`).
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/path_body.rs`, `src/lib.rs` | `leave_path`, `can_follow_path` |
+| `euc_population` `src/crashes.rs` (new, private) | Whether two boxes meet, how fast, and how hard. Pure functions with unit tests |
+| `euc_population` `src/traffic_vehicles.rs` | Finds crashes, keeps the wrecks, says when they leave |
+| `euc_population` `src/member.rs`, `src/plugin.rs` | The hook `crashed` |
+| Tests: `tests/crashes.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs`; `euc_vehicles` `tests/path_body.rs`; `euc_gameplay_net` `tests/vehicle_world.rs` | Below |
+| `euc_client` `examples/traffic.rs` | Key 6: a car that is driven into a queue |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+**API.**
+
+```rust
+// euc_vehicles
+/// Lets a vehicle go from its path: Reduced, with a dynamic body that goes on as it went, its wheels rolling and
+/// `input` in place of whatever it had. Call it before [`VehicleSet::PREPARE`]. Refuses one that is not Kinematic or
+/// that a network moves, and one without ground under a wheel; then nothing has changed.
+pub fn leave_path(world: &mut World, vehicle: Entity, input: VehicleInput) -> Result<(), VehicleError>;
+/// Whether it is whole enough to follow a path: not with a burst tyre, a lost wheel or a dead engine, nor exploded.
+pub fn can_follow_path(world: &World, vehicle: Entity) -> bool;
+
+// euc_population
+pub trait MemberHooks {
+    /// A car of the traffic was struck, or is too damaged to drive on. It has its body, brakes, and is traffic no more.
+    /// Population takes it away when it has stood for a while and nobody looks. Remove its [`PopulationMember`] to
+    /// keep it.
+    fn crashed(&self, world: &mut World, entity: Entity, member: &PopulationMember) { /* nothing */ }
+}
+```
+
+**Steps.**
+
+1. **`leave_path`.** As `promote` does without its easing: `stand` without the question for room (the other car is
+   there), wheels from `Wheels::rolling`, `Reduced`, the path and the mark removed, `Velocity` kept, the input written
+   whole. `vehicles.chassis` does the rest in the same tick.
+2. **Who can strike.** In `find_road_users`, beside the box of each vehicle: whether it is a dynamic one (not
+   Kinematic), and its mass. A parked car still in its spot is none, or a lorry that brushes one with its tail would
+   count as struck.
+3. **Whether.** Between `let_go` and the flow's step, for each car with a body and each striker whose middle is within
+   20 m and 3 m of height, in id order (a striker may hit two cars):
+   - both boxes on the ground, as POP-27 has them, at the end of this tick and of the next, by their velocities, each
+     5 cm wider all round. No overlap at either: nothing;
+   - the normal is the box axis, of the four, that has them furthest apart now, or overlaps least;
+   - closing is the relative velocity along it. The car's own change of speed is `closing · m_other / (m_own +
+     m_other)`. From 1 m/s (`CRASH_MPS`) on, it is a crash: `leave_path` with the brake full on and nothing else,
+     `forget` the car, and count it among this tick's road users. If `leave_path` refuses, the car stays as it is.
+4. **Too damaged.** On one tick in 30 for each car with a body: one that `can_follow_path` denies leaves in the same
+   way. A game that breaks a car further off takes it, as now.
+5. **Wrecks.** Keep each wreck's id and the tick of its crash. Each tick, while its entity has `PopulationMember` and
+   no path: `MemberPose` follows `vehicle_pose`, and its tail is kept. After 60 s (`WRECK_S`) it is in `leaving()`, so
+   it goes under the rule for a car at the end of its road: both ends unseen and `min_spawn_m` off. Its record goes on
+   as if the car had been driven away; one that population made goes for good. If the game removes `PopulationMember`,
+   or puts the vehicle on a path, population forgets it.
+6. **The hook.** `step` has no hooks: it lists who crashed, and the plugin calls `crashed` after it, before the
+   members are planned.
+
+**Tests.** In `tests/crashes.rs` unless said.
+
+| Test | Shows | Control |
+|---|---|---|
+| `two_equal_cars` | A player's hatchback at 14 m/s into the back of a standing one, head on into one at 8 m/s, and into a side: 0.1 s later the momentum of both is within 15 % of before, the struck car moves away from the blow, and the damage of the two is within a factor of 2. Boxes never overlap by more than 20 cm. | *By hand*: `CRASH_MPS` 1000. The player stands dead, the other has not moved. |
+| `a_nudge_is_a_wall` | At 1.5 m/s into a hatchback, and a motorbike of 200 kg at 5 m/s into a lorry: nothing leaves the traffic. At 2.5 m/s it does. | |
+| `a_near_miss_is_none` | A player passes 100 cars at 20 m/s, 0.3 m from their sides, in both directions: none leaves the traffic. | *By hand*: look 15 ticks ahead with a box 0.5 m wider. |
+| `the_others_stop_behind_it` | A crash in a full street: those behind stop without touching, `blocked()` counts them, and where there is a second lane they go round. | |
+| `one_after_another` | A player at 30 m/s into the last of a queue of five: each that is struck leaves in its turn, every number is finite, none is faster than 30 m/s. | |
+| `a_wreck_goes_unseen` | It is there for as long as a source looks, however long; there for 60 s though nobody looks; then gone, both ends unseen and 25 m off, and the street flows. Its record is there again and gets a new car later. | *By hand*: leave out the tail. A lorry goes in view. |
+| `a_wreck_that_is_taken` | The game removes `PopulationMember` and drives off: population never takes it away. | |
+| `a_broken_car_stops` | A tyre burst or an engine killed by `damage_vehicle` on a car with a body: it brakes and stands within half a second plus its road to stop. | |
+| `ten_minutes_of_a_bad_driver` | 150 cars, a player at 20 m/s who brakes for nobody, the source follows them: finite, no two boxes of the traffic overlap, never more than 64 bodies on paths, and two minutes after the player left the town every wreck is gone and every car has moved. The same at 0 and 3 workers. | |
+| `the_same_town_without_a_crash` | A player who drives as in POP-27's test and strikes nobody: `state_hash` as with POP-28. | |
+| `euc_vehicles`: `a_vehicle_leaves_its_path` | At 14 m/s, straight, in a bend and on a slope: the next tick it is within 5 cm of its path's place and within 0.3 m/s of its speed; with full brakes it stands within 15 % of the road that the same car takes when it was Reduced all along. | |
+| `vehicle_world.rs`: `a_driver_who_strikes_traffic_agrees_again` | At 50 and 100 ms, 14 m/s into a standing car: a second after the blow the driver's car is within 5 cm of the server's, and stays there. | |
+| `tests/traffic_alloc.rs` | A warm tick with 8 strikers among 64 bodies allocates nothing. | |
+
+**Bench.** `bench_crash_watch`: 64 cars with a body, 16 strikers that pass close by; what steps 2 and 3 take in
+population's tick. Target 0.015 ms, limit 0.03 ms (0.01 at first, from an
+estimate of 0.002 to 0.008 that was wrong; the Decision Maker changed it to fit what was measured). Print what a tick with a crash costs.
+`bench_traffic_bodies` and `bench_traffic_vehicles` within 5 % of POP-28's.
+
+**Settings.** None. **Goldens.** None.
+
+**Limits to write down.**
+
+- Below the threshold a traffic car is a wall, and a player at its bumper cannot shove it, however long they push.
+- A struck car does not drive on. In a street of one lane the others wait behind it until it goes, and it does not go
+  while somebody looks or stands near.
+- A car is let go up to two ticks before the blow. Once in a long while the two then miss each other by a few
+  centimetres, and it brakes and stands for nothing.
+- A struck car has no driver to get out. The game puts one there in `crashed`.
+- On the driver's client the struck car is a wall until the server's answer comes, as with another player's car
+  (VEH-17).
+- A blast or a shot that breaks nothing does not move a car. A game that wants it to calls `leave_path` itself, or
+  takes the car.
+
+**Not in it.** Steering of any kind (POP-14). Anger, horns, police (POP-07). Damage to people. Broken parts to look at.
+
+**Done when.** As for POP-28.
+
+**Review.** The Decision Maker, with two rows of eight pictures: key 6 at a tenth of a second from the last tick
+before the blow, and a second apart from there. Look for: both cars moved by the blow, on their wheels or thrown
+believably, not one inside another; the queue behind stopped with gaps.
+
+**Built, and what differs.**
+
+- **The world is read first and changed after.** Who is struck is found over all cars, then each leaves its path.
+- **Near is by reach, not 20 m.** A striker is looked at more closely if the circle it can fill in two ticks meets the
+  car's. It is the same answer sooner: with 20 m the watch took 0.030 ms.
+- **The wreck's minute counts from the tick of the crash**, that tick included.
+- **`two_equal_cars` measures the blow too.** Behind and head on, the damage of the two is within a factor of 2. Into a
+  side it is 0.40 against 0.99, for a car has fewer parts at its side than at its front; there the test asks that both
+  feel the same impulse, which they do to the last newton second, and that the damage is within a factor of 4. Momentum is taken along the ground: a blow head on
+  lifts both cars.
+- **The network test has 25 and 50 ms each way**, 50 and 100 there and back. The driver who brakes 0.2 s after the blow is
+  within 1 mm a second later. One who keeps the throttle down and pushes the wreck on is 4 and 7 cm off for as long as
+  they push, and within 2.2 cm once it stands: the client sees the wreck where it was a moment ago.
+- **`a_near_miss_is_none` passes 85 and 86 cars**, 171 in all: a queue of 100 does not come alive in one street.
+- **`the_same_town_without_a_crash` compares with a town without bodies**, in which nobody can crash, rather than with a
+  number from POP-28, which proved the two equal.
+- **A path that is not on the ground** (found in review). A car is lifted to where it stands as it leaves a path that
+  runs below the ground: 0.25 m below, its springs threw it up at 2.8 m/s, and now not at all. From 0.25 m above it drops,
+  and is settled after 59 ticks (`a_vehicle_leaves_a_path_that_is_not_on_the_ground`).
+- **A wreck that falls** more than 10 m is old at once and its record stays where it last was, or the record would never
+  have a car again (found in review). When its ground is taken away it is gone after 89 ticks (`a_wreck_that_falls`).
+- The example's key 6 sends no car into a lorry. A hatchback at 14 m/s changes the speed of 18 t by 0.8 m/s: a wall.
+
+| Measured | |
+|---|---|
+| A vehicle that leaves its path at 14 m/s: straight, in a bend, up and down 8 % | 1.2 mm and at most 0.017 m/s off after a tick; its road to stop is at most 3.4 % longer than a Reduced car's |
+| Two hatchbacks, 14 m/s: into the back, head on against 8 m/s, into the side | momentum lost 4.5, 6.9 and 6.9 %; thrown at 6.7, 11.0 and 6.6 m/s; 8.1, 14.0 and 8.4 kN s; never in each other |
+| 1.5 m/s into a hatchback, a motorbike at 5 m/s into a lorry; 2.5 m/s | none; a crash |
+| 30 m/s into a queue of five | four leave, one after another; nobody over 30 m/s |
+| A car broken at 16 m/s: front tyre, rear tyre, engine | stands after 17.7, 14.4 and 14.0 m |
+| Twenty cars that come upon a wreck in three minutes | one lane: none passes. Two: all twenty |
+| Ten minutes of a player who brakes for nobody, 150 cars | 113 crashes, no two cars of the traffic in each other, at most 64 bodies on paths; two minutes after they left every wreck is gone and all 141 cars that drove have moved; the same at 0 and 3 workers |
+| `bench_crash_watch` | 0.0097 to 0.0121 ms over nine runs for 64 bodies and 16 who pass at 0.4 m; population's whole tick with a crash 0.37 ms |
+| `bench_traffic_bodies`, `bench_traffic_vehicles` | 0.035 to 0.038 and 0.116 to 0.120 ms; POP-28's build on the same machine in turn 0.037 to 0.039 and 0.117 to 0.120 |
+
+Each control by hand fails as told: with `CRASH_MPS` 1000 the player loses all momentum at the first car; without the
+tail the lorry goes in view; and looking 15 ticks ahead with a box half a metre wider, 86 of 100 cars crash at a player
+who passes them.
+
+**Review.** The Decision Maker asked for changes on 2026-12-29 and approved the package with them, the pictures and the
+points above included: [reviews/pop29-review.md](../../../../reviews/pop29-review.md).
+
+### POP-30 Virtual trips get their routes in parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POP-03, NAV-27 | review |
+
+**Goal.** The virtual simulation keeps to its budget when a crowd sets out at once in a large town. A long trip gets
+its route a few ticks later.
+
+**Read first.** `reviews/nav27-ruling.md`. `src/virtual_sim.rs` (`step`, `route_trip`), `src/route.rs`,
+`src/lane_router.rs`, `src/store.rs` (`apply`, `send`, `promote`, `demote`), `population_tick_on_lanes` in
+`src/plugin.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/route.rs` | `CoarseRouter::route_part` with its default, `RoutePart`; a finished route put into the cache |
+| `src/lane_router.rs` | `LaneRoutes`, `LaneRouter::kept` |
+| `src/virtual_sim.rs` | The queue, the nodes, `waiting` |
+| `src/plugin.rs` | Keeps `LaneRoutes` in the world and hands it to the router |
+| `src/agent_surface.rs` | `waiting` beside `routed` |
+| `tests/virtual_sim.rs`, `tests/virtual_alloc.rs`, `tests/bench.rs` | Below |
+| Both specs, `AGENT.md`, `progress.md` | Below |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry |
+
+**API.**
+
+```rust
+/// How far a route is that is searched in parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutePart {
+    There,
+    NoWay,
+    /// Ask again with the same trip in the next tick.
+    GoesOn,
+}
+
+pub trait CoarseRouter {
+    fn route(/* as before */) -> bool;
+
+    /// As [`Self::route`], but may stop once `nodes` is used up; it takes from `nodes` what it used. The default does
+    /// the whole route and leaves `nodes` alone.
+    fn route_part(&mut self, kind: AgentKind, from: WorldPos, to: WorldPos, nodes: &mut u32, out: &mut Vec<CoarsePoint>)
+        -> RoutePart { /* route() */ }
+}
+
+/// What a [`LaneRouter`] keeps from tick to tick: a planner, and the trip it searches for.
+#[derive(Clone, Debug, Default)]
+pub struct LaneRoutes { /* private */ }
+
+impl<'a> LaneRouter<'a> {
+    /// As [`Self::new`], and long routes are searched in parts, tick after tick.
+    pub fn kept(graph: &'a LaneGraph, routes: &'a mut LaneRoutes) -> Self;
+}
+
+pub struct VirtualSimConfig {
+    /* as before, and */
+    /// Most nodes of the router's graph searched in one step. A route that needs more goes on in the next one, and its
+    /// trip goes direct until it is there.
+    pub route_nodes_per_tick: u32, // 600; at least 1
+}
+
+pub struct VirtualStats {
+    /* as before, and */
+    /// Trips that wait for a route, after the step.
+    pub waiting: u32,
+}
+```
+
+**Steps.**
+
+1. **The router.** A router made with `kept` begins a search when it is asked for another trip than the one it
+   searches for (kind and both ends, to the bit), and goes on otherwise. `LanesChanged` is `NoWay`. A router made with
+   `new` or `with_costs` keeps nothing and does whole routes, as now.
+2. **The queue.** At the beginning of a step, before the parallel part, the queue is worked off from its head until
+   the nodes are used up or it is empty. For each: is it still the same trip (D6)? Is its route in the cache by now?
+   Else `route_part`. With `There` the route goes into the cache and the trip on it; with `NoWay` the trip stays
+   direct; with `GoesOn` it stays the head. Doing this first means that the parallel part sees the new records.
+3. **New trips**, in id order, as now: from the cache; else, while `routes_per_tick` allows, `route_part` with what is
+   left of the nodes, if nobody waits. With `GoesOn`, or if somebody waits or no nodes are left, it goes to the end of
+   the queue, if fewer than 32 are there. It counts as `direct` in that step, and as `routed` in the one in which its
+   route comes.
+4. **The plugin** takes `LaneRoutes` out of the world for the tick and puts it back, and makes one if there is none.
+
+**Tests.** In `tests/virtual_sim.rs` unless said; those with a `LaneRouter` on `grid(12)`.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_long_route_comes_later` | One trip that needs over 600 nodes: direct for as many ticks as nodes / 600, then on its route, with `arrive_tick` and points as from `LaneRouter::new` at once. A short one has its route in its first tick | |
+| `never_more_than_its_nodes` | 5,000 wake within a second, trips of 1 km: a router that counts sees at most 600 nodes in any tick, and never more than 32 wait | *By hand*: give each trip its own 600. Over |
+| `a_trip_that_changed_gets_no_route` | While it waits a trip is sent elsewhere, comes alive, comes alive and goes back, is removed and its slot used again, or arrives: the route is not put on it, and no route is left in the cache without a user | *By hand*: check the slot only |
+| `two_wait_for_one_route` | Two trips between the same tiles: one search | |
+| `a_chunk_ends_the_search` | A chunk comes while one waits: it stays direct, and the next one in the queue gets its route | |
+| `streaming_all_the_time` | A chunk comes or goes in each tick for 10 s: nobody waits longer than the queue is long, short routes are still found | *By hand*: begin the search again. The queue stands |
+| `a_games_router_is_as_before` | A router with `route` only: the state hash of `run_city` is as before the change, for all worker counts | |
+| `the_same_with_workers_in_parts` | 10,000 ticks with a `LaneRouter` that keeps: the same hashes with 0, 2 and 5 workers and shuffled | |
+| `tests/virtual_alloc.rs` | A warm tick in which a search goes on and does not end allocates nothing | |
+
+Every test that is there passes unchanged.
+
+**Bench.** `bench_virtual_routes` in `tests/bench.rs`: your crowd. 5,000 vehicles near one source in the town of 45 by
+45, trips of 2 km, all set out within 60 ticks; measured are the ticks in which somebody waits. Today 4.6 ms, 6.0 at
+worst. Target 0.5 ms, limit 0.8 ms (estimate: 0.3), as the module's row for the virtual simulation. Print the same for
+800 m, the worst tick, how many of the 5,000 got a route and how long the longest waited. If the worst tick is over
+0.8 ms on a quiet machine, send me the figures: then 600 is too much, or the end of a route costs more than I think.
+
+**Settings.** None. **Goldens.** None.
+
+**Limits to write down.**
+
+- A trip that waits is where a direct trip would be, and jumps to its route when that is there: some 25 m for each
+  second it waited. Only records do so.
+- 32 trips wait at most. When a crowd sets out at once in a large town most of it goes direct, as before.
+- 600 nodes a tick are about 13 trips of 2 km a second. A town with more has the rest go direct, or shares routes.
+- A chunk that comes or goes ends the search under way, and that trip stays direct.
+- `VirtualStats::routed` counts a trip in the step in which its route came, so in a step it can be more than
+  `errands`.
+- A game that calls `population_tick` with `LaneRouter::new` has whole routes, as before. `LaneRouter::kept` is the
+  better one.
+
+**Not in it.** Routes for trips that a game sent and that no car drives. Saving the queue. Better routes for walkers.
+
+**Done when.** The tests pass and the controls by hand fail as told; the bench is under its target; `bench_trips` and
+the others are within 5 %; the usual gate passes.
+
+**Review.** The Decision Maker, with the bench figures. No pictures.
+
+**Built, and what differs.**
+
+- The tests with lanes are in a file of their own, `tests/virtual_routes.rs`. `a_trip_that_changed_gets_no_route` is a
+  unit test in `src/virtual_sim.rs`, as sending an agent on is not public there.
+- A trip is the same one only if its whole motion is, not just that it travels without a route: a trip that came alive
+  and went back has another beginning. A direct trip whose time is up counts as arrived.
+- Going into the queue takes one of `routes_per_tick`, as a route does. So with 0 nobody waits, and at most four a tick
+  do. With a router that has whole routes only, nothing changes: the hashes of `run_city` are those from before.
+- `LaneRouter` is no longer `Clone` and `Copy`, since it may hold its `LaneRoutes`. `MAX_WAITING` (32) is public.
+
+Measured, in the town of 2,025 junctions, 5,000 cars that set out in the same second, one core of the build container,
+in the ticks in which somebody waits:
+
+| Trips of | Median | p95 | Worst | Got a route | The last after |
+|---|---|---|---|---|---|
+| 800 m | 0.20 ms | 0.24 | 0.53 | 107 | 1.4 s |
+| 2 km (`bench_virtual_routes`) | 0.20 ms | 0.25 | 0.50 | 43 | 3.3 s |
+
+### POP-31 Parked cars drive off, and traffic parks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | POP-25 | todo |
+
+**Scope.** Outline, filed by `reviews/pop25-ruling.md`; expand before starting. A car of the list starts and joins the
+traffic; one of the traffic parks and joins the list. To settle:
+- *The hand-over*: a parked vehicle has a dynamic body and a car of the traffic a path. Whether one entity can be both
+  in turn, or a new one takes its place in the same tick; how far it may step (5 cm and 1 degree, as POP-17 has it),
+  as the path begins in the middle of the lane and a parked car stands up to 0.2 m beside it. Its colour stays: the
+  record takes the list's `appearance_seed`.
+- *Who and how often*: a share of the parked cars that changes in an hour, by the profile; how that goes with the
+  number of cars the district wants on the road and at the kerb.
+- *What the list remembers*: a car that parked where the dice say nobody stands, or another one. For how long, and
+  what is saved.
+- *Records*: a member that parks for good is `PARKED` in that spot, and the drawn car gives way to it. One that dwells
+  comes alive at the kerb and not in the lane.
+- *Which can leave*: only one with a free spot ahead of it. Whether to wait for reverse.
+- *Owners*: a record with a home has its car near it. Nobody walks to it before POP-06.
 
 ## Module rules for implementers
 

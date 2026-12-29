@@ -4,6 +4,8 @@
 mod cars;
 mod common;
 
+use std::collections::BTreeMap;
+
 use cars::*;
 use common::*;
 use euc_animation::{RiderSeat, SocketAttach};
@@ -18,8 +20,8 @@ use euc_physics::{
 };
 use euc_replication::ReplicationRegistry;
 use euc_vehicles::{
-    spawn_vehicle, ExternalVehicle, Fidelity, KinematicPath, VehicleDesc, VehicleEvent,
-    VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, LOD,
+    give_path_body, leave_path, spawn_vehicle, ExternalVehicle, Fidelity, KinematicPath,
+    VehicleDesc, VehicleEvent, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, LOD,
 };
 
 const BED: AssetId = AssetId(0x1_0000_0000_0000_0008);
@@ -650,4 +652,221 @@ fn a_car_on_a_path_is_seen() {
     assert!(stood.distance(last.unwrap()) < 0.01);
     assert!(log.client.is_empty(), "nobody predicts it");
     assert!(log.corrections.is_empty());
+}
+
+/// Where the path of the car below begins. It goes along -z, as the driver behind it does.
+const STANDS_Z: f64 = -6.1;
+
+/// A car of the traffic that stands on its path, with a body or without.
+fn standing(world: &mut World, reg: &ReplicationRegistry, solid: bool) {
+    let points = [at(30.0, 0.0, STANDS_Z), at(30.0, 0.0, STANDS_Z - 100.0)];
+    let spawn = VehicleSpawn {
+        fidelity: Fidelity::Kinematic,
+        ..VehicleSpawn::at(CAR, points[0])
+    };
+    let car = spawn_vehicle(world, &spawn).unwrap();
+    let path = KinematicPath::new(&points, 0.0).unwrap();
+    world.insert(car, path.starting_at(3.0)).unwrap();
+    make_networked_vehicle(world, car, reg.class("vehicle").unwrap()).unwrap();
+    if solid {
+        give_path_body(world, car).unwrap();
+    }
+}
+
+fn no_overlap(what: &str, deepest: f32, late: usize, solid: bool) {
+    println!("{what}, body {solid}: {deepest} m deep, {late} late corrections over 5 cm");
+    if solid {
+        assert!(deepest <= 0.05 && late <= 3, "{what}");
+    } else {
+        assert!(late > 3, "{what}: the control agrees too");
+    }
+}
+
+/// A player's car against one of the traffic (POP-28) at 5 m/s, the throttle held for 3 s.
+fn drives_at_a_standing_car(solid: bool) {
+    let setup = Setup {
+        server: if solid {
+            |world, reg, _| {
+                stage(world);
+                spawn_car(world, reg, at(30.0, RIDE_M, 0.0), 0.0);
+                standing(world, reg, true);
+            }
+        } else {
+            |world, reg, _| {
+                stage(world);
+                spawn_car(world, reg, at(30.0, RIDE_M, 0.0), 0.0);
+                standing(world, reg, false);
+            }
+        },
+        ..driving(|_, _| &["slot_1"])
+    };
+    let (mut scene, mine, mut log) = drive_alone(clean(50.0), setup);
+    let other = vehicles(&mut scene.server_world.lock().unwrap())[1];
+    let mut others = Log::default();
+    let mut met = None;
+    for _ in 0..600 {
+        log.frame(&mut scene, 0, mine);
+        others.look(&scene, 0, other);
+        let (&tick, state) = log.server.last_key_value().unwrap();
+        let fast = log.server.get(&(tick - 1)).unwrap_or(state).linear().z;
+        if met.is_none() && gap(state, &others.server[&tick]) < 0.03 {
+            met = Some((tick, fast));
+        }
+        if met.is_some_and(|(first, _)| tick >= first + 180) {
+            break;
+        }
+    }
+    let (first, fast) = met.expect("they never met");
+    println!("met at {fast} m/s");
+    assert!((-6.0..-4.0).contains(&fast), "{fast}");
+    let stands = others.server[&first];
+    let deepest = |log: &BTreeMap<u64, NetVehicle>| {
+        let after = log.range(first..);
+        after.fold(0.0f32, |m, (_, now)| m.max(-gap(now, &stands)))
+    };
+    let deepest = deepest(&log.server).max(deepest(&log.client));
+    let late = log.corrections.iter();
+    let late = late.filter(|c| c.0 > first + 30 && c.1 > 0.05).count();
+    no_overlap("a car", deepest, late, solid);
+    if solid {
+        let ends = log.server.last_key_value().unwrap().1.linear();
+        assert!(ends.length() < 0.2, "{ends:?}");
+    }
+}
+
+/// From the nose of one car to the tail of the other in the same lane.
+fn gap(behind: &NetVehicle, ahead: &NetVehicle) -> f32 {
+    let length = 2.0 * cars::car().chassis.half_extents_m[2];
+    behind.position().relative_to(ahead.position()).z - length
+}
+
+#[test]
+fn a_driver_stops_at_a_car_of_the_traffic() {
+    drives_at_a_standing_car(true);
+    drives_at_a_standing_car(false);
+}
+
+/// A player's car into one of the traffic that stands, at 14 m/s and 50 and 100 ms there and back.
+/// The server lets that one go before they touch, as population does (POP-29); the driver's client
+/// learns of it after the blow.
+#[test]
+fn a_driver_who_strikes_traffic_agrees_again() {
+    // One who brakes 0.2 s after the blow, and one who keeps the throttle down and pushes it on.
+    let brakes = |_, t: u64| -> &'static [&'static str] {
+        if t < 186 {
+            &["slot_1"]
+        } else {
+            &["slot_2"]
+        }
+    };
+    let cases: [(f32, bool); 4] = [(25.0, false), (50.0, false), (25.0, true), (50.0, true)];
+    for (ms, pushes) in cases {
+        let setup = Setup {
+            server: |world, reg, _| {
+                stage(world);
+                spawn_car(world, reg, at(30.0, RIDE_M, 20.0), 0.0);
+                standing(world, reg, true);
+            },
+            ..driving(if pushes { |_, _| &["slot_1"] } else { brakes })
+        };
+        let (mut scene, mine, mut log) = drive_alone(clean(ms), setup);
+        let other = vehicles(&mut scene.server_world.lock().unwrap())[1];
+        let mut met = None;
+        for _ in 0..900 {
+            log.frame(&mut scene, 0, mine);
+            let mut world = scene.server_world.lock().unwrap();
+            let state = |e| *world.get::<NetVehicle>(e).unwrap();
+            let (own, theirs) = (state(mine), state(other));
+            let mps = own.linear().length();
+            if met.is_none() && gap(&own, &theirs) < 0.1 + mps * 2.0 / 60.0 {
+                let stops = VehicleInput {
+                    brake: 1.0,
+                    ..VehicleInput::default()
+                };
+                leave_path(&mut world, other, stops).unwrap();
+                met = Some((log.server.len(), mps, theirs.position()));
+            }
+            if met.is_some_and(|(at, ..)| log.server.len() > at + 300) {
+                break;
+            }
+        }
+        let (count, mps, stood) = met.expect("they never met");
+        let first = *log.server.keys().nth(count - 1).unwrap();
+        let world = scene.server_world.lock().unwrap();
+        let now = world.get::<NetVehicle>(other).unwrap().position();
+        let thrown = now.distance(stood);
+        let (off_m, off_deg) = log.apart(first + 60);
+        println!(
+            "{ms} ms, pushes {pushes}: met at {mps} m/s, thrown {thrown} m; {} m apart in the first second, then \
+             {off_m} m and {off_deg} degrees",
+            log.apart(first).0
+        );
+        assert!((13.0..15.0).contains(&mps), "{mps}");
+        assert!(thrown > 1.0, "{thrown}");
+        if pushes {
+            // For as long as they push, their own car is a little ahead of the server's.
+            let later = log.apart(first + 180).0;
+            println!("{later} m when it stands");
+            assert!(off_m < 0.1 && later < 0.05, "{ms} ms: {off_m} m, {later} m");
+        } else {
+            assert!(off_m < 0.05, "{ms} ms: {off_m} m");
+        }
+    }
+}
+
+/// Somebody on foot walks against its tail for 3 s and more.
+fn walks_at_a_standing_car(solid: bool) {
+    let setup = Setup {
+        place: Some(|_| (at(30.0, 0.0, -2.0), 0.0)),
+        server: if solid {
+            |world, reg, _| {
+                stage(world);
+                standing(world, reg, true);
+            }
+        } else {
+            |world, reg, _| {
+                stage(world);
+                standing(world, reg, false);
+            }
+        },
+        ..driving(|_, _| &["move_forward"])
+    };
+    let mut scene = Scene::with(1, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let other = vehicles(&mut scene.server_world.lock().unwrap())[0];
+    let half = f64::from(cars::car().chassis.half_extents_m[2]);
+    let (mut met, mut deepest, mut late) = (None, 0.0f64, 0);
+    let mut before = scene.rollbacks(0);
+    for frame in 0..420 {
+        scene.frame();
+        let w = scene.server_world.lock().unwrap();
+        let tail = w.get::<NetVehicle>(other).unwrap().position().0.z + half;
+        let there = w.get::<NetPawn>(scene.pawns[0]).unwrap().z;
+        drop(w);
+        let own = scene.own_pawn(0).unwrap();
+        let mine = scene.clients[0].netcode.inspect(|p, _, _| {
+            let tick = p.newest_tick().unwrap_or(0);
+            let z = p.predicted_at::<NetPawn>(own, tick).map(|pawn| pawn.z);
+            (z, p.last_report().max_position_error_m)
+        });
+        let (mine, size) = mine.unwrap();
+        let nearest = there.min(mine.unwrap_or(there));
+        let into = tail + 0.3 - f64::from(nearest);
+        if met.is_none() && into > -0.1 {
+            met = Some(frame);
+        }
+        deepest = deepest.max(into);
+        let now = scene.rollbacks(0);
+        let after = met.is_some_and(|met| frame > met + 30);
+        late += usize::from(now != before && size > 0.05 && after);
+        before = now;
+    }
+    assert!(met.is_some_and(|met| met < 240), "{met:?}");
+    no_overlap("somebody on foot", deepest as f32, late, solid);
+}
+
+#[test]
+fn somebody_on_foot_stops_at_a_car_of_the_traffic() {
+    walks_at_a_standing_car(true);
+    walks_at_a_standing_car(false);
 }

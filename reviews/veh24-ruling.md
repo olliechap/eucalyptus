@@ -117,5 +117,7 @@ Decision Maker (delegated), 2026-12-26, before the merge: **approved as `done` o
 
 Decision Maker (delegated, asked in the merge review), 2026-12-27, on `91c85b393`: **the rule that came after the review is sound, and `turns.rs` stays as it is.** `done` stands with two additions, without a further review. They are in.
 
+VEH-34 changed this rule: `reviews/veh34-ruling.md`.
+
 1. A test of the rule by itself, `waits_for_one_that_is_further_on`.
 2. The build spec and the rustdoc of `corridor` say whom it waits for, for how long, and who does not wait.

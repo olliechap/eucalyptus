@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use euc_asset_db::AssetId;
 use euc_ecs::Resource;
-use euc_math::Vec3;
+use euc_math::{det, Vec3};
 use euc_physics::{Ccd, Collider, MassProps, RigidBody, ShapeRef};
 
 use crate::assists::Turning;
@@ -134,6 +134,7 @@ impl VehicleModel {
             .iter()
             .map(|axle| LookupTyre::bake(&MagicFormulaTyre, &axle.wheel.tyre))
             .collect();
+        let rigid = rigid_body(&desc.chassis);
         Ok(Self {
             tables,
             driveline: Arc::new(Driveline::new(&desc)),
@@ -147,8 +148,12 @@ impl VehicleModel {
             stiffest: stiffest(&desc),
             damage_layout: damage_layout(&desc.damage),
             hash: hash_of(&desc),
-            rigid: rigid_body(&desc.chassis),
-            followed: RigidBody::kinematic(),
+            rigid,
+            // With its centre of mass, or its velocity would be that of another point.
+            followed: RigidBody {
+                mass: rigid.mass,
+                ..RigidBody::kinematic()
+            },
             collider: Arc::new(collider),
             desc: Arc::new(desc),
         })
@@ -170,7 +175,7 @@ impl VehicleModel {
         &self.rigid
     }
 
-    /// Its body where something else moves it ([`crate::ExternalVehicle::Followed`]).
+    /// Its body where something else moves it: [`crate::ExternalVehicle::Followed`], or its path.
     pub(crate) fn followed_body(&self) -> &RigidBody {
         &self.followed
     }
@@ -182,6 +187,17 @@ impl VehicleModel {
 
     pub(crate) fn driveline(&self) -> &Driveline {
         &self.driveline
+    }
+
+    /// How far its origin is above level ground when it stands on its springs.
+    pub fn rest_height_m(&self) -> f32 {
+        self.stance.ride().height_m
+    }
+
+    /// How far its nose is up when it stands on its springs on level ground, in radians: its load
+    /// is not in the middle of its axles.
+    pub fn rest_pitch_rad(&self) -> f32 {
+        -det::atan2(self.stance.ride().rear, 1.0)
     }
 
     /// Where the front and the rear axle are along the chassis, and how it stands on its springs on

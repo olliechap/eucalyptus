@@ -7035,3 +7035,33 @@ In release on a 4-core container:
 | Hero tile, all on the spot | 9.7 ms | 3.1 ms |
 
 **Tests.** `tests/height_field_batch.rs`: `a_field_given_as_values_is_the_ground_of_its_bytes`, 2,000 rays and 30 bodies over 180 steps, equal bit for bit, without a grid, off the origin and on the corner of four regions, with holes and eight materials; `a_bad_field_is_refused_as_its_bytes_are`, 16 cases with the same words; `handles_come_from_the_content_and_nothing_else`, on 1 and 4 threads, with 12 changes that each give another; and `a_field_makes_its_contact_form_once_and_off_the_tick`.
+
+### PHYS-86 Parts that are gone before a batch goes in
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | PHYS-56, TERR-44 | todo |
+
+**Scope.** Outline, filed by `reviews/terr44-review.md`; expand before starting. A cell of 1,500 trees and rocks with 99
+of them felled takes 1.51 ms of the tick to go live, for a row of 1.0: the batch goes in whole, and every piece is built
+again without what is gone. Let a prepared batch be told on the job which parts are gone, with the handles of the whole
+batch, so that the insert puts the right pieces in. To settle: how a payload kind learns of a cell's recorded removals
+while it stages, since they are in the cell's delta until its entities spawn. Second, preparing and `destructible` for
+the same cell take 4.0 ms on a worker: see what of it is done twice. Not before a game has such a cell, or the reference
+machine is over a row.
+
+### PHYS-87 A sleeping body before a fast kinematic one, on the backend's step
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PHYS-11c | todo |
+
+**Scope.** Outline, filed by `reviews/pop28-crate-ruling.md`; expand before starting. With `physics.backend: rapier` a
+sleeping dynamic body that a fast kinematic body meets is only woken in the tick of the first overlap, and pushed in the
+next. A car on its path at 14 m/s is 0.45 m into a crate of 0.5 m by then and presses it down: 2.9 m/s at most, for
+15.2 with the crate awake and 14.0 asleep on the in-house step. One way: before the step, wake what sleeps and meets the
+swept box of a moving kinematic body, as `choose_proxies` works them out for `step_subset`. To settle: what it costs a
+tick with many movers and thousands asleep; that what lies on a slow lift or beside a door still comes to rest; region
+copies and held bodies; that a restore and a subset step wake the same ones; whether a fast dynamic body has the same
+fault. When it is done, `a_crate_in_the_road` asks for "thrown" asleep on both steps. Not before a game that chooses
+`rapier` needs it.

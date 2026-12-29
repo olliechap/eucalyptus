@@ -14,6 +14,8 @@ const ACROSS: f32 = 0.5;
 const ENDS: f32 = 0.96;
 /// How far from the edge of the way it stops, in metres.
 const SPARES_M: f32 = 0.25;
+/// And how far beyond it, where another that turns beside it leaves it no room.
+const OVER_M: f32 = 0.5;
 /// Across the way it needs so much more than it is long, on each side.
 const ROOM_M: f32 = 0.38;
 /// How much tighter it turns with its wheels at the stop than it may at speed.
@@ -26,12 +28,23 @@ const STANDS_MPS: f32 = 0.3;
 const LEANS: f32 = 0.6;
 /// Slower than this, and about to stop, it changes to back or to ahead.
 const CHANGES_MPS: f32 = 2.0;
+/// Faster than this it is not held, and ought to come round.
+const GOES_MPS: f32 = 1.0;
 /// How far it goes at least before it changes again, if it can.
 const SWINGS_M: f32 = 0.5;
 /// How near another that turns it waits for, beyond both of their lengths, and how long for one that
 /// stands.
 const LEAVES_M: f32 = 2.0;
 const WAITS_S: f32 = 2.5;
+/// The first for one that cannot back, in radii of its turn: its circle and the other's are to be clear
+/// of each other.
+const SWEEPS: f32 = 2.5;
+/// Where its nose still points against the way it does not wait beside that one, where it would be in
+/// its way, but drives on from it so fast at most, until it takes itself to be shut in, and turns there.
+const DRIVES_ON: f32 = -0.9;
+const DRIVES_ON_MPS: f32 = 3.0;
+/// Slower than this it does not drive on.
+const CREEPS_MPS: f32 = 0.3;
 /// How long the brakes take when it is to stand.
 const ENDS_S: f32 = 0.05;
 /// How long its feet and its brakes take.
@@ -92,7 +105,9 @@ impl Turn<'_> {
             };
             let nears =
                 |by_m: f32| touches(at, &then, by_m) && !touches(&self.driver.own, other, by_m);
-            [SPARES_M, 0.2 * SPARES_M].into_iter().any(nears)
+            [SPARES_M, 0.4 * SPARES_M, 0.16 * SPARES_M]
+                .into_iter()
+                .any(nears)
         })
     }
 
@@ -208,9 +223,11 @@ pub(super) fn comes_round(
     };
     let round = if side < 0.0 { -1.0 } else { 1.0 };
     let mut others = [None; MINDS];
+    // One that cannot back needs to see those that its circle may meet.
+    let sees_m = 3.0 + if backs { 0.0 } else { 2.0 * driver.tightest_m };
     let near = bodies.filter(|other| {
         let far = own.half.y + other.half.y + own.half.x + other.half.x;
-        other.at.length() < far + 0.5 * other.goes.length() + 3.0
+        other.at.length() < far + 0.5 * other.goes.length() + sees_m
     });
     for (place, other) in others.iter_mut().zip(near) {
         *place = Some(other);
@@ -238,7 +255,8 @@ pub(super) fn comes_round(
         radius: driver.tightest_m * if driver.two_wheeler { WIDER } else { TIGHTER },
         base_m: driver.base_m(),
         // One for which the way is too narrow leaves it by no more than it must.
-        half: (here.half - SPARES_M).max(own.half.length() + ROOM_M),
+        half: (here.half + if state.turns_wide { OVER_M } else { -SPARES_M })
+            .max(own.half.length() + ROOM_M),
     };
     let speed = driver.speed;
     // A rider has it lie over in no time only where he goes slowly.
@@ -267,11 +285,34 @@ pub(super) fn comes_round(
             return Some(input);
         }
         // Two that turn beside each other end nose to nose: whoever is further on goes first.
+        // One that cannot back needs its whole circle free of the other's. As it waits it falls behind
+        // that one, and still waits. What stands it sees on its own circle.
         let waits = others.iter().flatten().any(|other| {
-            other.at.dot(here.way) > 0.0
+            let sweeps = !backs && other.goes.length() > STANDS_MPS;
+            let leaves = if sweeps {
+                SWEEPS * turn.radius
+            } else {
+                LEAVES_M
+            };
+            (other.at.dot(here.way) > 0.0 || sweeps && state.waits)
                 && other.ahead.dot(here.way) < ENDS
-                && other.at.length() < own.half.length() + other.half.length() + LEAVES_M
+                && other.at.length() < own.half.length() + other.half.length() + leaves
         });
+        state.waits = waits && !backs;
+        // Not off the beginning of the way.
+        let room = here.along > looks + 4.0 * own.half.y;
+        if waits && room && along < DRIVES_ON && state.turned_s < SHUT_IN_S {
+            let most = turn.going(1.0, true).1;
+            if most > CREEPS_MPS {
+                let to = turn.way.place(here.along - looks)?;
+                let aim = Aim {
+                    point: to.middle + right_of(to.way) * here.right,
+                    speed: most.min(DRIVES_ON_MPS),
+                    turns: 0.0,
+                };
+                return Some(driver.drives(aim).0);
+            }
+        }
         if waits && state.turned_s < WAITS_S {
             return Some(VehicleInput {
                 brake: 1.0,
@@ -279,8 +320,17 @@ pub(super) fn comes_round(
                 ..VehicleInput::default()
             });
         }
-        state.turns = round as i8;
+        // What it waited does not count.
+        (state.turns, state.turned_s) = (round as i8, 0.0);
     }
+    // Two that stand across the way nose to nose have no room to swing: over the edge there is some.
+    let beside =
+        |other: &&Seen| other.at.length() < own.half.length() + other.half.length() + LEAVES_M;
+    let mut beside = others.iter().flatten().filter(beside);
+    state.turns_wide |= state.turned_s >= WAITS_S
+        && beside
+            .clone()
+            .any(|other| other.ahead.dot(here.way).abs() < ENDS);
     let mut goes = if state.turns_back { -1.0 } else { 1.0 };
     // It has gone straight until there is room to turn.
     state.turns_not &= turn.free(goes, false, SWINGS_M) < SWINGS_M;
@@ -303,7 +353,12 @@ pub(super) fn comes_round(
     let mut on = goes * speed;
     let ends =
         on < CHANGES_MPS && free <= on.max(0.0) * (0.5 * on / driver.brakes_with() + ENDS_S) + 0.02;
-    if backs && (ends || state.slow_s > tuning.stuck_s) {
+    // Both drive and it comes no further round: they turn against each other, flank to flank.
+    let leans = goes > 0.0
+        && on > GOES_MPS
+        && state.turned_s > WAITS_S
+        && beside.any(|other| other.goes.length() > GOES_MPS);
+    if backs && (ends || leans || state.slow_s > tuning.stuck_s) {
         state.turns_back = !state.turns_back;
         state.slow_s = 0.0;
         goes = -goes;

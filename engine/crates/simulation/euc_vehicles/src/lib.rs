@@ -68,6 +68,7 @@ mod manoeuvre;
 mod model;
 mod net;
 mod path;
+mod path_body;
 mod place;
 mod planner;
 mod plugin;
@@ -113,7 +114,11 @@ pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
-pub use place::{may_place_vehicle, place_vehicle, place_vehicles, VehiclePlace};
+pub use path_body::{can_follow_path, give_path_body, has_path_body, leave_path, take_path_body};
+pub use place::{
+    may_place_vehicle, place_vehicle, place_vehicles, spawn_standing_vehicle, vehicle_pose,
+    vehicle_velocity, VehiclePlace,
+};
 pub use planner::{predict_path, predict_vehicle};
 pub use plugin::{
     VehicleSet, VehicleSettings, VehiclesPlugin, CHASSIS, DAMAGE, FOLLOW, LOD, SETTING_KEYS,
@@ -154,4 +159,19 @@ pub enum Fidelity {
     Reduced,
     /// Follows its [`KinematicPath`] with no physics body, or stands without one.
     Kinematic,
+}
+
+#[cfg(test)]
+mod tests {
+    /// This crate is optimised in debug builds too (BUILD-52), and overflow still panics in them.
+    #[test]
+    fn a_debug_build_keeps_its_checks() {
+        let exe = std::env::current_exe().unwrap();
+        if !exe.components().any(|part| part.as_os_str() == "debug") {
+            return;
+        }
+        assert!(std::hint::black_box(cfg!(debug_assertions)));
+        let adds = || std::hint::black_box(u8::MAX) + std::hint::black_box(1);
+        assert!(std::panic::catch_unwind(adds).is_err());
+    }
 }

@@ -20,6 +20,7 @@ use crate::hull::{tick_of, StepWater, VehicleWater, WorldWater};
 use crate::lean::RiderMotions;
 use crate::lod::{is_still, LodSystem, VehicleFocus, VehicleLod, VehicleLodStats};
 use crate::model::vec3;
+use crate::path_body::PathBody;
 use crate::rest::{is_at_rest, stands, Asked, Held, Rest, Resting};
 use crate::telemetry::{TelemetrySystem, VehicleTelemetry};
 use crate::wheels::{
@@ -252,6 +253,7 @@ impl VehiclesPlugin {
         world.register_reflected::<VehicleLod>("euc_vehicles::VehicleLod");
         world.register_reflected::<KinematicPath>("euc_vehicles::KinematicPath");
         world.register_reflected::<Follow>("euc_vehicles::Follow");
+        world.register_reflected::<PathBody>("euc_vehicles::PathBody");
         world.register_reflected::<VehicleDamage>("euc_vehicles::VehicleDamage");
         world.register_reflected::<PursuitState>("euc_vehicles::PursuitState");
         // Read out of the rest, so it adds nothing to a state's hash.
@@ -495,6 +497,19 @@ fn chassis_collider(model: &VehicleModel, had: Option<Collider>) -> Collider {
     }
 }
 
+/// Whether something else than physics moves a vehicle that has a body: whoever is marked as its
+/// mover, or its path.
+fn is_followed(
+    vehicle: &Vehicle,
+    external: Option<&ExternalVehicle>,
+    path_body: Option<&PathBody>,
+) -> bool {
+    match vehicle.fidelity {
+        Fidelity::Kinematic => path_body.is_some(),
+        _ => external == Some(&ExternalVehicle::Followed),
+    }
+}
+
 /// The body a vehicle has: kinematic where something else moves it.
 fn chassis_rigid(model: &VehicleModel, followed: bool) -> &RigidBody {
     if followed {
@@ -524,7 +539,12 @@ enum Change {
 
 /// All that the system looks at of a vehicle, read at once: most ticks change nothing.
 type Parts = (
-    (Entity, &'static Vehicle, Option<&'static ExternalVehicle>),
+    (
+        Entity,
+        &'static Vehicle,
+        Option<&'static ExternalVehicle>,
+        Option<&'static PathBody>,
+    ),
     (
         Option<&'static VehicleTelemetry>,
         Option<&'static VehicleDamage>,
@@ -559,7 +579,7 @@ impl ChassisSystem {
             world.resource::<PhysicsWorld>(),
         ) {
             for (vehicle, own, physical) in vehicles.iter(world) {
-                let (entity, vehicle, external) = vehicle;
+                let (entity, vehicle, external, path_body) = vehicle;
                 let (telemetry, damage, wheels, pairing, follow) = own;
                 let (rigid, collider, at, velocity) = physical;
                 if telemetry.is_none() {
@@ -588,17 +608,18 @@ impl ChassisSystem {
                 if vehicle.fidelity != Fidelity::Kinematic && follow.is_some() {
                     self.changes.push((entity, Change::Unfollow));
                 }
-                if vehicle.fidelity == Fidelity::Kinematic {
+                let model = models.get(vehicle.model);
+                let followed = is_followed(vehicle, external, path_body);
+                if vehicle.fidelity == Fidelity::Kinematic && !(followed && model.is_some()) {
                     if rigid.is_some() || collider.is_some() {
                         self.changes.push((entity, Change::NoBody));
                     }
                     continue;
                 }
                 // An unloaded model leaves the vehicle as it is until the loader brings one.
-                let Some(model) = models.get(vehicle.model) else {
+                let Some(model) = model else {
                     continue;
                 };
-                let followed = external == Some(&ExternalVehicle::Followed);
                 let new_rigid = rigid != Some(chassis_rigid(model, followed));
                 if new_rigid {
                     self.changes.push((entity, Change::Body));
@@ -691,8 +712,10 @@ impl ChassisSystem {
                     if let Some(pairing) = world.get_mut::<Pairing>(entity) {
                         pairing.waiting = None;
                     }
-                    let followed =
-                        world.get::<ExternalVehicle>(entity) == Some(&ExternalVehicle::Followed);
+                    let followed = world.get::<Vehicle>(entity).is_some_and(|vehicle| {
+                        let external = world.get::<ExternalVehicle>(entity);
+                        is_followed(vehicle, external, world.get::<PathBody>(entity))
+                    });
                     world.insert(entity, *chassis_rigid(&model, followed))
                 }
                 Change::Wheels => {
