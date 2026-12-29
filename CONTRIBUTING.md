@@ -236,6 +236,14 @@ same programs and tests, and the line says `test programs at once: N`. Use the n
 most 4 on 16 GB of memory. Do not use it on a validation layer at 1.4.304 or later yet
 (`reviews/validation-layer-ruling.md`).
 
+Debug builds optimise the physics crates (BUILD-52), so a build after a change to `euc_physics` takes
+about 2 CPU minutes more. For one short test turn it off, with one option for each crate that you
+change:
+
+```bash
+cargo test --config 'profile.dev.package.euc_physics.opt-level=0' -p euc_physics --test step
+```
+
 In a cloud container or on a small disk: export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0` and delete `engine/target` before a full run, or the disk fills
 part way; run `git fetch origin main` first, because the Miri step compares against

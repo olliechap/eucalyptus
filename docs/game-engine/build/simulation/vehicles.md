@@ -2134,7 +2134,7 @@ Two side by side (`two_come_round_where_the_way_begins`), 120 pairs of cars and 
 
 Tried, and left out: waits of 5, 8 and 12 s before it turns after all (no better); one of a locked pair that turns back (no better). One that has driven on for 5 s says for a moment that it is stuck though nothing shuts it in.
 
-In debug the tests of `pursuit_box` take about 80 CPU minutes a physics step; BUILD-52 is to bring that down. What is left is VEH-35's.
+In debug the tests of `pursuit_box` took about 80 CPU minutes a physics step; since BUILD-52 it is about 6. What is left is VEH-35's.
 
 `waits_for_one_that_is_further_on` (`tests/pursuit.rs`) pinned the old rule, that one always waits. It now asks that it drives on where there is room, and that it waits as before where there is not.
 

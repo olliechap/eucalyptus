@@ -500,3 +500,13 @@ exr = { version = "1.74", default-features = false }
 symphonia = { version = "0.6", default-features = false, features = ["flac", "mp3", "ogg", "vorbis"] }
 ufbx = "0.11"
 meshopt = "0.6"
+
+# What a physics test spends its time in is optimised in debug builds too: without it the tests of
+# euc_physics and euc_vehicles take about ten times as long. Debug assertions and overflow checks stay
+# on (BUILD-52; xtask/src/physics_step.rs tests that nothing else is set here). A crate that many change,
+# such as euc_ecs, is left out: it would make everybody's builds slower.
+[profile.dev.package]
+euc_physics = { opt-level = 2 }
+euc_vehicles = { opt-level = 2 }
+parry3d = { opt-level = 2 }
+rapier3d = { opt-level = 2 }
