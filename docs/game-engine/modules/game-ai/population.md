@@ -362,7 +362,7 @@ cars at the kerb among 150 take 0.002 ms a tick more, in a 4-core container. Lim
 - In a street of two lanes each way it gets over to the outer lane where there is a gap. One that is not there in time
   stops in its lane.
 - It is a car of the traffic all the time: it counts among them, needs its record, and goes when it is far off. A record
-  that dwells comes alive in the lane, driving, as before (POP-31).
+  that dwells comes alive in the lane, driving, as before (POP-32).
 - Lorries and buses stop in their lane. A car longer than 4.5 m keeps all three spots while it stands.
 - Without `ParkedCars` there is no kerb, and that is not for online games yet (POP-26): there a car stops in its lane.
 - A vehicle that somebody leaves within about 7 m before it keeps it at the kerb until that is gone.
@@ -371,8 +371,29 @@ cars at the kerb among 150 take 0.002 ms a tick more, in a 4-core container. Lim
 - While cells load, a car on its way may lose its place and take another, or stop in its lane.
 - One on its way gives its place up for somebody who stands in its lane before it, and goes round them or stops there.
 
-**Still to do.** Cars that steer by themselves (POP-14), parked cars that drive off and traffic that parks for good
-(POP-31), parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and
+**Built, in review (parked cars that drive off, POP-31).** Now and then a parked car starts, pulls out when there is a
+gap, and drives away in the traffic. `PopulationProfile::parked_leave_per_h` says how often one does; 0 is never, and
+then everything runs as before, bit for bit. It is the same car: near a player the same entity, by
+`euc_vehicles::take_path`, in one tick and within 0.001 mm; further off it gets an entity where the list has it. It waits
+as a parked car until its whole way out is free, nobody is within 1.5 m of it, its street keeps three of four of the cars
+that the hour wants, and its district has room for one more. The hook is `MemberHooks::drives_off`, which calls
+`unparked` and `spawned` if a game does not say otherwise. Its spot stays empty for 2 minutes and then, unseen, takes
+another car. Tests: `tests/leaving.rs`; `the_way_out_is_free`: 0.08 m at least to the car ahead, for every length, place
+and bend; `one_that_begins_gets_over_from_the_list`: 2,000 random streets, 4,200 cars, each out within 6.2 s. Four cars
+that wish to go and may not take 0.02 ms a tick, in a 4-core container. Limits:
+- Nobody gets in: an empty car starts (POP-06). No lights or engine before it moves; a game can add them in
+  `drives_off`, which runs in the tick before.
+- It only drives forwards. One that is boxed in stays, so at a share of 0.6 far fewer leave than the rate says.
+- In view a street loses up to a quarter of its cars and gets none back (POP-32). A piece of lane with one car may lose
+  it, and one with two or three keeps all but one.
+- Its tail goes up to 0.21 m over the outer edge of the parking lane as it leaves.
+- Those that leave come on top of the traffic, up to 1.1 times the target. In a town that few cars drive out of, no more
+  leave then until some have gone.
+- After it has left, a car is as any made one: it wanders, and goes unseen.
+- 256 spots are remembered. With more the first car may stand there again.
+- Not for online games (POP-26). Nothing is saved.
+
+**Still to do.** Cars that steer by themselves (POP-14), traffic that parks for good (POP-32), parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and
 `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians, dispatch, schedules and
 overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that
 use them.
@@ -436,7 +457,7 @@ tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3
 9. **Schedules and activities**: activity templates (commute, work, shop, eat, party, sleep), location tags on buildings/POIs, opening hours, per-archetype daily schedule generator seeded per agent.
 10. **`TrafficController`**: signal plans per junction (fixed-time with phases, actuated by queue presence, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
 11. **Traffic rules and driver model**: intelligent driver model (IDM) for car-following speed, MOBIL for lane changes, gap acceptance at junctions, yielding to emergency vehicles, reaction to player driving (horn, swerve, road rage via behaviour). Minimal-tier traffic follows a `KinematicPath` built here; Active and Reduced vehicles are driven by behaviour's driver task.
-12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that stop at the kerb (POP-25); parked cars that drive off, and owners linked to virtual agents (POP-31).
+12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that stop at the kerb (POP-25); parked cars that drive off (POP-31); traffic that parks for good, and owners linked to virtual agents (POP-32).
 13. **Incident and `ResponseDispatcher`**: incidents (crime, fire, crash, medical) created by gameplay's `ReportIncident`, behaviour's `CallPolice` events, or ambient generation; dispatcher selects units from virtual/active pools by ETA, spawns them out of view, routes them, assigns brain goals.
 14. **Wanted-system hooks**: `set_wanted`, called by gameplay's wanted-heat rules with a level and last-seen position; population converts the level to a response (units, roadblocks, helicopters) using data tables, and reports line-of-sight loss back to gameplay, whose rules decay heat.
 15. **Wildlife ecology**: species habitats (biome tags from terrain), herd/flock simulation (boids at low LOD), predator-prey events, time-of-day activity, spawn budgets separate from humans.
@@ -892,7 +913,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, `give_path_body`, `take_path_body`, `leave_path`, `can_follow_path`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, `give_path_body`, `take_path_body`, `take_path`, `leave_path`, `can_follow_path`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |

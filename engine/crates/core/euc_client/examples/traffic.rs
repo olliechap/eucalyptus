@@ -2,6 +2,7 @@
 //! junctions, drawn as boxes, because the engine ships no art. The middle junction has no
 //! lights: cars give way there.
 //! Cars are parked along every street; those near the camera are vehicles that stand and sleep.
+//! Now and then one of them pulls out and drives away.
 //! Somebody walks across a street and back, and the cars stop for them. A car that is not
 //! population's stands in another street, and the traffic goes round it.
 //! Cars near the camera have a body: in one street they push loose crates about, and somebody who
@@ -82,6 +83,8 @@ const CARS: u32 = 60;
 const FILLS_TICKS: u64 = 5 * TICK_HZ as u64;
 /// The share of the parking spots that are taken.
 const PARKED: f32 = 0.4;
+/// How often a parked car that can get out drives off, an hour.
+const LEAVE_PER_H: f32 = 4.0;
 /// From the middle of the widest street over its parking lane, and half a metre more.
 const HALF_ROAD_M: f32 = 9.8;
 /// The walk down a street: how fast, and from where to where along x.
@@ -478,6 +481,7 @@ impl Town {
             archetypes: drivers.into(),
             vehicles: DensityCurve::flat(30.0),
             parked: DensityCurve::flat(PARKED),
+            parked_leave_per_h: LEAVE_PER_H,
             ..PopulationProfile::default()
         };
         let town = DistrictId(1);
@@ -830,9 +834,11 @@ impl TrafficGame {
             .into_iter()
             .filter_map(|(id, entity, half)| {
                 let place = drawn_transform(&self.town.world, entity)?;
+                // As it was painted when it was parked.
+                let member = self.town.world.get::<PopulationMember>(entity)?;
                 Some((
                     Drawn::Drives(id),
-                    id.0,
+                    member.appearance_seed,
                     place.position,
                     place.rotation,
                     half,

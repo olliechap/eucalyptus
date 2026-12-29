@@ -111,6 +111,11 @@ impl District {
     fn is_short(&self) -> bool {
         self.live as f32 + 0.5 <= self.target
     }
+
+    /// The most cars it is left with.
+    fn most(&self) -> f32 {
+        (self.target * TOO_MANY).ceil()
+    }
 }
 
 /// A place for the front of a car.
@@ -420,7 +425,7 @@ impl TrafficDensity {
     /// Which made cars are to go: those that bring a district with too many down to its target,
     /// from the areas with the most too many, the farthest first.
     fn choose_leaving(&mut self, traffic: &mut TrafficVehicles) {
-        let too_many = |d: &District| d.live as f32 > (d.target * TOO_MANY).ceil();
+        let too_many = |d: &District| d.live as f32 > d.most();
         let districts = &self.districts;
         let in_area = |c: &Counted| (c.district, c.area);
         let cars = &mut self.cars;
@@ -575,10 +580,8 @@ impl TrafficDensity {
         self.tries += 1;
         let slot = self.slots[rng.range_u32(area.from..area.to) as usize];
         let s_m = slot.s_m + (rng.f32() - 0.5) * SLOT_EVERY_M;
-        while store.contains(AgentId(self.next_id)) {
-            self.next_id += 1;
-        }
-        let id = AgentId(self.next_id);
+        let id = self.next_id(store);
+        self.next_id = id.0;
         let made = tables
             .profile_at(area.district as usize)
             .pick(ArchetypeRole::Vehicle, rng.f32())
@@ -617,6 +620,33 @@ impl TrafficDensity {
         Some(made)
     }
 
+    /// The id of the next car that is made.
+    pub(crate) fn next_id(&self, store: &VirtualAgentStore) -> AgentId {
+        let mut id = AgentId(self.next_id);
+        while store.contains(id) {
+            id.0 += 1;
+        }
+        id
+    }
+
+    /// Whether the district at a place may have one more car and still not have too many: a parked
+    /// one that drives off. Nowhere that is not counted.
+    pub(crate) fn has_room(&self, map: &DistrictMap, pos: WorldPos) -> bool {
+        let area = self.area_at(map, pos).map(|at| &self.areas[at as usize]);
+        let district = area.map(|area| self.districts[area.district as usize]);
+        district.is_some_and(|d| (d.live + 1) as f32 <= d.most())
+    }
+
+    /// Counts a car that joined at a place, with the id of [`TrafficDensity::next_id`].
+    pub(crate) fn joined(&mut self, map: &DistrictMap, pos: WorldPos, id: AgentId) {
+        self.next_id = id.0 + 1;
+        if let Some(at) = self.area_at(map, pos) {
+            let area = &mut self.areas[at as usize];
+            area.live += 1;
+            self.districts[area.district as usize].live += 1;
+        }
+    }
+
     /// Whether the traffic table has this archetype; a warning, once, if not.
     fn may_drive(&mut self, traffic: &TrafficVehicles, archetype: ArchetypeId) -> bool {
         let known = traffic.has_model(archetype);
@@ -630,7 +660,7 @@ impl TrafficDensity {
 }
 
 /// The tier a member that comes alive at `pos` gets.
-fn come_tier(onlookers: Onlookers, pos: WorldPos) -> PopTier {
+pub(crate) fn come_tier(onlookers: Onlookers, pos: WorldPos) -> PopTier {
     let distance = nearest(onlookers.sources, onlookers.rules, pos);
     tier_for(distance, PopTier::Virtual, false, onlookers.rules)
 }

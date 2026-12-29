@@ -18,14 +18,14 @@ use std::time::Instant;
 
 use euc_ecs::{Component, Entity, World};
 use euc_math::{DVec3, Quat, Rng, StreamId, Vec3, WorldPos};
-use euc_nav::{LaneGraph, SignalState};
+use euc_nav::{LaneGraph, LaneKind, SignalState};
 use euc_physics::{Velocity, WorldTransform};
 use euc_population::{
     population_tick_on_lanes, send_member, ActivityRef, AgentId, AgentKind, ArchetypeId,
     DensityCurve, DriverParams, Errand, LaneRouter, LaneRoutes, MemberHooks, NoHooks, ParkedCars,
-    ParkedStats, PopulationMember, PopulationProfile, RoadUser, TierRules, TierSource, Traffic,
-    TrafficCar, TrafficFlow, TrafficVehicles, TripEnd, ViewCone, VirtualAgent, VirtualAgentStore,
-    VirtualPlanner, VirtualSim, VirtualSimConfig,
+    ParkedStats, PopulationMember, PopulationProfile, PopulationTiers, RoadUser, RoadUsers,
+    TierRules, TierSource, Traffic, TrafficCar, TrafficFlow, TrafficVehicles, TripEnd, ViewCone,
+    VirtualAgent, VirtualAgentStore, VirtualPlanner, VirtualSim, VirtualSimConfig,
 };
 use euc_reflect::Reflect;
 use euc_vehicles::{has_path_body, spawn_vehicle, Fidelity, KinematicPath, Vehicle, VehicleSpawn};
@@ -974,6 +974,73 @@ fn bench_parked_cars() {
         "after a chunk went {:.4} ms, after it came {:.4} ms",
         after[0], after[1]
     );
+
+    let [[none, none_worst], [four, four_worst]] = wishes_refused();
+    println!(
+        "a town that stands still: nobody wishes to leave {none:.4} ms, worst {none_worst:.4}; four wish and are refused {four:.4} ms, worst {four_worst:.4}"
+    );
+}
+
+/// What a tick takes, and the slowest, in a town in which no parked car wishes to drive off, and in one
+/// in which four do all the time and are refused at the last question: somebody stands in every lane
+/// (POP-31).
+fn wishes_refused() -> [[f64; 2]; 2] {
+    let mut towns = [0.0, 12.0].map(|per_h| {
+        let mut town = Town::new(
+            roads::parked_grid(21, 13, 100.0).graph(),
+            TierRules::default(),
+            NoHooks,
+        );
+        town::ground(&mut town.world, 2_500.0);
+        let models = town::models().into_iter();
+        let vehicles = models.map(|(a, m)| (a, m.vehicle)).collect();
+        town.world.insert_resource(ParkedCars::new(5, vehicles));
+        let tiers = town.world.resource_mut::<PopulationTiers>().unwrap();
+        tiers.rules.min_spawn_m = 0.0;
+        town.sources(town::everywhere(500.0, 601.75));
+        // More than the hour wants later, so that the street keeps its cars.
+        for (share, s) in [(0.5, 10), (0.4, 60)] {
+            let profile = PopulationProfile {
+                parked: DensityCurve::flat(share),
+                parked_leave_per_h: per_h,
+                ..town::profile("town", if share < 0.5 { 20.0 } else { 0.0 }, town::MIX)
+            };
+            town.dense(profile, Vec::new(), 1);
+            if share < 0.5 {
+                let mut people = Vec::new();
+                for (_, lane) in town.lanes.lanes().filter(|l| l.1.kind() == LaneKind::Car) {
+                    let steps = (0..60).map(|k| 1.0 + 3.0 * k as f32);
+                    for s_m in steps.take_while(|s_m| *s_m < lane.length_m()) {
+                        let pos = lane.point_at(s_m);
+                        if pos.relative_to(town::at(500.0, 601.75)).length() < 330.0 {
+                            people.push(RoadUser::person(pos, Vec3::ZERO));
+                        }
+                    }
+                }
+                town.world.insert_resource(RoadUsers(people));
+                let tiers = town.world.resource_mut::<PopulationTiers>().unwrap();
+                tiers.rules.min_spawn_m = 1.0e6;
+            }
+            for _ in 0..s * HZ {
+                town.tick();
+            }
+        }
+        town
+    });
+    let mut spent = [[0.0f64; 2]; 2];
+    for _ in 0..TICKS {
+        for (town, spent) in towns.iter_mut().zip(&mut spent) {
+            let start = Instant::now();
+            town.populate();
+            let ms = start.elapsed().as_secs_f64() * 1_000.0;
+            *spent = [spent[0] + ms / f64::from(TICKS), spent[1].max(ms)];
+        }
+    }
+    for town in &towns {
+        let stats = town.world.resource::<ParkedCars>().unwrap().stats();
+        assert!(stats.shown > 500 && stats.drove_off == 0, "{stats:?}");
+    }
+    spent
 }
 
 /// The town of [`town`] with 64 road users: 8 that drive in the lanes, 16 that cross and 40 on the

@@ -114,7 +114,9 @@ pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
-pub use path_body::{can_follow_path, give_path_body, has_path_body, leave_path, take_path_body};
+pub use path_body::{
+    can_follow_path, give_path_body, has_path_body, leave_path, take_path, take_path_body,
+};
 pub use place::{
     may_place_vehicle, place_vehicle, place_vehicles, spawn_standing_vehicle, vehicle_pose,
     vehicle_velocity, VehiclePlace,

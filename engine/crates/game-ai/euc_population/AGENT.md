@@ -75,6 +75,10 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   anything that takes that road (`keeps_its_way_m`, `goes_round`). Whatever new way there is for a car to come nearer
   ahead of another must ask the same. The flow holds the spots; the list of parked cars asks it (`TrafficFlow::holds`).
   Tests: `tests/kerb.rs`, and `one_that_begins_gets_over` in `src/traffic.rs`, which finds what the towns do not.
+- A parked car that drives off (POP-31) changes over in one tick or not at all: `may_drive_off` in `src/parked_cars.rs`
+  asks everything and only reads, `drives_off` does it. A new reason to stay goes into the first. `src/leaving.rs` has
+  who wishes to and which spots were left. At a rate of 0 the towns keep their hashes. Tests: `tests/leaving.rs`,
+  `the_way_out_is_free`, and `one_that_begins_gets_over_from_the_list` in `src/traffic.rs`.
 - Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

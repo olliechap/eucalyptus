@@ -1,7 +1,8 @@
 //! Parked cars (module spec, "Density and spawning"; POP-17): what stands in the parking lanes
 //! round the sources. All of them are on a list that a game draws; those near a source are vehicles
 //! too, which stand still and sleep. What stands in a spot follows from the seed, the spot and the
-//! hour, so the same car is back when the player is. Nobody comes or goes in view.
+//! hour, so the same car is back when the player is. Nobody comes or goes in view, unless it drives off
+//! (POP-31): then it goes from the list to the traffic in one tick, with the entity it has.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,22 +11,28 @@ use euc_ecs::{Component, Entity, Resource, Without, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_nav::{Lane, LaneGraph, LaneId, LaneKey, LaneKind};
 use euc_vehicles::{
-    spawn_standing_vehicle, vehicle_pose, Fidelity, KinematicPath, Vehicle, VehicleDamage,
-    VehicleError, VehicleModel, VehicleModels,
+    make_vehicle, spawn_standing_vehicle, take_path, vehicle_pose, Fidelity, KinematicPath,
+    Vehicle, VehicleDamage, VehicleError, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn,
 };
 
-use crate::kerb::{Looks, Place};
+use crate::kerb::{sweeps_m, AtKerb, Looks, Place};
 use crate::lane_change::next_piece;
+use crate::leaving::{is_at as somebody_is_at, keeps, wishes_now, LeftSpots, Wishes};
 use crate::parking::{
-    draw, fits, place_in, spots_of, whole_spots, widest_half_m, Spot, SpotKey, Strip, SPOT_M,
+    draw, draw_after, fits, place_in, spots_of, whole_spots, widest_half_m, Spot, SpotKey, Strip,
+    SPOT_M,
 };
 use crate::road_users::{RoadUser, Vehicles};
 use crate::tiers::unseen;
-use crate::traffic::to_change_m;
+use crate::traffic::{right_at, to_change_m, FromKerb, CAR_LENGTH_M, CAR_WIDTH_M, CREEP_M};
+use crate::traffic_density::come_tier;
+use crate::traffic_vehicles::{goes_on, Onlookers};
 use crate::{
-    ArchetypeId, ArchetypeRole, DensityInputs, DistrictMap, MemberHooks, PopulationProfile,
-    PopulationSources, PopulationTables, PopulationTiers, TierRules, TierSource, TrafficFlow,
-    TrafficVehicles, VirtualSim,
+    ActivityRef, AgentId, AgentKind, ArchetypeId, ArchetypeRole, DensityInputs, DistrictMap,
+    LiveMembers, MemberHooks, MemberPose, PopTier, PopulationMember, PopulationProfile,
+    PopulationSources, PopulationStats, PopulationTables, PopulationTiers, TierRules, TierSource,
+    TrafficCar, TrafficDensity, TrafficFlow, TrafficVehicles, VirtualAgent, VirtualAgentStore,
+    VirtualFlags, VirtualSim,
 };
 
 /// Lanes whose spots are worked out in one tick at most.
@@ -55,6 +62,8 @@ const LIST_OFF_DEG: f32 = 1.0;
 /// this near.
 const SAME_END_M: f32 = 0.1;
 const EDGE_TO_EDGE_M: f32 = 0.3;
+/// One that drives off sweeps no further than over this many spots ahead.
+const LOOKS_SPOTS: u32 = 3;
 /// How long the spot of a car that went stays empty, in s, and how many are remembered.
 const GONE_S: u64 = 20 * 60;
 const MOST_GONE: usize = 256;
@@ -94,11 +103,14 @@ pub struct ParkedStats {
     pub without_ground: u32,
     /// Spots that stay empty for now because their car was moved, damaged or taken.
     pub gone: u32,
+    /// Cars that drove off since the resource was made.
+    pub drove_off: u32,
 }
 
 /// The parked cars round the sources, on the ticks of [`crate::population_tick_on_lanes`]. A
 /// resource. It needs [`PopulationTables`] and [`DistrictMap`], and does nothing without them.
-/// Traffic is not needed. It belongs to one world and one lane graph: take it out or put another in
+/// Traffic is not needed, but only with [`TrafficVehicles`] and [`TrafficDensity`] in the world do
+/// cars drive off, as often as [`PopulationProfile::parked_leave_per_h`] says. It belongs to one world and one lane graph: take it out or put another in
 /// its place, and the vehicles it has stay behind.
 #[derive(Clone, Debug, Default)]
 pub struct ParkedCars {
@@ -114,6 +126,10 @@ pub struct ParkedCars {
     refused: Vec<(SpotKey, u64)>,
     /// The one gone longest first.
     gone: Vec<(SpotKey, u64)>,
+    /// Those that wait to drive off, how many did, and from where.
+    wishes: Wishes,
+    drove_off: u32,
+    left_spots: LeftSpots,
     /// Those that are not parked cars any more, to be cleared away.
     left: Vec<Entity>,
     others: Others,
@@ -130,6 +146,19 @@ pub struct ParkedCars {
 }
 
 impl Resource for ParkedCars {}
+
+/// A parked car that may drive off in this tick.
+struct Leaver {
+    shown: ShownCar,
+    /// Which of the bodies is its own.
+    body: Option<usize>,
+    id: AgentId,
+    tier: PopTier,
+    car: FromKerb,
+    /// Of its front and its rear, and the way it faces.
+    ends: [WorldPos; 2],
+    forward: Vec3,
+}
 
 /// The entity of a car on the list, and where it was set down, or stood when it had settled.
 #[derive(Clone, Copy, Debug)]
@@ -426,6 +455,13 @@ impl Streets {
 
     /// The spot with this key, and the width of its lane.
     fn spot(&self, key: SpotKey) -> Option<(&Spot, f32)> {
+        let lane = self.lane_of(key)?;
+        let at = lane.spots.binary_search_by_key(&key.index, |s| s.index);
+        Some((&lane.spots[at.ok()?], lane.width_m))
+    }
+
+    /// The piece of lane that a spot is on.
+    fn lane_of(&self, key: SpotKey) -> Option<&ParkingLane> {
         let after = self
             .parking
             .partition_point(|p| (p.key, p.whole.0) <= (key.lane, key.index));
@@ -434,10 +470,6 @@ impl Streets {
         pieces
             .take_while(|p| p.key == key.lane)
             .find(|p| p.whole.1 > key.index)
-            .and_then(|p| {
-                let at = p.spots.binary_search_by_key(&key.index, |s| s.index).ok()?;
-                Some((&p.spots[at], p.width_m))
-            })
     }
 }
 
@@ -554,6 +586,7 @@ impl ParkedCars {
             bodies: self.bodies.len() as u32,
             without_ground: self.refused.len() as u32,
             gone: self.gone.len() as u32,
+            drove_off: self.drove_off,
         }
     }
 
@@ -694,8 +727,9 @@ impl ParkedCars {
             self.bodies_come(world, round, hz, hooks);
             self.streets.look(lanes);
             self.streets.make(lanes, round.places);
-            self.some_go(world, round, (turn, turns as usize), hooks);
+            self.some_go(world, round, (turn, turns as usize), hz, hooks);
             self.some_come(world, round, (turn, turns as usize));
+            self.one_drives_off(world, lanes, round, hz, hooks);
         }
         self.sources = around;
         self.places = places;
@@ -890,8 +924,15 @@ impl ParkedCars {
         world: &mut World,
         round: Round,
         (turn, turns): (usize, usize),
+        hz: u64,
         hooks: &dyn MemberHooks,
     ) {
+        let looks = self.ticks / turns as u64;
+        let look_s = turns as f32 / hz as f32;
+        let may_wish = world.resource::<TrafficVehicles>().is_some()
+            && world.resource::<TrafficDensity>().is_some()
+            && !round.places.is_empty();
+        let mut wishes = None;
         let mut goes = std::mem::take(&mut self.goes);
         goes.clear();
         if let Some(city) = city(world, round.hour, round.scale) {
@@ -900,19 +941,32 @@ impl ParkedCars {
                 if spot.index as usize % turns != turn {
                     continue;
                 }
+                let mut per_h = 0.0;
                 let stays = !round.is_far(shown.pos)
                     && self.streets.spot(spot).is_some_and(|(at, width_m)| {
                         let wants = city.wants(at.middle);
                         let is_free = shown.entity.is_some() || !self.others.are_in(at, width_m);
+                        if let Some((profile, _)) = wants.filter(|_| may_wish) {
+                            per_h = profile.parked_leave_per_h;
+                        }
                         is_free
                             && wants
                                 .is_some_and(|(_, share)| draw(self.world_seed, spot).taken < share)
                     });
+                if stays
+                    && wishes.is_none()
+                    && wishes_now(self.world_seed, spot, looks, per_h, look_s)
+                {
+                    wishes = Some(spot);
+                }
                 let model = city.models.get(shown.vehicle);
                 if !stays && round.unseen(ends(shown.pos, shown.rotation, model)) {
                     goes.push(spot);
                 }
             }
+        }
+        if let Some(spot) = wishes {
+            self.wishes.add(spot, self.ticks, hz);
         }
         if !goes.is_empty() {
             for at in (0..self.bodies.len()).rev() {
@@ -931,6 +985,7 @@ impl ParkedCars {
         };
         if turn == 0 {
             self.refused.retain(|(spot, _)| near(spot));
+            self.left_spots.keep(|at| !round.is_far(at));
         }
     }
 
@@ -956,7 +1011,10 @@ impl ParkedCars {
                 if !round.is_near(spot.middle) || self.find(key).is_ok() {
                     continue;
                 }
-                let dice = draw(self.world_seed, key);
+                let Some(times) = self.left_spots.times(key, self.ticks) else {
+                    continue;
+                };
+                let dice = draw_after(self.world_seed, key, times);
                 let Some((profile, share)) = city.wants(spot.middle) else {
                     continue;
                 };
@@ -1008,6 +1066,328 @@ impl ParkedCars {
         }
         self.comes = comes;
     }
+
+    /// One car that wishes to leaves, if its whole way out is free: in one tick it goes from the list
+    /// and begins to pull out in the traffic.
+    fn one_drives_off(
+        &mut self,
+        world: &mut World,
+        lanes: &LaneGraph,
+        round: Round,
+        hz: u64,
+        hooks: &dyn MemberHooks,
+    ) {
+        let Some(spot) = self.wishes.next(self.ticks, hz) else {
+            return;
+        };
+        if self.find(spot).is_err() {
+            self.wishes.forget(spot);
+            return;
+        }
+        if let Some(leaver) = self.may_drive_off(world, lanes, round, spot)
+            && self.drives_off(world, lanes, leaver, hooks)
+        {
+            self.wishes.forget(spot);
+            if let Some((at, _)) = self.streets.spot(spot) {
+                self.left_spots.note(spot, at.middle, self.ticks, hz);
+            }
+            self.drove_off += 1;
+        }
+    }
+
+    /// The road along the kerb from a car's front to the next car of the list ahead of it, if that is
+    /// one that could be in its way.
+    fn to_next_m(
+        &self,
+        world: &World,
+        models: &VehicleModels,
+        at: usize,
+        goes_up: bool,
+        [front, _]: [WorldPos; 2],
+        forward: Vec3,
+    ) -> f32 {
+        let own = self.shown[at].car.spot;
+        let next = if goes_up {
+            self.shown.get(at + 1)
+        } else {
+            at.checked_sub(1).map(|at| &self.shown[at])
+        };
+        let is_near = |next: &&ShownCar| {
+            let spot = next.car.spot;
+            spot.lane == own.lane && spot.index.abs_diff(own.index) <= LOOKS_SPOTS
+        };
+        let Some(next) = next.filter(is_near) else {
+            return f32::INFINITY;
+        };
+        let pose = next.entity.and_then(|entity| vehicle_pose(world, entity));
+        let (pos, rotation) = pose.unwrap_or((next.pos, next.rotation));
+        let [_, rear] = ends(pos, rotation, models.get(next.vehicle));
+        rear.relative_to(front).dot(forward)
+    }
+
+    /// Whether a piece of lane still has enough cars with one fewer.
+    fn keeps_its_cars(&self, city: City, lane: &ParkingLane) -> bool {
+        let (mut wanted, mut has) = (0, 0);
+        for spot in &lane.spots {
+            let key = SpotKey {
+                lane: lane.key,
+                index: spot.index,
+            };
+            let share = city.wants(spot.middle).map_or(0.0, |(_, share)| share);
+            wanted += usize::from(draw(self.world_seed, key).taken < share);
+            has += usize::from(self.find(key).is_ok());
+        }
+        has > keeps(wanted)
+    }
+
+    /// Everything that is asked of a car before it drives off. Reads only.
+    fn may_drive_off(
+        &self,
+        world: &World,
+        lanes: &LaneGraph,
+        round: Round,
+        spot: SpotKey,
+    ) -> Option<Leaver> {
+        let traffic = world.resource::<TrafficVehicles>()?;
+        let density = world.resource::<TrafficDensity>()?;
+        let store = world.resource::<VirtualAgentStore>()?;
+        let city = city(world, round.hour, round.scale)?;
+        let at = self.find(spot).ok()?;
+        let shown = self.shown[at];
+        let listed = (shown.pos, shown.rotation);
+
+        // The car itself.
+        let drives = traffic.model(shown.car.archetype)?;
+        let desc = city.models.get(shown.vehicle)?.desc();
+        let [half_width, _, half_length] = desc.chassis.half_extents_m;
+        let length_m = 2.0 * half_length;
+        if drives.vehicle != shown.vehicle || !CAR_LENGTH_M.contains(&length_m) {
+            return None;
+        }
+        let body = match shown.entity {
+            Some(_) => Some(self.bodies.iter().position(|body| body.spot == spot)?),
+            None => None,
+        };
+        let (pos, rotation) = match body {
+            Some(k) => {
+                let body = &self.bodies[k];
+                let pose = Self::ours(world, body).filter(|_| body.settles.is_none())?;
+                let is_there = is_at(pose, listed, LIST_OFF_M, LIST_OFF_DEG);
+                (is_there && traffic.has_room_for_a_body()).then_some(pose)?
+            }
+            None if ground_m(round.places, shown.pos) <= BODY_M => return None,
+            None => listed,
+        };
+        let tier = come_tier(
+            Onlookers {
+                sources: round.sources,
+                rules: round.rules,
+            },
+            pos,
+        );
+        if tier == PopTier::Virtual || !density.has_room(city.map, pos) {
+            return None;
+        }
+
+        // Its lanes.
+        let own = self.streets.lane_of(spot)?;
+        let lane = lanes.lane(own.id)?;
+        let car_lane = own.car_lane.filter(|id| goes_on(lanes, *id))?;
+        let beside = lanes.lane(car_lane)?;
+        let forward = rotation.rotate(-Vec3::Z);
+        let goes_up = lane.s_exit_m() > lane.s_entry_m();
+        let ends = ends(pos, rotation, city.models.get(shown.vehicle));
+        if self.to_next_m(world, city.models, at, goes_up, ends, forward) < sweeps_m(length_m) {
+            return None;
+        }
+        let aside = rotation.rotate(Vec3::X) * half_width;
+        let mut users = traffic.road_users().iter();
+        if users.any(|user| somebody_is_at(user, pos, forward * half_length, aside))
+            || !self.keeps_its_cars(city, own)
+        {
+            return None;
+        }
+
+        // The spots it keeps until it is out: its own, and the next two as far as nobody has them.
+        let mut spots = [spot.index; 3];
+        for k in 1..3 {
+            let next = if goes_up {
+                spot.index.checked_add(k)
+            } else {
+                spot.index.checked_sub(k)
+            };
+            let Some(index) = next else { break };
+            let key = SpotKey { index, ..spot };
+            if traffic.flow().holds(key) {
+                return None;
+            }
+            if self.find(key).is_ok() {
+                break;
+            }
+            spots[k as usize] = index;
+        }
+        let (middle_m, _) = lane.project(pos);
+        let off = pos.relative_to(lane.point_at(middle_m));
+        let stands_m = middle_m + half_length;
+        let out_m = drives.driver.min_gap_m + CREEP_M;
+        let place = Place::to_leave(
+            (own.id, lane),
+            (car_lane, beside),
+            spots,
+            stands_m,
+            length_m,
+            out_m,
+        )?;
+        if to_change_m(lanes, car_lane, place.out_m, length_m) < 0.0 {
+            return None;
+        }
+        let id = density.next_id(store);
+        let parked = TrafficCar {
+            id,
+            seed: shown.car.appearance_seed,
+            lane: own.id,
+            s_m: stands_m,
+            speed_mps: 0.0,
+            length_m,
+            width_m: (2.0 * half_width).clamp(*CAR_WIDTH_M.start(), *CAR_WIDTH_M.end()),
+            driver: drives.driver,
+        };
+        let aside_m = off.dot(right_at(lane, middle_m));
+        let car = traffic
+            .flow()
+            .may_leave_kerb(lanes, &parked, AtKerb::leaving(place), aside_m)?;
+        Some(Leaver {
+            shown,
+            body,
+            id,
+            tier,
+            car,
+            ends,
+            forward,
+        })
+    }
+
+    /// Makes a parked car one of the traffic, a member that has the vehicle it had. False if something
+    /// refuses: then nothing has changed.
+    fn drives_off(
+        &mut self,
+        world: &mut World,
+        lanes: &LaneGraph,
+        leaver: Leaver,
+        hooks: &dyn MemberHooks,
+    ) -> bool {
+        let Leaver {
+            shown,
+            body,
+            id,
+            tier,
+            car,
+            ends,
+            forward,
+        } = leaver;
+        let Some(mut traffic) = world.remove_resource::<TrafficVehicles>() else {
+            return false;
+        };
+        let models = world.resource::<VehicleModels>();
+        let path = models
+            .and_then(|models| models.get(shown.vehicle))
+            .and_then(|model| traffic.joins(lanes, model.desc(), car, ends, forward));
+        let entity = path.and_then(|path| with_path(world, &shown, path));
+        if entity.is_none() {
+            traffic.forget(id);
+        } else if body.is_some() {
+            traffic.note_body(id);
+        }
+        world.insert_resource(traffic);
+        let Some(entity) = entity else { return false };
+
+        let member = self.enlist(world, &shown, id, tier, ends[0]);
+        let _ = world.insert(entity, member);
+        let _ = world.insert(entity, MemberPose { pos: ends[0] });
+        if let Some(live) = world.resource_mut::<LiveMembers>() {
+            live.insert(id, entity);
+        }
+        if let Some(k) = body {
+            self.bodies.swap_remove(k);
+        }
+        if let Ok(at) = self.find(shown.car.spot) {
+            self.shown.remove(at);
+        }
+        self.revision += 1;
+        hooks.drives_off(world, entity, &shown.car, &member, body.is_some());
+        true
+    }
+
+    /// The record of a car that drives off, as of any that is made, and its place in the counts.
+    fn enlist(
+        &self,
+        world: &mut World,
+        shown: &ShownCar,
+        id: AgentId,
+        tier: PopTier,
+        front: WorldPos,
+    ) -> PopulationMember {
+        let tick = world.resource::<VirtualSim>().map_or(0, VirtualSim::tick);
+        let mut agent = VirtualAgent::new(
+            id,
+            AgentKind::Vehicle,
+            shown.car.archetype,
+            self.world_seed,
+            front,
+            ActivityRef::NONE,
+            u64::MAX,
+        );
+        agent.seed = shown.car.appearance_seed;
+        agent.flags = VirtualFlags::default().with(VirtualFlags::MADE);
+        if let Some(store) = world.resource_mut::<VirtualAgentStore>() {
+            // The id is a free one, and the place is on a lane.
+            let _ = store.insert(agent);
+            let _ = store.promote(id, tier, tick);
+        }
+        if let Some(mut density) = world.remove_resource::<TrafficDensity>() {
+            if let Some(map) = world.resource::<DistrictMap>() {
+                density.joined(map, front, id);
+            }
+            world.insert_resource(density);
+        }
+        if let Some(stats) = world.resource_mut::<PopulationStats>() {
+            stats.made += 1;
+        }
+        PopulationMember {
+            id,
+            kind: AgentKind::Vehicle,
+            tier,
+            archetype: agent.archetype,
+            notable: false,
+            appearance_seed: agent.seed,
+            activity: agent.activity,
+            last_seen_tick: 0,
+        }
+    }
+}
+
+/// The entity of a car that drives off, on its path: the one it has, or a new one. None if its
+/// surroundings refuse: then nothing has changed.
+fn with_path(world: &mut World, shown: &ShownCar, path: KinematicPath) -> Option<Entity> {
+    if let Some(entity) = shown.entity {
+        take_path(world, entity, path).ok()?;
+        let _ = world.remove::<ParkedCar>(entity);
+        let _ = world.insert(entity, VehicleInput::default());
+        return Some(entity);
+    }
+    let entity = world.spawn();
+    let spawn = VehicleSpawn {
+        rotation: shown.rotation,
+        fidelity: Fidelity::Kinematic,
+        ..VehicleSpawn::at(shown.vehicle, shown.pos)
+    };
+    let made = make_vehicle(world, entity, &spawn);
+    if made.is_err() {
+        let _ = world.despawn(entity);
+        return None;
+    }
+    let _ = world.insert(entity, path);
+    Some(entity)
 }
 
 fn city(world: &World, hour: f32, scale: f32) -> Option<City<'_>> {
@@ -1094,4 +1474,222 @@ fn stand(world: &mut World, shown: &ShownCar) -> Result<Entity, VehicleError> {
     let on = shown.pos.offset(Vec3::Y * -high_m);
     let yaw = yaw_of(level.rotate(-Vec3::Z));
     spawn_standing_vehicle(world, shown.vehicle, on, yaw, Fidelity::Reduced)
+}
+
+#[cfg(test)]
+mod tests {
+    use euc_math::DVec3;
+    use euc_nav::{ChunkLane, LaneChunk, LaneChunkKey, LaneSettings};
+    use euc_vehicles::examples;
+
+    use super::*;
+    use crate::parking::apart_m;
+    use crate::{DriverParams, TrafficModel};
+
+    /// The parking lane is this wide.
+    const PARKING_M: f32 = 2.3;
+
+    /// A road of 90 m with a car lane and a parking lane beside it: straight, or a bend with the
+    /// middle of the car lane on this radius, to the right if it is more than 0.
+    fn road(car_lane_m: f32, radius_m: Option<f32>) -> LaneGraph {
+        let lane = |lane, kind, width_m: f32, right_m: f32| ChunkLane {
+            key: LaneKey {
+                road: 1,
+                lane,
+                reverse: false,
+            },
+            kind,
+            width_m,
+            speed_limit_mps: 13.9,
+            s_entry_m: 0.0,
+            s_exit_m: 90.0,
+            points: (0..=90)
+                .map(|k| match radius_m {
+                    None => Vec3::new(k as f32, 0.0, right_m),
+                    Some(r) => {
+                        let (sin, cos) = (k as f32 / r).sin_cos();
+                        Vec3::new((r - right_m) * sin, 0.0, r - (r - right_m) * cos)
+                    }
+                })
+                .collect(),
+            left: None,
+            right: None,
+        };
+        let beside_m = (car_lane_m + PARKING_M) / 2.0;
+        let mut graph = LaneGraph::new(LaneSettings::default());
+        let chunk = LaneChunk {
+            key: LaneChunkKey(1),
+            origin: WorldPos(DVec3::new(0.0, 0.0, 0.0)),
+            lanes: vec![
+                lane(0, LaneKind::Car, car_lane_m, 0.0),
+                lane(1, LaneKind::Parking, PARKING_M, beside_m),
+            ],
+            connectors: Vec::new(),
+            junctions: Vec::new(),
+        };
+        graph.insert_chunk(chunk).unwrap();
+        graph
+    }
+
+    /// The box of a car on the ground: its corners.
+    fn corners(middle: WorldPos, forward: Vec3, size_m: [f32; 2]) -> [Vec3; 4] {
+        let flat = Vec3::new(forward.x, 0.0, forward.z).normalize_or_zero();
+        let (ahead, aside) = (
+            flat * (size_m[0] / 2.0),
+            flat.cross(Vec3::Y) * (size_m[1] / 2.0),
+        );
+        let at = middle.relative_to(WorldPos::ORIGIN);
+        let at = Vec3::new(at.x, 0.0, at.z);
+        [
+            at + ahead + aside,
+            at + ahead - aside,
+            at - ahead - aside,
+            at - ahead + aside,
+        ]
+    }
+
+    /// The place this far along a path, in m.
+    fn on_path(path: &KinematicPath, at_m: f32) -> WorldPos {
+        let points: Vec<WorldPos> = path.points().collect();
+        let mut left_m = at_m;
+        for pair in points.windows(2) {
+            let step = pair[1].relative_to(pair[0]);
+            if left_m <= step.length() {
+                return pair[0].offset(step * (left_m / step.length()));
+            }
+            left_m -= step.length();
+        }
+        *points.last().unwrap()
+    }
+
+    /// Every way out from one spot past another car that stands just so far ahead as it must. Gives the
+    /// least road to that one, and how far a corner goes over the outer edge of the parking lane.
+    #[test]
+    fn the_way_out_is_free() {
+        const LENGTHS: [(f32, f32); 3] = [(3.9, 1.7), (4.5, 1.8), (5.2, 2.1)];
+        const EDGES: [f32; 2] = [-1.0, 1.0];
+        let (mut nearest, mut least) = ([f32::INFINITY; 2], f32::INFINITY);
+        let mut over = [0.0f32; 3];
+        for (width_m, radius_m) in [
+            (3.0, None),
+            (3.5, None),
+            (3.0, Some(60.0)),
+            (3.5, Some(60.0)),
+            (3.0, Some(-60.0)),
+            (3.5, Some(-60.0)),
+        ] {
+            let g = road(width_m, radius_m);
+            let of = |kind| g.lanes().find(|l| l.1.kind() == kind).unwrap();
+            let (car_lane, (lane_id, lane)) = (of(LaneKind::Car), of(LaneKind::Parking));
+            let mut spots = Vec::new();
+            spots_of(lane, [true; 2], &[], &mut spots);
+            let spot = spots.iter().find(|spot| spot.index == 5).unwrap();
+            for (own, size) in LENGTHS.into_iter().enumerate() {
+                let (length_m, wide_m) = size;
+                if !fits(spot, PARKING_M, length_m, wide_m) {
+                    continue;
+                }
+                let mut desc = examples::suv().unwrap();
+                let longer = length_m / (2.0 * desc.chassis.half_extents_m[2]);
+                desc.chassis.half_extents_m[0] = wide_m / 2.0;
+                desc.chassis.half_extents_m[2] *= longer;
+                for axle in &mut desc.axles {
+                    axle.position[2] *= longer;
+                }
+                let axles = [desc.axles[0].position[2], desc.axles[1].position[2]];
+                for edge in EDGES {
+                    let middle = place_in(spot, PARKING_M, length_m, wide_m, [1.0, edge]);
+                    let (middle_m, _) = lane.project(middle);
+                    let off = middle.relative_to(lane.point_at(middle_m));
+                    let driver = DriverParams::default();
+                    let car = TrafficCar {
+                        id: AgentId(1),
+                        seed: 0,
+                        lane: lane_id,
+                        s_m: middle_m + length_m / 2.0,
+                        speed_mps: 0.0,
+                        length_m,
+                        width_m: wide_m,
+                        driver,
+                    };
+                    let place = Place::to_leave(
+                        (lane_id, lane),
+                        car_lane,
+                        [5, 6, 7],
+                        car.s_m,
+                        length_m,
+                        driver.min_gap_m + CREEP_M,
+                    );
+                    let model = TrafficModel {
+                        vehicle: AssetId(1),
+                        driver,
+                    };
+                    let models = [(ArchetypeId(1), model)].into();
+                    let mut traffic = TrafficVehicles::new(60, models).unwrap();
+                    let kerb = AtKerb::leaving(place.unwrap());
+                    let aside_m = off.dot(right_at(lane, middle_m));
+                    let joins = traffic.flow().may_leave_kerb(&g, &car, kerb, aside_m);
+                    let ahead = spot.forward * (length_m / 2.0);
+                    let ends = [middle.offset(ahead), middle.offset(-ahead)];
+                    let path = traffic.joins(&g, &desc, joins.unwrap(), ends, spot.forward);
+                    let path = path.unwrap();
+                    // The one ahead has its rear just as far off as step 3 of POP-31 asks.
+                    for (other_m, other_wide_m) in LENGTHS {
+                        if !fits(spot, PARKING_M, other_m, other_wide_m) {
+                            continue;
+                        }
+                        for other_edge in EDGES {
+                            let across_m = (PARKING_M - other_wide_m) / 2.0 - 0.05;
+                            let other = |at_m: f32| {
+                                let right = right_at(lane, at_m) * (across_m * other_edge);
+                                (lane.point_at(at_m).offset(right), lane.direction_at(at_m))
+                            };
+                            let free_m = |at_m: f32| {
+                                let (at, way) = other(at_m);
+                                let rear = at.offset(way * (-other_m / 2.0));
+                                rear.relative_to(ends[0]).dot(spot.forward)
+                            };
+                            let mut at_m = car.s_m;
+                            while free_m(at_m) < sweeps_m(length_m) {
+                                at_m += 0.01;
+                            }
+                            let (at, way) = other(at_m);
+                            let fixed = corners(at, way, [other_m, other_wide_m]);
+                            let mut went_m = 0.0;
+                            while went_m < 25.0 {
+                                let nose_m = path.travelled_m() + went_m;
+                                let front = on_path(&path, nose_m);
+                                let rear = on_path(&path, nose_m - (axles[1] - axles[0]));
+                                let forward = front.relative_to(rear).normalize_or_zero();
+                                let middle = front.offset(forward * axles[0]);
+                                let moves = corners(middle, forward, [length_m, wide_m]);
+                                for (i, k) in (0..16).map(|n| (n / 4, n % 4)) {
+                                    let a = [moves[i], moves[(i + 1) % 4]];
+                                    let b = [fixed[k], fixed[(k + 1) % 4]];
+                                    let m = apart_m(a, b);
+                                    let nearest = &mut nearest[usize::from(length_m > 5.0)];
+                                    *nearest = nearest.min(m);
+                                    least = least.min(m);
+                                }
+                                for corner in moves {
+                                    let corner = WorldPos::ORIGIN.offset(corner);
+                                    let (s_m, _) = lane.project(corner);
+                                    let off = corner.relative_to(lane.point_at(s_m));
+                                    let right_m = off.dot(right_at(lane, s_m));
+                                    over[own] = over[own].max(right_m - PARKING_M / 2.0);
+                                }
+                                went_m += 0.05;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "at least {:.2} m to the next car, {:.2} m for a car of 5.2 m; over the edge by {over:.2?} m",
+            nearest[0], nearest[1]
+        );
+        assert!(least >= 0.05, "{least} m");
+        assert!(over.iter().all(|m| *m < 0.35), "{over:?}");
+    }
 }

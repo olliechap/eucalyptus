@@ -111,6 +111,33 @@ impl Place {
             is_long: length_m > LONG_M,
         })
     }
+
+    /// Where a parked car stands that is to drive off (POP-31): its front `stands_m` along the parking
+    /// lane. It keeps all of its spots until it is out: its own, and those ahead that are free. None
+    /// where the way out ends less than `out_m` before the end of the car lane.
+    pub(crate) fn to_leave(
+        (lane_id, lane): (LaneId, &Lane),
+        (car_lane_id, car_lane): (LaneId, &Lane),
+        spots: [u32; 3],
+        stands_m: f32,
+        length_m: f32,
+        out_m: f32,
+    ) -> Option<Self> {
+        let share = car_lane.length_m() / lane.length_m();
+        let is_over_m = (stands_m + CURVE_M + length_m) * share;
+        let is_whole = stands_m >= length_m && stands_m * share >= length_m;
+        (is_whole && is_over_m <= car_lane.length_m() - out_m).then(|| Self {
+            car_lane: car_lane_id,
+            lane: lane_id,
+            key: lane.key(),
+            spots,
+            begins_m: 0.0,
+            ends_m: 0.0,
+            stands_m,
+            out_m: is_over_m,
+            is_long: true,
+        })
+    }
 }
 
 /// How far a car has come.
@@ -145,6 +172,22 @@ impl AtKerb {
             stays: true,
             came_m: 0.0,
         }
+    }
+
+    /// A parked car that is to pull out. It has no way in.
+    pub(crate) fn leaving(place: Place) -> Self {
+        Self {
+            place,
+            step: Step::Stands,
+            stays: false,
+            came_m: 0.0,
+        }
+    }
+
+    /// Where on the parking lane its way in began and ended, if it drove in.
+    pub(crate) fn way_in(&self) -> Option<[f32; 2]> {
+        let way = [self.came_m, self.place.ends_m];
+        (way[1] > way[0]).then_some(way)
     }
 
     pub(crate) fn is_coming(&self) -> bool {

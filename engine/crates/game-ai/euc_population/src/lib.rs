@@ -31,7 +31,7 @@
 //! brings members of the game's table alive on the streets and moves their vehicles.
 //!
 //! POP-17 is [`ParkedCars`]: cars that stand in the parking lanes, a list a game draws, those near a
-//! source as vehicles.
+//! source as vehicles. POP-31 lets some of them drive off, as cars of the traffic.
 //!
 //! POP-27 lets the traffic see what is in the road: vehicles that are not traffic by itself, and
 //! [`RoadUsers`] that the game names.
@@ -52,6 +52,7 @@ mod kerb;
 mod kinds;
 mod lane_change;
 mod lane_router;
+mod leaving;
 mod map;
 mod member;
 mod parked_cars;

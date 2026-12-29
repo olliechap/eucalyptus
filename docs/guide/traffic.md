@@ -293,7 +293,15 @@ writes it without parking and says so (`SplineIssue::NoRoomToPark`).
   do not run a tick without sources: that clears the street.
 - A spot with somebody else's vehicle in it stays empty, also one the player parked there.
 - `ParkedCars` belongs to one world and one lane graph.
-- The same car stands in a spot every day. `ParkedCars::stats()` counts spots, cars, bodies and those that found no
+- **Let some drive off.** `centre.parked_leave_per_h = 1.0` is how often a parked car that can get out does, a real hour:
+  1 for a city, 4 to see it often, 12 at most, 0 for never. It needs `TrafficDensity`, and the same archetypes in
+  `TrafficVehicles` with the same vehicles. In view a street loses at most a quarter of its cars that way.
+- **Name the player in `RoadUsers`** ("Let the cars see the player and people"), or a car drives off from beside them, or
+  from under them. While somebody is within 1.5 m of a car it stays. To keep one for good, remove its `ParkedCar`.
+- `MemberHooks::drives_off` runs in the tick before it moves, for lights or the sound of an engine. If you write nothing
+  it calls `unparked`, for a car that had an entity, and `spawned`, so paint and drivers come by themselves. The entity
+  stays the same: do not remove it in `unparked`.
+- The same car stands in a spot every day, unless it drove off while you were near. `ParkedCars::stats()` counts spots, cars, bodies and those that found no
   ground.
 
 ## Online
@@ -306,7 +314,7 @@ agree on who touches one and who hits one.
 ## What is not built yet
 
 - Cars do not swerve, or drive on by themselves after a crash (POP-14).
-- Parked cars do not drive off, and traffic does not park for good (POP-31). Parked cars are not for online games yet:
+- Traffic does not park for good (POP-32), and nobody gets into a car that drives off. Parked cars are not for online games yet:
   leave `ParkedCars` out (POP-26). Greens do not grow with the line of cars, and there is no `force_phase` for a
   mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
 - A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
