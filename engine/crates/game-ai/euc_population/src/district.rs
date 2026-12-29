@@ -11,7 +11,7 @@ pub const DISTRICT_TABLE_VERSION: u16 = 1;
 
 /// A district's driving culture: Intelligent Driver Model and MOBIL parameters, read by
 /// traffic (POP-02). The defaults are the published models' textbook values for city traffic.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[serde(default)]
 pub struct DriverParams {
     /// Desired speed as a share of the lane's limit, `0.5..=1.5`.
@@ -22,7 +22,8 @@ pub struct DriverParams {
     pub min_gap_m: f32,
     /// IDM maximum acceleration, `0.3..=6` m/s².
     pub max_accel_m_s2: f32,
-    /// IDM comfortable deceleration, `0.5..=9` m/s².
+    /// IDM comfortable deceleration, `0.5..=9` m/s². Traffic counts it as 2 at most for a line
+    /// and 6 at most behind a car, so that a car can still stop.
     pub comfort_decel_m_s2: f32,
     /// MOBIL politeness, `0..=1`: how much a lane change weighs the followers' loss.
     pub politeness: f32,
@@ -52,7 +53,12 @@ impl Default for DriverParams {
 
 impl DriverParams {
     fn validate(&self, district: DistrictId) -> Result<(), PopulationError> {
-        let fields = [
+        check_ranges(district, "driver.", &self.ranges())
+    }
+
+    /// Every field with its name and the least and the most it may be.
+    pub(crate) fn ranges(&self) -> [(&'static str, f32, f32, f32); 9] {
+        [
             ("desired_speed_factor", self.desired_speed_factor, 0.5, 1.5),
             ("time_headway_s", self.time_headway_s, 0.5, 3.0),
             ("min_gap_m", self.min_gap_m, 0.5, 10.0),
@@ -67,8 +73,7 @@ impl DriverParams {
             ),
             ("aggression", self.aggression, 0.0, 1.0),
             ("honk_per_min", self.honk_per_min, 0.0, 60.0),
-        ];
-        check_ranges(district, "driver.", &fields)
+        ]
     }
 }
 

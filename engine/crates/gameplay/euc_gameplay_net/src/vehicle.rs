@@ -296,6 +296,7 @@ impl NetVehiclePlugin {
                 HAND_OVER_VEHICLES,
                 FOLLOW_VEHICLES,
                 ride::FOLLOW_RIDES,
+                euc_gameplay::order::RACE_HOLD_VEHICLES,
                 LOD,
                 CHASSIS,
                 FOLLOW,
@@ -324,6 +325,7 @@ impl NetVehiclePlugin {
                 crate::RESPAWN_MIRRORS,
                 ride::SYNC_RIDES_LATE,
                 crate::RECORD_MOTION,
+                euc_gameplay::order::RACE_FOLLOW,
                 euc_gameplay::LOUDNESS,
             ],
         );
@@ -334,6 +336,20 @@ impl NetVehiclePlugin {
 /// drives it (GAME-73), with a `Mountable` from `euc_gameplay::seats_of`; or give it an `Owner` for
 /// that player to drive it without a seat. `None` for an entity that is no vehicle with a place.
 pub fn make_networked_vehicle(world: &mut World, vehicle: Entity, class: NetClass) -> Option<()> {
+    put_mirrors(world, vehicle)?;
+    if world.get::<euc_gameplay::NetworkedSeats>(vehicle).is_none() {
+        let seats = euc_gameplay::NetworkedSeats::default();
+        world.insert(vehicle, seats).ok()?;
+    }
+    let replicate = NetReplicate {
+        class,
+        template: None,
+    };
+    world.insert(vehicle, replicate).ok()
+}
+
+/// Puts on a vehicle what everybody else sees it by, and which the game itself never reads.
+pub(crate) fn put_mirrors(world: &mut World, vehicle: Entity) -> Option<()> {
     let is = *world.get::<Vehicle>(vehicle)?;
     let at = *world.get::<WorldTransform>(vehicle)?;
     let velocity = world.get::<Velocity>(vehicle).copied().unwrap_or_default();
@@ -345,18 +361,10 @@ pub fn make_networked_vehicle(world: &mut World, vehicle: Entity, class: NetClas
         .map_or(0, |model| model.desc().wheel_count());
     let shown = NetVehicleShown::capture(&VehicleShown::default(), wheels);
     world.insert(vehicle, shown).ok()?;
-    if world.get::<euc_gameplay::NetworkedSeats>(vehicle).is_none() {
-        let seats = euc_gameplay::NetworkedSeats::default();
-        world.insert(vehicle, seats).ok()?;
-    }
     if world.get::<NetTeleport>(vehicle).is_none() {
         world.insert(vehicle, NetTeleport::default()).ok()?;
     }
-    let replicate = NetReplicate {
-        class,
-        template: None,
-    };
-    world.insert(vehicle, replicate).ok()
+    Some(())
 }
 
 /// Puts a networked vehicle somewhere else, on the server, before
@@ -475,6 +483,18 @@ struct Agreements {
 impl Resource for Agreements {}
 
 impl Agreements {
+    /// What [`Self::of`] would give, if nothing has changed since.
+    fn known(&self, world: &World, id: AssetId) -> Option<u64> {
+        let model = world.resource::<VehicleModels>()?.get(id)?;
+        let materials = &world.resource::<PhysicsWorld>()?.desc().materials;
+        let sea = world.resource::<VehicleWater>().and_then(|w| w.sea_level_m);
+        let same = world.resource::<SurfaceGripTable>() == Some(&self.surfaces)
+            && self.materials.as_ref() == Some(materials)
+            && self.sea == sea;
+        let (desc, hash) = self.models.get(&id).filter(|_| same)?;
+        Arc::ptr_eq(desc, model.desc()).then_some(*hash)
+    }
+
     /// `None` without the model.
     fn of(&mut self, world: &World, id: AssetId) -> Option<u64> {
         let model = world.resource::<VehicleModels>()?.get(id)?;
@@ -515,6 +535,10 @@ fn at_tick(world: &mut World, tick: u64) {
 }
 
 fn agreement(world: &mut World, id: AssetId) -> Option<u64> {
+    let known = world.resource::<Agreements>();
+    if let Some(hash) = known.and_then(|known| known.known(world, id)) {
+        return Some(hash);
+    }
     let mut known = world.remove_resource::<Agreements>().unwrap_or_default();
     let hash = known.of(world, id);
     world.insert_resource(known);
@@ -729,12 +753,25 @@ impl Driven {
 
 /// The server's `gameplay_net.publish_vehicles`, in its `runs`th run.
 fn publish(world: &mut World, scratch: &mut Vec<u8>, runs: u32) {
+    let vehicles = networked(world);
+    publish_all(world, &vehicles, scratch, runs, false);
+}
+
+/// Writes the mirrors of `vehicles`; what is shown of them in its own ticks, or now with
+/// `shown_now`.
+pub(crate) fn publish_all(
+    world: &mut World,
+    vehicles: &[Entity],
+    scratch: &mut Vec<u8>,
+    runs: u32,
+    shown_now: bool,
+) {
     let dt = world
         .resource::<PhysicsWorld>()
         .map_or(0.0, |physics| physics.desc().tick_dt());
     let shown_every = ((1.0 / (dt * SHOWN_HZ)).round() as u32).max(1);
     let mut out_of_reach = 0;
-    for e in networked(world) {
+    for &e in vehicles {
         let (Some(chassis), Some(is)) = (chassis_of(world, e), world.get::<Vehicle>(e).copied())
         else {
             continue;
@@ -764,7 +801,7 @@ fn publish(world: &mut World, scratch: &mut Vec<u8>, runs: u32) {
             set(world, e, NetVehicleWheels::capture(&state, scratch));
         }
         // Each in its own ticks, so that they are not all sent in the same.
-        if !runs.wrapping_add(e.index()).is_multiple_of(shown_every) {
+        if !shown_now && !runs.wrapping_add(e.index()).is_multiple_of(shown_every) {
             continue;
         }
         // One on a path rolls along and has no engine to hear.
@@ -781,7 +818,7 @@ fn publish(world: &mut World, scratch: &mut Vec<u8>, runs: u32) {
         if first {
             tracing::warn!(
                 "gameplay_net: {out_of_reach} vehicles are further than {REACH_M} m from the \
-                 origin; clients see them at that edge"
+                 origin; others see them at that edge"
             );
         }
         count(world, |stats| stats.out_of_reach += out_of_reach);

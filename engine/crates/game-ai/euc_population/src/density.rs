@@ -1,9 +1,9 @@
 //! The density field: a target count of pedestrians and vehicles for every spawn tile around a
 //! set of sources (module spec, What to build 3; "Density and spawning").
 
-use euc_ecs::Resource;
+use euc_ecs::{Resource, World};
 use euc_math::{DVec3, WorldPos};
-use euc_weather::{WeatherKind, WeatherState, WorldClock};
+use euc_weather::{WeatherGrid, WeatherKind, WeatherState, WorldClock};
 
 use crate::{CapacityMap, DensityKind, DistrictMap, PopulationTables, SpawnTile};
 
@@ -33,6 +33,19 @@ impl DensityInputs {
             hour: clock.hour(),
             weekday: (clock.day() % 7) as u8,
             weather: weather.kind,
+            scale,
+        }
+    }
+
+    /// The inputs of `world` at `pos`: its clock's hour and weekday and its weather there; noon,
+    /// weekday 0 and clear for what it does not have.
+    pub fn of_world(world: &World, pos: WorldPos, scale: f32) -> Self {
+        let clock = world.resource::<WorldClock>();
+        let weather = world.resource::<WeatherGrid>();
+        Self {
+            hour: clock.map_or(12.0, WorldClock::hour),
+            weekday: clock.map_or(0, |c| (c.day() % 7) as u8),
+            weather: weather.map_or(WeatherKind::Clear, |grid| grid.sample(pos).kind),
             scale,
         }
     }

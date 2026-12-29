@@ -71,7 +71,7 @@ Agents in a live tier are only rescheduled. Tests: `tests/virtual_sim.rs` (exact
 0.1 Hz step counts, bands following sources, far arrivals, routes, the route budget, live
 tiers, the determinism gate: 2,000 agents, 10,000 ticks, inline, two and five workers and the
 shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step allocates
-nothing). Not built: congestion aggregates per lane (traffic, POP-02), schedules and places
+nothing). Not built: congestion aggregates per lane (POP-20), schedules and places
 (POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
 
 **Built, in review (tiers, POP-04).** Virtual agents become entities and back. `tier_for`
@@ -87,12 +87,12 @@ applies the plan through one command buffer: a promotion spawns an entity with a
 `PopulationMember` (id, kind, tier, archetype, notable, appearance seed, activity, last seen)
 and calls the game's `MemberHooks`; a demotion writes the pose and activity back to the record,
 where a trip under way carries on to its destination by its arrival tick. A killed member leaves
-the store unless notable. `PopulationPlugin` installs the resources, reads nine `pop.*`
+the store unless notable. `PopulationPlugin` installs the resources, reads eleven `pop.*`
 settings (`PopulationConfig::from_settings`) and runs it in `FramePhase::Tick`. Tests:
 `tests/tiers.rs` (the gate: promote then demote keeps id, position and activity exactly; trips
 across tiers; zero flips inside the band; spawns out of view and past the minimum; agents in
-view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
-density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
+view kept; caps; killed members; the plugin on an app). Not built: occlusion (POP-18),
+spawn budget presets.
 
 **Done (view cones through `det`, POP-12).** `ViewCone::sees` compares against
 `det::cos(half_angle_rad)`, so in strict mode the same agents are in view on every platform;
@@ -117,10 +117,106 @@ the spec's test-only density clock. Density reads use the pinned clock, else the
 `WorldClock` and the weather at the point. Not built: `pop.budget` (no `SpawnBudget` or CPU
 timing yet), `pop.override` and `pop.clear_override` (POP-08), `pop.incident` (POP-07).
 
-**Still to do.** Everything that spawns or simulates: traffic (POP-02), density spawning (POP-11), pedestrians, dispatch,
-schedules and overrides (P5).
-Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the
-packages that use them.
+**Built, in review (cars and signals on the lane graph, POP-02).** `Traffic` is a model with no
+entities: a `TrafficController` that writes navigation's signal slots, and a `TrafficFlow` of cars
+that follow the lanes. The phases of a junction have green one after the other (its plan's order and greens, 12 s
+each by default), then amber for as long as a car that cannot stop needs, then red until no part of a
+car is in the junction. Each car draws its turns from its own
+seed, keeps the Intelligent Driver Model's distance with its `DriverParams`, slows in time for a
+connector's bend, stops at amber and red unless it would have to brake harder than 3 m/s², and
+enters a junction only if it can leave it. Of two cars that join one lane the one further from the
+join follows the nearer. One that waits 2 s at a green light for want of room draws another way, or
+cars round a full block would wait for each other for ever. Every car moves from where all were when
+the tick began, and nothing but the model keeps them apart. A car in front hides neither a line nor a bend. Cars at a dead end or at the edge of what
+is loaded are listed (`at_end`), and so are those taken out because their street unloaded (`lost`).
+Tests: `tests/traffic.rs` (150 cars for ten minutes on 16 junctions with no two touching; 100 cars of every length and kind of driver), `tests/traffic_alloc.rs`.
+What it costs is with POP-16 below. Limits: a closed ring of streets with no
+way out that is full to the last metre stands still.
+
+**Built, in review (traffic is vehicles, POP-13).** With `TrafficVehicles` in the world, a table from
+archetype to `TrafficModel` (a vehicle and a driver), `population_tick_on_lanes` brings those members alive
+as cars on the lane graph: at most 4 a tick, on a lane within 12 m that goes on, out of view and with
+room; one that finds none stays a record for the 2 s dwell (`PopulationStats::put_off`). The flow holds
+each car's place. Its vehicle is Kinematic at every distance, and its `KinematicPath` gets the speed that
+puts the front axle where the flow has it at the end of the tick, so the two cannot drift apart; the path
+is made again when the car's front passes onto another piece of road. A turn is drawn among the lanes that go on,
+if there are any. Cars at the end of the road, and those whose street unloaded, go back to their records
+once no source sees them. A car that the game takes (gone, given a body, or its path removed) leaves the
+flow. It adds no system to the world. Tests: `tests/traffic_vehicles.rs`; `euc_client`'s `traffic`
+example shows a town. Measured in a 4-core container: 0.078 ms a tick for 150 cars, with
+`vehicles.follow` beside it. Limits:
+- Cars have no body: a player walks and drives through them, and shots pass through on the server
+  (POP-14). Online, clients do give them bodies, so keep online players off streets with traffic until then.
+- A live car wanders; it does not drive to its record's destination, but goes there as a record again.
+- A member whose trip goes straight across country gets a car only near a road.
+- A car the game took is still a member: the game keeps its `MemberPose` current.
+- A car with no other way than a lane that leads nowhere stands at its end while it is seen (POP-15).
+
+**Built, in review (traffic made to the density, POP-11).** With `TrafficDensity` in the world beside
+`TrafficVehicles`, `PopulationTables`, `DistrictMap` and `CapacityMap`, `population_tick_on_lanes` makes cars until
+each district round the sources has what its profile wants at the hour, weekday and weather. Twice a second it counts
+the flow's cars against the density field by district; an area (a district's part of a leaf cell) only says where a car
+comes or goes, for a tile holds about one car. Between counts it puts cars on hidden places of the lanes, at most 4 a
+tick after the game's own members, first where a moving source is going. A district with more than 1.1 times its
+target lets made cars go, out of view, the farthest first. A made member has `VirtualFlags::MADE` and an id from
+`MADE_IDS`; its record goes with its car unless it is notable. The game's own members count and are never touched. No
+area is filled past 40 cars a km, nor all together past `max_cars` (150). A game without streamed cells fills the
+capacity with `CapacityMap::set_lanes`. `TierSource::velocity_mps` makes members come alive round the place 4 s
+ahead too, at most Minimal, and from 15 m/s keeps them `pop.min_spawn_dist_m.vehicle` off in front. The error is
+`TrafficDensityStats::density_error`. Tests: `tests/traffic_density.rs`; on a drive at 14 and 33 m/s the worst error is
+2.5 % and 98 % of the wanted cars are ahead. Measured in a 4-core container: 0.134 ms a tick at 2,025 junctions,
+worst tick 0.83 ms. Limits:
+- The count can be right while the road in view is short: cars reach a view only from outside it.
+  `short_in_view` says so. A view that reaches past `pop.tier_distances_m.minimal`, or past the streets that are loaded, keeps the road
+  ahead empty (POP-18 helps in a city).
+- Bus lanes count towards the target, and cars do not use them.
+- A road through a district with no density loses its cars out of view.
+- Districts are counted over all players together: two far apart in one district share its account.
+- `pop_set_clock` pins what the tools read, not what is made.
+- After a load the streets fill afresh, with other cars.
+
+**Built, in review (busier junctions, POP-16).** Two arms that face each other have green together; every other arm
+has its own phase. A plan's phase holds an `ArmSet` of any arms, even ones that cross. `SignalPlan::none()` puts the
+lights out. Lights do not decide who meets whom: a car asks for its way through a junction about 4 s before its line,
+always before it is too near to stop, and gets it only if no car has claimed a way from another arm that comes too
+close to its own. It keeps the claim until its rear is past the place the ways share (POP-22). So no two cars touch in
+a junction, whatever the lights show. Ways are compared by the distance of their curves, more for a long body on a
+tight bend. First goes a car that has given way for 20 s, then, without lights, the one from the road with the higher
+limit, then straight on before a turn, then the nearer. A car also waits for one that goes before it and would come
+before it is out, which is a gap of 4 to 7 s. Cars behind one that waits wait too, or two that turn across each other
+could wait for each other's followers. One that has given way through a green may still go at amber. A junction starts
+at a phase and a part of its green that come from its id, so a town does not change in step. Tests:
+`tests/traffic.rs`, `tests/traffic_vehicles.rs`: 150 cars for ten minutes with lights, with none and with every arm
+green for ever; 250 cars for twenty minutes. Two arms at once let through twice as many cars that go straight on, and
+1.5 times as many with turns drawn. Measured in a
+4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
+or goes costs the signals up to 3.0 ms at that size. Limits:
+- In a street of one lane a car that waits to turn across holds up the ones behind it (POP-15, POP-19).
+- Claims know the traffic's own cars only, not the player, a parked car or one the game took (POP-14).
+- With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
+- A long lorry that turns the near way takes turns with oncoming traffic.
+- Where a street loads or goes with a car at its line, the car may get another way and claims that.
+- A car stands with its tail in the junction behind it in a block shorter than itself; two such blocks in a ring can lock.
+
+**Built, in review (claims that end where the ways part, POP-22).** For two ways that come too close there is a first
+and a last point on each where they do. Once a car's front has crossed its line, another may start in behind it. Until
+the first one's rear is past the last point, the other never drives faster than it can stop from half a metre before
+the first point on its own way, whatever the first one does. That alone keeps them apart. It is let in only when the
+first one looks to be gone half a second before it could be there, so stops inside are rare: none in the towns below.
+A car waits only for cars that crossed before it, so no ring of them can form. A car that waits inside is not followed
+by one of another arm that joins the same lane. 150 cars pass 3,712 junctions in ten minutes with no lights, where it
+was 2,813 with each way held to the end, and 2,141 with the default lights, where it was 1,838. 0.040 ms a tick for
+150 cars. `TrafficStats::standing_inside` counts cars that stand in a junction. Limits:
+- A car may stop inside a junction, before the place it shares, when the one that crossed before it slows down. While
+  it stands there it holds its own way, so others wait for it too.
+- A car that joins a lane waits until the one before it is out of the junction, but may roll up to it.
+- The first car holds a place that it has not reached yet, however far off.
+- A car beside another one that joins its lane waits at its line while a third is between them.
+
+**Still to do.** Cars with bodies near the player (POP-14), lane changes (POP-15), parking (POP-17), spawns hidden by
+buildings (POP-18), longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have
+lights (POP-21), pedestrians, dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the
+`PopulationPlugin` and `SpawnBudget` come with the packages that use them.
 
 ## Purpose and scope
 
@@ -256,14 +352,19 @@ Schedule placement (`PopulationSet`), all in the fixed `Tick` schedule:
 | `Virtual` | 1 Hz near, 0.1 Hz far, sliced across ticks | Advance virtual agents |
 | `Wildlife` | 4 Hz | Habitat spawning, herd/flock updates beyond Active tier |
 
+Traffic runs inside `population_tick_on_lanes`, before the world's schedule: cars the game took leave,
+signals and cars step, each vehicle's path and `MemberPose` are written, then tiers as for everybody.
+`vehicles.follow` moves the vehicles later in the same tick (POP-13).
+
 ### Density and spawning
 
 - The **density field** is evaluated on a 32 m spawn-tile grid within 400 m of each streaming
   source. For each tile: `target = base_density(district, archetype) × time_curve(clock) ×
   weather_mod × event_mod × wanted_mod × budget_scale`, and capacity is the tile's sidewalk area
   or lane length (precomputed at cook time from navigation data).
-- The **spawn manager** walks tiles in deficit, ordered by (distance to source ascending, deficit
-  descending), and picks spawn points that are (a) outside every player's view frustum expanded by
+- The **spawn manager** counts by district and places by area (a district's part of a leaf cell), for a
+  tile holds about one car (POP-11). It takes areas a moving source heads for first, then the shortest of
+  agents, and picks spawn points that are (a) outside every player's view frustum expanded by
   10°, or occluded by a cheap visibility test (precomputed cell PVS where available, else one
   raycast); (b) ≥ 25 m from players on foot, ≥ 80 m ahead of fast vehicles; (c) on a reachable
   poly/lane; (d) not inside another agent. Spawns are emitted as batched ECS commands (`spawn_batch`).
@@ -297,13 +398,14 @@ Schedule placement (`PopulationSet`), all in the fixed `Tick` schedule:
   navigation's `LaneGraph` signal slots each tick.
 - **Driver model** (Active and Reduced vehicles are driven by behaviour's driver task, which turns
   navigation's `lane_follow_target` into a `Drive` request that gameplay converts into
-  `VehicleInput`; Minimal-tier vehicles follow a `KinematicPath` that population builds from the
-  `LaneGraph`, VEH-D7; population never writes `VehicleInput`):
+  `VehicleInput`; until POP-14 there are none, and every traffic car, whatever its tier, follows a
+  `KinematicPath` that population builds from the `LaneGraph`, VEH-D7; population never writes
+  `VehicleInput`):
   - Longitudinal: **Intelligent Driver Model** (Treiber, Hennecke, Helbing 2000) with per-district
     parameters (desired speed factor, time headway 1.0–1.8 s, max accel, comfortable decel).
   - Lane change: **MOBIL** (Kesting, Treiber, Helbing 2007) with politeness factor per driver archetype.
-  - Junctions: gap acceptance with critical gap 4–6 s, conflict-zone reservation to prevent
-    gridlock, yield to emergency vehicles within 60 m (pull to lane edge).
+  - Junctions: gap acceptance with a critical gap of the time the car needs to be out (4–7 s for a car),
+    reservation of its way through (claims) to keep cars apart, yield to emergency vehicles within 60 m (pull to lane edge).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
   aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
   on jammed streets).
@@ -469,21 +571,58 @@ impl VirtualAgentStore {
 
 // ---------- Traffic ----------
 /// Resource: owns signal plans and writes navigation LaneGraph signal states each tick.
-pub struct TrafficController { /* junction plans, phase timers, congestion */ }
+/// Built in POP-02 except where a line names another package.
+pub struct TrafficController { /* junction plans, phase timers */ }
 impl TrafficController {
     pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
-    pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan);
-    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32); // missions, emergencies
-    pub fn congestion(&self, lane: LaneId) -> f32;                                  // 0 free .. 1 jammed
-    pub fn update(&mut self, dt: f64, lanes: &mut LaneGraph);
+    pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan) -> Result<(), PopulationError>;
+    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32) -> Result<(), PopulationError>; // POP-19: missions, emergencies
+    pub fn congestion(&self, lane: LaneId) -> f32;                                  // POP-20: 0 free .. 1 jammed
+    /// One fixed tick. Green waits until `flow` has no car in the junction.
+    pub fn update(&mut self, lanes: &mut LaneGraph, flow: &TrafficFlow);
 }
 
-#[derive(Clone, Debug, Reflect)]
-pub struct SignalPlan {
-    pub phases: SmallVec<[SignalPhase; 8]>,
-    pub cycle_offset_s: f32,                   // coordination along arterials
-    pub actuated: bool,
+/// Arms of a junction, 0 to 63.
+pub struct ArmSet(u64);
+impl ArmSet {
+    pub const fn none() -> Self;
+    pub fn with(self, arm: u8) -> Option<Self>;
+    pub fn of(arms: &[u8]) -> Option<Self>;
+    pub fn has(self, arm: u8) -> bool;
+    pub fn iter(self) -> impl Iterator<Item = u8>;
 }
+/// The arms that have green together. They may cross: cars give way to each other.
+pub struct SignalPhase { pub arms: ArmSet, pub green_s: f32 }
+/// No phases (`SignalPlan::none()`): no lights. POP-19 adds an offset along a road, and longer greens.
+pub struct SignalPlan { pub phases: Vec<SignalPhase> }
+
+/// The cars that follow the lanes, ascending by id.
+pub struct TrafficFlow { /* cars and the step's scratch */ }
+impl TrafficFlow {
+    pub fn insert(&mut self, lanes: &LaneGraph, car: TrafficCar) -> Result<(), PopulationError>;
+    pub fn remove(&mut self, id: AgentId) -> bool;
+    pub fn pose(&self, lanes: &LaneGraph, id: AgentId) -> Option<TrafficPose>;
+    pub fn occupies(&self, junction: JunctionId) -> bool;
+    pub fn at_end(&self) -> &[AgentId];
+    pub fn lost(&self) -> &[AgentId];
+    pub fn step(&mut self, lanes: &LaneGraph);
+}
+
+/// Resource: both, in the order they must run.
+pub struct Traffic { pub signals: TrafficController, pub flow: TrafficFlow }
+
+/// What a traffic member drives, and how (POP-13).
+pub struct TrafficModel { pub vehicle: AssetId, pub driver: DriverParams }
+/// Resource: the signals, the cars and the vehicles they are.
+pub struct TrafficVehicles { /* traffic, the table, a run for each live car */ }
+impl TrafficVehicles {
+    pub fn new(tick_hz: u32, models: BTreeMap<ArchetypeId, TrafficModel>) -> Result<Self, PopulationError>;
+    pub fn flow(&self) -> &TrafficFlow;
+    pub fn signals(&self) -> &TrafficController;
+    pub fn signals_mut(&mut self) -> &mut TrafficController;
+}
+/// `population_tick` with routes and traffic on `lanes`.
+pub fn population_tick_on_lanes(world: &mut World, tick: u64, lanes: &mut LaneGraph, jobs: Option<&JobSystem>);
 
 // ---------- Incidents and response ----------
 #[derive(Clone, Debug, Reflect)]
@@ -577,7 +716,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `spawn_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
@@ -612,23 +751,26 @@ Measured on the console-baseline machine (README §2.1). Phase targets follow th
 Minimal-tier movement, virtual sim); brain decide time is budgeted in [behavior](behavior.md) and
 crowd/path time in [navigation](navigation.md).
 
-| Metric | P5 target (v2) | P7 target (v3) | Hard limit | How measured |
+Target is P5 (v2) unless the row says otherwise.
+
+| Metric | Target | P7 target | Hard limit | How measured |
 |---|---|---|---|---|
 | Spawned pedestrians near player (all near tiers) | 1,000 | 2,000 | — | City soak, densest district |
 | Spawned vehicles near player | 400 | 800 | — | City soak, rush hour |
 | Virtual agents simulated | ≈ 30k | 100k+ | — | Soak |
 | Population CPU, active agents (worker time across 14 workers; critical-path share in README §2.3) | ≤ 2.0 ms | ≤ 2.0 ms | 2.5 ms | `euc.population.*` spans excluding `Virtual` |
 | Virtual simulation CPU | ≤ 0.5 ms | ≤ 0.5 ms | 0.8 ms | `euc.population.virtual` span |
-| Minimal-tier vehicle lane movement + IDM/MOBIL | ≤ 0.15 ms (150 veh) | ≤ 0.3 ms (350 veh) | 2× target | `bench_minimal_traffic` |
+| Minimal-tier vehicles: car following and movement, 150 vehicles (lane changes with POP-15) | ≤ 0.15 ms | ≤ 0.3 ms (350 vehicles) | 0.3 ms | `bench_minimal_traffic` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
 | Spawns per tick (client) | ≤ 40 | ≤ 40 | 60 | cvar + metric |
 | Visible pop-in events (spawn/despawn inside view, per hour of scripted drive at 120 km/h) | 0 | 0 | 0 | Verification bot with frustum checker |
-| Density error, densest district (actual vs target, 30 s window) | ≤ 15% | ≤ 10% | 25% | `pop.density_error` metric |
+| Density error, densest district (actual vs target, 30 s window) | ≤ 15% | ≤ 10% | 25% | `euc.population.density_error` (permille): over 60 counts in 30 s, abs(sum of live − sum of target) / sum of target, of the district with the most a km among those that want 10 or more |
 | Police first unit arrival vs ETA floor | ≥ floor, ≤ floor + 20 s | same | — | Dispatcher drill test |
 | Population memory (excl. entity components) | ≤ 48 MB | ≤ 96 MB | 128 MB | `MemTag::Population` |
 | Server: persistent online shard virtual agents | — | 500k at ≤ 1.0 ms/tick (60 Hz) | 1.5 ms | Server soak |
-| P4 (v1) traffic: 150 active vehicles | ≤ 1 ms traffic simulation | — | 1.5 ms | P4 soak |
+| P4 (v1) traffic: 150 vehicles on the lanes: signals, cars, paths and tiers (`euc_vehicles` has its own row) | ≤ 1 ms | — | 1.5 ms | `bench_traffic_vehicles` |
+| Traffic made to the density on a drive at 120 km/h, 150 vehicles, 2k junctions | ≤ 0.5 ms | — | 1 ms | `bench_traffic_density` |
 | Allocations on per-tick paths | 0 | 0 | 0 | allocation-counting harness |
 
 ## Open-source starting points

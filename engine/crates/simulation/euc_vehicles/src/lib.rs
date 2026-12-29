@@ -126,7 +126,9 @@ pub use pursuit::{
 pub use repair::{repair_vehicle, stand_up_vehicle};
 pub use rest::velocity_on_waking;
 pub use schema::{register_types, schema_json, SCHEMA_FORMAT, SCHEMA_TYPES};
-pub use spawn::{chassis_body, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn};
+pub use spawn::{
+    chassis_body, make_vehicle, spawn_vehicle, spawn_vehicle_with, Vehicle, VehicleSpawn,
+};
 pub use surface::{SurfaceGrip, SurfaceGripTable};
 pub use telemetry::{VehicleEvent, VehicleTelemetry, WheelTelemetry};
 pub use tyre::{TyreContext, TyreForces, TyreModel, TyreModelKind};

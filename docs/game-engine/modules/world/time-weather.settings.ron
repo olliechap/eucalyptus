@@ -147,7 +147,8 @@
         (
             key: "env.snapshot_hz",
             name: "Snapshot rate",
-            help: "How often the server sends the environment snapshot. Overrides, new fronts and lightning also send one at once.",
+            // Read by `snapshot_hz`, for NetWeatherPlugin::install (WTHR-06).
+            help: "How often the server sends the clock and the next regions in turn. What is changed by hand, such as a front or an override, goes at once.",
             section: "Weather",
             kind: Int(min: 1, max: 10),
             default: 1,
@@ -155,6 +156,7 @@
             scope: Game,
             phase: 4,
             spec: "Data formats and schemas",
+            live: true,
         ),
         (
             key: "env.wetness_hz",

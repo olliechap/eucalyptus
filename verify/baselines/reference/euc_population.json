@@ -1,0 +1,71 @@
+{
+  "crate": "euc_population",
+  "runner_class": "reference",
+  "baselines": [
+    {
+      "bench": "euc_population::bench_minimal_traffic",
+      "metric": "Minimal-tier vehicles: car following and movement, 150 vehicles (lane changes with POP-15)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00015,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_population::bench_signals",
+      "metric": "Signal controller update, 2k junctions in range",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_population::bench_spawn_ped",
+      "metric": "Spawn cost per pedestrian (commands + setup, amortised)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000019999999999999998,
+      "hard_limit": 0.000039999999999999996,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_population::bench_traffic_vehicles",
+      "metric": "P4 (v1) traffic: 150 vehicles on the lanes: signals, cars, paths and tiers (`euc_vehicles` has its own row)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.0015,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_population::bench_traffic_density",
+      "metric": "Traffic made to the density on a drive at 120 km/h, 150 vehicles, 2k junctions",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0005,
+      "hard_limit": 0.001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    }
+  ]
+}

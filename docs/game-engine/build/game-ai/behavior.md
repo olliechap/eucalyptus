@@ -1270,7 +1270,7 @@ points: navigation); [navigation.md](../../modules/game-ai/navigation.md) (Crowd
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | BEH-11, POP-02 | todo |
+| P5 | M | BEH-11, POP-13 | todo |
 
 **Scope.** Filed by `reviews/p5/beh11-ruling.md` (R2). The civilian library's "react to vehicles
 (dodge)" (What to build item 16):

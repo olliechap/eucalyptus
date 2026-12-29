@@ -273,22 +273,23 @@ fn sync_pawn(world: &mut World, pawn: Entity) {
 
 /// The pawn's mirrors as it sits: where it stood, going nowhere, moved by something else.
 fn hold_still(world: &mut World, pawn: Entity) {
-    let (Some(stood), Some(m)) = (
-        world.get::<NetPawn>(pawn).copied(),
-        world.get::<CharacterMovement>(pawn).cloned(),
-    ) else {
-        return;
-    };
+    if let Some((net, still)) = held_still(world, pawn) {
+        let _ = world.insert(pawn, net);
+        let _ = world.insert(pawn, NetPawnMotion::capture(&still));
+    }
+}
+
+fn held_still(world: &World, pawn: Entity) -> Option<(NetPawn, CharacterMovement)> {
+    let stood = world.get::<NetPawn>(pawn)?;
     let still = CharacterMovement {
         velocity: Vec3::ZERO,
         grounded: false,
         crouched: false,
         hanging: false,
         facing_yaw: stood.yaw,
-        ..m
+        ..world.get::<CharacterMovement>(pawn)?.clone()
     };
-    let _ = world.insert(pawn, NetPawn::capture(&still, stood.feet()));
-    let _ = world.insert(pawn, NetPawnMotion::capture(&still));
+    Some((NetPawn::capture(&still, stood.feet()), still))
 }
 
 /// Keeps where `pawn` sat until now, for shots at what others saw before ([`LeftSeat`]).
@@ -320,6 +321,42 @@ fn get_out(world: &mut World, pawn: Entity) {
     let _ = world.remove::<Unnamed>(pawn);
     crate::plugin::publish_mirrors(world, pawn);
     mark_teleport(world, pawn);
+}
+
+/// Writes who sits where for a recording without a network (GAME-79), and nothing that the game
+/// reads. A pawn in a vehicle that has no name yet is on foot until it has one, and so is one whose
+/// vehicle went during the tick. True in a tick in which the pawn got out: others see it cut to
+/// where it is.
+pub(crate) fn record_seat(world: &mut World, pawn: Entity) -> bool {
+    let was = world.get::<NetSeat>(pawn).copied().unwrap_or_default();
+    let on = sits(world, pawn);
+    let named = on.and_then(|(vehicle, seat)| Some((world.get::<NetId>(vehicle)?.0, seat)));
+    if was.seat() == named {
+        return false;
+    }
+    let Some((mount, seat)) = named else {
+        let away = world.get::<Riding>(pawn).is_some();
+        let foot = NetSeat {
+            safe: true,
+            away,
+            ..NetSeat::default()
+        };
+        let _ = world.insert(pawn, foot);
+        return true;
+    };
+    let sat = NetSeat {
+        mount,
+        seat,
+        safe: true,
+        away: false,
+    };
+    let _ = world.insert(pawn, sat);
+    if was.seat().is_none()
+        && let Some((net, _)) = held_still(world, pawn)
+    {
+        let _ = world.insert(pawn, net);
+    }
+    false
 }
 
 /// Gives `vehicle` to the player whose pawn is at its wheel, and takes it back.

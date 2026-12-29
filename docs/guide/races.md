@@ -79,6 +79,11 @@ For reset points of your own, move the racer (`euc_vehicles::place_vehicle` and 
 `run.record_ghost(slot)` before the start, and `run.ghost(slot)` at the end. To race it, give `run.race_ghost(slot, ghost)` one of the
 last slots and leave it out of the racers. Drawing it is yours: `ghost.position(run.frame())`.
 
+## Watch it again
+
+Record the race and play it back: [Watching replays](replays.md#record-a-game-that-is-not-networked).
+A race against bots needs no server for it.
+
 ## Save and load
 
 Add `ActiveChallengeSaves` to your `Saves` and the run is saved. A load does not know who raced on what, so say it:

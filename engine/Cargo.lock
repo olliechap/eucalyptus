@@ -1607,6 +1607,7 @@ dependencies = [
  "euc_telemetry",
  "euc_transport",
  "euc_ui",
+ "euc_vehicles",
  "euc_verify",
  "euc_verify_harness",
  "euc_vfx",
@@ -1908,6 +1909,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_narrative",
  "euc_netcode",
  "euc_physics",
  "euc_platform",
@@ -1916,6 +1918,7 @@ dependencies = [
  "euc_transport",
  "euc_vehicles",
  "euc_verify_harness",
+ "euc_weather",
  "tracing",
 ]
 
@@ -1932,10 +1935,12 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_narrative",
  "euc_netcode",
  "euc_physics",
  "euc_reflect",
  "euc_replication",
+ "euc_transport",
  "euc_vehicles",
  "thiserror 2.0.21",
 ]
@@ -2474,13 +2479,16 @@ version = "0.1.0"
 dependencies = [
  "euc_agent_surface",
  "euc_asset_db",
+ "euc_diagnostics",
  "euc_ecs",
  "euc_kernel",
  "euc_math",
  "euc_memory",
  "euc_nav",
  "euc_nav_build",
+ "euc_physics",
  "euc_reflect",
+ "euc_vehicles",
  "euc_verify_harness",
  "euc_weather",
  "euc_world",
@@ -2488,6 +2496,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

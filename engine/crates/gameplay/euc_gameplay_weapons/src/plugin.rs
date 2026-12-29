@@ -7,9 +7,7 @@ use euc_physics::PHYSICS_ACCESS;
 use crate::weapon::run_weapons;
 use crate::{Weapon, WeaponFired, WeaponLibrary, WeaponNoiseDefaults};
 
-pub const WEAPONS: &str = "gameplay.weapons";
-/// Each shot's noise as `GameplayLoudness` (GAME-42), from last tick's `WeaponFired`.
-pub const WEAPON_LOUDNESS: &str = "gameplay.weapon_loudness";
+pub use euc_gameplay::order::{WEAPONS, WEAPON_LOUDNESS};
 
 /// Installs `gameplay.weapons` before `gameplay.effects`, so this tick's hits are damage this
 /// tick. Installs [`CombatPlugin`] first if the world has no combat systems yet.

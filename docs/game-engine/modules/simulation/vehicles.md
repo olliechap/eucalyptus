@@ -24,7 +24,7 @@
 
 **Done.** The API skeleton (VEH-01, done): the crate `euc_vehicles` (shared, L3) with the `VehicleDesc` schema and its parts (chassis, axles and wheels, suspension, tyre parameters, engine, gearbox, differentials, aero, hull, rotor, wing surfaces, assists, damage components, seats, LOD overrides). A description loads from RON (`from_ron`) or its cooked `euc_reflect` binary (`from_binary`), and `validate` refuses one that could not be simulated with the name of the wrong field: any NaN or infinity, found by a walk of the reflected value, a missing part its class needs, an index out of range, drive shares that do not add up. `schema_json` exports every reflected type of the crate as one JSON document, checked in as `schema/vehicles.schema.json`; type paths are pinned to `euc_vehicles::<Name>`. Four neutral example descriptions (a car, a motorbike, a gravity cart, a boat) are in `descs/` and `examples`. Also declared: the `VehicleInput` component with `sanitised`, `GearRequest`, `AssistMask`, `Fidelity`, the `TyreModel` trait with `TyreContext` and `TyreForces`, and `VehicleError`. Differences from the sketch below (plain `Vec`, arrays and `CurvePoint` curves in place of `SmallVec`, `Vec3` and `Spline`; `collider` as `Option<AssetId>` with a box fallback; no `AssetRef` sub-assets) are listed in the build spec under VEH-01.
 
-**Done (spawner and chassis bodies, VEH-02, done).** `Vehicle` names a model and a fidelity; `VehicleModels` holds each loaded `VehicleModel` (a validated description with its collider). `VehiclesPlugin` gives every vehicle its one chassis body with the description's mass, centre of mass and inertia and `Ccd::Swept`, follows a reloaded model and a fidelity change (Kinematic has no body) while keeping the vehicle's speed and what a game set on its collider, and orders `vehicles.chassis` before `physics.pose_colliders` and `vehicles.simulate` between `physics.sync_in` and `physics.step`. `spawn_vehicle` and `spawn_vehicle_with` make one; `chassis_body` finds its body. The chassis frame is the engine's: +X right, +Y up, −Z forward.
+**Done (spawner and chassis bodies, VEH-02, done).** `Vehicle` names a model and a fidelity; `VehicleModels` holds each loaded `VehicleModel` (a validated description with its collider). `VehiclesPlugin` gives every vehicle its one chassis body with the description's mass, centre of mass and inertia and `Ccd::Swept`, follows a reloaded model and a fidelity change (Kinematic has no body) while keeping the vehicle's speed and what a game set on its collider, and orders `vehicles.chassis` before `physics.pose_colliders` and `vehicles.simulate` between `physics.sync_in` and `physics.step`. `spawn_vehicle` and `spawn_vehicle_with` make one, and `make_vehicle` makes one of an entity that is there (POP-13); `chassis_body` finds its body. The chassis frame is the engine's: +X right, +Y up, −Z forward.
 
 **Done (tyre models, VEH-04, done).** `BrushTyre` (the default), `MagicFormulaTyre` and `LookupTyre`, a 13 kB table baked from any model and within 0.4 % of it. All three share one normalised slip, so load, surface grip and combined slip follow one friction circle. `TyreParams` gained the pneumatic trail and the Magic Formula's shape. The wheel step calls them (VEH-03).
 
@@ -267,7 +267,8 @@ server and a camera that turns would disagree.
 Promotion from Kinematic waits for ground under every wheel and room for the chassis, eases the vehicle
 onto its springs, and gives the body the velocity, wheel spin, gear and suspension at static load that
 its motion calls for, so there is no visual pop. Kinematic vehicles follow a caller-supplied
-`KinematicPath` that [population](../game-ai/population.md) builds from the `LaneGraph`. One that gives
+`KinematicPath` that [population](../game-ai/population.md) builds from the `LaneGraph` (POP-13; its cars
+have no `VehicleLod` and stay Kinematic until POP-14). One that gives
 its body up must be near its path; it starts where it is and as it moves, and drifts onto the path.
 
 ### Networking
@@ -433,6 +434,8 @@ pub fn step_vehicle(ctx: &VehicleStepContext<'_>, model: &VehicleModel, fidelity
 
 pub fn spawn_vehicle(commands: &mut Commands, desc: AssetRef<VehicleDesc>, at: WorldPos, rot: Quat,
                      fidelity: Fidelity) -> Entity;
+/// The same on a live entity: traffic's members become vehicles (POP-13).
+pub fn make_vehicle(world: &mut World, entity: Entity, spawn: &VehicleSpawn) -> Result<(), VehicleError>;
 
 /// What a planner can expect from this vehicle right now (damage-aware).
 #[derive(Clone, Copy, Debug)]
@@ -526,7 +529,7 @@ pub enum VehicleError {
 | [environment](../rendering/environment.md) | `WaterQuery` trait from `euc_env_water` (height, flow at a point and tick; `sample_batch`) | — |
 | [ecs](../core/ecs.md), [kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) | `Query`, `par_iter_mut`, `Events<T>`, `Relation`, `Pool<T>`, `WorldPos`, `Spline`, `Patch`, `CVar<T>`, `Metrics` | `Vehicle`, `VehicleInput`, `VehicleTelemetry`, `KinematicPath` components; `VehicleEvent`; `euc.vehicles.*` spans |
 | [destruction](destruction.md) | Part-detached and deformation-applied events (to update aero/damage) | `DamageEvent`s from impacts on vehicles; impact point/impulse |
-| [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, LOD control, `VehicleCapabilities` |
+| [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, `make_vehicle`, LOD control, `VehicleCapabilities` |
 | [behavior](../game-ai/behavior.md) | — (no crate edge: its driver task emits a `Drive` request in `BrainActions`; gameplay turns it into `VehicleInput`; behavior is not a direct `VehicleInput` writer) | — |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: navigation reads no `VehicleCapabilities`; the caller's `LaneCost` carries the vehicle footprint and turn radius |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |

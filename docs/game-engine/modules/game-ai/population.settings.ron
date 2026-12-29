@@ -1,6 +1,6 @@
 // Population settings. Format: docs/game-engine/settings.md. The plugin reads the tier
-// distances, the virtual rates, the spawn and despawn caps and the spawn distance on foot
-// (POP-04); the rest are not read yet.
+// distances, the virtual rates, the spawn and despawn caps, both spawn distances and the density
+// scale (POP-04, POP-11); the rest are not read yet.
 //
 // Two cvars hold several values in the spec. `pop.tier_distances_m` ([50, 150, 400, 1500]) is one
 // setting per tier it ends, keyed `pop.tier_distances_m.<tier>`. `pop.min_spawn_dist_m` (25 on
@@ -72,6 +72,7 @@
             cost: [Cpu, Gpu],
             phase: 4,
             spec: "Density and spawning",
+            live: true,
         ),
         (
             // Low and Medium were chosen here, as the header says.
@@ -215,6 +216,7 @@
             scope: Game,
             phase: 4,
             spec: "Density and spawning",
+            live: true,
         ),
         (
             key: "pop.signal_actuation",

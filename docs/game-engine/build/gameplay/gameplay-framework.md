@@ -1399,9 +1399,203 @@ pub fn add_race_systems(world);        // these and add_challenge_system
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | GAME-77 | todo |
+| P5 | M | GAME-77, REPL-09 | review |
 
-**Scope.** Filed by `reviews/game77-ruling.md`. A replay file is written by a `ReplicationServer`, so a race in a game that is not networked cannot be watched again. Let such a game record: a server with no clients and no transport over its own world, with the pawns and vehicles made networked, or a way that does without. Settle what it costs a tick, and that the game's own simulation does not change by it.
+**Goal.** A race against bots, or any match with no network, can be watched again with `ReplayViewer`. The game plays
+exactly as it would without the recording.
+
+**Read first.** `reviews/next2-ruling.md`, `reviews/game77-ruling.md`, `docs/guide/replays.md`; `euc_replication`'s
+`src/server/record.rs` and `src/plugin.rs`; `euc_gameplay_net`'s `publish_rigs` and `publish_mirrors` in
+`src/plugin.rs`, `publish` in `src/vehicle.rs`, `sync_pawn` in `src/ride.rs`; `euc_gameplay_replay`'s `tests/scene`.
+
+**Change.**
+
+| File | Change |
+|---|---|
+| `euc_replication` `src/recorder.rs` (new), `src/lib.rs` | `ReplicationRecorder` and `RecorderPlugin`. |
+| `euc_gameplay_net` `src/session_record.rs` (new), `src/lib.rs` | `SessionRecordPlugin`, `record_pawn`, `record_vehicle`. |
+| `euc_gameplay_net` `src/plugin.rs`, `src/vehicle.rs`, `src/ride.rs` | What both use is made shared; no behaviour changes. |
+| `euc_gameplay_replay` `tests/session.rs` (new) | The tests that watch. |
+| `euc_gameplay_net` `tests/session_record.rs`, `tests/bench_session_record.rs` (new) | The others, below. |
+| Docs | Below, under Changes elsewhere. |
+
+**API.**
+
+```rust
+// euc_replication
+
+/// Records a world that has no network. Nothing is sent and nobody can connect.
+pub struct ReplicationRecorder { /* a ReplicationServer, and an endpoint that nobody polls */ }
+
+impl ReplicationRecorder {
+    pub fn new(registry: Arc<ReplicationRegistry>, config: &ReplicationConfig) -> Result<Self, ReplicationError>;
+    /// As [`ReplicationServer::start_replay`]. The file begins with the next tick.
+    pub fn start(&mut self, desc: ReplayDesc, out: ReplayOut) -> Result<(), ReplicationError>;
+    /// The world as it stands at the end of `tick`. Does nothing while no recording runs.
+    pub fn record(&mut self, world: &mut World, tick: u64) -> Result<(), ReplicationError>;
+    // is_recording, status and finish: as the server's.
+}
+
+/// Records at the end of every `Tick`, and finishes the file when the app exits.
+pub struct RecorderPlugin { /* the world, the recorder */ }
+
+impl RecorderPlugin {
+    pub fn new(world: Arc<Mutex<World>>, recorder: ReplicationRecorder) -> Self;
+    pub fn recorder(&self) -> Arc<Mutex<ReplicationRecorder>>;
+}
+
+// euc_gameplay_net
+
+/// Lets a game without a network be recorded. It changes nothing that the game reads.
+pub struct SessionRecordPlugin;
+
+impl SessionRecordPlugin {
+    /// The same registration as a networked game's, vehicles included, so the viewer's world needs no other.
+    pub fn register_replication(builder: &mut ReplicationRegistryBuilder) -> Result<(), RegistryError>;
+    /// Refused in a world that has `GameplayNetPlugin`: its server records by itself.
+    pub fn install(&self, world: &mut World) -> Result<(), SessionRecordError>;
+}
+
+/// From now on `pawn` is in what is recorded. `None` for an entity that is no pawn.
+pub fn record_pawn(world: &mut World, pawn: Entity, class: NetClass) -> Option<()>;
+pub fn record_vehicle(world: &mut World, vehicle: Entity, class: NetClass) -> Option<()>;
+/// Takes it out again. In the file it is gone from here on.
+pub fn stop_recording(world: &mut World, entity: Entity);
+```
+
+**Steps.**
+
+1. **The recorder.** `ReplicationRecorder` makes a loopback endpoint with `replication_channels` and passes it to
+   `send`, which has no clients. `RecorderPlugin` runs in `FramePhase::Tick`, after the game's schedule and every other
+   engine callback of that phase. It has no dependency on the transport plugin.
+2. **Idle.** While nothing is recorded `record` returns at once, and the mirrors are not written: the system asks a
+   resource that `start` and `finish` set through the plugin. The first tick of a recording writes every mirror before
+   it is gathered.
+3. **Pawns.** `record_pawn` puts on the mirrors, `NetTeleport`, `NetSeat` and `NetReplicate`. It adds no `AimRig` and no
+   `ExternalStep`; a pawn without a rig is recorded with the default. Each tick the mirrors follow, as
+   `publish_rigs` does for a pawn that nobody owns, each written only when it changed.
+4. **Vehicles.** `record_vehicle` puts on `NetVehicle`, `NetVehicleShown`, `NetTeleport` and `NetReplicate`, and no
+   `NetworkedSeats`. Each tick: place, model, damage, and at 15 Hz what others see. No wheels and no rules.
+5. **Seats.** A seat's change is written as `sync_pawn` writes it, without `LeftSeat`, owners or marks on the vehicle.
+   A pawn in a vehicle that has no name yet is recorded on foot until the next tick.
+6. **Order.** One system after `RESPAWN`, the vehicles' damage and the second pass over seats. State its reads, and
+   check that a world without `GameplayPlugin` or vehicles still builds its schedule.
+7. **Ending.** Time `finish`. If it holds the tick for more than 2 ms in the container, let a thread wait for the
+   writer and give the result by `status`.
+8. The bench, the guide with a whole example, the docs.
+
+**Tests** (each control must fail if the rule is taken out).
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_game_plays_the_same_while_it_is_recorded` | Two worlds, one input, 1,200 ticks with root motion, seats, a crash, a respawn, a car that comes and one that goes: physics' state hash and every gameplay component equal at each tick | The same world with `GameplayNetPlugin`'s server side differs |
+| `a_race_without_a_network_can_be_watched` | Eight cars and their drivers: each within 1 cm of where the game had it, at every tick and after seeks both ways | |
+| `every_tick_is_in_the_file` | At 30 frames a second with 60 ticks, and in a frame of four ticks | Recorded in `NetSend` |
+| `jumps_are_cut` | A respawn, a placed car and a placed pawn, without tick interpolation: one cut each, and none in a fast drive | No distance rule |
+| `getting_in_and_out_is_seen` | Both seats, a change of seat, a vehicle made the same tick | |
+| `a_games_own_component_is_recorded` | A car's number, with nothing but its registration | |
+| `a_second_recording_starts_clean` | Two files a minute apart, somebody gone and somebody new between them; both play | A new server each time |
+| `a_save_does_not_see_the_recording` | The save's bytes are equal with and without | |
+| `a_networked_world_is_refused` | `install` says to use the server | |
+| `nothing_is_done_while_nothing_is_recorded` | No mirror is written, no allocation | |
+| `a_recorded_tick_allocates_nothing` | Once warm, keyframes aside | |
+
+If `a_save_does_not_see_the_recording` fails, the mirrors are kept out of saves where saves choose their components.
+Do not change the save format.
+
+**Bench.** `bench_session_record`: what recording adds to a tick with 16 driven cars, their drivers, 40 pawns on
+foot and 40 registered component types. Mirrors, gather and encoding together. Target 0.15 ms, limit 0.4 ms. I chose
+both from `bench_replay_append`, 0.06 ms for 150 pawns without the mirrors; nobody has measured this.
+If the limit is missed, bring the breakdown. Print also the worst tick, a keyframe's, and the size of a minute's file.
+
+**Settings.** `repl.replay.enabled` is the server's and is not read here: a game starts its recording itself.
+`headroom_s` and the ring come by `ReplicationConfig`. **Goldens.** None.
+
+**Done when.** The tests pass, the bench is under its limit in release, `docs/guide/replays.md` has the example, and
+`cargo run -p xtask -- ci --affected --test-jobs 4` passes.
+
+**Review.** Look above all at the first test, and whether its scene really has each thing that the server side changes;
+at the list of components that `record_pawn` and `record_vehicle` insert; at what an idle recorder costs.
+
+**Not in it.** Shots, tracers and effects, and weapons in hand: these need gameplay's weapons mirrored without
+prediction, a package of its own when a game asks. Pawns on foot past 1,024 m and vehicles past 8,192 m from the
+origin: they are recorded at that edge. Warn once for a pawn too, and put both numbers in the guide.
+Browser builds, whose recording cannot start: `start` must say so and not only a log line. Kill-cams.
+Watching while the same world plays on.
+
+**Spec.** Item 25; evolution path v1 (P4m).
+
+**Built.** As written, with these differences and results:
+
+- `ReplicationRecorder` has a `begin_tick` too, called before the game's part of a tick. It sets the world's
+  `Recording` resource, by which the mirrors' system knows that the tick is recorded and which it is. A file started
+  in the middle of a tick begins with the next.
+- In a file's first tick `begin_tick` also gives what is to be recorded its `NetId`, so that the first tick shows
+  everybody in their seats. A vehicle made during a tick has its name from the next on, and whoever sits in it is on
+  foot where their seat is until then.
+- `NetPawnMotion` is not put on: only a pawn's owner is sent it, so no file has it. The other mirrors are.
+- Getting out of a vehicle is stamped as a jump, as a server stamps it.
+- A pawn whose vehicle is despawned during the tick, before `SESSION_RECORD`, is on foot at its seat's place in that
+  tick, with a cut. A server waits a tick there. One despawned later in the tick is a known limit: when that tick is a
+  keyframe's (one in 600), the file has the pawn on foot where it got in.
+- The system is ordered after `race.follow`, by name, and before `anim.evaluate`: a race declares that it writes
+  places after the respawns, and mounts and sockets write them after that.
+- The vehicles' agreement hash is looked up without taking its resource out of the world, on servers too: that
+  allocated for each vehicle in each tick.
+- `bench_session_record`, release, in a cloud container and not on the reference machine: 0.145 ms a tick (median of
+  three runs; a fourth gave 0.156), 0.04 of it the mirrors. The target is 0.15, so there is no margin; the limit is
+  0.4. The worst tick took 0.27 to 0.39 ms, a keyframe's 0.22. A minute's file is 3.0 MB. `finish` takes 0.7 ms with
+  the file in memory, under the 2 ms of step 7, so it waits for the writer. The bench checks at its end that every car
+  is on the floor, moving, with its driver.
+- `a_save_does_not_see_the_recording` passed as it was.
+
+**Rulings.** `reviews/next2-ruling.md`; code review `reviews/game79-review.md`, with the budget row and its baseline entry.
+
+### GAME-84 Races, weapons and vehicles in one world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | GAME-73, GAME-74 | review |
+
+**Goal.** A world with vehicles, weapons and races, networked or not, builds its schedule, whichever plugin comes
+first.
+
+**Found** reviewing GAME-79 (`reviews/game79-review.md`), then shown by a test. A Deterministic world, which is the
+default, refuses two systems that write the same with no order between them, and panics at its first tick. Refused
+were:
+
+- `VehiclesPlugin` with `WeaponsPlugin` and no network, race or not: `gameplay.weapons` had no order against
+  `vehicles.telemetry` and `vehicles.damage`.
+- A race with `WeaponsPlugin`: `race.follow` and `gameplay.weapon_loudness`.
+- `VehiclesPlugin` with `GameplayNetPlugin` and no `NetVehiclePlugin`, race or not: `publish_rigs` and
+  `publish_interest` on a server, `follow_pawns` on a client, and the vehicles' systems.
+- A race with `GameplayNetPlugin`, on either side: `race.hold_vehicles` and what hands over or follows pawns and
+  vehicles before the step; on a server also `race.before_respawn` and `race.follow` against the records around the
+  respawns.
+
+**Change.** `euc_gameplay::order` holds the names of the systems that weapons and races add; those crates re-export
+them. `GameplayPlugin`'s own chain has them in the one order of the tick, and `euc_gameplay_net`'s chains have them,
+and the vehicles', among its systems. `race.before_respawn` goes before a server's `record_before_respawn`, so that
+nothing but the respawns stands between its two records; `race.follow`, which moves nobody, goes after them and before
+the noises.
+
+**Tests.** `euc_gameplay_net/tests/race_order.rs`. Eleven sets of plugins (weapons, a recorder, a server and a client
+with and without `NetVehiclePlugin`), each without races, with them installed first, and last: each builds and runs
+its schedule, has every system it should, and in the order above. A server's world holds a race of a car that is not
+networked: grid, countdown, "go" and a reset.
+
+**Built.** As above. What it can change in a game that ran before:
+
+- One that got round the refusal with a chain of its own the other way, such as weapons before `vehicles.telemetry`,
+  now has a cycle and panics, naming both. The cure is to take its chain out.
+- A world on the parallel executor was never refused, so its order may change: weapons now always see the vehicles'
+  damage of the same tick.
+
+**Not in it.** Races of networked racers, which GAME-74 leaves to P6. `start_race` refuses pawns that somebody owns
+and networked vehicles (`RaceError::Networked`). It lets in a networked pawn without an owner, such as a bot on foot;
+that race works on the server, but nothing tells clients to cut when the grid or a reset places the pawn.
+
+**Review.** `reviews/game84-review.md`.
 
 ### GAME-76 Blind feel tests: motorbike and mount
 

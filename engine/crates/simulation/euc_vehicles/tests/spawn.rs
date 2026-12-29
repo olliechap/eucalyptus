@@ -464,3 +464,52 @@ fn a_vehicle_survives_a_world_snapshot() {
     assert!(chassis_body(&world, car).is_ok());
     assert!(world.get::<RigidBody>(car).is_some());
 }
+
+#[test]
+fn make_vehicle_is_spawn_vehicle() {
+    let there = |world: &World, e: Entity| {
+        (
+            world.get::<Vehicle>(e).copied(),
+            world.get::<VehicleInput>(e).copied(),
+            world.get::<WorldTransform>(e).copied(),
+            world.get::<Velocity>(e).copied(),
+            world.get::<RigidBody>(e).copied(),
+            world.get::<Collider>(e).cloned(),
+        )
+    };
+    for fidelity in [Fidelity::Full, Fidelity::Reduced, Fidelity::Kinematic] {
+        let mut world = world();
+        let spawn = VehicleSpawn {
+            fidelity,
+            velocity: Velocity {
+                linear: Vec3::new(0.0, 0.0, -4.0),
+                ..Velocity::default()
+            },
+            ..VehicleSpawn::at(CAR, at(1.0, 2.0, 3.0))
+        };
+        let spawned = spawn_vehicle(&mut world, &spawn).unwrap();
+        let made = world.spawn();
+        euc_vehicles::make_vehicle(&mut world, made, &spawn).unwrap();
+        assert!(there(&world, made).0.is_some());
+        assert_eq!(there(&world, made), there(&world, spawned));
+        world.run_schedule();
+        assert_eq!(
+            chassis_body(&world, made).is_ok(),
+            chassis_body(&world, spawned).is_ok()
+        );
+
+        // Refused, and nothing has changed.
+        let bare = world.spawn();
+        let unknown = VehicleSpawn {
+            model: AssetId(99),
+            ..spawn
+        };
+        let refused = euc_vehicles::make_vehicle(&mut world, bare, &unknown);
+        assert_eq!(refused, Err(VehicleError::UnknownModel(AssetId(99))));
+        assert!(world.get::<WorldTransform>(bare).is_none());
+        world.despawn(bare).unwrap();
+        let vehicles = world.query::<&Vehicle>().iter(&world).count();
+        assert!(euc_vehicles::make_vehicle(&mut world, bare, &spawn).is_err());
+        assert_eq!(world.query::<&Vehicle>().iter(&world).count(), vehicles);
+    }
+}

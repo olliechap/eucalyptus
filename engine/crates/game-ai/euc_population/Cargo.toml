@@ -27,23 +27,30 @@ euc_reflect = { workspace = true }
 euc_world = { workspace = true }
 # WorldClock, WeatherKind and Curve24h (POP-01).
 euc_weather = { workspace = true }
-# Coarse routes for virtual agents on the lane graph; later signals and traffic (POP-03).
+# Coarse routes for virtual agents on the lane graph (POP-03), signals and traffic (POP-02).
 euc_nav = { workspace = true }
+# Traffic's cars are Kinematic vehicles on paths (POP-13).
+euc_vehicles = { workspace = true }
+euc_asset_db = { workspace = true }
+# The density error and the counts of made cars (POP-11).
+euc_diagnostics = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 # The surface's tests call it through a registry, as a host does.
 euc_agent_surface = { workspace = true, features = ["host"] }
 serde_json = { workspace = true }
-# The allocation counts in tests/density_alloc.rs and tests/virtual_alloc.rs.
+# The allocation counts in tests/density_alloc.rs, virtual_alloc.rs and traffic_alloc.rs.
 euc_memory = { workspace = true }
 # tests/streaming.rs streams cooked cells through world partition's fake IO (POP-10).
-euc_asset_db = { workspace = true }
 euc_world_cook = { workspace = true }
-# The lane router's test cooks a road (POP-03). The crate itself never bakes.
+# The lane router's test (POP-03) and the traffic tests (POP-02) cook roads. The crate itself never bakes.
 euc_nav_build = { workspace = true, default-features = false }
-# The fuzz targets (VER-07).
+# The world the vehicles of tests/traffic_vehicles.rs and tests/bench.rs drive in (POP-13).
+euc_physics = { workspace = true }
+# The fuzz targets (VER-07) and the benches (POP-02).
 euc_verify_harness = { workspace = true }
 
 # The allocation count runs alone, without libtest's threads.
@@ -53,6 +60,10 @@ harness = false
 
 [[test]]
 name = "virtual_alloc"
+harness = false
+
+[[test]]
+name = "traffic_alloc"
 harness = false
 
 [[test]]

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use euc_ecs::Resource;
 use euc_math::{DVec3, WorldPos};
+use euc_nav::{LaneGraph, LaneKind};
 use euc_reflect::Reflect;
 use euc_world::{CellId, GridDesc};
 
@@ -144,6 +145,44 @@ impl CapacityMap {
             check_tile(&self.grid, tile)?;
         }
         self.cells.insert(cell, capacity);
+        Ok(())
+    }
+
+    /// Sets the capacity of every cell these lanes touch, from their lengths: for a game whose
+    /// cells do not bring it. It counts what [`euc_nav::LaneChunk::tile_capacity`] counts: car
+    /// and bus lanes, each way, and sidewalks by their width, at most the tile's ground. Cells
+    /// that no lane touches keep what they have, so make a new map when a street goes: its cars
+    /// would still be wanted.
+    pub fn set_lanes(&mut self, lanes: &LaneGraph) -> Result<(), PopulationError> {
+        let area = SpawnTile::size_m(&self.grid) * SpawnTile::size_m(&self.grid);
+        let mut cells: BTreeMap<CellId, CellCapacity> = BTreeMap::new();
+        for (_, lane) in lanes.lanes() {
+            let sidewalk = match lane.kind() {
+                LaneKind::Sidewalk => true,
+                LaneKind::Car | LaneKind::Bus => false,
+                _ => continue,
+            };
+            // Pieces of a metre at most, each where its middle is.
+            let pieces = lane.length_m().ceil().max(1.0) as u32;
+            let piece_m = lane.length_m() / pieces as f32;
+            for i in 0..pieces {
+                let middle = lane.point_at((i as f32 + 0.5) * piece_m);
+                let tile = SpawnTile::from_world(middle, &self.grid);
+                let cell = cells
+                    .entry(tile.cell())
+                    .or_insert_with(|| CellCapacity::uniform(TileCapacity::default()));
+                let holds = &mut cell.tiles[tile.index_in_cell()];
+                if sidewalk {
+                    holds.sidewalk_m2 =
+                        (holds.sidewalk_m2 + piece_m * lane.width_m()).min(area as f32);
+                } else {
+                    holds.lane_m += piece_m;
+                }
+            }
+        }
+        for (cell, capacity) in cells {
+            self.set_cell(cell, capacity)?;
+        }
         Ok(())
     }
 

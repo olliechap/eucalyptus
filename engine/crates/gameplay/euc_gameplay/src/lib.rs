@@ -67,6 +67,7 @@ mod inventory;
 mod loot;
 mod loudness;
 mod movement;
+pub mod order;
 mod params;
 mod photo;
 mod place;

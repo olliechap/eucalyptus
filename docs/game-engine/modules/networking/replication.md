@@ -524,6 +524,8 @@ ruled in `reviews/repl07-plan-review.md` (R1 to R8 and its appendix):
 
 **Done (replay playback role, REPL-27, done).** `NetRole::ReplayPlayback` runs a connectionless client that plays a replay file one recorded tick per kernel tick, with open, seek, pause and resume behind `ReplicationPlugin::player()`, and needs no transport.
 
+**Done (a recorder without a network, GAME-79, review).** `ReplicationRecorder` is a `ReplicationServer` with an endpoint that nobody polls: it gathers and records, for a world with no server of its own. `RecorderPlugin` runs it in `FramePhase::Tick`, before and after every other callback, so a frame of several ticks records each, needs no transport plugin, and finishes the file when the app exits. While a tick is recorded the world's `Recording` resource holds its number, by which a crate above knows to write its mirrors; a file started in the middle of a tick begins with the next. In a file's first tick everything with a `NetReplicate` has its `NetId` before the game's part of the tick, so that what the game writes can refer to it. `start` is an error in a browser, which has no thread to write with. `finish` waits for the writer: 0.7 ms at `bench_session_record`'s scale, with the file in memory.
+
 **Done (replication tooling follow-ups, REPL-37, done).** `client_stats` and `repl_bandwidth` report the top 20 entities by snapshot bytes, and under `tools` `repl_last_verdict` returns the last relevancy policy verdict per client and entity. `bench_repl_16x60` shows no measurable cost from the always-on accounting (REPL-11's N1).
 
 **Done (keyframe hooks, REPL-41, done).** A crate above replication can write its own state into each replay keyframe and read it back on a seek, without replication knowing its type (ruling: `reviews/p4m-repl41-plan-ruling.md`, R1 to R9).
@@ -587,7 +589,7 @@ persistent 200+ km² online world sharded across dozens of servers. Tick rates f
 - Spatial partition data structures and cell streaming: [world-partition](../world/world-partition.md); replication only queries them and hands it the shard's cells.
 - The replay viewer, spectator cameras and photo mode: [gameplay-framework](../gameplay/gameplay-framework.md). Test and repro input recordings: [input](../gameplay/input.md) `InputRecorder`.
 - Gameplay meaning of replicated data (abilities, weapons): [gameplay-framework](../gameplay/gameplay-framework.md).
-- Domain-specific net states (`VehicleNetState`, `AnimNetState`, `DestructionLog`, `EnvironmentSnapshot`): owned by their modules; replication transports them as replicated components or event streams.
+- Domain-specific net states (`VehicleNetState`, `AnimNetState`, `DestructionLog`, the weather's `NetWeatherRegions`): owned by their modules; replication transports them as replicated components or event streams.
 
 ## What to build
 
@@ -1631,7 +1633,7 @@ NetClassDesc(
 | [vehicles](../simulation/vehicles.md), [animation](../simulation/animation.md) | `VehicleNetState`, `AnimNetState` as replicated components with profiles, registered by gameplay; their hints are reflection attributes (no crate edge) | Transport of their net states |
 | [narrative-cinematics](../gameplay/narrative-cinematics.md) | `MissionJournal` and the active line id, marked `#[replicated]` (narrative depends on `euc_replication_macros`) | Journal deltas to co-op clients and late joiners |
 | [destruction](../simulation/destruction.md) | `DestructionLog` entries, registered by a gameplay adapter (no crate edge), plus `blob` catch-up on join | Per-cell reliable event streams, relevant by `CellId`, stamped with ticks |
-| [time-weather](../world/time-weather.md) | `EnvironmentSnapshot` as an always-relevant replicated resource, `LightningStrike` events | Replication of resources (singleton entities) |
+| [time-weather](../world/time-weather.md) | `NetWeatherClock`, `NetWeatherAuthored` and `NetWeatherRegions` on entities of one global class (`euc_gameplay_net`, WTHR-06); later `LightningStrike` events | Global classes |
 | [online-services](online-services.md) | Session id, the shard region config (P7) and the replay upload destination, as config defined here (no crate edge to L5) | `ReplayManifest`, per-session bandwidth stats, replicated positions for the voice SFU; `ShardMap` stays in `euc_replication_mesh` |
 | [telemetry-liveops](../build-ops/telemetry-liveops.md) | — (L5 reads diagnostics metrics) | Per-client bandwidth, staleness, budget saturation aggregates as `Metrics` |
 | editor-shell (studio) | — | Multi-client PIE over loopback; replication inspector panel data |

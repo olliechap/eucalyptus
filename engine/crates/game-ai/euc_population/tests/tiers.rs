@@ -95,7 +95,11 @@ fn dweller(id: u64, pos: WorldPos) -> VirtualAgent {
 }
 
 fn source(pos: WorldPos) -> TierSource {
-    TierSource { pos, view: None }
+    TierSource {
+        pos,
+        view: None,
+        velocity_mps: Vec3::ZERO,
+    }
 }
 
 /// A source at `pos` looking along `forward` with a 90° field of view, 5 km deep.
@@ -103,6 +107,7 @@ fn looking(pos: WorldPos, forward: Vec3) -> TierSource {
     TierSource {
         pos,
         view: Some(ViewCone::from_fov(forward, 90f32.to_radians(), 5000.0)),
+        velocity_mps: Vec3::ZERO,
     }
 }
 

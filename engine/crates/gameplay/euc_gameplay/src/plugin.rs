@@ -11,7 +11,11 @@
 //! → `gameplay.camera_shake` →
 //! `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` →
 //! `gameplay.anim_lod_pin` → `anim.evaluate` (when the animation plugin is installed).
-//! `euc_gameplay_net` puts its systems in this order (its crate doc lists where).
+//! `euc_gameplay_net` puts its systems in this order (its crate doc lists where), and so do
+//! vehicles and races ([`crate::order`]): `gameplay.controllers` → `race.hold` →
+//! `gameplay.warped_moves`; `gameplay.warped_starts` → `race.hold_vehicles` → `vehicles.lod`;
+//! `vehicles.telemetry` → `vehicles.damage` → `gameplay.weapons`; `gameplay.checkpoints` →
+//! `race.before_respawn` → `gameplay.respawn` → `race.follow` → `gameplay.weapon_loudness`.
 
 use std::sync::Arc;
 
@@ -25,6 +29,7 @@ use euc_physics::{
 
 use crate::anim;
 use crate::camera::{CameraFrame, CameraMotion, CameraPose, CameraRig, CameraView};
+use crate::order;
 use crate::present::CameraPresentation;
 use crate::seat_camera::SeatFrame;
 use crate::{
@@ -219,12 +224,14 @@ impl GameplayPlugin {
                 anim::ROOT_MOTION,
                 crate::BOT_CONTROLLERS,
                 CONTROLLERS,
+                order::RACE_HOLD,
                 crate::WARPED_MOVES,
                 crate::RIDERS,
                 #[cfg(feature = "vehicles")]
                 crate::VEHICLE_SEATS,
                 MOVEMENT,
                 crate::WARPED_STARTS,
+                order::RACE_HOLD_VEHICLES,
                 #[cfg(feature = "vehicles")]
                 euc_vehicles::LOD,
                 #[cfg(feature = "vehicles")]
@@ -241,11 +248,15 @@ impl GameplayPlugin {
                 euc_vehicles::TELEMETRY,
                 #[cfg(feature = "vehicles")]
                 euc_vehicles::DAMAGE,
+                order::WEAPONS,
                 crate::EFFECTS,
                 crate::DAMAGE,
                 crate::INTERACTION,
                 CHECKPOINTS,
+                order::RACE_BEFORE_RESPAWN,
                 RESPAWN,
+                order::RACE_FOLLOW,
+                order::WEAPON_LOUDNESS,
                 LOUDNESS,
                 crate::sight::SIGHT_BLOCKERS,
                 crate::BOT_EYES,

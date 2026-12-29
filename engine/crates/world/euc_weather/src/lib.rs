@@ -46,8 +46,9 @@ pub use climate::{
 };
 pub use clipmap::{ClipLevel, WetnessClipmap, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M};
 pub use clock::{
-    Season, SeasonCalendar, SeasonState, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE,
-    MAX_TIME_SCALE, SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
+    snapshot_hz, Season, SeasonCalendar, SeasonState, WorldClock, DAYS_PER_YEAR,
+    DEFAULT_SNAPSHOT_HZ, DEFAULT_TIME_SCALE, MAX_TIME_SCALE, SECONDS_PER_DAY, SECONDS_PER_YEAR,
+    SNAPSHOT_HZ_SETTING, TIME_SCALE_SETTING,
 };
 pub use front::{
     FrontId, FrontKind, OverrideId, WeatherFront, WeatherOverride, FRONT_FADE_S,
@@ -55,16 +56,17 @@ pub use front::{
     RANK_SIM,
 };
 pub use grid::{
-    WeatherGrid, WeatherGridDesc, CATCH_UP_LIMIT_S, CELL_SETTING, DEFAULT_CELL_M,
-    DEFAULT_TRANSITION_MAX_S, DEFAULT_TRANSITION_MIN_S, MAX_REGIONS, REWIND_TOLERANCE_S,
-    TRANSITION_MAX_SETTING, TRANSITION_MIN_SETTING,
+    FrontState, RegionChain, WeatherGrid, WeatherGridDesc, WeatherLook, CATCH_UP_LIMIT_S,
+    CELL_SETTING, DEFAULT_CELL_M, DEFAULT_TRANSITION_MAX_S, DEFAULT_TRANSITION_MIN_S, MAX_REGIONS,
+    REWIND_TOLERANCE_S, TRANSITION_MAX_SETTING, TRANSITION_MIN_SETTING,
 };
 pub use layers::{
     LayerSignals, NightHours, LAYER_DEADBAND_S, NIGHT_FLAG, NIGHT_OFF_HOUR_SETTING,
     NIGHT_ON_HOUR_SETTING,
 };
 pub use plugin::{
-    install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
+    install_weather, tick_weather, wetness_drivers, WeatherPlugin, WEATHER_PLUGIN,
+    WEATHER_TICK_ORDER,
 };
 pub use script_api::{register_script_api, time, wind};
 pub use shelter::{
@@ -72,8 +74,8 @@ pub use shelter::{
     SHELTER_MAX_SIDE, SHELTER_VERSION,
 };
 pub use wetness::{
-    SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WetnessSettings, EXPOSURE_CLASSES,
-    SERVER_PRECISE_WETNESS_SETTING, WETNESS_CATCH_UP_LIMIT_S, WETNESS_HZ_SETTING,
+    SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WetnessSettings, CARRY_STEPS,
+    EXPOSURE_CLASSES, SERVER_PRECISE_WETNESS_SETTING, WETNESS_CATCH_UP_LIMIT_S, WETNESS_HZ_SETTING,
     WETNESS_STEP_MAX_S, WETNESS_STEP_MIN_S,
 };
 

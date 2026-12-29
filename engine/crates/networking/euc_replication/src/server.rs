@@ -616,6 +616,8 @@ pub struct ReplicationServer {
     /// The same, in the order `create` made them (REPL-38): the replay recorder gives its own
     /// ids in this order, which depends on the world alone.
     created: Vec<NetEntity>,
+    /// Named by [`Self::assign_ahead`]: new to the next gather.
+    ahead: Vec<(NetEntity, Entity)>,
     /// The NetEntities this send changed: snapshot state, facts or new, sorted.
     changes: Vec<NetEntity>,
     /// Of those, the ones whose `Owner` changed, sorted.
@@ -798,6 +800,7 @@ impl ReplicationServer {
             parked: Vec::new(),
             new: Vec::new(),
             created: Vec::new(),
+            ahead: Vec::new(),
             changes: Vec::new(),
             owner_changes: Vec::new(),
             nacks: 0,
@@ -1615,9 +1618,9 @@ impl ReplicationServer {
                 None
             }
             SendMode::FullState => {
-                self.new.clear();
-                self.created.clear();
+                self.begin_assign();
                 self.assign_full(world, &mut report);
+                self.end_assign();
                 Some(self.gather_full(world, &mut report))
             }
         };
@@ -2353,8 +2356,7 @@ impl ReplicationServer {
         }
         self.gatherer.gather(world, &self.registry);
         clock.lap(0);
-        self.new.clear();
-        self.created.clear();
+        self.begin_assign();
         let resync = self.gatherer.changes.resync;
         if resync {
             report.resyncs += 1;
@@ -2377,6 +2379,7 @@ impl ReplicationServer {
             touched.clear();
             self.gatherer.changes.touched = touched;
         }
+        self.end_assign();
         self.new.sort_unstable_by_key(|(n, _)| *n);
         for &(net, _) in &self.new {
             self.history.spawn(net);
@@ -2452,6 +2455,49 @@ impl ReplicationServer {
             }
         }
         clock.lap(3);
+    }
+
+    /// Gives everything with a `NetReplicate` that has no name one now, before this tick's gather:
+    /// what the game writes until then can refer to it (GAME-79). For a server that has no clients:
+    /// what is gone since the last gather is retired here, between two sends.
+    pub(crate) fn assign_ahead(&mut self, world: &mut World) {
+        let stale = self.table.keys().copied();
+        let stale: Vec<NetEntity> = stale.filter(|net| self.is_stale(world, *net)).collect();
+        for net in stale {
+            self.retire(world, net);
+        }
+        let unassigned: Vec<(Entity, NetClass, Option<AssetId>)> = world
+            .entities()
+            .filter(|e| !self.by_entity.contains(*e))
+            .filter_map(|e| {
+                let replicate = world.get::<NetReplicate>(e)?;
+                Some((e, replicate.class, replicate.template))
+            })
+            .collect();
+        self.new.clear();
+        // What it cannot name is refused again, and counted, by the gather.
+        let mut report = SendReport::default();
+        for (entity, class, template) in unassigned {
+            self.create(world, entity, class, template, &mut report);
+        }
+        for &(net, entity) in &self.new {
+            restore_net_id(world, entity, net);
+        }
+        self.ahead.append(&mut self.new);
+    }
+
+    /// Starts a gather's list of new entities, with those named ahead of it.
+    fn begin_assign(&mut self) {
+        self.new.clear();
+        self.created.clear();
+        self.new.append(&mut self.ahead);
+        self.created.extend(self.new.iter().map(|(net, _)| *net));
+    }
+
+    /// Takes out of the new entities those named ahead of the gather that are gone since.
+    fn end_assign(&mut self) {
+        let table = &self.table;
+        self.new.retain(|(net, _)| table.get(net).is_some());
     }
 
     /// Re-examines `entities` (sorted by bits, deduplicated): retires stale NetEntities, assigns

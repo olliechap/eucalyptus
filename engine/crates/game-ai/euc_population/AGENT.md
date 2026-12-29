@@ -2,15 +2,15 @@
 
 Population for the living city: profiles, districts and the density field (POP-01), streamed
 district and capacity payloads (POP-10), the virtual agent store and its coarse simulation
-(POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), and later traffic, density spawning, pedestrians
-and dispatch. Spec:
+(POP-03), tiers and the plugin (POP-04), the `pop_*` agent surface (POP-05), cars and signals on the
+lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' density (POP-11), and later pedestrians and dispatch. Spec:
 `docs/game-engine/modules/game-ai/population.md`. Build spec:
 `docs/game-engine/build/game-ai/population.md`.
 
 - L3, shared, ships: a dedicated server links it (`xtask check-server`). It depends on
   `euc_world` (leaf cells, the grid) and `euc_weather` (`WorldClock`, `WeatherKind`, `Curve24h`)
-  and `euc_nav` (the lane graph virtual agents route on) through peer edges in
-  `engine/layers.ron`, and never on rendering, audio or navigation's bake. It does not
+  and `euc_nav` (the lane graph virtual agents route on) and `euc_vehicles` (traffic's cars) through
+  peer edges in `engine/layers.ron`, and never on rendering, audio or navigation's bake. It does not
   pathfind: routes come from navigation through a `CoarseRouter`.
 - Fidelity tiers, distances from the nearest streaming source (P7 counts, pedestrians / vehicles):
 
@@ -33,7 +33,25 @@ and dispatch. Spec:
 - Live members carry `PopulationMember` and `MemberPose`; a game gives them a body through
   `MemberHooks`. Promotion happens only out of every source's view and demotion never in view
   (`tests/tiers.rs`); a member keeps its `AgentId` and seed for life.
-- Settings stay in `population.settings.ron`; the plugin reads nine of them (POP-04).
+- Traffic (`src/traffic.rs`, `src/junctions.rs`, `src/signals.rs`) is a model with no entities. Keep it
+  so that nothing but the model holds two cars apart: every acceleration comes from where all cars were
+  when the tick began, and there is no clamp. If two overlap, find out why; do not push them apart. In a
+  junction claims keep them apart, not the lights: a car claims its way before it is too near to stop
+  and keeps it until its rear is past the place it shares with the other way. Once its front has crossed
+  the line another car may start in behind it, but may never drive faster than it can stop before that
+  place, whatever the first one does. A guess may decide when it starts, never whether it is safe. A car that is held must
+  be able to stop at 3 m/s², or it counts as one that cannot and runs the light; so its line counts even
+  with a car in front. After a change to the model run `tests/traffic.rs`; its overlap check is its own,
+  not the flow's.
+- `src/traffic_vehicles.rs` makes the cars vehicles. The flow holds the place, the `KinematicPath` only
+  draws it: each tick's speed is the way left to the flow's place, so a path is never patched to put a
+  vehicle right. Nobody comes or goes in view (`tiers::unseen`), at the place on the lane too. If two
+  vehicles touch in a bend, report where; do not widen the gaps. Tests: `tests/traffic_vehicles.rs`.
+- `src/traffic_density.rs` makes cars to the density field. It counts by district and only places by area. A
+  record it makes is in the store only while its car is alive (`VirtualAgent::is_passing`); records without
+  `VirtualFlags::MADE` are the game's and never touched. The count alone does not show an empty road: after a change
+  run `the_density_holds_on_a_drive` and read the share ahead. Tests: `tests/traffic_density.rs`.
+- Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test
   data for sessions, not a game's; tools read whatever population resources a session's world

@@ -81,18 +81,7 @@ fn update_grid(world: &mut World, clock: &WorldClock, tick_dt: f64) {
     }
     // Surface wetness integrates the grid's weather, dried by the sun and the wind.
     if let Some(mut wetness) = world.remove_resource::<SurfaceWetness>() {
-        let fallback = WetnessDrivers::default();
-        let drivers = WetnessDrivers {
-            sun_elevation_deg: world
-                .resource::<CelestialState>()
-                .map_or(fallback.sun_elevation_deg, |sky| sky.sun.elevation_deg),
-            wind_speed_m_s: world
-                .resource::<WindField>()
-                .filter(|wind| wind.follows_weather())
-                .map_or(fallback.wind_speed_m_s, |wind| {
-                    wind.prevailing(clock.seconds()).1
-                }),
-        };
+        let drivers = wetness_drivers(world, clock);
         let settings = world
             .resource::<WetnessSettings>()
             .copied()
@@ -117,6 +106,22 @@ fn update_grid(world: &mut World, clock: &WorldClock, tick_dt: f64) {
             world.insert_resource(clipmap);
         }
         world.insert_resource(wetness);
+    }
+}
+
+/// What dries the ground in `world` at `clock`'s time: its sun and its wind, or the defaults.
+pub fn wetness_drivers(world: &World, clock: &WorldClock) -> WetnessDrivers {
+    let fallback = WetnessDrivers::default();
+    WetnessDrivers {
+        sun_elevation_deg: world
+            .resource::<CelestialState>()
+            .map_or(fallback.sun_elevation_deg, |sky| sky.sun.elevation_deg),
+        wind_speed_m_s: world
+            .resource::<WindField>()
+            .filter(|wind| wind.follows_weather())
+            .map_or(fallback.wind_speed_m_s, |wind| {
+                wind.prevailing(clock.seconds()).1
+            }),
     }
 }
 

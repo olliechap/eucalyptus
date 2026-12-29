@@ -1028,3 +1028,181 @@ fn the_follower_drives_every_route_with_zero_lane_departures() {
     println!("{driven} routes, worst deviation {worst} m");
     assert!(worst < 1.0, "worst {worst}");
 }
+
+#[test]
+fn a_write_reaches_only_a_loaded_junctions_slots() {
+    let mut chunks = cook();
+    let b = chunks.pop().unwrap();
+    let a = chunks.pop().unwrap();
+    let slot = |junction, arm| SignalSlotId {
+        junction: JunctionId(junction),
+        arm,
+    };
+    let four: Vec<SignalSlotId> = (0..4).map(|arm| slot(J_FOUR, arm)).collect();
+    let three: Vec<SignalSlotId> = (0..3).map(|arm| slot(J_T, arm)).collect();
+    let mut g = LaneGraph::new(LaneSettings::default());
+    assert_eq!(g.signal_slots().count(), 0);
+    g.insert_chunk(a).unwrap();
+    assert_eq!(g.signal_slots().collect::<Vec<_>>(), four);
+
+    // The T junction is not loaded, and the crossing has no arm 9: both writes are dropped.
+    for lost in [slot(J_T, 1), slot(J_FOUR, 9)] {
+        g.set_signal_state(lost, SignalState::Green);
+        assert_eq!(g.signal_state(lost), SignalState::Off);
+    }
+    assert_eq!(g.signal_slots().collect::<Vec<_>>(), four);
+
+    // With its chunk loaded the same write is read back, and only on its own slot.
+    g.insert_chunk(b.clone()).unwrap();
+    assert_eq!(
+        g.signal_slots().collect::<Vec<_>>(),
+        [four.clone(), three].concat()
+    );
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Off);
+    g.set_signal_state(slot(J_T, 1), SignalState::Green);
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Green);
+    assert_eq!(g.signal_state(slot(J_T, 0)), SignalState::Off);
+
+    // Gone with the chunk, and `Off` when it comes back.
+    assert!(g.remove_chunk(CELL_B));
+    assert_eq!(g.signal_slots().collect::<Vec<_>>(), four);
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Off);
+    g.insert_chunk(b).unwrap();
+    assert_eq!(g.signal_state(slot(J_T, 1)), SignalState::Off);
+}
+
+#[test]
+fn the_revision_moves_with_the_chunks() {
+    let chunks = cook();
+    let mut g = LaneGraph::new(LaneSettings::default());
+    let mut last = g.revision();
+    let mut moved = |g: &LaneGraph| {
+        let was = std::mem::replace(&mut last, g.revision());
+        assert!(g.revision() >= was, "the revision went down");
+        g.revision() > was
+    };
+    g.insert_chunk(chunks[0].clone()).unwrap();
+    assert!(moved(&g), "a chunk came");
+    g.insert_chunk(chunks[1].clone()).unwrap();
+    assert!(moved(&g), "another came");
+    g.insert_chunk(chunks[0].clone()).unwrap();
+    assert!(moved(&g), "one was replaced");
+
+    // Nothing that leaves the lanes as they are moves it.
+    let slot = SignalSlotId {
+        junction: JunctionId(J_FOUR),
+        arm: 0,
+    };
+    g.set_signal_state(slot, SignalState::Red);
+    assert!(!moved(&g), "a signal changed");
+    let any = g.lanes().next().unwrap().0;
+    g.set_congestion(any, 3.0);
+    assert!(!moved(&g), "congestion changed");
+    let mut refused = chunks[0].clone();
+    refused.key = LaneChunkKey(0xC);
+    assert!(g.insert_chunk(refused).is_err());
+    assert!(!moved(&g), "a chunk was refused");
+    assert!(!g.remove_chunk(LaneChunkKey(0xC)));
+    assert!(!moved(&g), "a chunk that is not there was removed");
+
+    assert!(g.remove_chunk(CELL_B));
+    assert!(moved(&g), "a chunk went");
+}
+
+#[test]
+fn a_connector_is_read_along_its_curve() {
+    let mut g = graph();
+    let (mut junction, mut continued) = (0, 0);
+    let mut kept = None;
+    for (id, from) in g.lanes() {
+        for c in g.successors(id) {
+            if c.kind == ConnectorKind::Continue {
+                assert!(g.connector_at(c, 0.0).is_none());
+                continued += 1;
+                continue;
+            }
+            junction += 1;
+            let to = g.lane(c.to).unwrap();
+            let (start, out) = g.connector_at(c, 0.0).unwrap();
+            let (end, into) = g.connector_at(c, c.length_m).unwrap();
+            assert!(start.distance(from.point_at(from.length_m())) < 0.02);
+            assert!(end.distance(to.point_at(0.0)) < 0.02);
+            assert!(
+                out.dot(from.direction_at(from.length_m())) > 0.95,
+                "{out:?}"
+            );
+            assert!(into.dot(to.direction_at(0.0)) > 0.95, "{into:?}");
+            // Half way is half way along the curve: the two halves add up to it.
+            let (mid, _) = g.connector_at(c, c.length_m * 0.5).unwrap();
+            let halves = start.distance(mid) + mid.distance(end);
+            assert!(halves <= f64::from(c.length_m) + 0.02);
+            // Past either end is the end.
+            assert_eq!(g.connector_at(c, -5.0).unwrap().0, start);
+            assert!(g.connector_at(c, 1.0e6).unwrap().0.distance(end) < 0.02);
+            if from.chunk() == CELL_B {
+                kept = Some(*c);
+            }
+        }
+    }
+    assert!(junction > 10 && continued > 0, "{junction} {continued}");
+    // One kept from before its chunk went gives nothing.
+    let kept = kept.unwrap();
+    assert!(g.connector_at(&kept, 0.0).is_some());
+    g.remove_chunk(CELL_B);
+    assert!(g.connector_at(&kept, 0.0).is_none());
+}
+
+#[test]
+fn nearest_lane_is_the_nearest() {
+    let g = graph();
+    let mut rng = euc_math::Rng::stream(5, euc_math::StreamId(1));
+    let mut found = 0;
+    for i in 0..2_000 {
+        let (x, z) = (rng.f64() * 340.0 - 40.0, rng.f64() * 220.0 - 40.0);
+        let pos = WorldPos(DVec3::new(x, rng.f64() * 6.0 - 3.0, z));
+        let kinds = if i % 3 == 0 {
+            LaneKindMask::ALL
+        } else {
+            LaneKindMask::of(LaneKind::Car)
+        };
+        let asked = g.nearest_lane(pos, Vec3::ZERO, kinds);
+        // Every lane, by its own projection; the first of equals wins.
+        let mut best: Option<(LaneId, f32, f32)> = None;
+        for (id, lane) in g.lanes().filter(|(_, l)| kinds.contains(l.kind())) {
+            let (offset, off) = lane.project(pos);
+            if best.is_none_or(|b| off < b.2) {
+                best = Some((id, offset, off));
+            }
+        }
+        assert_eq!(asked, best.map(|(id, offset, _)| (id, offset)), "{pos:?}");
+
+        // With a heading: the nearest place of the parts that go that way.
+        let turn = rng.f32() * std::f32::consts::TAU;
+        let heading = Vec3::new(turn.sin(), 0.0, turn.cos());
+        let asked = g.nearest_lane(pos, heading, kinds);
+        let mut best: Option<(LaneId, f32)> = None;
+        for (id, lane) in g.lanes().filter(|(_, l)| kinds.contains(l.kind())) {
+            let points: Vec<WorldPos> = lane.points().collect();
+            for w in points.windows(2) {
+                let along = w[1].relative_to(w[0]);
+                if along.dot(heading) < 0.0 {
+                    continue;
+                }
+                let to = pos.relative_to(w[0]);
+                let t = (to.dot(along) / along.dot(along)).clamp(0.0, 1.0);
+                let off = (to - along * t).length();
+                if best.is_none_or(|b| off < b.1 - 1.0e-4) {
+                    best = Some((id, off));
+                }
+            }
+        }
+        let (Some((id, offset)), Some((_, off))) = (asked, best) else {
+            assert_eq!(asked.is_some(), best.is_some());
+            continue;
+        };
+        let place = g.lane(id).unwrap().point_at(offset);
+        assert!((place.distance(pos) - f64::from(off)).abs() < 1.0e-3);
+        found += 1;
+    }
+    assert!(found > 1_900, "{found}");
+}

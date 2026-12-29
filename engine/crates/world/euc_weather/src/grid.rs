@@ -174,42 +174,73 @@ impl WeatherGridDesc {
     }
 }
 
-/// One region's chain. `from` ramps to `to` over `ramp_len_s` from `ramp_start_s`; at
-/// `next_decision_s` the chain draws again. Temperature and humidity are not stored: they
-/// follow the climate and the clock.
+/// One region's chain, which is all that another grid needs to go on with the region as this
+/// one will ([`WeatherGrid::set_region_chain`]). `from` ramps to `to` over `ramp_len_s` from
+/// `ramp_start_s`; at `next_decision_s` the chain draws again. Temperature and humidity are not
+/// stored: they follow the climate and the clock. Times are game seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Region {
-    from: Look,
-    to: Look,
-    ramp_start_s: f64,
-    ramp_len_s: f32,
-    next_decision_s: f64,
+pub struct RegionChain {
+    pub from: WeatherLook,
+    pub to: WeatherLook,
+    pub ramp_start_s: f64,
+    /// 0 is no ramp: the region is at `to`.
+    pub ramp_len_s: f32,
+    pub next_decision_s: f64,
     /// How many decisions the region has taken: the counter its draws are keyed by.
-    decisions: u64,
+    pub decisions: u64,
 }
 
-/// The part of a state the chain owns: everything but temperature and humidity.
+impl RegionChain {
+    /// The same chain for anybody whose clock is at `now_s` or later: without a ramp that is over.
+    pub fn at_rest(mut self, now_s: f64) -> Self {
+        if now_s >= self.ramp_start_s + f64::from(self.ramp_len_s) {
+            self.from = self.to;
+            (self.ramp_start_s, self.ramp_len_s) = (0.0, 0.0);
+        }
+        self
+    }
+
+    fn is_finite(&self) -> bool {
+        self.from.is_finite()
+            && self.to.is_finite()
+            && self.ramp_start_s.is_finite()
+            && self.ramp_len_s.is_finite()
+            && self.next_decision_s.is_finite()
+    }
+}
+
+/// The part of a state that a region's chain owns: everything but temperature and humidity.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Look {
-    kind: WeatherKind,
-    intensity: f32,
-    cloud_cover: f32,
-    precip_mm_per_h: f32,
-    fog_density: f32,
-    lightning_per_min: f32,
+pub struct WeatherLook {
+    pub kind: WeatherKind,
+    pub intensity: f32,
+    pub cloud_cover: f32,
+    pub precip_mm_per_h: f32,
+    pub fog_density: f32,
+    pub lightning_per_min: f32,
     /// What the weather adds to the climate's temperature and humidity. They ramp with the
     /// rest, so neither jumps when the kind flips half way through a ramp.
-    temperature_offset_c: f32,
-    humidity_offset: f32,
+    pub temperature_offset_c: f32,
+    pub humidity_offset: f32,
     /// How much of the weather is snow, `0..=1`: that share of the temperature is held at or
     /// below freezing.
-    snow: f32,
+    pub snow: f32,
     /// The wind's mean speed and its gusts under this weather, as multiples of the climate's.
-    wind_factor: f32,
-    gust_factor: f32,
+    pub wind_factor: f32,
+    pub gust_factor: f32,
 }
 
-impl Look {
+/// A front as another grid has to have it ([`WeatherGrid::set_fronts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrontState {
+    pub id: FrontId,
+    /// Where it is, and its age, at the grid's time.
+    pub front: WeatherFront,
+    /// Its footprint has touched the grid: it goes once it has left.
+    pub entered: bool,
+}
+
+impl WeatherLook {
     fn of(state: &WeatherState) -> Self {
         Self {
             kind: state.kind,
@@ -230,11 +261,32 @@ impl Look {
         }
     }
 
-    fn of_kind(kind: WeatherKind, intensity: f32) -> Self {
+    fn is_finite(&self) -> bool {
+        self.fields().iter().all(|v| v.is_finite())
+    }
+
+    /// Every number of it.
+    fn fields(&self) -> [f32; 10] {
+        [
+            self.intensity,
+            self.cloud_cover,
+            self.precip_mm_per_h,
+            self.fog_density,
+            self.lightning_per_min,
+            self.temperature_offset_c,
+            self.humidity_offset,
+            self.snow,
+            self.wind_factor,
+            self.gust_factor,
+        ]
+    }
+
+    /// What the chain draws: `kind` at `intensity`.
+    pub fn of_kind(kind: WeatherKind, intensity: f32) -> Self {
         Self::of(&WeatherState::of_kind(kind, intensity, 0.0, 0.0))
     }
 
-    fn lerp(&self, other: &Look, t: f32) -> Self {
+    fn lerp(&self, other: &WeatherLook, t: f32) -> Self {
         let mix = |a: f32, b: f32| a + (b - a) * t;
         Self {
             kind: if t < 0.5 { self.kind } else { other.kind },
@@ -257,7 +309,7 @@ impl Look {
 pub struct WeatherGrid {
     desc: WeatherGridDesc,
     climate: ClimateProfile,
-    regions: Vec<Region>,
+    regions: Vec<RegionChain>,
     /// Regions by the game time of their next decision, soonest first; ties by region id.
     schedule: BinaryHeap<Reverse<(u64, u32)>>,
     /// The game time of the newest update, and what the climate gives at it.
@@ -269,21 +321,18 @@ pub struct WeatherGrid {
     /// How many decisions [`Self::update`] has processed since the grid was made.
     decisions_taken: u64,
     /// Live fronts in spawn order.
-    fronts: Vec<FrontSlot>,
+    fronts: Vec<FrontState>,
     next_front: u32,
     /// The override stack in push order.
     overrides: Vec<(OverrideId, WeatherOverride)>,
     next_override: u32,
     /// Regions whose decision came due under a holding override, in the order they came due.
     parked: Vec<u32>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct FrontSlot {
-    id: FrontId,
-    front: WeatherFront,
-    /// Its footprint has touched the grid.
-    entered: bool,
+    /// Regions whose chain something other than time changed since [`Self::take_touched`].
+    touched: Vec<bool>,
+    authored_revision: u64,
+    /// Another grid leads this one ([`Self::set_led`]).
+    led: bool,
 }
 
 impl Resource for WeatherGrid {}
@@ -294,8 +343,8 @@ impl WeatherGrid {
     pub fn new(desc: WeatherGridDesc, climate: ClimateProfile) -> Result<Self, EnvError> {
         desc.validate()?;
         climate.validate()?;
-        let clear = Look::of_kind(WeatherKind::Clear, 0.0);
-        let region = Region {
+        let clear = WeatherLook::of_kind(WeatherKind::Clear, 0.0);
+        let region = RegionChain {
             from: clear,
             to: clear,
             ramp_start_s: 0.0,
@@ -325,6 +374,9 @@ impl WeatherGrid {
             overrides: Vec::new(),
             next_override: 0,
             parked: Vec::new(),
+            touched: vec![false; desc.region_count() as usize],
+            authored_revision: 0,
+            led: false,
         })
     }
 
@@ -400,7 +452,8 @@ impl WeatherGrid {
     /// Moves the grid to the clock's time: every region whose next decision is due takes it,
     /// in time order. The first call gives every region its first weather. A clock that was
     /// set (more than [`CATCH_UP_LIMIT_S`] forward or [`REWIND_TOLERANCE_S`] back) starts
-    /// every region afresh at the new time.
+    /// every region afresh at the new time. A grid that another leads ([`Self::set_led`]) waits
+    /// for its chains there instead.
     pub fn update(&mut self, clock: &WorldClock, calendar: &SeasonCalendar) {
         let t = clock.seconds();
         self.calendar = *calendar;
@@ -409,7 +462,17 @@ impl WeatherGrid {
         }
         if !self.started || t - self.now_s > CATCH_UP_LIMIT_S || self.now_s - t > REWIND_TOLERANCE_S
         {
-            self.start(t);
+            if self.led {
+                // The chains belong to another time. They stand until the leader's come.
+                self.schedule.clear();
+                self.parked.clear();
+                for region in &mut self.regions {
+                    region.next_decision_s = f64::INFINITY;
+                }
+                self.started = true;
+            } else {
+                self.start(t);
+            }
         } else {
             while let Some(&Reverse((due_bits, index))) = self.schedule.peek() {
                 let due = f64::from_bits(due_bits);
@@ -445,13 +508,14 @@ impl WeatherGrid {
         let weights = *self.climate.probabilities.row(season, hour);
         self.schedule.clear();
         self.parked.clear();
+        self.touched.fill(true);
         for index in 0..self.regions.len() as u32 {
             let id = u64::from(index);
             let kind = pick(&weights, rng.f32(id, 0, KIND_STREAM), WeatherKind::Clear);
-            let look = Look::of_kind(kind, rng.f32(id, 0, INTENSITY_STREAM));
+            let look = WeatherLook::of_kind(kind, rng.f32(id, 0, INTENSITY_STREAM));
             let dwell = self.dwell(rng.f32(id, 0, DWELL_STREAM)) * rng.f32(id, 1, DWELL_STREAM);
             let next = t + f64::from(dwell.max(1.0));
-            self.regions[index as usize] = Region {
+            self.regions[index as usize] = RegionChain {
                 from: look,
                 to: look,
                 ramp_start_s: t,
@@ -479,13 +543,13 @@ impl WeatherGrid {
         let now = region_look(&region, due);
         let row = self.climate.transition_row(season, hour, region.to.kind);
         let kind = pick(&row, rng.f32(id, n, KIND_STREAM), region.to.kind);
-        let to = Look::of_kind(kind, rng.f32(id, n, INTENSITY_STREAM));
+        let to = WeatherLook::of_kind(kind, rng.f32(id, n, INTENSITY_STREAM));
         let dwell = self.dwell(rng.f32(id, n, DWELL_STREAM));
         let (min, max) = (self.desc.transition_min_s, self.desc.transition_max_s);
         // A ramp never outlasts the dwell, so a region reaches its weather before it may leave.
         let ramp = (min + (max - min) * rng.f32(id, n, RAMP_STREAM)).min(dwell);
         let next = due + f64::from(dwell);
-        self.regions[index as usize] = Region {
+        self.regions[index as usize] = RegionChain {
             from: now,
             to,
             ramp_start_s: due,
@@ -512,7 +576,7 @@ impl WeatherGrid {
 
     /// Adds the climate's temperature and humidity for the time of the newest update. The
     /// temperature's season offset blends into the next season's ([`SeasonState::blend`]).
-    fn dress(&self, look: &Look) -> WeatherState {
+    fn dress(&self, look: &WeatherLook) -> WeatherState {
         let open = self.climate.seasonal_temperature_c(&self.season, self.hour)
             + look.temperature_offset_c;
         let temperature = open + (open.min(0.0) - open) * look.snow;
@@ -542,7 +606,7 @@ impl WeatherGrid {
     }
 
     /// The chain's look of a region now, blended toward each front over its centre.
-    fn look_under_fronts(&self, id: RegionId, region: &Region) -> Look {
+    fn look_under_fronts(&self, id: RegionId, region: &RegionChain) -> WeatherLook {
         let mut look = region_look(region, self.now_s);
         if self.fronts.is_empty() {
             return look;
@@ -555,7 +619,7 @@ impl WeatherGrid {
             let (dx, dz) = (centre.0.x - front.centre.0.x, centre.0.z - front.centre.0.z);
             let weight = front.weight_at((dx * dx + dz * dz).sqrt());
             if weight > 0.0 {
-                let mut carried = Look::of(&front.profile.cleaned());
+                let mut carried = WeatherLook::of(&front.profile.cleaned());
                 carried.temperature_offset_c += front.kind.temperature_delta_c();
                 look = look.lerp(&carried, weight);
             }
@@ -569,7 +633,7 @@ impl WeatherGrid {
     pub fn region_wind(&self, id: RegionId) -> Option<(f32, f32)> {
         let region = self.regions.get(id.0 as usize)?;
         let look = match self.winning_override(id) {
-            Some(over) => Look::of(&over.state.cleaned()),
+            Some(over) => WeatherLook::of(&over.state.cleaned()),
             None => self.look_under_fronts(id, region),
         };
         Some((look.wind_factor, look.gust_factor))
@@ -606,7 +670,8 @@ impl WeatherGrid {
             ..front
         };
         let entered = self.footprint_distance(&front) <= 0.0;
-        self.fronts.push(FrontSlot { id, front, entered });
+        self.fronts.push(FrontState { id, front, entered });
+        self.authored_revision += 1;
         Ok(id)
     }
 
@@ -614,7 +679,9 @@ impl WeatherGrid {
     pub fn despawn_front(&mut self, id: FrontId) -> bool {
         let before = self.fronts.len();
         self.fronts.retain(|slot| slot.id != id);
-        self.fronts.len() != before
+        let removed = self.fronts.len() != before;
+        self.authored_revision += u64::from(removed);
+        removed
     }
 
     /// A live front.
@@ -650,26 +717,28 @@ impl WeatherGrid {
     }
 
     /// Moves every front by `dt` game seconds and drops the ones that are done: past their
-    /// lifetime, or off the grid after crossing it, or off the grid and not heading for it.
+    /// lifetime, or off the grid after crossing it, or off the grid and not heading for it. A
+    /// led grid drops none: its leader says when one is gone.
     fn move_fronts(&mut self, dt: f64) {
         if self.fronts.is_empty() {
             return;
         }
         let mut fronts = std::mem::take(&mut self.fronts);
+        let before = fronts.len();
         fronts.retain_mut(|slot| {
             let front = &mut slot.front;
             front.centre.0.x += f64::from(front.velocity_m_s.x) * dt;
             front.centre.0.z += f64::from(front.velocity_m_s.z) * dt;
             front.age_s = (f64::from(front.age_s) + dt) as f32;
             if front.lifetime_s > 0.0 && front.age_s >= front.lifetime_s {
-                return false;
+                return self.led;
             }
             if self.footprint_distance(front) <= 0.0 {
                 slot.entered = true;
                 return true;
             }
-            if slot.entered {
-                return false;
+            if slot.entered || self.led {
+                return self.led;
             }
             // Not on the grid yet: keep it only while it is closing in.
             let (nx, nz) = self.nearest_point(front.centre);
@@ -677,6 +746,7 @@ impl WeatherGrid {
                 + (nz - front.centre.0.z) * f64::from(front.velocity_m_s.z);
             closing > 0.0
         });
+        self.authored_revision += u64::from(fronts.len() != before);
         self.fronts = fronts;
     }
 
@@ -688,6 +758,7 @@ impl WeatherGrid {
         let id = OverrideId(self.next_override);
         self.next_override = self.next_override.wrapping_add(1);
         self.overrides.push((id, over));
+        self.authored_revision += 1;
         id
     }
 
@@ -695,10 +766,20 @@ impl WeatherGrid {
     /// on: a decision that came due under the hold is taken at the next update. An id that
     /// is not on the stack is ignored.
     pub fn pop_override(&mut self, id: OverrideId) {
-        let before = self.overrides.len();
-        self.overrides.retain(|(other, _)| *other != id);
-        if self.overrides.len() == before || self.parked.is_empty() {
+        let Some(at) = self.overrides.iter().position(|(other, _)| *other == id) else {
             return;
+        };
+        let (_, popped) = self.overrides.remove(at);
+        self.authored_revision += 1;
+        if popped.hold {
+            // Also the regions whose decision is yet to come: a grid that hears of the pop later
+            // may have kept that decision waiting.
+            for index in 0..self.regions.len() as u32 {
+                let id = RegionId(index);
+                if popped.covers(id) && !self.held(id) {
+                    self.touched[index as usize] = true;
+                }
+            }
         }
         let parked = std::mem::take(&mut self.parked);
         for index in parked {
@@ -742,11 +823,11 @@ impl WeatherGrid {
         let Some(region) = self.regions.get(id.0 as usize).copied() else {
             return;
         };
-        let look = Look::of(&state.cleaned());
+        let look = WeatherLook::of(&state.cleaned());
         let rng = HashRng::new(self.desc.seed ^ self.now_s.to_bits().rotate_left(29));
         let dwell = self.dwell(rng.f32(u64::from(id.0), region.decisions, DWELL_STREAM));
         let next = self.now_s + f64::from(dwell);
-        self.regions[id.0 as usize] = Region {
+        self.regions[id.0 as usize] = RegionChain {
             from: look,
             to: look,
             ramp_start_s: self.now_s,
@@ -754,9 +835,179 @@ impl WeatherGrid {
             next_decision_s: next,
             decisions: region.decisions,
         };
+        self.touched[id.0 as usize] = true;
         // The region's old entry stays in the schedule; `update` drops entries that no longer
         // match the region's next decision.
         self.schedule.push(Reverse((next.to_bits(), id.0)));
+    }
+
+    // ---------- One grid led by another (WTHR-06) ----------
+
+    /// A hash of what two grids must share to go on alike from the same chains: the layout, the
+    /// seed, the transition times, the climate, and the calendar of the newest update.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hash = Fnv::default();
+        let desc = &self.desc;
+        hash.word(desc.origin_x_m.to_bits());
+        hash.word(desc.origin_z_m.to_bits());
+        for v in [desc.width, desc.height, desc.cell_m] {
+            hash.word(v.into());
+        }
+        hash.word(desc.seed);
+        hash.floats(&[desc.transition_min_s, desc.transition_max_s]);
+        let climate = &self.climate;
+        for hours in climate.probabilities.weights.iter().flatten() {
+            hash.floats(hours);
+        }
+        hash.floats(&climate.temperature_c.samples);
+        hash.floats(&climate.season_temperature_offset_c);
+        hash.floats(&climate.humidity.samples);
+        hash.floats(&climate.wind_rose.speed_m_s);
+        hash.floats(&climate.wind_rose.weight);
+        hash.floats(&[climate.dwell_min_s, climate.dwell_max_s]);
+        let c = &self.calendar;
+        for day in [
+            c.spring_start_day,
+            c.summer_start_day,
+            c.autumn_start_day,
+            c.winter_start_day,
+            c.blend_days,
+        ] {
+            hash.word(day.into());
+        }
+        hash.0
+    }
+
+    /// A region's chain. `None` for an id outside the grid.
+    pub fn region_chain(&self, id: RegionId) -> Option<RegionChain> {
+        self.regions.get(id.0 as usize).copied()
+    }
+
+    /// Puts in `out` the regions whose chain something other than time changed since the last
+    /// call, ascending: a start, [`Self::set_region`], the end of a hold. Another grid that has
+    /// a region's chain goes on as this one does until then.
+    pub fn take_touched(&mut self, out: &mut Vec<RegionId>) {
+        out.clear();
+        for (index, touched) in self.touched.iter_mut().enumerate() {
+            if std::mem::take(touched) {
+                out.push(RegionId(index as u32));
+            }
+        }
+    }
+
+    /// Changes whenever a front or an override comes or goes.
+    pub fn authored_revision(&self) -> u64 {
+        self.authored_revision
+    }
+
+    /// The live fronts at the grid's time, in spawn order.
+    pub fn front_states(&self) -> impl Iterator<Item = FrontState> + '_ {
+        self.fronts.iter().copied()
+    }
+
+    /// Says whether another grid leads this one, as a server's does a client's. A led grid draws
+    /// no first weather and drops no front by itself. Decisions are taken as always: they come
+    /// out as the leader's.
+    ///
+    /// `true` empties the grid, also one that was led: it is clear everywhere, without fronts or
+    /// overrides, until [`Self::set_region_chain`], [`Self::set_fronts`] and
+    /// [`Self::set_overrides`]. `false` lets a led grid go on alone from the weather it has.
+    pub fn set_led(&mut self, led: bool) {
+        if led {
+            let clear = WeatherLook::of_kind(WeatherKind::Clear, 0.0);
+            self.regions.fill(RegionChain {
+                from: clear,
+                to: clear,
+                ramp_start_s: 0.0,
+                ramp_len_s: 0.0,
+                next_decision_s: f64::INFINITY,
+                decisions: 0,
+            });
+            self.schedule.clear();
+            self.parked.clear();
+            self.fronts.clear();
+            self.overrides.clear();
+            self.authored_revision += 1;
+        } else if self.led && self.started {
+            self.touched.fill(true);
+            for (index, region) in self.regions.iter_mut().enumerate() {
+                if region.next_decision_s == f64::INFINITY {
+                    region.next_decision_s = self.now_s;
+                    let due = self.now_s.to_bits();
+                    self.schedule.push(Reverse((due, index as u32)));
+                }
+            }
+        }
+        self.led = led;
+    }
+
+    /// Whether the grid has had its first update, and with it the calendar and its weather.
+    pub fn is_started(&self) -> bool {
+        self.started
+    }
+
+    /// Whether another grid leads this one.
+    pub fn is_led(&self) -> bool {
+        self.led
+    }
+
+    /// Gives a region the leader's chain, of now or of a while ago: what has come due since is
+    /// decided at the next update. A chain more than [`CATCH_UP_LIMIT_S`] behind stands as it is,
+    /// with no next decision (infinity), as every region does once the clock was set. False for
+    /// an id outside the grid, or a chain with a number that is not finite.
+    pub fn set_region_chain(&mut self, id: RegionId, chain: RegionChain) -> bool {
+        let Some(region) = self.regions.get_mut(id.0 as usize) else {
+            return false;
+        };
+        // A count that nothing reaches by itself, and that the next decision would overflow.
+        if !chain.is_finite() || chain.next_decision_s < 0.0 || chain.decisions > u64::MAX / 2 {
+            return false;
+        }
+        let known = region.next_decision_s.to_bits() == chain.next_decision_s.to_bits();
+        *region = chain;
+        // A region parked under a hold parks again when the hold is still there.
+        let before = self.parked.len();
+        self.parked.retain(|index| *index != id.0);
+        let parked = self.parked.len() != before;
+        if self.now_s - chain.next_decision_s > CATCH_UP_LIMIT_S {
+            region.next_decision_s = f64::INFINITY;
+        } else if parked || !known {
+            let due = chain.next_decision_s.to_bits();
+            self.schedule.push(Reverse((due, id.0)));
+        }
+        true
+    }
+
+    /// Replaces the fronts with these, which were so at `at_s`, moved on to the grid's time.
+    pub fn set_fronts(&mut self, at_s: f64, fronts: &[FrontState]) {
+        self.fronts.clear();
+        let dt = self.now_s - at_s;
+        for state in fronts.iter().take(MAX_FRONTS) {
+            let mut state = *state;
+            let front = &mut state.front;
+            front.centre.0.x += f64::from(front.velocity_m_s.x) * dt;
+            front.centre.0.z += f64::from(front.velocity_m_s.z) * dt;
+            // Below 0 on a clock that is behind: it is born when the clock gets there.
+            front.age_s = (f64::from(front.age_s) + dt) as f32;
+            let numbers = [front.velocity_m_s.x, front.velocity_m_s.z, front.age_s];
+            let finite = front.centre.0.x.is_finite()
+                && front.centre.0.z.is_finite()
+                && numbers.iter().all(|v| v.is_finite())
+                && front.radius_m.is_finite()
+                && front.lifetime_s.is_finite();
+            if finite {
+                self.fronts.push(state);
+            }
+        }
+        self.authored_revision += 1;
+    }
+
+    /// Replaces the override stack, in push order. A region that a hold kept waiting waits on:
+    /// its chain comes from the leader.
+    pub fn set_overrides(&mut self, overrides: &[(OverrideId, WeatherOverride)]) {
+        self.overrides.clear();
+        self.overrides.extend_from_slice(overrides);
+        self.authored_revision += 1;
     }
 
     /// The weather at `pos`: a bilinear blend of the four nearest regions' states, by the
@@ -787,11 +1038,34 @@ impl WeatherGrid {
 }
 
 /// The chain's look of a region at game time `t`: `from` eased into `to` over the ramp.
-fn region_look(region: &Region, t: f64) -> Look {
+fn region_look(region: &RegionChain, t: f64) -> WeatherLook {
     if region.ramp_len_s <= 0.0 {
         return region.to;
     }
     let u = (((t - region.ramp_start_s) / f64::from(region.ramp_len_s)) as f32).clamp(0.0, 1.0);
     // Smoothstep: the change eases in and out.
     region.from.lerp(&region.to, u * u * (3.0 - 2.0 * u))
+}
+
+/// FNV-1a over 64-bit words.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn word(&mut self, word: u64) {
+        for byte in word.to_le_bytes() {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn floats(&mut self, floats: &[f32]) {
+        for v in floats {
+            self.word(v.to_bits().into());
+        }
+    }
 }

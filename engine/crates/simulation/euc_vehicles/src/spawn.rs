@@ -63,6 +63,14 @@ impl VehicleSpawn {
         Ok(model)
     }
 
+    /// The world's model of it, checked.
+    fn model_in(&self, world: &World) -> Result<VehicleModel, VehicleError> {
+        let models = world
+            .resource::<VehicleModels>()
+            .ok_or(VehicleError::UnknownModel(self.model))?;
+        self.check(models).cloned()
+    }
+
     fn build(self, model: &VehicleModel, world: &mut World, entity: Entity) {
         // Inserting on a live entity cannot fail, and one despawned before its commands ran
         // needs nothing.
@@ -92,16 +100,28 @@ impl VehicleSpawn {
 /// Spawns a vehicle. Its chassis body exists after the tick's `physics.sync_in`. Despawning the
 /// entity destroys the body in the next one.
 pub fn spawn_vehicle(world: &mut World, spawn: &VehicleSpawn) -> Result<Entity, VehicleError> {
-    let model = spawn
-        .check(
-            world
-                .resource::<VehicleModels>()
-                .ok_or(VehicleError::UnknownModel(spawn.model))?,
-        )?
-        .clone();
+    let model = spawn.model_in(world)?;
     let entity = world.spawn();
     spawn.build(&model, world, entity);
     Ok(entity)
+}
+
+/// Makes a live entity a vehicle, as [`spawn_vehicle`] makes a new one. It replaces the entity's
+/// place and velocity. Refuses what [`spawn_vehicle`] refuses, and an entity that is not alive;
+/// then nothing has changed.
+pub fn make_vehicle(
+    world: &mut World,
+    entity: Entity,
+    spawn: &VehicleSpawn,
+) -> Result<(), VehicleError> {
+    let model = spawn.model_in(world)?;
+    if !world.is_alive(entity) {
+        return Err(VehicleError::InvalidSpawn(format!(
+            "{entity:?} is not alive"
+        )));
+    }
+    spawn.build(&model, world, entity);
+    Ok(())
 }
 
 /// [`spawn_vehicle`] from a function system: the id is good now, the vehicle is there once the

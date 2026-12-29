@@ -26,8 +26,11 @@ euc_animation = { workspace = true }
 euc_asset_db = { workspace = true }
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
+# tests/session.rs records a race.
+euc_narrative = { workspace = true, features = ["race"] }
 euc_netcode = { workspace = true }
 euc_reflect = { workspace = true }
+euc_transport = { workspace = true }
 euc_vehicles = { workspace = true }
 
 [lints.rust]

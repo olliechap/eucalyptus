@@ -5,11 +5,17 @@
 use euc_math::{det, Vec3, WorldPos};
 use euc_world::CellId;
 
-use crate::{AgentId, PopTier, PopulationError, VirtualAgentStore};
+use crate::{AgentId, PopTier, PopulationError, TrafficVehicles, VirtualAgentStore};
 
 /// The spec's margin around a camera's field of view: spawns stay out of the view expanded by
 /// 10° (Density and spawning).
 pub const VIEW_MARGIN_RAD: f32 = 10.0 * std::f32::consts::PI / 180.0;
+
+/// How long before a moving source is somewhere members come alive there, in s. The default of
+/// `world.lookahead_s`, so the streets are loaded.
+const LOOK_AHEAD_S: f32 = 4.0;
+/// From this speed, members come and go further off in front of a source than behind it.
+const FAST_MPS: f32 = 15.0;
 
 /// Where each live tier ends, on the ground plane from the nearest source.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +49,8 @@ pub struct TierRules {
     pub dwell_ticks: u64,
     /// `pop.min_spawn_dist_m.on_foot`: no promotion closer than this to any source.
     pub min_spawn_m: f64,
+    /// `pop.min_spawn_dist_m.vehicle`: as `min_spawn_m`, in front of a source at 15 m/s or more.
+    pub min_spawn_ahead_m: f64,
     /// `pop.spawns_per_tick`.
     pub spawns_per_tick: u32,
     /// `pop.despawns_per_tick`.
@@ -56,6 +64,7 @@ impl Default for TierRules {
             band: 0.2,
             dwell_ticks: 120,
             min_spawn_m: 25.0,
+            min_spawn_ahead_m: 80.0,
             spawns_per_tick: 40,
             despawns_per_tick: 60,
         }
@@ -71,12 +80,13 @@ impl TierRules {
             d.minimal_m,
             self.band,
             self.min_spawn_m,
+            self.min_spawn_ahead_m,
         ]
         .iter()
         .all(|v| v.is_finite() && *v >= 0.0);
         if !ok {
             return Err(PopulationError::Invalid(
-                "tier distances, band and spawn distance must be finite and not negative".into(),
+                "tier distances, band and spawn distances must be finite and not negative".into(),
             ));
         }
         if !(d.active_m < d.reduced_m && d.reduced_m < d.minimal_m) {
@@ -115,7 +125,7 @@ impl TierRules {
 }
 
 /// A view: everything within `half_angle_rad` of `forward` and within `range_m` of the source.
-/// A cheap stand-in for a frustum test; occlusion (cell PVS) comes with POP-11.
+/// A cheap stand-in for a frustum test; what a building hides counts as seen (POP-18).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewCone {
     pub forward: Vec3,
@@ -163,11 +173,37 @@ pub struct TierSource {
     pub pos: WorldPos,
     /// What it sees; none for a source with no view (a server's cluster centre).
     pub view: Option<ViewCone>,
+    /// How it moves. Members come alive round where it will be in 4 s too. Zero for one that
+    /// stands.
+    pub velocity_mps: Vec3,
 }
 
 impl TierSource {
     fn sees(&self, pos: WorldPos) -> bool {
         self.view.is_some_and(|v| v.sees(self.pos, pos))
+    }
+
+    /// Its velocity over the ground; zero for one that is not a number.
+    pub(crate) fn ground_velocity(&self) -> Vec3 {
+        let v = self.velocity_mps;
+        if v.x.is_finite() && v.z.is_finite() {
+            Vec3::new(v.x, 0.0, v.z)
+        } else {
+            Vec3::ZERO
+        }
+    }
+
+    /// Where it will be in [`LOOK_AHEAD_S`], at most `minimal_m` off. None for one that stands.
+    pub(crate) fn ahead(&self, rules: &TierRules) -> Option<WorldPos> {
+        let way = self.ground_velocity() * LOOK_AHEAD_S;
+        let length = way.length();
+        let longest = rules.distances.minimal_m as f32;
+        (length > 0.0).then(|| self.pos.offset(way * (longest / length).min(1.0)))
+    }
+
+    /// Where it is, and where it will be.
+    pub(crate) fn places(&self, rules: &TierRules) -> impl Iterator<Item = WorldPos> {
+        [Some(self.pos), self.ahead(rules)].into_iter().flatten()
     }
 }
 
@@ -238,6 +274,8 @@ pub struct TierPlanner {
     plan: TierPlan,
     cells: Vec<CellId>,
     candidates: Vec<AgentId>,
+    /// Traffic that would come alive, nearest first.
+    traffic: Vec<TierChange>,
 }
 
 impl TierPlanner {
@@ -254,6 +292,24 @@ impl TierPlanner {
         store: &VirtualAgentStore,
         live: &[LiveView],
     ) -> &TierPlan {
+        self.plan_with_traffic(tick, sources, rules, store, live, None)
+            .0
+    }
+
+    /// [`Self::plan`] with traffic: its cars that are leaving go back as soon as no source sees
+    /// either end of them and both are `min_spawn_m` off. The virtual agents that are traffic are
+    /// not in the plan's promotions; they come beside it, nearest first and with no cap.
+    pub(crate) fn plan_with_traffic(
+        &mut self,
+        tick: u64,
+        sources: &[TierSource],
+        rules: &TierRules,
+        store: &VirtualAgentStore,
+        live: &[LiveView],
+        traffic: Option<&TrafficVehicles>,
+    ) -> (&TierPlan, &[TierChange]) {
+        self.traffic.clear();
+        let leaving = traffic.map_or(Vec::new(), TrafficVehicles::leaving);
         let plan = &mut self.plan;
         plan.promote.clear();
         plan.retier.clear();
@@ -265,16 +321,27 @@ impl TierPlanner {
 
         // Live agents.
         for l in live {
-            let distance = nearest(sources, l.pos);
+            let distance = nearest(sources, rules, l.pos);
             let visible = sources.iter().any(|s| s.sees(l.pos));
             if visible {
                 plan.seen.push(l.id);
             }
-            let to = tier_for(distance, l.tier, visible, rules);
+            let leaves = leaving
+                .binary_search_by_key(&l.id, |(id, _)| *id)
+                .is_ok_and(|at| {
+                    [l.pos, leaving[at].1]
+                        .iter()
+                        .all(|p| unseen(sources, rules, *p))
+                });
+            let to = if leaves {
+                PopTier::Virtual
+            } else {
+                tier_for(distance, l.tier, visible, rules)
+            };
             if visible && tier_for(distance, l.tier, false, rules) == PopTier::Virtual {
                 plan.held_in_view += 1;
             }
-            if to == l.tier || !dwelled(l.since_tick) {
+            if to == l.tier || !(leaves || dwelled(l.since_tick)) {
                 continue;
             }
             let change = TierChange {
@@ -301,29 +368,21 @@ impl TierPlanner {
             plan.demote.truncate(cap);
         }
 
-        // Virtual agents in the cells around each source.
+        // Virtual agents in the cells around each source, and around where it will be.
         let grid = *store.grid();
         let reach = rules.distances.minimal_m + grid.leaf_size_m;
         self.cells.clear();
-        for s in sources {
-            if !finite(s.pos) {
+        for at in sources.iter().flat_map(|s| s.places(rules)) {
+            if !finite(at) {
                 continue;
             }
             let lo = CellId::from_world(
-                WorldPos(euc_math::DVec3::new(
-                    s.pos.0.x - reach,
-                    0.0,
-                    s.pos.0.z - reach,
-                )),
+                WorldPos(euc_math::DVec3::new(at.0.x - reach, 0.0, at.0.z - reach)),
                 0,
                 &grid,
             );
             let hi = CellId::from_world(
-                WorldPos(euc_math::DVec3::new(
-                    s.pos.0.x + reach,
-                    0.0,
-                    s.pos.0.z + reach,
-                )),
+                WorldPos(euc_math::DVec3::new(at.0.x + reach, 0.0, at.0.z + reach)),
                 0,
                 &grid,
             );
@@ -352,16 +411,20 @@ impl TierPlanner {
             let Some(pos) = store.position_at(id, tick) else {
                 continue;
             };
-            let distance = nearest(sources, pos);
+            let distance = nearest(sources, rules, pos);
             let to = tier_for(distance, PopTier::Virtual, false, rules);
             if to == PopTier::Virtual
-                || distance < rules.min_spawn_m
-                || sources.iter().any(|s| s.sees(pos))
+                || !unseen(sources, rules, pos)
                 || !store.tier_since(id).is_none_or(dwelled)
             {
                 continue;
             }
-            plan.promote.push(TierChange {
+            let list = if traffic.is_some_and(|t| t.drives(&agent)) {
+                &mut self.traffic
+            } else {
+                &mut plan.promote
+            };
+            list.push(TierChange {
                 id,
                 from: PopTier::Virtual,
                 to,
@@ -370,29 +433,57 @@ impl TierPlanner {
                 visible: false,
             });
         }
-        plan.promote
-            .sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m).then(a.id.cmp(&b.id)));
+        for list in [&mut plan.promote, &mut self.traffic] {
+            list.sort_by(|a, b| a.distance_m.total_cmp(&b.distance_m).then(a.id.cmp(&b.id)));
+        }
         let cap = rules.spawns_per_tick as usize;
         if plan.promote.len() > cap {
             plan.deferred += (plan.promote.len() - cap) as u32;
             plan.promote.truncate(cap);
         }
-        &self.plan
+        (&self.plan, &self.traffic)
     }
 }
 
-/// Ground distance to the nearest source with a finite position; infinite with none.
-fn nearest(sources: &[TierSource], pos: WorldPos) -> f64 {
+/// Whether an agent may appear or go at `pos`: no source sees it, and it is `min_spawn_m` off
+/// each, or `min_spawn_ahead_m` in front of a fast one.
+pub(crate) fn unseen(sources: &[TierSource], rules: &TierRules, pos: WorldPos) -> bool {
+    sources.iter().all(|s| {
+        let v = s.ground_velocity();
+        let in_front = v.length() >= FAST_MPS && v.dot(pos.relative_to(s.pos)) > 0.0;
+        let least_m = if in_front {
+            rules.min_spawn_ahead_m.max(rules.min_spawn_m)
+        } else {
+            rules.min_spawn_m
+        };
+        // A source that is nowhere keeps nobody off.
+        let near = ground_m(s.pos, pos) < least_m;
+        !near && !s.sees(pos)
+    })
+}
+
+/// Ground distance to the nearest source with a finite position; infinite with none. An agent
+/// near where a source will be counts as near enough to be Minimal, and never as nearer.
+pub(crate) fn nearest(sources: &[TierSource], rules: &TierRules, pos: WorldPos) -> f64 {
+    let d = &rules.distances;
+    // Past the band too, or a Reduced agent would stay so; but short of virtual.
+    let minimal_from_m = (d.reduced_m * (1.0 + rules.band)).min((d.reduced_m + d.minimal_m) / 2.0);
     let mut best = f64::INFINITY;
     for s in sources {
-        let dx = s.pos.0.x - pos.0.x;
-        let dz = s.pos.0.z - pos.0.z;
-        let d = (dx * dx + dz * dz).sqrt();
-        if d < best {
-            best = d;
+        let ahead = s.ahead(rules);
+        let to_ahead = ahead.map(|at| ground_m(at, pos).max(minimal_from_m));
+        for m in [Some(ground_m(s.pos, pos)), to_ahead].into_iter().flatten() {
+            if m < best {
+                best = m;
+            }
         }
     }
     best
+}
+
+fn ground_m(a: WorldPos, b: WorldPos) -> f64 {
+    let (dx, dz) = (a.0.x - b.0.x, a.0.z - b.0.z);
+    (dx * dx + dz * dz).sqrt()
 }
 
 fn finite(p: WorldPos) -> bool {
@@ -438,6 +529,61 @@ mod tests {
     }
 
     #[test]
+    fn a_moving_source_reaches_ahead() {
+        let r = TierRules::default();
+        let mut store = VirtualAgentStore::new(euc_world::GridDesc::default());
+        for (id, x) in [(1, 480.0), (2, -480.0), (3, 1_000.0)] {
+            let agent = crate::VirtualAgent::new(
+                AgentId(id),
+                crate::AgentKind::Vehicle,
+                crate::ArchetypeId(1),
+                1,
+                at(x, 0.0),
+                crate::ActivityRef(1),
+                u64::MAX,
+            );
+            store.insert(agent).unwrap();
+        }
+        let going = |mps: f32| TierSource {
+            pos: at(0.0, 0.0),
+            view: None,
+            velocity_mps: Vec3::X * mps,
+        };
+        let comes = |source: TierSource| -> Vec<(u64, PopTier)> {
+            let mut planner = TierPlanner::new();
+            let plan = planner.plan(1_000, &[source], &r, &store, &[]);
+            plan.promote.iter().map(|c| (c.id.0, c.to)).collect()
+        };
+        assert_eq!(comes(going(0.0)), []);
+        assert_eq!(comes(going(33.0)), [(1, PopTier::Minimal)]);
+        assert_eq!(comes(going(f32::NAN)), []);
+        // It stays, Minimal: also one that was Reduced, far from where the source is.
+        for (x, was, is) in [
+            (480.0, PopTier::Minimal, None),
+            (520.0, PopTier::Minimal, None),
+            (300.0, PopTier::Reduced, Some(PopTier::Minimal)),
+        ] {
+            let live = LiveView {
+                id: AgentId(9),
+                pos: at(x, 0.0),
+                tier: was,
+                since_tick: 0,
+            };
+            let mut planner = TierPlanner::new();
+            let plan = planner.plan(1_000, &[going(33.0)], &r, &store, &[live]);
+            assert!(plan.demote.is_empty(), "{x}");
+            assert_eq!(plan.retier.first().map(|c| c.to), is, "{x}");
+        }
+        assert_eq!(going(300.0).ahead(&r), Some(at(400.0, 0.0)));
+        assert_eq!(going(0.0).ahead(&r), None);
+
+        // How far off it must be, in front and behind.
+        let hidden = |mps, x| unseen(&[going(mps)], &r, at(x, 0.0));
+        assert!(!hidden(33.0, 60.0) && hidden(33.0, 81.0) && hidden(33.0, -60.0));
+        assert!(hidden(14.0, 60.0) && hidden(14.0, -60.0) && !hidden(14.0, 24.0));
+    }
+
+    #[test]
     fn rules_refuse_bad_values() {
         let ok = TierRules::default();
         assert!(ok.validate().is_ok());
@@ -461,6 +607,10 @@ mod tests {
             TierRules { band: 2.0, ..ok },
             TierRules {
                 min_spawn_m: f64::INFINITY,
+                ..ok
+            },
+            TierRules {
+                min_spawn_ahead_m: -1.0,
                 ..ok
             },
             TierRules {

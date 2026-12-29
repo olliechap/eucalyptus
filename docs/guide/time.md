@@ -66,3 +66,28 @@ Give `NetClientLoop::frame` the real seconds from `begin_frame`, not `game_dt()`
 `client.time_flow.hold_real_time()` once as the match starts, after which every call on it does
 nothing. `euc_netcode`'s client plugin does the same to the app's own flow. For a kill cam's feel online, slow only what is drawn or heard: an animation's own rate, a
 bus's speed, the camera.
+
+## Weather in a networked game
+
+Everybody is under the server's sky once both ends install `NetWeatherPlugin`
+(`euc_gameplay_net`), beside the `WeatherPlugin` that moves each world's own clock and weather:
+
+```rust
+// Shared setup, on both ends.
+NetWeatherPlugin::register_replication(&mut builder)?;
+// The same description, seed and climate on both ends.
+world.insert_resource(WeatherGrid::new(desc, climate)?);
+// The game's `env.snapshot_hz`; `settings` are its resolved settings, or give 1, the default.
+let snapshot_hz = euc_weather::snapshot_hz(&settings)?;
+NetWeatherPlugin { side: NetSide::Server }.install(&mut world, &registry, snapshot_hz);
+// On a client: its own world and registry. It does not read the rate.
+NetWeatherPlugin { side: NetSide::Client }.install(&mut world, &registry, snapshot_hz);
+```
+
+Change the time, a region, a front or an override on the server only, on its `WorldClock` and
+`WeatherGrid`. It is on every client a moment later, and whoever joins later has it too, with the
+ground as wet as the server's. The wind follows by itself.
+
+A client reads the `WeatherSync` resource: `Waiting` until all of it has come (keep the loading screen
+up), `Following`, `ClockOnly` where one end has no grid, or `OtherGrid` where the two grids were not
+made alike. In that last case the weather stays clear, and the log has a warning.

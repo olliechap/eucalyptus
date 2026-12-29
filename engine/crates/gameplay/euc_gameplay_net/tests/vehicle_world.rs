@@ -10,15 +10,16 @@ use euc_animation::{RiderSeat, SocketAttach};
 use euc_asset_db::AssetId;
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_gameplay_net::{make_networked_vehicle, NetPawn, NetVehicle, HAND_OVER_VEHICLES};
-use euc_math::{Quat, Vec3};
+use euc_math::{det, Quat, Vec3, WorldPos};
+use euc_netcode::InterpolationClock;
 use euc_physics::{
-    Collider, PhysicsWorldDesc, RigidBody, Velocity, WorldTransform, PHYSICS_ACCESS,
-    TRANSFORM_ACCESS,
+    drawn_transform, Collider, PhysicsWorldDesc, RigidBody, Velocity, WorldTransform,
+    PHYSICS_ACCESS, TRANSFORM_ACCESS,
 };
 use euc_replication::ReplicationRegistry;
 use euc_vehicles::{
-    spawn_vehicle, ExternalVehicle, VehicleDesc, VehicleEvent, VehicleInput, VehicleModel,
-    VehicleModels, VehicleSpawn, LOD,
+    spawn_vehicle, ExternalVehicle, Fidelity, KinematicPath, VehicleDesc, VehicleEvent,
+    VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, LOD,
 };
 
 const BED: AssetId = AssetId(0x1_0000_0000_0000_0008);
@@ -569,4 +570,84 @@ fn a_seated_driver_does_not_stop_the_car_behind() {
     println!("{stands} times by a pawn that stands there, {sits} by one that sits");
     assert!(stands > 0);
     assert_eq!(sits, 0);
+}
+
+/// Traffic's cars (POP-13): the server drives a car without a body along a path, and a client
+/// sees it go.
+#[test]
+fn a_car_on_a_path_is_seen() {
+    const SPEED: f32 = 13.9;
+    let setup = Setup {
+        server: |world, reg, _| {
+            stage(world);
+            // Straight on, a corner of 8 m as at a junction, and on.
+            let mut points: Vec<WorldPos> =
+                (0..=80).map(|k| at(X, 0.0, 80.0 - f64::from(k))).collect();
+            for k in 1..=12 {
+                let turned = std::f32::consts::FRAC_PI_2 * k as f32 / 12.0;
+                let (across, along) = (1.0 - det::cos(turned), det::sin(turned));
+                points.push(at(
+                    X + f64::from(8.0 * across),
+                    0.0,
+                    -f64::from(8.0 * along),
+                ));
+            }
+            points.extend((1..=100).map(|k| at(X + 8.0 + f64::from(k), 0.0, -8.0)));
+            let spawn = VehicleSpawn {
+                fidelity: Fidelity::Kinematic,
+                ..VehicleSpawn::at(CAR, points[0])
+            };
+            let car = spawn_vehicle(world, &spawn).unwrap();
+            let path = KinematicPath::new(&points, SPEED).unwrap();
+            world.insert(car, path.starting_at(3.0)).unwrap();
+            make_networked_vehicle(world, car, reg.class("vehicle").unwrap()).unwrap();
+        },
+        ..driving(|_, _| &[])
+    };
+    let mut scene = Scene::with(1, clean(50.0), false, setup);
+    scene.connect_and_own();
+    let car = vehicles(&mut scene.server_world.lock().unwrap())[0];
+    let mut log = Log::default();
+    let (mut worst, mut looks, mut went) = (0.0f64, 0, 0.0f64);
+    let mut last: Option<WorldPos> = None;
+    let mut look = |scene: &mut Scene, log: &mut Log| -> Option<WorldPos> {
+        log.frame(scene, 0, car);
+        let e = here(scene, 0, car)?;
+        let w = scene.clients[0].world.lock().unwrap();
+        let shown = w.resource::<InterpolationClock>().unwrap().render_tick()?;
+        let drawn = drawn_transform(&w, e)?.position;
+        let (before, after) = (shown.floor() as u64, shown.ceil() as u64);
+        let (a, b) = (log.server.get(&before)?, log.server.get(&after)?);
+        let part = (shown - shown.floor()) as f32;
+        let was = a.position();
+        let was = was.offset(b.position().relative_to(was) * part);
+        worst = worst.max(drawn.distance(was));
+        looks += 1;
+        Some(drawn)
+    };
+    for _ in 0..420 {
+        if let Some(now) = look(&mut scene, &mut log) {
+            went += last.map_or(0.0, |last| last.distance(now));
+            last = Some(now);
+        }
+    }
+    // The control: a server that stops it.
+    let speed = |scene: &Scene, mps: f32| {
+        let mut w = scene.server_world.lock().unwrap();
+        w.get_mut::<KinematicPath>(car).unwrap().speed_mps = mps;
+    };
+    speed(&scene, 0.0);
+    for _ in 0..60 {
+        last = look(&mut scene, &mut log).or(last);
+    }
+    let stood = last.unwrap();
+    for _ in 0..60 {
+        last = look(&mut scene, &mut log).or(last);
+    }
+    println!("seen to go {went:.1} m in {looks} looks, {worst:.4} m off at most");
+    assert!(looks > 400 && went > 80.0, "{looks} {went}");
+    assert!(worst < 0.5, "{worst}");
+    assert!(stood.distance(last.unwrap()) < 0.01);
+    assert!(log.client.is_empty(), "nobody predicts it");
+    assert!(log.corrections.is_empty());
 }

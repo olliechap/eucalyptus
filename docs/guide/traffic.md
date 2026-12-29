@@ -1,0 +1,152 @@
+# Traffic
+
+How do I fill the streets with cars?
+
+You say how many cars a km each district has, what they are and who drives them, and hand population your streets each
+tick. Round the player, out of view, it puts that many real vehicles (`euc_vehicles`) on the streets: they keep their
+distance, stop at signals and turn at junctions, and go again when the player has left.
+
+`cargo run --release -p euc_client --example traffic` from `engine/` shows a small town; copy from
+[its source](../../engine/crates/core/euc_client/examples/traffic.rs).
+
+## Set it up
+
+You need `PhysicsPlugin`, `VehiclesPlugin` with your `VehicleModels`, population (`install_population` with your
+`PopulationDriver`), and streets: a `LaneGraph` with car lanes.
+
+```rust
+use std::collections::BTreeMap;
+use euc_population::{DriverParams, TrafficModel, TrafficVehicles};
+
+// Which archetypes drive, what, and how. Everybody else works as before.
+let calm = DriverParams::default();
+let hurried = DriverParams { desired_speed_factor: 1.15, time_headway_s: 1.0, ..calm };
+let table = BTreeMap::from([
+    (TAXI, TrafficModel { vehicle: SALOON, driver: hurried }),
+    (DELIVERY, TrafficModel { vehicle: VAN, driver: calm }),
+]);
+world.insert_resource(TrafficVehicles::new(60, table)?); // your tick rate
+```
+
+## Say how dense it is
+
+```rust
+use euc_population::{ArchetypeRole, CapacityMap, DensityCurve, DistrictId, DistrictMap, DistrictRules,
+    PopulationProfile, PopulationTables, TileCapacity, TrafficDensity, WeightedArchetype};
+
+let drives = |archetype, weight| WeightedArchetype { archetype, role: ArchetypeRole::Vehicle, weight };
+let mut centre = PopulationProfile {
+    name: "centre".into(),
+    archetypes: vec![drives(TAXI, 1.0), drives(DELIVERY, 2.0)],
+    vehicles: DensityCurve::flat(12.0), // cars a km of lane
+    ..PopulationProfile::default()
+};
+centre.vehicles.hourly.samples[0..6].fill(0.2); // quiet nights, by the world's `WorldClock`
+
+let old_town = DistrictId(1);
+let rules = DistrictRules::new(old_town, "Old town", "centre");
+world.insert_resource(PopulationTables::new(vec![centre], vec![rules])?);
+world.insert_resource(DistrictMap::new(grid, old_town)); // that one district everywhere
+let mut capacity = CapacityMap::new(grid, TileCapacity::default())?;
+capacity.set_lanes(&lanes)?; // again when streets come; when streets go, make a new map first
+world.insert_resource(capacity);
+world.insert_resource(TrafficDensity::new(world_seed));
+```
+
+- **With streamed cells** that carry districts and spawn capacity, the cells fill the last two maps: insert them
+  empty and leave out `set_lanes`.
+- **How many.** 5 to 20 cars a km is a street with traffic. Past 40 nothing moves, so no street is filled further, and
+  there are at most `TrafficDensity::max_cars` (150) in all. `PopulationTiers::density_scale` (`pop.density_scale`)
+  scales it all while the game runs.
+- **Your own drivers.** Put a record in the `VirtualAgentStore`: `VirtualAgent::new` with `AgentKind::Vehicle`, one of
+  the archetypes, a place on or beside a street and an id below `MADE_IDS`. It counts towards the density, is never
+  removed, and comes back as the same car.
+- **Keep a car** the player has had to do with: `VirtualAgentStore::mark_notable`. The other made cars are gone for good
+  once the player has left them, and new ones come.
+
+## Each tick
+
+Call `population_tick_on_lanes` instead of `population_tick`, once, before the world's schedule:
+
+```rust
+world.insert_resource(PopulationSources(vec![TierSource {
+    pos: eye,
+    view: Some(cone),
+    velocity_mps, // of the player or their car
+}]));
+population_tick_on_lanes(&mut world, tick, &mut lanes, None);
+world.run_schedule();
+```
+
+- **With streamed streets** (`euc_nav_world`), take the resource out for the call:
+  `let mut streets = world.remove_resource::<StreamedLaneGraph>()…`, pass `streets.graph_mut()`, and put it back.
+- **Give the source a view.** Cars come and go only where no source sees them and past `min_spawn_m`. For a loading
+  screen, leave the view out for a few seconds and the streets fill at once.
+- **Look no further than the cars come alive.** They come out of view within `pop.tier_distances_m.minimal`: 240 m at
+  Low, 320 m at Medium and 400 m at High. **A view that reaches past that, or past the streets that are loaded, leaves
+  the road ahead empty.** Give `ViewCone` a range of at most 7/8 of `PopulationTiers::rules.distances.minimal_m`
+  (350 m at High), even if the camera sees further. `TrafficDensity::stats().short_in_view` counts the cars it had no
+  hidden place for.
+- **Give the source its velocity.** Then the streets ahead of a fast car fill before it gets there. Without it a
+  driver sees an empty road.
+- **`PopulationPlugin` has no lanes.** Under it the cars stand still. Call the tick yourself.
+
+## Paint them, and tell the game about them
+
+`MemberHooks::spawned` runs when the car is on its entity, with `Vehicle`, `WorldTransform` and `KinematicPath`:
+add its mesh and paint there. `PopulationMember::appearance_seed` stays the member's for life, so a car that comes back has the
+same colour.
+
+## Take a car
+
+Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next tick; the
+cars behind move up. A car you keep is still a member of the population: keep its `MemberPose` where it is, or
+population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
+notable.
+
+## Signals
+
+They run by themselves: two arms that face each other have green together, every other arm by itself, 12 s each. Read them
+with `LaneGraph::signal_state` to draw your lamps. To change a junction, give it a plan:
+
+```rust
+let phase = |arms: &[u8], green_s| SignalPhase {
+    arms: ArmSet::of(arms).expect("arms are 0 to 63"),
+    green_s,
+};
+let phases = vec![phase(&[0, 2], 20.0), phase(&[1], 8.0), phase(&[3], 8.0)];
+let signals = traffic.signals_mut();
+signals.set_plan(junction, SignalPlan { phases })?; // each arm in exactly one phase
+signals.set_plan(side_street, SignalPlan::none())?; // no lights
+```
+
+- **A light says who may go; the cars keep apart by themselves.** One that turns across oncoming traffic waits for a gap. You
+  may give green to arms that cross.
+- **Without lights** the car from the road with the higher speed limit goes first, then the one that goes straight on, then
+  the nearer. `signal_state` is `Off`: draw no lamp. Every junction has lights until you say otherwise.
+- After 20 s of giving way a car goes first, and oncoming cars brake for it, so nobody gives way for ever.
+- A car may start while another is still leaving, if that one will be out of its way in time. If it is not, the car
+  stops inside the junction, short of the place where the ways meet.
+- `traffic.flow().stats().held_by_way` counts the cars that give way now, and `standing_inside` those that stand in a
+  junction.
+
+## Online
+
+Only the server runs traffic. Call `make_networked_vehicle` in `spawned`; clients see the cars like any vehicle somebody else
+drives, and install no `TrafficVehicles`. Give every player a source with a view: a source without one sees nobody, and cars
+come and go in plain sight from `min_spawn_m`, 25 m.
+
+## What is not built yet
+
+- **Cars have no body.** Players walk and drive through them and shots pass through. Online it is worse: a client gives them
+  bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
+  streets with traffic for now (POP-14).
+- They see neither the player nor people on the road (POP-14), do not change lanes or overtake (POP-15).
+  There are no parked cars (POP-17), greens do not grow with the line of cars, and there is no `force_phase` for a
+  mission (POP-19). In a street of one lane a car that waits to turn holds up the ones behind it.
+- A car on the street wanders. It does not drive to where its record was going.
+- A car of your own comes only where a lane that goes on is within 12 m and has room. `PopulationStats::put_off`
+  counts those that found none; they try again after 2 s.
+- Traffic and its records are not saved. After a load into a new world, put your own records in the store again; the
+  streets fill afresh, with other cars.
+- What a building hides counts as seen (POP-18), so in a narrow street cars come from further off than they need to.

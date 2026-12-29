@@ -24,6 +24,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Read menus aloud for players without a screen reader | [UI](ui.md#read-menus-aloud) |
 | Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
 | Drive a car, a truck or a motorbike: controls, getting in and out, a brake that backs, engine and tyre sounds | [Driving](driving.md) |
+| Fill the streets with cars that keep their distance and stop at signals | [Traffic](traffic.md) |
 | Run a race with cars, bikes, riders or runners: a grid, a countdown, rules, back to the last gate, ghosts | [Races](races.md) |
 | Watch a recorded match or race: go to any moment, follow anyone, fly round it | [Watching replays](replays.md) |
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
@@ -42,6 +43,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Change the finished picture with a shader of my own; mark things for it | [3D lighting](lighting-3d.md#change-the-finished-picture) |
 | Path an enemy or a crowd round a 3D level | [3D navigation](navigation-3d.md) |
 | Slow motion, a freeze on a big hit, a pause | [Slow motion and hit stop](time.md) |
+| The same weather for everybody online | [Weather in a networked game](time.md#weather-in-a-networked-game) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
 | Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
 | Save and load the game: autosaves without a hitch, a "saving" sign, quitting safely | [Saving](saving.md) |

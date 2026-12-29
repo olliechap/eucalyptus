@@ -12,7 +12,7 @@ use euc_client::{
     write_population_tiers, PopulationTierScratch, POPULATION_TIERS,
 };
 use euc_ecs::{Entity, ExecutorMode, ScheduleLabel, World, WorldDesc};
-use euc_math::{DVec3, Rng, WorldPos};
+use euc_math::{DVec3, Rng, Vec3, WorldPos};
 use euc_physics::WorldTransform;
 use euc_population::{
     install_population, population_tick, ActivityRef, AgentId, AgentKind, ArchetypeId, Errand,
@@ -160,7 +160,11 @@ fn population_world() -> World {
 }
 
 fn set_source(world: &mut World, pos: WorldPos) {
-    world.resource_mut::<PopulationSources>().unwrap().0 = vec![TierSource { pos, view: None }];
+    world.resource_mut::<PopulationSources>().unwrap().0 = vec![TierSource {
+        pos,
+        view: None,
+        velocity_mps: Vec3::ZERO,
+    }];
 }
 
 fn live(world: &World) -> Option<Entity> {

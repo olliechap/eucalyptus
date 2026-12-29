@@ -1,6 +1,7 @@
 //! POP-01's gate: the density field over profiles, districts and capacity.
 
-use euc_math::{DVec3, Rng, StreamId, WorldPos};
+use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
+use euc_nav::{ChunkLane, LaneChunk, LaneChunkKey, LaneGraph, LaneKey, LaneKind, LaneSettings};
 use euc_population::{
     tile_target, ArchetypeId, ArchetypeRole, CapacityMap, CellCapacity, DensityCurve, DensityField,
     DensityInputs, DensitySource, DistrictId, DistrictMap, DistrictPolygon, DistrictRaster,
@@ -466,4 +467,58 @@ fn density_is_finite_and_never_negative() {
             }
         }
     }
+}
+
+#[test]
+fn lanes_give_their_length() {
+    let lane = |road: u32, kind, points: Vec<Vec3>| ChunkLane {
+        key: LaneKey {
+            road,
+            lane: 0,
+            reverse: false,
+        },
+        kind,
+        width_m: 3.0,
+        speed_limit_mps: 10.0,
+        s_entry_m: 0.0,
+        s_exit_m: 100.0,
+        points,
+        left: None,
+        right: None,
+    };
+    let straight =
+        |z: f32, from: f32, to: f32| vec![Vec3::new(from, 0.0, z), Vec3::new(to, 0.0, z)];
+    let mut lanes = LaneGraph::new(LaneSettings::default());
+    lanes
+        .insert_chunk(LaneChunk {
+            key: LaneChunkKey(1),
+            origin: at(0.0, 0.0),
+            lanes: vec![
+                // 22 m in the first tile and 41.5 m past it.
+                lane(1, LaneKind::Car, straight(4.0, 10.0, 73.5)),
+                lane(2, LaneKind::Bus, straight(8.0, 0.0, 20.0)),
+                lane(3, LaneKind::Bike, straight(12.0, 0.0, 30.0)),
+                lane(4, LaneKind::Sidewalk, straight(16.0, 0.0, 10.0)),
+            ],
+            connectors: Vec::new(),
+            junctions: Vec::new(),
+        })
+        .unwrap();
+    let mut map = CapacityMap::new(GridDesc::default(), TileCapacity::default()).unwrap();
+    let elsewhere = CellId::from_world(at(1_000.0, 0.0), 0, map.grid());
+    let had = TileCapacity {
+        sidewalk_m2: 7.0,
+        lane_m: 7.0,
+    };
+    map.set_cell(elsewhere, CellCapacity::uniform(had)).unwrap();
+    map.set_lanes(&lanes).unwrap();
+    let tile = |x: f64| map.tile(SpawnTile::from_world(at(x, 4.0), map.grid()));
+    let is = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} for {b}");
+    is(tile(1.0).lane_m, 42.0);
+    is(tile(33.0).lane_m, 32.0);
+    is(tile(65.0).lane_m, 9.5);
+    let sum: f32 = [1.0, 33.0, 65.0].map(|x| tile(x).lane_m).iter().sum();
+    assert!((sum - 83.5).abs() < 0.08, "{sum}");
+    assert!((tile(1.0).sidewalk_m2 - 30.0).abs() < 0.03);
+    assert_eq!(tile(1_001.0), had, "no lane touches it");
 }
