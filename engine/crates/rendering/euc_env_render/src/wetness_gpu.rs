@@ -195,7 +195,12 @@ fn wet_open(v: vec3<f32>, pos: vec4<f32>, depth: f32) -> vec3<f32> {
     let ndc = vec3<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth);
     let p = u_view.inv_view_proj * vec4<f32>(ndc, 1.0);
     let n = wet_oct_decode(textureLoad(normal_tex, vec2<i32>(pos.xy), 0).xy);
-    let open = 1.0 - rain_covered(p.xyz / p.w + 0.2 * n);
+    let q = p.xyz / p.w + 0.2 * n;
+    // Past the map nothing is known to be open, so the clipmap's shelter stands.
+    if (!rain_mapped(q.xz)) {
+        return v;
+    }
+    let open = 1.0 - rain_covered(q);
     return vec3<f32>(max(v.x, wet.open_sky.x * open), v.y, max(v.z, wet.open_sky.z * open));
 }
 "#;

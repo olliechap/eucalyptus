@@ -38,6 +38,7 @@ pub const RAIN_COVER_GAP_M: f32 = 0.1;
 /// `u_view.camera_pos` is) that something over it keeps off, 0 to 1, and 0 past the map's edge.
 /// `rain_surface(xz)`: the height in metres from the scene's origin of the surface rain meets in
 /// the texel that holds `xz`; below [`RAIN_NOWHERE`] where there is none, or past the edge.
+/// `rain_mapped(xz)`: whether the map says anything there.
 /// The includer binds `rain_map_tex` and `rain_params` ([`rain_layout_entries`]).
 pub const RAIN_OCCLUSION_WGSL: &str = r#"
 struct RainParams {
@@ -68,12 +69,17 @@ fn rain_covered(p: vec3<f32>) -> f32 {
     return (a * (1.0 - f.x) + b * f.x) * (1.0 - f.y) + (c * (1.0 - f.x) + d * f.x) * f.y;
 }
 
-fn rain_surface(xz: vec2<f32>) -> f32 {
-    let at = floor((xz - rain_params.map.xy) / rain_params.map.w);
+fn rain_mapped(xz: vec2<f32>) -> bool {
+    let at = (xz - rain_params.map.xy) / rain_params.map.w;
     let side = f32(textureDimensions(rain_map_tex).x);
-    if (!(all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(side)))) {
+    return all(at >= vec2<f32>(0.0)) && all(at < vec2<f32>(side));
+}
+
+fn rain_surface(xz: vec2<f32>) -> f32 {
+    if (!rain_mapped(xz)) {
         return -1.0e9;
     }
+    let at = floor((xz - rain_params.map.xy) / rain_params.map.w);
     return textureLoad(rain_map_tex, vec2<i32>(at), 0).x - rain_params.map.z;
 }
 "#;

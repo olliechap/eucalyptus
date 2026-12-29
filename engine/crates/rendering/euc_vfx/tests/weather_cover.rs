@@ -17,7 +17,7 @@ use euc_rhi::{
 };
 use euc_vfx::{
     ParticleSample, SpawnVfx, Vfx, VfxError, VfxInstanceId, VfxSeed, VfxSystem, VfxWind,
-    WindVolumeRef,
+    WeatherDrive, WeatherEffects, WeatherLayer, WeatherVfx, WindVolumeRef,
 };
 
 /// Far from the world's origin, so nothing works by forgetting to move between spaces.
@@ -332,4 +332,16 @@ fn a_wind_volume_that_cannot_be_read_is_refused() {
     rig.device.destroy_texture(gone);
     let refused = rig.vfx.set_wind(blowing(gone));
     assert!(matches!(refused, Err(VfxError::BadWindVolume)));
+    // Weather with the lost volume still set runs on.
+    let effects = WeatherEffects::examples(&rig.vfx).expect("examples");
+    let mut weather = WeatherVfx::new(effects, VfxSeed(1));
+    for rain in [50.0, 0.0] {
+        let drive = WeatherDrive {
+            rain_mm_per_h: rain,
+            ..WeatherDrive::default()
+        };
+        weather.update(&rig.vfx, HERE, &drive).expect("update");
+        let running = weather.instance(WeatherLayer::Rain).is_some();
+        assert_eq!(running, rain > 0.0);
+    }
 }

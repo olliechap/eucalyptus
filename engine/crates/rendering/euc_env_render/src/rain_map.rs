@@ -157,7 +157,8 @@ impl RainOcclusion {
         );
         // Down, with +X to the right and +Z down the map.
         view.rotation = Quat::from_axis_angle(Vec3::X, -std::f32::consts::FRAC_PI_2);
-        out.push(view);
+        // First of all views: whatever this frame draws reads the map this frame draws.
+        out.insert(0, view);
         self.drawing = Some(Drawn {
             map,
             eye,
@@ -232,7 +233,9 @@ impl RainOcclusion {
         let view_layout = ctx.view_layout;
         graph.add_pass(
             RAIN_MAP_PASS,
-            InsertionPoint::PostOpaque,
+            // The first point after the shadow views' depth: passes run by point and then by view,
+            // and the readers' uniform already says where the new map lies.
+            InsertionPoint::MaterialClassify,
             PassKind::Raster,
             move |pass| {
                 let depth = pass

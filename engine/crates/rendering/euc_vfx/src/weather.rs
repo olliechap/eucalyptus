@@ -283,9 +283,7 @@ impl WeatherVfx {
         camera: WorldPos,
         drive: &WeatherDrive,
     ) -> Result<(), VfxError> {
-        let mut wind = vfx.wind();
-        wind.velocity_m_s = drive.wind_m_s;
-        vfx.set_wind(wind)?;
+        vfx.set_wind_velocity(drive.wind_m_s);
         vfx.with_world(|world| self.update_world(world, camera, drive))
     }
 

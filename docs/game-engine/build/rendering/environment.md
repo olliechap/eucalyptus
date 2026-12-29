@@ -73,7 +73,7 @@
 - **Missing:** fly-through (ENV-24),
   light pollution, the height fog and aerial perspective on
   translucents, the ocean's cascades (ENV-32, ENV-33), the water query's hard limits on the
-  reference runner (ENV-20, a Person check), the water agent surface, the rain occlusion map (ENV-34), ripples, porosity and snow height (ENV-35), `env_wind()` in shaders, the rest of the `r.env.*` surface.
+  reference runner (ENV-20, a Person check), the water agent surface, what each surface takes of the weather (ENV-35), rings, runs and settled snow (ENV-47), `env_wind()` in shaders, the rest of the `r.env.*` surface.
   Settings: 22 keys, 15 live.
 
 ## Work packages
@@ -4026,6 +4026,9 @@ publishes the map in every view but shadows. The surface pass reads it: under op
 than open ground's at the eye, so a roof is wet over a floor the shelter mask keeps dry. The puddle byte is untouched.
 - **While it stays wet, not only while it rains.** The map is kept while the ground at the eye is still wet or white
   and drawn so. Freed with the last drop, every roof would have turned dry at once.
+- **Drawn before it is read.** The map's view is the frame's first and its pass runs at `MaterialClassify`, so the surface
+  pass and the particles read the map of the frame that draws it (found in review: at `PostOpaque` they read the old one).
+- **Past the map's edge** the clipmap stands alone, so a floor its shelter mask keeps dry does not turn wet 128 m off.
 - **A second is a real one.** The world's clock runs with the game's time scale taken out; without a `WorldClock`
   only moving 32 m, up and down included, draws a new map.
 - No golden moved: the street's shelter mask takes its roofs' puddles and not their water.
@@ -4038,7 +4041,7 @@ cover behind for up to a second.
 
 **Tests.** `tests/rain_map.rs`: `what_is_covered_is_what_a_ray_up_meets` (about 124,000 points at the origin and 109 km out,
 none wrong but within a texel of an edge or 0.75 m of a surface), `a_map_is_drawn_when_the_eye_moves_and_once_a_second`,
-`a_roof_is_wet_over_a_dry_floor`, `dry_weather_keeps_its_bits`. In `tests/wetness.rs`, `forgotten_views_free_the_wetness_targets`
+`a_new_map_is_read_in_the_frame_that_draws_it`, `a_roof_is_wet_over_a_dry_floor`, `dry_weather_keeps_its_bits`. In `tests/wetness.rs`, `forgotten_views_free_the_wetness_targets`
 settles once more before it counts, as the map's depth stays in the graph's pool for eight frames.
 
 Still open: the map's draw time in a full city is VER-20's.

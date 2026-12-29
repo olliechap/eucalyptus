@@ -1494,7 +1494,9 @@ wind texture is refused.
 
 **Built (review).**
 - **`RainCover`** (Update). A particle whose texel of the rain occlusion map has a surface more than 0.1 m over it dies at
-  the end of the step, and none starts there. The step reads ENV-34's `rain.occlusion` through the renderer's `RainReads`,
+  the end of the step, and none starts there. In a wrapped emitter one that lands comes in again at the top of the box, if
+  that is open: else rain over flat ground would thin to a fifth. The air over open ground stays as full as with no map
+  (measured: 4,495 drops against 7,200 times ten sixteenths). The step reads ENV-34's `rain.occlusion` through the renderer's `RainReads`,
   so `euc_vfx` still has no edge to the environment; with no map nothing is covered. The example rain and snow have it.
 - **`RainSurface { reach_m }`** (Init). A splash takes the height of the surface rain meets at its x and z, and does not
   start where that is further than `reach_m` from the effect's origin. Splashes are drawn over the same ground as the drops
@@ -1503,7 +1505,7 @@ wind texture is refused.
 - **`Wind { gust }`**. The volume's velocity already holds the gust, so the module's default of 0 leaves it as it was; above
   0 the wind is multiplied by `1 + gust × g`, `g` the volume's fourth channel.
 - **`Vfx::set_wind`** returns a `Result`: a volume that is not a sampled 3D `Rgba32Float` texture is `BadWindVolume` and the
-  wind stays. A volume destroyed later is read as none.
+  wind stays. A volume destroyed later is read as none, and `WeatherVfx` runs on with it.
 - A particle that may not start is marked, not drawn or counted, and gives its slot back at the next step. The parameter
   block is still 304 bytes; the step binds a texture and a uniform more, and no storage buffer.
 

@@ -439,9 +439,20 @@ fn update(@builtin(global_invocation_id) id: vec3<u32>, @builtin(num_workgroups)
     var x = p.p0.xyz + sim_step.shift.xyz;
     var v = p.p1.xyz;
     vfx_update(job, &x, &v, dt);
-    // Under cover (VFX-23), whichever kernel moved it.
-    if ((u32(params[job.a.w].collide.x) & 4u) != 0u && vfx_covered(x)) {
-        vfx_killed = true;
+    // Under cover (VFX-23), whichever kernel moved it. A wrapped emitter's drop that met a
+    // surface comes back in at the top of its box, as it would have through the bottom, so the
+    // air over the surface stays as full as with no surface there. Under cover there too, it dies.
+    if ((u32(params[job.a.w].collide.x) & 4u) != 0u) {
+        let surface = rain_surface(x.xz);
+        let covered = surface > x.y + 0.1;
+        let wrap = params[job.a.w].wrap;
+        if ((covered || vfx_killed) && wrap.w > 0.5 && surface > -1.0e8) {
+            let past = max(surface - x.y, 0.0);
+            x.y = job.origin.y + wrap.y - past;
+            vfx_killed = vfx_covered(x);
+        } else if (covered) {
+            vfx_killed = true;
+        }
     }
     if (vfx_killed) {
         particles[i] = Particle(vec4<f32>(x, age), vec4<f32>(v, -1.0), p.p2);
@@ -1243,6 +1254,8 @@ impl Vfx {
     /// A game gives it the wind at the camera, and the environment's wind volume when it has
     /// one. Calm by default. A volume that is not a sampled 3D `Rgba32Float` texture is
     /// [`VfxError::BadWindVolume`] and leaves the wind as it was (VFX-23).
+    /// Before the feature is registered, and once the texture is destroyed, there is nothing to
+    /// ask: such a volume is taken and read as none.
     pub fn set_wind(&self, wind: VfxWind) -> Result<(), VfxError> {
         let mut state = self.lock();
         if let (Some(volume), Some(device)) = (wind.volume, &state.device)
@@ -1252,6 +1265,16 @@ impl Vfx {
         }
         state.wind = wind.cleaned();
         Ok(())
+    }
+
+    /// The one velocity of the wind, keeping whatever volume is set.
+    pub(crate) fn set_wind_velocity(&self, velocity_m_s: Vec3) {
+        let mut state = self.lock();
+        state.wind = VfxWind {
+            velocity_m_s,
+            ..state.wind
+        }
+        .cleaned();
     }
 
     pub fn wind(&self) -> VfxWind {

@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use common::*;
 
 use euc_ecs::{World, WorldDesc};
-use euc_env_render::{follow_wetness, EnvironmentFeature, RAIN_MAP_PASS, RAIN_MAP_VIEW};
+use euc_env_render::{
+    follow_wetness, EnvironmentFeature, RAIN_MAP_PASS, RAIN_MAP_VIEW, SURFACE_WEATHER_PASS,
+};
 use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings};
 use euc_math::{Quat, Vec3};
 use euc_renderer::deferred::create_pipeline;
@@ -252,6 +254,13 @@ fn drew_a_map(report: &FrameReport) -> bool {
         !names.is_empty(),
         "{names:?}"
     );
+    // Whoever reads the map in the frame that draws it reads the new one.
+    let place = |end: &str| report.passes.iter().position(|p| p.ends_with(end));
+    if let Some(drawn) = place(RAIN_MAP_PASS) {
+        for reader in [SURFACE_WEATHER_PASS, "vfx.simulate", "test.probe"] {
+            assert!(place(reader).is_none_or(|p| p > drawn), "{reader}");
+        }
+    }
     !names.is_empty()
 }
 
@@ -479,6 +488,100 @@ fn rain_and_its_splashes_follow_the_drawn_map() {
 }
 
 #[test]
+fn a_new_map_is_read_in_the_frame_that_draws_it() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let runtime = MaterialRuntime::new(&device, MaterialSettings::default())
+        .expect("materials")
+        .shared();
+    let feature = VfxFeature::new(runtime.clone());
+    let vfx = feature.vfx();
+    let after: Vec<Box<dyn RenderFeature>> =
+        vec![Box::new(MaterialFeature::new(runtime)), Box::new(feature)];
+    let mut rig = Rig::around(&device, Vec::new(), after);
+    // Ground 10 m under the world's zero, and a roof over x in 30..42 only.
+    let block = MaterialParams::default();
+    let grey = rig.material(block);
+    rig.add_box(at(0.0, -10.5, 0.0), Vec3::new(200.0, 1.0, 60.0), grey);
+    rig.add_box(at(36.0, -4.9, 0.0), Vec3::new(12.0, 0.2, 60.0), grey);
+    let top = |x: f32| {
+        if (30.0..42.0).contains(&x) {
+            -4.8
+        } else {
+            -10.0
+        }
+    };
+    let mut world = world(SurfaceSample::default());
+    follow_wetness(&mut world, at(0.0, -8.0, 0.0));
+    let effects = WeatherEffects::examples(&vfx).expect("examples");
+    let mut weather = WeatherVfx::new(effects, VfxSeed(3));
+    let drive = WeatherDrive {
+        rain_mm_per_h: 50.0,
+        ..WeatherDrive::default()
+    };
+    let mut frame = |world: &World, step: u32, x: f64| {
+        let eye = at(x, -8.0, 0.0);
+        let view = camera(eye, eye.offset(Vec3::new(0.0, -0.5, -4.0)));
+        weather.update(&vfx, eye, &drive).expect("update");
+        rig.r.extract(world);
+        let input = FrameInput {
+            views: std::slice::from_ref(&view),
+            time: step as f32 / 60.0,
+        };
+        let report = rig.r.render(&input).expect("frame").clone();
+        rig.no_errors();
+        let origin = rig.r.scene().origin();
+        let mut lost = 0;
+        for layer in [WeatherLayer::Rain, WeatherLayer::Splash] {
+            let id = weather.instance(layer).expect("running");
+            for p in vfx.read_particles(&device, id).expect("particles") {
+                let q = origin.offset(p.position).relative_to(at(0.0, 0.0, 0.0));
+                if [30.0, 42.0].iter().any(|e: &f32| (q.x - e).abs() < 0.2) {
+                    continue;
+                }
+                lost += u32::from(top(q.x) > q.y + 0.2);
+                if layer == WeatherLayer::Splash && p.age == 0.0 {
+                    let up = q.y - 0.05 - top(q.x);
+                    assert!(up.abs() < 0.05, "a splash {up} m up at {q:?}");
+                }
+            }
+        }
+        let rain = weather.instance(WeatherLayer::Rain).expect("rain");
+        let drops = vfx.read_alive(&device, rain).expect("alive")[0];
+        (drew_a_map(&report), drops, lost)
+    };
+    // Dry skies first, so the drops fall through the ground as they do with no map.
+    let mut step = 0;
+    let mut before = 0;
+    for _ in 0..90 {
+        step += 1;
+        let (drew, drops, _) = frame(&world, step, 0.0);
+        assert!(!drew);
+        before = drops;
+    }
+    // The frame the map comes, and one 33 m on, half of it under the roof.
+    falls(&mut world, 50.0);
+    step += 1;
+    let (drew, after, lost) = frame(&world, step, 0.0);
+    println!("{before} drops with no map, {after} after the first, {lost} under the ground");
+    assert!(drew && lost == 0);
+    assert!(after > before * 9 / 10, "drops under the ground go round");
+    step += 1;
+    let (drew, _, lost) = frame(&world, step, 33.0);
+    assert!(drew && lost == 0, "{lost} under the roof");
+    // The air over open ground stays as full as it was with no map.
+    for _ in 0..120 {
+        step += 1;
+        frame(&world, step, 0.0);
+    }
+    let (_, steady, _) = frame(&world, step + 1, 0.0);
+    println!("{steady} drops in steady rain");
+    // Of 7,200 with no map, the ten sixteenths of the box that are over the ground.
+    assert!((4_300..4_700).contains(&steady));
+}
+
+#[test]
 fn a_map_is_drawn_when_the_eye_moves_and_once_a_second() {
     let reader = Reader::default();
     let Some(mut rig) = Rig::with(vec![Box::new(reader.clone())]) else {
@@ -610,6 +713,10 @@ fn a_roof_is_wet_over_a_dry_floor() {
         [&roof, &floor, &yard].map(|view| shoot(view, Some(&world)).expect("a device"));
     println!("dry {dry}; wet: roof {on_roof}, floor {on_floor}, yard {in_yard}");
     assert_eq!(on_floor, dry, "the floor is under the roof");
+    // The same floor from 140 m off, past the map's edge: the shelter mask still has it.
+    let far = at(8.0, 1.5, 148.0);
+    let far = View::perspective(ViewId(0), far, 0.005, SIZE, SIZE).looking_at(at(8.0, 0.0, 8.0));
+    assert_eq!(shoot(&far, Some(&world)), Some(dry), "the floor from afar");
     assert_eq!(on_roof, in_yard, "the roof is as wet as open ground");
     assert!(on_roof < dry - 40);
 }
