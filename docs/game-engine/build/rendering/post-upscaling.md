@@ -3124,7 +3124,7 @@ themselves have no steady version. A marked thing thinner than about a third of 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | XS | None | todo |
+| P6 | XS | — | todo |
 
 **Goal.** `masked_cards_cut_holes_in_themselves_and_their_shadows` in `euc_client` allows an edge variance of 200 over frames
 8 to 11. It was 153 when the bound was set, is 188.7 on main at `544e3d77` and 196.2 with ENV-46, which adds 7.5 by rounding. Between
