@@ -69,6 +69,9 @@ pub struct OceanSurface {
     pub now: OceanWaveState,
     /// While a change of sea blends in: the sea being turned from and its share of the answer.
     pub from: Option<(OceanWaveState, f64)>,
+    /// The greatest [`WaterBody::priority`] of the world's ocean bodies: a query names a body of a
+    /// greater one over the sea.
+    pub priority: i16,
 }
 
 /// One set of waves at an instant. A wave of wavenumber `k = TAU / wavelength_m` has the phase
@@ -585,9 +588,6 @@ impl WaterWorld {
     /// `alpha` is how far to go toward the next tick, clamped to 0 to 1: at 0 the surface is
     /// what [`WaterQuery::sample`] answers at `tick`, to the bit.
     pub fn ocean_surface(&self, tick: u64, alpha: f64) -> Option<OceanSurface> {
-        if self.oceans.is_empty() {
-            return None;
-        }
         let alpha = if alpha.is_nan() {
             0.0
         } else {
@@ -603,9 +603,12 @@ impl WaterWorld {
             wind_sea: set.wind_sea,
         };
         let ocean = &self.ocean;
+        let of_ocean = |&i: &u32| self.bodies[i as usize].body.priority;
+        let priority = self.oceans.iter().map(of_ocean).max()?;
         let now = |set| OceanSurface {
             now: state(set),
             from: None,
+            priority,
         };
         let Some(previous) = &ocean.previous else {
             return Some(now(&ocean.waves));
@@ -621,6 +624,7 @@ impl WaterWorld {
         Some(OceanSurface {
             now: state(&ocean.waves),
             from: Some((state(previous), 1.0 - into / blend)),
+            priority,
         })
     }
 

@@ -347,6 +347,19 @@ water.prepare(tick);
   a list of waves (`OceanWaves::Waves`) cannot have a grid.
 - **Far away** its waves are drawn as roughness, from about 200 m off at a boat's height.
 
+## Water lower than the sea
+
+A lock, a dry dock's last metre of water or a sunken pool by the shore stands lower than the sea around it.
+Give it a lake's or pool's usual priority, which is above the sea's, and the sea is left out over it, within 255 m
+of the eye. There is nothing to turn on.
+
+- **Build a wall round it.** The sea ends at the basin's outline with a clean cut and nothing under it.
+- **A lake or a mouth that the sea has flooded** is the opposite case. Give the body the ocean body's priority
+  (`WaterBody::priority`, 0 unless you set it), and the higher of the two shows and answers.
+- **A river that ends below the sea** counts as running into it and stays under it. Let it run out into a sunken
+  pool or lake to have it seen.
+- **A dry room below the sea** is still under water to a query and to a swimmer.
+
 ## The surface from below
 
 From under the water, the surface shows the sky through a round window and mirrors the water outside it. It
@@ -366,6 +379,6 @@ first. Raise it for bright shallow water; 0 leaves the mirror black.
   looks bent, and it moves as the camera turns. A rock about to leave the picture can have a thin bright
   outline or faint short streaks. Beside a rock farther in, single pixels along its outline can be off.
 - **Lakes and rivers that overlap.** At different heights the higher one shows, although a query may name the lower
-  one by its priority (ENV-42). Within 2 cm, the one a query names shows. A lake at the height of a calm
+  one by its priority. The sea is the exception: see "Water lower than the sea". Within 2 cm, the one a query names shows. A lake at the height of a calm
   sea can flicker against it: keep them a few centimetres apart.
 - **The sea's waves.** The 12-wave limits are not yet met on every machine (ENV-30).

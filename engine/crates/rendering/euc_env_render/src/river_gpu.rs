@@ -24,6 +24,7 @@ use crate::river::{
     join, river_uniform, About, Lakes, Meetings, Mouth, Placed, RiverShape, Sea, MAX_ROCKS,
     RIVER_UNIFORM_BYTES, VERTEX_FLOATS,
 };
+use crate::sea_mask::Basin;
 use crate::settings::WaterQuality;
 use crate::water::{
     seen_box, view_head, Foot, Overlaps, WaterLook, MAX_BODIES, MAX_FALLS, RIPPLES,
@@ -295,6 +296,7 @@ struct Drawn {
     mouth: Option<Mouth>,
     foot: Option<Foot>,
     rocks: Arc<[PlacedRock]>,
+    priority: i16,
 }
 
 /// The feature's rivers: a mesh a river, and a uniform a view.
@@ -385,6 +387,7 @@ impl Rivers {
                 mouth: meetings.mouth(i, &about),
                 foot: meetings.fall(i, &about),
                 rocks: rivers[i].0.rocks.clone(),
+                priority: placed[i].priority,
             })
             .collect();
         Ok(Some(meetings.levels()))
@@ -443,6 +446,30 @@ impl Rivers {
 
     fn drawn(&self) -> impl Iterator<Item = (&Drawn, &RiverMesh)> {
         (self.frame.iter()).filter_map(|d| Some((d, self.meshes.get(&d.id)?)))
+    }
+
+    /// The rivers that a query prefers to a sea of this priority and that stand lower anywhere than
+    /// `highest_m`, but for those that run out into it (ENV-42).
+    pub fn basins(&self, priority: i16, highest_m: f64) -> impl Iterator<Item = Basin> + '_ {
+        self.drawn()
+            .filter(move |(drawn, mesh)| {
+                let runs_out = drawn.mouth.as_ref().is_some_and(Mouth::is_the_seas);
+                drawn.priority > priority
+                    && !runs_out
+                    && mesh.shape.stands_m(drawn.rise_m - drawn.drop_m)[0] < highest_m
+            })
+            .map(|(_, mesh)| {
+                let plan = &mesh.shape.plan;
+                Basin {
+                    low: plan.low,
+                    high: plan.high,
+                    origin: plan.origin,
+                    points: mesh.points,
+                    river: true,
+                    indices: mesh.indices,
+                    count: plan.indices.len() as u32,
+                }
+            })
     }
 
     /// The rivers in `view` and how far from the eye each is, in no order.

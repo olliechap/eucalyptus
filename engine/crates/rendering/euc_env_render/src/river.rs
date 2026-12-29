@@ -829,6 +829,13 @@ pub(crate) struct Mouth {
     into: Into,
 }
 
+impl Mouth {
+    /// Whether the water is the sea.
+    pub fn is_the_seas(&self) -> bool {
+        matches!(self.into, Into::Sea)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Into {
     /// A lake, whose ripples are measured from here.
@@ -908,6 +915,7 @@ fn river_ripples(ripples: &Ripples, set: usize, time_s: f64) -> OceanWaveState {
 
 /// One river as the shader takes it, `RIVER_BYTES` long. `rise_m` is the queried rise and `drop_m`
 /// how far below it the river is drawn, and `rocks` where its rocks are among the view's; the rest is as `body_uniform` has it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn river_uniform(
     shape: &RiverShape,
     [rise_m, drop_m]: [f64; 2],

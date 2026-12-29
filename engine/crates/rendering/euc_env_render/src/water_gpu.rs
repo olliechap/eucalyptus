@@ -19,9 +19,9 @@ use euc_renderer::deferred::create_pipeline;
 use euc_renderer::shaders::{FORWARD_LIGHT_WGSL, FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::{
     forward_light_layout_entries, BufferRead, BuildContext, DebugView, ForwardLightReads,
-    GraphTextureDesc, InsertionPoint, PassKind, PrepareContext, RenderError, RenderGraph,
-    ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION,
-    GBUFFER_NORMAL, SCENE_HDR,
+    GraphTextureDesc, InsertionPoint, PassKind, PrepareContext, Projection, RenderError,
+    RenderGraph, ResourceUse, TextureRead, UseKind, View, ViewId, ViewKind, GBUFFER_DEPTH,
+    GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
@@ -34,10 +34,11 @@ use euc_rhi::{
 use crate::atmosphere_gpu::{ENV_FOG_WGSL, ENV_PARAMS_WGSL};
 use crate::feature::ANALYTIC_SKY_WGSL;
 use crate::ocean::{anchor, extent, OceanLook};
-use crate::ocean_detail::{detail_sampler, no_detail, DETAIL_TEXTURE};
+use crate::ocean_detail::{detail_sampler, no_detail, DETAIL_REACH_M, DETAIL_TEXTURE};
 use crate::ocean_gpu::Ocean;
 use crate::river::{join, Lakes, Sea};
 use crate::river_gpu::Rivers;
+use crate::sea_mask::{Basin, SeaMask, SEA_MASK};
 use crate::settings::WaterQuality;
 use crate::water::{
     body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, view_head, Overlaps,
@@ -1350,6 +1351,8 @@ pub(crate) struct SurfaceDraw {
     pub detail: Option<Texture>,
     /// The view's map of the sea's foam (ENV-32).
     pub foam: Option<Texture>,
+    /// Whether the pass reads [`SEA_MASK`] (ENV-42).
+    pub masked: bool,
     pub parts: Vec<SurfacePart>,
 }
 
@@ -1417,6 +1420,7 @@ impl WaterShared {
                     ShaderStages::VERTEX | f,
                     BindingType::Sampler(SamplerKind::Filtering),
                 ),
+                (f, BindingType::TEXTURE_2D_UNFILTERED),
                 (f, BindingType::TEXTURE_2D_UNFILTERED),
             ],
         )?;
@@ -1555,6 +1559,7 @@ impl WaterShared {
         let detail = draw.detail.unwrap_or(self.no_detail);
         let detail_sampler = self.detail_sampler;
         let foam = draw.foam.unwrap_or(self.no_short);
+        let no_mask = self.no_short;
         let bindings = ctx.scene.forward_bindings();
         graph.add_pass(
             draw.pass,
@@ -1568,6 +1573,9 @@ impl WaterShared {
                 let lit_sun = pass
                     .buffer(SUN)
                     .map(|b| pass.read_buffer(b, BufferRead::Uniform));
+                let mask = (pass.texture(SEA_MASK))
+                    .filter(|_| draw.masked)
+                    .map(|t| pass.read_texture(t, TextureRead::Sampled));
                 let forward = ForwardLightReads::declare(pass);
                 let targets = [SCENE_HDR, GBUFFER_NORMAL, GBUFFER_MOTION];
                 for (slot, name) in targets.into_iter().enumerate() {
@@ -1586,6 +1594,7 @@ impl WaterShared {
                         return;
                     };
                     let (params, own_sun) = draw.env;
+                    let mask = mask.and_then(|t| ctx.texture(t)).unwrap_or(no_mask);
                     let sun = lit_sun.and_then(|b| ctx.buffer(b)).unwrap_or(own_sun);
                     for part in &draw.parts {
                         let (uniform, bytes) = &part.uniform;
@@ -1617,6 +1626,7 @@ impl WaterShared {
                                 BindingResource::Texture(detail),
                                 BindingResource::Sampler(detail_sampler),
                                 BindingResource::Texture(foam),
+                                BindingResource::Texture(mask),
                             ],
                         );
                         let entries = forward.bind_entries(ctx, &bindings);
@@ -1726,6 +1736,27 @@ struct Still {
 }
 
 impl Still {
+    /// The lakes and pools that a query prefers to a sea of this priority and that stand lower than
+    /// `highest_m` (ENV-42).
+    fn basins(&self, priority: i16, highest_m: f64) -> impl Iterator<Item = Basin> + '_ {
+        let preferred = move |id: &WaterBodyId| {
+            let stood = self.settled.0.iter().find(|s| s.0 == *id);
+            stood.is_some_and(|s| s.1 > priority)
+        };
+        (self.frame.iter())
+            .filter(move |d| d.level_m < highest_m && preferred(&d.id))
+            .filter_map(|d| self.meshes.get(&d.id)?.made.as_ref().ok())
+            .map(|mesh| Basin {
+                low: mesh.shape.low,
+                high: mesh.shape.high,
+                origin: mesh.shape.origin,
+                points: mesh.points,
+                river: false,
+                indices: mesh.indices,
+                count: mesh.shape.indices.len() as u32,
+            })
+    }
+
     /// Takes the frame's bodies: makes the meshes of new outlines, frees those of bodies that
     /// are not in the world any more, and says which cannot be drawn. `in_world` has the ids of
     /// all bodies that are, also of those that are hidden or drained: they may come back. A river
@@ -1919,6 +1950,7 @@ impl Still {
             short: None,
             detail: None,
             foam: None,
+            masked: false,
             parts,
         };
         if quality == WaterQuality::Low {
@@ -1970,6 +2002,9 @@ pub(crate) struct Water {
     still: Still,
     rivers: Rivers,
     quality: WaterQuality,
+    mask: SeaMask,
+    /// The frame's basins that the sea stays out of.
+    basins: Vec<Basin>,
 }
 
 /// The water to draw this frame.
@@ -2020,12 +2055,22 @@ impl Water {
                 look,
             }
         });
+        let seas_reach = frame.ocean.as_ref().map(|s| (extent(s), s.priority));
         self.ocean.set(ctx.device, frame.ocean, frame.ocean_look);
         let undrawn = self
             .still
             .set(ctx.device, frame.still, &frame.in_world, frame.time_s)?;
         self.set_rivers(ctx.device, frame.rivers, &frame.in_world, sea, frame.time_s)?;
         self.quality = frame.quality;
+        self.basins.clear();
+        if let Some(([_, highest_m], priority)) = seas_reach.filter(|_| self.ocean.has_sea()) {
+            self.basins
+                .extend(self.still.basins(priority, highest_m + DETAIL_REACH_M));
+            self.basins
+                .extend(self.rivers.basins(priority, highest_m + DETAIL_REACH_M));
+        }
+        let masked = !self.basins.is_empty();
+        self.mask.make(ctx, masked)?;
         let (sea, still) = (self.ocean.has_sea(), !self.still.frame.is_empty());
         let rivers = !self.rivers.is_empty();
         if sea || still || rivers {
@@ -2035,7 +2080,7 @@ impl Water {
             };
             if sea {
                 self.ocean
-                    .make(ctx, shared, frame.quality, frame.ocean_layers)?;
+                    .make(ctx, shared, frame.quality, frame.ocean_layers, masked)?;
                 self.ocean.show_layers(frame.show_layers);
             }
             if still {
@@ -2101,7 +2146,14 @@ impl Water {
         }
         let rivers = &mut self.rivers;
         let feet = rivers.feet(view.position, |into| into.is_none());
-        self.ocean.build(shared, view, graph, ctx, sky, env, &feet);
+        let at = anchor(view.position);
+        let eye = (view.id, view.position);
+        let perspective = matches!(view.projection, Projection::Perspective { .. });
+        let mask = (!self.basins.is_empty() && perspective)
+            .then(|| self.mask.build(&self.basins, eye, at, graph, ctx))
+            .flatten();
+        self.ocean
+            .build(shared, view, graph, ctx, sky, env, &feet, mask);
         let quality = self.quality;
         let still = &mut self.still;
         let left_out = still.build(rivers, shared, view, graph, ctx, sky, env, quality);
@@ -2110,11 +2162,12 @@ impl Water {
 
     pub fn views(&self) -> impl Iterator<Item = &ViewId> {
         let still = self.still.views.keys().chain(self.rivers.views());
-        self.ocean.views().chain(still)
+        self.ocean.views().chain(still).chain(self.mask.views())
     }
 
     pub fn forget_view(&mut self, device: &Device, view: ViewId) {
         self.ocean.forget_view(device, view);
+        self.mask.forget_view(device, view);
         self.rivers.forget_view(device, view);
         if let Some(buffer) = self.still.views.remove(&view) {
             device.destroy_buffer(buffer);

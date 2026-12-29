@@ -4634,7 +4634,7 @@ float; 0.170 of the current through the edge of a pair a metre apart; 0.0228 at 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | S | ENV-08 | todo |
+| P6 | S | ENV-08 | review |
 
 **Goal.** A pool, lake or river the query prefers to the sea and that stands lower than its highest crest is seen, not covered by the sea.
 **Change.** `euc_env_render`: `ocean_gpu.rs`, `water.rs`. `basins(...)` picks the visible bodies of greater priority than the sea whose surface is below its highest crest and which are within 256 m of the eye. If there is any, a pass draws their meshes from above into `env.sea_mask`, `R8Unorm`, 1024 squared, fitted to their bounds
@@ -4646,6 +4646,20 @@ about the eye (at worst 0.5 m a texel); the sea's fragment is discarded where th
 **Noted, not filed.** A dry room below sea level is still under water to the query and to a swimmer. That needs a body that says "dry", which is a change to the query. File it when a game asks.
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 5.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
+
+**Built (review).** `euc_env_render`'s `sea_mask.rs`, as ruled. `OceanSurface::priority` carries the sea's priority to the renderer.
+- The basins are drawn from the meshes the water already has, the 64 nearest within 255 m of the eye, into texels of a power of two of a metre that lie
+  on the world's grid, so the edge does not creep. A 16 m pool has texels of 3 cm; the worst is 0.5 m. A body stood on its side of the view still counts: its place in the mask costs nothing.
+- The crest it is measured against is the highest the sea can draw, ENV-32's finest waves among it.
+- The sea has a second pipeline that reads the mask, made the first time there is a basin; without one it runs today's text.
+- A mouth is the renderer's `Mouth` into the sea, so a river that ends below the sea's level is not a basin wherever it starts. One that runs into a sunken
+  pool or lake is.
+- Orthographic views draw no sea, so they make no mask.
+
+Tests: the four above. The second holds every clear pixel of two pictures (over 4,000 places) to the query, with a trench into the pool and a lake the sea is preferred to.
+
+Still open:
+- Decision Maker or person: the look of a lock at low sun, with VER-23.
 
 ## Module rules for implementers
 

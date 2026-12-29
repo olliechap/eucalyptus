@@ -671,7 +671,12 @@ impl Detail {
             .flat_map(|((now, from), [phase, turns])| [*now, *from, *phase, *turns])
             .flat_map(f32::to_le_bytes)
             .collect();
-        for (i, layer) in bytes.chunks_exact(ROWS * ROWS * 16).enumerate() {
+        for (i, layer) in bytes
+            .as_chunks::<{ ROWS * ROWS * 16 }>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let mut region = TextureRegion::full(ROWS as u32, ROWS as u32);
             region.origin[2] = i as u32;
             device.write_texture(self.waves, &region, layer, None)?;

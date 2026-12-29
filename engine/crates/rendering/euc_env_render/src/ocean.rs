@@ -32,7 +32,7 @@ const PROJECTOR_LIFT_M: f64 = 10.0;
 /// Sets of waves the shader holds: the sea now and the one it is turning from.
 const SETS: usize = 2;
 /// `vec4`s of the `OceanView` uniform before its waves.
-const HEAD_VECS: usize = 22 + 2 * MAX_FALLS;
+const HEAD_VECS: usize = 23 + 2 * MAX_FALLS;
 pub(crate) const OCEAN_UNIFORM_BYTES: u64 = (HEAD_VECS + 2 * SETS * MAX_WAVES) as u64 * 16;
 
 const TAU: f64 = std::f64::consts::TAU;
@@ -339,16 +339,19 @@ pub(crate) fn detail_lanes(detail: &DetailDraw, anchor: [f64; 2]) -> Vec<[f32; 4
     lanes
 }
 
-/// A view's foam on the sea: where its map is, unless nothing folds, and the falls into it.
+/// What else a view's sea has: where its map of foam is, unless nothing folds, the falls into it, and
+/// where the mask is of what it stays out of.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SeaFoam<'a> {
-    pub map: Option<FoamAt>,
+pub(crate) struct SeaView<'a> {
+    pub foam: Option<FoamAt>,
     pub feet: &'a [Foot],
+    pub mask: Option<[f32; 4]>,
 }
 
 /// The `OceanView` uniform of `surface` for a view: `origin` is the scene's, and `sky` which sky
-/// it mirrors (`MirroredSky::code`). `detail` is the finest waves' layers, drawn only, and `foam` the
-/// view's.
+/// it mirrors (`MirroredSky::code`). `detail` is the finest waves' layers, drawn only, and
+/// `of_view` what is the view's own.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ocean_uniform(
     surface: &OceanSurface,
     look: &OceanLook,
@@ -357,7 +360,7 @@ pub(crate) fn ocean_uniform(
     origin: WorldPos,
     sky: u32,
     detail: &DetailDraw,
-    foam: SeaFoam<'_>,
+    of_view: SeaView<'_>,
 ) -> Vec<u8> {
     let [low, high] = extent(surface);
     let plane = 0.5 * (low + high);
@@ -387,7 +390,7 @@ pub(crate) fn ocean_uniform(
             now.len() as u32,
             from.len() as u32,
             sky,
-            foam.feet.len() as u32,
+            of_view.feet.len() as u32,
         ]
         .map(f32::from_bits),
         [ar, ag, ab, look.roughness],
@@ -401,16 +404,17 @@ pub(crate) fn ocean_uniform(
     lanes.push(table_at(from_table, row, anchor));
     lanes.extend(detail_lanes(detail, anchor));
     let cycle = |v: f64| v.rem_euclid(FOAM_CYCLE) as f32;
-    let gain = foam.map.map_or(0.0, |_| detail.fold_gain);
+    let gain = of_view.foam.map_or(0.0, |_| detail.fold_gain);
     lanes.push([
         cycle(anchor[0]),
         cycle(anchor[1]),
         cycle(surface.now.time_s),
         gain,
     ]);
-    lanes.push(foam.map.unwrap_or_default());
+    lanes.push(of_view.foam.unwrap_or_default());
+    lanes.push(of_view.mask.unwrap_or_default());
     let feet = lanes.len();
-    lanes.extend(foam.feet.iter().flat_map(|foot| foot.lanes(anchor, 0)));
+    lanes.extend(of_view.feet.iter().flat_map(|foot| foot.lanes(anchor, 0)));
     lanes.resize(feet + 2 * MAX_FALLS, [0.0; 4]);
     debug_assert_eq!(lanes.len(), HEAD_VECS);
     for set in [now, from] {

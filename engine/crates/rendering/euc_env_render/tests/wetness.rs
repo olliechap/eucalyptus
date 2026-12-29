@@ -1706,11 +1706,11 @@ fn grass_and_treetops_are_no_mirrors() {
     rig.no_errors();
     let ids = wet.target(GBUFFER_IDS).as_chunks::<4>().0;
     let (mut grass, mut tops) = (0, 0);
-    for i in 0..(SIZE * SIZE) as usize {
+    for (i, id) in ids.iter().enumerate() {
         if wet.depth[i] <= 0.0 {
             continue;
         }
-        assert_eq!(ids[i], [0; 4], "nothing here is an instance");
+        assert_eq!(*id, [0; 4], "nothing here is an instance");
         assert_eq!(wet.param(i), (0, PARAM_NO_PUDDLES));
         let up = wet.pixel(i).normal[1];
         assert!(

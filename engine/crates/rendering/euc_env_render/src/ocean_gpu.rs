@@ -21,11 +21,12 @@ use euc_rhi::{
 };
 
 use crate::ocean::{
-    anchor, detail_lanes, drawable, extent, grid, ocean_uniform, tables, OceanLook, SeaFoam,
+    anchor, detail_lanes, drawable, extent, grid, ocean_uniform, tables, OceanLook, SeaView,
     GRID_COLUMNS, GRID_ROWS, OCEAN_UNIFORM_BYTES,
 };
 use crate::ocean_detail::{Detail, DetailDraw, DetailSea, ANISOTROPY, DETAIL_REACH_M};
 use crate::ocean_foam::{fold_wgsl, map_consts, Foam, FoamView, FOAM_DRAW_WGSL};
+use crate::sea_mask::SEA_KEPT_OUT_WGSL;
 use crate::settings::WaterQuality;
 use crate::water::Foot;
 use crate::water_gpu::{
@@ -76,6 +77,8 @@ struct OceanView {
     foam: vec4<f32>,
     // The middle of the first texel of the view's map of foam from the anchor, and its place there.
     foam_map: vec4<f32>,
+    // The corner of the mask of what the sea stays out of from the anchor, and its texels a metre.
+    mask: vec4<f32>,
     // The falls into the sea, `counts.w` of them, as lakes have them.
     falls: array<vec4<f32>, 32>,
     // The sea now, then the one it turns from.
@@ -304,6 +307,7 @@ fn fs_ocean(in: OceanVertex, @builtin(front_facing) above: bool) -> WaterOut {
     medium.sky_from = ocean.counts.z;
     let sa = dpdx(in.q);
     let sb = dpdy(in.q);
+    // KEPT_OUT
     let s = ocean_fine(ocean_at(in.q, sa, sb), in.q, sa, sb);
     // At a crest's edge a pixel can fall on the triangle behind it: an eye over the sea sees its top.
     var top = above;
@@ -321,17 +325,23 @@ fn fs_ocean(in: OceanVertex, @builtin(front_facing) above: bool) -> WaterOut {
 }
 "#;
 
-/// The draw shader's source.
-fn draw_wgsl(quality: WaterQuality) -> String {
+/// The draw shader's source; `masked` for a sea that stays out of the basins of [`SEA_MASK`].
+fn draw_wgsl(quality: WaterQuality, masked: bool) -> String {
     // The lakes' text over the sea's own uniform.
     let falls = WATER_FALLS_WGSL
         .replace("still.counts.z", "ocean.counts.w")
         .replace("still.", "ocean.");
+    let draw = if masked {
+        let kept_out = "if (sea_kept_out(in.q)) {\n        discard;\n    }";
+        SEA_KEPT_OUT_WGSL.to_owned() + &OCEAN_DRAW_WGSL.replace("// KEPT_OUT", kept_out)
+    } else {
+        OCEAN_DRAW_WGSL.to_owned()
+    };
     let surface = format!(
         "{WATER_SIN_COS_WGSL}{OCEAN_SURFACE_WGSL}\
          const GRID_COLUMNS: u32 = {GRID_COLUMNS}u;\nconst GRID_ROWS: u32 = {GRID_ROWS}u;\n\
          const DETAIL_ANISOTROPY: f32 = {ANISOTROPY}.0;\nconst DETAIL_REACH: f32 = {DETAIL_REACH_M};\n\
-         {OCEAN_LOST_WGSL}{OCEAN_DETAIL_WGSL}{}{}{falls}{WATER_FOAM_RUNNING_WGSL}{FOAM_DRAW_WGSL}{OCEAN_DRAW_WGSL}",
+         {OCEAN_LOST_WGSL}{OCEAN_DETAIL_WGSL}{}{}{falls}{WATER_FOAM_RUNNING_WGSL}{FOAM_DRAW_WGSL}{draw}",
         map_consts(),
         fold_wgsl(),
 
@@ -344,6 +354,8 @@ struct Shared {
     /// The tier `draw` was made for.
     quality: WaterQuality,
     draw: PipelineHandle,
+    /// The same for a sea with a mask, once there is a basin.
+    masked: Option<PipelineHandle>,
     indices: Buffer,
 }
 
@@ -352,9 +364,16 @@ impl Shared {
         ctx: &PrepareContext<'_>,
         water: &WaterShared,
         quality: WaterQuality,
+        masked: bool,
     ) -> Result<PipelineHandle, RenderError> {
         let stages = ["vs_ocean", "fs_ocean"];
-        water.pipeline(ctx, OCEAN_PASS, &draw_wgsl(quality), stages, Vec::new())
+        water.pipeline(
+            ctx,
+            OCEAN_PASS,
+            &draw_wgsl(quality, masked),
+            stages,
+            Vec::new(),
+        )
     }
 
     fn new(
@@ -363,7 +382,7 @@ impl Shared {
         quality: WaterQuality,
     ) -> Result<Self, RenderError> {
         const _: () = assert!(MAX_WAVES == 32, "OCEAN_SET and OceanView.waves");
-        let draw = Self::draw(ctx, water, quality)?;
+        let draw = Self::draw(ctx, water, quality, false)?;
         let words = grid_indices();
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let indices = ctx.device.create_buffer(&BufferDesc::new(
@@ -375,6 +394,7 @@ impl Shared {
         Ok(Self {
             quality,
             draw,
+            masked: None,
             indices,
         })
     }
@@ -499,12 +519,14 @@ impl Ocean {
 
     /// Makes the pipeline and the grid, the first time there is a sea, and the pipeline again when
     /// the tier changes; and sums the first `layers` layers of the sea's finest waves.
+    /// `masked` is whether it may have to stay out of a basin.
     pub fn make(
         &mut self,
         ctx: &PrepareContext<'_>,
         water: &WaterShared,
         quality: WaterQuality,
         layers: u32,
+        masked: bool,
     ) -> Result<(), RenderError> {
         self.detail_draw = DetailDraw::default();
         if let Some((surface, _)) = &self.frame
@@ -523,15 +545,23 @@ impl Ocean {
         match &mut self.shared {
             None => self.shared = Some(Shared::new(ctx, water, quality)?),
             Some(shared) if shared.quality != quality => {
-                shared.draw = Shared::draw(ctx, water, quality)?;
+                shared.draw = Shared::draw(ctx, water, quality, false)?;
+                shared.masked = None;
                 shared.quality = quality;
             }
             Some(_) => {}
+        }
+        if let Some(shared) = &mut self.shared
+            && masked
+            && shared.masked.is_none()
+        {
+            shared.masked = Some(Shared::draw(ctx, water, quality, true)?);
         }
         Ok(())
     }
 
     /// `env.ocean` for a perspective view that the sea is in.
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
         water: &WaterShared,
@@ -541,6 +571,7 @@ impl Ocean {
         sky: MirroredSky,
         env: (Buffer, Buffer),
         feet: &[Foot],
+        mask: Option<[f32; 4]>,
     ) {
         let (Some((surface, look)), Some(_)) = (&self.frame, &self.shared) else {
             return;
@@ -577,7 +608,11 @@ impl Ocean {
             _ => None,
         };
         let foam_map = self.foams.get(&view.id).and_then(FoamView::map);
-        let foam = SeaFoam { map, feet };
+        let of_view = SeaView {
+            foam: map,
+            feet,
+            mask,
+        };
         let bytes = ocean_uniform(
             surface,
             look,
@@ -586,7 +621,7 @@ impl Ocean {
             origin,
             sky.code(),
             detail,
-            foam,
+            of_view,
         );
         let Some(uniform) = self.view_buffer(ctx.device, view.id) else {
             return;
@@ -600,8 +635,12 @@ impl Ocean {
             short: self.short.as_ref().map(|s| s.texture),
             detail: self.detail.as_ref().map(|d| d.texture),
             foam: foam_map,
+            masked: mask.is_some(),
             parts: vec![SurfacePart {
-                pipeline: shared.draw,
+                pipeline: match shared.masked {
+                    Some(masked) if mask.is_some() => masked,
+                    _ => shared.draw,
+                },
                 uniform: (uniform, bytes),
                 meshes: vec![SurfaceMesh {
                     points: None,
@@ -705,7 +744,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             WorldPos(DVec3::new(0.0, 0.0, 0.0)),
             0,
             &DetailDraw::default(),
-            SeaFoam::default(),
+            SeaView::default(),
         );
         // Heights come from the grid's plane, `place.y`.
         let plane = f64::from(f32::from_le_bytes(uniform[4..8].try_into().unwrap()));
