@@ -1731,7 +1731,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ · P4 v2 distributed builds · P5 ↑ · 
 - **P1 debt:** the layer map checked against `cargo metadata`; the editor, console and cook-worker profiles; the build-time baseline; the schema, cvar and bindgen tools the codegen driver runs; forge hook; agent surface.
 - **P2:** cook and verify steps in CI; `CiStep::Package`.
 - **P4 (v2):** remote execution, a remote compile cache and snapshots shared across machines (BUILD-35).
-- **P5:** the whole merge check timed with the physics crates optimised in debug builds (BUILD-52, review); those crates tested unoptimised at night (BUILD-53).
+- **P5:** the whole merge check timed with the physics crates optimised in debug builds (BUILD-52, review); the same for the traffic tests (BUILD-54, review); those crates tested unoptimised at night (BUILD-53).
 - **P6:** console rows in the release matrix (BUILD-50).
 - **P7 (v3):** hermetic REAPI, signature checks on vet imports (BUILD-49).
 

@@ -236,8 +236,9 @@ same programs and tests, and the line says `test programs at once: N`. Use the n
 most 4 on 16 GB of memory. Do not use it on a validation layer at 1.4.304 or later yet
 (`reviews/validation-layer-ruling.md`).
 
-Debug builds optimise the physics crates (BUILD-52), so a build after a change to `euc_physics` takes
-about 2 CPU minutes more. For one short test turn it off, with one option for each crate that you
+Debug builds optimise the physics crates (BUILD-52) and `euc_nav` and `euc_population` (BUILD-54), so a
+build after a change to `euc_physics` takes about 2 CPU minutes more, and one of all of
+`euc_population`'s tests 3. For one short test turn it off, with one option for each crate that you
 change:
 
 ```bash
