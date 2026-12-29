@@ -5777,7 +5777,7 @@ default continuous detection.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TERR-44, TERR-11, NAV-05 | todo |
+| P5 | M | TERR-44, TERR-11, NAV-05, NAV-30 | todo |
 
 **Goal.** A path goes round trunks and boulders. The bake cuts out what a solid instance stands on, from the shapes
 that physics has. In a level with a `TileCache`, a tree that falls gives its ground back.

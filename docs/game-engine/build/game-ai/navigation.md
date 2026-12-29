@@ -1854,6 +1854,111 @@ settle: whether a tile comes from a cooked grid (`.mnavc`) or from terrain, coll
 again; how a cell that comes back, or a save, gets its changes in; what a data layer's swap does to a rebuilt tile;
 and the budget for one tick.
 
+### NAV-30 Crowds through narrow gaps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-24 | todo |
+
+**Goal.** An agent of a `Crowd` walks through every gap that a path leads through, near its full speed. Walls beside
+the way do not hold it. A wall ahead still brakes it.
+
+**Read first.** `reviews/nav30-ruling.md`. In `euc_nav`: `src/crowd.rs` (the wall lines in `update_with`, `lp1` to
+`lp3`, `steer`, `integrate`), `src/path.rs` (`corners`, `merge_start`, `optimise_visibility`), `walls_near` in
+`src/query.rs`. `euc_nav_build/tests/dynamic.rs` and `tests/flow.rs`. The measurement in
+`euc_terrain_cook/tests/foliage_nav.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_nav/src/crowd.rs` | The line of a wall, in a function of its own; the slack |
+| `euc_nav/src/path.rs`, or `steer` in `crowd.rs` | What the 12 ticks show |
+| `euc_nav_build/tests/narrow.rs` (new) | Gaps, walls in pieces, corners |
+| `euc_nav_build/tests/flow.rs` | The second half of one test, if the count allows it |
+| Module spec, `docs/guide/navigation-3d.md`, `progress.md` | See The rest |
+
+**API.** None changes.
+
+**Steps.**
+
+1. **The faults first, on the old code:** `every_gap_with_a_way_is_walked` red, and the count over 20 starts (the
+   ruling, "The two old tests").
+2. **The line of a wall.** One function takes the wall, the wanted velocity, the horizon and the agent's other walls,
+   and gives a line or none. Three lines keep clear of the wall: not up to it within the horizon, or past either end.
+   The one that costs the wanted velocity least is taken. The first when they are equal.
+3. **Ends that are none.** An end cannot be passed where another wall of the agent's list has an end within 0.02 m of
+   it and leads to the other side of the line of sight to it. Such an end's line is taken only if the wanted velocity
+   keeps it already by 0.01 m/s; else the wall has the lines that are left. Look for the other wall only when the end
+   would be chosen: most walls are beside the way and never ask.
+4. **The slack.** An agent may go at 0.1 m/s towards a wall that it is next to, or past the side of one. The comment
+   says why: the mesh stops it there, and without it the walls of a gap leave no velocity that a float can hold.
+5. **The corner that comes back.** Print the 12 ticks of `corridor_repairs_after_swap`, find the cause, mend it there.
+   Steering goes on to the next corner only when the straight line to it is clear. The cause goes into **Built**.
+6. **The old test,** by the count.
+7. **Measurement, benches, texts, the wider checks.**
+
+**Tests.** In `euc_nav_build/tests/narrow.rs` unless said.
+
+| Test | What must hold | By hand, must fail |
+|---|---|---|
+| `every_gap_with_a_way_is_walked` | A wall with one gap, 0.9 to 1.6 m wide in steps of 0.05, at 0, 20 and 45 degrees to the voxels. Where `find_path` finds a way through: one agent is past it in at most 1.3 times the ticks of the open floor, and 20 agents all get past. At least 20 of the gaps have a way | The old line; the slack at 0 |
+| `a_wall_in_pieces_brakes_as_one` | A `Direct` target 5 m behind a long wall, straight at the seam of two of its pieces, and at an inner corner. In the last half second before the wall the speed is within 0.2 m/s of that at the middle of one piece | Leave out step 3 |
+| `a_post_is_passed` | A post 0.5 m wide in the way of a `Direct` target: the agent goes round it. Before, it stood there. If it already did not, say so | The old line |
+| `off_a_wall_again` | Agents 0.0001, 0.001 and 0.02 m from a wall, long and short, each side: away from it at full speed after the time that their acceleration needs | Turn the end lines round |
+| `a_corner_is_left_behind` | Corners at a tile's edge, in a tile and at the edge of a carved hole; 1.5, 3.5 and 7 m/s; 30 and 60 ticks a second: what is left of the way never grows by more than 0.02 m from tick to tick | Undo step 5 |
+| `corridor_repairs_after_swap` (there) | As it is. At most 2 ticks | - |
+| `a_goal_off_the_mesh_is_waited_for_where_it_left` (there) | By the count | Let a held goal be arrived at |
+| `the_crowd_steps_the_same_at_any_worker_count` (there) | As it is | - |
+
+**Measurement.** `measure_trees_in_the_navmesh` on the finished code, all five cells, beside the old figures: 95 %
+arrive in at most twice the ticks of the empty cell, and 0 times inside. Two figures more for each cell: the share of
+agents and ticks in which two agents overlap by more than 5 % of their radii, and the deepest overlap. On the old code
+too. The share must not be more than 1.1 times the old one where the old crowd arrived (empty, forest, thick); in the
+other two it is written down.
+
+**Benches.** `bench_crowd_1000`, its three runs, before and after in turn, medians of at least 5: at most 5 % more.
+The measurement's median step, which went from 0.45 to 0.51 ms in the full-size cell with the try, is written down. If
+step 3 costs more than that, say what it costs without.
+
+**Settings, goldens.** None. A golden with a crowd in it that moves is a stop: say which.
+
+**The rest.** The module spec, "Crowds and local avoidance", point 3: a wall is a cone with three sides, and what an
+end is. Implementation status, `progress.md`. In `docs/guide/navigation-3d.md`, "Many at once": a crowd goes through
+any gap that the bake lets it through, one at a time where it is narrow; wider doors are quicker.
+
+**Limits.**
+- Two streams that meet in a gap for one still have to sort it out. Nobody gives way on purpose.
+- An agent walks along a wall with nothing to spare: the mesh has its radius in it already.
+- `SeparationOnly` and `None` look at no walls, as before.
+
+**Not in it.** Queues and priority at doors. The packing around a goal. The cost of a rebuilt tile (NAV-31). Flyers.
+New settings.
+
+**Done when.** The tests hold and every control by hand has failed once; the measurement and the benches are inside
+their limits and in **Built**; the cause of step 5 is written down;
+`cargo run -p xtask -- ci --affected --test-jobs 4` passes.
+
+**Review.** To the Decision Maker, with the count over 20 starts, the 12 ticks, the figures and what is different from
+this text.
+
+**If it grows past an M.** Step 5 with its test goes to a package of its own if its cause is in the baked mesh or in
+`repair`. Then stop and tell me, since the old test must not be red on a branch that merges.
+
+### NAV-31 What a rebuilt tile costs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-05, TERR-45 | todo |
+
+**Scope.** Outline, filed by `reviews/nav30-ruling.md`; expand before starting. At the default 32 m and 0.15 m voxels
+a `TileCache` tile takes 5 to 12 ms to build again, on the build container. `TILE_REBUILD_COST_MS` says 1, so
+`nav.rebuild_budget_ms` lets through about ten times what it promises, and `bench_tilecache_carve` measures tiles with
+a seventh of the cells. Let the budget count cells, or what the last tiles took to build in work and not in time,
+since a clock may not decide in a shared crate; give the bench the default bake; then see what of a rebuild is spent
+where. To settle: what a tile over the whole budget does, and whether a rebuild without jobs should be split over
+ticks.
+
 ## Module rules for implementers
 
 1. Bakes and queries are deterministic; no iteration over hash order.
