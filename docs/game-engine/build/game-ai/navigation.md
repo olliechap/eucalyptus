@@ -59,6 +59,9 @@
 - Flying agents (NAV-26, review): `flight.rs`, `flight_path.rs`, `flight_crowd.rs` and `orca3.rs` in
   `euc_nav`, `bake_flight` in `euc_nav_build`. Tests in `euc_nav_build/tests/flight.rs` and
   `euc_nav/tests/flight_alloc.rs`.
+- Lane routes in a large town (NAV-27, review): `lane_route.rs` in `euc_nav` (`LanePlanner`, which keeps its lists and
+  can search in parts), and `nearest_lane` by chunks. Tests in `euc_nav_build/tests/lane_routes.rs` and
+  `euc_nav/tests/lane_alloc.rs`.
 - **Missing:** level-2 summaries of unloaded cells (NAV-21), hierarchical paths in
   `PathRequests` (NAV-22), an incremental mesh refresh (NAV-23), sidewalk graphs,
   streamed flight volumes, water, a renderer path for the debug draws. Settings: 34 keys, 26
@@ -346,10 +349,9 @@ person to confirm:
 
 Still open:
 - Parking spots are worked out from `Parking` lanes by population (POP-17); the graph carries no list of them.
-- Not built: cross-cell lane changes, a spatial index for `nearest_lane` (it scans
-  every loaded lane; fine for spawning, not for per-tick use), `nav.lane_route`, the lane debug
-  draw, the `LaneGraphProcessor` cook step, routing without allocation (`route` allocates its
-  search arrays per call), and the "lane graph quality" rules in `nav.validate`.
+- Not built: cross-cell lane changes, `nav.lane_route`, the lane debug
+  draw, the `LaneGraphProcessor` cook step, and the "lane graph quality" rules in `nav.validate`. NAV-27 made `nearest_lane` pass over whole chunks,
+  and `LanePlanner`, which allocates only the route.
 - Person check (delegated, Decision Maker, 2026-11-28): approved as the faithful record of the cook today, reviews/done-sweep/batch27-ruling-B.md P-NAV-06a; NAV-19 re-blesses it. Approve the lane golden `euc_nav_build/tests/golden/lane_block.txt` (the block's
   lanes, neighbours, junction curves and signal slots).
 - Person check (delegated, Decision Maker, 2026-11-28): accepted until terrain carries turn arrows, with the fallback-lane exception filed as NAV-19, reviews/done-sweep/batch27-ruling-B.md P-NAV-06b. The turn-lane rule (turns from the lanes on their own side, straight on by rank)
@@ -1609,22 +1611,164 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-06 | todo |
+| P4 | S | NAV-06 | review |
 
-**Scope.** Outline, filed by `reviews/pop23-ruling.md` and `reviews/pop23-bench-ruling.md`; expand before starting. In
-a town of 2,025 junctions and 14,784 lanes, measured in POP-23's bench: `nearest_lane` looks at every lane, 0.26 ms,
-0.35 at worst; `route` allocates and clears four lists of the graph's size, 0.35 ms for up to 800 m, 0.81 at worst. A
-car's plan makes one call of each, a virtual trip two and one, and up to four trips are routed in a tick.
+**Goal.** In a town of 14,784 lanes the nearest lane is found in about a hundredth of a millisecond, and a route costs
+only what it searches. A search can stop after a number of nodes and go on later. Every answer is the one of today, to
+the bit.
 
-- *Nearest lane.* Pass over whole chunks by their bounds, as single lanes are passed over now. The same answer as
-  today for every place, also for ties and with a heading.
-- *Routes.* A planner that the caller keeps, its lists stamped by search. Nothing allocated once warm, and the same
-  routes as `LaneGraph::route`, step for step, also after chunks came and went.
-- *Users.* Trips in `euc_population`'s traffic, and `LaneRouter`.
+**Read first.** `reviews/nav27-ruling.md`. `euc_nav/src/lane.rs`: `refresh`, `insert_chunk`, `nearest_lane`, `route`;
+`flatten_route` in `src/lane_follow.rs`. In `euc_population`: `src/trips.rs` (`plan`, `plan_beside`),
+`src/lane_router.rs`, `plan_ways` in `src/traffic.rs`.
 
-To settle: whether a search can stop after so many steps and go on in the next tick; what `routes_per_tick` should be
-once the cost is known. First measure the virtual simulation's tick with four routes in it, of 800 m and of 2 km, in
-the same town: that is the figure to better. A bench for each of the two calls, with targets.
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_nav/src/lane_route.rs` (new) | `LanePlanner`: the search, moved out of `lane.rs`. Unit tests |
+| `euc_nav/src/lane.rs` | `route` calls it; bounds of a chunk; `nearest_lane` by chunks |
+| `euc_nav/src/lib.rs` | `LanePlanner`, `NavError::LanesChanged` |
+| `euc_population/src/trips.rs`, `src/traffic.rs` | `TrafficFlow` keeps a planner; `plan` takes it |
+| `euc_nav_build/tests/lane_routes.rs`, `tests/lane_alloc.rs` (new) | Below. The town is `euc_population/tests/support/roads.rs`, taken in by `#[path]` |
+| Both module specs, `progress.md`, `docs/guide/traffic.md` | Below |
+| `verify/baselines/reference/euc_nav.json` (protected) | Two entries, by `budgets-sync --write` |
+
+**API.**
+
+```rust
+/// Finds routes in a [`LaneGraph`] and keeps its lists between them. The routes are those of [`LaneGraph::route`].
+#[derive(Clone, Debug, Default)]
+pub struct LanePlanner { /* nodes, the open list, the search under way */ }
+
+impl LanePlanner {
+    pub fn new() -> Self;
+
+    /// [`LaneGraph::route`]. Drops a search under way.
+    pub fn route(&mut self, graph: &LaneGraph, from: (LaneId, f32), to: (LaneId, f32), cost: &LaneCost)
+        -> Result<LaneRoute, NavError>;
+
+    /// Begins a search that [`Self::go_on`] works off. Drops one under way.
+    pub fn begin(&mut self, graph: &LaneGraph, from: (LaneId, f32), to: (LaneId, f32), cost: &LaneCost)
+        -> Result<(), NavError>;
+
+    /// Searches on, at most `nodes` nodes, and takes from `nodes` what it used. None while it is not done. Fails with
+    /// [`NavError::LanesChanged`] if a chunk came or went since it began, and with [`NavError::NoLaneRoute`]
+    /// if no search is under way.
+    pub fn go_on(&mut self, graph: &LaneGraph, nodes: &mut u32) -> Option<Result<LaneRoute, NavError>>;
+}
+```
+
+`LaneGraph::route` and `LaneGraph::nearest_lane` keep their signatures.
+
+**Steps.**
+
+1. **Before anything else**, on the old code, print a digest of 3,000 routes (every step's lane, `from_m`, `to_m` and
+   `via`, and `eta_s` and `cost_s`, by their bits) and of 5,000 nearest lanes. The pairs are those of the tests below.
+   Keep the output for the review.
+2. **The planner.** Move the search as it is; change only where its state lives (D2). Keep the order in which ways out
+   and changes of lanes are looked at: at equal times the first one stays. The number of the search goes up by one
+   each time; when it runs over, the list is cleared once. The list grows to twice the graph's slots and does not
+   shrink.
+3. **Parts.** `begin` checks the ends as `route` does. `go_on` checks the revision and the slots, and takes entries
+   until `nodes` is 0, the goal is closed or nothing is open. `route` is `begin` and one `go_on` without a bound.
+4. **Nearest lane** as in D5. A chunk without lanes is passed over. The distance to a lane is worked out with the same
+   operations as now, from the lane's own origin.
+5. **Cars.** `TrafficFlow` keeps a planner. It is not in the hash. `LaneRouter` stays as it is and gains by the
+   nearest lane; POP-30 gives it a planner.
+
+**Tests.** In `euc_nav_build/tests/lane_routes.rs` unless said.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_kept_planner_gives_the_same_routes` | 3,000 random pairs, one planner for all: `grid(12)`, `wide_grid(8)` and a town with buses. 50 m to right across; the same lane ahead and behind; no way there; costs with width, radius, congestion and red lights. Each equals `LaneGraph::route`, steps, points, `eta_s` and `cost_s` | *By hand*: do not raise the number of the search. Routes differ or are missing. And the digest of step 1 is the same as before |
+| `a_route_in_parts_is_the_same` | 300 of them with 1, 7 and 600 nodes at a time: equal, and the nodes used add up to the same number | |
+| `no_route_is_quicker` | 200 pairs on `grid(6)`: a plain search in the test without a bound for the way left, over the public API, finds the same `cost_s` within 1 ms | |
+| `chunks_come_and_go` | 200 times a random chunk goes or comes, a route after each: as from a new planner. During a search: `LanesChanged`, and the next `route` is right. With a smaller graph and with an empty one: an error and no panic | *By hand*: leave out the check. It panics or gives a way through lanes that went |
+| `the_nearest_lane_is_the_same` | 5,000 places against a loop over all lanes in the test: in streets, just between two lanes, at chunk corners, 20 km off; with and without a heading, for cars, buses and sidewalks; after chunks went and came, so that slots are not in the order of chunks | *By hand*: let the first of two equals win; and leave the reach out of the bound. Each fails |
+| `src/lane_route.rs`: `the_number_of_a_search_runs_over` | Set to `u32::MAX - 1`: the next four routes are right | *By hand*: do not clear |
+| `tests/lane_alloc.rs` | Once warm, `begin` and `go_on` up to the last part allocate nothing, and `nearest_lane` nothing. The last part allocates only the route that it gives | *By hand*: a new planner each time |
+
+In `euc_population` every test passes unchanged, and the hashes of `the_same_with_workers` and of the bench's town
+with trips are those from before the change, tick for tick (by hand). That is the best proof for the cars.
+
+**Bench.** In `lane_routes.rs`, on `grid(45)`: 14,784 lanes.
+
+| Entry | What | Today | Target | Limit |
+|---|---|---|---|---|
+| `euc_nav::bench_nearest_lane` | One call, 300 places in the streets | 0.10 ms | 0.01 ms | 0.02 ms |
+| `euc_nav::bench_lane_route` | One route of 800 m, 300 pairs, one planner | 0.25 ms | 0.20 ms | 0.30 ms |
+
+Print beside them: median, p95 and worst for 200 m, 800 m and 2 km, and the time for each node. From `bench_trips`
+print the median and worst plan again (0.7 and 1.1 ms before; 0.2 to 0.35 for the median is my estimate).
+`bench_trips`, `bench_traffic_vehicles` and `bench_minimal_traffic` are not slower than before by more than 5 %. If
+the target for the route is missed, send me the figures; do not change the search to reach it.
+
+**Settings.** None. **Goldens.** None.
+
+**The rest.** The module spec gets `LanePlanner` in the API sketch, two budget rows, and a decision row: "A search of
+lanes can go on in a later tick, and gives the route that a whole one gives | One long route may not take a tick's
+budget | Tables for a better bound; a search from both ends". POP-23's limits (build spec, module spec, guide) get the
+new time of a plan, and no longer name NAV-27. The guide needs no new page.
+
+**Limits to write down.**
+
+- A planner keeps about 64 bytes for each lane slot of the graph, up to twice that while the graph grows: about 1 MB for
+  15,000 lanes. Keep one for each user, not one for each route.
+- A route of 2 km in a grid still searches about 2,800 nodes, about 1 ms in one go. Take it in parts.
+- `begin` and `go_on` must be given the same graph. A chunk that comes or goes ends the search.
+- Congestion and red lights that change during a search count from then on.
+
+**Not in it.** The virtual simulation (POP-30). Fewer nodes: tables, levels of roads, search from both ends. Routes on
+jobs. Congestion (POP-20). Navmesh paths.
+
+**Done when.** The tests pass and every control by hand fails as told; both digests and the hashes are the same; the
+benches are under their targets; the usual gate passes.
+
+**Review.** The Decision Maker, with the digests from before and after and the bench figures. No pictures.
+
+**Built, and what differs.**
+
+- The number of a search goes up by two. A node holds the number of the search that touched it, and one more once it
+  is closed, so one field says both. A node has 24 bytes, two for each lane slot.
+- The bounds of the chunks are a list of their own, not fields of the chunk: every call reads all of them, and beside
+  each other they take 0.004 ms where the chunks themselves took 0.013.
+- `tests/lane_alloc.rs` is in `euc_nav`, on a road made by hand. The run over is tested from
+  the last number and from the one before it.
+- `no_route_is_quicker`: the plain search enters each lane once from its beginning and once by a change, as a route
+  always did, with the entry that is reached first. So no route is found to a place behind the start on the same piece of
+  lane, unless a change of lanes leads there; and a lane reached by a change is not tried again from another place
+  (NAV-28).
+- Digests of 3,000 routes (1,846 found, 19,141 steps) and 5,400 nearest lanes, and the hashes of the traffic with
+  trips, are the same before and after.
+
+Measured, 14,784 lanes, one core of the build container:
+
+| | Before | After |
+|---|---|---|
+| Nearest lane, median | 0.10 ms | 0.0042 ms, p95 0.0049 |
+| Route of 200 m | 0.10 ms | 0.012 ms, p95 0.035, worst 0.30 |
+| Route of 800 m | 0.25 ms, p95 0.36, worst 0.51 | 0.13 ms, p95 0.22, worst 0.33 |
+| Route of 2 km | 1.1 ms, p95 1.5, worst 1.7 | 0.92 ms, p95 1.4, worst 2.0 |
+| A car's plan (`bench_trips`) | 0.67 ms, worst 1.1 | 0.18 ms, worst 0.5 |
+| Virtual simulation, four trips of 800 m in a tick | 1.74 ms | 0.69 ms, worst 1.2 |
+| Virtual simulation, four trips of 2 km in a tick | 4.6 ms, worst 6.0 | 3.4 ms, worst 4.6 (POP-30) |
+
+A node takes 0.27 to 0.35 µs. The other traffic benches are as before.
+
+### NAV-28 A lane route that comes back to its own lane
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-27 | todo |
+
+**Scope.** Outline, filed by `reviews/nav27-review.md`; expand before starting. `LaneGraph::route` finds no way to a
+place behind the start on the same piece of a one-lane street, because the start takes the node of that lane's
+beginning. Give the start a node of its own, so that the lane can be entered again. A test shows the fault first:
+`grid(6)`, 30 m back on the same lane.
+
+To settle: how many of NAV-27's 1,154 pairs without a route have one, sorted by this cause and by the other, a lane
+reached by a change at a place too far on. Mend the second only if it is found in real streets. Whether any route that
+is found today changes: none should. The traffic hashes with trips will change; without trips they must not.
 
 ## Module rules for implementers
 

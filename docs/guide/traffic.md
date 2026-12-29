@@ -144,7 +144,7 @@ impl MemberHooks for Streets {
 - `arrived` runs only for a member with a car: one that arrives as a record does not stop in the street.
   `TrafficVehicles` is not in the world while it runs. At other times `TrafficVehicles::trip` says where a car is going,
   how many junctions are left, and whether it stands there; so does the `pop_agent` tool.
-- **Not a hundred at once.** One plan takes 0.7 ms in a town of 2,025 loaded junctions, 1.1 at worst. At most 20 are made
+- **Not a hundred at once.** One plan takes 0.2 ms in a town of 2,025 loaded junctions, 0.5 at worst. At most 20 are made
   a second, so 100 cars sent at once have set off after 5 s.
 
 Key 7 in the example calls a taxi, and sends it to the other end of the town.

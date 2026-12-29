@@ -68,6 +68,32 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_nav::bench_nearest_lane",
+      "metric": "Nearest lane, 14,784 lanes",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00001,
+      "hard_limit": 0.00002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_nav::bench_lane_route",
+      "metric": "Lane route of 800 m, 14,784 lanes, a kept planner",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.0002,
+      "hard_limit": 0.0003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/navigation.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_nav::bench_tilecache_carve",
       "metric": "Obstacle carve, one tile",
       "unit": "s",

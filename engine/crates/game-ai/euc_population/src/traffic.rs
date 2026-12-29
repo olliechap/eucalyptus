@@ -27,8 +27,8 @@
 use euc_ecs::Resource;
 use euc_math::{mix64, Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{
-    ConnectorKind, JunctionId, LaneConnector, LaneGraph, LaneId, LaneKind, SignalSlotId,
-    SignalState,
+    ConnectorKind, JunctionId, LaneConnector, LaneGraph, LaneId, LaneKind, LanePlanner,
+    SignalSlotId, SignalState,
 };
 
 use crate::junctions::{
@@ -69,7 +69,7 @@ const MIN_SPEED_MPS: f32 = 0.5;
 /// would wait for ever.
 const PATIENCE_S: f32 = 2.0;
 /// The most cars that plan their way in a second, one in a tick: in a town of
-/// 2,025 junctions a plan takes 0.7 ms, 1.1 at worst.
+/// 2,025 junctions a plan takes 0.2 ms, 0.5 at worst.
 const PLANS_HZ: u32 = 20;
 /// No index.
 const NONE: u32 = u32::MAX;
@@ -513,6 +513,8 @@ pub struct TrafficFlow {
     cars: Vec<Car>,
     lost: Vec<AgentId>,
     at_end: Vec<AgentId>,
+    /// Plans the ways of cars on trips.
+    planner: LanePlanner,
     /// The trips that ended in the last step.
     ended: Vec<(AgentId, TripEnd)>,
     /// The junctions a car is in, ascending.
@@ -561,6 +563,7 @@ impl TrafficFlow {
             cars: Vec::new(),
             lost: Vec::new(),
             at_end: Vec::new(),
+            planner: LanePlanner::new(),
             ended: Vec::new(),
             occupied: Vec::new(),
             stats: TrafficStats::default(),
@@ -935,7 +938,11 @@ impl TrafficFlow {
         };
         let c = &mut self.cars[i];
         let from = (c.lane, c.s_m);
-        if let Some(end) = c.trip.as_mut().and_then(|trip| trip.plan(lanes, from)) {
+        if let Some(end) = c
+            .trip
+            .as_mut()
+            .and_then(|trip| trip.plan(lanes, &mut self.planner, from))
+        {
             c.trip = None;
             self.ended.push((c.id, end));
         }

@@ -2754,6 +2754,8 @@ What there is to win, from POP-23 (150 cars on 16 junctions, 20 min): a town of 
 that wanders with lights and at 0.81 without. The shortest ways fill the middle: 137 to 155 samples of a car in each
 street there against 98 to 129 when they wander, and 19 to 24 in the corner streets against 32 to 39. Without lights the
 ratio falls with the number of cars: 0.95 with 20, 0.89 with 60.
+A search in parts (NAV-27) reads congestion while it runs. Write it at a fixed rate, not in each tick, or say that this
+does not matter.
 
 ### POP-21 Which junctions have lights
 
@@ -3161,8 +3163,8 @@ more than 5 s for one, tell me and do not widen anything. `bench_minimal_traffic
 - In full streets a car may give up near its place: 12 % did in the fullest test town (250 cars on 16 junctions, no
   lights, lanes that end). The hook says so; send it again if it matters.
 - Cars on trips take the shortest way and do not avoid full streets, so the middle of a town fills (POP-20).
-- In a town of 2,025 loaded junctions one plan takes 0.7 ms, 1.1 at worst, in one tick; at most one is made every third
-  tick (NAV-27).
+- In a town of 2,025 loaded junctions one plan takes 0.2 ms, 0.5 at worst, in one tick (0.7 and 1.1 before NAV-27); at
+  most one is made every third tick.
 - A car that has closed up to somebody who stands in its lane cannot go round any more, as before (POP-15, POP-27).
 - A car takes a new order only while its line is far enough off: from a stand 12 m and its own length, more at speed. One
   that is nearer drives on and comes round, also to a place where it stands.
@@ -3799,6 +3801,134 @@ who passes them.
 
 **Review.** The Decision Maker asked for changes on 2026-12-29 and approved the package with them, the pictures and the
 points above included: [reviews/pop29-review.md](../../../../reviews/pop29-review.md).
+
+### POP-30 Virtual trips get their routes in parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POP-03, NAV-27 | todo |
+
+**Goal.** The virtual simulation keeps to its budget when a crowd sets out at once in a large town. A long trip gets
+its route a few ticks later.
+
+**Read first.** `reviews/nav27-ruling.md`. `src/virtual_sim.rs` (`step`, `route_trip`), `src/route.rs`,
+`src/lane_router.rs`, `src/store.rs` (`apply`, `send`, `promote`, `demote`), `population_tick_on_lanes` in
+`src/plugin.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/route.rs` | `CoarseRouter::route_part` with its default, `RoutePart`; a finished route put into the cache |
+| `src/lane_router.rs` | `LaneRoutes`, `LaneRouter::kept` |
+| `src/virtual_sim.rs` | The queue, the nodes, `waiting` |
+| `src/plugin.rs` | Keeps `LaneRoutes` in the world and hands it to the router |
+| `src/agent_surface.rs` | `waiting` beside `routed` |
+| `tests/virtual_sim.rs`, `tests/virtual_alloc.rs`, `tests/bench.rs` | Below |
+| Both specs, `AGENT.md`, `progress.md` | Below |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry |
+
+**API.**
+
+```rust
+/// How far a route is that is searched in parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutePart {
+    There,
+    NoWay,
+    /// Ask again with the same trip in the next tick.
+    GoesOn,
+}
+
+pub trait CoarseRouter {
+    fn route(/* as before */) -> bool;
+
+    /// As [`Self::route`], but may stop once `nodes` is used up; it takes from `nodes` what it used. The default does
+    /// the whole route and leaves `nodes` alone.
+    fn route_part(&mut self, kind: AgentKind, from: WorldPos, to: WorldPos, nodes: &mut u32, out: &mut Vec<CoarsePoint>)
+        -> RoutePart { /* route() */ }
+}
+
+/// What a [`LaneRouter`] keeps from tick to tick: a planner, and the trip it searches for.
+#[derive(Clone, Debug, Default)]
+pub struct LaneRoutes { /* private */ }
+
+impl<'a> LaneRouter<'a> {
+    /// As [`Self::new`], and long routes are searched in parts, tick after tick.
+    pub fn kept(graph: &'a LaneGraph, routes: &'a mut LaneRoutes) -> Self;
+}
+
+pub struct VirtualSimConfig {
+    /* as before, and */
+    /// Most nodes of the router's graph searched in one step. A route that needs more goes on in the next one, and its
+    /// trip goes direct until it is there.
+    pub route_nodes_per_tick: u32, // 600; at least 1
+}
+
+pub struct VirtualStats {
+    /* as before, and */
+    /// Trips that wait for a route, after the step.
+    pub waiting: u32,
+}
+```
+
+**Steps.**
+
+1. **The router.** A router made with `kept` begins a search when it is asked for another trip than the one it
+   searches for (kind and both ends, to the bit), and goes on otherwise. `LanesChanged` is `NoWay`. A router made with
+   `new` or `with_costs` keeps nothing and does whole routes, as now.
+2. **The queue.** At the beginning of a step, before the parallel part, the queue is worked off from its head until
+   the nodes are used up or it is empty. For each: is it still the same trip (D6)? Is its route in the cache by now?
+   Else `route_part`. With `There` the route goes into the cache and the trip on it; with `NoWay` the trip stays
+   direct; with `GoesOn` it stays the head. Doing this first means that the parallel part sees the new records.
+3. **New trips**, in id order, as now: from the cache; else, while `routes_per_tick` allows, `route_part` with what is
+   left of the nodes, if nobody waits. With `GoesOn`, or if somebody waits or no nodes are left, it goes to the end of
+   the queue, if fewer than 32 are there. It counts as `direct` in that step, and as `routed` in the one in which its
+   route comes.
+4. **The plugin** takes `LaneRoutes` out of the world for the tick and puts it back, and makes one if there is none.
+
+**Tests.** In `tests/virtual_sim.rs` unless said; those with a `LaneRouter` on `grid(12)`.
+
+| Test | Shows | Control |
+|---|---|---|
+| `a_long_route_comes_later` | One trip that needs over 600 nodes: direct for as many ticks as nodes / 600, then on its route, with `arrive_tick` and points as from `LaneRouter::new` at once. A short one has its route in its first tick | |
+| `never_more_than_its_nodes` | 5,000 wake within a second, trips of 1 km: a router that counts sees at most 600 nodes in any tick, and never more than 32 wait | *By hand*: give each trip its own 600. Over |
+| `a_trip_that_changed_gets_no_route` | While it waits a trip is sent elsewhere, comes alive, comes alive and goes back, is removed and its slot used again, or arrives: the route is not put on it, and no route is left in the cache without a user | *By hand*: check the slot only |
+| `two_wait_for_one_route` | Two trips between the same tiles: one search | |
+| `a_chunk_ends_the_search` | A chunk comes while one waits: it stays direct, and the next one in the queue gets its route | |
+| `streaming_all_the_time` | A chunk comes or goes in each tick for 10 s: nobody waits longer than the queue is long, short routes are still found | *By hand*: begin the search again. The queue stands |
+| `a_games_router_is_as_before` | A router with `route` only: the state hash of `run_city` is as before the change, for all worker counts | |
+| `the_same_with_workers_in_parts` | 10,000 ticks with a `LaneRouter` that keeps: the same hashes with 0, 2 and 5 workers and shuffled | |
+| `tests/virtual_alloc.rs` | A warm tick in which a search goes on and does not end allocates nothing | |
+
+Every test that is there passes unchanged.
+
+**Bench.** `bench_virtual_routes` in `tests/bench.rs`: your crowd. 5,000 vehicles near one source in the town of 45 by
+45, trips of 2 km, all set out within 60 ticks; measured are the ticks in which somebody waits. Today 4.6 ms, 6.0 at
+worst. Target 0.5 ms, limit 0.8 ms (estimate: 0.3), as the module's row for the virtual simulation. Print the same for
+800 m, the worst tick, how many of the 5,000 got a route and how long the longest waited. If the worst tick is over
+0.8 ms on a quiet machine, send me the figures: then 600 is too much, or the end of a route costs more than I think.
+
+**Settings.** None. **Goldens.** None.
+
+**Limits to write down.**
+
+- A trip that waits is where a direct trip would be, and jumps to its route when that is there: some 25 m for each
+  second it waited. Only records do so.
+- 32 trips wait at most. When a crowd sets out at once in a large town most of it goes direct, as before.
+- 600 nodes a tick are about 13 trips of 2 km a second. A town with more has the rest go direct, or shares routes.
+- A chunk that comes or goes ends the search under way, and that trip stays direct.
+- `VirtualStats::routed` counts a trip in the step in which its route came, so in a step it can be more than
+  `errands`.
+- A game that calls `population_tick` with `LaneRouter::new` has whole routes, as before. `LaneRouter::kept` is the
+  better one.
+
+**Not in it.** Routes for trips that a game sent and that no car drives. Saving the queue. Better routes for walkers.
+
+**Done when.** The tests pass and the controls by hand fail as told; the bench is under its target; `bench_trips` and
+the others are within 5 %; the usual gate passes.
+
+**Review.** The Decision Maker, with the bench figures. No pictures.
 
 ## Module rules for implementers
 

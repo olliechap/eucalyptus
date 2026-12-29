@@ -332,8 +332,10 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
 - A car made by `TrafficDensity` wanders unless a game sends it, and its record goes when its car does.
 - After a live car has arrived, its record's next errand begins only when the car is a record again. A trip that goes on
   as a record keeps its time of arrival, so a car that was late is there at once.
-- In a town of 2,025 loaded junctions one plan takes 0.7 ms, 1.1 at worst, in one tick; at most one is made every third
-  tick (NAV-27). A car waits at most 3 ticks from when it may plan. One that stands near its line may not, and was 23 s
+- In a large town, trips that set out together break the virtual simulation's limit: with four of 2 km in a tick it
+  takes 3.4 ms, 4.6 at worst, in a town of 2,025 loaded junctions, and 0.7 with four of 800 m (POP-30).
+- In that town one plan of a car on a trip takes 0.2 ms, 0.5 at worst, in one tick; at most one is made every third
+  tick. A car waits at most 3 ticks from when it may plan. One that stands near its line may not, and was 23 s
   without a plan at worst.
 
 **Still to do.** Cars that steer by themselves (POP-14), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),

@@ -28,6 +28,7 @@ mod lane;
 mod lane_capacity;
 mod lane_follow;
 mod lane_format;
+mod lane_route;
 mod mesh;
 mod orca3;
 mod path;
@@ -70,6 +71,7 @@ pub use lane_follow::{
     RouteSignal, RouteVia,
 };
 pub use lane_format::{MLANE_EXTENSION, MLANE_MAGIC, MLANE_VERSION};
+pub use lane_route::LanePlanner;
 pub use mesh::{GateId, LinkId, NavMesh};
 pub use path::{
     CorridorEvent, CorridorStep, PathCorridor, PathCost, PathCostLimits, PathCostQuery,
@@ -454,6 +456,9 @@ pub enum NavError {
     BadAsset(String),
     #[error("no lane route")]
     NoLaneRoute,
+    /// A chunk came or went while a [`LanePlanner`] was searching.
+    #[error("the lanes changed during the search")]
+    LanesChanged,
     #[error("stale lane id {0:?}")]
     StaleLane(LaneId),
     #[error("bad lane chunk: {0}")]

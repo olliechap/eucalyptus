@@ -11,7 +11,7 @@ use std::sync::Arc;
 use euc_math::{Vec3, WorldPos};
 use euc_nav::{
     ConnectorKind, JunctionId, LaneConnector, LaneCost, LaneGraph, LaneId, LaneKind, LaneKindMask,
-    RouteVia,
+    LanePlanner, RouteVia,
 };
 
 use crate::lane_change::{beside, next_piece, Side};
@@ -196,7 +196,12 @@ pub(crate) struct Plan {
 }
 
 /// Plans from a place on a lane.
-pub(crate) fn plan(lanes: &LaneGraph, from: (LaneId, f32), to: WorldPos) -> Option<Plan> {
+pub(crate) fn plan(
+    lanes: &LaneGraph,
+    planner: &mut LanePlanner,
+    from: (LaneId, f32),
+    to: WorldPos,
+) -> Option<Plan> {
     let cost = LaneCost {
         kinds: LaneKindMask::of(LaneKind::Car),
         ..LaneCost::default()
@@ -214,7 +219,7 @@ pub(crate) fn plan(lanes: &LaneGraph, from: (LaneId, f32), to: WorldPos) -> Opti
     } else {
         on_lane(pos.offset(to.relative_to(pos) * (PART_M / far_m) as f32))?
     };
-    let route = lanes.route(from, goal, &cost).ok()?;
+    let route = planner.route(lanes, from, goal, &cost).ok()?;
     let exits: Option<Vec<Exit>> = route
         .steps
         .iter()
@@ -231,8 +236,8 @@ pub(crate) fn plan(lanes: &LaneGraph, from: (LaneId, f32), to: WorldPos) -> Opti
 }
 
 /// The way to a place beside a car in its own street, which has no turn. A route finds none there:
-/// it wants 20 m for a change of lanes, and to a place behind the car it leads round the block. One
-/// that is to stop takes a place a little behind it as here.
+/// it wants 20 m for a change of lanes, and to a place behind the car in its own lane it finds no way
+/// (NAV-28); from the lane beside it leads round the block. One that is to stop takes a place a little behind it as here.
 fn plan_beside(
     lanes: &LaneGraph,
     (lane, s_m): (LaneId, f32),
@@ -461,14 +466,19 @@ impl Trip {
     }
 
     /// Plans from where the car is. The end of the trip, if this was one plan in vain too many.
-    pub(crate) fn plan(&mut self, lanes: &LaneGraph, from: (LaneId, f32)) -> Option<TripEnd> {
+    pub(crate) fn plan(
+        &mut self,
+        lanes: &LaneGraph,
+        planner: &mut LanePlanner,
+        from: (LaneId, f32),
+    ) -> Option<TripEnd> {
         self.asked = None;
         self.plans_from = self.streets + 1;
         let left_m = lanes
             .lane(from.0)
             .map_or(f64::INFINITY, |l| l.point_at(from.1).distance(self.to));
         let beside = plan_beside(lanes, from, self.to, self.stands_s.is_some());
-        let found = beside.or_else(|| plan(lanes, from, self.to));
+        let found = beside.or_else(|| plan(lanes, planner, from, self.to));
         if found.is_none() || left_m > self.nearest_m - NEARER_M {
             self.in_vain += 1;
         }
@@ -599,7 +609,7 @@ mod tests {
         let from = |g: &LaneGraph| lane_at(g, 30.0, 1.75, 1.0, 0.0);
         let to = lane_at(&g, 298.25, 250.0, 0.0, 1.0);
         let to = g.lane(to.0).unwrap().point_at(to.1);
-        let first = plan(&g, from(&g), to).unwrap();
+        let first = plan(&g, &mut LanePlanner::new(), from(&g), to).unwrap();
         assert!(first.is_last && first.at.distance(to) < 0.01);
         assert_eq!(first.exits.len(), 5);
         let cells = [(100.0, 0.0), (200.0, 0.0), (300.0, 0.0), (300.0, 200.0)];
@@ -618,14 +628,18 @@ mod tests {
             g.insert_chunk(chunk).unwrap();
         }
         assert!(ids.iter().all(|id| g.lane(*id).is_none()));
-        let again = plan(&g, from(&g), to).unwrap();
+        let again = plan(&g, &mut LanePlanner::new(), from(&g), to).unwrap();
         assert_eq!(first.exits, again.exits);
         // Too far for one part, and too far from every lane.
         let g = graph_of(long_grid(16, 2, 100.0).chunks());
         let far = WorldPos(euc_math::DVec3::new(1_450.0, 0.0, 0.0));
-        let part = plan(&g, from(&g), far).unwrap();
+        let part = plan(&g, &mut LanePlanner::new(), from(&g), far).unwrap();
         assert!(!part.is_last && part.exits.len() == 8);
         let off = WorldPos(euc_math::DVec3::new(250.0, 0.0, -80.0));
-        assert!(!plan(&g, from(&g), off).unwrap().is_last);
+        assert!(
+            !plan(&g, &mut LanePlanner::new(), from(&g), off)
+                .unwrap()
+                .is_last
+        );
     }
 }
