@@ -376,7 +376,7 @@ gap, and drives away in the traffic. `PopulationProfile::parked_leave_per_h` say
 then everything runs as before, bit for bit. It is the same car: near a player the same entity, by
 `euc_vehicles::take_path`, in one tick and within 0.001 mm; further off it gets an entity where the list has it. It waits
 as a parked car until its whole way out is free, nobody is within 1.5 m of it, its street keeps three of four of the cars
-that the hour wants, and its district has room for one more. The hook is `MemberHooks::drives_off`, which calls
+that the hour wants, and its district has room for one more; if only that is missing, made cars that nobody sees go. The hook is `MemberHooks::drives_off`, which calls
 `unparked` and `spawned` if a game does not say otherwise. Its spot stays empty for 2 minutes and then, unseen, takes
 another car. Tests: `tests/leaving.rs`; `the_way_out_is_free`: 0.08 m at least to the car ahead, for every length, place
 and bend; `one_that_begins_gets_over_from_the_list`: 2,000 random streets, 4,200 cars, each out within 6.2 s. Four cars
@@ -387,8 +387,12 @@ that wish to go and may not take 0.02 ms a tick, in a 4-core container. Limits:
 - In view a street loses up to a quarter of its cars and gets none back (POP-32). A piece of lane with one car may lose
   it, and one with two or three keeps all but one.
 - Its tail goes up to 0.21 m over the outer edge of the parking lane as it leaves.
-- Those that leave come on top of the traffic, up to 1.1 times the target. In a town that few cars drive out of, no more
-  leave then until some have gone.
+- Those that leave come on top of the traffic, up to 1.1 times the target.
+- Where the traffic is full, one that wants to leave waits until a made car that nobody sees has gone. If somebody sees
+  them all, it stays.
+- At most four cars wish at a time, for 20 s each. That is 12 a minute at worst for all that are in reach, boxed-in ones
+  too, so where many hundreds are parked fewer leave than the rate says.
+- It starts without a sign, also for somebody 2 m beside it.
 - After it has left, a car is as any made one: it wanders, and goes unseen.
 - 256 spots are remembered. With more the first car may stand there again.
 - Not for online games (POP-26). Nothing is saved.

@@ -153,7 +153,8 @@ pub fn leave_path(
 
 /// Lets a vehicle with a body of its own go along a path: it is Kinematic from this tick on, with a
 /// body that its path moves, as after [`give_path_body`]. It goes on from where it is; what it is off
-/// the path fades. Call it before [`crate::VehicleSet::PREPARE`].
+/// the path fades. Call it before [`crate::VehicleSet::PREPARE`]. In this tick physics tells the
+/// velocity 0 for its body, as after [`give_path_body`].
 ///
 /// Refuses one that is Kinematic, that a network moves, that is too broken to follow a path, that
 /// does not stand or roll upright on its wheels or stands on something that moves, that is too far

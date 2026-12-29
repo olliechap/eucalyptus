@@ -296,11 +296,13 @@ writes it without parking and says so (`SplineIssue::NoRoomToPark`).
 - **Let some drive off.** `centre.parked_leave_per_h = 1.0` is how often a parked car that can get out does, a real hour:
   1 for a city, 4 to see it often, 12 at most, 0 for never. It needs `TrafficDensity`, and the same archetypes in
   `TrafficVehicles` with the same vehicles. In view a street loses at most a quarter of its cars that way.
+  A car starts without a sign, and where hundreds are parked at most 12 a minute go.
 - **Name the player in `RoadUsers`** ("Let the cars see the player and people"), or a car drives off from beside them, or
   from under them. While somebody is within 1.5 m of a car it stays. To keep one for good, remove its `ParkedCar`.
 - `MemberHooks::drives_off` runs in the tick before it moves, for lights or the sound of an engine. If you write nothing
-  it calls `unparked`, for a car that had an entity, and `spawned`, so paint and drivers come by themselves. The entity
-  stays the same: do not remove it in `unparked`.
+  it calls `unparked`, for a car that had an entity, and `spawned`. Paint a car by its `appearance_seed`, parked and in the
+  traffic, and never by its id or its entity, or it changes colour as it leaves. The entity stays the same: do not remove
+  it in `unparked`.
 - The same car stands in a spot every day, unless it drove off while you were near. `ParkedCars::stats()` counts spots, cars, bodies and those that found no
   ground.
 

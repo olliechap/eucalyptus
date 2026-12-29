@@ -1178,7 +1178,8 @@ Person checks made (delegated): the tool descriptions approved; `catalogue.json`
 | P5 | L | POP-04, BEH-14, NAV-09 | todo |
 
 **Scope.** 1,000 pedestrians at P5 caps wired to behaviour LOD. Makes people to the density field's target with
-POP-11's accounts: sidewalk nodes as slots, `MADE` records. Gate: P5 soak.
+POP-11's accounts: sidewalk nodes as slots, `MADE` records. Somebody gets into a parked car that is to drive off
+(POP-31): the wish can be told to the game a second before the car goes, for its lights. Gate: P5 soak.
 
 **Spec.** Task slicing step 5.
 
@@ -4233,6 +4234,11 @@ refused: what a tick takes more. More than 0.03 ms: send me the figures. `bench_
   it, and one with two or three keeps all but one.
 - A car longer than 4.7 m that stands at the kerb's edge goes up to some 0.25 m over it with its tail as it leaves.
 - Those that leave come on top of the traffic, up to 1.1 times the target.
+- Where the traffic is full, one that wants to leave waits until a made car that nobody sees has gone. If somebody sees
+  them all, it stays.
+- At most four cars wish at a time, for 20 s each. That is 12 a minute at worst for all that are in reach, boxed-in ones
+  too, so where many hundreds are parked fewer leave than the rate says.
+- It starts without a sign, also for somebody 2 m beside it.
 - After it has left, a car is as any made one: it wanders, and goes unseen.
 - 256 spots are remembered. With more the first car may stand there again.
 - Not for online games (POP-26). Nothing is saved.
@@ -4259,8 +4265,11 @@ within 80 m only are still worth having.
 - Without `aside_m` nothing slides, as the path begins where the car is. But then the flow has the car up to 0.17 m
   beside where it stands. The test looks at that.
 - `a_spot_has_one_holder` looks at the list, the boxes and the entities. Which spots the flow holds is not public:
-  `one_that_begins_gets_over_from_the_list` shows that they are kept. Its 150 cars leave room for 15 more, so 16 left in
-  10 minutes at a rate of 12.
+  `one_that_begins_gets_over_from_the_list` shows that they are kept. It has three towns of 150 cars with stops, from
+  which 73 parked cars left in 10 minutes at a rate of 12.
+- A parked car that only the count of its district keeps back asks for room, and then made cars that nobody sees go, down
+  to the target (`reviews/pop31-review.md`). Before that, 5 left in an hour in a town that no car drives out of, and then
+  none.
 - The town of stops that `tests/kerb.rs` had is in `tests/support/stops.rs` now, for both. Its tests are as they were.
 - Each change by hand makes its test fail.
 
@@ -4274,12 +4283,11 @@ Measured:
 | 2,000 random streets | 4,200 left, each out within 6.2 s |
 | A street of 480 m for an hour, rate 4, nobody looks | 70 left at a share of 0.3, 42 at 0.6; at least 0.90 and 0.97 of the cars there |
 | The same while somebody sees all of it | 11 and 18 left; 37 of 48 and 84 of 102 there |
-| 47 cars wanted in a town, an hour | at most 52. How far the count is off its target: 0.007 at rate 0, 0.11 at 4 and at 12 |
+| 47 cars wanted in a town that no car drives out of, an hour | 145 left at rate 4, 184 at 12; at most 52 cars. How far the count is off its target: 0.007 at rate 0, 0.075 at 4, 0.068 at 12 |
+| The same while somebody looks down a street, rate 4 | 109 left, 32 of them in the last quarter of an hour; no car went in view |
+| The example's town, on the walk, rate 4 | 8 left in ten minutes, 24 in thirty. From above, where every car is seen, 6 and then none |
 | Four cars that wish all the time and are refused | 0.02 ms a tick more, with 4,100 people in the road |
 | `bench_parked_cars`, `bench_trips`, `bench_traffic_vehicles` | as before |
-
-In a town that few cars drive out of, those that left stay, so the traffic comes to 1.1 times its target and no more
-parked cars leave until some go. In a street that leads away they go on leaving.
 
 ### POP-32 Traffic parks for good
 

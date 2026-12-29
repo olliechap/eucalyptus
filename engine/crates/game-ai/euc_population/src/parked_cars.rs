@@ -110,8 +110,9 @@ pub struct ParkedStats {
 /// The parked cars round the sources, on the ticks of [`crate::population_tick_on_lanes`]. A
 /// resource. It needs [`PopulationTables`] and [`DistrictMap`], and does nothing without them.
 /// Traffic is not needed, but only with [`TrafficVehicles`] and [`TrafficDensity`] in the world do
-/// cars drive off, as often as [`PopulationProfile::parked_leave_per_h`] says. It belongs to one world and one lane graph: take it out or put another in
-/// its place, and the vehicles it has stay behind.
+/// cars drive off, as often as [`PopulationProfile::parked_leave_per_h`] says. It belongs to one
+/// world and one lane graph: take it out or put another in its place, and the vehicles it has stay
+/// behind.
 #[derive(Clone, Debug, Default)]
 pub struct ParkedCars {
     /// The most vehicles, round all sources together.
@@ -158,6 +159,8 @@ struct Leaver {
     /// Of its front and its rear, and the way it faces.
     ends: [WorldPos; 2],
     forward: Vec3,
+    /// Whether its district may have one more car. All else is as it must be.
+    has_room: bool,
 }
 
 /// The entity of a car on the list, and where it was set down, or stood when it had settled.
@@ -985,7 +988,7 @@ impl ParkedCars {
         };
         if turn == 0 {
             self.refused.retain(|(spot, _)| near(spot));
-            self.left_spots.keep(|at| !round.is_far(at));
+            self.left_spots.0.retain(|left| !round.is_far(left.at));
         }
     }
 
@@ -1067,8 +1070,9 @@ impl ParkedCars {
         self.comes = comes;
     }
 
-    /// One car that wishes to leaves, if its whole way out is free: in one tick it goes from the list
-    /// and begins to pull out in the traffic.
+    /// One car that wishes to go drives off, if its whole way out is free: in one tick it goes from
+    /// the list and begins to pull out in the traffic. If only the count of its district keeps it, it
+    /// asks for room there.
     fn one_drives_off(
         &mut self,
         world: &mut World,
@@ -1084,9 +1088,19 @@ impl ParkedCars {
             self.wishes.forget(spot);
             return;
         }
-        if let Some(leaver) = self.may_drive_off(world, lanes, round, spot)
-            && self.drives_off(world, lanes, leaver, hooks)
-        {
+        let Some(leaver) = self.may_drive_off(world, lanes, round, spot) else {
+            return;
+        };
+        if !leaver.has_room {
+            if let Some(mut density) = world.remove_resource::<TrafficDensity>() {
+                if let Some(map) = world.resource::<DistrictMap>() {
+                    density.asks_room(map, leaver.ends[0]);
+                }
+                world.insert_resource(density);
+            }
+            return;
+        }
+        if self.drives_off(world, lanes, leaver, hooks) {
             self.wishes.forget(spot);
             if let Some((at, _)) = self.streets.spot(spot) {
                 self.left_spots.note(spot, at.middle, self.ticks, hz);
@@ -1140,7 +1154,8 @@ impl ParkedCars {
         has > keeps(wanted)
     }
 
-    /// Everything that is asked of a car before it drives off. Reads only.
+    /// Everything that is asked of a car before it drives off. The count of its district comes last, so
+    /// that only one that could go in this very tick asks for room. Reads only.
     fn may_drive_off(
         &self,
         world: &World,
@@ -1185,7 +1200,7 @@ impl ParkedCars {
             },
             pos,
         );
-        if tier == PopTier::Virtual || !density.has_room(city.map, pos) {
+        if tier == PopTier::Virtual {
             return None;
         }
 
@@ -1264,6 +1279,7 @@ impl ParkedCars {
             car,
             ends,
             forward,
+            has_room: density.has_room(city.map, ends[0]),
         })
     }
 
@@ -1284,6 +1300,7 @@ impl ParkedCars {
             car,
             ends,
             forward,
+            has_room: _,
         } = leaver;
         let Some(mut traffic) = world.remove_resource::<TrafficVehicles>() else {
             return false;

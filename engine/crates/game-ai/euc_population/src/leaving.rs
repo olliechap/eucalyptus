@@ -82,16 +82,16 @@ pub(crate) fn keeps(wanted: usize) -> usize {
 
 /// A spot that cars drove off from.
 #[derive(Clone, Copy, Debug)]
-struct Left {
+pub(crate) struct Left {
     spot: SpotKey,
-    at: WorldPos,
+    pub(crate) at: WorldPos,
     times: u32,
     empty_until: u64,
 }
 
 /// The spots that cars drove off from, the one left longest ago first.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LeftSpots(Vec<Left>);
+pub(crate) struct LeftSpots(pub(crate) Vec<Left>);
 
 impl LeftSpots {
     fn of(&self, spot: SpotKey) -> Option<&Left> {
@@ -118,11 +118,6 @@ impl LeftSpots {
             times,
             empty_until: tick + EMPTY_S * hz,
         });
-    }
-
-    /// Keeps those that are in reach.
-    pub(crate) fn keep(&mut self, is_in_reach: impl Fn(WorldPos) -> bool) {
-        self.0.retain(|left| is_in_reach(left.at));
     }
 }
 
@@ -241,7 +236,7 @@ mod tests {
         }
         assert_eq!(left.times(spot(1), 9_000), Some(0));
         assert_eq!(left.times(spot(2), 9_000), None);
-        left.keep(|_| false);
+        left.0.retain(|left| left.at != WorldPos::ORIGIN);
         assert_eq!(left.times(spot(2), 9_000), Some(0));
     }
 

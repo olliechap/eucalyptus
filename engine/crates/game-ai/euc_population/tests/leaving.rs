@@ -11,6 +11,7 @@ mod stops;
 mod town;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use errands::side_by_side;
@@ -706,10 +707,23 @@ fn send_own(town: &mut Town, stops: &StopsAgain, count: u64) {
 
 #[test]
 fn a_spot_has_one_holder() {
+    let left = AtomicU32::new(0);
+    // Unoptimised one town is enough.
+    let seeds = &[7, 8, 9][..if cfg!(debug_assertions) { 1 } else { 3 }];
+    side_by_side(seeds, |seed| {
+        left.fetch_add(one_holder(seed), Ordering::Relaxed);
+    });
+    let left = left.into_inner();
+    println!("{left} left in all");
+    assert!(left >= if cfg!(debug_assertions) { 6 } else { 60 });
+}
+
+/// A town with this seed, in every tick. How many drove off.
+fn one_holder(seed: u64) -> u32 {
     const COUNT: u64 = 150;
     let minutes = if cfg!(debug_assertions) { 2 } else { 10 };
     let stops = StopsAgain {
-        seed: 7,
+        seed,
         stops_s: (5.0, 40.0),
         least_m: 20.0,
         ..StopsAgain::default()
@@ -722,6 +736,10 @@ fn a_spot_has_one_holder() {
     town.sources(vec![source]);
     let tables = city(0.6, 45.0, 12.0);
     town.dense(tables, Vec::new(), 1);
+    town.world
+        .resource_mut::<TrafficDensity>()
+        .unwrap()
+        .max_cars = 200;
     let others = |town: &Town| town.world.entities().count() - town.live().len();
     let has_body = |s: &ShownCar| s.entity.is_some();
     let nobody = others(&town) - list(&town).iter().filter(|s| has_body(s)).count();
@@ -790,9 +808,10 @@ fn a_spot_has_one_holder() {
     println!(
         "{told_of} left, {back} spots taken again, {kerb} stops, {most} cars, target {target}"
     );
-    assert!(told_of > minutes as usize && kerb > 2 * minutes as u32);
+    assert!(kerb > 2 * minutes as u32);
     assert!(cfg!(debug_assertions) || back > 0);
     assert!(told.crashed.lock().unwrap().is_empty());
+    told_of as u32
 }
 
 /// How many cars stand on each piece of a street: its side, and which of the cells of 160 m.
@@ -860,30 +879,37 @@ fn the_share_holds() {
     );
 }
 
+/// A town that is all in reach, so no car ever leaves it: 47 cars are wanted in it.
+fn closed_town(rate: f32) -> Town {
+    let lanes = parked_grid(4, 4, 100.0).graph();
+    let mut town = Town::new(lanes, anywhere(), Told::default());
+    ground(&mut town.world, 1_500.0);
+    town.dense(city(0.5, 12.0, rate), Vec::new(), 1);
+    town.world.insert_resource(ParkedCars::new(5, vehicles()));
+    town.sources(everywhere(150.0, 150.0));
+    town
+}
+
+/// How many cars there may be: 1.1 times what the hour wants.
+fn most_cars(town: &Town) -> u32 {
+    (1.1 * town.density().stats().target).ceil() as u32
+}
+
 #[test]
 fn the_traffic_keeps_its_count() {
     let minutes = if cfg!(debug_assertions) { 10 } else { 60 };
     side_by_side(&[0.0, 4.0, 12.0], |rate| {
-        let lanes = parked_grid(4, 4, 100.0).graph();
-        let mut town = Town::new(lanes, anywhere(), Told::default());
-        ground(&mut town.world, 1_500.0);
-        town.dense(city(0.5, 12.0, rate), Vec::new(), 1);
-        town.world.insert_resource(ParkedCars::new(5, vehicles()));
-        town.sources(everywhere(150.0, 150.0));
+        let mut town = closed_town(rate);
         let (mut most, mut error, mut looks) = (0, 0.0f32, 0u32);
         for tick in 0..minutes * MINUTE {
-            let made = town.populate();
-            let target = town.density().stats().target;
+            town.populate();
             let live = town.flow().stats().cars;
             // It learns its target in the first half second.
             if tick < MINUTE {
                 continue;
             }
-            let may = (1.1 * target).ceil() as u32;
-            assert!(
-                live <= may,
-                "tick {tick}: {live} cars, {may} may be, {made:?}"
-            );
+            let may = most_cars(&town);
+            assert!(live <= may, "tick {tick}: {live} cars, {may} may be");
             most = most.max(live);
             if tick % SECOND == 0 {
                 error += town.density().stats().density_error.unwrap_or(0.0);
@@ -898,6 +924,41 @@ fn the_traffic_keeps_its_count() {
         );
         assert_eq!(left > 0, rate > 0.0);
     });
+}
+
+#[test]
+fn a_closed_town_goes_on() {
+    let minutes = if cfg!(debug_assertions) { 20 } else { 60 };
+    let mut town = closed_town(4.0);
+    // Somebody looks down a street, over a junction.
+    let source = camera(100.0, 92.0, Vec3::X);
+    for _ in 0..10 * SECOND {
+        town.populate();
+    }
+    town.sources(vec![source]);
+    let live = |town: &Town| -> BTreeMap<AgentId, WorldPos> {
+        let flow = town.flow();
+        let place = |id| Some((id, flow.pose(&town.lanes, id)?.pos));
+        flow.ids().filter_map(place).collect()
+    };
+    let (mut had, mut went, mut by_quarter) = (live(&town), 0, Vec::new());
+    for tick in 1..=minutes * MINUTE {
+        town.populate();
+        let now = live(&town);
+        for (id, pos) in had.iter().filter(|(id, _)| !now.contains_key(id)) {
+            went += 1;
+            let sees = source.view.unwrap().sees(source.pos, *pos);
+            assert!(!sees, "tick {tick}: {id:?} went in view at {pos:?}");
+        }
+        assert!(now.len() as u32 <= most_cars(&town), "tick {tick}");
+        had = now;
+        if tick % (minutes * MINUTE / 4) == 0 {
+            by_quarter.push(parked(&town).stats().drove_off);
+        }
+    }
+    println!("drove off by the end of each quarter: {by_quarter:?}; {went} went unseen");
+    assert!(by_quarter[3] >= if cfg!(debug_assertions) { 13 } else { 40 });
+    assert!(by_quarter[3] - by_quarter[2] >= 5);
 }
 
 /// The town of stops with this rate, or without a density at all: its flow, records and list in every
