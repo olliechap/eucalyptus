@@ -161,8 +161,22 @@ world.insert_resource(RoadUsers(on_foot.collect()));
 - **A horn.** `traffic.flow().blocked()` gives each car that stands because of somebody, and for how many seconds.
   A car that waits at a red light behind the player is not among them.
 - **Clear the street.** In a street of one lane cars wait for ever behind what stands in it.
-- They brake at 8 m/s² at most, so one who jumps out in front of a car is still reached. What that does to them is the
-  game's.
+- They brake at 8 m/s² at most, so one who jumps out in front of a car is still reached.
+
+## Cars are solid
+
+Within 80 m of a source a car has a body: a player's car stops at it, a shot hits it, and it pushes loose things and people
+out of its way. Nothing is needed for it but the physics you have. `TrafficVehicles::max_bodies` (64) is the most at once,
+the nearest first; 0 turns it off.
+
+- **What it does to a person is the game's.** They are pushed along, and not hurt. `CharacterMovement::pushed_by_mover`
+  says that something moved into a pawn. Look for the vehicle next to the pawn, and take the harm from its
+  `vehicle_velocity`.
+- **At 20 m/s somebody in the way is pushed; at 25 m/s the car goes through them.** Name them in `RoadUsers`, and the car
+  brakes.
+- Nobody rides on a roof: the car drives away from under them.
+- **Past 80 m a shot passes through on the server.** Give a sniper's target a source of its own if that matters.
+- **There are no crashes yet.** The traffic's car is as heavy as a wall: a player's car stops dead at it (POP-29).
 
 ## Parked cars
 
@@ -201,13 +215,12 @@ Nothing else is needed: `population_tick_on_lanes` does the rest, with traffic o
 
 Only the server runs traffic. Call `make_networked_vehicle` in `spawned`; clients see the cars like any vehicle somebody else
 drives, and install no `TrafficVehicles`. Give every player a source with a view: a source without one sees nobody, and cars
-come and go in plain sight from `min_spawn_m`, 25 m.
+come and go in plain sight from `min_spawn_m`, 25 m. The server has the bodies of the cars near its players, so both sides
+agree on who touches one and who hits one.
 
 ## What is not built yet
 
-- **Cars have no body.** Players walk and drive through them and shots pass through. Online it is worse: a client gives them
-  bodies and the server does not, so a player who walks into one is stopped and then moved. Keep online players off
-  streets with traffic for now (POP-28).
+- **A car of the traffic does not crash.** It cannot be pushed off its line (POP-29).
 - Cars do not swerve, or drive on by themselves after a crash (POP-14).
 - Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
   Greens do not grow with the line of cars,

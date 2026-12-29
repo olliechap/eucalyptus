@@ -1,4 +1,4 @@
-//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-27), against
+//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-27, POP-28), against
 //! `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
@@ -220,6 +220,10 @@ fn bench_traffic_vehicles() {
     // Alone in this process for the whole bench (VER-26).
     let _alone = bench::exclusive();
     let mut town = town_of_vehicles();
+    // What bodies cost is `bench_traffic_bodies`'.
+    set_most(&mut town, 0);
+    town.tick();
+    assert_eq!(bodies(&town), 0);
     let follow = |town: &Town| {
         let took = town.world.system_timings();
         took.iter().find(|t| t.0 == "vehicles.follow").unwrap().1
@@ -242,9 +246,123 @@ fn bench_traffic_vehicles() {
         })
         .collect();
     assert_eq!(moving(&town).0, 150);
+    assert_eq!(bodies(&town), 0);
     bench::record("euc_population::bench_traffic_vehicles", "ms", &samples);
     let follow = (follow(&town) - before) as f64 / f64::from(ticks) * 1.0e-6;
     println!("worst tick {worst:.4} ms; beside it vehicles.follow takes {follow:.4} ms");
+
+    // As a game has it. Not a budget.
+    set_most(
+        &mut town,
+        TrafficVehicles::new(HZ, town::models()).unwrap().max_bodies,
+    );
+    for _ in 0..5 * HZ {
+        town.tick();
+    }
+    let mut spent = 0.0;
+    for _ in 0..5 * TICKS {
+        town.tick += 1;
+        let start = Instant::now();
+        population_tick_on_lanes(&mut town.world, town.tick, &mut town.lanes, None);
+        spent += start.elapsed().as_secs_f64() * 1_000.0;
+        town.world.run_schedule();
+    }
+    assert!(bodies(&town) > 0);
+    println!("{:.4} ms with bodies", spent / f64::from(5 * TICKS));
+}
+
+fn set_most(town: &mut Town, most: u32) {
+    let traffic = town.world.resource_mut::<TrafficVehicles>();
+    traffic.unwrap().max_bodies = most;
+}
+
+fn bodies(town: &Town) -> u32 {
+    let traffic = town.world.resource::<TrafficVehicles>();
+    traffic.unwrap().bodies()
+}
+
+/// [`town_of_vehicles`] on a floor twice, with bodies for the cars near two sources and without any.
+struct Solid {
+    with: Town,
+    without: Town,
+}
+
+impl Solid {
+    fn new() -> Self {
+        let [with, without] = [64, 0].map(|most| {
+            let mut town = town_of_vehicles();
+            town::ground(&mut town.world, 1_000.0);
+            set_most(&mut town, most);
+            let near = [(90.0, 90.0), (210.0, 210.0)];
+            town.sources(
+                near.iter()
+                    .flat_map(|at| town::everywhere(at.0, at.1))
+                    .collect(),
+            );
+            for _ in 0..5 * HZ {
+                town.tick();
+            }
+            town
+        });
+        Self { with, without }
+    }
+
+    /// What a whole tick took in ms, with bodies and without, the one or the other first.
+    fn tick(&mut self) -> [f64; 2] {
+        let mut took = [0.0; 2];
+        let mut towns = [(0, &mut self.with), (1, &mut self.without)];
+        if towns[0].1.tick % 2 == 0 {
+            towns.reverse();
+        }
+        for (i, town) in towns {
+            let start = Instant::now();
+            town.tick();
+            took[i] = start.elapsed().as_secs_f64() * 1_000.0;
+        }
+        took
+    }
+}
+
+#[test]
+fn the_bodies_of_the_bench_go_with_the_cars() {
+    let solid = Solid::new();
+    assert_eq!(bodies(&solid.without), 0);
+    assert!(
+        (20..=45).contains(&bodies(&solid.with)),
+        "{}",
+        bodies(&solid.with)
+    );
+}
+
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn bench_traffic_bodies() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut solid = Solid::new();
+    let (mut worst, mut ticks, mut having) = ([0.0f64; 2], 0u32, 0);
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let [with, without] = solid.tick();
+                worst = [worst[0].max(with), worst[1].max(without)];
+                spent += with - without;
+                having += bodies(&solid.with);
+                ticks += 1;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_traffic_bodies", "ms", &samples);
+    let having = f64::from(having) / f64::from(ticks);
+    let ms = samples.iter().sum::<f64>() / samples.len() as f64;
+    println!(
+        "{having:.1} bodies, {:.5} ms each; worst tick {:.4} ms with them, {:.4} ms without",
+        ms / having,
+        worst[0],
+        worst[1]
+    );
 }
 
 #[test]

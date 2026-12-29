@@ -1,15 +1,22 @@
 //! A warm traffic tick allocates nothing (POP-02, POP-16): signals and cars, with lights
 //! and without, cars that change lanes too, and 64 road users (POP-27), once the step's scratch
-//! has grown to the cars. Its own test binary without libtest's harness, so nothing else
+//! has grown to the cars; nor do the bodies of the cars near a source (POP-28), in a tick in which
+//! none comes or goes. Its own test binary without libtest's harness, so nothing else
 //! allocates while the counting allocator counts.
 
 #[path = "support/roads.rs"]
 mod roads;
+#[path = "support/town.rs"]
+mod town;
 
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_nav::LaneId;
-use euc_population::{AgentId, DriverParams, RoadUser, SignalPlan, Traffic, TrafficCar};
+use euc_population::{
+    AgentId, DriverParams, NoHooks, RoadUser, SignalPlan, Traffic, TrafficCar, TrafficVehicles,
+};
+use euc_vehicles::has_path_body;
+use town::{anywhere, everywhere, ground, Town};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -19,6 +26,51 @@ fn main() {
         warm_ticks(lights, roads::grid(4, 100.0));
         warm_ticks(lights, roads::wide_grid(4, 100.0));
     }
+    bodies();
+}
+
+/// The same streets with bodies and without: a tick in which no body comes or goes allocates as
+/// much in both.
+fn bodies() {
+    let mut towns = [64, 0].map(|most| {
+        let mut town = Town::new(roads::grid(4, 100.0).graph(), anywhere(), NoHooks);
+        ground(&mut town.world, 1_000.0);
+        town.fill(150, 16.0, 1);
+        let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
+        traffic.max_bodies = most;
+        town.sources(everywhere(150.0, 150.0));
+        for _ in 0..60 * town::HZ {
+            town.tick();
+        }
+        town
+    });
+    let having = |town: &Town| -> Vec<AgentId> {
+        let live = town.live().into_iter();
+        let live = live.filter(|l| has_path_body(&town.world, l.1));
+        live.map(|l| l.0).collect()
+    };
+    let (mut still, mut came, mut most) = (0, 0, 0);
+    for _ in 0..1_200 {
+        let before = having(&towns[0]);
+        let spent = towns.each_mut().map(|town| {
+            let before = GLOBAL.report().allocations;
+            town.populate();
+            let spent = GLOBAL.report().allocations - before;
+            town.world.run_schedule();
+            spent
+        });
+        most = most.max(before.len());
+        if having(&towns[0]) == before {
+            assert_eq!(spent[0], spent[1], "a warm tick with bodies allocated");
+            still += 1;
+        } else {
+            came += u32::from(spent[0] > spent[1]);
+        }
+    }
+    println!("traffic_alloc: ok, {still} ticks with up to {most} bodies, 0 allocations");
+    assert!(still > 600 && most > 20);
+    // The count sees a body that comes.
+    assert!(came > 0);
 }
 
 fn warm_ticks(lights: bool, roads: roads::Roads) {

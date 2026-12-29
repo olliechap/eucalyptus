@@ -9,10 +9,12 @@ use euc_ecs::{Entity, Resource, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_nav::{LaneGraph, LaneId, LaneKind, LaneKindMask};
 use euc_vehicles::{
-    Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleModel, VehicleModels, VehicleSpawn,
+    give_path_body, take_path_body, Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleModel,
+    VehicleModels, VehicleSpawn,
 };
 
 use crate::lane_change::needs;
+use crate::parked_cars::{ground_m, BODIES_PER_TICK, BODY_GOES_M, BODY_M, NEARER_M};
 use crate::road_users::{RoadUser, RoadUsers, Vehicles};
 use crate::tiers::unseen;
 use crate::traffic::{
@@ -20,8 +22,8 @@ use crate::traffic::{
 };
 use crate::{
     AgentId, AgentKind, ArchetypeId, DriverParams, LiveMembers, MemberPose, ParkedCars,
-    PopulationError, PopulationMember, TierRules, TierSource, Traffic, TrafficCar,
-    TrafficController, TrafficFlow, VirtualAgent, VirtualFlags,
+    PopulationError, PopulationMember, PopulationSources, PopulationTiers, TierRules, TierSource,
+    Traffic, TrafficCar, TrafficController, TrafficFlow, VirtualAgent, VirtualFlags,
 };
 
 /// Traffic members that come alive in one tick at most, and those that try to. A try looks at
@@ -38,6 +40,10 @@ const AHEAD_M: f32 = 1.0;
 /// The share of the speed that would just stop by the lane's end, or where it has to change out
 /// of the lane, at which a car comes in.
 const STOPS_WELL: f32 = 0.95;
+/// Ticks between two looks at which cars are near enough for a body.
+const LOOK_TICKS: u64 = 2;
+/// How long a car whose place refused it a body waits before it asks again, in s.
+const REFUSED_S: f32 = 0.5;
 /// Points of a path this close along the ground are one.
 const LEAST_STEP_M: f32 = 0.05;
 
@@ -60,8 +66,14 @@ struct Run {
     /// From its nose back to its front axle.
     overhang_m: f32,
     length_m: f32,
+    /// Where its front is.
+    pos: WorldPos,
     /// Where its tail is; kept up only while it is to go.
     rear: WorldPos,
+    /// Its vehicle has a body, which its path moves.
+    has_body: bool,
+    /// Its place refused it one. It does not ask again before this tick.
+    asks_from: u64,
     /// The road under it went. It stands where it is until it can go unseen.
     lost: bool,
     /// There are too many: it drives on, and goes when it can go unseen.
@@ -113,6 +125,12 @@ pub(crate) struct NewCar {
 /// [`crate::population_tick_on_lanes`] drives it.
 #[derive(Clone, Debug)]
 pub struct TrafficVehicles {
+    /// The most cars with a body, round all sources together. Those near a source have one, which
+    /// people, shots and other vehicles meet; 0 for none.
+    pub max_bodies: u32,
+    /// How many have one.
+    bodies: u32,
+    ticks: u64,
     traffic: Traffic,
     dt: f32,
     models: BTreeMap<ArchetypeId, TrafficModel>,
@@ -126,6 +144,8 @@ pub struct TrafficVehicles {
     /// The entities of the cars.
     own: Vec<u64>,
     users: Vec<RoadUser>,
+    /// Where the sources are and soon will be.
+    places: Vec<WorldPos>,
 }
 
 impl Resource for TrafficVehicles {}
@@ -149,6 +169,9 @@ impl TrafficVehicles {
             }
         }
         Ok(Self {
+            max_bodies: 64,
+            bodies: 0,
+            ticks: 0,
             traffic: Traffic::new(tick_hz)?,
             dt: 1.0 / tick_hz as f32,
             models,
@@ -159,6 +182,7 @@ impl TrafficVehicles {
             vehicles: Vehicles::default(),
             own: Vec::new(),
             users: Vec::new(),
+            places: Vec::new(),
         })
     }
 
@@ -172,6 +196,11 @@ impl TrafficVehicles {
 
     pub fn signals_mut(&mut self) -> &mut TrafficController {
         &mut self.traffic.signals
+    }
+
+    /// How many cars have a body now.
+    pub fn bodies(&self) -> u32 {
+        self.bodies
     }
 
     /// Whether this member gets a car, or nothing.
@@ -207,6 +236,102 @@ impl TrafficVehicles {
                 && let Some(path) = world.get::<KinematicPath>(entity)
             {
                 run.rear = back_along(path, run.length_m - run.overhang_m).unwrap_or(run.rear);
+            }
+        }
+        self.ticks += 1;
+        if self.ticks.is_multiple_of(LOOK_TICKS) || self.bodies > self.max_bodies {
+            self.bodies_go(world, live);
+            self.bodies_come(world, live);
+        }
+    }
+
+    /// Takes the bodies of the cars that are far from every source, and of the furthest where
+    /// there are more than may be.
+    fn bodies_go(&mut self, world: &mut World, live: &LiveMembers) {
+        self.places.clear();
+        if let (Some(tiers), Some(sources)) = (
+            world.resource::<PopulationTiers>(),
+            world.resource::<PopulationSources>(),
+        ) {
+            let all = sources.0.iter().flat_map(|s| s.places(&tiers.rules));
+            self.places
+                .extend(all.filter(|at| at.0.x.is_finite() && at.0.z.is_finite()));
+        }
+        if self.bodies == 0 {
+            return;
+        }
+        for (id, run) in &mut self.runs {
+            if run.has_body && ground_m(&self.places, run.pos) > BODY_GOES_M {
+                take_body(world, live, *id, run, &mut self.bodies);
+            }
+        }
+        while self.bodies > self.max_bodies {
+            let Some((_, id)) = self.furthest_body() else {
+                return;
+            };
+            self.take_body_of(world, live, id);
+        }
+    }
+
+    /// The car with a body that is furthest from every source, and how far.
+    fn furthest_body(&self) -> Option<(f64, AgentId)> {
+        let with = self.runs.iter().filter(|(_, run)| run.has_body);
+        with.map(|(id, run)| (ground_m(&self.places, run.pos), *id))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    fn take_body_of(&mut self, world: &mut World, live: &LiveMembers, id: AgentId) {
+        if let Some(run) = self.runs.get_mut(&id) {
+            take_body(world, live, id, run, &mut self.bodies);
+        }
+    }
+
+    /// The nearest cars without a body ask for theirs. The flow knows nothing of it.
+    fn bodies_come(&mut self, world: &mut World, live: &LiveMembers) {
+        if self.places.is_empty() || self.max_bodies == 0 {
+            return;
+        }
+        let mut nearest: [Option<(f64, AgentId)>; BODIES_PER_TICK] = [None; BODIES_PER_TICK];
+        for (id, run) in &self.runs {
+            if run.has_body || run.asks_from > self.ticks {
+                continue;
+            }
+            let far_m = ground_m(&self.places, run.pos);
+            let last = nearest[BODIES_PER_TICK - 1];
+            if far_m > BODY_M || last.is_some_and(|last| last.0 <= far_m) {
+                continue;
+            }
+            nearest[BODIES_PER_TICK - 1] = Some((far_m, *id));
+            nearest.sort_unstable_by(|a, b| {
+                let far = |of: &Option<(f64, AgentId)>| of.map_or(f64::INFINITY, |of| of.0);
+                far(a).total_cmp(&far(b))
+            });
+        }
+        for (far_m, id) in nearest.into_iter().flatten() {
+            let mut gives_way = None;
+            if self.bodies >= self.max_bodies {
+                match self.furthest_body() {
+                    Some((other_m, other)) if other_m > far_m + NEARER_M => {
+                        gives_way = Some(other);
+                    }
+                    _ => return,
+                }
+            }
+            let given = live
+                .entity(id)
+                .is_some_and(|entity| give_path_body(world, entity).is_ok());
+            let Some(run) = self.runs.get_mut(&id) else {
+                continue;
+            };
+            run.has_body = given;
+            if !given {
+                run.asks_from = self.ticks + (REFUSED_S / self.dt).round() as u64;
+                continue;
+            }
+            self.bodies += 1;
+            // Only now, for the place could have refused.
+            if let Some(other) = gives_way {
+                self.take_body_of(world, live, other);
             }
         }
     }
@@ -268,6 +393,7 @@ impl TrafficVehicles {
                 if let Some(entity) = entity {
                     // Or it would drive off by itself when the game is done with it.
                     let _ = world.remove::<KinematicPath>(entity);
+                    take_path_body(world, entity);
                 }
             }
         }
@@ -279,7 +405,9 @@ impl TrafficVehicles {
     /// The car is no longer one of these.
     pub(crate) fn forget(&mut self, id: AgentId) {
         self.traffic.flow.remove(id);
-        self.runs.remove(&id);
+        if self.runs.remove(&id).is_some_and(|run| run.has_body) {
+            self.bodies -= 1;
+        }
     }
 
     /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
@@ -419,7 +547,10 @@ impl TrafficVehicles {
             places: [(0.0, 0.0); 4],
             overhang_m: (half_length + axle_m).max(0.0),
             length_m,
+            pos: front,
             rear,
+            has_body: false,
+            asks_from: 0,
             lost: false,
             leaves: false,
         };
@@ -479,6 +610,15 @@ fn is_car(lanes: &LaneGraph, id: LaneId) -> bool {
     lanes.lane(id).is_some_and(|l| l.kind() == LaneKind::Car)
 }
 
+fn take_body(world: &mut World, live: &LiveMembers, id: AgentId, run: &mut Run, bodies: &mut u32) {
+    if let Some(entity) = live.entity(id) {
+        take_path_body(world, entity);
+    }
+    if std::mem::take(&mut run.has_body) {
+        *bodies -= 1;
+    }
+}
+
 fn stand(world: &mut World, entity: Entity) {
     if let Some(path) = world.get_mut::<KinematicPath>(entity) {
         path.speed_mps = 0.0;
@@ -519,6 +659,7 @@ fn drive(
     if let Some(at) = world.get_mut::<MemberPose>(entity) {
         at.pos = pose.pos;
     }
+    run.pos = pose.pos;
     true
 }
 

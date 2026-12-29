@@ -10,18 +10,19 @@
 
 ## Where the code stands
 
-`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the district map over
-world partition's leaf cells, spawn-tile capacity and the density field. Cooked district and capacity payloads stream
-with world partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the `DistrictMap`
-and `CapacityMap`. The virtual store and its coarse simulation are POP-03 (review): records for every member without
-an entity, stepped at 1 Hz near a source and 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual
+`euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the district map over world
+partition's leaf cells, spawn-tile capacity and the density field. Cooked district and capacity payloads stream with
+world partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the `DistrictMap` and
+`CapacityMap`. The virtual store and its coarse simulation are POP-03 (review): records for every member without an
+entity, stepped at 1 Hz near a source and 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual
 agents come alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s dwell, through
 `PopulationPlugin`. Cars made to meet the density field are POP-11 (review). View cones and `pop_spawn` are on `det`
-(POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a headless session, density per tile
-and heatmaps. Cars that follow the lanes and stop at signals are POP-02 (review), a model with no entities; POP-13
-(review) makes them vehicles, and POP-16 and POP-22 (review) let them give way to each other at junctions. POP-15 (review) lets them
-change lanes. Parked cars in the parking lanes are POP-17 (review). POP-27 (review) lets
-traffic see whatever else is in the road. The other WPs are outlines. Settings: 18 keys, 11 live.
+(POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a headless session, density per tile and
+heatmaps. Cars that follow the lanes and stop at signals are POP-02 (review), a model with no entities; POP-13 (review)
+makes them vehicles, and POP-16 and POP-22 (review) let them give way to each other at junctions. POP-15 (review) lets
+them change lanes. Parked cars in the parking lanes are POP-17 (review). POP-27 (review) lets traffic see whatever else
+is in the road, and POP-28 (review) gives the cars near a source a body. The other WPs are outlines. Settings: 18 keys,
+11 live.
 
 ## Work packages
 
@@ -1950,11 +1951,7 @@ A `pop_*` tool for traffic.
 
 **Limits to write down.**
 
-- Cars have no body: a player walks and drives through them, and shots pass through on the server. This ends with
-  POP-28.
-- Online it shows more: a client gives every networked vehicle a body, and the server gives these none. A player who
-  walks into a car is stopped by their own client and then put right by the server. Until POP-28, keep online players
-  off streets with traffic.
+- Cars further than 80 m from every source have no body on the server, and nearer ones have one since POP-28.
 - A live car wanders; it does not drive to its record's destination. Back as a record, it goes there from where it is.
 - A member whose trip goes straight across country gets a car only near a road. Give it routes on the lanes.
 - A car the game took is still a member: the game keeps `MemberPose` current, or population takes the car away.
@@ -1996,7 +1993,7 @@ overlapping, in bends too, and a networked car is drawn at most 0.066 m from whe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | POP-27, POP-28, BEH-12 | todo |
+| P5 | M | POP-29, BEH-12 | todo |
 
 **Scope.** Outline, filed by `reviews/next3-ruling.md`, cut by `reviews/next5-ruling.md`; expand before starting. What is
 left: cars that leave their line, to swerve, to drive on after a crash, to chase. Reduced and Full cars steer through
@@ -3140,7 +3137,6 @@ worst tick, and beside it what finding the vehicles costs with 50 parked bodies.
 
 **Limits to write down.**
 
-- Cars have no body until POP-28. They stop for the player, but one who walks or drives into them passes through.
 - They give way to nobody who is not in their way yet: at a junction a player is not a car with a claim. They see one
   who crosses a second before.
 - A street of one lane stays shut behind something that stands in it. Nobody turns round or drives over the kerb.
@@ -3200,18 +3196,291 @@ car that stands before the person with a gap, the next one behind it, and both g
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-27 | todo |
+| P4 | M | POP-27 | review |
 
-**Scope.** Outline, filed by `reviews/next5-ruling.md`; expand before starting. A traffic car near a source gets a
-kinematic body that goes where its path says, so a person, a shot and the player's car stop at it. The flow still moves
-it. To settle:
-- *Who makes the body*: vehicles, for population has no edge to physics. VEH-D1 says one chassis body; `vehicles.lod`
-  owns who has one. How near, how many, and that one comes or goes only where nothing stands in it.
-- *A crash.* A kinematic body pushes as hard as it likes. Above some strike it becomes a Reduced vehicle with its speed
-  and brakes on, leaves the flow as one the game took, and POP-27 stops the others behind it. Who clears it away.
-- *Somebody between a car and a wall*, on its roof, or lying before it. What the car does to a person it hits.
-- *Online*: clients give these cars bodies already and the server does not. With this the two agree; measure it.
-- The cost of 150 with 30 near.
+**Goal.** Nobody walks, drives or shoots through a traffic car near a player, on the server as on the clients. The
+traffic itself runs as before, to the bit, and nothing is seen to change when a body comes or goes.
+
+**Read first.** `reviews/next6-ruling.md`. In `euc_vehicles`: `src/plugin.rs` (`ChassisSystem`), `src/follow.rs`
+(`FollowSystem::step`), `src/lod.rs` (`stand`), `src/external.rs`. In `euc_population`: `src/traffic_vehicles.rs`
+(`step`, `let_go`), `src/parked_cars.rs` (`bodies_come`, `Round`). In `euc_physics`: the head of `src/tick_interp.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/path_body.rs` (new), `src/lib.rs` | The mark and three functions |
+| `euc_vehicles` `src/plugin.rs` | Registers the mark; `ChassisSystem` gives such a vehicle its followed body |
+| `euc_vehicles` `src/follow.rs` | Tracks a vehicle for drawing when it is first put on its path (D4) |
+| `euc_population` `src/traffic_vehicles.rs` | Who has a body: step 4 |
+| `euc_population` `src/parked_cars.rs` | `BODY_M`, `BODY_GOES_M`, `NEARER_M`, `ground_m` become `pub(crate)`, for one set of numbers |
+| `euc_population` `src/plugin.rs`, `AGENT.md` | Hands the sources over; one paragraph |
+| Tests: `euc_vehicles` `tests/path_body.rs` (new); `euc_population` `tests/traffic_bodies.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs`; `euc_gameplay_net` `tests/vehicle_world.rs`, `tests/vehicle_shots.rs` | Below |
+| `euc_client` `examples/traffic.rs` | Key 5: a street corner with loose crates and a person who does not look; a car with a body has another tint |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+`euc_gameplay_net` changes in its tests only. As I read them its sources need nothing; if you find that they do, stop
+and tell me.
+
+**API.**
+
+```rust
+// euc_vehicles
+/// Gives a Kinematic vehicle a chassis body that goes where its path takes it, from this tick on. What is dynamic is
+/// pushed by it, and it is pushed by nothing. Call it before [`VehicleSet::PREPARE`]. Refuses one that is not
+/// Kinematic, that a network moves, or whose model is not loaded, and a place where something that moves stands.
+/// Nothing happens to one that has it already.
+pub fn give_path_body(world: &mut World, vehicle: Entity) -> Result<(), VehicleError>;
+/// Takes it away again.
+pub fn take_path_body(world: &mut World, vehicle: Entity);
+pub fn has_path_body(world: &World, vehicle: Entity) -> bool;
+
+// euc_population
+impl TrafficVehicles {
+    /// The most cars with a body, round all sources together: 64 unless you say otherwise. 0 for none.
+    pub max_bodies: u32;   // a public field
+    /// How many have one now.
+    pub fn bodies(&self) -> u32;
+}
+```
+
+**Steps.**
+
+1. **The mark.** `PathBody`, a private component without fields, registered with `register_reflected` like the others,
+   so that a saved or copied world keeps it. `give_path_body` asks for room as `stand` does, with the kept or the
+   model's collider at the vehicle's `WorldTransform`, and drops the hits whose body is `BodyKind::Static`, sensors,
+   and its own. Its refusal is `VehicleError::CannotPlace` with a reason.
+2. **The chassis system.** Read the mark in the same query. A Kinematic vehicle with it and with a loaded model gets
+   `followed_body()`, its collider and no `Wheels`; without it, `NoBody` as now. "Followed" is now asked in two
+   places, for `new_rigid` and again in `Change::Body`: make it one function of both, or the second gives the wrong
+   body. Such a body must not be in `started`. On a vehicle of another fidelity the mark says nothing.
+3. **Drawing.** Where `FollowSystem::step` inserts `Follow`, after it wrote the new `WorldTransform`: if the world has
+   a `TickAlpha`, `PreviousTransform::track`. Not before that write, or the first frame is drawn from where the car
+   was spawned. A server has no `TickAlpha` and does nothing.
+4. **Who has one.** `let_go` takes the mark off whatever it lets go of. At the end of `TrafficVehicles::step`, from
+   the places of the sources as `ParkedCars` takes them, and each car's `MemberPose`, with the buffers reused:
+   - one further than 96 m loses its body;
+   - of those within 80 m without one, the two nearest ask for it. At the cap, the furthest gives way to one that is
+     16 m nearer, and only once the new one was not refused;
+   - one that is refused waits half a second, kept in its `Run`, so that it does not stand in the way of others;
+   - without sources nobody comes. Without lanes the bodies stay as they are, and the cars stand.
+5. **The bench**, the spec's row, `budgets-sync --write`, the example, the guide.
+
+**Tests.** "Overlap" is how far a capsule or a box reaches into the car's box, from the transforms after the tick.
+
+| Test | Shows | Control |
+|---|---|---|
+| **`euc_vehicles` `tests/path_body.rs`** | | |
+| `a_body_goes_with_its_path` | Straight, round a bend of 8 m and up a slope at 14 m/s: after each tick the body is where the vehicle is, within 1 mm. The vehicle is where one without a body is, within 1 mm. `Velocity` is the same within 0.01 m/s. | *By hand*: a dynamic body in `Change::Body`. |
+| `it_comes_and_goes` | Given and taken 20 times on the way: one body or none, never two, no `Wheels`, and the material and layer that a game set on the collider are still there. | |
+| `not_into_somebody` | Refused with a person's capsule or a crate inside, granted once they are out, and granted on a kerb and on a ramp. | *By hand*: count static hits too, and the kerb refuses. |
+| `a_crate_in_the_road` | A crate of 20 kg and 0.5 m before a car at 14 m/s: it is thrown ahead, always finite, never faster than 28 m/s. A lorry over a crate of 0.7 m, and one of 0.8 m: the same. A player's car between a lorry at 3 m/s and a wall: finite, never faster than 10 m/s. The path's vehicle is, bit for bit, where it is without them. | |
+| `it_can_become_a_real_one` | Made `Reduced`, path removed, at 14 m/s: the next tick it has a dynamic body at 14 m/s within 0.2 and its place within 5 cm. | |
+| `drawn_as_before` | With a `TickRecorder` and three frames a tick at 14 m/s: from frame to frame the drawn car goes 7.8 cm, within 1 cm, while the body comes and goes. | *By hand*: leave out step 3. It must stand still for a tick. |
+| **`euc_population` `tests/traffic_bodies.rs`** | | |
+| `the_flow_does_not_notice` | 150 cars, ten minutes, one source that drives about, `max_bodies` 64 and 0: `state_hash` the same on every tick, every vehicle within 1 mm. The same at 0 and 3 workers, to the bit. | |
+| `those_near_have_one` | On every tick: nobody beyond 96 m has one, nobody within 80 m has gone without for more than 2 s, not more than `max_bodies`. With `max_bodies` 8, once the source has stood for 10 s they are the nearest eight, up to 16 m. | |
+| `a_person_is_pushed_not_passed` | Somebody who stands in the lane and is not in `RoadUsers`, at 8 and 14 m/s: after their own move they never overlap by more than 2 cm and go ahead at the car's speed. Print the same at 20 and 25 m/s. | `max_bodies` 0: the car goes through them. |
+| `beside_a_wall` | A wall 0.4 m from the car's side, somebody of 0.7 m between, cars at 14 m/s: never behind the wall, never pushed into it by more than 2 cm at the end of a tick, and once the cars are gone they walk 1 m away. | |
+| `on_the_roof` | Put on the roof of a car that stands at a light: they stand there; it drives off, they come down behind it, and the next car stops for them (they are in `RoadUsers`). | |
+| `the_parked_cars_stay_parked` | Cars and lorries, parked cars on both sides, ten minutes: `ParkedStats::gone` is 0. | |
+| `the_game_takes_one_with_a_body` | By each of the three ways in the guide: no mark, no kinematic body, one dynamic body or none, and the car behind stops. | |
+| `tests/traffic_alloc.rs` | A warm tick in which nobody comes or goes allocates nothing. | |
+| **`euc_gameplay_net`** | | |
+| `vehicle_world.rs`: `a_driver_stops_at_a_car_of_the_traffic` | At 50 ms, a player drives at 5 m/s against a networked car that stands on its path with a body, and holds the throttle for 3 s: both sides have it stopped, no overlap over 5 cm, not more than 3 corrections over 5 cm after the first half second. | The same without the body: corrections go on for as long as they push. Print both counts. |
+| `vehicle_shots.rs`: `a_shot_stops_at_a_car_of_the_traffic` | A networked car on its path passes at 14 m/s before a target: the server and the shooter agree that the car was hit, at 0 and 100 ms. | Without the body the server hits the target. |
+
+If the harness has pawns on foot beside vehicles (`common/rides.rs`), do the first of the two with somebody who walks
+as well.
+
+**Bench.** `bench_traffic_bodies` in `tests/bench.rs`: the town of `bench_traffic_vehicles` twice, side by side, with
+`max_bodies` 64 and with 0, the source where about 32 cars have a body. Time population's tick and the world's schedule
+together, and record the difference. Target 0.06 ms, limit 0.12 ms (`reviews/pop28-bench-ruling.md`). Print the number
+of bodies, the cost of one, and the worst tick. `bench_traffic_vehicles` stays within 5 % of **0.117 ms**, not of 0.110,
+and `bench_parked_cars` and `bench_road_users` within 5 % of the same machine's numbers from before.
+`bench_car_kinematic` stays under its target.
+
+**Settings.** None. **Goldens.** None.
+
+**Limits to write down.**
+
+- A car on its path cannot be pushed, and pushes as hard as it takes. Until POP-29 a player's car stops dead at it,
+  and is thrown by one that drives into it.
+- Nobody is hurt by it. `CharacterMovement::pushed_by_mover` says that something moved into a pawn; which car, and how
+  fast, the game asks.
+- At 20 m/s somebody in the way is pushed; at 25 m/s the car goes through them. It concerns only those whom the game does
+  not name in `RoadUsers`, or who come too late for the car to brake.
+- Somebody between two cars that both have a body can be pressed some centimetres into one: 6 cm in the example.
+- Somebody on the roof is not carried, nor is a car on a lorry's bed.
+- Beyond 80 m cars have no body on the server. A shot from further off passes through there, though the shooter's own
+  client shows a hit.
+- Somebody who is no source, more than 80 m from everybody who is, passes through as before.
+- A car whose place is taken when its body should come stays a ghost until the place is free.
+
+**Not in it.** Crashes, wrecks and damaged cars (POP-29). Swerving, driving on after a crash, chasing (POP-14). Damage
+to people: the game's. A body on parked cars further off. Being carried on a roof.
+
+**Done when.** The tests pass and every control by hand fails as told; the bench is under its target and the others
+hold; the usual gate passes with `check-server`, `check-code-pins`, `check-feature-tests` and `check-plan`.
+
+**Review.** The Decision Maker, with eight pictures half a second apart of key 5's view. Look for: tinted cars near
+the camera and plain ones far off; crates before a bumper and none inside a car; the person ahead of or beside the
+car, never in it; no car out of its lane.
+
+**Built, and what differs.**
+
+- **A followed body has the vehicle's centre of mass.** Without it the `Velocity` that physics writes back was up to
+  0.53 m/s off the path's in a bend, for the velocity is the one of another point. It is the same body that a network
+  client gives to somebody else's vehicle, so that one changed too, and rightly: the server sends the velocity of the
+  centre of mass (Decision Maker).
+- **The sources are read from the world**, as `ParkedCars` does it, so `src/plugin.rs` did not change.
+- **Which cars are near is looked at every second tick.** At every fourth a town full of cars gives its first bodies too
+  slowly, and one within 80 m went over 2 s without.
+- **`bench_traffic_vehicles` runs with `max_bodies` 0**, so that it goes on measuring what it did, and
+  `bench_traffic_bodies` has tighter limits than planned (`reviews/pop28-bench-ruling.md`). It has two sources, at
+  (90, 90) and (210, 210): one in the middle has only about 20 cars with a body.
+- **The network tests have 50 ms each way**, 100 there and back. With 100 each way, and players drawn 80 ms late as in
+  those tests, every claim is refused as too old, with traffic or without.
+- A crate of 0.5 m is thrown ahead by a car, and one of 0.8 m by a lorry. Smaller ones lie untouched under the box.
+- The example's street is key 5, with cars orange that have a body: six crates, and somebody who walks to and fro without
+  looking and is not in `RoadUsers`. Pictures were looked at in the review and are not in the repository.
+
+| Measured | |
+|---|---|
+| Velocity of the body against the path's | 0.0003 m/s apart at most |
+| A crate of 20 kg struck at 14 m/s, 0.5 m by a car, 0.8 m by a lorry | 14.1 and 14.2 m/s at most |
+| A player's car between a lorry at 3 m/s and a wall | 5.1 m/s at most |
+| 150 cars, ten minutes, a source that drives about | up to 45 bodies; `state_hash` the same on every tick as with none, and at 0 and 3 workers |
+| Somebody who stands in the lane, 8, 14 and 20 m/s | overlap 0, goes ahead at the car's speed. At 25 m/s the car goes through them |
+| Beside a wall 0.4 m from the car | never into the wall, and they walk away |
+| On the roof of a car that waits | come down behind it; the next car stops 2.3 m off |
+| Parked cars and lorries beside the traffic, ten minutes | none pushed; 64 parked and 27 driving bodies at once |
+| Online, a car at 5.6 m/s against one that stands | 1 mm deep, no correction over 5 cm after half a second; without the body 36 |
+| Online, on foot | not into it, no correction; without the body 17 |
+| Online, 24 shots through a line of cars, 0 and 50 ms each way | all agreed, 12 and 15 at cars; without bodies 12 and 9 agreed, none at a car |
+| `bench_traffic_bodies` | 0.035 ms for 29 bodies, 0.0012 ms each |
+| `bench_traffic_vehicles` | 0.114 to 0.116 ms, before 0.114 to 0.118. With 64 bodies allowed 0.122 to 0.129, for 0.75 % more instructions; that the rest is the memory cache, for physics runs between two ticks of population, is inferred and not measured |
+| `bench_parked_cars`, `bench_road_users` | as before |
+
+Each control by hand fails as told: a dynamic body in `Change::Body` breaks four tests, counting static things as in the
+way breaks `not_into_somebody`, and leaving out the tracking breaks `drawn_as_before`.
+
+### POP-29 A crash takes a car out of the traffic
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | POP-28 | todo |
+
+**Goal.** A player who drives into a traffic car meets a car, not a wall: both are thrown as their weights say, the
+struck one brakes and stands, the traffic treats it as something in the road, and it is gone when the player comes
+back.
+
+**Read first.** `reviews/next6-ruling.md`, D5 and D6, and POP-28 as it was built. In `euc_vehicles`: `src/lod.rs`
+(`promote`, `stand`), `src/external.rs` (`rolling_wheels`), `DamageEffects::is_crippled`. In `euc_population`:
+`src/road_users.rs`, `src/tiers.rs` (`plan_with_traffic`: `leaving`).
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_vehicles` `src/path_body.rs`, `src/lib.rs` | `leave_path`, `can_follow_path` |
+| `euc_population` `src/crashes.rs` (new, private) | Whether two boxes meet, how fast, and how hard. Pure functions with unit tests |
+| `euc_population` `src/traffic_vehicles.rs` | Finds crashes, keeps the wrecks, says when they leave |
+| `euc_population` `src/member.rs`, `src/plugin.rs` | The hook `crashed` |
+| Tests: `tests/crashes.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs`; `euc_vehicles` `tests/path_body.rs`; `euc_gameplay_net` `tests/vehicle_world.rs` | Below |
+| `euc_client` `examples/traffic.rs` | Key 6: a car that is driven into a queue |
+| `verify/baselines/reference/euc_population.json` (protected) | One entry, by `budgets-sync --write` |
+
+**API.**
+
+```rust
+// euc_vehicles
+/// Lets a vehicle go from its path: Reduced, with a dynamic body that goes on as it went, its wheels rolling and
+/// `input` in place of whatever it had. Call it before [`VehicleSet::PREPARE`]. Refuses one that is not Kinematic or
+/// that a network moves, and one without ground under a wheel; then nothing has changed.
+pub fn leave_path(world: &mut World, vehicle: Entity, input: VehicleInput) -> Result<(), VehicleError>;
+/// Whether it is whole enough to follow a path: not with a burst tyre, a lost wheel or a dead engine, nor exploded.
+pub fn can_follow_path(world: &World, vehicle: Entity) -> bool;
+
+// euc_population
+pub trait MemberHooks {
+    /// A car of the traffic was struck, or is too damaged to drive on. It has its body, brakes, and is traffic no more.
+    /// Population takes it away when it has stood for a while and nobody looks. Remove its [`PopulationMember`] to
+    /// keep it.
+    fn crashed(&self, world: &mut World, entity: Entity, member: &PopulationMember) { /* nothing */ }
+}
+```
+
+**Steps.**
+
+1. **`leave_path`.** As `promote` does without its easing: `stand` without the question for room (the other car is
+   there), wheels from `Wheels::rolling`, `Reduced`, the path and the mark removed, `Velocity` kept, the input written
+   whole. `vehicles.chassis` does the rest in the same tick.
+2. **Who can strike.** In `find_road_users`, beside the box of each vehicle: whether it is a dynamic one (not
+   Kinematic), and its mass. A parked car still in its spot is none, or a lorry that brushes one with its tail would
+   count as struck.
+3. **Whether.** Between `let_go` and the flow's step, for each car with a body and each striker whose middle is within
+   20 m and 3 m of height, in id order (a striker may hit two cars):
+   - both boxes on the ground, as POP-27 has them, at the end of this tick and of the next, by their velocities, each
+     5 cm wider all round. No overlap at either: nothing;
+   - the normal is the box axis, of the four, that has them furthest apart now, or overlaps least;
+   - closing is the relative velocity along it. The car's own change of speed is `closing · m_other / (m_own +
+     m_other)`. From 1 m/s (`CRASH_MPS`) on, it is a crash: `leave_path` with the brake full on and nothing else,
+     `forget` the car, and count it among this tick's road users. If `leave_path` refuses, the car stays as it is.
+4. **Too damaged.** On one tick in 30 for each car with a body: one that `can_follow_path` denies leaves in the same
+   way. A game that breaks a car further off takes it, as now.
+5. **Wrecks.** Keep each wreck's id and the tick of its crash. Each tick, while its entity has `PopulationMember` and
+   no path: `MemberPose` follows `vehicle_pose`, and its tail is kept. After 60 s (`WRECK_S`) it is in `leaving()`, so
+   it goes under the rule for a car at the end of its road: both ends unseen and `min_spawn_m` off. Its record goes on
+   as if the car had been driven away; one that population made goes for good. If the game removes `PopulationMember`,
+   or puts the vehicle on a path, population forgets it.
+6. **The hook.** `step` has no hooks: it lists who crashed, and the plugin calls `crashed` after it, before the
+   members are planned.
+
+**Tests.** In `tests/crashes.rs` unless said.
+
+| Test | Shows | Control |
+|---|---|---|
+| `two_equal_cars` | A player's hatchback at 14 m/s into the back of a standing one, head on into one at 8 m/s, and into a side: 0.1 s later the momentum of both is within 15 % of before, the struck car moves away from the blow, and the damage of the two is within a factor of 2. Boxes never overlap by more than 20 cm. | *By hand*: `CRASH_MPS` 1000. The player stands dead, the other has not moved. |
+| `a_nudge_is_a_wall` | At 1.5 m/s into a hatchback, and a motorbike of 200 kg at 5 m/s into a lorry: nothing leaves the traffic. At 2.5 m/s it does. | |
+| `a_near_miss_is_none` | A player passes 100 cars at 20 m/s, 0.3 m from their sides, in both directions: none leaves the traffic. | *By hand*: look 15 ticks ahead with a box 0.5 m wider. |
+| `the_others_stop_behind_it` | A crash in a full street: those behind stop without touching, `blocked()` counts them, and where there is a second lane they go round. | |
+| `one_after_another` | A player at 30 m/s into the last of a queue of five: each that is struck leaves in its turn, every number is finite, none is faster than 30 m/s. | |
+| `a_wreck_goes_unseen` | It is there for as long as a source looks, however long; there for 60 s though nobody looks; then gone, both ends unseen and 25 m off, and the street flows. Its record is there again and gets a new car later. | *By hand*: leave out the tail. A lorry goes in view. |
+| `a_wreck_that_is_taken` | The game removes `PopulationMember` and drives off: population never takes it away. | |
+| `a_broken_car_stops` | A tyre burst or an engine killed by `damage_vehicle` on a car with a body: it brakes and stands within half a second plus its road to stop. | |
+| `ten_minutes_of_a_bad_driver` | 150 cars, a player at 20 m/s who brakes for nobody, the source follows them: finite, no two boxes of the traffic overlap, never more than 64 bodies on paths, and two minutes after the player left the town every wreck is gone and every car has moved. The same at 0 and 3 workers. | |
+| `the_same_town_without_a_crash` | A player who drives as in POP-27's test and strikes nobody: `state_hash` as with POP-28. | |
+| `euc_vehicles`: `a_vehicle_leaves_its_path` | At 14 m/s, straight, in a bend and on a slope: the next tick it is within 5 cm of its path's place and within 0.3 m/s of its speed; with full brakes it stands within 15 % of the road that the same car takes when it was Reduced all along. | |
+| `vehicle_world.rs`: `a_driver_who_strikes_traffic_agrees_again` | At 50 and 100 ms, 14 m/s into a standing car: a second after the blow the driver's car is within 5 cm of the server's, and stays there. | |
+| `tests/traffic_alloc.rs` | A warm tick with 8 strikers among 64 bodies allocates nothing. | |
+
+**Bench.** `bench_crash_watch`: 64 cars with a body, 16 strikers that pass close by; what steps 2 and 3 take in
+population's tick. Target 0.01 ms, limit 0.03 ms (estimate: 0.002 to 0.008). Print what a tick with a crash costs.
+`bench_traffic_bodies` and `bench_traffic_vehicles` within 5 % of POP-28's.
+
+**Settings.** None. **Goldens.** None.
+
+**Limits to write down.**
+
+- Below the threshold a traffic car is a wall, and a player at its bumper cannot shove it, however long they push.
+- A struck car does not drive on. In a street of one lane the others wait behind it until it goes, and it does not go
+  while somebody looks or stands near.
+- A car is let go up to two ticks before the blow. Once in a long while the two then miss each other by a few
+  centimetres, and it brakes and stands for nothing.
+- A struck car has no driver to get out. The game puts one there in `crashed`.
+- On the driver's client the struck car is a wall until the server's answer comes, as with another player's car
+  (VEH-17).
+- A blast or a shot that breaks nothing does not move a car. A game that wants it to calls `leave_path` itself, or
+  takes the car.
+
+**Not in it.** Steering of any kind (POP-14). Anger, horns, police (POP-07). Damage to people. Broken parts to look at.
+
+**Done when.** As for POP-28.
+
+**Review.** The Decision Maker, with two rows of eight pictures: key 6 at a tenth of a second from the last tick
+before the blow, and a second apart from there. Look for: both cars moved by the blow, on their wheels or thrown
+believably, not one inside another; the queue behind stopped with gaps.
 
 ## Module rules for implementers
 

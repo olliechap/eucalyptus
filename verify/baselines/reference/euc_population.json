@@ -42,6 +42,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_population::bench_traffic_bodies",
+      "metric": "Bodies of traffic near two sources, about 30 of 150 cars: population and the world's tick",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00006,
+      "hard_limit": 0.00012,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_population::bench_signals",
       "metric": "Signal controller update, 2k junctions in range",
       "unit": "s",
@@ -69,7 +82,7 @@
     },
     {
       "bench": "euc_population::bench_traffic_vehicles",
-      "metric": "P4 (v1) traffic: 150 vehicles on the lanes: signals, cars, paths and tiers (`euc_vehicles` has its own row)",
+      "metric": "P4 (v1) traffic: 150 vehicles on the lanes, without bodies: signals, cars, paths and tiers (`euc_vehicles` has its own row)",
       "unit": "s",
       "dimension": "time",
       "target": 0.001,

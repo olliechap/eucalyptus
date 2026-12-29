@@ -4,6 +4,8 @@
 //! Cars are parked along every street; those near the camera are vehicles that stand and sleep.
 //! Somebody walks across a street and back, and the cars stop for them. A car that is not
 //! population's stands in another street, and the traffic goes round it.
+//! Cars near the camera have a body: in one street they push loose crates about, and somebody who
+//! walks to and fro without looking, whom the traffic is not told of.
 //! `docs/guide/traffic.md` says how a game does the same.
 //!
 //! ```text
@@ -12,10 +14,12 @@
 //! EUC_TRAFFIC_CAMERA=street cargo run --release -p euc_client --example traffic
 //! EUC_TRAFFIC_CAMERA=walk cargo run --release -p euc_client --example traffic
 //! EUC_TRAFFIC_CAMERA=crossing cargo run --release -p euc_client --example traffic
+//! EUC_TRAFFIC_CAMERA=bodies cargo run --release -p euc_client --example traffic
 //! ```
 //!
 //! 1 looks from above the town, 2 from a street corner, 3 walks down a street and back, 4 looks at
-//! the one who crosses, and Esc quits.
+//! the one who crosses, 5 at the crates and the one who does not look, with every car orange that
+//! has a body, and Esc quits.
 //!
 //! [`Town`] is the simulation: an ECS world with physics, vehicles and population, stepped at a
 //! fixed rate with no window or GPU. [`TrafficGame`] steps it and draws it.
@@ -37,8 +41,9 @@ use euc_materials::PbrMaterialData;
 use euc_math::{DVec3, Quat, Rng, Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalSlotId, SignalState};
 use euc_physics::{
-    drawn_transform, publish_tick_alpha, Collider, PhysicsPlugin, PhysicsWorldDesc, ShapeRef,
-    SimJobs, TickRecorder, WorldTransform,
+    drawn_transform, move_and_slide, publish_tick_alpha, CharacterShape, Collider, MassProps,
+    MoveSettings, PhysicsPlugin, PhysicsWorld, PhysicsWorldDesc, QueryFilter, RigidBody, ShapeRef,
+    SimJobs, TickRecorder, Velocity, WorldTransform,
 };
 use euc_platform::KeyCode;
 use euc_population::{
@@ -51,8 +56,8 @@ use euc_population::{
 };
 use euc_renderer::{GeometryId, InstanceDesc, InstanceId, MaterialId, MeshData};
 use euc_vehicles::{
-    examples, spawn_standing_vehicle, Fidelity, Vehicle, VehicleModel, VehicleModels,
-    VehiclesPlugin,
+    examples, has_path_body, spawn_standing_vehicle, Fidelity, Vehicle, VehicleModel,
+    VehicleModels, VehiclesPlugin,
 };
 use euc_world::GridDesc;
 
@@ -87,6 +92,20 @@ const CROSS_WAITS_S: f32 = 4.0;
 const CROSS_CLEAR_M: f32 = 22.0;
 /// Where the car stands that is not population's: in the outer of two lanes.
 const STANDS: (f32, f32) = (1.55 * BLOCK_M, BLOCK_M + 5.25);
+/// Where somebody walks to and fro over a street without looking, and how far to each side.
+const DREAMS: (f32, f32) = (56.0, BLOCK_M);
+const DREAMS_HALF_M: f32 = 8.0;
+/// The loose crates in the same street, how big and how heavy each is.
+const CRATES: [(f32, f32); 6] = [
+    (44.0, BLOCK_M + 1.6),
+    (45.0, BLOCK_M + 5.4),
+    (50.0, BLOCK_M + 4.9),
+    (62.0, BLOCK_M - 1.9),
+    (66.0, BLOCK_M - 5.2),
+    (70.0, BLOCK_M - 4.8),
+];
+const CRATE_M: f32 = 0.7;
+const CRATE_KG: f32 = 25.0;
 
 fn at(x: f32, y: f32, z: f32) -> WorldPos {
     WorldPos(DVec3::new(f64::from(x), f64::from(y), f64::from(z)))
@@ -101,6 +120,8 @@ enum View {
     Walk(f32),
     /// At the one who crosses.
     Crossing,
+    /// At the crates, and at the one who does not look.
+    Bodies,
 }
 
 impl View {
@@ -111,6 +132,7 @@ impl View {
             View::Street => (at(83.0, 3.2, 119.0), at(108.0, 0.4, 84.0)),
             // From the corner, along the street that they cross.
             View::Crossing => (at(112.0, 3.6, 102.0), at(99.0, 0.6, 118.0)),
+            View::Bodies => (at(40.0, 5.5, 115.0), at(58.0, 0.2, 99.0)),
             View::Walk(seconds) => {
                 let (x, way) = Self::walked(seconds);
                 let z = WALK_Z_M;
@@ -218,12 +240,48 @@ impl Walker {
     }
 }
 
+/// Somebody on foot of whom the traffic is not told. What moves pushes them, as it does a player.
+struct Dreamer {
+    feet: WorldPos,
+    way: f32,
+}
+
+impl Dreamer {
+    /// A tick, after the world's own.
+    fn walk(&mut self, world: &World) {
+        let Some(physics) = world.resource::<PhysicsWorld>() else {
+            return;
+        };
+        let to = at(DREAMS.0, 0.0, DREAMS.1 + DREAMS_HALF_M * self.way).relative_to(self.feet);
+        if to.z * self.way < 0.1 {
+            self.way = -self.way;
+        }
+        let wish = Vec3::new(to.x, 0.0, to.z).normalize_or_zero() * CROSS_MPS;
+        let shape = CharacterShape {
+            radius: 0.35,
+            half_height: 0.55,
+            ..CharacterShape::default()
+        };
+        let moved = move_and_slide(
+            &physics.query(),
+            &shape,
+            self.feet,
+            (wish - Vec3::Y * 6.0) * (1.0 / TICK_HZ as f32),
+            &MoveSettings::default(),
+            &QueryFilter::default(),
+        );
+        self.feet = moved.position;
+    }
+}
+
 /// The simulation: the world, its streets, and the tick.
 struct Town {
     world: World,
     lanes: LaneGraph,
     ticks: u64,
     walker: Walker,
+    dreamer: Dreamer,
+    crates: Vec<Entity>,
     /// The car that is not population's.
     stands: Entity,
     /// Each tick's places before it ran, which the drawing blends from.
@@ -295,6 +353,22 @@ impl Town {
         )
         .map_err(|e| e.to_string())?;
 
+        let mut crates = Vec::new();
+        for _ in CRATES {
+            let crate_ = world.spawn();
+            let mut body = RigidBody::dynamic();
+            body.mass = MassProps::Explicit {
+                mass: CRATE_KG,
+                center_of_mass: Vec3::ZERO,
+                inertia: Vec3::ONE * (CRATE_KG * CRATE_M * CRATE_M / 6.0),
+            };
+            let half = Vec3::ONE * (0.5 * CRATE_M);
+            let collider = Collider::new(ShapeRef::cuboid(half));
+            world.insert(crate_, body).map_err(|e| e.to_string())?;
+            world.insert(crate_, collider).map_err(|e| e.to_string())?;
+            crates.push(crate_);
+        }
+
         let config = PopulationConfig::default();
         let driver = PopulationDriver::new(Stay, NoHooks);
         install_population(&mut world, GridDesc::default(), config, driver)
@@ -339,7 +413,7 @@ impl Town {
         // Who parks: the same models.
         let parks = table.iter().map(|(archetype, m)| (*archetype, m.vehicle));
         world.insert_resource(ParkedCars::new(7, parks.collect()));
-        Ok(Self {
+        let mut town = Self {
             world,
             lanes,
             ticks: 0,
@@ -348,9 +422,29 @@ impl Town {
                 way: -1.0,
                 waits_s: CROSS_WAITS_S,
             },
+            dreamer: Dreamer {
+                feet: at(DREAMS.0, 0.0, DREAMS.1 + DREAMS_HALF_M),
+                way: -1.0,
+            },
+            crates,
             stands,
             places: TickRecorder::new(),
-        })
+        };
+        town.set_out_crates()?;
+        Ok(town)
+    }
+
+    /// Puts the crates back where they were at first.
+    fn set_out_crates(&mut self) -> Result<(), String> {
+        for (crate_, (x, z)) in self.crates.iter().zip(CRATES) {
+            let place = WorldTransform::at(at(x, 0.5 * CRATE_M, z));
+            let world = &mut self.world;
+            world.insert(*crate_, place).map_err(|e| e.to_string())?;
+            world
+                .insert(*crate_, Velocity::default())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// One tick, seen from `view`. A game with streamed streets takes `StreamedLaneGraph` out of
@@ -372,6 +466,7 @@ impl Town {
         self.world.insert_resource(RoadUsers(vec![walker]));
         population_tick_on_lanes(&mut self.world, self.ticks, &mut self.lanes, None);
         self.world.run_schedule();
+        self.dreamer.walk(&self.world);
     }
 
     /// The parked cars: what paints each, where it is drawn and the half extents of its boxes. One
@@ -436,6 +531,9 @@ struct Paints {
     bodies: [MaterialId; 6],
     glass: MaterialId,
     skin: MaterialId,
+    /// A car of the traffic that has a body, in the view that shows it.
+    solid: MaterialId,
+    wood: MaterialId,
     tail: MaterialId,
     red: MaterialId,
     amber: MaterialId,
@@ -450,8 +548,9 @@ struct TrafficGame {
     paints: Paints,
     cars: BTreeMap<Drawn, CarBoxes>,
     lights: Vec<(SignalSlotId, InstanceId)>,
-    /// Legs, coat and head of the one who crosses.
-    walker: [InstanceId; 3],
+    /// Legs, coat and head of the one who crosses, and of the one who does not look.
+    walkers: [[InstanceId; 3]; 2],
+    crates: Vec<InstanceId>,
 }
 
 impl TrafficGame {
@@ -461,6 +560,7 @@ impl TrafficGame {
             Ok("street") => View::Street,
             Ok("walk") => View::Walk(0.0),
             Ok("crossing") => View::Crossing,
+            Ok("bodies") => View::Bodies,
             _ => View::Above,
         };
         let (cube, paints) = paint(client)?;
@@ -471,11 +571,16 @@ impl TrafficGame {
             let scene = client.renderer.scene_mut();
             scene.spawn(desc).map_err(|e| e.to_string())
         };
-        let walker = [
-            part(paints.glass)?,
-            part(paints.bodies[4])?,
-            part(paints.skin)?,
-        ];
+        let mut walker = |coat: usize| -> Result<[InstanceId; 3], String> {
+            Ok([
+                part(paints.glass)?,
+                part(paints.bodies[coat])?,
+                part(paints.skin)?,
+            ])
+        };
+        let walkers = [walker(4)?, walker(5)?];
+        let crates = town.crates.iter().map(|_| part(paints.wood));
+        let crates = crates.collect::<Result<_, _>>()?;
         Ok(Self {
             town,
             clock: TickClock::new(TICK_HZ).map_err(|e| e.to_string())?,
@@ -484,7 +589,8 @@ impl TrafficGame {
             paints,
             cars: BTreeMap::new(),
             lights,
-            walker,
+            walkers,
+            crates,
         })
     }
 
@@ -511,6 +617,20 @@ impl TrafficGame {
         let stands = self.town.standing().into_iter();
         let stands = stands.map(|(pos, turned, half)| (Drawn::Stands, 2, pos, turned, half));
         let cars: Vec<_> = driven.chain(parked).chain(stands).collect();
+        let shows_bodies = self.view == View::Bodies;
+        let solid: BTreeSet<Drawn> = self
+            .town
+            .cars()
+            .into_iter()
+            .filter(|car| shows_bodies && has_path_body(&self.town.world, car.1))
+            .map(|car| Drawn::Drives(car.0))
+            .collect();
+        let crates: Vec<_> = self
+            .town
+            .crates
+            .iter()
+            .map(|e| drawn_transform(&self.town.world, *e))
+            .collect();
         let scene = client.renderer.scene_mut();
         let here: BTreeSet<Drawn> = cars.iter().map(|c| c.0).collect();
         self.cars.retain(|car, boxes| {
@@ -540,18 +660,18 @@ impl TrafficGame {
                 (Vec3::new(0.0, -height - 0.02, -0.62 * length), wheels),
                 (Vec3::new(0.0, -height - 0.02, 0.62 * length), wheels),
             ];
+            let paint = self.paints.bodies[(seed % self.paints.bodies.len() as u64) as usize];
             let ids = match self.cars.get(&car) {
                 Some(ids) => *ids,
                 None => {
                     let paints = &self.paints;
-                    let color = paints.bodies[(seed % paints.bodies.len() as u64) as usize];
                     let mut spawn = |material| {
                         let mut desc = InstanceDesc::new(self.cube, pos);
                         desc.material = material;
                         scene.spawn(desc).map_err(|e| e.to_string())
                     };
                     let ids = [
-                        spawn(color)?,
+                        spawn(paint)?,
                         spawn(paints.glass)?,
                         spawn(paints.tail)?,
                         spawn(paints.tail)?,
@@ -562,6 +682,14 @@ impl TrafficGame {
                     ids
                 }
             };
+            let color = if solid.contains(&car) {
+                self.paints.solid
+            } else {
+                paint
+            };
+            scene
+                .set_material(ids[0], color)
+                .map_err(|e| e.to_string())?;
             for (part, (middle, half)) in ids.into_iter().zip(boxes) {
                 let position = pos.offset(turned.rotate(middle));
                 scene
@@ -569,15 +697,23 @@ impl TrafficGame {
                     .map_err(|e| e.to_string())?;
             }
         }
-        let feet = self.town.walker.pos();
-        for (part, (up, size)) in self.walker.into_iter().zip([
-            (0.43, Vec3::new(0.24, 0.86, 0.32)),
-            (1.15, Vec3::new(0.30, 0.62, 0.48)),
-            (1.62, Vec3::new(0.22, 0.26, 0.20)),
-        ]) {
+        for (crate_, place) in self.crates.iter().zip(crates) {
+            let Some(place) = place else { continue };
             scene
-                .set_transform(part, feet.offset(Vec3::Y * up), Quat::IDENTITY, size)
+                .set_transform(*crate_, place.position, place.rotation, Vec3::ONE * CRATE_M)
                 .map_err(|e| e.to_string())?;
+        }
+        let feet = [self.town.walker.pos(), self.town.dreamer.feet];
+        for (walker, feet) in self.walkers.into_iter().zip(feet) {
+            for (part, (up, size)) in walker.into_iter().zip([
+                (0.43, Vec3::new(0.24, 0.86, 0.32)),
+                (1.15, Vec3::new(0.30, 0.62, 0.48)),
+                (1.62, Vec3::new(0.22, 0.26, 0.20)),
+            ]) {
+                scene
+                    .set_transform(part, feet.offset(Vec3::Y * up), Quat::IDENTITY, size)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         for (slot, light) in &self.lights {
             let color = match self.town.lanes.signal_state(*slot) {
@@ -597,17 +733,19 @@ const ABOVE: InputAction = InputAction::button("town.above").local();
 const STREET: InputAction = InputAction::button("town.street").local();
 const WALK: InputAction = InputAction::button("town.walk").local();
 const CROSSING: InputAction = InputAction::button("town.crossing").local();
+const BODIES: InputAction = InputAction::button("town.bodies").local();
 const QUIT: InputAction = InputAction::button("town.quit").local();
 
 fn input() -> InputDesc {
     let bind = |action: InputAction, key| Binding::new(action.id, Control::Key(key), Trigger::Down);
     InputDesc {
-        actions: vec![ABOVE, STREET, WALK, CROSSING, QUIT],
+        actions: vec![ABOVE, STREET, WALK, CROSSING, BODIES, QUIT],
         contexts: vec![InputContext::new("town", 10)
             .bind(bind(ABOVE, KeyCode::Digit1))
             .bind(bind(STREET, KeyCode::Digit2))
             .bind(bind(WALK, KeyCode::Digit3))
             .bind(bind(CROSSING, KeyCode::Digit4))
+            .bind(bind(BODIES, KeyCode::Digit5))
             .bind(bind(QUIT, KeyCode::Escape))],
     }
 }
@@ -625,9 +763,13 @@ impl Game for TrafficGame {
             (STREET, View::Street),
             (WALK, View::Walk(0.0)),
             (CROSSING, View::Crossing),
+            (BODIES, View::Bodies),
         ] {
             if pressed(action) {
                 self.view = view;
+                if view == View::Bodies {
+                    self.town.set_out_crates()?;
+                }
             }
         }
         let due = self.clock.advance(f64::from(dt));
@@ -682,6 +824,8 @@ fn paint(client: &mut Client) -> Result<(GeometryId, Paints), String> {
             material("yellow", [0.70, 0.45, 0.04], 0.0)?,
             material("teal", [0.03, 0.30, 0.28], 0.0)?,
         ],
+        solid: material("solid", [0.95, 0.22, 0.02], 0.3)?,
+        wood: material("wood", [0.42, 0.26, 0.12], 0.0)?,
         glass: material("glass", [0.02, 0.03, 0.04], 0.0)?,
         skin: material("skin", [0.45, 0.28, 0.20], 0.0)?,
         tail: material("tail", [0.60, 0.01, 0.01], 0.5)?,
@@ -816,9 +960,48 @@ mod tests {
         }
     }
 
+    /// Cars push the crates about, and the one who does not look, and go through nobody.
+    #[test]
+    fn cars_near_the_camera_are_solid() {
+        let mut town = Town::new(SimJobs::new(0)).unwrap();
+        let (mut pushed, mut nearest) = (0, f32::INFINITY);
+        for _ in 0..60 * TICK_HZ {
+            let before = town.dreamer.feet;
+            town.tick(View::Bodies);
+            let feet = town.dreamer.feet;
+            let mps = feet.relative_to(before).length() * TICK_HZ as f32;
+            pushed += u32::from(mps > 3.0);
+            for (_, car, half) in town.cars() {
+                if !has_path_body(&town.world, car) {
+                    continue;
+                }
+                let place = town.world.get::<WorldTransform>(car).unwrap();
+                let to = feet.relative_to(place.position);
+                let along = |axis: Vec3| to.dot(place.rotation.rotate(axis)).abs();
+                let out = (along(Vec3::X) - half[0]).max(along(Vec3::Z) - half[2]);
+                nearest = nearest.min(out);
+            }
+        }
+        let gone = |(e, (x, z)): &(&Entity, (f32, f32))| {
+            let place = town.world.get::<WorldTransform>(**e).unwrap();
+            place.position.relative_to(at(*x, 0.35, *z)).length() > 2.0
+        };
+        let gone = town.crates.iter().zip(CRATES).filter(gone).count();
+        println!("{nearest} m at least, pushed for {pushed} ticks, {gone} crates moved");
+        // They are 0.35 m to each side, and between a lorry and a car there is less.
+        assert!(nearest > 0.25, "{nearest} m from a car's box");
+        assert!(pushed > 10 && gone >= 3, "{pushed} {gone}");
+    }
+
     #[test]
     fn the_town_fills_and_drives() {
-        for view in [View::Above, View::Street, View::Walk(0.0), View::Crossing] {
+        for view in [
+            View::Above,
+            View::Street,
+            View::Walk(0.0),
+            View::Crossing,
+            View::Bodies,
+        ] {
             let mut town = Town::new(SimJobs::new(0)).unwrap();
             for _ in 0..FILLS_TICKS {
                 town.tick(view);

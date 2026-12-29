@@ -55,6 +55,9 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   a spot depends on the seed, the spot and the hour only, never on what is loaded or who looks: keep the order of the
   draws. The list and the vehicle must be in one place to 5 cm and 1 degree, or a car jumps when its body comes. Whatever
   goes from the list goes unseen, front and rear. Tests: `tests/parked_cars.rs`, `tests/parked_alloc.rs`.
+- Who has a body is at the end of `TrafficVehicles::step` (POP-28). The flow must not learn of it, and a car's fidelity
+  stays Kinematic, or `let_go` takes it for the game's. `give_path_body` may refuse. Tests: `tests/traffic_bodies.rs`;
+  `the_flow_does_not_notice` comes first.
 - `src/road_users.rs` is what the cars see that is not theirs: boxes that move, found along each car's own way. A road
   user never moves a car: it is only a gap and a speed for the rules that are there. A car at a line must see through
   the junction, or it stops inside. The flow's own cars never see each other this way. Tests: `tests/road_users.rs`.

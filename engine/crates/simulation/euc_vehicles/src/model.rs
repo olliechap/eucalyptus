@@ -134,6 +134,7 @@ impl VehicleModel {
             .iter()
             .map(|axle| LookupTyre::bake(&MagicFormulaTyre, &axle.wheel.tyre))
             .collect();
+        let rigid = rigid_body(&desc.chassis);
         Ok(Self {
             tables,
             driveline: Arc::new(Driveline::new(&desc)),
@@ -147,8 +148,12 @@ impl VehicleModel {
             stiffest: stiffest(&desc),
             damage_layout: damage_layout(&desc.damage),
             hash: hash_of(&desc),
-            rigid: rigid_body(&desc.chassis),
-            followed: RigidBody::kinematic(),
+            rigid,
+            // With its centre of mass, or its velocity would be that of another point.
+            followed: RigidBody {
+                mass: rigid.mass,
+                ..RigidBody::kinematic()
+            },
             collider: Arc::new(collider),
             desc: Arc::new(desc),
         })
@@ -170,7 +175,7 @@ impl VehicleModel {
         &self.rigid
     }
 
-    /// Its body where something else moves it ([`crate::ExternalVehicle::Followed`]).
+    /// Its body where something else moves it: [`crate::ExternalVehicle::Followed`], or its path.
     pub(crate) fn followed_body(&self) -> &RigidBody {
         &self.followed
     }

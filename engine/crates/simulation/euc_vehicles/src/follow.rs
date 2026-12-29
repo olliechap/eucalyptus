@@ -7,7 +7,7 @@
 use euc_asset_db::AssetId;
 use euc_ecs::{Component, Entity, QueryState, World};
 use euc_math::{det, Quat, Vec3};
-use euc_physics::{PhysicsWorld, Velocity, WorldTransform};
+use euc_physics::{PhysicsWorld, PreviousTransform, TickAlpha, Velocity, WorldTransform};
 use serde::{Deserialize, Serialize};
 
 use crate::lean::lean_for;
@@ -445,6 +445,12 @@ impl FollowSystem {
             }
         }
         *world.get_mut::<WorldTransform>(entity)? = next;
+        // Where frames are drawn between ticks it is from now on, with a body or without, so that
+        // nothing is seen of a body that comes. Only once it is on its path: not from where it was
+        // spawned.
+        if had.is_none() && world.resource::<TickAlpha>().is_some() {
+            PreviousTransform::track(world, entity);
+        }
         Some(velocity)
     }
 }

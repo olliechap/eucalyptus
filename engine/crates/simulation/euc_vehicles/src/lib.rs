@@ -68,6 +68,7 @@ mod manoeuvre;
 mod model;
 mod net;
 mod path;
+mod path_body;
 mod place;
 mod planner;
 mod plugin;
@@ -113,6 +114,7 @@ pub use lod::{VehicleFocus, VehicleLod, VehicleLodStats, VEHICLE_METRICS};
 pub use model::{VehicleModel, VehicleModels};
 pub use net::VehicleNetState;
 pub use path::KinematicPath;
+pub use path_body::{give_path_body, has_path_body, take_path_body};
 pub use place::{
     may_place_vehicle, place_vehicle, place_vehicles, spawn_standing_vehicle, vehicle_pose,
     vehicle_velocity, VehiclePlace,
