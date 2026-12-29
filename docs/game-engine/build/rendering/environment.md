@@ -4720,8 +4720,13 @@ ground is much darker than their sky, and there the old band was too dark rather
 13 of 255 lighter and fades later. Only the sky changed. The water tests light by direction again.
 `water_over_a_clear_bed_takes_all_of_the_fog` asks that its bed's own share of the fog shows by over 0.15, not 0.2: the
 moved rings took that number from 0.2003 to 0.1992.
+The moved rings give 0.7% more sky light to what faces up, about 0.1% of all the light on sunlit ground, and closer to a
+fine sum than before. `euc_client`'s `masked_card.png` is re-blessed for it (FLIP 0.0142 against the old one, nearly all of it steps of 1 of
+255 in the compact history). Main was already 0.0016 from the old one, with one-pixel lines at the card's cell edges that this did not
+make (POST-49).
 
-**Decided (the Decision Maker, 2026-12-29, not Ollie).** Both pictures: `reviews/p5/env35-42-ruling.md`, item 1.
+**Decided (the Decision Maker, 2026-12-29, not Ollie).** All three pictures: `reviews/p5/env35-42-ruling.md`, item 1 and
+its first addendum.
 
 **Tests.** `an_even_sky_has_no_line_under_the_horizon` in `sky.rs`; `an_even_sky_lights_alike_from_everywhere`
 in `tests/water.rs`.

@@ -3119,3 +3119,22 @@ themselves have no steady version. A marked thing thinner than about a third of 
 **Before `done`.** The pass's time on a real GPU, and a person looks at an outline on a still page.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).
+
+### POST-49 The masked card's edges are near their bound
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | XS | None | todo |
+
+**Goal.** `masked_cards_cut_holes_in_themselves_and_their_shadows` in `euc_client` allows an edge variance of 200 over frames
+8 to 11. It was 153 when the bound was set, is 188.7 on main at `544e3d77` and 196.2 with ENV-46, which adds 7.5 by rounding. Between
+`8680c117a` (2026-12-23) and there something else added 36, perhaps the change that put one-pixel lines, up to 35 of 255, at the card's
+cell edges (columns 63 to 65, row 64).
+
+**Change.** Find the change that did it, and mend it or explain it. The 200 is not raised before that.
+
+**Tests.** The same test, with the measured variance in its comment.
+
+**Found by.** The Decision Maker, `reviews/p5/env35-42-ruling.md`, first addendum of 2026-12-29.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md).

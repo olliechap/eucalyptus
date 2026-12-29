@@ -373,3 +373,53 @@ slope too fine for a pixel goes to roughness, as now.
 - add a crate, a crate edge or more than 8 storage buffers a stage;
 - report a time measured on lavapipe as a GPU time: it goes to VER-20 as "not measured";
 - mark anything `done`, or put a game's names, levels or assets in the engine.
+
+## Addendum, 2026-12-29: `masked_card.png` after ENV-46
+
+Decision Maker (delegated). Read on `53d35e178`. The pixels were compared, and ready-built copies of the look test were run on lavapipe against a private copy of
+the goldens; no cargo, and nothing in the tree was changed. Numbers marked *modelled* are from a small script.
+
+**Approved.** The candidate is SHA-256 `ade478502ee24a27352dbe37966082e15cdc4db72b27a5b3bccb8427ae28974b`. The branch's own build draws that file byte for byte. Other bytes are a new check.
+
+**The change is two changes.**
+
+| Compared | FLIP | Pixels off by more than 2 | Most |
+|---|---|---|---|
+| Golden to main's picture now | 0.0016 | 61 | 35 |
+| Main's picture now to the candidate (ENV-46 alone) | 0.0132 | 3 | 5 |
+| Golden to the candidate | 0.0142 | 71 | 35 |
+
+- *ENV-46's part is rounding.* 43% of the pixels move, nearly all by 1. The compact TAA history keeps 6 and 5 bits, a step of 0.8 to 1.6% in red and green, about 1 of 255 here, so a very small change of light tips many
+  pixels to the next step, some up and some down. The same picture with the full history differs from the compact one by as much (FLIP 0.0139 to 0.0148). No shape, hole or shadow edge moves.
+- *The light changes as it should.* From main to the candidate the mean linear light moves by at most 0.05% on the card, 0.18% on the ground and 0.4% in the shadows, where there is only sky and bounce.
+- *The jumps of up to 35 are not ENV-46's.* They are on main already: one-pixel lines at the card's cell edges (columns 63 to 65, row 64). There the old picture had a line darker or lighter than what lies on both sides
+  of it; the new one is fainter. Nothing is lost by blessing them, but which change since `8680c117a` (2026-12-23) made them was not looked for.
+
+**A number to correct.** "About 0.1% of the light", here and in item 1 above, is the share of *all* the light on sunlit ground. Of the *sky's* light, with the sun overhead, the moved rings add 0.7% to what faces up and
+take 0.05% from what faces sideways (*modelled*, the default sky). That is toward the truth: against a fine sum the light from above was 3.7% short and is 3.0% short now. ENV-46's text should give both numbers.
+
+**With the golden, in the same commit:**
+1. Bless with `EUC_LOOK_BLESS=1`, `masked_card.png` only, and check the SHA-256.
+2. `GOLDEN_FLIP` 0.01, `MASKED_CARD_FULL_HISTORY_FLIP` 0.019 and `MASKED_EDGE_VARIANCE` 200 all stay. In the comment over the second, the full history's figure is now 0.0148 (p99 0.045, max 0.048). It passes.
+3. ENV-46's Built text names this golden, FLIP 0.0142 against the old one, and says that 0.0016 and the edge lines were there before it.
+
+**To file, not blocking: the edge variance has almost no room left.** The test allows 200 over frames 8 to 11. It was 153 when the bound was set, is 188.7 on main and 196.2 with ENV-46 (compact history; 188.7 with the full one). ENV-46 adds 7.5 by
+rounding; the other 36 came earlier, perhaps with the edge lines. File it in `post-upscaling.md` as a small package: find the change that did it, and mend it or explain it. Until then nobody raises the 200.
+
+## Addendum, 2026-12-29: VFX-23, a landed drop comes in again
+
+Decision Maker (delegated). `update` in `feature.rs` and the tests were read; the drop counts are the package's own.
+
+**The reading is right: confirmed.** "No particle survives under a covered texel" is about where particles are, not about which slot dies. After every step no live particle of a `RainCover` emitter has a surface more than 0.1 m
+over it, and that holds:
+- A drop that lands goes to the top of its box less what it had passed the surface by, and is asked again there. If that place is under cover too, as under a roof higher than the box, it dies. So nothing can be put indoors.
+- The bottom of a `WrapVolume` already does the same. The surface only becomes the bottom, so the flow of rain stays even and the drop keeps its speed and age.
+- With no wrap, or off the map's edge, a landed or covered drop is treated as before. With no map nothing is covered.
+
+Dying instead would be the fault: before the re-entry an early run of the drawn-map test held 1,382 drops of the authored 7,200, a fifth. With it, over open ground, 4,495 of the 4,500 that fit above the ground.
+
+**The test line should say it.** Replace the first clause of VFX-23's **Tests** with: "After any step no live particle is under a covered texel of the occlusion map: it dies, or in a wrapped emitter comes in again at the top of its box
+where that is open; the air over open ground stays as full as with no map".
+
+**What guards it.** `no_particle_lives_under_cover` guards the first half only: it passed its count of drops beside the roof (190, over 150) before the re-entry was built. The second half is guarded by `a_new_map_is_read_in_the_frame_that_draws_it` in
+`euc_env_render` (4,300 to 4,700 drops). That is enough; name that test under VFX-23 too, so nobody drops it as ENV-34's alone. VFX-23 stays at `review`.

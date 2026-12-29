@@ -1486,7 +1486,8 @@ are removed under the environment's top-down rain occlusion depth map (ENV-34); 
 where rain meets a surface; the `Wind` module may read the volume's gust channel (ENV-12); and
 `set_wind` refuses a volume texture that is not a 3D `Rgba32Float`.
 
-**Tests.** No particle survives under a covered texel of the occlusion map; splashes spawn on a
+**Tests.** After any step no live particle is under a covered texel of the occlusion map: it dies, or in a wrapped
+emitter comes in again at the top of its box where that is open; the air over open ground stays as full as with no map; splashes spawn on a
 surface the rain meets; a gust in the volume changes the particles' velocity; a 2D or non-float
 wind texture is refused.
 
@@ -1512,7 +1513,8 @@ wind texture is refused.
 **Tests.** `euc_vfx` `tests/weather_cover.rs`, on both kernels, 5 km out, with the map's publisher added after VFX:
 `no_particle_lives_under_cover`, `splashes_start_on_the_surface_the_rain_meets`, `a_gust_in_the_volume_changes_the_velocity`,
 `a_wind_volume_that_cannot_be_read_is_refused`. `euc_env_render` `tests/rain_map.rs`:
-`rain_and_its_splashes_follow_the_drawn_map` (the example effects under the map the environment draws). `euc_vfx_graph`:
+`rain_and_its_splashes_follow_the_drawn_map` (the example effects under the map the environment draws) and
+`a_new_map_is_read_in_the_frame_that_draws_it`, which also guards how full the air is (4,300 to 4,700 drops). `euc_vfx_graph`:
 `rain_modules_lower_both_ways`.
 
 **Limits.** Cover is straight up: a drop blown in under an awning dies at its edge. Water and anything else that casts no
