@@ -328,9 +328,13 @@ fn tell_of_trips(world: &mut World, traffic: &TrafficVehicles, tick: u64) {
 }
 
 /// Sends a member somewhere: its record goes on `errand`, whatever it was doing. If it has a car in
-/// the traffic, that drives there. With `stops` it stands in its lane there for `errand.dwell_s`,
-/// 60 s at most, before it drives on; without, it only passes. [`MemberHooks::arrived`] tells when
-/// a car is there.
+/// the traffic, that drives there. Without `stops` it only passes. [`MemberHooks::arrived`] tells
+/// when a car is there.
+///
+/// With `stops` it pulls in to the kerb within 30 m of the place if there are three free spots in a
+/// row and it fits. There it stands for the whole `errand.dwell_s`, and then pulls out when there is
+/// a gap. Else it stands in its lane, 60 s at most. The kerb needs [`crate::ParkedCars`] with at
+/// least one model in the world; no spot need be taken.
 ///
 /// Refuses a member without a record, and a place or a time that is not a number.
 pub fn send_member(

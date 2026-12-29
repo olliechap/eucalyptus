@@ -75,12 +75,19 @@ pub struct PopulationProfile {
     /// weekday and the weather do not change it.
     #[serde(default = "none_parked")]
     pub parked: DensityCurve,
+    /// How often a parked car that can get out drives off, a real hour: 0 to 12, 0 for never. 1 is a
+    /// busy street. The world clock's speed does not change it.
+    #[serde(default)]
+    pub parked_leave_per_h: f32,
     /// Multipliers by weather kind; a kind not listed scales by 1.
     pub weather: Vec<WeatherModifier>,
     /// Multipliers by weekday, `0..=6`, each `0..=`[`MAX_CURVE_SCALE`]. Day 0 of the world clock
     /// is weekday 0; a game names the days.
     pub weekday: [f32; 7],
 }
+
+/// The most often that a parked car may drive off, an hour.
+const MAX_LEAVE_PER_H: f32 = 12.0;
 
 /// Nobody parks where a profile does not say.
 fn none_parked() -> DensityCurve {
@@ -97,6 +104,7 @@ impl Default for PopulationProfile {
             pedestrians: DensityCurve::flat(0.0),
             vehicles: DensityCurve::flat(0.0),
             parked: none_parked(),
+            parked_leave_per_h: 0.0,
             weather: Vec::new(),
             weekday: [1.0; 7],
         }
@@ -180,6 +188,12 @@ impl PopulationProfile {
                     "profile {name:?}: {what} density is not zero but no {role:?} archetype has weight"
                 ));
             }
+        }
+        if !(0.0..=MAX_LEAVE_PER_H).contains(&self.parked_leave_per_h) {
+            return invalid(format!(
+                "profile {name:?}: parked_leave_per_h {} is outside 0 to {MAX_LEAVE_PER_H}",
+                self.parked_leave_per_h
+            ));
         }
         for (i, modifier) in self.weather.iter().enumerate() {
             if !in_scale(modifier.scale) {
@@ -315,6 +329,7 @@ pub(crate) mod tests {
             },
             vehicles: DensityCurve::flat(30.0),
             parked: DensityCurve::flat(0.4),
+            parked_leave_per_h: 0.0,
             weather: vec![
                 WeatherModifier {
                     kind: WeatherKind::Rain,

@@ -959,8 +959,9 @@ impl LaneGraph {
         self.signals.keys().copied()
     }
 
-    /// Seconds of delay population measures on a lane; routes weigh it by
-    /// [`LaneCost::congestion_weight`]. Cleared when the lane's chunk goes.
+    /// Seconds that a lane costs beside its road; routes weigh them by
+    /// [`LaneCost::congestion_weight`]. Cleared when the lane's chunk goes. One writer: the traffic
+    /// of `euc_population` while it measures congestion, or else the game.
     pub fn set_congestion(&mut self, id: LaneId, seconds: f32) {
         if let Some(s) = self.slot_of(id) {
             self.congestion[s] = if seconds.is_finite() {

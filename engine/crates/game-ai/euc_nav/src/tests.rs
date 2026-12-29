@@ -1331,3 +1331,15 @@ fn climb_links_round_trip_and_old_files_still_read() {
     assert_eq!(costs.get(NavLinkKind::Climb), dear);
     assert_eq!(costs.get(NavLinkKind::Custom(3)), custom);
 }
+
+/// This crate is optimised in debug builds too (BUILD-54), and overflow still panics in them.
+#[test]
+fn a_debug_build_keeps_its_checks() {
+    let exe = std::env::current_exe().unwrap();
+    if !exe.components().any(|part| part.as_os_str() == "debug") {
+        return;
+    }
+    assert!(std::hint::black_box(cfg!(debug_assertions)));
+    let adds = || std::hint::black_box(u8::MAX) + std::hint::black_box(1);
+    assert!(std::panic::catch_unwind(adds).is_err());
+}

@@ -4,13 +4,13 @@
 #[path = "../../euc_population/tests/support/roads.rs"]
 mod roads;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{
-    ConnectorKind, LaneChunkKey, LaneCost, LaneGraph, LaneId, LaneKind, LaneKindMask, LanePlanner,
-    LaneSettings, NavError, SignalState,
+    ConnectorKind, LaneChunkKey, LaneCost, LaneFollower, LaneGraph, LaneId, LaneKind, LaneKindMask,
+    LanePlanner, LaneSettings, NavError, SignalState,
 };
 use euc_verify_harness::bench;
 use roads::*;
@@ -233,21 +233,22 @@ fn a_route_in_parts_is_the_same() {
 }
 
 /// The least time from `from` to `to`, by looking at every way in the order of its time. As a route,
-/// it enters no lane twice in the same way.
+/// it enters no lane twice in the same way. To start on one is not to enter it.
 fn plain_search(g: &LaneGraph, from: (LaneId, f32), to: (LaneId, f32)) -> Option<f64> {
     let is_car = |id: LaneId| g.lane(id).is_some_and(|l| l.kind() == LaneKind::Car);
     let speed = |id: LaneId| g.lane(id).unwrap().speed_limit_mps();
     let settings = *g.settings();
-    // Time in ns, so that it has an order; the lane, whether it was entered by a change, and where.
+    // Time in ns, so that it has an order; the lane, whether it was entered by a change, and where;
+    // whether it is the start.
     let ns = |s: f64| (s * 1.0e9).round() as u64;
-    let mut open = BTreeSet::from([(0u64, from.0, false, from.1.to_bits())]);
+    let mut open = BTreeSet::from([(0u64, from.0, false, from.1.to_bits(), true)]);
     let mut done = BTreeSet::new();
     let mut best: Option<u64> = None;
-    while let Some((t, id, changed, entry)) = open.pop_first() {
+    while let Some((t, id, changed, entry, is_start)) = open.pop_first() {
         if best.is_some_and(|best| best <= t) {
             break;
         }
-        if !done.insert((id, changed)) {
+        if !is_start && !done.insert((id, changed)) {
             continue;
         }
         let (lane, v, entry_m) = (g.lane(id).unwrap(), speed(id), f32::from_bits(entry));
@@ -262,7 +263,7 @@ fn plain_search(g: &LaneGraph, from: (LaneId, f32), to: (LaneId, f32)) -> Option
             if c.kind != ConnectorKind::Continue {
                 step += ns(f64::from(settings.junction_penalty_s));
             }
-            open.insert((t + step, c.to, false, 0));
+            open.insert((t + step, c.to, false, 0, false));
         }
         let sides = [lane.left(), lane.right()].into_iter().flatten();
         for side in sides.filter(|id| !changed && is_car(*id)) {
@@ -272,7 +273,7 @@ fn plain_search(g: &LaneGraph, from: (LaneId, f32), to: (LaneId, f32)) -> Option
             if at_m <= length_m - 1.0 {
                 let step = takes(blend_m, v.min(speed(side)));
                 let step = step + ns(f64::from(settings.change_penalty_s));
-                open.insert((t + step, side, true, at_m.to_bits()));
+                open.insert((t + step, side, true, at_m.to_bits(), false));
             }
         }
     }
@@ -285,8 +286,14 @@ fn no_route_is_quicker() {
     let mut rng = rng("quicker");
     let lanes: Vec<LaneId> = g.lanes().map(|(id, _)| id).collect();
     let mut found = 0;
-    for _ in 0..200 {
-        let [from, to] = ends(&g, &lanes, &mut rng);
+    for i in 0..400 {
+        let [mut from, mut to] = ends(&g, &lanes, &mut rng);
+        if i >= 200 {
+            // Behind the start, on the same lane.
+            let part = 0.1 + 0.8 * rng.f32();
+            to = (from.0, from.1 * part);
+            from.1 = from.1.max(1.0);
+        }
         let route = g.route(from, to, &LaneCost::default());
         let best = plain_search(&g, from, to);
         assert_eq!(route.is_ok(), best.is_some());
@@ -299,7 +306,134 @@ fn no_route_is_quicker() {
             found += 1;
         }
     }
-    assert!(found > 150, "{found}");
+    assert!(found > 350, "{found}");
+}
+
+/// The place nearest to its beginning at which each lane can be entered from a place, for what may be
+/// used, by looking again at a lane as long as that gets earlier: for each lane as entered at its
+/// beginning, and by a change.
+fn can_be_reached(
+    g: &LaneGraph,
+    from: (LaneId, f32),
+    kinds: LaneKindMask,
+) -> BTreeMap<(LaneId, bool), f32> {
+    let may = |id: LaneId| g.lane(id).is_some_and(|l| kinds.contains(l.kind()));
+    let blend_m = g.settings().change_length_m;
+    let mut first: BTreeMap<(LaneId, bool), f32> = BTreeMap::new();
+    let mut open = vec![(from.0, false, from.1)];
+    while let Some((id, changed, entry_m)) = open.pop() {
+        let known = first.entry((id, changed)).or_insert(f32::INFINITY);
+        if *known <= entry_m {
+            continue;
+        }
+        *known = entry_m;
+        let lane = g.lane(id).unwrap();
+        open.extend(
+            (g.successors(id).iter())
+                .filter(|c| may(c.to))
+                .map(|c| (c.to, false, 0.0)),
+        );
+        let sides = [lane.left(), lane.right()].into_iter().flatten();
+        for side in sides.filter(|id| !changed && may(*id)) {
+            let length_m = g.lane(side).unwrap().length_m();
+            let at_m = (entry_m + blend_m) * (length_m / lane.length_m());
+            if at_m <= length_m - 1.0 {
+                open.push((side, true, at_m));
+            }
+        }
+    }
+    first
+}
+
+fn has_a_way(g: &LaneGraph, [from, to]: Ends, kinds: LaneKindMask) -> bool {
+    let first = can_be_reached(g, from, kinds);
+    [false, true]
+        .iter()
+        .filter_map(|changed| first.get(&(to.0, *changed)))
+        .any(|entry_m| *entry_m <= to.1 + 0.01)
+}
+
+#[test]
+fn behind_on_its_own_lane() {
+    let g = grid(6, 100.0).graph();
+    let cost = LaneCost::default();
+    let mut planner = LanePlanner::new();
+    let (mut round, mut none) = (0, 0);
+    for (id, lane) in g.lanes() {
+        let from_m = 0.8 * lane.length_m();
+        if from_m < 31.0 {
+            continue;
+        }
+        let ends = [(id, from_m), (id, from_m - 30.0)];
+        let route = planner.route(&g, ends[0], ends[1], &cost);
+        assert_eq!(route.is_ok(), has_a_way(&g, ends, cost.kinds), "{ends:?}");
+        let Ok(route) = route else {
+            none += 1;
+            continue;
+        };
+        round += 1;
+        let (first, last) = (route.steps[0], route.steps.last().unwrap());
+        assert!(route.steps.len() > 4 && first.lane == id && last.lane == id);
+        assert_eq!((first.from_m, first.to_m), (from_m, lane.length_m()));
+        assert_eq!(last.to_m, from_m - 30.0);
+        let end = route.points.last().unwrap().pos;
+        assert!(end.distance(lane.point_at(from_m - 30.0)) < 0.01);
+        // The road has no gap and never goes back.
+        for pair in route.points.windows(2) {
+            let step_m = pair[1].along_m - pair[0].along_m;
+            assert!(step_m > 0.0, "{pair:?}");
+            assert!((pair[0].pos.distance(pair[1].pos) - step_m).abs() < 0.01);
+        }
+        // Whoever follows it comes to its end.
+        let mut follower = LaneFollower::new();
+        let (mut at_m, mut told_m) = (0.0, 0.0);
+        loop {
+            let told = follower.target(&g, &route, route.point_at(at_m), 10.0);
+            assert!(
+                told.along_m >= told_m && (told.along_m - at_m).abs() < 0.5,
+                "{told:?} at {at_m}"
+            );
+            told_m = told.along_m;
+            if told.arrived {
+                break;
+            }
+            assert!(at_m < route.length_m);
+            at_m += 0.5;
+        }
+        // Ahead on the same lane there is nothing to go round for.
+        let ahead = planner.route(&g, ends[1], ends[0], &cost).unwrap();
+        assert_eq!(ahead.steps.len(), 1);
+    }
+    println!("{round} lanes lead round, {none} do not");
+    assert!(round > 100 && round > 9 * none, "{round} {none}");
+}
+
+/// A lane that was reached by a change is not tried again from further back. How often that hides a
+/// way: a look at each lane from as early a place as can be finds at least what the planner does.
+#[test]
+fn why_there_is_none() {
+    let (mut none, mut missed) = (0, 0);
+    let mut planner = LanePlanner::new();
+    pairs(6_000, |g, of, cost| {
+        let cost = LaneCost {
+            kinds: cost.kinds,
+            ..LaneCost::default()
+        };
+        let may = |(id, _): (LaneId, f32)| cost.kinds.contains(g.lane(id).unwrap().kind());
+        if none == 300 || !of.into_iter().all(may) {
+            return;
+        }
+        let found = planner.route(g, of[0], of[1], &cost).is_ok();
+        if found && none % 10 > 0 {
+            return;
+        }
+        let is_there = has_a_way(g, of, cost.kinds);
+        assert!(is_there || !found, "{of:?}");
+        none += u32::from(!found);
+        missed += u32::from(is_there && !found);
+    });
+    println!("of {none} pairs without a route {missed} have one");
+    assert!(none >= 100, "{none}");
 }
 
 #[test]
@@ -514,4 +648,26 @@ fn bench_lane_route() {
         let us = calls.iter().sum::<f64>() * 1_000.0 / nodes as f64;
         spread(&format!("{m} m, {us:.3} us a node"), &mut calls);
     }
+
+    // Round the block, to 30 m behind the start; and to a street that no way leads to, which takes a
+    // look at every lane there is.
+    let mut roads = grid(45, 100.0);
+    roads.street(End::Open(0.0, -300.0), End::Open(300.0, -300.0), TWO_WAY);
+    let g = roads.graph();
+    let near = |pos| g.nearest_lane(pos, Vec3::ZERO, cost.kinds).unwrap();
+    let apart = near(at(150.0, -300.0));
+    let mut calls = [Vec::new(), Vec::new()];
+    for [pos, _] in far_apart(&mut rng("bench"), 800.0) {
+        let (id, at_m) = near(pos);
+        let from = (id, at_m.max(31.0).min(g.lane(id).unwrap().length_m()));
+        let behind = (id, (from.1 - 30.0).max(0.0));
+        for (to, calls) in [behind, apart].into_iter().zip(&mut calls) {
+            let begun = Instant::now();
+            let route = std::hint::black_box(kept.route(&g, from, to, &cost));
+            calls.push(begun.elapsed().as_secs_f64() * 1_000.0);
+            assert_eq!(route.is_ok(), to.0 == id);
+        }
+    }
+    spread("30 m behind the start", &mut calls[0]);
+    spread("no way", &mut calls[1]);
 }

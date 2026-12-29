@@ -79,9 +79,29 @@ pub trait MemberHooks: Send + Sync {
         let _ = (world, entity, car);
     }
 
-    /// Before population despawns a parked car's entity.
+    /// Before population despawns a parked car's entity, and, unless [`MemberHooks::drives_off`] says
+    /// otherwise, when the car drives off: then the entity stays.
     fn unparked(&self, world: &mut World, entity: Entity, car: &ParkedCar) {
         let _ = (world, entity, car);
+    }
+
+    /// A parked car drives off: the vehicle on `entity` is a car of the traffic from now on, `member`.
+    /// It is the same entity if the parked car had one. Else it is new, and `was_parked` is false. If
+    /// you do not say otherwise this is `unparked`, for one that had an entity, and then `spawned`.
+    fn drives_off(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        car: &ParkedCar,
+        member: &PopulationMember,
+        was_parked: bool,
+    ) {
+        if was_parked {
+            self.unparked(world, entity, car);
+        }
+        if let Some(at) = world.get::<MemberPose>(entity).copied() {
+            self.spawned(world, entity, member, at.pos);
+        }
     }
 }
 

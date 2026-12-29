@@ -821,7 +821,8 @@ fn an_agent_shows_its_trip() {
         assert!(town.tick < 30);
     }
     let mut trip = json!({
-        "to": [-6.0, 0.0, 100.0], "stops": true, "junctions_left": 1, "stands": false
+        "to": [-6.0, 0.0, 100.0], "stops": true, "junctions_left": 1, "stands": false,
+        "at_kerb": false
     });
     assert_eq!(look(&mut town), trip);
     let mut ticks = 0;

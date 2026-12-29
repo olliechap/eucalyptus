@@ -7,8 +7,12 @@ mod roads;
 #[path = "support/town.rs"]
 mod town;
 
+use euc_math::Vec3;
 use euc_memory::CountingAllocator;
-use euc_population::{DensityCurve, NoHooks, ParkedCars, PopulationProfile};
+use euc_nav::LaneKind;
+use euc_population::{
+    DensityCurve, NoHooks, ParkedCars, PopulationProfile, PopulationTiers, RoadUser, RoadUsers,
+};
 use town::*;
 
 #[global_allocator]
@@ -32,7 +36,63 @@ fn main() {
     let parked = allocations(&mut with);
     assert!(shown(&with).shown > before.shown);
     assert!(parked > allocations(&mut without), "cars came unseen");
+    none_leaves();
     println!("parked_alloc: ok, {TICKS} ticks, {before:?}");
+}
+
+/// Cars that wish to drive off (POP-31) and are refused at the last question, whether there is a gap in
+/// the traffic: somebody stands in every lane.
+fn none_leaves() {
+    let (mut with, mut without) = (street(true), street(false));
+    let mut people = Vec::new();
+    for (_, lane) in with.lanes.lanes().filter(|l| l.1.kind() == LaneKind::Car) {
+        let mut s_m = 1.0;
+        while s_m < lane.length_m() {
+            people.push(RoadUser::person(lane.point_at(s_m), Vec3::ZERO));
+            s_m += 3.0;
+        }
+    }
+    let wishes = |town: &mut Town, per_h| {
+        let profile = PopulationProfile {
+            parked: DensityCurve::flat(0.4),
+            parked_leave_per_h: per_h,
+            ..profile("town", 20.0, MIX)
+        };
+        town.dense(profile, Vec::new(), 1);
+    };
+    // The fewer cars that the hour wants now have to go first.
+    for (town, rate) in [(&mut with, 12.0), (&mut without, 12.0)] {
+        town.world.insert_resource(RoadUsers(people.clone()));
+        town.sources(everywhere(150.0, 150.0));
+        wishes(town, rate);
+        // Nobody comes alive.
+        let tiers = town.world.resource_mut::<PopulationTiers>().unwrap();
+        tiers.rules.min_spawn_m = 1.0e6;
+        for _ in 0..60 * HZ {
+            town.tick();
+        }
+    }
+    let stats = |town: &Town| town.world.resource::<ParkedCars>().unwrap().stats();
+    let before = stats(&with);
+    let parked = allocations(&mut with);
+    assert_eq!(stats(&with), before);
+    assert_eq!(before.drove_off, 0);
+    assert_eq!(
+        parked,
+        allocations(&mut without),
+        "a refused wish allocated"
+    );
+    // With nobody in the way they go.
+    with.world.insert_resource(RoadUsers::default());
+    for _ in 0..60 * HZ {
+        with.tick();
+    }
+    let after = stats(&with);
+    assert!(after.drove_off > 0, "{after:?}");
+    println!(
+        "wishes: {} of {} left once they may",
+        after.drove_off, before.shown
+    );
 }
 
 /// A minute in: all are there, and asleep.

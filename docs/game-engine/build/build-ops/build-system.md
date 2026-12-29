@@ -2613,12 +2613,42 @@ touched by it than the clock.
 Filed by `reviews/build52-ruling.md`.
 
 **Scope.** A step in `engine/ci/nightly.ron` runs the tests of `euc_physics` and
-`euc_vehicles` with the four crates of BUILD-52 at level 0, on the in-house step. Its limit is one
+`euc_vehicles` with the four crates of BUILD-52 at level 0, and those of `euc_nav` and `euc_population` with these two
+at level 0 as well (BUILD-54), on the in-house step. Its limit is one
 and a half times the measured time. If it takes over 2 hours, `pursuit_box` and `pursuit_limits` are
 left out by name. The nightly pipeline runs only when somebody starts it, so say here when it last
 did.
 
-**Tests.** The step fails if one of the four crates is optimised after all.
+**Tests.** The step fails if one of those crates is optimised after all.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
+
+### BUILD-54 Traffic tests that run faster in debug
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | BUILD-52 | review |
+
+**Goal.** The traffic tests became the slowest of the merge check: in the check of 2026-12-29 `trips` took about 27
+minutes and `traffic` about 20, on several cores each. Bring that down without fewer runs.
+
+**Scope.** As BUILD-52, for `euc_population` and `euc_nav`.
+
+**Tests.** `a_debug_build_keeps_its_checks` in both crates; `what_debug_builds_optimise_keeps_its_checks` in `xtask` as it
+is. Every golden and hash is unchanged.
+
+**Built (review).** Both at level 2, with their test programs, as the setting is a crate's. Clock on a cloud
+container of 4 cores, 2026-12-29, without incremental builds:
+
+| Optimised | `a_town_of_trips_gets_there` | All of `euc_population`'s test programs built again after a change to `euc_nav` |
+|---|---|---|
+| neither, as before | 366 s (633 s of CPU) | 13 s (31 s of CPU) |
+| `euc_population` | 85 s | not measured |
+| **both** | 68 s (120 s of CPU) | 60 s (215 s of CPU) |
+
+Alone on the machine all of `trips` takes 2 min 4 s, `traffic` 48 s and `congestion` 2 min 30 s; their times in the
+merge check are still to be added. Tests that look at less in an unoptimised
+build still do.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph).
 

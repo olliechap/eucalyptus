@@ -1,6 +1,10 @@
 //! Cars that drive to a place (POP-23): over the junctions of their route, in the lane each turn
 //! needs, with a stop at the end if they are told to, and without ever holding up a street.
 
+#[path = "support/again.rs"]
+mod again;
+#[path = "support/errands.rs"]
+mod errands;
 #[path = "support/roads.rs"]
 mod roads;
 #[path = "support/town.rs"]
@@ -8,16 +12,17 @@ mod town;
 #[path = "support/watch.rs"]
 mod watch;
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use again::*;
+use errands::*;
 use euc_ecs::{Entity, World};
 use euc_math::{Rng, StreamId, Vec3, WorldPos};
 use euc_nav::{LaneChunk, SignalState};
 use euc_population::{
-    send_member, ActivityRef, AgentId, ArmSet, CarTrip, Errand, MemberHooks, MemberPose,
-    PopulationMember, PopulationTiers, RoadUser, RoadUsers, SignalPhase, SignalPlan, TierRules,
-    TrafficFlow, TrafficVehicles, TripEnd, VirtualAgentStore, VirtualMotion, MADE_IDS,
+    send_member, ActivityRef, AgentId, ArmSet, Errand, MemberHooks, MemberPose, PopulationMember,
+    PopulationTiers, RoadUser, RoadUsers, SignalPhase, SignalPlan, TierRules, TrafficFlow,
+    TrafficVehicles, TripEnd, VirtualAgentStore, VirtualMotion, MADE_IDS,
 };
 use euc_vehicles::{damage_vehicle, examples, DamageComponentId, Fidelity, Vehicle};
 use roads::*;
@@ -27,103 +32,10 @@ use watch::*;
 const SECOND: u64 = HZ as u64;
 const MINUTE: u64 = 60 * SECOND;
 
-/// Whose trip ended, and how.
-#[derive(Clone, Default)]
-struct Told(Arc<Mutex<Vec<(u64, TripEnd)>>>);
-
-impl MemberHooks for Told {
-    fn arrived(&self, world: &mut World, entity: Entity, member: &PopulationMember, end: TripEnd) {
-        assert!(world.get::<PopulationMember>(entity).is_some());
-        self.0.lock().unwrap().push((member.id.0, end));
-    }
-}
-
-impl Told {
-    fn take(&self) -> Vec<(u64, TripEnd)> {
-        std::mem::take(&mut *self.0.lock().unwrap())
-    }
-}
-
-fn errand(to: WorldPos, dwell_s: f32) -> Errand {
-    Errand {
-        activity: ActivityRef(2),
-        destination: to,
-        dwell_s,
-    }
-}
-
-/// A town of these streets in which cars come alive anywhere, near the middle.
-fn town_of(roads: Roads, middle: (f64, f64)) -> (Town, Told) {
-    let told = Told::default();
-    let mut town = Town::new(roads.graph(), anywhere(), told.clone());
-    town.sources(everywhere(middle.0, middle.1));
-    (town, told)
-}
-
-fn lights_off(town: &mut Town) {
-    let junctions: Vec<_> = town.lanes.junctions().map(|(id, _, _)| id).collect();
-    let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
-    for id in junctions {
-        traffic
-            .signals_mut()
-            .set_plan(id, SignalPlan::none())
-            .unwrap();
-    }
-}
-
-fn front(town: &Town, id: u64) -> ((f64, f64), (f64, f64)) {
-    let pose = town.flow().pose(&town.lanes, AgentId(id)).unwrap();
-    let ahead = (f64::from(pose.forward.x), f64::from(pose.forward.z));
-    ((pose.pos.0.x, pose.pos.0.z), ahead)
-}
-
 /// How far the front is past the place, along its way.
 fn past_m(town: &Town, id: u64, to: WorldPos) -> f64 {
     let (at, ahead) = front(town, id);
     (at.0 - to.0.x) * ahead.0 + (at.1 - to.0.z) * ahead.1
-}
-
-fn trip(town: &Town, id: u64) -> Option<CarTrip> {
-    let traffic = town.world.resource::<TrafficVehicles>().unwrap();
-    traffic.trip(AgentId(id))
-}
-
-fn stands(town: &Town, id: u64) -> bool {
-    trip(town, id).is_some_and(|t| t.stands)
-}
-
-fn send(town: &mut Town, id: u64, to: WorldPos) {
-    send_member(&mut town.world, AgentId(id), errand(to, 0.0), false).unwrap();
-}
-
-fn stop_at(town: &mut Town, id: u64, to: WorldPos, dwell_s: f32) {
-    send_member(&mut town.world, AgentId(id), errand(to, dwell_s), true).unwrap();
-}
-
-/// Runs each case on a thread of its own.
-fn side_by_side<T: Copy + Sync>(cases: &[T], run: impl Fn(T) + Sync) {
-    std::thread::scope(|scope| {
-        for case in cases {
-            let run = &run;
-            scope.spawn(move || run(*case));
-        }
-    });
-}
-
-fn between(rng: &mut Rng, least: f64, most: f64) -> f64 {
-    least + (most - least) * f64::from(rng.f32())
-}
-
-/// A place beside a street of a grid of `side` by `side` junctions 100 m apart.
-fn beside_a_street(rng: &mut Rng, side: u32) -> WorldPos {
-    let along = 100.0 * f64::from(rng.range_u32(0..side - 1)) + between(rng, 20.0, 80.0);
-    let street = 100.0 * f64::from(rng.range_u32(0..side));
-    let off = if rng.range_u32(0..2) == 0 { -6.0 } else { 6.0 };
-    if rng.range_u32(0..2) == 0 {
-        at(along, street + off)
-    } else {
-        at(street + off, along)
-    }
 }
 
 /// Ticks until a trip ends.
@@ -197,73 +109,6 @@ fn a_car_drives_to_a_place() {
     assert!((0.0..1.0).contains(&past_m(&town, 0, to)));
 }
 
-/// Every member gets another trip as soon as one ends.
-#[derive(Clone, Default)]
-struct Again {
-    side: u32,
-    seed: u64,
-    /// Trips that ended there, and those given up, by member.
-    ended: Arc<Mutex<BTreeMap<u64, [u32; 2]>>>,
-}
-
-impl Again {
-    fn next(&self, id: u64, count: u32) -> WorldPos {
-        let mut rng = Rng::stream(self.seed, StreamId(id << 32 | u64::from(count)));
-        beside_a_street(&mut rng, self.side)
-    }
-
-    fn sums(&self) -> [u32; 2] {
-        let ended = self.ended.lock().unwrap();
-        ended
-            .values()
-            .fold([0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
-    }
-}
-
-impl MemberHooks for Again {
-    fn arrived(&self, world: &mut World, _: Entity, member: &PopulationMember, end: TripEnd) {
-        let mut ended = self.ended.lock().unwrap();
-        let of = ended.entry(member.id.0).or_default();
-        of[usize::from(end == TripEnd::GaveUp)] += 1;
-        let to = self.next(member.id.0, of[0] + of[1]);
-        send_member(world, member.id, errand(to, 0.0), false).unwrap();
-    }
-}
-
-/// Puts `count` hatchbacks into the streets, `every` metres apart, and lets them all come alive.
-fn put(town: &mut Town, count: u64, every: f32, seed: u64) {
-    let mut places = Vec::new();
-    let mut s_m = 16.0;
-    while places.len() < count as usize {
-        for (_, lane) in town.lanes.lanes() {
-            if s_m < lane.length_m() {
-                places.push(lane.point_at(s_m));
-            }
-        }
-        s_m += every;
-        assert!(s_m < 200.0);
-    }
-    let mut places = places.into_iter().cycle();
-    for (id, place) in (0..count).zip(&mut places) {
-        town.add(record(id, 1, place, seed));
-    }
-    // One that finds no room tries somewhere else.
-    for _ in 0..60 {
-        for _ in 0..5 * SECOND {
-            town.populate();
-        }
-        for id in (0..count)
-            .filter(|id| town.entity(*id).is_none())
-            .collect::<Vec<_>>()
-        {
-            let store = town.world.resource_mut::<VirtualAgentStore>().unwrap();
-            store.remove(AgentId(id)).unwrap();
-            town.add(record(id, 1, places.next().unwrap(), seed));
-        }
-    }
-    assert_eq!(town.flow().stats().cars, count as u32);
-}
-
 /// Adds a car and waits until it is there.
 fn add(town: &mut Town, id: u64, x: f64, z: f64, seed: u64) {
     town.add(record(id, 1, at(x, z), seed));
@@ -276,65 +121,35 @@ fn add(town: &mut Town, id: u64, x: f64, z: f64, seed: u64) {
     panic!("no room for {id}");
 }
 
-struct Drove {
-    ended: [u32; 2],
-    /// Junctions they came through.
-    turns: u32,
-    missed: u32,
-    longest_stand_s: u32,
-    mean_mps: f32,
-}
-
-/// `count` cars for `minutes`, each on one trip after the other, or wandering.
-fn drives(roads: Roads, lights: bool, seed: u64, count: u64, minutes: u64, trips: bool) -> Drove {
-    let again = Again {
-        side: 4,
-        seed,
-        ..Again::default()
-    };
-    let mut town = Town::new(roads.graph(), anywhere(), again.clone());
-    town.sources(everywhere(150.0, 150.0));
-    if !lights {
-        lights_off(&mut town);
-    }
-    put(&mut town, count, if count > 200 { 8.0 } else { 12.0 }, seed);
-    if trips {
-        for id in 0..count {
-            let to = again.next(id, 0);
-            send(&mut town, id, to);
-        }
-    }
-    let mut watch = Watch::default();
-    let (mut missed, mut turns, mut mps) = (0, 0, 0.0);
-    let mut inside = vec![false; count as usize];
-    let from_street = |m: f64| (m - (m / 100.0).round() * 100.0).abs();
-    for tick in 0..minutes * MINUTE {
+/// The way to a place behind it in its own street leads round the block, and it takes that way at once.
+#[test]
+fn a_place_behind_the_car() {
+    // In a street of one lane, far enough from the junction to plan at once.
+    let (mut town, told) = town_of(grid(4, 200.0), (250.0, 250.0));
+    lights_off(&mut town);
+    add(&mut town, 0, 110.0, 1.75, 1);
+    let (start, _) = front(&town, 0);
+    let to = at(start.0 - 60.0, start.1);
+    send(&mut town, 0, to);
+    let (mut most, mut planned, mut missed) = (0, false, 0);
+    for tick in 1..=3 * MINUTE {
         town.populate();
-        watch.see(&town.lanes, town.flow());
         missed += town.flow().stats().missed;
-        if tick % 6 == 0 {
-            let touch = watch.touching(town.flow());
-            assert_eq!(touch, None, "at tick {tick}");
-            for (id, inside) in inside.iter_mut().enumerate() {
-                let flow = town.flow();
-                let Some(pose) = flow.pose(&town.lanes, AgentId(id as u64)) else {
-                    continue;
-                };
-                mps += pose.speed_mps;
-                let p = pose.pos.0;
-                let was = std::mem::replace(inside, from_street(p.x).max(from_street(p.z)) < 14.0);
-                turns += u32::from(was && !*inside);
-            }
+        let ended = told.take();
+        if !ended.is_empty() {
+            println!("there after {} s, {most} junctions", tick / SECOND);
+            assert_eq!(ended, [(0, TripEnd::There)]);
+            assert!(planned && missed == 0 && (1..=4).contains(&most));
+            return;
+        }
+        // It has a plan before the first junction, and never another.
+        match trip(&town, 0).and_then(|t| t.junctions_left) {
+            Some(left) if !planned => (most, planned) = (left, true),
+            Some(left) => assert!(left <= most, "{left} of {most}"),
+            None => assert!(!planned && tick < 10, "no plan at tick {tick}"),
         }
     }
-    assert_eq!(town.flow().stats().cars, count as u32);
-    Drove {
-        ended: again.sums(),
-        turns,
-        missed,
-        longest_stand_s: watch.longest_stand / HZ,
-        mean_mps: mps * 6.0 / (minutes * MINUTE * count) as f32,
-    }
+    panic!("it never came");
 }
 
 #[test]
@@ -354,7 +169,7 @@ fn a_full_town_of_trips_keeps_moving() {
         } else {
             grid(4, 100.0)
         };
-        let drove = drives(roads, lights, seed, 250, 20, true);
+        let drove = drives(roads, lights, seed, 250, 20, Goes::Trips);
         let [there, gave_up] = drove.ended;
         println!(
             "250 cars, wide {wide}, lights {lights}, seed {seed}: {there} there, {gave_up} gave up, {} of {} turns missed, longest stand {} s, {:.2} m/s",
@@ -376,8 +191,8 @@ fn a_full_town_of_trips_keeps_moving() {
 #[test]
 fn a_town_of_trips_gets_there() {
     side_by_side(&[true, false], |lights| {
-        let [trips, wander] =
-            [true, false].map(|trips| drives(grid(4, 100.0), lights, 7, 150, 20, trips));
+        let [trips, wander] = [Goes::Trips, Goes::Wander]
+            .map(|goes| drives(grid(4, 100.0), lights, 7, 150, 20, goes));
         let [there, gave_up] = trips.ended;
         println!(
             "150 cars, lights {lights}: {there} there, {gave_up} gave up, {} of {} turns missed, longest stand {} s, {:.2} m/s against {:.2}",
@@ -468,6 +283,7 @@ fn queue_of_two_lanes(trips: bool) -> (Vec<u64>, Vec<(u64, TripEnd)>) {
     };
     let plan = SignalPlan {
         phases: vec![phase(&others, 60.0), phase(&[west], 60.0)],
+        ..SignalPlan::none()
     };
     let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
     traffic.signals_mut().set_plan(junction, plan).unwrap();
