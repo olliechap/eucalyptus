@@ -8,8 +8,8 @@
 //! sample costs most. Each fixture is also checked in plain `cargo test`.
 
 use euc_env_water::{
-    OceanSettings, OceanWaves, OceanWind, RiverPoint, StillWater, WaterBody, WaterBodyId,
-    WaterQuery, WaterShape, WaterWorld, WaveSpectrum,
+    OceanSettings, OceanWaves, OceanWind, RiverPoint, RiverRock, StillWater, WaterBody,
+    WaterBodyId, WaterQuery, WaterShape, WaterWorld, WaveSpectrum,
 };
 use euc_math::{DVec3, Rng, StreamId, Vec2, WorldPos};
 use euc_verify_harness::bench;
@@ -191,4 +191,42 @@ fn bench_water_batch_by_waves() {
             per_batch_us[per_batch_us.len() / 2]
         );
     }
+}
+
+/// A sample with eight rocks in reach costs under twice one without (ENV-41), in one run.
+#[test]
+#[ignore = "a benchmark: run it with --release -- --ignored"]
+fn one_sample_costs_little() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let mut world = world();
+    let mut rng = Rng::stream(2, StreamId::from_name("euc_env_water.bench.rocks"));
+    // On the first bend of the river, 30 m wide.
+    let points: Vec<_> = (0..SAMPLES)
+        .map(|_| {
+            WorldPos(DVec3::new(
+                2_010.0 + 4.0 * rng.f64(),
+                0.0,
+                6.0 + 4.0 * rng.f64(),
+            ))
+        })
+        .collect();
+    let time = |world: &WaterWorld| {
+        let runs = bench::measure("euc_env_water::rocks_x10000", || {
+            let flows = points.iter().filter_map(|p| world.sample(*p, 1));
+            flows.map(|s| f64::from(s.flow_mps.x)).sum::<f64>()
+        });
+        runs.iter().copied().fold(f64::INFINITY, f64::min) * 1.0e6 / SAMPLES as f64
+    };
+    let without = time(&world);
+    let rocks: Vec<_> = (0..8)
+        .map(|i| RiverRock {
+            x: 2_008.0 + f64::from(i % 4) * 3.0,
+            z: 5.0 + f64::from(i / 4) * 6.0,
+            radius_m: 2.0,
+        })
+        .collect();
+    world.set_rocks(WaterBodyId(2), &rocks).unwrap();
+    let with = time(&world);
+    println!("a sample in the river: {without:.0} ns, {with:.0} ns with eight rocks in reach");
+    assert!(with < 2.0 * without);
 }

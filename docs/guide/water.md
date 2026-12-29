@@ -79,7 +79,19 @@ pace with them. The current is strongest in the middle and nothing at the banks.
 - **Bends.** Keep a bend's radius over the river's width. In one tighter than half the width the inner bank
   stands still in a point.
 - **Speed.** 0.5 m/s is a lazy river, 1.5 a brisk one, 3 a rapid. A steeper stretch is drawn rougher by
-  itself; there is no foam yet (ENV-40).
+  itself.
+- **White water** comes by itself where the water is quick for its depth: 2.2 m/s over 0.5 m is half white, 3 m/s
+  over 0.3 m all of it, and a brisk brook a metre deep not at all. A steep stretch is white too. Make rapids with
+  `width_m`, `depth_m` and `speed_mps` at the points; `WaterLook::foam` from 1 to 0 turns the white down.
+- **Rocks and piers.** Tell the river where they are and its current goes round them, on server and client alike:
+  a boat or a leaf slides past instead of through, slows in the slack behind, and there is white water before and
+  after each. Set them where the river is loaded, the same on both sides; `radius_m` is at the waterline, 0.2 to 20.
+  They stop nothing, so give each a collider and a mesh of its own. Give rocks that nearly touch as one circle.
+
+  ```rust
+  let pier = |x| RiverRock { x, z: -30.0, radius_m: 0.8 };
+  water.set_rocks(RIVER, &[pier(8.0), pier(16.0)])?;
+  ```
 - **One river, one body.** Where two bodies are put end to end a thin gap can show between them.
 
 ### The mouth
@@ -102,7 +114,8 @@ among rocks.
 ### A waterfall
 
 Two rivers with an effect between them. End the upper one at the edge, start the lower one at the
-foot, and put a particle effect or a mesh with a moving material in the drop. Do not take one river
+foot, and put a particle effect or a mesh with a moving material in the drop. The water at the foot turns
+white by itself from a drop of 10 cm, whether that is a river or a lake; a pool needs `foam: 1.0` in its look. Do not take one river
 over the edge: water is a height at each place on the ground, so a drop is a steep slope and never a
 curtain.
 

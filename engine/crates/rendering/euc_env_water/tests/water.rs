@@ -3,7 +3,7 @@
 //! from the origin.
 
 use euc_env_water::{
-    GerstnerWave, OceanSettings, OceanWaves, OceanWind, RiseKey, RiverPoint, StillWater,
+    GerstnerWave, OceanSettings, OceanWaves, OceanWind, RiseKey, RiverPoint, RiverRock, StillWater,
     Underwater, WaterBed, WaterBody, WaterBodyId, WaterBodyKind, WaterError, WaterOverBed,
     WaterQuery, WaterSample, WaterShape, WaterWorld, WaveSpectrum, GRAVITY, MAX_RISE_KEYS,
     MAX_RISE_M,
@@ -1463,4 +1463,299 @@ fn a_float_drifts_down_the_river() {
         bits
     };
     assert_eq!(drift(), drift());
+}
+
+// ----- rocks (ENV-41) -----
+
+/// 200 m of river along +X, 20 m wide, 1.5 m/s on its centre line, with `rocks`.
+fn rocky(rocks: &[(f64, f64, f32)]) -> WaterWorld {
+    let mut world = WaterWorld::new(HZ).unwrap();
+    let id = WaterBodyId(1);
+    world.insert(id, WaterBody::new(straight_river())).unwrap();
+    let rock = |&(x, z, radius_m): &(f64, f64, f32)| RiverRock { x, z, radius_m };
+    let rocks: Vec<_> = rocks.iter().map(rock).collect();
+    world.set_rocks(id, &rocks).unwrap();
+    assert_eq!(world.rocks(id), rocks);
+    world
+}
+
+fn flow(world: &WaterWorld, x: f64, z: f64) -> Vec3 {
+    world
+        .sample(at(x, 0.0, z), 0)
+        .expect("in the river")
+        .flow_mps
+}
+
+/// The length over the ground.
+fn pace(flow: Vec3) -> f64 {
+    f64::from(flow.x).hypot(f64::from(flow.z))
+}
+
+#[test]
+fn no_rocks_no_change() {
+    let plain = {
+        let mut world = WaterWorld::new(HZ).unwrap();
+        world
+            .insert(WaterBodyId(1), WaterBody::new(straight_river()))
+            .unwrap();
+        world
+    };
+    let mut taken = rocky(&[(100.0, 0.0, 2.0)]);
+    taken.set_rocks(WaterBodyId(1), &[]).unwrap();
+    let far = rocky(&[(20.0, 0.0, 1.0)]);
+    let mut rng = Rng::stream(41, StreamId::from_name("env41.points"));
+    for i in 0..10_000 {
+        let p = at(200.0 * rng.f64(), 0.0, 24.0 * rng.f64() - 12.0);
+        let want = bits(&plain.sample(p, i));
+        assert_eq!(want, bits(&rocky(&[]).sample(p, i)));
+        assert_eq!(want, bits(&taken.sample(p, i)));
+        // Nor where a rock does not reach.
+        let near = (p.0.x - 20.0).hypot(p.0.z) < 4.0 || (p.0.x - 23.0).abs() < 3.0;
+        assert!(near || want == bits(&far.sample(p, i)), "{p:?}");
+    }
+}
+
+#[test]
+fn nothing_flows_through_a_rock() {
+    let plain = rocky(&[]);
+    // Off the centre line and across a joint of the sections, at three sizes.
+    for (x, z, a) in [(61.3, 0.0, 1.0f32), (61.3, 4.0, 0.2), (100.1, -3.0, 5.0)] {
+        let world = rocky(&[(x, z, a)]);
+        let a = f64::from(a);
+        for i in 0..720 {
+            let (sin, cos) = (f64::from(i) * 0.5).to_radians().sin_cos();
+            // Just outside, where rounding cannot put the point in.
+            let r = a * (1.0 + 1e-9);
+            let (px, pz) = (x + r * cos, z + r * sin);
+            let v = flow(&world, px, pz);
+            let through = f64::from(v.x) * cos + f64::from(v.z) * sin;
+            let u = pace(flow(&plain, px, pz));
+            assert!(through.abs() <= 1e-5 * u, "{through} of {u} at {i}");
+        }
+        for i in 0..=100 {
+            for j in 0..=100 {
+                let off = |k: i32| (f64::from(k) / 50.0 - 1.0) * 5.0 * a;
+                let (px, pz) = (x + off(i), z + off(j));
+                if pz.abs() > 9.99 {
+                    continue;
+                }
+                let v = pace(flow(&world, px, pz));
+                assert!(v <= 2.001 * pace(flow(&plain, px, pz)), "{v}");
+                assert!(off(i).hypot(off(j)) > 0.999 * a || v == 0.0);
+            }
+        }
+    }
+    // Two of a metre, a metre apart.
+    let pair = [(60.0, -1.5, 1.0), (60.0, 1.5, 1.0)];
+    let world = rocky(&pair);
+    let mut most = 0.0f64;
+    for (x, z, _) in pair {
+        for i in 0..720 {
+            let (sin, cos) = (f64::from(i) * 0.5).to_radians().sin_cos();
+            let (px, pz) = (x + (1.0 + 1e-9) * cos, z + (1.0 + 1e-9) * sin);
+            let v = flow(&world, px, pz);
+            let through = f64::from(v.x) * cos + f64::from(v.z) * sin;
+            most = most.max(through.abs() / pace(flow(&plain, px, pz)));
+        }
+    }
+    println!("a metre apart, {most:.3} of the current runs through an edge");
+    assert!(most <= 0.25, "{most}");
+}
+
+#[test]
+fn the_current_has_no_jump() {
+    let (plain, world) = (rocky(&[]), rocky(&[(100.0, 1.0, 1.0)]));
+    let mut rng = Rng::stream(42, StreamId::from_name("env41.lines"));
+    let mut most = 0.0f64;
+    for _ in 0..1_000 {
+        let (x, z) = (92.0 + 18.0 * rng.f64(), 12.0 * rng.f64() - 5.0);
+        let (sin, cos) = (std::f64::consts::TAU * rng.f64()).sin_cos();
+        let mut before: Option<Vec3> = None;
+        for i in 0..400 {
+            let (px, pz) = (x + 0.01 * f64::from(i) * cos, z + 0.01 * f64::from(i) * sin);
+            if (px - 100.0).hypot(pz - 1.0) < 1.0 {
+                before = None;
+                continue;
+            }
+            if pz.abs() > 9.99 {
+                break;
+            }
+            let v = flow(&world, px, pz);
+            if let Some(b) = before {
+                most = most.max(pace(v - b) / pace(flow(&plain, px, 0.0)));
+            }
+            before = Some(v);
+        }
+    }
+    println!("the most the current changes in 1 cm: {most:.4} of itself");
+    assert!(most <= 0.03, "{most}");
+}
+
+#[test]
+fn rocks_change_only_the_flow() {
+    // One on a bank, one on a joint, one past the river's end.
+    let world = rocky(&[(50.0, 9.5, 2.0), (100.0, 0.0, 3.0), (203.0, 1.0, 2.0)]);
+    let mut plain = rocky(&[]);
+    let mut world = world;
+    let mut changed = 0;
+    for rise in [0.0, 0.4, -1.0] {
+        for w in [&mut world, &mut plain] {
+            w.set_rise(WaterBodyId(1), rise, 100, 60).unwrap();
+        }
+        let mut rng = Rng::stream(43, StreamId::from_name("env41.points"));
+        for _ in 0..4_000 {
+            let p = at(200.0 * rng.f64(), 0.0, 22.0 * rng.f64() - 11.0);
+            let [with, none] = [&world, &plain].map(|w| w.sample(p, 130));
+            changed += u32::from(with != none);
+            let same = |s: Option<WaterSample>| {
+                s.map(|s| WaterSample {
+                    flow_mps: Vec3::ZERO,
+                    ..s
+                })
+            };
+            assert_eq!(bits(&same(with)), bits(&same(none)));
+        }
+    }
+    assert!(changed > 1_000, "{changed}");
+    // A batch says the same.
+    let points: Vec<_> = (0..200)
+        .map(|i| at(95.0 + 0.1 * f64::from(i), 0.0, 1.0))
+        .collect();
+    let mut out = vec![None; points.len()];
+    world.sample_batch(&points, 130, &mut out);
+    for (p, got) in points.iter().zip(&out) {
+        assert_eq!(bits(got), bits(&world.sample(*p, 130)));
+    }
+}
+
+#[test]
+fn a_float_goes_round() {
+    let world = rocky(&[(100.0, 0.0, 1.0)]);
+    let mut late = Vec::new();
+    let mut nearest = f64::INFINITY;
+    for i in 0..31 {
+        let (mut x, mut z) = (90.0, (f64::from(i) - 15.0) * 0.1);
+        let mut passed = None;
+        for step in 0..400 {
+            let v = flow(&world, x, z);
+            x += f64::from(v.x) / 20.0;
+            z += f64::from(v.z) / 20.0;
+            nearest = nearest.min((x - 100.0).hypot(z));
+            if x > 107.0 {
+                passed = Some(f64::from(step) / 20.0);
+                break;
+            }
+        }
+        if passed.is_none() {
+            late.push(i);
+        }
+    }
+    println!("none nearer than {nearest:.3} radii; not past in 20 s: {late:?}");
+    assert!(nearest >= 0.98, "{nearest}");
+    assert_eq!(late, [15], "only the one that starts dead centre is held");
+}
+
+#[test]
+fn rocks_that_cannot_be_are_refused() {
+    let mut world = rocky(&[(100.0, 0.0, 1.0)]);
+    let id = WaterBodyId(1);
+    world
+        .insert(
+            WaterBodyId(2),
+            WaterBody::new(square(500.0, 0.0, 9.0, 0.0, 2.0)),
+        )
+        .unwrap();
+    let rock = |x: f64, radius_m: f32| RiverRock {
+        x,
+        z: 0.0,
+        radius_m,
+    };
+    let ok = [rock(10.0, 1.0)];
+    assert_eq!(
+        world.set_rocks(WaterBodyId(2), &ok),
+        Err(WaterError::NotARiver(WaterBodyId(2)))
+    );
+    assert_eq!(
+        world.set_rocks(WaterBodyId(3), &ok),
+        Err(WaterError::UnknownBody(WaterBodyId(3)))
+    );
+    let bad: [Vec<RiverRock>; 6] = [
+        vec![rock(f64::NAN, 1.0)],
+        vec![rock(1.0, f32::NAN)],
+        vec![rock(1.0, 0.1)],
+        vec![rock(1.0, 21.0)],
+        (0..65).map(|i| rock(3.0 * f64::from(i), 0.2)).collect(),
+        (0..9)
+            .map(|i| rock(50.0 + 0.1 * f64::from(i), 1.0))
+            .collect(),
+    ];
+    for rocks in bad {
+        let got = world.set_rocks(id, &rocks);
+        assert!(matches!(got, Err(WaterError::BadRocks(_))), "{got:?}");
+        assert_eq!(world.rocks(id), [rock(100.0, 1.0)], "it keeps those it had");
+    }
+    // Eight at one place, and sixty-four down the river.
+    let eight: Vec<_> = (0..8)
+        .map(|i| rock(50.0 + 0.1 * f64::from(i), 1.0))
+        .collect();
+    world.set_rocks(id, &eight).unwrap();
+    let many: Vec<_> = (0..64).map(|i| rock(3.0 * f64::from(i), 0.5)).collect();
+    world.set_rocks(id, &many).unwrap();
+    let placed = &world.river_surfaces(0, 0.0).next().unwrap().rocks;
+    assert_eq!(placed.len(), 64);
+    assert!(placed.iter().all(|p| p.downstream == [1.0, 0.0]));
+    world.remove(id);
+    assert!(world.rocks(id).is_empty());
+}
+
+/// The index misses no section that a rock changes, in bends too: every rock put to every section
+/// changes nothing more.
+#[test]
+fn no_rock_ends_at_a_line() {
+    let points = [
+        (0.0, 0.0),
+        (18.0, 3.0),
+        (24.0, 20.0),
+        (8.0, 34.0),
+        (20.0, 60.0),
+    ];
+    let points = points.map(|(x, z)| RiverPoint {
+        pos: at(x, 0.0, z),
+        width_m: 9.0,
+        depth_m: 1.0,
+        speed_mps: 1.5,
+    });
+    let mut world = WaterWorld::new(HZ).unwrap();
+    let id = WaterBodyId(1);
+    let shape = WaterShape::River {
+        points: points.to_vec(),
+    };
+    world.insert(id, WaterBody::new(shape)).unwrap();
+    let mut plain = WaterWorld::new(HZ).unwrap();
+    plain.insert(id, world.body(id).unwrap().clone()).unwrap();
+    let mut rng = Rng::stream(44, StreamId::from_name("env41.bends"));
+    let mut inside = 0;
+    for _ in 0..200 {
+        let rock = RiverRock {
+            x: 30.0 * rng.f64() - 2.0,
+            z: 60.0 * rng.f64(),
+            radius_m: 0.3 + 2.0 * rng.f32(),
+        };
+        world.set_rocks(id, &[rock]).unwrap();
+        for _ in 0..200 {
+            let a = f64::from(rock.radius_m);
+            let off = |r: &mut Rng| (2.0 * r.f64() - 1.0) * 3.9 * a;
+            let (dx, dz) = (off(&mut rng), off(&mut rng));
+            let p = at(rock.x + dx, 0.0, rock.z + dz);
+            let r = dx.hypot(dz);
+            let (Some(with), Some(none)) = (world.sample(p, 0), plain.sample(p, 0)) else {
+                continue;
+            };
+            if r < 3.8 * a && pace(none.flow_mps) > 0.05 {
+                inside += 1;
+                assert_ne!(with.flow_mps, none.flow_mps, "{rock:?} at {p:?}");
+            }
+        }
+    }
+    assert!(inside > 2_000, "{inside}");
 }

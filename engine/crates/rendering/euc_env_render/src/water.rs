@@ -22,7 +22,14 @@ pub(crate) const MAX_BODIES: usize = 64;
 /// `vec4`s of a body in the uniform before its ripples.
 const BODY_HEAD_VECS: usize = 4;
 pub(crate) const BODY_BYTES: u64 = (BODY_HEAD_VECS + RIPPLES) as u64 * 16;
-pub(crate) const STILL_UNIFORM_BYTES: u64 = 16 + MAX_BODIES as u64 * BODY_BYTES;
+/// Falls whose foam a view draws, the nearest of them (ENV-40).
+pub(crate) const MAX_FALLS: usize = 16;
+/// `vec4`s of either uniform before its bodies.
+pub(crate) const VIEW_HEAD_VECS: usize = 2 + 2 * MAX_FALLS;
+pub(crate) const VIEW_HEAD_BYTES: u64 = VIEW_HEAD_VECS as u64 * 16;
+pub(crate) const STILL_UNIFORM_BYTES: u64 = VIEW_HEAD_BYTES + MAX_BODIES as u64 * BODY_BYTES;
+/// Metres the foam's pattern repeats after, and seconds its churning about a fall does.
+pub(crate) const FOAM_CYCLE: f64 = 64.0;
 /// Bodies that overlap in plan are drawn at least this far apart in height.
 pub(crate) const APART_M: f64 = 0.02;
 
@@ -60,6 +67,9 @@ pub struct WaterLook {
     /// How much of what the water mirrors is the sky, 0 to 1. The rest is lighting's ambient
     /// light where the water is, so 0 suits a pool indoors.
     pub sky: f32,
+    /// How much of its white water is drawn, 0 to 1 (ENV-40). A river is white where it is quick for
+    /// its depth or steep, and any water is where a river falls into it. 0 draws none of it.
+    pub foam: f32,
     /// Whether the body is drawn. Queries answer for it either way.
     pub visible: bool,
 }
@@ -73,7 +83,7 @@ impl WaterLook {
         Self::tinted([0.10, 0.20, 0.16], 4.0)
     }
 
-    /// A pool: pale blue-green, 25 m clear, nearly still.
+    /// A pool: pale blue-green, 25 m clear, nearly still, with no white water.
     pub fn pool() -> Self {
         Self {
             ripples: Ripples {
@@ -81,6 +91,7 @@ impl WaterLook {
                 length_m: 0.8,
                 ..Self::lake().ripples
             },
+            foam: 0.0,
             ..Self::tinted([0.15, 0.40, 0.45], 25.0)
         }
     }
@@ -118,6 +129,7 @@ impl WaterLook {
                 toward: Vec2::new(0.8, 0.6),
             },
             sky: 1.0,
+            foam: 1.0,
             visible: true,
         }
     }
@@ -149,6 +161,7 @@ impl WaterLook {
                 },
             },
             sky: clean(self.sky).min(1.0),
+            foam: clean(self.foam).min(1.0),
             visible: self.visible,
         }
     }
@@ -870,6 +883,57 @@ pub(crate) fn part_of(view: &View, corners: &[[f64; 3]]) -> Option<[u32; 4]> {
     Some(part)
 }
 
+/// Where a river falls into other water (ENV-40).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Foot {
+    /// The river's end, on the ground.
+    pub at: [f64; 2],
+    pub radius_m: f64,
+    /// 0 for a river that runs in level, to 1 for a full fall.
+    pub strength: f64,
+    /// What it falls into.
+    pub into: WaterBodyId,
+}
+
+/// What a uniform has before its bodies: the sky's code and the scene origin's height, the foam's
+/// place and time, and of `feet` those in the bodies of `place`, which gives a body's place in the
+/// uniform.
+pub(crate) fn view_head(
+    sky: u32,
+    origin: WorldPos,
+    anchor: [f64; 2],
+    time_s: f64,
+    feet: &[Foot],
+    place: impl Fn(WaterBodyId) -> Option<usize>,
+) -> Vec<[f32; 4]> {
+    let falls: Vec<_> = feet
+        .iter()
+        .filter_map(|foot| Some((foot, place(foot.into)?)))
+        .take(MAX_FALLS)
+        .collect();
+    let cycle = |v: f64| v.rem_euclid(FOAM_CYCLE) as f32;
+    let mut lanes = vec![
+        [
+            f32::from_bits(sky),
+            origin.0.y as f32,
+            f32::from_bits(falls.len() as u32),
+            0.0,
+        ],
+        [cycle(anchor[0]), cycle(anchor[1]), cycle(time_s), 0.0],
+    ];
+    for (foot, body) in falls {
+        lanes.push([
+            (foot.at[0] - anchor[0]) as f32,
+            (foot.at[1] - anchor[1]) as f32,
+            foot.radius_m as f32,
+            foot.strength as f32,
+        ]);
+        lanes.push([body as f32, 0.0, 0.0, 0.0]);
+    }
+    lanes.resize(VIEW_HEAD_VECS, [0.0; 4]);
+    lanes
+}
+
 /// One body as the shader takes it, `BODY_BYTES` long. `origin` is the scene's and `anchor` where
 /// the ripples' phases are formed, by the eye, so they are as fine 90 km out as at the origin.
 pub(crate) fn body_uniform(
@@ -899,7 +963,7 @@ pub(crate) fn body_uniform(
             -from_origin[0] as f32,
             -from_origin[1] as f32,
             ripple_steepness(&look.ripples) as f32,
-            0.0,
+            look.foam,
         ],
         [ar, ag, ab, look.roughness],
         [sr, sg, sb, look.underside],
@@ -1337,6 +1401,7 @@ mod tests {
                 toward: Vec2::new(0.0, f32::NAN),
             },
             sky: 2.0,
+            foam: 1.5,
             visible: true,
             underside: 3.0,
         };
@@ -1344,7 +1409,7 @@ mod tests {
         assert_eq!(clean.absorption_per_m, [0.0, 0.0, 0.5]);
         assert_eq!(clean.scattering_per_m, [0.0, 0.1, 0.0]);
         assert_eq!((clean.roughness, clean.sky), (1.0, 1.0));
-        assert_eq!(clean.underside, 1.0);
+        assert_eq!((clean.underside, clean.foam), (1.0, 1.0));
         assert_eq!((clean.ripples.slope, clean.ripples.length_m), (0.2, 0.05));
         assert_eq!(clean.ripples.toward, Vec2::X);
     }

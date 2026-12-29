@@ -14,7 +14,7 @@
 |---|---|
 | Group | rendering |
 | Layer | L3 World and systems |
-| Crate(s) | `euc_env_render` (GPU rendering, `client`), `euc_env_water` (CPU water surface model and `WaterQuery`; no renderer dependency, builds for `server`), `euc_env_render_cook` (ocean spectra, river flow maps, cloud noise bake; `tools`) |
+| Crate(s) | `euc_env_render` (GPU rendering, `client`), `euc_env_water` (CPU water surface model and `WaterQuery`; no renderer dependency, builds for `server`), `euc_env_render_cook` (ocean spectra, cloud noise bake; `tools`) |
 | Depends on | [renderer](renderer.md), [lighting-gi](lighting-gi.md), [materials-shaders](materials-shaders.md), [time-weather](../world/time-weather.md), [world-partition](../world/world-partition.md) (peer: cells, `OriginShift`), [terrain-foliage](../world/terrain-foliage.md) (cook: heightfield; `euc_env_water`: the ground under water as its bed, rivers from its river splines), [asset-pipeline](../assets/asset-pipeline.md) (cook processors), core/* |
 | Used by | [vehicles](../simulation/vehicles.md) (`WaterQuery`), [gameplay-framework](../gameplay/gameplay-framework.md) (`WaterQuery` for swimming), [vfx](vfx.md) (water splashes, rain), [audio-engine](../audio/audio-engine.md) (`Underwater` from `euc_env_water`), [post-upscaling](post-upscaling.md), world-editor (studio) |
 | Phase first needed | P2 (stub sky, height fog, wind from time-weather's stub `WindField`), v1 by P4 (sky, clouds, fog, dust), v2 by P5 (water, rain), v3 by P7 |
@@ -82,7 +82,7 @@ Geometry drawn far out to stand in for the sky hides it. The scale is worked out
 - **Bed and depth.** `WaterBed` (terrain implements it: a resident tile or far heightfield, not a hole) through `WaterOverBed`: depth is the surface over the bed, and where the bed is at or above the surface there is no water; where the bed is unknown a body's authored depth stands (open ocean: infinite). `Underwater::at` gives the `Underwater` component's depth for a listener.
 - **Determinism.** Time is `tick / tick_hz` simulation seconds, not game time. Every operation on a sampled path is an IEEE basic operation (the spectrum's `exp` and `ln` come from `det::soft`), so answers are bit-identical across runs, worker counts, `det` strict mode and (by construction) platforms; 90 km from the origin the sea matches the origin's within 1e-4 m.
 - **Evaluation (ENV-20, done; the hard limits are ENV-30's).** Each wave's phase at the asked point is formed and reduced by whole turns in `f64`; the two Newton steps and the surface then run in `f32` with a branch-free `sin_cos`, one point across the waves (`sample`) or a block of 16 points across the points (`sample_batch`), with the same operations per point in both, so a batch gives the single sample's bits. Against ENV-02's `f64` sum the answer is within 1e-6 × (1 m + ΣA) in height, 1e-6 × (1 + ΣAk² × (1 m + Σchop)) in the normal and 1e-6 × (1 m/s + Σω(A + chop)) in the flow, within 100 km and 1e7 s (tests hold it). The ground-cell index is an open-addressed table under a fixed hash. No per-tick grid: a grid cannot cover a non-periodic Gerstner sea (ENV-20, Built), so the CPU grid is ENV-33's FFT cascade. The query budget is set at 12 waves (ENV-30's ruling): cost grows with the wave count, in steps of four lanes; games are told so in `docs/guide/water.md`.
-- **Limits.** On the 2.1 GHz container (SSE2) a sample over a 12-wave sea takes about 280 ns and a 64-point batch about 12 µs (ENV-02: 0.94 µs and 40 µs), against budgets of 80 ns (150 ns) and 2 µs (4 µs): the hard limits are not met there, and the reference runner's numbers are a Person check. Lakes have no wind waves; a lake's outline is tested point by point; no flow maps, no CPU FFT cascade, no agent surface (`r.env.water_sample`). Drawing is below: the ocean (ENV-07), still water (ENV-38) and rivers (ENV-08).
+- **Limits.** On the 2.1 GHz container (SSE2) a sample over a 12-wave sea takes about 280 ns and a 64-point batch about 12 µs (ENV-02: 0.94 µs and 40 µs), against budgets of 80 ns (150 ns) and 2 µs (4 µs): the hard limits are not met there, and the reference runner's numbers are a Person check. Lakes have no wind waves; a lake's outline is tested point by point; no CPU FFT cascade, no agent surface (`r.env.water_sample`). Drawing is below: the ocean (ENV-07), still water (ENV-38) and rivers (ENV-08).
 
 **Built (fog and cloud dispatches cover the render rectangle, POST-27, done).** The fog grid and the cloud targets still cover the view's allocation (POST-18), but the fog's light and integrate passes fill only `FroxelGrid::drawn`, the columns and rows over the render rectangle and one more each (the neighbour the forward fog lookup and the history filter read at the edge), and the cloud march covers only the texels over the rectangle. `FogOutputs::dispatched` and `CloudOutputs::dispatched` report them. With dynamic resolution off they are the whole grid and the whole target.
 
@@ -119,8 +119,10 @@ Geometry drawn far out to stand in for the sky hides it. The scale is worked out
 - **The strip** has three vertices a section, bank, centre and bank, each with how far across it is, the current, the fall, the depth and the way left to the river's end. Joints are mitred to at most twice the half width, and an inner bank stands still in a bend tighter than the river. The shader makes the query's parabola of the current from them. A fallen river is cut where the query says it is dry.
 - **Ripples** are carried by the current. Two copies of sixteen ripples, each with its own, are put back in turn while they do not show, after 0.6 of the time a current takes to cross half the river, from 0.5 to 8 s. Their lengths go down three octaves, more of them long than on a lake, and they run every way, so that the few that show some way off weave no grid. Half of them run against the others, from 0.4 m/s on at a twentieth of their pace, so the pattern as a whole goes where a float goes. A river that falls is up to three times as rough.
 - **The mouth.** Over its last two widths a river takes the look, ripples and current of the water it ends in: a lake or pool, another river, or the sea from where the highest crest reaches it. Where that water has risen over the last of a sloping river, the turn is done where the two are one height, and moves with the level. One that ends 0.1 to 0.5 m over it keeps more and more of its own look, and past that it is a fall.
+- **White water (ENV-40, review; reviews/p5/env35-42-ruling.md, item 3).** A river is white where its Froude number, the current over the speed of its own waves, comes to 1 (from 0.7, all of it by 1.3), or where it falls 0.2 to 0.6 of a metre a metre at over half a metre a second. So is the water a river falls into: a disc of a half width and half the drop, at most 12 m, from a drop of 0.1 m to all of it at 0.5 m, for the nearest 16 falls. It is a rough white solid (albedo 0.8) over the water, lit by what comes down on it, in a pattern the current carries as it does the ripples. `WaterLook::foam` turns it down: 1 for a river or a lake, 0 for a pool. Drawn only: no height, no spray, and `WaterQuery` knows nothing of it.
+- **Rocks (ENV-41, review; reviews/p5/env35-42-ruling.md, item 4).** `WaterWorld::set_rocks` gives a river up to 64 round rocks, piers or stumps, 8 in reach of one place, and `WaterQuery`'s flow goes round them: the flow past a cylinder, let go of between 2 and 4 radii, at most twice the river's own, still at the banks and 0 inside a rock. Behind each is a slack 6 radii long, 0.4 of the current at its stillest; it does not turn back. Height, normal, depth and body stay, and a river with no list keeps its bits. `f64` basic operations and `sqrt` only, with the same pinned bits on the host and on wasm32. The picture shows white water before each rock and in its slack, for the 64 nearest in a view. The ripples stay carried by the river's own current, so within two radii of a rock they run another way than a float does. Rocks closer than a radius leak up to a sixth of the current through each other's edge: give a cluster as one circle. Nothing collides with the list.
 - **Several bodies.** Within 2 cm the body a query names shows, as among lakes, also where two brooks cross with no corner in each other. What the bodies are to each other is found once: at rest a frame looks at no pair, and one that moves or changes asks only about those near it. A hidden or dry river keeps its strip.
-- **Limits.** Where a river starts, nothing blends. The drawn current is even through a joint where the query's turns at once, so they differ by up to half the joint's turn and 1% (5.6% in a bend of twice the river's width). A current under 0.4 m/s carries ripples that also have a way of their own. A lake whose outline ends short of where it has risen to up a river ends there in a line. For two shapes with over four million pairs of sides near each other, only their corners are compared. Banks are as smooth as the sections, 2 m apart. A river that stays under the sea's crests for more than two widths before its end shows its own look there. No foam (ENV-40) and no currents round rocks (ENV-41). Tested on lavapipe only, with no timing.
+- **Limits.** Where a river starts, nothing blends. The drawn current is even through a joint where the query's turns at once, so they differ by up to half the joint's turn and 1% (5.6% in a bend of twice the river's width). A current under 0.4 m/s carries ripples that also have a way of their own. A lake whose outline ends short of where it has risen to up a river ends there in a line. For two shapes with over four million pairs of sides near each other, only their corners are compared. Banks are as smooth as the sections, 2 m apart. A river that stays under the sea's crests for more than two widths before its end shows its own look there. A fall into the sea has no foam (ENV-32), and none is seen from under water. Tested on lavapipe only, with no timing.
 
 **Still to do.** Light pollution, a star catalogue import, fly-through (ENV-24), the analytic height fog and aerial perspective on translucents, the ocean's detail and CPU cascades (ENV-32, ENV-33), the water agent surface, rings, runs and settled snow (ENV-47), the `env_wind()` shader function that samples the wind texture, the shared `env_aerial_perspective()` function for translucent materials, and the rest of the `r.env.*` surface: ocean, ripple and caustic keys, and `r.env.light_pollution` wait for their features.
 
@@ -153,7 +155,7 @@ and VFX sample, so that a boat's buoyancy and the rendered wave agree to the cen
 - Sky and atmosphere: precomputed-scattering LUTs (Hillaire 2020 model), sun/moon discs, stars, aerial perspective volume.
 - Volumetric clouds: raymarched layered cloud volumes driven by weather coverage maps, with temporal reprojection; cloud shadows.
 - Volumetric fog and god rays: froxel-based participating media with local `FogVolume`s, height fog, lit by lighting's froxel lights and shadow atlas.
-- Water: FFT ocean (Tessendorf), shoreline waves, rivers with flow maps, lakes, interaction ripples and wakes, caustics, underwater fog and refraction, waterline.
+- Water: FFT ocean (Tessendorf), shoreline waves, rivers whose current goes round rocks, lakes, interaction ripples and wakes, caustics, underwater fog and refraction, waterline.
 - Weather surface effects: wetness darkening and roughness drop, puddles (masked by time-weather's `ShelterMask` puddle-capacity plane), rain ripples, snow accumulation layer, rain/snow screen and lens effects hand-off to post.
 - `WaterQuery` (CPU height/normal/flow sampling) in the server-safe `euc_env_water` crate.
 - Environment probes: sky radiance SH and cubemap for [lighting-gi](lighting-gi.md).
@@ -176,7 +178,7 @@ and VFX sample, so that a boat's buoyancy and the rendered wave agree to the cen
 4. **Volumetric clouds**: up to 3 `CloudLayer`s (cumulus, stratus, cirrus 2D), raymarched at 1/4 resolution with blue-noise jitter and temporal reprojection (Schneider 2015/2017 Nubis model), shaped by weather coverage/type maps; cloud shadow map (2k, 32 km extent) consumed by lighting and fog.
 5. **Volumetric fog**: froxel grid matching lighting's clustered froxels (160 × 90 × 64 at 1440p), media injection (global height fog + `FogVolume`s + weather), in-scattering from sun (VSM + cloud shadows), local lights (froxel light lists) and radiance cache; temporal integration and front-to-back accumulation.
 6. **Ocean**: FFT waves (Tessendorf 2001, JONSWAP spectrum, 3 cascades 250 m / 37 m / 5 m) computed on GPU; matching CPU cascade in `euc_env_water` at low resolution for queries; foam via Jacobian; geometry via camera-projected grid with adaptive tessellation.
-7. **Rivers and lakes**: spline-authored rivers whose mesh carries the spline's across, current and depth, with no cook (reviews/p5/env08-ruling.md D12); normals that flow with the current; lakes as flat bodies whose ripples are drawn only (D5); waterfalls as two rivers with an effect between them. Cooked flow maps, for currents round rocks, are opt-in (ENV-41).
+7. **Rivers and lakes**: spline-authored rivers whose mesh carries the spline's across, current and depth, with no cook (reviews/p5/env08-ruling.md D12); normals that flow with the current; lakes as flat bodies whose ripples are drawn only (D5); waterfalls as two rivers with an effect between them. Currents round rocks are a closed form over a list the game gives (ENV-41); cooked flow maps were dropped (reviews/p5/env35-42-ruling.md, item 4).
 8. **Shoreline**: signed-distance-to-shore field per cell driving breaking-wave bands (Gerstner-style) and foam.
 9. **Interactions**: GPU ripple/wake simulation (2D wave equation on a 256² camera-following grid, 64 m extent), fed by `WaterInteraction` events (bodies entering water, boat hulls, explosions).
 10. **Water shading**: Fresnel reflection (from lighting's reflection output), refraction with depth-based absorption and scattering, screen-space caustics, subsurface colour.
@@ -184,7 +186,7 @@ and VFX sample, so that a boat's buoyancy and the rendered wave agree to the cen
 12. **Weather surface effects**: global `WetnessParams` material inputs from `SurfaceWetness`, puddle mask from time-weather's `ShelterMask` puddle-capacity plane (`SHLT`) and `SurfaceWetness` puddle level, rain rings and runs worked out from hashes (no atlas, ENV-47), snow coverage and the levelling of deep snow (its height moves no geometry) from time-weather's snow field, applied via material domains.
 13. **`WaterQuery`** (in `euc_env_water`): CPU height, normal and flow sampling at any `WorldPos`, batch API, deterministic for a given `EnvironmentSnapshot` and tick, used by server and client.
 14. **Scalability tiers**: cloud raymarch steps, fog froxel depth, ocean cascades, ripple sim resolution, caustics on/off.
-15. **Debug views**: atmosphere LUTs, cloud density slices, fog media and in-scatter, ocean cascades, flow maps, wetness/puddle masks.
+15. **Debug views**: atmosphere LUTs, cloud density slices, fog media and in-scatter, ocean cascades, wetness/puddle masks.
 16. **Global wind texture**: sample `WindField` into a 3D texture (128 × 16 × 128 over 1 km around the camera), published as the `wind_volume` render-graph resource and read through a shared `env_wind()` shader function; terrain-foliage's foliage shaders are the first reader.
 17. **Agent surface**: set time/weather overrides for render tests, sample water, capture sky/cloud buffers, timings.
 
@@ -267,8 +269,9 @@ God rays fall out of shadowed in-scatter; no separate screen-space shafts pass.
   heights for the same tick, so boat prediction does not mispredict on waves.
 - **Rivers**: a mesh along the spline that carries the across, the current and the depth; the shader
   evaluates the query's own parabola, so nothing is cooked. Surface height from the spline
-  profile; flow returned by `WaterQuery::sample` drives boat drift and floating debris. Flow maps
-  (2 m texel) for currents round rocks are opt-in and read by the query too (ENV-41).
+  profile; flow returned by `WaterQuery::sample` drives boat drift and floating debris. Round the
+  rocks a river is given (`WaterWorld::set_rocks`) the query's current is that past a cylinder,
+  with a slack behind each (ENV-41).
 - **Rendering**: camera-projected grid (Johanson 2004) for ocean, mesh strips for rivers, the
   triangulated outline for lakes, flat, with ripples on the normal only. Reflection uses lighting's reflection result where
   available (HWRT tier), otherwise SSR + sky fallback. Refraction samples scene colour with
@@ -338,7 +341,6 @@ pub struct WaterBody {
     pub kind: WaterBodyKind,            // Ocean, River, Lake, Pool
     pub shape: AssetRef<WaterShape>,    // spline + profile, or polygon + level
     pub material: AssetRef<MaterialInstance>,
-    pub flow_map: Option<AssetRef<FlowMap>>,
     pub wave_scale: f32,
     pub absorption: LinearRgb,          // per-metre
     pub scattering: LinearRgb,
@@ -450,7 +452,6 @@ pub enum EnvError {
 ## Data formats and schemas
 
 - **`WaterShape`** (asset): `River { spline: Spline, profile: [(offset_m, depth_m)], width_m: Curve }` or `Lake { polygon: [DVec2], level_m: f64 }`.
-- **`FlowMap`** (cooked): RG16F velocity at 2 m texels in body-local UV, plus R8 foam mask; streamed with the owning cell.
 - **Shore distance field**: per cell R16 signed distance (4 m texels) cooked from terrain + sea level.
 - **Puddle capacity**: not cooked here. Read from time-weather's `ShelterMask` (`SHLT`, `u8` plane at 1 m), which the terrain cook writes.
 - **Wind volume**: RGBA16F 128 × 16 × 128 over 1 km around the camera (xyz velocity, gust), rebuilt each frame from `WindField::sample`.
@@ -468,12 +469,12 @@ pub enum EnvError {
 | [lighting-gi](lighting-gi.md) | Froxel light lists, VSM `shadow_atlas`, `RadianceCache` bindings, reflection result for water | Sky SH/cubemap and transmittance LUT for `SkyLight` and sun illuminance; `cloud_shadow` |
 | [materials-shaders](materials-shaders.md) | `MaterialDomain` (water, sky), `ShaderModule` | Shared shader functions `env_wetness()`, `env_snow()`, `env_fog_apply()`, `env_aerial_perspective()`, `env_wind()` for every surface/translucent material |
 | [terrain-foliage](../world/terrain-foliage.md) | Heightfield for shore distance cooking | Wetness and snow material inputs and the global wind texture (`wind_volume`, `env_wind()`), all via materials and the render graph, not a crate edge back |
-| [world-partition](../world/world-partition.md) | `CellId`, `CellState` (water bodies, flow maps stream with cells), `OriginShift` | — |
+| [world-partition](../world/world-partition.md) | `CellId`, `CellState` (water bodies stream with cells), `OriginShift` | — |
 | [vehicles](../simulation/vehicles.md), [gameplay-framework](../gameplay/gameplay-framework.md) | — | `WaterQuery` (via `euc_env_water`) |
 | [vfx](vfx.md) | Smoke/fire density written by VFX into `media_density_target` before fog inject | `WaterQuery`, `WaterInteraction` events (VFX emits them for splashes), rain occlusion depth map, `wind_volume` and `WetnessParams` rain/snow rates (so VFX needs no time-weather edge) |
 | [audio-engine](../audio/audio-engine.md) | — | `Underwater` component (in `euc_env_water`); rain rate and wind via time-weather directly |
 | [post-upscaling](post-upscaling.md) | — | `Underwater` state and rain-on-lens intensity for lens effects |
-| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `DerivedDataCache` | Cook processors for flow maps, shore fields, cloud noise |
+| [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `DerivedDataCache` | Cook processors for shore fields, cloud noise |
 | [engine-mcp](../ai-tooling/engine-mcp.md) | `AgentSurface` | `r.env.*` commands |
 
 **Interface requests**
@@ -526,11 +527,11 @@ in-house from v1, with third-party code limited to CPU FFT and cook-time noise.
   translucents).
 - **Shared shader functions** registered with [materials-shaders](materials-shaders.md) so every
   material gets fog, aerial perspective, wetness and snow without per-material work.
-- **Cook processors**: flow maps from river splines + terrain, shore distance fields, cloud
+- **Cook processors**: shore distance fields, cloud
   noise sets, star catalogue import.
 - **Editor UI** (world-editor (studio)): sky/atmosphere panel with presets,
   time-of-day scrubber (drives a preview override of `WorldClock`), weather preview selector,
-  water body spline tool with live flow-map preview, fog volume gizmos, ocean spectrum editor
+  water body spline tool with live preview of the current, fog volume gizmos, ocean spectrum editor
   with live preview, debug view menu.
 - **Content**: presets (clear, overcast, storm, fog, smog, snow), reference scenes:
   `harbour` (ocean + boats), `river_valley`, `city_rain_night`, `mountain_fog`, `aircraft_clouds`.
@@ -567,7 +568,7 @@ neural cloud upsampling, all target budgets at 200 km².
 | Large world | Ocean and sky at 90 km from origin vs origin | FLIP ≤ 0.01; `WaterQuery` delta ≤ 1e-4 m |
 | Perf | Benchmarks in Performance budgets | Hard limits block merge; > 5% regression blocks unless approved |
 | Soak | 24-hour accelerated day/night cycle with weather transitions | No hitches; memory growth ≤ 1% |
-| Fuzz | Water shape and flow-map deserialisers | 1 CPU-hour nightly, zero crashes |
+| Fuzz | Water shape deserialisers | 1 CPU-hour nightly, zero crashes |
 
 ## Implementing with AI
 
@@ -579,7 +580,7 @@ neural cloud upsampling, all target budgets at 200 km².
 4. **Volumetric fog** on lighting's froxels. Gate: leaking test, budgets.
 5. **Clouds v1** (one layer, coverage from weather), then cloud shadows. Gate: goldens, temporal test.
 6. **Ocean GPU FFT + projected grid + shading**. Gate: agreement test.
-7. **Rivers and lakes with flow maps** (cook processor task + runtime task). Gate: goldens, boat drift test.
+7. **Rivers and lakes, with currents round rocks**. Gate: goldens, boat drift test.
 8. **Wetness/puddles/snow shader functions** (with materials owner). Gate: city rain golden.
 9. **Ripples, underwater, caustics** (v2). Gate: goldens, perf.
 10. **Editor panels** (editor crate).
@@ -626,7 +627,7 @@ session-scoped and never replicated).
 | `r.env.capture` | `{buffers: ["sky","clouds","fog","water","wetness"]}` | `{images: [asset_ref]}` | Writes capture |
 | `r.env.pass_timings` | `{frames}` | `[{pass, mean_ms, p99_ms}]` | None |
 | `r.env.golden_compare` | `{scene, preset, tier}` | `{flip_mean, diff_image}` | None |
-| `r.env.validate_water` | `{cell}` | `{issues: [..]}` | None (checks shapes, flow maps, agreement) |
+| `r.env.validate_water` | `{cell}` | `{issues: [..]}` | None (checks shapes, rocks, agreement) |
 
 Invariants exposed (`r.env.invariants`): the six invariants above.
 

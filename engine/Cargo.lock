@@ -1833,6 +1833,7 @@ dependencies = [
  "euc_weather",
  "euc_world",
  "thiserror 2.0.21",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

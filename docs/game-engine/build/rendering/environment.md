@@ -4543,7 +4543,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-08 | todo |
+| P5 | M | ENV-08 | review |
 
 **Goal.** Rapids, weirs and steep streams are white where the water is fast, shallow or steep, and so is the water where a fall lands, with nothing for the game to author.
 **Change.** `euc_env_render` only: `water.rs` (`WaterLook::foam: f32`, 0 to 1; river and lake 1, pool 0; `ocean_look`'s conversion 0), `river.rs` (`Meetings::fall(r, about) -> Option<Foot { at, radius_m, strength, into }>`, a uniform `vec4`, CPU twin
@@ -4561,6 +4561,17 @@ Still open:
 **Settings.** None. **Docs.** Spec "Water" and Limits; guide `water.md`: speed and depth make white water; `foam` turns it down.
 **Done when.** The tests, `web-storage`, the affected gate. **Review.** To VER-23: the foam's motion and scale on a real GPU. To VER-20: a screen full of rapids.
 **The implementer must not** add a storage buffer, change `euc_env_water`, spawn particles or give foam a height.
+**Built (review).**
+- As the Change says. Both uniforms open with the same head (`view_head`): the falls' table, the anchor on the foam's pattern and its clock. The rivers' uniform is 60,960 bytes.
+- The pattern is three octaves of world noise that repeat each 64 m, spread so that the share it covers is the share asked for (within 0.06), and that share itself where a pixel is over 40 cm.
+- About a fall on still water, which has no current to carry it, the pattern runs out from the foot at 0.6 m/s in two copies put back in turn. On a river it goes with the river's own.
+- A fall is white by the `foam` of the water it lands in, so a pool shows none unless its look says so. It lands in the body a query would name there.
+- Depth counts how far the river has risen or fallen, scaled across as the current is, so no bank turns white.
+- Foam is not drawn from under water, and fades with the water's last 2 cm at a shore.
+
+**Tests as built.** Those named above; the drawn ones that compare bits use a renderer each, as lighting takes many frames to settle to the bit. `foam_covers_its_share` (the shader's share against
+the twin, and the cover) and `a_fall_has_a_foot` are library tests. Measured: 800.0 nits; 3.02 m on after a second at 3 m/s.
+
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 3.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
 
@@ -4568,7 +4579,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-08, ENV-40 | todo |
+| P5 | M | ENV-08, ENV-40 | review |
 
 **Goal.** What floats down a river goes round the rocks and piers a game names, on server and client alike, and the water shows them.
 **Change.** `euc_env_water`: `body.rs` (`RiverRock { x: f64, z: f64, radius_m: f32 }`, the index, the current in `CompiledRiver::hit`), `world.rs` (`WaterWorld::set_rocks(id, &[RiverRock]) -> Result<(), WaterError>`, `rocks(id)`; refused for a body that is no river; kept by `insert` of the same river only if set again),
@@ -4587,6 +4598,14 @@ Still open:
 **Settings.** None; the `flow_maps` value goes from `r.env.debug_view`. **Docs.** Spec (`FlowMap`, `flow_map`, cook processors, phases 7, What to build 7, "Water", agent table); guide `water.md` and `surfaces.md`.
 **Review.** Ocean and water determinism is on the module's "Human review required" list: ruled here by delegation, and the diff of `hit` is a Person check. To VER-23: a boat drifting past piers.
 **The implementer must not** make rocks collide (that is physics), read terrain or meshes for them, let the list change by tick, or use `std` trigonometry.
+**Built (review).**
+- `rocks.rs` holds the closed form and the index (which rocks reach each section, conservatively: `no_rock_ends_at_a_line` checks it in bends). `WaterWorld::rocks` returns the list as given, and `RiverSurface::rocks` each rock with the way the river runs there, which is the way its slack lies, also in a bend. Errors are `NotARiver` and `BadRocks`.
+- The rivers' uniform is 61,984 bytes: the rocks of the view, by river, with each river's range of them in its `white` lane.
+- The foam: a collar to 1.4 radii on the upstream half and the shoulders, and the slack's own shape behind, from 0.4 to 1.6 m/s, over what the river's speed and depth make.
+
+**Tests as built.** Those named above, `rocks_that_cannot_be_are_refused`, `no_rock_ends_at_a_line` and `a_rocks_foam_is_the_twins`; `the_same_bits_everywhere` is in `xtask wasm-test`'s required list. Measured: 1.000 radii at the nearest
+float; 0.170 of the current through the edge of a pair a metre apart; 0.0228 at most in a centimetre; the collar 573 nits and the slack 460 on a river of 61. `one_sample_costs_little`: 134 ns without and 216 ns with eight rocks in reach, on a shared container.
+
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 4.
 **Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
 

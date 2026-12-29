@@ -39,8 +39,8 @@ use crate::river::{join, Lakes, Sea};
 use crate::river_gpu::Rivers;
 use crate::settings::WaterQuality;
 use crate::water::{
-    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, Overlaps, Shape,
-    Stood, WaterLook, MAX_BODIES, RIPPLES, STILL_UNIFORM_BYTES,
+    body_uniform, by_precedence, drawn_levels, screen_part, seen_from, stood, view_head, Overlaps,
+    Shape, Stood, WaterLook, MAX_BODIES, MAX_FALLS, RIPPLES, STILL_UNIFORM_BYTES,
 };
 
 /// Copies the lit scene and its depth, once a view, for the water to refract.
@@ -66,6 +66,80 @@ fn fs_water_copy(@builtin(position) pos: vec4<f32>) -> CopyOut {
     out.scene = textureLoad(hdr_tex, px, 0);
     out.depth = textureLoad(depth_tex, px, 0);
     return out;
+}
+"#;
+
+/// White water, whoever finds it (ENV-40): how much of a pixel it covers. Its pattern is
+/// world noise that repeats each 64 m. `water_shade` lights it (`water_foam_light`).
+pub(crate) const WATER_FOAM_WGSL: &str = r#"
+fn foam_lattice(at: vec2<i32>, count: i32, seed: u32) -> f32 {
+    let wrapped = ((at % vec2<i32>(count)) + vec2<i32>(count)) % vec2<i32>(count);
+    var h = (u32(wrapped.x) * 0x8da6b343u) ^ (u32(wrapped.y) * 0xd8163841u) ^ seed;
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    h = h ^ (h >> 15u);
+    return f32(h >> 8u) / 16777216.0;
+}
+
+// Noise of `count` cells to 64 m.
+fn foam_noise(q: vec2<f32>, count: i32, seed: u32) -> f32 {
+    let at = q * (f32(count) / 64.0);
+    let whole = floor(at);
+    let i = vec2<i32>(whole);
+    let f = at - whole;
+    let u = f * f * (vec2<f32>(3.0) - 2.0 * f);
+    let a = foam_lattice(i, count, seed);
+    let b = foam_lattice(i + vec2<i32>(1, 0), count, seed);
+    let c = foam_lattice(i + vec2<i32>(0, 1), count, seed);
+    let d = foam_lattice(i + vec2<i32>(1, 1), count, seed);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// How much of a pixel `wide` metres wide at `q`, metres on the pattern, is foam where a share
+// `amount` of the water about it is. Where the pattern is finer than the pixel it is that share.
+fn water_foam(q: vec2<f32>, amount: f32, wide: f32) -> f32 {
+    let fine = 1.0 - smoothstep(0.1, 0.4, wide);
+    if (amount >= 1.0 || fine <= 0.0) {
+        return clamp(amount, 0.0, 1.0);
+    }
+    // Clumps 90 cm across, strands and bubbles.
+    let n = 0.5 * foam_noise(q, 72, 0x9e3779b9u) + 0.3 * foam_noise(q, 200, 0x7f4a7c15u) + 0.2 * foam_noise(q, 556, 0x51a7e3b9u);
+    // Spread so that every value from 0 to 1 is about as common.
+    let even = smoothstep(0.25, 0.75, n);
+    // How far a ramp 0.3 wide comes down those values for its mean to be the share asked for.
+    let part = min(amount, 1.0 - amount);
+    let down = select(part + 0.15, sqrt(0.6 * part), part < 0.15);
+    let cover = clamp((even + select(down, 1.3 - down, amount > 0.5) - 1.0) / 0.3, 0.0, 1.0);
+    return mix(amount, cover, fine);
+}
+"#;
+
+/// The foam where rivers fall into the water being drawn, over `still.falls`.
+pub(crate) const WATER_FALLS_WGSL: &str = r#"
+// The share of `body` that is white at `q` metres from the anchor for the falls into it, and the
+// way their water runs out there, in m/s.
+fn water_foot(body: u32, q: vec2<f32>) -> vec3<f32> {
+    var calm = 1.0;
+    var most = 0.0;
+    var runs = vec2<f32>(0.0);
+    for (var i = 0u; i < min(still.counts.z, 16u); i = i + 1u) {
+        let fall = still.falls[2u * i];
+        if (still.falls[2u * i + 1u].x != f32(body)) {
+            continue;
+        }
+        let off = q - fall.xy;
+        let r = length(off);
+        if (r >= fall.z) {
+            continue;
+        }
+        let share = fall.w * (1.0 - smoothstep(0.3, 1.0, r / fall.z));
+        calm = calm * (1.0 - share);
+        if (share > most) {
+            most = share;
+            runs = 0.6 * off / max(r, 0.5);
+        }
+    }
+    return vec3<f32>(1.0 - calm, runs);
 }
 "#;
 
@@ -123,6 +197,8 @@ const WATER_IOR: f32 = 1.333;
 // The length of water with no bed under it.
 const NO_BED_M: f32 = 1.0e6;
 const WATER_MAX_NITS: f32 = 60000.0;
+const WATER_FOAM_ALBEDO: f32 = 0.8;
+const WATER_FOAM_ROUGHNESS: f32 = 0.9;
 // Places looked at for the bed where a bent look meets it. Two do over a flat one.
 const WATER_STEPS: i32 = 12;
 // How much of the picture's height the bed's fall is read over, where its track leaves the view.
@@ -152,6 +228,8 @@ struct WaterMedium {
     sky_share: f32,
     // Which sky: `SKY_FROM_*`; from `SKY_FROM_CUBE` up, the cubemap, whose mips less one it adds.
     sky_from: u32,
+    // How much of the pixel is foam, 0 to 1 (ENV-40).
+    foam: f32,
 };
 var<private> medium: WaterMedium;
 const SKY_FROM_AMBIENT: u32 = 0u;
@@ -966,6 +1044,13 @@ fn water_underside(p: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     return light * hue * (medium.underside / FWD_PI);
 }
 
+// The light foam gives back: a rough white solid's, so never more than comes down on it.
+fn water_foam_light(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
+    let white = vec3<f32>(WATER_FOAM_ALBEDO);
+    let direct = fwd_direct(p, n, v, pixel, white, WATER_FOAM_ROUGHNESS, 0.0).diffuse;
+    return direct + white * fwd_ambient_irradiance(p, n) / FWD_PI;
+}
+
 struct WaterOut {
     @location(0) color: vec4<f32>,
     @location(1) normal: vec4<f32>,
@@ -987,6 +1072,7 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
     let roughness = clamp(sqrt(sqrt(smooth_alpha * smooth_alpha + lost)), 0.02, 1.0);
     let f0 = vec3<f32>(WATER_F0);
     var color: vec3<f32>;
+    var foam = 0.0;
     let plain = reflect(-v, n);
     var r = plain;
     if (above) {
@@ -1008,6 +1094,11 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
         let through = seen.color * exp(-sigma * seen.path);
         let scattered = water_scatter(p, clamp(-t.y, 0.0, 1.0), seen.path, pos.xy);
         color = color + (1.0 - fresnel * shore) * (through + scattered);
+        // Foam hides what is under it and mirrors nothing.
+        foam = medium.foam * shore;
+        if (foam > 0.0) {
+            color = mix(color, water_foam_light(p, n, v, pos.xy), foam);
+        }
     } else {
         // From below: the air above through the surface, and the deep water it mirrors, which
         // is all there is past the critical angle.
@@ -1030,6 +1121,9 @@ fn water_shade(p: vec3<f32>, up: vec3<f32>, lost: f32, above: bool, pos: vec4<f3
     var out: WaterOut;
     out.color = vec4<f32>(color, 1.0);
     out.normal = vec4<f32>(water_oct_encode(n), roughness, 0.0);
+    if (foam > 0.0) {
+        out.normal.z = mix(roughness, WATER_FOAM_ROUGHNESS, foam);
+    }
     // The camera's motion only.
     let cur = cur_clip.xy / cur_clip.w;
     let prev = prev_clip.xy / prev_clip.w;
@@ -1044,7 +1138,8 @@ struct StillBody {
     // The body's own origin at its surface, from the scene origin; the sky's share of what it
     // mirrors.
     place: vec4<f32>,
-    // The body's origin from the anchor the ripples' phases are at; how steep each ripple is.
+    // The body's origin from the anchor the ripples' phases are at; how steep each ripple is; how
+    // much of the white water a fall makes in it shows.
     ripple: vec4<f32>,
     // Absorption per metre, the surface's roughness.
     absorption: vec4<f32>,
@@ -1054,8 +1149,12 @@ struct StillBody {
     waves: array<vec4<f32>, 16>,
 };
 struct StillView {
-    // The sky the water mirrors (`SKY_FROM_*`), and the bits of the scene origin's height.
+    // The sky the water mirrors (`SKY_FROM_*`), the bits of the scene origin's height, the falls.
     counts: vec4<u32>,
+    // The anchor on the foam's pattern, and seconds on its clock.
+    foam: vec4<f32>,
+    // Each fall's place from the anchor, radius and strength; then the body it is in.
+    falls: array<vec4<f32>, 32>,
     bodies: array<StillBody, 64>,
 };
 @group(1) @binding(0) var<uniform> still: StillView;
@@ -1088,6 +1187,25 @@ fn still_ripples(body: u32, q: vec2<f32>, sa: vec2<f32>, sb: vec2<f32>) -> Still
 "#;
 
 const STILL_DRAW_WGSL: &str = r#"
+// The foam a fall leaves on still water, running out from it: two copies of the pattern, each put
+// back every 2 s while the other is all there is.
+fn still_foam(body: u32, q: vec2<f32>, wide: f32) -> f32 {
+    let foot = water_foot(body, q);
+    let amount = foot.x * still.bodies[body].ripple.w;
+    if (amount <= 0.0) {
+        return 0.0;
+    }
+    var out = 0.0;
+    for (var i = 0u; i < 2u; i = i + 1u) {
+        let turns = 0.5 * still.foam.z + 0.5 * f32(i);
+        let share = fract(turns);
+        let put = f32(i32(floor(turns)) % 8 + 8 * i32(i)) * vec2<f32>(11.3, 7.7);
+        let at = q - foot.yz * (2.0 * share - 1.0) + put + still.foam.xy;
+        out = out + (1.0 - abs(2.0 * share - 1.0)) * water_foam(at, amount, wide);
+    }
+    return out;
+}
+
 struct StillVertex {
     @builtin(position) clip: vec4<f32>,
     // On the ground: from the scene origin, then from the ripples' anchor.
@@ -1123,6 +1241,9 @@ fn fs_still(in: StillVertex) -> WaterOut {
     medium.shore_m = 0.02;
     medium.sky_share = place.w;
     medium.sky_from = still.counts.x;
+    if (still.counts.z > 0u) {
+        medium.foam = still_foam(in.body, q, max(length(dpdx(q)), length(dpdy(q))));
+    }
     let p = vec3<f32>(in.ground.x, place.y, in.ground.y);
     let up = normalize(vec3<f32>(r.slope.x, 1.0, r.slope.y));
     // The eye's side, not the triangle's: one with no area may face either way.
@@ -1169,7 +1290,7 @@ pub(crate) fn surface_wgsl(surface: &str, quality: WaterQuality, mirrors_scene: 
     format!(
         "{VIEW_WGSL}{ENV_PARAMS_WGSL}{WATER_HEAD_WGSL}{ANALYTIC_SKY_WGSL}\
          {FORWARD_LIGHT_WGSL}{WATER_SHADE_WGSL}{WATER_BED_WGSL}{through}{mirror}\
-         {WATER_LIGHT_WGSL}{surface}"
+         {WATER_FOAM_WGSL}{WATER_LIGHT_WGSL}{surface}"
     )
 }
 
@@ -1620,9 +1741,13 @@ impl Still {
         water: &WaterShared,
         quality: WaterQuality,
     ) -> Result<(), RenderError> {
-        const _: () = assert!(RIPPLES == 16 && MAX_BODIES == 64, "StillView");
+        const _: () = assert!(
+            RIPPLES == 16 && MAX_BODIES == 64 && MAX_FALLS == 16,
+            "StillView"
+        );
         if self.pipeline.is_none_or(|(made, _)| made != quality) {
-            let surface = format!("{WATER_SIN_COS_WGSL}{STILL_WGSL}{STILL_DRAW_WGSL}");
+            let surface =
+                format!("{WATER_SIN_COS_WGSL}{STILL_WGSL}{WATER_FALLS_WGSL}{STILL_DRAW_WGSL}");
             let source = surface_wgsl(&surface, quality, true);
             let points = VertexBufferLayout {
                 stride: 8,
@@ -1675,15 +1800,27 @@ impl Still {
         flowing.retain(|id| !left_out.contains(id));
 
         let (anchor, origin) = (anchor(view.position), ctx.scene.origin());
-        let head = [f32::from_bits(sky.code()), origin.0.y as f32, 0.0, 0.0];
-        let river = rivers.part(ctx.device, view, &flowing, head, anchor, origin);
+        // Of a fall's water, in either uniform, only what this view draws counts.
+        let still_at = |id| seen.iter().position(|(_, drawn, _)| drawn.id == id);
+        let feet = rivers.feet(view.position, |id| {
+            flowing.contains(&id) || still_at(id).is_some()
+        });
+        let river = rivers.part(
+            ctx.device,
+            view,
+            &flowing,
+            sky.code(),
+            &feet,
+            anchor,
+            origin,
+        );
         let (river, river_covers) = river.unzip();
         let mut parts: Vec<SurfacePart> = river.into_iter().collect();
         let pipeline = self.pipeline.filter(|_| !seen.is_empty());
         if pipeline.is_none() && parts.is_empty() {
             return left_out;
         }
-        let mut lanes = vec![head];
+        let mut lanes = view_head(sky.code(), origin, anchor, self.time_s, &feet, still_at);
         for (_, drawn, mesh) in &seen {
             let (level, look) = (drawn.level_m, &drawn.look);
             let body = body_uniform(&mesh.shape, level, look, self.time_s, anchor, origin);
@@ -1807,6 +1944,7 @@ impl Water {
                 scattering_per_m: look.scattering_per_m,
                 roughness: look.roughness,
                 underside: look.underside,
+                foam: 0.0,
                 ..WaterLook::river()
             };
             let [_, highest_m] = extent(sea);
@@ -2010,7 +2148,9 @@ mod tests {
     use euc_math::{DVec3, Rng, StreamId, WorldPos};
 
     use super::*;
-    use crate::water::{body_uniform, twin, Shape, WaterLook, STILL_UNIFORM_BYTES};
+    use crate::water::{
+        body_uniform, twin, Shape, WaterLook, STILL_UNIFORM_BYTES, VIEW_HEAD_BYTES,
+    };
 
     #[test]
     fn the_shaders_ripples_are_the_twins() {
@@ -2047,7 +2187,7 @@ mod tests {
         for look in [WaterLook::lake(), WaterLook::pool()] {
             let body = body_uniform(&shape, 2.0, &look, 9_876.5, [40.0, 70.0], origin);
             // The second body of the block, the first left empty.
-            let mut uniform = vec![0u8; 16 + 16 * body.len()];
+            let mut uniform = vec![0u8; VIEW_HEAD_BYTES as usize + 16 * body.len()];
             uniform.extend(bytes(&body));
             uniform.resize(STILL_UNIFORM_BYTES as usize, 0);
             let source = format!("{WATER_SIN_COS_WGSL}{STILL_WGSL}{MAIN}");
