@@ -113,7 +113,7 @@ pub use profile::{
 };
 pub use road_users::{RoadUser, RoadUsers};
 pub use route::{CoarsePoint, CoarseRouter, NoRouter, RouteCache, RoutePart};
-pub use signals::{ArmSet, SignalPhase, SignalPlan, TrafficController};
+pub use signals::{wave_offset_s, ArmSet, SignalPhase, SignalPlan, TrafficController};
 pub use store::VirtualAgentStore;
 pub use tiers::{
     tier_for, LiveView, TierChange, TierDistances, TierPlan, TierPlanner, TierRules, TierSource,

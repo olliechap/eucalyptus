@@ -1227,12 +1227,13 @@ Roadmap: P1–P3 — · P4 **v1** road traffic · P5 v2 pedestrians, law respons
 - Cars that stop at the kerb: a car sent somewhere to stop pulls in to three free spots in a row within 30 m, stands as long as it was told to, and pulls out in a gap; it begins only if it is over whatever the others do, so no street locks for it; `CarTrip::at_kerb`; 0.002 ms a tick for 22 at the kerb (POP-25, in review).
 - Parked cars that drive off: now and then a parked car pulls out in a gap and joins the traffic, the same entity in one tick, when nobody is at it, its way is free and its street keeps enough (`parked_leave_per_h`, `drives_off`, `euc_vehicles`' `take_path`); its spot takes another car later, unseen (POP-31, in review).
 - Trips that keep out of full, blocked and closed streets, if a game asks for it: `measure_congestion`, `set_delay`; a town of 150 cars on trips drives 18 % faster (12 % with lights) (POP-20, in review).
+- Green waves and forced phases: a plan's `offset_s` ties its lights to the clock, `wave_offset_s` gives green after green along a road (eight cars through five junctions without a stop, 20 stops before), and `force_phase` turns a light for a mission (POP-19, in review).
 - Traffic as vehicles: members of a game's table drive the streets as Kinematic vehicles (`TrafficVehicles`, `population_tick_on_lanes`), come alive on a lane out of view and go back to their records, 150 of them in 0.078 ms a tick; `euc_client`'s `traffic` example draws a town (POP-13, in review).
 - Traffic made to the density of the districts: `TrafficDensity` counts by district twice a second and makes and lets go of cars out of view, with a look-ahead for moving sources; on a drive at 120 km/h the count is within 2.1 % and 98 % of the wanted cars are ahead, 0.134 ms a tick at 2,025 junctions (POP-11, in review).
 - Agent surface: `pop_*` tools over headless sessions (`PopSurface`, feature `tools`, registered by `euc_engine_mcp`): `pop_setup` generates a city of district rings and wandering virtual agents (or paints a game's tables), `pop_stats`, `pop_density` (one spawn tile's target, actual and error), `pop_heatmap` (eleven layers over up to 128 × 128 tiles, with an optional grey PNG), `pop_agent`, `pop_agents`, `pop_set_sources`, `pop_spawn`, `pop_set_clock` (POP-05, done).
 
 **To do**
-- **P4 (v1):** traffic only: lights that answer the traffic (POP-19), ≤ 1 ms.
+- **P4 (v1):** traffic only: cheaper making of cars (POP-24), a car's plan in parts (POP-33), ≤ 1 ms.
 - **P5 (v2):** pedestrians, schedules, police, wildlife, traffic that parks for good (POP-32); 1,000 pedestrians and 400 vehicles.
 - **P7 (v3):** 2,000 pedestrians, 800 vehicles, 100k+ virtual agents.
 

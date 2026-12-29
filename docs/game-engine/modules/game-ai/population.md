@@ -187,7 +187,7 @@ green for ever; 250 cars for twenty minutes. Two arms at once let through twice 
 1.5 times as many with turns drawn. Measured in a
 4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
 or goes costs the signals up to 3.0 ms at that size. Limits:
-- In a street of one lane a car that waits to turn across holds up the ones behind it (POP-19).
+- In a street of one lane a car that waits to turn across holds up the ones behind it.
 - Claims know the traffic's own cars only. The player, a pushed parked car or one the game took holds none; cars stop for
   them (POP-27).
 - With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
@@ -413,8 +413,21 @@ fast as a town that wanders. A tick of 150 cars takes no longer with it. Tests: 
 - A red light counts as time that is lost, as it is.
 - A game's delay goes with the cell and has to be set again when it comes back.
 
-**Still to do.** Cars that steer by themselves (POP-14), traffic that parks for good (POP-32), parked cars online (POP-26), spawns hidden by buildings (POP-18), longer greens, green waves and
-`force_phase` (POP-19), which junctions have lights (POP-21), pedestrians, dispatch, schedules and
+**Built, in review (green waves and forced phases, POP-19).** A `SignalPlan` may have an `offset_s`, which ties it to the
+clock: its first phase gets green at that time in each cycle, and a phase that starts late, because the junction was not
+empty, ends on time. `wave_offset_s` gives the offsets for a road with green after green. `force_phase` gives a phase
+green out of its turn, through amber, red and an empty junction as always. Plans without an offset run as before, to the
+bit. Greens that last while cars still come were measured and are not built: plain greens of 24 s do as well, and both
+pass 6 to 14 % more than 12 s. Tests: `tests/lights.rs`: 150 cars, greens at most 6.2 s late in 20 minutes; eight cars
+through five junctions without a stand, against 20. Limits:
+- A green nobody uses runs its time.
+- A wave fits one direction and plans with the same phases and speed limits. Each green starts late by the time the
+  junction takes to empty, and a full road breaks the wave.
+- An offset counts from when the game's lights began to run, so lights in two worlds agree only if they began together.
+- `force_phase` is forgotten when the junction unloads and is not saved.
+
+**Still to do.** Cars that steer by themselves (POP-14), traffic that parks for good (POP-32), parked cars online (POP-26), spawns hidden by buildings (POP-18), which
+junctions have lights (POP-21), pedestrians, dispatch, schedules and
 overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that
 use them.
 
@@ -475,7 +488,7 @@ tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3
 7. **`VirtualAgent` store**: SoA records for 100k+ agents (id, archetype, home/work, current activity, position on lane/sidewalk graph, schedule cursor, notability, flags) partitioned by cell.
 8. **Virtual simulation**: low-rate (1 Hz) advancement of virtual agents along coarse routes and schedules, using precomputed travel times; aggregate traffic flow per lane segment for congestion.
 9. **Schedules and activities**: activity templates (commute, work, shop, eat, party, sleep), location tags on buildings/POIs, opening hours, per-archetype daily schedule generator seeded per agent.
-10. **`TrafficController`**: signal plans per junction (fixed-time with phases, actuated by queue presence, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
+10. **`TrafficController`**: signal plans per junction (fixed-time with phases, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
 11. **Traffic rules and driver model**: intelligent driver model (IDM) for car-following speed, MOBIL for lane changes, gap acceptance at junctions, yielding to emergency vehicles, reaction to player driving (horn, swerve, road rage via behaviour). Minimal-tier traffic follows a `KinematicPath` built here; Active and Reduced vehicles are driven by behaviour's driver task.
 12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that stop at the kerb (POP-25); parked cars that drive off (POP-31); traffic that parks for good, and owners linked to virtual agents (POP-32).
 13. **Incident and `ResponseDispatcher`**: incidents (crime, fire, crash, medical) created by gameplay's `ReportIncident`, behaviour's `CallPolice` events, or ambient generation; dispatcher selects units from virtual/active pools by ETA, spawns them out of view, routes them, assigns brain goals.
@@ -600,8 +613,8 @@ physics makes the blow of a crash.
 ### Traffic
 
 - **Signals**: each junction has a signal plan (phases, durations, pedestrian phases). The
-  `TrafficController` runs fixed-time plans with optional actuation (extend green if queue ≥ 3
-  vehicles, cvar) and coordination offsets along arterials. It writes `SignalState` into
+  `TrafficController` runs fixed-time plans, with coordination offsets along arterials. Actuation (longer
+  greens for a queue) was measured and does no better than a longer fixed green (POP-19). It writes `SignalState` into
   navigation's `LaneGraph` signal slots each tick.
 - **Driver model** (Active and Reduced vehicles are driven by behaviour's driver task, which turns
   navigation's `lane_follow_target` into a `Drive` request that gameplay converts into
@@ -794,7 +807,7 @@ pub struct TrafficController { /* junction plans, phase timers */ }
 impl TrafficController {
     pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
     pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan) -> Result<(), PopulationError>;
-    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32) -> Result<(), PopulationError>; // POP-19: missions, emergencies
+    pub fn force_phase(&mut self, junction: JunctionId, phase: usize, duration_s: f32) -> Result<(), PopulationError>; // missions, emergencies
     // On `TrafficFlow`, not here (POP-20): `measure_congestion`, `set_delay`, and `congestion`: 0 free .. 1 jammed.
     /// One fixed tick. Green waits until `flow` has no car in the junction.
     pub fn update(&mut self, lanes: &mut LaneGraph, flow: &TrafficFlow);
@@ -811,8 +824,10 @@ impl ArmSet {
 }
 /// The arms that have green together. They may cross: cars give way to each other.
 pub struct SignalPhase { pub arms: ArmSet, pub green_s: f32 }
-/// No phases (`SignalPlan::none()`): no lights. POP-19 adds an offset along a road, and longer greens.
-pub struct SignalPlan { pub phases: Vec<SignalPhase> }
+/// No phases (`SignalPlan::none()`): no lights. With an offset it is tied to the clock.
+pub struct SignalPlan { pub phases: Vec<SignalPhase>, pub offset_s: Option<f32> }
+/// The offset of a junction so far along a road, for green after green at that speed.
+pub fn wave_offset_s(along_m: f32, speed_mps: f32) -> f32;
 
 /// The cars that follow the lanes, ascending by id.
 pub struct TrafficFlow { /* cars and the step's scratch */ }
@@ -911,7 +926,7 @@ pub enum PopulationError {
   **place catalogue** (`PlaceId` → location, tags, opening hours) cooked from procgen city layout and
   authored POIs.
 - **Signal plans** (RON source, cooked per cell): phases (lane connector sets, pedestrian crossings,
-  durations), offsets, actuation flags; defaults generated by junction type and editable per junction.
+  durations), offsets; defaults generated by junction type and editable per junction.
 - **Response tables** (RON): `(IncidentKind, severity or wanted level, district class) → units, ETA
   floor, escalation steps`.
 - **Ambient event assets**: roles, participant archetypes, trigger conditions, BT references for roles.

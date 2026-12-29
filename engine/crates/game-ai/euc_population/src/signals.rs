@@ -5,6 +5,9 @@
 //! second, and then red until no part of a car is in the junction; then the next phase gets
 //! green. A signal says who may go. That no two cars meet in a junction is
 //! [`TrafficFlow`]'s work, whatever the signals say.
+//!
+//! A plan may be tied to the clock, for lights along a road that turn green one after the other,
+//! and a game may ask for a phase out of its turn (POP-19).
 
 use std::collections::BTreeMap;
 
@@ -25,8 +28,12 @@ const MIN_AMBER_S: f32 = 3.0;
 /// Red for every arm after amber, before the junction is looked at.
 const ALL_RED_S: f32 = 1.0;
 
-/// The least of the green a junction starts with when it loads.
+/// The least of the green a junction starts with when it loads, and of one that is late by the
+/// clock.
 const FIRST_GREEN_S: f32 = 3.0;
+/// The offsets a plan may have, and the greens [`TrafficController::force_phase`] gives.
+const OFFSET_S: std::ops::RangeInclusive<f32> = 0.0..=3_600.0;
+const FORCED_S: std::ops::RangeInclusive<f32> = 1.0..=600.0;
 /// The cosine of 150 degrees: two arms whose cars come in at more than that to each other face
 /// each other.
 const FACING_COS: f32 = -0.866;
@@ -77,6 +84,23 @@ pub struct SignalPhase {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SignalPlan {
     pub phases: Vec<SignalPhase>,
+    /// The first phase gets green when the lights have run for so many seconds, 0 to 3,600, and
+    /// again after each cycle: all greens, the ambers and a second of red after each. A phase
+    /// that starts late, because the junction was not empty, is shorter and ends on time, but has
+    /// 3 s at least. None: the first phase gets green whenever its turn comes.
+    pub offset_s: Option<f32>,
+}
+
+/// The offset of a junction so far along a road, so that cars at that speed find green after
+/// green. The plans must have the same phases, with the road's arms in the first one. For one
+/// direction; 0 without a speed.
+pub fn wave_offset_s(along_m: f32, speed_mps: f32) -> f32 {
+    let offset_s = along_m / speed_mps;
+    if speed_mps > 0.0 && offset_s.is_finite() {
+        offset_s.clamp(*OFFSET_S.start(), *OFFSET_S.end())
+    } else {
+        0.0
+    }
 }
 
 impl SignalPlan {
@@ -128,6 +152,9 @@ impl SignalPlan {
                 return bad(format!("arm {arm} is in two phases"));
             }
             seen.0 |= p.arms.0;
+        }
+        if let Some(offset_s) = self.offset_s.filter(|s| !OFFSET_S.contains(s)) {
+            return bad(format!("offset_s {offset_s} is not 0 to 3,600 s"));
         }
         Ok(())
     }
@@ -183,6 +210,10 @@ struct Junction {
     changed: bool,
     /// Nobody has had green yet.
     fresh: bool,
+    /// The phase that is next though it is not its turn, and for how many ticks.
+    forced: Option<(usize, u64)>,
+    /// The green that is on, or was last, was forced.
+    out_of_turn: bool,
     arms: Vec<Arm>,
 }
 
@@ -238,11 +269,53 @@ impl TrafficController {
                 SignalPlan::even(&j.arms)
             };
             j.changed = true;
+            j.forced = None;
             if j.until == u64::MAX {
                 j.until = self.tick;
             }
         }
         self.plans.insert(junction, plan);
+        Ok(())
+    }
+
+    /// Gives a phase of a loaded junction green for 1 to 600 s, for a mission or a siren: once
+    /// the one that is on has ended through amber and the junction is empty, or from now if it is
+    /// this one. Then the plan goes on with the phase after it. A second call takes the place of
+    /// the first. Forgotten with a new plan, and when the junction unloads. In a plan of one
+    /// phase, which is always green, it does nothing.
+    pub fn force_phase(
+        &mut self,
+        junction: JunctionId,
+        phase: usize,
+        duration_s: f32,
+    ) -> Result<(), PopulationError> {
+        let bad = |m: String| Err(PopulationError::Invalid(m));
+        if !FORCED_S.contains(&duration_s) {
+            return bad(format!("duration_s {duration_s} is not 1 to 600 s"));
+        }
+        let Ok(at) = self.junctions.binary_search_by_key(&junction, |j| j.id) else {
+            return bad(format!("{junction:?} is not a loaded junction"));
+        };
+        let j = &mut self.junctions[at];
+        let count = j.plan.phases.len();
+        if phase >= count {
+            return bad(format!("{junction:?} has {count} phases, and no {phase}"));
+        }
+        if count == 1 {
+            return Ok(());
+        }
+        let long = ticks(duration_s, self.tick_hz);
+        let is_green = j.stage == Stage::Green;
+        if is_green && !j.changed && j.phase == phase {
+            j.until = self.tick + long;
+            j.out_of_turn = true;
+            j.forced = None;
+            return Ok(());
+        }
+        if is_green {
+            j.until = self.tick;
+        }
+        j.forced = Some((phase, long));
         Ok(())
     }
 
@@ -356,6 +429,8 @@ impl TrafficController {
                         lit: ArmSet::none(),
                         changed: false,
                         fresh: true,
+                        forced: None,
+                        out_of_turn: false,
                         arms,
                     }
                 }
@@ -391,7 +466,11 @@ impl Junction {
 
     /// The longest amber of the arms that are lit.
     fn amber_ticks(&self) -> u64 {
-        let lit = self.arms.iter().filter(|a| self.lit.has(a.arm));
+        self.amber_of(self.lit)
+    }
+
+    fn amber_of(&self, lit: ArmSet) -> u64 {
+        let lit = self.arms.iter().filter(|a| lit.has(a.arm));
         lit.map(|a| a.amber_ticks).max().unwrap_or(0)
     }
 
@@ -404,10 +483,24 @@ impl Junction {
             self.lit = ArmSet::none();
             return;
         }
+        let was_forced = std::mem::take(&mut self.out_of_turn);
+        if let Some((phase, long)) = self.forced.take() {
+            (self.fresh, self.changed) = (false, false);
+            self.out_of_turn = true;
+            self.light(phase, tick + long);
+            return;
+        }
+        if let Some(offset_s) = self.plan.offset_s.filter(|_| count > 1) {
+            let is_new = self.fresh || self.changed || was_forced;
+            (self.fresh, self.changed) = (false, false);
+            let (phase, green) = self.by_the_clock(tick, tick_hz, offset_s, is_new);
+            self.light(phase, tick + green);
+            return;
+        }
         // Junctions that load together start in different phases and at different times.
         let h = mix64(u64::from(self.id.0));
         let fresh = std::mem::take(&mut self.fresh) && !self.changed;
-        self.phase = if fresh {
+        let phase = if fresh {
             (h % count as u64) as usize
         } else if self.changed {
             0
@@ -415,19 +508,55 @@ impl Junction {
             (self.phase + 1) % count
         };
         self.changed = false;
-        let p = self.plan.phases[self.phase];
-        self.lit = p.arms;
-        self.stage = Stage::Green;
-        let mut green_s = p.green_s;
+        let mut green_s = self.plan.phases[phase].green_s;
         if fresh && green_s > FIRST_GREEN_S {
             let share = (h >> 32) as f32 / (1u64 << 32) as f32;
             green_s = FIRST_GREEN_S + (green_s - FIRST_GREEN_S) * share;
         }
-        self.until = if count == 1 {
+        let until = if count == 1 {
             u64::MAX
         } else {
             tick + ticks(green_s, tick_hz)
         };
+        self.light(phase, until);
+    }
+
+    fn light(&mut self, phase: usize, until: u64) {
+        self.phase = phase;
+        self.lit = self.plan.phases[phase].arms;
+        self.stage = Stage::Green;
+        self.until = until;
+    }
+
+    /// The phase that gets green now in a plan with an offset, and for how many ticks. `is_new`:
+    /// there is no phase before it, and the clock alone says which.
+    fn by_the_clock(&self, tick: u64, tick_hz: u32, offset_s: f32, is_new: bool) -> (usize, u64) {
+        let green = |phase: usize| ticks(self.plan.phases[phase].green_s, tick_hz) as i64;
+        let red = ticks(ALL_RED_S, tick_hz) as i64;
+        let long =
+            |phase: usize| green(phase) + self.amber_of(self.plan.phases[phase].arms) as i64 + red;
+        // Where in the cycle a phase begins.
+        let from = |phase: usize| (0..phase).map(long).sum::<i64>();
+        let count = self.plan.phases.len();
+        let cycle = from(count);
+        let offset = (offset_s * tick_hz as f32).round() as i64;
+        let now = (tick as i64 - offset).rem_euclid(cycle);
+        let least = |phase: usize| green(phase).min(ticks(FIRST_GREEN_S, tick_hz) as i64);
+        let mut next = (self.phase + 1) % count;
+        if is_new {
+            let on = (0..count).rfind(|phase| from(*phase) <= now).unwrap_or(0);
+            let left = from(on) + green(on) - now;
+            if left >= least(on) {
+                return (on, left as u64);
+            }
+            next = (on + 1) % count;
+        }
+        // Up to half a cycle late, or else early.
+        let mut late = (now - from(next)).rem_euclid(cycle);
+        if late * 2 > cycle {
+            late -= cycle;
+        }
+        (next, (green(next) - late).max(least(next)) as u64)
     }
 }
 

@@ -283,6 +283,7 @@ fn queue_of_two_lanes(trips: bool) -> (Vec<u64>, Vec<(u64, TripEnd)>) {
     };
     let plan = SignalPlan {
         phases: vec![phase(&others, 60.0), phase(&[west], 60.0)],
+        ..SignalPlan::none()
     };
     let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
     traffic.signals_mut().set_plan(junction, plan).unwrap();

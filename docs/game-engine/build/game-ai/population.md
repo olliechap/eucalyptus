@@ -2723,21 +2723,184 @@ it, for population has no edge to physics outside tests. Then lanes the player i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-16 | todo |
+| P4 | M | POP-16 | review |
 
-**Scope.** Outline, filed by `reviews/pop16-ruling.md`; expand before starting. Settled there:
-- *Longer greens* (`pop.signal_actuation`, `pop.signal_actuation_queue`). At the end of a green, the flow's count of
-  cars in the longest line of an arm that has green: cars within 60 m of the line, not let in, slower than half their
-  wanted speed or behind one that is. At the setting's number or more, green goes on for 2 s and is asked again, up to
-  twice the plan's green. The controller reads the counts of the tick before. Off: fixed times.
-- *Cost.* Nothing is added to `match_junctions` until it looks only at junctions that changed: the tick after a chunk
-  came is at its limit of 3 ms (`reviews/pop16-review.md`).
-- *Offsets.* `SignalPlan` gets `offset_s: Option<f32>`. With one, the first phase starts when `tick` is at the offset
-  in a cycle of the plan's length; a longer green takes its time from the phases after it. By default none. A helper
-  gives the offsets of a green wave from places along a road and its speed, so it does not depend on what is loaded.
-- *`force_phase(junction, phase, duration_s) -> Result`.* The phase that is on ends through amber and an empty
-  junction, then the named phase is green for the time (up to 600 s), then the plan goes on with the one after it.
-  Unknown junctions and phases are refused. It is forgotten when the junction unloads.
+**Goal.** A green lasts longer while cars still come, if a game asks for it. Lights along a road can turn green one
+after the other. A mission can give a phase green. If nobody asks, every town runs as before, to the bit. **Longer
+greens begin with a measurement, and are left out if they do not beat a plan with longer times.**
+
+**Read first.** `reviews/pop19-ruling.md`, `reviews/pop16-review.md`. `src/signals.rs`, all of it; in `src/traffic.rs`
+`decide_entries`, `list_joining` (how far it is to a line), `leaves_at` and `held_at`; `tests/traffic.rs` (`drive`,
+`full_town`, `greens`, `two_arms_at_once_move_more`).
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/signals.rs` | Longer greens, the offset, `force_phase` |
+| `src/traffic.rs` | The cars before each line, on request. No new state |
+| `src/lib.rs` | Export `wave_offset_s` |
+| `tests/lights.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs` | Below |
+| Every `SignalPlan { phases }` in tests, the example and the guide | `..SignalPlan::none()` |
+| `population.settings.ron`, the module spec, `docs/guide/traffic.md`, `progress.md` | Below |
+
+**API.**
+
+    pub struct SignalPlan {
+        pub phases: Vec<SignalPhase>,
+        /// The first phase gets green when the lights have run for so many seconds, 0 to 3,600, and again after each
+        /// cycle: all greens, ambers and a second of red after each. Its greens never grow. None: whenever.
+        pub offset_s: Option<f32>,
+    }
+
+    /// The offset of a junction so far along a road, so that cars at that speed find green after green. The plans must
+    /// have the same greens, with the road's arms in the first phase.
+    pub fn wave_offset_s(along_m: f32, speed_mps: f32) -> f32;
+
+    impl TrafficController {
+        /// Green goes on while at least so many cars (1 to 20) still come to one line, up to twice the plan's. None,
+        /// as at first: the plan's times.
+        pub fn set_longer_greens(&mut self, cars: Option<u32>);
+        /// `pop.signal_actuation` and `pop.signal_actuation_queue`, for [`Self::set_longer_greens`].
+        pub fn longer_greens_from(values: &Resolved) -> Option<u32>;
+        /// Gives a phase of a loaded junction green for 1 to 600 s, once the one that is on has ended through amber
+        /// and the junction is empty. Then the plan goes on with the phase after it. Forgotten with a new plan, and
+        /// when the junction unloads.
+        pub fn force_phase(
+            &mut self,
+            junction: JunctionId,
+            phase: usize,
+            duration_s: f32,
+        ) -> Result<(), PopulationError>;
+    }
+
+**Steps.**
+
+1. **Measure first.** Build steps 2 and 3 roughly, on a branch. Each run below 20 minutes, seeds 7, 8 and 9, four ways:
+   greens of 12 s as now; fixed greens of 24 s; longer greens from 3 cars; and from 2.
+
+   | Run | Look at |
+   |---|---|
+   | `grid(4)` with lights, cars that wander, 150 and 250 | Mean speed, junctions passed, longest stand |
+   | `grid(4)` with lights, 150 cars on trips that keep clear (POP-20) | The same, and trips there |
+   | One `cross(500)`: cars keep coming on two arms that face each other, one in 20 s on each of the others | Cars through, by arm; longest stand on the quiet arms |
+
+   Means of the seeds; for the longest stand the worst seed. **Longer greens are built if**, with 3 cars, all of this
+   holds:
+   - In at least one run 5 % more junctions are passed (in the last run: cars through) than with 12 s, and in none
+     over 1 % fewer.
+   - No longest stand is over 360 s, the limit of `a_full_town_keeps_moving`.
+   - In at least one run they pass 3 % more than fixed 24 s, and in none over 3 % fewer.
+
+   If only 2 cars pass, send the figures before going on. If neither does, leave out step 3 and its tests, keep both
+   settings not live, write the table under "Built, and what differs", and go on with steps 4 to 6. If fixed 24 s are
+   as good, say in the guide that a busy junction wants a longer green. The default of 12 s stays: another one changes
+   every town and needs its own ruling.
+2. **The cars before a line.** A function of the flow fills a list it is given: for each car that is not in a junction
+   and not at the kerb, the first line on its way, if its front is within 60 m of it: the signal slot, the lane that
+   ends there, how far, and whether `held_at` is that lane. Sorted by slot, lane, distance and id. The count of a lane
+   stops at the first car that is held. It reads the cars only, never `entries` or other scratch.
+3. **Longer greens.** When a green ends that may grow, count. As many cars as asked, in one lane of an arm that has
+   green: `until` goes on by 2 s, but not past twice the plan's green from its start. The first, shorter green after
+   loading has the same end. The pass over the cars runs at most once a tick, and only in a tick in which such a green
+   ends.
+4. **Offsets.** In `Junction::start`, for a plan with an offset and more than one phase. A phase's length is its
+   green, its longest amber and the second of red, in ticks; the cycle is their sum. The place in the cycle is the
+   controller's tick less the offset, modulo the cycle.
+   - The next phase: if it is late by up to half a cycle, its green is that much shorter, but 3 s at least, or the
+     plan's green if that is less. If it is early, longer.
+   - After loading, after a new plan and after a forced phase: the phase that the clock says; if less than the least is
+     left of its green, the one after it, early.
+   - A phase of green for good (one phase) takes no notice of the offset.
+5. **`force_phase`.** Refuse a junction that is not loaded, a phase the plan has not got, and a time that is not 1 to
+   600 s. If the phase is green now, it stays so for the time, from now. If another is green, it ends in the next tick.
+   In amber or red, the forced one is next. A plan of one phase: nothing to do, `Ok`. A forced green does not grow.
+   `set_plan` forgets it. It never cuts amber, red or the wait for an empty junction.
+6. **Nothing in `match_junctions`** but the first values of the new fields. `fits` and the default plan stay; a plan
+   that does not fit loses its offset with it.
+
+**Tests.** `tests/lights.rs`, unless said.
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `nobody_asked` | `grid(4)`, 150 cars, 10 minutes: flow and signal states tick for tick as before. The old hash is printed on the commit before and compared by hand; in the test, a controller with `Some` and then `None` before the first tick is the same as a new one | |
+| `green_grows_while_cars_come` | The last run of step 1, 5 minutes: greens of the busy arms last up to 24 s and never longer; those of the quiet arms 12 s | Do not look at the twofold: longer than 24 s |
+| `green_does_not_grow_for_a_full_street` | The street behind the green is full: 12 s. A car that waits to turn across with five behind it, and nobody coming: it goes; oncoming cars without end: they alone make it grow | Count held cars too |
+| `a_line_is_counted` (unit test in `traffic.rs`) | Cars at 5, 20, 59 and 61 m: 3. Over a cell edge as well. The second one held: 1. Two lanes: the longer, not the sum | |
+| `a_full_town_with_longer_greens` | 250 cars, seeds 7, 8 and 9, 20 minutes: no touch, the limits of `a_full_town_keeps_moving`, and as many junctions as step 1 gave, less a third of the gain | |
+| `an_offset_is_kept` | Empty junction, offsets 0, 7.5 and one over the cycle: the first phase gets green in the very tick, for ten cycles; loaded in the middle of a cycle too | Reckon the offset once, at the start |
+| `an_offset_is_kept_with_traffic` | 150 cars: the first phase never starts over 10 s late, 20 minutes; every phase has at least 3 s | |
+| `a_green_wave` | Five junctions 200 m apart, a group of eight cars that go straight on: offsets by `wave_offset_s` against all at 0. Print the stands; at most half as many | |
+| `a_phase_is_forced` | From green of another phase, from amber, from red, from its own green; the time; the phase after it; never two phases at once; amber and red whole; a car in the junction is waited for | Leave out the wait: a car is met in the junction |
+| `what_force_phase_refuses` | An unknown junction, one that is unloaded, one without lights, a phase too many, 0.5, 601 and no number. After a new plan and after unloading: forgotten | |
+| `the_same_with_all_of_it` | Longer greens, offsets on one row, a forced phase now and then: two runs, cars put in forwards and backwards: the same flow and signal states | |
+| `tests/traffic_alloc.rs` | Warm, with longer greens on: a tick allocates nothing | |
+
+Every test that is there passes unchanged but for `..SignalPlan::none()`. TOURHASH, TRIPHASH and CITYHASH stay.
+
+**Bench.** No entry. `bench_signals` within its limits and, off, within 5 % of before; the tick after a chunk came is
+not longer than before (limit 3 ms). Printed: `bench_minimal_traffic` with longer greens on, at most 0.005 ms a tick
+more in the mean.
+
+**Settings.** `pop.signal_actuation` and `pop.signal_actuation_queue` go `live: true` if step 1 passes, read by
+`longer_greens_from`; its unit test reads the file, as `config_reads_the_settings` does. The help of the second says
+"Cars that still come to one line for a green to go on". 60 m, 2 s, twice and 3 s are constants with a comment each.
+**Goldens, file formats, crate edges.** None.
+
+**The rest.**
+- *Guide*, "Signals": how to turn longer greens on, with settings and without; a green wave, with the helper, and that
+  it is for one direction; `force_phase` for a mission, with the warning that a player may still be in the junction.
+  Take the three out of "What is not built yet".
+- *Module spec*: "Signals", the API sketch, build item 10, the data formats line on offsets; the limit about a car
+  that waits to turn names no package any more. *POP-21's outline* gets: "a green that nobody uses ends early, once
+  the lights know of the player and people at a line".
+
+**Limits to write down.**
+- The lights count the traffic's own cars, not the player's nor virtual ones.
+- In a street of one lane a car that waits to turn across still holds up those behind it; a longer green does not help.
+- An arm on red waits up to twice as long while the other one is busy.
+- A green nobody uses runs its time.
+- A wave fits one direction and plans with the same greens and speed limits. Each green starts late by the time the
+  junction takes to empty, and a full road breaks the wave.
+- An offset counts from when the game's lights began to run, so lights in two worlds agree only if they began together.
+- `force_phase` is forgotten when the junction unloads and is not saved.
+
+**Not in it.** Greens that end early. Phases for people on foot (POP-06). Red for all. Priority for emergency vehicles
+(POP-07 may call `force_phase`). Which junctions have lights (POP-21). Waves that find themselves. Lights online.
+
+**Done when.** The figures of step 1 are in "Built, and what differs" with the outcome; the tests pass and the changes
+by hand fail as told; the hashes with nothing asked are those from before; the benches are as said; the usual gate
+passes.
+
+**Review.** The Decision Maker, first with the figures of step 1, then with the change. No pictures.
+
+**If it grows past an M**: offsets, the helper and their three tests become a package of their own. `force_phase` stays.
+
+**Built, and what differs.** Step 1, 20 minutes each, sums of seeds 7, 8 and 9: junctions passed, in the cross cars
+through; in brackets the longest stand of any seed, in the cross on the quiet arms.
+
+| Run | 12 s, as now | 24 s | Longer from 3 cars | Longer from 2 |
+|---|---|---|---|---|
+| 150 cars that wander | 13,759 (58 s) | 14,989 (49) | 14,842 (35) | 15,075 (59) |
+| 250 cars that wander | 14,140 (257 s) | 16,116 (52) | 15,485 (129) | 15,411 (91) |
+| 150 cars on trips | 16,452 (32 s) | 17,377 (51) | 16,918 (39) | 16,969 (47) |
+| A cross with two busy arms | 958 (18 s) | 1,029 (31) | 1,056 (30) | 1,081 (33) |
+
+- **Longer greens are left out**, by the rule. From 3 cars they pass 10 % more than 12 s in the cross, but never 3 % more
+  than plain greens of 24 s (2.6 % at best), and 3.9 % fewer with 250 cars. From 2 cars 4.4 % fewer there. So step 3,
+  `set_longer_greens`, `longer_greens_from`, step 2, which served only them, and their tests are not built, and both
+  settings stay not live. The guide says that a busy junction wants a longer green: 24 s pass 6 to 14 % more.
+- In the cross a car was due every half second on each busy arm and came in where there was room.
+- There is no `nobody_asked`: without longer greens nothing is new for a plan without an offset. TOURHASH, TRIPHASH and
+  CITYHASH are those from before.
+- `an_offset_is_kept_with_traffic`: 345 of 1,091 greens late, by 6.2 s at most, and the shortest 5.8 s. With the
+  lateness left out of the reckoning the greens drift, and it fails.
+- `a_green_wave`: 0 stands of eight cars at four junctions, against 20 with all offsets at 0; through in 79 s against 141.
+  Its cars are on trips, which go straight on, with greens of 20 s along the road.
+- `a_forced_phase_waits_for_the_junction` is a test of its own, with 16 cars and a phase asked for every 7 s; it fails
+  without the wait.
+- A phase that comes early by the clock, after loading or after a forced one, is longer by that much.
+- `wave_offset_s` gives 0 where there is no speed, and 3,600 at most.
 
 ### POP-20 Congestion
 
@@ -2893,7 +3056,8 @@ the same town when it wanders.
 terrain. The road cook says for each junction: lights, main road, or equal; and for each arm its rank. This is a new
 version of `.mlane` with its golden, so it needs its own ruling. Population takes its default plan from it. Also:
 right before left on equal roads with the side the traffic keeps to, stop signs, and slowing down where a driver
-cannot see.
+cannot see. And a green that nobody uses ends early, once the lights know of the player and people at a line
+(`reviews/pop19-ruling.md`, D8).
 
 ### POP-22 Claims that end where the ways part
 

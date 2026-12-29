@@ -278,6 +278,7 @@ fn lights(town: &mut Town, arms: [u8; 2]) {
     };
     let plan = SignalPlan {
         phases: arms.map(phase).into(),
+        ..SignalPlan::none()
     };
     let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
     traffic.signals_mut().set_plan(id, plan).unwrap();
