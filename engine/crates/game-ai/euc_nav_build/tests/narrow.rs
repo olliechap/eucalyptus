@@ -1,7 +1,7 @@
 //! Crowds through narrow gaps (NAV-30): walls beside the way do not hold an agent, a wall ahead
 //! brakes it however many pieces it is made of, and a corner that was passed stays behind.
 
-use euc_math::{det, DVec3, Vec3, WorldPos};
+use euc_math::{det, DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_nav::*;
 use euc_nav_build::*;
 
@@ -284,6 +284,15 @@ fn off_a_wall_again() {
     assert!(walls >= 12, "{walls}");
 }
 
+fn way_left(mesh: &NavMesh, way: &PathCorridor) -> f64 {
+    let (mut at, mut long) = (way.pos(), 0.0);
+    for next in way.corners(mesh, 64) {
+        long += at.distance(next.pos);
+        at = next.pos;
+    }
+    long
+}
+
 #[test]
 fn a_corner_is_left_behind() {
     let floor = || {
@@ -342,13 +351,7 @@ fn a_corner_is_left_behind() {
                         let Some(way) = walk.crowd.agent(id).unwrap().corridor() else {
                             return f64::MAX;
                         };
-                        let mut at = way.pos();
-                        let mut long = 0.0;
-                        for next in way.corners(&mesh, 64) {
-                            long += at.distance(next.pos);
-                            at = next.pos;
-                        }
-                        long
+                        way_left(&mesh, way)
                     };
                     let mut before = f64::MAX;
                     for tick in 0..(60.0 / speed * hz) as u32 {
@@ -368,5 +371,123 @@ fn a_corner_is_left_behind() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_cut_keeps_off_dear_ground() {
+    // A road beside mud, in three stretches, so that each is a polygon and borders the mud. The
+    // goals are in the mud, just off the road.
+    let mut input = NavInput::default();
+    input.geometry.add_floor(0.0, 0.0, 48.0, 5.0, 0.0);
+    for (x, z, area) in [((0.0, 48.0), (4.0, 5.0), 3), ((16.0, 32.0), (0.0, 4.0), 4)] {
+        input.volumes.push(AreaVolume {
+            min: v(x.0, -1.0, z.0),
+            max: v(x.1, 1.0, z.1),
+            area: AreaId(area),
+        });
+    }
+    let config = NavBuildConfig {
+        tile_size_m: 48.0,
+        voxel_size_m: 0.2,
+        ..NavBuildConfig::default()
+    };
+    let mesh = bake_level(&input, WorldPos::ORIGIN, &AgentProfile::default(), &config)
+        .unwrap()
+        .into_mesh()
+        .unwrap();
+    let filter = QueryFilter::default().with_area_cost(AreaId(3), 5.0);
+
+    let mut longest = 0;
+    for z in [1.0, 2.0, 3.0] {
+        for x in [33.0, 34.0, 36.0] {
+            let mut way = mesh
+                .find_path(L, wp(1.0, z), wp(x, 4.4), NEAR, &filter)
+                .unwrap();
+            let plan = way.polys().to_vec();
+            longest = longest.max(plan.len());
+            for _ in 0..2_000 {
+                let Some(next) = way.corners(&mesh, 2).first().map(|c| c.pos) else {
+                    break;
+                };
+                let to = next.relative_to(way.pos());
+                let step = to * (0.05 / to.length().max(0.05));
+                way.advance(&mesh, way.pos().offset(step), &filter);
+                let at = way.polys()[0];
+                assert!(plan.contains(&at), "({z}, {x}): {at:?} is not of the plan");
+                assert!(
+                    way.polys().len() >= plan.len() - plan.iter().position(|p| *p == at).unwrap(),
+                    "({z}, {x}) at {:?}: {:?} of {plan:?}",
+                    way.pos(),
+                    way.polys()
+                );
+            }
+            assert!(way.pos().distance(wp(x, 4.4)) < 0.3, "({z}, {x})");
+        }
+    }
+    assert!(longest >= 4, "{longest}");
+}
+
+/// What is left of each agent's own way never grows.
+#[test]
+fn many_ways_only_get_shorter() {
+    let mut yard = NavInput::default();
+    yard.geometry.add_floor(0.0, 0.0, 48.0, 32.0, 0.0);
+    let mut wood = yard.clone();
+    for z in [0.0, 9.0, 26.0] {
+        let end = if z == 9.0 { 23.0 } else { z + 6.0 };
+        (yard.geometry).add_box(v(23.85, 0.0, z), v(24.15, 3.0, end));
+    }
+    let mut rng = Rng::stream(7, StreamId::from_name("crates"));
+    for _ in 0..24 {
+        let (x, z) = (2.0 + rng.f32() * 44.0, 2.0 + rng.f32() * 28.0);
+        if (x - 24.0).abs() > 3.0 {
+            (yard.geometry).add_box(v(x, 0.0, z), v(x + 1.2, 1.5, z + 1.2));
+        }
+    }
+    // Trees 2.5 m apart, each a little off its place.
+    for n in 0..19 * 12 {
+        let (col, row) = ((n % 19) as f32, (n / 19) as f32);
+        let mut off = || (rng.f32() - 0.5) * 0.8;
+        wood.obstacles.push(Obstacle::Cylinder {
+            center: v(1.5 + col * 2.5 + off(), 0.0, 2.0 + row * 2.5 + off()),
+            radius: 0.3,
+            height: 3.0,
+        });
+    }
+    for (name, input) in [("yard", yard), ("wood", wood)] {
+        let mesh = mesh_of(&input);
+        let mut walked = 0;
+        for n in 0..300 {
+            let filter = QueryFilter::default();
+            let mut spot = || {
+                (mesh.random_point(L, wp(24.0, 16.0), 60.0, &filter, &mut rng))
+                    .unwrap()
+                    .1
+            };
+            let (from, to) = (spot(), spot());
+            // One at a time: nobody pushes it off its way.
+            let mut walk = Walk::new();
+            let id = walk.add(&mesh, from, MoveTarget::Point(to));
+            let mut before = f64::MAX;
+            for tick in 0..1_200 {
+                walk.step(&mesh, DT);
+                let Some(way) = walk.crowd.agent(id).unwrap().corridor() else {
+                    continue;
+                };
+                let now = way_left(&mesh, way);
+                assert!(
+                    now < before + 0.02,
+                    "{name}, agent {n}, tick {tick} at {:?}: {before} {now}",
+                    walk.at(id)
+                );
+                before = now;
+                if now < 1.0 {
+                    walked += 1;
+                    break;
+                }
+            }
+        }
+        assert!(walked >= 290, "{name}: {walked}");
     }
 }

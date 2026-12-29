@@ -1953,8 +1953,10 @@ this text.
 - **The corner that comes back had two causes, both in `path.rs`.** An agent passed the corner at a tile's edge 1.4 mm
   on the wrong side, into a polygon that its way touches only later. The corridor put the way back to its old polygon in
   front, and led round the corner again for 12 ticks. `PathCorridor::cut_across` now leaves that detour out where the
-  polygon borders a later one of the way. And an agent exactly on a tile's edge got a wrong next corner for one tick;
-  the funnel now leaves out portals that the agent stands on.
+  polygon borders a later one of the way. By the review it cuts only over ground no dearer than what it leaves out
+  (agents walked through mud that their way went round), and measures both ways to the goal or the next link (measured
+  to the next polygon only, 5 of 300 ways through the yard grew). And an agent exactly on a tile's edge got a wrong
+  next corner for one tick; the funnel now leaves out portals that the agent stands on.
 - **`a_post_beside_the_way_does_not_brake` in place of `a_post_is_passed`.** An agent with a `Direct` target squarely
   behind a post stands before it, before and after: neither end is better than standing until it has begun to go round.
   A post beside the way no longer holds anybody.
@@ -1963,8 +1965,9 @@ this text.
 - **The old test.** In a press of 40 round a goal, one arrives within 60 and 600 ticks in 10 and 18 of 20 starts before,
   15 and 20 after. By the ruling's count the second half has agents with `CrowdLod::None` now, and over 30 arrive.
 - **The controls** have all failed by hand: the old line, no slack, step 3 left out, the corridor's cut and the funnel's
-  mend each left out. `off_a_wall_again` holds with the end lines turned round, since nobody who walks away asks for an
-  end; it fails with the wall's own line turned round.
+  mend each left out, a cut over any ground, a held goal that can be arrived at (`a_goal_off_the_mesh...`). With the
+  end lines turned round five tests fail, the gaps and the post among them, but not `off_a_wall_again`: nobody who
+  walks away asks for an end. That one fails with the wall's own line turned round.
 
 `measure_trees_in_the_navmesh`, before and after. The step is the median of one with 200 agents.
 
@@ -1976,10 +1979,11 @@ this text.
 | Thicker | never, 3,430 | 0.00 %, 0.50 % | 0.28 m, 0.30 m | 0.50, 0.60 |
 | Thick, full size | never, 3,125 | 0.01 %, 0.49 % | 0.13 m, 0.22 m | 0.44, 0.52 |
 
-Nobody was inside a tree. **The limit on overlaps is missed** in the forest and the thick cell. It comes from how
-many people press through, not from the walls: in the thick cell 78 % of them are half a metre or more from any
-wall, where a column that arrives at 3 m/s runs into one that has stopped. Each lasts 7 ticks (median, 25 at most). Doors show the same with
-200 agents:
+Nobody was inside a tree. **The limit on overlaps is missed** in the forest and the thick cell. `reviews/nav30-review.md` accepts that:
+the limit was 1.1 times next to nothing, from a crowd that hardly pressed. Two causes show in a model of a door, not
+measured in the engine: avoidance picks a velocity that the acceleration cannot reach in the tick, and the side of a
+wall is chosen before the neighbours are looked at. Both are for NAV-32. An overlap lasts 7 ticks (median, 25 at most).
+200 agents at a door show the same. Both tables are single runs, which vary by a third:
 
 | Door, m wide | 95 % through, ticks | Overlap | Deepest |
 |---|---|---|---|
@@ -2005,6 +2009,34 @@ a seventh of the cells. Let the budget count cells, or what the last tiles took 
 since a clock may not decide in a shared crate; give the bench the default bake; then see what of a rebuild is spent
 where. To settle: what a tile over the whole budget does, and whether a rebuild without jobs should be split over
 ticks.
+
+### NAV-32 Agents that press do not run into each other
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | NAV-30 | todo |
+
+**Scope.** Outline, filed by `reviews/nav30-review.md`; expand before starting. In a crowd that presses through a door
+or a wood, up to 0.5 % of agents and ticks overlap by over 5 % of their radii, 0.35 m at the deepest. A model of a
+door names two causes. Avoidance picks a velocity that the agent's acceleration cannot reach in the tick; and
+`wall_line` chooses the side of a wall by the wanted velocity alone, so that at times no way is left that keeps clear
+of the neighbours too. First measure both in the engine, over 20 starts for each door of 2 to 6 m and in the woods of
+`measure_trees_in_the_navmesh`. Then: choose the sides again, by what the neighbours alone leave, when the first
+choice leaves no way; and let avoidance know what can be reached, or let an agent brake harder than it speeds up. To
+settle: which of the two, what it does to how a walk looks, and a limit on the mean of 20 starts. Not dearer than 5 %
+in `bench_crowd_1000`.
+
+### NAV-33 Short cuts keep off dear ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-30 | todo |
+
+**Scope.** Outline, filed by `reviews/nav30-review.md`; expand before starting. `PathCorridor::optimise_visibility`
+takes a straight line when nothing blocks it, and does not look at what the ground on it costs. So an agent of a
+`Crowd` with a path of its own can walk through mud that its search went round. Found by reading: show it in a test
+first. A short cut then counts only if it does not cost more than the way it replaces, as `cut_across` does since
+NAV-30. To settle: whether the followers of a flow field do the same when they see their goal.
 
 ## Module rules for implementers
 
