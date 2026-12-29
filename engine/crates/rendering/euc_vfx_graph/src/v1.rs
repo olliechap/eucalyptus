@@ -202,12 +202,28 @@ pub enum EmitterModule {
     /// Pulls the velocity toward the wind where the particle is (VFX-12): after a time `t`
     /// the difference is `exp(-response_per_s * t)` of what it was. With gravity `g` the
     /// particle settles at `wind + g / response_per_s`. The wind is the runtime's: one
-    /// velocity or the environment's wind volume.
-    Wind { response_per_s: f32 },
+    /// velocity or the environment's wind volume. `gust` is how much further than the air the
+    /// particle takes a gust (VFX-23): the wind is multiplied by `1 + gust × g`, where `g` is
+    /// the volume's gust, the share of the mean wind the gust adds there. 0 ignores it, and one
+    /// velocity has none.
+    Wind {
+        response_per_s: f32,
+        #[serde(default)]
+        gust: f32,
+    },
     /// Keeps particles in a box of these half-extents about the effect's origin, in world
     /// axes (VFX-12): one that leaves comes back in on the far side. The box moves with the
     /// effect, so an effect that follows the camera keeps its density.
     WrapVolume { half_extents_m: [f32; 3] },
+    /// Falls from the sky (VFX-23): a particle that something keeps the rain off dies, and none
+    /// starts there. What covers it is the environment's rain occlusion map (ENV-34); without
+    /// one nothing is covered.
+    RainCover,
+    /// Starts where rain meets a surface (VFX-23): the start position keeps its x and z in the
+    /// world and takes the height of the topmost surface there, from the environment's rain
+    /// occlusion map (ENV-34). One whose surface is further than `reach_m` above or below the
+    /// effect's origin does not start, nor any without a map.
+    RainSurface { reach_m: f32 },
     /// Linear colour and alpha over normalised age, up to four keys.
     ColorOverLife { keys: Vec<(f32, [f32; 4])> },
     /// Size multiplier over normalised age, up to four keys.
@@ -350,6 +366,8 @@ impl EmitterModule {
             EmitterModule::CollideScene { .. } => "CollideScene",
             EmitterModule::Wind { .. } => "Wind",
             EmitterModule::WrapVolume { .. } => "WrapVolume",
+            EmitterModule::RainCover => "RainCover",
+            EmitterModule::RainSurface { .. } => "RainSurface",
             EmitterModule::ColorOverLife { .. } => "ColorOverLife",
             EmitterModule::SizeOverLife { .. } => "SizeOverLife",
             EmitterModule::Sprite { .. } => "Sprite",
@@ -543,6 +561,8 @@ impl CompiledEmitter {
             min[axis] += fall.min(0.0);
             max[axis] += fall.max(0.0);
         }
+        min[1] -= p[WIND + 3];
+        max[1] += p[WIND + 3];
         (min, max)
     }
 
@@ -610,12 +630,14 @@ const VELOCITY: usize = 4;
 const DIRECTION: usize = 8;
 const LIFE: usize = 12;
 const FORCES: usize = 16;
-/// x: flags ([`COLLIDE_DEPTH`], [`COLLIDE_SCENE`]), y: bounce, z: friction, w: 1 when the
+/// x: flags ([`COLLIDE_DEPTH`], [`COLLIDE_SCENE`], [`COLLIDE_COVER`]), y: bounce, z: friction, w: 1 when the
 /// scene field kills (VFX-20).
 const COLLIDE: usize = 20;
 /// Collide-slot flags: the depth buffer, and the scene field (VFX-20).
 const COLLIDE_DEPTH: f32 = 1.0;
 const COLLIDE_SCENE: f32 = 2.0;
+/// `RainCover` (VFX-23).
+const COLLIDE_COVER: f32 = 4.0;
 const COLORS: usize = 24;
 const COLOR_T: usize = 40;
 const SIZES: usize = 44;
@@ -626,7 +648,8 @@ const SPRITE: usize = 60;
 /// x: the renderer (`VfxRenderer::index`), y: a beam's `length_s` or a mesh's `stretch`, z: a
 /// mesh's shape (0 box, 1 prism), w: a mesh's `spin_rps`.
 const RENDERER: usize = 64;
-/// x: 1 when the emitter follows the wind, y: its response per second.
+/// x: 1 when the emitter follows the wind, y: its response per second, z: its gust share, w:
+/// `RainSurface`'s reach, 0 without one (VFX-23).
 const WIND: usize = 68;
 /// xyz: the wrap box's half-extents, w: 1 when the emitter wraps.
 const WRAP: usize = 72;
@@ -646,7 +669,8 @@ fn collide_pair(
     if bounce > 1.0 || friction > 1.0 {
         return Err(bad(e, m, "bounce and friction must be 0 to 1"));
     }
-    if p[COLLIDE] != 0.0 && (p[COLLIDE + 1], p[COLLIDE + 2]) != (bounce, friction) {
+    let collides = p[COLLIDE] as u32 & (COLLIDE_DEPTH as u32 | COLLIDE_SCENE as u32) != 0;
+    if collides && (p[COLLIDE + 1], p[COLLIDE + 2]) != (bounce, friction) {
         return Err(bad(
             e,
             m,
@@ -786,12 +810,18 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                 collide_pair(e, m, &mut p, COLLIDE_SCENE, *bounce, *friction)?;
                 p[COLLIDE + 3] = if *kill { 1.0 } else { 0.0 };
             }
-            EmitterModule::Wind { response_per_s } => {
+            EmitterModule::Wind {
+                response_per_s,
+                gust,
+            } => {
                 range(e, m, 0.0, *response_per_s)?;
                 if *response_per_s > 1000.0 {
                     return Err(bad(e, m, "response_per_s must be 0 to 1000"));
                 }
-                p[WIND..WIND + 2].copy_from_slice(&[1.0, *response_per_s]);
+                if !(0.0..=10.0).contains(gust) {
+                    return Err(bad(e, m, "gust must be 0 to 10"));
+                }
+                p[WIND..WIND + 3].copy_from_slice(&[1.0, *response_per_s, *gust]);
             }
             EmitterModule::WrapVolume { half_extents_m: h } => {
                 if !finite(h) || h.iter().any(|v| *v < 0.01) {
@@ -802,6 +832,13 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
                     ));
                 }
                 p[WRAP..WRAP + 4].copy_from_slice(&[h[0], h[1], h[2], 1.0]);
+            }
+            EmitterModule::RainCover => p[COLLIDE] += COLLIDE_COVER,
+            EmitterModule::RainSurface { reach_m } => {
+                if !(0.01..=512.0).contains(reach_m) {
+                    return Err(bad(e, m, "reach_m must be 0.01 to 512"));
+                }
+                p[WIND + 3] = *reach_m;
             }
             EmitterModule::ColorOverLife { keys } => {
                 check_keys(e, m, keys.iter().map(|k| k.0))?;
@@ -954,6 +991,13 @@ fn compile_emitter(e: &EmitterDesc) -> Result<CompiledEmitter, VfxAssetError> {
             emitter: e.name.clone(),
             module: "Flipbook",
             reason: "a flipbook plays on sprites and beams, not ribbons or meshes",
+        });
+    }
+    if p[WIND + 3] > 0.0 && p[WRAP + 3] > 0.0 {
+        return Err(VfxAssetError::BadValue {
+            emitter: e.name.clone(),
+            module: "RainSurface",
+            reason: "a wrapped emitter's particles start in its box, not on a surface",
         });
     }
     bursts.sort_unstable();

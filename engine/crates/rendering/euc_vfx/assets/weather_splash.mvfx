@@ -1,0 +1,26 @@
+// A neutral example of the splashes rain makes (VFX-23): each starts on the topmost surface under
+// a random spot of the box that follows the camera, where the environment's rain occlusion map
+// (ENV-34) says rain lands, and none starts without a map. The weather controller scales its
+// spawn rate with the rain rate. It is not game content.
+(
+    version: 2,
+    name: "weather.splash.example",
+    category: Weather,
+    determinism: Cosmetic,
+    bounds_m: 16.0,
+    emitters: [(
+        name: "drops",
+        max_particles: 2048,
+        nodes: [
+            (module: "SpawnRate", stage: Spawn, inputs: {"per_second": Value(Float(4000.0))}),
+            (module: "Lifetime", stage: Init, inputs: {"min_s": Value(Float(0.12)), "max_s": Value(Float(0.22))}),
+            (module: "ShapeBox", stage: Init, inputs: {"half_extents_m": Value(Vec3((12.0, 0.0, 12.0)))}),
+            (module: "RainSurface", stage: Init, inputs: {"reach_m": Value(Float(8.0))}),
+            (module: "VelocityCone", stage: Init, inputs: {"direction": Value(Vec3((0.0, 1.0, 0.0))), "angle_deg": Value(Float(50.0)), "min_mps": Value(Float(0.6)), "max_mps": Value(Float(1.4))}),
+            (module: "InitSize", stage: Init, inputs: {"min_m": Value(Float(0.012)), "max_m": Value(Float(0.022))}),
+            (module: "Gravity", stage: Update, inputs: {"acceleration": Value(Vec3((0.0, -9.81, 0.0)))}),
+            (module: "ColorOverLife", stage: Update, inputs: {"keys": Value(ColorCurve([(0.0, (0.75, 0.8, 0.9, 0.4)), (1.0, (0.75, 0.8, 0.9, 0.0))]))}),
+            (module: "Sprite", stage: Render, inputs: {"blend": Value(Choice("Alpha"))}),
+        ],
+    )],
+)

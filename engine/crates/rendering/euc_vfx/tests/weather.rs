@@ -66,7 +66,7 @@ fn particles_in_wind_follow_the_cpu_response_and_settle_at_terminal_velocity() {
         };
         vfx.set_fused_kernels(fused);
         let wind = Vec3::new(3.0, 0.0, -1.0);
-        vfx.set_wind(VfxWind::uniform(wind));
+        vfx.set_wind(VfxWind::uniform(wind)).unwrap();
         let system = load(
             &vfx,
             "SpawnBurst(at_s: 0.0, count: 200), Lifetime(min_s: 60.0, max_s: 60.0), \
@@ -168,7 +168,8 @@ fn a_wind_volume_blows_each_place_its_own_way() {
         // The volume is read in place of this.
         velocity_m_s: Vec3::new(0.0, 50.0, 0.0),
         volume: Some(split_wind(&device, corner)),
-    });
+    })
+    .unwrap();
     // A very quick response: after a step a particle moves with the wind where it is.
     let system = load(
         &vfx,
@@ -211,7 +212,8 @@ fn a_wind_volume_blows_each_place_its_own_way() {
         }
     }
     // Without the volume the one velocity is the wind.
-    vfx.set_wind(VfxWind::uniform(Vec3::new(0.0, 2.0, 0.0)));
+    vfx.set_wind(VfxWind::uniform(Vec3::new(0.0, 2.0, 0.0)))
+        .unwrap();
     frame(&mut r, &view, 3);
     let particles = vfx.read_particles(&device, ids[0]).unwrap();
     assert!(particles.iter().all(|p| (p.velocity.y - 2.0).abs() < 1e-3));
@@ -225,7 +227,8 @@ fn a_wrapped_effect_keeps_its_particles_in_its_box_while_it_moves() {
             return;
         };
         vfx.set_fused_kernels(fused);
-        vfx.set_wind(VfxWind::uniform(Vec3::new(6.0, 0.0, 2.0)));
+        vfx.set_wind(VfxWind::uniform(Vec3::new(6.0, 0.0, 2.0)))
+            .unwrap();
         let half = Vec3::new(6.0, 4.0, 6.0);
         let system = load(
             &vfx,
@@ -340,7 +343,8 @@ fn spawn_scale_turns_a_running_effect_up_and_down() {
 fn run_example(effect: &str, fused: bool, fps: u32) -> Option<Vec<ParticleSample>> {
     let (mut r, vfx, device) = setup()?;
     vfx.set_fused_kernels(fused);
-    vfx.set_wind(VfxWind::uniform(Vec3::new(4.0, 0.0, -2.0)));
+    vfx.set_wind(VfxWind::uniform(Vec3::new(4.0, 0.0, -2.0)))
+        .unwrap();
     let system = vfx
         .load_graph(&VfxGraph::from_ron(effect).expect("graph"))
         .expect("load");

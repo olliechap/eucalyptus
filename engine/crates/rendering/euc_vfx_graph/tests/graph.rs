@@ -197,7 +197,7 @@ fn compile_is_deterministic() {
 #[test]
 fn the_builtin_registry_covers_every_v1_module() {
     let registry = ModuleRegistry::builtin();
-    assert_eq!(registry.iter().count(), 23);
+    assert_eq!(registry.iter().count(), 25);
     for stage in Stage::ALL {
         assert!(registry.iter().any(|m| m.stage == stage), "{stage:?}");
     }
@@ -271,6 +271,55 @@ fn wind_and_wrap_lower_both_ways() {
          \"e\", max_particles: 8, modules: [SpawnRate(per_second: 1.0), \
          Lifetime(min_s: 1.0, max_s: 1.0), Wind(response_per_s: 1.0), Wind(response_per_s: 2.0)])])";
     assert!(VfxSystem::from_ron(twice).is_err());
+}
+
+/// The rain's modules (VFX-23) go through version 1, the graph and back unchanged, fill the
+/// parameter block and refuse what they cannot do.
+#[test]
+fn rain_modules_lower_both_ways() {
+    let registry = ModuleRegistry::builtin();
+    let effect = |modules: &str| {
+        VfxSystem::from_ron(&format!(
+            "(version: 1, name: \"rain\", category: Weather, bounds_m: 12.0, emitters: [(name: \
+             \"drops\", max_particles: 512, modules: [SpawnRate(per_second: 100.0), \
+             Lifetime(min_s: 2.0, max_s: 2.0), {modules}])])"
+        ))
+    };
+    let there_and_back = |v1: &VfxSystem| {
+        let graph = VfxGraph::from_v1(v1);
+        assert_eq!(&graph.lower(&registry).unwrap(), v1);
+        assert_eq!(VfxGraph::from_ron(&graph.to_ron().unwrap()).unwrap(), graph);
+        v1.compile().unwrap().emitters[0].clone()
+    };
+    // The cover's flag beside the scene's, whichever comes first.
+    let scene = "CollideScene(bounce: 0.1, friction: 0.9)";
+    for order in [format!("RainCover, {scene}"), format!("{scene}, RainCover")] {
+        let e = there_and_back(&effect(&order).unwrap());
+        assert_eq!(e.params[20..23], [6.0, 0.1, 0.9]);
+        assert!(e.collides_with_scene());
+    }
+    let covered =
+        there_and_back(&effect("RainCover, Wind(response_per_s: 2.0, gust: 0.5)").unwrap());
+    assert!(!covered.collides_with_scene());
+    assert_eq!(covered.params[68..72], [1.0, 2.0, 0.5, 0.0]);
+    // A surface up to 8 m over or under the origin is inside the emitter's bounds.
+    let box_m = "ShapeBox(half_extents_m: (3.0, 0.0, 4.0)), InitSize(min_m: 0.1, max_m: 0.5)";
+    let on = there_and_back(&effect(&format!("{box_m}, RainSurface(reach_m: 8.0)")).unwrap());
+    assert_eq!(on.params[71], 8.0);
+    let (min, max) = on.local_bounds();
+    assert_eq!((min[1], max[1], max[0]), (-13.25, 13.25, 5.25));
+
+    let wrapped = "RainSurface(reach_m: 8.0), WrapVolume(half_extents_m: (8.0, 5.0, 8.0))";
+    for refused in [
+        wrapped,
+        "RainSurface(reach_m: 0.0)",
+        "RainSurface(reach_m: inf)",
+        "Wind(response_per_s: 1.0, gust: -1.0)",
+        "Wind(response_per_s: 1.0, gust: 11.0)",
+        "RainCover, RainCover",
+    ] {
+        assert!(effect(refused).is_err(), "{refused}");
+    }
 }
 
 /// `FogMedium` (ENV-18) goes through version 1, the graph and back unchanged, lands in the
