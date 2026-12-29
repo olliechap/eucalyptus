@@ -119,3 +119,18 @@ pub use world::{
     BodyParts, CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld,
     PhysicsWorldDesc, MAX_REWIND_TICKS, SETTING_KEYS,
 };
+
+#[cfg(test)]
+mod tests {
+    /// This crate is optimised in debug builds too (BUILD-52), and overflow still panics in them.
+    #[test]
+    fn a_debug_build_keeps_its_checks() {
+        let exe = std::env::current_exe().unwrap();
+        if !exe.components().any(|part| part.as_os_str() == "debug") {
+            return;
+        }
+        assert!(std::hint::black_box(cfg!(debug_assertions)));
+        let adds = || std::hint::black_box(u8::MAX) + std::hint::black_box(1);
+        assert!(std::panic::catch_unwind(adds).is_err());
+    }
+}

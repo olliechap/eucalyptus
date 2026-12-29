@@ -6,7 +6,7 @@ mod support;
 
 use chase::*;
 use euc_math::{Quat, Vec3};
-use euc_vehicles::Body;
+use euc_vehicles::{Body, Neighbour, PursuitGoal, PursuitState};
 use support::DT;
 
 const CAR: [f32; 3] = [0.9, 0.5, 2.1];
@@ -154,6 +154,92 @@ fn comes_round_where_the_way_begins() {
         println!("{name}, from {speed}, the way begins {behind} m behind: {off:.2} m past the edge, round after {took:.1?}");
         let most = if *name == "truck" { 26.0 } else { 15.0 };
         bad += usize::from(*off > 0.0 || took.is_none_or(|took| took > most));
+    }
+    assert_eq!(bad, 0);
+}
+
+/// Two beside each other, where the way begins where they are, or further behind them. What becomes of
+/// one pair hangs on centimetres, so many are counted. reviews/veh34-ruling.md
+#[test]
+fn two_come_round_where_the_way_begins() {
+    let mut cases = Vec::new();
+    for (name, desc) in some(&["car", "suv", "motorbike"]) {
+        for behind in [0usize, 60] {
+            for speed in [0.0f32, 4.0, 8.0] {
+                // How far the second is behind the first.
+                let later = (0..20).map(|k| 0.05 + 0.2 * k as f32);
+                cases.extend(later.map(|later| (name, desc.clone(), behind, speed, later)));
+            }
+        }
+    }
+    let found = each(&cases, |(_, desc, behind, speed, later)| {
+        let track = Track::new(&[(900.0, 0.0)]);
+        let mut chase = alone(desc, *speed, 2.0, -200.0);
+        let cars = [0, chase.joins(desc, -2.0, -200.0 + later, *speed)];
+        chase.corridor = track.way(5.0);
+        chase.corridor.reverse();
+        let begins = -200.0 - *behind as f32;
+        chase
+            .corridor
+            .retain(|point| point.at.0.z >= f64::from(begins));
+        let mut states = [PursuitState::default(); 2];
+        // How far a corner gets off its side, and off its beginning.
+        let (mut wide, mut before, mut took) = (0.0f32, 0.0f32, [None; 2]);
+        for tick in 0..2700 {
+            let now = tick as f32 * DT;
+            let mut quarry = track.body(190.0 - 10.0 * now, 0.0, 0.0, CAR);
+            quarry.motion.linear = Vec3::Z * 10.0;
+            chase.known = Some(quarry);
+            let bodies = cars.map(|car| chase.body(car));
+            for k in 0..2 {
+                let other = [Neighbour::from(bodies[1 - k])];
+                let goal = PursuitGoal::Follow;
+                let input = chase.driver_for(cars[k], chase.able, goal, &other, &mut states[k]);
+                *chase.world.get_mut(chase.cars[cars[k]].0).unwrap() = input;
+            }
+            chase.world.run_schedule();
+            for k in 0..2 {
+                let body = chase.body(cars[k]);
+                let nose = body.motion.rotation.rotate(-Vec3::Z).z;
+                let long = body.half_extents_m[2] * nose.abs();
+                let at = body.motion.position.0.z as f32;
+                (wide, before) = (wide.max(track.off(&body)), before.max(begins - (at - long)));
+                if nose > 0.95 {
+                    took[k] = took[k].or(Some(now));
+                }
+            }
+            if took
+                .iter()
+                .all(|took| took.is_some_and(|took| took < now - 3.0))
+            {
+                break;
+            }
+        }
+        (wide - 5.0, before, took)
+    });
+    let mut bad = 0;
+    for (cases, found) in cases.chunks(60).zip(found.chunks(60)) {
+        let (name, _, behind, ..) = &cases[0];
+        let (mut never, mut late, mut wide, mut early) = (0, 0, 0, 0.0f32);
+        for (off, before, took) in found {
+            let took = took.map(|took| took.unwrap_or(f32::INFINITY));
+            let took = took[0].max(took[1]);
+            never += usize::from(took.is_infinite());
+            late += usize::from(took > 30.0);
+            wide += usize::from(*off > 1.0);
+            early = early.max(*before);
+        }
+        println!(
+            "{name}, the way begins {behind} m behind, of {}: {never} never both round, {late} not \
+             in 30 s, {wide} over 1 m past the edge; {early:.1} m before it begins",
+            cases.len()
+        );
+        // A motorbike cannot back.
+        bad += usize::from(match *name {
+            "motorbike" => never > 16,
+            _ => never > 1 || late > 6 || wide > 4,
+        });
+        bad += usize::from(early > if *behind == 0 { 15.0 } else { 1.0 });
     }
     assert_eq!(bad, 0);
 }
@@ -324,5 +410,99 @@ fn comes_round_beside_what_stands_there() {
             "one stands at {right}, {ahead}, told {told}: {nearest:.2} m, round after {took:.1?}"
         );
         assert!((nearest > 0.0 || !told) && took.is_some());
+    }
+}
+
+/// It cannot tell what stands askew beside it from another that turns: it goes over the edge a little
+/// for either. reviews/veh34-ruling.md
+#[test]
+fn goes_a_little_over_the_edge_beside_what_stands_askew() {
+    let track = Track::new(&[(900.0, 0.0)]);
+    let (_, car) = some(&["car"]).remove(0);
+    let mut cases = Vec::new();
+    for half in [4.0f32, 5.0] {
+        for degrees in [30.0f32, 60.0, 90.0, 120.0, 150.0] {
+            cases.extend([-1.0f32, 0.5, 2.0].map(|ahead| (half, degrees, ahead)));
+        }
+    }
+    let found = each(&cases, |(half, degrees, ahead)| {
+        let mut chase = alone(&car, 0.0, half - 1.2, -200.0);
+        chase.corridor = track.way(*half);
+        chase.corridor.reverse();
+        let mut wreck = track.body(200.0 + ahead, -1.9, 0.0, CAR);
+        wreck.motion.rotation = Quat::from_axis_angle(Vec3::Y, degrees.to_radians());
+        chase.neighbours = vec![wreck];
+        let (mut nearest, mut wide, mut took) = (f32::INFINITY, 0.0f32, None);
+        for tick in 0..1800 {
+            let now = tick as f32 * DT;
+            let mut quarry = track.body(190.0 - 10.0 * now, 0.0, 0.0, CAR);
+            quarry.motion.linear = Vec3::Z * 10.0;
+            chase.ghost = Some(quarry);
+            chase.step_alone();
+            nearest = nearest.min(apart(&chase.body(0), &wreck));
+            wide = wide.max(track.off(&chase.body(0)));
+            if chase.body(0).motion.rotation.rotate(-Vec3::Z).z > 0.95 {
+                took = took.or(Some(now));
+            }
+        }
+        (nearest, wide - half, took)
+    });
+    for half in [4.0f32, 5.0] {
+        let (mut touched, mut wide, mut most) = (0, 0, f32::NEG_INFINITY);
+        for ((_, degrees, ahead), (nearest, off, took)) in
+            cases.iter().zip(&found).filter(|(case, _)| case.0 == half)
+        {
+            println!(
+                "way {half}, {degrees} degrees, {ahead} m ahead: {nearest:.2} m from it, {off:.2} m \
+                 past the edge, round after {took:.1?}"
+            );
+            touched += usize::from(*nearest <= 0.0);
+            wide += usize::from(*off > 0.0);
+            most = most.max(*off);
+        }
+        println!(
+            "way {half}: {touched} touch it, {wide} are over the edge, by {most:.2} m at most"
+        );
+        // On the narrow one some brush it, as 3 of 15 did on the engine's own step before any went over
+        // the edge. That one is over it says only that it was shut in here: one that needs no more room
+        // is no worse.
+        assert!(touched <= if half < 5.0 { 5 } else { 0 } && wide > 0 && most <= 1.0);
+    }
+}
+
+/// One that drives on from another beside it does not drive into what stands ahead of it.
+#[test]
+fn stops_before_what_is_ahead_as_it_drives_on() {
+    let track = Track::new(&[(900.0, 0.0)]);
+    let mut cases = Vec::new();
+    for (name, desc) in some(&["car", "suv", "motorbike"]) {
+        // From 3 m/s it cannot stop in less than a metre.
+        let gaps = [0.1f32, 0.3, 1.0, 3.0, 5.0, 8.0];
+        cases.extend(gaps.map(|gap| (name, desc.clone(), 0.0f32, gap)));
+        cases.extend(gaps[2..].iter().map(|gap| (name, desc.clone(), 3.0, *gap)));
+    }
+    let found = each(&cases, |(_, desc, speed, gap)| {
+        let mut chase = alone(desc, *speed, 0.0, -200.0);
+        chase.corridor = track.way(5.0);
+        chase.corridor.reverse();
+        let long = desc.chassis.half_extents_m[2] + CAR[2];
+        let ahead = track.body(200.0 + long + gap, 0.0, 0.0, CAR);
+        chase.neighbours = vec![track.body(199.0, -2.8, 0.0, CAR), ahead];
+        let mut nearest = f32::INFINITY;
+        for tick in 0..1200 {
+            let now = tick as f32 * DT;
+            let mut quarry = track.body(190.0 - 10.0 * now, 4.0, 0.0, CAR);
+            quarry.motion.linear = Vec3::Z * 10.0;
+            chase.ghost = Some(quarry);
+            chase.step_alone();
+            for other in &chase.neighbours {
+                nearest = nearest.min(apart(&chase.body(0), other));
+            }
+        }
+        nearest
+    });
+    for ((name, _, speed, gap), nearest) in cases.iter().zip(&found) {
+        println!("{name} from {speed}, one stands {gap} m ahead: {nearest:.2} m from it");
+        assert!(*nearest > 0.0);
     }
 }
