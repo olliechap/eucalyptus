@@ -52,6 +52,8 @@ impl VirtualFlags {
     pub const PARKED: u8 = 1 << 3;
     /// Made by [`crate::TrafficDensity`]; its record goes when its car does, unless it is notable.
     pub const MADE: u8 = 1 << 4;
+    /// Its car stands in the street where this trip ends.
+    pub const STOPS: u8 = 1 << 5;
 
     pub const fn contains(self, bits: u8) -> bool {
         self.0 & bits == bits
@@ -60,6 +62,11 @@ impl VirtualFlags {
     #[must_use]
     pub const fn with(self, bits: u8) -> VirtualFlags {
         VirtualFlags(self.0 | bits)
+    }
+
+    #[must_use]
+    pub const fn without(self, bits: u8) -> VirtualFlags {
+        VirtualFlags(self.0 & !bits)
     }
 }
 

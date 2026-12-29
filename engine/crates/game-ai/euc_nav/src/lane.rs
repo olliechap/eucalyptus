@@ -8,13 +8,12 @@
 //! cell arrives first; junction connectors name their lanes the same way. Chunk geometry is
 //! cell-local `f32` around the chunk's origin; everything public is `WorldPos`.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use euc_math::{Vec3, WorldPos};
 
-use crate::lane_follow::{flatten_route, LaneRoute, RouteVia};
-use crate::{LaneSettings, NavError};
+use crate::lane_follow::LaneRoute;
+use crate::{LanePlanner, LaneSettings, NavError};
 
 /// Bits of a [`LaneId`] that hold the slot.
 const SLOT_BITS: u32 = 20;
@@ -23,10 +22,10 @@ pub const MAX_LOADED_LANES: usize = 1 << SLOT_BITS;
 const GENERATION_MASK: u16 = 0x0fff;
 /// Lane ends this close along their road (in centimetres) are the same place.
 const JOIN_TOLERANCE_CM: i64 = 5;
-/// What [`LaneGraph::nearest_lane`] allows for rounding when it passes over a lane.
+/// What [`LaneGraph::nearest_lane`] allows for rounding when it passes over a chunk or a lane.
 const PASS_OVER_M: f32 = 0.01;
 /// The slowest speed routing divides by, so lanes with no limit (sidewalks) still cost time.
-const MIN_ROUTE_SPEED_MPS: f32 = 0.5;
+pub(crate) const MIN_ROUTE_SPEED_MPS: f32 = 0.5;
 
 /// A lane in a [`LaneGraph`]: a 20-bit slot and a 12-bit generation. The id stops resolving
 /// when its chunk is removed, even after the slot is reused.
@@ -517,6 +516,44 @@ struct LoadedChunk {
     junctions: Vec<ChunkJunction>,
 }
 
+/// Where the lanes of a chunk are. In a list of its own, as [`LaneGraph::nearest_lane`] reads all
+/// of them.
+#[derive(Clone, Debug)]
+struct ChunkBounds {
+    key: LaneChunkKey,
+    kinds: LaneKindMask,
+    /// The middle of the box round its points, and the furthest a point is from it.
+    middle: WorldPos,
+    reach_m: f32,
+}
+
+impl ChunkBounds {
+    /// From its middle to `pos`, squared.
+    fn off_squared(&self, pos: WorldPos) -> f32 {
+        let off = pos.relative_to(self.middle);
+        off.dot(off)
+    }
+
+    /// Whether a lane of it may be within `m` of `pos`: none is nearer than its middle less its
+    /// reach.
+    fn may_be_within(&self, m: f32, pos: WorldPos) -> bool {
+        let most = m + self.reach_m;
+        self.off_squared(pos) <= most * most
+    }
+}
+
+/// The middle of the box round some points, and the furthest of them from it.
+fn bounds_of<'a>(points: impl Iterator<Item = &'a Vec3> + Clone) -> (Vec3, f32) {
+    let corner = |of: fn(f32, f32) -> f32| {
+        let all = points.clone().copied();
+        all.reduce(|a, p| Vec3::new(of(a.x, p.x), of(a.y, p.y), of(a.z, p.z)))
+            .unwrap_or(Vec3::ZERO)
+    };
+    let middle = (corner(f32::min) + corner(f32::max)) * 0.5;
+    let far = points.map(|p| (*p - middle).length());
+    (middle, far.fold(0.0, f32::max))
+}
+
 /// The loaded lane network: chunks in and out as their cells stream, lanes joined by key
 /// across cell edges and through junctions.
 #[derive(Clone, Debug, Default)]
@@ -525,6 +562,8 @@ pub struct LaneGraph {
     slots: Vec<Slot>,
     free: Vec<u32>,
     chunks: BTreeMap<LaneChunkKey, LoadedChunk>,
+    /// One entry for each chunk, in no order.
+    bounds: Vec<ChunkBounds>,
     entries: BTreeMap<(LaneKey, i64), u32>,
     exits: BTreeMap<(LaneKey, i64), u32>,
     successors: Vec<Vec<LaneConnector>>,
@@ -632,18 +671,7 @@ impl LaneGraph {
                 d += (w[1] - w[0]).length();
                 dist.push(d);
             }
-            let box_corner = |of: fn(f32, f32) -> f32| {
-                let points = lane.points.iter();
-                points.fold(lane.points[0], |a, p| {
-                    Vec3::new(of(a.x, p.x), of(a.y, p.y), of(a.z, p.z))
-                })
-            };
-            let middle = (box_corner(f32::min) + box_corner(f32::max)) * 0.5;
-            let reach_m = lane
-                .points
-                .iter()
-                .map(|p| (*p - middle).length())
-                .fold(0.0, f32::max);
+            let (middle, reach_m) = bounds_of(lane.points.iter());
             self.entries.insert((lane.key, s_cm(lane.s_entry_m)), slot);
             self.exits.insert((lane.key, s_cm(lane.s_exit_m)), slot);
             self.slots[slot as usize].lane = Some(Lane {
@@ -685,6 +713,15 @@ impl LaneGraph {
                 self.signals.insert(slot, SignalState::Off);
             }
         }
+        let points = chunk.lanes.iter().flat_map(|lane| lane.points.iter());
+        let (middle, reach_m) = bounds_of(points);
+        let kinds = chunk.lanes.iter().map(|lane| lane.kind);
+        self.bounds.push(ChunkBounds {
+            key: chunk.key,
+            kinds: kinds.fold(LaneKindMask::NONE, LaneKindMask::with),
+            middle: chunk.origin.offset(middle),
+            reach_m,
+        });
         self.chunks.insert(
             chunk.key,
             LoadedChunk {
@@ -712,6 +749,7 @@ impl LaneGraph {
         let Some(chunk) = self.chunks.remove(&key) else {
             return false;
         };
+        self.bounds.retain(|of| of.key != key);
         for slot in chunk.slots.iter().rev() {
             let s = &mut self.slots[*slot as usize];
             if let Some(lane) = s.lane.take() {
@@ -790,11 +828,6 @@ impl LaneGraph {
         self.max_speed_mps = max_speed;
     }
 
-    fn slot_of(&self, id: LaneId) -> Option<usize> {
-        let s = self.slots.get(id.slot() as usize)?;
-        (s.lane.is_some() && s.generation == id.generation()).then_some(id.slot() as usize)
-    }
-
     pub fn lane(&self, id: LaneId) -> Option<&Lane> {
         self.slot_of(id).and_then(|s| self.slots[s].lane.as_ref())
     }
@@ -858,27 +891,45 @@ impl LaneGraph {
     ) -> Option<(LaneId, f32)> {
         let h = Vec3::new(heading.x, 0.0, heading.z).normalize_or_zero();
         let mut best: Option<(LaneId, f32, f32)> = None;
-        for (id, lane) in self.lanes() {
-            if !kinds.contains(lane.kind) {
-                continue;
-            }
-            let p = pos.relative_to(lane.origin);
-            // No part of it is nearer than its middle less its reach.
-            let least = (p - lane.middle).length() - lane.reach_m;
-            if best.is_some_and(|b| least > b.2 + PASS_OVER_M) {
-                continue;
-            }
-            for (i, w) in lane.points.windows(2).enumerate() {
-                let dir = w[1] - w[0];
-                if h != Vec3::ZERO && Vec3::new(dir.x, 0.0, dir.z).dot(h) < 0.0 {
+        let look_in = |chunk: &ChunkBounds, best: &mut Option<(LaneId, f32, f32)>| {
+            let slots = self.chunks.get(&chunk.key).map(|c| &c.slots);
+            for slot in slots.into_iter().flatten() {
+                let Some((id, lane)) = self.in_slot(*slot as usize) else {
+                    continue;
+                };
+                if !kinds.contains(lane.kind) {
                     continue;
                 }
-                let (q, t) = closest(w[0], w[1], p);
-                let d = (p - q).length();
-                if best.is_none_or(|b| d < b.2) {
-                    let off = lane.dist[i] + t * (lane.dist[i + 1] - lane.dist[i]);
-                    best = Some((id, off, d));
+                let p = pos.relative_to(lane.origin);
+                // No part of it is nearer than its middle less its reach.
+                let least = (p - lane.middle).length() - lane.reach_m;
+                if best.is_some_and(|b| least > b.2 + PASS_OVER_M) {
+                    continue;
                 }
+                for (i, w) in lane.points.windows(2).enumerate() {
+                    let dir = w[1] - w[0];
+                    if h != Vec3::ZERO && Vec3::new(dir.x, 0.0, dir.z).dot(h) < 0.0 {
+                        continue;
+                    }
+                    let (q, t) = closest(w[0], w[1], p);
+                    let d = (p - q).length();
+                    // Of two as near the lower slot, whichever chunk comes first.
+                    if best.is_none_or(|b| d < b.2 || d == b.2 && id.slot() < b.0.slot()) {
+                        let off = lane.dist[i] + t * (lane.dist[i + 1] - lane.dist[i]);
+                        *best = Some((id, off, d));
+                    }
+                }
+            }
+        };
+        let with = |c: &&ChunkBounds| c.kinds.0 & kinds.0 != 0;
+        // First where something near is likely, and then wherever something may be as near.
+        let likely = self.bounds.iter().filter(with);
+        let likely = likely.min_by(|a, b| a.off_squared(pos).total_cmp(&b.off_squared(pos)))?;
+        look_in(likely, &mut best);
+        for chunk in self.bounds.iter().filter(with) {
+            let may_be = best.is_none_or(|b| chunk.may_be_within(b.2 + PASS_OVER_M, pos));
+            if may_be && !std::ptr::eq(chunk, likely) {
+                look_in(chunk, &mut best);
             }
         }
         best.map(|(id, off, _)| (id, off))
@@ -934,199 +985,39 @@ impl LaneGraph {
     }
 
     /// The fastest route on time from `from` to `to` (each a lane and an offset along it),
-    /// changing lanes where that is shorter. Ties break by lane slot.
+    /// changing lanes where that is shorter. Ties break by lane slot. Whoever asks for many keeps a
+    /// [`LanePlanner`].
     pub fn route(
         &self,
         from: (LaneId, f32),
         to: (LaneId, f32),
         cost: &LaneCost,
     ) -> Result<LaneRoute, NavError> {
-        let start = self.slot_of(from.0).ok_or(NavError::StaleLane(from.0))?;
-        let goal = self.slot_of(to.0).ok_or(NavError::StaleLane(to.0))?;
-        let lane_at = |s: usize| self.slots[s].lane.as_ref().expect("live slot");
-        let usable = |s: usize| {
-            let l = lane_at(s);
-            cost.kinds.contains(l.kind) && l.width_m >= cost.width_m
-        };
-        if !usable(start) || !usable(goal) {
-            return Err(NavError::NoLaneRoute);
-        }
-        let start_off = from.1.clamp(0.0, lane_at(start).length_m());
-        let goal_off = to.1.clamp(0.0, lane_at(goal).length_m());
-        let goal_pos = lane_at(goal).point_at(goal_off);
-        let speed = |s: usize| lane_at(s).speed_limit_mps.max(MIN_ROUTE_SPEED_MPS);
-        let max_speed = f64::from(self.max_speed_mps.max(MIN_ROUTE_SPEED_MPS));
-        let blend = self.settings.change_length_m;
-
-        // Nodes: slot * 2 + (entered by a lane change), and the goal.
-        let n = self.slots.len() * 2;
-        let goal_node = n;
-        let mut g = vec![f64::INFINITY; n + 1];
-        let mut entry = vec![0.0f32; n];
-        let mut parent: Vec<Option<(usize, Edge)>> = vec![None; n + 1];
-        let mut closed = vec![false; n + 1];
-        let mut open = BinaryHeap::new();
-        let start_node = start * 2;
-        g[start_node] = 0.0;
-        entry[start_node] = start_off;
-        let h = |s: usize, off: f32| lane_at(s).point_at(off).distance(goal_pos) / max_speed;
-        open.push(Open {
-            f: h(start, start_off),
-            node: start_node,
-        });
-        while let Some(Open { node, .. }) = open.pop() {
-            if closed[node] {
-                continue;
-            }
-            closed[node] = true;
-            if node == goal_node {
-                break;
-            }
-            let s = node / 2;
-            let changed = node % 2 == 1;
-            let lane = lane_at(s);
-            let e = entry[node];
-            let len = lane.length_m();
-            let v = speed(s);
-            let jam = f64::from(cost.congestion_weight * self.congestion[s]);
-            let mut relax = |open: &mut BinaryHeap<Open>,
-                             to_node: usize,
-                             to_entry: f32,
-                             step: f64,
-                             edge: Edge| {
-                let cand = g[node] + step;
-                if !closed[to_node] && cand < g[to_node] {
-                    g[to_node] = cand;
-                    parent[to_node] = Some((node, edge));
-                    let hh = if to_node == goal_node {
-                        0.0
-                    } else {
-                        entry[to_node] = to_entry;
-                        h(to_node / 2, to_entry)
-                    };
-                    open.push(Open {
-                        f: cand + hh,
-                        node: to_node,
-                    });
-                }
-            };
-            if s == goal && e <= goal_off + 0.01 {
-                let t = f64::from((goal_off - e).max(0.0) / v) + jam;
-                relax(&mut open, goal_node, 0.0, t, Edge::Goal);
-            }
-            let run = f64::from((len - e).max(0.0) / v) + jam;
-            for c in &self.successors[s] {
-                let t = c.to.slot() as usize;
-                if !usable(t) || c.min_radius_m < cost.min_turn_radius_m {
-                    continue;
-                }
-                let mut step = run + f64::from(c.length_m / v.min(speed(t)));
-                if let ConnectorKind::Junction { signal, .. } = c.kind {
-                    step += f64::from(self.settings.junction_penalty_s);
-                    if self.signal_state(signal) == SignalState::Red {
-                        step += f64::from(cost.signal_weight);
-                    }
-                }
-                relax(&mut open, t * 2, 0.0, step, Edge::Connector(*c));
-            }
-            if !changed {
-                for side in [lane.left, lane.right].into_iter().flatten() {
-                    let Some(t) = self.slot_of(side) else {
-                        continue;
-                    };
-                    if !usable(t) {
-                        continue;
-                    }
-                    let other = lane_at(t);
-                    let scale = other.length_m() / len.max(f32::EPSILON);
-                    let to_entry = (e + blend) * scale;
-                    if to_entry > other.length_m() - 1.0 {
-                        continue;
-                    }
-                    let step = f64::from(blend / v.min(speed(t)) + self.settings.change_penalty_s)
-                        + jam * f64::from(blend / len.max(f32::EPSILON));
-                    relax(&mut open, t * 2 + 1, to_entry, step, Edge::Change);
-                }
-            }
-        }
-        if !closed[goal_node] {
-            return Err(NavError::NoLaneRoute);
-        }
-        // Walk back from the goal: each node is one step.
-        let mut chain = Vec::new();
-        let mut at = goal_node;
-        let mut end_off = goal_off;
-        while let Some((p, edge)) = parent[at] {
-            let s = p / 2;
-            let lane = lane_at(s);
-            let to_m = match edge {
-                Edge::Goal => end_off,
-                Edge::Connector(_) => lane.length_m(),
-                Edge::Change => entry[p],
-            };
-            chain.push((s, entry[p], to_m, edge));
-            end_off = 0.0;
-            at = p;
-        }
-        chain.reverse();
-        let mut steps = Vec::with_capacity(chain.len());
-        let (mut via, mut curve) = (RouteVia::Start, None);
-        for (s, from_m, to_m, edge) in chain {
-            steps.push(crate::lane_follow::LaneRouteStep {
-                lane: LaneId::new(s as u32, self.slots[s].generation),
-                from_m,
-                to_m: to_m.max(from_m),
-                via,
-                curve,
-            });
-            (via, curve) = match edge {
-                Edge::Goal => (RouteVia::Start, None),
-                Edge::Change => (RouteVia::Change, None),
-                Edge::Connector(c) => match c.kind {
-                    ConnectorKind::Continue => (RouteVia::Continue, None),
-                    ConnectorKind::Junction { junction, signal } => {
-                        (RouteVia::Junction { junction, signal }, c.curve)
-                    }
-                },
-            };
-        }
-        Ok(flatten_route(self, steps, g[goal_node] as f32))
+        LanePlanner::new().route(self, from, to, cost)
     }
-}
 
-#[derive(Clone, Copy, Debug)]
-enum Edge {
-    Goal,
-    Change,
-    Connector(LaneConnector),
-}
-
-/// An open-list entry: least `f` first, then least node, so ties never depend on push order.
-#[derive(Clone, Copy, Debug)]
-struct Open {
-    f: f64,
-    node: usize,
-}
-
-impl PartialEq for Open {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+    pub(crate) fn slot_of(&self, id: LaneId) -> Option<usize> {
+        let s = self.slots.get(id.slot() as usize)?;
+        (s.lane.is_some() && s.generation == id.generation()).then_some(id.slot() as usize)
     }
-}
 
-impl Eq for Open {}
-
-impl PartialOrd for Open {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    /// The lane in a slot, and its id.
+    pub(crate) fn in_slot(&self, slot: usize) -> Option<(LaneId, &Lane)> {
+        let s = self.slots.get(slot)?;
+        let lane = s.lane.as_ref()?;
+        Some((LaneId::new(slot as u32, s.generation), lane))
     }
-}
 
-impl Ord for Open {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .f
-            .total_cmp(&self.f)
-            .then_with(|| other.node.cmp(&self.node))
+    pub(crate) fn ways_out(&self, slot: usize) -> &[LaneConnector] {
+        &self.successors[slot]
+    }
+
+    pub(crate) fn jam_in(&self, slot: usize) -> f32 {
+        self.congestion[slot]
+    }
+
+    /// The fastest a lane allows.
+    pub(crate) fn max_speed_mps(&self) -> f32 {
+        self.max_speed_mps
     }
 }

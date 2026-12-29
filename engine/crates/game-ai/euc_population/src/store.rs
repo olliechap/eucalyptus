@@ -45,6 +45,8 @@ pub struct VirtualAgentStore {
     routes: RouteCache,
     /// Slots inserted since the simulation last scheduled them.
     added: Vec<u32>,
+    /// How often a member was sent somewhere, for whoever keeps what the records say.
+    sent: u64,
 }
 
 impl Resource for VirtualAgentStore {}
@@ -73,6 +75,7 @@ impl VirtualAgentStore {
             cells: BTreeMap::new(),
             routes: RouteCache::default(),
             added: Vec::new(),
+            sent: 0,
         }
     }
 
@@ -298,6 +301,59 @@ impl VirtualAgentStore {
         self.generation[s] = self.generation[s].wrapping_add(1);
         self.added.push(slot);
         true
+    }
+
+    /// Sends an agent off from `pos`, whatever it was doing. What is parked is not any more. False
+    /// if it is unknown.
+    pub(crate) fn send(
+        &mut self,
+        id: AgentId,
+        pos: WorldPos,
+        activity: ActivityRef,
+        motion: VirtualMotion,
+        stops: bool,
+    ) -> bool {
+        let Some(slot) = self.slot_of(id) else {
+            return false;
+        };
+        let s = slot as usize;
+        let cursor = self.cursor[s].wrapping_add(1);
+        self.apply(slot, pos, activity, cursor, motion);
+        self.flags[s] = self.flags[s].without(VirtualFlags::PARKED);
+        self.set_stops(slot, stops);
+        self.sent += 1;
+        true
+    }
+
+    /// How often an agent was sent somewhere.
+    pub(crate) fn sent(&self) -> u64 {
+        self.sent
+    }
+
+    /// The trip of a live agent ends here and now, and it dwells for what its errand said.
+    pub(crate) fn arrive(&mut self, id: AgentId, pos: WorldPos, tick: u64) {
+        let Some(slot) = self.slot_of(id) else { return };
+        let s = slot as usize;
+        let (activity, cursor) = (self.activity[s], self.cursor[s]);
+        if let VirtualMotion::Travel { dwell_ticks, .. } = self.motion[s] {
+            let until_tick = tick + dwell_ticks;
+            self.apply(
+                slot,
+                pos,
+                activity,
+                cursor,
+                VirtualMotion::Dwell { until_tick },
+            );
+        }
+    }
+
+    pub(crate) fn set_stops(&mut self, slot: u32, stops: bool) {
+        let flags = &mut self.flags[slot as usize];
+        *flags = if stops {
+            flags.with(VirtualFlags::STOPS)
+        } else {
+            flags.without(VirtualFlags::STOPS)
+        };
     }
 
     /// Where the agent is at `tick`: where it dwells, or along its trip by time (its route's

@@ -15,6 +15,15 @@ pub struct CoarsePoint {
     pub t_s: f32,
 }
 
+/// How far a route is that is searched in parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutePart {
+    There,
+    NoWay,
+    /// Ask again with the same trip in the next tick.
+    GoesOn,
+}
+
 /// Plans coarse routes for virtual agents. Population does not pathfind (invariant 6): a router
 /// asks navigation, as [`crate::LaneRouter`] does, or anything else a game has.
 pub trait CoarseRouter {
@@ -27,6 +36,25 @@ pub trait CoarseRouter {
         to: WorldPos,
         out: &mut Vec<CoarsePoint>,
     ) -> bool;
+
+    /// As [`Self::route`], but may stop once `nodes` is used up. One that may stop must take from
+    /// `nodes` what it used, or all that wait are served in one tick. The default does the whole
+    /// route and leaves `nodes` alone, which is right as nobody waits then.
+    fn route_part(
+        &mut self,
+        kind: AgentKind,
+        from: WorldPos,
+        to: WorldPos,
+        nodes: &mut u32,
+        out: &mut Vec<CoarsePoint>,
+    ) -> RoutePart {
+        let _ = nodes;
+        if self.route(kind, from, to, out) {
+            RoutePart::There
+        } else {
+            RoutePart::NoWay
+        }
+    }
 }
 
 /// A router with no routes: every trip goes direct, at the modelled speed.
@@ -104,15 +132,17 @@ impl RouteCache {
         self.by_key.get(key).map(|&slot| RouteId(slot))
     }
 
-    /// Builds the route for `key` with `router` and caches it with no references. None when the
-    /// router has none or gives points that are not a route.
-    pub(crate) fn build(
+    /// Builds the route for `key` with `router`, or a part of it, and once it is there caches it
+    /// with no references. [`RoutePart::NoWay`] when the router has none or gives points that are
+    /// not a route.
+    pub(crate) fn build_part(
         &mut self,
         key: RouteKey,
         from: WorldPos,
         to: WorldPos,
+        nodes: &mut u32,
         router: &mut impl CoarseRouter,
-    ) -> Option<RouteId> {
+    ) -> Result<RouteId, RoutePart> {
         let slot = match self.free.pop() {
             Some(slot) => slot,
             None => {
@@ -121,16 +151,19 @@ impl RouteCache {
             }
         };
         let entry = &mut self.entries[slot as usize];
-        let ok = router.route(key.kind, from, to, &mut entry.points) && clean(&mut entry.points);
-        if !ok {
+        let mut part = router.route_part(key.kind, from, to, nodes, &mut entry.points);
+        if part == RoutePart::There && !clean(&mut entry.points) {
+            part = RoutePart::NoWay;
+        }
+        if part != RoutePart::There {
             entry.points.clear();
             self.free.push(slot);
-            return None;
+            return Err(part);
         }
         entry.key = Some(key);
         entry.refs = 0;
         self.by_key.insert(key, slot);
-        Some(RouteId(slot))
+        Ok(RouteId(slot))
     }
 
     pub(crate) fn acquire(&mut self, id: RouteId) {
@@ -209,6 +242,18 @@ pub(crate) fn lerp(a: WorldPos, b: WorldPos, f: f64) -> WorldPos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl RouteCache {
+        pub(crate) fn build(
+            &mut self,
+            key: RouteKey,
+            from: WorldPos,
+            to: WorldPos,
+            router: &mut impl CoarseRouter,
+        ) -> Option<RouteId> {
+            self.build_part(key, from, to, &mut 0, router).ok()
+        }
+    }
 
     struct Straight(u32);
 

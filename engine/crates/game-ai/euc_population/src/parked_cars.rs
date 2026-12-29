@@ -29,12 +29,12 @@ const LANES_PER_TICK: usize = 2;
 /// How often each lane has its turn, in s.
 const TURN_S: f32 = 0.5;
 /// A car this near a source is a vehicle, and one further than `BODY_GOES_M` is not.
-const BODY_M: f64 = 80.0;
-const BODY_GOES_M: f64 = 96.0;
+pub(crate) const BODY_M: f64 = 80.0;
+pub(crate) const BODY_GOES_M: f64 = 96.0;
 /// Vehicles that come in one tick at most, or try to.
-const BODIES_PER_TICK: usize = 2;
+pub(crate) const BODIES_PER_TICK: usize = 2;
 /// With as many vehicles as may be, a car takes the place of one that is this much further off.
-const NEARER_M: f64 = 16.0;
+pub(crate) const NEARER_M: f64 = 16.0;
 /// How long a car whose place refused a vehicle waits before it asks again, in s.
 const REFUSED_S: u64 = 2;
 /// How far a parked car may be from where it was set down before it is somebody else's.
@@ -150,7 +150,8 @@ impl Others {
         };
         for (entity, vehicle) in vehicles.iter(world) {
             if !bodies.iter().any(|b| b.entity == entity) {
-                let found = RoadUser::vehicle(world, models, entity, vehicle);
+                let model = models.get(vehicle.model);
+                let found = model.and_then(|m| RoadUser::vehicle(world, entity, m.desc()));
                 self.found.extend(found);
             }
         }
@@ -410,7 +411,7 @@ fn nearest_m(places: &[WorldPos], distance: impl Fn(WorldPos) -> f64) -> f64 {
 }
 
 /// Over the ground, as the tiers measure.
-fn ground_m(places: &[WorldPos], pos: WorldPos) -> f64 {
+pub(crate) fn ground_m(places: &[WorldPos], pos: WorldPos) -> f64 {
     nearest_m(places, |at| {
         let (x, z) = (at.0.x - pos.0.x, at.0.z - pos.0.z);
         (x * x + z * z).sqrt()

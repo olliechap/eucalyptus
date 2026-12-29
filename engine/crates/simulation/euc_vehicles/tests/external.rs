@@ -92,7 +92,12 @@ fn a_vehicle_that_follows_has_a_kinematic_body_and_no_wheels() {
         assert!(drive.world.get::<Wheels>(drive.vehicle).is_none());
     }
     let rigid = drive.world.get::<RigidBody>(drive.vehicle);
-    assert_eq!(rigid, Some(&RigidBody::kinematic()));
+    // With the vehicle's centre of mass, which is the point its velocity is that of.
+    let followed = RigidBody {
+        mass: drive.model.rigid_body().mass,
+        ..RigidBody::kinematic()
+    };
+    assert_eq!(rigid, Some(&followed));
 
     // Stepped again, it is a dynamic body with wheels.
     mark(&mut drive, ExternalVehicle::Stepped);

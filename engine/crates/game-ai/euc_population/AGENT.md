@@ -11,7 +11,8 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   `euc_world` (leaf cells, the grid) and `euc_weather` (`WorldClock`, `WeatherKind`, `Curve24h`)
   and `euc_nav` (the lane graph virtual agents route on) and `euc_vehicles` (traffic's cars) through
   peer edges in `engine/layers.ron`, and never on rendering, audio or navigation's bake. It does not
-  pathfind: routes come from navigation through a `CoarseRouter`.
+  pathfind: routes come from navigation through a `CoarseRouter`,
+  long ones in parts, at most `route_nodes_per_tick` nodes in a step (POP-30).
 - Fidelity tiers, distances from the nearest streaming source (P7 counts, pedestrians / vehicles):
 
   | Tier | Distance | Representation | P7 counts |
@@ -55,9 +56,20 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   a spot depends on the seed, the spot and the hour only, never on what is loaded or who looks: keep the order of the
   draws. The list and the vehicle must be in one place to 5 cm and 1 degree, or a car jumps when its body comes. Whatever
   goes from the list goes unseen, front and rear. Tests: `tests/parked_cars.rs`, `tests/parked_alloc.rs`.
+- Who has a body is at the end of `TrafficVehicles::step` (POP-28). The flow must not learn of it, and a car's fidelity
+  stays Kinematic, or `let_go` takes it for the game's. `give_path_body` may refuse. Tests: `tests/traffic_bodies.rs`;
+  `the_flow_does_not_notice` comes first.
+- `src/crashes.rs` says whether a car is about to be struck, one tick ahead, so that physics has two dynamic bodies when
+  they touch. A car that crashed leaves the flow at once and is a wreck in `TrafficVehicles` until it goes unseen; it is
+  a road user and may strike others. Finding who is struck reads the world only; `leave_path` comes after. Compare
+  `bench_crash_watch` before and after a change. Tests: `tests/crashes.rs`.
 - `src/road_users.rs` is what the cars see that is not theirs: boxes that move, found along each car's own way. A road
   user never moves a car: it is only a gap and a speed for the rules that are there. A car at a line must see through
   the junction, or it stops inside. The flow's own cars never see each other this way. Tests: `tests/road_users.rs`.
+- `src/trips.rs` is where a car drives to. The trip lives in the record (`send_member` writes it); the flow has a list of
+  streets, never lane ids. A turn is a wish: nothing may make a car wait, stop or ask because of its route, or two
+  cars side by side lock the street. Only the place it stops at is a stop, and it is held at the line meanwhile. A town
+  without trips must keep its hashes. Tests: `tests/trips.rs`; its full towns are the ones that find locks.
 - Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

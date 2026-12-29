@@ -1,6 +1,11 @@
 //! POP-05: the `pop_*` agent surface over a host's sessions.
 #![cfg(feature = "tools")]
 
+#[path = "support/roads.rs"]
+mod roads;
+#[path = "support/town.rs"]
+mod town;
+
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -10,9 +15,9 @@ use euc_agent_surface::{CallContext, Grants, Permission, Registry, ToolError, To
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Rng, Vec3, WorldPos};
 use euc_population::{
-    install_population, ActivityRef, AgentId, AgentKind, ArchetypeId, ArchetypeRole, DensityCurve,
-    DistrictRules, DistrictTable, Errand, NoHooks, PopSurface, PopulationConfig, PopulationDriver,
-    PopulationProfile, ViewCone, VirtualAgent, VirtualAgentStore, VirtualPlanner,
+    install_population, send_member, ActivityRef, AgentId, AgentKind, ArchetypeId, ArchetypeRole,
+    DensityCurve, DistrictRules, DistrictTable, Errand, NoHooks, PopSurface, PopulationConfig,
+    PopulationDriver, PopulationProfile, ViewCone, VirtualAgent, VirtualAgentStore, VirtualPlanner,
     WeightedArchetype, DISTRICT_TABLE_VERSION, POPULATION_PROFILE_VERSION, POP_INVARIANTS,
 };
 use euc_world::GridDesc;
@@ -786,4 +791,50 @@ fn reads_need_world_read_and_writes_world_write() {
     );
     assert!(call(&mut writers, "pop_stats", json!({ "session": "s1" })).is_err());
     assert_eq!(POP_INVARIANTS.len(), 6);
+}
+
+#[test]
+fn an_agent_shows_its_trip() {
+    let mut town = town::Town::new(roads::cross(300.0).graph(), town::anywhere(), NoHooks);
+    town.sources(town::everywhere(0.0, 0.0));
+    town.add(town::record(0, 1, town::at(-250.0, 1.75), 1));
+    town.populate();
+    let host = Host::with(&["s1"]);
+    let mut reg = registry(&host, Grants::all());
+    let mut look = |town: &mut town::Town| {
+        host.on("s1", |s| std::mem::swap(&mut s.world, &mut town.world));
+        let args = json!({ "session": "s1", "id": 0, "at_tick": 0 });
+        let agent = ok(&mut reg, "pop_agent", args);
+        host.on("s1", |s| std::mem::swap(&mut s.world, &mut town.world));
+        agent["trip"].clone()
+    };
+    assert!(look(&mut town).is_null());
+    let errand = Errand {
+        activity: ActivityRef(2),
+        destination: town::at(-6.0, 100.0),
+        dwell_s: 3.0,
+    };
+    send_member(&mut town.world, AgentId(0), errand, true).unwrap();
+    // It waits for a plan first.
+    while look(&mut town)["junctions_left"].is_null() {
+        town.populate();
+        assert!(town.tick < 30);
+    }
+    let mut trip = json!({
+        "to": [-6.0, 0.0, 100.0], "stops": true, "junctions_left": 1, "stands": false
+    });
+    assert_eq!(look(&mut town), trip);
+    let mut ticks = 0;
+    while look(&mut town)["stands"] == false {
+        town.populate();
+        ticks += 1;
+        assert!(ticks < 60 * town::HZ, "it does not come");
+    }
+    trip["junctions_left"] = json!(0);
+    trip["stands"] = json!(true);
+    assert_eq!(look(&mut town), trip);
+    for _ in 0..4 * town::HZ {
+        town.populate();
+    }
+    assert!(look(&mut town).is_null());
 }

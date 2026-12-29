@@ -68,6 +68,10 @@
 
 **Done (pursuit: box in and stop, VEH-29, done).** `PursuitGoal::Box` holds a vehicle between up to four chasers until it stands, `box_slots` shares out the places round it, and `PursuitGoal::Stop` spins it from beside its tail. `most_ram_mps` says how fast they come at it, 0 for no touch; a two-wheeler never rams. A quarry that swerves meets them faster, and chasers that come from behind may hit each other: four faster chasers that come from behind hold more than four in five, and all that begin beside it; on a way at most three boxes in a hundred leave it in a bend (VEH-32). Where the quarry turns round on a way and gets away, all four are round within 30 s in about 19 of 20 (VEH-34, in review). One that turns and is shut in by another beside it may go over the edge of its way by about half a metre, an SUV at times by up to 1.7 m: where a wall or a drop is there, give a narrower way. The numbers are in the build spec.
 
+**Built, in review (a body on a path, POP-28).** `give_path_body` gives a Kinematic vehicle a kinematic chassis body that goes where its `KinematicPath` says: it pushes what is dynamic and nothing pushes it. It is refused where something that is not static stands. Whoever owns the vehicle asks for it, and `vehicles.lod` does not know of it. A vehicle on a path is drawn between ticks from its first tick on it, with a body or without. Such a body, and the one that a network client gives to somebody else's vehicle (`ExternalVehicle::Followed`), now has the vehicle's centre of mass: before, the velocity it was read back with was that of another point, up to 0.53 m/s off in a bend.
+
+**Built, in review (a vehicle leaves its path, POP-29).** `leave_path` makes a Kinematic vehicle Reduced in the same tick, with a dynamic body that goes on as it went, its wheels rolling and the input it is given. It needs ground within 20 m below every wheel and does not ask for room: it is there for the moment before a crash. A car whose path runs below the ground is put up to where it stands, so that its springs do not throw it; one above it drops. The body is there once `vehicles.chassis` has run, so a push of the game's own, as from a blast, belongs in the next tick; traffic then lets go of the car, and it is the game's to keep and remove. On a bridge whose deck has no collider it falls through. The next tick it is within 2 mm and 0.02 m/s of where its path would have had it, and with full brakes it stands within 4 % of the road that a Reduced car takes. `can_follow_path` says whether a vehicle is whole enough for a path.
+
 **Still to do.** The rest of the build spec. Of the `vehicles.*` settings `vehicles.tyre_model`, `vehicles.substeps`, `vehicles.assists_default.*`, the five of fidelity and `vehicles.impact_damage_scale` are read.
 
 ## Purpose and scope
@@ -247,7 +251,7 @@ throttle thresholds with hysteresis and a shift time during which torque is cut.
 |---|---|---|---|---|---|
 | Full | Player-driven, nearby AI (≤ 150 m), all server-side player vehicles | Shape sweeps per wheel | Implicit chain, 4 substeps | Every tick | ≤ 15 µs |
 | Reduced | AI traffic 150–400 m | Single ray per wheel | The same, 1 substep; the brush itself, or `LookupTyre` for the Magic Formula | Every 2nd tick (30 Hz) while it rolls along, every tick through a landing or a crash | ≤ 3 µs |
-| Kinematic | Traffic 400 m+, and parked vehicles there | None (on its path) | None | Every tick | ≤ 0.3 µs |
+| Kinematic | Traffic 400 m+, and parked vehicles there | None, or a body that only pushes (on its path) | None | Every tick | ≤ 0.3 µs |
 
 Measured (VEH-05, release, shared cloud machine): Full 8.5 µs with the brush and 9.8 µs with the Magic
 Formula, Reduced 2.0 and 2.1 µs a step. With PHYS-55's exact queries, against the ones before on the same
@@ -268,7 +272,8 @@ Promotion from Kinematic waits for ground under every wheel and room for the cha
 onto its springs, and gives the body the velocity, wheel spin, gear and suspension at static load that
 its motion calls for, so there is no visual pop. Kinematic vehicles follow a caller-supplied
 `KinematicPath` that [population](../game-ai/population.md) builds from the `LaneGraph` (POP-13; its cars
-have no `VehicleLod` and stay Kinematic until POP-14). One that gives
+have no `VehicleLod` and stay Kinematic until something strikes them, `leave_path`, POP-29, with a body near a source,
+`give_path_body`, POP-28). One that gives
 its body up must be near its path; it starts where it is and as it moves, and drifts onto the path.
 
 ### Networking
@@ -529,7 +534,7 @@ pub enum VehicleError {
 | [environment](../rendering/environment.md) | `WaterQuery` trait from `euc_env_water` (height, flow at a point and tick; `sample_batch`) | — |
 | [ecs](../core/ecs.md), [kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) | `Query`, `par_iter_mut`, `Events<T>`, `Relation`, `Pool<T>`, `WorldPos`, `Spline`, `Patch`, `CVar<T>`, `Metrics` | `Vehicle`, `VehicleInput`, `VehicleTelemetry`, `KinematicPath` components; `VehicleEvent`; `euc.vehicles.*` spans |
 | [destruction](destruction.md) | Part-detached and deformation-applied events (to update aero/damage) | `DamageEvent`s from impacts on vehicles; impact point/impulse |
-| [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, `make_vehicle`, LOD control, `VehicleCapabilities` |
+| [population](../game-ai/population.md) | `KinematicPath` writes for traffic, fidelity requests | `spawn_vehicle`, `make_vehicle`, `give_path_body`, `take_path_body`, `leave_path`, `can_follow_path`, LOD control, `VehicleCapabilities` |
 | [behavior](../game-ai/behavior.md) | — (no crate edge: its driver task emits a `Drive` request in `BrainActions`; gameplay turns it into `VehicleInput`; behavior is not a direct `VehicleInput` writer) | — |
 | [navigation](../game-ai/navigation.md) | — | No crate edge: navigation reads no `VehicleCapabilities`; the caller's `LaneCost` carries the vehicle footprint and turn radius |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | `VehicleInput` from player controllers and from behaviour's `Drive` requests; wetness sample; seat requests | Seats, `VehicleEvent`s, camera rig hints in `VehicleDesc`; `VehicleCapabilities`, `predict_path` and `VehicleTelemetry` for AI drivers |
@@ -737,3 +742,4 @@ iterate tuning to plausibility targets headlessly; humans approve feel.
 | VEH-D5 | Pure `step_vehicle` and complete `VehicleNetState` | Prediction and replays require it | Hidden state in systems |
 | VEH-D6 | Environment inputs (water, wetness, wind) arrive as caller-supplied values or traits. The step takes water as the `WaterQuery` trait; only the plugin reads the `WaterWorld` resource, and so links `euc_env_water`, `euc_weather` and `euc_terrain` (VEH-13; both server and layer checks pass) | Avoids layer edges to time-weather and renderer | Direct dependency on `euc_weather` / renderer |
 | VEH-D7 | Kinematic traffic follows caller-supplied `KinematicPath` | Vehicles stays independent of population and navigation | Vehicles reading `LaneGraph` (creates cycle with population) |
+| VEH-D8 | A Kinematic vehicle has a body if whoever owns it asks for one (`give_path_body`) | The owner knows who is near, and the path stays the only one that moves it | `vehicles.lod` decides, and makes it Reduced: then nobody drives it |
