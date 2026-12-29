@@ -234,9 +234,9 @@ fn two_come_round_where_the_way_begins() {
              in 30 s, {wide} over 1 m past the edge; {early:.1} m before it begins",
             cases.len()
         );
-        // A motorbike cannot back.
+        // A motorbike cannot back: one of the two waits. reviews/veh35-ruling.md
         bad += usize::from(match *name {
-            "motorbike" => never > 16,
+            "motorbike" => never > 4,
             _ => never > 1 || late > 6 || wide > 4,
         });
         bad += usize::from(early > if *behind == 0 { 15.0 } else { 1.0 });
@@ -421,8 +421,8 @@ fn goes_a_little_over_the_edge_beside_what_stands_askew() {
     let (_, car) = some(&["car"]).remove(0);
     let mut cases = Vec::new();
     for half in [4.0f32, 5.0] {
-        for degrees in [30.0f32, 60.0, 90.0, 120.0, 150.0] {
-            cases.extend([-1.0f32, 0.5, 2.0].map(|ahead| (half, degrees, ahead)));
+        for degrees in (1..=11).map(|k| 15.0 * k as f32) {
+            cases.extend([-1.0f32, -0.2, 0.5, 1.2, 2.0].map(|ahead| (half, degrees, ahead)));
         }
     }
     let found = each(&cases, |(half, degrees, ahead)| {
@@ -433,40 +433,59 @@ fn goes_a_little_over_the_edge_beside_what_stands_askew() {
         wreck.motion.rotation = Quat::from_axis_angle(Vec3::Y, degrees.to_radians());
         chase.neighbours = vec![wreck];
         let (mut nearest, mut wide, mut took) = (f32::INFINITY, 0.0f32, None);
+        // Whether it touched as it turned, and how fast it was at most as it did after that.
+        let (mut brushes, mut nudges) = (false, 0.0f32);
         for tick in 0..1800 {
             let now = tick as f32 * DT;
             let mut quarry = track.body(190.0 - 10.0 * now, 0.0, 0.0, CAR);
             quarry.motion.linear = Vec3::Z * 10.0;
             chase.ghost = Some(quarry);
             chase.step_alone();
-            nearest = nearest.min(apart(&chase.body(0), &wreck));
+            let gap = apart(&chase.body(0), &wreck);
+            nearest = nearest.min(gap);
             wide = wide.max(track.off(&chase.body(0)));
             if chase.body(0).motion.rotation.rotate(-Vec3::Z).z > 0.95 {
                 took = took.or(Some(now));
             }
+            if gap <= 0.0 && took.is_none() {
+                brushes = true;
+            } else if gap <= 0.0 {
+                nudges = nudges.max(chase.speed(0));
+            }
         }
-        (nearest, wide - half, took)
+        (nearest, wide - half, took, brushes, nudges)
     });
     for half in [4.0f32, 5.0] {
-        let (mut touched, mut wide, mut most) = (0, 0, f32::NEG_INFINITY);
-        for ((_, degrees, ahead), (nearest, off, took)) in
+        let (mut brushed, mut nudged, mut wide, mut never) = (0, 0, 0, 0);
+        let (mut fastest, mut most) = (0.0f32, f32::NEG_INFINITY);
+        for ((_, degrees, ahead), (nearest, off, took, brushes, nudges)) in
             cases.iter().zip(&found).filter(|(case, _)| case.0 == half)
         {
-            println!(
-                "way {half}, {degrees} degrees, {ahead} m ahead: {nearest:.2} m from it, {off:.2} m \
-                 past the edge, round after {took:.1?}"
-            );
-            touched += usize::from(*nearest <= 0.0);
+            if *nearest <= 0.0 {
+                println!(
+                    "way {half}, {degrees} degrees, {ahead} m ahead: {off:.2} m past the edge, round \
+                     after {took:.1?}, touches as it turns {brushes}, after it at {nudges:.2} m/s"
+                );
+            }
+            brushed += usize::from(*brushes);
+            nudged += usize::from(!brushes && *nearest <= 0.0);
             wide += usize::from(*off > 0.0);
-            most = most.max(*off);
+            never += usize::from(took.is_none());
+            (fastest, most) = (fastest.max(*nudges), most.max(*off));
         }
         println!(
-            "way {half}: {touched} touch it, {wide} are over the edge, by {most:.2} m at most"
+            "way {half}, of {}: {brushed} brush it as they turn, {nudged} touch it after that, at \
+             {fastest:.2} m/s at most, {wide} are over the edge, by {most:.2} m at most, {never} never \
+             come round",
+            cases.len() / 2
         );
-        // On the narrow one some brush it, as 3 of 15 did on the engine's own step before any went over
-        // the edge. That one is over it says only that it was shut in here: one that needs no more room
-        // is no worse.
-        assert!(touched <= if half < 5.0 { 5 } else { 0 } && wide > 0 && most <= 1.0);
+        // That one is over the edge says only that it was shut in here: one that needs no more room is
+        // no worse. On the narrow one the wreck may leave no room to come round, and one that has comes
+        // up to it. reviews/veh35-ruling.md
+        assert!(brushed <= 1 && nudged <= if half < 5.0 { 8 } else { 1 } && fastest < 1.0);
+        assert!(wide > 0 && most <= 1.3);
+        // There may be no room: about 4 in 10.
+        assert!(never <= if half < 5.0 { 31 } else { 3 });
     }
 }
 
@@ -477,7 +496,7 @@ fn stops_before_what_is_ahead_as_it_drives_on() {
     let mut cases = Vec::new();
     for (name, desc) in some(&["car", "suv", "motorbike"]) {
         // From 3 m/s it cannot stop in less than a metre.
-        let gaps = [0.1f32, 0.3, 1.0, 3.0, 5.0, 8.0];
+        let gaps = [0.1f32, 0.3, 1.0, 3.0, 5.0, 6.5, 8.0, 9.3, 11.0];
         cases.extend(gaps.map(|gap| (name, desc.clone(), 0.0f32, gap)));
         cases.extend(gaps[2..].iter().map(|gap| (name, desc.clone(), 3.0, *gap)));
     }

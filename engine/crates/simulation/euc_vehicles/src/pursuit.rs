@@ -252,6 +252,9 @@ pub struct Pursuit<'a> {
     /// that are exactly level both turn. One that is shut in beside another goes over the edge a little
     /// ([`WayPoint::half_width_m`]).
     ///
+    /// A two-wheeler looks further for others that move, for its whole circle has to be clear of theirs,
+    /// and one that has begun to wait for such a one goes on with it as it falls behind.
+    ///
     /// One that comes the other way where there is no room for two it stands for: whether they touch
     /// is then up to the other.
     ///
@@ -260,7 +263,8 @@ pub struct Pursuit<'a> {
     /// grows with the points and with the neighbours: 400 of the one or 20 of the other double it.
     pub corridor: &'a [WayPoint],
     /// What else to keep clear of: other chasers, traffic, wrecks. Not the quarry.
-    /// The driver minds the 12 that he meets soonest; hand him those near him.
+    /// The driver minds the 12 that he meets soonest; hand him those near him. Turning round he minds the
+    /// first 12 in the list that are near enough, and a two-wheeler counts ones further off as near.
     pub neighbours: &'a [Neighbour],
     pub tuning: &'a PursuitTuning,
 }
@@ -283,6 +287,8 @@ pub struct PursuitState {
     turns_not: bool,
     /// It was shut in at it, and goes over the edge a little.
     turns_wide: bool,
+    /// One that cannot back lets another turn first.
+    waits: bool,
     /// How far round it got so, and how long it has got no further.
     turned: f32,
     turned_s: f32,
@@ -297,7 +303,7 @@ impl Component for PursuitState {}
 impl PursuitState {
     fn does_not_turn(&mut self) {
         (self.turns, self.turns_back, self.turns_not) = (0, false, false);
-        self.turns_wide = false;
+        (self.turns_wide, self.waits) = (false, false);
         (self.turned, self.turned_s) = (0.0, 0.0);
     }
 

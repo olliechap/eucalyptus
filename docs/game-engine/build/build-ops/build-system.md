@@ -2595,8 +2595,8 @@ touched by it than the clock.
   minutes a step; now it takes about 6.
 - From clean the four crates cost about 4 CPU minutes for the first build. The merge check builds
   `euc_physics` with four sets of features, so it costs it some 10 to 20 CPU minutes and saves
-  hours. The merge check that this goes in with measures it as a whole; if that is not shorter, it
-  does not go in (`reviews/build52-ruling.md`).
+  hours. In the merge check that it went in with, the part with physics and vehicles took
+  18 minutes for 68 before, and the Rapier step 22 for 73 (`reviews/build52-ruling.md`).
 - Debug assertions and overflow checks stay on: `a_debug_build_keeps_its_checks` in both crates
   overflows a number, and `what_debug_builds_optimise_keeps_its_checks` in `xtask` refuses any key
   but `opt-level` there, and `"*"`.
