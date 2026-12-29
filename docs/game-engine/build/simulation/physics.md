@@ -37,7 +37,7 @@
   PHYS-06d, PHYS-06e, done).
 - Cloth: `ClothSim`, XPBD, stepped by the caller after the rigid step (PHYS-12a, done).
 - Ragdoll drives and a local pose to blend out of, on any world (PHYS-12b, done).
-- Ragdolls on the in-house step, whose joints nearly always hold their limits within 0.05 rad (PHYS-12c, review).
+- Ragdolls on the in-house step, whose joints nearly always hold their limits within 0.05 rad (PHYS-12c, done).
 - Static colliders stream with world partition's cells (PHYS-06c, review).
 - **Missing:** cooking, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, soft bodies, vehicle and destruction hooks, most of the agent
@@ -2368,7 +2368,7 @@ what the step keeps costs 35 µs to take and 35 to put back. The rest is as in P
 | In-house, on a corner | 0.75 | 4.1 | 1,326,000 |
 
 A restore of 20 bodies among 20,000 loose statics takes 0.12 ms on a grid (`bench_restore_among_statics`). **Not done:** the mass properties that the backend works out for every body it is told to
-move cannot be left out from outside it. They go when the bodies are the engine's own (PHYS-82c).
+move cannot be left out from outside it. They stay as they are: bodies of the engine's own were found not worth building (PHYS-82c, closed).
 
 **Tests.** `tests/replay.rs`: a heap of 40 boxes, balls, capsules and dumb-bells with chains of joints, on a floor and a lift, goes back bit for bit from five moments, from memory and from bytes, at once and
 after a second more, with the contacts that begin and end, in one world and in a region; on the corner of four regions within 0.1 mm once it has settled; what is gone is left out, and what slept on it falls; a contact that is
@@ -2525,7 +2525,7 @@ back, against small steps of the same equation; a body held by its drive alone; 
 | The same over the corner of four regions | 0.69 | 4.4 |
 | 64 of them there | 0.01 | 0.09 |
 
-The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine). PHYS-67 halved it, and it is still missed: PHYS-82c.
+The row of 0.1 ms for 2,000 bodies stays missed (0.30 apart, on this machine). PHYS-67 halved it, and it is still missed. What would meet it was found not worth building (PHYS-82c, closed); the row is a question of the budget for the owner (`reviews/phys82d-ruling.md`).
 
 **Limits.**
 - *A small thing that rolls fast slips.* A ball or wheel rolls no faster than 1,000 times its radius a second: 20 m/s for 2 cm, 5 for 5 mm. What is thrown faster slides and brakes down to that. `round_bodies_roll` asks for no more, and neither does a motor.
@@ -2971,7 +2971,7 @@ snapped by about 0.6 rad at full strength can swing up to 0.2 rad past before it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c, PHYS-12b | review |
+| P5 | M | PHYS-11c, PHYS-12b | done |
 
 **Scope.** The same ragdoll API on the in-house solver's D6 joints. Gate: ragdoll pile stability, and
 a hard snap passes a joint limit by at most 0.05 rad (0.17 on the backend PHYS-12b uses).
@@ -3196,7 +3196,7 @@ A client's `destruction.max_active_debris`, 1,500, is not shown to be safe eithe
 
 With `DebrisLod` at 4.5 ms the 20,000 are under it in 35 to 38 ticks, with 88 to 135 left to move. The frozen ones take 1 to 2.6 ms of that themselves.
 
-**Not here.** Each static body is still read once or twice in a tick, 0.03 to 0.05 µs, for the bodies are the backend's: PHYS-82c.
+**Not here.** Each static body is still read once or twice in a tick, 0.03 to 0.05 µs, for the bodies are the backend's. It stays so (PHYS-82c, closed).
 
 **Tests.** `what_lies_frozen_is_passed_over_without_a_trace` (`tests/destruction_bulk.rs`): 12 heaps that are frozen, let go, struck, given colliders and taken away at random, without regions and over an edge, have the same bits and events in every tick as with everything looked at (`faults::set_all_pairs`). `a_long_group_finds_statics_that_reach_its_new_ground` (the same file): a train 200 m long over sills up to 50 m from the middle of their turned bodies, against the same; it fails when a static's reach is left out. The unit tests of `src/debris.rs`.
 
@@ -6198,7 +6198,7 @@ joint's bodies. It is to name them, and wake them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-11c | review |
+| P5 | M | PHYS-11c | done |
 
 **Scope.** Found by PHYS-10e's review, as "bodies of the engine's own". It was thought that most of what a restore costs is the backend's: that it works out the mass properties in the world of each body that is moved.
 Counted, that is an eighth of it for bodies that touch nothing, and a twentieth of it for those that touch. The rest was the engine's own, and this package takes that down. Bodies of the engine's own are PHYS-82a to 82d.
@@ -6261,13 +6261,13 @@ the instructions and 78% of the writes that miss the last cache. The masses are 
 Over a corner 6,000 of the 8,000 poses set are those of copies, for every body within 64 m of an edge has one on the other side, and none of the plan touches that.
 
 **The rows** stay as they are and are missed: `bench_snapshot_restore` 0.1 ms and never over 0.2, `bench_snapshot_restore_in_contact` 0.4 ms, and 1.5 over the corner of four regions, for 2,000 bodies.
-One that is still missed after the new count goes to the owner as a question of the budget, before PHYS-82c is built.
+After the new count (PHYS-82d): 1.5 is met. 0.4 in contact is withdrawn as a gate, and its time must not get worse by more than a tenth without a ruling. 0.1 apart is a question of the budget for the owner; the Decision Maker's advice is to budget a restore with its first step instead (`reviews/phys82d-ruling.md`).
 
 ### PHYS-82a The order of first contacts, and smaller patches
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-67 | review |
+| P5 | M | PHYS-67 | done |
 
 **Scope.** The order that a body's first contacts are solved in goes by the backend's handles, and a body that crosses into another region gets a new one: a heap over a corner that is restored before it has settled can go another way (`a_heap_on_a_corner_goes_back_closely`). That order is to go by the engine's handles, which stay when a body changes its region.
 Kept patches are a third smaller where no point is round. Both change what the step keeps in `MPSN` version 3, so they land together and its number rises once.
@@ -6335,12 +6335,89 @@ The train took 2.6% more at first: its ground is made after its cars, and by ran
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-82a | todo |
+| P5 | M | PHYS-82a | review |
 
 **Scope.** Every moving body within `SEAM_MARGIN_M` (64 m) of an edge has a copy in the region beyond. Look first at copying one only where something there can be reached within the tick. The margin itself stays, for cooked statics depend on it.
 
 **Tests.** Bits, touches and events are those of PHYS-82a, with fast bodies, large ones, joints and sleepers at an edge; if a bit must change it goes back to the Decision Maker. The restore over a corner takes 1.5 ms or less, and at least a quarter less than before to land at all. The city's step on a grid is no slower.
 Then the new count: milliseconds, a restore with the first step after it, and a trial of bodies in plain arrays by itself, timed on 2,000.
+
+**Built.** A moving body has a copy in another region only where one of the bodies simulated there can come near enough to it within the tick: where the boxes that hold each on its whole way meet (`find_seen` in `src/world/seams.rs`). They are found by cells, from each body that can leave its own region's core. `SEAM_MARGIN_M` is what it was, and so is what a kinematic or a static body gets.
+Two things are looked for farther, by the distance and the margin:
+- *A fast body that is swept against loose ones* (`Ccd::Swept`, and as fast as `physics.ccd_swept_speed_mps`) *and a loose body's sensor*, or its own sensor and any loose body. Only while there is such a body near an edge. A ball that a heavy one strikes goes farther in that tick than it was on its way to, and may pass the sensor whole.
+- *A pair that touched when its copy goes* is looked at once more, so that its end is told in that tick.
+
+A body that is put somewhere can be anywhere in the same tick, far past an edge or far inside. Two rules see to that:
+- One that has just been put in another region, and reaches farther past the edge there than the nearest body that was left out, has a copy for that tick in every region within the margin.
+- What a tick moves from outside every edge's reach, such as a group that comes along with one of its members, is looked at with the rest.
+
+Fewer copies also come and go more often, and that alone rouses nothing that all the copies would have left alone:
+- The new copy of a body that sleeps does not wake a sleeper beside it (`SLEEPS`, a mark on the copy). Any other copy rouses what it touches or leaves, though it lies still itself.
+- A copy that goes while its body is still within the margin rouses what it touched, but does not have it wait to sleep all over again (`RegionSeam::parted`). A body that was disabled or whose colliders changed wakes it as before.
+
+The backend's step (`EUC_PHYSICS_STEP=backend`) keeps every copy, as before: what it works out goes by which bodies are there, touched or not. So the savings are those of the engine's own step only.
+
+A restore over an edge also merges what it knows of touches in one pass, and makes room before it fills its lists.
+
+**What changes.** But for five mended faults the state of every tick, and what is told, is the same as before. Comparing the two codes in random worlds round a corner (balls, boxes, bars, joints, sensors, sleepers, a row cut at the edges, restores of a part) showed those faults, which the many copies had made. Each can change a bit or an event against PHYS-82a, and how often it does in a game was not counted:
+1. *Copies counted as ground.* A loose body beside another region's copy was held to stand on something that does not move, so a contact at an edge of real ground could be left out or turned. Seen only where a row too long for any region is cut at the edges.
+2. *A copy whose body changed its region* was made anew. What lay beside it was roused and lost what its contacts had pushed with. The copy is pointed at the body's new place instead.
+3. *Ends of touches* were told a tick late or never after a restore of a part of the bodies. They are told as in the world that was never taken back.
+4. *A fast body that is not swept against loose ones* was swept against their copies, and told of a loose sensor beyond the edge that it would not have been told of within its region.
+5. *The new copy of a sleeping body* woke a sleeper beside it. It no longer does.
+
+**Measured.** Old and new in about 980 random worlds of 260 to 300 ticks with restores in them, the old copies with every mend but 3: all but one end in the same state, and that one differs from a restore of a part on, in a row that is cut at the edges, by mend 3. A few more differ in an event; those looked into were ends that the old code told late or not at all. None of these worlds has a body that is swept against loose ones (`Ccd::Swept`); the tests have. Copies are a third of what they were in them, and 10 for 12,954 in the city on regions of 64 m.
+
+Instructions, in millions, of 30 steps of the city, before with all copies and mend 2, and of the steps of `bench_seam_step` on a grid, before on PHYS-82a's code:
+
+| | Before | Now | |
+|---|---|---|---|
+| City, regions of 64 m | 7,694 | 5,097 | -34% |
+| City, regions of 256 m | 6,589 | 5,067 | -23% |
+| `field_4k` | 1,358 | 1,361 | +0.2% |
+| `crossings` | 2,555 | 2,449 | -4.1% |
+| `sleeping_pile` | 89.4 | 84.3 | -5.7% |
+| `line_2k` | 1,703 | 1,702 | -0.1% |
+| `heap` | 635 | 633 | -0.3% |
+| `train`, the whole program without the hashing of its hulls | 20,492 | 20,504 | +0.1% |
+| `pickups`, regions of 2,048 m | 1,011 | 838 | -17% |
+| `pickups`, regions of 64 m | 1,369 | 855 | -38% |
+| `pickups_and_20_swept`, regions of 2,048 m | 1,017 | 1,000 | -1.7% |
+| `pickups_and_20_swept`, regions of 64 m | 1,552 | 1,182 | -24% |
+
+`pickups` is new: 2,000 loose boxes over a corner, each with a sensor round it.
+
+Restores by turns on a quiet machine, the middle of three runs of 40, in milliseconds:
+
+| | Before | Now |
+|---|---|---|
+| 2,000 bodies in contact over the corner | 2.06 | 1.24 |
+| 64 of them | 0.042 | 0.029 |
+| 2,000 in contact, no regions | 0.63 | 0.65 |
+| 2,000 apart, no regions | 0.20 | 0.19 |
+
+The row of 1.5 ms over the corner is met on this machine.
+
+**The new count**, made before the last mends (the restores above are later), on 2,000 bodies, in milliseconds, as a game pays it: a restore, and the first step after it. It leaves out taking the snapshot, which the benches above count.
+
+| | Restore | Restore and step | The restore's share |
+|---|---|---|---|
+| Apart | 0.14 | 1.26 | 11% |
+| In contact | 0.38 | 4.9 | 8% |
+| Over a corner, before | 2.1 | 11.2 | 19% |
+| Over a corner, now | 1.1 | 6.4 | 17% |
+
+A trial of bodies as plain arrays by itself, 120 bytes each: 2,000 are taken out in 0.022 ms and put back in 0.009, or 0.025 and 0.020 with the cache emptied before each. So at the very most, bodies of the engine's own save 0.13 of the 1.26 ms apart and no more in contact, 10% and 3%: under the 30% that PHYS-82b waits for.
+
+**Tests added.** In `tests/seams.rs`, each but the first two and the last failing with the one thing undone that it names:
+- `fewer_copies_change_nothing` runs the same corner with every copy and with these (`faults::set_all_copies`) and compares each tick's state and events, with restores. It finds mend 2 undone. `fewer_copies_change_nothing_at_full_size` is the same in 40 worlds (ignored).
+- `a_copy_of_a_loose_body_is_no_ground`: mend 1. `a_sensor_moved_away_from_an_edge_tells_that_it_left`: mend 3. `a_struck_ball_is_told_of_by_a_sensor_across_a_seam`: the farther look, and mend 4.
+- `what_is_put_far_past_an_edge_is_seen_there` and `a_sensor_beside_what_leaves_from_far_inside_tells_nothing`: what is put far past an edge, and what a tick moves from far inside.
+- `what_is_put_asleep_on_an_edge_stays_asleep`, and `what_leant_on_a_box_put_aside_over_an_edge_falls`: only a sleeper's copy leaves a sleeper alone.
+- `what_goes_back_from_what_went_over_an_edge_sleeps_as_soon`: a copy that goes.
+- `a_loose_sensor_tells_across_a_seam`.
+
+**Reviewed.** `reviews/phys82d-ruling.md` (Decision Maker, 2026-12-28): approved with six changes, all made, and an addendum on three faults found late.
 
 **Done when.** As PHYS-82a.
 
@@ -6348,9 +6425,9 @@ Then the new count: milliseconds, a restore with the first step after it, and a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | PHYS-82d | blocked: waits for the count after PHYS-82d, and a new ruling |
+| P5 | M | PHYS-82d | blocked: closed as not worth building (`reviews/phys82d-ruling.md`) |
 
-**Waits** for a new ruling: the count after PHYS-82d shows at least 30% off a restore with its first step, or a game shows that it needs it. It lands only when PHYS-82c is approved.
+**Closed** by the Decision Maker (2026-12-28). A restore is at most 19% of a restore with its first step, so the 30% that this waited for cannot be reached. A game that shows the need gets a new package.
 
 **Scope.** All that asks for a body asks a type of the engine's own, behind which the backend's set sits. No bit and no golden changes on either step, and no bench is more than 1% slower.
 
@@ -6358,9 +6435,9 @@ Then the new count: milliseconds, a restore with the first step after it, and a 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | PHYS-82b | blocked: waits for the count after PHYS-82d, and a new ruling |
+| P5 | L | PHYS-82b | blocked: closed as not worth building (`reviews/phys82d-ruling.md`) |
 
-**Waits** as PHYS-82b does.
+**Closed** as PHYS-82b is.
 
 **Scope.** Keep poses, velocities, masses and sleep in arrays of the engine's own, and take the backend's body set out of the in-house step. Under 4% of the city's step on one core is the backend's own (`reviews/phys11c-route-ruling.md`, 1), and what a static body costs a tick, 0.03 to 0.05 µs (PHYS-13b).
 
@@ -6916,11 +6993,19 @@ The last moves the query tree in its parts, as PHYS-51 recorded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-02, TERR-03 | todo |
+| P4 | M | PHYS-02, TERR-03 | review |
 
-**Scope.** Filed by `reviews/terr03-ruling.md`. Friction and restitution of a contact with a mesh or a height field come from the triangle it touches, and contact events name that material. Today they are the collider's one material's. Settle first what it costs a step, and that a surface without materials costs nothing more.
+**Scope.** Filed by `reviews/terr03-ruling.md`. Friction and restitution of a contact with a mesh or a height field come from the triangle it touches, and `CollisionEvent::Impact` names that material. Before this they were the collider's one material's. Settle first what it costs a step, and that a surface without materials costs nothing more.
 
 **Done when.** `cargo test -p euc_physics -p euc_vehicles`; `cargo run -p xtask -- ci --affected --test-jobs 4`.
+
+**Built.** `src/world/cover.rs` and `Covered` in `src/world/step.rs`; how it works and its limits are in the module's spec. `reviews/phys83-ruling.md` has the ruling, the gates and what they measured. A dynamic body takes no mesh or height field, so no moving body has materials by part. `tests/grip.rs` lays the same ground with a material for each part and all of one, as a mesh, a height field and parts of a static batch, with and without a region's edge through it:
+
+- a box slides, a ball bounces and a ball rolls on each cell as on ground of that material alone, to the bit;
+- a box over a border stops between where either side would stop it, and one that lands on an edge bounces by what is under that edge;
+- an impact names the material that took most of it, whichever side came first;
+- a slide over a border goes on the same from a restore at any tick, and so does a ball that was asleep;
+- a body put back by its state alone, after it lay on another part, has the material of where it is again, also where it is a sleeper that is struck in the very next tick.
 
 ### PHYS-85 Prepare a height field without its file form
 

@@ -36,6 +36,7 @@ use crate::types::{
     unit_quat, BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
     PhysicsMaterialId, ShapeRef,
 };
+use crate::world::cover::Cover;
 
 /// The top bit of a handle's index: a static batch's body or part (PHYS-06b).
 pub(crate) const BATCH_INDEX_BIT: u32 = 0x8000_0000;
@@ -51,6 +52,8 @@ pub(crate) struct BatchCollider {
     pub pose: Pose,
     pub layer: CollisionLayer,
     pub material: PhysicsMaterialId,
+    /// Its materials by triangle or by cell, where it has them.
+    pub cover: Option<Arc<Cover>>,
 }
 
 /// Most backend children in one piece of a compound a world has cut up ([`Cut`]).
@@ -133,7 +136,7 @@ pub struct HeightFieldBatch {
     /// Where the middle of the field is, at height 0. It is not turned.
     pub origin: WorldPos,
     pub layer: CollisionLayer,
-    /// The material of the whole field, for contacts, and for hits where it has none by cell.
+    /// The material of the whole field, for hits and contacts, where it has none by cell.
     pub material: PhysicsMaterialId,
     /// On every query hit.
     pub user_tag: u32,
@@ -386,6 +389,7 @@ impl PreparedStaticBatch {
                     .push((local, s)),
                 Backend::Children(c) => groups.entry((p.layer, p.material)).or_default().extend(c),
                 Backend::Own(s) => colliders.push(BatchCollider {
+                    cover: Cover::new(&s, triangle_materials.as_ref(), material),
                     shape: s,
                     pose: local,
                     layer,
@@ -452,6 +456,7 @@ impl PreparedStaticBatch {
                     pose: Pose::IDENTITY,
                     layer,
                     material: PhysicsMaterialId(material),
+                    cover: None,
                 }
             })
             .collect();

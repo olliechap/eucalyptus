@@ -46,8 +46,8 @@ have no limit. A body that you move yourself (`BodyKind::Kinematic`) has none ei
 On `engine` a ball, cylinder or capsule rolls to a stop by itself. `physics.rolling_resistance` says how soon: at its default, 0.01, a ball loses 0.07 m/s
 in a second, and with the default `angular_damping` one at 5 m/s goes about 110 m. It is for the whole world. For grass, steel or a pool table give the
 ground's or the ball's `PhysicsMaterial` a `rolling_resistance` of its own, as `Some(0.05)`: of the two that touch, the greater holds. One that says nothing
-has no say, so a steel ball at 0.001 rolls on such ground as on steel: if your balls have a value, give soft ground one too. A mesh has one value, that of its `material`,
-whatever its `triangle_materials` are. At 0, for the world or a material, a ball in a hollow rolls to and fro for ever, and what it touches never sleeps. A client and its
+has no say, so a steel ball at 0.001 rolls on such ground as on steel: if your balls have a value, give soft ground one too. A mesh with
+`triangle_materials` and terrain have the value of the part that the ball is on. At 0, for the world or a material, a ball in a hollow rolls to and fro for ever, and what it touches never sleeps. A client and its
 server must have the same value. A ball at rest stays on a slope of up to half a degree, and asleep on somewhat steeper ones; one that rolls already goes on.
 
 A tall stack that was pushed and did not fall rocks for a while, nearly always for less than 5 s. What ends that also makes things a little harder to

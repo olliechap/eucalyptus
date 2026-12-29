@@ -356,6 +356,7 @@ impl Block {
     }
 
     /// Takes in its manifolds.
+    #[inline(always)]
     fn fill(&mut self, manifolds: &[Manifold], bodies: &[Body], motions: &[Motion]) {
         let mut second = [false; LANES];
         let mut drag = V::ZERO;

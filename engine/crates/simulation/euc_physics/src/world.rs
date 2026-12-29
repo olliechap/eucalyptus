@@ -8,6 +8,7 @@
 mod batches;
 mod bulk;
 mod bulk_grid;
+pub(crate) mod cover;
 mod drives;
 mod grid;
 mod load;
@@ -49,6 +50,7 @@ use crate::types::{
 use rapier3d::parry::shape::SharedShape;
 
 use crate::unreached::{stays_apart, turn_between, Moving};
+use cover::{add_push, most_pushed, Cover, Covers, Grip, COVERED};
 use step::kept::Same;
 
 /// The most ticks of rewind history (`physics.rewind_ticks`' range).
@@ -455,6 +457,8 @@ struct BodyMeta {
     sleeping: bool,
     /// The farthest any collider attached so far reaches from the body's origin (PHYS-06e).
     radius: f32,
+    /// Whether any of those was a sensor (PHYS-82d).
+    has_sensor: bool,
 }
 
 /// A collider checked and ready to insert.
@@ -506,6 +510,7 @@ struct State {
     ccd_solver: rp::CCDSolver,
     body_meta: BTreeMap<BodyHandle, BodyMeta>,
     collider_meta: BTreeMap<ColliderHandle, ColliderMeta>,
+    covers: Covers,
     joint_meta: BTreeMap<JointHandle, JointMeta>,
     /// Kept for one step so the backend's stop events for removed colliders can be reported.
     removed_colliders: BTreeMap<ColliderHandle, ColliderMeta>,
@@ -968,6 +973,8 @@ struct Hooks<'a> {
     /// Shapes that stay further apart than this do not meet.
     apart: f32,
     detector: Option<&'a Detector>,
+    materials: &'a MaterialTable,
+    covers: &'a Covers,
 }
 
 impl Hooks<'_> {
@@ -1015,6 +1022,13 @@ impl Hooks<'_> {
                 .unwrap_or_default()
         };
         self.matrix.collides(layer(a), layer(b))
+    }
+
+    /// Whether `ground`, of a body that is not dynamic, may hold `c` up. The copy of another region's dynamic body is moved like a
+    /// kinematic one, and holds nothing.
+    fn is_ground(&self, c: &rp::Collider, ground: &rp::Collider) -> bool {
+        ground.user_data & (seams::GHOST | seams::SOLID) != seams::GHOST
+            && self.layers_meet(Some(c), Some(ground))
     }
 
     fn solid_ghost(&self, ctx: &rp::PairFilterContext) -> bool {
@@ -1068,7 +1082,9 @@ impl rp::PhysicsHooks for Hooks<'_> {
     /// Drops the contacts with ground that other ground makes needless (PHYS-09d), with in-house detection,
     /// and the speculative contacts that the bodies' motion does not reach (PHYS-57). Only colliders of
     /// dynamic bodies that may have either ask for it.
+    /// A manifold with a covered collider has the material of its part (PHYS-83).
     fn modify_solver_contacts(&self, ctx: &mut rp::ContactModificationContext) {
+        self.cover(ctx);
         if let Some(d) = self.detector {
             d.weigh(ctx);
         }
@@ -1080,6 +1096,64 @@ impl rp::PhysicsHooks for Hooks<'_> {
 }
 
 impl Hooks<'_> {
+    /// Whether the kernel finds the contacts of these two. Then a manifold is one of its patches, and names the parts of that
+    /// one's nearest point.
+    fn is_ours(&self, sides: [&rp::Collider; 2]) -> bool {
+        let known = |d: &Detector| sides.iter().all(|c| d.form(c.shape()).is_some());
+        self.detector.is_some_and(known)
+    }
+
+    /// Names the materials that the backend's contacts pushed most.
+    fn name_pushed(&self, colliders: &rp::ColliderSet, collector: &mut Collector) {
+        let forces = collector.forces.get_mut();
+        let forces = forces.unwrap_or_else(PoisonError::into_inner);
+        let pushes = collector.pushes.get_mut();
+        let pushes = pushes.unwrap_or_else(PoisonError::into_inner);
+        let sums = &mut collector.sums;
+        for of in pushes.chunk_by(|p, q| p.force == q.force) {
+            let force = &mut forces[of[0].force];
+            let [Some(c1), Some(c2)] = [force.c1, force.c2].map(|h| colliders.get(h)) else {
+                continue;
+            };
+            let is_ours = self.is_ours([c1, c2]);
+            for (side, (h, c)) in [(force.c1, c1), (force.c2, c2)].into_iter().enumerate() {
+                let Some(cover) = self.covers.get(h, c) else {
+                    continue;
+                };
+                sums.clear();
+                for p in of {
+                    add_push(sums, cover.material(p.parts[side], is_ours), p.by);
+                }
+                force.materials[side] = most_pushed(sums);
+            }
+        }
+        pushes.clear();
+    }
+
+    /// Gives a manifold the friction and restitution of the parts that it names.
+    fn cover(&self, ctx: &mut rp::ContactModificationContext) {
+        let sides = [ctx.collider1, ctx.collider2].map(|h| {
+            let c = ctx.colliders.get(h)?;
+            Some((c, self.covers.get(h, c)))
+        });
+        let [Some((c1, cover1)), Some((c2, cover2))] = sides else {
+            return;
+        };
+        if cover1.is_none() && cover2.is_none() {
+            return;
+        }
+        let is_ours = self.is_ours([c1, c2]);
+        let Some(m) = ctx.rigid_mut() else {
+            return;
+        };
+        let parts = [m.manifold.subshape1, m.manifold.subshape2];
+        let [a, b] = [(c1, cover1, parts[0]), (c2, cover2, parts[1])].map(|(c, cover, part)| {
+            let id = cover.map(|cover| cover.material(part, is_ours));
+            id.map_or_else(|| Grip::of(c), |id| Grip::from(self.materials.get(id)))
+        });
+        (*m.friction, *m.restitution) = a.with(&b);
+    }
+
     /// Takes away the speculative contacts that the bodies' motion does not reach (PHYS-57).
     fn drop_unreached(&self, ctx: &mut rp::ContactModificationContext) {
         #[cfg(feature = "test-faults")]
@@ -1125,12 +1199,26 @@ struct RawForce {
     impulse: f32,
     normal: Vector,
     point: Vector,
+    /// The one that was pushed most of each side that has a [`Cover`].
+    materials: [Option<PhysicsMaterialId>; 2],
+}
+
+/// How hard two parts were pushed in the backend's step, where a side has a [`Cover`].
+struct Pushed {
+    /// Which of the forces it is of.
+    force: usize,
+    parts: [u32; 2],
+    by: f32,
 }
 
 #[derive(Default)]
 struct Collector {
     collisions: Mutex<Vec<rp::CollisionEvent>>,
     forces: Mutex<Vec<RawForce>>,
+    /// What the backend's forces' materials are found from, those of one force together.
+    pushes: Mutex<Vec<Pushed>>,
+    /// To add those up.
+    sums: Vec<(PhysicsMaterialId, f32)>,
 }
 
 impl rp::EventHandler for Collector {
@@ -1194,16 +1282,24 @@ impl rp::EventHandler for Collector {
         let point = local
             .and_then(|local| colliders.get(pair.collider1).map(|c| c.position() * local))
             .unwrap_or(Vector::ZERO);
-        self.forces
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(RawForce {
-                c1: pair.collider1,
-                c2: pair.collider2,
-                impulse,
-                normal,
-                point,
-            });
+        let mut forces = self.forces.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_covered = |h| colliders.get(h).is_some_and(|c| c.user_data & COVERED != 0);
+        if is_covered(pair.collider1) || is_covered(pair.collider2) {
+            let mut pushes = self.pushes.lock().unwrap_or_else(PoisonError::into_inner);
+            pushes.extend(manifolds.iter().map(|m| Pushed {
+                force: forces.len(),
+                parts: [m.subshape1, m.subshape2],
+                by: sent(m),
+            }));
+        }
+        forces.push(RawForce {
+            c1: pair.collider1,
+            c2: pair.collider2,
+            impulse,
+            normal,
+            point,
+            materials: [None; 2],
+        });
     }
 
     fn handle_soft_body_tear_event(
@@ -1352,6 +1448,7 @@ impl PhysicsWorld {
                 body_meta: BTreeMap::new(),
                 collider_meta: BTreeMap::new(),
                 joint_meta: BTreeMap::new(),
+                covers: Covers::default(),
                 removed_colliders: BTreeMap::new(),
                 entity_bodies: BTreeMap::new(),
                 impact_pairs: Vec::new(),
@@ -1730,6 +1827,7 @@ impl PhysicsWorld {
                 entity: desc.entity,
                 sleeping: false,
                 radius: 0.0,
+                has_sensor: false,
             },
         );
         if let Some(entity) = desc.entity {
@@ -2223,6 +2321,12 @@ impl PhysicsWorld {
         if self.detector.is_some() || (meta.kind == BodyKind::Dynamic && meta.ccd != Ccd::Off) {
             hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
         }
+        let cover = Cover::new(&shape, triangle_materials.as_ref(), desc.material);
+        let mut covered = 0;
+        if cover.is_some() {
+            covered = COVERED;
+            hooks |= rp::ActiveHooks::MODIFY_SOLVER_CONTACTS;
+        }
         let mut builder = rp::ColliderBuilder::new(shape)
             .position(local)
             .friction(mat.dynamic_friction)
@@ -2235,7 +2339,9 @@ impl PhysicsWorld {
                 mat.density_kg_m3
             })
             .sensor(desc.sensor)
-            .user_data(u128::from(desc.layer.index()) | rolling_bits(mat.rolling_resistance))
+            .user_data(
+                u128::from(desc.layer.index()) | covered | rolling_bits(mat.rolling_resistance),
+            )
             .active_hooks(hooks);
         if desc.sensor {
             // Kinematic characters must be able to enter static triggers.
@@ -2257,6 +2363,7 @@ impl PhysicsWorld {
         let raw = st
             .colliders
             .insert_with_parent(builder, raw_body(body), &mut st.bodies);
+        st.covers.put(raw, cover, &st.colliders);
         let handle = collider_handle(raw);
         self.grow_radius(body, raw);
         let st = &mut self.state;
@@ -2297,6 +2404,7 @@ impl PhysicsWorld {
         if let Some(c) = st.colliders.get(raw)
             && let Some(m) = st.body_meta.get_mut(&body)
         {
+            m.has_sensor |= c.is_sensor();
             let local = c
                 .shape()
                 .compute_aabb(&c.position_wrt_parent().copied().unwrap_or_default());
@@ -2894,7 +3002,8 @@ impl PhysicsWorld {
 
     fn advance_backend(&mut self, dt: f32) -> Collector {
         let off = self.turn_off_held_joints();
-        let collector = Collector::default();
+        let mut collector = Collector::default();
+        let covers = std::mem::take(&mut self.state.covers);
         let hooks = Hooks {
             matrix: &self.desc.matrix,
             gravity: v3(self.desc.gravity),
@@ -2902,6 +3011,8 @@ impl PhysicsWorld {
             prediction: self.state.params.prediction_distance(),
             apart: self.state.params.allowed_linear_error(),
             detector: self.detector.as_deref(),
+            materials: &self.desc.materials,
+            covers: &covers,
         };
         let st = &mut self.state;
         if let Some(d) = &self.detector {
@@ -2911,7 +3022,7 @@ impl PhysicsWorld {
                 (&st.bodies, &st.colliders),
                 &st.impulse_joints,
                 |_| true,
-                |a, b| hooks.layers_meet(Some(a), Some(b)),
+                |a, b| hooks.is_ground(a, b),
             );
         }
         self.pipeline.step(
@@ -2934,6 +3045,8 @@ impl PhysicsWorld {
                 joint.data.enabled = rp::JointEnabled::DisabledByAttachedBody;
             }
         }
+        hooks.name_pushed(&st.colliders, &mut collector);
+        st.covers = covers;
         collector
     }
 
@@ -3413,8 +3526,8 @@ impl PhysicsWorld {
                 point: self.world_pos(f.point),
                 normal: m3(f.normal),
                 impulse: f.impulse,
-                material_a: m1.material,
-                material_b: m2.material,
+                material_a: f.materials[0].unwrap_or(m1.material),
+                material_b: f.materials[1].unwrap_or(m2.material),
             });
         }
         if only.is_some() {

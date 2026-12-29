@@ -387,7 +387,7 @@ leaves them out of `live`; `FoliageFeature` draws only live ones. A cell's remov
 `FoliageRemovals` component on an entity the cell adopts, so world partition's cell delta keeps
 them across unloads and saves, and the `"foliage"` kind applies them as the cell activates.
 
-**Built (the ground's colliders, TERR-03, review).** With `euc_terrain`'s feature `physics`, off by default, `register_payload_kinds_with_colliders` makes the `"terrain"` kind put each leaf tile into the session's `PhysicsWorld` as a height field while its cell is active: the surface `Terrain::sample` reads, with its holes, and with each quad's material on every ray, sweep, projectile and character query. A background job prepares it and the thread that ticks only inserts it. `TerrainColliders::from_layers` finds a layer's material by its `surface`; `StreamedGround` lists the cells with ground in physics. With the collider prepared on the spot a tile takes 0.15 to 0.20 ms in a 4-core container, for a limit of 0.3 (PHYS-85, review; 0.58 before it). Contacts use the tile's heaviest layer's material until PHYS-83, and trees and rocks have no colliders (TERR-44).
+**Built (the ground's colliders, TERR-03, review).** With `euc_terrain`'s feature `physics`, off by default, `register_payload_kinds_with_colliders` makes the `"terrain"` kind put each leaf tile into the session's `PhysicsWorld` as a height field while its cell is active: the surface `Terrain::sample` reads, with its holes, and with each quad's material on every ray, sweep, projectile and character query. A background job prepares it and the thread that ticks only inserts it. `TerrainColliders::from_layers` finds a layer's material by its `surface`; `StreamedGround` lists the cells with ground in physics. With the collider prepared on the spot a tile takes 0.15 to 0.20 ms in a 4-core container, for a limit of 0.3 (PHYS-85, review; 0.58 before it). Contacts have the friction, bounce and rolling resistance of the quad they are on too (PHYS-83, review), and trees and rocks have no colliders (TERR-44).
 
 **Built (heightmap import, APIPE-11, review).** `heightmap_samples(grid, resolution, origin, width, height, samples, min_m, max_m)` turns a heightmap's 16-bit samples (from the asset pipeline's `decode_heightmap`) into `SourceSamples<f32>` that `TerrainSourceWriter::heights` writes into whole cells: one texel a lattice sample (rows toward +z, no resampling), `min_m + v / 65535 · (max_m − min_m)` computed in `f64` and rounded once, so 0 and 65535 are exactly the ends. It refuses a resolution other than 129 or 513, a side past `MAX_HEIGHTMAP_SIDE` (16,385), a wrong sample count, a range that is not finite, flat, inverted or past `MAX_SOURCE_HEIGHT_M`, samples off the grid's lattice and a heightmap that wholly covers no cell (`TerrainCookError::Heightmap`); cells it covers only in part are the writer's `partly_covered`. Kept with the writer's record (`heightmap:<path>`), a re-import replaces the cells it wrote and keeps the ones a person sculpted since. The doc example goes from samples to source tiles in a content folder. No tool or agent surface yet: one comes when a game asks.
 
@@ -582,8 +582,7 @@ persistence patches and, in multiplayer, replicated as server events.
   the nav tile builder reads (no crate edge); we never build nav ourselves.
 - **Surface types**: the dominant layer per 1 m quad gives the quad's `PhysicsMaterial`,
   the one with that layer's `surface` (physics's `SurfaceType`). Queries report the quad's
-  material; the friction and restitution of a contact are those of the tile's heaviest layer until
-  PHYS-83.
+  material, and the friction and restitution of a contact are that quad's (PHYS-83).
 
 ### Height sampling on CPU
 

@@ -186,7 +186,7 @@ fn every_quad_reports_its_layers_material() {
         .unwrap();
     let info = info.collider_info(hit.collider).unwrap();
     assert_eq!(info.layer.index(), 3);
-    // Contacts have the heaviest layer's: grass, the fourth material added.
+    // The tile's own is the heaviest layer's: grass, the fourth material added.
     assert_eq!(info.material, PhysicsMaterialId(4));
 }
 

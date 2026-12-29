@@ -184,6 +184,8 @@ struct Pair {
     is_solid: bool,
     /// The rolling resistance that its materials have, if either has one.
     rolls: Option<f32>,
+    /// What its parts are made of, if a side has more than one material.
+    covered: Option<Box<Covered>>,
     forms: Option<[Form; 2]>,
     /// Where the second was from the first and how far ahead was looked, when the patches were found.
     asked: Option<(Pose, f32)>,
@@ -197,6 +199,143 @@ struct Pair {
     patches: Vec<Patch>,
     /// One for each patch.
     held: Vec<Held>,
+}
+
+/// The materials of a pair of which a side has more than one.
+#[derive(Clone)]
+struct Covered {
+    covers: [Option<Arc<Cover>>; 2],
+    /// The rolling resistance of a side without a cover, if it has one.
+    rolls: [Option<f32>; 2],
+    /// One for each patch, from when the patches were found.
+    grips: Vec<PatchGrip>,
+}
+
+/// What is at each of a patch's points.
+#[derive(Clone, Copy)]
+struct PatchGrip {
+    ids: [[Option<PhysicsMaterialId>; 2]; 4],
+    friction: [f32; 4],
+    restitution: [f32; 4],
+    /// None where no material has one.
+    roll: [Option<f32>; 4],
+    /// Whether all the points have the same of each.
+    is_even: bool,
+}
+
+/// Of points that nothing has pushed yet, only those this close to the nearest count: a first hit decides the whole bounce.
+const FIRST: f32 = 0.005;
+
+impl Covered {
+    fn new(sides: [(Collider, &rp::Collider); 2], covers: &Covers) -> Option<Box<Covered>> {
+        let covers = sides.map(|(h, c)| covers.get(h, c).cloned());
+        covers.iter().any(Option::is_some).then(|| {
+            Box::new(Covered {
+                covers,
+                rolls: sides.map(|(_, c)| rolling_of(c)),
+                grips: Vec::new(),
+            })
+        })
+    }
+
+    /// Looks up what is under new patches.
+    fn look(&mut self, patches: &[Patch], sides: [&rp::Collider; 2], materials: &MaterialTable) {
+        let Covered {
+            covers,
+            rolls,
+            grips,
+        } = self;
+        grips.clear();
+        grips.extend(patches.iter().map(|patch| {
+            let mut all = PatchGrip {
+                ids: [[None; 2]; 4],
+                friction: [0.0; 4],
+                restitution: [0.0; 4],
+                roll: [None; 4],
+                is_even: true,
+            };
+            for (i, p) in patch.points().iter().enumerate() {
+                let ids = [0, 1].map(|s| covers[s].as_ref().map(|c| c.of_part(p.parts[s])));
+                let [a, b] = [0, 1].map(|s| match ids[s].map(|id| materials.get(id)) {
+                    Some(m) => (Grip::from(m), m.rolling_resistance),
+                    None => (Grip::of(sides[s]), rolls[s]),
+                });
+                all.ids[i] = ids;
+                (all.friction[i], all.restitution[i]) = a.0.with(&b.0);
+                all.roll[i] = match (a.1, b.1) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    (a, b) => a.or(b),
+                };
+                all.is_even &= all.friction[i] == all.friction[0]
+                    && all.restitution[i] == all.restitution[0]
+                    && all.roll[i] == all.roll[0];
+            }
+            all
+        }));
+    }
+
+    /// The materials that were pushed most in this tick.
+    fn pushed(
+        &self,
+        held: &[Held],
+        sums: &mut Vec<(PhysicsMaterialId, f32)>,
+    ) -> [Option<PhysicsMaterialId>; 2] {
+        [0, 1].map(|s| {
+            self.covers[s].as_ref()?;
+            sums.clear();
+            for (grip, held) in self.grips.iter().zip(held) {
+                for (p, of) in held.manifold.points[..held.manifold.count]
+                    .iter()
+                    .zip(&held.of)
+                {
+                    if let Some(id) = grip.ids[usize::from(*of)][s] {
+                        add_push(sums, id, p.total);
+                    }
+                }
+            }
+            most_pushed(sums)
+        })
+    }
+}
+
+impl PatchGrip {
+    /// The friction and the restitution of the whole: those of its points by how hard each was pushed.
+    fn grip(&self, held: &Held) -> (f32, f32) {
+        if self.is_even {
+            return (self.friction[0], self.restitution[0]);
+        }
+        let of = |v: &[f32; 4]| mean(held, |i| v[i]);
+        (of(&self.friction), of(&self.restitution))
+    }
+
+    /// The rolling resistance, `usual` where no material has one.
+    fn roll(&self, held: &Held, usual: f32) -> f32 {
+        if self.is_even {
+            return self.roll[0].unwrap_or(usual);
+        }
+        mean(held, |i| self.roll[i].unwrap_or(usual))
+    }
+}
+
+/// The mean of what a patch's points have, by how hard each was pushed. Where all have the same it is that to the bit.
+fn mean(held: &Held, of: impl Fn(usize) -> f32) -> f32 {
+    let points = &held.manifold.points[..held.manifold.count];
+    let of = |i: usize| of(usize::from(held.of[i]));
+    if (1..points.len()).all(|i| of(i) == of(0)) {
+        return of(0);
+    }
+    let nearest = points.iter().map(|p| p.gap).fold(f32::MAX, f32::min);
+    let is_new = points.iter().all(|p| p.impulse == 0.0);
+    let (mut sum, mut all) = (0.0, 0.0);
+    for (i, p) in points.iter().enumerate() {
+        let weight = match is_new {
+            true => f32::from(u8::from(p.gap <= nearest + FIRST)),
+            false => p.impulse,
+        };
+        sum += of(i) * weight;
+        all += weight;
+    }
+    sum / all
 }
 
 /// A patch as it is solved.
@@ -230,6 +369,8 @@ struct Slot {
     is_fixed: bool,
     /// Made, moved or given other colliders since the last step.
     is_changed: bool,
+    /// The copy of another region's dynamic body that is asleep there. That it is made here or put elsewhere wakes nothing.
+    is_sleepers_copy: bool,
     /// Whether its pairs are looked at.
     is_live: bool,
     /// Lost or met something that wakes it.
@@ -256,6 +397,8 @@ pub(super) struct Stepper {
     /// Live bodies, and the solved pairs, each with the root of its island.
     bodies: Vec<(u32, Body)>,
     solved: Vec<(u32, u32)>,
+    /// To add up what each material of a pair was pushed.
+    sums: Vec<(PhysicsMaterialId, f32)>,
     /// Joints with a live body, each with the root of its island.
     joined: Vec<(u32, u32)>,
     shares: Vec<Share>,
@@ -504,7 +647,7 @@ impl Own {
     fn merge(
         &mut self,
         found: &[rp::BroadPhasePairEvent],
-        colliders: &rp::ColliderSet,
+        (colliders, covers): (&rp::ColliderSet, &Covers),
         events: &mut Vec<rp::CollisionEvent>,
         spare: &mut Spare,
     ) {
@@ -534,7 +677,7 @@ impl Own {
             let rp::BroadPhasePairEvent::AddPair(p) = event else {
                 continue;
             };
-            let Some(mut new) = Pair::new([p.collider1, p.collider2], colliders) else {
+            let Some(mut new) = Pair::new([p.collider1, p.collider2], colliders, covers) else {
                 continue;
             };
             // One that is here already is one that a restore put there.
@@ -1076,6 +1219,14 @@ impl Hooks<'_> {
         let moved = [0, 1].map(|i| centres[i] - pair.centres[i]);
         pair.centres = centres;
         pair.carry(by.last, asked.is_some(), moved);
+        if let Some(covered) = &mut pair.covered {
+            if asked.is_none() || covered.grips.len() != pair.patches.len() {
+                covered.look(&pair.patches, [c1, c2], self.materials);
+            }
+            for (grip, held) in covered.grips.iter().zip(&mut pair.held) {
+                (held.manifold.friction, held.manifold.restitution) = grip.grip(held);
+            }
+        }
         // The tree keeps a pair for a while after its two have parted, and a world that has gone back does not have it then.
         let is_close = |h: &Held| {
             let points = &h.manifold.points[..h.manifold.count];
@@ -1144,7 +1295,7 @@ impl Held {
 
 impl Pair {
     /// One that the tree has just found, of two colliders in either order.
-    fn new([a, b]: [Collider; 2], colliders: &rp::ColliderSet) -> Option<Pair> {
+    fn new([a, b]: [Collider; 2], colliders: &rp::ColliderSet, covers: &Covers) -> Option<Pair> {
         let rank = |c: Collider| Some((c, rank_of(colliders.get(c)?)));
         let [(first, rank), (second, other)] = in_order(rank(a)?, rank(b)?);
         let (a, b) = (colliders.get(first)?, colliders.get(second)?);
@@ -1154,6 +1305,7 @@ impl Pair {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             },
+            covered: Covered::new([(first, a), (second, b)], covers),
             ..Pair::blank([first, second], [rank, other], [a.parent()?, b.parent()?])
         })
     }
@@ -1179,6 +1331,7 @@ impl Pair {
             is_met: false,
             is_solid: false,
             rolls: None,
+            covered: None,
             forms: None,
             asked: None,
             small: (Vec3::ZERO, 0.0, 0),
@@ -1306,6 +1459,24 @@ impl Pair {
             impulse,
             normal: v3(normal),
             point: v3(point),
+            materials: [None; 2],
+        }
+    }
+}
+
+/// Gives what it lies on to each pair that is solved and was not looked at in this tick: a sleeper that a restore put back, and that
+/// was struck since.
+fn look_under(st: &State, own: &mut Own, solved: &[(u32, u32)], materials: &MaterialTable) {
+    for (_, i) in solved {
+        let pair = &mut own.pairs[*i as usize];
+        let Some(covered) = &mut pair.covered else {
+            continue;
+        };
+        if covered.grips.len() == pair.patches.len() {
+            continue;
+        }
+        if let [Some(c1), Some(c2)] = pair.colliders.map(|c| st.colliders.get(c)) {
+            covered.look(&pair.patches, [c1, c2], materials);
         }
     }
 }
@@ -1331,6 +1502,9 @@ impl PhysicsWorld {
             prediction: self.state.params.prediction_distance(),
             apart: self.state.params.allowed_linear_error(),
             detector: Some(&detector),
+            materials: &self.desc.materials,
+            // Its pairs have their own.
+            covers: &Covers::default(),
         };
         let st = &mut self.state;
         let events = collector.collisions.get_mut();
@@ -1357,7 +1531,7 @@ impl PhysicsWorld {
             (&st.bodies, &st.colliders),
             &st.impulse_joints,
             |c| near.get(key(c).0 as usize).is_some_and(|n| *n > 1),
-            |a, b| hooks.layers_meet(Some(a), Some(b)),
+            |a, b| hooks.is_ground(a, b),
         );
         let settings = solve::Settings {
             gravity: self.desc.gravity,
@@ -1371,11 +1545,16 @@ impl PhysicsWorld {
         find_islands(st, &own, &mut s);
         let forces = collector.forces.get_mut();
         let forces = forces.unwrap_or_else(PoisonError::into_inner);
+        look_under(st, &mut own, &s.solved, hooks.materials);
         solve_islands(st, &mut own, &mut s, jobs, &settings, &hooks);
         sweep_bullets(st, &mut s, &hooks, events);
         for (_, i) in &s.solved {
-            let force = own.pairs[*i as usize].force();
+            let pair = &own.pairs[*i as usize];
+            let mut force = pair.force();
             if force.impulse >= self.desc.impact_impulse_threshold {
+                if let Some(covered) = &pair.covered {
+                    force.materials = covered.pushed(&pair.held, &mut s.sums);
+                }
                 forces.push(force);
             }
         }
@@ -1436,7 +1615,9 @@ fn note_changes(
                 events.push(p.event(false, rp::CollisionEventFlags::REMOVED));
                 for body in p.bodies.iter().filter(|_| !p.is_sensor) {
                     let is_out = bodies.get(*body).is_some_and(|rb| is_held(*body, rb));
-                    if is_out {
+                    // The copy of what is only farther off now rouses it as that itself would, and it may fall asleep as soon.
+                    let is_parted = p.colliders.iter().any(|c| st.seam.parted.contains(c));
+                    if is_out || is_parted {
                         roused.push(*body);
                     } else if let Some(rb) = bodies.get_mut(*body) {
                         rb.wake_up(true);
@@ -1458,7 +1639,7 @@ fn note_changes(
             &removed,
             &mut s.found,
         );
-        own.merge(&s.found, &st.colliders, events, &mut s.spare);
+        own.merge(&s.found, (&st.colliders, &st.covers), events, &mut s.spare);
     }
     s.slots.clear();
     let mut moved = std::mem::take(&mut s.moved);
@@ -1525,10 +1706,13 @@ fn note_changes(
             Kind::Still
         };
         is_any_turned |= is_fixed && is_changed;
+        // No other body is of this type.
+        let is_loose_copy = rb.body_type() == rp::RigidBodyType::KinematicVelocityBased;
         s.slots[i] = Slot {
             kind,
             is_fixed,
             is_changed,
+            is_sleepers_copy: is_loose_copy && rb.user_data & seams::SLEEPS != 0,
             is_roused: std::mem::take(&mut known.is_roused),
             root: i as u32,
             ..Slot::default()
@@ -1564,7 +1748,8 @@ fn note_changes(
     for p in own.mobile().filter(|p| p.is_touching && !p.is_sensor) {
         for (this, other) in [(0, 1), (1, 0)] {
             let of = index(p.bodies[other]);
-            if s.slots[of].is_changed && !is_asleep(&s.slots[of], &own.known[of]) {
+            let slot = &s.slots[of];
+            if slot.is_changed && !slot.is_sleepers_copy && !is_asleep(slot, &own.known[of]) {
                 s.slots[index(p.bodies[this])].is_roused = true;
             }
         }
@@ -1676,7 +1861,7 @@ fn find_pairs(
     );
     own.fresh.clear();
     if !s.found.is_empty() {
-        own.merge(&s.found, &st.colliders, events, &mut s.spare);
+        own.merge(&s.found, (&st.colliders, &st.covers), events, &mut s.spare);
     }
     if std::mem::take(&mut own.has_guests) {
         // What a restore put back and is not there has ended.
@@ -1772,7 +1957,8 @@ fn find_contacts(
         // Two that were put there asleep stay so.
         let wakes = |b: &Body| {
             let slot = &s.slots[index(*b)];
-            slot.is_live || (slot.is_changed && slot.kind != Kind::Dynamic)
+            let is_put = slot.kind != Kind::Dynamic && !slot.is_sleepers_copy;
+            slot.is_live || (slot.is_changed && is_put)
         };
         if pair.is_touching && !pair.is_sensor && pair.bodies.iter().any(wakes) {
             for body in pair.bodies {
@@ -2013,10 +2199,18 @@ impl Work {
         for (_, i) in &s.solved[share.of(1)] {
             let pair = &own.pairs[*i as usize];
             let bodies = pair.bodies.map(|h| self.place(st, s.slots, h));
-            for held in pair.held.iter().filter(|h| h.manifold.count > 0) {
+            let usual = settings.roll_brake;
+            for (i, held) in pair.held.iter().enumerate() {
+                if held.manifold.count == 0 {
+                    continue;
+                }
+                let roll = match &pair.covered {
+                    Some(c) => c.grips[i].roll(held, usual),
+                    None => pair.rolls.unwrap_or(usual),
+                };
                 self.manifolds.push(Manifold {
                     bodies,
-                    roll: pair.rolls.unwrap_or(settings.roll_brake),
+                    roll,
                     ..held.manifold
                 });
             }

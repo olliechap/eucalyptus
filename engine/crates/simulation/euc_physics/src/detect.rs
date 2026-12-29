@@ -726,7 +726,10 @@ impl Pair {
         let patches = contacts(&a, &HERE, &b, &there, prediction, &self.patches, scratch);
         manifolds.truncate(patches.len());
         for (i, patch) in patches.iter().enumerate() {
-            let parts = patch.points()[0].parts;
+            // Named by the point nearest or deepest: what is there is what it grips by on the backend's step (PHYS-83).
+            let nearest =
+                (patch.points().iter()).min_by(|p, q| p.point.gap.total_cmp(&q.point.gap));
+            let parts = nearest.map_or([0; 2], |p| p.parts);
             if i == manifolds.len() {
                 manifolds.push(Manifold::with_data(
                     parts[0],
