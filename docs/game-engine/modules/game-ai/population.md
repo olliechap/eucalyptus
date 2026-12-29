@@ -271,8 +271,7 @@ over ten minutes the flow is the same on every tick, bit for bit. People and loo
 at it, and shots meet it, on the server as on the clients. A body does not come where somebody stands, and nothing is
 seen of it when it comes or goes. Tests: `tests/traffic_bodies.rs`; online, `euc_gameplay_net`'s `vehicle_world.rs` and
 `vehicle_shots.rs`. 30 bodies add 0.035 ms to the whole tick in a 4-core container. Limits:
-- A car on its path cannot be pushed, and pushes as hard as it takes. Until POP-29 a player's car stops dead at it, and is
-  thrown by one that drives into it.
+- A car on its path cannot be pushed, and pushes as hard as it takes. Only a crash frees it (POP-29).
 - Nobody is hurt by it. `CharacterMovement::pushed_by_mover` says that something moved into a pawn; which car, and how
   fast, the game asks.
 - At 20 m/s somebody in the way is pushed; at 25 m/s the car goes through them.
@@ -282,7 +281,33 @@ seen of it when it comes or goes. Tests: `tests/traffic_bodies.rs`; online, `euc
   client shows a hit. Somebody who is no source, more than 80 m from everybody who is, passes through as well.
 - A car whose place is taken when its body should come stays a ghost until the place is free.
 
-**Still to do.** Crashes with the traffic (POP-29), cars that steer by themselves (POP-14), cars that drive to a
+**Built, in review (crashes, POP-29).** A blow that would change a traffic car's speed by 1 m/s or more takes it out of
+the traffic just before it lands: `leave_path` gives it a dynamic body that goes on as it went, so both cars are thrown
+as their weights say. It brakes and stands, the others stop behind it or go round, and a minute after the crash it goes, once nobody looks. So
+does one with a burst tyre, a lost wheel or a dead engine. `MemberHooks::crashed` tells the game. Tests:
+`tests/crashes.rs`: ten minutes of a player who brakes for nobody, 113 crashes, and no two cars of the traffic ever in
+each other; online, `euc_gameplay_net`'s `vehicle_world.rs`. Watching 64 bodies with 16 vehicles close by takes 0.010 to
+0.012 ms a tick in a 4-core container. Limits:
+- Below 1 m/s a traffic car is a wall, and a player at its bumper cannot shove it, however long they push. Weight counts:
+  a hatchback at 14 m/s into the lorry of 18 t still stops dead.
+- A struck car does not drive on. In a street of one lane the others wait behind it until it goes, and it does not go
+  while somebody looks or stands within 25 m.
+- A car is let go up to two ticks before the blow. Once in a long while the two then miss each other by some centimetres,
+  and it brakes and stands for nothing.
+- Nobody gets out. The game puts a driver there in `crashed`.
+- On the driver's client the struck car is a wall until the server's answer comes, as with another player's car. A driver
+  who keeps the throttle down and pushes the wreck on is up to 7 cm off the server's place at 100 ms there and back.
+- A blast or a shot that breaks nothing does not move a car. A game that wants it to calls `leave_path` before the
+  world's schedule and pushes in the next tick, when the dynamic body is there. That car is the game's from then on: it is
+  no wreck, nobody tells `crashed`, and the game takes it away.
+- A struck car needs ground within 20 m below each wheel, or it stays on its path. On a bridge whose deck has no collider
+  it finds the road below, and falls through the deck.
+- A wreck that falls more than 10 m, off an edge or because the game took its ground away, goes as soon as nobody sees the
+  last place it had, and its record stays up there. Who sees only where it fell to may see it go.
+- Nothing caps the wrecks. New cars come for those that crashed, so a player who stays in one square and goes on ramming
+  fills it.
+
+**Still to do.** Cars that steer by themselves (POP-14), cars that drive to a
 place (POP-23), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
 longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians,
 dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
@@ -422,8 +447,10 @@ Schedule placement (`PopulationSet`), all in the fixed `Tick` schedule:
 | `Wildlife` | 4 Hz | Habitat spawning, herd/flock updates beyond Active tier |
 
 Traffic runs inside `population_tick_on_lanes`, before the world's schedule: cars the game took leave,
-signals and cars step, each vehicle's path and `MemberPose` are written, then tiers as for everybody.
-`vehicles.follow` moves the vehicles later in the same tick (POP-13).
+what else is in the road is found, a car that is about to be struck leaves its path and joins that (POP-29),
+signals and cars step, each vehicle's path and `MemberPose` are written, bodies come and go, the game hears of the
+crashes, then tiers as for everybody. `vehicles.follow` moves the vehicles later in the same tick (POP-13), and
+physics makes the blow of a crash.
 
 ### Density and spawning
 
@@ -480,6 +507,8 @@ signals and cars step, each vehicle's path and `MemberPose` are written, then ti
   own way (POP-27).
 - **Bodies**: within 80 m of a source its vehicle has a kinematic body, which the path moves; the flow does not know
   (POP-28).
+- **Crashes**: a vehicle with a dynamic body that reaches such a car by the end of the next tick, and would change its
+  speed by 1 m/s, takes it out of the flow. From then on it is a road user (POP-29).
 - **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
   aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
   on jammed streets).
@@ -790,7 +819,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, `give_path_body`, `take_path_body`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, `give_path_body`, `take_path_body`, `leave_path`, `can_follow_path`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
@@ -838,6 +867,7 @@ Target is P5 (v2) unless the row says otherwise.
 | Cars that see 64 road users, 150 vehicles | ≤ 0.1 ms | — | 0.2 ms | `bench_road_users` |
 | Parked cars: the list and the bodies, 2,000 spots within 400 m | ≤ 0.1 ms | — | 0.2 ms | `bench_parked_cars` |
 | Bodies of traffic near two sources, about 30 of 150 cars: population and the world's tick | ≤ 0.06 ms | — | 0.12 ms | `bench_traffic_bodies` |
+| Watching 64 bodies for a crash | ≤ 0.015 ms | — | 0.03 ms | `bench_crash_watch` |
 | Signal controller update, 2k junctions in range | ≤ 0.05 ms | ≤ 0.05 ms | 0.1 ms | `bench_signals` |
 | Spawn cost per pedestrian (commands + setup, amortised) | ≤ 20 µs | ≤ 15 µs | 40 µs | `bench_spawn_ped` |
 | Spawns per tick (client) | ≤ 40 | ≤ 40 | 60 | cvar + metric |

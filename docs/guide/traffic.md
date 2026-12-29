@@ -99,10 +99,12 @@ same colour.
 
 ## Take a car
 
-Give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets go of it on the next
-tick; the cars behind stop for it, and move up once it is gone. A car you keep is still a member of the population: keep
+Call `leave_path`, or give it a body (`Vehicle::fidelity`), remove its `KinematicPath`, or despawn it, and traffic lets
+go of it on the next tick; the cars behind stop for it, and move up once it is gone. A car you keep is still a member of the population: keep
 its `MemberPose` where it is, or population takes it away as if it had stayed behind. Despawning a car removes its record for good, unless the record is
 notable.
+
+To take a wreck, remove its `PopulationMember`: see "Crashes".
 
 ## Signals
 
@@ -176,7 +178,33 @@ the nearest first; 0 turns it off.
   brakes.
 - Nobody rides on a roof: the car drives away from under them.
 - **Past 80 m a shot passes through on the server.** Give a sniper's target a source of its own if that matters.
-- **There are no crashes yet.** The traffic's car is as heavy as a wall: a player's car stops dead at it (POP-29).
+
+## Crashes
+
+A player who drives into a car of the traffic throws it as their weights say. It is traffic no more: it brakes and stands,
+the others stop behind it or go round, and it goes a minute after the crash, once nobody looks. A car with a burst
+tyre, a lost wheel or a dead engine stops in the same way. Nothing is needed for it. To do more, write the hook:
+
+```rust
+impl MemberHooks for Streets {
+    fn crashed(&self, world: &mut World, car: Entity, member: &PopulationMember) {
+        // Put the driver beside it, sound the horn, call the police.
+    }
+}
+```
+
+- **Keep a wreck** by removing its `PopulationMember`. Then it is yours: write its `VehicleInput` and it drives.
+- **A nudge is no crash.** Below a change of 1 m/s of its own speed the car is a wall and cannot be shoved. So is a lorry
+  for a small car.
+- **A street of one lane stays shut** while the player looks at the wreck or stands within 25 m of it. Move it yourself if
+  your mission needs the street.
+- **A blast does not move a car.** Call `leave_path` on it before the world's schedule runs, and push its body in the next
+  tick: only then it has a dynamic one. Such a car is yours, as in "Take a car". `crashed` is not called for it and it
+  does not go after a minute, so take it away yourself.
+- **Give bridges a collider.** A struck car stands on what is below its wheels, within 20 m, and falls through a deck that
+  has none.
+- **Nothing limits how many wrecks lie about** while the player looks at them.
+- Damage is what `VehicleEvent` says, as for any two vehicles.
 
 ## Parked cars
 
@@ -220,7 +248,6 @@ agree on who touches one and who hits one.
 
 ## What is not built yet
 
-- **A car of the traffic does not crash.** It cannot be pushed off its line (POP-29).
 - Cars do not swerve, or drive on by themselves after a crash (POP-14).
 - Cars do not park or leave (POP-25), and parked cars are not for online games yet: leave `ParkedCars` out (POP-26).
   Greens do not grow with the line of cars,

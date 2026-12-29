@@ -4,7 +4,7 @@
 use euc_ecs::{Entity, QueryState, Resource, World};
 use euc_math::{Vec3, WorldPos};
 use euc_nav::{Lane, LaneConnector, LaneGraph};
-use euc_vehicles::{vehicle_pose, vehicle_velocity, Vehicle, VehicleModels};
+use euc_vehicles::{vehicle_pose, vehicle_velocity, Vehicle, VehicleDesc};
 
 use crate::parking::Spot;
 use crate::traffic::stopping_m;
@@ -47,14 +47,9 @@ impl RoadUser {
     }
 
     /// The box of a vehicle. None without a model or a pose.
-    pub(crate) fn vehicle(
-        world: &World,
-        models: &VehicleModels,
-        entity: Entity,
-        vehicle: &Vehicle,
-    ) -> Option<Self> {
+    pub(crate) fn vehicle(world: &World, entity: Entity, desc: &VehicleDesc) -> Option<Self> {
         let (pos, rotation) = vehicle_pose(world, entity)?;
-        let [half_width, _, half_length] = models.get(vehicle.model)?.desc().chassis.half_extents_m;
+        let [half_width, _, half_length] = desc.chassis.half_extents_m;
         Some(Self {
             pos,
             ahead: rotation.rotate(-Vec3::Z) * half_length,
@@ -64,7 +59,7 @@ impl RoadUser {
     }
 
     /// How far it reaches to each side of its middle along `way`.
-    fn half_m(&self, way: Vec3) -> f32 {
+    pub(crate) fn half_m(&self, way: Vec3) -> f32 {
         self.ahead.dot(way).abs() + self.aside.dot(way).abs()
     }
 

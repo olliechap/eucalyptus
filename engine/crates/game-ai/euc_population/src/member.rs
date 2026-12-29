@@ -54,6 +54,13 @@ pub trait MemberHooks: Send + Sync {
         let _ = (world, entity, member);
     }
 
+    /// A car of the traffic was struck, or is too damaged to drive on. It has a dynamic body, brakes,
+    /// and is traffic no more. Population takes it away a minute after the crash, once nobody looks.
+    /// Remove its [`PopulationMember`] to keep it.
+    fn crashed(&self, world: &mut World, entity: Entity, member: &PopulationMember) {
+        let _ = (world, entity, member);
+    }
+
     /// Before the member's entity is despawned on demotion.
     fn despawning(&self, world: &mut World, entity: Entity, member: &PopulationMember) {
         let _ = (world, entity, member);

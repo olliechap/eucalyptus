@@ -255,7 +255,10 @@ pub fn population_tick_on_lanes(
 ) {
     let mut traffic = world.remove_resource::<TrafficVehicles>();
     if let Some(traffic) = &mut traffic {
-        with_live(world, |world, live| traffic.step(world, live, lanes));
+        with_live(world, |world, live| {
+            traffic.step(world, live, lanes);
+            tell_of_crashes(world, live, traffic);
+        });
     }
     let lanes = &*lanes;
     let mut router = LaneRouter::new(lanes);
@@ -271,6 +274,24 @@ pub fn population_tick_on_lanes(
         world.insert_resource(traffic);
     }
     step_parked(world, Some(lanes));
+}
+
+fn tell_of_crashes(world: &mut World, live: &LiveMembers, traffic: &mut TrafficVehicles) {
+    let crashed = traffic.take_crashed();
+    if crashed.is_empty() {
+        return;
+    }
+    let Some(driver) = world.resource::<PopulationDriver>() else {
+        return;
+    };
+    let hooks = Arc::clone(&driver.hooks);
+    for id in crashed {
+        if let Some(entity) = live.entity(id)
+            && let Some(member) = world.get::<PopulationMember>(entity).copied()
+        {
+            hooks.crashed(world, entity, &member);
+        }
+    }
 }
 
 /// The parked cars, after everything else and on the world itself. Without lanes those that are

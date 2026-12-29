@@ -1,8 +1,8 @@
 //! A warm traffic tick allocates nothing (POP-02, POP-16): signals and cars, with lights
 //! and without, cars that change lanes too, and 64 road users (POP-27), once the step's scratch
 //! has grown to the cars; nor do the bodies of the cars near a source (POP-28), in a tick in which
-//! none comes or goes. Its own test binary without libtest's harness, so nothing else
-//! allocates while the counting allocator counts.
+//! none comes or goes, with vehicles beside them that might strike one (POP-29). Its own test
+//! binary without libtest's harness, so nothing else allocates while the counting allocator counts.
 
 #[path = "support/roads.rs"]
 mod roads;
@@ -15,8 +15,8 @@ use euc_nav::LaneId;
 use euc_population::{
     AgentId, DriverParams, NoHooks, RoadUser, SignalPlan, Traffic, TrafficCar, TrafficVehicles,
 };
-use euc_vehicles::has_path_body;
-use town::{anywhere, everywhere, ground, Town};
+use euc_vehicles::{has_path_body, spawn_standing_vehicle, Fidelity};
+use town::{anywhere, everywhere, ground, Town, HATCHBACK};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -38,7 +38,20 @@ fn bodies() {
         town.fill(150, 16.0, 1);
         let traffic = town.world.resource_mut::<TrafficVehicles>().unwrap();
         traffic.max_bodies = most;
-        town.sources(everywhere(150.0, 150.0));
+        let near = [(70.0, 70.0), (230.0, 230.0), (70.0, 230.0), (230.0, 70.0)];
+        let near = near.iter().flat_map(|at| everywhere(at.0, at.1));
+        town.sources(near.collect());
+        town.tick();
+        // Eight real ones at the kerbs, that everybody passes.
+        for i in 0..8 {
+            let (x, z) = (
+                40.0 + 60.0 * f64::from(i % 4),
+                5.0 + 100.0 * f64::from(i / 4),
+            );
+            let (full, turned) = (Fidelity::Full, std::f32::consts::FRAC_PI_2);
+            let place = town::at(x, z);
+            spawn_standing_vehicle(&mut town.world, HATCHBACK, place, turned, full).unwrap();
+        }
         for _ in 0..60 * town::HZ {
             town.tick();
         }
@@ -68,7 +81,7 @@ fn bodies() {
         }
     }
     println!("traffic_alloc: ok, {still} ticks with up to {most} bodies, 0 allocations");
-    assert!(still > 600 && most > 20);
+    assert!(still > 400 && most == 64);
     // The count sees a body that comes.
     assert!(came > 0);
 }

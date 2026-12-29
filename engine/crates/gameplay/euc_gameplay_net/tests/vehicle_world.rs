@@ -20,8 +20,8 @@ use euc_physics::{
 };
 use euc_replication::ReplicationRegistry;
 use euc_vehicles::{
-    give_path_body, spawn_vehicle, ExternalVehicle, Fidelity, KinematicPath, VehicleDesc,
-    VehicleEvent, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, LOD,
+    give_path_body, leave_path, spawn_vehicle, ExternalVehicle, Fidelity, KinematicPath,
+    VehicleDesc, VehicleEvent, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn, LOD,
 };
 
 const BED: AssetId = AssetId(0x1_0000_0000_0000_0008);
@@ -744,6 +744,74 @@ fn gap(behind: &NetVehicle, ahead: &NetVehicle) -> f32 {
 fn a_driver_stops_at_a_car_of_the_traffic() {
     drives_at_a_standing_car(true);
     drives_at_a_standing_car(false);
+}
+
+/// A player's car into one of the traffic that stands, at 14 m/s and 50 and 100 ms there and back.
+/// The server lets that one go before they touch, as population does (POP-29); the driver's client
+/// learns of it after the blow.
+#[test]
+fn a_driver_who_strikes_traffic_agrees_again() {
+    // One who brakes 0.2 s after the blow, and one who keeps the throttle down and pushes it on.
+    let brakes = |_, t: u64| -> &'static [&'static str] {
+        if t < 186 {
+            &["slot_1"]
+        } else {
+            &["slot_2"]
+        }
+    };
+    let cases: [(f32, bool); 4] = [(25.0, false), (50.0, false), (25.0, true), (50.0, true)];
+    for (ms, pushes) in cases {
+        let setup = Setup {
+            server: |world, reg, _| {
+                stage(world);
+                spawn_car(world, reg, at(30.0, RIDE_M, 20.0), 0.0);
+                standing(world, reg, true);
+            },
+            ..driving(if pushes { |_, _| &["slot_1"] } else { brakes })
+        };
+        let (mut scene, mine, mut log) = drive_alone(clean(ms), setup);
+        let other = vehicles(&mut scene.server_world.lock().unwrap())[1];
+        let mut met = None;
+        for _ in 0..900 {
+            log.frame(&mut scene, 0, mine);
+            let mut world = scene.server_world.lock().unwrap();
+            let state = |e| *world.get::<NetVehicle>(e).unwrap();
+            let (own, theirs) = (state(mine), state(other));
+            let mps = own.linear().length();
+            if met.is_none() && gap(&own, &theirs) < 0.1 + mps * 2.0 / 60.0 {
+                let stops = VehicleInput {
+                    brake: 1.0,
+                    ..VehicleInput::default()
+                };
+                leave_path(&mut world, other, stops).unwrap();
+                met = Some((log.server.len(), mps, theirs.position()));
+            }
+            if met.is_some_and(|(at, ..)| log.server.len() > at + 300) {
+                break;
+            }
+        }
+        let (count, mps, stood) = met.expect("they never met");
+        let first = *log.server.keys().nth(count - 1).unwrap();
+        let world = scene.server_world.lock().unwrap();
+        let now = world.get::<NetVehicle>(other).unwrap().position();
+        let thrown = now.distance(stood);
+        let (off_m, off_deg) = log.apart(first + 60);
+        println!(
+            "{ms} ms, pushes {pushes}: met at {mps} m/s, thrown {thrown} m; {} m apart in the first second, then \
+             {off_m} m and {off_deg} degrees",
+            log.apart(first).0
+        );
+        assert!((13.0..15.0).contains(&mps), "{mps}");
+        assert!(thrown > 1.0, "{thrown}");
+        if pushes {
+            // For as long as they push, their own car is a little ahead of the server's.
+            let later = log.apart(first + 180).0;
+            println!("{later} m when it stands");
+            assert!(off_m < 0.1 && later < 0.05, "{ms} ms: {off_m} m, {later} m");
+        } else {
+            assert!(off_m < 0.05, "{ms} ms: {off_m} m");
+        }
+    }
 }
 
 /// Somebody on foot walks against its tail for 3 s and more.

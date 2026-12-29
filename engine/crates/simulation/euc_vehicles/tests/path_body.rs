@@ -9,8 +9,9 @@ use euc_physics::{
     TickRecorder, Velocity, WorldTransform,
 };
 use euc_vehicles::{
-    examples, give_path_body, has_path_body, spawn_standing_vehicle, spawn_vehicle, take_path_body,
-    ExternalVehicle, Fidelity, KinematicPath, Vehicle, VehicleError, VehicleModel, VehicleModels,
+    can_follow_path, damage_vehicle, examples, give_path_body, has_path_body, leave_path,
+    spawn_standing_vehicle, spawn_vehicle, take_path_body, DamageComponentId, ExternalVehicle,
+    Fidelity, KinematicPath, Vehicle, VehicleError, VehicleInput, VehicleModel, VehicleModels,
     VehicleSpawn, VehiclesPlugin, Wheels,
 };
 
@@ -370,4 +371,183 @@ fn drawn_as_before() {
         }
     }
     assert!(frames > 1_700);
+}
+
+fn brakes() -> VehicleInput {
+    VehicleInput {
+        brake: 1.0,
+        ..VehicleInput::default()
+    }
+}
+
+/// How far a car goes until it stands.
+fn until_it_stands(world: &mut World, car: Entity) -> f64 {
+    let from = pose(world, car).position;
+    let mut ticks = 0;
+    while velocity(world, car).linear.length() > 0.05 {
+        world.run_schedule();
+        ticks += 1;
+        assert!(ticks < 600, "it does not stand");
+    }
+    pose(world, car).position.distance(from)
+}
+
+#[test]
+fn a_vehicle_leaves_a_path_that_is_not_on_the_ground() {
+    let half = Vec3::new(400.0, 1.0, 400.0);
+    let height = |world: &World, car| pose(world, car).position.0.y;
+    let on_ground = |up_m: f32| {
+        let mut world = world();
+        fixed(&mut world, at(0.0, up_m - 1.0, 0.0), Quat::IDENTITY, half);
+        let car = on(&mut world, HATCHBACK, &straight(), 20.0, 14.0);
+        give_path_body(&mut world, car).unwrap();
+        for _ in 0..30 {
+            world.run_schedule();
+        }
+        leave_path(&mut world, car, VehicleInput::default()).unwrap();
+        (world, car)
+    };
+    let (mut level, car) = on_ground(0.0);
+    for _ in 0..240 {
+        level.run_schedule();
+    }
+    let stands = height(&level, car);
+    for up_m in [0.0, 0.1, 0.25, -0.1, -0.25] {
+        let (mut world, car) = on_ground(up_m);
+        let settled = stands + f64::from(up_m);
+        let (mut fastest, mut highest, mut lowest) = (0.0f32, f64::MIN, f64::MAX);
+        let mut unsettled = 0;
+        for tick in 1..=240 {
+            world.run_schedule();
+            fastest = fastest.max(velocity(&world, car).linear.y);
+            let over = height(&world, car) - settled;
+            highest = highest.max(over);
+            lowest = lowest.min(over);
+            if over.abs() > 0.02 {
+                unsettled = tick;
+            }
+        }
+        println!(
+            "ground {up_m} m over the path: up at {fastest} m/s, {lowest} to {highest} m over \
+             where it settles, settled after {unsettled} ticks"
+        );
+        assert!(fastest < 1.5 && highest < 0.3, "{up_m}");
+        assert!(unsettled < 120, "{up_m}");
+    }
+}
+
+#[test]
+fn a_vehicle_leaves_its_path() {
+    // Flat and straight, a bend of 30 m, and up and down a slope of 8 %.
+    let bend = |k: i32| {
+        let turn = std::f32::consts::PI * k as f32 / 60.0;
+        at(30.0 - 30.0 * turn.cos(), 0.0, -30.0 * turn.sin())
+    };
+    let slope = |z: f32| at(0.0, -0.08 * z, z);
+    let ways: [(&str, Vec<WorldPos>); 4] = [
+        ("straight", straight().to_vec()),
+        ("bend", (0..=60).map(bend).collect()),
+        ("up", vec![slope(200.0), slope(-200.0)]),
+        ("down", vec![slope(-200.0), slope(200.0)]),
+    ];
+    for (name, points) in ways {
+        let new = || {
+            let mut world = world();
+            if points[0].0.y == 0.0 {
+                ground(&mut world);
+            } else {
+                let tilt = Quat::from_axis_angle(Vec3::X, 0.08f32.atan());
+                let middle = WorldPos::ORIGIN.offset(tilt.rotate(-Vec3::Y));
+                let half = Vec3::new(50.0, 1.0, 400.0);
+                fixed(&mut world, middle, tilt, half);
+            }
+            world
+        };
+        let mut worlds = [new(), new()];
+        let cars = worlds.each_mut().map(|world| {
+            let car = on(world, HATCHBACK, &points, 20.0, 14.0);
+            give_path_body(world, car).unwrap();
+            for _ in 0..30 {
+                world.run_schedule();
+            }
+            car
+        });
+        // One leaves with nothing pressed, so that what the change itself does is seen.
+        leave_path(&mut worlds[0], cars[0], VehicleInput::default()).unwrap();
+        for world in &mut worlds {
+            world.run_schedule();
+        }
+        let [left, on_path] = [0, 1].map(|k| pose(&worlds[k], cars[k]).position);
+        let [mps, path_mps] = [0, 1].map(|k| velocity(&worlds[k], cars[k]).linear);
+        let (off_m, off_mps) = (left.distance(on_path), (mps - path_mps).length());
+        println!("{name}: {off_m} m and {off_mps} m/s off its path");
+        assert!(off_m < 0.05 && off_mps < 0.3, "{name}");
+        let world = &worlds[0];
+        assert_eq!(body(world, cars[0]).unwrap().1, BodyKind::Dynamic);
+        assert!(!has_path_body(world, cars[0]));
+        assert!(world.get::<KinematicPath>(cars[0]).is_none());
+        assert!(world.get::<Wheels>(cars[0]).is_some());
+
+        // The other brakes from its path at once, beside one that was real all along.
+        leave_path(&mut worlds[1], cars[1], brakes()).unwrap();
+        let place = pose(&worlds[1], cars[1]);
+        let start = velocity(&worlds[1], cars[1]);
+        let mut world = new();
+        let spawn = VehicleSpawn {
+            rotation: place.rotation,
+            velocity: Velocity {
+                linear: start.linear,
+                ..Velocity::default()
+            },
+            fidelity: Fidelity::Reduced,
+            ..VehicleSpawn::at(HATCHBACK, place.position)
+        };
+        let real = spawn_vehicle(&mut world, &spawn).unwrap();
+        for _ in 0..30 {
+            world.run_schedule();
+        }
+        let real_mps = velocity(&world, real).linear.length();
+        world.insert(real, brakes()).unwrap();
+        let wanted =
+            until_it_stands(&mut world, real) * f64::from(start.linear.length() / real_mps).powi(2);
+        let took = until_it_stands(&mut worlds[1], cars[1]);
+        println!("{name}: stands after {took} m, a real one after {wanted} m");
+        assert!((took / wanted - 1.0).abs() < 0.15, "{name}");
+    }
+
+    // Who does not leave, and nothing has changed.
+    let mut world = world();
+    ground(&mut world);
+    let car = on(&mut world, HATCHBACK, &straight(), 5.0, 14.0);
+    let in_air = [at(0.0, 30.0, 200.0), at(0.0, 30.0, -200.0)];
+    let flies = on(&mut world, HATCHBACK, &in_air, 5.0, 14.0);
+    give_path_body(&mut world, flies).unwrap();
+    world.run_schedule();
+    world.insert(car, ExternalVehicle::Followed).unwrap();
+    for no in [car, flies] {
+        let why = leave_path(&mut world, no, brakes());
+        assert!(matches!(why, Err(VehicleError::CannotPlace(e, _)) if e == no));
+        assert!(world.get::<KinematicPath>(no).is_some() && world.get::<Wheels>(no).is_none());
+    }
+    assert!(has_path_body(&world, flies));
+    world.remove::<ExternalVehicle>(car).unwrap();
+    leave_path(&mut world, car, brakes()).unwrap();
+    assert!(
+        leave_path(&mut world, car, brakes()).is_err(),
+        "it has left"
+    );
+    let nothing = world.spawn();
+    assert!(leave_path(&mut world, nothing, brakes()).is_err());
+
+    // Whole enough: with a dent, not with a burst tyre.
+    assert!(can_follow_path(&world, flies) && !can_follow_path(&world, nothing));
+    let desc = examples::hatchback().unwrap();
+    let part = |name: &str| {
+        let at = desc.damage.components.iter().position(|c| c.name == name);
+        DamageComponentId(at.unwrap() as u8)
+    };
+    damage_vehicle(&mut world, flies, part("engine"), 40.0, None).unwrap();
+    assert!(can_follow_path(&world, flies));
+    damage_vehicle(&mut world, flies, part("tyre_front_left"), 1.0e4, None).unwrap();
+    assert!(!can_follow_path(&world, flies));
 }

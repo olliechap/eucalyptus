@@ -55,6 +55,19 @@
       "updated_from": ""
     },
     {
+      "bench": "euc_population::bench_crash_watch",
+      "metric": "Watching 64 bodies for a crash",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.000015,
+      "hard_limit": 0.00003,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/game-ai/population.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
       "bench": "euc_population::bench_signals",
       "metric": "Signal controller update, 2k junctions in range",
       "unit": "s",

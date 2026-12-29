@@ -9,10 +9,11 @@ use euc_ecs::{Entity, Resource, World};
 use euc_math::{det, Quat, Vec3, WorldPos};
 use euc_nav::{LaneGraph, LaneId, LaneKind, LaneKindMask};
 use euc_vehicles::{
-    give_path_body, take_path_body, Fidelity, KinematicPath, Vehicle, VehicleDesc, VehicleModel,
-    VehicleModels, VehicleSpawn,
+    can_follow_path, give_path_body, leave_path, take_path_body, Fidelity, KinematicPath, Vehicle,
+    VehicleDesc, VehicleInput, VehicleModel, VehicleModels, VehicleSpawn,
 };
 
+use crate::crashes::{strikes, Striker};
 use crate::lane_change::needs;
 use crate::parked_cars::{ground_m, BODIES_PER_TICK, BODY_GOES_M, BODY_M, NEARER_M};
 use crate::road_users::{RoadUser, RoadUsers, Vehicles};
@@ -44,6 +45,13 @@ const STOPS_WELL: f32 = 0.95;
 const LOOK_TICKS: u64 = 2;
 /// How long a car whose place refused it a body waits before it asks again, in s.
 const REFUSED_S: f32 = 0.5;
+/// How long a car stays where it crashed, though nobody looks, in s.
+const WRECK_S: f32 = 60.0;
+/// A wreck this far below its crash has fallen, and goes at once when nobody looks. Less than how
+/// far from a lane a record may be to have a car.
+const FALLEN_M: f64 = 10.0;
+/// Ticks between two looks at whether a car is too broken to drive on.
+const BROKEN_TICKS: u64 = 30;
 /// Points of a path this close along the ground are one.
 const LEAST_STEP_M: f32 = 0.05;
 
@@ -53,6 +61,19 @@ pub struct TrafficModel {
     /// In [`VehicleModels`]. Its length is twice `chassis.half_extents_m[2]`, 1 to 25 m.
     pub vehicle: AssetId,
     pub driver: DriverParams,
+}
+
+/// A car that crashed. It is a member still, and no traffic.
+#[derive(Clone, Copy, Debug)]
+struct Wreck {
+    /// The tick of its crash.
+    since: u64,
+    /// How high it was then.
+    height_m: f64,
+    /// Where its tail is.
+    rear: WorldPos,
+    /// It fell, off an edge or because there is no ground any more. Its last place stays.
+    fell: bool,
 }
 
 /// A live car.
@@ -68,6 +89,8 @@ struct Run {
     length_m: f32,
     /// Where its front is.
     pos: WorldPos,
+    /// About where its middle is: straight back from its front, which in a bend is a little off.
+    middle: WorldPos,
     /// Where its tail is; kept up only while it is to go.
     rear: WorldPos,
     /// Its vehicle has a body, which its path moves.
@@ -144,6 +167,14 @@ pub struct TrafficVehicles {
     /// The entities of the cars.
     own: Vec<u64>,
     users: Vec<RoadUser>,
+    /// Those of them that may strike a car.
+    strikers: Vec<Striker>,
+    /// The cars that are struck in this tick, or too broken to drive on.
+    struck: Vec<(AgentId, Entity, RoadUser)>,
+    /// Cars that crashed and that nobody has taken away.
+    wrecks: BTreeMap<AgentId, Wreck>,
+    /// Those of this tick, of whom the game is not told yet.
+    crashed: Vec<AgentId>,
     /// Where the sources are and soon will be.
     places: Vec<WorldPos>,
 }
@@ -182,6 +213,10 @@ impl TrafficVehicles {
             vehicles: Vehicles::default(),
             own: Vec::new(),
             users: Vec::new(),
+            strikers: Vec::new(),
+            struck: Vec::new(),
+            wrecks: BTreeMap::new(),
+            crashed: Vec::new(),
             places: Vec::new(),
         })
     }
@@ -212,6 +247,8 @@ impl TrafficVehicles {
     pub(crate) fn step(&mut self, world: &mut World, live: &LiveMembers, lanes: &mut LaneGraph) {
         self.let_go(world, live);
         self.find_road_users(world);
+        self.find_crashes(world, live);
+        self.keep_wrecks(world, live);
         self.traffic.flow.set_road_users(&self.users);
         self.traffic.step(lanes);
         let Self {
@@ -341,6 +378,7 @@ impl TrafficVehicles {
     fn find_road_users(&mut self, world: &mut World) {
         let vehicles = self.vehicles.of(world);
         self.users.clear();
+        self.strikers.clear();
         let world = &*world;
         if let Some(models) = world.resource::<VehicleModels>() {
             let parked = world.resource::<ParkedCars>();
@@ -354,8 +392,13 @@ impl TrafficVehicles {
                 if self.own.binary_search(&entity.to_bits()).is_err()
                     && !parked.is_some_and(|parked| parked.has(entity))
                 {
-                    let found = RoadUser::vehicle(world, models, entity, vehicle);
-                    self.users.extend(found);
+                    let Some(other) = striker(world, models, entity, vehicle, self.dt) else {
+                        continue;
+                    };
+                    self.users.push(other.user);
+                    if vehicle.fidelity != Fidelity::Kinematic {
+                        self.strikers.push(other);
+                    }
                 }
             }
         }
@@ -364,9 +407,99 @@ impl TrafficVehicles {
         }
     }
 
+    /// Lets the cars go that something is about to strike, and those that are too broken to drive on.
+    /// They brake, and the others see them in the road from this tick on.
+    fn find_crashes(&mut self, world: &mut World, live: &LiveMembers) {
+        let looks_at_all = self.ticks.is_multiple_of(BROKEN_TICKS);
+        if self.bodies == 0 || (self.strikers.is_empty() && !looks_at_all) {
+            return;
+        }
+        self.struck.clear();
+        if let Some(models) = world.resource::<VehicleModels>() {
+            let world = &*world;
+            let having = self.runs.iter().filter(|(_, run)| run.has_body);
+            for (id, run) in having {
+                let find = || {
+                    let entity = live.entity(*id)?;
+                    Some((entity, car_box(world, models, entity, self.dt)?))
+                };
+                let mut found = None;
+                let mut strikers = self.strikers.iter();
+                let is_struck = strikers.any(|by| {
+                    by.may_reach(run.middle, run.length_m)
+                        && found
+                            .get_or_insert_with(find)
+                            .is_some_and(|(_, car)| strikes(&car, by, self.dt))
+                });
+                if !is_struck && !looks_at_all {
+                    continue;
+                }
+                if let Some((entity, car)) = found.unwrap_or_else(find)
+                    && (is_struck || !can_follow_path(world, entity))
+                {
+                    self.struck.push((*id, entity, car.user));
+                }
+            }
+        }
+        let struck = std::mem::take(&mut self.struck);
+        for (id, entity, car) in &struck {
+            let brakes = VehicleInput {
+                brake: 1.0,
+                ..VehicleInput::default()
+            };
+            // One that cannot stand on its wheels here drives on as it did.
+            if leave_path(world, *entity, brakes).is_ok() {
+                self.crashed.push(*id);
+                self.users.push(*car);
+                self.forget(*id);
+                let wreck = Wreck {
+                    since: self.ticks,
+                    height_m: car.pos.0.y,
+                    rear: car.pos.offset(-car.ahead),
+                    fell: false,
+                };
+                self.wrecks.insert(*id, wreck);
+            }
+        }
+        self.struck = struck;
+    }
+
+    /// Follows where the wrecks are, until the game has them or population takes them away.
+    fn keep_wrecks(&mut self, world: &mut World, live: &LiveMembers) {
+        self.wrecks.retain(|id, wreck| {
+            let entity = live.entity(*id).filter(|entity| {
+                world.get::<PopulationMember>(*entity).is_some()
+                    && world.get::<KinematicPath>(*entity).is_none()
+            });
+            let car = entity.and_then(|entity| {
+                let models = world.resource::<VehicleModels>()?;
+                Some((entity, car_box(world, models, entity, self.dt)?.user))
+            });
+            let Some((entity, car)) = car else {
+                return false;
+            };
+            // Its record must not be sent below the lanes, where it would never have a car again.
+            wreck.fell |= car.pos.0.y < wreck.height_m - FALLEN_M;
+            if wreck.fell {
+                return true;
+            }
+            if let Some(at) = world.get_mut::<MemberPose>(entity) {
+                at.pos = car.pos.offset(car.ahead);
+            }
+            wreck.rear = car.pos.offset(-car.ahead);
+            true
+        });
+    }
+
+    /// The cars that crashed in this tick, once.
+    pub(crate) fn take_crashed(&mut self) -> Vec<AgentId> {
+        std::mem::take(&mut self.crashed)
+    }
+
     /// Every car stands: there are no lanes this tick.
     pub(crate) fn stand(&mut self, world: &mut World, live: &LiveMembers) {
         self.let_go(world, live);
+        self.keep_wrecks(world, live);
         for id in self.runs.keys() {
             if let Some(entity) = live.entity(*id) {
                 stand(world, entity);
@@ -408,17 +541,24 @@ impl TrafficVehicles {
         if self.runs.remove(&id).is_some_and(|run| run.has_body) {
             self.bodies -= 1;
         }
+        self.wrecks.remove(&id);
     }
 
     /// The cars that are to go as soon as nobody sees either end of them, ascending, each with
-    /// where its tail is: those at the end of the road, those whose road went, and those that are
-    /// too many.
+    /// where its tail is: those at the end of the road, those whose road went, those that are too
+    /// many, and those that crashed a while ago or fell.
     pub(crate) fn leaving(&self) -> Vec<(AgentId, WorldPos)> {
         let at_end = self.traffic.flow.at_end();
         let leaves = |(id, run): (&AgentId, &Run)| {
             (run.lost || run.leaves || at_end.binary_search(id).is_ok()).then_some((*id, run.rear))
         };
-        self.runs.iter().filter_map(leaves).collect()
+        let mut leaving: Vec<_> = self.runs.iter().filter_map(leaves).collect();
+        let is_old =
+            |wreck: &Wreck| wreck.fell || (self.ticks - wreck.since) as f32 * self.dt >= WRECK_S;
+        let old = self.wrecks.iter().filter(|(_, wreck)| is_old(wreck));
+        leaving.extend(old.map(|(id, wreck)| (*id, wreck.rear)));
+        leaving.sort_unstable_by_key(|(id, _)| *id);
+        leaving
     }
 
     /// Whether members of this archetype get a car.
@@ -548,6 +688,7 @@ impl TrafficVehicles {
             overhang_m: (half_length + axle_m).max(0.0),
             length_m,
             pos: front,
+            middle: front.offset(forward * -half_length),
             rear,
             has_body: false,
             asks_from: 0,
@@ -610,6 +751,23 @@ fn is_car(lanes: &LaneGraph, id: LaneId) -> bool {
     lanes.lane(id).is_some_and(|l| l.kind() == LaneKind::Car)
 }
 
+/// A vehicle's box on the road, its speed and its mass.
+fn striker(
+    world: &World,
+    models: &VehicleModels,
+    entity: Entity,
+    vehicle: &Vehicle,
+    dt: f32,
+) -> Option<Striker> {
+    let desc = models.get(vehicle.model)?.desc();
+    let user = RoadUser::vehicle(world, entity, desc)?;
+    Some(Striker::new(user, desc.chassis.mass_kg, dt))
+}
+
+fn car_box(world: &World, models: &VehicleModels, entity: Entity, dt: f32) -> Option<Striker> {
+    striker(world, models, entity, world.get::<Vehicle>(entity)?, dt)
+}
+
 fn take_body(world: &mut World, live: &LiveMembers, id: AgentId, run: &mut Run, bodies: &mut u32) {
     if let Some(entity) = live.entity(id) {
         take_path_body(world, entity);
@@ -660,6 +818,7 @@ fn drive(
         at.pos = pose.pos;
     }
     run.pos = pose.pos;
+    run.middle = pose.pos.offset(pose.forward * (-0.5 * run.length_m));
     true
 }
 

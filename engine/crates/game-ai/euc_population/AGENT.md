@@ -58,6 +58,10 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
 - Who has a body is at the end of `TrafficVehicles::step` (POP-28). The flow must not learn of it, and a car's fidelity
   stays Kinematic, or `let_go` takes it for the game's. `give_path_body` may refuse. Tests: `tests/traffic_bodies.rs`;
   `the_flow_does_not_notice` comes first.
+- `src/crashes.rs` says whether a car is about to be struck, one tick ahead, so that physics has two dynamic bodies when
+  they touch. A car that crashed leaves the flow at once and is a wreck in `TrafficVehicles` until it goes unseen; it is
+  a road user and may strike others. Finding who is struck reads the world only; `leave_path` comes after. Compare
+  `bench_crash_watch` before and after a change. Tests: `tests/crashes.rs`.
 - `src/road_users.rs` is what the cars see that is not theirs: boxes that move, found along each car's own way. A road
   user never moves a car: it is only a gap and a speed for the rules that are there. A car at a line must see through
   the junction, or it stops inside. The flow's own cars never see each other this way. Tests: `tests/road_users.rs`.

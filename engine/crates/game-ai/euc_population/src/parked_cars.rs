@@ -150,7 +150,8 @@ impl Others {
         };
         for (entity, vehicle) in vehicles.iter(world) {
             if !bodies.iter().any(|b| b.entity == entity) {
-                let found = RoadUser::vehicle(world, models, entity, vehicle);
+                let model = models.get(vehicle.model);
+                let found = model.and_then(|m| RoadUser::vehicle(world, entity, m.desc()));
                 self.found.extend(found);
             }
         }

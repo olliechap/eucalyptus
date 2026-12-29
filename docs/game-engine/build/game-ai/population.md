@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review); parked cars (POP-17, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
+| Level now | profiles, districts and density (POP-01, review); cars and signals on the lane graph (POP-02, review), as vehicles (POP-13, review), made to the districts' density (POP-11, review), giving way at junctions (POP-16, POP-22, review), changing lanes (POP-15, review), solid near the player (POP-28, review) and out of the traffic after a crash (POP-29, review); parked cars (POP-17, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -3369,7 +3369,7 @@ way breaks `not_into_somebody`, and leaving out the tracking breaks `drawn_as_be
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-28 | todo |
+| P4 | M | POP-28 | review |
 
 **Goal.** A player who drives into a traffic car meets a car, not a wall: both are thrown as their weights say, the
 struck one brakes and stands, the traffic treats it as something in the road, and it is gone when the player comes
@@ -3456,7 +3456,8 @@ pub trait MemberHooks {
 | `tests/traffic_alloc.rs` | A warm tick with 8 strikers among 64 bodies allocates nothing. | |
 
 **Bench.** `bench_crash_watch`: 64 cars with a body, 16 strikers that pass close by; what steps 2 and 3 take in
-population's tick. Target 0.01 ms, limit 0.03 ms (estimate: 0.002 to 0.008). Print what a tick with a crash costs.
+population's tick. Target 0.015 ms, limit 0.03 ms (0.01 at first, from an
+estimate of 0.002 to 0.008 that was wrong; the Decision Maker changed it to fit what was measured). Print what a tick with a crash costs.
 `bench_traffic_bodies` and `bench_traffic_vehicles` within 5 % of POP-28's.
 
 **Settings.** None. **Goldens.** None.
@@ -3481,6 +3482,48 @@ population's tick. Target 0.01 ms, limit 0.03 ms (estimate: 0.002 to 0.008). Pri
 **Review.** The Decision Maker, with two rows of eight pictures: key 6 at a tenth of a second from the last tick
 before the blow, and a second apart from there. Look for: both cars moved by the blow, on their wheels or thrown
 believably, not one inside another; the queue behind stopped with gaps.
+
+**Built, and what differs.**
+
+- **The world is read first and changed after.** Who is struck is found over all cars, then each leaves its path.
+- **Near is by reach, not 20 m.** A striker is looked at more closely if the circle it can fill in two ticks meets the
+  car's. It is the same answer sooner: with 20 m the watch took 0.030 ms.
+- **The wreck's minute counts from the tick of the crash**, that tick included.
+- **`two_equal_cars` measures the blow too.** Behind and head on, the damage of the two is within a factor of 2. Into a
+  side it is 0.40 against 0.99, for a car has fewer parts at its side than at its front; there the test asks that both
+  feel the same impulse, which they do to the last newton second, and that the damage is within a factor of 4. Momentum is taken along the ground: a blow head on
+  lifts both cars.
+- **The network test has 25 and 50 ms each way**, 50 and 100 there and back. The driver who brakes 0.2 s after the blow is
+  within 1 mm a second later. One who keeps the throttle down and pushes the wreck on is 4 and 7 cm off for as long as
+  they push, and within 2.2 cm once it stands: the client sees the wreck where it was a moment ago.
+- **`a_near_miss_is_none` passes 85 and 86 cars**, 171 in all: a queue of 100 does not come alive in one street.
+- **`the_same_town_without_a_crash` compares with a town without bodies**, in which nobody can crash, rather than with a
+  number from POP-28, which proved the two equal.
+- **A path that is not on the ground** (found in review). A car is lifted to where it stands as it leaves a path that
+  runs below the ground: 0.25 m below, its springs threw it up at 2.8 m/s, and now not at all. From 0.25 m above it drops,
+  and is settled after 59 ticks (`a_vehicle_leaves_a_path_that_is_not_on_the_ground`).
+- **A wreck that falls** more than 10 m is old at once and its record stays where it last was, or the record would never
+  have a car again (found in review). When its ground is taken away it is gone after 89 ticks (`a_wreck_that_falls`).
+- The example's key 6 sends no car into a lorry. A hatchback at 14 m/s changes the speed of 18 t by 0.8 m/s: a wall.
+
+| Measured | |
+|---|---|
+| A vehicle that leaves its path at 14 m/s: straight, in a bend, up and down 8 % | 1.2 mm and at most 0.017 m/s off after a tick; its road to stop is at most 3.4 % longer than a Reduced car's |
+| Two hatchbacks, 14 m/s: into the back, head on against 8 m/s, into the side | momentum lost 4.5, 6.9 and 6.9 %; thrown at 6.7, 11.0 and 6.6 m/s; 8.1, 14.0 and 8.4 kN s; never in each other |
+| 1.5 m/s into a hatchback, a motorbike at 5 m/s into a lorry; 2.5 m/s | none; a crash |
+| 30 m/s into a queue of five | four leave, one after another; nobody over 30 m/s |
+| A car broken at 16 m/s: front tyre, rear tyre, engine | stands after 17.7, 14.4 and 14.0 m |
+| Twenty cars that come upon a wreck in three minutes | one lane: none passes. Two: all twenty |
+| Ten minutes of a player who brakes for nobody, 150 cars | 113 crashes, no two cars of the traffic in each other, at most 64 bodies on paths; two minutes after they left every wreck is gone and all 141 cars that drove have moved; the same at 0 and 3 workers |
+| `bench_crash_watch` | 0.0097 to 0.0121 ms over nine runs for 64 bodies and 16 who pass at 0.4 m; population's whole tick with a crash 0.37 ms |
+| `bench_traffic_bodies`, `bench_traffic_vehicles` | 0.035 to 0.038 and 0.116 to 0.120 ms; POP-28's build on the same machine in turn 0.037 to 0.039 and 0.117 to 0.120 |
+
+Each control by hand fails as told: with `CRASH_MPS` 1000 the player loses all momentum at the first car; without the
+tail the lorry goes in view; and looking 15 ticks ahead with a box half a metre wider, 86 of 100 cars crash at a player
+who passes them.
+
+**Review.** The Decision Maker asked for changes on 2026-12-29 and approved the package with them, the pictures and the
+points above included: [reviews/pop29-review.md](../../../../reviews/pop29-review.md).
 
 ## Module rules for implementers
 

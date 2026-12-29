@@ -1,5 +1,5 @@
-//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-27, POP-28), against
-//! `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
+//! The traffic and parking benches the perf gate reads (POP-02, POP-13, POP-17, POP-27, POP-28, POP-29),
+//! against `verify/baselines/reference/euc_population.json` and the module spec's budget table. Run
 //! them by hand optimised:
 //! `cargo test --release -p euc_population --test bench -- --ignored --nocapture`.
 //!
@@ -16,15 +16,16 @@ mod town;
 use std::time::Instant;
 
 use euc_ecs::{Component, Entity, World};
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_nav::{LaneGraph, SignalState};
+use euc_physics::{Velocity, WorldTransform};
 use euc_population::{
     population_tick_on_lanes, AgentId, DensityCurve, DriverParams, MemberHooks, NoHooks,
     ParkedCars, ParkedStats, PopulationMember, PopulationProfile, RoadUser, TierRules, TierSource,
     Traffic, TrafficCar, TrafficFlow, TrafficVehicles, ViewCone,
 };
 use euc_reflect::Reflect;
-use euc_vehicles::KinematicPath;
+use euc_vehicles::{has_path_body, spawn_vehicle, Fidelity, KinematicPath, Vehicle, VehicleSpawn};
 use euc_verify_harness::bench;
 use town::Town;
 
@@ -362,6 +363,151 @@ fn bench_traffic_bodies() {
         ms / having,
         worst[0],
         worst[1]
+    );
+}
+
+fn set_fidelity(town: &mut Town, all: &[Entity], fidelity: Fidelity) {
+    for vehicle in all {
+        let vehicle = town.world.get_mut::<Vehicle>(*vehicle);
+        vehicle.unwrap().fidelity = fidelity;
+    }
+}
+
+/// [`town_of_vehicles`] with 64 bodies twice, and 16 vehicles that pass close by. In one of the two
+/// they are real ones while population runs, that may strike a car.
+struct Passing {
+    towns: [Town; 2],
+    strikers: [Vec<Entity>; 2],
+}
+
+impl Passing {
+    fn new() -> Self {
+        let mut strikers = [Vec::new(), Vec::new()];
+        let towns = [0, 1].map(|i: usize| {
+            let mut town = town_of_vehicles();
+            town::ground(&mut town.world, 1_000.0);
+            let near = [(70.0, 70.0), (230.0, 230.0), (70.0, 230.0), (230.0, 70.0)];
+            let near = near.iter().flat_map(|at| town::everywhere(at.0, at.1));
+            town.sources(near.collect());
+            for k in 0..16 {
+                let spawn = VehicleSpawn {
+                    fidelity: Fidelity::Kinematic,
+                    ..VehicleSpawn::at(town::HATCHBACK, town::at(-90.0, 10.0 * f64::from(k)))
+                };
+                strikers[i].push(spawn_vehicle(&mut town.world, &spawn).unwrap());
+            }
+            for _ in 0..5 * HZ {
+                town.tick();
+            }
+            town
+        });
+        Self { towns, strikers }
+    }
+
+    /// Puts each striker 0.4 m from the side of a car that has a body, as fast as that goes.
+    fn pass(&mut self) {
+        for (town, strikers) in self.towns.iter_mut().zip(&self.strikers) {
+            let live = town.live().into_iter();
+            let having = live.filter(|car| has_path_body(&town.world, car.1));
+            let cars: Vec<Entity> = having.map(|car| car.1).step_by(4).collect();
+            for (car, striker) in cars.into_iter().zip(strikers) {
+                let slab = town.slab(car);
+                let (x, z) = slab.middle;
+                let ahead = Vec3::new(slab.ahead.0 as f32, 0.0, slab.ahead.1 as f32);
+                let off = slab.half.0 + town.slab(*striker).half.0 + 0.4;
+                let velocity = *town.world.get::<Velocity>(car).unwrap();
+                let pos = town::at(x, z).offset(ahead.cross(Vec3::Y) * off as f32);
+                let turn = (-ahead.x).atan2(-ahead.z);
+                let place = WorldTransform {
+                    position: pos,
+                    rotation: Quat::from_axis_angle(Vec3::Y, turn),
+                };
+                town.world.insert(*striker, place).unwrap();
+                town.world.insert(*striker, velocity).unwrap();
+            }
+        }
+    }
+
+    /// By how many ms those who may strike make population's tick longer.
+    fn tick(&mut self) -> f64 {
+        self.pass();
+        let mut took = [0.0; 2];
+        let first = self.towns[0].tick as usize % 2;
+        for i in [first, 1 - first] {
+            let town = &mut self.towns[i];
+            if i == 0 {
+                set_fidelity(town, &self.strikers[0], Fidelity::Full);
+            }
+            let start = Instant::now();
+            town.populate();
+            took[i] = start.elapsed().as_secs_f64() * 1_000.0;
+            if i == 0 {
+                set_fidelity(town, &self.strikers[0], Fidelity::Kinematic);
+            }
+            town.world.run_schedule();
+        }
+        took[0] - took[1]
+    }
+
+    /// One of them turns into the car beside it and strikes it: what population's tick takes in ms.
+    fn crash(&mut self) -> f64 {
+        self.pass();
+        let town = &mut self.towns[0];
+        let before = town.flow().ids().count();
+        let striker = self.strikers[0][3];
+        let ahead = town.slab(striker).ahead;
+        let aside = Vec3::new(ahead.0 as f32, 0.0, ahead.1 as f32).cross(Vec3::Y);
+        let turns = Velocity {
+            linear: aside * -20.0,
+            ..Velocity::default()
+        };
+        town.world.insert(striker, turns).unwrap();
+        set_fidelity(town, &[striker], Fidelity::Full);
+        let start = Instant::now();
+        town.populate();
+        let ms = start.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(town.flow().ids().count(), before - 1);
+        ms
+    }
+}
+
+#[test]
+fn the_strikers_of_the_bench_pass_by() {
+    let mut passing = Passing::new();
+    for _ in 0..5 * HZ {
+        passing.tick();
+    }
+    let [with, without] = &passing.towns;
+    assert!(bodies(with) >= 60, "{}", bodies(with));
+    assert_eq!(with.flow().state_hash(), without.flow().state_hash());
+    passing.crash();
+}
+
+#[test]
+#[ignore = "bench: run by hand in release"]
+fn bench_crash_watch() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = bench::exclusive();
+    let mut passing = Passing::new();
+    let (mut worst, mut ticks, mut having) = (0.0f64, 0u32, 0);
+    let samples: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let mut spent = 0.0;
+            for _ in 0..TICKS {
+                let ms = passing.tick();
+                worst = worst.max(ms);
+                spent += ms;
+                having += bodies(&passing.towns[0]);
+                ticks += 1;
+            }
+            spent / f64::from(TICKS)
+        })
+        .collect();
+    bench::record("euc_population::bench_crash_watch", "ms", &samples);
+    println!(
+        "{:.1} bodies and 16 who pass, worst tick {worst:.4} ms more; one with a crash {:.4} ms",
+        f64::from(having) / f64::from(ticks),
+        passing.crash()
     );
 }
 
