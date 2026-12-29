@@ -3530,7 +3530,7 @@ lanes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-15 | todo |
+| P4 | S | POP-15 | review |
 
 **Goal.** Know where the tick of `bench_traffic_density` goes, and take out what is cheap to take out. **It begins
 with a measurement and may end there.** The target of 0.5 ms is kept today, so nothing waits for it.
@@ -3566,6 +3566,36 @@ as before, by CITYHASH and by the hash of `Drive` over 60 s, printed on the comm
 before.
 
 **Review.** The Decision Maker, with the table. No pictures.
+
+**Built, and what differs.** Measured, nothing changed. A world cannot be cloned, but `Drive` runs the same each time, so
+it was made anew for each run. 3,600 ticks, in 474 of which cars were made (378) or went (386). In ms, the best of 15 runs
+for each tick, in the build container:
+
+| Part | Mean | Mean where a car is made or goes | Worst |
+|---|---|---|---|
+| Flow and signals | 0.105 | 0.110 | 0.236 |
+| Paths of the cars | 0.037 | 0.038 | 0.057 |
+| Tiers | 0.017 | 0.018 | 0.022 |
+| Records, the list of the live | 0.015 | 0.016 | 0.020 |
+| Road users, crashes | 0.012 | 0.012 | 0.018 |
+| Looking for places | 0.011 | 0.074 | 0.351 |
+| Making cars, and records that come alive | 0.009 | 0.059 | 0.348 |
+| Counting and targets | 0.006 | 0.005 | 0.182 |
+| Changes of tier, cars that go | 0.003 | 0.010 | 0.029 |
+| Bodies | 0.002 | 0.002 | 0.069 |
+| Entities and hooks | 0.001 | 0.007 | 0.027 |
+| The rest | 0.001 | 0.002 | 0.003 |
+| The whole | 0.222 | 0.361 | 0.995 |
+
+`bench_traffic_density`, three runs: 0.243, 0.244 and 0.245 ms.
+
+With the best of five, as step 1 says, the worst tick was 1.067 ms in one try and 1.037 in another, 7 and 4 % over the line
+of 1 ms. The Decision Maker waived that line: it lies in the noise of the machine, and 1 ms once in half a second is no
+hitch. Ruling: `reviews/lgt67-ruling.md`.
+
+**Limit.** Looking for places goes over all lanes, about 0.09 ms of such a tick at 14,784 lanes, and grows with the town.
+Skip far lanes by their chunks once a town has more than about 50,000 loaded lanes, or once `bench_traffic_density` is
+over 0.4 ms.
 
 ### POP-25 Cars that stop at the kerb
 
