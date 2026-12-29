@@ -721,7 +721,7 @@ fn a_spot_has_one_holder() {
 /// A town with this seed, in every tick. How many drove off.
 fn one_holder(seed: u64) -> u32 {
     const COUNT: u64 = 150;
-    let minutes = if cfg!(debug_assertions) { 2 } else { 10 };
+    let minutes = if cfg!(debug_assertions) { 4 } else { 10 };
     let stops = StopsAgain {
         seed,
         stops_s: (5.0, 40.0),
