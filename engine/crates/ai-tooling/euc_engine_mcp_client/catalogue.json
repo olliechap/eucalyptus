@@ -9255,7 +9255,7 @@
           },
           "name": "pop_agent",
           "permission": "world.read",
-          "summary": "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district. With at_tick it gives where the record puts it at that tick.",
+          "summary": "Returns a member by id: kind, archetype, seed, tier and the tick it last changed, flags, where it is (a live member's entity pose, else along its record's dwell or trip), its activity, errand count, motion, virtual band, entity and district; and for a car of the traffic that is driving somewhere its trip: the place, whether it stops there, the junctions left on the way planned so far (null while it waits for a plan) and whether it stands there. With at_tick it gives where the record puts it at that tick.",
           "title": "Read one agent",
           "version": 1
         },
