@@ -465,3 +465,15 @@ Decision Maker (delegated by the project owner). By reading only; nothing was bu
 2. **`STANDARD_HASHES_BEFORE_VT`: re-recording foliage's hash is right.** The only shader text that differs is the parameter in foliage's model word, 0 to 64 (`PARAM_NO_PUDDLES`), as ENV-35's text foresaw. A game's own foliage materials on the standard model are cooked again too. If any other hash moves it comes back. The hash moved in ENV-35's commit and was recorded six commits later, so the test fails on the commits between.
 3. **How `engine/ci/web-storage-targets.ron` is updated.** Two listed tests were renamed (`skin_and_sky_are_left_alone`, `other_renderers_draw_it_per_vertex`), for which the tool asks for `web-storage --full --update`. That run was ruled for, and tried: it was stopped by the session's 2-hour limit after 2,129 of 3,390 tests, none failed. The approved fallback was then used once: only the two dead entries and their comments were taken out by hand, and `web-storage --update` wrote the rest.
 4. **Still owed.** `web-storage --full` must pass before any package of this ruling is marked `done`, on a machine that can run it to its end. If it changes the file, the diff comes back for a ruling. It does not hold up the merge.
+
+## Fourth addendum, 2026-12-29: `web-storage-targets.ron`, the diff
+
+Decision Maker (delegated by the project owner). The old and new files were compared by script, and the saved logs were read.
+
+**Approved, on condition that plain `web-storage` passes on the merged tree with the file as committed.**
+
+- 95 entries became 100: the two renamed tests went, seven were added, the other 93 keep their order. `exempt`, `exempt_crates`, `features` and `profile_absent` are unchanged.
+- 684 pipelines became 730: 14 went and 60 are new. Each of the 14 is back under a new signature. The causes given (the weather bindings, the sea, VFX-23's map) are inferred from what each package changed, not proved. `char.gbuffer.two_sided` is CHAR-51's: the old list had not caught up.
+- The tool skips tests reached only through helpers. In place of naming them, every test of ten crates was run under the same profile: no pipeline is missing from the file and none is over 8. Tests of the other scanned crates are left to the full run that is owed.
+- `euc_renderer`'s `bench_frame_steady_state` allocates 105 times against its 95 under the web profile, and 93 as the gate runs it. The step does not run it and its bound stays. `main` was not tried under the profile.
+- If the plain step takes over its 600 s, say so in the PR and file it; do not trim entries by hand. If the file has to change again, the new diff comes back.
