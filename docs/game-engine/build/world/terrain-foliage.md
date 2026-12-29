@@ -5777,7 +5777,7 @@ default continuous detection.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | TERR-44, TERR-11, NAV-05, NAV-30 | todo |
+| P5 | M | TERR-44, TERR-11, NAV-05, NAV-30 | review |
 
 **Goal.** A path goes round trunks and boulders. The bake cuts out what a solid instance stands on, from the shapes
 that physics has. In a level with a `TileCache`, a tree that falls gives its ground back.
@@ -5986,3 +5986,35 @@ its limits; no golden moved; the texts are right; `cargo run -p xtask -- ci --af
 
 **If it grows past an M.** Steps 6 and 7 with their tests go to a package of their own. Then the offline bake has
 trees, and `TileCache::build` refuses a `NavInput` with obstacles by name rather than leaving them out.
+
+**Built, and what differs.** As written, with these differences:
+
+- *A leaning trunk* is cut where the last of its underside passes the agent's head, `agent.height_m + radius_m` times the
+  sine of the lean, and not where its axis does.
+- *Links* are walled off in every column that an outline touches, half a column's diagonal round it, so that a thin
+  post stands in one at least.
+- *Arrival* in the measurement is within 6 m of the goal, and whoever arrives is taken out: the packing round a goal is
+  not what is measured. A fifth cell has the thick one's trees at full size.
+- `carve_by_columns_is_carve_by_cells` is in `src/raster.rs`, since `carve` is not public.
+- *One control shows nothing.* An obstacle's id left with a tile it has moved from costs a look at each rebuild and
+  changes no tile, since the carving goes by where the obstacle is. All others have failed by hand: no carving, the
+  turn the other way, one column too few, no check, a bad obstacle dropped by `gather`, no wall for links, the carved
+  grid kept in the cache, a covered tile left out, a cache that does not carve, a move that forgets the old tile; no
+  scale, no turn, no rule for the step or the head, no footprints, a cell with its own list only, no `update`.
+- *Physics and floor inside.* A solid box of 1 to 4 m a side and 3 m high, baked as triangles, leaves no floor inside
+  it: the space under its top is solid to the bake.
+
+`measure_trees_in_the_navmesh` on the 4-core container, 2026-12-29, with NAV-30's crowd:
+
+| Cell | Solid, obstacles | Mean tile, largest, cell | Bake of a tile | One felled, a tile | 1,000 paths: found, mean, times straight | Crowd: a step, 95 % there |
+|---|---|---|---|---|---|---|
+| Empty | 0, 0 | 2.4 KB, 2.4 KB, 0.04 MB | 39 ms | | all, 0.006 ms, 1.00 | 0.41 ms, 2,169 ticks |
+| Forest | 79, 77 | 7.7, 11.1, 0.12 | 27 | 11.1 ms | all, 0.05 ms, 1.03 | 0.42, 2,586 |
+| Thick | 1,500, 1,085 | 26.9, 35.9, 0.43 | 22 | 4.8 | all, 0.37 ms, 1.04 | 0.49, 2,590 |
+| Thicker | 4,900, 3,550 | 78.5, 89.5, 1.26 | 25 | 7.8 | all, 1.25 ms, 1.04 | 0.63, 3,430 |
+| Thick, full size | 1,500, 1,500 | 36.1, 46.3, 0.58 | 21 | 5.6 | all, 0.58 ms, 1.06 | 0.54, 3,125 |
+
+The carving was not timed alone: a tile with trees bakes faster than an empty one. No contour was dropped, no path
+and no agent was ever inside a solid part, and the flow field covered all 200 agents
+after 18 ticks at most. Every limit holds. A felled tree misses the spec's row of 1 ms for a tile, as every obstacle
+does at the default 32 m and 0.15 m (NAV-31).

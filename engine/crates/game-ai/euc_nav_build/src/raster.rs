@@ -523,3 +523,103 @@ pub(crate) fn wall_off(grid: &mut Compact, obstacle: &Obstacle) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use euc_math::{Rng, StreamId};
+
+    use super::*;
+
+    /// `carve` over every cell, as it was before it walked only the columns near the obstacle.
+    fn carve_all(grid: &mut Compact, obstacle: &Obstacle, radius: f32, height: f32) {
+        let s = grid.spec;
+        let covers = covers(obstacle, radius);
+        let (base, top) = obstacle.upright();
+        for cell in &mut grid.cells {
+            let x = s.min.x + (cell.x as f32 + 0.5) * s.cs;
+            let z = s.min.z + (cell.z as f32 + 0.5) * s.cs;
+            let y = s.min.y + cell.floor as f32 * s.ch;
+            if covers(x, z) && y + height >= base && y <= top {
+                cell.area = NULL_AREA;
+            }
+        }
+    }
+
+    #[test]
+    fn carve_by_columns_is_carve_by_cells() {
+        // Two storeys of 40 by 30 columns, one of them with a hole in it.
+        let spec = GridSpec {
+            w: 40,
+            d: 30,
+            min: Vec3::new(-3.1, -1.0, 7.7),
+            cs: 0.15,
+            ch: 0.1,
+            border: 4,
+            inner: 22,
+        };
+        let (mut columns, mut cells) = (Vec::new(), Vec::new());
+        for z in 0..spec.d {
+            for x in 0..spec.w {
+                let start = cells.len() as u32;
+                for floor in [10, 45] {
+                    if floor == 45 && (10..14).contains(&x) {
+                        continue;
+                    }
+                    cells.push(Cell {
+                        x,
+                        z,
+                        floor,
+                        ceil: floor + 30,
+                        nbr: [u32::MAX; 4],
+                        area: 1,
+                    });
+                }
+                columns.push((start, cells.len() as u32 - start));
+            }
+        }
+        let grid = Compact {
+            spec,
+            climb: 4,
+            columns,
+            cells,
+            solids: std::sync::Arc::new(vec![Vec::new(); (spec.w * spec.d) as usize]),
+        };
+        let areas = |grid: &Compact| grid.cells.iter().map(|c| c.area).collect::<Vec<_>>();
+        let mut rng = Rng::stream(45, StreamId::from_name("carve"));
+        let mut some = 0;
+        for n in 0..500 {
+            // Up to 1.5 m past the grid on every side.
+            let center = Vec3::new(
+                spec.min.x - 1.5 + rng.f32() * 9.0,
+                rng.f32() * 5.0 - 2.0,
+                spec.min.z - 1.5 + rng.f32() * 7.5,
+            );
+            let (a, b, height) = (rng.f32() * 1.5, rng.f32() * 1.5, rng.f32() * 3.0);
+            let obstacle = match n % 3 {
+                0 => Obstacle::Cylinder {
+                    center,
+                    radius: a,
+                    height,
+                },
+                1 => Obstacle::Box {
+                    min: center,
+                    max: center + Vec3::new(a, height, b),
+                },
+                _ => Obstacle::Turned {
+                    center,
+                    half_x: a,
+                    half_z: b,
+                    yaw_rad: rng.f32() * 7.0 - 3.5,
+                    height,
+                },
+            };
+            let radius = rng.f32() * 0.6;
+            let (mut one, mut other) = (grid.clone(), grid.clone());
+            carve(&mut one, &obstacle, radius, 1.8);
+            carve_all(&mut other, &obstacle, radius, 1.8);
+            assert!(areas(&one) == areas(&other), "{n}: {obstacle:?}, {radius}");
+            some += u32::from(areas(&one) != areas(&grid));
+        }
+        assert!(some > 200, "{some}");
+    }
+}
