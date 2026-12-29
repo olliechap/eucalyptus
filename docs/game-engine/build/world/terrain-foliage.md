@@ -5992,7 +5992,10 @@ trees, and `TileCache::build` refuses a `NavInput` with obstacles by name rather
 - *A leaning trunk* is cut where the last of its underside passes the agent's head, `agent.height_m + radius_m` times the
   sine of the lean, and not where its axis does.
 - *Links* are walled off in every column that an outline touches, half a column's diagonal round it, so that a thin
-  post stands in one at least.
+  post stands in one at least. By the review the wall ends at what is over the obstacle, so a trunk under a deck leaves
+  the deck's links alone.
+- *Places.* `baked_obstacle` counts in the input that was built from, after `gather`. The guide sets the obstacles after
+  it.
 - *Arrival* in the measurement is within 6 m of the goal, and whoever arrives is taken out: the packing round a goal is
   not what is measured. A fifth cell has the thick one's trees at full size.
 - `carve_by_columns_is_carve_by_cells` is in `src/raster.rs`, since `carve` is not public.
@@ -6001,8 +6004,9 @@ trees, and `TileCache::build` refuses a `NavInput` with obstacles by name rather
   turn the other way, one column too few, no check, a bad obstacle dropped by `gather`, no wall for links, the carved
   grid kept in the cache, a covered tile left out, a cache that does not carve, a move that forgets the old tile; no
   scale, no turn, no rule for the step or the head, no footprints, a cell with its own list only, no `update`.
-- *Physics and floor inside.* A solid box of 1 to 4 m a side and 3 m high, baked as triangles, leaves no floor inside
-  it: the space under its top is solid to the bake.
+- *Physics and floor inside.* A solid box 3 m high that stands on the ground, baked as triangles, leaves no floor inside
+  it. One of 2 to 4 m a side whose underside is 0.05 to 0.6 m below the ground does leave an island inside, as
+  rocks usually would (NAV-34; older than this package). Obstacles leave none.
 
 `measure_trees_in_the_navmesh` on the 4-core container, 2026-12-29, with NAV-30's crowd:
 

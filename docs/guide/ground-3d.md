@@ -57,16 +57,24 @@ let ground = ground.with_foliage(trees);        // before the call that register
 
 Whoever walks a navmesh knows of trees only if its bake does. `footprints` says what each solid instance blocks, from
 the shapes above, and the bake cuts that out. Terrain and navigation do not know each other, so your cook has the few
-lines between them, for each cell:
+lines between them. For one cell, `layout` being the world's `NavCellLayout`:
 
 ```rust
 let agent = AgentProfile::human();
 let who = FoliageNavAgent { step_m: agent.max_step_m, height_m: agent.height_m };
+let origin = layout.cell_origin(cell);
+// The bake reads a little past the cell's edges, so everything here is of the cell and its eight neighbours.
+let mut floors = Vec::new();
 let mut blocked: Vec<Obstacle> = Vec::new();
-// The cell's own list and those of its eight neighbours: a boulder on the edge is in both bakes.
-for (from, data) in lists {
-    for print in shapes.footprints(&grid, from, (0..).zip(&data.instances), &who) {
-        let (center, height) = (print.base.relative_to(cell_origin), print.height_m);
+for from in cell_and_neighbours {
+    let nav = terrain.nav_grid(from, &TerrainNavConfig::default())?;
+    let areas = nav.quads.iter().map(|q| q.area().map_or(AreaId::NULL, |_| AreaId::WALKABLE)).collect();
+    let corner = nav.origin.relative_to(origin);
+    floors.push(HeightGrid::new(corner, nav.spacing_m, u32::from(nav.resolution), nav.heights, areas)?);
+
+    let list = &lists[&from];                   // FoliageCellData::decode of its cooked list
+    for print in trees.footprints(&grid, from, (0..).zip(&list.instances), &who) {
+        let (center, height) = (print.base.relative_to(origin), print.height_m);
         blocked.push(match print.outline {
             FootprintOutline::Round { radius_m } => Obstacle::Cylinder { center, radius: radius_m, height },
             FootprintOutline::Box { half_x_m, half_z_m, yaw_rad } => {
@@ -75,17 +83,22 @@ for (from, data) in lists {
         });
     }
 }
-let input = NavInput::gather(&[&ground, &blocked], layout.bake_bounds(config.border_m(&agent)));
-let tiles = bake_block(&input, cell_origin, key_base, tiles_per_side, &agent, &config)?;
+let floors: Vec<&dyn NavGeometrySource> = floors.iter().map(|f| f as _).collect();
+let mut input = NavInput::gather(&floors, layout.bake_bounds(config.border_m(&agent)));
+input.obstacles = blocked;
+let side = layout.tiles_per_cell();
+let tiles = bake_block(&input, origin, layout.key_base(cell), (side, side), &agent, &config)?;
 ```
 
+- `trees` is the `FoliageColliders` from above. `with_foliage` takes it, so clone it for this.
 - What the agent steps over blocks nothing, and neither does a type without a shape. Another size of agent has another
   bake, with footprints of its own.
 - Nobody walks on a boulder: a hull blocks the box around it, and so does a hill made of one. For a hill, use a mesh
   collider and `PhysicsSource`.
-- **When one falls** in a level with a `TileCache`, take it out by its place in the list of obstacles:
-  `cache.baked_obstacle(i)` gives the id for `cache.remove_obstacle`; then `cache.update`. `print.index` is the tree's index in its cell,
-  so keep the two side by side. In a running game, `FoliageInstances::live(cell)` gives `footprints` what still stands.
+- **When one falls** in a level with a `TileCache`, take it out by its place in `input.obstacles`:
+  `cache.baked_obstacle(place)` gives the id for `cache.remove_obstacle`; then `cache.update`. So set the obstacles after
+  `gather`, as here, since `gather` leaves out what is outside its bounds; and keep the tree's cell and `print.index`
+  for each place. `FoliageInstances::live(cell)` gives `footprints` what still stands in a running game.
 - A data layer with trees of its own needs nav tiles of its own.
 
 ## Cut a tree down

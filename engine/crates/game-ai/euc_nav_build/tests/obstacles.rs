@@ -216,6 +216,59 @@ fn no_link_crosses_a_baked_obstacle() {
 }
 
 #[test]
+fn a_trunk_under_a_deck_leaves_its_links() {
+    let mut config = config();
+    config.auto_links.drops = true;
+    let profile = AgentProfile::default();
+    // A deck 3.5 m up over half of the ground, and trunks along its edge, on the ground.
+    let links = |obstacles: Vec<Obstacle>| {
+        let mut input = floor(16.0, 32.0, obstacles);
+        input.geometry.add_floor(0.0, 0.0, 16.0, 14.0, 3.5);
+        let level = bake_level(&input, WorldPos::ORIGIN, &profile, &config).unwrap();
+        let all = level.tiles.iter().flat_map(|t| t.links().to_vec());
+        all.map(|l| (l.start, l.end)).collect::<Vec<_>>()
+    };
+    let row = |z: f32, height| -> Vec<Obstacle> {
+        let center = |k: i32| v(0.4 + k as f32 * 0.8, 0.0, z);
+        let radius = 0.25;
+        (0..20)
+            .map(|k| Obstacle::Cylinder {
+                center: center(k),
+                radius,
+                height,
+            })
+            .collect()
+    };
+    let free = links(Vec::new());
+    assert!(free.len() > 3);
+    for z in [12.0, 13.5] {
+        assert!(links(row(z, 3.0)) == free, "{z}");
+    }
+    // Trunks that come up through it do stand in the way, and so do those where one would land.
+    assert_eq!(links(row(14.0, 6.0)), []);
+    assert_eq!(links(row(14.6, 3.0)), []);
+}
+
+#[test]
+fn a_place_counts_after_the_gathering() {
+    let (outside, inside) = (trunk(40.0, 8.0, 0.5), trunk(8.0, 8.0, 0.5));
+    let mine = vec![outside, inside];
+    let ground = floor(16.0, 16.0, Vec::new());
+    let bounds = Aabb::from_min_max(v(-1.0, -9.0, -1.0), v(17.0, 9.0, 17.0));
+    let input = NavInput::gather(&[&ground, &mine], bounds);
+    assert_eq!(input.obstacles, [inside]);
+    let (mut cache, mut mesh) = build(&input);
+    let bare = build(&ground).1.to_bytes();
+    assert!(mesh.to_bytes() != bare);
+    // Not at 1, its place in the list before.
+    assert_eq!(cache.baked_obstacle(1), None);
+    let id = cache.baked_obstacle(0).unwrap();
+    cache.remove_obstacle(id).unwrap();
+    cache.update(&mut mesh, 4).unwrap();
+    assert!(mesh.to_bytes() == bare);
+}
+
+#[test]
 fn a_baked_obstacle_goes_and_comes_back() {
     let trees = vec![
         trunk(10.0, 9.0, 0.6),

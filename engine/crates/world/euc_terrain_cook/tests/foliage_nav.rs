@@ -75,7 +75,8 @@ fn agent() -> FoliageNavAgent {
     }
 }
 
-/// What a world's nav cook does with a footprint.
+/// What a world's nav cook does with a footprint: with `Wood::ground` and `Wood::obstacles_from`, the
+/// code of "Keep characters off the trees" in `docs/guide/ground-3d.md`. Change one with the other.
 fn obstacle(from: &FoliageFootprint, origin: WorldPos) -> Obstacle {
     let center = from.base.relative_to(origin);
     let height = from.height_m;

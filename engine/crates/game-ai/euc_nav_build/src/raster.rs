@@ -503,13 +503,15 @@ pub(crate) fn carve(grid: &mut Compact, obstacle: &Obstacle, radius: f32, height
     }
 }
 
-/// Makes the columns an obstacle touches solid from its base up without an end, so that no
-/// automatic link goes through or over it.
+/// Makes the columns an obstacle touches solid from its base up, so that no automatic link goes
+/// through or over it: as far as what is over it, a deck or the next storey, or else without an end.
 pub(crate) fn wall_off(grid: &mut Compact, obstacle: &Obstacle) {
     let s = grid.spec;
     // Half a column's diagonal: a thin post stands in one column at least.
     let touches = covers(obstacle, s.cs * 0.71);
-    let base = ((obstacle.upright().0 - s.min.y) / s.ch).floor() as i32;
+    let (base, top) = obstacle.upright();
+    let row = |y: f32| ((y - s.min.y) / s.ch).floor() as i32;
+    let (base, top) = (row(base), row(top));
     let mut columns = columns_over(&s, obstacle, s.cs).peekable();
     if columns.peek().is_none() {
         return;
@@ -519,7 +521,10 @@ pub(crate) fn wall_off(grid: &mut Compact, obstacle: &Obstacle) {
         let x = s.min.x + (cx as f32 + 0.5) * s.cs;
         let z = s.min.z + (cz as f32 + 0.5) * s.cs;
         if touches(x, z) {
-            solids[(cz * s.w + cx) as usize].push((base, i32::MAX));
+            let column = &mut solids[(cz * s.w + cx) as usize];
+            let over = column.iter().map(|(lo, _)| *lo).filter(|lo| *lo >= top);
+            let end = over.min().unwrap_or(i32::MAX);
+            column.push((base, end));
         }
     }
 }

@@ -163,7 +163,8 @@ impl TileCache {
     }
 
     /// The id of [`NavInput::obstacles`]`[index]`, to take it out when it falls. `None` past the
-    /// input's end, or once it was removed.
+    /// input's end, or once it was removed. The index counts in the input that was built from:
+    /// [`NavInput::gather`] leaves out what is outside its bounds and puts earlier sources first.
     pub fn baked_obstacle(&self, index: usize) -> Option<ObstacleId> {
         let id = u32::try_from(index).ok().filter(|i| *i < self.baked)? + 1;
         (self.obstacles.contains_key(&ObstacleId(id))).then_some(ObstacleId(id))

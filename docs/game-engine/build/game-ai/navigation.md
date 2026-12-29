@@ -1994,7 +1994,7 @@ wall is chosen before the neighbours are looked at. Both are for NAV-32. An over
 | 6 | 1,477, 1,384 | 0.000 %, 0.027 % | 0.03 m, 0.10 m |
 
 `bench_crowd_1000`, medians of 11 in turn, before and after: 1.46 and 1.43 ms with 3 workers, 2.67 and 2.73 ms on one
-thread, 3.59 and 3.56 ms with paths of their own.
+thread, 3.59 and 3.56 ms with paths of their own. With the review's changes in, those are 3.29 and 3.32 ms (9 in turn).
 
 ### NAV-31 What a rebuilt tile costs
 
@@ -2037,6 +2037,23 @@ takes a straight line when nothing blocks it, and does not look at what the grou
 `Crowd` with a path of its own can walk through mud that its search went round. Found by reading: show it in a test
 first. A short cut then counts only if it does not cost more than the way it replaces, as `cut_across` does since
 NAV-30. To settle: whether the followers of a flow field do the same when they see their goal.
+
+### NAV-34 No floor inside a solid
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | NAV-05 | todo |
+
+**Why.** A closed solid whose underside is below the ground, baked as triangles, leaves walkable floor inside it when it
+is wider than the erosion takes away. A path never gets there, but "the nearest point on the mesh" can.
+
+**What.** Decide with a ruling between two ways: the space inside a closed solid is marked solid when `PhysicsSource`
+gives its triangles, or islands that no start point reaches are left out of the bake.
+
+**Tests.** A box of 1 to 4 m a side, 3 m high, with its underside at 0, −0.05, −0.3 and −0.6 m: no polygon inside. A
+room with a door and a cellar with stairs keep their floors. No golden moves, or each one that does is named.
+
+**Not in it.** Obstacles: they are cut out whatever the ground does.
 
 ## Module rules for implementers
 
