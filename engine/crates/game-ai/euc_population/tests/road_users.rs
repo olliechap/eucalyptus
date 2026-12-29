@@ -491,6 +491,7 @@ fn no_lights(g: &LaneGraph, signals: &mut TrafficController, lights: Lights) {
                     arms: ArmSet::of(&arms).unwrap(),
                     green_s: 12.0,
                 }],
+                ..SignalPlan::none()
             },
         };
         signals.set_plan(junction, plan).unwrap();

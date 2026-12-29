@@ -60,7 +60,7 @@ use crate::map_casters::{
 use euc_geometry_format::impostor::{frames_around, FrameWeight, Impostor, PlaneFormat};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
-use euc_renderer::deferred::{create_pipeline, gbuffer_uses};
+use euc_renderer::deferred::{create_pipeline, gbuffer_uses, GBUFFER_MODEL_WGSL};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::PassContext;
 use euc_renderer::{
@@ -1399,7 +1399,9 @@ fn fs_impostor(in: ImpOut) -> ImpGBuffer {
     out.albedo = vec4<f32>(s.albedo * in.p_tint, 1.0);
     out.normal_material = vec4<f32>(oct_encode(s.normal), s.surface.g, s.surface.b);
     // The standard model (word 0), no emission.
-    out.emissive = vec4<f32>(0.0);
+    // No instance to ask what the weather may lay here: water and snow, but no puddles, since a
+    // treetop faces up (`PARAM_NO_PUDDLES`, ENV-35).
+    out.emissive = vec4<f32>(0.0, 0.0, 0.0, gb_model_word(0u, 64u));
     out.motion = (clip.xy / clip.w - prev.xy / prev.w) * vec2<f32>(0.5, -0.5);
     // No GPU scene instance: 0, as other feature-drawn surfaces write.
     out.ids = 0u;
@@ -2602,7 +2604,7 @@ impl RenderFeature for ImpostorFeature {
         let layout = draw_layout(IMPOSTOR_PASS, &[BindingType::STORAGE_READ])?;
         let pool_layout = draw_layout("geometry.impostors.pool", &[BindingType::STORAGE_READ; 3])?;
         let prelude = format!(
-            "{VIEW_WGSL}{SCENE_WGSL}{IMPOSTOR_FRAMES_WGSL}\
+            "{VIEW_WGSL}{SCENE_WGSL}{GBUFFER_MODEL_WGSL}{IMPOSTOR_FRAMES_WGSL}\
              const IMP_SHADOW_CONSTANT_TEXELS: f32 = {IMPOSTOR_SHADOW_CONSTANT_TEXELS:?};\n\
              const IMP_SHADOW_SLOPE_TEXELS: f32 = {SHADOW_SLOPE_BIAS:?};\n\
              {IMPOSTOR_HEAD_WGSL}{IMPOSTOR_SEGMENT_WGSL}"

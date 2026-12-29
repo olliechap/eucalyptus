@@ -22,14 +22,18 @@ use euc_renderer::View;
 
 use crate::ocean::waves_at;
 use crate::water::{
-    drawn_levels, part_of, ripple_steepness, ripple_waves, seen_box, turn, Neighbours, Overlaps,
-    Ripples, Shape, Spread, Stood, WaterLook, APART_M, MAX_BODIES, RIPPLES,
+    drawn_levels, part_of, ripple_steepness, ripple_waves, seen_box, turn, Foot, Neighbours,
+    Overlaps, Ripples, Shape, Spread, Stood, WaterLook, APART_M, MAX_BODIES, RIPPLES,
+    VIEW_HEAD_BYTES,
 };
 
 /// `vec4`s of a river in the uniform before its three sets of ripples.
-const RIVER_HEAD_VECS: usize = 10;
+const RIVER_HEAD_VECS: usize = 11;
 pub(crate) const RIVER_BYTES: u64 = (RIVER_HEAD_VECS + 3 * RIPPLES) as u64 * 16;
-pub(crate) const RIVER_UNIFORM_BYTES: u64 = 16 + MAX_BODIES as u64 * RIVER_BYTES;
+/// Most rocks a view's rivers show white water round (ENV-41).
+pub(crate) const MAX_ROCKS: usize = 64;
+pub(crate) const RIVER_UNIFORM_BYTES: u64 =
+    VIEW_HEAD_BYTES + MAX_ROCKS as u64 * 16 + MAX_BODIES as u64 * RIVER_BYTES;
 
 /// Numbers of one vertex: its place and how far across it is (-1 to 1); the current on its
 /// section's centre line and the fall, along x and z; the section's depth and the way left to the
@@ -59,6 +63,16 @@ const PAIRS: usize = 1 << 22;
 /// A river's end stands in water less than the first of these below it, and by the second it is
 /// a fall.
 const FALL_M: [f64; 2] = [0.1, 0.5];
+/// The foot of a fall reaches a half width and this share of its drop out, and at most so far.
+const FOOT_SHARE: f64 = 0.5;
+const FOOT_MOST_M: f64 = 12.0;
+
+/// How much of a mouth an end `over_m` over the water below is: 1 where it runs in, 0 for a fall.
+fn mouth_strength(over_m: f64) -> f64 {
+    let below = (over_m - FALL_M[0]) / (FALL_M[1] - FALL_M[0]);
+    let below = below.clamp(0.0, 1.0);
+    1.0 - below * below * (3.0 - 2.0 * below)
+}
 
 /// A river's strip as the GPU holds it.
 #[derive(Clone, Debug)]
@@ -209,6 +223,12 @@ impl RiverShape {
     fn raised(&self, rise_m: f64) -> impl Iterator<Item = [[f64; 3]; 2]> + '_ {
         let up = move |[x, y, z]: [f64; 3]| [x, y + rise_m, z];
         self.boxes.iter().map(move |b| b.map(up))
+    }
+
+    /// The lowest and the highest it stands anywhere, `rise_m` above the authored surface.
+    pub fn stands_m(&self, rise_m: f64) -> [f64; 2] {
+        let none = [f64::INFINITY, f64::NEG_INFINITY];
+        (self.raised(rise_m)).fold(none, |s, [low, high]| [s[0].min(low[1]), s[1].max(high[1])])
     }
 
     /// How far the eye is from the river, or `None` when `view` shows none of it.
@@ -699,11 +719,7 @@ impl Meetings {
         let Settled { levels, drops, .. } = &self.settled;
         let river = &about.rivers[r];
         let end_m = river.shape.end_m(river.rise_m);
-        let strength = |level_m: f64| {
-            let below = (end_m - level_m - FALL_M[0]) / (FALL_M[1] - FALL_M[0]);
-            let below = below.clamp(0.0, 1.0);
-            1.0 - below * below * (3.0 - 2.0 * below)
-        };
+        let strength = |level_m: f64| mouth_strength(end_m - level_m);
         // How far the river is drawn over its sections.
         let up = river.rise_m - drops[r];
         let into = self.settled.ends[r].iter().map(|End { body, landing }| {
@@ -758,6 +774,55 @@ impl Meetings {
             (mouth.strength > 0.0).then_some(mouth)
         })
     }
+
+    /// Where river `r` of `about` falls into the lake, pool or river under its end: of those there,
+    /// the one a query would name, which may be the sea. `None` where it runs in level. `about` is
+    /// what was settled.
+    pub fn fall(&self, r: usize, about: &About<'_, '_>) -> Option<Foot> {
+        let river = &about.rivers[r];
+        let end_m = river.shape.end_m(river.rise_m);
+        let under = self.settled.ends[r]
+            .iter()
+            .map(|End { body, landing }| match *body {
+                EndsIn::Still(i, _) => {
+                    let (id, priority, level_m) = about.lakes.stood[i];
+                    (priority, level_m, id)
+                }
+                EndsIn::River(i) => {
+                    let other = &about.rivers[i];
+                    (other.priority, landing.y + other.rise_m, other.id)
+                }
+            });
+        let under = under.max_by(|a, b| {
+            (a.0.cmp(&b.0))
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
+        let sea = about.sea.as_ref().map(|sea| (sea.priority, sea.level_m));
+        let (height_m, into) = match (under, sea) {
+            // The sea has flooded what is there.
+            (Some((priority, height_m, _)), Some((its, level_m)))
+                if its
+                    .cmp(&priority)
+                    .then(level_m.total_cmp(&height_m))
+                    .is_gt() =>
+            {
+                (level_m, None)
+            }
+            (Some((_, height_m, into)), _) => (height_m, Some(into)),
+            (None, Some((_, level_m))) => (level_m, None),
+            (None, None) => return None,
+        };
+        let drop_m = end_m - height_m;
+        let strength = 1.0 - mouth_strength(drop_m);
+        let end = &river.shape.end;
+        (strength > 0.0).then(|| Foot {
+            at: [end.x, end.z],
+            radius_m: (end.half_width_m + FOOT_SHARE * drop_m).min(FOOT_MOST_M),
+            strength,
+            into,
+        })
+    }
 }
 
 /// The water a river runs into, as its uniform has it.
@@ -773,6 +838,13 @@ pub(crate) struct Mouth {
     into: Into,
 }
 
+impl Mouth {
+    /// Whether the water is the sea.
+    pub fn is_the_seas(&self) -> bool {
+        matches!(self.into, Into::Sea)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Into {
     /// A lake, whose ripples are measured from here.
@@ -786,6 +858,7 @@ enum Into {
 /// The sea a river may run into.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sea {
+    pub priority: i16,
     pub level_m: f64,
     /// Where its highest crest may reach.
     pub highest_m: f64,
@@ -851,7 +924,8 @@ fn river_ripples(ripples: &Ripples, set: usize, time_s: f64) -> OceanWaveState {
 }
 
 /// One river as the shader takes it, `RIVER_BYTES` long. `rise_m` is the queried rise and `drop_m`
-/// how far below it the river is drawn; the rest is as `body_uniform` has it.
+/// how far below it the river is drawn, and `rocks` where its rocks are among the view's; the rest is as `body_uniform` has it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn river_uniform(
     shape: &RiverShape,
     [rise_m, drop_m]: [f64; 2],
@@ -860,6 +934,7 @@ pub(crate) fn river_uniform(
     time_s: f64,
     anchor: [f64; 2],
     origin: WorldPos,
+    rocks: std::ops::Range<usize>,
 ) -> Vec<[f32; 4]> {
     let look = look.cleaned();
     let place = shape.plan.origin;
@@ -907,6 +982,7 @@ pub(crate) fn river_uniform(
         [flow[0] as f32, flow[1] as f32, own_steep, under_m as f32],
         a,
         b,
+        [look.foam, rocks.start as f32, rocks.end as f32, 0.0],
     ];
     debug_assert_eq!(lanes.len(), RIVER_HEAD_VECS);
     lanes.extend(own.iter().flatten().map(|w| w.phase));
@@ -939,6 +1015,36 @@ pub(crate) mod twin {
         let inside = inside * inside * (3.0 - 2.0 * inside);
         let inside = strength * inside * at.across * at.across;
         [turned, 1.0 - (1.0 - turned) * (1.0 - inside)]
+    }
+
+    /// The share of the surface that is white where the water runs at `speed` over `depth` metres and
+    /// falls by `fall` a metre (ENV-40).
+    pub fn foam_amount(speed: f32, depth: f32, fall: f32) -> f32 {
+        let step = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let froude = speed / (9.81 * depth.max(1e-3)).sqrt();
+        let steep = step(0.2, 0.6, fall) * step(0.5, 1.5, speed);
+        1.0 - (1.0 - step(0.7, 1.3, froude)) * (1.0 - steep)
+    }
+
+    /// The share that is white for one rock, `[x, z, radius, turn]` as the shader has it, `off` from
+    /// its centre in water that would run at `speed` there (ENV-41).
+    pub fn rock_foam(rock: [f32; 4], off: [f32; 2], speed: f32) -> f32 {
+        let step = |a: f32, b: f32, v: f32| {
+            let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (sin, cos) = rock[3].sin_cos();
+        let along = (off[0] * cos + off[1] * sin) / rock[2];
+        let across = (off[0] * sin - off[1] * cos) / rock[2];
+        let r = along.hypot(across);
+        let collar = (1.0 - step(1.0, 1.4, r)) * (1.0 - step(-0.3, 0.3, along / r.max(1e-3)));
+        let side = (1.0 - across * across).max(0.0);
+        let left = (1.0 - along / 6.0).max(0.0);
+        let slack = step(0.0, 1.0, along) * left * left * side * side;
+        step(0.4, 1.6, speed) * collar.max(slack)
     }
 
     pub fn flow(body: &[[f32; 4]], at: At) -> [f32; 2] {
@@ -1157,7 +1263,16 @@ mod tests {
 
     fn uniform(shape: &RiverShape, look: &WaterLook, time_s: f64) -> Vec<[f32; 4]> {
         let origin = at(0.0, 0.0, 0.0);
-        river_uniform(shape, [0.0; 2], look, None, time_s, [60.0, 0.0], origin)
+        river_uniform(
+            shape,
+            [0.0; 2],
+            look,
+            None,
+            time_s,
+            [60.0, 0.0],
+            origin,
+            0..0,
+        )
     }
 
     /// The way the pattern as a whole goes of its own is the one that a still picture carried along
@@ -1299,6 +1414,117 @@ mod tests {
                 }
                 before = now;
             }
+        }
+    }
+
+    #[test]
+    fn foam_amount_by_hand() {
+        let quick = |froude: f32| froude * (9.81f32 * 2.0).sqrt();
+        for (froude, want) in [(0.7, 0.0), (1.0, 0.5), (1.3, 1.0)] {
+            let got = twin::foam_amount(quick(froude), 2.0, 0.0);
+            assert!((got - want).abs() <= 1e-6, "Froude {froude}: {got}");
+        }
+        // Deep water at 2 m/s, down a weir.
+        for (fall, want) in [(0.2, 0.0), (0.4, 0.5), (0.6, 1.0)] {
+            let got = twin::foam_amount(2.0, 50.0, fall);
+            assert!((got - want).abs() <= 1e-6, "a fall of {fall}: {got}");
+        }
+        // Water that hardly runs is not white however steep it lies.
+        assert_eq!(twin::foam_amount(0.4, 50.0, 1.0), 0.0);
+    }
+
+    /// The foot of a fall, for a river 8 m wide that ends `drop_m` over a pond or another river.
+    #[test]
+    fn a_fall_has_a_foot() {
+        let point = |x: f64| RiverPoint {
+            pos: at(x, 0.0, 0.0),
+            width_m: 8.0,
+            depth_m: 1.0,
+            speed_mps: 1.0,
+        };
+        let shape = shape(&world(vec![point(0.0), point(50.0)]));
+        let pond = [[40.0, -9.0], [90.0, -9.0], [90.0, 9.0], [40.0, 9.0]];
+        let pond = Shape::new(&pond).unwrap();
+        let foot = |drop_m: f64, pond_priority: i16| {
+            let river = |id, priority, rise_m| Placed {
+                id: WaterBodyId(id),
+                priority,
+                rise_m,
+                look: WaterLook::river(),
+                shape: &shape,
+            };
+            // Another river of the same course lies under everything.
+            let rivers = [river(1, 5, drop_m), river(2, 0, -20.0)];
+            let stood: [Stood; 1] = [(WaterBodyId(9), pond_priority, 0.0)];
+            let lakes = Lakes {
+                stood: &stood,
+                levels: &[0.0],
+                look: &|_| WaterLook::lake(),
+                shape: &|_| &pond,
+            };
+            let about = About {
+                lakes,
+                rivers: &rivers,
+                sea: None,
+            };
+            let mut meetings = Meetings::default();
+            meetings.settle(&about, &mut Overlaps::new());
+            meetings.fall(0, &about)
+        };
+        assert_eq!(foot(0.05, 1), None);
+        for (drop_m, strength, radius_m) in [(0.3, 0.5, 4.15), (2.0, 1.0, 5.0), (90.0, 1.0, 12.0)] {
+            let foot = foot(drop_m, 1).unwrap();
+            assert!((foot.strength - strength).abs() <= 1e-3, "{foot:?}");
+            assert!((foot.radius_m - radius_m).abs() <= 1e-6, "{foot:?}");
+            assert_eq!((foot.at, foot.into), ([50.0, 0.0], Some(WaterBodyId(9))));
+        }
+        // A query names the river over a pond of a lower priority, so the water falls to it.
+        let low = foot(2.0, -1).unwrap();
+        assert_eq!((low.into, low.radius_m), (Some(WaterBodyId(2)), 12.0));
+
+        let sunken = [0, 1].map(|priority| [(WaterBodyId(2), priority, -4.0)]);
+        // The sea, where nothing else is under the end.
+        let sea = Sea {
+            priority: 0,
+            level_m: -2.0,
+            highest_m: -1.0,
+            look: WaterLook::river(),
+        };
+        let rivers = [Placed {
+            id: WaterBodyId(1),
+            priority: 0,
+            rise_m: 0.0,
+            look: WaterLook::river(),
+            shape: &shape,
+        }];
+        let about = About {
+            lakes: Lakes {
+                stood: &[],
+                levels: &[],
+                look: &|_| WaterLook::lake(),
+                shape: &|_| &pond,
+            },
+            rivers: &rivers,
+            sea: Some(sea),
+        };
+        let mut meetings = Meetings::default();
+        meetings.settle(&about, &mut Overlaps::new());
+        let foot = meetings.fall(0, &about).unwrap();
+        assert_eq!((foot.into, foot.radius_m, foot.strength), (None, 5.0, 1.0));
+
+        // A lake under the sea: of the sea's priority it is flooded, and above it a basin.
+        for (stood, into) in sunken.iter().zip([None, Some(WaterBodyId(2))]) {
+            let flooded = About {
+                lakes: Lakes {
+                    stood,
+                    levels: &[-4.0],
+                    ..about.lakes
+                },
+                ..about
+            };
+            let mut meetings = Meetings::default();
+            meetings.settle(&flooded, &mut Overlaps::new());
+            assert_eq!(meetings.fall(0, &flooded).unwrap().into, into);
         }
     }
 
@@ -1523,6 +1749,7 @@ mod tests {
             shape: &shape,
         };
         let sea = Sea {
+            priority: 0,
             level_m: 0.0,
             highest_m: 0.04,
             look: WaterLook::lake(),
@@ -1537,6 +1764,7 @@ mod tests {
         // Waves of half a metre reach 60 m up it. Past the 10 m under the sea's level, two widths
         // of them count.
         let rough = Sea {
+            priority: 0,
             highest_m: 0.5,
             ..sea
         };

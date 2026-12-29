@@ -12,8 +12,8 @@ use euc_materials::{MaterialFeature, MaterialRuntime, MaterialSettings, SharedRu
 use euc_math::{DVec3, OctNormal16, Vec3, WorldPos};
 use euc_renderer::{
     BuildContext, FrameInput, InsertionPoint, Mat4Ext, PassKind, PrepareContext, RenderError,
-    RenderFeature, RenderGraph, Renderer, RendererDesc, TextureRead, View, ViewId, GBUFFER_ALBEDO,
-    GBUFFER_NORMAL,
+    RenderFeature, RenderGraph, Renderer, RendererDesc, SurfaceTakes, TextureRead, View, ViewId,
+    GBUFFER_ALBEDO, GBUFFER_EMISSIVE, GBUFFER_NORMAL,
 };
 use euc_renderer_vt::{
     PageArrival, PageKey, PageSource, VirtualTextureFeature, VirtualTextures, VtPageFormat,
@@ -28,9 +28,9 @@ use euc_world::{CellId, GridDesc};
 
 const SIZE: u32 = 128;
 
-type Grabbed = Arc<Mutex<Option<[Texture; 2]>>>;
+type Grabbed = Arc<Mutex<Option<[Texture; 3]>>>;
 
-/// Copies `gbuffer.albedo` and `gbuffer.normal` out once the terrain has drawn.
+/// Copies `gbuffer.albedo`, `gbuffer.normal` and `gbuffer.emissive` out once the terrain has drawn.
 struct Grab(Grabbed);
 
 impl RenderFeature for Grab {
@@ -48,7 +48,11 @@ impl RenderFeature for Grab {
                 TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::SAMPLED,
             ))
         };
-        *self.0.lock().unwrap() = Some([make(Format::Rgba8UnormSrgb)?, make(Format::Rgba16Float)?]);
+        *self.0.lock().unwrap() = Some([
+            make(Format::Rgba8UnormSrgb)?,
+            make(Format::Rgba16Float)?,
+            make(Format::Rgba16Float)?,
+        ]);
         Ok(())
     }
 
@@ -61,7 +65,7 @@ impl RenderFeature for Grab {
             InsertionPoint::PostOpaque,
             PassKind::Copy,
             move |pass| {
-                let sources = [GBUFFER_ALBEDO, GBUFFER_NORMAL].map(|name| {
+                let sources = [GBUFFER_ALBEDO, GBUFFER_NORMAL, GBUFFER_EMISSIVE].map(|name| {
                     pass.texture(name)
                         .map(|t| pass.read_texture(t, TextureRead::Copy))
                 });
@@ -247,6 +251,19 @@ impl Rig {
         self.r.device().read_texture_f32(texture).expect("read")
     }
 
+    /// The standard model's parameter at every pixel, as shares of water and snow taken.
+    fn takes(&mut self) -> Vec<[f32; 2]> {
+        let texture = self.grab.lock().unwrap().expect("grab")[2];
+        let words = self.r.device().read_texture_f32(texture).expect("read");
+        let takes = words.iter().map(|w| {
+            let (model, param) = euc_renderer::deferred::decode_model_word(w[3]);
+            assert_eq!(model, 0);
+            let takes = SurfaceTakes::from_param(param);
+            [takes.water, takes.snow]
+        });
+        takes.collect()
+    }
+
     fn counter(&self, name: &str) -> u64 {
         self.r
             .feature_counters("terrain")
@@ -326,6 +343,68 @@ fn composed_pages_match_the_per_pixel_blend() {
         .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12))
         .count();
     assert!(off * 50 < vt.len(), "{off} of {} pixels differ", vt.len());
+}
+
+/// What the layers refuse of the weather (ENV-35), in the composed pages' spare alphas and per
+/// pixel: the red layer refuses water and the blue one snow, so each share follows the ramp
+/// between them; the green layer takes all of both.
+#[test]
+fn composed_pages_hold_what_the_layers_refuse() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let view = painted_view();
+    let mut table = layers();
+    table[2].accepts_wetness = false;
+    table[1].accepts_snow = false;
+    let shoot = |vt: bool, table: Vec<TerrainLayer>| {
+        let mut terrain = painted_terrain();
+        terrain.set_layers(table).unwrap();
+        let mut rig = Rig::new(&device, terrain, vt);
+        rig.settle(&view);
+        assert_eq!(rig.counter("terrain.vt_composed") > 3, vt);
+        let takes = rig.takes();
+        (rig, takes)
+    };
+    let (mut composed, virtual_takes) = shoot(true, table.clone());
+    let (_, direct) = shoot(false, table);
+    let mut seen = [0; 3];
+    for z in [20.0, 40.0, 60.0, 80.0, 110.0, 120.0] {
+        for x in (4..100).step_by(4) {
+            let Some((px, py)) = composed.pixel_of(&view, at(f64::from(x), 0.0, z)) else {
+                continue;
+            };
+            let i = (py * SIZE + px) as usize;
+            let red = ((60.0 - x as f32) / 40.0).clamp(0.0, 1.0);
+            let want = if z < 100.0 {
+                [1.0 - red, red]
+            } else {
+                [1.0; 2]
+            };
+            seen[if z > 100.0 {
+                2
+            } else {
+                usize::from(red > 0.0 && red < 1.0)
+            }] += 1;
+            for c in 0..2 {
+                // Half a seventh, and the ramp's change over the pixel, about a metre.
+                let off = (direct[i][c] - want[c]).abs();
+                assert!(off <= 1.0 / 14.0 + 0.04, "({x}, {z}): {:?}", direct[i]);
+                let off = (virtual_takes[i][c] - direct[i][c]).abs();
+                assert!(
+                    off <= 1.0 / 7.0 + 1e-3,
+                    "({x}, {z}): {:?}",
+                    virtual_takes[i]
+                );
+            }
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 10), "{seen:?}");
+    // A table that refuses nothing writes the word it always wrote.
+    for vt in [false, true] {
+        let (_, plain) = shoot(vt, layers());
+        assert!(plain.iter().all(|t| *t == [1.0; 2]), "vt {vt}");
+    }
 }
 
 #[test]

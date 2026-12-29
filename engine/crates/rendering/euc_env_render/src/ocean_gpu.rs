@@ -5,23 +5,33 @@
 //!
 //! [`OCEAN_SURFACE_WGSL`] is `WaterQuery`'s function: height over world `(x, z)` by two Newton
 //! steps, the water kernel's sine and cosine, and the same mix of two seas
-//! (`ocean::twin` is its CPU copy). The waves come in a uniform buffer; the passes add no storage
+//! (`ocean::twin` is its CPU copy). The waves come in a uniform buffer, and the grid of short waves
+//! a sea may have (ENV-33) in a texture, the table a query reads; the passes add no storage
 //! buffer to the four the renderer's forward lighting binds.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use euc_env_water::{OceanSurface, MAX_WAVES};
 use euc_renderer::{BuildContext, PrepareContext, RenderError, RenderGraph, View, ViewId};
-use euc_rhi::{Buffer, BufferDesc, BufferUsage, Device, PipelineHandle};
+use euc_rhi::{
+    Buffer, BufferDesc, BufferUsage, Device, Format, PipelineHandle, Texture, TextureDesc,
+    TextureRegion, TextureUsage,
+};
 
 use crate::ocean::{
-    anchor, drawable, extent, grid, ocean_uniform, OceanLook, GRID_COLUMNS, GRID_ROWS,
-    OCEAN_UNIFORM_BYTES,
+    anchor, detail_lanes, drawable, extent, grid, ocean_uniform, tables, OceanLook, SeaView,
+    GRID_COLUMNS, GRID_ROWS, OCEAN_UNIFORM_BYTES,
 };
+use crate::ocean_detail::{Detail, DetailDraw, DetailSea, ANISOTROPY, DETAIL_REACH_M};
+use crate::ocean_foam::{fold_wgsl, map_consts, Foam, FoamView, FOAM_DRAW_WGSL};
+use crate::sea_mask::SEA_KEPT_OUT_WGSL;
 use crate::settings::WaterQuality;
+use crate::water::Foot;
 use crate::water_gpu::{
     surface_wgsl, MirroredSky, SurfaceDraw, SurfaceMesh, SurfacePart, WaterShared,
-    WATER_SIN_COS_WGSL,
+    WATER_FALLS_WGSL, WATER_FOAM_RUNNING_WGSL, WATER_SIN_COS_WGSL,
 };
 
 /// Draws the sea.
@@ -38,11 +48,14 @@ struct OceanWave {
     shape: vec4<f32>,
 };
 struct OceanView {
-    // The anchor on the grid's plane, from the scene origin.
+    // The anchor on the grid's plane, from the scene origin; the mean square slope of the short
+    // waves now.
     place: vec4<f32>,
-    // From the plane, the level of the sea now and of the one it turns from; that one's share.
+    // From the plane, the level of the sea now and of the one it turns from; that one's share;
+    // the slope of its short waves.
     level: vec4<f32>,
-    // Waves now, waves of the sea it turns from, the sky it mirrors (`SKY_FROM_*`).
+    // Waves now, waves of the sea it turns from, the sky it mirrors (`SKY_FROM_*`),
+    // falls into it.
     counts: vec4<u32>,
     // Absorption per metre, the surface's roughness.
     absorption: vec4<f32>,
@@ -51,10 +64,32 @@ struct OceanView {
     // The grid's corners, homogeneous (x, z, w) from the anchor: near left, near right, far
     // left, far right.
     corners: array<vec4<f32>, 4>,
+    // The grids of short waves now and of the sea it turns from: cells a side, 0 for none; the first
+    // row in `ocean_short`; where in the grid the anchor is.
+    short: array<vec4<f32>, 2>,
+    // The layers of the finest waves (ENV-32): where in the tile the anchor is, in tiles, and tiles a
+    // metre, 0 for a layer without waves; and 1 to show the layers in place of the sea.
+    detail: array<vec4<f32>, 3>,
+    // The mean square slope each layer's eight mips have lost.
+    detail_lost: array<vec4<f32>, 6>,
+    // Where the anchor is on the foam's pattern, and seconds on its clock; the folds' gain, 0 for no
+    // foam.
+    foam: vec4<f32>,
+    // The middle of the first texel of the view's map of foam from the anchor, and its place there.
+    foam_map: vec4<f32>,
+    // The corner of the mask of what the sea stays out of from the anchor, and its texels a metre.
+    mask: vec4<f32>,
+    // The falls into the sea, `counts.w` of them, as lakes have them.
+    falls: array<vec4<f32>, 32>,
     // The sea now, then the one it turns from.
     waves: array<OceanWave, 64>,
 };
 @group(1) @binding(0) var<uniform> ocean: OceanView;
+// The sea's own grids of heights (ENV-33), as `WaterQuery` reads them.
+@group(1) @binding(6) var ocean_short: texture_2d<f32>;
+// The finest waves, drawn only: height, the slopes, the fold.
+@group(1) @binding(7) var ocean_detail: texture_2d_array<f32>;
+@group(1) @binding(8) var ocean_repeat: sampler;
 
 const OCEAN_SET: u32 = 32u;
 
@@ -63,7 +98,48 @@ struct OceanPoint {
     normal: vec3<f32>,
     // The mean square slope of the waves too short for the samples.
     lost: f32,
+    // How far the finest waves fold the water, and the spread of what of that is lost.
+    fold: f32,
+    lost_fold: f32,
+    // Each layer's slope along x and z together.
+    layers: vec3<f32>,
 };
+
+// The short waves of grid `which` over `q`: the bicubic Catmull-Rom of the 16 heights about it, its
+// slope, and the mean square slope of what is too short for the samples. They fade out together, as
+// the shortest of them would.
+fn ocean_grid(which: u32, q: vec2<f32>, sa: vec2<f32>, sb: vec2<f32>) -> vec4<f32> {
+    let grid = ocean.short[which];
+    let slope_sq = select(ocean.level.w, ocean.place.w, which == 0u);
+    let texels = grid.x / 250.0;
+    let step = texels * max(length(sa), length(sb));
+    let keep = clamp(2.0 / max(step, 1e-6) - 1.0, 0.0, 1.0);
+    if (keep <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, slope_sq);
+    }
+    let at = grid.zw + q * texels;
+    let cell = floor(at);
+    let t = at - cell;
+    let first = vec2<i32>(cell) - 1;
+    let mask = i32(grid.x) - 1;
+    // Each axis' four weights and their rates.
+    let wx = 0.5 * vec4<f32>(((2.0 - t.x) * t.x - 1.0) * t.x, (3.0 * t.x - 5.0) * t.x * t.x + 2.0, ((4.0 - 3.0 * t.x) * t.x + 1.0) * t.x, (t.x - 1.0) * t.x * t.x);
+    let wz = 0.5 * vec4<f32>(((2.0 - t.y) * t.y - 1.0) * t.y, (3.0 * t.y - 5.0) * t.y * t.y + 2.0, ((4.0 - 3.0 * t.y) * t.y + 1.0) * t.y, (t.y - 1.0) * t.y * t.y);
+    let dx = 0.5 * vec4<f32>((4.0 - 3.0 * t.x) * t.x - 1.0, (9.0 * t.x - 10.0) * t.x, (8.0 - 9.0 * t.x) * t.x + 1.0, (3.0 * t.x - 2.0) * t.x);
+    let dz = 0.5 * vec4<f32>((4.0 - 3.0 * t.y) * t.y - 1.0, (9.0 * t.y - 10.0) * t.y, (8.0 - 9.0 * t.y) * t.y + 1.0, (3.0 * t.y - 2.0) * t.y);
+    var heights = vec4<f32>(0.0);
+    var slopes = vec4<f32>(0.0);
+    for (var j = 0; j < 4; j = j + 1) {
+        let row = i32(grid.y) + ((first.y + j) & mask);
+        var h: vec4<f32>;
+        for (var i = 0; i < 4; i = i + 1) {
+            h[i] = textureLoad(ocean_short, vec2<i32>((first.x + i) & mask, row), 0).x;
+        }
+        heights = heights + wz[j] * h;
+        slopes = slopes + dz[j] * h;
+    }
+    return vec4<f32>(keep * vec3<f32>(dot(wx, heights), texels * dot(dx, heights), texels * dot(wx, slopes)), slope_sq * (1.0 - keep * keep));
+}
 
 // One sea over the point `q` metres from the anchor. Neighbouring samples are `sa` and `sb`
 // away: a wave fades out as they come from 4 a wavelength, along it, to 2.
@@ -111,7 +187,16 @@ fn ocean_set(first: u32, count: u32, q: vec2<f32>, sa: vec2<f32>, sb: vec2<f32>)
     }
     let tx = vec3<f32>(1.0 - j.x, -slope.x, -j.y);
     let tz = vec3<f32>(-j.y, -slope.y, 1.0 - j.z);
-    out.normal = normalize(cross(tz, tx));
+    let up = cross(tz, tx);
+    let which = select(0u, 1u, first > 0u);
+    if (ocean.short[which].x > 0.0) {
+        let short = ocean_grid(which, q, sa, sb);
+        out.height = out.height + short.x;
+        out.lost = out.lost + short.w;
+        out.normal = normalize(vec3<f32>(up.x - short.y * up.y, up.y, up.z - short.z * up.y));
+    } else {
+        out.normal = normalize(up);
+    }
     return out;
 }
 
@@ -131,6 +216,50 @@ fn ocean_at(q: vec2<f32>, sa: vec2<f32>, sb: vec2<f32>) -> OceanPoint {
     out.height = then.height + (now.height - then.height) * w;
     out.normal = normalize(then.normal * share + now.normal * w);
     out.lost = then.lost * share + now.lost * w;
+    return out;
+}
+"#;
+
+/// The mean square slope that a layer of the finest waves has lost at a mip.
+pub(crate) const OCEAN_LOST_WGSL: &str = r#"
+fn ocean_lost(layer: u32, mip: f32) -> f32 {
+    let at = clamp(mip, 0.0, 7.0);
+    let n = min(u32(at), 6u);
+    let a = ocean.detail_lost[2u * layer + n / 4u][n % 4u];
+    let b = ocean.detail_lost[2u * layer + (n + 1u) / 4u][(n + 1u) % 4u];
+    return mix(a, b, at - f32(n));
+}
+"#;
+
+/// The finest waves over a point (ENV-32), which no query has.
+const OCEAN_DETAIL_WGSL: &str = r#"
+// The queried sea at `s` with the finest waves over `q` laid on it. What a pixel is too wide for goes
+// to its roughness: along its length by its length, across by its width.
+fn ocean_fine(s: OceanPoint, q: vec2<f32>, sa: vec2<f32>, sb: vec2<f32>) -> OceanPoint {
+    let la = length(sa);
+    let lb = length(sb);
+    let long = max(la, lb);
+    let wide = max(min(la, lb), long / DETAIL_ANISOTROPY);
+    var sum = vec4<f32>(0.0);
+    var lost = 0.0;
+    var layers = vec3<f32>(0.0);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        let d = ocean.detail[i];
+        if (d.z > 0.0) {
+            let here = textureSampleGrad(ocean_detail, ocean_repeat, d.xy + q * d.z, i, sa * d.z, sb * d.z);
+            sum = sum + here;
+            layers[i] = here.y + here.z;
+            let mips = log2(max(vec2<f32>(long, wide) * d.z * 256.0, vec2<f32>(1e-6)));
+            lost = lost + 0.5 * (ocean_lost(i, mips.x) + ocean_lost(i, mips.y));
+        }
+    }
+    var out = s;
+    out.height = s.height + clamp(sum.x, -DETAIL_REACH, DETAIL_REACH);
+    out.normal = normalize(vec3<f32>(s.normal.x - sum.y * s.normal.y, s.normal.y, s.normal.z - sum.z * s.normal.y));
+    out.lost = s.lost + lost;
+    out.fold = sum.w;
+    out.lost_fold = lost;
+    out.layers = layers;
     return out;
 }
 "#;
@@ -158,7 +287,7 @@ fn vs_ocean(@builtin(vertex_index) index: u32) -> OceanVertex {
     // How far the next vertices across and along are, on the plane.
     let sa = (across.xy - q * across.z) / (h.z * f32(GRID_COLUMNS));
     let sb = (along.xy - q * along.z) / (h.z * f32(GRID_ROWS));
-    let p = ocean_at(q, sa, sb);
+    let p = ocean_fine(ocean_at(q, sa, sb), q, sa, sb);
     var out: OceanVertex;
     out.world = ocean.place.xyz + vec3<f32>(q.x, p.height, q.y);
     out.q = q;
@@ -176,17 +305,46 @@ fn fs_ocean(in: OceanVertex, @builtin(front_facing) above: bool) -> WaterOut {
     medium.underside = ocean.scattering.w;
     medium.sky_share = 1.0;
     medium.sky_from = ocean.counts.z;
-    let s = ocean_at(in.q, dpdx(in.q), dpdy(in.q));
-    return water_shade(in.world, s.normal, s.lost, above, in.clip, in.cur_clip, in.prev_clip);
+    let sa = dpdx(in.q);
+    let sb = dpdy(in.q);
+    // KEPT_OUT
+    let s = ocean_fine(ocean_at(in.q, sa, sb), in.q, sa, sb);
+    // At a crest's edge a pixel can fall on the triangle behind it: an eye over the sea sees its top.
+    var top = above;
+    if (!top) {
+        let eye = u_view.camera_pos.xyz - ocean.place.xyz;
+        let none = vec2<f32>(0.0);
+        top = eye.y > ocean_fine(ocean_at(eye.xz, none, none), eye.xz, none, none).height;
+    }
+    medium.foam = ocean_white(s, in.q, max(length(sa), length(sb)));
+    var out = water_shade(in.world, s.normal, s.lost, top, in.clip, in.cur_clip, in.prev_clip);
+    if (ocean.detail[0].w > 0.0) {
+        out.color = vec4<f32>(clamp(vec3<f32>(0.5) + 1.5 * s.layers, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
+    return out;
 }
 "#;
 
-/// The draw shader's source.
-fn draw_wgsl(quality: WaterQuality) -> String {
+/// The draw shader's source; `masked` for a sea that stays out of the basins of [`SEA_MASK`].
+fn draw_wgsl(quality: WaterQuality, masked: bool) -> String {
+    // The lakes' text over the sea's own uniform.
+    let falls = WATER_FALLS_WGSL
+        .replace("still.counts.z", "ocean.counts.w")
+        .replace("still.", "ocean.");
+    let draw = if masked {
+        let kept_out = "if (sea_kept_out(in.q)) {\n        discard;\n    }";
+        SEA_KEPT_OUT_WGSL.to_owned() + &OCEAN_DRAW_WGSL.replace("// KEPT_OUT", kept_out)
+    } else {
+        OCEAN_DRAW_WGSL.to_owned()
+    };
     let surface = format!(
         "{WATER_SIN_COS_WGSL}{OCEAN_SURFACE_WGSL}\
          const GRID_COLUMNS: u32 = {GRID_COLUMNS}u;\nconst GRID_ROWS: u32 = {GRID_ROWS}u;\n\
-         {OCEAN_DRAW_WGSL}"
+         const DETAIL_ANISOTROPY: f32 = {ANISOTROPY}.0;\nconst DETAIL_REACH: f32 = {DETAIL_REACH_M};\n\
+         {OCEAN_LOST_WGSL}{OCEAN_DETAIL_WGSL}{}{}{falls}{WATER_FOAM_RUNNING_WGSL}{FOAM_DRAW_WGSL}{draw}",
+        map_consts(),
+        fold_wgsl(),
+
     );
     surface_wgsl(&surface, quality, false)
 }
@@ -196,6 +354,8 @@ struct Shared {
     /// The tier `draw` was made for.
     quality: WaterQuality,
     draw: PipelineHandle,
+    /// The same for a sea with a mask, once there is a basin.
+    masked: Option<PipelineHandle>,
     indices: Buffer,
 }
 
@@ -204,9 +364,16 @@ impl Shared {
         ctx: &PrepareContext<'_>,
         water: &WaterShared,
         quality: WaterQuality,
+        masked: bool,
     ) -> Result<PipelineHandle, RenderError> {
         let stages = ["vs_ocean", "fs_ocean"];
-        water.pipeline(ctx, OCEAN_PASS, &draw_wgsl(quality), stages, Vec::new())
+        water.pipeline(
+            ctx,
+            OCEAN_PASS,
+            &draw_wgsl(quality, masked),
+            stages,
+            Vec::new(),
+        )
     }
 
     fn new(
@@ -215,7 +382,7 @@ impl Shared {
         quality: WaterQuality,
     ) -> Result<Self, RenderError> {
         const _: () = assert!(MAX_WAVES == 32, "OCEAN_SET and OceanView.waves");
-        let draw = Self::draw(ctx, water, quality)?;
+        let draw = Self::draw(ctx, water, quality, false)?;
         let words = grid_indices();
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let indices = ctx.device.create_buffer(&BufferDesc::new(
@@ -227,6 +394,7 @@ impl Shared {
         Ok(Self {
             quality,
             draw,
+            masked: None,
             indices,
         })
     }
@@ -254,6 +422,19 @@ pub(crate) struct Ocean {
     views: HashMap<ViewId, Buffer>,
     /// This frame's sea, when there is one that can be drawn.
     frame: Option<(OceanSurface, OceanLook)>,
+    short: Option<Short>,
+    detail: Option<Detail>,
+    foam: Option<Foam>,
+    foams: HashMap<ViewId, FoamView>,
+    detail_draw: DetailDraw,
+}
+
+/// The frame's grids of short waves as a texture, one under the other.
+struct Short {
+    texture: Texture,
+    size: [u32; 2],
+    /// What it holds.
+    of: Vec<Arc<[f32]>>,
 }
 
 impl Ocean {
@@ -264,7 +445,72 @@ impl Ocean {
             for (_, buffer) in self.views.drain() {
                 device.destroy_buffer(buffer);
             }
+            for (_, foam) in self.foams.drain() {
+                foam.destroy(device);
+            }
         }
+        self.set_short(device);
+    }
+
+    /// Writes the grids of the frame's sea, or frees the texture of a sea that has none. A sea whose
+    /// grids cannot be written is not drawn: without them it would stand where no query has it.
+    fn set_short(&mut self, device: &Device) {
+        let tables: Vec<_> = (self.frame.iter())
+            .flat_map(|(surface, _)| tables(surface))
+            .collect();
+        let size = [
+            tables.iter().map(|t| t.res).max().unwrap_or(0),
+            tables.iter().map(|t| t.res).sum(),
+        ];
+        if self.short.as_ref().is_some_and(|s| s.size != size)
+            && let Some(short) = self.short.take()
+        {
+            device.destroy_texture(short.texture);
+        }
+        if tables.is_empty() {
+            return;
+        }
+        let of: Vec<_> = tables.iter().map(|t| t.heights.clone()).collect();
+        let held = |s: &Short| {
+            s.of.len() == of.len() && s.of.iter().zip(&of).all(|(a, b)| Arc::ptr_eq(a, b))
+        };
+        if self.short.as_ref().is_some_and(held) {
+            return;
+        }
+        let texture = match &self.short {
+            Some(short) => Ok(short.texture),
+            None => device.create_texture(&TextureDesc::d2(
+                "env.ocean_short",
+                size[0],
+                size[1],
+                Format::R32Float,
+                TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+            )),
+        };
+        let Ok(texture) = texture else {
+            self.frame = None;
+            return;
+        };
+        let mut row = 0;
+        for table in &tables {
+            let mut region = TextureRegion::full(table.res, table.res);
+            region.origin[1] = row;
+            row += table.res;
+            let bytes: Vec<u8> = table.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
+            if device
+                .write_texture(texture, &region, &bytes, None)
+                .is_err()
+            {
+                self.frame = None;
+                break;
+            }
+        }
+        self.short = Some(Short { texture, size, of });
+    }
+
+    /// Whether the sea shows its layers in place of itself this frame.
+    pub fn show_layers(&mut self, show: bool) {
+        self.detail_draw.show = show;
     }
 
     pub fn has_sea(&self) -> bool {
@@ -272,25 +518,50 @@ impl Ocean {
     }
 
     /// Makes the pipeline and the grid, the first time there is a sea, and the pipeline again when
-    /// the tier changes.
+    /// the tier changes; and sums the first `layers` layers of the sea's finest waves.
+    /// `masked` is whether it may have to stay out of a basin.
     pub fn make(
         &mut self,
         ctx: &PrepareContext<'_>,
         water: &WaterShared,
         quality: WaterQuality,
+        layers: u32,
+        masked: bool,
     ) -> Result<(), RenderError> {
+        self.detail_draw = DetailDraw::default();
+        if let Some((surface, _)) = &self.frame
+            && layers > 0
+            && DetailSea::any(surface)
+        {
+            let detail = match &mut self.detail {
+                Some(detail) => detail,
+                none => none.insert(Detail::new(ctx.device, ctx.shaders)?),
+            };
+            self.detail_draw = detail.run(ctx.device, surface, layers)?;
+            if self.foam.is_none() {
+                self.foam = Some(Foam::new(ctx.device, ctx.shaders, water.detail_sampler())?);
+            }
+        }
         match &mut self.shared {
             None => self.shared = Some(Shared::new(ctx, water, quality)?),
             Some(shared) if shared.quality != quality => {
-                shared.draw = Shared::draw(ctx, water, quality)?;
+                shared.draw = Shared::draw(ctx, water, quality, false)?;
+                shared.masked = None;
                 shared.quality = quality;
             }
             Some(_) => {}
+        }
+        if let Some(shared) = &mut self.shared
+            && masked
+            && shared.masked.is_none()
+        {
+            shared.masked = Some(Shared::draw(ctx, water, quality, true)?);
         }
         Ok(())
     }
 
     /// `env.ocean` for a perspective view that the sea is in.
+    #[allow(clippy::too_many_arguments)]
     pub fn build(
         &mut self,
         water: &WaterShared,
@@ -299,17 +570,59 @@ impl Ocean {
         ctx: &BuildContext<'_>,
         sky: MirroredSky,
         env: (Buffer, Buffer),
+        feet: &[Foot],
+        mask: Option<[f32; 4]>,
     ) {
         let (Some((surface, look)), Some(_)) = (&self.frame, &self.shared) else {
             return;
         };
         let [low, high] = extent(surface);
         let anchor = anchor(view.position);
-        let Some(corners) = grid(view, low, high, anchor) else {
+        let detail = &self.detail_draw;
+        let fine = if detail.on.contains(&true) {
+            DETAIL_REACH_M
+        } else {
+            0.0
+        };
+        let Some(corners) = grid(view, low - fine, high + fine, anchor) else {
             return;
         };
         let origin = ctx.scene.origin();
-        let bytes = ocean_uniform(surface, look, &corners, anchor, origin, sky.code());
+        // A sea whose map cannot be made has no foam.
+        let map = match (&self.foam, &self.detail) {
+            (Some(foam), Some(layers)) if detail.fold_gain > 0.0 && detail.on.contains(&true) => {
+                let foams = &mut self.foams;
+                if let Entry::Vacant(none) = foams.entry(view.id)
+                    && let Ok(new) = FoamView::new(ctx.device)
+                {
+                    none.insert(new);
+                }
+                foams.get_mut(&view.id).and_then(|mine| {
+                    let lanes = detail_lanes(detail, anchor);
+                    let what = (detail, &lanes[..]);
+                    let time_s = surface.now.time_s;
+                    foam.update(ctx.device, mine, layers.texture, what, anchor, time_s)
+                        .ok()
+                })
+            }
+            _ => None,
+        };
+        let foam_map = self.foams.get(&view.id).and_then(FoamView::map);
+        let of_view = SeaView {
+            foam: map,
+            feet,
+            mask,
+        };
+        let bytes = ocean_uniform(
+            surface,
+            look,
+            &corners,
+            anchor,
+            origin,
+            sky.code(),
+            detail,
+            of_view,
+        );
         let Some(uniform) = self.view_buffer(ctx.device, view.id) else {
             return;
         };
@@ -319,8 +632,15 @@ impl Ocean {
             pass: OCEAN_PASS,
             sky,
             env,
+            short: self.short.as_ref().map(|s| s.texture),
+            detail: self.detail.as_ref().map(|d| d.texture),
+            foam: foam_map,
+            masked: mask.is_some(),
             parts: vec![SurfacePart {
-                pipeline: shared.draw,
+                pipeline: match shared.masked {
+                    Some(masked) if mask.is_some() => masked,
+                    _ => shared.draw,
+                },
                 uniform: (uniform, bytes),
                 meshes: vec![SurfaceMesh {
                     points: None,
@@ -352,6 +672,9 @@ impl Ocean {
     }
 
     pub fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(foam) = self.foams.remove(&view) {
+            foam.destroy(device);
+        }
         if let Some(buffer) = self.views.remove(&view) {
             device.destroy_buffer(buffer);
         }
@@ -359,6 +682,15 @@ impl Ocean {
 
     /// Frees what the views share: handles are not freed on drop.
     pub fn destroy(&mut self, device: &Device) {
+        if let Some(short) = self.short.take() {
+            device.destroy_texture(short.texture);
+        }
+        for (_, foam) in self.foams.drain() {
+            foam.destroy(device);
+        }
+        if let Some(detail) = self.detail.take() {
+            detail.destroy(device);
+        }
         if let Some(shared) = self.shared.take() {
             device.destroy_buffer(shared.indices);
         }
@@ -368,12 +700,13 @@ impl Ocean {
 #[cfg(test)]
 mod tests {
     use euc_env_water::{
-        OceanSettings, OceanWind, WaterBody, WaterBodyId, WaterQuery, WaterShape, WaterWorld,
+        OceanCascade, OceanSettings, OceanWind, WaterBody, WaterBodyId, WaterQuery, WaterShape,
+        WaterWorld,
     };
     use euc_math::{DVec3, Rng, StreamId, Vec2, WorldPos};
 
     use super::*;
-    use crate::water_gpu::probe;
+    use crate::water_gpu::{no_short, probe};
 
     const PROBE: &str = r#"
 @compute @workgroup_size(64)
@@ -410,6 +743,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             anchor,
             WorldPos(DVec3::new(0.0, 0.0, 0.0)),
             0,
+            &DetailDraw::default(),
+            SeaView::default(),
         );
         // Heights come from the grid's plane, `place.y`.
         let plane = f64::from(f32::from_le_bytes(uniform[4..8].try_into().unwrap()));
@@ -425,22 +760,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             .flat_map(f32::to_le_bytes)
             .collect();
 
+        let mut ocean = Ocean::default();
+        ocean.set(&device, Some(surface.clone()), OceanLook::default());
+        let none = (ocean.short.is_none()).then(|| no_short(&device).unwrap());
+        let short = ocean.short.as_ref().map(|s| s.texture).or(none);
         let got = probe(
             &device,
             &format!("{WATER_SIN_COS_WGSL}{OCEAN_SURFACE_WGSL}{PROBE}"),
             &uniform,
+            short,
             &bytes,
         );
 
-        let sum = |waves: &[euc_env_water::GerstnerWave]| -> f64 {
-            waves.iter().map(|w| f64::from(w.amplitude_m)).sum()
-        };
-        let amplitudes = sum(&surface.now.waves).max(
-            surface
-                .from
-                .as_ref()
-                .map_or(0.0, |(from, _)| sum(&from.waves)),
-        );
+        let [low, high] = extent(&surface);
+        let amplitudes = 0.5 * (high - low);
         let bound = 1e-3 * (1.0 + amplitudes);
         let mut worst = [0.0f64; 2];
         for (q, got) in points.iter().zip(&got) {
@@ -493,6 +826,29 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(surface.from.as_ref().map(|(_, share)| *share), Some(0.5));
         let eye = WorldPos(DVec3::new(40.0, 5.0, -12.0));
         assert_agrees("half way through a change", &world, 1_300, eye);
+    }
+
+    /// The sea's grid of short waves is read as the query reads it (ENV-33), at the origin and far
+    /// out, and from two grids of different sizes while a sea changes.
+    #[test]
+    fn the_shader_reads_the_queried_grid() {
+        let with = |res: u32, settings: OceanSettings| OceanSettings {
+            cascade: Some(OceanCascade { res }),
+            ..settings
+        };
+        let mut world = world(with(64, sea(2.0, 5, [8.0, 6.0])));
+        for eye in [[3.5, -7.25], [90_000.3, -64_000.9]] {
+            let eye = WorldPos(DVec3::new(eye[0], 5.0, eye[1]));
+            for tick in [4_321, 15_552_007] {
+                world.prepare(tick);
+                assert_agrees("a grid of 64", &world, tick, eye);
+            }
+        }
+        let other = with(256, sea(2.0, 9, [-4.0, 7.0]));
+        world.set_ocean(other, 1_000, 600).unwrap();
+        world.prepare(1_300);
+        let eye = WorldPos(DVec3::new(40.0, 5.0, -12.0));
+        assert_agrees("from a grid of 64 to one of 256", &world, 1_300, eye);
     }
 
     /// Every cell is drawn once: each inner edge is used once each way.

@@ -134,6 +134,7 @@ mod tests {
             uses_metallic_slot: true,
             param_bits: 4,
             lit_from_behind: false,
+            weather: euc_renderer::ModelWeather::DRY,
             extra_gbuffer_bytes: 0,
             wgsl: String::new(),
             direct_entry: format!("test{id}_direct"),

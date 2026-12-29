@@ -554,7 +554,8 @@ fn ecs_crowd_members_take_impostor_form_past_the_distance() {
 fn an_ecs_crowd_members_fade_flags_follow_its_component() {
     use euc_char_render::{CrowdCharacter, CrowdFrame, CrowdId};
     use euc_renderer::{
-        FLAG_HIDDEN, FLAG_NEAR_FADE, FLAG_SIGHT_FADE, FLAG_USER_0, FLAG_USER_1, FLAG_USER_2,
+        FLAG_HIDDEN, FLAG_MOVES, FLAG_NEAR_FADE, FLAG_SIGHT_FADE, FLAG_USER_0, FLAG_USER_1,
+        FLAG_USER_2,
     };
     let Some((mut r, _, crowds, mesh, _, material)) = crowd_setup() else {
         return;
@@ -581,7 +582,10 @@ fn an_ecs_crowd_members_fade_flags_follow_its_component() {
         let instance = (0..2)
             .find_map(|k| crowds.instance(CrowdId(k)))
             .expect("the member");
-        assert_eq!(r.scene().flags(instance), Some(FLAG_HIDDEN | flags));
+        assert_eq!(
+            r.scene().flags(instance),
+            Some(FLAG_HIDDEN | FLAG_MOVES | flags)
+        );
     }
     // The game's own flags go the same way (REND-69), on every part.
     for flags in [FLAG_USER_2, FLAG_USER_0 | FLAG_USER_1, 0] {
@@ -592,7 +596,10 @@ fn an_ecs_crowd_members_fade_flags_follow_its_component() {
             .find_map(|k| crowds.instance(CrowdId(k)))
             .expect("the member");
         for part in r.scene().model_parts(instance) {
-            assert_eq!(r.scene().flags(part), Some(FLAG_HIDDEN | flags));
+            assert_eq!(
+                r.scene().flags(part),
+                Some(FLAG_HIDDEN | FLAG_MOVES | flags)
+            );
         }
     }
 }

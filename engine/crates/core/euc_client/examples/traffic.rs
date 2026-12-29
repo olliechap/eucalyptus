@@ -2,13 +2,14 @@
 //! junctions, drawn as boxes, because the engine ships no art. The middle junction has no
 //! lights: cars give way there.
 //! Cars are parked along every street; those near the camera are vehicles that stand and sleep.
+//! Now and then one of them pulls out and drives away.
 //! Somebody walks across a street and back, and the cars stop for them. A car that is not
 //! population's stands in another street, and the traffic goes round it.
 //! Cars near the camera have a body: in one street they push loose crates about, and somebody who
 //! walks to and fro without looking, whom the traffic is not told of. In another, a car is driven
 //! into the back of a queue: those it strikes are thrown, and the others stay behind them.
-//! Somebody at the edge of a street calls a taxi: a car of the traffic drives to them, stops, and is
-//! sent on.
+//! Somebody at the edge of a street calls a taxi: a car of the traffic drives to them, pulls in to
+//! the kerb, waits, and pulls out again to where it is sent.
 //! `docs/guide/traffic.md` says how a game does the same.
 //!
 //! ```text
@@ -81,7 +82,9 @@ const CARS: u32 = 60;
 /// How long the source has no view, so that the town fills.
 const FILLS_TICKS: u64 = 5 * TICK_HZ as u64;
 /// The share of the parking spots that are taken.
-const PARKED: f32 = 0.6;
+const PARKED: f32 = 0.4;
+/// How often a parked car that can get out drives off, an hour.
+const LEAVE_PER_H: f32 = 4.0;
 /// From the middle of the widest street over its parking lane, and half a metre more.
 const HALF_ROAD_M: f32 = 9.8;
 /// The walk down a street: how fast, and from where to where along x.
@@ -123,6 +126,8 @@ const CRASH_MPS: f32 = 14.0;
 /// Who calls a taxi: where they stand, at the edge of a street, how long it waits there, and where it
 /// takes them.
 const CALLS: (f32, f32) = (56.0, 6.6);
+/// One nearer than this would be past before it could pull in.
+const CALLS_FROM_M: f64 = 60.0;
 const TAXI_WAITS_S: f32 = 6.0;
 const TAXI_GOES: (f32, f32) = (2.0 * BLOCK_M + 6.0, 1.5 * BLOCK_M);
 /// The archetype that is no taxi.
@@ -463,7 +468,7 @@ impl Town {
         let mut traffic =
             TrafficVehicles::new(TICK_HZ, table.clone()).map_err(|e| e.to_string())?;
 
-        // How dense traffic is: one district everywhere, 30 cars a km and 0.6 of the parking
+        // How dense traffic is: one district everywhere, 30 cars a km and 0.4 of the parking
         // spots taken all day, and who drives.
         // A game whose streets stream gets the map and the capacity from its cells.
         let drivers = [(1, 2.0), (2, 2.0), (3, 1.0)].map(|(archetype, weight)| WeightedArchetype {
@@ -476,6 +481,7 @@ impl Town {
             archetypes: drivers.into(),
             vehicles: DensityCurve::flat(30.0),
             parked: DensityCurve::flat(PARKED),
+            parked_leave_per_h: LEAVE_PER_H,
             ..PopulationProfile::default()
         };
         let town = DistrictId(1);
@@ -568,8 +574,8 @@ impl Town {
         self.drive_taxi()
     }
 
-    /// Sends the nearest car that is no lorry to who stands at the edge of the street, unless one
-    /// is called already.
+    /// Sends the nearest car that is no lorry, and not too near, to who stands at the edge of the
+    /// street, unless one is called already.
     fn call_taxi(&mut self) {
         if self.taxi.is_some() || self.ticks < FILLS_TICKS {
             return;
@@ -582,8 +588,9 @@ impl Town {
             let drives = traffic.flow().pose(&self.lanes, id).is_some();
             (drives && member.archetype != LORRY).then(|| (place.position.distance(there), id))
         });
-        let nearest = cars.min_by(|a, b| a.0.total_cmp(&b.0));
-        // It would wait there for a minute: it is sent on before.
+        let nearest = cars.filter(|(m, _)| *m > CALLS_FROM_M);
+        let nearest = nearest.min_by(|a, b| a.0.total_cmp(&b.0));
+        // It would wait there for a minute, at the kerb or in its lane: it is sent on before.
         let is_sent = |id: &AgentId| {
             let errand = Errand {
                 activity: ActivityRef::NONE,
@@ -827,9 +834,11 @@ impl TrafficGame {
             .into_iter()
             .filter_map(|(id, entity, half)| {
                 let place = drawn_transform(&self.town.world, entity)?;
+                // As it was painted when it was parked.
+                let member = self.town.world.get::<PopulationMember>(entity)?;
                 Some((
                     Drawn::Drives(id),
-                    id.0,
+                    member.appearance_seed,
                     place.position,
                     place.rotation,
                     half,
@@ -1277,7 +1286,7 @@ mod tests {
         }
     }
 
-    /// The taxi stops beside who called it, waits, and brings them to the far corner.
+    /// The taxi pulls in to the kerb near who called it, waits, and brings them to the far corner.
     #[test]
     fn a_taxi_is_called() {
         let mut town = Town::new(SimJobs::new(0)).unwrap();
@@ -1293,7 +1302,8 @@ mod tests {
                 let traffic = town.world.resource::<TrafficVehicles>().unwrap();
                 let front = traffic.flow().pose(&town.lanes, id).unwrap();
                 let off = front.pos.relative_to(at(CALLS.0, 0.0, CALLS.1));
-                assert!(off.x.abs() < 3.0 && off.z.abs() < 6.0, "{off:?}");
+                // In the parking lane, beside or up to 30 m from who called.
+                assert!(off.x.abs() < 30.0 && off.z.abs() < 3.0, "{off:?}");
                 assert!(front.speed_mps < 0.1);
                 stands = stands.or(Some(town.ticks));
             }

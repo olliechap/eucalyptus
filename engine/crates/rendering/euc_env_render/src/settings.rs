@@ -1,6 +1,5 @@
 //! The `r.env.*` settings the sky, the atmosphere and height fog honour, from
-//! `environment.settings.ron`. The keys for the
-//! ocean's cascades, ripples and caustics wait for those features.
+//! `environment.settings.ron`. The keys for ripples and caustics wait for those features.
 
 use euc_reflect::settings::SettingValue;
 
@@ -9,7 +8,8 @@ pub const FOG_FAR_M: &str = "r.env.fog_far_m";
 /// `r.env.competitive_max_extinction`: the most fog extinction per metre in competitive modes.
 pub const COMPETITIVE_MAX_EXTINCTION: &str = "r.env.competitive_max_extinction";
 /// `r.env.debug_view`: `fog_media`, `fog_inscatter` and, with the atmosphere on,
-/// `atmosphere_luts` are drawn, with clouds `cloud_density`, and with a wet clipmap `wetness`;
+/// `atmosphere_luts` are drawn, with clouds `cloud_density`, with a wet clipmap `wetness`, and with a
+/// wind sea `ocean_cascades`;
 /// the others need features that are not built and draw nothing.
 pub const DEBUG_VIEW: &str = "r.env.debug_view";
 /// `r.env.sky_view_steps`: raymarch steps per texel of the atmosphere's sky-view table.
@@ -40,6 +40,10 @@ pub const CLOUD_TEMPORAL: &str = "r.env.cloud_temporal";
 pub const CLOUD_MODE: &str = "r.env.cloud_mode";
 /// `r.env.water_quality`: `low`, `medium` or `high`, how water is shaded (ENV-39).
 pub const WATER_QUALITY: &str = "r.env.water_quality";
+/// `r.env.ocean_cascades`: how many layers of its finest waves the sea is drawn with, 0 to 3 (ENV-32).
+pub const OCEAN_CASCADES: &str = "r.env.ocean_cascades";
+/// `r.env.water.cpu_fft_res`: cells a side of a wind sea's grid of short waves (ENV-33).
+pub const WATER_FFT_RES: &str = "r.env.water.cpu_fft_res";
 
 /// Every key [`EnvSettings::apply`] reads.
 pub const KEYS: &[&str] = &[
@@ -59,6 +63,8 @@ pub const KEYS: &[&str] = &[
     CLOUD_TEMPORAL,
     CLOUD_MODE,
     WATER_QUALITY,
+    WATER_FFT_RES,
+    OCEAN_CASCADES,
 ];
 
 /// How the clouds are drawn (`r.env.cloud_mode`).
@@ -105,6 +111,9 @@ pub enum EnvDebugView {
     /// Wetness (red), the puddle level (green) and the snow share (blue) on opaque pixels, as
     /// the surface pass reads them (ENV-09). Nothing while the world is dry.
     Wetness,
+    /// The slope each layer of the sea's finest waves gives it (ENV-32), about grey: the 250 m layer
+    /// red, the 37 m one green, the 5 m one blue.
+    OceanCascades,
 }
 
 impl EnvDebugView {
@@ -117,6 +126,7 @@ impl EnvDebugView {
             EnvDebugView::AtmosphereLuts => 3.0,
             EnvDebugView::CloudDensity => 4.0,
             EnvDebugView::Wetness => 5.0,
+            EnvDebugView::OceanCascades => 6.0,
         }
     }
 }
@@ -140,6 +150,11 @@ pub struct EnvSettings {
     pub cloud_temporal: bool,
     pub cloud_mode: CloudMode,
     pub water_quality: WaterQuality,
+    /// 32, 64, 128 or 256. The renderer does not read it: a game gives it to its sea when it
+    /// starts, `OceanSettings { cascade: Some(OceanCascade { res }), .. }`, and a server sends its
+    /// own with the sea, since two sides with different grids disagree about the water.
+    pub water_fft_res: u32,
+    pub ocean_cascades: u32,
 }
 
 impl Default for EnvSettings {
@@ -161,6 +176,8 @@ impl Default for EnvSettings {
             cloud_temporal: true,
             cloud_mode: CloudMode::Volumetric,
             water_quality: WaterQuality::High,
+            water_fft_res: 64,
+            ocean_cascades: 3,
         }
     }
 }
@@ -192,6 +209,7 @@ impl EnvSettings {
                     Some("atmosphere_luts") => EnvDebugView::AtmosphereLuts,
                     Some("cloud_density") => EnvDebugView::CloudDensity,
                     Some("wetness") => EnvDebugView::Wetness,
+                    Some("ocean_cascades") => EnvDebugView::OceanCascades,
                     // Ocean and flow views need features this crate does not have yet.
                     Some(_) => EnvDebugView::Off,
                     None => return false,
@@ -237,6 +255,20 @@ impl EnvSettings {
                 };
                 true
             }
+            WATER_FFT_RES => match value.as_f64() {
+                Some(res) if [32.0, 64.0, 128.0, 256.0].contains(&res) => {
+                    self.water_fft_res = res as u32;
+                    true
+                }
+                _ => false,
+            },
+            OCEAN_CASCADES => match value.as_f64() {
+                Some(layers) if (0.0..=3.0).contains(&layers) => {
+                    self.ocean_cascades = layers.round() as u32;
+                    true
+                }
+                _ => false,
+            },
             CLOUD_TEMPORAL => match value.as_bool() {
                 Some(on) => {
                     self.cloud_temporal = on;
@@ -304,6 +336,8 @@ mod tests {
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("wetness".into())));
         assert_eq!(s.debug_view, EnvDebugView::Wetness);
         assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("ocean_cascades".into())));
+        assert_eq!(s.debug_view, EnvDebugView::OceanCascades);
+        assert!(s.apply(DEBUG_VIEW, &SettingValue::Text("not_a_view".into())));
         assert_eq!(
             s.debug_view,
             EnvDebugView::Off,
@@ -330,7 +364,7 @@ mod tests {
         assert!(s.apply(AERIAL_FAR_KM, &SettingValue::Int(128)));
         assert_eq!(s.aerial_far_km, 128.0);
         assert!(!s.apply(FOG_FAR_M, &SettingValue::Text("far".into())));
-        assert!(!s.apply("r.env.ocean_cascades", &SettingValue::Int(2)));
+        assert!(!s.apply("r.env.ripples", &SettingValue::Bool(true)));
         assert_eq!(s.fog_far_m, 500.0);
     }
 
@@ -383,6 +417,38 @@ mod tests {
         assert!(!s.apply(WATER_QUALITY, &SettingValue::Text("best".into())));
         assert!(!s.apply(WATER_QUALITY, &SettingValue::Int(1)));
         assert_eq!(s.water_quality, WaterQuality::High);
+    }
+
+    #[test]
+    fn the_sea_has_up_to_three_layers() {
+        let mut s = EnvSettings::default();
+        assert_eq!(s.ocean_cascades, 3);
+        for layers in [0, 1, 2, 3] {
+            assert!(s.apply(OCEAN_CASCADES, &SettingValue::Int(layers)));
+            assert_eq!(i64::from(s.ocean_cascades), layers);
+        }
+        for layers in [-1, 4] {
+            assert!(!s.apply(OCEAN_CASCADES, &SettingValue::Int(layers)));
+        }
+        assert_eq!(s.ocean_cascades, 3);
+    }
+
+    #[test]
+    fn the_seas_grid_is_one_of_four_sizes() {
+        let mut s = EnvSettings::default();
+        assert_eq!(s.water_fft_res, 64);
+        for res in [32, 128, 256] {
+            assert!(s.apply(WATER_FFT_RES, &SettingValue::Int(res)));
+            assert_eq!(i64::from(s.water_fft_res), res);
+        }
+        for res in [0, 16, 48, 512, -64] {
+            assert!(!s.apply(WATER_FFT_RES, &SettingValue::Int(res)), "{res}");
+        }
+        assert_eq!(s.water_fft_res, 256);
+        let cascade = euc_env_water::OceanCascade {
+            res: s.water_fft_res,
+        };
+        assert!(cascade.is_valid());
     }
 
     #[test]

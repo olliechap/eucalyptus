@@ -77,7 +77,7 @@ pub fn registry() -> NodeRegistry {
     registry
 }
 
-fn node(id: u64, node_type: &str, params: &[(&str, ParamValue)]) -> NodeInstance {
+pub fn node(id: u64, node_type: &str, params: &[(&str, ParamValue)]) -> NodeInstance {
     let mut set = Params::new();
     for (name, value) in params {
         set.set(name, value.clone());

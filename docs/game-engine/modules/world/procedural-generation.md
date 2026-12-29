@@ -121,7 +121,7 @@ registered). `points.anchors@1` places a designer's anchor list;
 `mask.splines@1` draws splines into a mask with a falloff.
 
 Generated splines into terrain roads (PROC-20, done): a bake output's `TerrainTarget::Splines`
-lists road styles by tag (lane width, sidewalks, profile, surface and shoulder layers, falloff,
+lists road styles by tag (lane width, sidewalks, parking lanes, profile, surface and shoulder layers, falloff,
 priority, the steepest superelevation), and `BakeResult::write_terrain` turns each baked spline
 into an `euc_terrain::SplineRoad`: kind from class, control points one for one, lanes left to
 right from `lanes_each_way` (a river has none), and a bank from the turn through each control
@@ -130,6 +130,11 @@ point and the speed (`atan(min(v²/(g·r), e))` through `det::soft`). Terrain's
 keeps them in the same `bake.terrain.ron`, replaces or removes a road only while it hashes as the
 writer left it, and keeps and reports one a person edited or deleted; hand splines are never
 touched. A spline with no style for its tag, or one terrain cannot use, is reported and left out.
+A style with `parking_width_m` (2 to 3 m; PROC-32, review) gives its roads a parking lane on both sides,
+0.1 m clear of the outer car lane, where `euc_population` parks cars and lets them pull in. The
+spline's width is all of the paved road and must hold them:
+`2 × (lanes_each_way × lane_width_m + 0.1 + parking_width_m)`, 11.8 m for one lane of 3.5 m each way.
+A road that is too narrow anywhere is written without them and reported (`SplineIssue::NoRoomToPark`).
 
 The bake (PROC-10, done) is `euc_procgen_bake`, a tool-side crate. A `.procbake.ron` names a
 graph by content path, a seed, a resolution, a region, exposed parameter values and the output

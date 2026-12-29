@@ -22,7 +22,7 @@
   lit per vertex from the renderer's forward lighting when their material is Lit, with flipbooks
   that blend frames (VFX-07, done).
 - Sprites whose material is `LitPerPixel` are lit at each pixel along the material's normal, on every
-  tier but Low (VFX-17, in review).
+  tier but Low (VFX-17, in review), and so are ribbons, beams and meshes (VFX-28, in review).
 - The graph model and a compiler that fuses each effect into one kernel (VFX-03, VFX-04),
   entity attachment with ECS events and `Emitter`s (VFX-05), LOD for running effects (VFX-10)
   and pooled impact decals (VFX-08), all in review.
@@ -1007,7 +1007,8 @@ Still open:
 - `MaterialGraph::validate` takes a graph alone, which has no lighting mode, so it warns that a
   `LitPerPixel` material's `normal` is not read. Compiling, the runtime and the cook know the mode and do
   not warn.
-- Pixel entries for ribbons, beams and meshes, and volume lighting at the pixel (VFX-28).
+- Pixel entries for ribbons, beams and meshes: built (VFX-28). ~~Volume lighting at the pixel~~: dropped by VFX-28's ruling. The volume's
+  cells are 64 pixels wide with soft slices, so a particle's corners already sample it as finely as it varies.
 - No shipped effect or standard material uses the mode (D10), and no guide page lists particle lighting.
 
 Person check:
@@ -1942,7 +1943,8 @@ Still open:
 - The volume is coarse (64-pixel tiles, detail 2) and its sun visibility is one lookup a cell,
   so shadow edges on volume-lit particles are as coarse as a cell and move with the camera
   (LGT-16's Still open).
-- Per-pixel volume lighting (a fragment read for large sprites, VFX-17).
+- ~~Per-pixel volume lighting (a fragment read for large sprites, VFX-17).~~ Dropped (VFX-28's ruling): the volume varies no faster than a
+  particle's corners sample it.
 - Lit occluding smoke stays unlit (VFX-11 rule 4).
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
@@ -1960,7 +1962,7 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VFX-17 | todo |
+| P5 | S | VFX-17 | review |
 
 **Goal.** A trail, a beam or a debris mesh with a normal map is lit by it, as a sprite is.
 **Change.** `euc_vfx`: `sprite.rs` (`vfx_quad_tangent` to a text of its own, `QUAD_TANGENT_WGSL`; the sprite's joined text stays the same bytes), `renderers.rs` (`RIBBON_PIXEL_WGSL`, `BEAM_PIXEL_WGSL`, `MESH_PIXEL_WGSL`, entries `vs_vfx_ribbon_pixel`, `vs_vfx_beam_pixel`, `vs_vfx_mesh_pixel`; twins beside the corner twins). The stages' own texts keep their bytes.
@@ -1976,6 +1978,23 @@ UVs, so a stretched mesh is right; no new table. A dead vertex returns the colla
 **Review.** To VER-23 with VFX-17's own check; to VER-20: `LitPerPixel` debris. **The implementer must not** touch `euc_materials`, add bend to ribbons or give a shipped effect the mode.
 **Ruling.** `reviews/p5/env35-42-ruling.md`, item 6.
 **Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 above.
+
+**Built (review).** As ruled. `QUAD_TANGENT_WGSL` is the sprite's `vfx_quad_tangent`; `VERTEX_PIXEL_WGSL` holds what the three new parts share
+(`vfx_pixel_vertex`, `vfx_strip_tangent`). Every stage's own text, and the sprite's joined pixel text, keep their bytes. The CPU twins are `renderers::twin`'s
+`beam_tangent`, `ribbon_tangent` and `triangle_tangent`.
+
+Tests (lavapipe):
+- `ribbons_beams_and_meshes_are_lit_at_each_pixel`: 861 pixels of a ribbon, 497 of a beam, 392 of a box and 260 of a prism match the twin at 8% of the
+  tolerance or better, and nearly all differ from `Lit`'s.
+- `a_turned_map_turns_the_light`: a lamp before each part's middle, and which side is bright follows the uvs alone, on a beam, on ribbon segments with `u`
+  running each way (5 back, 1 forward) and on all 6 faces of the box and 8 of the prism.
+- `every_mesh_triangle_has_a_tangent`, `every_stage_has_a_pixel_part_and_none_lights`; `low_tier_draws_per_vertex_and_a_tier_change_compiles_nothing` runs for all four.
+
+Known limit: a ribbon point's tangent takes its way from the points on both sides, so where a younger particle is further through its life than its neighbours
+(lifetimes far apart) `u` turns back within a segment and the relief is wrong there. Equal lifetimes never do it.
+
+Still open:
+- Carried to VER-23 with VFX-17's own check; `LitPerPixel` debris on a real GPU to VER-20.
 
 ### VFX-29 Particles meet the sea in any feature order
 

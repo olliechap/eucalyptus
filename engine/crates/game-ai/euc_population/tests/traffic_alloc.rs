@@ -2,7 +2,9 @@
 //! and without, cars that change lanes too, and 64 road users (POP-27), once the step's scratch
 //! has grown to the cars; nor do the bodies of the cars near a source (POP-28), in a tick in which
 //! none comes or goes, with vehicles beside them that might strike one (POP-29); nor do cars on
-//! trips, in a tick in which none plans (POP-23). Its own test
+//! trips, in a tick in which none plans (POP-23), also while it is measured how full the lanes are
+//! (POP-20). Cars at the kerb allocate no more than those that
+//! change lanes (POP-25). Its own test
 //! binary without libtest's harness, so nothing else allocates while the counting allocator counts.
 
 #[path = "support/roads.rs"]
@@ -14,8 +16,8 @@ use euc_math::{DVec3, Rng, StreamId, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
 use euc_nav::LaneId;
 use euc_population::{
-    send_member, ActivityRef, AgentId, DriverParams, Errand, NoHooks, RoadUser, SignalPlan,
-    Traffic, TrafficCar, TrafficVehicles,
+    send_member, ActivityRef, AgentId, DensityCurve, DriverParams, Errand, NoHooks, ParkedCars,
+    PopulationProfile, RoadUser, SignalPlan, Traffic, TrafficCar, TrafficVehicles,
 };
 use euc_vehicles::{has_path_body, spawn_standing_vehicle, Fidelity};
 use town::{anywhere, everywhere, ground, Town, HATCHBACK};
@@ -29,11 +31,75 @@ fn main() {
         warm_ticks(lights, roads::wide_grid(4, 100.0));
     }
     bodies();
-    trips();
+    trips(false);
+    trips(true);
+    kerbs();
+}
+
+/// Cars that pull in to the kerb, stand there and pull out allocate no more than cars that change
+/// lanes do.
+fn kerbs() {
+    let mut town = Town::new(roads::parked_grid(4, 4, 100.0).graph(), anywhere(), NoHooks);
+    ground(&mut town.world, 1_000.0);
+    let empty = PopulationProfile {
+        parked: DensityCurve::flat(0.0),
+        ..town::profile("empty", 0.0, town::MIX)
+    };
+    town.dense(empty, Vec::new(), 1);
+    let vehicles = town::models().into_iter().map(|(a, m)| (a, m.vehicle));
+    let vehicles = vehicles.collect();
+    town.world.insert_resource(ParkedCars::new(5, vehicles));
+    town.fill(60, 16.0, 1);
+    town.sources(everywhere(150.0, 150.0));
+    for _ in 0..60 * town::HZ {
+        town.tick();
+    }
+    let mut rng = Rng::stream(1, StreamId(1));
+    // Of the ticks in which one pulls, one stands at the kerb, and one changes lanes.
+    let mut spent: [Vec<u64>; 3] = Default::default();
+    for tick in 0..4 * 60 * town::HZ {
+        // Every 2 s one of twenty is sent to a stop in the street that it is in.
+        if tick % (2 * town::HZ) == 0 {
+            let id = AgentId(u64::from(tick / (2 * town::HZ) % 20));
+            let free = town.world.resource::<TrafficVehicles>().unwrap().trip(id);
+            if let (None, Some(entity)) = (free, town.entity(id.0)) {
+                let (x, z) = town.slab(entity).middle;
+                let errand = Errand {
+                    activity: ActivityRef(2),
+                    destination: town::at(x + 40.0 * f64::from(rng.f32()), z),
+                    dwell_s: 5.0,
+                };
+                send_member(&mut town.world, id, errand, true).unwrap();
+            }
+        }
+        let before = GLOBAL.report().allocations;
+        town.populate();
+        let took = GLOBAL.report().allocations - before;
+        town.world.run_schedule();
+        let stats = town.flow().stats();
+        match (stats.pulling, stats.at_kerb, stats.changing) {
+            (1.., ..) => spent[0].push(took),
+            (0, 1.., _) => spent[1].push(took),
+            (0, 0, 1..) => spent[2].push(took),
+            _ => {}
+        }
+    }
+    let [pulls, stands, changes] = spent.map(|mut of| {
+        of.sort_unstable();
+        (of.len(), of[of.len() / 2], of[of.len() - 1])
+    });
+    println!(
+        "traffic_alloc: ok, {} ticks with cars on their way to or from the kerb",
+        pulls.0
+    );
+    assert!(pulls.0 > 1_000 && stands.0 > 500 && changes.0 > 500);
+    // As much as usual, and never more than the most in the others.
+    assert!(pulls.1 == changes.1 && stands.1 == changes.1, "{changes:?}");
+    assert!(pulls.2.max(stands.2) <= changes.2, "{pulls:?} {stands:?}");
 }
 
 /// Cars that are on trips: in one tick of three one may plan, and the others allocate nothing.
-fn trips() {
+fn trips(keeps_clear: bool) {
     let mut town = Town::new(roads::grid(4, 100.0).graph(), anywhere(), NoHooks);
     town.fill(150, 16.0, 1);
     town.sources(everywhere(150.0, 150.0));
@@ -56,6 +122,7 @@ fn trips() {
     town.populate();
     let mut traffic = Traffic::new(town::HZ).unwrap();
     traffic.flow = town.flow().clone();
+    traffic.flow.measure_congestion(keeps_clear);
     traffic.step(&mut town.lanes);
     let sent = traffic.flow.stats().trips;
     assert!(sent > 100, "{sent}");
@@ -71,7 +138,7 @@ fn trips() {
     }
     let left = traffic.flow.stats().trips;
     let mut planned = spent.map(|of| of.iter().filter(|n| **n > 0).count());
-    println!("traffic_alloc: ok, {left} still on trips, {planned:?} ticks with a plan");
+    println!("traffic_alloc: ok, keeps clear {keeps_clear}, {left} still on trips, {planned:?} ticks with a plan");
     planned.sort_unstable();
     assert!(left > 50 && planned[..2] == [0, 0] && planned[2] > 5);
 }

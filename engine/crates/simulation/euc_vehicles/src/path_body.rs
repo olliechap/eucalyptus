@@ -3,16 +3,17 @@
 
 use euc_ecs::{Component, Entity, World};
 use euc_math::Quat;
-use euc_physics::{BodyKind, PhysicsWorld, QueryFilter, WorldTransform};
+use euc_physics::{BodyKind, PhysicsWorld, QueryFilter, Velocity, WorldTransform};
 use serde::{Deserialize, Serialize};
 
 use crate::damage::DamageEffects;
-use crate::lod::{stand, Look};
-use crate::plugin::{KeptCollider, KeptWheels};
+use crate::follow::Follow;
+use crate::lod::{is_still, is_upright, stand, Look};
+use crate::plugin::{KeptCollider, KeptWheels, Pairing};
 use crate::repair::settled_by;
 use crate::{
-    ExternalVehicle, Fidelity, KinematicPath, Vehicle, VehicleError, VehicleInput, VehicleModels,
-    Wheels,
+    ExternalVehicle, Fidelity, KinematicPath, Vehicle, VehicleError, VehicleInput, VehicleModel,
+    VehicleModels, Wheels,
 };
 
 /// A Kinematic vehicle with this has a kinematic chassis body. On one of another fidelity it says
@@ -46,6 +47,19 @@ pub fn give_path_body(world: &mut World, vehicle: Entity) -> Result<(), VehicleE
         .resource::<VehicleModels>()
         .and_then(|models| models.get(is.model))
         .ok_or(VehicleError::UnknownModel(is.model))?;
+    if is_in_the_way(world, vehicle, model)? {
+        return no("something is in the way");
+    }
+    let _ = world.insert(vehicle, PathBody);
+    Ok(())
+}
+
+/// Whether something that moves, or may, is where a vehicle is.
+fn is_in_the_way(
+    world: &World,
+    vehicle: Entity,
+    model: &VehicleModel,
+) -> Result<bool, VehicleError> {
     let physics = world
         .resource::<PhysicsWorld>()
         .ok_or(VehicleError::NoPhysics)?;
@@ -67,15 +81,10 @@ pub fn give_path_body(world: &mut World, vehicle: Entity) -> Result<(), VehicleE
         &mut hits,
     );
     // It never touches what is static, and a bump under it must not keep it out.
-    let is_in_the_way = hits.iter().any(|hit| {
+    Ok(hits.iter().any(|hit| {
         let is_static = physics.body_kind(hit.body) == Some(BodyKind::Static);
         !is_static && !hit.sensor && hit.entity != Some(vehicle)
-    });
-    if is_in_the_way {
-        return no("something is in the way");
-    }
-    let _ = world.insert(vehicle, PathBody);
-    Ok(())
+    }))
 }
 
 /// Takes the body of [`give_path_body`] away again. Nothing happens to a vehicle without one.
@@ -138,6 +147,82 @@ pub fn leave_path(
     let _ = world.remove::<PathBody>(vehicle);
     if let Some(vehicle) = world.get_mut::<Vehicle>(vehicle) {
         vehicle.fidelity = Fidelity::Reduced;
+    }
+    Ok(())
+}
+
+/// Lets a vehicle with a body of its own go along a path: it is Kinematic from this tick on, with a
+/// body that its path moves, as after [`give_path_body`]. It goes on from where it is; what it is off
+/// the path fades. Call it before [`crate::VehicleSet::PREPARE`]. In this tick physics tells the
+/// velocity 0 for its body, as after [`give_path_body`].
+///
+/// Refuses one that is Kinematic, that a network moves, that is too broken to follow a path, that
+/// does not stand or roll upright on its wheels or stands on something that moves, that is too far
+/// off the path, and a place where something that moves, or may, is in the way. A Reduced one that
+/// rolls is refused every other tick. Then nothing has changed.
+pub fn take_path(
+    world: &mut World,
+    vehicle: Entity,
+    mut path: KinematicPath,
+) -> Result<(), VehicleError> {
+    let is = *world
+        .get::<Vehicle>(vehicle)
+        .ok_or(VehicleError::NoChassis(vehicle))?;
+    let no = |why| Err(VehicleError::CannotPlace(vehicle, why));
+    if is.fidelity == Fidelity::Kinematic {
+        return no("it has no body of its own");
+    }
+    if world.get::<ExternalVehicle>(vehicle).is_some() {
+        return no("a network moves it");
+    }
+    let model = world
+        .resource::<VehicleModels>()
+        .and_then(|models| models.get(is.model))
+        .ok_or(VehicleError::UnknownModel(is.model))?;
+    let at = world
+        .get::<WorldTransform>(vehicle)
+        .ok_or(VehicleError::NoChassis(vehicle))?;
+    let damage = DamageEffects::in_world(world, vehicle, model);
+    if damage.is_crippled() {
+        return no("it is too broken");
+    }
+    // What gravity does in a tick to one that stands is no motion.
+    let had = world.get::<Velocity>(vehicle).copied().unwrap_or_default();
+    let velocity = if is_still(&had) {
+        Velocity::default()
+    } else {
+        had
+    };
+    let wheels = world.get::<Wheels>(vehicle);
+    let stands = wheels.is_some_and(|wheels| {
+        !wheels.has_fallen() && wheels.grounded() == model.desc().wheel_count()
+    });
+    if !stands || !is_upright(model, at.rotation, &had) {
+        return no("it is not on its wheels");
+    }
+    if wheels.is_some_and(Wheels::on_moving_ground) {
+        return no("it stands on something that moves");
+    }
+    if velocity != Velocity::default() && world.get::<Pairing>(vehicle).is_some_and(Pairing::waits)
+    {
+        return no("it is between two steps");
+    }
+    let dt = world
+        .resource::<PhysicsWorld>()
+        .ok_or(VehicleError::NoPhysics)?
+        .desc()
+        .tick_dt();
+    let Some(follow) = Follow::taking_over(&model.stance(), &mut path, at, &velocity, dt) else {
+        return no("it is too far off the path");
+    };
+    if is_in_the_way(world, vehicle, model)? {
+        return no("something is in the way");
+    }
+    let _ = world.insert(vehicle, follow);
+    let _ = world.insert(vehicle, path);
+    let _ = world.insert(vehicle, PathBody);
+    if let Some(vehicle) = world.get_mut::<Vehicle>(vehicle) {
+        vehicle.fidelity = Fidelity::Kinematic;
     }
     Ok(())
 }

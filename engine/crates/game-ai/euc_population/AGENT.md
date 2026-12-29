@@ -70,6 +70,18 @@ lane graph (POP-02), those cars as vehicles (POP-13), made to the districts' den
   streets, never lane ids. A turn is a wish: nothing may make a car wait, stop or ask because of its route, or two
   cars side by side lock the street. Only the place it stops at is a stop, and it is held at the line meanwhile. A town
   without trips must keep its hashes. Tests: `tests/trips.rs`; its full towns are the ones that find locks.
+- `src/kerb.rs` is where a car that stops pulls in: a place is three free spots in a row, as a car only drives forwards.
+  It begins to pull in or out only if it would be over even if everybody ahead stopped at once, and nobody else begins
+  anything that takes that road (`keeps_its_way_m`, `goes_round`). Whatever new way there is for a car to come nearer
+  ahead of another must ask the same. The flow holds the spots; the list of parked cars asks it (`TrafficFlow::holds`).
+  Tests: `tests/kerb.rs`, and `one_that_begins_gets_over` in `src/traffic.rs`, which finds what the towns do not.
+- `src/congestion.rs` is what a full lane costs a trip. It is off unless a game asks; off, the hashes stay. It is the one
+  writer of `LaneGraph::set_congestion`, each lane once a second at its turn, and only plans read it. Tests:
+  `tests/congestion.rs`; `it_does_not_swing` prints the shares of two ways.
+- A parked car that drives off (POP-31) changes over in one tick or not at all: `may_drive_off` in `src/parked_cars.rs`
+  asks everything and only reads, `drives_off` does it. A new reason to stay goes into the first. `src/leaving.rs` has
+  who wishes to and which spots were left. At a rate of 0 the towns keep their hashes. Tests: `tests/leaving.rs`,
+  `the_way_out_is_free`, and `one_that_begins_gets_over_from_the_list` in `src/traffic.rs`.
 - Settings stay in `population.settings.ron`; the plugin reads eleven of them (POP-04, POP-11).
 - The `pop_*` agent surface is `src/agent_surface.rs`, built only with the `tools` feature
   (`euc_engine_mcp` registers `PopSurface`). Its generated city and `Wander` planner are test

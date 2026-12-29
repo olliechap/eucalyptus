@@ -162,6 +162,22 @@ pub(crate) fn draw(world_seed: u64, spot: SpotKey) -> Draw {
     }
 }
 
+/// The dice of the car that stands in a spot after `times` others drove off from there. Whether the
+/// spot is taken stays as it was.
+pub(crate) fn draw_after(world_seed: u64, spot: SpotKey, times: u32) -> Draw {
+    let first = draw(world_seed, spot);
+    if times == 0 {
+        return first;
+    }
+    Draw {
+        taken: first.taken,
+        ..draw(
+            mix64(world_seed ^ 0x6c65_6674 ^ u64::from(times) << 32),
+            spot,
+        )
+    }
+}
+
 /// Whether a car of this length and width fits in a spot of a lane this wide.
 pub(crate) fn fits(spot: &Spot, lane_width_m: f32, length_m: f32, width_m: f32) -> bool {
     length_m <= spot.length_m - SHORTER_M && width_m <= lane_width_m - NARROWER_M
@@ -366,6 +382,28 @@ mod tests {
                 let below = draws.iter().filter(|d| of(d) < share).count() as f32 / 1e4;
                 assert!((below - share).abs() < 0.02, "{below} below {share}");
             }
+        }
+    }
+
+    #[test]
+    fn after_one_that_left_there_is_another() {
+        let spot = SpotKey {
+            lane: LaneKey {
+                road: 3,
+                lane: 1,
+                reverse: false,
+            },
+            index: 12,
+        };
+        let first = draw(7, spot);
+        let same = draw_after(7, spot, 0);
+        assert_eq!(first.appearance_seed, same.appearance_seed);
+        let mut seeds = vec![first.appearance_seed];
+        for times in 1..50 {
+            let other = draw_after(7, spot, times);
+            assert_eq!(other.taken, first.taken);
+            assert!(!seeds.contains(&other.appearance_seed));
+            seeds.push(other.appearance_seed);
         }
     }
 

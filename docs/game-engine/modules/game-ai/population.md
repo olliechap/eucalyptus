@@ -71,7 +71,7 @@ Agents in a live tier are only rescheduled. Tests: `tests/virtual_sim.rs` (exact
 0.1 Hz step counts, bands following sources, far arrivals, routes, the route budget, live
 tiers, the determinism gate: 2,000 agents, 10,000 ticks, inline, two and five workers and the
 shuffle mode give the same state hash) and `tests/virtual_alloc.rs` (a warm step allocates
-nothing). Not built: congestion aggregates per lane (POP-20), schedules and places
+nothing). Not built: schedules and places
 (POP-08), notable-agent memory, and the SoA layout at 64 B a record (POP-09).
 
 **Built, in review (tiers, POP-04).** Virtual agents become entities and back. `tier_for`
@@ -187,7 +187,7 @@ green for ever; 250 cars for twenty minutes. Two arms at once let through twice 
 1.5 times as many with turns drawn. Measured in a
 4-core container: 0.034 ms a tick for 150 cars, 0.002 ms for the signals of 2,025 junctions; the tick after a chunk comes
 or goes costs the signals up to 3.0 ms at that size. Limits:
-- In a street of one lane a car that waits to turn across holds up the ones behind it (POP-19).
+- In a street of one lane a car that waits to turn across holds up the ones behind it.
 - Claims know the traffic's own cars only. The player, a pushed parked car or one the game took holds none; cars stop for
   them (POP-27).
 - With no lights a car does not slow down to look, and equal roads have no right before left (POP-21).
@@ -317,10 +317,11 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
 - A car does not ask to be let over for a turn. In dense traffic it misses one now and then and drives round.
 - In full streets a car may give up near its place: 12 % did in the fullest test town. The hook says so; send it again if
   it matters.
-- Cars on trips take the shortest way and do not avoid lights or full streets, so the middle of a town fills (POP-20).
-- It stops in the lane it is in, not at the kerb, and those behind it wait or go round (POP-25). It stands for 60 s at
-  the most. A car that has closed up to it cannot go round any more. One that is called at speed stops as soon as it can,
-  20 m further on at 58 km/h.
+- Cars on trips take the shortest way and do not avoid lights, nor full streets unless a game asks for it (POP-20), so the
+  middle of a town fills.
+- Where there is no place at the kerb (POP-25) it stops in the lane it is in, and those behind it wait or go round.
+  There it stands for 60 s at the most. A car that has closed up to it cannot go round any more. One that is called at
+  speed stops as soon as it can, 20 m further on at 58 km/h.
 - A car takes a new order only while its line is far enough off: from a stand 12 m and its own length, more at speed. One
   that is nearer drives on and comes round, also to a place where it stands.
 - A car that arrives as a record does not stop in the street. It dwells as a record, and drives on if it comes alive then.
@@ -341,9 +342,94 @@ tick more than wandering ones at 2,025 junctions, in a 4-core container. Limits:
   is made every third tick. A car waits at most 3 ticks from when it may plan. One that stands near its line may not,
   and was 23 s without a plan at worst.
 
-**Still to do.** Cars that steer by themselves (POP-14), cars that park and leave (POP-25), parked cars online (POP-26), spawns hidden by buildings (POP-18),
-longer greens, green waves and `force_phase` (POP-19), congestion (POP-20), which junctions have lights (POP-21), pedestrians,
-dispatch, schedules and overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that use them.
+**Built, in review (cars that stop at the kerb, POP-25).** A car that is sent somewhere to stop pulls in to the kerb
+within 30 m of the place, stands there as long as it was told to while the traffic drives by, and pulls out again when
+there is a gap. A place is three free spots in a row: it swings in over the first, stands in the second and swings out
+over the third, each over 9 m of road at 3 m/s and in about 5 s. It begins only if it would be over even if everybody
+ahead stopped at once, and nobody else begins anything that would take that road, so no street locks for it. The flow
+holds the spots, and the list of parked cars asks it. Towns without parking lanes, and trips that only pass, run as
+before, bit for bit. Tests: `tests/kerb.rs`: 150 and 250 cars that drive from one stop to the next for 20 minutes, 12
+towns, no touch and no lock; `one_that_begins_gets_over`: 2,000 random cases with emergency stops, 17,900 ways in and
+out, each over within 8 s. That one, not the towns, shows that nobody may take the road of a car on its way over. Of
+200 stops 184 found a place at the kerb where no spot was taken, 113 at a share of 0.2, 93 at 0.4 and 32 at 0.6. 22
+cars at the kerb among 150 take 0.002 ms a tick more, in a 4-core container. Limits:
+- It only drives forwards, so it needs three free spots in a row. In a full street it stops in its lane.
+- It stands up to 30 m from where it was sent, in a one-way street on either side of it, whichever is nearer.
+  `MemberPose` says where.
+- One that waits for a gap in dense traffic may stand for long: 42 s behind a car every 3.7 s. Nobody lets it out.
+- One that comes in holds up those behind it for some 5 s, and up to 8 s more where a queue stands.
+- Somebody who stands in front of it half way over holds up the lane until they go, or until nobody looks after 20 s.
+- Within about 15 m of a junction, and at the edge of a cell, there are no places.
+- In a street of two lanes each way it gets over to the outer lane where there is a gap. One that is not there in time
+  stops in its lane.
+- It is a car of the traffic all the time: it counts among them, needs its record, and goes when it is far off. A record
+  that dwells comes alive in the lane, driving, as before (POP-32).
+- Lorries and buses stop in their lane. A car longer than 4.5 m keeps all three spots while it stands.
+- Without `ParkedCars` there is no kerb, and that is not for online games yet (POP-26): there a car stops in its lane.
+- A vehicle that somebody leaves within about 7 m before it keeps it at the kerb until that is gone.
+- At the kerb `dwell_s` has no upper limit. One that stands for long still counts as a car of its district, so many of
+  them empty the streets.
+- While cells load, a car on its way may lose its place and take another, or stop in its lane.
+- One on its way gives its place up for somebody who stands in its lane before it, and goes round them or stops there.
+
+**Built, in review (parked cars that drive off, POP-31).** Now and then a parked car starts, pulls out when there is a
+gap, and drives away in the traffic. `PopulationProfile::parked_leave_per_h` says how often one does; 0 is never, and
+then everything runs as before, bit for bit. It is the same car: near a player the same entity, by
+`euc_vehicles::take_path`, in one tick and within 0.001 mm; further off it gets an entity where the list has it. It waits
+as a parked car until its whole way out is free, nobody is within 1.5 m of it, its street keeps three of four of the cars
+that the hour wants, and its district has room for one more; if only that is missing, made cars that nobody sees go. The hook is `MemberHooks::drives_off`, which calls
+`unparked` and `spawned` if a game does not say otherwise. Its spot stays empty for 2 minutes and then, unseen, takes
+another car. Tests: `tests/leaving.rs`; `the_way_out_is_free`: 0.08 m at least to the car ahead, for every length, place
+and bend; `one_that_begins_gets_over_from_the_list`: 2,000 random streets, 4,200 cars, each out within 6.2 s. Four cars
+that wish to go and may not take 0.02 ms a tick, in a 4-core container. Limits:
+- Nobody gets in: an empty car starts (POP-06). No lights or engine before it moves; a game can add them in
+  `drives_off`, which runs in the tick before.
+- It only drives forwards. One that is boxed in stays, so at a share of 0.6 far fewer leave than the rate says.
+- In view a street loses up to a quarter of its cars and gets none back (POP-32). A piece of lane with one car may lose
+  it, and one with two or three keeps all but one.
+- Its tail goes up to 0.21 m over the outer edge of the parking lane as it leaves.
+- Those that leave come on top of the traffic, up to 1.1 times the target.
+- Where the traffic is full, one that wants to leave waits until a made car that nobody sees has gone. If somebody sees
+  them all, it stays.
+- At most four cars wish at a time, for 20 s each. That is 12 a minute at worst for all that are in reach, boxed-in ones
+  too, so where many hundreds are parked fewer leave than the rate says.
+- It starts without a sign, also for somebody 2 m beside it.
+- After it has left, a car is as any made one: it wanders, and goes unseen.
+- 256 spots are remembered. With more the first car may stand there again.
+- Not for online games (POP-26). Nothing is saved.
+
+**Built, in review (congestion, POP-20).** With `TrafficVehicles::measure_congestion` on, cars on trips keep out of full,
+blocked and closed streets. Off, as it is at first, every town runs as before, to the bit. Each lane has its turn once a
+second: the cars on it and their speeds go into two means over about 20 s, and the seconds that a lane costs more
+than when it is free, 120 at most, are its `LaneGraph::congestion`, which routes already read. A game adds up to 600 s of
+its own with `set_delay`, for a street that is closed. 150 cars in 16 junctions that all drive somewhere go 18 % faster
+with it and 20 % more trips arrive (12 % and 10 % with lights); with one street blocked 28 % more arrive. They drive as
+fast as a town that wanders. A tick of 150 cars takes no longer with it. Tests: `tests/congestion.rs`. Limits:
+- Only cars that plan read it. A plan holds for up to 800 m, so a car that has one drives into a jam that came after. A
+  car without a plan, as after a turn that it missed, goes where it likes, also into a closed street.
+- Cars that wander do not read it.
+- It knows what was, not what will be: it looks back about 20 s.
+- Virtual cars are not counted, as they have no lane. Their routes read it.
+- A red light counts as time that is lost, as it is.
+- A game's delay goes with the cell and has to be set again when it comes back.
+
+**Built, in review (green waves and forced phases, POP-19).** A `SignalPlan` may have an `offset_s`, which ties it to the
+clock: its first phase gets green at that time in each cycle, and a phase that starts late, because the junction was not
+empty, ends on time. `wave_offset_s` gives the offsets for a road with green after green. `force_phase` gives a phase
+green out of its turn, through amber, red and an empty junction as always. Plans without an offset run as before, to the
+bit. Greens that last while cars still come were measured and are not built: plain greens of 24 s do as well, and both
+pass 6 to 14 % more than 12 s. Tests: `tests/lights.rs`: 150 cars, greens at most 6.2 s late in 20 minutes; eight cars
+through five junctions without a stand, against 20. Limits:
+- A green nobody uses runs its time.
+- A wave fits one direction and plans with the same phases and speed limits. Each green starts late by the time the
+  junction takes to empty, and a full road breaks the wave.
+- An offset counts from when the game's lights began to run, so lights in two worlds agree only if they began together.
+- `force_phase` is forgotten when the junction unloads and is not saved.
+
+**Still to do.** Cars that steer by themselves (POP-14), traffic that parks for good (POP-32), parked cars online (POP-26), spawns hidden by buildings (POP-18), which
+junctions have lights (POP-21), pedestrians, dispatch, schedules and
+overrides (P5). Ambient events on `DistrictRules`, the `PopulationPlugin` and `SpawnBudget` come with the packages that
+use them.
 
 ## Purpose and scope
 
@@ -402,9 +488,9 @@ tiers below; P7 doubles P5's counts inside the same CPU budget, which is what v3
 7. **`VirtualAgent` store**: SoA records for 100k+ agents (id, archetype, home/work, current activity, position on lane/sidewalk graph, schedule cursor, notability, flags) partitioned by cell.
 8. **Virtual simulation**: low-rate (1 Hz) advancement of virtual agents along coarse routes and schedules, using precomputed travel times; aggregate traffic flow per lane segment for congestion.
 9. **Schedules and activities**: activity templates (commute, work, shop, eat, party, sleep), location tags on buildings/POIs, opening hours, per-archetype daily schedule generator seeded per agent.
-10. **`TrafficController`**: signal plans per junction (fixed-time with phases, actuated by queue presence, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
+10. **`TrafficController`**: signal plans per junction (fixed-time with phases, coordinated "green waves"), pedestrian crossing phases, writes signal states into navigation's `LaneGraph` each tick.
 11. **Traffic rules and driver model**: intelligent driver model (IDM) for car-following speed, MOBIL for lane changes, gap acceptance at junctions, yielding to emergency vehicles, reaction to player driving (horn, swerve, road rage via behaviour). Minimal-tier traffic follows a `KinematicPath` built here; Active and Reduced vehicles are driven by behaviour's driver task.
-12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that park and leave, and owners linked to virtual agents (POP-25).
+12. **Parking and vehicle lifecycle**: parked cars in the parking lanes of each street, by district and hour (POP-17); cars that stop at the kerb (POP-25); parked cars that drive off (POP-31); traffic that parks for good, and owners linked to virtual agents (POP-32).
 13. **Incident and `ResponseDispatcher`**: incidents (crime, fire, crash, medical) created by gameplay's `ReportIncident`, behaviour's `CallPolice` events, or ambient generation; dispatcher selects units from virtual/active pools by ETA, spawns them out of view, routes them, assigns brain goals.
 14. **Wanted-system hooks**: `set_wanted`, called by gameplay's wanted-heat rules with a level and last-seen position; population converts the level to a response (units, roadblocks, helicopters) using data tables, and reports line-of-sight loss back to gameplay, whose rules decay heat.
 15. **Wildlife ecology**: species habitats (biome tags from terrain), herd/flock simulation (boids at low LOD), predator-prey events, time-of-day activity, spawn budgets separate from humans.
@@ -527,8 +613,8 @@ physics makes the blow of a crash.
 ### Traffic
 
 - **Signals**: each junction has a signal plan (phases, durations, pedestrian phases). The
-  `TrafficController` runs fixed-time plans with optional actuation (extend green if queue ≥ 3
-  vehicles, cvar) and coordination offsets along arterials. It writes `SignalState` into
+  `TrafficController` runs fixed-time plans, with coordination offsets along arterials. Actuation (longer
+  greens for a queue) was measured and does no better than a longer fixed green (POP-19). It writes `SignalState` into
   navigation's `LaneGraph` signal slots each tick.
 - **Driver model** (Active and Reduced vehicles are driven by behaviour's driver task, which turns
   navigation's `lane_follow_target` into a `Drive` request that gameplay converts into
@@ -548,9 +634,12 @@ physics makes the blow of a crash.
 - **Crashes**: a vehicle with a dynamic body that reaches such a car by the end of the next tick, and would change its
   speed by 1 m/s, takes it out of the flow. From then on it is a road user (POP-29).
 - **Trips**: a car whose record travels drives there by a list of streets; one that misses a turn plans again (POP-23).
-- **Congestion**: per lane segment, smoothed flow and density from active samples and virtual
-  aggregates; exposed to navigation as a route cost term and to the density field (fewer new cars
-  on jammed streets).
+- **The kerb**: a car that stops takes three free spots in a row beside its lane. Pulling in and out is a change of
+  lanes to and from the parking lane, begun only if it is over whatever the others do (POP-25).
+- **Congestion**: per lane, a mean of the cars on it and their speeds, which gives navigation a route cost (POP-20).
+  Virtual cars are not in it, as they have no lane, and the density field does not read it: a
+  district has a number of cars to reach, so one that is not made in the jam is made round the corner, where it joins
+  the queue. A jam keeps new cars out by itself, as each needs a gap.
 - **Player interaction**: crashes create incidents; aggressive player driving triggers behaviour
   reactions (honk, swerve, road rage). Crash and horn sounds reach brains as audio's
   `GameplayLoudness` (from gameplay); near misses are `Stimulus` events from the population adapter.
@@ -718,8 +807,8 @@ pub struct TrafficController { /* junction plans, phase timers */ }
 impl TrafficController {
     pub fn plan(&self, junction: JunctionId) -> Option<&SignalPlan>;
     pub fn set_plan(&mut self, junction: JunctionId, plan: SignalPlan) -> Result<(), PopulationError>;
-    pub fn force_phase(&mut self, junction: JunctionId, phase: u8, duration_s: f32) -> Result<(), PopulationError>; // POP-19: missions, emergencies
-    pub fn congestion(&self, lane: LaneId) -> f32;                                  // POP-20: 0 free .. 1 jammed
+    pub fn force_phase(&mut self, junction: JunctionId, phase: usize, duration_s: f32) -> Result<(), PopulationError>; // missions, emergencies
+    // On `TrafficFlow`, not here (POP-20): `measure_congestion`, `set_delay`, and `congestion`: 0 free .. 1 jammed.
     /// One fixed tick. Green waits until `flow` has no car in the junction.
     pub fn update(&mut self, lanes: &mut LaneGraph, flow: &TrafficFlow);
 }
@@ -735,8 +824,10 @@ impl ArmSet {
 }
 /// The arms that have green together. They may cross: cars give way to each other.
 pub struct SignalPhase { pub arms: ArmSet, pub green_s: f32 }
-/// No phases (`SignalPlan::none()`): no lights. POP-19 adds an offset along a road, and longer greens.
-pub struct SignalPlan { pub phases: Vec<SignalPhase> }
+/// No phases (`SignalPlan::none()`): no lights. With an offset it is tied to the clock.
+pub struct SignalPlan { pub phases: Vec<SignalPhase>, pub offset_s: Option<f32> }
+/// The offset of a junction so far along a road, for green after green at that speed.
+pub fn wave_offset_s(along_m: f32, speed_mps: f32) -> f32;
 
 /// The cars that follow the lanes, ascending by id.
 pub struct TrafficFlow { /* cars and the step's scratch */ }
@@ -835,7 +926,7 @@ pub enum PopulationError {
   **place catalogue** (`PlaceId` → location, tags, opening hours) cooked from procgen city layout and
   authored POIs.
 - **Signal plans** (RON source, cooked per cell): phases (lane connector sets, pedestrian crossings,
-  durations), offsets, actuation flags; defaults generated by junction type and editable per junction.
+  durations), offsets; defaults generated by junction type and editable per junction.
 - **Response tables** (RON): `(IncidentKind, severity or wanted level, district class) → units, ETA
   floor, escalation steps`.
 - **Ambient event assets**: roles, participant archetypes, trigger conditions, BT references for roles.
@@ -858,7 +949,7 @@ pub enum PopulationError {
 |---|---|---|
 | [navigation](navigation.md) | `LaneGraph` (routes, `lane_follow_target`, signal slots), sidewalk graph, `NavMesh::random_point` and reachability for spawn points, `Crowd` LOD | Signal states via `LaneGraph::set_signal_state`; congestion cost per lane |
 | [behavior](behavior.md) | `Brain`, `AiLod`, brain assets per archetype, `Stimulus`, `CallPolice` events (each becomes an incident); the driver task for Active and Reduced vehicles | Goals from schedules and dispatch (blackboard keys), tier changes mapped to `AiLod`, incidents from `CallPolice` |
-| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, `give_path_body`, `take_path_body`, `leave_path`, `can_follow_path`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
+| [vehicles](../simulation/vehicles.md) | `make_vehicle`, `spawn_vehicle`, `spawn_standing_vehicle`, `vehicle_pose`, `vehicle_velocity`, `give_path_body`, `take_path_body`, `take_path`, `leave_path`, `can_follow_path`, fidelity LOD control, `VehicleCapabilities`, `VehicleTelemetry` (speed for IDM) | `KinematicPath` for Minimal-tier traffic (VEH-D7); fidelity requests; parked cars |
 | [world-partition](../world/world-partition.md) | `StreamingSource`, `CellId`/`CellState`, `DataLayer` (mission overrides), `SpatialQuery` | Per-cell population data registered as cell content |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` | — |
 | [gameplay-framework](../gameplay/gameplay-framework.md) (L4) | Its wanted-heat and crime rules call `ResponseDispatcher::set_wanted` and emit `ReportIncident`; `SaveGame` storage | `PopulationSave`; notable-agent records; dispatcher state |
