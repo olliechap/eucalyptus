@@ -503,7 +503,7 @@ meshopt = "0.6"
 
 # What a physics test spends its time in is optimised in debug builds too: without it the tests of
 # euc_physics and euc_vehicles take about ten times as long, and those of the traffic in
-# euc_population, with euc_nav's lanes, twelve times. Debug assertions and overflow checks stay
+# euc_population, with euc_nav's lanes, five times. Debug assertions and overflow checks stay
 # on (BUILD-52, BUILD-54; xtask/src/physics_step.rs tests that nothing else is set here). A crate that many change,
 # such as euc_ecs, is left out: it would make everybody's builds slower.
 [profile.dev.package]
