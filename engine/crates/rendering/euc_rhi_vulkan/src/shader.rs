@@ -1,4 +1,4 @@
-//! WGSL to SPIR-V on Vulkan (RHI-12a), through the `naga` release `wgpu` 31 translates with and
+//! WGSL to SPIR-V on Vulkan (RHI-12a, RHI-12b), through the `naga` release `wgpu` 31 translates with and
 //! with its rules: the same capabilities, the same checks of a shader against its pipeline's
 //! layouts, and bounds checks and bounded loops in the generated code, so a shader that runs on
 //! one backend runs on the other and none reads outside what it was given.
@@ -44,6 +44,9 @@ pub(crate) fn storage_format(format: Format) -> Option<naga::StorageFormat> {
 pub(crate) struct Translator {
     wgsl: Capabilities,
     spirv: naga::FastHashSet<spv::Capability>,
+    /// Vertex shaders, and fragment shaders, may write storage.
+    vertex_stores: bool,
+    fragment_stores: bool,
     limits: vk::PhysicalDeviceLimits,
 }
 
@@ -57,8 +60,113 @@ pub(crate) struct Module {
 #[derive(Debug)]
 pub(crate) struct Stage {
     pub words: Vec<u32>,
+    pub needs: Needs,
+    pub interface: Interface,
+}
+
+/// What an entry point asks of the groups bound for it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Needs {
     /// The smallest range each buffer binding it uses needs, by group and binding.
     pub min_sizes: Vec<(u32, u32, u64)>,
+    /// The depth textures it reads through a filtering sampler: the group and binding of each,
+    /// then of the sampler.
+    pub filtered_depth: Vec<[(u32, u32); 2]>,
+}
+
+/// The user-defined inputs and outputs of an entry point.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Interface {
+    pub inputs: Vec<Varying>,
+    pub outputs: Vec<Varying>,
+    /// It writes the depth of its fragments.
+    pub writes_depth: bool,
+}
+
+/// One input or output at a location.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Varying {
+    pub location: u32,
+    pub kind: ScalarKind,
+    pub components: u32,
+    pub interpolation: Option<naga::Interpolation>,
+    pub sampling: Option<naga::Sampling>,
+}
+
+impl Interface {
+    fn of(module: &naga::Module, function: &naga::Function) -> Result<Self, String> {
+        let mut out = Self::default();
+        for argument in &function.arguments {
+            varyings(
+                module,
+                argument.ty,
+                argument.binding.as_ref(),
+                &mut |_, varying| out.inputs.extend(varying),
+            )?;
+        }
+        if let Some(result) = &function.result {
+            varyings(
+                module,
+                result.ty,
+                result.binding.as_ref(),
+                &mut |binding, varying| {
+                    let depth = naga::Binding::BuiltIn(naga::BuiltIn::FragDepth);
+                    out.writes_depth |= *binding == depth;
+                    out.outputs.extend(varying);
+                },
+            )?;
+        }
+        Ok(out)
+    }
+}
+
+/// Visits each binding of an entry point's argument or result: its own, or its members'.
+fn varyings(
+    module: &naga::Module,
+    ty: naga::Handle<naga::Type>,
+    binding: Option<&naga::Binding>,
+    visit: &mut dyn FnMut(&naga::Binding, Option<Varying>),
+) -> Result<(), String> {
+    let inner = &module.types[ty].inner;
+    let Some(binding) = binding else {
+        if let TypeInner::Struct { members, .. } = inner {
+            for member in members {
+                varyings(module, member.ty, member.binding.as_ref(), visit)?;
+            }
+        }
+        return Ok(());
+    };
+    let naga::Binding::Location {
+        location,
+        interpolation,
+        sampling,
+        ..
+    } = *binding
+    else {
+        visit(binding, None);
+        return Ok(());
+    };
+    let (scalar, components) = match *inner {
+        TypeInner::Scalar(scalar) => (scalar, 1),
+        TypeInner::Vector { size, scalar } => (scalar, size as u32),
+        _ => return Err(format!("location {location} is no number or vector")),
+    };
+    // What WGSL takes when the shader does not say.
+    let sampling = interpolation.map(|how| {
+        sampling.unwrap_or(match how {
+            naga::Interpolation::Flat => naga::Sampling::First,
+            _ => naga::Sampling::Center,
+        })
+    });
+    let varying = Varying {
+        location,
+        kind: scalar.kind,
+        components,
+        interpolation,
+        sampling,
+    };
+    visit(binding, Some(varying));
+    Ok(())
 }
 
 impl Translator {
@@ -91,9 +199,15 @@ impl Translator {
                 | Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING;
             spirv.push(S::ShaderNonUniform);
         }
+        if supported.sample_rate_shading {
+            wgsl |= Capabilities::MULTISAMPLED_SHADING;
+            spirv.push(S::SampleRateShading);
+        }
         Self {
             wgsl,
             spirv: spirv.into_iter().collect(),
+            vertex_stores: supported.vertex_stores,
+            fragment_stores: supported.fragment_stores,
             limits: *limits,
         }
     }
@@ -112,7 +226,8 @@ impl Translator {
     }
 
     /// `entry` of `module` for a pipeline with `layouts` and `push` push-constant bytes, or why
-    /// the two do not fit.
+    /// the two do not fit. A vertex shader that draws `points` gives each a size of one pixel, as
+    /// WGSL has none to give.
     pub(crate) fn translate(
         &self,
         module: &Module,
@@ -120,6 +235,7 @@ impl Translator {
         entry: &str,
         layouts: &[&Layout],
         push: u32,
+        points: bool,
     ) -> Result<Stage, String> {
         let known = |m: &naga::Module| {
             m.entry_points
@@ -137,8 +253,10 @@ impl Translator {
         )
         .map_err(|err| format!("{entry}: {err}"))?;
         let at = known(&module).ok_or_else(missing)?;
-        let min_sizes = self
+        let needs = self
             .check(&module, &info, at, layouts, push)
+            .map_err(|problem| format!("{entry}: {problem}"))?;
+        let interface = Interface::of(&module, &module.entry_points[at].function)
             .map_err(|problem| format!("{entry}: {problem}"))?;
         let mut binding_map = spv::BindingMap::default();
         for (group, layout) in layouts.iter().enumerate() {
@@ -160,7 +278,11 @@ impl Translator {
         let options = spv::Options {
             // Vulkan 1.3 takes SPIR-V 1.6.
             lang_version: (1, 6),
-            flags: spv::WriterFlags::empty(),
+            flags: if points {
+                spv::WriterFlags::FORCE_POINT_SIZE
+            } else {
+                spv::WriterFlags::empty()
+            },
             fake_missing_bindings: false,
             binding_map,
             capabilities: Some(self.spirv.clone()),
@@ -187,11 +309,15 @@ impl Translator {
         };
         let words = spv::write_vec(&module, &info, &options, Some(&which))
             .map_err(|err| format!("{entry}: {err}"))?;
-        Ok(Stage { words, min_sizes })
+        Ok(Stage {
+            words,
+            needs,
+            interface,
+        })
     }
 
     /// Checks an entry point against its pipeline's layouts and the adapter's limits, as `wgpu`
-    /// does, and gives the sizes its buffers need.
+    /// does, and gives what it needs of the groups bound for it.
     fn check(
         &self,
         module: &naga::Module,
@@ -199,7 +325,7 @@ impl Translator {
         at: usize,
         layouts: &[&Layout],
         push: u32,
-    ) -> Result<Vec<(u32, u32, u64)>, String> {
+    ) -> Result<Needs, String> {
         let entry = &module.entry_points[at];
         let used = info.get_entry_point(at);
         let visible = match entry.stage {
@@ -213,7 +339,14 @@ impl Translator {
                 .get(binding.group as usize)
                 .and_then(|l| l.desc.entries.iter().find(|e| e.binding == binding.binding))
         };
-        let mut min_sizes = Vec::new();
+        let mut needs = Needs::default();
+        // A stage without the feature may name no storage it could write
+        // (VUID-RuntimeSpirv-NonWritable-06340, -06341).
+        let stores = match entry.stage {
+            ShaderStage::Vertex => self.vertex_stores,
+            ShaderStage::Fragment => self.fragment_stores,
+            _ => true,
+        };
         let mut shared = 0u64;
         for (handle, var) in module.global_variables.iter() {
             if used[handle].is_empty() {
@@ -265,28 +398,56 @@ impl Translator {
                 var.space,
                 AddressSpace::Uniform | AddressSpace::Storage { .. }
             ) {
-                min_sizes.push((binding.group, binding.binding, size()));
+                needs
+                    .min_sizes
+                    .push((binding.group, binding.binding, size()));
+            }
+            let written = match (var.space, inner) {
+                (AddressSpace::Storage { access }, _) => access,
+                (
+                    _,
+                    TypeInner::Image {
+                        class: ImageClass::Storage { access, .. },
+                        ..
+                    },
+                ) => *access,
+                _ => naga::StorageAccess::empty(),
+            }
+            .contains(naga::StorageAccess::STORE);
+            if written && !stores {
+                return Err(format!(
+                    "{name} is written; this adapter's {:?} shaders write no storage",
+                    entry.stage
+                ));
             }
         }
         for pair in &used.sampling_set {
-            let ty = |handle: naga::Handle<naga::GlobalVariable>| {
-                module.global_variables[handle]
-                    .binding
-                    .as_ref()
-                    .and_then(slot)
-                    .map(|slot| slot.ty)
+            let bound = |handle: naga::Handle<naga::GlobalVariable>| {
+                let binding = module.global_variables[handle].binding.as_ref()?;
+                Some((slot(binding)?.ty, (binding.group, binding.binding)))
             };
-            let filters = ty(pair.sampler) == Some(BindingType::Sampler(SamplerKind::Filtering));
-            if let Some(BindingType::SampledTexture { sample, .. }) = ty(pair.image)
-                && filters
-                && !matches!(
-                    sample,
-                    SampleKind::Float { filterable: true } | SampleKind::Depth
-                )
-            {
-                return Err(format!(
-                    "a filtering sampler reads a texture the layout has as {sample:?}"
-                ));
+            let (Some((image, image_at)), Some((sampler, sampler_at))) =
+                (bound(pair.image), bound(pair.sampler))
+            else {
+                continue;
+            };
+            if sampler != BindingType::Sampler(SamplerKind::Filtering) {
+                continue;
+            }
+            match image {
+                // The layout does not say which depth format: the group bound does.
+                BindingType::SampledTexture {
+                    sample: SampleKind::Depth,
+                    ..
+                } => needs.filtered_depth.push([image_at, sampler_at]),
+                BindingType::SampledTexture { sample, .. }
+                    if sample != (SampleKind::Float { filterable: true }) =>
+                {
+                    return Err(format!(
+                        "a filtering sampler reads a texture the layout has as {sample:?}"
+                    ));
+                }
+                _ => {}
             }
         }
         if entry.stage == ShaderStage::Compute {
@@ -309,7 +470,7 @@ impl Translator {
                 ));
             }
         }
-        Ok(min_sizes)
+        Ok(needs)
     }
 }
 

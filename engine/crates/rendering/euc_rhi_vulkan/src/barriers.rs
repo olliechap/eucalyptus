@@ -12,11 +12,13 @@
 //!   layout is the one the list knows, whatever the caller says the state was, so a wrong `before`
 //!   is an error in the log and never an invalid layout. A split barrier is an event set at its
 //!   begin and waited for at its end.
-//! - **Copies and dispatches.** A copy, or a dispatch (RHI-12a), asks for the barrier it needs and no
-//!   more ([`CommandEncoder::before_uses`]): one for the first copy of a list and one for its first
-//!   dispatch, one between commands that touch the same bytes, a layout move where the image is in
-//!   another state, and one at the list's end for what no barrier of the caller's covers. A
-//!   resource the caller moved to the state it is used in needs none.
+//! - **Copies, dispatches and passes.** A copy, a dispatch (RHI-12a) or a whole render pass
+//!   (RHI-12b) asks for the barrier it needs and no more ([`CommandEncoder::before_uses`]): one for
+//!   the first of its kind in a list, one between commands that touch the same bytes, a layout move
+//!   where the image is in another state, and one at the list's end for what no barrier of the
+//!   caller's covers. A resource the caller moved to the state it is used in needs none.
+//! - **No allocations.** What a list tracks lives in buffers that go from list to list
+//!   ([`Tracking::clear`]), so recording allocates nothing once frames repeat.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -64,21 +66,25 @@ impl Scope {
         )
     }
 
-    /// Every access of the flags in `access`.
-    fn uses(access: AccessScope) -> Self {
-        access_rows()
+    /// Every access of the kinds in `kinds` that a queue with the stages `supported` makes. A
+    /// barrier there may name no other stage, nor an access only another stage makes.
+    fn uses(kinds: Kind, supported: Stage) -> Self {
+        kind_rows()
             .into_iter()
-            .filter(|(flag, _)| access.contains(*flag))
-            .fold(Self::new(Stage::NONE, Access::NONE), |all, (_, row)| {
-                all.union(row)
-            })
+            .filter(|(kind, _)| kinds.contains(*kind))
+            .map(|(_, row)| Self::new(row.stages & supported, row.access))
+            .filter(|row| !row.stages.is_empty())
+            .fold(Self::new(Stage::NONE, Access::NONE), Self::union)
     }
 
-    /// The stages of every access of the flags in `access`, and what those write: a read before a
+    /// The stages of every access of the kinds in `kinds`, and what those write: a read before a
     /// barrier needs only to have finished.
-    fn writes(access: AccessScope) -> Self {
-        let written = Access::TRANSFER_WRITE | Access::SHADER_STORAGE_WRITE;
-        let all = Self::uses(access);
+    fn writes(kinds: Kind, supported: Stage) -> Self {
+        let written = Access::TRANSFER_WRITE
+            | Access::SHADER_STORAGE_WRITE
+            | Access::COLOR_ATTACHMENT_WRITE
+            | Access::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        let all = Self::uses(kinds, supported);
         Self::new(all.stages, all.access & written)
     }
 }
@@ -126,6 +132,92 @@ pub(crate) fn access_rows() -> [(AccessScope, Scope); 10] {
         (A::HOST_READ, row(Stage::HOST, Access::HOST_READ)),
         (A::HOST_WRITE, row(Stage::HOST, Access::HOST_WRITE)),
     ]
+}
+
+/// The kinds of access commands make, as a set: [`AccessScope`]'s flags, and a render pass's
+/// attachments, which it has no flags for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Kind(u16);
+
+impl Kind {
+    const NONE: Self = Self(0);
+    const VERTEX: Self = Self(1);
+    const INDEX: Self = Self(1 << 1);
+    const INDIRECT: Self = Self(1 << 2);
+    const UNIFORM: Self = Self(1 << 3);
+    const SHADER_READ: Self = Self(1 << 4);
+    const SHADER_WRITE: Self = Self(1 << 5);
+    const COPY_SRC: Self = Self(1 << 6);
+    const COPY_DST: Self = Self(1 << 7);
+    const HOST_READ: Self = Self(1 << 8);
+    const HOST_WRITE: Self = Self(1 << 9);
+    /// Loading, blending into, storing and resolving a colour target.
+    const COLOR: Self = Self(1 << 10);
+    const DEPTH_WRITE: Self = Self(1 << 11);
+    /// Testing against a depth target no draw of the pass writes.
+    const DEPTH_READ: Self = Self(1 << 12);
+
+    /// The kinds of the flags in `access`.
+    pub(crate) fn of(access: AccessScope) -> Self {
+        use AccessScope as A;
+        [
+            (A::VERTEX, Self::VERTEX),
+            (A::INDEX, Self::INDEX),
+            (A::INDIRECT, Self::INDIRECT),
+            (A::UNIFORM, Self::UNIFORM),
+            (A::SHADER_READ, Self::SHADER_READ),
+            (A::SHADER_WRITE, Self::SHADER_WRITE),
+            (A::COPY_SRC, Self::COPY_SRC),
+            (A::COPY_DST, Self::COPY_DST),
+            (A::HOST_READ, Self::HOST_READ),
+            (A::HOST_WRITE, Self::HOST_WRITE),
+        ]
+        .into_iter()
+        .filter(|(flag, _)| access.contains(*flag))
+        .fold(Self::NONE, |all, (_, kind)| all.union(kind))
+    }
+
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) const fn writes(self) -> bool {
+        self.intersects(
+            Self::SHADER_WRITE
+                .union(Self::COPY_DST)
+                .union(Self::HOST_WRITE)
+                .union(Self::COLOR)
+                .union(Self::DEPTH_WRITE),
+        )
+    }
+}
+
+/// What each kind of access is on the GPU: the tables' rows.
+fn kind_rows() -> [(Kind, Scope); 13] {
+    let scope = |state| state_row(state).0;
+    let tests = Scope::new(
+        Stage::EARLY_FRAGMENT_TESTS | Stage::LATE_FRAGMENT_TESTS,
+        Access::DEPTH_STENCIL_ATTACHMENT_READ,
+    );
+    let flags = access_rows();
+    std::array::from_fn(|i| match i {
+        0..10 => (Kind::of(flags[i].0), flags[i].1),
+        10 => (Kind::COLOR, scope(TextureState::ColorTarget)),
+        11 => (Kind::DEPTH_WRITE, scope(TextureState::DepthWrite)),
+        _ => (Kind::DEPTH_READ, tests),
+    })
 }
 
 /// What a texture state is on the GPU: its stages and accesses, the layout, and the usage an
@@ -359,12 +451,13 @@ impl Area {
 }
 
 /// Splits `area` into rectangles whose subresources all have the same `Some` value; those with
-/// `None` are left out. Whole mips with the same value are joined.
+/// `None` are left out. Whole mips with the same value are joined. Added to `out`, which starts
+/// empty.
 fn rectangles<T: Copy + PartialEq>(
     area: &Area,
+    out: &mut Vec<(Area, T)>,
     value: impl Fn(u32, u32) -> Option<T>,
-) -> Vec<(Area, T)> {
-    let mut out: Vec<(Area, T)> = Vec::new();
+) {
     for mip in area.mips.clone() {
         let mut layer = area.layers.start;
         while layer < area.layers.end {
@@ -390,7 +483,6 @@ fn rectangles<T: Copy + PartialEq>(
             }
         }
     }
-    out
 }
 
 /// What a list does to one subresource.
@@ -511,7 +603,7 @@ impl Span {
 
     /// The box around both. It may hold bytes neither does, which costs a barrier and never misses
     /// one.
-    fn join(self, other: Self) -> Self {
+    pub(crate) fn join(self, other: Self) -> Self {
         Self {
             lo: std::array::from_fn(|i| other.lo[i].min(self.lo[i])),
             hi: std::array::from_fn(|i| other.hi[i].max(self.hi[i])),
@@ -525,34 +617,35 @@ enum UseKey {
     Image(vk::Image, u32, u32),
 }
 
-/// The accesses commands make, in the two classes a barrier orders whole: copies (clears and fills
-/// too), and shaders with the arguments the GPU reads for them.
-const COPIES: AccessScope = AccessScope::COPY_SRC.union(AccessScope::COPY_DST);
-const SHADERS: AccessScope = AccessScope::UNIFORM
-    .union(AccessScope::SHADER_READ)
-    .union(AccessScope::SHADER_WRITE)
-    .union(AccessScope::INDIRECT);
-const EVERY_USE: AccessScope = COPIES.union(SHADERS);
+/// The accesses commands make, in the classes a barrier orders whole: copies (clears and fills too),
+/// shaders with what the GPU reads for them (arguments, vertices and indices), and the attachments
+/// of render passes.
+const COPIES: Kind = Kind::COPY_SRC.union(Kind::COPY_DST);
+const SHADERS: Kind = Kind::UNIFORM
+    .union(Kind::SHADER_READ)
+    .union(Kind::SHADER_WRITE)
+    .union(Kind::INDIRECT)
+    .union(Kind::VERTEX)
+    .union(Kind::INDEX);
+const TARGETS: Kind = Kind::COLOR.union(Kind::DEPTH_WRITE).union(Kind::DEPTH_READ);
+const EVERY_USE: Kind = COPIES.union(SHADERS).union(TARGETS);
 
-/// The whole classes `access` touches.
-fn classes(access: AccessScope) -> AccessScope {
-    let mut out = AccessScope::NONE;
-    for class in [COPIES, SHADERS] {
-        if access.intersects(class) {
-            out = out | class;
-        }
-    }
-    out
+/// The whole classes `kinds` touches.
+fn classes(kinds: Kind) -> Kind {
+    [COPIES, SHADERS, TARGETS]
+        .into_iter()
+        .filter(|class| kinds.intersects(*class))
+        .fold(Kind::NONE, Kind::union)
 }
 
 /// Bytes a list's commands read or wrote with one kind of access, and what is ordered after them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Held {
-    /// One of `EVERY_USE`'s flags.
-    by: AccessScope,
+    /// One of `EVERY_USE`'s kinds.
+    by: Kind,
     span: Span,
     /// The accesses a barrier has ordered after it, and shown it to if it is a write.
-    seen: AccessScope,
+    seen: Kind,
     /// Nothing the caller recorded orders it before what comes after the list.
     open: bool,
 }
@@ -562,28 +655,32 @@ struct Held {
 struct Touched {
     held: Vec<Held>,
     /// The accesses the caller's barriers ordered whatever came before the list ahead of.
-    ready: AccessScope,
+    ready: Kind,
 }
 
 impl Touched {
     /// Joins what no longer differs and drops what nothing waits for.
     fn compact(&mut self) {
-        let mut kept: Vec<Held> = Vec::new();
-        for held in self.held.drain(..) {
+        let mut kept = 0;
+        for at in 0..self.held.len() {
+            let held = self.held[at];
             if held.seen.contains(EVERY_USE) && !held.open {
                 continue;
             }
             let same = |k: &&mut Held| (k.by, k.seen, k.open) == (held.by, held.seen, held.open);
-            match kept.iter_mut().find(same) {
+            match self.held[..kept].iter_mut().find(same) {
                 Some(k) => k.span = k.span.join(held.span),
-                None => kept.push(held),
+                None => {
+                    self.held[kept] = held;
+                    kept += 1;
+                }
             }
         }
-        self.held = kept;
+        self.held.truncate(kept);
     }
 
     /// The caller put a barrier from `before` to `after` on it.
-    fn ordered(&mut self, before: AccessScope, after: AccessScope) {
+    fn ordered(&mut self, before: Kind, after: Kind) {
         for held in &mut self.held {
             // A read needs only to have finished, so any access of its stage covers it.
             let covered = before.is_empty()
@@ -591,16 +688,16 @@ impl Touched {
                 || (!held.by.writes() && before.intersects(stage_of(held.by)));
             if covered {
                 let shown = if after.is_empty() { EVERY_USE } else { after };
-                held.seen = held.seen | shown;
+                held.seen = held.seen.union(shown);
                 held.open = false;
             }
         }
         self.compact();
-        self.ready = self.ready | after;
+        self.ready = self.ready.union(after);
     }
 
     /// The kinds of access `access` to `span` must wait for.
-    fn conflicts(&self, span: &Span, access: AccessScope) -> AccessScope {
+    fn conflicts(&self, span: &Span, access: Kind) -> Kind {
         self.held
             .iter()
             .filter(|held| {
@@ -608,14 +705,14 @@ impl Touched {
                     && !held.seen.contains(access)
                     && held.span.overlaps(span)
             })
-            .fold(AccessScope::NONE, |all, held| all | held.by)
+            .fold(Kind::NONE, |all, held| all.union(held.by))
     }
 
-    fn add(&mut self, span: Span, access: AccessScope) {
+    fn add(&mut self, span: Span, access: Kind) {
         self.held.push(Held {
             by: access,
             span,
-            seen: AccessScope::NONE,
+            seen: Kind::NONE,
             open: true,
         });
         self.compact();
@@ -623,66 +720,120 @@ impl Touched {
 }
 
 /// The accesses made in the same stages as `access`.
-fn stage_of(access: AccessScope) -> AccessScope {
-    if COPIES.contains(access) {
-        COPIES
-    } else if access == AccessScope::INDIRECT {
-        access
-    } else {
-        AccessScope::UNIFORM | AccessScope::SHADER_READ | AccessScope::SHADER_WRITE
-    }
+fn stage_of(access: Kind) -> Kind {
+    const DEPTH: Kind = Kind::DEPTH_WRITE.union(Kind::DEPTH_READ);
+    const STAGES: [Kind; 3] = [
+        COPIES,
+        Kind::UNIFORM
+            .union(Kind::SHADER_READ)
+            .union(Kind::SHADER_WRITE),
+        DEPTH,
+    ];
+    STAGES
+        .into_iter()
+        .find(|stage| stage.contains(access))
+        .unwrap_or(access)
 }
 
-/// What a list's copies and dispatches have done, as far as barriers go.
+/// What a list's copies, dispatches and passes have done, as far as barriers go.
 #[derive(Debug, Default)]
 pub(crate) struct Uses {
     /// Everything before the list, and before the last barrier that set this, is ordered ahead of
     /// these accesses from now on. What the list itself did since is in `done`.
-    ready: AccessScope,
+    ready: Kind,
     done: HashMap<UseKey, Touched>,
+    /// Emptied lists of `done`'s, for the next entries.
+    spare: Vec<Vec<Held>>,
 }
 
 impl Uses {
+    /// What the list did to `key`, starting with nothing.
+    fn touched(&mut self, key: UseKey) -> &mut Touched {
+        self.done.entry(key).or_insert_with(|| Touched {
+            held: self.spare.pop().unwrap_or_default(),
+            ready: Kind::NONE,
+        })
+    }
+
+    fn clear(&mut self) {
+        self.ready = Kind::NONE;
+        for (_, mut touched) in self.done.drain() {
+            touched.held.clear();
+            self.spare.push(touched.held);
+        }
+    }
+
     /// A barrier ordered every use so far by one of `by` ahead of every use by one of `ahead_of`.
-    fn settle(&mut self, by: AccessScope, ahead_of: AccessScope) {
+    fn settle(&mut self, by: Kind, ahead_of: Kind) {
         for touched in self.done.values_mut() {
             for held in touched.held.iter_mut().filter(|h| by.contains(h.by)) {
-                held.seen = held.seen | ahead_of;
+                held.seen = held.seen.union(ahead_of);
             }
             touched.compact();
         }
     }
 
     /// The kinds of access no barrier of the caller's covers that must finish before what follows
-    /// the list: every copy, and what shaders write.
-    fn open(&self) -> AccessScope {
+    /// the list: every copy, and what shaders and passes write.
+    fn open(&self) -> Kind {
         self.done
             .values()
             .flat_map(|touched| &touched.held)
             .filter(|held| held.open && (held.by.writes() || COPIES.contains(held.by)))
-            .fold(AccessScope::NONE, |all, held| all | held.by)
+            .fold(Kind::NONE, |all, held| all.union(held.by))
     }
 }
 
-/// One buffer range or image area a command uses, with one kind of access.
-pub(crate) enum Use<'a> {
+/// One buffer range or image area a command, or a whole render pass, uses in one way.
+#[derive(Clone, Debug)]
+pub(crate) enum Use {
     Buffer {
         buffer: vk::Buffer,
         span: Span,
         access: AccessScope,
     },
     Image {
-        states: &'a Arc<ImageStates>,
+        states: Arc<ImageStates>,
         area: Area,
         span: Span,
         access: AccessScope,
     },
+    /// An attachment, in the state the pass has it in: `ColorTarget`, `DepthWrite` or `DepthRead`.
+    /// Ahead of the pass's other uses, so a depth target it samples as well stays in `DepthRead`.
+    Attachment {
+        states: Arc<ImageStates>,
+        area: Area,
+        state: TextureState,
+    },
 }
 
-impl Use<'_> {
-    fn access(&self) -> AccessScope {
+impl Use {
+    pub(crate) fn kind(&self) -> Kind {
         match self {
-            Use::Buffer { access, .. } | Use::Image { access, .. } => *access,
+            Use::Buffer { access, .. } | Use::Image { access, .. } => Kind::of(*access),
+            Use::Attachment { state, .. } => match state {
+                TextureState::ColorTarget => Kind::COLOR,
+                TextureState::DepthRead => Kind::DEPTH_READ,
+                _ => Kind::DEPTH_WRITE,
+            },
+        }
+    }
+
+    /// The part of an image it uses, and the state it uses it in.
+    pub(crate) fn image(&self) -> Option<(&Arc<ImageStates>, &Area, TextureState)> {
+        match self {
+            Use::Buffer { .. } => None,
+            Use::Image {
+                states,
+                area,
+                access,
+                ..
+            } => Some((states, area, used_in(*access))),
+            Use::Attachment {
+                states,
+                area,
+                state,
+            } => Some((states, area, *state)),
         }
     }
 }
@@ -698,13 +849,16 @@ pub(crate) fn used_in(access: AccessScope) -> TextureState {
 }
 
 /// The accesses an image moved to `state` is ready for.
-fn readied(state: TextureState) -> AccessScope {
+fn readied(state: TextureState) -> Kind {
     match state {
-        TextureState::CopySrc => AccessScope::COPY_SRC,
-        TextureState::CopyDst => AccessScope::COPY_DST,
-        TextureState::ShaderRead | TextureState::DepthRead => AccessScope::SHADER_READ,
-        TextureState::StorageWrite => AccessScope::SHADER_WRITE,
-        _ => AccessScope::NONE,
+        TextureState::CopySrc => Kind::COPY_SRC,
+        TextureState::CopyDst => Kind::COPY_DST,
+        TextureState::ShaderRead => Kind::SHADER_READ,
+        TextureState::StorageWrite => Kind::SHADER_WRITE,
+        TextureState::ColorTarget => Kind::COLOR,
+        TextureState::DepthWrite => Kind::DEPTH_WRITE.union(Kind::DEPTH_READ),
+        TextureState::DepthRead => Kind::DEPTH_READ.union(Kind::SHADER_READ),
+        TextureState::Undefined | TextureState::Present => Kind::NONE,
     }
 }
 
@@ -732,6 +886,12 @@ pub(crate) struct Tracking {
     splits: Vec<Split>,
     /// The state the last barrier left each mip in, for the checks.
     states: HashMap<(Texture, u32), TextureState>,
+    /// Emptied buffers, for the next images, splits and barriers.
+    spare_subs: Vec<Vec<Sub>>,
+    spare_moves: Vec<Vec<Move>>,
+    rects: Vec<(Area, Option<TextureState>)>,
+    elsewhere: Vec<(Area, TextureState)>,
+    batch: Batch,
     /// What was recorded, for tests.
     #[cfg(test)]
     issued: Vec<Issued>,
@@ -746,35 +906,62 @@ enum Issued {
 }
 
 impl Tracking {
+    /// Forgets the list, and keeps what holds nothing for the next one.
+    pub(crate) fn clear(&mut self) {
+        for mut image in self.images.drain(..) {
+            image.subs.clear();
+            self.spare_subs.push(image.subs);
+        }
+        self.index.clear();
+        self.uses.clear();
+        self.states.clear();
+        for split in self.splits.drain(..) {
+            self.spare_moves.push(split.moves);
+        }
+        #[cfg(test)]
+        self.issued.clear();
+    }
+
     fn image(&mut self, states: &Arc<ImageStates>) -> &mut ImageUse {
         let at = *self.index.entry(states.image).or_insert_with(|| {
             let count = (states.whole.level_count * states.whole.layer_count) as usize;
+            let mut subs = self.spare_subs.pop().unwrap_or_default();
+            subs.resize(count, Sub::default());
             self.images.push(ImageUse {
                 states: Arc::clone(states),
-                subs: vec![Sub::default(); count],
+                subs,
             });
             self.images.len() - 1
         });
         &mut self.images[at]
     }
 
-    /// The barriers that take `area` to `after`, and the list's new view of it. `before` is what
-    /// the caller says the state is. The old layout is the one the list knows, so `before` sets it
-    /// only for a subresource the list has not touched, and the submit makes sure of it then.
+    /// An empty list of moves.
+    fn moves(&mut self) -> Vec<Move> {
+        let mut moves = self.spare_moves.pop().unwrap_or_default();
+        moves.clear();
+        moves
+    }
+
+    /// Adds to `moves` the barriers that take `area` to `after`, and takes the list's new view of
+    /// it. `before` is what the caller says the state is. The old layout is the one the list knows,
+    /// so `before` sets it only for a subresource the list has not touched, and the submit makes
+    /// sure of it then.
     fn move_image(
         &mut self,
         states: &Arc<ImageStates>,
         area: &Area,
         before: TextureState,
         after: TextureState,
-    ) -> Vec<Move> {
+        moves: &mut Vec<Move>,
+    ) {
+        let mut rects = std::mem::take(&mut self.rects);
         let image = self.image(states);
         let discard = before == TextureState::Undefined;
-        let moves = rectangles(area, |mip, layer| {
+        rectangles(area, &mut rects, |mip, layer| {
             Some(image.subs[states.at(mip, layer)].now)
-        })
-        .into_iter()
-        .map(|(area, now)| {
+        });
+        moves.extend(rects.drain(..).map(|(area, now)| {
             let old = if discard {
                 before
             } else {
@@ -786,8 +973,7 @@ impl Tracking {
                 src = src.union(state_row(before).0);
             }
             Move::new(states, area, (old, after), src, state_row(after).0)
-        })
-        .collect();
+        }));
         for (mip, layer) in area.each() {
             let sub = &mut image.subs[states.at(mip, layer)];
             if sub.now.is_none() && !discard {
@@ -795,18 +981,13 @@ impl Tracking {
             }
             sub.now = Some(after);
         }
+        self.rects = rects;
         for (mip, layer) in area.each() {
             // What the list did to it is ordered by the move; what comes next is `after`'s.
-            let ready = readied(after);
-            self.uses.done.insert(
-                UseKey::Image(states.image, mip, layer),
-                Touched {
-                    ready,
-                    ..Touched::default()
-                },
-            );
+            let touched = self.uses.touched(UseKey::Image(states.image, mip, layer));
+            touched.held.clear();
+            touched.ready = readied(after);
         }
-        moves
     }
 
     /// The caller activated a placed image: its contents, and its layout, are nobody's.
@@ -825,7 +1006,33 @@ struct Batch {
     images: Vec<Move>,
 }
 
+/// Barriers of each kind in one command. Vulkan's structures hold pointers, so cannot wait in a
+/// list's buffers: they are made on the stack, this many at a time.
+const BATCH: usize = 16;
+
+/// Runs `f` on the raw barriers of `moves`, on the stack where they are few.
+fn with_raw<R>(moves: &[Move], f: impl FnOnce(&[vk::ImageMemoryBarrier2<'_>]) -> R) -> R {
+    if moves.len() > BATCH {
+        return f(&moves.iter().map(Move::raw).collect::<Vec<_>>());
+    }
+    let mut images = [vk::ImageMemoryBarrier2::default(); BATCH];
+    for (raw, one) in images.iter_mut().zip(moves) {
+        *raw = one.raw();
+    }
+    f(&images[..moves.len()])
+}
+
 impl Batch {
+    fn is_empty(&self) -> bool {
+        self.global.is_none() && self.buffers.is_empty() && self.images.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.global = None;
+        self.buffers.clear();
+        self.images.clear();
+    }
+
     /// Whether a barrier that waits for `src` must come after one already in the batch: barriers
     /// of one command are not ordered against each other. `resource` says whether one names the
     /// same resource; a global one names them all.
@@ -869,14 +1076,14 @@ impl CommandEncoder {
         self.stats.barriers += barriers.len() as u32;
         let validate = self.device.validation_enabled();
         let supported = self.stages();
-        let mut batch = Batch::default();
+        let mut batch = std::mem::take(&mut self.tracking.batch);
         for barrier in barriers {
             match *barrier {
                 Barrier::Global { before, after } => {
                     let src = access_scope(before, supported, Side::Before);
                     let dst = access_scope(after, supported, Side::After);
                     if batch.chains(src, true, false) {
-                        self.issue(std::mem::take(&mut batch));
+                        self.issue(&mut batch);
                     }
                     batch.global = Some(
                         batch
@@ -885,7 +1092,7 @@ impl CommandEncoder {
                     );
                     for touched in self.tracking.uses.done.values_mut() {
                         let ready = touched.ready;
-                        touched.ordered(before, after);
+                        touched.ordered(Kind::of(before), Kind::of(after));
                         // It names no resource, so what came before the list may be another use.
                         touched.ready = ready;
                     }
@@ -907,12 +1114,13 @@ impl CommandEncoder {
                     self.texture_barrier(&mut batch, texture, &range, (before, after), split);
                 }
                 Barrier::Aliasing { before, after } => {
-                    self.issue(std::mem::take(&mut batch));
+                    self.issue(&mut batch);
                     self.aliasing_barrier(before, after, validate);
                 }
             }
         }
-        self.issue(batch);
+        self.issue(&mut batch);
+        self.tracking.batch = batch;
     }
 
     /// The stages this encoder's queue has.
@@ -945,15 +1153,13 @@ impl CommandEncoder {
         let dst = access_scope(after, supported, Side::After);
         let again = batch.buffers.iter().any(|(b, _, _)| *b == raw);
         if batch.chains(src, false, again) {
-            self.issue(std::mem::take(batch));
+            self.issue(batch);
         }
         batch.buffers.push((raw, src, dst));
         self.tracking
             .uses
-            .done
-            .entry(UseKey::Buffer(raw))
-            .or_default()
-            .ordered(before, after);
+            .touched(UseKey::Buffer(raw))
+            .ordered(Kind::of(before), Kind::of(after));
     }
 
     fn texture_barrier(
@@ -995,13 +1201,14 @@ impl CommandEncoder {
             && let Some(at) = self.tracking.splits.iter().position(same)
         {
             let mut ended = self.tracking.splits.remove(at);
-            self.issue(std::mem::take(batch));
+            self.issue(batch);
             self.end_split(&mut ended);
+            self.tracking.spare_moves.push(ended.moves);
             return;
         }
         // Splits still open on it first: their moves come before this one's.
         if self.split_open(states.image, &area) {
-            self.issue(std::mem::take(batch));
+            self.issue(batch);
             self.settle_splits(Some((states.image, &area)));
         }
         let mut begun = Split {
@@ -1038,20 +1245,23 @@ impl CommandEncoder {
             .images
             .iter()
             .any(|m| m.image == states.image && m.area.overlaps(&area));
-        let moves = self.tracking.move_image(&states, &area, before, after);
+        let mut moves = self.tracking.moves();
+        self.tracking
+            .move_image(&states, &area, before, after, &mut moves);
         let src = moves
             .iter()
             .fold(Scope::new(Stage::NONE, Access::NONE), |scope, m| {
                 scope.union(m.src)
             });
         if batch.chains(src, false, again) {
-            self.issue(std::mem::take(batch));
+            self.issue(batch);
         }
         if split != SplitPhase::Begin {
-            batch.images.extend(moves);
+            batch.images.append(&mut moves);
+            self.tracking.spare_moves.push(moves);
             return;
         }
-        self.issue(std::mem::take(batch));
+        self.issue(batch);
         begun.event = self.set_event(&moves);
         (begun.moves, begun.settled) = (moves, false);
         self.tracking.splits.push(begun);
@@ -1187,15 +1397,16 @@ impl CommandEncoder {
         let raw = &self.device.shared.raw;
         let entry = self.entry.as_mut()?;
         let event = entry.event(raw)?;
-        let images: Vec<_> = moves.iter().map(Move::raw).collect();
-        let dependency = vk::DependencyInfo::default().image_memory_barriers(&images);
         // SAFETY: the buffer is recording and only this encoder has it, outside a render pass
         // (VUID-vkCmdSetEvent2-renderpass), on the graphics family, which has every stage named
         // (VUID-vkCmdSetEvent2-srcStageMask-03827, -dstStageMask-03828; no texture state names
         // `HOST`). The event is this device's, unsignalled (new, or reset by the last buffer that
         // set it) and used once in this buffer. The image barriers are as `issue` says, and there
         // is at least one (`texture_barrier` returns early over an empty range).
-        unsafe { raw.cmd_set_event2(entry.buffer, event, &dependency) };
+        with_raw(moves, |images| unsafe {
+            let dependency = vk::DependencyInfo::default().image_memory_barriers(images);
+            raw.cmd_set_event2(entry.buffer, event, &dependency);
+        });
         #[cfg(test)]
         self.tracking.issued.push(Issued::Set(moves.to_vec()));
         Some(event)
@@ -1207,15 +1418,15 @@ impl CommandEncoder {
             return;
         }
         let Some(event) = split.event else {
-            self.issue(Batch {
+            let mut batch = Batch {
                 images: std::mem::take(&mut split.moves),
                 ..Batch::default()
-            });
+            };
+            self.issue(&mut batch);
+            split.moves = batch.images;
             return;
         };
         let Some(entry) = &self.entry else { return };
-        let images: Vec<_> = split.moves.iter().map(Move::raw).collect();
-        let dependency = vk::DependencyInfo::default().image_memory_barriers(&images);
         let after = split
             .moves
             .iter()
@@ -1228,50 +1439,69 @@ impl CommandEncoder {
         // (VUID-vkCmdResetEvent2-event-03832), and leaves the event unsignalled for the next buffer
         // of the pool, which is recorded only when this one has finished. None of the stages is
         // `HOST` (-stageMask-03830).
-        unsafe {
+        with_raw(&split.moves, |images| unsafe {
             let raw = &self.device.shared.raw;
+            let dependency = vk::DependencyInfo::default().image_memory_barriers(images);
             raw.cmd_wait_events2(entry.buffer, &[event], &[dependency]);
             raw.cmd_reset_event2(entry.buffer, event, after);
-        }
+        });
         #[cfg(test)]
         self.tracking.issued.push(Issued::Wait(split.moves.clone()));
     }
 
     // ----- recording -----
 
-    fn issue(&mut self, batch: Batch) {
-        if batch.global.is_none() && batch.buffers.is_empty() && batch.images.is_empty() {
+    /// Records `batch`, and empties it.
+    fn issue(&mut self, batch: &mut Batch) {
+        if batch.is_empty() {
             return;
         }
+        #[cfg(test)]
+        if self.entry.is_some() {
+            self.tracking.issued.push(Issued::Barrier(batch.clone()));
+        }
+        // None waits for another (`Batch::chains`), so they may go in more than one command.
+        let mut buffers = batch.buffers.chunks(BATCH);
+        let mut images = batch.images.chunks(BATCH);
+        let mut global = batch.global;
+        loop {
+            let (global, buffers, images) = (
+                global.take(),
+                buffers.next().unwrap_or_default(),
+                images.next().unwrap_or_default(),
+            );
+            if global.is_none() && buffers.is_empty() && images.is_empty() {
+                break;
+            }
+            self.issue_some(global, buffers, images);
+        }
+        batch.clear();
+    }
+
+    /// Records one barrier command, of at most [`BATCH`] barriers of each kind.
+    fn issue_some(
+        &self,
+        global: Option<(Scope, Scope)>,
+        buffers: &[(vk::Buffer, Scope, Scope)],
+        images: &[Move],
+    ) {
         let Some(entry) = &self.entry else { return };
-        let memory: Vec<_> = batch
-            .global
-            .iter()
-            .map(|(src, dst)| memory_barrier(*src, *dst))
-            .collect();
-        let buffers: Vec<_> = batch
-            .buffers
-            .iter()
-            .map(|(buffer, src, dst)| {
-                vk::BufferMemoryBarrier2::default()
-                    .src_stage_mask(src.stages)
-                    .src_access_mask(src.access)
-                    .dst_stage_mask(dst.stages)
-                    .dst_access_mask(dst.access)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .buffer(*buffer)
-                    .offset(0)
-                    .size(vk::WHOLE_SIZE)
-            })
-            .collect();
-        let images: Vec<_> = batch.images.iter().map(Move::raw).collect();
-        let dependency = vk::DependencyInfo::default()
-            .memory_barriers(&memory)
-            .buffer_memory_barriers(&buffers)
-            .image_memory_barriers(&images);
+        let memory = global.map(|(src, dst)| memory_barrier(src, dst));
+        let mut raw_buffers = [vk::BufferMemoryBarrier2::default(); BATCH];
+        for (raw, (buffer, src, dst)) in raw_buffers.iter_mut().zip(buffers) {
+            *raw = vk::BufferMemoryBarrier2::default()
+                .src_stage_mask(src.stages)
+                .src_access_mask(src.access)
+                .dst_stage_mask(dst.stages)
+                .dst_access_mask(dst.access)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(*buffer)
+                .offset(0)
+                .size(vk::WHOLE_SIZE);
+        }
         // SAFETY: the buffer is recording (begun in `begin`) and only this encoder has it; no
-        // render pass is open (none exist before RHI-12). Each scope is a row of the table, whose
+        // render pass is open: one is recorded whole, after its barriers (`end_render_pass`). Each scope is a row of the table, whose
         // accesses are ones its stages make (VUID-VkMemoryBarrier2-srcAccessMask-03900 and the
         // rules beside it), and names only stages this queue's family has (`access_scope`; image
         // moves are recorded on the graphics family alone: VUID-vkCmdPipelineBarrier2-
@@ -1283,14 +1513,16 @@ impl CommandEncoder {
         // in first (`plan_moves`: VUID-VkImageMemoryBarrier2-oldLayout-01197). The new layout is
         // never `UNDEFINED` (-newLayout-01198: `after` is not), and the image has the usage each
         // layout needs (`layout`: -oldLayout-01208 to -01213).
-        unsafe {
+        with_raw(images, |images| unsafe {
+            let dependency = vk::DependencyInfo::default()
+                .memory_barriers(memory.as_slice())
+                .buffer_memory_barriers(&raw_buffers[..buffers.len()])
+                .image_memory_barriers(images);
             self.device
                 .shared
                 .raw
-                .cmd_pipeline_barrier2(entry.buffer, &dependency)
-        };
-        #[cfg(test)]
-        self.tracking.issued.push(Issued::Barrier(batch));
+                .cmd_pipeline_barrier2(entry.buffer, &dependency);
+        });
     }
 
     /// Records one full memory barrier: every stage's writes visible to every later stage's reads
@@ -1308,7 +1540,7 @@ impl CommandEncoder {
         if std::mem::take(&mut self.host_read) {
             dst = dst.union(Scope::new(Stage::HOST, Access::HOST_READ));
         }
-        self.issue(Batch {
+        self.issue(&mut Batch {
             global: Some((src, dst)),
             ..Batch::default()
         });
@@ -1319,92 +1551,80 @@ impl CommandEncoder {
         }
     }
 
-    /// Records the barrier a command that makes `uses` needs before it, if any, and notes them:
-    /// - what came before the list is ordered ahead of its copies once, and of its shaders once,
-    ///   unless the caller's own barrier readied the resource;
+    /// Records the barrier a command, or a render pass, that makes `uses` needs before it, if any,
+    /// and notes them:
+    /// - what came before the list is ordered ahead of its first use of each class (copies, shaders,
+    ///   attachments) once, unless the caller's own barrier readied the resource;
     /// - a command that touches bytes an earlier one of the list wrote, or writes bytes one read,
-    ///   waits for it;
+    ///   waits for it, and so does a pass that renders to what an earlier one did;
     /// - an image is moved to the state it is used in where the list has it in another.
-    pub(crate) fn before_uses(&mut self, uses: &[Use<'_>]) {
-        let mut batch = Batch::default();
-        for one in uses {
-            if let Use::Image {
-                states,
-                area,
-                access,
-                ..
-            } = one
-            {
-                self.settle_splits(Some((states.image, area)));
-                let state = used_in(*access);
-                // A depth target that is only tested is sampled in the layout it is in. Only a
-                // depth texture's descriptors name that layout, whatever state a barrier claims.
-                let depth = states.usage.contains(TextureUsage::DEPTH_STENCIL);
-                let fits = |now: TextureState| {
-                    now == state
-                        || (depth
-                            && state == TextureState::ShaderRead
-                            && now == TextureState::DepthRead)
-                };
-                let image = self.tracking.image(states);
-                let elsewhere = rectangles(area, |mip, layer| {
-                    image.subs[states.at(mip, layer)]
-                        .now
-                        .filter(|now| !fits(*now))
-                });
-                for (mip, layer) in area.each() {
-                    let sub = &mut image.subs[states.at(mip, layer)];
-                    if sub.now.is_none() {
-                        *sub = Sub {
-                            first: Some(state),
-                            now: Some(state),
-                        };
-                    }
-                }
-                for (area, now) in elsewhere {
-                    let moves = self.tracking.move_image(states, &area, now, state);
-                    batch.images.extend(moves);
+    pub(crate) fn before_uses(&mut self, uses: &[Use]) {
+        let mut batch = std::mem::take(&mut self.tracking.batch);
+        let mut elsewhere = std::mem::take(&mut self.tracking.elsewhere);
+        for (states, area, state) in uses.iter().filter_map(Use::image) {
+            self.settle_splits(Some((states.image, area)));
+            // A depth target that is only tested is sampled in the layout it is in. Only a
+            // depth texture's descriptors name that layout, whatever state a barrier claims.
+            let depth = states.usage.contains(TextureUsage::DEPTH_STENCIL);
+            let fits = |now: TextureState| {
+                now == state
+                    || (depth
+                        && state == TextureState::ShaderRead
+                        && now == TextureState::DepthRead)
+            };
+            let image = self.tracking.image(states);
+            rectangles(area, &mut elsewhere, |mip, layer| {
+                image.subs[states.at(mip, layer)]
+                    .now
+                    .filter(|now| !fits(*now))
+            });
+            for (mip, layer) in area.each() {
+                let sub = &mut image.subs[states.at(mip, layer)];
+                if sub.now.is_none() {
+                    *sub = Sub {
+                        first: Some(state),
+                        now: Some(state),
+                    };
                 }
             }
+            for (area, now) in elsewhere.drain(..) {
+                self.tracking
+                    .move_image(states, &area, now, state, &mut batch.images);
+            }
         }
+        self.tracking.elsewhere = elsewhere;
+        let supported = self.stages();
         let tracked = &mut self.tracking.uses;
-        let (mut first, mut conflicts) = (false, AccessScope::NONE);
+        let (mut first, mut conflicts) = (false, Kind::NONE);
         each_used(uses, |key, span, access| {
             let touched = tracked.done.get(&key);
             let readied = touched.is_some_and(|t| t.ready.contains(access));
             first |= !readied && !tracked.ready.contains(access);
             if let Some(touched) = touched {
-                conflicts = conflicts | touched.conflicts(span, access);
+                conflicts = conflicts.union(touched.conflicts(span, access));
             }
         });
         let after = classes(
             uses.iter()
-                .fold(AccessScope::NONE, |all, one| all | one.access()),
+                .fold(Kind::NONE, |all, one| all.union(one.kind())),
         );
         if first {
-            batch.global = Some((Scope::all_before(), Scope::uses(after)));
-            tracked.ready = tracked.ready | after;
+            batch.global = Some((Scope::all_before(), Scope::uses(after, supported)));
+            tracked.ready = tracked.ready.union(after);
             tracked.settle(EVERY_USE, after);
         } else if !conflicts.is_empty() {
             let before = classes(conflicts);
-            batch.global = Some((Scope::writes(before), Scope::uses(after)));
+            batch.global = Some((
+                Scope::writes(before, supported),
+                Scope::uses(after, supported),
+            ));
             tracked.settle(before, after);
         }
         each_used(uses, |key, span, access| {
-            tracked.done.entry(key).or_default().add(*span, access);
+            tracked.touched(key).add(*span, access);
         });
-        self.issue_supported(batch);
-    }
-
-    /// Issues a batch whose global scopes name whole classes of access, less the stages this
-    /// encoder's queue lacks.
-    fn issue_supported(&mut self, mut batch: Batch) {
-        let supported = self.stages() | Stage::ALL_COMMANDS;
-        if let Some((src, dst)) = &mut batch.global {
-            src.stages &= supported;
-            dst.stages &= supported;
-        }
-        self.issue(batch);
+        self.issue(&mut batch);
+        self.tracking.batch = batch;
     }
 
     /// Before the list ends: ends the splits left open (each logged), and orders the copies no
@@ -1418,21 +1638,21 @@ impl CommandEncoder {
             );
         }
         self.settle_splits(None);
-        self.tracking.splits.clear();
+        for split in self.tracking.splits.drain(..) {
+            self.tracking.spare_moves.push(split.moves);
+        }
         let mut open = classes(self.tracking.uses.open());
         if self.host_read {
-            open = open | COPIES;
+            open = open.union(COPIES);
         }
         if !open.is_empty() {
-            let mut src = Scope::writes(open);
-            src.stages &= self.stages() | Stage::ALL_COMMANDS;
-            self.everything_after(src);
+            self.everything_after(Scope::writes(open, self.stages()));
         }
         // The next list to use this list's events starts after it has finished, but the layer
         // counts a reset as done only once a barrier follows it.
         if self.entry.as_ref().is_some_and(PoolEntry::used_events) {
             let all = Scope::new(Stage::ALL_COMMANDS, Access::NONE);
-            self.issue(Batch {
+            self.issue(&mut Batch {
                 global: Some((all, all)),
                 ..Batch::default()
             });
@@ -1440,22 +1660,22 @@ impl CommandEncoder {
     }
 }
 
-fn each_used(uses: &[Use<'_>], mut visit: impl FnMut(UseKey, &Span, AccessScope)) {
+fn each_used(uses: &[Use], mut visit: impl FnMut(UseKey, &Span, Kind)) {
     for one in uses {
+        let kind = one.kind();
         match one {
-            Use::Buffer {
-                buffer,
-                span,
-                access,
-            } => visit(UseKey::Buffer(*buffer), span, *access),
+            Use::Buffer { buffer, span, .. } => visit(UseKey::Buffer(*buffer), span, kind),
             Use::Image {
-                states,
-                area,
-                span,
-                access,
+                states, area, span, ..
             } => {
                 for (mip, layer) in area.each() {
-                    visit(UseKey::Image(states.image, mip, layer), span, *access);
+                    visit(UseKey::Image(states.image, mip, layer), span, kind);
+                }
+            }
+            Use::Attachment { states, area, .. } => {
+                for (mip, layer) in area.each() {
+                    let key = UseKey::Image(states.image, mip, layer);
+                    visit(key, &Span::everything(), kind);
                 }
             }
         }
@@ -1515,8 +1735,9 @@ pub(crate) fn plan_moves<'a>(
     let mut index: HashMap<vk::Image, usize> = HashMap::new();
     for list in batch {
         let mut moves = Vec::new();
+        let mut wrong = Vec::new();
         // A list with no command buffer does not run, so it moves nothing.
-        let images = list.raw().map_or(&[][..], |_| &list.images[..]);
+        let images = list.raw().map_or(&[][..], |_| &list.tracking.images[..]);
         for used in images {
             let states = &used.states;
             let at = *index.entry(states.image).or_insert_with(|| {
@@ -1528,12 +1749,12 @@ pub(crate) fn plan_moves<'a>(
                 mips: 0..states.whole.level_count,
                 layers: 0..states.whole.layer_count,
             };
-            let wrong = rectangles(&all, |mip, layer| {
+            rectangles(&all, &mut wrong, |mip, layer| {
                 let at = states.at(mip, layer);
                 let first = used.subs[at].first?;
                 (first != now[at]).then_some((now[at], first))
             });
-            moves.extend(wrong.into_iter().map(|(area, change)| {
+            moves.extend(wrong.drain(..).map(|(area, change)| {
                 Move::new(
                     states,
                     area,
@@ -1548,7 +1769,7 @@ pub(crate) fn plan_moves<'a>(
         }
         plan.before.push((!moves.is_empty()).then(|| {
             let mut encoder = device.encoder_labeled(kind, "euc_rhi.layouts");
-            encoder.issue(Batch {
+            encoder.issue(&mut Batch {
                 images: moves,
                 ..Batch::default()
             });
@@ -1803,9 +2024,14 @@ mod tests {
             mips: 0..3,
             layers: 0..4,
         };
-        assert_eq!(rectangles(&all, |_, _| Some(1)), [(all.clone(), 1)]);
+        let rectangles = |area: &Area, value: &dyn Fn(u32, u32) -> Option<u32>| {
+            let mut out = Vec::new();
+            super::rectangles(area, &mut out, value);
+            out
+        };
+        assert_eq!(rectangles(&all, &|_, _| Some(1)), [(all.clone(), 1)]);
         let odd = |mip, layer| (mip != 2).then_some(u32::from(mip == 1 && layer == 2));
-        let split = rectangles(&all, odd);
+        let split = rectangles(&all, &odd);
         let mut seen = Vec::new();
         for (area, value) in &split {
             for (mip, layer) in area.each() {
@@ -1915,7 +2141,7 @@ mod tests {
         assert_eq!(image.old, Layout::COLOR_ATTACHMENT_OPTIMAL);
         assert_eq!(image.new, Layout::SHADER_READ_ONLY_OPTIMAL);
         let (_, src, dst) = batch.buffers[0];
-        assert_eq!(src, Scope::writes(super::COPIES));
+        assert_eq!(src, Scope::writes(super::COPIES, Stage::ALL_TRANSFER));
         assert_eq!(dst.stages, Stage::INDEX_INPUT | Stage::DRAW_INDIRECT);
         assert_eq!(
             dst.access,
@@ -2322,7 +2548,7 @@ mod tests {
         let lists = vec![half(SplitPhase::Begin), half(SplitPhase::End)];
         let errors = device.take_validation_errors();
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert_eq!(lists[1].images[0].subs[0].first, Some(T::ShaderRead));
+        assert_eq!(lists[1].tracking.images[0].subs[0].first, Some(T::ShaderRead));
         submit(&device, lists);
         assert_eq!(resting(&device, target), [T::ShaderRead]);
         assert_eq!(device.read_texture(target, 0, 0).unwrap().bytes, [7; 64]);
@@ -2356,7 +2582,7 @@ mod tests {
                 e.copy_texture_to_buffer(texture, &whole(), out, &ROWS);
             }
             let list = e.finish();
-            for image in &list.images {
+            for image in &list.tracking.images {
                 assert_eq!(
                     image.subs[0].first, None,
                     "nothing moves it ahead of the list"
@@ -2507,7 +2733,10 @@ mod tests {
         };
         assert_eq!(
             last.global,
-            Some((Scope::writes(super::COPIES), Scope::all_after()))
+            Some((
+                Scope::writes(super::COPIES, Stage::ALL_TRANSFER),
+                Scope::all_after()
+            ))
         );
         let ended = e.tracking.issued.len();
         e.close_barriers();
@@ -2548,7 +2777,7 @@ mod tests {
         e.barriers(&[split(target, Undefined, CopyDst, SplitPhase::Begin)]);
         e.barriers(&[split(target, Undefined, CopyDst, SplitPhase::End)]);
         let list = e.finish();
-        assert!(list.images.is_empty());
+        assert!(list.tracking.images.is_empty());
         let errors = device.take_validation_errors();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].kind, ValidationKind::Unsupported);

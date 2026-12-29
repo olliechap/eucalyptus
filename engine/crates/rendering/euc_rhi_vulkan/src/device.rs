@@ -14,6 +14,7 @@ use crate::binding::Bindings;
 use crate::caps::{Adapter, QueuePlan, Supported};
 use crate::command::{CommandEncoder, PoolRecycler};
 use crate::instance::InstanceShared;
+use crate::labels::Names;
 use crate::log::ValidationLog;
 use crate::memory::Allocator;
 use crate::pipeline::Pipelines;
@@ -53,6 +54,8 @@ pub(crate) struct Shared {
     pub bindings: Bindings,
     /// The pipeline cache, and its compile thread, which is joined before the device goes.
     pub pipelines: Pipelines,
+    /// Debug names and markers (RHI-12b).
+    pub names: Names,
     pub limits: vk::PhysicalDeviceLimits,
     pub supported: Supported,
     pub depth24_stencil8: vk::Format,
@@ -140,7 +143,11 @@ impl Device {
             .texture_compression_bc(bc)
             .fill_mode_non_solid(s.fill_mode_non_solid)
             .draw_indirect_first_instance(s.draw_indirect_first_instance)
-            .multi_draw_indirect(s.multi_draw_indirect);
+            .multi_draw_indirect(s.multi_draw_indirect)
+            .independent_blend(s.independent_blend)
+            .sample_rate_shading(s.sample_rate_shading)
+            .fragment_stores_and_atomics(s.fragment_stores)
+            .vertex_pipeline_stores_and_atomics(s.vertex_stores);
         let mut f12 = vk::PhysicalDeviceVulkan12Features::default()
             .timeline_semaphore(true)
             .draw_indirect_count(s.draw_indirect_count)
@@ -211,7 +218,15 @@ impl Device {
         let errors = Arc::new(ValidationLog::default());
         instance.sink().attach(Arc::downgrade(&errors));
         let max_buffer = caps.max_buffer_size;
-        let pipelines = Pipelines::new(&raw, &adapter.limits, &caps, &s, Arc::clone(&errors));
+        let names = Names::new(&instance.raw, &raw, instance.debug_utils);
+        let pipelines = Pipelines::new(
+            &raw,
+            &adapter.limits,
+            &caps,
+            &s,
+            names.clone(),
+            Arc::clone(&errors),
+        );
         let cap_bytes = desc.staging.cap_bytes;
         Ok(Device {
             shared: Arc::new_cyclic(|weak| Shared {
@@ -230,6 +245,7 @@ impl Device {
                 memory_budget_ext: s.memory_budget,
                 bindings: Bindings::default(),
                 pipelines,
+                names,
                 limits: adapter.limits,
                 supported: s,
                 depth24_stencil8: s.depth24_stencil8,

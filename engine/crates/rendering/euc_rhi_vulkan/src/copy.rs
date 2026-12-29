@@ -208,7 +208,7 @@ pub(crate) fn record_reads(
 }
 
 /// A copy's read of `size` bytes of a buffer.
-fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
+fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
     Use::Buffer {
         buffer,
         span: Span::bytes(offset, size),
@@ -217,7 +217,7 @@ fn read_from(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
 }
 
 /// A copy's write of `size` bytes of a buffer.
-fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
+fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use {
     Use::Buffer {
         buffer,
         span: Span::bytes(offset, size),
@@ -226,13 +226,9 @@ fn written(buffer: vk::Buffer, offset: u64, size: u64) -> Use<'static> {
 }
 
 /// The image side of a copy between an image and a buffer.
-fn image_side<'a>(
-    states: &'a Arc<ImageStates>,
-    copy: &vk::BufferImageCopy,
-    write: bool,
-) -> Use<'a> {
+fn image_side(states: &Arc<ImageStates>, copy: &vk::BufferImageCopy, write: bool) -> Use {
     Use::Image {
-        states,
+        states: Arc::clone(states),
         area: Area::of(&copy.image_subresource),
         span: Span::texels(copy.image_offset, copy.image_extent),
         access: if write {
@@ -254,12 +250,7 @@ fn copied_into(copy: &vk::ImageCopy) -> vk::Extent3D {
 }
 
 /// The buffer side of one: from the copy's offset to the buffer's end, as rows have padding.
-fn buffer_side(
-    buffer: vk::Buffer,
-    size: u64,
-    copy: &vk::BufferImageCopy,
-    write: bool,
-) -> Use<'static> {
+fn buffer_side(buffer: vk::Buffer, size: u64, copy: &vk::BufferImageCopy, write: bool) -> Use {
     Use::Buffer {
         buffer,
         span: Span::bytes(copy.buffer_offset, size - copy.buffer_offset),
@@ -581,13 +572,13 @@ impl CommandEncoder {
         };
         let uses = [
             Use::Image {
-                states: &from,
+                states: Arc::clone(&from),
                 area: Area::of(&copy.src_subresource),
                 span: Span::texels(copy.src_offset, copy.extent),
                 access: AccessScope::COPY_SRC,
             },
             Use::Image {
-                states: &to,
+                states: Arc::clone(&to),
                 area: Area::of(&copy.dst_subresource),
                 span: Span::texels(copy.dst_offset, copied_into(&copy)),
                 access: AccessScope::COPY_DST,
@@ -716,7 +707,7 @@ impl CommandEncoder {
     }
 
     /// The command buffer for a copy, after the barrier `uses` need; `None` on a lost device.
-    fn begin_copy(&mut self, uses: &[Use<'_>]) -> Option<vk::CommandBuffer> {
+    fn begin_copy(&mut self, uses: &[Use]) -> Option<vk::CommandBuffer> {
         let cmd = self.entry.as_ref()?.buffer;
         self.before_uses(uses);
         self.stats.copies += 1;

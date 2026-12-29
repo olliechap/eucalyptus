@@ -393,6 +393,10 @@ pub(crate) struct Group {
     pub set: vk::DescriptorSet,
     pub buffers: Vec<BoundRange>,
     pub textures: Vec<BoundArea>,
+    /// Bindings of depth textures in a format the adapter does not filter, and of samplers that
+    /// filter: no shader may read the one through the other (S9).
+    pub unfiltered_depth: Vec<u32>,
+    pub linear_samplers: Vec<u32>,
     /// The pool to give the set back to, and what it took; `None` for a list's own group.
     home: Option<(u64, Counts)>,
     /// The newest submit whose lists bound it.
@@ -598,6 +602,8 @@ struct Resolved {
     layout: Arc<Layout>,
     buffers: Vec<BoundRange>,
     textures: Vec<BoundArea>,
+    unfiltered_depth: Vec<u32>,
+    linear_samplers: Vec<u32>,
     /// Images and samplers by binding and place in [`TYPES`].
     images: Vec<(u32, usize, Vec<vk::DescriptorImageInfo>)>,
     _pins: Vec<Pin>,
@@ -691,12 +697,15 @@ fn check_texture(
     Ok(access)
 }
 
+fn filters(desc: &SamplerDesc) -> bool {
+    [desc.mag_filter, desc.min_filter, desc.mip_filter].contains(&FilterMode::Linear)
+}
+
 fn sampler_problem(desc: &SamplerDesc, kind: SamplerKind) -> Option<&'static str> {
-    let linear = [desc.mag_filter, desc.min_filter, desc.mip_filter].contains(&FilterMode::Linear);
     match kind {
         SamplerKind::Comparison => desc.compare.is_none().then_some("it compares nothing"),
         _ if desc.compare.is_some() => Some("it is a comparison sampler"),
-        SamplerKind::NonFiltering => linear.then_some("it filters"),
+        SamplerKind::NonFiltering => filters(desc).then_some("it filters"),
         SamplerKind::Filtering => None,
     }
 }
@@ -927,6 +936,8 @@ impl Device {
             layout: Arc::clone(&layout),
             buffers: Vec::new(),
             textures: Vec::new(),
+            unfiltered_depth: Vec::new(),
+            linear_samplers: Vec::new(),
             images: Vec::new(),
             _pins: Vec::new(),
         };
@@ -1007,6 +1018,13 @@ impl Device {
                 area: bound.view.key.area(),
                 access,
             });
+            let key = &bound.view.key;
+            if key.format.is_depth()
+                && key.aspect != TextureAspect::StencilOnly
+                && !shared.supported.filters_depth(key.format)
+            {
+                out.unfiltered_depth.push(binding);
+            }
             out._pins.push(bound.pin);
             Ok::<_, RhiError>(info)
         };
@@ -1082,6 +1100,9 @@ impl Device {
                 if let Some(problem) = sampler_problem(&desc, kind) {
                     return Err(bad(&desc.label, problem));
                 }
+                if desc.compare.is_none() && filters(&desc) {
+                    out.linear_samplers.push(binding);
+                }
                 vec![vk::DescriptorImageInfo::default().sampler(raw)]
             }
             BindingResource::Texture(t) => vec![take(texture(*t, None)?)?],
@@ -1156,6 +1177,8 @@ impl Device {
             set,
             buffers: resolved.buffers,
             textures: resolved.textures,
+            unfiltered_depth: resolved.unfiltered_depth,
+            linear_samplers: resolved.linear_samplers,
             home,
             last_use: AtomicU64::new(0),
         }

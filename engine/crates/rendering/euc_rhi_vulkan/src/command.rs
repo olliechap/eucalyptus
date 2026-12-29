@@ -5,8 +5,9 @@
 //! synchronised, and a list is used by one thread at a time).
 //!
 //! The barriers a list records, and the image states it needs and leaves, are in `barriers.rs`
-//! (RHI-11a); the copies in `copy.rs` (RHI-10c, RHI-10d). Passes and draws (RHI-12) record into the
-//! same buffers.
+//! (RHI-11a); the copies in `copy.rs` (RHI-10c, RHI-10d); dispatches in `pass.rs` and render passes
+//! in `render_pass.rs` (RHI-12). What a list keeps track of lives in buffers that go back to the
+//! device with it ([`Scratch`]), so recording a frame like the last allocates nothing.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,11 +19,12 @@ use euc_rhi::{
     ValidationKind,
 };
 
-use crate::barriers::{ImageUse, Tracking};
-use crate::binding::{Group, ListSets};
+use crate::barriers::Tracking;
+use crate::binding::ListSets;
 use crate::device::{Device, Shared};
-use crate::pass::PassState;
+use crate::pass::{KeptGroups, Open, PassState};
 use crate::readback::OwedRead;
+use crate::render_pass::Op;
 use crate::resources::Pin;
 
 /// Free pools the recycler keeps; more are destroyed as they come back.
@@ -82,9 +84,53 @@ impl PoolEntry {
 pub(crate) struct PoolRecycler {
     free: Mutex<Vec<PoolEntry>>,
     in_flight: Mutex<VecDeque<(u64, PoolEntry)>>,
+    scratch: Mutex<Vec<Scratch>>,
+}
+
+/// The empty buffers an encoder records into: lists give them back when they are dropped.
+#[derive(Default)]
+struct Scratch {
+    aliases: Vec<AliasEvent>,
+    tracking: Tracking,
+    buffer_uses: Vec<RawHandle>,
+    texture_uses: Vec<RawHandle>,
+    pins: Vec<Pin>,
+    host_writes: Vec<RawHandle>,
+    pass: PassState,
+    pipelines: Vec<PipelineHandle>,
+    groups: KeptGroups,
+}
+
+impl Scratch {
+    /// Lets go of everything the list held.
+    fn clear(&mut self) {
+        self.aliases.clear();
+        self.tracking.clear();
+        self.buffer_uses.clear();
+        self.texture_uses.clear();
+        self.host_writes.clear();
+        self.pass.clear();
+        self.pipelines.clear();
+        self.groups.clear();
+        // Last: what the pins keep may go now.
+        self.pins.clear();
+    }
 }
 
 impl PoolRecycler {
+    fn scratch(&self) -> Scratch {
+        let mut scratch = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+        scratch.pop().unwrap_or_default()
+    }
+
+    fn keep_scratch(&self, mut used: Scratch) {
+        used.clear();
+        let mut scratch = self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
+        if scratch.len() < MAX_FREE_POOLS {
+            scratch.push(used);
+        }
+    }
+
     /// A free pool of `family`, or a new one.
     fn acquire(&self, raw: &ash::Device, family: u32) -> Result<PoolEntry, vk::Result> {
         {
@@ -211,7 +257,7 @@ pub struct CommandEncoder {
     pub(crate) stats: EncoderStats,
     /// Uses of placed resources and aliasing barriers, in order, while the device has placed
     /// resources and validation is on (RHI-10b).
-    aliases: Vec<AliasEvent>,
+    pub(crate) aliases: Vec<AliasEvent>,
     alias_tracking: bool,
     /// Its barriers, and the images it moves (RHI-11a).
     pub(crate) tracking: Tracking,
@@ -236,36 +282,56 @@ pub struct CommandEncoder {
     pub(crate) list: u64,
     pub(crate) pipelines: Vec<PipelineHandle>,
     /// Bind groups the list uses: held, their sets stay.
-    pub(crate) groups: Vec<Arc<Group>>,
+    pub(crate) groups: KeptGroups,
+    /// Markers begun outside any pass and not ended (RHI-12b).
+    markers: u32,
+    /// Not finished yet, so its buffers are still its own.
+    recording: bool,
 }
 
 impl CommandEncoder {
-    pub(crate) fn new(device: Device, queue: QueueKind, _label: &str) -> Self {
+    pub(crate) fn new(device: Device, queue: QueueKind, label: &str) -> Self {
         let entry = if device.is_lost() {
             None
         } else {
             begin(&device.shared, queue)
         };
+        if let Some(entry) = &entry {
+            device.shared.names.set(entry.buffer, label);
+        }
+        let Scratch {
+            aliases,
+            tracking,
+            buffer_uses,
+            texture_uses,
+            pins,
+            host_writes,
+            pass,
+            pipelines,
+            groups,
+        } = device.shared.pools.scratch();
         let alias_tracking = device.shared.resources.has_placed() && device.validation_enabled();
         Self {
             device,
             queue,
             entry,
             stats: EncoderStats::default(),
-            aliases: Vec::new(),
+            aliases,
             alias_tracking,
-            tracking: Tracking::default(),
-            buffer_uses: Vec::new(),
-            texture_uses: Vec::new(),
-            pins: Vec::new(),
+            tracking,
+            buffer_uses,
+            texture_uses,
+            pins,
             staging_frame: None,
             host_read: false,
-            host_writes: Vec::new(),
+            host_writes,
             reads: Vec::new(),
-            pass: PassState::default(),
+            pass,
             list: next_list(),
-            pipelines: Vec::new(),
-            groups: Vec::new(),
+            pipelines,
+            groups,
+            markers: 0,
+            recording: true,
         }
     }
 
@@ -323,9 +389,86 @@ impl CommandEncoder {
         self.stats
     }
 
-    /// Ends recording.
+    // ---------- Markers (RHI-12b) ----------
+
+    /// Opens a named span of the commands that follow, for captures; a pass's own end with it.
+    pub fn begin_marker(&mut self, name: &str) {
+        match self.pass.open {
+            Open::SkippedRender => return,
+            Open::Render => {
+                self.pass.render.begin_marker(name);
+                self.pass.markers += 1;
+                return;
+            }
+            Open::Compute => self.pass.markers += 1,
+            Open::No => self.markers += 1,
+        }
+        if let Some(cmd) = self.cmd() {
+            // SAFETY: the buffer is recording and only this encoder has it.
+            unsafe { self.device.shared.names.begin(cmd, name) };
+        }
+    }
+
+    pub fn end_marker(&mut self) {
+        let open = match self.pass.open {
+            Open::SkippedRender => return,
+            Open::Render | Open::Compute => &mut self.pass.markers,
+            Open::No => &mut self.markers,
+        };
+        if *open == 0 {
+            self.report(
+                ValidationKind::EncoderState,
+                "end_marker without begin_marker".into(),
+            );
+            return;
+        }
+        *open -= 1;
+        if self.pass.open == Open::Render {
+            self.pass.render.push(Op::EndMarker);
+        } else if let Some(cmd) = self.cmd() {
+            // SAFETY: as in `begin_marker`, which opened one that is counted.
+            unsafe { self.device.shared.names.end(cmd) };
+        }
+    }
+
+    pub fn insert_marker(&mut self, name: &str) {
+        match self.pass.open {
+            Open::SkippedRender => {}
+            Open::Render => self.pass.render.insert_marker(name),
+            Open::Compute | Open::No => {
+                if let Some(cmd) = self.cmd() {
+                    // SAFETY: as in `begin_marker`.
+                    unsafe { self.device.shared.names.insert(cmd, name) };
+                }
+            }
+        }
+    }
+
+    /// The buffers to give back, with what they hold.
+    fn take_scratch(&mut self) -> Scratch {
+        Scratch {
+            aliases: std::mem::take(&mut self.aliases),
+            tracking: std::mem::take(&mut self.tracking),
+            buffer_uses: std::mem::take(&mut self.buffer_uses),
+            texture_uses: std::mem::take(&mut self.texture_uses),
+            pins: std::mem::take(&mut self.pins),
+            host_writes: std::mem::take(&mut self.host_writes),
+            pass: std::mem::take(&mut self.pass),
+            pipelines: std::mem::take(&mut self.pipelines),
+            groups: std::mem::take(&mut self.groups),
+        }
+    }
+
+    /// Ends recording. An open pass is ended and open markers closed, each with an error.
     pub fn finish(mut self) -> CommandList {
         self.close_pass();
+        while self.markers > 0 {
+            self.end_marker();
+            self.report(
+                ValidationKind::EncoderState,
+                "marker left open at finish".into(),
+            );
+        }
         self.close_barriers();
         let shared = &self.device.shared;
         let mut entry = self.entry.take();
@@ -343,43 +486,57 @@ impl CommandEncoder {
                 }
             }
         }
-        let recorded = entry.is_some();
+        // A list that could not be recorded copies nothing: its reads fail now.
+        let reads = if entry.is_some() {
+            std::mem::take(&mut self.reads)
+        } else {
+            Vec::new()
+        };
+        let Scratch {
+            aliases,
+            tracking,
+            buffer_uses,
+            texture_uses,
+            pins,
+            host_writes,
+            pass,
+            pipelines,
+            groups,
+        } = self.take_scratch();
+        self.recording = false;
         CommandList {
             device: self.device.clone(),
             queue: self.queue,
             entry,
             stats: self.stats,
-            aliases: std::mem::take(&mut self.aliases),
-            buffer_uses: std::mem::take(&mut self.buffer_uses),
-            texture_uses: std::mem::take(&mut self.texture_uses),
-            images: std::mem::take(&mut self.tracking.images),
-            _pins: std::mem::take(&mut self.pins),
+            aliases,
+            buffer_uses,
+            texture_uses,
+            tracking,
+            pins,
             staging_frame: self.staging_frame,
-            host_writes: std::mem::take(&mut self.host_writes),
-            pipelines: std::mem::take(&mut self.pipelines),
-            groups: std::mem::take(&mut self.groups),
-            // A list that could not be recorded copies nothing: its reads fail now.
-            reads: if recorded {
-                std::mem::take(&mut self.reads)
-            } else {
-                Vec::new()
-            },
+            host_writes,
+            reads,
+            pipelines,
+            groups,
+            pass,
         }
     }
 }
 
 impl Drop for CommandEncoder {
     fn drop(&mut self) {
-        // The pipeline an open pass has bound may be the last hold on it: it goes while this
-        // encoder's handle still keeps the device, which as its first field drops before the pass.
-        self.pass = PassState::default();
+        let shared = &self.device.shared;
         // An encoder dropped while recording: resetting its pool resets the buffer.
-        self.device.shared.pipelines.settle(&self.pipelines, None);
+        shared.pipelines.settle(&self.pipelines, None);
         if let Some(entry) = self.entry.take() {
-            self.device
-                .shared
-                .pools
-                .release(&self.device.shared.raw, entry);
+            shared.pools.release(&shared.raw, entry);
+        }
+        // Emptied while this encoder's handle still keeps the device: the pipeline an open pass has
+        // bound may be the last hold on it. After `finish` there is nothing left to give back.
+        if self.recording {
+            let used = self.take_scratch();
+            self.device.shared.pools.keep_scratch(used);
         }
     }
 }
@@ -430,15 +587,17 @@ pub struct CommandList {
     pub(crate) buffer_uses: Vec<RawHandle>,
     pub(crate) texture_uses: Vec<RawHandle>,
     /// The states it needs its images in and leaves them in (RHI-11a).
-    pub(crate) images: Vec<ImageUse>,
-    _pins: Vec<Pin>,
+    pub(crate) tracking: Tracking,
+    pins: Vec<Pin>,
     pub(crate) staging_frame: Option<u64>,
     /// The readback buffers it writes, and the in-stream reads its submit settles (RHI-10d).
     pub(crate) host_writes: Vec<RawHandle>,
     pub(crate) reads: Vec<OwedRead>,
     /// The pipelines it noted in the cache until it is submitted or dropped, and its groups.
     pipelines: Vec<PipelineHandle>,
-    groups: Vec<Arc<Group>>,
+    groups: KeptGroups,
+    /// Empty, on its way back to the device.
+    pass: PassState,
 }
 
 impl CommandList {
@@ -461,11 +620,14 @@ impl CommandList {
     /// The list was submitted at `serial`: its pool, and what it bound, wait for that serial to
     /// complete.
     pub(crate) fn retire(&mut self, serial: u64) {
-        for group in &self.groups {
+        for group in &self.groups.list {
             group.used_at(serial);
         }
-        let noted = std::mem::take(&mut self.pipelines);
-        self.device.shared.pipelines.settle(&noted, Some(serial));
+        self.device
+            .shared
+            .pipelines
+            .settle(&self.pipelines, Some(serial));
+        self.pipelines.clear();
         if let Some(entry) = self.entry.take() {
             self.device.shared.pools.retire(serial, entry);
         }
@@ -474,13 +636,22 @@ impl CommandList {
 
 impl Drop for CommandList {
     fn drop(&mut self) {
-        self.device.shared.pipelines.settle(&self.pipelines, None);
+        let shared = &self.device.shared;
+        shared.pipelines.settle(&self.pipelines, None);
         if let Some(entry) = self.entry.take() {
-            self.device
-                .shared
-                .pools
-                .release(&self.device.shared.raw, entry);
+            shared.pools.release(&shared.raw, entry);
         }
+        shared.pools.keep_scratch(Scratch {
+            aliases: std::mem::take(&mut self.aliases),
+            tracking: std::mem::take(&mut self.tracking),
+            buffer_uses: std::mem::take(&mut self.buffer_uses),
+            texture_uses: std::mem::take(&mut self.texture_uses),
+            pins: std::mem::take(&mut self.pins),
+            host_writes: std::mem::take(&mut self.host_writes),
+            pass: std::mem::take(&mut self.pass),
+            pipelines: std::mem::take(&mut self.pipelines),
+            groups: std::mem::take(&mut self.groups),
+        });
     }
 }
 

@@ -5,11 +5,12 @@ use std::ffi::CStr;
 
 use ash::vk;
 use euc_rhi::{
-    AdapterId, AdapterInfo, BackendKind, DeviceCaps, DeviceType, FeatureTier, GpuVendor,
+    AdapterId, AdapterInfo, BackendKind, DeviceCaps, DeviceType, FeatureTier, Format, GpuVendor,
     LatencyBackend, QueueKind, MAX_BINDLESS_TEXTURES, MAX_PUSH_CONSTANT_BYTES,
 };
 
 use crate::device::MemoryHeap;
+use crate::resources::vk_format;
 
 /// The oldest Vulkan a device may report: 1.3, for timeline semaphores, `synchronization2`,
 /// dynamic rendering and `maintenance4` in core. Adapters below it are not listed; the `wgpu`
@@ -18,7 +19,7 @@ pub const MIN_API_VERSION: u32 = vk::API_VERSION_1_3;
 
 /// Colour attachments one pass may have: `euc_rhi`'s cap (WebGPU's limit), so a pass recorded
 /// for one backend records on the other.
-const MAX_COLOR_ATTACHMENTS: u32 = 8;
+pub(crate) const MAX_COLOR_ATTACHMENTS: u32 = 8;
 
 /// One queue family as the plan sees it. A family with graphics or compute can copy too,
 /// whether or not it sets the transfer bit.
@@ -181,11 +182,68 @@ pub(crate) struct Supported {
     /// Storage images of WGSL's formats past the ones every adapter has.
     pub storage_formats: bool,
     pub anisotropy: bool,
+    /// Render pipelines (RHI-12b): blending that differs between targets, shading per sample, and
+    /// storage a fragment or a vertex shader writes.
+    pub independent_blend: bool,
+    pub sample_rate_shading: bool,
+    pub fragment_stores: bool,
+    pub vertex_stores: bool,
+    /// What the adapter does with each of [`FEATURED`], in order.
+    formats: [vk::FormatFeatureFlags; FEATURED.len()],
     /// The depth-stencil format `Format::Depth24PlusStencil8` maps to (RHI-10b).
     pub depth24_stencil8: vk::Format,
 }
 
+/// The formats passes render to and pipelines name, whose features differ between adapters.
+const FEATURED: [Format; 21] = [
+    Format::R8Unorm,
+    Format::Rg8Unorm,
+    Format::Rgba8Unorm,
+    Format::Rgba8UnormSrgb,
+    Format::Bgra8Unorm,
+    Format::Bgra8UnormSrgb,
+    Format::R16Uint,
+    Format::R16Float,
+    Format::Rg16Float,
+    Format::Rgba16Float,
+    Format::R32Uint,
+    Format::Rg32Uint,
+    Format::Rgba32Uint,
+    Format::R32Float,
+    Format::Rg32Float,
+    Format::Rgba32Float,
+    Format::Rgb10a2Unorm,
+    Format::Rg11b10Ufloat,
+    Format::Depth16Unorm,
+    Format::Depth32Float,
+    Format::Depth24PlusStencil8,
+];
+
 impl Supported {
+    /// What the adapter does with images of `format`; nothing for one no pass renders to.
+    pub(crate) fn features(&self, format: Format) -> vk::FormatFeatureFlags {
+        FEATURED
+            .iter()
+            .position(|f| *f == format)
+            .map_or(vk::FormatFeatureFlags::empty(), |at| self.formats[at])
+    }
+
+    /// Whether a linear sampler may read the depth of `format` (S9): Vulkan promises it of none.
+    pub(crate) fn filters_depth(&self, format: Format) -> bool {
+        self.features(format)
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_depth_filtering(mut self) -> Self {
+        for (format, features) in FEATURED.iter().zip(&mut self.formats) {
+            if format.is_depth() {
+                *features &= !vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+            }
+        }
+        self
+    }
+
     fn bindless(&self) -> bool {
         self.runtime_descriptor_array
             && self.partially_bound
@@ -339,6 +397,7 @@ pub(crate) fn query(
     let rg11b10_renderable = rg11b10_props.optimal_tiling_features.contains(
         vk::FormatFeatureFlags::COLOR_ATTACHMENT | vk::FormatFeatureFlags::COLOR_ATTACHMENT_BLEND,
     );
+    let depth24_stencil8 = depth24_stencil8(instance, raw);
     let supported = Supported {
         bc: core.texture_compression_bc == vk::TRUE,
         fill_mode_non_solid: core.fill_mode_non_solid == vk::TRUE,
@@ -358,7 +417,17 @@ pub(crate) fn query(
         cube_arrays: core.image_cube_array == vk::TRUE,
         storage_formats: core.shader_storage_image_extended_formats == vk::TRUE,
         anisotropy: core.sampler_anisotropy == vk::TRUE,
-        depth24_stencil8: depth24_stencil8(instance, raw),
+        independent_blend: core.independent_blend == vk::TRUE,
+        sample_rate_shading: core.sample_rate_shading == vk::TRUE,
+        fragment_stores: core.fragment_stores_and_atomics == vk::TRUE,
+        vertex_stores: core.vertex_pipeline_stores_and_atomics == vk::TRUE,
+        formats: FEATURED.map(|format| {
+            let format = vk_format(format, depth24_stencil8);
+            // SAFETY: `raw` is a physical device of this instance and `format` a core format.
+            unsafe { instance.get_physical_device_format_properties(raw, format) }
+                .optimal_tiling_features
+        }),
+        depth24_stencil8,
     };
     let limits = &props.limits;
     let graphics_family = plan.queues[plan.graphics].family as usize;

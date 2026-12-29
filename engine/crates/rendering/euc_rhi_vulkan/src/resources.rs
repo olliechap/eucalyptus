@@ -15,11 +15,11 @@ use ash::vk;
 use euc_rhi::{
     AliasTracker, Buffer, BufferDesc, BufferUsage, Format, MemoryLocation, Placed, Placement,
     RawHandle, RhiError, RhiMemoryBudget, RhiMemoryReport, RhiValidationError, SharingMode,
-    Texture, TextureDesc, TextureDimension, TextureUsage, TextureView, TextureViewDesc,
-    TransientHeap, ValidationKind,
+    Texture, TextureAspect, TextureDesc, TextureDimension, TextureUsage, TextureView,
+    TextureViewDesc, TransientHeap, ValidationKind, ViewDimension, ViewRef,
 };
 
-use crate::barriers::ImageStates;
+use crate::barriers::{Area, ImageStates};
 use crate::device::Device;
 use crate::memory::{
     Dedication, HostRange, MappedPtr, MemAlloc, MemoryStats, Owner, Tiling, DEDICATED_TARGET_BYTES,
@@ -85,6 +85,16 @@ pub(crate) struct BoundBuffer {
     pub usage: BufferUsage,
     /// Keeps it from being freed while a descriptor is written.
     pub pin: Pin,
+}
+
+/// What a render pass needs of a live texture's mip and layer.
+pub(crate) struct Attachment {
+    pub view: vk::ImageView,
+    pub states: Arc<ImageStates>,
+    pub area: Area,
+    pub format: Format,
+    pub samples: u8,
+    pub extent: [u32; 2],
 }
 
 /// What a bind group needs of a live texture, seen through one view.
@@ -383,7 +393,7 @@ pub(crate) fn vk_format(format: Format, depth24_stencil8: vk::Format) -> vk::For
     }
 }
 
-fn sample_flags(samples: u8) -> vk::SampleCountFlags {
+pub(crate) fn sample_flags(samples: u8) -> vk::SampleCountFlags {
     match samples {
         0 | 1 => vk::SampleCountFlags::TYPE_1,
         2 => vk::SampleCountFlags::TYPE_2,
@@ -624,8 +634,10 @@ impl Device {
         // SAFETY: the size is above 0 and at most `maxBufferSize` (`plan_buffer`); the usage is
         // not empty; a concurrent buffer names two or more distinct families of this device's
         // queues (VUID-VkBufferCreateInfo-sharingMode-00914, -01419).
-        unsafe { self.shared.raw.create_buffer(&info, None) }
-            .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))
+        let buffer = unsafe { self.shared.raw.create_buffer(&info, None) }
+            .map_err(|err| RhiError::Device(format!("vkCreateBuffer: {err}")))?;
+        self.shared.names.set(buffer, &plan.desc.label);
+        Ok(buffer)
     }
 
     fn image_info<'a>(&self, plan: &ImagePlan, families: &'a [u32]) -> vk::ImageCreateInfo<'a> {
@@ -648,16 +660,18 @@ impl Device {
         }
     }
 
-    fn make_image(&self, plan: &ImagePlan, sharing: SharingMode) -> Result<vk::Image, RhiError> {
-        let families = self.families_for(sharing);
+    fn make_image(&self, plan: &ImagePlan, desc: &TextureDesc) -> Result<vk::Image, RhiError> {
+        let families = self.families_for(desc.sharing);
         let info = self.image_info(plan, &families);
         // SAFETY: `plan_image` checked the extent, mips, layers and samples against the
         // adapter's limits for this format, type, tiling, usage and flags
         // (VUID-VkImageCreateInfo-imageCreateMaxMipLevels-02251 and the extent, layer and sample
         // rules after it); a cube has six layers per cube and equal sides; a concurrent image
         // names two or more distinct families of this device.
-        unsafe { self.shared.raw.create_image(&info, None) }
-            .map_err(|err| RhiError::Device(format!("vkCreateImage: {err}")))
+        let image = unsafe { self.shared.raw.create_image(&info, None) }
+            .map_err(|err| RhiError::Device(format!("vkCreateImage: {err}")))?;
+        self.shared.names.set(image, &desc.label);
+        Ok(image)
     }
 
     fn buffer_requirements(&self, buffer: vk::Buffer) -> (vk::MemoryRequirements, bool) {
@@ -805,7 +819,7 @@ impl Device {
     pub fn create_texture(&self, desc: &TextureDesc) -> Result<Texture, RhiError> {
         self.alive()?;
         let plan = self.plan_image(desc)?;
-        let raw = self.make_image(&plan, desc.sharing)?;
+        let raw = self.make_image(&plan, desc)?;
         let (req, wants_dedicated) = self.image_requirements(raw);
         let target = desc
             .usage
@@ -1075,7 +1089,7 @@ impl Device {
     ) -> Result<Texture, RhiError> {
         self.alive()?;
         let plan = self.plan_image(desc)?;
-        let raw = self.make_image(&plan, desc.sharing)?;
+        let raw = self.make_image(&plan, desc)?;
         let (req, _) = self.image_requirements(raw);
         // Held until the placement is recorded: the heap cannot be destroyed in between.
         let mut placed = self.shared.resources.placed();
@@ -1266,6 +1280,89 @@ impl Device {
             .map(|e| (e.texture, e.view.key))
             .ok_or(gone)?;
         self.bound_texture(texture, |_| Ok(key))
+    }
+
+    /// `target` as an attachment of a render pass that needs `usage`, or why it cannot be one.
+    /// Copies no description, so a steady frame's passes allocate nothing.
+    pub(crate) fn attachment(
+        &self,
+        target: ViewRef,
+        usage: TextureUsage,
+    ) -> Result<Attachment, (ValidationKind, String)> {
+        let gone = |what: String| {
+            (
+                ValidationKind::InvalidHandle,
+                format!("{what} was destroyed"),
+            )
+        };
+        let wrong = |problem: String| (ValidationKind::EncoderState, problem);
+        let tables = self.tables();
+        let (texture, seen) = match target {
+            ViewRef::Texture(texture) => (texture, Err((0, 0))),
+            ViewRef::Mip {
+                texture,
+                mip,
+                layer,
+            } => (texture, Err((mip, layer))),
+            ViewRef::View(view) => {
+                let entry = tables
+                    .views
+                    .get(view.raw())
+                    .ok_or_else(|| gone(format!("attachment view {view:?}")))?;
+                (entry.texture, Ok(entry.view.key))
+            }
+        };
+        let entry = tables
+            .textures
+            .get(texture.raw())
+            .ok_or_else(|| gone(format!("attachment texture {texture:?}")))?;
+        let desc = &entry.desc;
+        if !desc.usage.contains(usage) {
+            return Err(wrong(format!(
+                "{} is used as an attachment without {usage:?}",
+                desc.label
+            )));
+        }
+        let key = match seen {
+            Ok(key) => key,
+            Err((mip, layer)) => views::resolve(
+                desc,
+                &TextureViewDesc {
+                    dimension: Some(ViewDimension::D2),
+                    base_mip: mip,
+                    mip_count: Some(1),
+                    base_layer: layer,
+                    layer_count: Some(1),
+                    ..TextureViewDesc::default()
+                },
+                self.shared.supported.cube_arrays,
+            )
+            .map_err(|err| wrong(format!("attachment {}: {err}", desc.label)))?,
+        };
+        let flat = matches!(key.dimension, ViewDimension::D2 | ViewDimension::D2Array);
+        if !flat || key.mips != 1 || key.layers != 1 || key.aspect != TextureAspect::All {
+            return Err(wrong(format!(
+                "an attachment is one mip and layer of {}, with every aspect; the view has {} and \
+                 {} as {:?}, {:?}",
+                desc.label, key.mips, key.layers, key.dimension, key.aspect
+            )));
+        }
+        let view = entry
+            .view(&self.shared.raw, key, self.shared.depth24_stencil8)
+            .map_err(|err| {
+                (
+                    ValidationKind::Backend,
+                    format!("attachment {}: {err}", desc.label),
+                )
+            })?;
+        Ok(Attachment {
+            view: view.raw,
+            states: Arc::clone(&entry.states),
+            area: key.area(),
+            format: key.format,
+            samples: desc.samples.max(1),
+            extent: desc.mip_extent(key.base_mip),
+        })
     }
 
     /// A live buffer's handle and size, its description's label and usage, and its pin.
