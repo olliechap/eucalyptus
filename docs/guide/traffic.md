@@ -271,6 +271,11 @@ world.insert_resource(ParkedCars::new(world_seed, parks));
 
 Nothing else is needed: `population_tick_on_lanes` does the rest, with traffic or without.
 
+Leave 0.1 m between the car lane and the parking lane: edge to edge, a street that bends has no spots on its outer side.
+A road from a bake gets both lanes by its style (`parking_width_m: 2.3` in the `.procbake.ron`). The road must be wide
+enough in the graph: `width_m` is all of it, so 11.8 m for one lane of 3.5 m each way. If it is too narrow the bake
+writes it without parking and says so (`SplineIssue::NoRoomToPark`).
+
 - **Draw the far ones.** Within 80 m they are vehicles with an entity. The others, out to `pop.tier_distances_m.minimal`,
   are only in `ParkedCars::shown()`: draw each whose `entity` is `None` at its `pos` and `rotation`. `revision()` goes up
   when the list changes.

@@ -105,6 +105,7 @@ fn style(tag: &str) -> RoadStyle {
         tag: tag.into(),
         lane_width_m: 3.5,
         sidewalk_width_m: 0.0,
+        parking_width_m: 0.0,
         surface_layer: 1,
         shoulder_layer: Some(2),
         flatten_falloff_m: 10.0,
@@ -390,6 +391,80 @@ fn banks_lean_into_turns_within_the_style_s_limit() {
         .splines
         .iter()
         .all(|r| r.points.iter().all(|p| p.bank_rad == 0.0)));
+}
+
+/// One lane: offset, width, way, kind and speed.
+type LaneRow = (f32, f32, LaneDirection, LaneKind, f32);
+
+#[test]
+fn parking_lanes_lie_between_the_lanes_and_the_sidewalks() {
+    let written = |width_m: f64| {
+        let mut graph = graph();
+        let lines = graph.nodes.iter_mut().find(|n| n.stable_id.0 == LINES);
+        lines.expect("lines").params.set("width_m", f(width_m));
+        let street = RoadStyle {
+            lane_width_m: 3.0,
+            sidewalk_width_m: 2.0,
+            parking_width_m: 2.3,
+            ..style("test")
+        };
+        let spec = BakeSpec {
+            outputs: vec![roads_output("roads", pin(LINES, "splines"), vec![street])],
+            ..spec()
+        };
+        let out = write(&bake(&spec, &graph, 1), &spec, &[], None).expect("writes");
+        assert_eq!(out.splines.len(), 2);
+        assert_eq!(out.splines[1].kind, SplineKind::River);
+        assert!(out.splines[1].lanes.is_empty(), "rivers have no lanes");
+        // The road is as wide as the graph made it.
+        let points = &out.splines[0].points;
+        assert!(points.iter().all(|p| p.width_m == width_m as f32));
+        out
+    };
+    let near = |out: &TerrainBake, want: &[LaneRow]| {
+        let lanes = &out.splines[0].lanes;
+        assert_eq!(lanes.len(), want.len(), "{lanes:?}");
+        for (l, (offset, width, way, kind, speed)) in lanes.iter().zip(want) {
+            assert!(
+                (l.offset_m - offset).abs() < 1.0e-4,
+                "{l:?} not at {offset}"
+            );
+            assert_eq!((l.width_m, l.direction, l.kind), (*width, *way, *kind));
+            assert_eq!(l.speed_limit_mps, *speed);
+        }
+    };
+    use LaneDirection::{Backward, Both, Forward};
+    use LaneKind::{Car, Parking, Sidewalk};
+
+    let out = written(10.8);
+    assert!(out.spline_issues.is_empty(), "{:?}", out.spline_issues);
+    near(
+        &out,
+        &[
+            (-6.4, 2.0, Both, Sidewalk, 0.0),
+            (-4.25, 2.3, Backward, Parking, 20.0),
+            (-1.5, 3.0, Backward, Car, 20.0),
+            (1.5, 3.0, Forward, Car, 20.0),
+            (4.25, 2.3, Forward, Parking, 20.0),
+            (6.4, 2.0, Both, Sidewalk, 0.0),
+        ],
+    );
+
+    // 10 cm too narrow: as a style without parking has it, and said so.
+    let out = written(10.7);
+    near(
+        &out,
+        &[
+            (-4.0, 2.0, Both, Sidewalk, 0.0),
+            (-1.5, 3.0, Backward, Car, 20.0),
+            (1.5, 3.0, Forward, Car, 20.0),
+            (4.0, 2.0, Both, Sidewalk, 0.0),
+        ],
+    );
+    let [SplineIssue::NoRoomToPark { needs_m, has_m, .. }] = out.spline_issues[..] else {
+        panic!("{:?}", out.spline_issues);
+    };
+    assert!((needs_m - 10.8).abs() < 1.0e-4 && has_m == 10.7);
 }
 
 #[test]

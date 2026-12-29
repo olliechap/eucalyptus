@@ -1,6 +1,9 @@
 //! PROC-11: the P4 reference world, baked, written into terrain, cooked and streamed, against
 //! its goldens. One bake and cook is shared by the tests that only read it.
 
+#[path = "support/lanes.rs"]
+mod lanes;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -9,11 +12,8 @@ use euc_asset_db::AssetId;
 use euc_ddc::{DerivedDataCache, StepRunner};
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, WorldPos};
-use euc_nav::{LaneChunkKey, LaneKind as NavLaneKind, LaneSettings};
-use euc_nav_build::{
-    cook_lane_chunks, crossing_connectors, JunctionArmInput, JunctionInput, LaneCellInput,
-    LaneRunInput, LaneTravel,
-};
+use euc_nav::LaneSettings;
+use euc_nav_build::{cook_lane_chunks, crossing_connectors, LaneCellInput};
 use euc_procgen::{EvalConfig, NodeRegistry, ProcGraph};
 use euc_procgen_bake::reference::{
     golden_text, reference_files, ReferenceCook, ReferenceWorld, LAYER_ALPINE, LAYER_FOREST,
@@ -337,64 +337,6 @@ fn the_reference_files_read_back_and_name_each_other() {
     );
 }
 
-/// What a world's lane cook does with terrain's road data (as `euc_terrain_cook`'s
-/// `lane_export.rs` does).
-fn lane_input(data: &euc_terrain::RoadCellData, grid: &euc_world::GridDesc) -> LaneCellInput {
-    use euc_terrain::{LaneDirection, LaneKind};
-    LaneCellInput {
-        chunk: LaneChunkKey(data.cell.to_bits()),
-        origin: euc_terrain::RoadCellData::origin(data.cell, grid),
-        runs: data
-            .lanes
-            .iter()
-            .map(|l| LaneRunInput {
-                road: l.spline_id,
-                lane: l.lane,
-                kind: match l.kind {
-                    LaneKind::Car => NavLaneKind::Car,
-                    LaneKind::Bus => NavLaneKind::Bus,
-                    LaneKind::Bike => NavLaneKind::Bike,
-                    LaneKind::Tram => NavLaneKind::Tram,
-                    LaneKind::Rail => NavLaneKind::Rail,
-                    LaneKind::Sidewalk => NavLaneKind::Sidewalk,
-                    LaneKind::Parking => NavLaneKind::Parking,
-                },
-                travel: match l.direction {
-                    LaneDirection::Forward => LaneTravel::Forward,
-                    LaneDirection::Backward => LaneTravel::Backward,
-                    LaneDirection::Both => LaneTravel::Both,
-                },
-                width_m: l.width_m,
-                speed_limit_mps: l.speed_limit_mps,
-                s_start_m: l.s_start_m,
-                s_end_m: l.s_end_m,
-                points: l
-                    .points
-                    .iter()
-                    .map(|p| euc_math::Vec3::new(p[0], p[1], p[2]))
-                    .collect(),
-            })
-            .collect(),
-        junctions: data
-            .junctions
-            .iter()
-            .map(|j| JunctionInput {
-                id: j.id,
-                pos: euc_math::Vec3::new(j.pos[0], j.pos[1], j.pos[2]),
-                radius_m: j.radius_m,
-                arms: j
-                    .arms
-                    .iter()
-                    .map(|a| JunctionArmInput {
-                        road: a.spline_id,
-                        s_m: a.s_m,
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
-}
-
 /// NAV-19: every junction of the reference world goes through the lane cook with no two
 /// connectors of one arm joining one kind crossing, U-turns on or off. TERR-32: the two
 /// junctions at the shared town overlapped and are one, so every road joins the others there
@@ -405,7 +347,7 @@ fn the_reference_junctions_cook_with_no_crossing_connectors() {
     let cells: Vec<LaneCellInput> = cook
         .road_data
         .iter()
-        .map(|d| lane_input(d, &world.grid))
+        .map(|d| lanes::lane_input(d, &world.grid))
         .collect();
     assert_eq!(cook.junctions.len(), 1);
     assert_eq!(cook.junctions[0].arms.len(), 3);
