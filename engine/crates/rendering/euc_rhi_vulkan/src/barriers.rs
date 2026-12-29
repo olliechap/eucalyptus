@@ -2548,7 +2548,10 @@ mod tests {
         let lists = vec![half(SplitPhase::Begin), half(SplitPhase::End)];
         let errors = device.take_validation_errors();
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert_eq!(lists[1].tracking.images[0].subs[0].first, Some(T::ShaderRead));
+        assert_eq!(
+            lists[1].tracking.images[0].subs[0].first,
+            Some(T::ShaderRead)
+        );
         submit(&device, lists);
         assert_eq!(resting(&device, target), [T::ShaderRead]);
         assert_eq!(device.read_texture(target, 0, 0).unwrap().bytes, [7; 64]);

@@ -261,8 +261,8 @@ pub struct CommandEncoder {
     alias_tracking: bool,
     /// Its barriers, and the images it moves (RHI-11a).
     pub(crate) tracking: Tracking,
-    /// Live buffers and textures this list's commands touch: its submit refuses it if one has
-    /// been destroyed since, and sets the buffers' last-use serial (RHI-10c).
+    /// Live buffers and textures this list's commands touch: one destroyed since waits for its
+    /// submit, which sets the buffers' last-use serial (RHI-10c).
     pub(crate) buffer_uses: Vec<RawHandle>,
     pub(crate) texture_uses: Vec<RawHandle>,
     /// Keeps them from being freed while this records them, or its list waits for its submit.

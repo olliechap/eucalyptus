@@ -153,6 +153,15 @@ enum Retired {
     Heap(RawHandle),
 }
 
+/// What a list uses that was destroyed since it was recorded ([`Device::destroyed_uses`]).
+#[derive(Default)]
+pub(crate) struct DestroyedUses {
+    /// Resources with memory of their own, which the list still keeps: they are waited for.
+    pub any: bool,
+    /// A placed one: its memory may be another resource's by now, so the list cannot run.
+    pub placed: Option<Placed>,
+}
+
 /// The device's resource tables, what waits to be freed, and where placed resources sit.
 #[derive(Default)]
 pub(crate) struct Resources {
@@ -248,6 +257,28 @@ impl Resources {
         let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
         for (at, _) in retired.iter_mut().filter(|(at, _)| *at == WITH_PENDING) {
             *at = serial;
+        }
+    }
+
+    /// The submit at `serial` ran lists that use resources destroyed since they were recorded:
+    /// those wait for it as well. Under the submit lock, while the lists still pin them, so none
+    /// can have been freed yet. Everything pinned waits, which is what the lists use and at most
+    /// what other unsubmitted lists do; and every heap destroyed after one of them, as it may hold
+    /// it.
+    pub(crate) fn used_after_destroy(&self, serial: u64) {
+        let mut retired = self.retired.lock().unwrap_or_else(PoisonError::into_inner);
+        let tables = self.read();
+        let mut raised = false;
+        for (at, item) in retired.iter_mut() {
+            let used = match *item {
+                Retired::Buffer(h) => tables.buffers.retired(h).is_some_and(|e| !e.pin.last()),
+                Retired::Texture(h) => tables.textures.retired(h).is_some_and(|e| !e.pin.last()),
+                Retired::Heap(_) => raised,
+            };
+            raised |= used;
+            if used {
+                *at = (*at).max(serial);
+            }
         }
     }
 
@@ -1467,20 +1498,29 @@ impl Device {
         retired.push((serial, item));
     }
 
-    /// The first resource `list` uses whose handle no longer resolves. Under the submit lock.
-    pub(crate) fn destroyed_use(&self, list: &crate::CommandList) -> Option<String> {
+    /// What `list` uses that was destroyed since it was recorded. Under the submit lock.
+    pub(crate) fn destroyed_uses(&self, list: &crate::CommandList) -> DestroyedUses {
         let tables = self.tables();
-        let buffer = list
-            .buffer_uses
-            .iter()
-            .find(|&&h| tables.buffers.get(h).is_none())
-            .map(|&h| format!("{:?}", Buffer::from_raw(h)));
-        buffer.or_else(|| {
-            list.texture_uses
-                .iter()
-                .find(|&&h| tables.textures.get(h).is_none())
-                .map(|&h| format!("{:?}", Texture::from_raw(h)))
-        })
+        let mut out = DestroyedUses::default();
+        // The list's pins keep each entry in its slot, so one that is gone altogether cannot be;
+        // it would be refused with the placed ones.
+        for &h in &list.buffer_uses {
+            if tables.buffers.get(h).is_none() {
+                match tables.buffers.retired(h).map(|e| &e.memory) {
+                    Some(Binding::Owned(_)) => out.any = true,
+                    _ => out.placed = Some(Buffer::from_raw(h).into()),
+                }
+            }
+        }
+        for &h in &list.texture_uses {
+            if tables.textures.get(h).is_none() {
+                match tables.textures.retired(h).map(|e| &e.memory) {
+                    Some(Binding::Owned(_)) => out.any = true,
+                    _ => out.placed = Some(Texture::from_raw(h).into()),
+                }
+            }
+        }
+        out
     }
 
     /// Frees what was destroyed before `completed` finished. Returns how many.

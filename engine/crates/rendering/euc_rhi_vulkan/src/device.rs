@@ -310,6 +310,13 @@ impl Device {
         CommandEncoder::new(self.clone(), queue, label)
     }
 
+    /// A device without a window on the best adapter, with the default description.
+    pub fn headless() -> Result<Self, RhiError> {
+        let instance = crate::Instance::new(&euc_rhi::InstanceDesc::default())?;
+        let adapter = instance.best_adapter().ok_or(RhiError::NoAdapter)?;
+        instance.create_device(adapter, &DeviceDesc::default())
+    }
+
     /// Records with `record` and submits on the graphics queue. Returns the timeline serial, or
     /// 0 when nothing was submitted (a lost device).
     pub fn submit_with(&self, label: &str, record: impl FnOnce(&mut CommandEncoder)) -> u64 {
