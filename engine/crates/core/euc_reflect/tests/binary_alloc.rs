@@ -1,5 +1,6 @@
 //! REFL-13: `from_binary` reserves a bounded amount up front, however many items a damaged input
-//! declares. Its own test binary, because it installs a counting global allocator.
+//! declares. Its own test binary without libtest's harness, so nothing else allocates on another
+//! thread while the counting allocator counts.
 
 use euc_memory::CountingAllocator;
 
@@ -21,7 +22,6 @@ fn nested_structs(levels: usize, pad: usize) -> Vec<u8> {
     bytes
 }
 
-#[test]
 fn nested_structs_declaring_u32_max_fields_stay_under_an_allocation_bound() {
     const INPUT: u64 = 1 << 20;
     const LEVELS: u64 = 60;
@@ -42,4 +42,10 @@ fn nested_structs_declaring_u32_max_fields_stay_under_an_allocation_bound() {
         live,
         "the failed read freed everything"
     );
+}
+
+fn main() {
+    println!("running 1 test (harness = false)");
+    nested_structs_declaring_u32_max_fields_stay_under_an_allocation_bound();
+    println!("test nested_structs_declaring_u32_max_fields_stay_under_an_allocation_bound ... ok");
 }
