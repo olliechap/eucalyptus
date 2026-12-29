@@ -1931,12 +1931,22 @@ Person checks:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | VFX-17, VFX-27 | todo |
+| P5 | S | VFX-17 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/vfx17-ruling.md`; expand before starting. Pixel entries for
-the ribbon, beam and mesh stages, and lighting-volume modes evaluated at the pixel.
-
-**Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 and VFX-27 above.
+**Goal.** A trail, a beam or a debris mesh with a normal map is lit by it, as a sprite is.
+**Change.** `euc_vfx`: `sprite.rs` (`vfx_quad_tangent` to a text of its own, `QUAD_TANGENT_WGSL`; the sprite's joined text stays the same bytes), `renderers.rs` (`RIBBON_PIXEL_WGSL`, `BEAM_PIXEL_WGSL`, `MESH_PIXEL_WGSL`, entries `vs_vfx_ribbon_pixel`, `vs_vfx_beam_pixel`, `vs_vfx_mesh_pixel`; twins beside the corner twins). The stages' own texts keep their bytes.
+**Rules.** The normal is the one the `_lit` entry uses. Tangents: *beam* `along`, made square to the eye, which is `cross(to_cam, side)`; `dv = -side`. *Ribbon* the same with `next - prev`, its sign that of `t` at `next` less `t` at `prev`, since `uv.x` is the particle's age and may run either way (equal ages: plus). *Mesh* from the triangle's three world corners and
+UVs, so a stretched mesh is right; no new table. A dead vertex returns the collapsed clip position.
+**Tests** (`tests/pixel_lit.rs`, `renderers.rs`).
+- `only_the_sprite_stage_has_a_pixel_part_and_it_lights_nothing` becomes `every_stage_has_a_pixel_part_and_none_lights`; `other_renderers_draw_it_per_vertex` is replaced by the next two. This ruling allows both edits.
+- `ribbons_beams_and_meshes_are_lit_at_each_pixel`: a near lamp and a tilted normal map, against the CPU twin, `|gpu - twin| <= 2e-3 + 1e-2 |twin|` (VFX-17's bound) on at least 100 pixels each; run counts are per pixel; no fallback; and the picture differs from `Lit`'s.
+- `a_turned_map_turns_the_light`: the map's x and y flipped flips which side of a beam, of a ribbon each way in age, and of each face of box and prism is bright.
+- `every_mesh_triangle_has_a_tangent`: UV area not 0 and handedness as the convention, on all live triangles of both shapes.
+- `low_tier_draws_per_vertex`: extended to the three. Every material and stage hash pin stays as it is.
+**Goldens, settings.** None. **Docs.** `vfx.md` status and Limits; volume at the pixel struck out with its reason.
+**Review.** To VER-23 with VFX-17's own check; to VER-20: `LitPerPixel` debris. **The implementer must not** touch `euc_materials`, add bend to ribbons or give a shipped effect the mode.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 6.
+**Spec.** [vfx.md](../../modules/rendering/vfx.md); VFX-17 above.
 
 ### VFX-29 Particles meet the sea in any feature order
 

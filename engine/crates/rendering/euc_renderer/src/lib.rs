@@ -25,6 +25,7 @@ pub mod math;
 pub mod media;
 pub mod mesh;
 pub mod preview;
+pub mod rain_occlusion;
 pub mod render_world;
 pub mod renderer;
 pub mod scene;
@@ -110,6 +111,11 @@ pub use mesh::{GeometryId, MeshData, MeshHandle, MeshPool, MeshRange, MAX_LODS};
 pub use preview::{
     draw_mesh, fit_unit_box, layout_text, mesh_shade, Camera2d, MeshCamera, MeshFrame, MeshLight,
     Sprite, SpriteBatch, MESH_CLEAR,
+};
+pub use rain_occlusion::{
+    rain_covered, rain_layout_entries, RainMap, RainReads, RAIN_COVER_GAP_M, RAIN_MAP_M,
+    RAIN_MAP_OPEN, RAIN_MAP_SIDE, RAIN_MAP_TEXEL_M, RAIN_OCCLUSION, RAIN_OCCLUSION_WGSL,
+    RAIN_PARAMS,
 };
 pub use render_world::RenderWorld;
 pub use renderer::{CounterRow, FrameInput, FrameReport, PipelineKind, Renderer, RendererDesc};

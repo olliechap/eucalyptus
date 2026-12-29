@@ -1354,6 +1354,8 @@ fn forgotten_views_free_the_wetness_targets() {
     rig.r.extract(&world);
     // The second view's first frames make its capture's textures, which stay.
     rig.frame(&[view.clone(), second.clone()]);
+    // Nor is what the rain occlusion map was drawn with counted (ENV-34): one frame's transients.
+    settle(&mut rig);
     let alone = settle(&mut rig);
     for _ in 0..2 {
         rig.frame(&[view.clone(), second.clone()]);
@@ -1375,6 +1377,7 @@ fn forgotten_views_free_the_wetness_targets() {
     );
     rig.env.set_surface_weather(true);
     rig.r.extract(&world);
+    settle(&mut rig);
     assert_eq!(settle(&mut rig), alone);
     // Dropping the renderer frees the rest.
     let device = rig.r.device().clone();

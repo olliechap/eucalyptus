@@ -3980,7 +3980,7 @@ under load; the 12-wave batch 7.86 µs and the sample 200 ns in the same run).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ENV-07 | todo |
+| P5 | L | ENV-07, ENV-33, ENV-40 | todo |
 
 **Scope.** In-house Stockham compute FFT, 256², tiles of 250 m, 37 m and 5 m, for waves shorter than the
 Gerstner and ENV-33 sea carries, so none is drawn twice. Clamped to 0.15 m in total. Drawn only: a test
@@ -3989,7 +3989,7 @@ a stage. Makes `r.env.ocean_cascades` live and
 draws the `ocean_cascades` debug view. Gates: the GPU transform against a direct DFT on the CPU,
 relative error at most 1e-5 RMS; Parseval; height never past the clamp. Re-blesses only ENV-07's
 three goldens, each a Person check. Timing: VER-20.
-**Spec.** What to build 6; Budgets "Ocean FFT". Decisions: `reviews/p5/env07-ruling.md` D9, D11.
+**Spec.** What to build 6; Budgets "Ocean FFT". Decisions: `reviews/p5/env07-ruling.md` D9, D11. Binding additions: `reviews/p5/env35-42-ruling.md`, item 7.
 
 ### ENV-33 The wind sea's CPU cascade
 
@@ -4004,13 +4004,13 @@ spec's `rustfft` rows. Gates: forced bit hashes of the table and samples, the sa
 wasm32; a cold tick equals a prepared one bit for bit; the drawn-sea test of ENV-07 with the cascade
 on; D10's cost rule. Person check: the change to what `WaterQuery` answers when it is on, and
 ocean determinism (module "Human review required"), before a game turns it on.
-**Spec.** "Water"; Budgets "Server water update"; Evolution path v2.
+**Spec.** "Water"; Budgets "Server water update"; Evolution path v2. Binding additions: `reviews/p5/env35-42-ruling.md`, item 7; 16 is refused too.
 
 ### ENV-34 Rain occlusion map
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ENV-09 | todo |
+| P5 | M | ENV-09 | review |
 
 **Scope.** `reviews/p5/env09-ruling.md` D10 in full. Gates: `rain_covered` agrees with a CPU ray cast up
 through box scenes everywhere but within one texel (0.125 m) of an edge; a roof's top is wet and the
@@ -4020,17 +4020,77 @@ bits; moving the eye 31 m draws no new map, 33 m draws one; a reader with no pub
 tops), each a Person check.
 **Spec.** "Weather on surfaces" (2k, 256 m, on demand); [vfx.md](../../modules/rendering/vfx.md) item 13.
 
-### ENV-35 Rain ripples, porosity and snow height
+**Built (review).** `euc_renderer/src/rain_occlusion.rs` is the contract: `rain.occlusion`, `rain.params`, `RAIN_OCCLUSION_WGSL`
+(`rain_covered`), its CPU twin, `RainMap`, `rain_layout_entries` and `RainReads`. `euc_env_render/src/rain_map.rs` draws and
+publishes the map in every view but shadows. The surface pass reads it: under open sky, water and snow are never less
+than open ground's at the eye, so a roof is wet over a floor the shelter mask keeps dry. The puddle byte is untouched.
+- **While it stays wet, not only while it rains.** The map is kept while the ground at the eye is still wet or white
+  and drawn so. Freed with the last drop, every roof would have turned dry at once.
+- **A second is a real one.** The world's clock runs with the game's time scale taken out; without a `WorldClock`
+  only moving 32 m, up and down included, draws a new map.
+- No golden moved: the street's shelter mask takes its roofs' puddles and not their water.
+- Counters: `env.rain_maps`, and `env.rain_map_bytes`, 16 MB while there is a map. The frame that draws one takes 16 MB
+  more for its depth.
+
+**Limits.** Only what casts a shadow covers. The map sees 512 m over and under the eye, and nothing past 128 m to a side is
+covered. A steep face stands up to two texels of its slope low, as in any shadow view. What moves leaves its
+cover behind for up to a second.
+
+**Tests.** `tests/rain_map.rs`: `what_is_covered_is_what_a_ray_up_meets` (about 124,000 points at the origin and 109 km out,
+none wrong but within a texel of an edge or 0.75 m of a surface), `a_map_is_drawn_when_the_eye_moves_and_once_a_second`,
+`a_roof_is_wet_over_a_dry_floor`, `dry_weather_keeps_its_bits`. In `tests/wetness.rs`, `forgotten_views_free_the_wetness_targets`
+settles once more before it counts, as the map's depth stays in the graph's pool for eight frames.
+
+Still open: the map's draw time in a full city is VER-20's.
+
+### ENV-35 What each surface takes of the weather
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P5 | M | ENV-34 | todo |
 
-**Scope.** Ripples in puddles and streaks on walls, by rain rate; porosity per material and terrain's
-`accepts_wetness` and `accepts_snow` per layer, carried to the surface pass; models other than standard;
-translucent and forward surfaces through `SURFACE_WEATHER_WGSL`; snow height. The flag channel in the
-G-buffer is a renderer decision to take first, not here.
-**Spec.** What to build 12; [terrain-foliage.md](../../modules/world/terrain-foliage.md) Interface requests.
+**Goal.** A material, a terrain layer and a shading model say how much water, puddle and snow they take, and nothing shows a puddle or snow it should not:
+no mirrors on grass, no white shoulders. A game that says nothing gets better pictures with no work.
+
+**Read first.** This ruling, item 2; `env09-ruling.md` D7 to D9; `fog_share.rs` (ENV-45, the pattern); `wetness_gpu.rs`; `surface_weather.rs`; `deferred.rs`'s model word;
+`terrain-foliage.md` Interface requests.
+
+**Change.**
+- `euc_renderer`: `scene.rs` (`MaterialWeather`, `GpuScene::set_material_weather(MaterialId, MaterialWeather)`, `material_weather(MaterialId)`, `FLAG_MOVES`), `shading_model.rs`
+  (`ModelWeather`, `ShadingModelTable::weather_wgsl()` beside `metallic_wgsl()`), `surface_weather.rs` (a `takes` argument: `EnvSurfaceTakes { porosity, water, puddles, snow }`,
+  and its CPU twin), `deferred.rs` (the parameter's meaning for id 0).
+- `euc_env_render/wetness_gpu.rs`: the pass binds `gbuffer.ids` and the scene group as `fog_share.rs` does, and no longer discards other models. `feature.rs`: `Read` of `gbuffer.ids`.
+  The pipeline is keyed by `ShadingModelTable::generation` too.
+- `euc_materials`: `Material::weather`, `MaterialInstance::weather`, `PbrMaterialData::weather`, applied where `fog` is. Foliage's `gb_model_word` writes parameter 64. `leaf.rs` and
+  the constructors in `euc_char_render` (`sheen`, `skin`, `eye`, `teeth`) give their `ModelWeather`. `euc_geometry/impostor.rs` writes the word with parameter 64.
+- `euc_terrain_render`: two bits a layer in `LayerTable`'s third row; the shares gathered while layers blend and written after the G-buffer; in the virtual texture path the composed normal
+  page's alpha holds the share that takes water and the ORM page's the share that takes snow. Both write 1 today, so an unmarked terrain's pages keep their bytes.
+- `euc_char_render/crowd.rs`: `FLAG_MOVES`.
+
+**Steps.** 1. The word, the flag bits and the twins, with their tests. 2. The pass on ids. 3. Models. 4. Terrain, direct then virtual. 5. Foliage, impostors, crowd. 6. Docs.
+
+**Tests** (`tests/wetness.rs` unless said; "the usual tolerance" is the one `every_kind_of_surface_gets_wet` holds the pass to its twin with).
+- `material_weather_packs`: all 15 porosities, `None` and every mix of the other fields come back; the porosity within 1/28 (half a step). Flags 0 to 11 are untouched.
+- `a_default_world_keeps_env34s_bits`: boxes, terrain, a proxy and a graph material at default, wet, puddled and snowy, against the pass with `takes` forced to all: equal bits.
+- `a_dry_world_draws_the_same_bits`: unedited.
+- `a_material_says_what_it_takes`: porosity 0, 0.5 and 1 at roughness 0.9, soaked: albedo and roughness as the twin, usual tolerance. `wets: false` keeps its bits.
+- `terrain_layers_refuse_water_and_snow`: two layers, one refusing each: at weights 0, 0.5 and 1 the share is within 1/14 (half a seventh) plus the usual tolerance; the virtual path within
+  1/7 of the direct one.
+- `what_moves_takes_no_puddle_and_no_snow`: a skinned box and a crowd member under full puddle and 0.2 m of snow: normal's stored bits unchanged, albedo as the wet film alone; with
+  `Some(true)` they are as a box's.
+- `grass_and_treetops_are_no_mirrors`: foliage and an impostor over a full puddle texel: no pixel's roughness under 0.1. Without the bit the test must fail.
+- `each_model_says_what_it_takes`: skin, cloth, leaf, eye and one game model: the twin, usual tolerance; `normal.w` and the word keep their bits; eye and the game model keep all bits.
+- `skin_and_sky_are_left_alone` becomes `eyes_and_sky_are_left_alone`. This ruling allows that edit.
+- Hash pins: only `standard.foliage`'s may move. Terrain's cooked pipelines are cooked again once.
+
+**Goldens.** `city_rain.png` and `city_snow.png` must not move (boxes, default materials). Terrain, foliage and character goldens are dry and must not move. No new golden.
+**Settings.** None. **Docs.** Spec: What to build 12, "Weather on surfaces", Limits (drop translucents and "other models stay dry"); terrain-foliage's Interface request met; the
+`weather` row beside `fog` in `docs/guide/lighting-3d.md`; status and `progress.md`.
+**Done when.** The tests; `cargo test -p` for each crate touched; `web-storage` (targets rewritten by its tool only); the affected gate.
+**Review.** To VER-23: grass, a crowd and a face in rain and in snow. To VER-20: the pass's time, which now reads two more bindings a pixel.
+**The implementer must not** widen or add a target, add a material graph output, touch a translucent module, or let the pass write occlusion, emissive, ids, motion or depth.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 2.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
 
 ### ENV-36 No line where a shelving bed is seen low
 
@@ -4467,30 +4527,67 @@ Still open:
 |---|---|---|---|
 | P5 | M | ENV-08 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. Foam on steep, fast and
-shallow water and at the foot of a fall, drawn only.
-**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+**Goal.** Rapids, weirs and steep streams are white where the water is fast, shallow or steep, and so is the water where a fall lands, with nothing for the game to author.
+**Change.** `euc_env_render` only: `water.rs` (`WaterLook::foam: f32`, 0 to 1; river and lake 1, pool 0; `ocean_look`'s conversion 0), `river.rs` (`Meetings::fall(r, about) -> Option<Foot { at, radius_m, strength, into }>`, a uniform `vec4`, CPU twin
+`foam_amount(speed, depth, fall)`), `river_gpu.rs`, `water_gpu.rs` (`medium.foam`, the shared text, the falls' table in both uniforms).
+**Steps.** 1. Twin and its test. 2. The shared text and the river. 3. `Foot` and the disc. 4. Goldens, docs.
+**Tests** (`tests/rivers.rs`).
+- `foam_amount_by_hand`: Froude 0.7, 1.0, 1.3 give 0, 0.5, 1 on a level river; fall 0.2, 0.4, 0.6 at 2 m/s in deep water the same; within 1e-6.
+- `slow_rivers_keep_their_bits`: the goldens' brook with `foam` 0 and 1: equal bits.
+- `rapids_are_white`: 3 m/s over 0.3 m (Froude 1.75) under an even sky of 1,000 nits: the brightest tenth of the middle of the river is 800 nits within 5% (albedo 0.8, even light); no pixel over 1,000. With `foam: 0`, none of that.
+- `foam_goes_with_the_river`: the pattern's best match one second on is 3 m downstream within 0.3 m, as the ripples' test measures it.
+- `the_foot_of_a_fall_is_white`: drops of 0.05, 0.3 and 2 m: 0, half and all of the strength within 1e-3 on the CPU; in the picture the disc's middle is at least twice the lake's luma, and beyond 1.1 radii the lake has the bits it has with no fall.
+- `the_nearest_sixteen_falls`: 20 falls: the 16 nearest are drawn, and no error.
+- `WaterQuery`'s bit tests: unedited.
+**Goldens.** All eight water goldens must not move. New: `river_rapids.png`, a steep rocky reach ending in a 1.5 m fall into a pool by day, FLIP 0.01, a Person check from the enlarged sheet.
+**Settings.** None. **Docs.** Spec "Water" and Limits; guide `water.md`: speed and depth make white water; `foam` turns it down.
+**Done when.** The tests, `web-storage`, the affected gate. **Review.** To VER-23: the foam's motion and scale on a real GPU. To VER-20: a screen full of rapids.
+**The implementer must not** add a storage buffer, change `euc_env_water`, spawn particles or give foam a height.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 3.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
 
-### ENV-41 Cooked flow maps
+### ENV-41 Currents round rocks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | L | ENV-08, TERR-07 | todo |
+| P5 | M | ENV-08, ENV-40 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. Currents round rocks and
-shores, 2 m texels, read by `WaterQuery` and the drawing alike. Opt-in; a change to the query, so a ruling
-first.
-**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+**Goal.** What floats down a river goes round the rocks and piers a game names, on server and client alike, and the water shows them.
+**Change.** `euc_env_water`: `body.rs` (`RiverRock { x: f64, z: f64, radius_m: f32 }`, the index, the current in `CompiledRiver::hit`), `world.rs` (`WaterWorld::set_rocks(id, &[RiverRock]) -> Result<(), WaterError>`, `rocks(id)`; refused for a body that is no river; kept by `insert` of the same river only if set again),
+`RiverSurface::rocks`. `euc_env_render`: `river.rs`, `river_gpu.rs`: the nearest 64 rocks in a view as one `vec4` each (1,024 bytes: with ENV-40, 61,968 of 65,536) and the foam's amount.
+**Tests.** `euc_env_water/tests/water.rs`:
+- `no_rocks_no_change`: a river with no list and with an empty list: equal bits at 10,000 points; bit tests and benches unedited.
+- `nothing_flows_through_a_rock`: 720 points on the circle: `|v.h| <= 1e-5 |U|` (the flow is `f32`); a grid about it: `|v| <= 2.001 |U|`. A pair 1 m apart: at most `0.25 |U|`.
+- `the_current_has_no_jump`: along 1,000 lines at 1 cm steps no step over 0.03 `|U|` outside a rock of 1 m (*modelled* 0.021).
+- `rocks_change_only_the_flow`: height, normal, depth and body are equal bits with and without.
+- `a_float_goes_round`: 31 floats from 1.5 radii either side, carried with 20 Hz steps: none comes nearer than 0.98 radii (*modelled* 1.00), and all pass within 20 s but the one that starts dead centre.
+- `the_same_bits_everywhere`: a pinned hash of 4,096 samples, a library test on the host and in `xtask wasm-test` (see ENV-33, 7; whichever package comes first adds the crate).
+- `one_sample_costs_little`: with 8 rocks in reach, under twice the time without in the same run.
 
-### ENV-42 The queried body is the one drawn
+`tests/rivers.rs`: `a_rock_wears_foam` (collar's mean luma at least 1.5 times the river's; past 6 radii the bits are those without it); more than 64 in view draws the nearest.
+**Goldens.** None moves; `river_rapids.png` keeps its bits (it has rocks but no list). No new one: a picture for the sheet only, a Person check.
+**Settings.** None; the `flow_maps` value goes from `r.env.debug_view`. **Docs.** Spec (`FlowMap`, `flow_map`, cook processors, phases 7, What to build 7, "Water", agent table); guide `water.md` and `surfaces.md`.
+**Review.** Ocean and water determinism is on the module's "Human review required" list: ruled here by delegation, and the diff of `hit` is a Person check. To VER-23: a boat drifting past piers.
+**The implementer must not** make rocks collide (that is physics), read terrain or meshes for them, let the list change by tick, or use `std` trigonometry.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 4.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
+
+### ENV-42 The sea stays out of a lower basin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P6 | M | ENV-08 | todo |
+| P6 | S | ENV-08 | todo |
 
-**Scope.** Outline, filed by `reviews/p5/env08-ruling.md`; expand before starting. A plan mask cuts a losing
-body out where another wins.
-**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
+**Goal.** A pool, lake or river the query prefers to the sea and that stands lower than its highest crest is seen, not covered by the sea.
+**Change.** `euc_env_render`: `ocean_gpu.rs`, `water.rs`. `basins(...)` picks the visible bodies of greater priority than the sea whose surface is below its highest crest and which are within 256 m of the eye. If there is any, a pass draws their meshes from above into `env.sea_mask`, `R8Unorm`, 1024 squared, fitted to their bounds
+about the eye (at worst 0.5 m a texel); the sea's fragment is discarded where the mask is over a half. A basin the river runs out of (a mouth, strength over 0) is not one. With none there is no pass, no texture and today's pipeline.
+**Tests** (`tests/ocean.rs`). `the_sea_stays_out_of_a_lock`: a pool 4 m under the sea, walls between: every pixel over the pool more than two texels from its edge shows the pool, every one as far outside the sea. `the_picture_says_what_the_query_says`: 2,000 points about it: the drawn body is the queried one, but within two texels of the edge.
+`no_basin_no_pass`: bits, passes and memory as before with a lake above the sea and a river's mouth. `it_follows_the_eye`: moved 300 m and back, no stale mask.
+**Goldens.** None moves, none new. **Settings.** None. **Docs.** Spec "Water"; guide `water.md`: give a flooded mouth or lake the sea's priority; build a wall round a basin.
+**Review.** To VER-23: a lock at low sun. **The implementer must not** change `WaterQuery`, mask lakes or rivers, or cut the underwater fog by it.
+**Noted, not filed.** A dry room below sea level is still under water to the query and to a swimmer. That needs a body that says "dry", which is a change to the query. File it when a game asks.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 5.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water" and "Weather on surfaces".
 
 ## Module rules for implementers
 
@@ -4615,10 +4712,66 @@ lighting by direction, and a rough reflection looks another way each frame.
 twin. `SkyBrightness::Sun` has one scale and is drawn as it was. The directions `sky_light_sh` reads are moved so
 that an even sky has no direction to within rounding (they had 0.2% of one). Measured on lavapipe: a frame
 differed from the next by up to 1.7% on black ground, and by 0.3% now, as with the flat pair.
-`city_rain.png` and `city_snow.png` are re-blessed (FLIP 0.0112 and 0.0110 against the old ones, bound 0.01): the
-bright line under the horizon is gone. The water tests light by direction again.
+`city_rain.png` and `city_snow.png` are re-blessed (FLIP 0.0112 and 0.0110 against the old ones, bound 0.01). Their
+ground is much darker than their sky, and there the old band was too dark rather than too bright: it is now up to
+13 of 255 lighter and fades later. Only the sky changed. The water tests light by direction again.
+`water_over_a_clear_bed_takes_all_of_the_fog` asks that its bed's own share of the fog shows by over 0.15, not 0.2: the
+moved rings took that number from 0.2003 to 0.1992.
+
+**Decided (the Decision Maker, 2026-12-29, not Ollie).** Both pictures: `reviews/p5/env35-42-ruling.md`, item 1.
 
 **Tests.** `an_even_sky_has_no_line_under_the_horizon` in `sky.rs`; `an_even_sky_lights_alike_from_everywhere`
 in `tests/water.rs`.
 
 **Spec.** [environment.md](../../modules/rendering/environment.md); ENV-31.
+
+### ENV-47 Rain on surfaces: rings, runs and settled snow
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ENV-34, ENV-35 | todo |
+
+**Goal.** While it rains, puddles ring with drops and wet walls show water running down; deep snow looks deep. Nothing moves when it does not rain.
+
+**Change.** `euc_renderer/surface_weather.rs`, WGSL and twins; `wetness_gpu.rs` (uniform gains `rain: vec4<f32>`: rain rate in mm/h, seconds wrapped on the CPU from `f64`, 0, 0); the
+pass takes `rain_covered` through ENV-34's declare and resolve pair. No other crate.
+
+**API** (WGSL, each with a twin of the same name):
+- `env_rain_rings(cell, frac, rate, seconds, footprint_m) -> RainRings { slope: vec2<f32>, lost: f32 }`. Two layers of 0.35 m cells, the second half a cell over. In a cell one drop each 0.7 s,
+  its place (within 7 cm of the cell's middle), phase and whether it falls hashed from the cell and the period's number; the share that falls is `min(1, sqrt(rate / 50))`. A ring 3 cm from crest to crest runs out at 0.15 m/s,
+  so 10.5 cm at most, its slope 0.35 at first and gone by the end: it never leaves its cell. As a ring's 3 cm come from 4 pixels to 2 the slope fades and its mean square goes to `lost`, as the water's ripples do.
+- `env_rain_runs(p, normal, seconds, rate) -> vec3<f32>`: how much water runs there and the lean of the normal along the wall. World noise, 4 cm across and 60 cm down, sliding at 0.2 m/s, on the axis
+  the wall faces least. 0 where `up >= 0.5`.
+- `env_snow` gains the settled look: thin snow (under 5 cm) lies in patches by the puddle noise, and from 2 to 25 cm the normal leans to straight up, all of it at 25 cm.
+
+**Rules.** Rings: slope times puddle cover, only where cover is over 0. Runs: strength is wetness times the rate's share; they lower roughness by up to half and lean the normal by up to 0.1. Both are 0 where
+`rain_covered` of the point pushed 0.2 m along its normal. Snowfall gives neither. The clipmap's snow may be a share of the cap or metres: read `wetness.rs` first and convert once, in the pass. Rate 0 takes
+a branch that is ENV-35's code.
+
+**Tests.**
+- `no_rain_no_rings`: rate 0 and snowfall: ENV-35's bits, but for settled snow.
+- `rings_match_their_twin`: 4,096 points and 8 times, slopes within 1e-4 of the twin (f32 rounding of a few operations on values under 1), and equal at a time and one wrap later within 1e-3.
+- `a_ring_stays_in_its_cell`: on every cell edge the slope is 0 exactly, over 1,000 cells.
+- `rings_keep_their_energy`: mean of `slope^2 + lost` at footprints of 1 mm, 1 cm and 10 cm within 10% of each other (sampling noise of 65,536 points is under 1%).
+- `more_rain_more_rings`: at 2.5, 10 and 50 mm/h the share of cells ringing is 0.22, 0.45 and 1 within 0.02 (4 standard errors of 10,000 cells).
+- `under_a_roof_nothing_rings`: a slab over half a puddle: no pixel more than one map texel (0.125 m) inside differs from rate 0; at least 10% of the open puddle's pixels do.
+- `runs_go_down`: the noise at `(y, t)` equals that at `(y - 0.2, t + 1)` within 1e-3, on all four walls; none on floors.
+- `deep_snow_lies_smooth`: on a slab with bumped normals, 0.25 m of snow gives `up > 0.99`; the mean albedo does not fall as snow deepens from 0 to 0.3 m.
+
+**Goldens.** `city_rain.png` has rate 0 and must not move. `city_snow.png` may be blessed again. New: `city_rain_falling.png`, the same street at 20 mm/h at a fixed time. FLIP 0.01. The pictures are a Person check
+(Decision Maker, from the enlarged sheet) before the package is called done.
+**Settings.** None. **Docs.** Spec "Weather on surfaces" and What to build 12 (snow height and why not); guide `lighting-3d.md`, one line.
+**Review.** To VER-23: rings and runs in motion under temporal antialiasing, which a still on lavapipe cannot judge. To VER-20: pass time at 50 mm/h; aim for at most 0.15 ms over ENV-35 at 1440p.
+**The implementer must not** use `sin` on world coordinates, move geometry, spawn particles (VFX-23 has the splashes) or ring under a roof.
+**Ruling.** `reviews/p5/env35-42-ruling.md`, item 2.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Weather on surfaces".
+
+### ENV-48 Rain on lakes, pools and rivers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ENV-47, ENV-40 | todo |
+
+**Scope.** `env_rain_rings` added to the ripples of still water and rivers where not `rain_covered`; the sea only within 30 m of the eye. Drawn only: `WaterQuery` keeps its bits. Rate 0 keeps the drawn bits. Expand it
+from ENV-47's text once that has passed VER-23's look; it needs no new decision.
+**Spec.** [environment.md](../../modules/rendering/environment.md), "Water".
