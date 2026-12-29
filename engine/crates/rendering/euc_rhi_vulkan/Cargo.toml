@@ -25,6 +25,12 @@ naga = { workspace = true }
 serde_json = { workspace = true }
 # The staging file's gauge test publishes through it (RHI-10c).
 euc_diagnostics = { workspace = true }
+# The counting allocator, for the test that recording allocates nothing (RHI-12b).
+euc_memory = { workspace = true }
+
+[[test]]
+name = "record_alloc"
+harness = false
 
 [lints.rust]
 # The reviewed unsafe allowance (README §7.3 lists `euc_rhi*`): every call into Vulkan is unsafe.
