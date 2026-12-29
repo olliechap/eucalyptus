@@ -1735,9 +1735,9 @@ benches are under their targets; the usual gate passes.
 - `tests/lane_alloc.rs` is in `euc_nav`, on a road made by hand. The run over is tested from
   the last number and from the one before it.
 - `no_route_is_quicker`: the plain search enters each lane once from its beginning and once by a change, as a route
-  always did, with the entry that is reached first. So no route is found to a place behind the start on the same piece of
-  lane, unless a change of lanes leads there; and a lane reached by a change is not tried again from another place
-  (NAV-28).
+  always did, with the entry that is reached first. So no route was found to a place behind the start on the same piece of
+  lane, unless a change of lanes led there (NAV-28 mends that); and a lane reached by a change is not tried again from
+  another place.
 - Digests of 3,000 routes (1,846 found, 19,141 steps) and 5,400 nearest lanes, and the hashes of the traffic with
   trips, are the same before and after.
 
@@ -1759,16 +1759,87 @@ A node takes 0.27 to 0.35 µs. The other traffic benches are as before.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-27 | todo |
+| P4 | S | NAV-27 | review |
 
-**Scope.** Outline, filed by `reviews/nav27-review.md`; expand before starting. `LaneGraph::route` finds no way to a
-place behind the start on the same piece of a one-lane street, because the start takes the node of that lane's
-beginning. Give the start a node of its own, so that the lane can be entered again. A test shows the fault first:
-`grid(6)`, 30 m back on the same lane.
+**Goal.** A place behind the start on the same lane has a route: round the block. Every route that is found today stays,
+to the bit, or becomes quicker.
 
-To settle: how many of NAV-27's 1,154 pairs without a route have one, sorted by this cause and by the other, a lane
-reached by a change at a place too far on. Mend the second only if it is found in real streets. Whether any route that
-is found today changes: none should. The traffic hashes with trips will change; without trips they must not.
+**Read first.** `reviews/pop20-nav28-ruling.md`, `reviews/nav27-review.md` (S3). `euc_nav/src/lane_route.rs`; in
+`euc_nav_build` `tests/lane_routes.rs`; in `euc_population` `plan` and `plan_beside` in `src/trips.rs`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `euc_nav/src/lane_route.rs` | A node for the start |
+| `euc_nav_build/tests/lane_routes.rs` | The tests below; `plain_search` |
+| `euc_population/src/trips.rs`, `tests/trips.rs` | The comment of `plan_beside`; one test |
+| Module specs of navigation and population, `docs/guide/traffic.md`, `progress.md` | The limit goes |
+
+**API.** None changes.
+
+**Steps.**
+1. **On the old code** print a digest of NAV-27's 3,000 routes: for each its steps, `eta_s` and `cost_s` by their
+   bits, or that there is none. Keep it as a file outside the repository.
+2. **The fault first**: `behind_on_its_own_lane` below, red.
+3. **The node.** The list has one more, after the goal's: `slots * 2 + 1`. `begin` puts the start there, with the slot
+   of its lane in `Search`. One small function gives the slot of a node, and whether it was reached by a change: the
+   start's is the start's lane, and it was not. `look_round` and `finish` use it in place of halving
+   the node's number. Nothing else changes: not the order in which ways are looked at, nor how equals are treated.
+4. **The digest again**, and compare each pair: the same bits; or a lesser `cost_s`; or a route where there was none.
+   Anything else is a fault. Print how many of each.
+5. **What is left without a route**: `why_there_is_none` below.
+6. **Population.** `plan_beside` stays: a stop a little behind the car is still a stop here. Its comment loses NAV-28.
+
+**Tests.** In `euc_nav_build/tests/lane_routes.rs` unless said.
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `behind_on_its_own_lane` | `grid(6)`, 30 m back on the same lane, from every lane that has a way round: there is a route, its last step is on the first step's lane, its points go on without a gap (none over the longest step between two of a lane's points), `along_m` only grows, and a `LaneFollower` that is moved along it comes to the end without a jump back. 30 m ahead: still one step | The start in the node of its lane's beginning, as now |
+| `no_route_is_quicker` (there) | Its plain search does not count the start as an entry of the lane; the rest stays. 200 pairs, and 200 more with the place behind the start | As above |
+| `a_kept_planner_gives_the_same_routes`, `a_route_in_parts_is_the_same`, `chunks_come_and_go` (there) | As they are. The number of routes found goes up | |
+| `why_there_is_none` | 300 of the pairs without a route in towns without the random costs of width and radius: a slow search in the test that may enter a lane again at any place where that is earlier along the lane. Print how many it finds that the planner does not. It asserts only that the planner finds none that the slow search does not | |
+| `src/lane_route.rs`, `the_number_of_a_search_runs_over` (there) | As it is: the start's node is cleared too | |
+| `euc_nav/tests/lane_alloc.rs` (there) | As it is | |
+| `euc_population/tests/trips.rs`, `a_place_behind_the_car` | Alone in `grid(4)`, a place 60 m behind it in its own lane: it is there, with one plan, after four junctions or fewer, and has missed no turn | The old search: it wanders first |
+
+In `euc_population` the hashes of towns without trips are those from before. Those with trips may change, and so may
+virtual trips, which now go round the block and not straight there. Every assertion stays.
+
+**Bench.** No entry. `bench_lane_route` and `bench_trips` within 5 %. Print for `grid(45)`, 300 places 30 m behind the
+start: the time before (no route) and after, median and worst. And one search for a place that no way leads to: that is
+the longest a car's plan can take.
+
+**Settings, goldens, file formats, crate edges.** None.
+
+**Limits to write down.**
+- In place of the one that goes: "A lane that is reached by a change of lanes is not tried again from a place further
+  back. So a place in it that is behind that change may have no route, or not the quickest", with the number that
+  `why_there_is_none` printed.
+- To find that there is no way takes a look at every lane that can be reached. Cars do not do that in parts.
+
+**Not in it.** The mend for changes. U-turns. A car's plan in parts. If the search without a way takes over 2 ms, file
+that as a package of population's.
+
+**Done when.** The tests pass and the changes by hand fail as told; step 4 shows nothing but the three kinds; the hashes
+without trips are those from before; the benches are as said; the usual gate passes.
+
+**Review.** The Decision Maker, with the counts of steps 4 and 5 and the times. No pictures.
+
+**Built, and what differs.**
+
+- Of NAV-27's 3,000 routes 2,719 are the same to the bit, 31 are quicker, 248 are new, and 2 are others that take the
+  same time to the bit of `cost_s`. Those two come round to the lane beside the start's and then into its own, which can
+  now change lanes one chunk earlier; of ways of one time the lower lane slot is given, as before.
+- `why_there_is_none`: of 300 pairs without a route none has one, so the second cause was not met.
+- `a_place_behind_the_car` runs in blocks of 200 m, in a street of one lane. In one of 100 m no place on a street is
+  both far enough from the junction for a car to plan and far enough from a place behind it, and in a street of two
+  lanes the old search found a way by a change.
+- Each change by hand makes its test fail. The hashes of towns without trips are those from before.
+
+Measured in the town of 14,784 lanes, one core of the build container: 30 m behind the start 0.019 ms, worst 0.05 (6.1
+ms before, to find none); to a place that no way leads to 6.3 ms, worst 7.6. That one is in POP-33. `bench_lane_route` is
+as before.
 
 ## Module rules for implementers
 

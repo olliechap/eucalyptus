@@ -2743,20 +2743,116 @@ it, for population has no edge to physics outside tests. Then lanes the player i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-15 | todo |
+| P4 | S | POP-23, NAV-28 | todo |
 
-**Scope.** Outline, filed by `reviews/pop16-ruling.md`; expand before starting. `Traffic::step` writes
-`LaneGraph::set_congestion`, after the cars have moved. Each lane has its turn once a second (its slot modulo the tick
-rate), so no tick writes them all. The value is seconds of delay: the lane's length at the smoothed mean speed of its
-cars, less its length at the limit; it is smoothed over 30 s and falls to 0 on an empty lane.
-`TrafficFlow::congestion(lane)` gives 0 free to 1 jammed for the density field, which makes fewer new cars there. A
-game that writes its own value for a closed street needs a way to say so. Virtual members count once they have a lane.
-What there is to win, from POP-23 (150 cars on 16 junctions, 20 min): a town of trips drives at 0.88 of the speed of one
-that wanders with lights and at 0.81 without. The shortest ways fill the middle: 137 to 155 samples of a car in each
-street there against 98 to 129 when they wander, and 19 to 24 in the corner streets against 32 to 39. Without lights the
-ratio falls with the number of cars: 0.95 with 20, 0.89 with 60.
-A search in parts (NAV-27) reads congestion while it runs. Write it at a fixed rate, not in each tick, or say that this
-does not matter.
+**Goal.** Cars that drive to a place keep out of streets that are full or blocked, if a game asks for it. If it does
+not, every town runs as before, to the bit. **The package begins with a measurement, and ends there if there is no
+gain.**
+
+**Read first.** `reviews/pop20-nav28-ruling.md`, `reviews/pop23-speed-ruling.md`. `src/traffic.rs` (`Traffic::step`,
+`plan_ways`, `draw_again`), `src/trips.rs` (`plan`), `tests/trips.rs` (`drives`, `a_blocked_street_is_driven_round`);
+`LaneGraph::set_congestion` and `look_round` in `euc_nav`.
+
+**Change.**
+
+| File | What |
+|---|---|
+| `src/congestion.rs` (new, private) | What is measured of each lane, and the seconds it makes of that. Unit tests |
+| `src/traffic.rs` | The switch, the sampling, the hash; `Traffic::step` writes |
+| `src/traffic_vehicles.rs` | Passes the switch and a game's delays on |
+| `euc_nav` `src/lane.rs` | The comment of `set_congestion`: one writer, and who |
+| `tests/congestion.rs` (new), `tests/traffic_alloc.rs`, `tests/bench.rs` | Below |
+| Both module specs, `docs/guide/traffic.md`, `progress.md` | Below |
+
+**API.** On `TrafficFlow`; the first two on `TrafficVehicles` too.
+
+    /// Whether it measures how much time cars lose on each lane, so that trips keep out of full streets. Off at first.
+    /// While it is on, nobody else may write [`LaneGraph::set_congestion`]. Turned off, it takes back what it wrote.
+    pub fn measure_congestion(&mut self, on: bool);
+
+    /// Seconds that a lane costs a trip beside what is measured, 0 to 600: for a street that is closed. 0 takes it
+    /// back. It is forgotten when the lane's cell goes, as signal states are, and does nothing while
+    /// nothing is measured. It keeps trips out, not cars that wander: put something in the road for them.
+    pub fn set_delay(&mut self, lane: LaneId, seconds: f32);
+
+    /// How full a lane is: 0 where cars go as fast as they may, 1 where they stand. 0 if nothing is measured.
+    pub fn congestion(&self, lane: LaneId) -> f32;
+
+**Steps.**
+1. **Measure first.** Build steps 2 to 4 roughly, on a branch, and run each town below with trips, seeds 7, 8 and 9, for
+   20 minutes: without, with it, and, by one line in `look_round`, with each road up to a fifth dearer by a
+   hash of the car's seed and the road.
+
+   | Town | Look at |
+   |---|---|
+   | `grid(4)`, 150 cars, with lights and without | Mean speed as a share of the wandering town's |
+   | `grid(4)`, 100 cars, no lights, a street in the middle blocked in both lanes by somebody who stands there | Trips there, trips given up, plans, cars that come into the blocked street |
+
+   **It goes on if** the share without lights rises by 0.03 or more and the one with lights falls by no more than
+   0.01; **or if** in the blocked town a tenth more trips arrive, or half as many are given up, and neither share
+   falls by more than 0.01. Means of three seeds. Otherwise stop: send the figures, and nothing is merged but them. If
+   the third way is as good as the first in the first town, send the figures too before going on.
+2. **Sampling.** A lane has its turn once a second: when its slot, modulo the ticks of a second, is this tick's number.
+   In the pass over the cars after they have moved, a car whose front is on a lane that has its turn adds 1 to its
+   cars and its speed, no more than the limit, to its speeds. Not one in a junction, and not one at the kerb (coming in
+   it counts, standing not).
+3. **Smoothing.** For each lane with something on it, `cars` and `speeds` go a sixtieth of the way to what was just
+   counted. A lane under 0.01 cars is forgotten, and 0 is written. The list is sorted by lane, and lanes that went
+   are dropped at a turn.
+4. **The value.** `v = (speeds + 0.25 * limit) / (cars + 0.25)`: as if a quarter of a car always drove there freely, so
+   that an empty lane is free and one car that stops for a moment is no jam. The seconds are
+   `length / v - length / limit`, at most 120, and the game's delay on top. `congestion` is `1 - v / limit`.
+   For 100 m at 13.9 m/s: one car that stands for good 29 s, four 115 s.
+5. **Writing** in `Traffic::step`, after the cars, only the lanes that have their turn. The delays of a game are
+   written at the lane's turn too, on lanes without cars as well.
+6. **The hash** gets the lanes, their two numbers and the delays, only while it is on.
+7. **Nothing else reads it.** `plan` and `LaneRouter` have weight 1 already. `TrafficDensity`, parked cars and cars that
+   wander stay as they are.
+
+**Tests.** `tests/congestion.rs`, unless said.
+
+| Test | Shows | By hand, must fail |
+|---|---|---|
+| `src/congestion.rs`: `what_a_lane_costs` | The figures of step 4; a car at nine tenths of the limit under 1 s; a jam that goes is under 1 s after 6 minutes; never less than 0, over 720 or not a number, for a lane without a limit and one of 0.1 m too | Leave out the quarter of a car: an empty lane keeps its jam |
+| `off_is_as_before` | The town with trips and the town without: flow, store and paths tick for tick as in a world that never heard of it, and every lane of the graph at 0. On, then off: 0 again | |
+| `a_town_that_wanders_does_not_care` | On against off, without trips: every car at the same place in each tick, 10 minutes | |
+| `they_keep_out_of_a_blocked_street` | The blocked town of step 1, seed 7: what the measurement gave, less a third of the gain. Once the street is free and 6 minutes have gone, it is used again | Do not write: as many go in as before |
+| `a_closed_street` | `set_delay` of 600 on a street's lanes: within 2 s no new plan leads through it, but for a place in it. Taken back: they come. The cell goes and comes: nothing is left. | Do not add the delay |
+| `it_does_not_swing` | Two ways of the same length between two places, 60 cars to and fro for an hour: neither has more than 70 % of the cars of any 5 minutes after the first ten. Print the shares | Smooth over 2 s in place of 60: print, it need not fail |
+| `a_town_of_trips_keeps_moving_with_it` | 250 cars in `wide_grid` and `grid`, 20 minutes: no touch, the limits of `a_full_town_of_trips_keeps_moving` | |
+| `the_same_with_workers_and_congestion` | 0 and 3 workers, with virtual trips in parts: the same flow and store | |
+| `tests/traffic_alloc.rs` | Warm, with it on: a tick allocates nothing | |
+
+Every test that is there passes unchanged, with it off.
+
+**Bench.** No entry. Off: `bench_trips`, `bench_traffic_vehicles` and `bench_minimal_traffic` within 5 %. On, printed
+beside `bench_trips`: at most 0.01 ms a tick more for 150 cars. More: send me the figure.
+
+**Settings.** None: a town wants it or not, so the game says so where it makes its traffic. **Goldens, file formats,
+crate edges.** None.
+
+**The rest.**
+- *Guide*: when to turn it on (a game that sends cars somewhere), how to close a street, and that this does not stop
+  cars that wander. The limit "Cars on trips take the shortest way and do not avoid full streets" gets "unless".
+- *Module spec*: in "Congestion", take out the virtual aggregates and "and to the density field (fewer new cars on
+  jammed streets)", with the reason of the ruling; the API line gets the three functions.
+
+**Limits to write down.**
+- Only cars that plan read it. A plan holds for up to 800 m, so a car that has one drives into a jam that came after.
+- It knows what was, not what will be: it looks back about a minute.
+- Virtual cars are not counted, as they have no lane. They read it.
+- A red light counts as time that is lost, as it is.
+- A game's delay goes with the cell and has to be set again when it comes back.
+
+**Not in it.** Cars that wander and choose by it. Virtual flow. Queues that are foreseen. A new plan for a car that has
+one. Lights (POP-19).
+
+**Done when.** The measurement passes and is in "Built, and what differs"; the tests pass and the changes by hand fail
+as told; the hashes with it off are those from before; the benches are as said; the usual gate passes.
+
+**Review.** The Decision Maker, first with the figures of step 1, then with the change. No pictures.
+
+**If the measurement fails**, the outline stays closed with the figures under it, set to `review`, and says "not built".
 
 ### POP-21 Which junctions have lights
 
@@ -4311,6 +4407,18 @@ and is on the list of parked cars. To settle:
 - *Records*: a member that parks for good is `PARKED` in that spot, and the drawn car gives way to it. A made one's
   record goes. A member that dwells comes alive at the kerb and not in the lane.
 - *Owners*: a record with a home has its car near it. Nobody walks to it before POP-06.
+
+### POP-33 A car's plan in parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-28 | todo |
+
+**Scope.** Outline, filed by `reviews/pop20-nav28-ruling.md`; expand before starting. A car plans in one go. To find that
+no way leads to a place, the search looks at every lane that can be reached: 6.3 ms, 7.6 at worst, among 14,784 lanes.
+`LanePlanner::begin` and `go_on` do it in parts, as virtual trips do (POP-30). To settle: how many nodes a tick; what the
+car does until its plan is there, as it drives on and may pass the last place where the plan holds; whether to give up
+after so many nodes; and that towns whose plans are short keep their hashes.
 
 ## Module rules for implementers
 

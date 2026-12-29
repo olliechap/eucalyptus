@@ -238,8 +238,8 @@ pub(crate) fn plan(
 }
 
 /// The way to a place beside a car in its own street, which has no turn. A route finds none there:
-/// it wants 20 m for a change of lanes, and to a place behind the car in its own lane it finds no way
-/// (NAV-28); from the lane beside it leads round the block. One that is to stop takes a place a little behind it as here.
+/// it wants 20 m for a change of lanes. To a place behind the car it leads round the block. One that is
+/// to stop takes a place a little behind it as here.
 fn plan_beside(
     lanes: &LaneGraph,
     (lane, s_m): (LaneId, f32),

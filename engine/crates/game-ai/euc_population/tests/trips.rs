@@ -202,6 +202,37 @@ fn add(town: &mut Town, id: u64, x: f64, z: f64, seed: u64) {
     panic!("no room for {id}");
 }
 
+/// The way to a place behind it in its own street leads round the block, and it takes that way at once.
+#[test]
+fn a_place_behind_the_car() {
+    // In a street of one lane, far enough from the junction to plan at once.
+    let (mut town, told) = town_of(grid(4, 200.0), (250.0, 250.0));
+    lights_off(&mut town);
+    add(&mut town, 0, 110.0, 1.75, 1);
+    let (start, _) = front(&town, 0);
+    let to = at(start.0 - 60.0, start.1);
+    send(&mut town, 0, to);
+    let (mut most, mut planned, mut missed) = (0, false, 0);
+    for tick in 1..=3 * MINUTE {
+        town.populate();
+        missed += town.flow().stats().missed;
+        let ended = told.take();
+        if !ended.is_empty() {
+            println!("there after {} s, {most} junctions", tick / SECOND);
+            assert_eq!(ended, [(0, TripEnd::There)]);
+            assert!(planned && missed == 0 && (1..=4).contains(&most));
+            return;
+        }
+        // It has a plan before the first junction, and never another.
+        match trip(&town, 0).and_then(|t| t.junctions_left) {
+            Some(left) if !planned => (most, planned) = (left, true),
+            Some(left) => assert!(left <= most, "{left} of {most}"),
+            None => assert!(!planned && tick < 10, "no plan at tick {tick}"),
+        }
+    }
+    panic!("it never came");
+}
+
 struct Drove {
     ended: [u32; 2],
     /// Junctions they came through.
