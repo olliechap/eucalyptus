@@ -895,7 +895,7 @@ impl UiFeature { pub fn with_materials(self, runtime: SharedRuntime) -> UiFeatur
 `the_twin_matches_the_template`, `shade_writes_linear_or_srgb_as_the_ui_does`. In
 `runtime.rs`: `ui_permutations_count_once_a_target_against_their_budget`. In `pso.rs`:
 `the_prewarm_gate_counts_a_pending_ui_material`. `euc_ui_core`, in `raster.rs`:
-`a_material_quad_rasterises_as_its_tint`. `euc_ui`, in `tests/materials.rs` (on an adapter):
+`a_material_quad_rasterises_as_its_tint`. `euc_ui`, in `tests/ui_materials.rs` (on an adapter):
 `a_ui_material_matches_the_twin_on_srgb_and_unorm_targets`,
 `a_material_quad_is_clipped_and_drawn_in_list_order`,
 `a_ui_material_that_fails_draws_nothing_and_is_counted`, and
@@ -940,7 +940,7 @@ differ from their text, made here and for a person to confirm:
   is the UI's own shader's; material quads in it draw in front.
 
 Still open:
-- Person check: run `cargo test -p euc_ui --features materials --test materials` on real GPU
+- Person check: run `cargo test -p euc_ui --features materials --test ui_materials` on real GPU
   hardware; here it ran on lavapipe only. The tests compare bytes with the twin; no golden
   image was added.
 - Person check: the two new CI steps in `engine/ci/pre-merge.ron`.
@@ -951,7 +951,7 @@ Still open:
 - The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` MAT-18; record `reviews/done-sweep/MAT-18.md`. Carried to VER-23: `cargo test -p euc_ui --features materials --test materials` on real GPU hardware. The two pre-merge steps approved (qa-lead, delegated).
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` MAT-18; record `reviews/done-sweep/MAT-18.md`. Carried to VER-23: `cargo test -p euc_ui --features materials --test ui_materials` on real GPU hardware. The two pre-merge steps approved (qa-lead, delegated).
 
 ### MAT-11 Layered BSDF and character shading models
 

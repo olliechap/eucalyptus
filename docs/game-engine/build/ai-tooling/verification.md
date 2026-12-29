@@ -2472,7 +2472,7 @@ Still open:
 - Person check: TERR-25: on a display, erode authored ground with `terrain_stroke` op `erode` and with `terrain_erode` (thermal and hydraulic), in the studio's terrain view or through `terrain_capture_debug_view` captures; judge the rim a region leaves where its edge cuts a steep slope at full strength and a stroke's single pass; a change goes to a WP. (batch43-ruling-b.md P1)
 - Person check: TERR-25/TERR-36: on an ARM machine and on Windows, `cargo test -p euc_terrain_cook --test erosion erosion_bits_are_pinned` passes, so an erosion gives there the bits pinned on x86-64 Linux; a failure is a platform difference in the erosion and goes to a WP, not a re-pin. (batch43-ruling-b.md P1, F1)
 - Person check: TERR-24: on a machine with a real GPU, call `terrain_capture_debug_view` (`lod` and `weights`) through the engine's MCP server and open the PNGs; they must show the views the render feature draws. (batch41-ruling-a.md P1)
-- Person check: MAT-18: run `cargo test -p euc_ui --features materials --test materials` on real GPU hardware; the tests compare bytes with the CPU twin, and no golden image was added (`reviews/done-sweep/batch44-ruling-a.md` MAT-18).
+- Person check: MAT-18: run `cargo test -p euc_ui --features materials --test ui_materials` on real GPU hardware; the tests compare bytes with the CPU twin, and no golden image was added (`reviews/done-sweep/batch44-ruling-a.md` MAT-18).
 - Person check: POST-23, POST-24: look at thin features on hardware at 4K, since lavapipe's numbers stand in for the goldens (`reviews/done-sweep/batch44-ruling-a.md` POST-23).
 - Person check: LGT-09: on a machine with a real GPU, run `cargo test -p euc_lighting --test surface_cache medium_and_high_goldens` and confirm both goldens hold at FLIP 0.01.
 - Person check: LGT-27: on a real GPU, a cell with a reflection capture whose box margin cuts off content the cell held (a room against a wall of a larger hall): compare the capture before and after the scene-per-capture bake.
@@ -5072,7 +5072,7 @@ certification).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | VER-42 | todo |
+| P5 | S | VER-42 | review |
 
 **Goal.** The gate's `web storage` step has a budget of 600 s. It was reported at 700 s on 2026-12-23 and
 969 s on 2026-12-24, and it grows with each batch of rendering work. Passing the budget only warns.
@@ -5085,6 +5085,36 @@ run them beside each other. Raising the budget needs the Decision Maker.
 **Tests.** `xtask web-storage --full` still finds every pair covered.
 
 **Done when.** The step is under its budget in the gate on main.
+
+**Built.** The tests were not the overrun: in the gate logs kept from 2026-12-23 to 12-29 they took 170 to
+360 s, and once 575 s, for a change that reached 87 tests. The rest was `cargo test --workspace --no-run`
+at the start of the step, 335 to 1,141 s. It compiles nothing after the test step, but gates in cloud
+containers delete the finished test programs before this step to free about 25 GB, and it then linked all
+of the workspace's roughly 1,200 again to run about 50.
+- The step works out from the sources which programs hold a target or a reached test, and asks cargo for
+  those by name (`selection` in `xtask/src/web_storage.rs`). The workspace stays selected, so features
+  and hashes are the test step's. `--full` still builds every program.
+- Cargo takes a test name in every crate that has it, and refuses one whose required features are off, so
+  `euc_ui`'s `materials` test is now `ui_materials` (`euc_post` has a target named `materials`). A reached
+  test with such a name makes the step say so and build everything, as before;
+  `the_targets_can_be_built_by_name` keeps the targets free of them.
+- The targets, the pairs, the checks and the allow-list are unchanged.
+
+**Tests.** `the_step_builds_only_the_programs_it_runs`, `the_targets_can_be_built_by_name`.
+
+**Measured** (2026-12-29, 4-core cloud container, on main at 0057f6c59, every test program deleted first): 254 s
+to build about 188 programs, 75 of them in the step's 19 crates, and 262 s for the 95 target tests: 516 s of
+the 600. The daily run of 2026-12-28 took 546 s and 242 s. Most of the build is the unit tests of the 122
+library crates, which `--lib` cannot narrow, for five targets; with the programs still there the build is
+about a second.
+
+Still open:
+- That run reached no changed test. A change that reaches many can still pass 600 s where the programs were
+  deleted: 87 of them took the tests alone to 575 s.
+- Mark it done once a gate log on main shows the step under its budget.
+
+**Review.** Decision Maker (Opus 5.6, delegated, 2026-12-29): approved, with the renamed target in
+`ci/pre-merge.ron`, on four corrections to this text, which are in.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Web budgets).
 
